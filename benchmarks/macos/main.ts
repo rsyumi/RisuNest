@@ -660,6 +660,13 @@ async function main() {
     );
     await report("streaming", result);
     await invoke("macos_bench_quit");
+  } else if (phase === "screen-capture") {
+    const { runScreenCaptureProbe } = await import("../screenCaptureProbe");
+    const result = await runScreenCaptureProbe("macos");
+    // Reported first, so a failed check keeps its sampled colors in the artifacts.
+    await report("screen-capture", result);
+    check(result.passed, `screen capture probe failed: ${result.failed.join(", ")}`);
+    await invoke("macos_bench_quit");
   } else {
     throw new Error("Unknown isolated Mac harness phase");
   }
