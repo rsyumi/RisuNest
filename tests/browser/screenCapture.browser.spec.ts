@@ -1,0 +1,161 @@
+import type { Page } from '@playwright/test'
+import { test, expect } from './fixture'
+
+// The platform snapshot of the webview, at the device's pixel density, is a page screenshot here.
+test.use({ deviceScaleFactor: 2, viewport: { width: 1280, height: 720 } })
+
+const red = 'rgb(255, 0, 0)'
+const blue = 'rgb(0, 0, 255)'
+const green = 'rgb(0, 128, 0)'
+const near = (actual: number[], expected: number[]) => expect(actual.map((value, index) => Math.abs(value - expected[index]) <= 12)).toEqual([true, true, true])
+
+async function installNative(page: Page) {
+    await page.exposeFunction('screenCaptureSnapshot', async (clip: { x: number; y: number; width: number; height: number }) =>
+        (await page.screenshot({ clip, scale: 'device', caret: 'initial', type: 'png' })).toString('base64'))
+    await page.addInitScript(() => {
+        let callback = 0
+        const snapshots: Array<{ region: unknown; frames: number }> = []
+        const page = window as unknown as {
+            screenCapture?: { frames(): number }
+            screenCaptureSnapshotWindow?: { opened(): void; closed(): void }
+            screenCaptureSnapshot(clip: { x: number; y: number; width: number; height: number }): Promise<string>
+        }
+        Object.assign(window, {
+            screenCaptureNative: { snapshots },
+            __TAURI_INTERNALS__: {
+                metadata: { currentWindow: { label: 'main' }, currentWebview: { label: 'main' } },
+                transformCallback: () => ++callback,
+                invoke: async (command: string, args?: { region: { x: number; y: number; width: number; height: number } | null }) => {
+                    if (command === 'screen_capture_snapshot') {
+                        snapshots.push({ region: args!.region, frames: page.screenCapture?.frames() ?? 0 })
+                        const region = args!.region ?? { x: 0, y: 0, width: 1, height: 1 }
+                        page.screenCaptureSnapshotWindow?.opened()
+                        const base64 = await page.screenCaptureSnapshot({
+                            x: region.x * innerWidth, y: region.y * innerHeight,
+                            width: region.width * innerWidth, height: region.height * innerHeight,
+                        }).finally(() => page.screenCaptureSnapshotWindow?.closed())
+                        return Uint8Array.from(atob(base64), (char) => char.charCodeAt(0)).buffer
+                    }
+                    if (command === 'app_lock_check') return { auth: { status: 'unsupported' }, previewSupported: false }
+                    if (command === 'app_lock_set_policy') return { active: true, epoch: 0, atMs: 0, departedAtMs: null }
+                    if (command === 'app_lock_ready') return true
+                    if (command === 'plugin:event|listen') return 1
+                    if (command === 'diagnostic_device_info') return { model: 'Synthetic', arch: 'synthetic' }
+                    throw new Error(`Unexpected synthetic native command: ${command}`)
+                },
+            },
+        })
+    })
+}
+
+const snapshots = (page: Page) => page.evaluate(() => window.screenCaptureNative.snapshots.map(({ region }) => region))
+
+test.describe('native screen capture', () => {
+    test.beforeEach(async ({ page }) => {
+        await installNative(page)
+        await page.goto('/screenCapture.html')
+        await page.waitForFunction(() => !!window.screenCapture)
+    })
+
+    test('captures the visible screen within maxEdge, and region and scale map a box onto the image', async ({ page }) => {
+        await page.evaluate((color) => window.screenCapture.place('block', { x: 100, y: 80, width: 200, height: 120 }, color), red)
+        const points = [{ x: 200, y: 140 }, { x: 50, y: 50 }]
+        const scaled = await page.evaluate((points) => window.screenCapture.capture({ options: { format: 'png' }, points }), points)
+        expect(scaled.result).toMatchObject({
+            mimeType: 'image/png', width: 1536, height: 864,
+            region: { x: 0, y: 0, width: 1280, height: 720 }, clipped: false, settled: true, callerWindow: null,
+        })
+        expect(scaled.result!.scale).toBeCloseTo(1.2, 5)
+        expect(scaled.image).toMatchObject({ decoded: { width: 1536, height: 864 }, signature: [137, 80, 78, 71] })
+        near(scaled.image!.pixels[0], [255, 0, 0])
+        near(scaled.image!.pixels[1], [255, 255, 255])
+
+        const full = await page.evaluate((points) => window.screenCapture.capture({ options: { maxEdge: 4096 }, points }), points)
+        expect(full.result).toMatchObject({ mimeType: 'image/jpeg', width: 2560, height: 1440, scale: 2 })
+        expect(full.image!.signature.slice(0, 3)).toEqual([255, 216, 255])
+        near(full.image!.pixels[0], [255, 0, 0])
+        expect(await snapshots(page)).toEqual([null, null])
+    })
+
+    test('cuts a target to the viewport and rejects one outside it', async ({ page }) => {
+        await page.evaluate((color) => window.screenCapture.place('edge', { x: -50, y: 600, width: 200, height: 200 }, color), blue)
+        const cut = await page.evaluate(() => window.screenCapture.capture({
+            target: 'edge', options: { format: 'png', maxEdge: 4096 }, points: [{ x: 1, y: 601 }, { x: 149, y: 719 }],
+        }))
+        expect(cut.result).toMatchObject({ region: { x: 0, y: 600, width: 150, height: 120 }, clipped: true, width: 300, height: 240, scale: 2 })
+        for (const pixel of cut.image!.pixels) near(pixel, [0, 0, 255])
+        const [asked] = await snapshots(page) as Array<Record<string, number>>
+        for (const [key, value] of Object.entries({ x: 0, y: 600 / 720, width: 150 / 1280, height: 120 / 720 })) expect(asked[key]).toBeCloseTo(value, 9)
+
+        const whole = await page.evaluate(() => {
+            window.screenCapture.place('inside', { x: 300, y: 200, width: 100, height: 50 }, 'rgb(0, 0, 0)')
+            return window.screenCapture.capture({ target: 'inside', options: { format: 'png' } })
+        })
+        expect(whole.result).toMatchObject({ region: { x: 300, y: 200, width: 100, height: 50 }, clipped: false, width: 200, height: 100 })
+
+        const outside = await page.evaluate(() => {
+            window.screenCapture.place('away', { x: 1400, y: 10, width: 50, height: 50 }, 'rgb(0, 0, 0)')
+            return window.screenCapture.capture({ target: 'away' })
+        })
+        expect(outside.error).toMatchObject({ name: 'notVisible' })
+        expect(await snapshots(page)).toHaveLength(2)
+    })
+
+    test('reports the caller window in image pixels and leaves the screen as it is', async ({ page }) => {
+        await page.evaluate((color) => {
+            window.screenCapture.placeCallerFrame({ x: 900, y: 400, width: 300, height: 200 })
+            window.screenCapture.place('block', { x: 800, y: 300, width: 200, height: 200 }, color)
+        }, red)
+        const whole = await page.evaluate(() => window.screenCapture.capture({ options: { maxEdge: 4096, format: 'png' }, input: 'synthetic typed value' }))
+        expect(whole.result).toMatchObject({ callerWindow: { x: 1800, y: 800, width: 600, height: 400 } })
+        expect(whole.screen).toMatchObject({ changes: [], scrolled: false, focusKept: true })
+
+        const element = await page.evaluate(() => window.screenCapture.capture({ target: 'block', options: { maxEdge: 4096, format: 'png' } }))
+        expect(element.result).toMatchObject({ callerWindow: { x: 200, y: 200, width: 200, height: 200 } })
+    })
+
+    test('rejects while the app lock gates the app', async ({ page }) => {
+        expect(await page.evaluate(() => window.screenCapture.lock())).toBe(true)
+        const locked = await page.evaluate(() => window.screenCapture.capture({}))
+        expect(locked.error).toMatchObject({ name: 'appLocked' })
+        expect(await snapshots(page)).toEqual([])
+    })
+
+    test('resolves null without a snapshot when the permission is refused', async ({ page }) => {
+        const refused = await page.evaluate(() => window.screenCapture.capture({ granted: false }))
+        expect(refused.result).toBeNull()
+        expect(await snapshots(page)).toEqual([])
+    })
+
+    test('waits for a queued re-render and for the next frame before the snapshot', async ({ page }) => {
+        const center = [{ x: 200, y: 140 }]
+        await page.evaluate((color) => window.screenCapture.place('block', { x: 100, y: 80, width: 200, height: 120 }, color), red)
+        const rendered = await page.evaluate(({ center, color }) => {
+            window.screenCapture.holdRender('block', color, 300)
+            return window.screenCapture.capture({ options: { format: 'png' }, points: center })
+        }, { center, color: green })
+        expect(rendered.result).toMatchObject({ settled: true })
+        near(rendered.image!.pixels[0], [0, 128, 0])
+
+        const restyled = await page.evaluate(({ center, color }) =>
+            window.screenCapture.capture({ options: { format: 'png' }, points: center, recolorFirst: { id: 'block', color } }), { center, color: blue })
+        near(restyled.image!.pixels[0], [0, 0, 255])
+        expect(restyled.screen!.framesBeforeSnapshot).toBeGreaterThanOrEqual(1)
+    })
+
+    test('answers settled false when a queued re-render does not finish in about 5 seconds', async ({ page }) => {
+        test.setTimeout(30_000)
+        const unsettled = await page.evaluate(() => {
+            window.screenCapture.holdRender('block', 'rgb(0, 0, 0)')
+            return window.screenCapture.capture({ options: { format: 'png' } }).finally(() => window.screenCapture.endRenders())
+        })
+        expect(unsettled.result).toMatchObject({ settled: false })
+    })
+})
+
+test('rejects on the web build', async ({ page }) => {
+    await page.goto('/screenCapture.html')
+    await page.waitForFunction(() => !!window.screenCapture)
+    const web = await page.evaluate(() => window.screenCapture.capture({}))
+    expect(web.error).toMatchObject({ name: 'captureUnsupported' })
+})

@@ -1,7 +1,8 @@
 import { ReloadChatPointer, ScriptDisplayRebuildPointer, ScriptDisplayRefreshPointer } from '../stores.svelte'
+import { beginDisplayRender, markDisplayRefreshTargetsPending } from './displayRenderActivity'
 import { displayRowsToRefresh, markDisplayRowsForRebuild, mountedDisplayRows, type ScriptDisplayRefreshRequest } from './scriptVariableReads'
 
-let pending: { all: boolean, data: boolean, keys: Set<string> } | null = null
+let pending: { all: boolean, data: boolean, keys: Set<string>, endRender: () => void } | null = null
 let deferRequest: ((request: ScriptDisplayRefreshRequest) => void) | undefined
 let deferRow: ((index: number | string) => void) | undefined
 
@@ -47,7 +48,8 @@ export function requestScriptDisplayRefresh(request: ScriptDisplayRefreshRequest
     if (deferRequest) { deferRequest(request); return }
     if ('keys' in request && request.keys.length === 0) return
     if (!pending) {
-        pending = { all: false, data: false, keys: new Set() }
+        // Counts until the flush has marked the views it reaches.
+        pending = { all: false, data: false, keys: new Set(), endRender: beginDisplayRender() }
         queueMicrotask(flushScriptDisplayRefresh)
     }
     if ('all' in request) pending.all = true
@@ -69,16 +71,21 @@ function flushScriptDisplayRefresh(): void {
     const request = pending
     pending = null
     if (!request) return
-    const indexes = request.all ? markDisplayRowsForRebuild()
-        : request.data ? mountedDisplayRows() : displayRowsToRefresh({ keys: [...request.keys] })
-    if (request.all) ScriptDisplayRebuildPointer.update((value) => value + 1)
-    // Clears cached regex results and refreshes the background before rows render again.
-    ScriptDisplayRefreshPointer.update((value) => value + 1)
-    bumpReloadPointers(indexes)
+    try {
+        const indexes = request.all ? markDisplayRowsForRebuild()
+            : request.data ? mountedDisplayRows() : displayRowsToRefresh({ keys: [...request.keys] })
+        if (request.all) ScriptDisplayRebuildPointer.update((value) => value + 1)
+        // Clears cached regex results and refreshes the background before rows render again.
+        ScriptDisplayRefreshPointer.update((value) => value + 1)
+        bumpReloadPointers(indexes)
+    } finally {
+        request.endRender()
+    }
 }
 
 function bumpReloadPointers(indexes: Array<number | string>): void {
     if (indexes.length === 0) return
+    markDisplayRefreshTargetsPending(indexes)
     ReloadChatPointer.update((pointers) => {
         for (const index of indexes) pointers[index] = (pointers[index] ?? 0) + 1
         return pointers
