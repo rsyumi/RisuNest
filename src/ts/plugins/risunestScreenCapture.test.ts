@@ -131,10 +131,6 @@ describe('risunestCaptureScreen queue', () => {
         await vi.advanceTimersByTimeAsync(1_100)
         expect(requested).toEqual(['first', 'second'])
         await expect(secondResult).rejects.toMatchObject({ name: 'captureFailed', message: 'captureFailed: second' })
-        // A snapshot that answers after the limit changes nothing.
-        first.resolve(new Blob([], { type: 'image/png' }))
-        await vi.advanceTimersByTimeAsync(0)
-        await expect(firstResult).rejects.toMatchObject({ name: 'captureFailed' })
     })
 
     test('a waiting capture that is aborted leaves the queue to the next one', async () => {

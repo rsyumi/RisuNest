@@ -77,6 +77,8 @@ afterEach(async () => {
     ScriptDisplayRefreshPointer.set(0)
     ScriptDisplayRebuildPointer.set(0)
     state.selection = 'conversation-one'
+    // A background that is gone holds no reader of the screen.
+    expect(await waitForDisplayRendersIdle({ timeoutMs: 1_000 })).toBe(true)
 })
 
 test('keeps shared CSS through delayed admission, repeated reloads and stale parse completion', async () => {

@@ -91,6 +91,8 @@ describe('live row translation around a generation', () => {
         alertStore.set({ type: 'none', msg: '' })
         vi.unstubAllGlobals()
         document.body.replaceChildren()
+        // A body that is gone holds no reader of the screen.
+        expect(await waitForDisplayRendersIdle({ timeoutMs: 1_000 })).toBe(true)
     })
 
     function mountLiveRow(message: string, settings: Partial<ReturnType<typeof liveDatabase>> = {}) {
