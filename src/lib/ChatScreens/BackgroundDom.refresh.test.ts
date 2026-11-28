@@ -54,6 +54,8 @@ vi.mock('src/ts/process/files/inlayRenderSource', () => ({
 
 import BackgroundDom from './BackgroundDom.svelte'
 import { ReloadGUIPointer, ScriptDisplayRebuildPointer, ScriptDisplayRefreshPointer } from 'src/ts/stores.svelte'
+import { requestScriptDisplayRefresh } from 'src/ts/process/scriptDisplayRefresh'
+import { waitForDisplayRendersIdle } from 'src/ts/process/displayRenderActivity'
 
 function deferred<T>() {
     let resolve!: (value: T) => void
@@ -132,6 +134,34 @@ test('keeps shared CSS through delayed admission, repeated reloads and stale par
     state.notify?.(state.selection)
     await tick()
     expect(host.querySelector('style')).toBeNull()
+})
+
+test('holds a reader of the screen through delayed admission and parse of a refreshed background', async () => {
+    state.acquire.mockResolvedValue({ release: vi.fn() })
+    state.parse.mockResolvedValue('<div>before</div>')
+    const host = document.createElement('div')
+    document.body.append(host)
+    component = mount(BackgroundDom, { target: host })
+    await vi.waitFor(() => expect(host.textContent).toContain('before'))
+    expect(await waitForDisplayRendersIdle({ timeoutMs: 1_000 })).toBe(true)
+
+    const admission = deferred<{ release(): void }>()
+    const parse = deferred<string>()
+    state.acquire.mockReturnValueOnce(admission.promise)
+    state.parse.mockReturnValueOnce(parse.promise)
+    requestScriptDisplayRefresh({ data: true })
+    let idle: boolean | undefined
+    const waiting = waitForDisplayRendersIdle({ timeoutMs: 5_000 }).then((value) => { idle = value })
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(idle).toBeUndefined()
+    admission.resolve({ release: vi.fn() })
+    await vi.waitFor(() => expect(state.parse).toHaveBeenCalledTimes(2))
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(idle).toBeUndefined()
+    parse.resolve('<div>after</div>')
+    await waiting
+    expect(idle).toBe(true)
+    expect(host.textContent).toContain('after')
 })
 
 test('rebuilds identical markup on an explicit script reload and keeps it on a variable refresh', async () => {

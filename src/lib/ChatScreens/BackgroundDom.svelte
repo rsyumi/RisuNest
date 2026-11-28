@@ -21,6 +21,7 @@
                     refreshRevision={$ReloadGUIPointer + $ScriptDisplayRefreshPointer}
                     preservePendingContent
                     parseFirst
+                    trackDisplayRender
                 >
                     {#snippet children(signal, projection)}
                         <DeferredMarkdown
@@ -39,6 +40,7 @@
                             scriptContext={projection?.context}
                             rebuildRevision={$ScriptDisplayRebuildPointer}
                             preservePendingContent
+                            trackDisplayRender
                         />
                     {/snippet}
                 </LiveDisplayParserBoundary>
