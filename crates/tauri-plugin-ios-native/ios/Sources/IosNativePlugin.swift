@@ -22,6 +22,7 @@ private struct ExportArgs: Decodable { let sourcePath: String; let suggestedName
 private struct RewritableArgs: Decodable { let suggestedName: String }
 private struct RewriteArgs: Decodable { let text: String }
 private struct NotificationArgs: Decodable { let body: String }
+private struct ScreenCaptureArgs: Decodable { let region: ScreenCaptureRegion? }
 private struct WebAuthenticationArgs: Decodable {
     let authorizationUrl: String
     let callbackScheme: String
@@ -332,6 +333,19 @@ final class IosNativePlugin: Plugin, UIDocumentPickerDelegate, ASWebAuthenticati
         DispatchQueue.main.async {
             do { try self.appLock.ready(invoke) }
             catch { invoke.reject(error.localizedDescription) }
+        }
+    }
+
+    @objc func screenCaptureSnapshot(_ invoke: Invoke) {
+        DispatchQueue.main.async {
+            do {
+                let args = try invoke.parseArgs(ScreenCaptureArgs.self)
+                guard let webView = self.webView else { invoke.reject("capture-failed"); return }
+                ScreenCaptureSnapshot.take(webView, region: args.region) { png in
+                    if let png = png { invoke.resolve(["png": png.base64EncodedString()]) }
+                    else { invoke.reject("capture-failed") }
+                }
+            } catch { invoke.reject(error.localizedDescription) }
         }
     }
 
