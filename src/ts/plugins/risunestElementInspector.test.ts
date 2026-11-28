@@ -111,17 +111,19 @@ describe('risunestInspectElements', () => {
         expect(most).toMatchObject({ omitted: 10, truncated: false })
     })
 
-    it('drops whole elements from the end to stay within maxBytes', async () => {
+    it('drops whole elements from the end to stay within maxBytes counted as UTF-8', async () => {
         const { inspector } = setup()
-        fill(10, 'x'.repeat(180))
-        const answer = await inspector.inspectElements(document.documentElement, { select: '.item', maxBytes: 4096 }) as any
-        expect(bytes(answer)).toBeLessThanOrEqual(4096)
-        expect(answer.truncated).toBe(true)
-        expect(answer.elements.length).toBeGreaterThan(1)
-        expect(answer.elements.length).toBeLessThan(10)
-        expect(answer.elements.some((element: any) => element.partial)).toBe(false)
-        expect(answer.omitted).toBe(10 - answer.elements.length)
-        expect(answer.elements.map((element: any) => element.textLength)).toEqual(answer.elements.map(() => 182))
+        fill(10, '가'.repeat(250))
+        const root = document.documentElement
+        const whole = await inspector.inspectElements(root, { select: '.item', maxBytes: 65536 }) as any
+        expect(whole.elements.map((element: any) => [element.text, element.textLength]))
+            .toEqual(whole.elements.map(() => ['가'.repeat(200), 252]))
+        // Room for four elements and half of the fifth.
+        const maxBytes = bytes({ ...whole, elements: whole.elements.slice(0, 4), omitted: 6, truncated: true })
+            + Math.floor(bytes(whole.elements[4]) / 2)
+        const answer = await inspector.inspectElements(root, { select: '.item', maxBytes }) as any
+        expect(bytes(answer)).toBeLessThanOrEqual(maxBytes)
+        expect(answer).toEqual({ ...whole, elements: whole.elements.slice(0, 4), omitted: 6, truncated: true })
     })
 
     it('resolves refs it issued while the element stays inside the target and marks every other ref stale', async () => {

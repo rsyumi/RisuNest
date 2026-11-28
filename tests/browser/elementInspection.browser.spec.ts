@@ -37,7 +37,7 @@ const layoutFixture = `
     <div id="contents" style="display:contents"><span>inside</span></div>
 </div>`
 
-// The fixed set the spec names for `styles` without `properties`.
+// What `styles` reports when no `properties` are named.
 const fixedStyleProperties = [
     'position', 'top', 'right', 'bottom', 'left', 'width', 'height',
     'min-width', 'min-height', 'max-width', 'max-height', 'margin', 'padding', 'border-width', 'box-sizing',
@@ -198,7 +198,9 @@ const coveredFixture = `
 <style>body { margin: 0 } button { position: absolute; width: 120px; height: 40px }</style>
 <button id="covered" style="left:100px;top:100px">Send</button>
 <button id="other-covered" style="left:400px;top:100px">Other</button>
-<button id="open" style="left:700px;top:100px">Open</button>`
+<button id="open" style="left:700px;top:100px">Open</button>
+<button id="under-cover" style="left:700px;top:200px">Hidden</button>
+<div id="cover" class="x-risu-cover" style="position:absolute;left:690px;top:190px;width:160px;height:60px;z-index:5"></div>`
 
 async function placeFrames(page: Page) {
     await page.evaluate(() => {
@@ -216,6 +218,9 @@ test("the caller's own frame over a button is reported by hit testing and by a p
     expect(buttons.covered).toMatchObject({ hitTest: 'callerFrame', overlapsCallerFrame: true })
     expect(buttons['other-covered']).toMatchObject({ hitTest: 'pluginFrame', overlapsCallerFrame: false })
     expect(buttons.open).toMatchObject({ hitTest: 'self', overlapsCallerFrame: false })
+    const cover = buttons['under-cover'].hitTest
+    expect(cover).toEqual({ ref: expect.any(String), tag: 'div', classes: ['x-risu-cover'] })
+    expect((await inspect(page, null, { refs: [cover.ref] })).elements[0]).toMatchObject({ ref: cover.ref, id: 'cover' })
 
     const atCovered = await inspect(page, null, { point: { x: 160, y: 120 } })
     expect(atCovered.elements[0]).toMatchObject({ tag: 'iframe', frame: 'caller' })

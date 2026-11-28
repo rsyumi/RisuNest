@@ -357,7 +357,7 @@ class InspectionPass {
         const transformed = style.transform !== 'none' || [style.translate, style.rotate, style.scale].some(value => value && value !== 'none')
         const filtered = style.filter !== 'none'
         const backdrop = (style.backdropFilter || style.getPropertyValue('-webkit-backdrop-filter') || 'none') !== 'none'
-        const contain = /\b(layout|paint|strict|content)\b/.test(style.contain || '') || /size/.test(style.containerType || '')
+        const contain = /\b(layout|paint|strict|content)\b/.test(style.contain || '')
         const willChange = style.willChange || 'auto'
         const stacking: string[] = []
         if (element === document.documentElement) stacking.push('root')
