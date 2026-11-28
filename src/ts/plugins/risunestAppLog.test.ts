@@ -1,0 +1,187 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { PlatformShape } from '../platform.testSupport'
+
+const mocks = vi.hoisted(() => ({
+    invoke: vi.fn(),
+    platform: { runtime: 'web', os: 'windows' } as PlatformShape,
+}))
+vi.mock('@tauri-apps/api/core', () => ({ invoke: mocks.invoke }))
+vi.mock('../platform', async () => (await import('../platform.testSupport')).platformModule(() => mocks.platform))
+
+import { consoleLog, type ConsoleLogEntry } from '../consoleLog'
+import type { NativeLogEntry } from '../nativeLog'
+import { createRisunestAppLogReader, type AppLogEntry } from './risunestAppLog'
+
+function reader(options: {
+    native?: NativeLogEntry[]
+    console?: ConsoleLogEntry[]
+    granted?: boolean
+    lifetime?: AbortController
+} = {}) {
+    const askedFor: string[] = []
+    const log = createRisunestAppLogReader({
+        pluginName: 'log-reader',
+        iframe: document.createElement('iframe'),
+        resolveElement: () => null,
+        hasMainDomPermission: async () => true,
+        hasScreenCapturePermission: async () => true,
+        hasFetchLogsPermission: async () => {
+            askedFor.push('fetchLogs')
+            return options.granted ?? true
+        },
+        lifetimeSignal: (options.lifetime ?? new AbortController()).signal,
+        ...(options.native ? { readNativeLog: async () => options.native! } : {}),
+        ...(options.console ? { consoleEntries: () => options.console! } : {}),
+    })
+    return { read: log.readAppLog, askedFor }
+}
+
+const native = (tsMs: number, level: string, target: string, message = `${target} ${tsMs}`): NativeLogEntry =>
+    ({ tsMs, level, target, message })
+const consoleEntry = (tsMs: number, level: ConsoleLogEntry['level'], source: string, message = `${source} ${tsMs}`): ConsoleLogEntry =>
+    ({ tsMs, level, source, message })
+const stamps = (entries: AppLogEntry[]) => entries.map((entry) => entry.tsMs)
+const answerBytes = (answer: unknown) => new TextEncoder().encode(JSON.stringify(answer)).length
+
+describe('risunestReadAppLog', () => {
+    beforeEach(() => {
+        mocks.platform = { runtime: 'web', os: 'windows' }
+        mocks.invoke.mockReset()
+        consoleLog.clear()
+    })
+    afterEach(() => consoleLog.clear())
+
+    it('merges the error log and the console log in time order with their sources', async () => {
+        const { read } = reader({
+            native: [native(10, 'warn', 'persistent_store'), native(30, 'panic', 'panic')],
+            console: [consoleEntry(20, 'log', 'App'), consoleEntry(30, 'error', 'Synthetic Plugin'), consoleEntry(40, 'debug', 'App')],
+        })
+        await expect(read()).resolves.toEqual({
+            entries: [
+                { tsMs: 10, log: 'error', level: 'warn', source: 'persistent_store', message: 'persistent_store 10' },
+                { tsMs: 20, log: 'console', level: 'log', source: 'App', message: 'App 20' },
+                { tsMs: 30, log: 'error', level: 'panic', source: 'panic', message: 'panic 30' },
+                { tsMs: 30, log: 'console', level: 'error', source: 'Synthetic Plugin', message: 'Synthetic Plugin 30' },
+                { tsMs: 40, log: 'console', level: 'debug', source: 'App', message: 'App 40' },
+            ],
+            truncated: false,
+        })
+    })
+
+    it('filters by level, counting a panic as an error, and by source', async () => {
+        const { read } = reader({
+            native: [native(1, 'info', 'startup'), native(2, 'panic', 'panic'), native(3, 'error', 'sync')],
+            console: [consoleEntry(4, 'error', 'App'), consoleEntry(5, 'warn', 'Synthetic Plugin'), consoleEntry(6, 'error', 'Synthetic Plugin')],
+        })
+        expect(stamps((await read({ levels: ['error'] }))!.entries)).toEqual([2, 3, 4, 6])
+        expect(stamps((await read({ levels: ['info', 'warn'] }))!.entries)).toEqual([1, 5])
+        expect(stamps((await read({ sources: ['Synthetic Plugin', 'sync'] }))!.entries)).toEqual([3, 5, 6])
+        expect(stamps((await read({ levels: ['error'], sources: ['Synthetic Plugin'] }))!.entries)).toEqual([6])
+    })
+
+    it('returns the newest entries that fit without after, and marks the older ones left out', async () => {
+        const console = Array.from({ length: 8 }, (_, index) => consoleEntry(index + 1, 'log', 'App'))
+        const { read } = reader({ native: [], console })
+        await expect(read({ limit: 3 })).resolves.toMatchObject({ truncated: true })
+        expect(stamps((await read({ limit: 3 }))!.entries)).toEqual([6, 7, 8])
+        expect(stamps((await read({ limit: 8 }))!.entries)).toEqual([1, 2, 3, 4, 5, 6, 7, 8])
+        expect((await read({ limit: 8 }))!.truncated).toBe(false)
+    })
+
+    it('pages forward with after without losing entries that share a millisecond', async () => {
+        const console = [
+            consoleEntry(1, 'log', 'App'), consoleEntry(2, 'log', 'App'),
+            consoleEntry(3, 'log', 'App', 'first at 3'), consoleEntry(3, 'log', 'App', 'second at 3'),
+            consoleEntry(4, 'log', 'App'),
+        ]
+        const { read } = reader({ native: [native(3, 'error', 'sync', 'native at 3')], console })
+        const first = (await read({ after: 0, limit: 3 }))!
+        // The millisecond 3 holds three entries, which do not fit after 1 and 2.
+        expect(first).toMatchObject({ truncated: true })
+        expect(stamps(first.entries)).toEqual([1, 2])
+        const second = (await read({ after: 2, limit: 3 }))!
+        expect(second.entries.map((entry) => entry.message)).toEqual(['native at 3', 'first at 3', 'second at 3'])
+        expect(second.truncated).toBe(true)
+        const third = (await read({ after: 3, limit: 3 }))!
+        expect(third).toEqual({ entries: [expect.objectContaining({ tsMs: 4 })], truncated: false })
+    })
+
+    it('splits a millisecond only when it alone holds more entries than fit', async () => {
+        const console = Array.from({ length: 5 }, (_, index) => consoleEntry(7, 'log', 'App', `burst ${index}`))
+        const { read } = reader({ native: [], console })
+        const answer = (await read({ after: 0, limit: 2 }))!
+        expect(answer.entries.map((entry) => entry.message)).toEqual(['burst 0', 'burst 1'])
+        expect(answer.truncated).toBe(true)
+    })
+
+    it('keeps the answer within maxBytes', async () => {
+        const console = Array.from({ length: 40 }, (_, index) => consoleEntry(index, 'log', 'App', 'é'.repeat(300)))
+        const { read } = reader({ native: [], console })
+        const answer = (await read({ maxBytes: 4096 }))!
+        expect(answerBytes(answer)).toBeLessThanOrEqual(4096)
+        expect(answer.truncated).toBe(true)
+        expect(answer.entries.length).toBeGreaterThan(0)
+        expect(stamps(answer.entries).at(-1)).toBe(39)
+        // The next entry would not have fit.
+        const older = console[39 - answer.entries.length]
+        const oneMore = { ...answer, entries: [{ tsMs: older.tsMs, log: 'console', level: older.level, source: older.source, message: older.message }, ...answer.entries] }
+        expect(answerBytes(oneMore)).toBeGreaterThan(4096)
+    })
+
+    it('answers null when fetchLogs is refused and asks for nothing at limit 0', async () => {
+        const refused = reader({ native: [native(1, 'error', 'sync')], console: [], granted: false })
+        await expect(refused.read()).resolves.toBeNull()
+        const probe = reader({ native: [native(1, 'error', 'sync')], console: [], granted: false })
+        await expect(probe.read({ limit: 0 })).resolves.toEqual({ entries: [], truncated: false })
+        expect(probe.askedFor).toEqual([])
+    })
+
+    it('reads the live console log, which clearing empties, and no error log on the web build', async () => {
+        consoleLog.append('warn', 'App', 'from the app', 5)
+        consoleLog.append('log', 'Synthetic Plugin', 'from a plugin', 6)
+        const { read } = reader()
+        await expect(read()).resolves.toEqual({
+            entries: [
+                { tsMs: 5, log: 'console', level: 'warn', source: 'App', message: 'from the app' },
+                { tsMs: 6, log: 'console', level: 'log', source: 'Synthetic Plugin', message: 'from a plugin' },
+            ],
+            truncated: false,
+        })
+        expect(mocks.invoke).not.toHaveBeenCalled()
+        consoleLog.clear()
+        await expect(read()).resolves.toEqual({ entries: [], truncated: false })
+    })
+
+    it('reads the whole native error log ring on native targets', async () => {
+        mocks.platform = { runtime: 'tauri', os: 'windows' }
+        mocks.invoke.mockImplementation(async (command: string, args: { limit: number }) =>
+            command === 'native_log_tail' && args.limit >= 1000 ? [native(1, 'error', 'sync')] : [])
+        const { read } = reader({ console: [] })
+        await expect(read()).resolves.toEqual({
+            entries: [{ tsMs: 1, log: 'error', level: 'error', source: 'sync', message: 'sync 1' }],
+            truncated: false,
+        })
+    })
+
+    it('rejects malformed options before asking', async () => {
+        const { read, askedFor } = reader({ native: [], console: [] })
+        for (const options of [
+            [], 'all', { after: Number.NaN }, { levels: [] }, { levels: ['trace'] }, { sources: [1] },
+            { limit: -1 }, { limit: 1.5 }, { limit: 1001 }, { maxBytes: 10 }, { maxBytes: 70_000 }, { signal: {} },
+        ]) {
+            await expect(read(options), JSON.stringify(options)).rejects.toThrow(TypeError)
+        }
+        expect(askedFor).toEqual([])
+    })
+
+    it('rejects once the call or the plugin is aborted', async () => {
+        const controller = new AbortController()
+        controller.abort()
+        await expect(reader({ native: [], console: [] }).read({ signal: controller.signal }))
+            .rejects.toMatchObject({ name: 'AbortError' })
+        const lifetime = new AbortController()
+        const unloading = reader({ native: [], console: [], lifetime })
+        lifetime.abort()
+        await expect(unloading.read()).rejects.toMatchObject({ name: 'AbortError' })
+    })
+})
