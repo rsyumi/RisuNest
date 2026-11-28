@@ -161,8 +161,9 @@ async function mountScene() {
   overlay.style.cssText = `position:fixed;left:0;top:0;width:${width}px;height:${height}px;margin:0;padding:0;`
     + `border:0;overflow:hidden;z-index:2147483000;background:${css("background")}`;
   const place = <T extends HTMLElement>(element: T, left: number, top: number, boxWidth: number, boxHeight: number) => {
+    // The style-change check allows two frames, so no product rule may animate a box.
     element.style.cssText = `position:absolute;display:block;margin:0;padding:0;border:0;left:${left}px;top:${top}px;`
-      + `width:${boxWidth}px;height:${boxHeight}px`;
+      + `width:${boxWidth}px;height:${boxHeight}px;max-width:none;max-height:none;transition:none;animation:none`;
     overlay.append(element);
     return element;
   };
@@ -326,7 +327,6 @@ export async function runScreenCaptureProbe(expectedPlatform: Platform) {
       }
 
       host = await hostPath(scene.targets, record);
-      video = await videoDiagnostic(scene.overlay, capture);
     }
 
     for (const [name, region] of [
@@ -340,6 +340,8 @@ export async function runScreenCaptureProbe(expectedPlatform: Platform) {
         record(name, describe(error) === "capture-invalid-region", { error: describe(error) });
       }
     }
+    // Last, since it is the only step that plays media.
+    if (full) video = await videoDiagnostic(scene.overlay, capture);
   } finally {
     scene.remove();
   }
@@ -441,7 +443,7 @@ async function videoDiagnostic(overlay: HTMLElement, capture: (name: string, reg
   element.muted = true;
   element.playsInline = true;
   element.setAttribute("playsinline", "");
-  element.style.cssText = `position:absolute;margin:0;padding:0;border:0;left:${Math.round(innerWidth * 0.4)}px;`
+  element.style.cssText = `position:absolute;display:block;max-width:none;margin:0;padding:0;border:0;left:${Math.round(innerWidth * 0.4)}px;`
     + `top:${Math.round(innerHeight * 0.72)}px;width:${Math.round(innerWidth * 0.2)}px;height:${Math.round(innerHeight * 0.12)}px;`
     + "object-fit:fill;background:black";
   element.srcObject = stream;
