@@ -11,12 +11,16 @@ export function createScriptDisplayRefreshBatch() {
     let data = false
     const keys = new Set<string>()
     const indexes = new Map<string, number | string>()
+    // Counts from the first held request until the flush has queued the refresh.
+    let endRender: (() => void) | null = null
+    const hold = () => { endRender ??= beginDisplayRender() }
     return {
         run<T>(callback: () => T): T {
             const previous = deferRequest
             const previousRow = deferRow
-            deferRow = index => { indexes.set(String(index), index) }
+            deferRow = index => { hold(); indexes.set(String(index), index) }
             deferRequest = request => {
+                hold()
                 if ('all' in request) all = true
                 else if ('data' in request) data = true
                 else for (const key of request.keys) keys.add(key)
@@ -25,15 +29,21 @@ export function createScriptDisplayRefreshBatch() {
             finally { deferRequest = previous; deferRow = previousRow }
         },
         flush(): void {
-            if (all) requestScriptDisplayRefresh({ all: true })
-            else if (data) requestScriptDisplayRefresh({ data: true })
-            else if (keys.size) requestScriptDisplayRefresh({ keys: [...keys] })
-            for (const index of indexes.values()) markDisplayRowsForRebuild(index)
-            bumpReloadPointers([...indexes.values()])
-            all = false
-            data = false
-            keys.clear()
-            indexes.clear()
+            const end = endRender
+            endRender = null
+            try {
+                if (all) requestScriptDisplayRefresh({ all: true })
+                else if (data) requestScriptDisplayRefresh({ data: true })
+                else if (keys.size) requestScriptDisplayRefresh({ keys: [...keys] })
+                for (const index of indexes.values()) markDisplayRowsForRebuild(index)
+                bumpReloadPointers([...indexes.values()])
+            } finally {
+                all = false
+                data = false
+                keys.clear()
+                indexes.clear()
+                end?.()
+            }
         },
     }
 }
