@@ -87,13 +87,16 @@ describe('plugin API declarations', () => {
         expect([...writes].filter((name) => !names.includes(name))).toEqual([])
         expect(names.filter((name) => !writes.has(name)).sort()).toEqual([
             'risunestCallHostTool',
+            'risunestCaptureScreen',
             'risunestCheckLuaSyntax',
+            'risunestInspectElements',
             'risunestListHostTools',
             'risunestListLoadouts',
             'risunestListPresets',
             'risunestListSettingKeys',
             'risunestOnChatView',
             'risunestOnGenerationEnd',
+            'risunestReadAppLog',
             'risunestReadConversationContext',
             'risunestReadGlobalVariables',
             'risunestReadPreset',
@@ -106,11 +109,13 @@ describe('plugin API declarations', () => {
     it('exposes the private RisuNest methods to the guest', () => {
         expect(Object.keys(host).filter((name) => name.startsWith('risunest')).sort()).toEqual([
             'risunestCallHostTool',
+            'risunestCaptureScreen',
             'risunestCheckLuaSyntax',
             'risunestCreateCharacter',
             'risunestCreatePreset',
             'risunestDeleteLoadout',
             'risunestDeletePreset',
+            'risunestInspectElements',
             'risunestListHostTools',
             'risunestListLoadouts',
             'risunestListPresets',
@@ -118,6 +123,7 @@ describe('plugin API declarations', () => {
             'risunestOnChatView',
             'risunestOnGenerationEnd',
             'risunestPatchConversation',
+            'risunestReadAppLog',
             'risunestReadConversationContext',
             'risunestReadGlobalVariables',
             'risunestReadPreset',

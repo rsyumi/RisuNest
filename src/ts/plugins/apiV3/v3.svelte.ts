@@ -175,6 +175,11 @@ class SafeElement {
         this.#eventTarget = target;
     }
 
+    /** The live element behind a SafeElement or SafeDocument, for host-side readers. */
+    static unwrap(value: unknown): HTMLElement | null {
+        return value instanceof SafeElement ? value.#element : null;
+    }
+
     public appendChild(child: SafeElement) {
         this.#element.appendChild(child.#element);
     }
@@ -669,11 +674,11 @@ const unloadV3Plugin = async (pluginName: string) => {
     }
 }
 
-type PluginPermission = 'fetchLogs' | 'db' | 'dbWrite' | 'mainDom' | 'replacer' | 'provider' | 'sendChat' | 'inlay' | 'hostTools'
+type PluginPermission = 'fetchLogs' | 'db' | 'dbWrite' | 'mainDom' | 'replacer' | 'provider' | 'sendChat' | 'inlay' | 'hostTools' | 'screenCapture'
 
 const permissionWrites = new Mutex()
 let permissionEpoch = 0
-const periodicPermissions = new Set<PluginPermission>(['db', 'dbWrite', 'replacer', 'provider', 'inlay', 'hostTools'])
+const periodicPermissions = new Set<PluginPermission>(['db', 'dbWrite', 'replacer', 'provider', 'inlay', 'hostTools', 'screenCapture'])
 const permissionReconfirmInterval = 7 * 24 * 60 * 60 * 1000
 interface PluginPermissionContext {
     name: string
@@ -730,6 +735,7 @@ const getPluginPermission = async (context: PluginPermissionContext, permissionD
         : permissionDesc === 'sendChat' ? language.sendChatConsent.replace("{}", pluginName)
         : permissionDesc === 'inlay' ? language.inlayPermissionConsent.replace("{}", pluginName)
         : permissionDesc === 'hostTools' ? language.hostToolPermissionConsent.replace("{}", pluginName)
+        : permissionDesc === 'screenCapture' ? language.screenCaptureConsent.replace("{}", pluginName)
         : null
     if (!alertTitle || context.signal.aborted || epoch !== permissionEpoch) return false
     const granted = await alertConfirm(alertTitle)
@@ -828,6 +834,10 @@ const makeRisuaiAPIV3 = (
         hasDatabaseWritePermission,
         lifetimeSignal: pluginLifetime.signal,
         iframe,
+        resolveElement: (value) => SafeElement.unwrap(value),
+        hasMainDomPermission: () => getPluginPermission(permissionContext, 'mainDom'),
+        hasScreenCapturePermission: () => getPluginPermission(permissionContext, 'screenCapture', 'periodically'),
+        hasFetchLogsPermission: () => getPluginPermission(permissionContext, 'fetchLogs'),
     })
     const fullObjectContext = (): PluginFullObjectCallContext => ({
         pluginName: plugin.name,
