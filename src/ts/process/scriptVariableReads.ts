@@ -19,7 +19,7 @@ export class DisplayReadRecord implements ChatVariableReadRecorder {
     }
 }
 
-export type ScriptDisplayRefreshRequest = { keys: readonly string[] } | { all: true }
+export type ScriptDisplayRefreshRequest = { keys: readonly string[] } | { all: true } | { data: true }
 
 const scopes: ChatVariableReadRecorder[] = []
 const ambientRecorders = new Set<ChatVariableReadRecorder>()
@@ -104,6 +104,11 @@ export function registerDisplayRow(index: () => number): DisplayRowReads {
             rows.delete(row)
         },
     }
+}
+
+/** The message indexes of every mounted row. */
+export function mountedDisplayRows(): number[] {
+    return [...new Set([...rows].map((row) => row.index()))]
 }
 
 /** The message indexes of mounted rows that read one of `keys`. A row with no record yet is included. */

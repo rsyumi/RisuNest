@@ -64,8 +64,17 @@ export function captureChatBindingTarget() {
     }
 }
 
+/** Re-renders the mounted messages, which can show the bindings, when they show this conversation. */
+function refreshSelectedConversationRows(characterId: string, conversationId: string | undefined, conversation: Chat): void {
+    const selected = DBState.db.characters[get(selectedCharID)]
+    const current = selected?.chats[selected.chatPage]
+    if (!current || selected.chaId !== characterId) return
+    if (conversationId ? current.id === conversationId : current === conversation) requestScriptDisplayRefresh({ data: true })
+}
+
 /**
- * Persists persona or toggle bindings of a conversation. A complete selected conversation goes
+ * Persists persona or toggle bindings of a conversation and re-renders the mounted messages when
+ * the conversation is selected once the bindings apply. A complete selected conversation goes
  * through its session; anything else (a summary stub or the windowed selected shell) is committed
  * as metadata by the save coordinator, which also advances the baseline so the in-memory record
  * stays clean without reading message bodies. With `expected`, the patch is dropped unless the
@@ -86,10 +95,12 @@ export async function updateChatBinding(
             expectedMetadata,
             metadata: { ...expectedMetadata, ...patch },
         })
+        refreshSelectedConversationRows(owner.chaId, conversation.id, conversation)
         return
     }
     if (!owner || !conversation.id) {
         applyConversationBindingPatch(conversation, patch)
+        if (owner) refreshSelectedConversationRows(owner.chaId, undefined, conversation)
         return
     }
     const characterId = owner.chaId
@@ -103,6 +114,7 @@ export async function updateChatBinding(
                 .find((character) => character.chaId === characterId)
                 ?.chats.find((chat) => chat.id === conversationId)
             if (current) applyConversationBindingPatch(current, committedPatch)
+            refreshSelectedConversationRows(characterId, conversationId, conversation)
         },
         expected,
     )

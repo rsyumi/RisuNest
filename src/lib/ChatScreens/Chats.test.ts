@@ -126,7 +126,7 @@ vi.mock('./Chat.svelte', async () => ({ default: (await import('./ChatMountProbe
 vi.mock('./CreatorQuote.svelte', async () => ({ default: (await import('./ChatMountProbe.test.svelte')).default }))
 vi.mock('../UI/GUI/TextAreaInput.svelte', async () => ({ default: (await import('../UI/GUI/TextInput.svelte')).default }))
 
-import { DBState, ReloadGUIPointer } from 'src/ts/stores.svelte'
+import { DBState, ReloadChatPointer, ReloadGUIPointer } from 'src/ts/stores.svelte'
 import { setRuntimePerformanceProfile } from 'src/ts/runtimePerformanceProfile'
 import ChatsHarness from './ChatsHarness.test.svelte'
 import ChatsRegexHarness from './ChatsRegexHarness.test.svelte'
@@ -3469,7 +3469,7 @@ describe('Chats imperative mount lifecycle', () => {
         expect(chatMountProbe.unmounts).toHaveLength(unmounts)
     })
 
-    test('rechecks greeting admission when in-place parser scripts or global modules reload', async () => {
+    test('rechecks greeting admission when in-place parser scripts, global modules or the greeting display reload', async () => {
         const messages = [makeMessage(0)]
         const currentCharacter = makeCharacter(messages)
         currentCharacter.customscript = [
@@ -3481,6 +3481,7 @@ describe('Chats imperative mount lifecycle', () => {
             props: {
                 initialMessages: messages,
                 initialCharacter: currentCharacter,
+                initialViewportSource: makePersistentViewportSource(messages),
                 acquireConversationStartParserLease: acquireGreeting,
             },
         })
@@ -3489,6 +3490,18 @@ describe('Chats imperative mount lifecycle', () => {
         await vi.waitFor(() => expect(acquireGreeting).toHaveBeenCalledTimes(2))
         ReloadGUIPointer.update((revision) => revision + 1)
         await vi.waitFor(() => expect(acquireGreeting).toHaveBeenCalledTimes(3))
+        // A display refresh of another row leaves the greeting parser, and one of the greeting prepares it again.
+        const row = probeElements(target)[0]
+        const rowRefreshes = Number(row.dataset.refreshCount)
+        ReloadChatPointer.update((pointers: Record<number, number>) => ({ ...pointers, 0: (pointers[0] ?? 0) + 1 }))
+        await vi.waitFor(() => expect(Number(row.dataset.refreshCount)).toBeGreaterThan(rowRefreshes))
+        expect(acquireGreeting).toHaveBeenCalledTimes(3)
+        const greeting = conversationStartProbe(target)
+        const unmounts = chatMountProbe.unmounts.length
+        ReloadChatPointer.update((pointers: Record<number, number>) => ({ ...pointers, [-1]: (pointers[-1] ?? 0) + 1 }))
+        await vi.waitFor(() => expect(acquireGreeting).toHaveBeenCalledTimes(4))
+        expect(conversationStartProbe(target)).toBe(greeting)
+        expect(chatMountProbe.unmounts).toHaveLength(unmounts)
     })
 
     test('starts a different conversation at the latest message instead of retaining reverse-flex scroll offset', async () => {

@@ -222,9 +222,16 @@ test('coalesces Worker transport tasks until a script boundary without capturing
     expect(get(ReloadChatPointer)).toEqual(after)
     batch.flush()
     expect(get(ReloadChatPointer)[1]).toBe((after[1] ?? 0) + 1)
+    const rebuilt = { ...get(ReloadChatPointer) }
+    batch.run(() => requestScriptDisplayRefresh({ data: true }))
+    await Promise.resolve()
+    expect(get(ReloadChatPointer)).toEqual(rebuilt)
+    batch.flush()
+    await Promise.resolve()
+    for (const index of [0, 1, 2]) expect(get(ReloadChatPointer)[index]).toBe((rebuilt[index] ?? 0) + 1)
 })
 
-test('rebuilds the rows an explicit reload reaches, and not the rows a variable change refreshes', async () => {
+test('rebuilds the rows an explicit reload reaches, and not the rows a variable or data change refreshes', async () => {
     const { char, chat } = installConversation([statusPanel])
     const rendered = []
     for (const index of [0, 1, 2]) rendered.push(await renderRow(char, chat, index))
@@ -233,6 +240,13 @@ test('rebuilds the rows an explicit reload reaches, and not the rows a variable 
     const background = get(ScriptDisplayRebuildPointer)
 
     expect(await refreshedRows({ keys: ['hp'] })).toEqual([2])
+    expect(revisions()).toEqual(initial)
+    expect(get(ScriptDisplayRebuildPointer)).toBe(background)
+
+    // A stored settings, preset or character change re-renders every row and the background in place.
+    const scripts = get(ScriptDisplayRefreshPointer)
+    expect(await refreshedRows({ data: true })).toEqual([0, 1, 2])
+    expect(get(ScriptDisplayRefreshPointer)).not.toBe(scripts)
     expect(revisions()).toEqual(initial)
     expect(get(ScriptDisplayRebuildPointer)).toBe(background)
 

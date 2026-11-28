@@ -10,6 +10,7 @@ import { restoreStreamingConversationState } from './streamingConversationRegist
 import { fillLorebookText } from './lorebookText'
 import { derived, get, readonly, writable } from 'svelte/store'
 import { doingChat } from '../process/generationState'
+import { requestScriptDisplayRefresh } from '../process/scriptDisplayRefresh'
 import { ReloadGUIPointer, selectedCharID, selIdState } from '../stores.svelte'
 import type { ActiveConversationSession } from './activeConversationSession'
 import type {
@@ -149,6 +150,9 @@ export function createProductionStateAdapter(options: {
         afterRemotePluginChange() {
             void import('../plugins/plugins.svelte').then(({ requestPluginReloadAfterSync }) => requestPluginReloadAfterSync())
                 .catch((error) => productionConfiguration.onBackgroundError?.(error))
+        },
+        afterDisplayedDataChange() {
+            requestScriptDisplayRefresh({ data: true })
         },
         captureCharacterIndex: () => characterIndex,
         captureCharacters() {

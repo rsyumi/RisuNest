@@ -405,7 +405,8 @@ describe('LWW renderer save path', () => {
 
     it('reports received root fields whose working-set value changed', async () => {
         const afterRemoteRootChange = vi.fn()
-        const {database,store,runtime} = await runtimeHarness(undefined, {afterRemoteRootChange})
+        const afterDisplayedDataChange = vi.fn()
+        const {database,store,runtime} = await runtimeHarness(undefined, {afterRemoteRootChange, afterDisplayedDataChange})
         const receive = async (key: string, value: unknown, duringReceive?: () => void) => {
             store.lwwStageReceive = async()=>{ duringReceive?.() }
             store.lwwApplyReceive = async()=>{
@@ -421,6 +422,8 @@ describe('LWW renderer save path', () => {
         await receive('colorSchemeName', colorSchemeName)
         expect(database.colorSchemeName).toBe(colorSchemeName)
         expect(afterRemoteRootChange).toHaveBeenCalledExactlyOnceWith(new Set(['colorSchemeName']))
+        // Rendered messages can show received settings.
+        expect(afterDisplayedDataChange).toHaveBeenCalled()
 
         afterRemoteRootChange.mockClear()
         await receive('colorSchemeName', colorSchemeName)

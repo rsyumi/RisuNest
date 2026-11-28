@@ -91,6 +91,7 @@ import {
     reconcileConversationSummaries,
 } from './conversationResidency'
 import { createMetadataOnlySelectedConversation, isMetadataOnlySelectedConversation } from './selectedConversationLifecycle'
+import { unitKeysChangeDisplayedData } from './displayedDataChanges'
 
 type CompleteCharacter = character
 type RootDatabase = PersistentRoot
@@ -281,6 +282,8 @@ export interface PersistentDataRuntimeStateAdapter {
     afterRemoteRootChange?(fields: ReadonlySet<string>): void
     /** A received plugin record changed which plugins run or how they are loaded. */
     afterRemotePluginChange?(): void
+    /** The working set now holds stored values that rendered messages of the selected conversation can show. */
+    afterDisplayedDataChange?(): void
     canonicalCapture?: PersistenceCanonicalCapture
     captureRoot(): RootDatabase
     capturePluginStorage?(): Database['pluginCustomStorage'] | null
@@ -640,6 +643,18 @@ export function createPersistentDataRuntime(
             coordinator.markCommittedWorkingSetRefreshRequired(coordinator.revision, error)
         }
     }
+    // Rendered messages read settings, presets, character and conversation fields when they are
+    // displayed, so a stored change of them re-renders the mounted rows. Call after the working set holds it.
+    const notifyDisplayedDataChange = (keys: Iterable<string>): void => {
+        const target = workingSet?.captureSelectedConversationTarget()
+        const selected = target ?? {
+            characterId: dependencies.state.getSelectedCharacterId() ?? null,
+            conversationId: dependencies.state.getSelectedConversationId?.() ?? null,
+        }
+        if (!unitKeysChangeDisplayedData(keys, selected)) return
+        try { dependencies.state.afterDisplayedDataChange?.() }
+        catch (error) { dependencies.onBackgroundError?.(error) }
+    }
     const coordinator = new SaveCoordinator({
         getCompleteGenerationOwner: () => {
             const session = workingSet.activeConversationSession
@@ -649,6 +664,7 @@ export function createPersistentDataRuntime(
         onRoutineUnitsCommitted: dependencies.state.captureWorkingSetDatabase ? async (revision, affectedKeys) => {
             await projectAppliedUnits({revision, affectedKeys: [...affectedKeys], heldKeys: [], deferredKeys: []}, undefined, true)
         } : undefined,
+        onLiveUnitsCommitted: notifyDisplayedDataChange,
         canonicalCapture: dependencies.state.canonicalCapture,
         store: dependencies.store,
         captureCharacters: dependencies.state.captureCharacters,
@@ -923,6 +939,7 @@ export function createPersistentDataRuntime(
         if (changedFields.size === 0) return
         try { dependencies.state.afterRemoteRootChange?.(changedFields) }
         catch (error) { dependencies.onBackgroundError?.(error) }
+        notifyDisplayedDataChange([...changedFields].map((field) => JSON.stringify(['root', field])))
     }
     const requireCommittedRefresh = (
         revision: DataRevision,
@@ -1272,6 +1289,7 @@ export function createPersistentDataRuntime(
             catch (error) { dependencies.onBackgroundError?.(error) }
         }
         if (!projectionObserver) refreshSelectedSession()
+        notifyDisplayedDataChange(result.affectedKeys)
         for (const key of result.affectedKeys) {
             const [kind, owner, name] = JSON.parse(key)
             if (kind === 'plugin') dependencies.state.onPluginStorageChanged?.(owner, name)

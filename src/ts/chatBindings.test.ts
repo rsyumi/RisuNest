@@ -63,6 +63,7 @@ import { DisplayReadRecord, registerDisplayRow } from './process/scriptVariableR
 import { ReloadChatPointer } from './stores.svelte'
 import { language } from 'src/lang'
 beforeEach(() => {
+    ReloadChatPointer.set({})
     doingChat.set(false)
     activeRerollConversations.set([])
     state.toast.mockClear()
@@ -138,7 +139,14 @@ it('rewrites a stale author note copy of the selected chat outside generation on
 it('commits persona and toggle metadata through the coordinator without reading message bodies or changing the global persona', async () => {
     const target = captureChatBindingTarget()!
     expect(() => target.conversation.message).toThrow('metadata-only')
-    await bindPersona(target.conversation, 1)
+    const row = registerDisplayRow(() => 0)
+    try {
+        await bindPersona(target.conversation, 1)
+        // Rendered messages can show the bound persona.
+        await vi.waitFor(() => expect(get(ReloadChatPointer)).toEqual({ 0: 1 }))
+    } finally {
+        row.dispose()
+    }
     await updateChatBinding(target.conversation, { savedToggleValues: {} })
     expect(target.conversation.bindedPersona).toBe('bound')
     expect(target.conversation.savedToggleValues).toEqual({})
@@ -152,6 +160,53 @@ it('commits persona and toggle metadata through the coordinator without reading 
     expect(target.conversation.bindedPersona).toBe('')
     await updateChatBinding(target.conversation, { savedToggleValues: undefined })
     expect('savedToggleValues' in target.conversation).toBe(false)
+})
+it('binds a persona to the conversation an active session owns and renders its messages again', async () => {
+    const owner = state.db.characters[0]
+    const conversation = { ...cloneConversationMetadata(owner.chats[0]), message: [] } as Chat
+    owner.chats[0] = conversation
+    state.session = new ActiveConversationSession({
+        characterId: owner.chaId, conversationId: conversation.id!, conversation, storeRevision: 1,
+    })
+    const row = registerDisplayRow(() => 0)
+    try {
+        await bindPersona(conversation, 1)
+        await vi.waitFor(() => expect(get(ReloadChatPointer)).toEqual({ 0: 1 }))
+    } finally {
+        row.dispose()
+    }
+    expect(conversation.bindedPersona).toBe('bound')
+    expect(state.bindings).toEqual([])
+})
+it('renders the messages again only for a binding of the conversation selected when the binding applies', async () => {
+    const owner = state.db.characters[0]
+    owner.chats.push(createMetadataOnlySelectedConversation({ id: 'other', name: 'Other', note: '', localLore: [] }))
+    const [selected, other] = owner.chats
+    const hold = () => {
+        let finish!: () => void
+        state.bindingGate = new Promise<void>((resolve) => { finish = resolve })
+        return finish
+    }
+    const row = registerDisplayRow(() => 0)
+    try {
+        await bindPersona(other, 1)
+        expect(get(ReloadChatPointer)).toEqual({})
+        let finish = hold()
+        const leaving = bindPersona(selected, 1)
+        owner.chatPage = 1
+        finish()
+        await leaving
+        expect(get(ReloadChatPointer)).toEqual({})
+        finish = hold()
+        const entering = updateChatBinding(selected, { savedToggleValues: {} })
+        owner.chatPage = 0
+        finish()
+        await entering
+        await vi.waitFor(() => expect(get(ReloadChatPointer)).toEqual({ 0: 1 }))
+    } finally {
+        row.dispose()
+    }
+    expect(state.bindings.map((binding) => binding.conversationId)).toEqual(['other', 'chat', 'chat'])
 })
 it('publishes the committed binding patch instead of the caller value changed during saving', async () => {
     let finish!: () => void

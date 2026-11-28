@@ -1278,16 +1278,22 @@ describe('selected chat list edits', () => {
     })
 
     // A reply keeps streaming into the open conversation while another change is stored: the reply
-    // started before the commit and its text grows while the commit runs.
+    // started before the commit and its text grows while the commit runs. Its rows render settings,
+    // presets, the open character and the open conversation, so a stored change of them re-renders
+    // the mounted rows.
     it.each([
-        { change: 'a save of another setting' },
-        { change: 'a plugin settings write' },
-        { change: 'a character detail change' },
-        { change: 'a detail change of the open character' },
-        { change: 'a chat setting change' },
-        { change: 'a preset change' },
-        { change: 'a plugin storage change' },
-    ] as const)('keeps a reply that streams while $change is stored in the open windowed conversation', async ({ change }) => {
+        { change: 'a save of another setting', displayed: true },
+        { change: 'a plugin settings write', displayed: true },
+        { change: 'a character detail change', displayed: false },
+        { change: 'a detail change of the open character', displayed: true },
+        { change: 'a chat setting change', displayed: true },
+        { change: 'an author note edit', displayed: true },
+        { change: 'a streaming state change', displayed: false },
+        { change: 'a plugin note write', displayed: true },
+        { change: 'a plugin note write of another conversation', displayed: false },
+        { change: 'a preset change', displayed: true },
+        { change: 'a plugin storage change', displayed: false },
+    ] as const)('keeps a reply that streams while $change is stored in the open windowed conversation', async ({ change, displayed }) => {
         const indexedDB = new IDBFactory()
         const previousGlobals = { indexedDB: globalThis.indexedDB, IDBKeyRange: globalThis.IDBKeyRange }
         const ownerId = 'edited-owner'
@@ -1303,6 +1309,7 @@ describe('selected chat list edits', () => {
         })) as Message[]
         const library = syntheticLibrary('character')
         library.characters[0].chats[0].message = history
+        library.characters[0].chats.push({ id: `${ownerId}-other`, name: 'Other chat', note: '', localLore: [], message: [] } as unknown as Chat)
         try {
             const app = await bootProductionApp(indexedDB, library)
             const { stores, runtime, characters } = app
@@ -1321,6 +1328,10 @@ describe('selected chat list edits', () => {
                 controller.release()
             }
             write(history.length, 0, partial)
+            const { registerDisplayRow } = await import('../process/scriptVariableReads')
+            const mountedReply = registerDisplayRow(() => history.length)
+            await Promise.resolve()
+            const reloadBefore = get(stores.ReloadChatPointer)[history.length]
 
             // What the conversation shows, loaded from the store, before anything stores the grown text.
             let shown: { reply?: Message, first?: Message, total: number } | undefined
@@ -1363,6 +1374,24 @@ describe('selected chat list edits', () => {
             } else if (change === 'a chat setting change') {
                 const { updateChatBinding } = await import('../chatBindings.svelte')
                 await updateChatBinding(stores.DBState.db.characters[indexOf(ownerId)].chats[0], { note: marker })
+            } else if (change === 'an author note edit') {
+                // The author's note input writes the conversation in memory, which the next save stores.
+                const { writeAuthorNote } = await import('../authorNotePresets')
+                writeAuthorNote(stores.DBState.db.authorNotePresets, stores.DBState.db.characters[indexOf(ownerId)].chats[0], marker)
+                runtime.markPersistentDataDirty(1)
+                await runtime.flushPendingData('author-note')
+            } else if (change === 'a streaming state change') {
+                // A reply writes these to the conversation it streams into.
+                const chat = stores.DBState.db.characters[indexOf(ownerId)].chats[0]
+                chat.isStreaming = true
+                chat.lastMemory = marker
+                runtime.markPersistentDataDirty(1)
+                await runtime.flushPendingData('streaming-state')
+            } else if (change.startsWith('a plugin note write')) {
+                const conversationId = change.endsWith('conversation') ? `${ownerId}-other` : selectedId
+                await runtime.commitPersistentUnitIntent('plugin-conversation-write', [
+                    { key: JSON.stringify(['conversation', ownerId, conversationId, 'note']), type: 'set', value: marker },
+                ])
             } else if (change === 'a preset change') {
                 await runtime.mutatePersistentPresets('preset-rename', (state) => {
                     expect(state.presets.length).toBeGreaterThan(0)
@@ -1376,6 +1405,8 @@ describe('selected chat list edits', () => {
             expect(get(app.localSaveFailure)).toBeNull()
             expect(runtime.getSelectedConversationMode()).toBe('windowed')
             expect(shown).toEqual({ reply: full, first: history[0], total: history.length + 1 })
+            expect(get(stores.ReloadChatPointer)[history.length] !== reloadBefore).toBe(displayed)
+            mountedReply.dispose()
 
             await runtime.flushPendingData('reply')
             expect(get(app.localSaveFailure)).toBeNull()

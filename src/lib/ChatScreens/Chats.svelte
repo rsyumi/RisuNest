@@ -1742,6 +1742,7 @@
             parserCharacterStamp,
             get(ReloadGUIPointer),
             [historySnapshot?.storeRevision, historySnapshot?.historyVersion ?? 0],
+            get(ReloadChatPointer)[-1] ?? 0,
         ])
         const previousSignature = element.dataset.chatConversationStartSignature
         if (previousSignature && previousSignature !== signature && mountInstances.has(key)) {
@@ -1751,9 +1752,13 @@
             previousInputs[9] = nextInputs[9]
             previousInputs[11] = nextInputs[11]
             previousInputs[12] = nextInputs[12]
+            previousInputs[13] = nextInputs[13]
             if (JSON.stringify(previousInputs) === signature) {
                 element.dataset.chatConversationStartSignature = signature
-                const forced = JSON.parse(previousSignature)[11] !== nextInputs[11]
+                // The greeting parser keeps the settings, preset and character values it was
+                // prepared with, so a display refresh of the greeting prepares it again.
+                const previous = JSON.parse(previousSignature)
+                const forced = previous[11] !== nextInputs[11] || previous[13] !== nextInputs[13]
                 untrack(() => mountInstances.get(key)?.refreshConversationStartParser?.(totalMessages, historySnapshot, forced))
                 return
             }

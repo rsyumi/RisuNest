@@ -11,7 +11,9 @@ vi.mock('../gui/receivedDisplaySettings', () => ({ applyReceivedDisplaySettings:
 const pluginRuntime = vi.hoisted(() => ({ load: vi.fn(async () => undefined) }))
 vi.mock('../plugins/plugins.svelte', async (importOriginal) => ({ ...await importOriginal<typeof import('../plugins/plugins.svelte')>(), requestPluginReloadAfterSync: pluginRuntime.load }))
 import { createBrowserPluginDeviceBackend, getPluginDeviceKeyspace } from '../plugins/pluginDeviceKeyspace'
-import { selectedCharID, settingsOpen } from '../stores.svelte'
+import { ReloadChatPointer, selectedCharID, settingsOpen } from '../stores.svelte'
+import { registerDisplayRow } from '../process/scriptVariableReads'
+import { writeAuthorNote } from '../authorNotePresets'
 import { doingChat } from '../process/generationState'
 import { getRuntimePerformanceBudgets } from '../runtimePerformanceProfile'
 import {
@@ -1552,6 +1554,40 @@ describe('detail mutations of a catalog character', () => {
         await editOther(runtime)
 
         await expectEditedCatalogCharacter(store, runtime, saveFailures)
+    })
+
+    it('renders the messages of the open conversation again for a stored edit of its character or itself, and not of another', async () => {
+        const chats = ['live-chat', 'live-other'].map((id) => ({ id, name: 'Chat', note: '', localLore: [], message: [] }))
+        const { runtime, saveFailures } = await catalogRuntime(false, ['live'], { chats })
+        const row = registerDisplayRow(() => 0)
+        const reloads = async () => { await Promise.resolve(); return get(ReloadChatPointer)[0] }
+        try {
+            const before = await reloads()
+            await editOther(runtime)
+            expect(await reloads()).toBe(before)
+            await runtime.mutatePersistentCharacterDetail('live', 'import-character-regex', ({ character }) => { character.desc = 'Open character edit' })
+            const edited = await reloads()
+            expect(edited).not.toBe(before)
+            // A content import over the open character replaces it whole.
+            await runtime.upsertPersistentCompleteCharacter('live', 'native-content-import', (current) => ({ ...current!, desc: 'Imported over the open character' }))
+            const imported = await reloads()
+            expect(imported).not.toBe(edited)
+            // The author's note input writes the conversation in memory, which the next save stores.
+            const writeNote = async (index: number, note: string) => {
+                const open = getDatabase().characters[get(selectedCharID)]
+                writeAuthorNote(getDatabase().authorNotePresets, open.chats[index], note)
+                runtime.markPersistentDataDirty(1)
+                await runtime.flushPendingDataLocally('author-note')
+            }
+            await writeNote(1, 'Other conversation note')
+            expect(await reloads()).toBe(imported)
+            await writeNote(0, 'Open conversation note')
+            expect(await reloads()).not.toBe(imported)
+            expect((await runtime.store.readConversationMetadata('live', 'live-other'))?.value.conversation.note).toBe('Other conversation note')
+            expect(saveFailures).toEqual([])
+        } finally {
+            row.dispose()
+        }
     })
 
     it('publishes only catalog fields to a released character that kept its baseline', async () => {

@@ -1,12 +1,13 @@
 import { ReloadChatPointer, ScriptDisplayRebuildPointer, ScriptDisplayRefreshPointer } from '../stores.svelte'
-import { displayRowsToRefresh, markDisplayRowsForRebuild, type ScriptDisplayRefreshRequest } from './scriptVariableReads'
+import { displayRowsToRefresh, markDisplayRowsForRebuild, mountedDisplayRows, type ScriptDisplayRefreshRequest } from './scriptVariableReads'
 
-let pending: { all: boolean, keys: Set<string> } | null = null
+let pending: { all: boolean, data: boolean, keys: Set<string> } | null = null
 let deferRequest: ((request: ScriptDisplayRefreshRequest) => void) | undefined
 let deferRow: ((index: number | string) => void) | undefined
 
 export function createScriptDisplayRefreshBatch() {
     let all = false
+    let data = false
     const keys = new Set<string>()
     const indexes = new Map<string, number | string>()
     return {
@@ -16,6 +17,7 @@ export function createScriptDisplayRefreshBatch() {
             deferRow = index => { indexes.set(String(index), index) }
             deferRequest = request => {
                 if ('all' in request) all = true
+                else if ('data' in request) data = true
                 else for (const key of request.keys) keys.add(key)
             }
             try { return callback() }
@@ -23,10 +25,12 @@ export function createScriptDisplayRefreshBatch() {
         },
         flush(): void {
             if (all) requestScriptDisplayRefresh({ all: true })
+            else if (data) requestScriptDisplayRefresh({ data: true })
             else if (keys.size) requestScriptDisplayRefresh({ keys: [...keys] })
             for (const index of indexes.values()) markDisplayRowsForRebuild(index)
             bumpReloadPointers([...indexes.values()])
             all = false
+            data = false
             keys.clear()
             indexes.clear()
         },
@@ -36,16 +40,18 @@ export function createScriptDisplayRefreshBatch() {
 /**
  * Re-renders the chat rows that read the chat variables a script changed. An explicit
  * `reloadDisplay` re-renders every mounted row and the background, rebuilding their DOM.
- * Requests in one task coalesce.
+ * A `data` change of settings, presets or the character re-renders every mounted row and the
+ * background in place. Requests in one task coalesce.
  */
 export function requestScriptDisplayRefresh(request: ScriptDisplayRefreshRequest): void {
     if (deferRequest) { deferRequest(request); return }
-    if (!('all' in request) && request.keys.length === 0) return
+    if ('keys' in request && request.keys.length === 0) return
     if (!pending) {
-        pending = { all: false, keys: new Set() }
+        pending = { all: false, data: false, keys: new Set() }
         queueMicrotask(flushScriptDisplayRefresh)
     }
     if ('all' in request) pending.all = true
+    else if ('data' in request) pending.data = true
     else for (const key of request.keys) pending.keys.add(key)
 }
 
@@ -63,7 +69,8 @@ function flushScriptDisplayRefresh(): void {
     const request = pending
     pending = null
     if (!request) return
-    const indexes = request.all ? markDisplayRowsForRebuild() : displayRowsToRefresh({ keys: [...request.keys] })
+    const indexes = request.all ? markDisplayRowsForRebuild()
+        : request.data ? mountedDisplayRows() : displayRowsToRefresh({ keys: [...request.keys] })
     if (request.all) ScriptDisplayRebuildPointer.update((value) => value + 1)
     // Clears cached regex results and refreshes the background before rows render again.
     ScriptDisplayRefreshPointer.update((value) => value + 1)

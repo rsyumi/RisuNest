@@ -79,6 +79,7 @@ import { PENDING_SAVE_BYTE_LIMIT as PENDING_BYTE_LIMIT } from './pendingDataSize
 import { jsonByteLength } from './nativePersistenceValue'
 import { collectOwnedAssetKeys } from './deletedOwnerAssetCleanup'
 import { captureMessagePages, cloneConversationByMessage, createsConversation, planConversationInsertPages, type ConversationInsertPlan } from './conversationInsertPages'
+import { committedUnitKeys } from './displayedDataChanges'
 
 export { canonicalJson }
 
@@ -144,6 +145,8 @@ export interface SaveCoordinatorDependencies {
     /** Message bytes of created conversations in one commit of a split save; defaults to CONVERSATION_INSERT_PAGE_BYTES. */
     conversationInsertPageBytes?: number
     onRoutineUnitsCommitted?(revision: DataRevision, keys: readonly string[]): Promise<void>
+    /** Stored units the working set holds, given with their keys once they are committed and applied to it. Must not throw. */
+    onLiveUnitsCommitted?(keys: readonly string[]): void
     /**
      * `storedTotalMessages` is the stored message count of the selected windowed conversation, given when
      * the commit stored nothing in its messages but its session's own edits and the rows in `rewritten`,
@@ -2243,6 +2246,7 @@ export class SaveCoordinator {
                 applyCharacterDetailPatch(resident, fieldsAtStart
                     ? unchangedCharacterDetailPatch(clonePatch(), resident, fieldsAtStart)
                     : clonePatch())
+                this.dependencies.onLiveUnitsCommitted?.(changes.map((change) => change.key))
             }
             const storedTotal = this.untouchedWindowedTotal()
             if (this.windowedCharacterBaseline?.authority.overlay) await this.prepareWindowedRevision(committed.revision)
@@ -3495,6 +3499,7 @@ export class SaveCoordinator {
                     for (const [id, value] of materialized) this.materializedBaselines.set(id, value)
                     if (this.dependencies.captureCharacters && !windowedCapture) this.setCharacterBaseline(captured)
                     this.currentRevision = committed.revision
+                    this.dependencies.onLiveUnitsCommitted?.(committedUnitKeys(commit))
                     if (commit.root || commit.rootMutations || commit.unitMutations?.some((value) => {
                         const kind = JSON.parse(value.key)[0]
                         return ['record', 'order', 'persona', 'toggle', 'variable', 'preset-protected'].includes(kind)
@@ -4260,6 +4265,7 @@ export class SaveCoordinator {
                     if (overlay.persistedVersion === this.dependencies.captureSelectedConversationAuthority?.()?.sessionVersion) this.windowedDirtySince = undefined
                     if (changed && this.dependencies.officialPublisher) this.deferPublication(durable)
                     this.installWindowedMetadata(baseline, metadata)
+                    if (units.length) this.dependencies.onLiveUnitsCommitted?.(units.map((unit) => unit.key))
                     await this.prepareWindowedRevision(durable)
                     if (changed) this.dependencies.onLocalRevision?.(durable, overlay.storedCount)
                     if (changed && publishOfficial && this.dependencies.officialPublisher) await this.applyDeferredPublication()

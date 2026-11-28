@@ -33,6 +33,7 @@ async function createHarness(officialPublisher?: OfficialRevisionPublisher, capt
     const onWorkingSetRefreshRequired = vi.fn()
     const onBackgroundError = vi.fn()
     const afterRemoteRootChange = vi.fn()
+    const afterDisplayedDataChange = vi.fn()
     const publishPresetWorkingSet = vi.fn()
     const store = createStoreStub({
         open: vi.fn(async () => undefined),
@@ -100,6 +101,7 @@ async function createHarness(officialPublisher?: OfficialRevisionPublisher, capt
             getSelectedConversationId: () => null,
             replaceDatabase,
             afterRemoteRootChange,
+            afterDisplayedDataChange,
             publishCharacter: vi.fn(),
             publishConversation: vi.fn(),
             publishPresetWorkingSet,
@@ -114,7 +116,7 @@ async function createHarness(officialPublisher?: OfficialRevisionPublisher, capt
     await runtime.initializeActiveWorkingSet(database)
     return {
         runtime, store, replaceDatabase, publishPresetWorkingSet,
-        onWorkingSetRefreshRequired, onBackgroundError, afterRemoteRootChange, leases,
+        onWorkingSetRefreshRequired, onBackgroundError, afterRemoteRootChange, afterDisplayedDataChange, leases,
         get database() { return database },
         get durable() { return durable },
         set generating(value: boolean) { generating = value },
@@ -157,6 +159,7 @@ describe('received display settings after whole-library projection', () => {
             fence.release()
         }
         expect(harness.afterRemoteRootChange).toHaveBeenCalledOnce()
+        expect(harness.afterDisplayedDataChange).toHaveBeenCalled()
         expect(harness.onBackgroundError).not.toHaveBeenCalled()
     })
 
@@ -186,6 +189,7 @@ describe('received display settings after whole-library projection', () => {
             fence.release()
         }
         expect(harness.afterRemoteRootChange).not.toHaveBeenCalled()
+        expect(harness.afterDisplayedDataChange).not.toHaveBeenCalled()
         expect(harness.database.animationSpeed).not.toBe(0.7)
     })
 })
