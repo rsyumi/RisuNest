@@ -251,6 +251,16 @@ async function main() {
     measured.textContent = "device-core-result:" + JSON.stringify(result);
     document.getElementById("benchmark")!.append(measured);
     await report("complete", { passed: true });
+  } else if (phase === "screen-capture") {
+    const { runScreenCaptureProbe } = await import("../screenCaptureProbe");
+    const result = await runScreenCaptureProbe("ios");
+    await report("screen-capture", result);
+    // The UI test reads this text, so it carries the checks without the preview image.
+    const measured = document.createElement("pre");
+    measured.textContent = "screen-capture-result:" + JSON.stringify({ ...result, preview: undefined });
+    document.getElementById("benchmark")!.append(measured);
+    check(result.passed, `screen capture probe failed: ${result.failed.join(", ")}`);
+    await report("complete", { passed: true });
   } else if (phase === "contracts") {
     await report("persistence", await persistence());
     await report("regex", await regex());

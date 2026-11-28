@@ -17,7 +17,7 @@ import urllib.error
 parser = argparse.ArgumentParser()
 parser.add_argument('--binary', required=True)
 parser.add_argument('--output', required=True)
-parser.add_argument('--phase', choices=['persistence', 'reload', 'regex', 'app', 'app-restart', 'streaming', 'appearance-seed', 'appearance-app', 'app-lock-immediate', 'app-lock-timed', 'app-lock-immediate-mutant'], required=True)
+parser.add_argument('--phase', choices=['persistence', 'reload', 'regex', 'app', 'app-restart', 'streaming', 'screen-capture', 'appearance-seed', 'appearance-app', 'app-lock-immediate', 'app-lock-timed', 'app-lock-immediate-mutant'], required=True)
 parser.add_argument('--app-theme', choices=['light', 'dark'])
 parser.add_argument('--system-theme', choices=['light', 'dark'])
 parser.add_argument('--capture-size')
@@ -321,6 +321,8 @@ try:
         operation = f"appRestart({json.dumps(app_saved)})"
     elif args.phase.startswith('app-lock-'):
         operation = f"appLock({json.dumps(args.phase)})"
+    elif args.phase == 'screen-capture':
+        operation = "screenCapture()"
     else:
         operation = f"{args.phase}()"
     current_stage = 'operation'
@@ -433,7 +435,10 @@ try:
         raise RuntimeError('No process memory samples collected')
     result['memorySamples'] = memory
     result['environment'] = {'display': 'Xvfb/X11', 'backend': 'WebKitGTK', 'storage': 'synthetic /var/tmp', 'memoryScope': 'WebDriver descendants; sampled every 200ms, not per-mode attribution'}
-    if args.phase in ('app', 'app-restart', 'streaming') and result.get('passed') is not True:
+    if args.phase == 'screen-capture' and result.get('passed') is not True:
+        # Keep the failed checks and their sampled colors in the artifacts.
+        (out / f'{args.phase}.json').write_text(json.dumps(result, indent=2))
+    if args.phase in ('app', 'app-restart', 'streaming', 'screen-capture') and result.get('passed') is not True:
         raise RuntimeError(f'{args.phase}: passing result required')
     if args.phase == 'reload':
         previous = json.loads((out / 'persistence.json').read_text())
