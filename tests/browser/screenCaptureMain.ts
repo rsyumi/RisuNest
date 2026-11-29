@@ -140,7 +140,13 @@ export const screenCapture = {
 declare global {
     interface Window {
         screenCapture: typeof screenCapture
-        screenCaptureNative: { snapshots: Array<{ region: unknown; pixelRatio: number; frames: number }> }
+        screenCaptureNative: {
+            snapshots: Array<{ region: unknown; pixelRatio: number; frames: number }>
+            /** The screen's size in CSS pixels where it ends inside the page's viewport. */
+            screen?: { width: number; height: number }
+            /** Snap snapshot edges to whole CSS pixels, as WebKit on macOS does. */
+            wholePoints?: boolean
+        }
         screenCaptureSnapshotWindow?: { opened(): void; closed(): void }
     }
 }

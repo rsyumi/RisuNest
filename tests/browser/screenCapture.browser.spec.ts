@@ -2,7 +2,11 @@ import type { Page } from '@playwright/test'
 import { test, expect } from './fixture'
 
 // The platform snapshot of the webview, at the device's pixel density, is a page screenshot here.
-test.use({ deviceScaleFactor: 2, viewport: { width: 1280, height: 720 } })
+test.use({
+    deviceScaleFactor: 2,
+    viewport: { width: 1280, height: 720 },
+    userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko)',
+})
 
 const red = 'rgb(255, 0, 0)'
 const blue = 'rgb(0, 0, 255)'
@@ -15,21 +19,33 @@ async function installNative(page: Page) {
     await page.addInitScript(() => {
         let callback = 0
         const snapshots: Array<{ region: unknown; pixelRatio: number; frames: number }> = []
+        const native: { snapshots: typeof snapshots; screen?: { width: number; height: number }; wholePoints?: boolean } = { snapshots }
         const page = window as unknown as {
             screenCapture?: { frames(): number }
             screenCaptureSnapshotWindow?: { opened(): void; closed(): void }
             screenCaptureSnapshot(clip: { x: number; y: number; width: number; height: number }): Promise<string>
         }
         Object.assign(window, {
-            screenCaptureNative: { snapshots },
+            screenCaptureNative: native,
             __TAURI_INTERNALS__: {
                 metadata: { currentWindow: { label: 'main' }, currentWebview: { label: 'main' } },
                 transformCallback: () => ++callback,
                 invoke: async (command: string, args?: { region: { x: number; y: number; width: number; height: number } | null; pixelRatio: number }) => {
                     if (command === 'screen_capture_snapshot') {
                         snapshots.push({ region: args!.region, pixelRatio: args!.pixelRatio, frames: page.screenCapture?.frames() ?? 0 })
-                        // The page screenshot is at the device pixel ratio, so a CSS clip gives the region.
-                        const region = args!.region ?? { x: 0, y: 0, width: innerWidth, height: innerHeight }
+                        // The page screenshot is at the device pixel ratio, so a CSS clip gives the region,
+                        // cut at the screen's edge as the platforms cut it.
+                        const screen = native.screen ?? { width: innerWidth, height: innerHeight }
+                        const asked = args!.region ?? { x: 0, y: 0, width: Infinity, height: Infinity }
+                        if (asked.x >= screen.width || asked.y >= screen.height) throw 'capture-outside'
+                        const edge = native.wholePoints ? Math.round : (css: number) => css
+                        const [left, top] = [edge(asked.x), edge(asked.y)]
+                        const region = {
+                            x: left,
+                            y: top,
+                            width: edge(Math.min(asked.x + asked.width, screen.width)) - left,
+                            height: edge(Math.min(asked.y + asked.height, screen.height)) - top,
+                        }
                         page.screenCaptureSnapshotWindow?.opened()
                         const base64 = await page.screenCaptureSnapshot(region)
                             .finally(() => page.screenCaptureSnapshotWindow?.closed())
@@ -99,6 +115,16 @@ test.describe('native screen capture', () => {
         expect(await snapshots(page)).toHaveLength(2)
     })
 
+    test('reports a target that the screen cuts at an edge inside the page\'s viewport as clipped', async ({ page }) => {
+        // A screen that ends inside the page's viewport, whose size the page rounds up.
+        await page.evaluate((color) => {
+            window.screenCaptureNative.screen = { width: 1279, height: 719 }
+            window.screenCapture.place('corner', { x: 1180, y: 620, width: 100, height: 100 }, color)
+        }, red)
+        const corner = await page.evaluate(() => window.screenCapture.capture({ target: 'corner', options: { format: 'png', maxEdge: 4096 } }))
+        expect(corner.result).toMatchObject({ region: { x: 1180, y: 620, width: 99, height: 99 }, clipped: true, width: 198, height: 198, scale: 2 })
+    })
+
     test('reports the caller window in image pixels and leaves the screen as it is', async ({ page }) => {
         await page.evaluate((color) => {
             window.screenCapture.placeCallerFrame({ x: 900, y: 400, width: 300, height: 200 })
@@ -148,6 +174,25 @@ test.describe('native screen capture', () => {
             return window.screenCapture.capture({ options: { format: 'png' } }).finally(() => window.screenCapture.endRenders())
         })
         expect(unsettled.result).toMatchObject({ settled: false })
+    })
+})
+
+test.describe('native screen capture on macOS', () => {
+    test.use({ userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko)' })
+
+    test.beforeEach(async ({ page }) => {
+        await installNative(page)
+        await page.goto('/screenCapture.html')
+        await page.waitForFunction(() => !!window.screenCapture)
+    })
+
+    test('keeps a target unclipped when the snapshot snaps its edges to whole points', async ({ page }) => {
+        await page.evaluate((color) => {
+            window.screenCaptureNative.wholePoints = true
+            window.screenCapture.place('block', { x: 300.5, y: 200, width: 100.25, height: 50 }, color)
+        }, red)
+        const block = await page.evaluate(() => window.screenCapture.capture({ target: 'block', options: { format: 'png' } }))
+        expect(block.result).toMatchObject({ region: { x: 300.5, y: 200, width: 100, height: 50 }, clipped: false, width: 200, height: 100 })
     })
 })
 

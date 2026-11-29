@@ -341,9 +341,11 @@ final class IosNativePlugin: Plugin, UIDocumentPickerDelegate, ASWebAuthenticati
             do {
                 let args = try invoke.parseArgs(ScreenCaptureArgs.self)
                 guard let webView = self.webView else { invoke.reject("capture-failed"); return }
-                ScreenCaptureSnapshot.take(webView, region: args.region) { png in
-                    if let png = png { invoke.resolve(["png": png.base64EncodedString()]) }
-                    else { invoke.reject("capture-failed") }
+                ScreenCaptureSnapshot.take(webView, region: args.region) { result in
+                    switch result {
+                    case .success(let png): invoke.resolve(["png": png.base64EncodedString()])
+                    case .failure(let failure): invoke.reject(failure.rawValue)
+                    }
                 }
             } catch { invoke.reject(error.localizedDescription) }
         }

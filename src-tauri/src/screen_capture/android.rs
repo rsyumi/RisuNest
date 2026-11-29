@@ -1,4 +1,4 @@
-use super::{CaptureRegion, FAILED, WHOLE_AREA};
+use super::{CaptureRegion, FAILED, OUTSIDE, WHOLE_AREA};
 use jni::objects::{JByteArray, JObject, JValue};
 use std::collections::HashMap;
 use std::sync::{atomic::{AtomicU64, Ordering}, Mutex, OnceLock};
@@ -53,6 +53,8 @@ pub(super) async fn snapshot(app: &AppHandle, region: Option<CaptureRegion>, pix
     }).map_err(|_| FAILED.to_owned())?;
     match tokio::time::timeout(REPLY_TIMEOUT, receiver).await {
         Ok(Ok(Some(png))) if !png.is_empty() => Ok(png),
+        // The view's answer for a region that starts past its far edge.
+        Ok(Ok(Some(_))) => Err(OUTSIDE.to_owned()),
         _ => Err(FAILED.to_owned()),
     }
 }

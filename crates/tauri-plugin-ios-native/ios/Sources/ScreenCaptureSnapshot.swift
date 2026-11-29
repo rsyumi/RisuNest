@@ -9,16 +9,24 @@ struct ScreenCaptureRegion: Decodable {
     let height: Double
 }
 
+/// Why a snapshot gave no image, as the reason the command rejects with.
+enum ScreenCaptureFailure: String, Error {
+    case failed = "capture-failed"
+    /// The region starts past the far edge of the visible area. The page rounds its viewport's size,
+    /// so it can place a target there that the screen does not show.
+    case outside = "capture-outside"
+}
+
 enum ScreenCaptureSnapshot {
     /// Takes a PNG of `region` of the web view's visible area, or of all of it, at the screen's pixel
-    /// density, and passes it to `completion`, or `nil` when the snapshot failed.
-    static func take(_ webView: WKWebView, region: ScreenCaptureRegion?, completion: @escaping (Data?) -> Void) {
+    /// density, and passes it to `completion`.
+    static func take(_ webView: WKWebView, region: ScreenCaptureRegion?, completion: @escaping (Result<Data, ScreenCaptureFailure>) -> Void) {
         let area = visibleArea(of: webView)
-        guard !area.isEmpty else { completion(nil); return }
+        guard !area.isEmpty else { completion(.failure(.failed)); return }
         var rect = area
         if let region = region {
             guard let mapped = Self.rect(region, in: area, scale: max(webView.traitCollection.displayScale, 1)) else {
-                completion(nil)
+                completion(.failure(.outside))
                 return
             }
             rect = mapped
@@ -27,8 +35,10 @@ enum ScreenCaptureSnapshot {
         configuration.rect = rect
         configuration.afterScreenUpdates = true
         webView.takeSnapshot(with: configuration) { image, error in
-            guard let image = image, error == nil else { completion(nil); return }
-            DispatchQueue.global(qos: .userInitiated).async { completion(image.pngData()) }
+            guard let image = image, error == nil else { completion(.failure(.failed)); return }
+            DispatchQueue.global(qos: .userInitiated).async {
+                if let png = image.pngData() { completion(.success(png)) } else { completion(.failure(.failed)) }
+            }
         }
     }
 

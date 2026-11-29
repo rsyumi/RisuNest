@@ -19,6 +19,9 @@ import kotlinx.coroutines.asExecutor
 
 private const val SCREEN_CAPTURE_TIMEOUT_MS = 10_000L
 
+/** The reply for a region that starts past the view's far edge: no pixels, where null is a failure. */
+private val SCREEN_CAPTURE_OUTSIDE = ByteArray(0)
+
 internal data class ScreenCaptureBounds(val left: Int, val top: Int, val right: Int, val bottom: Int) {
   val width get() = right - left
   val height get() = bottom - top
@@ -89,7 +92,9 @@ internal class AndroidScreenCapture(
 
     fun start() {
       handler.postDelayed(deadline, SCREEN_CAPTURE_TIMEOUT_MS)
-      if (bounds() == null) return answer(null)
+      if (!webView.isAttachedToWindow || webView.width <= 0 || webView.height <= 0) return answer(null)
+      // The page rounds its viewport's size, so it can ask for a region past the view's far edge.
+      if (bounds() == null) return answer(SCREEN_CAPTURE_OUTSIDE)
       // Completes once the web content changed before this call is ready to be drawn.
       webView.postVisualStateCallback(id, object : WebView.VisualStateCallback() {
         override fun onComplete(requestId: Long) = guarded {

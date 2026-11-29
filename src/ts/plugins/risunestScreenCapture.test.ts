@@ -253,6 +253,7 @@ describe('the platform snapshot command', () => {
         ['capture-unsupported', 'captureUnsupported'],
         ['capture-failed', 'captureFailed'],
         ['capture-invalid-region', 'captureFailed'],
+        ['capture-outside', 'notVisible'],
     ])('answers %s from the platform as %s', async (reason, code) => {
         host.invoke.mockRejectedValue(reason)
         await expect(defaultScreenSnapshot(null, 1)).rejects.toMatchObject({ name: code })

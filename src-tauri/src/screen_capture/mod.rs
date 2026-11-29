@@ -30,6 +30,9 @@ pub(crate) const INVALID_REGION: &str = "capture-invalid-region";
 pub(crate) const UNSUPPORTED: &str = "capture-unsupported";
 #[allow(dead_code)]
 pub(crate) const FAILED: &str = "capture-failed";
+/// The region starts past the far edge of the visible area. The page rounds its viewport's size,
+/// so it can place a target there that the screen does not show.
+pub(crate) const OUTSIDE: &str = "capture-outside";
 
 /// A rectangle in CSS pixels of the webview's visible area, from its top left corner.
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
@@ -68,20 +71,21 @@ pub(crate) struct PixelRect {
 /// Maps `region` onto an image of `width` x `height` pixels that shows `scale` pixels per CSS
 /// pixel, with each edge on the nearest pixel edge inside the image, as the engine draws a box's
 /// edges. A region narrower than a pixel keeps the pixel it rounds to; one that starts outside the
-/// image has none.
+/// image has none, which is [`OUTSIDE`], and an empty image is [`FAILED`].
 #[cfg(any(windows, target_os = "linux", target_os = "macos", test))]
-pub(crate) fn pixel_rect(region: CaptureRegion, scale: f64, width: u32, height: u32) -> Option<PixelRect> {
-    let span = |start: f64, length: f64, size: u32| -> Option<(u32, u32)> {
+pub(crate) fn pixel_rect(region: CaptureRegion, scale: f64, width: u32, height: u32) -> Result<PixelRect, &'static str> {
+    let span = |start: f64, length: f64, size: u32| -> Result<(u32, u32), &'static str> {
         let limit = f64::from(size);
-        if size == 0 || start * scale >= limit { return None; }
+        if size == 0 { return Err(FAILED); }
+        if start * scale >= limit { return Err(OUTSIDE); }
         // One rounding of one product: dividing by a viewport size first moves edges by a pixel.
         let edge = |css: f64| (css * scale).round().min(limit) as u32;
         let (low, high) = (edge(start), edge(start + length));
-        Some(if high > low { (low, high - low) } else { (low.min(size - 1), 1) })
+        Ok(if high > low { (low, high - low) } else { (low.min(size - 1), 1) })
     };
     let (x, width) = span(region.x, region.width, width)?;
     let (y, height) = span(region.y, region.height, height)?;
-    Some(PixelRect { x, y, width, height })
+    Ok(PixelRect { x, y, width, height })
 }
 
 /// Copies `rect` out of image rows that start `stride` bytes apart, as tightly packed rows.
@@ -132,7 +136,7 @@ pub(crate) fn crop_png(source: &[u8], region: CaptureRegion, scale: f64) -> Resu
     let info = reader.info();
     // Rows of an interlaced image arrive by pass, not in order.
     if info.interlaced { return Err(FAILED); }
-    let rect = pixel_rect(region, scale, info.width, info.height).ok_or(FAILED)?;
+    let rect = pixel_rect(region, scale, info.width, info.height)?;
     let (color, _) = reader.output_color_type();
     let (start, length) = (rect.x as usize * color.samples(), rect.width as usize * color.samples());
     let mut rows = Vec::with_capacity(length * rect.height as usize);
@@ -179,19 +183,21 @@ mod tests {
 
     #[test]
     fn maps_regions_onto_the_pixel_edges_the_engine_draws() {
-        assert_eq!(pixel_rect(WHOLE_AREA, 1.0, 1920, 1080), Some(rect(0, 0, 1920, 1080)));
-        assert_eq!(pixel_rect(region(480.0, 540.0, 960.0, 270.0), 1.0, 1920, 1080), Some(rect(480, 540, 960, 270)));
+        assert_eq!(pixel_rect(WHOLE_AREA, 1.0, 1920, 1080), Ok(rect(0, 0, 1920, 1080)));
+        assert_eq!(pixel_rect(region(480.0, 540.0, 960.0, 270.0), 1.0, 1920, 1080), Ok(rect(480, 540, 960, 270)));
         // A 1080 x 2088 pixel webview at 2.75, which the page measures as 393 x 760 CSS pixels.
         let (x, y) = (322.0 / 2.75, 908.0 / 2.75);
-        assert_eq!(pixel_rect(region(x, y, 160.0, 100.0), 2.75, 1080, 2088), Some(rect(322, 908, 440, 275)));
-        assert_eq!(pixel_rect(region(320.0, 700.0, 73.0, 60.0), 2.75, 1080, 2088), Some(rect(880, 1925, 200, 163)));
+        assert_eq!(pixel_rect(region(x, y, 160.0, 100.0), 2.75, 1080, 2088), Ok(rect(322, 908, 440, 275)));
+        assert_eq!(pixel_rect(region(320.0, 700.0, 73.0, 60.0), 2.75, 1080, 2088), Ok(rect(880, 1925, 200, 163)));
         // At 1.5 an odd CSS pixel edge falls halfway between pixels, and the engine draws from the next one.
-        assert_eq!(pixel_rect(region(1587.0, 0.0, 120.0, 10.0), 1.5, 2561, 1370), Some(rect(2381, 0, 180, 15)));
+        assert_eq!(pixel_rect(region(1587.0, 0.0, 120.0, 10.0), 1.5, 2561, 1370), Ok(rect(2381, 0, 180, 15)));
         // A visible hairline narrower than a pixel still gets one, also at the far edge.
-        assert_eq!(pixel_rect(region(500.0, 2.5, 0.4, 5.0), 1.0, 1000, 10), Some(rect(500, 3, 1, 5)));
-        assert_eq!(pixel_rect(region(999.8, 0.0, 0.2, 0.1), 1.0, 1000, 10), Some(rect(999, 0, 1, 1)));
-        assert_eq!(pixel_rect(region(1000.0, 0.0, 10.0, 10.0), 1.0, 1000, 10), None);
-        assert_eq!(pixel_rect(WHOLE_AREA, 1.0, 0, 0), None);
+        assert_eq!(pixel_rect(region(500.0, 2.5, 0.4, 5.0), 1.0, 1000, 10), Ok(rect(500, 3, 1, 5)));
+        assert_eq!(pixel_rect(region(999.8, 0.0, 0.2, 0.1), 1.0, 1000, 10), Ok(rect(999, 0, 1, 1)));
+        // The page's viewport, 393 x 760 CSS pixels, runs past this one's last pixel row.
+        assert_eq!(pixel_rect(region(40.0, 759.5, 40.0, 0.5), 2.75, 1080, 2088), Err(OUTSIDE));
+        assert_eq!(pixel_rect(region(1000.0, 0.0, 10.0, 10.0), 1.0, 1000, 10), Err(OUTSIDE));
+        assert_eq!(pixel_rect(WHOLE_AREA, 1.0, 0, 0), Err(FAILED));
     }
 
     /// An image whose every pixel encodes its own position.
@@ -218,6 +224,7 @@ mod tests {
         let source = encode_png(&numbered(8, 6, 4), 8, 6, png::ColorType::Rgba).unwrap();
         let column: Vec<u8> = (3..6u8).flat_map(|y| [4, y, 200, 255]).collect();
         assert_eq!(decode(&crop_png(&source, region(2.0, 1.5, 0.02, 1.5), 2.0).unwrap()), (1, 3, png::ColorType::Rgba, column));
+        assert_eq!(crop_png(&source, region(4.0, 0.0, 1.0, 1.0), 2.0), Err(OUTSIDE));
     }
 
     #[test]

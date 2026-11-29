@@ -1,6 +1,6 @@
 import { invoke } from '@tauri-apps/api/core'
 import { abortReason, joinAbortSignals, untilAborted } from '../abortSignals'
-import { isTauri } from '../platform'
+import { isTauri, isTauriMacOS } from '../platform'
 import { appLock } from '../appLock/appLock.svelte'
 import { waitForDisplayRendersIdle } from '../process/displayRenderActivity'
 import { isPlainJsonObject, throwIfAborted } from './risunestHostContext'
@@ -25,6 +25,8 @@ export const defaultScreenSnapshot: ScreenSnapshotSource = async (region, pixelR
     } catch (error) {
         const reason = typeof error === 'string' ? error : error instanceof Error ? error.message : String(error)
         if (reason === 'capture-unsupported') throw risunestScreenError('captureUnsupported')
+        // The page rounds its viewport's size, so a target it places on screen can start past the screen's edge.
+        if (reason === 'capture-outside') throw risunestScreenError('notVisible', 'the target is not on the visible screen')
         throw risunestScreenError('captureFailed', reason.slice(0, 200))
     }
     const data = Array.isArray(bytes) ? new Uint8Array(bytes)
@@ -152,6 +154,19 @@ function captureArea(target: HTMLElement | null): CaptureArea {
         target: { x: left, y: top, width: right - left, height: bottom - top },
         clipped: left > box.left || right < box.right || top > box.top || bottom < box.bottom,
     }
+}
+
+/**
+ * Whether the platform cut `target` at the screen's edge, which the page cannot see where its
+ * viewport size, rounded to whole pixels, runs past the screen: the image then has fewer pixels than
+ * the target's edges round to. WebKit on macOS snaps a snapshot to whole points, so there the image's
+ * size does not show such a cut.
+ */
+function cutAtScreenEdge(target: CaptureRegion | null, pixelRatio: number, width: number, height: number): boolean {
+    if (!target || isTauriMacOS) return false
+    const pixels = (start: number, length: number) =>
+        Math.max(1, Math.round((start + length) * pixelRatio) - Math.round(start * pixelRatio))
+    return width < pixels(target.x, target.width) || height < pixels(target.y, target.height)
 }
 
 function callerWindowIn(iframe: HTMLIFrameElement, area: CaptureRegion, scale: number): ScreenCaptureResult['callerWindow'] {
@@ -286,8 +301,9 @@ export function createRisunestScreenCapture(context: RisunestScreenContext & { s
                         const bytes = new Uint8Array(await encoded.arrayBuffer())
                         throwIfAborted(signal)
                         const scale = pixelRatio * (canvas.width / imageWidth)
-                        const region = area.target
-                            ?? { x: 0, y: 0, width: imageWidth / pixelRatio, height: imageHeight / pixelRatio }
+                        // The area the image shows, which the platform may have cut at the screen's edge.
+                        const { x, y } = area.target ?? { x: 0, y: 0 }
+                        const region = { x, y, width: imageWidth / pixelRatio, height: imageHeight / pixelRatio }
                         return {
                             mimeType,
                             base64: toBase64(bytes),
@@ -295,7 +311,7 @@ export function createRisunestScreenCapture(context: RisunestScreenContext & { s
                             height: canvas.height,
                             region,
                             scale,
-                            clipped: area.clipped,
+                            clipped: area.clipped || cutAtScreenEdge(area.target, pixelRatio, imageWidth, imageHeight),
                             settled,
                             callerWindow: callerWindowIn(context.iframe, region, scale),
                         }

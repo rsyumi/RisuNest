@@ -328,15 +328,17 @@ export async function runScreenCaptureProbe(expectedPlatform: Platform) {
       host = await hostPath(scene.targets, record);
     }
 
-    for (const [name, region] of [
-      ["invalid-region/left", { x: -1, y: 0, width: 10, height: 10 }],
-      ["invalid-region/empty", { x: 0, y: 0, width: 0, height: 10 }],
+    for (const [name, region, reason] of [
+      ["invalid-region/left", { x: -1, y: 0, width: 10, height: 10 }, "capture-invalid-region"],
+      ["invalid-region/empty", { x: 0, y: 0, width: 0, height: 10 }, "capture-invalid-region"],
+      // Past the far edge, where a page whose viewport size rounds up can place a target.
+      ["outside", { x: innerWidth + 1, y: 0, width: 10, height: 10 }, "capture-outside"],
     ] as const) {
       try {
         await withTimeout(invoke("screen_capture_snapshot", { region, pixelRatio: devicePixelRatio }), `${name}: no answer`);
         record(name, false, { resolved: true });
       } catch (error) {
-        record(name, describe(error) === "capture-invalid-region", { error: describe(error) });
+        record(name, describe(error) === reason, { error: describe(error) });
       }
     }
     // Last, since it is the only step that plays media.
