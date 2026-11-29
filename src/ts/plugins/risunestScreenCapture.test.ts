@@ -41,7 +41,21 @@ function captureFor(options: { granted?: boolean; snapshot?: ScreenSnapshotSourc
         lifetimeSignal: options.lifetime ?? new AbortController().signal,
         snapshot: options.snapshot ?? (async () => { throw risunestScreenError('captureFailed', 'synthetic') }),
     })
-    return { capture, asked }
+    return { capture, asked, element }
+}
+
+/** Sets window properties for the callback and puts the originals back afterwards. */
+async function withWindow(values: Record<string, unknown>, callback: () => Promise<void>) {
+    const originals = Object.keys(values).map((key) => [key, Object.getOwnPropertyDescriptor(window, key)] as const)
+    for (const [key, value] of Object.entries(values)) Object.defineProperty(window, key, { configurable: true, value })
+    try {
+        await callback()
+    } finally {
+        for (const [key, descriptor] of originals) {
+            if (descriptor) Object.defineProperty(window, key, descriptor)
+            else delete (window as unknown as Record<string, unknown>)[key]
+        }
+    }
 }
 
 afterEach(() => {
@@ -170,6 +184,55 @@ describe('risunestCaptureScreen queue', () => {
         await expect(result).rejects.toMatchObject({ name: 'AbortError' })
         permission.resolve(true)
         expect(snapshot).not.toHaveBeenCalled()
+    })
+})
+
+describe('risunestCaptureScreen snapshot', () => {
+    // A webview 1080 x 2088 pixels at a device pixel ratio of 2.75, which innerWidth and innerHeight
+    // round to 393 x 760, and a box whose edges fall on pixels 322, 908, 762 and 1183.
+    test.each([
+        ['the exact viewport, which innerWidth and innerHeight round', 1080 / 2.75, 2088 / 2.75, 1080, 2088],
+        ['innerWidth and innerHeight, where the visual viewport leaves out a scrollbar', 378, 745, 393 * 2.75, 760 * 2.75],
+    ])('maps a target onto %s', async (_name, visualWidth, visualHeight, pixelsWide, pixelsHigh) => {
+        vi.useFakeTimers()
+        const regions: unknown[] = []
+        const { capture, element } = captureFor({
+            snapshot: async (region) => {
+                regions.push(region)
+                throw risunestScreenError('captureFailed', 'synthetic')
+            },
+        })
+        element.getBoundingClientRect = () => DOMRect.fromRect({ x: 322 / 2.75, y: 908 / 2.75, width: 160, height: 100 })
+        const visualViewport = { width: visualWidth, height: visualHeight, scale: 1 }
+        await withWindow({ innerWidth: 393, innerHeight: 760, visualViewport }, async () => {
+            const result = capture.captureScreen('element')
+            void result.catch(() => {})
+            await vi.advanceTimersByTimeAsync(1_100)
+            await expect(result).rejects.toMatchObject({ name: 'captureFailed' })
+        })
+        const [region] = regions as Array<{ x: number; y: number; width: number; height: number }>
+        expect(region.x * pixelsWide).toBeCloseTo(322, 3)
+        expect(region.y * pixelsHigh).toBeCloseTo(908, 3)
+        expect((region.x + region.width) * pixelsWide).toBeCloseTo(762, 3)
+        expect((region.y + region.height) * pixelsHigh).toBeCloseTo(1183, 3)
+    })
+
+    test('rejects with notVisible once the app goes to the background during the snapshot', async () => {
+        vi.useFakeTimers()
+        let requested = false
+        const result = captureFor({ snapshot: () => { requested = true; return deferred<Blob>().promise } }).capture.captureScreen()
+        let outcome: unknown
+        void result.catch((error) => { outcome = error })
+        await vi.advanceTimersByTimeAsync(1_100)
+        expect(requested).toBe(true)
+        const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+        try {
+            document.dispatchEvent(new Event('visibilitychange'))
+            await vi.advanceTimersByTimeAsync(0)
+            expect(outcome).toMatchObject({ name: 'notVisible' })
+        } finally {
+            visibility.mockRestore()
+        }
     })
 })
 

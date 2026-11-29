@@ -134,9 +134,24 @@ interface CaptureArea {
     clipped: boolean
 }
 
+/**
+ * The viewport in CSS pixels. innerWidth and innerHeight round it to whole pixels, which moves a
+ * region by a device pixel or two at a fractional pixel ratio. The visual viewport keeps the
+ * fraction but leaves out a classic scrollbar, which the snapshot shows, so it counts only where
+ * the two differ by less than a pixel.
+ */
+function viewportSize(): { width: number; height: number } {
+    const visual = window.visualViewport
+    const exact = (rounded: number, length: number | undefined) =>
+        length !== undefined && Number.isFinite(length) && Math.abs(length - rounded) < 1 ? length : rounded
+    return {
+        width: exact(window.innerWidth, visual ? visual.width * visual.scale : undefined),
+        height: exact(window.innerHeight, visual ? visual.height * visual.scale : undefined),
+    }
+}
+
 function captureArea(target: HTMLElement | null): CaptureArea {
-    const viewportWidth = window.innerWidth
-    const viewportHeight = window.innerHeight
+    const { width: viewportWidth, height: viewportHeight } = viewportSize()
     if (!target) {
         return { rect: { x: 0, y: 0, width: viewportWidth, height: viewportHeight }, normalized: null, clipped: false }
     }
@@ -185,15 +200,23 @@ function snapshotWithin(snapshot: ScreenSnapshotSource, region: NormalizedRegion
         const finish = (settle: () => void) => {
             clearTimeout(limit)
             signal.removeEventListener('abort', onAbort)
+            document.removeEventListener('visibilitychange', onVisibility)
             settle()
         }
         const onAbort = () => finish(() => reject(abortReason(signal)))
+        // A screen sent to the background draws nothing more, so its snapshot is not waited for.
+        const onVisibility = () => {
+            if (document.visibilityState !== 'visible') {
+                finish(() => reject(risunestScreenError('notVisible', 'the app is in the background')))
+            }
+        }
         // A snapshot that answers after this is dropped.
         const limit = setTimeout(
             () => finish(() => reject(risunestScreenError('captureFailed', 'the platform snapshot took too long'))),
             SNAPSHOT_LIMIT_MS,
         )
         signal.addEventListener('abort', onAbort, { once: true })
+        document.addEventListener('visibilitychange', onVisibility)
         let taken: Promise<Blob>
         try {
             taken = Promise.resolve(snapshot(region))
