@@ -187,6 +187,9 @@ function callerWindowIn(iframe: HTMLIFrameElement, area: CaptureRegion, scale: n
     }
 }
 
+/** The errors a snapshot source answers with that reach the plugin as they are. */
+const snapshotErrors = new Set(['captureUnsupported', 'captureFailed', 'notVisible'])
+
 function snapshotWithin(snapshot: ScreenSnapshotSource, region: CaptureRegion | null, pixelRatio: number, signal: AbortSignal): Promise<Blob> {
     return new Promise<Blob>((resolve, reject) => {
         const finish = (settle: () => void) => {
@@ -218,9 +221,7 @@ function snapshotWithin(snapshot: ScreenSnapshotSource, region: CaptureRegion | 
         taken.then(
             (blob) => finish(() => resolve(blob)),
             (error) => finish(() => reject(
-                error instanceof Error && (error.name === 'captureUnsupported' || error.name === 'captureFailed')
-                    ? error
-                    : risunestScreenError('captureFailed'),
+                error instanceof Error && snapshotErrors.has(error.name) ? error : risunestScreenError('captureFailed'),
             )),
         )
     })

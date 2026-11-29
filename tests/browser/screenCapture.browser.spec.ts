@@ -115,7 +115,7 @@ test.describe('native screen capture', () => {
         expect(await snapshots(page)).toHaveLength(2)
     })
 
-    test('reports a target that the screen cuts at an edge inside the page\'s viewport as clipped', async ({ page }) => {
+    test('reports a target that the screen cuts at an edge inside the page\'s viewport as clipped, and one past that edge as not visible', async ({ page }) => {
         // A screen that ends inside the page's viewport, whose size the page rounds up.
         await page.evaluate((color) => {
             window.screenCaptureNative.screen = { width: 1279, height: 719 }
@@ -123,6 +123,12 @@ test.describe('native screen capture', () => {
         }, red)
         const corner = await page.evaluate(() => window.screenCapture.capture({ target: 'corner', options: { format: 'png', maxEdge: 4096 } }))
         expect(corner.result).toMatchObject({ region: { x: 1180, y: 620, width: 99, height: 99 }, clipped: true, width: 198, height: 198, scale: 2 })
+
+        const past = await page.evaluate(() => {
+            window.screenCapture.place('sliver', { x: 1279.5, y: 10, width: 0.5, height: 20 }, 'rgb(0, 0, 0)')
+            return window.screenCapture.capture({ target: 'sliver' })
+        })
+        expect(past.error).toMatchObject({ name: 'notVisible' })
     })
 
     test('reports the caller window in image pixels and leaves the screen as it is', async ({ page }) => {
