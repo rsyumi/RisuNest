@@ -25,3 +25,18 @@ export function joinAbortSignals(signals: readonly (AbortSignal | null | undefin
     }
     return { signal: controller.signal, dispose }
 }
+
+/** The signal's reason, or an `AbortError` when it was aborted without one. */
+export function abortReason(signal: AbortSignal): unknown {
+    return signal.reason ?? new DOMException('The operation was aborted', 'AbortError')
+}
+
+/** Settles with `promise`, or rejects with the abort reason as soon as `signal` aborts. */
+export function untilAborted<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+    if (signal.aborted) return Promise.reject(abortReason(signal))
+    return new Promise<T>((resolve, reject) => {
+        const onAbort = () => reject(abortReason(signal))
+        signal.addEventListener('abort', onAbort, { once: true })
+        promise.then(resolve, reject).finally(() => signal.removeEventListener('abort', onAbort))
+    })
+}

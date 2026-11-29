@@ -1,4 +1,5 @@
 import { invoke } from '@tauri-apps/api/core'
+import { abortReason, joinAbortSignals, untilAborted } from '../abortSignals'
 import { isTauri } from '../platform'
 import { appLock } from '../appLock/appLock.svelte'
 import { waitForDisplayRendersIdle } from '../process/displayRenderActivity'
@@ -75,35 +76,6 @@ function readOptions(options: unknown): CaptureOptions {
     return { maxEdge, format, quality, signal: signal as AbortSignal | undefined }
 }
 
-function abortError(signal: AbortSignal): unknown {
-    return signal.reason ?? new DOMException('The operation was aborted', 'AbortError')
-}
-
-/** Aborts when either signal does; `release` stops following them. */
-function linkSignals(signals: Array<AbortSignal | undefined>) {
-    const controller = new AbortController()
-    const followed = signals.filter((signal): signal is AbortSignal => !!signal)
-    const listeners = followed.map((signal) => {
-        const listener = () => controller.abort(abortError(signal))
-        if (signal.aborted) listener()
-        else signal.addEventListener('abort', listener, { once: true })
-        return listener
-    })
-    return {
-        signal: controller.signal,
-        release: () => followed.forEach((signal, index) => signal.removeEventListener('abort', listeners[index])),
-    }
-}
-
-function untilAborted<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
-    if (signal.aborted) return Promise.reject(abortError(signal))
-    return new Promise<T>((resolve, reject) => {
-        const onAbort = () => reject(abortError(signal))
-        signal.addEventListener('abort', onAbort, { once: true })
-        promise.then(resolve, reject).finally(() => signal.removeEventListener('abort', onAbort))
-    })
-}
-
 function requireVisibleAndUnlocked(): void {
     if (document.visibilityState !== 'visible') throw risunestScreenError('notVisible', 'the app is in the background')
     if (appLock.gated) throw risunestScreenError('appLocked')
@@ -138,7 +110,7 @@ function nextRenderedFrame(signal: AbortSignal): Promise<void> {
             if (error === undefined) resolve()
             else reject(error)
         }
-        const onAbort = () => finish(abortError(signal))
+        const onAbort = () => finish(abortReason(signal))
         const onVisibility = () => {
             if (document.visibilityState !== 'visible') finish(risunestScreenError('notVisible', 'the app is in the background'))
         }
@@ -215,7 +187,7 @@ function snapshotWithin(snapshot: ScreenSnapshotSource, region: NormalizedRegion
             signal.removeEventListener('abort', onAbort)
             settle()
         }
-        const onAbort = () => finish(() => reject(abortError(signal)))
+        const onAbort = () => finish(() => reject(abortReason(signal)))
         // A snapshot that answers after this is dropped.
         const limit = setTimeout(
             () => finish(() => reject(risunestScreenError('captureFailed', 'the platform snapshot took too long'))),
@@ -266,7 +238,7 @@ export function createRisunestScreenCapture(context: RisunestScreenContext & { s
             }
             const { maxEdge, format, quality, signal: callerSignal } = readOptions(options)
             if (!isTauri) throw risunestScreenError('captureUnsupported', 'the web build cannot capture the screen')
-            const linked = linkSignals([callerSignal, context.lifetimeSignal])
+            const linked = joinAbortSignals([callerSignal, context.lifetimeSignal])
             const signal = linked.signal
             try {
                 throwIfAborted(signal)
@@ -329,7 +301,7 @@ export function createRisunestScreenCapture(context: RisunestScreenContext & { s
                     release()
                 }
             } finally {
-                linked.release()
+                linked.dispose()
             }
         },
     }
