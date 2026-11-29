@@ -62,12 +62,14 @@ export function createRisunestAppLogReader(context: RisunestScreenContext & {
                 if (query.limit === 0) return { entries: [], truncated: false }
                 const granted = await untilAborted(context.hasFetchLogsPermission(), signal)
                 if (!granted) return null
-                // The current millisecond can still gain entries, so they wait for the next call. Entries
-                // more than a second ahead were written before the clock was set back.
+                // The current millisecond can still gain entries, so they wait for the next call, as do
+                // the entries written during the read. Entries more than a second past the read were
+                // written before the clock was set back.
                 const horizon = Date.now()
-                const held = (entry: AppLogEntry) => entry.tsMs >= horizon && entry.tsMs < horizon + 1_000
                 const native = await untilAborted(readNativeLog(), signal)
                 const merged = mergeAppLogs(native, consoleEntries())
+                const ahead = Date.now() + 1_000
+                const held = (entry: AppLogEntry) => entry.tsMs >= horizon && entry.tsMs < ahead
                 return selectAppLogEntries(merged.filter((entry) => !held(entry) && matches(entry, query)), query)
             } finally {
                 dispose()

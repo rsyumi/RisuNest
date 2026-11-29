@@ -18,6 +18,7 @@ function reader(options: {
     granted?: boolean
     permission?: () => Promise<boolean>
     lifetime?: AbortController
+    readNativeLog?: () => Promise<NativeLogEntry[]>
 } = {}) {
     const askedFor: string[] = []
     const log = createRisunestAppLogReader({
@@ -32,6 +33,7 @@ function reader(options: {
         }),
         lifetimeSignal: (options.lifetime ?? new AbortController()).signal,
         ...(options.native ? { readNativeLog: async () => options.native! } : {}),
+        ...(options.readNativeLog ? { readNativeLog: options.readNativeLog } : {}),
         ...(options.console ? { consoleEntries: () => options.console! } : {}),
     })
     return { read: log.readAppLog, askedFor }
@@ -186,6 +188,26 @@ describe('risunestReadAppLog', () => {
         log.push(native(1_000, 'error', 'sync', 'second'))
         vi.setSystemTime(1_001)
         await expect(read({ after: 999 }).then((answer) => answer?.entries.map((entry) => entry.message))).resolves.toEqual(['first', 'second'])
+    })
+
+    it('leaves what is written during a slow read for the next call, so the cursor does not pass it', async () => {
+        vi.useFakeTimers({ toFake: ['Date'] })
+        vi.setSystemTime(100_000)
+        const logged: ConsoleLogEntry[] = []
+        const { read } = reader({
+            console: logged,
+            readNativeLog: async () => {
+                if (!logged.length) {
+                    // The read takes 1.2 seconds, in which the app logs twice.
+                    logged.push(consoleEntry(100_020, 'error', 'App', 'early'), consoleEntry(101_050, 'log', 'App', 'late'))
+                    vi.setSystemTime(101_200)
+                }
+                return []
+            },
+        })
+        const first = (await read({ after: 0 }))!
+        const second = (await read({ after: first.entries.at(-1)?.tsMs ?? 0 }))!
+        expect([...first.entries, ...second.entries].map((entry) => entry.message)).toEqual(['early', 'late'])
     })
 
     it('still returns console entries once the clock is set back past their times', async () => {
