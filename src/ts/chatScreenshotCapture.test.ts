@@ -14,6 +14,7 @@ import { AndroidSafDestinationError } from './storage/androidSafBridge'
 
 const htmlToImageMocks = vi.hoisted(() => ({
     toBlob: vi.fn(async () => new Blob(['png'], { type: 'image/png' })),
+    getFontEmbedCSS: vi.fn(async () => ''),
 }))
 
 vi.mock('html-to-image', () => htmlToImageMocks)

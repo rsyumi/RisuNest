@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs'
 import { test, expect } from './fixture'
 import type {} from './chatRenderingMain'
 
@@ -109,4 +110,56 @@ test('cached, authored, responsive and unsupported images retain their own sizin
         return { cachedReleased, staleLoad: cached.style.getPropertyValue('--risu-image-width'), excluded, unsupported: !unsupported.hasAttribute('data-risu-image-size') }
     })
     expect(results).toEqual({ cachedReleased: true, staleLoad: '77px', excluded: [true, true, true, true], unsupported: true })
+})
+
+test('repeated chat screenshots keep web fonts and leave the page style sheets unchanged', async ({ page }) => {
+    const font = readFileSync(new URL('../../node_modules/katex/dist/fonts/KaTeX_Main-Regular.ttf', import.meta.url))
+    const fontFace = (family: string, url: string) => `@font-face { font-family: '${family}'; src: url(${url}) format('truetype') }`
+    // The page cannot read this cross-origin sheet, like the web font sheet that index.html links.
+    await page.route('https://fonts.synthetic.test/**', route => route.fulfill({
+        headers: { 'access-control-allow-origin': '*' },
+        ...route.request().url().endsWith('.css')
+            ? { contentType: 'text/css', body: fontFace('Synthetic Remote', 'https://fonts.synthetic.test/remote.ttf') }
+            : { contentType: 'font/ttf', body: font },
+    }))
+    await page.route('**/synthetic-import.*', route => route.fulfill(route.request().url().endsWith('.css')
+        ? { contentType: 'text/css', body: fontFace('Synthetic Import', '/synthetic-import.ttf') }
+        : { contentType: 'font/ttf', body: font }))
+    await page.goto('/chatRendering.html')
+    const result = await page.evaluate(async () => {
+        const link = Object.assign(document.createElement('link'), { rel: 'stylesheet', href: 'https://fonts.synthetic.test/fonts.css' })
+        const style = document.createElement('style')
+        style.textContent = `@import url('${location.origin}/synthetic-import.css'); #shot { background: #fff; color: #000 }`
+        await Promise.all([link, style].map(element => new Promise(resolve => { element.onload = resolve; document.head.append(element) })))
+        const root = document.createElement('div')
+        root.id = 'shot'
+        root.style.width = '960px'
+        document.querySelector('#fixture')!.append(root)
+        const ruleCount = () => [...document.styleSheets].reduce((count, sheet) => {
+            try { return count + sheet.cssRules.length } catch { return count }
+        }, 0)
+        const digest = async (data: ImageDataArray) => [...new Uint8Array(await crypto.subtle.digest('SHA-256', data))].join()
+        const encoder = window.chatRendering.createDomScreenshotEncoder()
+        const counts = [ruleCount()], rows: string[][] = []
+        // Like the capture surface, every batch reuses one root, and a later batch may use web fonts an earlier one did not.
+        const webFonts = ['Synthetic Remote', 'Synthetic Import', 'Synthetic Missing']
+        for (const families of [['Synthetic Missing'], webFonts, webFonts]) {
+            root.innerHTML = families.map(family => `<div style="height:60px;font:40px/60px '${family}', serif">Wg</div>`).join('')
+            const signal = new AbortController().signal, height = families.length * 60
+            await encoder.prepare(root, signal)
+            const bitmap = await createImageBitmap(await encoder.encodeTile(root, { offset: 0, height, width: 960 }, signal))
+            counts.push(ruleCount())
+            const context = Object.assign(document.createElement('canvas'), { width: 960, height }).getContext('2d', { willReadFrequently: true })!
+            context.drawImage(bitmap, 0, 0)
+            bitmap.close()
+            rows.push(await Promise.all(families.map((_, index) => digest(context.getImageData(0, index * 60, 960, 60).data))))
+        }
+        return { counts, rows }
+    })
+    expect(result.counts).toEqual(result.counts.map(() => result.counts[0]))
+    const [fallback, first, repeated] = result.rows
+    expect(first[0]).not.toBe(first[2])
+    expect(first[1]).not.toBe(first[2])
+    expect(fallback).toEqual([first[2]])
+    expect(repeated).toEqual(first)
 })

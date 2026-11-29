@@ -201,11 +201,46 @@ async function waitForCaptureResources(root: HTMLElement, signal: AbortSignal) {
     await withCaptureTimeout(Promise.all([fontReady, imageReady]), signal)
 }
 
+let fontEmbedQueue: Promise<unknown> = Promise.resolve()
+
+// Collecting web fonts makes html-to-image copy the rules of @import targets and of
+// cross-origin sheets it cannot read into the page's own sheets. Collect once per
+// batch, one collection at a time, and delete the rules it added.
+function collectFontEmbedCSS(root: HTMLElement): Promise<string> {
+    const collected = fontEmbedQueue.then(async () => {
+        const { getFontEmbedCSS } = await import('html-to-image')
+        const ownRules = new Map<CSSStyleSheet, Set<CSSRule>>()
+        for (const sheet of Array.from(document.styleSheets)) {
+            try {
+                ownRules.set(sheet, new Set(Array.from(sheet.cssRules)))
+            } catch {
+                // A cross-origin sheet cannot be read or changed.
+            }
+        }
+        try {
+            return await getFontEmbedCSS(root)
+        } finally {
+            for (const [sheet, rules] of ownRules) {
+                for (let index = sheet.cssRules.length - 1; index >= 0; index--) {
+                    if (!rules.has(sheet.cssRules[index])) sheet.deleteRule(index)
+                }
+            }
+        }
+    })
+    fontEmbedQueue = collected.catch(() => undefined)
+    return collected
+}
+
 export function createDomScreenshotEncoder(): ChatScreenshotEncoder {
+    let prepared: { root: HTMLElement; fontEmbedCSS: string } | null = null
     return {
         async prepare(root, signal) {
+            prepared = null
             replaceCaptureMedia(root)
             await waitForCaptureResources(root, signal)
+            const fontEmbedCSS = await collectFontEmbedCSS(root)
+            throwIfAborted(signal)
+            prepared = { root, fontEmbedCSS }
         },
 
         measureHeight(root) {
@@ -215,6 +250,9 @@ export function createDomScreenshotEncoder(): ChatScreenshotEncoder {
         },
 
         async encodeTile(root, tile, signal) {
+            throwIfAborted(signal)
+            const fontEmbedCSS =
+                prepared?.root === root ? prepared.fontEmbedCSS : await collectFontEmbedCSS(root)
             throwIfAborted(signal)
             const content =
                 root.querySelector<HTMLElement>('[data-screenshot-content]') ?? root
@@ -234,6 +272,7 @@ export function createDomScreenshotEncoder(): ChatScreenshotEncoder {
                     canvasHeight: tile.height,
                     pixelRatio: 1,
                     skipAutoScale: true,
+                    fontEmbedCSS,
                     backgroundColor: getComputedStyle(root).backgroundColor || '#fff',
                     style: {
                         position: 'static',
