@@ -44,6 +44,18 @@ function captureFor(options: { granted?: boolean; snapshot?: ScreenSnapshotSourc
     return { capture, asked, element, iframe }
 }
 
+/** Lets a capture decode and encode a platform image of this size, which happy-dom cannot. Returns the undo. */
+function decodeImagesAs(width: number, height: number): () => void {
+    vi.stubGlobal('createImageBitmap', async () => ({ width, height, close() {} }))
+    const context = vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({ drawImage() {} } as unknown as CanvasRenderingContext2D)
+    const encode = vi.spyOn(HTMLCanvasElement.prototype, 'toBlob').mockImplementation((done) => done(new Blob(['jpeg'])))
+    return () => {
+        context.mockRestore()
+        encode.mockRestore()
+        vi.unstubAllGlobals()
+    }
+}
+
 /** Sets window properties for the callback and puts the originals back afterwards. */
 async function withWindow(values: Record<string, unknown>, callback: () => Promise<void>) {
     const originals = Object.keys(values).map((key) => [key, Object.getOwnPropertyDescriptor(window, key)] as const)
@@ -233,9 +245,7 @@ describe('risunestCaptureScreen snapshot', () => {
         iframe.getBoundingClientRect = () => callerBox
         element.getBoundingClientRect = () => DOMRect.fromRect({ x: 400, y: 200, width: 100, height: 100 })
         // The platform's image of the region: 200 screen pixels a side at 2 image pixels each.
-        vi.stubGlobal('createImageBitmap', async () => ({ width: 400, height: 400, close() {} }))
-        const context = vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({ drawImage() {} } as unknown as CanvasRenderingContext2D)
-        const encode = vi.spyOn(HTMLCanvasElement.prototype, 'toBlob').mockImplementation((done) => done(new Blob(['jpeg'])))
+        const restore = decodeImagesAs(400, 400)
         try {
             await withWindow({
                 innerWidth: 1280, innerHeight: 720, devicePixelRatio: 2,
@@ -252,9 +262,35 @@ describe('risunestCaptureScreen snapshot', () => {
                 })
             })
         } finally {
-            context.mockRestore()
-            encode.mockRestore()
-            vi.unstubAllGlobals()
+            restore()
+        }
+    })
+
+    test('leaves out the part of the viewport a screen keyboard covers', async () => {
+        vi.useFakeTimers()
+        const sent: unknown[] = []
+        const { capture, element } = captureFor({ snapshot: async (region) => { sent.push(region); return new Blob(['png']) } })
+        // The image of a 100 by 30 region at 2 image pixels each.
+        const restore = decodeImagesAs(200, 60)
+        try {
+            await withWindow({
+                innerWidth: 400, innerHeight: 700, devicePixelRatio: 2,
+                visualViewport: { offsetLeft: 0, offsetTop: 0, width: 400, height: 380, scale: 1 },
+            }, async () => {
+                element.getBoundingClientRect = () => DOMRect.fromRect({ x: 20, y: 500, width: 100, height: 50 })
+                const covered = capture.captureScreen('element')
+                void covered.catch(() => {})
+                await vi.advanceTimersByTimeAsync(1_100)
+                await expect(covered).rejects.toMatchObject({ name: 'notVisible' })
+                expect(sent).toEqual([])
+                element.getBoundingClientRect = () => DOMRect.fromRect({ x: 20, y: 350, width: 100, height: 60 })
+                const cut = capture.captureScreen('element', { maxEdge: 4096 })
+                await vi.advanceTimersByTimeAsync(1_100)
+                await expect(cut).resolves.toMatchObject({ region: { x: 20, y: 350, width: 100, height: 30 }, clipped: true })
+                expect(sent).toEqual([{ x: 20, y: 350, width: 100, height: 30 }])
+            })
+        } finally {
+            restore()
         }
     })
 

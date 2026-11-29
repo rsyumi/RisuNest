@@ -150,7 +150,14 @@ function visibleViewport(): VisibleViewport {
     const zoom = viewport?.scale ?? 1
     // Pinch zoom, or a screen keyboard that moves what the screen shows, leaves part of the viewport off screen.
     if (viewport && (zoom !== 1 || left !== 0 || top !== 0)) return { left, top, width: viewport.width, height: viewport.height, zoom }
-    return { left: 0, top: 0, width: window.innerWidth, height: window.innerHeight, zoom: 1 }
+    // A screen keyboard can also shorten what the screen shows without moving it.
+    return {
+        left: 0,
+        top: 0,
+        width: Math.min(window.innerWidth, viewport?.width ?? Infinity),
+        height: Math.min(window.innerHeight, viewport?.height ?? Infinity),
+        zoom: 1,
+    }
 }
 
 /** The target's part of the screen in the page's CSS pixels and in the screen's, or null for the whole screen. */
