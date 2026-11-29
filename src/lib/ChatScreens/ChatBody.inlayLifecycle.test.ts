@@ -69,6 +69,7 @@ import ChatBodyInlayHarness from './ChatBodyInlayHarness.test.svelte'
 import { displayRowsToRefresh, markDisplayRowsForRebuild, noteChatVariableRead, registerDisplayRow } from 'src/ts/process/scriptVariableReads'
 import type { ParseMarkdownRenderContext } from 'src/ts/parser/parser.svelte'
 import { maxTextUnitLength } from 'src/ts/parser/boundedTextUnits'
+import { waitForDisplayRendersIdle } from 'src/ts/process/displayRenderActivity'
 
 const imageSource = {
     url: '',
@@ -196,6 +197,8 @@ describe('ChatBody deferred inlay lifecycle', () => {
         document.body.replaceChildren()
         vi.unstubAllGlobals()
         vi.useRealTimers()
+        // A body that is gone holds no reader of the screen.
+        expect(await waitForDisplayRendersIdle({ timeoutMs: 1_000 })).toBe(true)
     })
 
     test('reports ordinary body readiness without waiting for image bytes or capture completion', async () => {
@@ -1640,6 +1643,8 @@ describe('ChatBody settings navigation round trip', () => {
         for (const body of bodies.splice(0)) await unmount(body)
         document.body.replaceChildren()
         vi.unstubAllGlobals()
+        // A body that is gone holds no reader of the screen.
+        expect(await waitForDisplayRendersIdle({ timeoutMs: 1_000 })).toBe(true)
     })
 
     test('restores native display URLs after leaving settings and follows a same-key replacement', async () => {

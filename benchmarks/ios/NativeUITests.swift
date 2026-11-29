@@ -601,6 +601,30 @@ final class NativeUITests: XCTestCase {
         XCTAssertTrue(app.webViews.staticTexts["passed"].waitForExistence(timeout: 10))
     }
 
+    func testScreenCapture() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication(bundleIdentifier: "io.github.rsyumi.risunest.ios.bench")
+        app.launchEnvironment["RISUNEST_IOS_PHASE"] = "screen-capture"
+        app.launch()
+        let result = app.webViews.staticTexts.containing(NSPredicate(format: "label BEGINSWITH %@", "screen-capture-result:")).firstMatch
+        let failure = app.webViews.staticTexts.containing(NSPredicate(format: "label BEGINSWITH %@", "verification-error:")).firstMatch
+        let completed = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in result.exists || failure.exists }, object: nil)
+        wait(for: [completed], timeout: 180)
+        // A failed check shows both texts; the result carries its sampled colors.
+        if result.exists {
+            let measurement = XCTAttachment(string: result.label)
+            measurement.lifetime = .keepAlways
+            add(measurement)
+        }
+        if failure.waitForExistence(timeout: 2) {
+            let diagnostic = XCTAttachment(string: failure.label)
+            diagnostic.lifetime = .keepAlways
+            add(diagnostic)
+        }
+        XCTAssertTrue(result.exists)
+        XCTAssertTrue(app.webViews.staticTexts["passed"].waitForExistence(timeout: 10))
+    }
+
     private func cancelPicker(_ app: XCUIApplication, step: Int) {
         // On iOS 26, export subfolders show a Back button; Cancel is at the root.
         let cancel = app.buttons["Cancel"]

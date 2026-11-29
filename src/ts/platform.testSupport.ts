@@ -33,6 +33,7 @@ export function platformModule(shape: PlatformShape | (() => PlatformShape) = { 
         get isTauriAndroid() { return tauri() && android() },
         get isTauriMobile() { return tauri() && mobile() },
         get isTauriDesktop() { return tauri() && !mobile() },
+        get isTauriMacOS() { return tauri() && current().os === 'macos' },
         get isFirefox() { return !!current().firefox },
         get isInStandaloneMode() { return !!current().standalone },
         isIOS: () => ios(),

@@ -3,6 +3,7 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, test, vi } from 'vitest'
 import { mount, tick, unmount } from 'svelte'
 import { get } from 'svelte/store'
+import { waitForDisplayRendersIdle } from 'src/ts/process/displayRenderActivity'
 
 const f = vi.hoisted(() => ({
     fetch: vi.fn(),
@@ -90,6 +91,8 @@ describe('live row translation around a generation', () => {
         alertStore.set({ type: 'none', msg: '' })
         vi.unstubAllGlobals()
         document.body.replaceChildren()
+        // A body that is gone holds no reader of the screen.
+        expect(await waitForDisplayRendersIdle({ timeoutMs: 1_000 })).toBe(true)
     })
 
     function mountLiveRow(message: string, settings: Partial<ReturnType<typeof liveDatabase>> = {}) {
@@ -124,6 +127,12 @@ describe('live row translation around a generation', () => {
         doingChat.set(false)
         await vi.waitFor(() => expect(target.textContent).toBe('KO(A reply that streams)'))
         expect(f.fetch).toHaveBeenCalledOnce()
+    })
+
+    test('holds a reader of the screen until the row shows its translation', async () => {
+        mountLiveRow('reply shown translated')
+        expect(await waitForDisplayRendersIdle({ timeoutMs: 5_000 })).toBe(true)
+        expect(target.textContent).toBe('KO(reply shown translated)')
     })
 
     test('keeps a translated row as it is when a generation it did not render in ends', async () => {

@@ -139,13 +139,15 @@ describe('sandbox script completion', () => {
         const frame = document.createElement('iframe')
         document.body.append(frame)
         host.run(frame, '', 'file-plugin')
-        const tsMs = 0
-        const data = { type: 'PLUGIN_CONSOLE', generation: consoleLog.generation, source: 'forged', entries: [{ level: 'log', message: 'synthetic', tsMs }] }
+        // A frame's own time is not kept, so a late batch cannot land behind a reader's cursor.
+        const data = { type: 'PLUGIN_CONSOLE', generation: consoleLog.generation, source: 'forged', entries: [{ level: 'log', message: 'synthetic', tsMs: 0 }] }
         window.dispatchEvent(new MessageEvent('message', { source: window, data }))
         expect(consoleLog.snapshot()).toEqual([])
         const source = frame.contentWindow
+        const arrival = Date.now()
         window.dispatchEvent(new MessageEvent('message', { source, data }))
-        expect(consoleLog.snapshot()).toEqual([{ level: 'log', source: 'file-plugin', message: 'synthetic', tsMs }])
+        expect(consoleLog.snapshot()).toEqual([{ level: 'log', source: 'file-plugin', message: 'synthetic', tsMs: expect.any(Number) }])
+        expect(consoleLog.snapshot()[0].tsMs).toBeGreaterThanOrEqual(arrival)
         host.terminate()
         window.dispatchEvent(new MessageEvent('message', { source, data }))
         expect(consoleLog.snapshot()).toHaveLength(1)

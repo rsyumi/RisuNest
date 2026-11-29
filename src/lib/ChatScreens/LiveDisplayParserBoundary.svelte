@@ -13,6 +13,7 @@
     import { language } from 'src/lang'
     import LoadingIndicator from '../UI/GUI/LoadingIndicator.svelte'
     import type { BoundedLiveChatParserProjection } from 'src/ts/selectedConversationLiveParserProjection'
+    import { beginDisplayRender } from 'src/ts/process/displayRenderActivity'
 
     let {
         source,
@@ -22,6 +23,7 @@
         preservePendingContent = false,
         chatID = -1,
         parseFirst = false,
+        trackDisplayRender = false,
     }: {
         source: unknown
         character: Parameters<typeof captureLiveDisplayParserInputs>[1]
@@ -30,6 +32,8 @@
         parseFirst?: boolean
         refreshRevision?: number
         preservePendingContent?: boolean
+        /** Counts each preparation among the shown renders a reader of the screen waits for. */
+        trackDisplayRender?: boolean
     } = $props()
     let readySignal = $state<AbortSignal | null>(null)
     let projection = $state.raw<BoundedLiveChatParserProjection | undefined>()
@@ -77,6 +81,8 @@
         const requestedOwner = owner
         const requestedRevision = selectionRevision
         const controller = new AbortController()
+        // The render the ready signal starts begins its own count before readers see idle.
+        const endRender = untrack(() => trackDisplayRender) ? beginDisplayRender() : () => {}
         preparing = true
         activeController = controller
         let lease: { release(): void } | null = null
@@ -109,6 +115,7 @@
                 projection = acquired?.projection
                 readyOwner = requestedOwner
                 readySignal = controller.signal
+                endRender()
             })
             .catch(() => {
                 if (controller.signal.aborted) return
@@ -116,11 +123,13 @@
                 // Preparation may complete elsewhere before this rejection arrives.
                 if (selectionRevision !== requestedRevision) retry++
                 else failed = true
+                endRender()
             })
         return () => {
             controller.abort()
             if (activeController === controller) activeController = null
             lease?.release()
+            endRender()
         }
     })
 

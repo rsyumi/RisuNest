@@ -28,10 +28,12 @@ interface RpcMessage {
     args?: any[];
     result?: any;
     error?: string;
+    errorName?: string;
+    errorDom?: boolean;
     abortId?: string;
     provenance?: PluginReadProvenance[];
     argProvenance?: PluginReadProvenance[][];
-    entries?: { level: unknown; message: unknown; tsMs: unknown }[];
+    entries?: { level: unknown; message: unknown }[];
     generation?: number;
 }
 
@@ -101,7 +103,26 @@ await (async function() {
         return entries;
     }
 
-    function serializeArg(arg) {
+    // A host error's type crosses the bridge as its name, with a flag for a DOMException, so the
+    // plugin gets the same kind of error. A request that its own aborted signal ends rejects with
+    // that signal's reason, as fetch does.
+    const nativeErrors = new Map([['TypeError', TypeError], ['RangeError', RangeError], ['SyntaxError', SyntaxError],
+        ['ReferenceError', ReferenceError], ['EvalError', EvalError], ['URIError', URIError]]);
+
+    function remoteError(message, data, signals) {
+        const name = typeof data.errorName === 'string' && data.errorName ? data.errorName : 'Error';
+        const aborted = name === 'AbortError' && signals.find(signal => signal.aborted);
+        if (aborted && aborted.reason !== undefined) return aborted.reason;
+        if (name === 'Error') return new Error(message);
+        if (data.errorDom === true) return new DOMException(message, name);
+        const NativeError = nativeErrors.get(name);
+        if (NativeError) return new NativeError(message);
+        const error = new Error(message);
+        Object.defineProperty(error, 'name', { value: name, writable: true, configurable: true });
+        return error;
+    }
+
+    function serializeArg(arg, signals) {
         if (typeof arg === 'function') {
             const existingId = callbackIdByFunction.get(arg);
             if (existingId) {
@@ -123,6 +144,7 @@ await (async function() {
                     if (val instanceof AbortSignal) {
                         if (!out) out = { ...arg };
                         const abortId = 'abort_' + Math.random().toString(36).substring(2);
+                        signals.push(val);
 
                         if (!val.aborted) {
                             val.addEventListener('abort', () => {
@@ -456,12 +478,13 @@ await (async function() {
     function sendRequest(type, payload) {
         return new Promise((resolve, reject) => {
             const reqId = Math.random().toString(36).substring(2);
-            pendingRequests.set(reqId, { resolve, reject });
+            const signals = [];
+            pendingRequests.set(reqId, { resolve, reject, signals });
 
 
             if (payload.args) {
                 payload.argProvenance = payload.args.map(collectReadProvenance);
-                payload.args = payload.args.map(serializeArg);
+                payload.args = payload.args.map(arg => serializeArg(arg, signals));
             }
 
             const message = { type: type, reqId: reqId, ...payload };
@@ -501,7 +524,7 @@ await (async function() {
         if (data.type === 'RESPONSE' && data.reqId) {
             const req = pendingRequests.get(data.reqId);
             if (req) {
-                if (data.error) req.reject(new Error(data.error));
+                if (data.error) req.reject(remoteError(data.error, data, req.signals));
                 else {
                     try {
                         const result = await deserializeResult(reconstructStreamsFromPorts(data.result, event.ports));
@@ -675,6 +698,21 @@ function streamErrorMessage(error: unknown): string {
         if (error !== undefined && error !== null && error !== '') return String(error);
     } catch (_) {}
     return 'Stream failed';
+}
+
+// A host error's type crosses the bridge as its name, with a flag for a DOMException, so the
+// plugin gets the same kind of error. A plugin's errors reach the host as a plain Error with
+// their message: host code that branches on an error's kind must not follow one a plugin chose.
+const rpcErrorNamePattern = /^[A-Za-z][A-Za-z0-9_]{0,63}$/;
+
+function rpcErrorFields(error: unknown): Pick<RpcMessage, 'errorName' | 'errorDom'> {
+    try {
+        const name = (error as { name?: unknown } | null | undefined)?.name;
+        if (typeof name !== 'string' || name === 'Error' || !rpcErrorNamePattern.test(name)) return {};
+        return error instanceof DOMException ? { errorName: name, errorDom: true } : { errorName: name };
+    } catch (_) {
+        return {};
+    }
 }
 
 export class SandboxHost {
@@ -1170,9 +1208,7 @@ export class SandboxHost {
                 }
                 for (const entry of data.entries.slice(0, 200)) {
                     if (!entry || !isConsoleLogLevel(entry.level) || typeof entry.message !== 'string') continue;
-                    consoleLog.append(entry.level, sourceLabel, entry.message,
-                        typeof entry.tsMs === 'number' && Number.isFinite(entry.tsMs) && Math.abs(entry.tsMs) < 8.64e15
-                            ? entry.tsMs : Date.now());
+                    consoleLog.append(entry.level, sourceLabel, entry.message);
                 }
                 return;
             }
@@ -1309,6 +1345,7 @@ export class SandboxHost {
                     const method = typeof data.method === 'string' && /^[A-Za-z_][A-Za-z0-9_]{0,79}$/.test(data.method)
                         ? data.method : 'unknown';
                     response.error = `[Plugin API: ${method}] ` + (err?.message || String(err || "Host execution error"));
+                    Object.assign(response, rpcErrorFields(err));
                 } finally {
                     for (const id of usedAbortIds) this.abortControllers.delete(id);
                     this.pendingHostCalls -= 1;
@@ -1383,7 +1420,7 @@ export class SandboxHost {
             const flushConsole = () => {
                 clearTimeout(consoleTimer);
                 consoleTimer = undefined;
-                if (consoleDropped) consoleEntries.push({ level: 'warn', message: consoleDropped + ' console messages omitted', tsMs: consoleEntries[consoleEntries.length - 1].tsMs });
+                if (consoleDropped) consoleEntries.push({ level: 'warn', message: consoleDropped + ' console messages omitted' });
                 const entries = consoleEntries;
                 consoleEntries = [];
                 consoleChars = consoleDropped = 0;
@@ -1396,7 +1433,7 @@ export class SandboxHost {
                     consoleChars -= consoleEntries.shift().message.length;
                     consoleDropped++;
                 }
-                consoleEntries.push({ level, message, tsMs: Date.now() });
+                consoleEntries.push({ level, message });
                 consoleChars += message.length;
                 consoleTimer ??= setTimeout(flushConsole, 100);
             });

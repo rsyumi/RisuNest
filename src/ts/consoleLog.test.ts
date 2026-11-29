@@ -1,7 +1,24 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createConsoleLogBuffer, installConsoleCapture, type ConsoleLogLevel } from './consoleLog'
 
 describe('console diagnostics', () => {
+    afterEach(() => { vi.useRealTimers() })
+
+    it('stamps entries in arrival order without two at the same time', () => {
+        vi.useFakeTimers({ toFake: ['Date'] })
+        vi.setSystemTime(1_000)
+        const buffer = createConsoleLogBuffer()
+        for (let n = 0; n < 3; n++) buffer.append('log', 'App', String(n))
+        const stamps = buffer.snapshot().map(entry => entry.tsMs)
+        expect(stamps[0]).toBe(1_000)
+        expect(stamps[1]).toBeGreaterThan(stamps[0])
+        expect(stamps[2]).toBeGreaterThan(stamps[1])
+        expect(stamps[2]).toBeLessThan(1_001)
+        vi.setSystemTime(2_000)
+        buffer.append('log', 'App', 'later')
+        expect(buffer.snapshot()[3].tsMs).toBe(2_000)
+    })
+
     it('keeps the newest entries within both count and byte limits and clears them', () => {
         const buffer = createConsoleLogBuffer(3, 250)
         for (let n = 0; n < 10; n++) buffer.append('log', 'App', String(n), n)

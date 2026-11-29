@@ -7,6 +7,7 @@
         DeferredInlayMarkerRegistry,
         mountDeferredInlaySources,
     } from 'src/ts/process/files/inlayRenderSource'
+    import { beginDisplayRender } from 'src/ts/process/displayRenderActivity'
 
     type MarkdownCharacter = Parameters<typeof ParseMarkdown>[1]
     type MarkdownMode = Parameters<typeof ParseMarkdown>[2]
@@ -25,6 +26,8 @@
         scriptContext?: Parameters<typeof ParseMarkdown>[5]['scriptContext']
         /** A parse started after this changes rebuilds identical markup instead of keeping its DOM. */
         rebuildRevision?: number
+        /** Counts each parse among the shown renders a reader of the screen waits for. */
+        trackDisplayRender?: boolean
     }
 
     let {
@@ -38,6 +41,7 @@
         preservePendingContent = false,
         scriptContext,
         rebuildRevision = 0,
+        trackDisplayRender = false,
     }: Props = $props()
     let displayedHtml = $state('')
     let displayEpoch = $state(0)
@@ -45,6 +49,7 @@
     let activeJob: ReturnType<typeof startParsing> | null = null
     let displayedJob: ReturnType<typeof startParsing> | null = null
     let destroyed = false
+    const countedJobs = new Set<ReturnType<typeof startParsing>>()
 
     function startParsing() {
         const registry = new DeferredInlayMarkerRegistry()
@@ -53,11 +58,12 @@
         const abort = () => controller.abort(externalSignal?.reason)
         if (externalSignal?.aborted) abort()
         else externalSignal?.addEventListener('abort', abort, { once: true })
-        return {
+        const job = {
             registry,
             controller,
             detach: () => externalSignal?.removeEventListener('abort', abort),
             release: () => {},
+            endRender: () => {},
             disposed: false,
             settled: false,
             rebuildRevision: untrack(() => rebuildRevision),
@@ -67,12 +73,22 @@
                 scriptContext,
             }),
         }
+        if (!destroyed && untrack(() => trackDisplayRender)) {
+            const end = beginDisplayRender()
+            countedJobs.add(job)
+            job.endRender = () => {
+                countedJobs.delete(job)
+                end()
+            }
+        }
+        return job
     }
 
     const parseJob = $derived.by(startParsing)
 
     function dispose(job: ReturnType<typeof startParsing> | null) {
         if (!job || job.disposed) return
+        job.endRender()
         job.disposed = true
         job.controller.abort()
         job.detach()
@@ -121,6 +137,8 @@
             activeJob?.detach()
             if (activeJob !== displayedJob) dispose(activeJob)
             activeJob = job
+            // The newest parse is counted, so a parse it replaced no longer holds readers.
+            for (const counted of [...countedJobs]) if (counted !== job) counted.endRender()
         }
         if (!preservePendingContent) {
             displayedHtml = ''
@@ -136,13 +154,14 @@
                 return
             failed = true
             console.error('Deferred markdown render failed', error)
-        })
+        }).finally(() => job.endRender())
     })
 
     onDestroy(() => {
         destroyed = true
         dispose(activeJob)
         dispose(displayedJob)
+        for (const counted of [...countedJobs]) counted.endRender()
     })
 
 </script>

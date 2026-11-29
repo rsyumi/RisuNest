@@ -252,7 +252,7 @@ def run_phase(app, phase, artifacts, fixtures, expected=None):
             required = ({'session-dispatch-ready', 'session-dispatch-sent', 'session-dispatch-exit'}
                         if phase.startswith('session-dispatch-') else
                         {phase} if phase.startswith('appearance-') else
-                        {'session-upgrade': {'session-deadline-started', 'session-deadline-reply', 'session-deadline-exit'}, 'session-deadline': {'session-deadline-started', 'session-deadline-reply', 'session-deadline-exit'}, 'termination-probe': {'termination-probe-cancel', 'termination-probe-reload', 'termination-probe-approved'}, 'contracts': {'persistence', 'regex', 'tokenizer', 'reload', 'closed', 'reopened', 'finder', 'quit-cancelled', 'quit-saved'}, 'restart': {'restart'}, 'app': {'app', 'app-native-saving', 'app-native-reload-cancelled', 'app-native-stale-rejected', 'app-native-saved', 'app-native-exit'}, 'app-restart': {'app-restart'}, 'streaming': {'streaming'}, 'quit-escape': {'quit-escape-delivered', 'quit-escape-exit'},
+                        {'session-upgrade': {'session-deadline-started', 'session-deadline-reply', 'session-deadline-exit'}, 'session-deadline': {'session-deadline-started', 'session-deadline-reply', 'session-deadline-exit'}, 'termination-probe': {'termination-probe-cancel', 'termination-probe-reload', 'termination-probe-approved'}, 'contracts': {'persistence', 'regex', 'tokenizer', 'reload', 'closed', 'reopened', 'finder', 'quit-cancelled', 'quit-saved'}, 'restart': {'restart'}, 'app': {'app', 'app-native-saving', 'app-native-reload-cancelled', 'app-native-stale-rejected', 'app-native-saved', 'app-native-exit'}, 'app-restart': {'app-restart'}, 'streaming': {'streaming'}, 'screen-capture': {'screen-capture'}, 'quit-escape': {'quit-escape-delivered', 'quit-escape-exit'},
                          **{name: {name} for name in (*SYNC_PHASES, *EXTERNAL_PHASES)}}[phase])
             stages = {entry['stage'] for entry in result}
             if not required <= stages or 'failure' in stages:
@@ -304,6 +304,10 @@ def run_phase(app, phase, artifacts, fixtures, expected=None):
                          replies[1][0], settled['app-native-exit'][0]]
                 if order != sorted(set(order)):
                     raise RuntimeError('Product native cancellation, save, approval and Exit occurred out of order')
+            if phase == 'screen-capture':
+                captured = [entry['result'] for entry in result if entry['stage'] == 'screen-capture']
+                if len(captured) != 1 or captured[0].get('passed') is not True:
+                    raise RuntimeError('Screen capture requires one passing probe report')
             if phase == 'app-restart':
                 restarted = [entry['result'] for entry in result if entry['stage'] == 'app-restart']
                 if len(restarted) != 1 or restarted[0]['passed'] is not True or type(restarted[0]['revision']) is not int or restarted[0]['revision'] < 0:
@@ -459,11 +463,11 @@ def main():
         fixture.write_text('synthetic file association fixture')
     configured_phases = os.environ.get('RISUNEST_MACOS_PHASES')
     phases = configured_phases.split(',') if configured_phases else [
-        'contracts', 'restart', 'app', 'app-restart', 'streaming',
+        'contracts', 'restart', 'app', 'app-restart', 'streaming', 'screen-capture',
         'session-dispatch-initial', 'session-dispatch-local', 'session-dispatch-drain', 'session-dispatch-dialog',
         'quit-escape', 'session-deadline', 'session-upgrade',
     ]
-    allowed_phases = {'session-upgrade', 'session-deadline', 'termination-probe', 'contracts', 'restart', 'app', 'app-restart', 'streaming', 'quit-escape',
+    allowed_phases = {'session-upgrade', 'session-deadline', 'termination-probe', 'contracts', 'restart', 'app', 'app-restart', 'streaming', 'screen-capture', 'quit-escape',
                       'session-dispatch-initial', 'session-dispatch-local', 'session-dispatch-drain', 'session-dispatch-dialog',
                       'appearance-seed-light', 'appearance-app-light', 'appearance-seed-dark', 'appearance-app-dark',
                       *SYNC_PHASES, *EXTERNAL_PHASES}

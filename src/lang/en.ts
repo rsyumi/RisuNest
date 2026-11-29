@@ -1873,6 +1873,7 @@ export const languageEnglish = {
     inlayPermissionConsent: "Plugin {} is requesting permission to access the inlay, which may allow it to read, write or edit the inlay content. Do you want to allow this?",
     sendChatConsent: "Plugin {} is requesting permission to send chat messages on your behalf, which will trigger AI responses. Do you want to allow this?",
     hostToolPermissionConsent: "Plugin {} is requesting permission to call tools, including MCPs, which may allow it to read or change your data. Do you want to allow this?",
+    screenCaptureConsent: "Plugin {} is requesting to capture the app screen, including other plugins' windows and typed text, which may expose sensitive information. Do you want to allow this?",
     resetAllPluginPermissions: "Reset plugin permissions",
     resetAllPluginPermissionsConfirm: "Reset all saved plugin permissions?\n\nPlugins will ask again the next time they require permission.",
     resetAllPluginPermissionsDone: "Plugin permissions have been reset",

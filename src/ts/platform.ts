@@ -26,6 +26,7 @@ export const isTauriIOS = isTauri && isIOS();
 export const isTauriAndroid = isTauri && isAndroid
 export const isTauriMobile = isTauri && isMobile
 export const isTauriDesktop = isTauri && !isMobile
+export const isTauriMacOS = isTauriDesktop && /Macintosh/.test(browserNavigator.userAgent)
 
 export const isFirefox: boolean = browserNavigator.userAgent.includes("Firefox")
 

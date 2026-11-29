@@ -13,7 +13,7 @@ dbus-run-session -- xvfb-run -a python3 benchmarks/linux/run.py --binary "$CARGO
 node benchmarks/linux/summarize.mjs .tmp/linux-benchmark
 ```
 
-The `app`, `app-restart`, and `streaming` phases run the same way. `app` edits a message in the product chat and saves it, and `app-restart` reads it back after the process restarts.
+The `app`, `app-restart`, `streaming`, and `screen-capture` phases run the same way. `app` edits a message in the product chat and saves it, and `app-restart` reads it back after the process restarts. `screen-capture` runs the native screen capture command on a synthetic scene and writes its checks, timings and sampled colors to `screen-capture.json`, also when a check fails.
 
 Use the repository's existing shared Cargo target. Reuse the same output directory for the restart phases.
 

@@ -25,6 +25,7 @@
     import { mountBoundedThoughtExpansion, type BoundedThoughtExpansion } from './boundedThoughtExpansion'
     import { DisplayReadRecord, recordChatVariableReads, type DisplayRowReads } from 'src/ts/process/scriptVariableReads'
     import { nextDisplayListenerOrder } from 'src/ts/process/luaDisplayTimeouts'
+    import { beginDisplayRender, registerDisplayRefreshTarget } from 'src/ts/process/displayRenderActivity'
 
     interface Props {
         character?: simpleCharacterArgument|string|null
@@ -116,7 +117,44 @@
         rebuildRevision: number
         translatedDuringGeneration: boolean
         displayRequestOrder: number
+        /** Ends this job's count in the shown renders that readers wait for. */
+        endRender(): void
     }
+
+    // A live body counts its renders until they are shown, so a reader of the screen can wait for them.
+    const tracksDisplay = !untrack(() => captureContext)
+    const liveJobs = new Set<ChatBodyParseJob>()
+    // A host that never renders the row again stops holding later readers after this long.
+    const QUEUED_REFRESH_LIMIT_MS = 10_000
+    let queuedRefresh: { after: number; end: (options?: { unfinished?: boolean }) => void; limit: ReturnType<typeof setTimeout> } | null = null
+    let showingPreview = false
+
+    function markRefreshQueued() {
+        if (destroyed || showingPreview) return
+        // Only a parse started after this request shows its result.
+        const end = queuedRefresh?.end ?? beginDisplayRender()
+        if (queuedRefresh) clearTimeout(queuedRefresh.limit)
+        queuedRefresh = {
+            after: parseGeneration,
+            end,
+            limit: setTimeout(() => endQueuedRefresh(true), QUEUED_REFRESH_LIMIT_MS),
+        }
+    }
+
+    function endQueuedRefresh(unfinished = false) {
+        if (!queuedRefresh) return
+        clearTimeout(queuedRefresh.limit)
+        queuedRefresh.end({ unfinished })
+        queuedRefresh = null
+    }
+
+    function showedParse(job: ChatBodyParseJob) {
+        if (queuedRefresh && job.generation > queuedRefresh.after) endQueuedRefresh()
+    }
+
+    const unregisterRefreshTarget = tracksDisplay
+        ? registerDisplayRefreshTarget(() => idx, markRefreshQueued)
+        : () => {}
 
     let activeParseJob: ChatBodyParseJob|null = null
     let displayedParseJob: ChatBodyParseJob|null = null
@@ -396,8 +434,9 @@
                     if (lastTranslated !== translateText) {
                         job.transitional = true
                         setTimeout(() => {
-                            if (destroyed || job.disposed || activeParseJob !== job) return
-                            translated = translateText
+                            if (!destroyed && !job.disposed && activeParseJob === job) translated = translateText
+                            // The parse this change starts begins its own count before readers see idle.
+                            job.endRender()
                         }, 10)
                         return ''
                     }
@@ -652,6 +691,15 @@
             rebuildRevision: displayRow?.rebuildRevision ?? 0,
             translatedDuringGeneration: false,
             displayRequestOrder: takeDisplayRequestOrder(),
+            endRender: () => {},
+        }
+        if (tracksDisplay && !destroyed) {
+            const end = beginDisplayRender()
+            liveJobs.add(job)
+            job.endRender = () => {
+                liveJobs.delete(job)
+                end()
+            }
         }
         job.promise = markParsing(msgDisplay, character, idx, job)
         return job
@@ -659,6 +707,7 @@
 
     function disposeParseJob(job:ChatBodyParseJob|null) {
         if (!job || job.disposed) return
+        job.endRender()
         job.disposed = true
         job.controller.abort()
         job.removeExternalAbortListener()
@@ -774,6 +823,7 @@
             )
                 return
             job.settledNotified = true
+            showedParse(job)
             job.onDisplaySettled?.()
             onCaptureSettled?.(job.generation)
         } catch (error) {
@@ -785,16 +835,24 @@
             )
                 return
             job.errorNotified = true
+            // An aborted parse shows nothing; its replacement still has to.
+            if (!job.controller.signal.aborted) showedParse(job)
             job.onDisplaySettled?.()
             onCaptureError?.(job.generation, error)
+        } finally {
+            // A transitional parse hands over when it changes the translation state.
+            if (!job.transitional) job.endRender()
         }
     }
 
     onDestroy(() => {
         destroyed = true
         unsubscribeGeneration()
+        unregisterRefreshTarget()
+        endQueuedRefresh()
         disposeParseJob(activeParseJob)
         disposeParseJob(displayedParseJob)
+        for (const job of [...liveJobs]) disposeParseJob(job)
     })
 
     $effect(() => {
@@ -805,13 +863,18 @@
                 activeParseJob?.removeExternalAbortListener()
             } else disposeParseJob(activeParseJob)
             activeParseJob = result
+            // The newest parse is counted, so a parse it replaced no longer holds readers.
+            for (const job of [...liveJobs]) if (job !== result) job.endRender()
         }
+        showingPreview = !!(currentThoughtPreview || shouldRenderRawStreaming)
         if(currentThoughtPreview || shouldRenderRawStreaming){
             pendingPreview = {
                 thought: currentThoughtPreview,
                 source: rawStreamingText,
                 mode: streamingThoughtMode,
             }
+            // The preview shows the streamed text as it is, which a queued refresh does not change.
+            endQueuedRefresh()
 
             disposeParseJob(activeParseJob)
             activeParseJob = null

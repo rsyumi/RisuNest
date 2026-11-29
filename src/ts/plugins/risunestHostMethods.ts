@@ -1,19 +1,26 @@
 import { createFloatingPluginWindow } from './floatingPluginWindow'
+import { createRisunestAppLogReader } from './risunestAppLog'
 import { createRisunestCharacterAccess } from './risunestCharacterAccess'
+import { createRisunestElementInspector } from './risunestElementInspector'
 import { createRisunestGlobalDataAccess } from './risunestGlobalDataAccess'
 import type { RisunestHostContext } from './risunestHostContext'
 import { checkRisunestLuaSyntax } from './risunestLuaSyntaxCheck'
 import { createRisunestPresetAccess } from './risunestPresetAccess'
+import { createRisunestScreenCapture } from './risunestScreenCapture'
+import type { RisunestScreenContext } from './risunestScreenContext'
 import { createRisunestSettingsAccess } from './risunestSettingsAccess'
 
-// Wires the data, Lua check and floating window risunest* methods for one plugin frame.
+// Wires the data, Lua check, floating window, screen and log risunest* methods for one plugin frame.
 
-export function createRisunestHostMethods(context: RisunestHostContext & { iframe: HTMLIFrameElement }) {
+export function createRisunestHostMethods(context: RisunestHostContext & RisunestScreenContext) {
     const settings = createRisunestSettingsAccess(context)
     const presets = createRisunestPresetAccess(context)
     const characters = createRisunestCharacterAccess(context)
     const globalData = createRisunestGlobalDataAccess(context)
     const floating = createFloatingPluginWindow({ iframe: context.iframe, lifetimeSignal: context.lifetimeSignal })
+    const inspector = createRisunestElementInspector(context)
+    const capture = createRisunestScreenCapture(context)
+    const appLog = createRisunestAppLogReader(context)
     return {
         floating,
         methods: {
@@ -37,6 +44,9 @@ export function createRisunestHostMethods(context: RisunestHostContext & { ifram
             risunestCheckLuaSyntax: (source?: unknown) => checkRisunestLuaSyntax(source),
             risunestShowFloatingWindow: (options?: unknown, onChange?: unknown) => floating.show(options, onChange),
             risunestSetFloatingDragRegion: (region?: unknown) => floating.setDragRegion(region),
+            risunestInspectElements: (target?: unknown, query?: unknown) => inspector.inspectElements(target, query),
+            risunestCaptureScreen: (target?: unknown, options?: unknown) => capture.captureScreen(target, options),
+            risunestReadAppLog: (options?: unknown) => appLog.readAppLog(options),
         },
     }
 }

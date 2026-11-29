@@ -128,6 +128,19 @@ pub struct PortableSourceDescriptor { pub fd:i32, pub bytes:u64 }
 #[derive(Deserialize, Debug, PartialEq)]
 pub struct RetiredPortableSource { pub token: String, pub name: Option<String> }
 
+/// A rectangle in points of the web view's visible area, from its top left corner.
+#[cfg(target_os = "ios")]
+#[derive(Serialize)]
+pub struct ScreenCaptureRegion { pub x: f64, pub y: f64, pub width: f64, pub height: f64 }
+
+#[cfg(target_os = "ios")]
+#[derive(Serialize)]
+struct ScreenCaptureRequest { region: Option<ScreenCaptureRegion> }
+
+#[cfg(target_os = "ios")]
+#[derive(Deserialize)]
+struct ScreenCaptureResponse { png: String }
+
 #[cfg(target_os = "ios")]
 impl<R: Runtime> IosNative<R> {
     pub fn portable_source_descriptor(&self, token:&str, job_id:Option<&str>) -> Result<PortableSourceDescriptor,String> {
@@ -211,6 +224,17 @@ impl<R: Runtime> IosNative<R> {
         payload: impl Serialize,
     ) -> Result<T, String> {
         self.0.handle.run_mobile_plugin_async(command, payload).await.map_err(|error| error.to_string())
+    }
+
+    /// Base64 PNG of `region` of the main web view's visible area, or of all of it, at the
+    /// screen's pixel density.
+    pub async fn screen_capture_snapshot(&self, region: Option<ScreenCaptureRegion>) -> Result<String, String> {
+        self.0
+            .handle
+            .run_mobile_plugin_async::<ScreenCaptureResponse>("screenCaptureSnapshot", ScreenCaptureRequest { region })
+            .await
+            .map(|response| response.png)
+            .map_err(|error| error.to_string())
     }
 
     pub async fn cancel_authentication(&self) {
