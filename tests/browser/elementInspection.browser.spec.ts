@@ -35,6 +35,8 @@ const layoutFixture = `
     <div id="spinner" style="animation:inspect-spin 1s linear infinite;width:20px;height:20px"><div id="spinning-child" style="width:10px;height:10px"></div></div>
     <div id="plain" style="font-family:monospace">plain</div>
     <div id="contents" style="display:contents"><span>inside</span></div>
+    <div style="perspective:100px"><div id="in-perspective">depth</div></div>
+    <div style="container-type:inline-size"><div id="in-container">query</div></div>
 </div>`
 
 // What `styles` reports when no `properties` are named.
@@ -140,6 +142,8 @@ test('a live element comes back with its boxes, flags, ancestors, children and s
     ])
     expect(flags.plain.animating).toBeUndefined()
     expect(flags.contents.hidden).toBeUndefined()
+    expect(flags['in-perspective'].ancestors[0]).toMatchObject({ stackingContext: ['perspective'], fixedContainingBlock: ['perspective'] })
+    expect(flags['in-container'].ancestors[0]).toMatchObject({ stackingContext: ['containerType'], fixedContainingBlock: ['containerType'] })
 
     const styled = byId(await inspect(page, null, { select: '#card, #plain', detail: 'styles' }))
     expect(Object.keys(styled.card.styles)).toEqual(fixedStyleProperties)
@@ -177,12 +181,14 @@ test('an element whose styles exceed maxBytes comes back alone with its ref and 
 test('form controls come back without their values or choices, and an editable region with its text', async ({ page }) => {
     await open(page, `
         <div id="form">Name <input id="name" value="initial-secret"> Notes <textarea id="notes">default-secret</textarea><select id="pick"><option value="option-secret-value">option-secret-text</option><option selected label="label-secret">picked-secret</option></select> tail</div>
-        <div id="editor" contenteditable="true">draft</div>`)
+        <div id="editor" contenteditable="true">draft</div>
+        <div id="mixed"><p>First paragraph</p><div>Second <b>line</b></div><textarea>default-secret</textarea><select><option>choice-secret</option></select><div>Third line</div>tail text</div>
+        <div id="plain"><p>First paragraph</p><div>Second <b>line</b></div><div>Third line</div>tail text</div>`)
     await page.fill('#name', 'typed-secret')
     await page.fill('#notes', 'typed-notes-secret')
     await page.selectOption('#pick', 'option-secret-value')
     await page.fill('#editor', 'edited draft')
-    const answer = await inspect(page, null, { select: '#form, #form *, #editor', ancestors: 1 })
+    const answer = await inspect(page, null, { select: '#form, #form *, #editor, #mixed', ancestors: 1 })
     expect(answer).toMatchObject({ omitted: 0, truncated: false })
     expect(JSON.stringify(answer)).not.toMatch(/secret/)
     const elements = byId(answer)
@@ -193,6 +199,8 @@ test('form controls come back without their values or choices, and an editable r
     expect(elements.notes).toMatchObject({ tag: 'textarea', text: '', textLength: 0, children: { total: 0, textNodes: 0 } })
     expect(elements.pick.children.items.map((item: any) => item.tag)).toEqual(['option', 'option'])
     expect(elements.editor.text).toBe('edited draft')
+    // Around form controls the text keeps the line breaks innerText gives the same element without them.
+    expect(elements.mixed.text).toBe(await page.evaluate(() => document.querySelector<HTMLElement>('#plain')!.innerText))
 })
 
 const coveredFixture = `
@@ -254,11 +262,15 @@ test('an image reports whether its source loaded, is loading or failed', async (
     await open(page, `
         <img id="loaded" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==">
         <img id="failed" src="/synthetic-missing-image.png">
-        <img id="loading" src="/synthetic-held-image.png">`)
+        <img id="loading" src="/synthetic-held-image.png">
+        <img id="inlay" data-risu-inlay-id="synthetic-asset" loading="lazy">
+        <img id="sourceless">`)
     await expect.poll(() => held !== undefined).toBe(true)
     await page.waitForFunction(() => document.querySelector<HTMLImageElement>('#loaded')!.complete
         && document.querySelector<HTMLImageElement>('#failed')!.complete)
     const images = byId(await inspect(page, null, { select: 'img' }))
     expect([images.loaded.image, images.failed.image, images.loading.image]).toEqual(['loaded', 'failed', 'loading'])
+    // An inlay waits for the app to give it a source; another image without one has no state.
+    expect([images.inlay.image, images.sourceless.image]).toEqual(['loading', undefined])
     await held!.abort()
 })
