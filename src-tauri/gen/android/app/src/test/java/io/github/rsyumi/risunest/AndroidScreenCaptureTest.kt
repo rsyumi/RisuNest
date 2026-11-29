@@ -15,9 +15,9 @@ class AndroidScreenCaptureTest {
     assertEquals(ScreenCaptureBounds(540, 0, 1080, 2400), screenCaptureBounds(1080, 2400, 0.5, 0.0, 0.501, 1.0))
   }
 
-  @Test fun regionsWithoutAPixelAndEmptyViewsHaveNoBounds() {
-    assertNull(screenCaptureBounds(1000, 1000, 0.1, 0.1, 0.0004, 0.5))
-    assertNull(screenCaptureBounds(1000, 1000, 0.1, 0.1, 0.5, 0.0004))
+  @Test fun regionsNarrowerThanAPixelKeepOneAndEmptyViewsHaveNoBounds() {
+    assertEquals(ScreenCaptureBounds(100, 100, 101, 600), screenCaptureBounds(1000, 1000, 0.1, 0.1, 0.0004, 0.5))
+    assertEquals(ScreenCaptureBounds(100, 999, 600, 1000), screenCaptureBounds(1000, 1000, 0.1, 0.9998, 0.5, 0.0002))
     assertNull(screenCaptureBounds(0, 2400, 0.0, 0.0, 1.0, 1.0))
   }
 

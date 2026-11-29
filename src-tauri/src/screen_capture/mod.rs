@@ -70,13 +70,18 @@ pub(crate) struct PixelRect {
 }
 
 /// Maps `region` onto an image of `width` x `height` pixels with each edge on the nearest pixel
-/// edge, or `None` when no whole pixel remains.
+/// edge, or `None` for an empty image. A region narrower than a pixel keeps the pixel it rounds to.
 #[cfg(any(windows, target_os = "linux", target_os = "macos", test))]
 pub(crate) fn pixel_rect(region: NormalizedRegion, width: u32, height: u32) -> Option<PixelRect> {
-    let edge = |fraction: f64, size: u32| ((fraction * f64::from(size)).round() as u32).min(size);
-    let (left, right) = (edge(region.x, width), edge(region.x + region.width, width));
-    let (top, bottom) = (edge(region.y, height), edge(region.y + region.height, height));
-    (right > left && bottom > top).then_some(PixelRect { x: left, y: top, width: right - left, height: bottom - top })
+    let span = |start: f64, length: f64, size: u32| -> Option<(u32, u32)> {
+        if size == 0 { return None; }
+        let edge = |fraction: f64| ((fraction * f64::from(size)).round() as u32).min(size);
+        let (low, high) = (edge(start), edge(start + length));
+        Some(if high > low { (low, high - low) } else { (low.min(size - 1), 1) })
+    };
+    let (x, width) = span(region.x, region.width, width)?;
+    let (y, height) = span(region.y, region.height, height)?;
+    Some(PixelRect { x, y, width, height })
 }
 
 /// Copies `rect` out of image rows that start `stride` bytes apart, as tightly packed rows.
@@ -180,7 +185,9 @@ mod tests {
         // CSS pixels divided by the viewport size come back a little off whole device pixels.
         let (x, width) = (21.0 / 1000.0 - 1e-12, 100.0 / 1000.0 + 1e-12);
         assert_eq!(pixel_rect(region(x, 0.0, width, 1.0), 1000, 10), Some(rect(21, 0, 100, 10)));
-        assert_eq!(pixel_rect(region(0.5, 0.25, 0.0004, 0.5), 1000, 10), None);
+        // A visible hairline narrower than a pixel still gets one, also at the far edge.
+        assert_eq!(pixel_rect(region(0.5, 0.25, 0.0004, 0.5), 1000, 10), Some(rect(500, 3, 1, 5)));
+        assert_eq!(pixel_rect(region(0.9998, 0.0, 0.0002, 0.0001), 1000, 10), Some(rect(999, 0, 1, 1)));
         assert_eq!(pixel_rect(region(0.0, 0.0, 1.0, 1.0), 0, 0), None);
     }
 
@@ -206,7 +213,8 @@ mod tests {
             assert_eq!(decode(&cropped), (4, 2, color, expected), "{color:?}");
         }
         let source = encode_png(&numbered(8, 6, 4), 8, 6, png::ColorType::Rgba).unwrap();
-        assert_eq!(crop_png(&source, region(0.5, 0.5, 0.01, 0.5)), Err(FAILED));
+        let column: Vec<u8> = (3..6u8).flat_map(|y| [4, y, 200, 255]).collect();
+        assert_eq!(decode(&crop_png(&source, region(0.5, 0.5, 0.01, 0.5)).unwrap()), (1, 3, png::ColorType::Rgba, column));
     }
 
     #[test]

@@ -26,14 +26,22 @@ internal data class ScreenCaptureBounds(val left: Int, val top: Int, val right: 
 
 /**
  * Pixel bounds of a region given in fractions of a [width] by [height] view, with each edge rounded
- * to the nearest pixel inside the view, or null when no pixel remains.
+ * to the nearest pixel inside the view, or null for an empty view. A region narrower than a pixel
+ * keeps the pixel it rounds to.
  */
 internal fun screenCaptureBounds(
   width: Int, height: Int, x: Double, y: Double, regionWidth: Double, regionHeight: Double,
 ): ScreenCaptureBounds? {
-  fun edge(fraction: Double, size: Int) = (fraction * size).roundToInt().coerceIn(0, size)
-  return ScreenCaptureBounds(edge(x, width), edge(y, height), edge(x + regionWidth, width), edge(y + regionHeight, height))
-    .takeIf { it.width > 0 && it.height > 0 }
+  if (width <= 0 || height <= 0) return null
+  fun span(start: Double, length: Double, size: Int): Pair<Int, Int> {
+    fun edge(fraction: Double) = (fraction * size).roundToInt().coerceIn(0, size)
+    val low = edge(start)
+    val high = edge(start + length)
+    return if (high > low) low to high else low.coerceAtMost(size - 1).let { it to it + 1 }
+  }
+  val (left, right) = span(x, regionWidth, width)
+  val (top, bottom) = span(y, regionHeight, height)
+  return ScreenCaptureBounds(left, top, right, bottom)
 }
 
 /** PNG snapshots of a region of the WebView as the window shows it, answered once through [reply], null on failure. */

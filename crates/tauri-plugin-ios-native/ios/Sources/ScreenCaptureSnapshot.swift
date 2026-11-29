@@ -38,12 +38,18 @@ enum ScreenCaptureSnapshot {
         webView.bounds.inset(by: webView.scrollView.adjustedContentInset)
     }
 
-    /// Maps `region` onto `area` with each edge on the nearest device pixel, or `nil` when no pixel remains.
+    /// Maps `region` onto `area` with each edge on the nearest device pixel, or `nil` for an empty
+    /// area. A region narrower than a device pixel keeps the pixel it rounds to.
     static func rect(_ region: ScreenCaptureRegion, in area: CGRect, scale: CGFloat) -> CGRect? {
-        func edge(_ fraction: Double, _ length: CGFloat) -> CGFloat { (CGFloat(fraction) * length * scale).rounded() / scale }
-        let left = edge(region.x, area.width), right = edge(region.x + region.width, area.width)
-        let top = edge(region.y, area.height), bottom = edge(region.y + region.height, area.height)
-        guard right > left, bottom > top else { return nil }
-        return CGRect(x: area.minX + left, y: area.minY + top, width: right - left, height: bottom - top)
+        let pixel = 1 / scale
+        func span(_ start: Double, _ length: Double, _ size: CGFloat) -> (CGFloat, CGFloat)? {
+            guard size >= pixel else { return nil }
+            func edge(_ fraction: Double) -> CGFloat { (CGFloat(fraction) * size * scale).rounded() / scale }
+            let low = edge(start), high = edge(start + length)
+            return high > low ? (low, high - low) : (min(low, size - pixel), pixel)
+        }
+        guard let horizontal = span(region.x, region.width, area.width),
+              let vertical = span(region.y, region.height, area.height) else { return nil }
+        return CGRect(x: area.minX + horizontal.0, y: area.minY + vertical.0, width: horizontal.1, height: vertical.1)
     }
 }
