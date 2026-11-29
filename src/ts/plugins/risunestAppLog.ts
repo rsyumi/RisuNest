@@ -13,8 +13,10 @@ export const APP_LOG_MAX_LIMIT = 1_000
 export const APP_LOG_DEFAULT_MAX_BYTES = 16 * 1024
 export const APP_LOG_MIN_MAX_BYTES = 1024
 export const APP_LOG_MAX_MAX_BYTES = 64 * 1024
-// The native ring's capacity, so a read sees all of it.
+// The native ring's capacity, so a read sees all of it. It stays under 1 / NATIVE_TIME_STEP, so the
+// entries of one millisecond keep times inside it.
 const NATIVE_LOG_RING_ENTRIES = 1_000
+const NATIVE_TIME_STEP = 1 / 1024
 const QUERY_KEYS = new Set(['after', 'levels', 'sources', 'limit', 'maxBytes', 'signal'])
 
 export interface AppLogEntry {
@@ -60,11 +62,13 @@ export function createRisunestAppLogReader(context: RisunestScreenContext & {
                 if (query.limit === 0) return { entries: [], truncated: false }
                 const granted = await untilAborted(context.hasFetchLogsPermission(), signal)
                 if (!granted) return null
-                // The current millisecond can still gain entries, so they wait for the next call.
+                // The current millisecond can still gain entries, so they wait for the next call. Entries
+                // more than a second ahead were written before the clock was set back.
                 const horizon = Date.now()
+                const held = (entry: AppLogEntry) => entry.tsMs >= horizon && entry.tsMs < horizon + 1_000
                 const native = await untilAborted(readNativeLog(), signal)
                 const merged = mergeAppLogs(native, consoleEntries())
-                return selectAppLogEntries(merged.filter((entry) => entry.tsMs < horizon && matches(entry, query)), query)
+                return selectAppLogEntries(merged.filter((entry) => !held(entry) && matches(entry, query)), query)
             } finally {
                 dispose()
             }
@@ -117,11 +121,19 @@ function normalizeInteger(value: unknown, name: string, min: number, max: number
     return value
 }
 
-/** Both logs as answer entries, oldest first; at the same millisecond the error log comes first. */
+/**
+ * Both logs as answer entries, oldest first; at the same time the error log comes first. Error log
+ * entries of one millisecond get distinct times in log order, so a later call can resume between them.
+ */
 export function mergeAppLogs(native: readonly NativeLogEntry[], console: readonly ConsoleLogEntry[]): AppLogEntry[] {
     const entries: AppLogEntry[] = []
+    let previous = Number.NaN
+    let step = 0
     for (const entry of native) {
-        entries.push({ tsMs: Number(entry.tsMs), log: 'error', level: entry.level, source: entry.target, message: entry.message })
+        const tsMs = Number(entry.tsMs)
+        step = tsMs === previous ? step + 1 : 0
+        previous = tsMs
+        entries.push({ tsMs: tsMs + step * NATIVE_TIME_STEP, log: 'error', level: entry.level, source: entry.target, message: entry.message })
     }
     for (const entry of console) {
         entries.push({ tsMs: entry.tsMs, log: 'console', level: entry.level, source: entry.source, message: entry.message })

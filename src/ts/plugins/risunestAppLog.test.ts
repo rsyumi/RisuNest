@@ -122,6 +122,22 @@ describe('risunestReadAppLog', () => {
         expect((await read({ after: 7, limit: 2 }))!).toEqual({ entries: [expect.objectContaining({ message: 'after the burst' })], truncated: false })
     })
 
+    it('pages through error log entries of one millisecond within maxBytes, each once and whole', async () => {
+        const burst = Array.from({ length: 16 }, (_, index) => native(50, 'error', 'sync', `failure ${index}`))
+        const { read } = reader({ native: burst, console: [] })
+        const messages: string[] = []
+        let after = 0
+        for (let call = 0; call < 16; call++) {
+            const answer = (await read({ after, maxBytes: 1024 }))!
+            expect(answerBytes(answer)).toBeLessThanOrEqual(1024)
+            expect(answer.entries.every((entry) => !entry.partial)).toBe(true)
+            messages.push(...answer.entries.map((entry) => entry.message))
+            if (!answer.truncated) break
+            after = answer.entries.at(-1)!.tsMs
+        }
+        expect(messages).toEqual(burst.map((entry) => entry.message))
+    })
+
     it('cuts the messages of entries that cannot fit whole, so neither cut stops at them', async () => {
         const large = (tsMs: number, label: string) => consoleEntry(tsMs, 'error', 'App', `${label} ${'가'.repeat(6000)}`)
         const { read } = reader({ native: [], console: [consoleEntry(1, 'log', 'App', 'small'), large(2, 'newest')] })
@@ -170,6 +186,20 @@ describe('risunestReadAppLog', () => {
         log.push(native(1_000, 'error', 'sync', 'second'))
         vi.setSystemTime(1_001)
         await expect(read({ after: 999 }).then((answer) => answer?.entries.map((entry) => entry.message))).resolves.toEqual(['first', 'second'])
+    })
+
+    it('still returns console entries once the clock is set back past their times', async () => {
+        vi.useFakeTimers({ toFake: ['Date'] })
+        vi.setSystemTime(100_000)
+        consoleLog.append('log', 'App', 'before the set-back')
+        vi.setSystemTime(40_000)
+        consoleLog.append('error', 'App', 'after the set-back')
+        const { read } = reader({ native: [] })
+        const messages = async () => (await read())!.entries.map((entry) => entry.message)
+        expect(await messages()).toEqual(['before the set-back', 'after the set-back'])
+        consoleLog.clear()
+        consoleLog.append('error', 'App', 'after clearing')
+        expect(await messages()).toEqual(['after clearing'])
     })
 
     it('reads the live console log, which clearing empties, and no error log on the web build', async () => {
