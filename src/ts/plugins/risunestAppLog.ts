@@ -2,6 +2,7 @@ import { invoke } from '@tauri-apps/api/core'
 import { consoleLog, isConsoleLogLevel, type ConsoleLogEntry, type ConsoleLogLevel } from '../consoleLog'
 import type { NativeLogEntry } from '../nativeLog'
 import { isTauri } from '../platform'
+import { joinAbortSignals, untilAborted } from '../abortSignals'
 import { isPlainJsonObject, throwIfAborted } from './risunestHostContext'
 import type { RisunestScreenContext } from './risunestScreenContext'
 
@@ -14,6 +15,7 @@ export const APP_LOG_MIN_MAX_BYTES = 1024
 export const APP_LOG_MAX_MAX_BYTES = 64 * 1024
 // The native ring's capacity, so a read sees all of it.
 const NATIVE_LOG_RING_ENTRIES = 1_000
+const QUERY_KEYS = new Set(['after', 'levels', 'sources', 'limit', 'maxBytes', 'signal'])
 
 export interface AppLogEntry {
     tsMs: number
@@ -21,6 +23,8 @@ export interface AppLogEntry {
     level: string
     source: string
     message: string
+    /** The message was cut to keep the answer within `maxBytes`. */
+    partial?: true
 }
 
 export interface AppLogAnswer {
@@ -50,19 +54,18 @@ export function createRisunestAppLogReader(context: RisunestScreenContext & {
     return {
         async readAppLog(options?: unknown): Promise<AppLogAnswer | null> {
             const query = normalizeQuery(options)
-            const checkAborted = () => {
-                throwIfAborted(context.lifetimeSignal)
-                if (query.signal) throwIfAborted(query.signal)
+            const { signal, dispose } = joinAbortSignals([context.lifetimeSignal, query.signal])
+            try {
+                throwIfAborted(signal)
+                if (query.limit === 0) return { entries: [], truncated: false }
+                const granted = await untilAborted(context.hasFetchLogsPermission(), signal)
+                if (!granted) return null
+                const native = await untilAborted(readNativeLog(), signal)
+                const merged = mergeAppLogs(native, consoleEntries())
+                return selectAppLogEntries(merged.filter((entry) => matches(entry, query)), query)
+            } finally {
+                dispose()
             }
-            checkAborted()
-            if (query.limit === 0) return { entries: [], truncated: false }
-            const granted = await context.hasFetchLogsPermission()
-            checkAborted()
-            if (!granted) return null
-            const native = await readNativeLog()
-            checkAborted()
-            const merged = mergeAppLogs(native, consoleEntries())
-            return selectAppLogEntries(merged.filter((entry) => matches(entry, query)), query)
         },
     }
 }
@@ -73,6 +76,9 @@ function normalizeQuery(options: unknown): AppLogQuery {
         throw new TypeError('risunestReadAppLog options must be an object')
     }
     const input = options as Record<string, unknown>
+    for (const key of Object.keys(input)) {
+        if (!QUERY_KEYS.has(key)) throw new TypeError(`Unknown option: ${key}`)
+    }
     const after = input.after
     if (after !== undefined && (typeof after !== 'number' || !Number.isFinite(after))) {
         throw new TypeError('after must be a finite number')
@@ -137,37 +143,74 @@ const byteLength = (value: unknown) => encoder.encode(JSON.stringify(value)).len
 
 /**
  * Without `after`, the newest entries that fit; with it, the oldest, never splitting a millisecond
- * so a later call with the last `tsMs` misses nothing. Only a millisecond holding more entries than
- * fit at once is split.
+ * so a later call with the last `tsMs` misses nothing. When nothing fits whole, the newest entry, or
+ * the first millisecond after `after`, comes back with its messages cut, so a call always moves on.
  */
 function selectAppLogEntries(entries: AppLogEntry[], query: AppLogQuery): AppLogAnswer {
     // The answer's own JSON around the entries, with `truncated` at its longer spelling.
-    let used = byteLength({ entries: [], truncated: false })
+    const frame = byteLength({ entries: [], truncated: false })
+    let used = frame
     let count = 0
-    const fits = (entry: AppLogEntry) => {
-        const size = byteLength(entry) + (count > 0 ? 1 : 0)
-        if (count >= query.limit || used + size > query.maxBytes) return false
+    const sizeOf = (group: AppLogEntry[]) =>
+        group.reduce((total, entry, index) => total + byteLength(entry) + (count + index > 0 ? 1 : 0), 0)
+    const take = (group: AppLogEntry[]) => {
+        const size = sizeOf(group)
+        if (count + group.length > query.limit || used + size > query.maxBytes) return false
         used += size
-        count++
+        count += group.length
         return true
     }
     if (query.after === null) {
         let start = entries.length
-        while (start > 0 && fits(entries[start - 1])) start--
+        while (start > 0 && take([entries[start - 1]])) start--
+        if (start === entries.length && start > 0) {
+            return { entries: cutMessages([entries[start - 1]], query.maxBytes - frame), truncated: start > 1 }
+        }
         return { entries: entries.slice(start), truncated: start > 0 }
     }
     let end = 0
     while (end < entries.length) {
         let groupEnd = end + 1
         while (groupEnd < entries.length && entries[groupEnd].tsMs === entries[end].tsMs) groupEnd++
-        let index = end
-        while (index < groupEnd && fits(entries[index])) index++
-        if (index < groupEnd) {
-            // A later millisecond waits whole; the first one is split only because it can never fit.
-            if (end === 0) end = index
-            break
+        if (!take(entries.slice(end, groupEnd))) {
+            if (end > 0) break
+            // The first millisecond comes back whole, past `limit` if it must, with its messages cut to fit.
+            return { entries: cutMessages(entries.slice(0, groupEnd), query.maxBytes - frame), truncated: groupEnd < entries.length }
         }
         end = groupEnd
     }
     return { entries: entries.slice(0, end), truncated: end < entries.length }
+}
+
+/** The entries with their messages cut to share `budget` bytes of JSON, separators included. */
+function cutMessages(group: AppLogEntry[], budget: number): AppLogEntry[] {
+    const emptyQuotes = 2
+    let spare = budget - group.reduce(
+        (total, entry, index) => total + byteLength({ ...entry, message: '', partial: true }) + (index > 0 ? 1 : 0), 0)
+    return group.map((entry, index) => {
+        const share = Math.max(0, Math.floor(spare / (group.length - index)))
+        const whole = byteLength(entry.message) - emptyQuotes
+        if (whole <= share) {
+            spare -= whole
+            return entry
+        }
+        const message = cutToBytes(entry.message, share)
+        spare -= byteLength(message) - emptyQuotes
+        return { ...entry, message, partial: true }
+    })
+}
+
+/** The longest start of `text` whose JSON string, quotes left out, takes at most `bytes` bytes. */
+function cutToBytes(text: string, bytes: number): string {
+    let low = 0
+    let high = text.length
+    while (low < high) {
+        const middle = Math.ceil((low + high) / 2)
+        if (byteLength(text.slice(0, middle)) - 2 <= bytes) low = middle
+        else high = middle - 1
+    }
+    // Never end on half of a surrogate pair.
+    const last = text.charCodeAt(low - 1)
+    if (low > 0 && last >= 0xd800 && last <= 0xdbff) low--
+    return text.slice(0, low)
 }

@@ -16,6 +16,7 @@ function reader(options: {
     native?: NativeLogEntry[]
     console?: ConsoleLogEntry[]
     granted?: boolean
+    permission?: () => Promise<boolean>
     lifetime?: AbortController
 } = {}) {
     const askedFor: string[] = []
@@ -25,10 +26,10 @@ function reader(options: {
         resolveElement: () => null,
         hasMainDomPermission: async () => true,
         hasScreenCapturePermission: async () => true,
-        hasFetchLogsPermission: async () => {
+        hasFetchLogsPermission: options.permission ?? (async () => {
             askedFor.push('fetchLogs')
             return options.granted ?? true
-        },
+        }),
         lifetimeSignal: (options.lifetime ?? new AbortController()).signal,
         ...(options.native ? { readNativeLog: async () => options.native! } : {}),
         ...(options.console ? { consoleEntries: () => options.console! } : {}),
@@ -106,12 +107,33 @@ describe('risunestReadAppLog', () => {
         expect(third).toEqual({ entries: [expect.objectContaining({ tsMs: 4 })], truncated: false })
     })
 
-    it('splits a millisecond only when it alone holds more entries than fit', async () => {
-        const console = Array.from({ length: 5 }, (_, index) => consoleEntry(7, 'log', 'App', `burst ${index}`))
+    it('returns the first millisecond after the cursor whole even past limit, so the next call misses nothing', async () => {
+        const console = [
+            ...Array.from({ length: 5 }, (_, index) => consoleEntry(7, 'log', 'App', `burst ${index}`)),
+            consoleEntry(8, 'log', 'App', 'after the burst'),
+        ]
         const { read } = reader({ native: [], console })
         const answer = (await read({ after: 0, limit: 2 }))!
-        expect(answer.entries.map((entry) => entry.message)).toEqual(['burst 0', 'burst 1'])
+        expect(answer.entries.map((entry) => entry.message)).toEqual(['burst 0', 'burst 1', 'burst 2', 'burst 3', 'burst 4'])
         expect(answer.truncated).toBe(true)
+        expect((await read({ after: 7, limit: 2 }))!).toEqual({ entries: [expect.objectContaining({ message: 'after the burst' })], truncated: false })
+    })
+
+    it('cuts the messages of entries that cannot fit whole, so neither cut stops at them', async () => {
+        const large = (tsMs: number, label: string) => consoleEntry(tsMs, 'error', 'App', `${label} ${'가'.repeat(6000)}`)
+        const { read } = reader({ native: [], console: [consoleEntry(1, 'log', 'App', 'small'), large(2, 'newest')] })
+        const newest = (await read())!
+        expect(answerBytes(newest)).toBeLessThanOrEqual(16 * 1024)
+        expect(newest).toMatchObject({ entries: [{ tsMs: 2, partial: true }], truncated: true })
+        expect(newest.entries[0].message.startsWith('newest 가')).toBe(true)
+        expect((await read({ after: 1 }))!).toMatchObject({ entries: [{ tsMs: 2, partial: true }], truncated: false })
+
+        const burst = reader({ native: [], console: [large(5, 'one'), large(5, 'two'), large(5, 'three'), consoleEntry(9, 'log', 'App', 'later')] })
+        const first = (await burst.read({ after: 0 }))!
+        expect(answerBytes(first)).toBeLessThanOrEqual(16 * 1024)
+        expect(first.entries.map((entry) => [entry.message.split(' ')[0], entry.partial])).toEqual([['one', true], ['two', true], ['three', true]])
+        expect(first.truncated).toBe(true)
+        expect((await burst.read({ after: 5 }))!.entries.map((entry) => entry.message)).toEqual(['later'])
     })
 
     it('keeps the answer within maxBytes', async () => {
@@ -168,6 +190,7 @@ describe('risunestReadAppLog', () => {
         for (const options of [
             [], 'all', { after: Number.NaN }, { levels: [] }, { levels: ['trace'] }, { sources: [1] },
             { limit: -1 }, { limit: 1.5 }, { limit: 1001 }, { maxBytes: 10 }, { maxBytes: 70_000 }, { signal: {} },
+            { limt: 0 },
         ]) {
             await expect(read(options), JSON.stringify(options)).rejects.toThrow(TypeError)
         }
@@ -183,5 +206,12 @@ describe('risunestReadAppLog', () => {
         const unloading = reader({ native: [], console: [], lifetime })
         lifetime.abort()
         await expect(unloading.read()).rejects.toMatchObject({ name: 'AbortError' })
+
+        // Also while the permission prompt is still open.
+        const prompting = new AbortController()
+        const waiting = reader({ native: [], console: [], permission: () => new Promise<boolean>(() => {}) })
+            .read({ signal: prompting.signal })
+        prompting.abort()
+        await expect(waiting).rejects.toMatchObject({ name: 'AbortError' })
     })
 })
