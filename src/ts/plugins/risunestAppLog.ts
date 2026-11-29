@@ -60,9 +60,11 @@ export function createRisunestAppLogReader(context: RisunestScreenContext & {
                 if (query.limit === 0) return { entries: [], truncated: false }
                 const granted = await untilAborted(context.hasFetchLogsPermission(), signal)
                 if (!granted) return null
+                // The current millisecond can still gain entries, so they wait for the next call.
+                const horizon = Date.now()
                 const native = await untilAborted(readNativeLog(), signal)
                 const merged = mergeAppLogs(native, consoleEntries())
-                return selectAppLogEntries(merged.filter((entry) => matches(entry, query)), query)
+                return selectAppLogEntries(merged.filter((entry) => entry.tsMs < horizon && matches(entry, query)), query)
             } finally {
                 dispose()
             }

@@ -33,7 +33,7 @@ interface RpcMessage {
     abortId?: string;
     provenance?: PluginReadProvenance[];
     argProvenance?: PluginReadProvenance[][];
-    entries?: { level: unknown; message: unknown; tsMs: unknown }[];
+    entries?: { level: unknown; message: unknown }[];
     generation?: number;
 }
 
@@ -1208,9 +1208,7 @@ export class SandboxHost {
                 }
                 for (const entry of data.entries.slice(0, 200)) {
                     if (!entry || !isConsoleLogLevel(entry.level) || typeof entry.message !== 'string') continue;
-                    consoleLog.append(entry.level, sourceLabel, entry.message,
-                        typeof entry.tsMs === 'number' && Number.isFinite(entry.tsMs) && Math.abs(entry.tsMs) < 8.64e15
-                            ? entry.tsMs : Date.now());
+                    consoleLog.append(entry.level, sourceLabel, entry.message);
                 }
                 return;
             }
@@ -1422,7 +1420,7 @@ export class SandboxHost {
             const flushConsole = () => {
                 clearTimeout(consoleTimer);
                 consoleTimer = undefined;
-                if (consoleDropped) consoleEntries.push({ level: 'warn', message: consoleDropped + ' console messages omitted', tsMs: consoleEntries[consoleEntries.length - 1].tsMs });
+                if (consoleDropped) consoleEntries.push({ level: 'warn', message: consoleDropped + ' console messages omitted' });
                 const entries = consoleEntries;
                 consoleEntries = [];
                 consoleChars = consoleDropped = 0;
@@ -1435,7 +1433,7 @@ export class SandboxHost {
                     consoleChars -= consoleEntries.shift().message.length;
                     consoleDropped++;
                 }
-                consoleEntries.push({ level, message, tsMs: Date.now() });
+                consoleEntries.push({ level, message });
                 consoleChars += message.length;
                 consoleTimer ??= setTimeout(flushConsole, 100);
             });

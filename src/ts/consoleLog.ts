@@ -18,6 +18,7 @@ export function createConsoleLogBuffer(maxEntries = 5_000, maxBytes = 8 * 1024 *
     let count = 0
     let bytes = 0
     let generation = 0
+    let lastStamp = -Infinity
     const clearListeners = new Set<(generation: number) => void>()
     const size = (entry: ConsoleLogEntry) => 2 * (entry.message.length + entry.source.length) + 64
     return {
@@ -26,7 +27,10 @@ export function createConsoleLogBuffer(maxEntries = 5_000, maxBytes = 8 * 1024 *
             clearListeners.add(listener)
             return () => { clearListeners.delete(listener) }
         },
-        append(level: ConsoleLogLevel, source: string, message: string, tsMs = Date.now()) {
+        append(level: ConsoleLogLevel, source: string, message: string, tsMs?: number) {
+            // An entry stamped here comes after every earlier one, so a reader that pages by time
+            // never meets one that arrives behind its cursor or shares a millisecond with another.
+            if (tsMs === undefined) tsMs = lastStamp = Math.max(Date.now(), lastStamp + 1 / 1024)
             const entry = { level, source: source.slice(0, 200), message: message.slice(0, 8192), tsMs }
             const entryBytes = size(entry)
             if (entryBytes > maxBytes) return

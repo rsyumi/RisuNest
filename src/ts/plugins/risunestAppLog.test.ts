@@ -50,7 +50,10 @@ describe('risunestReadAppLog', () => {
         mocks.invoke.mockReset()
         consoleLog.clear()
     })
-    afterEach(() => consoleLog.clear())
+    afterEach(() => {
+        consoleLog.clear()
+        vi.useRealTimers()
+    })
 
     it('merges the error log and the console log in time order with their sources', async () => {
         const { read } = reader({
@@ -156,6 +159,17 @@ describe('risunestReadAppLog', () => {
         const probe = reader({ native: [native(1, 'error', 'sync')], console: [], granted: false })
         await expect(probe.read({ limit: 0 })).resolves.toEqual({ entries: [], truncated: false })
         expect(probe.askedFor).toEqual([])
+    })
+
+    it('leaves the current millisecond for the next call, so an entry added later in it is not skipped', async () => {
+        vi.useFakeTimers({ toFake: ['Date'] })
+        vi.setSystemTime(1_000)
+        const log = [native(999, 'error', 'sync'), native(1_000, 'error', 'sync', 'first')]
+        const { read } = reader({ native: log, console: [] })
+        await expect(read({ after: 0 }).then((answer) => answer?.entries.map((entry) => entry.message))).resolves.toEqual(['sync 999'])
+        log.push(native(1_000, 'error', 'sync', 'second'))
+        vi.setSystemTime(1_001)
+        await expect(read({ after: 999 }).then((answer) => answer?.entries.map((entry) => entry.message))).resolves.toEqual(['first', 'second'])
     })
 
     it('reads the live console log, which clearing empties, and no error log on the web build', async () => {
