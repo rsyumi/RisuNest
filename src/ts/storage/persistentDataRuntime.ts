@@ -34,6 +34,7 @@ import type {
     PluginStorageMutation,
 } from './persistentDataStore'
 import { readCurrentRevision, RevisionConflictError } from './persistentDataStore'
+import type { PresetBodyScope } from './presetMutationScope'
 import {
     SaveCoordinator,
     PersistentMutationFencedError,
@@ -481,6 +482,7 @@ export interface PersistentDataRuntime {
     mutatePersistentPresets(
         reason: string,
         mutate: PersistentPresetMutation,
+        bodies?: PresetBodyScope,
     ): Promise<void>
     appendPersistentRootModule(
         reason: string,
@@ -1685,8 +1687,8 @@ export function createPersistentDataRuntime(
         },
         mutatePersistentPluginStorage: (reason, mutations, check) =>
             coordinator.mutatePersistentPluginStorage(reason, mutations, check),
-        mutatePersistentPresets: (reason, mutate) =>
-            coordinator.mutatePersistentPresets(reason, mutate),
+        mutatePersistentPresets: (reason, mutate, bodies) =>
+            coordinator.mutatePersistentPresets(reason, mutate, bodies),
         appendPersistentRootModule: (reason, input, signal) =>
             coordinator.appendPersistentRootModule(reason, input, signal),
         mutateConversationBinding: (

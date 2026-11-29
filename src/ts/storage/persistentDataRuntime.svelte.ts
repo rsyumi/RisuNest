@@ -68,6 +68,7 @@ import {
 } from './persistentDataRuntime'
 import type { OfficialRevisionPublisher } from './saveCoordinator'
 import type { PersistentPresetMutation } from './saveCoordinator'
+import type { PresetBodyScope } from './presetMutationScope'
 import type { PersistentReplacementOptions } from './saveCoordinator'
 import { workingSetResidency } from './workingSetResidency'
 import { createPresetCatalogWorkingSetFromValues, carryCatalogCharacterMetadata, patchWorkingSetRoot, isArchivedCharacter, isWorkingSetCharacterStub, isCatalogPresetWorkingSet } from './workingSetCatalog'
@@ -647,7 +648,8 @@ export const mutatePersistentPluginStorage = (
 export const mutatePersistentPresets = (
     reason: string,
     mutate: PersistentPresetMutation,
-): Promise<void> => getPersistentDataRuntime().mutatePersistentPresets(reason, mutate)
+    bodies?: PresetBodyScope,
+): Promise<void> => getPersistentDataRuntime().mutatePersistentPresets(reason, mutate, bodies)
 export const appendPersistentRootModule = (
     input: import('./saveCoordinator').PersistentRootModuleAppend,
     signal?: AbortSignal,
