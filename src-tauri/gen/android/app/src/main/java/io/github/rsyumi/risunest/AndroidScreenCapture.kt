@@ -8,6 +8,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.view.PixelCopy
+import android.view.View
 import android.view.ViewTreeObserver
 import android.webkit.WebView
 import androidx.annotation.RequiresApi
@@ -19,7 +20,7 @@ import kotlinx.coroutines.asExecutor
 
 private const val SCREEN_CAPTURE_TIMEOUT_MS = 10_000L
 
-/** The reply for a region that starts past the view's far edge: no pixels, where null is a failure. */
+/** The reply when the screen does not show the region: no pixels, where null is a failure. */
 private val SCREEN_CAPTURE_OUTSIDE = ByteArray(0)
 
 internal data class ScreenCaptureBounds(val left: Int, val top: Int, val right: Int, val bottom: Int) {
@@ -93,6 +94,8 @@ internal class AndroidScreenCapture(
     fun start() {
       handler.postDelayed(deadline, SCREEN_CAPTURE_TIMEOUT_MS)
       if (!webView.isAttachedToWindow || webView.width <= 0 || webView.height <= 0) return answer(null)
+      // A generation running in the background keeps the page visible, but the screen does not show it.
+      if (webView.windowVisibility != View.VISIBLE) return answer(SCREEN_CAPTURE_OUTSIDE)
       // The page rounds its viewport's size, so it can ask for a region past the view's far edge.
       if (bounds() == null) return answer(SCREEN_CAPTURE_OUTSIDE)
       // Completes once the web content changed before this call is ready to be drawn.

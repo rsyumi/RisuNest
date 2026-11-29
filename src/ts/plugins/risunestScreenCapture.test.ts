@@ -41,7 +41,7 @@ function captureFor(options: { granted?: boolean; snapshot?: ScreenSnapshotSourc
         lifetimeSignal: options.lifetime ?? new AbortController().signal,
         snapshot: options.snapshot ?? (async () => { throw risunestScreenError('captureFailed', 'synthetic') }),
     })
-    return { capture, asked, element }
+    return { capture, asked, element, iframe }
 }
 
 /** Sets window properties for the callback and puts the originals back afterwards. */
@@ -215,6 +215,47 @@ describe('risunestCaptureScreen snapshot', () => {
         // Each platform rounds the product once, as the page draws the box.
         const pixel = (css: number) => Math.round(css * pixelRatio)
         expect([pixel(region!.x), pixel(region!.y), pixel(region!.x + region!.width), pixel(region!.y + region!.height)]).toEqual(edges)
+    })
+
+    test('maps a pinch-zoomed screen onto the page and places the caller window where it was when the screen was taken', async () => {
+        vi.useFakeTimers()
+        const sent: unknown[] = []
+        let callerBox = DOMRect.fromRect({ x: 420, y: 230, width: 40, height: 30 })
+        const { capture, element, iframe } = captureFor({
+            snapshot: async (region) => {
+                sent.push(region)
+                // The caller's window moves while the image is made.
+                callerBox = DOMRect.fromRect({ x: 0, y: 0, width: 40, height: 30 })
+                return new Blob(['png'])
+            },
+        })
+        document.body.append(iframe)
+        iframe.getBoundingClientRect = () => callerBox
+        element.getBoundingClientRect = () => DOMRect.fromRect({ x: 400, y: 200, width: 100, height: 100 })
+        // The platform's image of the region: 200 screen pixels a side at 2 image pixels each.
+        vi.stubGlobal('createImageBitmap', async () => ({ width: 400, height: 400, close() {} }))
+        const context = vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({ drawImage() {} } as unknown as CanvasRenderingContext2D)
+        const encode = vi.spyOn(HTMLCanvasElement.prototype, 'toBlob').mockImplementation((done) => done(new Blob(['jpeg'])))
+        try {
+            await withWindow({
+                innerWidth: 1280, innerHeight: 720, devicePixelRatio: 2,
+                visualViewport: { offsetLeft: 350, offsetTop: 150, width: 640, height: 360, scale: 2 },
+            }, async () => {
+                const result = capture.captureScreen('element', { maxEdge: 4096 })
+                await vi.advanceTimersByTimeAsync(1_100)
+                const answer = await result
+                expect(sent).toEqual([{ x: 100, y: 100, width: 200, height: 200 }])
+                // A page box minus region, times scale, lands on its image pixels.
+                expect(answer).toMatchObject({
+                    width: 400, height: 400, region: { x: 400, y: 200, width: 100, height: 100 }, scale: 4,
+                    callerWindow: { x: 80, y: 120, width: 160, height: 120 },
+                })
+            })
+        } finally {
+            context.mockRestore()
+            encode.mockRestore()
+            vi.unstubAllGlobals()
+        }
     })
 
     test('rejects with notVisible once the app goes to the background during the snapshot, and so does every capture queued behind it', async () => {

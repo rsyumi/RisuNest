@@ -53,7 +53,7 @@ pub(super) async fn snapshot(app: &AppHandle, region: Option<CaptureRegion>, pix
     }).map_err(|_| FAILED.to_owned())?;
     match tokio::time::timeout(REPLY_TIMEOUT, receiver).await {
         Ok(Ok(Some(png))) if !png.is_empty() => Ok(png),
-        // The view's answer for a region that starts past its far edge.
+        // The view's answer when the screen does not show the region.
         Ok(Ok(Some(_))) => Err(OUTSIDE.to_owned()),
         _ => Err(FAILED.to_owned()),
     }

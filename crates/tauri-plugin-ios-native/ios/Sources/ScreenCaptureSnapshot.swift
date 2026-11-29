@@ -1,7 +1,8 @@
 import UIKit
 import WebKit
 
-/// A rectangle in points of the web view's visible area, which are CSS pixels, from its top left corner.
+/// A rectangle in points of the web view's visible area from its top left corner. A point is a CSS
+/// pixel at no pinch zoom.
 struct ScreenCaptureRegion: Decodable {
     let x: Double
     let y: Double

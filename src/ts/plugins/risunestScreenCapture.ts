@@ -12,7 +12,8 @@ import { risunestScreenError } from './risunestScreenErrors'
 
 /**
  * PNG of exactly `region` of the webview's visible area, or of the whole area for null, at
- * `pixelRatio` image pixels per CSS pixel.
+ * `pixelRatio` image pixels per CSS pixel. `region` is in the CSS pixels the screen shows at no
+ * pinch zoom, from the visible area's top left.
  */
 export type ScreenSnapshotSource = (region: CaptureRegion | null, pixelRatio: number) => Promise<Blob>
 
@@ -25,8 +26,9 @@ export const defaultScreenSnapshot: ScreenSnapshotSource = async (region, pixelR
     } catch (error) {
         const reason = typeof error === 'string' ? error : error instanceof Error ? error.message : String(error)
         if (reason === 'capture-unsupported') throw risunestScreenError('captureUnsupported')
-        // The page rounds its viewport's size, so a target it places on screen can start past the screen's edge.
-        if (reason === 'capture-outside') throw risunestScreenError('notVisible', 'the target is not on the visible screen')
+        // The page rounds its viewport's size, so a target it places on screen can start past the screen's
+        // edge, and on Android a generation running in the background keeps the page visible.
+        if (reason === 'capture-outside') throw risunestScreenError('notVisible', 'the screen does not show the capture area')
         throw risunestScreenError('captureFailed', reason.slice(0, 200))
     }
     const data = Array.isArray(bytes) ? new Uint8Array(bytes)
@@ -132,26 +134,50 @@ function nextRenderedFrame(signal: AbortSignal): Promise<void> {
     })
 }
 
-/** The target's part of the viewport in CSS pixels, or null for the whole visible area. */
+/** The part of the viewport the screen shows, in the page's CSS pixels, and screen pixels per CSS pixel. */
+interface VisibleViewport {
+    left: number
+    top: number
+    width: number
+    height: number
+    zoom: number
+}
+
+function visibleViewport(): VisibleViewport {
+    const viewport = window.visualViewport
+    const left = viewport?.offsetLeft ?? 0
+    const top = viewport?.offsetTop ?? 0
+    const zoom = viewport?.scale ?? 1
+    // Pinch zoom, or a screen keyboard that moves what the screen shows, leaves part of the viewport off screen.
+    if (viewport && (zoom !== 1 || left !== 0 || top !== 0)) return { left, top, width: viewport.width, height: viewport.height, zoom }
+    return { left: 0, top: 0, width: window.innerWidth, height: window.innerHeight, zoom: 1 }
+}
+
+/** The target's part of the screen in the page's CSS pixels and in the screen's, or null for the whole screen. */
 interface CaptureArea {
     target: CaptureRegion | null
+    screen: CaptureRegion | null
     clipped: boolean
 }
 
-function captureArea(target: HTMLElement | null): CaptureArea {
-    if (!target) return { target: null, clipped: false }
-    const viewportWidth = window.innerWidth
-    const viewportHeight = window.innerHeight
+function captureArea(target: HTMLElement | null, view: VisibleViewport): CaptureArea {
+    if (!target) return { target: null, screen: null, clipped: false }
     const box = target.getBoundingClientRect()
-    const left = Math.min(Math.max(box.left, 0), viewportWidth)
-    const right = Math.min(Math.max(box.right, 0), viewportWidth)
-    const top = Math.min(Math.max(box.top, 0), viewportHeight)
-    const bottom = Math.min(Math.max(box.bottom, 0), viewportHeight)
+    const left = Math.min(Math.max(box.left, view.left), view.left + view.width)
+    const right = Math.min(Math.max(box.right, view.left), view.left + view.width)
+    const top = Math.min(Math.max(box.top, view.top), view.top + view.height)
+    const bottom = Math.min(Math.max(box.bottom, view.top), view.top + view.height)
     if (!target.isConnected || right - left <= 0 || bottom - top <= 0) {
         throw risunestScreenError('notVisible', 'the target is not on the visible screen')
     }
     return {
         target: { x: left, y: top, width: right - left, height: bottom - top },
+        screen: {
+            x: (left - view.left) * view.zoom,
+            y: (top - view.top) * view.zoom,
+            width: (right - left) * view.zoom,
+            height: (bottom - top) * view.zoom,
+        },
         clipped: left > box.left || right < box.right || top > box.top || bottom < box.bottom,
     }
 }
@@ -169,9 +195,8 @@ function cutAtScreenEdge(target: CaptureRegion | null, pixelRatio: number, width
     return width < pixels(target.x, target.width) || height < pixels(target.y, target.height)
 }
 
-function callerWindowIn(iframe: HTMLIFrameElement, area: CaptureRegion, scale: number): ScreenCaptureResult['callerWindow'] {
-    if (!iframe.isConnected) return null
-    const box = iframe.getBoundingClientRect()
+function callerWindowIn(box: DOMRect | null, area: CaptureRegion, scale: number): ScreenCaptureResult['callerWindow'] {
+    if (!box) return null
     const left = Math.max(box.left, area.x)
     const right = Math.min(box.right, area.x + area.width)
     const top = Math.max(box.top, area.y)
@@ -271,11 +296,14 @@ export function createRisunestScreenCapture(context: RisunestScreenContext & { s
                     await nextRenderedFrame(signal)
                     throwIfAborted(signal)
                     requireVisibleAndUnlocked()
-                    const area = captureArea(element)
+                    const view = visibleViewport()
+                    const area = captureArea(element, view)
+                    // Where the caller's window is when the screen is taken, not once the image is ready.
+                    const callerBox = context.iframe.isConnected ? context.iframe.getBoundingClientRect() : null
                     // The platforms draw a box's edges on the pixels nearest its CSS edges times this
                     // ratio, which the viewport's CSS size, rounded to whole pixels, cannot give.
                     const pixelRatio = window.devicePixelRatio || 1
-                    const blob = await snapshotWithin(snapshot, area.target, pixelRatio, signal)
+                    const blob = await snapshotWithin(snapshot, area.screen, pixelRatio, signal)
                     throwIfAborted(signal)
 
                     let bitmap: ImageBitmap
@@ -301,10 +329,12 @@ export function createRisunestScreenCapture(context: RisunestScreenContext & { s
                         throwIfAborted(signal)
                         const bytes = new Uint8Array(await encoded.arrayBuffer())
                         throwIfAborted(signal)
-                        const scale = pixelRatio * (canvas.width / imageWidth)
+                        // Image pixels per CSS pixel of the page, which pinch zoom shows larger.
+                        const imageRatio = pixelRatio * view.zoom
+                        const scale = imageRatio * (canvas.width / imageWidth)
                         // The area the image shows, which the platform may have cut at the screen's edge.
-                        const { x, y } = area.target ?? { x: 0, y: 0 }
-                        const region = { x, y, width: imageWidth / pixelRatio, height: imageHeight / pixelRatio }
+                        const { x, y } = area.target ?? { x: view.left, y: view.top }
+                        const region = { x, y, width: imageWidth / imageRatio, height: imageHeight / imageRatio }
                         return {
                             mimeType,
                             base64: toBase64(bytes),
@@ -312,9 +342,9 @@ export function createRisunestScreenCapture(context: RisunestScreenContext & { s
                             height: canvas.height,
                             region,
                             scale,
-                            clipped: area.clipped || cutAtScreenEdge(area.target, pixelRatio, imageWidth, imageHeight),
+                            clipped: area.clipped || cutAtScreenEdge(area.screen, pixelRatio, imageWidth, imageHeight),
                             settled,
-                            callerWindow: callerWindowIn(context.iframe, region, scale),
+                            callerWindow: callerWindowIn(callerBox, region, scale),
                         }
                     } finally {
                         bitmap.close()

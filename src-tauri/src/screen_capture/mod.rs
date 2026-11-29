@@ -30,8 +30,9 @@ pub(crate) const INVALID_REGION: &str = "capture-invalid-region";
 pub(crate) const UNSUPPORTED: &str = "capture-unsupported";
 #[allow(dead_code)]
 pub(crate) const FAILED: &str = "capture-failed";
-/// The region starts past the far edge of the visible area. The page rounds its viewport's size,
-/// so it can place a target there that the screen does not show.
+/// The screen does not show the region. The page rounds its viewport's size, so it can place a
+/// target past the far edge of the visible area, and on Android a generation running in the
+/// background keeps the page visible.
 pub(crate) const OUTSIDE: &str = "capture-outside";
 
 /// A rectangle in CSS pixels of the webview's visible area, from its top left corner.
