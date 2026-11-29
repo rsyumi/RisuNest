@@ -310,6 +310,35 @@ test('production CSP and opaque origin block network, string compilation and par
     ])
 })
 
+test('mainDom HTML reads leave out the srcdoc of every plugin frame and the frames keep running', async ({ page }) => {
+    await page.goto('/')
+    await page.evaluate(scripts => window.boundary.loadAll(scripts), [
+        "// victimSourceMarker appears only in this plugin's source.\nawait risuai.addTTSPreprocessor(async () => 'still-running');",
+        [
+            "const marker = ['victim', 'Source', 'Marker'].join('');",
+            "const root = await risuai.getRootDocument();",
+            "const frame = await (await root.querySelectorAll('iframe[data-risu-plugin-frame]')).at(0);",
+            "const reads = {",
+            " document: () => root.getOuterHTML(),",
+            " body: async () => (await root.querySelector('body')).getInnerHTML(),",
+            " frame: () => frame.getOuterHTML(),",
+            " copy: async () => (await frame.cloneNode(true)).getOuterHTML(),",
+            "};",
+            "for (const [key, read] of Object.entries(reads)) {",
+            " const html = await read();",
+            " await risuai.pluginStorage.setItem(key, { frame: /<iframe[^>]*\\sdata-risu-plugin-frame/.test(html), marker: html.includes(marker), srcdoc: /\\ssrcdoc=/.test(html) });",
+            "}",
+        ].join('\n'),
+    ])
+    const read = { frame: true, marker: false, srcdoc: false }
+    await expect.poll(() => page.evaluate(() => window.boundary.state.writes)).toEqual([
+        { key: 'document', value: read }, { key: 'body', value: read }, { key: 'frame', value: read }, { key: 'copy', value: read },
+    ])
+    await expect.poll(() => page.evaluate(() => window.boundary.state.callbacks.size)).toBe(1)
+    await page.evaluate(() => window.boundary.call())
+    await expect.poll(() => page.evaluate(() => window.boundary.callbackResult)).toEqual({ value: 'still-running' })
+})
+
 test('native download compatibility saves detached Blob anchors before immediate URL revocation', async ({ page }) => {
     await page.goto('/')
     await page.evaluate(() => window.boundary.loadDownload(`

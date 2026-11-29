@@ -15,8 +15,10 @@ export class SafeLocalStorage { constructor(_owner: string) {} }
 export const beginPluginClaimSession = async () => null
 export const registerTTSPreprocessor = (callback: (...args: any[]) => Promise<unknown>) => fixtureState.callbacks.add(callback)
 export const unregisterTTSPreprocessor = (callback: (...args: any[]) => Promise<unknown>) => fixtureState.callbacks.delete(callback)
-// Plugin load hashes the script, but only a permission check reads the hash, and no spec reaches one.
+// Plugin load hashes the script, but only a permission check reads the hash.
 export const hasher = async () => 'synthetic-plugin-hash'
+// mainDom is the only stored grant, so a spec that reaches another permission fails at its consent dialog.
+export const getPluginPermissionStore = () => ({ isGranted: async (_hash: string, permission: string) => permission === 'mainDom' })
 export const createProductionPluginDatabaseAccess = () => new Proxy({
     closeReadBaselines: () => {},
     expireReadBaselines: () => {},

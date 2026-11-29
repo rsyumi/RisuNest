@@ -158,6 +158,18 @@ function getPluginDatabaseAccess(owner: string, storage: PluginOwnerStorage): Pl
     return access
 }
 
+// A plugin frame keeps its initial document, the plugin source included, in srcdoc, and
+// removing the attribute reloads the frame. Serialize an inert copy without it instead.
+function serializeWithoutSrcdoc(element: HTMLElement, outer: boolean): string {
+    if (!element.hasAttribute('srcdoc') && !element.querySelector('[srcdoc]')) {
+        return outer ? element.outerHTML : element.innerHTML;
+    }
+    const copy = document.implementation.createHTMLDocument('').importNode(element, true);
+    copy.removeAttribute('srcdoc');
+    copy.querySelectorAll('[srcdoc]').forEach(node => node.removeAttribute('srcdoc'));
+    return outer ? copy.outerHTML : copy.innerHTML;
+}
+
 class SafeElement {
     #element: HTMLElement;
     #eventTarget: EventTarget;
@@ -282,10 +294,10 @@ class SafeElement {
         return null;
     }
     public getInnerHTML(): string {
-        return this.#element.innerHTML;
+        return serializeWithoutSrcdoc(this.#element, false);
     }
     public getOuterHTML(): string {
-        return this.#element.outerHTML;
+        return serializeWithoutSrcdoc(this.#element, true);
     }
     public clientHeight(): number {
         return this.#element.clientHeight;

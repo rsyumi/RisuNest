@@ -603,13 +603,13 @@ interface SafeElement extends SafeRemoteRef {
     // ========== HTML Content (Auto-Sanitized) ==========
 
     /**
-     * Gets the inner HTML of this element
+     * Gets the inner HTML of this element, without `srcdoc` attributes
      * @returns The inner HTML
      */
     getInnerHTML(): Promise<string>;
 
     /**
-     * Gets the outer HTML of this element
+     * Gets the outer HTML of this element, without `srcdoc` attributes
      * @returns The outer HTML
      */
     getOuterHTML(): Promise<string>;
