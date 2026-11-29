@@ -178,6 +178,12 @@ This applies to ALL `Risuai` API methods, including:
 - Storage operations
 - All other API methods
 
+### Errors in RisuNest
+
+In RisuNest a rejected API call keeps the kind of error the app threw: a `TypeError` or another built-in error type arrives as that type, a `DOMException` such as `AbortError` as a `DOMException` with the same name, and any other error as an `Error` with the same `name`. The message starts with `[Plugin API: <method>]`. A call you abort through a `signal` you passed rejects with that signal's `reason`, as `fetch` does. An error thrown by a callback you registered reaches the app as an `Error` with its message.
+
+RisuAI delivers every rejection as an `Error` that carries only the message, so a plugin for both apps also checks the message.
+
 ## Core Concepts
 
 ### Accessing the API

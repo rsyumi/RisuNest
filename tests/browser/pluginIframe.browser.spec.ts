@@ -183,6 +183,37 @@ test('local plugin storage keeps structured clone values across the real iframe 
     expect(rows.find(row => row.key === 'value')?.value.startsWith('#risunest-structured:1\n')).toBe(true)
 })
 
+test('host errors keep their kind in the plugin, a call aborted through its own signal rejects with its reason, and plugin errors reach the host as Error', async ({ page }) => {
+    await page.goto('/')
+    await page.evaluate(() => window.boundary.loadErrors(`
+        const describe = (error, reason) => ({
+            kind: error === reason ? 'reason' : [DOMException, TypeError, Error].find(type => error instanceof type)?.name ?? typeof error,
+            name: error?.name, message: error?.message,
+        });
+        const outcome = { host: {} };
+        for (const kind of ['type', 'named', 'plain', 'abort']) {
+            try { await risuai.failWith(kind); } catch (error) { outcome.host[kind] = describe(error); }
+        }
+        const controller = new AbortController();
+        const reason = new Error('plugin reason');
+        const waiting = risuai.waitForAbort({ signal: controller.signal });
+        controller.abort(reason);
+        try { await waiting; } catch (error) { outcome.aborted = describe(error, reason); }
+        outcome.callback = await risuai.callBack(async () => { throw new DOMException('guest cancelled', 'AbortError'); });
+        await risuai.result(outcome);
+    `))
+    await expect.poll(() => page.evaluate(() => window.boundary.errorResult)).toEqual({
+        host: {
+            type: { kind: 'TypeError', name: 'TypeError', message: '[Plugin API: failWith] host type' },
+            named: { kind: 'Error', name: 'captureFailed', message: '[Plugin API: failWith] captureFailed: host named' },
+            plain: { kind: 'Error', name: 'Error', message: '[Plugin API: failWith] host plain' },
+            abort: { kind: 'DOMException', name: 'AbortError', message: '[Plugin API: failWith] host cancelled' },
+        },
+        aborted: { kind: 'reason', name: 'Error', message: 'plugin reason' },
+        callback: { kind: 'Error', name: 'Error', message: 'guest cancelled' },
+    })
+})
+
 const callbackScript = `
 try {
     window.addEventListener('message', event => {
