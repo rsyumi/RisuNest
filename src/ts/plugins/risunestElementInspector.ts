@@ -658,6 +658,7 @@ export function createRisunestElementInspector(context: RisunestScreenContext) {
                 const granted = await untilAborted(context.hasMainDomPermission(), signal)
                 throwIfAborted(signal)
                 if (!granted) return null
+                // A display hook that awaits this call holds up its own render, so the wait then runs to its limit.
                 const settled = await waitForDisplayRendersIdle({ timeoutMs: RENDER_WAIT_MS, signal })
                 throwIfAborted(signal)
                 if (!root.isConnected) throw new TypeError('target is not attached to the document')

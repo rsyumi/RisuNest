@@ -292,6 +292,7 @@ export function createRisunestScreenCapture(context: RisunestScreenContext & { s
                 try {
                     // The app may have gone to the background, where frames stop, while it waited its turn.
                     requireVisibleAndUnlocked()
+                    // A display hook that awaits this call holds up its own render, so the wait then runs to its limit.
                     const settled = await waitForDisplayRendersIdle({ timeoutMs: RERENDER_WAIT_MS, signal })
                     await nextRenderedFrame(signal)
                     throwIfAborted(signal)
