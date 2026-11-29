@@ -1,6 +1,6 @@
 import { invoke } from '@tauri-apps/api/core'
 import { abortReason, joinAbortSignals, untilAborted } from '../abortSignals'
-import { isTauri, isTauriMacOS } from '../platform'
+import { isTauri, isTauriIOS, isTauriMacOS } from '../platform'
 import { appLock } from '../appLock/appLock.svelte'
 import { waitForDisplayRendersIdle } from '../process/displayRenderActivity'
 import { isPlainJsonObject, throwIfAborted } from './risunestHostContext'
@@ -159,11 +159,11 @@ function captureArea(target: HTMLElement | null): CaptureArea {
 /**
  * Whether the platform cut `target` at the screen's edge, which the page cannot see where its
  * viewport size, rounded to whole pixels, runs past the screen: the image then has fewer pixels than
- * the target's edges round to. WebKit on macOS snaps a snapshot to whole points, so there the image's
- * size does not show such a cut.
+ * the target's edges round to. On macOS and iOS WebKit draws the snapshot's rectangle itself and
+ * snaps it to whole points, at least on macOS, so there the image's size does not show such a cut.
  */
 function cutAtScreenEdge(target: CaptureRegion | null, pixelRatio: number, width: number, height: number): boolean {
-    if (!target || isTauriMacOS) return false
+    if (!target || isTauriMacOS || isTauriIOS) return false
     const pixels = (start: number, length: number) =>
         Math.max(1, Math.round((start + length) * pixelRatio) - Math.round(start * pixelRatio))
     return width < pixels(target.x, target.width) || height < pixels(target.y, target.height)

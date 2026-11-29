@@ -183,8 +183,11 @@ test.describe('native screen capture', () => {
     })
 })
 
-test.describe('native screen capture on macOS', () => {
-    test.use({ userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko)' })
+for (const [platform, userAgent] of [
+    ['macOS', 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko)'],
+    ['iOS', 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko)'],
+]) test.describe(`native screen capture on ${platform}`, () => {
+    test.use({ userAgent })
 
     test.beforeEach(async ({ page }) => {
         await installNative(page)
