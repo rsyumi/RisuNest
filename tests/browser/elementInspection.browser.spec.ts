@@ -36,7 +36,6 @@ const layoutFixture = `
     <div id="plain" style="font-family:monospace">plain</div>
     <div id="contents" style="display:contents"><span>inside</span></div>
     <div style="perspective:100px"><div id="in-perspective">depth</div></div>
-    <div style="container-type:inline-size"><div id="in-container">query</div></div>
 </div>`
 
 // What `styles` reports when no `properties` are named.
@@ -143,7 +142,6 @@ test('a live element comes back with its boxes, flags, ancestors, children and s
     expect(flags.plain.animating).toBeUndefined()
     expect(flags.contents.hidden).toBeUndefined()
     expect(flags['in-perspective'].ancestors[0]).toMatchObject({ stackingContext: ['perspective'], fixedContainingBlock: ['perspective'] })
-    expect(flags['in-container'].ancestors[0]).toMatchObject({ stackingContext: ['containerType'], fixedContainingBlock: ['containerType'] })
 
     const styled = byId(await inspect(page, null, { select: '#card, #plain', detail: 'styles' }))
     expect(Object.keys(styled.card.styles)).toEqual(fixedStyleProperties)
@@ -182,8 +180,22 @@ test('form controls come back without their values or choices, and an editable r
     await open(page, `
         <div id="form">Name <input id="name" value="initial-secret"> Notes <textarea id="notes">default-secret</textarea><select id="pick"><option value="option-secret-value">option-secret-text</option><option selected label="label-secret">picked-secret</option></select> tail</div>
         <div id="editor" contenteditable="true">draft</div>
-        <div id="mixed"><p>First paragraph</p><div>Second <b>line</b></div><textarea>default-secret</textarea><select><option>choice-secret</option></select><div>Third line</div>tail text</div>
-        <div id="plain"><p>First paragraph</p><div>Second <b>line</b></div><div>Third line</div>tail text</div>`)
+        <div id="mixed">
+            <p>First paragraph</p>
+            <p>Second paragraph</p>
+            <div>Third <b>line</b></div>
+            <textarea>default-secret</textarea>
+            <select><option>choice-secret</option></select>
+            <div>Fourth line</div>
+            tail text<br>after break
+        </div>
+        <div id="plain">
+            <p>First paragraph</p>
+            <p>Second paragraph</p>
+            <div>Third <b>line</b></div>
+            <div>Fourth line</div>
+            tail text<br>after break
+        </div>`)
     await page.fill('#name', 'typed-secret')
     await page.fill('#notes', 'typed-notes-secret')
     await page.selectOption('#pick', 'option-secret-value')

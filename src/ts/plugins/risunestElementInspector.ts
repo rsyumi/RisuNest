@@ -184,9 +184,11 @@ function textOf(element: Element): string {
     let text = ''
     let breaks = 0
     const add = (part: string) => {
-        if (!part) return
+        // A space at the edge of a line collapses away, so it keeps a line break that is still due.
+        if (!part || (part === ' ' && (breaks || !text || /[ \n]$/.test(text)))) return
         if (text && breaks) text = text.replace(/ +$/, '') + '\n'.repeat(breaks)
         breaks = 0
+        if (part === '\n') text = text.replace(/ +$/, '')
         text += !text || /[ \n]$/.test(text) ? part.replace(/^ +/, '') : part
     }
     const ownText = getComputedStyle(element).visibility === 'visible'
@@ -196,6 +198,10 @@ function textOf(element: Element): string {
         } else if (node instanceof Element && !node.matches(UNRENDERED_TEXT)) {
             const display = getComputedStyle(node).display
             if (display === 'none') continue
+            if (node.localName === 'br') {
+                add('\n')
+                continue
+            }
             // innerText puts a block on lines of its own and a paragraph between blank lines.
             const around = display.startsWith('inline') || display === 'contents' ? 0 : node.localName === 'p' ? 2 : 1
             breaks = Math.max(breaks, around)
@@ -203,7 +209,7 @@ function textOf(element: Element): string {
             breaks = Math.max(breaks, around)
         }
     }
-    return text.trim()
+    return text.replace(/ +$/, '')
 }
 
 function imageState(image: HTMLImageElement): 'loading' | 'loaded' | 'failed' | undefined {
@@ -360,7 +366,6 @@ class InspectionPass {
         const filtered = style.filter !== 'none'
         const backdrop = (style.backdropFilter || style.getPropertyValue('-webkit-backdrop-filter') || 'none') !== 'none'
         const contain = /\b(layout|paint|strict|content)\b/.test(style.contain || '')
-        const container = /size/.test(style.containerType || '')
         const perspective = !!style.perspective && style.perspective !== 'none'
         const willChange = style.willChange || 'auto'
         const stacking: string[] = []
@@ -379,7 +384,6 @@ class InspectionPass {
             stacking.push('willChange')
         }
         if (contain) stacking.push('contain')
-        if (container) stacking.push('containerType')
         if (style.clipPath && style.clipPath !== 'none') stacking.push('clipPath')
         const mask = style.maskImage || style.getPropertyValue('-webkit-mask-image') || 'none'
         if (mask !== 'none') stacking.push('mask')
@@ -390,7 +394,6 @@ class InspectionPass {
         if (filtered && element !== document.documentElement) containing.push('filter')
         if (backdrop) containing.push('backdropFilter')
         if (contain) containing.push('contain')
-        if (container) containing.push('containerType')
         if (/transform|translate|rotate|scale|perspective|filter/.test(willChange)) containing.push('willChange')
         if (containing.length) context.fixedContainingBlock = containing
         const overflows = [style.overflowX, style.overflowY]
