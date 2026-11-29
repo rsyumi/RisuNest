@@ -25,22 +25,24 @@ internal data class ScreenCaptureBounds(val left: Int, val top: Int, val right: 
 }
 
 /**
- * Pixel bounds of a region given in fractions of a [width] by [height] view, with each edge rounded
- * to the nearest pixel inside the view, or null for an empty view. A region narrower than a pixel
- * keeps the pixel it rounds to.
+ * Pixel bounds in a [width] by [height] pixel view of a region given in CSS pixels, at [pixelRatio]
+ * view pixels per CSS pixel, with each edge on the nearest pixel inside the view as the page draws
+ * a box's edges. A region narrower than a pixel keeps the pixel it rounds to; an empty view, or a
+ * region that starts outside the view, has none. An infinite size reaches the far edge.
  */
 internal fun screenCaptureBounds(
-  width: Int, height: Int, x: Double, y: Double, regionWidth: Double, regionHeight: Double,
+  width: Int, height: Int, x: Double, y: Double, regionWidth: Double, regionHeight: Double, pixelRatio: Double,
 ): ScreenCaptureBounds? {
-  if (width <= 0 || height <= 0) return null
-  fun span(start: Double, length: Double, size: Int): Pair<Int, Int> {
-    fun edge(fraction: Double) = (fraction * size).roundToInt().coerceIn(0, size)
+  fun span(start: Double, length: Double, size: Int): Pair<Int, Int>? {
+    if (size <= 0 || start * pixelRatio >= size) return null
+    // One rounding of one product: dividing by a viewport size first moves edges by a pixel.
+    fun edge(css: Double) = (css * pixelRatio).roundToInt().coerceIn(0, size)
     val low = edge(start)
     val high = edge(start + length)
     return if (high > low) low to high else low.coerceAtMost(size - 1).let { it to it + 1 }
   }
-  val (left, right) = span(x, regionWidth, width)
-  val (top, bottom) = span(y, regionHeight, height)
+  val (left, right) = span(x, regionWidth, width) ?: return null
+  val (top, bottom) = span(y, regionHeight, height) ?: return null
   return ScreenCaptureBounds(left, top, right, bottom)
 }
 
@@ -53,8 +55,8 @@ internal class AndroidScreenCapture(
   private val handler = Handler(Looper.getMainLooper())
   private val encoder = Dispatchers.Default.asExecutor()
 
-  fun command(id: Long, webView: WebView, x: Double, y: Double, width: Double, height: Double) {
-    val request = Request(id, webView, x, y, width, height)
+  fun command(id: Long, webView: WebView, x: Double, y: Double, width: Double, height: Double, pixelRatio: Double) {
+    val request = Request(id, webView, x, y, width, height, pixelRatio)
     handler.post { request.guarded { request.start() } }
   }
 
@@ -65,6 +67,7 @@ internal class AndroidScreenCapture(
     private val y: Double,
     private val width: Double,
     private val height: Double,
+    private val pixelRatio: Double,
   ) {
     private val answered = AtomicBoolean(false)
     private val deadline = Runnable { answer(null) }
@@ -97,7 +100,7 @@ internal class AndroidScreenCapture(
     }
 
     private fun bounds(): ScreenCaptureBounds? =
-      if (!webView.isAttachedToWindow) null else screenCaptureBounds(webView.width, webView.height, x, y, width, height)
+      if (!webView.isAttachedToWindow) null else screenCaptureBounds(webView.width, webView.height, x, y, width, height, pixelRatio)
 
     @RequiresApi(26)
     private fun copyAfterNextDraw() {

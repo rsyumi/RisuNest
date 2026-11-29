@@ -1,10 +1,10 @@
-use super::{crop_png, NormalizedRegion, FAILED};
+use super::{crop_png, CaptureRegion, FAILED};
 use ::windows::Win32::{Foundation::{E_FAIL, HGLOBAL}, System::Com::{IStream, StructuredStorage::CreateStreamOnHGlobal, STREAM_SEEK_END, STREAM_SEEK_SET}};
 use tauri::{AppHandle, Manager};
 use tokio::sync::oneshot;
 use webview2_com::{CapturePreviewCompletedHandler, Microsoft::Web::WebView2::Win32::{ICoreWebView2Controller, COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG}};
 
-pub(super) async fn snapshot(app: &AppHandle, region: Option<NormalizedRegion>) -> Result<Vec<u8>, String> {
+pub(super) async fn snapshot(app: &AppHandle, region: Option<CaptureRegion>, pixel_ratio: f64) -> Result<Vec<u8>, String> {
     let window = app.get_webview_window("main").ok_or(FAILED)?;
     let (send, receive) = oneshot::channel();
     // Every path that does not complete the capture drops `send`, which ends the wait below.
@@ -12,7 +12,8 @@ pub(super) async fn snapshot(app: &AppHandle, region: Option<NormalizedRegion>) 
         .map_err(|_| FAILED.to_owned())?;
     let png = receive.await.ok().flatten().ok_or(FAILED)?;
     let Some(region) = region else { return Ok(png) };
-    tauri::async_runtime::spawn_blocking(move || crop_png(&png, region)).await.map_err(|_| FAILED)?.map_err(str::to_owned)
+    // CapturePreview draws the page at its device pixel ratio.
+    tauri::async_runtime::spawn_blocking(move || crop_png(&png, region, pixel_ratio)).await.map_err(|_| FAILED)?.map_err(str::to_owned)
 }
 
 unsafe fn capture_preview(controller: &ICoreWebView2Controller, send: oneshot::Sender<Option<Vec<u8>>>) -> ::windows::core::Result<()> {

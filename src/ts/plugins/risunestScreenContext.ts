@@ -15,8 +15,8 @@ export interface RisunestScreenContext {
     lifetimeSignal: AbortSignal
 }
 
-/** A rectangle in fractions of the webview's visible area: 0 <= x, x + width <= 1, and the same for y. */
-export interface NormalizedRegion {
+/** A rectangle in CSS pixels of the webview's visible area, from its top left corner. */
+export interface CaptureRegion {
     x: number
     y: number
     width: number

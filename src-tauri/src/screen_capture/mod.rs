@@ -31,32 +31,28 @@ pub(crate) const UNSUPPORTED: &str = "capture-unsupported";
 #[allow(dead_code)]
 pub(crate) const FAILED: &str = "capture-failed";
 
-/// A rectangle in fractions of the webview's visible area.
+/// A rectangle in CSS pixels of the webview's visible area, from its top left corner.
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
-pub(crate) struct NormalizedRegion {
+pub(crate) struct CaptureRegion {
     pub x: f64,
     pub y: f64,
     pub width: f64,
     pub height: f64,
 }
 
-// Fractions computed by the host may pass 1 by a rounding step.
-const EDGE_TOLERANCE: f64 = 1e-6;
+/// The whole visible area: the region from the origin without an end.
+#[allow(dead_code)]
+pub(crate) const WHOLE_AREA: CaptureRegion = CaptureRegion { x: 0.0, y: 0.0, width: f64::INFINITY, height: f64::INFINITY };
 
-/// Rejects a region that is not finite, has no area, or reaches outside the visible area, and
-/// clamps one that passes an edge only by rounding.
-pub(crate) fn validate_region(region: NormalizedRegion) -> Result<NormalizedRegion, &'static str> {
-    let NormalizedRegion { x, y, width, height } = region;
-    let finite = [x, y, width, height].iter().all(|value| value.is_finite());
-    if !finite || x < 0.0 || y < 0.0 || width <= 0.0 || height <= 0.0
-        || x + width > 1.0 + EDGE_TOLERANCE || y + height > 1.0 + EDGE_TOLERANCE {
+/// Rejects a region that is not finite, starts above or left of the visible area, or has no area,
+/// and a pixel ratio that is not a finite positive number. A region past the far edges is cut there.
+pub(crate) fn validate_region(region: CaptureRegion, pixel_ratio: f64) -> Result<CaptureRegion, &'static str> {
+    let CaptureRegion { x, y, width, height } = region;
+    let finite = [x, y, width, height, pixel_ratio].iter().all(|value| value.is_finite());
+    if !finite || x < 0.0 || y < 0.0 || width <= 0.0 || height <= 0.0 || pixel_ratio <= 0.0 {
         return Err(INVALID_REGION);
     }
-    let (width, height) = (width.min(1.0 - x), height.min(1.0 - y));
-    if width <= 0.0 || height <= 0.0 {
-        return Err(INVALID_REGION);
-    }
-    Ok(NormalizedRegion { x, y, width, height })
+    Ok(region)
 }
 
 /// A rectangle of whole pixels inside an image.
@@ -69,13 +65,17 @@ pub(crate) struct PixelRect {
     pub height: u32,
 }
 
-/// Maps `region` onto an image of `width` x `height` pixels with each edge on the nearest pixel
-/// edge, or `None` for an empty image. A region narrower than a pixel keeps the pixel it rounds to.
+/// Maps `region` onto an image of `width` x `height` pixels that shows `scale` pixels per CSS
+/// pixel, with each edge on the nearest pixel edge inside the image, as the engine draws a box's
+/// edges. A region narrower than a pixel keeps the pixel it rounds to; one that starts outside the
+/// image has none.
 #[cfg(any(windows, target_os = "linux", target_os = "macos", test))]
-pub(crate) fn pixel_rect(region: NormalizedRegion, width: u32, height: u32) -> Option<PixelRect> {
+pub(crate) fn pixel_rect(region: CaptureRegion, scale: f64, width: u32, height: u32) -> Option<PixelRect> {
     let span = |start: f64, length: f64, size: u32| -> Option<(u32, u32)> {
-        if size == 0 { return None; }
-        let edge = |fraction: f64| ((fraction * f64::from(size)).round() as u32).min(size);
+        let limit = f64::from(size);
+        if size == 0 || start * scale >= limit { return None; }
+        // One rounding of one product: dividing by a viewport size first moves edges by a pixel.
+        let edge = |css: f64| (css * scale).round().min(limit) as u32;
         let (low, high) = (edge(start), edge(start + length));
         Some(if high > low { (low, high - low) } else { (low.min(size - 1), 1) })
     };
@@ -122,16 +122,17 @@ pub(crate) fn encode_png(pixels: &[u8], width: u32, height: u32, color: png::Col
     Ok(output)
 }
 
-/// Cuts `region` out of a PNG, decoding only the rows down to its bottom edge.
+/// Cuts `region` out of a PNG that shows `scale` pixels per CSS pixel, decoding only the rows down
+/// to its bottom edge.
 #[cfg(any(windows, test))]
-pub(crate) fn crop_png(source: &[u8], region: NormalizedRegion) -> Result<Vec<u8>, &'static str> {
+pub(crate) fn crop_png(source: &[u8], region: CaptureRegion, scale: f64) -> Result<Vec<u8>, &'static str> {
     let mut decoder = png::Decoder::new(std::io::Cursor::new(source));
     decoder.set_transformations(png::Transformations::normalize_to_color8());
     let mut reader = decoder.read_info().map_err(|_| FAILED)?;
     let info = reader.info();
     // Rows of an interlaced image arrive by pass, not in order.
     if info.interlaced { return Err(FAILED); }
-    let rect = pixel_rect(region, info.width, info.height).ok_or(FAILED)?;
+    let rect = pixel_rect(region, scale, info.width, info.height).ok_or(FAILED)?;
     let (color, _) = reader.output_color_type();
     let (start, length) = (rect.x as usize * color.samples(), rect.width as usize * color.samples());
     let mut rows = Vec::with_capacity(length * rect.height as usize);
@@ -146,31 +147,29 @@ pub(crate) fn crop_png(source: &[u8], region: NormalizedRegion) -> Result<Vec<u8
 mod tests {
     use super::*;
 
-    fn region(x: f64, y: f64, width: f64, height: f64) -> NormalizedRegion {
-        NormalizedRegion { x, y, width, height }
+    fn region(x: f64, y: f64, width: f64, height: f64) -> CaptureRegion {
+        CaptureRegion { x, y, width, height }
     }
 
     #[test]
-    fn accepts_regions_inside_the_visible_area_and_clamps_rounding_overshoot() {
-        assert_eq!(validate_region(region(0.0, 0.0, 1.0, 1.0)), Ok(region(0.0, 0.0, 1.0, 1.0)));
-        assert_eq!(validate_region(region(0.25, 0.5, 0.5, 0.5)), Ok(region(0.25, 0.5, 0.5, 0.5)));
-        assert_eq!(validate_region(region(0.5, 0.5, 0.5 + 1e-9, 0.5)), Ok(region(0.5, 0.5, 0.5, 0.5)));
+    fn accepts_regions_with_area_from_the_visible_area_and_a_positive_pixel_ratio() {
+        assert_eq!(validate_region(region(0.0, 0.0, 1280.0, 720.0), 1.0), Ok(region(0.0, 0.0, 1280.0, 720.0)));
+        assert_eq!(validate_region(region(117.5, 330.25, 0.2, 5000.0), 2.75), Ok(region(117.5, 330.25, 0.2, 5000.0)));
     }
 
     #[test]
-    fn rejects_regions_outside_the_visible_area_or_without_area() {
-        for rejected in [
-            region(-0.1, 0.0, 0.5, 0.5),
-            region(0.0, -0.1, 0.5, 0.5),
-            region(0.6, 0.0, 0.5, 0.5),
-            region(0.0, 0.6, 0.5, 0.5),
-            region(0.0, 0.0, 0.0, 0.5),
-            region(0.0, 0.0, 0.5, -0.5),
-            region(1.0, 0.0, 1e-7, 0.5),
-            region(f64::NAN, 0.0, 0.5, 0.5),
-            region(0.0, 0.0, f64::INFINITY, 0.5),
+    fn rejects_regions_above_or_left_of_the_visible_area_or_without_area_and_bad_pixel_ratios() {
+        for (rejected, ratio) in [
+            (region(-0.1, 0.0, 10.0, 10.0), 1.0),
+            (region(0.0, -0.1, 10.0, 10.0), 1.0),
+            (region(0.0, 0.0, 0.0, 10.0), 1.0),
+            (region(0.0, 0.0, 10.0, -10.0), 1.0),
+            (region(f64::NAN, 0.0, 10.0, 10.0), 1.0),
+            (region(0.0, 0.0, f64::INFINITY, 10.0), 1.0),
+            (region(0.0, 0.0, 10.0, 10.0), 0.0),
+            (region(0.0, 0.0, 10.0, 10.0), f64::NAN),
         ] {
-            assert_eq!(validate_region(rejected), Err(INVALID_REGION), "{rejected:?}");
+            assert_eq!(validate_region(rejected, ratio), Err(INVALID_REGION), "{rejected:?} at {ratio}");
         }
     }
 
@@ -179,16 +178,20 @@ mod tests {
     }
 
     #[test]
-    fn maps_regions_onto_the_nearest_pixel_edges() {
-        assert_eq!(pixel_rect(region(0.0, 0.0, 1.0, 1.0), 1920, 1080), Some(rect(0, 0, 1920, 1080)));
-        assert_eq!(pixel_rect(region(0.25, 0.5, 0.5, 0.25), 1920, 1080), Some(rect(480, 540, 960, 270)));
-        // CSS pixels divided by the viewport size come back a little off whole device pixels.
-        let (x, width) = (21.0 / 1000.0 - 1e-12, 100.0 / 1000.0 + 1e-12);
-        assert_eq!(pixel_rect(region(x, 0.0, width, 1.0), 1000, 10), Some(rect(21, 0, 100, 10)));
+    fn maps_regions_onto_the_pixel_edges_the_engine_draws() {
+        assert_eq!(pixel_rect(WHOLE_AREA, 1.0, 1920, 1080), Some(rect(0, 0, 1920, 1080)));
+        assert_eq!(pixel_rect(region(480.0, 540.0, 960.0, 270.0), 1.0, 1920, 1080), Some(rect(480, 540, 960, 270)));
+        // A 1080 x 2088 pixel webview at 2.75, which the page measures as 393 x 760 CSS pixels.
+        let (x, y) = (322.0 / 2.75, 908.0 / 2.75);
+        assert_eq!(pixel_rect(region(x, y, 160.0, 100.0), 2.75, 1080, 2088), Some(rect(322, 908, 440, 275)));
+        assert_eq!(pixel_rect(region(320.0, 700.0, 73.0, 60.0), 2.75, 1080, 2088), Some(rect(880, 1925, 200, 163)));
+        // At 1.5 an odd CSS pixel edge falls halfway between pixels, and the engine draws from the next one.
+        assert_eq!(pixel_rect(region(1587.0, 0.0, 120.0, 10.0), 1.5, 2561, 1370), Some(rect(2381, 0, 180, 15)));
         // A visible hairline narrower than a pixel still gets one, also at the far edge.
-        assert_eq!(pixel_rect(region(0.5, 0.25, 0.0004, 0.5), 1000, 10), Some(rect(500, 3, 1, 5)));
-        assert_eq!(pixel_rect(region(0.9998, 0.0, 0.0002, 0.0001), 1000, 10), Some(rect(999, 0, 1, 1)));
-        assert_eq!(pixel_rect(region(0.0, 0.0, 1.0, 1.0), 0, 0), None);
+        assert_eq!(pixel_rect(region(500.0, 2.5, 0.4, 5.0), 1.0, 1000, 10), Some(rect(500, 3, 1, 5)));
+        assert_eq!(pixel_rect(region(999.8, 0.0, 0.2, 0.1), 1.0, 1000, 10), Some(rect(999, 0, 1, 1)));
+        assert_eq!(pixel_rect(region(1000.0, 0.0, 10.0, 10.0), 1.0, 1000, 10), None);
+        assert_eq!(pixel_rect(WHOLE_AREA, 1.0, 0, 0), None);
     }
 
     /// An image whose every pixel encodes its own position.
@@ -208,13 +211,13 @@ mod tests {
     fn crops_a_png_to_the_region_in_its_own_color_type() {
         for (color, samples) in [(png::ColorType::Rgba, 4), (png::ColorType::Rgb, 3)] {
             let source = encode_png(&numbered(8, 6, samples), 8, 6, color).unwrap();
-            let cropped = crop_png(&source, region(0.25, 0.5, 0.5, 1.0 / 3.0)).unwrap();
+            let cropped = crop_png(&source, region(1.0, 1.5, 2.0, 1.0), 2.0).unwrap();
             let expected: Vec<u8> = (3..5u8).flat_map(|y| (2..6u8).flat_map(move |x| [x, y, 200, 255][..samples].to_vec())).collect();
             assert_eq!(decode(&cropped), (4, 2, color, expected), "{color:?}");
         }
         let source = encode_png(&numbered(8, 6, 4), 8, 6, png::ColorType::Rgba).unwrap();
         let column: Vec<u8> = (3..6u8).flat_map(|y| [4, y, 200, 255]).collect();
-        assert_eq!(decode(&crop_png(&source, region(0.5, 0.5, 0.01, 0.5)).unwrap()), (1, 3, png::ColorType::Rgba, column));
+        assert_eq!(decode(&crop_png(&source, region(2.0, 1.5, 0.02, 1.5), 2.0).unwrap()), (1, 3, png::ColorType::Rgba, column));
     }
 
     #[test]
@@ -238,12 +241,14 @@ mod tests {
     }
 }
 
-/// PNG bytes of exactly `region` of the main webview's visible area, or of the whole area without one.
+/// PNG bytes of exactly `region` of the main webview's visible area, or of the whole area without
+/// one. `pixel_ratio` is the page's device pixel ratio: the image's pixels per CSS pixel.
 #[tauri::command]
 pub(crate) async fn screen_capture_snapshot(
     app: AppHandle,
-    region: Option<NormalizedRegion>,
+    region: Option<CaptureRegion>,
+    pixel_ratio: f64,
 ) -> Result<tauri::ipc::Response, String> {
-    let region = region.map(validate_region).transpose().map_err(str::to_owned)?;
-    Box::pin(platform::snapshot(&app, region)).await.map(tauri::ipc::Response::new)
+    let region = region.map(|region| validate_region(region, pixel_ratio)).transpose().map_err(str::to_owned)?;
+    Box::pin(platform::snapshot(&app, region, pixel_ratio)).await.map(tauri::ipc::Response::new)
 }

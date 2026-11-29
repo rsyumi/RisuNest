@@ -14,7 +14,7 @@ async function installNative(page: Page) {
         (await page.screenshot({ clip, scale: 'device', caret: 'initial', type: 'png' })).toString('base64'))
     await page.addInitScript(() => {
         let callback = 0
-        const snapshots: Array<{ region: unknown; frames: number }> = []
+        const snapshots: Array<{ region: unknown; pixelRatio: number; frames: number }> = []
         const page = window as unknown as {
             screenCapture?: { frames(): number }
             screenCaptureSnapshotWindow?: { opened(): void; closed(): void }
@@ -25,15 +25,14 @@ async function installNative(page: Page) {
             __TAURI_INTERNALS__: {
                 metadata: { currentWindow: { label: 'main' }, currentWebview: { label: 'main' } },
                 transformCallback: () => ++callback,
-                invoke: async (command: string, args?: { region: { x: number; y: number; width: number; height: number } | null }) => {
+                invoke: async (command: string, args?: { region: { x: number; y: number; width: number; height: number } | null; pixelRatio: number }) => {
                     if (command === 'screen_capture_snapshot') {
-                        snapshots.push({ region: args!.region, frames: page.screenCapture?.frames() ?? 0 })
-                        const region = args!.region ?? { x: 0, y: 0, width: 1, height: 1 }
+                        snapshots.push({ region: args!.region, pixelRatio: args!.pixelRatio, frames: page.screenCapture?.frames() ?? 0 })
+                        // The page screenshot is at the device pixel ratio, so a CSS clip gives the region.
+                        const region = args!.region ?? { x: 0, y: 0, width: innerWidth, height: innerHeight }
                         page.screenCaptureSnapshotWindow?.opened()
-                        const base64 = await page.screenCaptureSnapshot({
-                            x: region.x * innerWidth, y: region.y * innerHeight,
-                            width: region.width * innerWidth, height: region.height * innerHeight,
-                        }).finally(() => page.screenCaptureSnapshotWindow?.closed())
+                        const base64 = await page.screenCaptureSnapshot(region)
+                            .finally(() => page.screenCaptureSnapshotWindow?.closed())
                         return Uint8Array.from(atob(base64), (char) => char.charCodeAt(0)).buffer
                     }
                     if (command === 'app_lock_check') return { auth: { status: 'unsupported' }, previewSupported: false }
@@ -48,7 +47,7 @@ async function installNative(page: Page) {
     })
 }
 
-const snapshots = (page: Page) => page.evaluate(() => window.screenCaptureNative.snapshots.map(({ region }) => region))
+const snapshots = (page: Page) => page.evaluate(() => window.screenCaptureNative.snapshots.map(({ region, pixelRatio }) => ({ region, pixelRatio })))
 
 test.describe('native screen capture', () => {
     test.beforeEach(async ({ page }) => {
@@ -74,7 +73,7 @@ test.describe('native screen capture', () => {
         expect(full.result).toMatchObject({ mimeType: 'image/jpeg', width: 2560, height: 1440, scale: 2 })
         expect(full.image!.signature.slice(0, 3)).toEqual([255, 216, 255])
         near(full.image!.pixels[0], [255, 0, 0])
-        expect(await snapshots(page)).toEqual([null, null])
+        expect(await snapshots(page)).toEqual([{ region: null, pixelRatio: 2 }, { region: null, pixelRatio: 2 }])
     })
 
     test('cuts a target to the viewport and rejects one outside it', async ({ page }) => {
@@ -84,8 +83,7 @@ test.describe('native screen capture', () => {
         }))
         expect(cut.result).toMatchObject({ region: { x: 0, y: 600, width: 150, height: 120 }, clipped: true, width: 300, height: 240, scale: 2 })
         for (const pixel of cut.image!.pixels) near(pixel, [0, 0, 255])
-        const [asked] = await snapshots(page) as Array<Record<string, number>>
-        for (const [key, value] of Object.entries({ x: 0, y: 600 / 720, width: 150 / 1280, height: 120 / 720 })) expect(asked[key]).toBeCloseTo(value, 9)
+        expect(await snapshots(page)).toEqual([{ region: { x: 0, y: 600, width: 150, height: 120 }, pixelRatio: 2 }])
 
         const whole = await page.evaluate(() => {
             window.screenCapture.place('inside', { x: 300, y: 200, width: 100, height: 50 }, 'rgb(0, 0, 0)')

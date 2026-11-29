@@ -1,4 +1,4 @@
-use super::{NormalizedRegion, FAILED};
+use super::{CaptureRegion, FAILED, WHOLE_AREA};
 use jni::objects::{JByteArray, JObject, JValue};
 use std::collections::HashMap;
 use std::sync::{atomic::{AtomicU64, Ordering}, Mutex, OnceLock};
@@ -11,7 +11,6 @@ static REQUESTS: OnceLock<Mutex<HashMap<u64, Reply>>> = OnceLock::new();
 static NEXT_REQUEST: AtomicU64 = AtomicU64::new(1);
 // The activity answers within its own deadline; this one only ends a request whose answer was lost.
 const REPLY_TIMEOUT: Duration = Duration::from_secs(15);
-const WHOLE_AREA: NormalizedRegion = NormalizedRegion { x: 0.0, y: 0.0, width: 1.0, height: 1.0 };
 
 fn requests() -> &'static Mutex<HashMap<u64, Reply>> { REQUESTS.get_or_init(Mutex::default) }
 
@@ -28,9 +27,9 @@ impl Drop for PendingRequest {
     }
 }
 
-pub(super) async fn snapshot(app: &AppHandle, region: Option<NormalizedRegion>) -> Result<Vec<u8>, String> {
+pub(super) async fn snapshot(app: &AppHandle, region: Option<CaptureRegion>, pixel_ratio: f64) -> Result<Vec<u8>, String> {
     let window = app.get_webview_window("main").ok_or_else(|| FAILED.to_owned())?;
-    let NormalizedRegion { x, y, width, height } = region.unwrap_or(WHOLE_AREA);
+    let CaptureRegion { x, y, width, height } = region.unwrap_or(WHOLE_AREA);
     let id = NEXT_REQUEST.fetch_add(1, Ordering::Relaxed);
     let (sender, receiver) = oneshot::channel();
     requests().lock().map_err(|_| FAILED.to_owned())?.insert(id, sender);
@@ -41,9 +40,10 @@ pub(super) async fn snapshot(app: &AppHandle, region: Option<NormalizedRegion>) 
                 finish(id, None);
                 return;
             }
-            let dispatched = env.call_method(activity, "screenCaptureCommand", "(JLandroid/webkit/WebView;DDDD)V", &[
+            let dispatched = env.call_method(activity, "screenCaptureCommand", "(JLandroid/webkit/WebView;DDDDD)V", &[
                 JValue::Long(id as i64), JValue::Object(webview),
                 JValue::Double(x), JValue::Double(y), JValue::Double(width), JValue::Double(height),
+                JValue::Double(pixel_ratio),
             ]);
             if dispatched.is_err() {
                 let _ = env.exception_clear();

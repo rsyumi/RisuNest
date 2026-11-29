@@ -1,4 +1,4 @@
-use super::{pixel_rect, NormalizedRegion, FAILED};
+use super::{pixel_rect, CaptureRegion, FAILED, WHOLE_AREA};
 use block2::RcBlock;
 use objc2::{class, msg_send, rc::{autoreleasepool, Retained}, runtime::{AnyObject, Bool, Sel}, sel};
 use objc2_app_kit::{NSBitmapImageFileType, NSBitmapImageRep, NSImage};
@@ -11,7 +11,7 @@ struct Snapshot(Retained<NSData>);
 // SAFETY: the data is immutable and nothing else holds it, so another thread may read it.
 unsafe impl Send for Snapshot {}
 
-pub(super) async fn snapshot(app: &AppHandle, region: Option<NormalizedRegion>) -> Result<Vec<u8>, String> {
+pub(super) async fn snapshot(app: &AppHandle, region: Option<CaptureRegion>, _pixel_ratio: f64) -> Result<Vec<u8>, String> {
     let window = app.get_webview_window("main").ok_or(FAILED)?;
     let (send, receive) = tokio::sync::oneshot::channel::<Snapshot>();
     // Every path that does not complete the snapshot drops `send`, which ends the wait below.
@@ -27,16 +27,15 @@ pub(super) async fn snapshot(app: &AppHandle, region: Option<NormalizedRegion>) 
         });
         unsafe {
             let configuration: Retained<AnyObject> = msg_send![class!(WKSnapshotConfiguration), new];
-            // The snapshot rectangle is in the page viewport's points, y growing downwards, and the
-            // viewport is the bounds less the insets WebKit keeps for a title bar over the page.
-            // WebKit snaps the rectangle to whole points, so the region is mapped onto whole points.
+            // The snapshot rectangle is in the page viewport's points, which are CSS pixels, y growing
+            // downwards, and the viewport is the bounds less the insets WebKit keeps for a title bar
+            // over the page. WebKit snaps the rectangle to whole points, so the region is too.
             let bounds: NSRect = msg_send![view, bounds];
             let insets = obscured_insets(view);
             let width = (bounds.size.width - insets.left - insets.right).round();
             let height = (bounds.size.height - insets.top - insets.bottom).round();
             if !(width >= 1.0 && height >= 1.0) { return; }
-            let whole = NormalizedRegion { x: 0.0, y: 0.0, width: 1.0, height: 1.0 };
-            let Some(rect) = pixel_rect(region.unwrap_or(whole), width as u32, height as u32) else { return };
+            let Some(rect) = pixel_rect(region.unwrap_or(WHOLE_AREA), 1.0, width as u32, height as u32) else { return };
             let rect = NSRect::new(NSPoint::new(f64::from(rect.x), f64::from(rect.y)),
                 NSSize::new(f64::from(rect.width), f64::from(rect.height)));
             let _: () = msg_send![&*configuration, setRect: rect];

@@ -140,7 +140,7 @@ export const screenCapture = {
 declare global {
     interface Window {
         screenCapture: typeof screenCapture
-        screenCaptureNative: { snapshots: Array<{ region: unknown; frames: number }> }
+        screenCaptureNative: { snapshots: Array<{ region: unknown; pixelRatio: number; frames: number }> }
         screenCaptureSnapshotWindow?: { opened(): void; closed(): void }
     }
 }

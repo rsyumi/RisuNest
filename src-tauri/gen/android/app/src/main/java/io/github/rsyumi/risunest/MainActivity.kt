@@ -712,8 +712,8 @@ class MainActivity : TauriActivity(), RendererRecoveryHost {
   private val screenCapture = AndroidScreenCapture(this, ::screenCaptureReply)
 
   @androidx.annotation.Keep
-  fun screenCaptureCommand(id: Long, webView: WebView, x: Double, y: Double, width: Double, height: Double): Unit =
-    screenCapture.command(id, webView, x, y, width, height)
+  fun screenCaptureCommand(id: Long, webView: WebView, x: Double, y: Double, width: Double, height: Double, pixelRatio: Double): Unit =
+    screenCapture.command(id, webView, x, y, width, height, pixelRatio)
 
   private val backNavigationPolicy = BackNavigationPolicy()
   private var lifecycleWebView: WebView? = null

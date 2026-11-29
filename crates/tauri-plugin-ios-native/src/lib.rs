@@ -128,7 +128,7 @@ pub struct PortableSourceDescriptor { pub fd:i32, pub bytes:u64 }
 #[derive(Deserialize, Debug, PartialEq)]
 pub struct RetiredPortableSource { pub token: String, pub name: Option<String> }
 
-/// A rectangle in fractions of the web view's visible area.
+/// A rectangle in points of the web view's visible area, from its top left corner.
 #[cfg(target_os = "ios")]
 #[derive(Serialize)]
 pub struct ScreenCaptureRegion { pub x: f64, pub y: f64, pub width: f64, pub height: f64 }

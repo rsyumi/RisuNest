@@ -1,7 +1,7 @@
 import UIKit
 import WebKit
 
-/// A rectangle in fractions of the web view's visible area.
+/// A rectangle in points of the web view's visible area, which are CSS pixels, from its top left corner.
 struct ScreenCaptureRegion: Decodable {
     let x: Double
     let y: Double
@@ -38,13 +38,14 @@ enum ScreenCaptureSnapshot {
         webView.bounds.inset(by: webView.scrollView.adjustedContentInset)
     }
 
-    /// Maps `region` onto `area` with each edge on the nearest device pixel, or `nil` for an empty
-    /// area. A region narrower than a device pixel keeps the pixel it rounds to.
+    /// Maps `region` onto `area` with each edge on the nearest device pixel inside it. A region
+    /// narrower than a device pixel keeps the pixel it rounds to; an empty area, or a region that
+    /// starts outside it, has none.
     static func rect(_ region: ScreenCaptureRegion, in area: CGRect, scale: CGFloat) -> CGRect? {
         let pixel = 1 / scale
         func span(_ start: Double, _ length: Double, _ size: CGFloat) -> (CGFloat, CGFloat)? {
-            guard size >= pixel else { return nil }
-            func edge(_ fraction: Double) -> CGFloat { (CGFloat(fraction) * size * scale).rounded() / scale }
+            guard size >= pixel, CGFloat(start) < size else { return nil }
+            func edge(_ points: Double) -> CGFloat { min((CGFloat(points) * scale).rounded() / scale, size) }
             let low = edge(start), high = edge(start + length)
             return high > low ? (low, high - low) : (min(low, size - pixel), pixel)
         }

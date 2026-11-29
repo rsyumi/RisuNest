@@ -188,48 +188,51 @@ describe('risunestCaptureScreen queue', () => {
 })
 
 describe('risunestCaptureScreen snapshot', () => {
-    // A webview 1080 x 2088 pixels at a device pixel ratio of 2.75, which innerWidth and innerHeight
-    // round to 393 x 760, and a box whose edges fall on pixels 322, 908, 762 and 1183.
+    // Readings measured in the apps: an Android webview 1080 x 2088 pixels at 2.75, and Windows at
+    // 1.5, whose visual viewport width is a float32. Neither page can read its exact CSS size.
     test.each([
-        ['the exact viewport, which innerWidth and innerHeight round', 1080 / 2.75, 2088 / 2.75, 1080, 2088],
-        ['innerWidth and innerHeight, where the visual viewport leaves out a scrollbar', 378, 745, 393 * 2.75, 760 * 2.75],
-    ])('maps a target onto %s', async (_name, visualWidth, visualHeight, pixelsWide, pixelsHigh) => {
+        ['Android', { innerWidth: 393, innerHeight: 760, devicePixelRatio: 2.75, visualViewport: { width: 393.0909, height: 760, scale: 1 } },
+            { x: 322 / 2.75, y: 908 / 2.75, width: 160, height: 100 }, [322, 908, 762, 1183]],
+        ['Windows at 1.5', { innerWidth: 1707, innerHeight: 913, devicePixelRatio: 1.5, visualViewport: { width: 1707.3333740234375, height: 913.3333129882812, scale: 1 } },
+            { x: 1587, y: 101, width: 120, height: 90 }, [2381, 152, 2561, 287]],
+    ])('sends the target box in CSS pixels with the pixel ratio, which put its edges on the pixels %s draws', async (_name, readings, box, edges) => {
         vi.useFakeTimers()
-        const regions: unknown[] = []
+        const sent: Array<{ region: { x: number; y: number; width: number; height: number } | null; pixelRatio: number }> = []
         const { capture, element } = captureFor({
-            snapshot: async (region) => {
-                regions.push(region)
+            snapshot: async (region, pixelRatio) => {
+                sent.push({ region, pixelRatio })
                 throw risunestScreenError('captureFailed', 'synthetic')
             },
         })
-        element.getBoundingClientRect = () => DOMRect.fromRect({ x: 322 / 2.75, y: 908 / 2.75, width: 160, height: 100 })
-        const visualViewport = { width: visualWidth, height: visualHeight, scale: 1 }
-        await withWindow({ innerWidth: 393, innerHeight: 760, visualViewport }, async () => {
+        element.getBoundingClientRect = () => DOMRect.fromRect(box)
+        await withWindow(readings, async () => {
             const result = capture.captureScreen('element')
             void result.catch(() => {})
             await vi.advanceTimersByTimeAsync(1_100)
             await expect(result).rejects.toMatchObject({ name: 'captureFailed' })
         })
-        const [region] = regions as Array<{ x: number; y: number; width: number; height: number }>
-        expect(region.x * pixelsWide).toBeCloseTo(322, 3)
-        expect(region.y * pixelsHigh).toBeCloseTo(908, 3)
-        expect((region.x + region.width) * pixelsWide).toBeCloseTo(762, 3)
-        expect((region.y + region.height) * pixelsHigh).toBeCloseTo(1183, 3)
+        const [{ region, pixelRatio }] = sent
+        // Each platform rounds the product once, as the page draws the box.
+        const pixel = (css: number) => Math.round(css * pixelRatio)
+        expect([pixel(region!.x), pixel(region!.y), pixel(region!.x + region!.width), pixel(region!.y + region!.height)]).toEqual(edges)
     })
 
-    test('rejects with notVisible once the app goes to the background during the snapshot', async () => {
+    test('rejects with notVisible once the app goes to the background during the snapshot, and so does every capture queued behind it', async () => {
         vi.useFakeTimers()
         let requested = false
         const result = captureFor({ snapshot: () => { requested = true; return deferred<Blob>().promise } }).capture.captureScreen()
-        let outcome: unknown
-        void result.catch((error) => { outcome = error })
+        const queued = captureFor({ snapshot: async () => { throw new Error('unreachable') } }).capture.captureScreen()
+        const outcomes: unknown[] = [undefined, undefined]
+        void result.catch((error) => { outcomes[0] = error })
+        void queued.catch((error) => { outcomes[1] = error })
         await vi.advanceTimersByTimeAsync(1_100)
         expect(requested).toBe(true)
         const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
         try {
             document.dispatchEvent(new Event('visibilitychange'))
-            await vi.advanceTimersByTimeAsync(0)
-            expect(outcome).toMatchObject({ name: 'notVisible' })
+            // Well before the frame wait of a capture that took its turn in the background would end.
+            await vi.advanceTimersByTimeAsync(10)
+            expect(outcomes).toMatchObject([{ name: 'notVisible' }, { name: 'notVisible' }])
         } finally {
             visibility.mockRestore()
         }
@@ -237,11 +240,11 @@ describe('risunestCaptureScreen snapshot', () => {
 })
 
 describe('the platform snapshot command', () => {
-    test('passes the region and returns the PNG bytes', async () => {
+    test('passes the region and the pixel ratio and returns the PNG bytes', async () => {
         host.invoke.mockResolvedValue(new Uint8Array([137, 80, 78, 71]).buffer)
-        const region = { x: 0.25, y: 0, width: 0.5, height: 1 }
-        const blob = await defaultScreenSnapshot(region)
-        expect(host.invoke).toHaveBeenCalledWith('screen_capture_snapshot', { region })
+        const region = { x: 117.5, y: 0, width: 160, height: 100 }
+        const blob = await defaultScreenSnapshot(region, 2.75)
+        expect(host.invoke).toHaveBeenCalledWith('screen_capture_snapshot', { region, pixelRatio: 2.75 })
         expect(blob.type).toBe('image/png')
         expect([...new Uint8Array(await blob.arrayBuffer())]).toEqual([137, 80, 78, 71])
     })
@@ -252,6 +255,6 @@ describe('the platform snapshot command', () => {
         ['capture-invalid-region', 'captureFailed'],
     ])('answers %s from the platform as %s', async (reason, code) => {
         host.invoke.mockRejectedValue(reason)
-        await expect(defaultScreenSnapshot(null)).rejects.toMatchObject({ name: code })
+        await expect(defaultScreenSnapshot(null, 1)).rejects.toMatchObject({ name: code })
     })
 })

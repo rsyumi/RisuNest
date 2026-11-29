@@ -4,21 +4,24 @@ import { isTauri } from '../platform'
 import { appLock } from '../appLock/appLock.svelte'
 import { waitForDisplayRendersIdle } from '../process/displayRenderActivity'
 import { isPlainJsonObject, throwIfAborted } from './risunestHostContext'
-import type { NormalizedRegion, RisunestScreenContext } from './risunestScreenContext'
+import type { CaptureRegion, RisunestScreenContext } from './risunestScreenContext'
 import { risunestScreenError } from './risunestScreenErrors'
 
 // risunestCaptureScreen: an image of the app screen as the device shows it, through the
 // platform's webview snapshot.
 
-/** PNG of exactly `region` of the webview's visible area, or of the whole area for null. */
-export type ScreenSnapshotSource = (region: NormalizedRegion | null) => Promise<Blob>
+/**
+ * PNG of exactly `region` of the webview's visible area, or of the whole area for null, at
+ * `pixelRatio` image pixels per CSS pixel.
+ */
+export type ScreenSnapshotSource = (region: CaptureRegion | null, pixelRatio: number) => Promise<Blob>
 
 export const SCREEN_CAPTURE_COMMAND = 'screen_capture_snapshot'
 
-export const defaultScreenSnapshot: ScreenSnapshotSource = async (region) => {
+export const defaultScreenSnapshot: ScreenSnapshotSource = async (region, pixelRatio) => {
     let bytes: ArrayBuffer | ArrayBufferView | number[]
     try {
-        bytes = await invoke<ArrayBuffer | ArrayBufferView | number[]>(SCREEN_CAPTURE_COMMAND, { region })
+        bytes = await invoke<ArrayBuffer | ArrayBufferView | number[]>(SCREEN_CAPTURE_COMMAND, { region, pixelRatio })
     } catch (error) {
         const reason = typeof error === 'string' ? error : error instanceof Error ? error.message : String(error)
         if (reason === 'capture-unsupported') throw risunestScreenError('captureUnsupported')
@@ -127,34 +130,16 @@ function nextRenderedFrame(signal: AbortSignal): Promise<void> {
     })
 }
 
+/** The target's part of the viewport in CSS pixels, or null for the whole visible area. */
 interface CaptureArea {
-    /** Viewport CSS pixels. */
-    rect: { x: number; y: number; width: number; height: number }
-    normalized: NormalizedRegion | null
+    target: CaptureRegion | null
     clipped: boolean
 }
 
-/**
- * The viewport in CSS pixels. innerWidth and innerHeight round it to whole pixels, which moves a
- * region by a device pixel or two at a fractional pixel ratio. The visual viewport keeps the
- * fraction but leaves out a classic scrollbar, which the snapshot shows, so it counts only where
- * the two differ by less than a pixel.
- */
-function viewportSize(): { width: number; height: number } {
-    const visual = window.visualViewport
-    const exact = (rounded: number, length: number | undefined) =>
-        length !== undefined && Number.isFinite(length) && Math.abs(length - rounded) < 1 ? length : rounded
-    return {
-        width: exact(window.innerWidth, visual ? visual.width * visual.scale : undefined),
-        height: exact(window.innerHeight, visual ? visual.height * visual.scale : undefined),
-    }
-}
-
 function captureArea(target: HTMLElement | null): CaptureArea {
-    const { width: viewportWidth, height: viewportHeight } = viewportSize()
-    if (!target) {
-        return { rect: { x: 0, y: 0, width: viewportWidth, height: viewportHeight }, normalized: null, clipped: false }
-    }
+    if (!target) return { target: null, clipped: false }
+    const viewportWidth = window.innerWidth
+    const viewportHeight = window.innerHeight
     const box = target.getBoundingClientRect()
     const left = Math.min(Math.max(box.left, 0), viewportWidth)
     const right = Math.min(Math.max(box.right, 0), viewportWidth)
@@ -163,21 +148,13 @@ function captureArea(target: HTMLElement | null): CaptureArea {
     if (!target.isConnected || right - left <= 0 || bottom - top <= 0) {
         throw risunestScreenError('notVisible', 'the target is not on the visible screen')
     }
-    const x = left / viewportWidth
-    const y = top / viewportHeight
     return {
-        rect: { x: left, y: top, width: right - left, height: bottom - top },
-        normalized: {
-            x,
-            y,
-            width: Math.min((right - left) / viewportWidth, 1 - x),
-            height: Math.min((bottom - top) / viewportHeight, 1 - y),
-        },
+        target: { x: left, y: top, width: right - left, height: bottom - top },
         clipped: left > box.left || right < box.right || top > box.top || bottom < box.bottom,
     }
 }
 
-function callerWindowIn(iframe: HTMLIFrameElement, area: CaptureArea['rect'], scale: number): ScreenCaptureResult['callerWindow'] {
+function callerWindowIn(iframe: HTMLIFrameElement, area: CaptureRegion, scale: number): ScreenCaptureResult['callerWindow'] {
     if (!iframe.isConnected) return null
     const box = iframe.getBoundingClientRect()
     const left = Math.max(box.left, area.x)
@@ -195,7 +172,7 @@ function callerWindowIn(iframe: HTMLIFrameElement, area: CaptureArea['rect'], sc
     }
 }
 
-function snapshotWithin(snapshot: ScreenSnapshotSource, region: NormalizedRegion | null, signal: AbortSignal): Promise<Blob> {
+function snapshotWithin(snapshot: ScreenSnapshotSource, region: CaptureRegion | null, pixelRatio: number, signal: AbortSignal): Promise<Blob> {
     return new Promise<Blob>((resolve, reject) => {
         const finish = (settle: () => void) => {
             clearTimeout(limit)
@@ -219,7 +196,7 @@ function snapshotWithin(snapshot: ScreenSnapshotSource, region: NormalizedRegion
         document.addEventListener('visibilitychange', onVisibility)
         let taken: Promise<Blob>
         try {
-            taken = Promise.resolve(snapshot(region))
+            taken = Promise.resolve(snapshot(region, pixelRatio))
         } catch (error) {
             taken = Promise.reject(error)
         }
@@ -272,12 +249,17 @@ export function createRisunestScreenCapture(context: RisunestScreenContext & { s
 
                 const release = await takeCaptureTurn(signal)
                 try {
+                    // The app may have gone to the background, where frames stop, while it waited its turn.
+                    requireVisibleAndUnlocked()
                     const settled = await waitForDisplayRendersIdle({ timeoutMs: RERENDER_WAIT_MS, signal })
                     await nextRenderedFrame(signal)
                     throwIfAborted(signal)
                     requireVisibleAndUnlocked()
                     const area = captureArea(element)
-                    const blob = await snapshotWithin(snapshot, area.normalized, signal)
+                    // The platforms draw a box's edges on the pixels nearest its CSS edges times this
+                    // ratio, which the viewport's CSS size, rounded to whole pixels, cannot give.
+                    const pixelRatio = window.devicePixelRatio || 1
+                    const blob = await snapshotWithin(snapshot, area.target, pixelRatio, signal)
                     throwIfAborted(signal)
 
                     let bitmap: ImageBitmap
@@ -286,6 +268,7 @@ export function createRisunestScreenCapture(context: RisunestScreenContext & { s
                     } catch {
                         throw risunestScreenError('captureFailed', 'the platform snapshot is not an image')
                     }
+                    const { width: imageWidth, height: imageHeight } = bitmap
                     const canvas = document.createElement('canvas')
                     try {
                         throwIfAborted(signal)
@@ -302,18 +285,19 @@ export function createRisunestScreenCapture(context: RisunestScreenContext & { s
                         throwIfAborted(signal)
                         const bytes = new Uint8Array(await encoded.arrayBuffer())
                         throwIfAborted(signal)
-                        // Image pixels per CSS pixel, from the snapshot's width over the area it shows.
-                        const scale = canvas.width / area.rect.width
+                        const scale = pixelRatio * (canvas.width / imageWidth)
+                        const region = area.target
+                            ?? { x: 0, y: 0, width: imageWidth / pixelRatio, height: imageHeight / pixelRatio }
                         return {
                             mimeType,
                             base64: toBase64(bytes),
                             width: canvas.width,
                             height: canvas.height,
-                            region: area.rect,
+                            region,
                             scale,
                             clipped: area.clipped,
                             settled,
-                            callerWindow: callerWindowIn(context.iframe, area.rect, scale),
+                            callerWindow: callerWindowIn(context.iframe, region, scale),
                         }
                     } finally {
                         bitmap.close()

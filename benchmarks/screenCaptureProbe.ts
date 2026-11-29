@@ -240,7 +240,7 @@ export async function runScreenCaptureProbe(expectedPlatform: Platform) {
 
   async function capture(name: string, region: Rect | null) {
     const started = performance.now();
-    const response: unknown = await withTimeout(invoke("screen_capture_snapshot", { region }),
+    const response: unknown = await withTimeout(invoke("screen_capture_snapshot", { region, pixelRatio: devicePixelRatio }),
       `${name}: capture did not finish within ${CAPTURE_TIMEOUT_MS} ms`);
     const elapsedMs = performance.now() - started;
     const responseType = response instanceof ArrayBuffer ? "ArrayBuffer"
@@ -300,8 +300,7 @@ export async function runScreenCaptureProbe(expectedPlatform: Platform) {
         ["region-edge", scene.edge, "blue"],
       ] as const) {
         const rect = rectOf(element);
-        const region = { x: rect.x / innerWidth, y: rect.y / innerHeight, width: rect.width / innerWidth, height: rect.height / innerHeight };
-        const image = await attempt(name, region);
+        const image = await attempt(name, rect);
         if (!image) continue;
         const expectedSize = [rect.width * scale, rect.height * scale];
         record(`${name}/size`, Math.abs(image.width - expectedSize[0]) <= 2 && Math.abs(image.height - expectedSize[1]) <= 2,
@@ -330,11 +329,11 @@ export async function runScreenCaptureProbe(expectedPlatform: Platform) {
     }
 
     for (const [name, region] of [
-      ["invalid-region/outside", { x: 0.5, y: 0, width: 0.6, height: 0.5 }],
-      ["invalid-region/empty", { x: 0, y: 0, width: 0, height: 0.5 }],
+      ["invalid-region/left", { x: -1, y: 0, width: 10, height: 10 }],
+      ["invalid-region/empty", { x: 0, y: 0, width: 0, height: 10 }],
     ] as const) {
       try {
-        await withTimeout(invoke("screen_capture_snapshot", { region }), `${name}: no answer`);
+        await withTimeout(invoke("screen_capture_snapshot", { region, pixelRatio: devicePixelRatio }), `${name}: no answer`);
         record(name, false, { resolved: true });
       } catch (error) {
         record(name, describe(error) === "capture-invalid-region", { error: describe(error) });
