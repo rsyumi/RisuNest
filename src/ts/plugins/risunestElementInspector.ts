@@ -506,7 +506,8 @@ class InspectionPass {
         }
         const ref = this.refOf(element)
         const tag = cut(element.localName, NAME_CHARS)
-        const text = textOf(element)
+        // innerText of an element that is not rendered is its whole text content, stylesheets included.
+        const text = hidden === 'display' ? '' : textOf(element)
         let textEnd = Math.min(text.length, INSPECT_TEXT_CHARS)
         const last = text.charCodeAt(textEnd - 1)
         if (textEnd < text.length && last >= 0xd800 && last <= 0xdbff) textEnd--
