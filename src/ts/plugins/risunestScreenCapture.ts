@@ -160,7 +160,7 @@ function visibleViewport(): VisibleViewport {
     }
 }
 
-/** The target's part of the screen in the page's CSS pixels and in the screen's, or null for the whole screen. */
+/** The captured part of the screen in the page's CSS pixels and in the screen's, or null for the platform's whole screen. */
 interface CaptureArea {
     target: CaptureRegion | null
     screen: CaptureRegion | null
@@ -168,7 +168,18 @@ interface CaptureArea {
 }
 
 function captureArea(target: HTMLElement | null, view: VisibleViewport): CaptureArea {
-    if (!target) return { target: null, screen: null, clipped: false }
+    if (!target) {
+        const width = view.width * view.zoom
+        const height = view.height * view.zoom
+        // The platform's whole screen also shows what a screen keyboard covers. A visible part under a
+        // pixel short of the window comes from the window's size being rounded.
+        if (window.innerWidth - width < 1 && window.innerHeight - height < 1) return { target: null, screen: null, clipped: false }
+        return {
+            target: { x: view.left, y: view.top, width: view.width, height: view.height },
+            screen: { x: 0, y: 0, width, height },
+            clipped: false,
+        }
+    }
     const box = target.getBoundingClientRect()
     const left = Math.min(Math.max(box.left, view.left), view.left + view.width)
     const right = Math.min(Math.max(box.right, view.left), view.left + view.width)

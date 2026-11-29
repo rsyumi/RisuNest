@@ -288,7 +288,21 @@ describe('risunestCaptureScreen snapshot', () => {
                 await vi.advanceTimersByTimeAsync(1_100)
                 await expect(cut).resolves.toMatchObject({ region: { x: 20, y: 350, width: 100, height: 30 }, clipped: true })
                 expect(sent).toEqual([{ x: 20, y: 350, width: 100, height: 30 }])
+                const whole = capture.captureScreen(null, { maxEdge: 4096 })
+                await vi.advanceTimersByTimeAsync(1_100)
+                await whole
+                expect(sent.at(-1)).toEqual({ x: 0, y: 0, width: 400, height: 380 })
             })
+            // A visual viewport a fraction of a pixel under the window's rounded size has no keyboard over it.
+            await withWindow({
+                innerWidth: 400, innerHeight: 700, devicePixelRatio: 2.75,
+                visualViewport: { offsetLeft: 0, offsetTop: 0, width: 399.6364, height: 699.6364, scale: 1 },
+            }, async () => {
+                const whole = capture.captureScreen(null, { maxEdge: 4096 })
+                await vi.advanceTimersByTimeAsync(1_100)
+                await whole
+            })
+            expect(sent.at(-1)).toBeNull()
         } finally {
             restore()
         }
