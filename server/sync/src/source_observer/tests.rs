@@ -512,7 +512,11 @@ fn actual_fitting_full_and_delta_transfer_sha_domains_are_observed() {
         ingress.hash_domains["transfer-full-decode-sha256"].hash_bytes,
         inline.len() as u64
     );
-    assert_eq!(ingress.hash_domains["frame-ingress-sha256"].hash_calls, 1);
+    assert_eq!(
+        ingress.hash_domains["inline-ingress-sha256"].hash_bytes,
+        inline.len() as u64
+    );
+    assert_eq!(ingress.total.hash_bytes, 2 * inline.len() as u64);
     assert!(!ingress.hash_domains.contains_key("object-ingress-sha256"));
     conserved(&ingress);
 }

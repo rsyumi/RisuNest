@@ -25,7 +25,7 @@ impl Store {
         let _observed = crate::source_observer::ingress(&self.root);
         #[cfg(test)]
         let measured = std::time::Instant::now();
-        let frames = transfer::decode(bytes)?;
+        let frames = transfer::decode_verified(bytes)?;
         #[cfg(test)]
         super::objects::frame_metrics::record(0, measured);
         if frames
@@ -40,8 +40,8 @@ impl Store {
         for frame in frames {
             #[cfg(test)]
             let measured = std::time::Instant::now();
-            let bytes = match frame {
-                Frame::Full(bytes) => bytes,
+            let (digest, bytes) = match frame {
+                Frame::Full(body) => body.into_parts(),
                 Frame::Delta(recipe) => {
                     let hashes = recipe
                         .bases
@@ -61,15 +61,17 @@ impl Store {
                             None => self.get_object(h),
                         })
                         .collect::<Result<Vec<_>>>()?;
-                    recipe.apply(&bases.iter().map(Vec::as_slice).collect::<Vec<_>>())?
+                    let bytes =
+                        recipe.apply(&bases.iter().map(Vec::as_slice).collect::<Vec<_>>())?;
+                    let digest = hash(&bytes);
+                    #[cfg(test)]
+                    super::objects::frame_metrics::hashed("frame", bytes.len());
+                    #[cfg(all(test, feature = "source-observer"))]
+                    crate::source_observer::hashed(&digest, "frame-ingress-sha256", bytes.len());
+                    (digest, bytes)
                 }
                 Frame::FullRequired { .. } => unreachable!(),
             };
-            let digest = hash(&bytes);
-            #[cfg(test)]
-            super::objects::frame_metrics::hashed("frame", bytes.len());
-            #[cfg(all(test, feature = "source-observer"))]
-            crate::source_observer::hashed(&digest, "frame-ingress-sha256", bytes.len());
             #[cfg(test)]
             super::objects::frame_metrics::record(1, measured);
             materialized = materialized

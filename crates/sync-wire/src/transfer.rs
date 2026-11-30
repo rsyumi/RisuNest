@@ -10,20 +10,56 @@ pub const UPLOAD_CHUNK_BYTES: usize = 1024 * 1024;
 /// the object limit above are unchanged.
 pub const PREFERRED_BATCH_BYTES: usize = 4 * 1024 * 1024 + 53;
 #[derive(Debug)]
-pub enum Frame {
-    Full(Vec<u8>),
+pub enum Frame<B = Vec<u8>> {
+    Full(B),
     Delta(Recipe),
     FullRequired { hash: String, size: u64 },
 }
+
+/// The digest and immutable bytes verified together at an ingress boundary.
+#[derive(Debug)]
+pub struct VerifiedBody {
+    digest: String,
+    bytes: Vec<u8>,
+}
+impl VerifiedBody {
+    pub fn check(bytes: Vec<u8>, expected: &str) -> Result<Self> {
+        let digest = hash(&bytes);
+        if digest != expected {
+            return Err(WireError("hash-mismatch"));
+        }
+        Ok(Self { digest, bytes })
+    }
+    pub fn digest(&self) -> &str {
+        &self.digest
+    }
+    pub fn as_slice(&self) -> &[u8] {
+        &self.bytes
+    }
+    pub fn into_parts(self) -> (String, Vec<u8>) {
+        (self.digest, self.bytes)
+    }
+}
+impl AsRef<[u8]> for VerifiedBody {
+    fn as_ref(&self) -> &[u8] {
+        self.as_slice()
+    }
+}
 /// Returns the wire length without reading or copying full-frame bodies.
 pub fn encoded_len(frames: &[Frame]) -> Result<usize> {
+    frame_lengths(frames)
+}
+pub fn encoded_len_verified(frames: &[Frame<VerifiedBody>]) -> Result<usize> {
+    frame_lengths(frames)
+}
+fn frame_lengths<B: AsRef<[u8]>>(frames: &[Frame<B>]) -> Result<usize> {
     if frames.len() > MAX_BATCH_OBJECTS {
         return Err(WireError("too-many-frames"));
     }
     let mut length = 8usize;
     for frame in frames {
         let payload = match frame {
-            Frame::Full(bytes) => 41usize.checked_add(bytes.len()),
+            Frame::Full(bytes) => 41usize.checked_add(bytes.as_ref().len()),
             Frame::Delta(recipe) => recipe.encoded_len()?.checked_add(1),
             Frame::FullRequired { hash, .. } => {
                 validate_hash(hash)?;
@@ -40,6 +76,24 @@ pub fn encoded_len(frames: &[Frame]) -> Result<usize> {
     Ok(length)
 }
 pub fn encode(frames: &[Frame]) -> Result<Vec<u8>> {
+    encode_frames(frames, |payload, bytes| {
+        let digest = hash(bytes);
+        #[cfg(any(test, feature = "source-observer"))]
+        super::delta::source_test_observer::completed(
+            &digest,
+            "transfer-full-encode-sha256",
+            bytes.len(),
+        );
+        put_hash(payload, &digest);
+    })
+}
+pub fn encode_verified(frames: &[Frame<VerifiedBody>]) -> Result<Vec<u8>> {
+    encode_frames(frames, |payload, body| put_hash(payload, body.digest()))
+}
+fn encode_frames<B: AsRef<[u8]>>(
+    frames: &[Frame<B>],
+    put_digest: impl Fn(&mut Vec<u8>, &B),
+) -> Result<Vec<u8>> {
     if frames.len() > MAX_BATCH_OBJECTS {
         return Err(WireError("too-many-frames"));
     }
@@ -48,16 +102,10 @@ pub fn encode(frames: &[Frame]) -> Result<Vec<u8>> {
     for frame in frames {
         let mut payload = Vec::new();
         match frame {
-            Frame::Full(bytes) => {
+            Frame::Full(body) => {
                 payload.push(0);
-                let digest = hash(bytes);
-                #[cfg(any(test, feature = "source-observer"))]
-                super::delta::source_test_observer::completed(
-                    &digest,
-                    "transfer-full-encode-sha256",
-                    bytes.len(),
-                );
-                put_hash(&mut payload, &digest);
+                put_digest(&mut payload, body);
+                let bytes = body.as_ref();
                 payload.extend((bytes.len() as u64).to_be_bytes());
                 payload.extend(bytes);
             }
@@ -81,6 +129,18 @@ pub fn encode(frames: &[Frame]) -> Result<Vec<u8>> {
     Ok(out)
 }
 pub fn decode(bytes: &[u8]) -> Result<Vec<Frame>> {
+    decode_frames(bytes, |_, bytes| bytes.to_vec())
+}
+pub fn decode_verified(bytes: &[u8]) -> Result<Vec<Frame<VerifiedBody>>> {
+    decode_frames(bytes, |digest, bytes| VerifiedBody {
+        digest,
+        bytes: bytes.to_vec(),
+    })
+}
+fn decode_frames<B: AsRef<[u8]>>(
+    bytes: &[u8],
+    full: impl Fn(String, &[u8]) -> B,
+) -> Result<Vec<Frame<B>>> {
     if bytes.len() > MAX_BATCH_BYTES {
         return Err(WireError("batch-too-large"));
     }
@@ -123,7 +183,7 @@ pub fn decode(bytes: &[u8]) -> Result<Vec<Frame>> {
                         );
                         return Err(WireError("hash-mismatch"));
                     }
-                    Frame::Full(bytes.to_vec())
+                    Frame::Full(full(actual, bytes))
                 }
             }
             1 => {
@@ -137,7 +197,7 @@ pub fn decode(bytes: &[u8]) -> Result<Vec<Frame>> {
             return Err(WireError("trailing-bytes"));
         }
         restored += match &frame {
-            Frame::Full(bytes) => bytes.len() as u64,
+            Frame::Full(bytes) => bytes.as_ref().len() as u64,
             Frame::Delta(recipe) => recipe.target_size,
             Frame::FullRequired { .. } => 0,
         };

@@ -16,6 +16,7 @@ mod retention;
 pub use retention::{ObjectIdentity, RetainedObject, RetentionPage, RetentionRelease};
 mod objects;
 pub use objects::Body;
+pub(crate) use objects::SizedObject;
 mod schema;
 mod stream_transfers;
 pub use stream_transfers::DeltaProgress;
