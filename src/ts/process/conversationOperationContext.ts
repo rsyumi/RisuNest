@@ -11,8 +11,15 @@ import {
     type ConversationMetadata,
     type ConversationPosition,
     type MessageLocator,
+    VARIABLE_METADATA_KEYS,
 } from '../storage/activeConversationSession'
 import type { Chat, Database, Message } from '../storage/database.svelte'
+import {
+    collectFollowEdits,
+    followRanges,
+    hasFollowShape,
+    resolveFollowEdits,
+} from '../storage/messageFollowEdits'
 import type { WindowedConversationMutationController } from '../storage/activeWorkingSet.svelte'
 import { CONVERSATION_RANGE_MAX_LIMIT } from '../storage/persistentDataStore'
 
@@ -31,6 +38,11 @@ export interface ConversationOperationCommitOptions {
     origin?: 'display'
     /** Chat variables written with the operation, applied over the session's current values. */
     variables?: ReadonlyMap<string, string>
+    /**
+     * Commits onto a conversation whose content changed since the copy, when the result only
+     * changed fields of the messages it started from and added messages at the end.
+     */
+    follow?: boolean
 }
 
 export interface ConversationReplaceRangeBatchEntry {
@@ -401,6 +413,9 @@ export class ConversationOperationContext {
     ): ConversationMutationBatch {
         try {
             requireCurrentConversationSession(this.session, currentSession)
+            if (options.follow && !this.session.isContentUnchangedSince(this.baseVersion)) {
+                return this.commitFollowing(options)
+            }
             const batch = this.collectMutationBatch(options.variables)
             const range = batch.find(
                 (mutation): mutation is ConversationReplaceRangeBatchEntry =>
@@ -429,12 +444,101 @@ export class ConversationOperationContext {
         }
     }
 
+    /**
+     * Applies the result to the conversation as it is now: each changed field goes onto the
+     * current message with that ID, added messages go after its last message, and changed
+     * metadata fields go over their current values. An edit whose message is gone is dropped.
+     */
+    private commitFollowing(options: ConversationOperationCommitOptions): ConversationMutationBatch {
+        this.assertOpen()
+        const result = this.chat.message
+        if (!hasFollowShape(this.originalMessages, result)) this.requireContentUnchanged()
+        const live = this.session.materializeCompatibilityArray()
+        if (live !== this.sourceChat.message) {
+            throw new MessageLocatorMismatchError(
+                'Conversation operation baseline changed without a session command',
+            )
+        }
+        const follow = collectFollowEdits(this.originalMessages, result)
+        const ranges = followRanges(
+            live,
+            resolveFollowEdits(this.originalMessages, live, follow.edits),
+            follow.appended,
+            (index) => this.session.positionAt(index),
+        )
+        const { expected, metadata } = this.followingMetadata(options.variables)
+        const preCommitVersion = this.session.version
+        const continuation = this.session.generationInvalidationVersion
+        this.session.applyOperation({
+            ...(options.origin ? { origin: options.origin } : {}),
+            expectedVersion: preCommitVersion,
+            expectedMetadata: expected,
+            metadata,
+            ranges,
+        })
+        if (this.session.version !== preCommitVersion) this.reportCommit(preCommitVersion, continuation)
+        return [
+            ...ranges.map((range): ConversationReplaceRangeBatchEntry => ({
+                type: 'replace-range',
+                startIndex: range.position.absoluteIndex,
+                deleteCount: range.deleteCount,
+                messages: range.messages,
+                position: range.position,
+            })),
+            ...(conversationMetadataEqual(expected, metadata)
+                ? []
+                : [{ type: 'update-metadata' as const, metadata }]),
+        ]
+    }
+
+    /**
+     * The conversation's current metadata as the commit baseline, and the same metadata with the
+     * fields this operation changed. Variable maps keep the operation's own baseline, which the
+     * session merges per key.
+     */
+    private followingMetadata(variables?: ReadonlyMap<string, string>): {
+        expected: ConversationMetadata
+        metadata: ConversationMetadata
+    } {
+        const current: ConversationMetadata = {}
+        for (const [key, value] of Object.entries(this.sourceChat)) {
+            if (key !== 'message') current[key] = value
+        }
+        const baseline = this.commitBaseline(variables)
+        const result = this.committedMetadata(variables)
+        const expected = { ...current }
+        const metadata = { ...current }
+        const variableMaps: readonly string[] = VARIABLE_METADATA_KEYS
+        for (const key of new Set([...Object.keys(baseline), ...Object.keys(result)])) {
+            if (variableMaps.includes(key)) {
+                if (Object.hasOwn(baseline, key)) expected[key] = baseline[key]
+                else delete expected[key]
+            } else if (valuesEqual(baseline[key], result[key])) continue
+            if (Object.hasOwn(result, key)) metadata[key] = result[key]
+            else delete metadata[key]
+        }
+        return { expected, metadata }
+    }
+
     commitMetadata(
         currentSession: ActiveConversationSession | null,
         variables?: ReadonlyMap<string, string>,
+        follow = false,
     ): ConversationMutationBatch {
         try {
             requireCurrentConversationSession(this.session, currentSession)
+            if (follow && !this.session.isContentUnchangedSince(this.baseVersion)) {
+                const { expected, metadata } = this.followingMetadata(variables)
+                const preCommitVersion = this.session.version
+                const continuation = this.session.generationInvalidationVersion
+                this.session.applyOperation({
+                    expectedVersion: preCommitVersion,
+                    expectedMetadata: expected,
+                    metadata,
+                })
+                if (this.session.version !== preCommitVersion) this.reportCommit(preCommitVersion, continuation)
+                return conversationMetadataEqual(expected, metadata) ? [] : [{ type: 'update-metadata', metadata }]
+            }
             this.requireContentUnchanged()
             const currentMetadata = cloneConversationMetadata(this.sourceChat)
             if (
@@ -467,14 +571,18 @@ export class ConversationOperationContext {
         }
     }
 
-    /** `preCommitVersion` may be past the base: variable-only commits do not change what a caller holds. */
-    private reportCommit(preCommitVersion: number): void {
+    /**
+     * `preCommitVersion` may be past the base: variable-only commits do not change what a caller holds.
+     * A caller that did not adopt another writer's change the commit was applied over does not adopt it either.
+     */
+    private reportCommit(preCommitVersion: number, continuation = this.precedingGenerationVersion): void {
         const version = this.session.version
+        const oldest = Math.max(this.precedingGenerationVersion, continuation)
         this.onCommitted?.({
             follows: (session, previousVersion, chat) =>
                 session === this.session &&
                 previousVersion !== null &&
-                previousVersion >= this.precedingGenerationVersion &&
+                previousVersion >= oldest &&
                 previousVersion <= preCommitVersion &&
                 chat === this.sourceChat &&
                 session.isActive &&

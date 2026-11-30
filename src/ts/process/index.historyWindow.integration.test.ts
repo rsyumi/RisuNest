@@ -557,14 +557,14 @@ describe('a windowed send through the production runtime', () => {
         expect(backgroundErrors).toEqual([])
     })
 
-    async function pluginFixture(edit?: SetterCase) {
+    async function pluginFixture(edit?: SetterCase, triggerReplacesList = false) {
         const messages = storedMessages()
         if (edit === 'legacy row') delete messages[0].chatId
         if (edit === 'unread copy predating user message') messages[MESSAGES - 1] = { role: 'user', data: 'latest prompt', chatId: 'latest-user' }
         const { connect, backgroundErrors } = await bootWindowedConversation(messages, seed => {
             seed.characters[0].customscript = []
             seed.characters[0].triggerscript = []
-            if (!edit) installOutputTrigger(seed)
+            if (!edit) installOutputTrigger(seed, triggerReplacesList)
         })
         const runtime = current.runtime
         const access = createStreamingPluginAccess(runtime)
@@ -1127,11 +1127,11 @@ describe('a windowed send through the production runtime', () => {
         }
     })
 
-    it('waits for an output trigger before applying a windowed setter and accepts the patch retry', async () => {
-        const fixture = await pluginFixture()
+    it.each([false, true])('applies a windowed setter and a patch while an output trigger waits for its request, unless the trigger replaced the message list (%s)', async replacesList => {
+        const fixture = await pluginFixture(undefined, replacesList)
         vi.spyOn(console, 'log').mockImplementation(() => undefined)
         try {
-            await checkOutputProcessing(fixture)
+            await checkOutputProcessing(fixture, replacesList)
             expect(fixture.backgroundErrors).toEqual([])
         } finally { fixture.access.closeReadBaselines() }
     })

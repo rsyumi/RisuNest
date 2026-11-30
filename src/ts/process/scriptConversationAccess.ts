@@ -1,12 +1,16 @@
 import {
-    ConversationSessionStaleError,
     MessageLocatorMismatchError,
     requireCurrentConversationSession,
-    type ActiveConversationOperationRange,
     type ActiveConversationSession,
     type ConversationMetadata,
 } from '../storage/activeConversationSession'
 import type { Chat, Database, Message } from '../storage/database.svelte'
+import {
+    changedMessageFields,
+    createFollowLocator,
+    followRanges,
+    withMessageFields,
+} from '../storage/messageFollowEdits'
 import { peekActiveConversationSession } from '../storage/persistentDataRuntime.svelte'
 import { safeStructuredClone } from '../safeStructuredClone'
 import { parseKeyValue } from '../util'
@@ -37,26 +41,40 @@ export interface ScriptConversationAccessOptions {
     onVariablesCommitted?: (keys: readonly string[]) => void
 }
 
+interface EditedMessage {
+    /** The live message the copy stands for. */
+    base: Message
+    draft: Message
+    /** The fields the script changed before the copy last moved onto a newer message. */
+    readonly carried: Set<string>
+}
+
 /** Message field edits and appends, kept apart from the live conversation until the commit. */
 interface MessageEditSet {
-    readonly messageVersion: number
+    /** The session versions the view shows. */
+    version: number
+    messageVersion: number
     /** The live messages, with copies in place of the edited ones and the appended ones after them. */
     readonly chat: Chat
-    readonly baseLength: number
-    readonly edited: Set<number>
+    baseLength: number
+    /** The copies by their position in the view. */
+    edited: Map<number, EditedMessage>
 }
 
 /**
  * One script invocation's view of the selected conversation. Chat variables are read
  * from the live conversation and buffered on write; messages are read live and copied
  * only when the script first edits them: a field edit copies that message, any other
- * edit copies the conversation.
+ * edit copies the conversation. Field edits and appends follow their messages when
+ * another writer changes the conversation before the commit.
  */
 export class ScriptConversationAccess {
     private readonly pendingVariables = new Map<string, string>()
     private operation: ConversationOperationContext | null = null
     private edits: MessageEditSet | null = null
-    private firstReadMessageVersion: number | null = null
+    private structural = false
+    private structuralObserver: (() => () => void) | null = null
+    private releaseStructural: (() => void) | null = null
     private failure: { error: unknown } | null = null
     private defaultVariables: Map<string, string> | null | undefined
     private readonly precedingGenerationVersion: number
@@ -112,30 +130,32 @@ export class ScriptConversationAccess {
         return true
     }
 
-    /** The conversation to read: live until the script edits it, then with its edits. */
+    /** The conversation to read: live until the script edits it, then as it is now with its edits. */
     readChat(): Chat {
-        if (this.operation) return this.operation.chat
-        if (this.edits) return this.edits.chat
-        this.requireCurrent()
-        this.firstReadMessageVersion ??= this.options.session.messageVersion
-        return this.options.chat
+        if (!this.operation && !this.edits) this.requireCurrent()
+        return this.currentChat()
     }
 
-    /** The conversation this access currently exposes, without recording a read. */
+    /** The conversation this access currently exposes. */
     currentChat(): Chat {
-        return this.operation?.chat ?? this.edits?.chat ?? this.options.chat
+        if (this.operation) return this.operation.chat
+        if (!this.edits) return this.options.chat
+        this.syncEdits(this.edits)
+        return this.edits.chat
     }
 
-    /** Opens the message operation for an edit, unless messages changed since the first read. */
+    /** Opens the copy of the conversation that an edit other than a field edit or an append needs. */
     writeOperation(): ConversationOperationContext {
         if (this.operation) return this.operation
         this.requireCurrent()
-        this.requireMessagesSinceRead()
         const edits = this.edits
-        if (edits && this.options.chat.message.length !== edits.baseLength) {
-            this.fail(new MessageLocatorMismatchError(
-                'Conversation messages changed without a session command',
-            ))
+        if (edits) {
+            this.syncEdits(edits)
+            if (this.options.chat.message.length !== edits.baseLength) {
+                this.fail(new MessageLocatorMismatchError(
+                    'Conversation messages changed without a session command',
+                ))
+            }
         }
         const operation = createConversationOperationContext(
             this.options.session,
@@ -144,7 +164,7 @@ export class ScriptConversationAccess {
         )
         if (edits) {
             const messages = operation.chat.message
-            for (const index of edits.edited) messages[index] = edits.chat.message[index]
+            for (const [index, entry] of edits.edited) messages[index] = entry.draft
             messages.push(...edits.chat.message.slice(edits.baseLength))
         }
         this.edits = null
@@ -154,6 +174,28 @@ export class ScriptConversationAccess {
 
     writeChat(): Chat {
         return this.writeOperation().chat
+    }
+
+    /**
+     * The copy to remove, insert, reorder or replace messages in. From this call until the
+     * invocation commits or ends, it holds an edit that cannot follow another writer's change.
+     */
+    writeMessages(): Chat {
+        if (!this.structural) {
+            this.structural = true
+            this.releaseStructural = this.structuralObserver?.() ?? null
+        }
+        return this.writeOperation().chat
+    }
+
+    get holdsStructuralEdit(): boolean {
+        return this.structural
+    }
+
+    /** Calls `begin` when the invocation starts holding a structural edit and its result when that ends. */
+    observeStructuralEdits(begin: () => () => void): void {
+        this.structuralObserver = begin
+        if (this.structural && !this.releaseStructural) this.releaseStructural = begin()
     }
 
     /** Edits one message, `Array.prototype.at` semantics; an index outside the conversation is ignored. */
@@ -170,8 +212,9 @@ export class ScriptConversationAccess {
         const position = integer < 0 ? messages.length + integer : integer
         if (position < 0 || position >= messages.length) return
         if (position < edits.baseLength && !edits.edited.has(position)) {
-            messages[position] = safeStructuredClone(messages[position])
-            edits.edited.add(position)
+            const base = messages[position]
+            messages[position] = safeStructuredClone(base)
+            edits.edited.set(position, { base, draft: messages[position], carried: new Set() })
         }
         edit(messages[position])
     }
@@ -192,7 +235,7 @@ export class ScriptConversationAccess {
             database,
             session.characterId,
             session.conversationId,
-            this.edits.chat,
+            this.currentChat(),
         )
     }
 
@@ -222,10 +265,9 @@ export class ScriptConversationAccess {
         this.finish(true)
     }
 
-    /** Publishes the segment read before a nested request, including a read-only baseline check. */
+    /** Publishes what the invocation changed before a nested request runs plugin code. */
     checkpoint(): void {
         this.requireCurrent()
-        this.requireMessagesSinceRead()
         this.commit()
     }
 
@@ -234,8 +276,8 @@ export class ScriptConversationAccess {
         this.operation = null
         this.edits = null
         this.pendingVariables.clear()
-        this.firstReadMessageVersion = null
         this.failure = null
+        this.endStructural()
     }
 
     /** Commits like `commit`, but with nothing to commit it finishes even if the conversation closed. */
@@ -255,7 +297,27 @@ export class ScriptConversationAccess {
         this.operation = null
         this.edits = null
         this.failure = null
-        this.firstReadMessageVersion = null
+        try {
+            this.finishOperation(operation, edits, failure, withMessages, requireOpen)
+        } finally {
+            this.endStructural()
+        }
+    }
+
+    private endStructural(): void {
+        this.structural = false
+        const release = this.releaseStructural
+        this.releaseStructural = null
+        release?.()
+    }
+
+    private finishOperation(
+        operation: ConversationOperationContext | null,
+        edits: MessageEditSet | null,
+        failure: { error: unknown } | null,
+        withMessages: boolean,
+        requireOpen: boolean,
+    ): void {
         if (failure) {
             operation?.release()
             this.commitVariablesAfterFailure()
@@ -278,9 +340,10 @@ export class ScriptConversationAccess {
                     operation.commit(current, {
                         ...(this.options.origin ? { origin: this.options.origin } : {}),
                         variables,
+                        follow: true,
                     })
                 } else {
-                    operation.commitMetadata(current, variables)
+                    operation.commitMetadata(current, variables, true)
                 }
             } else {
                 this.commitEdits(edits!)
@@ -295,29 +358,72 @@ export class ScriptConversationAccess {
     }
 
     private openEdits(): MessageEditSet {
-        if (this.edits) return this.edits
+        if (this.edits) {
+            this.syncEdits(this.edits)
+            return this.edits
+        }
         this.requireCurrent()
-        this.requireMessagesSinceRead()
         const session = this.options.session
         const live = this.options.chat
         const messages = live.message.slice()
-        this.firstReadMessageVersion ??= session.messageVersion
         this.edits = {
+            version: session.version,
             messageVersion: session.messageVersion,
             chat: { ...live, message: messages },
             baseLength: messages.length,
-            edited: new Set(),
+            edited: new Map(),
         }
         return this.edits
     }
 
-    /** Applies the edit set and buffered variables as one session command, positioned now. */
+    /**
+     * Shows the conversation as it is now under the edit set. Each copy moves onto the current
+     * message it stands for and keeps the fields the script changed; a copy whose message is
+     * gone is dropped.
+     */
+    private syncEdits(edits: MessageEditSet): void {
+        const session = this.options.session
+        if (session.version === edits.version) return
+        const live = this.options.chat
+        if (session.messageVersion !== edits.messageVersion) {
+            const view = edits.chat.message
+            const started = view.slice(0, edits.baseLength)
+            for (const [position, entry] of edits.edited) started[position] = entry.base
+            const current = live.message
+            const locate = createFollowLocator(started, current)
+            const next = current.slice()
+            const edited = new Map<number, EditedMessage>()
+            for (const [position, entry] of edits.edited) {
+                const target = locate(position)
+                if (target === null) continue
+                for (const key of changedMessageFields(entry.base, entry.draft)) entry.carried.add(key)
+                entry.draft = withMessageFields(current[target], entry.draft, entry.carried)
+                entry.base = current[target]
+                next[target] = entry.draft
+                edited.set(target, entry)
+            }
+            for (let index = edits.baseLength; index < view.length; index++) next.push(view[index])
+            view.length = 0
+            for (const message of next) view.push(message)
+            edits.edited = edited
+            edits.baseLength = current.length
+            edits.messageVersion = session.messageVersion
+        }
+        const fields = edits.chat as unknown as Record<string, unknown>
+        for (const key of Object.keys(fields)) {
+            if (key !== 'message' && !Object.hasOwn(live, key)) delete fields[key]
+        }
+        for (const [key, value] of Object.entries(live)) {
+            if (key !== 'message') fields[key] = value
+        }
+        edits.version = session.version
+    }
+
+    /** Applies the edit set and buffered variables to the conversation as it is now, as one session command. */
     private commitEdits(edits: MessageEditSet): void {
         this.requireCurrent()
         const session = this.options.session
-        if (session.messageVersion !== edits.messageVersion) {
-            throw new ConversationSessionStaleError(edits.messageVersion, session.messageVersion)
-        }
+        this.syncEdits(edits)
         const live = this.options.chat
         const liveMessages = session.materializeCompatibilityArray()
         if (liveMessages !== live.message || liveMessages.length !== edits.baseLength) {
@@ -325,32 +431,16 @@ export class ScriptConversationAccess {
                 'Conversation messages changed without a session command',
             )
         }
-        const messages = edits.chat.message
-        const edited = [...edits.edited]
-            .filter((index) => !valuesEqual(liveMessages[index], messages[index]))
-            .sort((left, right) => left - right)
-        const ranges: ActiveConversationOperationRange[] = []
-        if (messages.length > edits.baseLength) {
-            // A multi-range command keeps positions, so appends take one range from the first edit.
-            const start = edited[0] ?? edits.baseLength
-            ranges.push({
-                position: session.positionAt(start),
-                deleteCount: edits.baseLength - start,
-                messages: messages.slice(start),
-            })
-        } else {
-            for (let first = 0; first < edited.length;) {
-                let end = first + 1
-                while (end < edited.length && edited[end] === edited[end - 1] + 1) end += 1
-                const start = edited[first]
-                ranges.push({
-                    position: session.positionAt(start),
-                    deleteCount: end - first,
-                    messages: messages.slice(start, start + end - first),
-                })
-                first = end
-            }
-        }
+        const replacements = [...edits.edited]
+            .filter(([index, entry]) => !valuesEqual(liveMessages[index], entry.draft))
+            .map(([index, entry]) => ({ index, message: entry.draft }))
+            .sort((left, right) => left.index - right.index)
+        const ranges = followRanges(
+            liveMessages,
+            replacements,
+            edits.chat.message.slice(edits.baseLength),
+            (index) => session.positionAt(index),
+        )
 
         const currentMetadata: ConversationMetadata = {}
         for (const [key, value] of Object.entries(live)) {
@@ -365,6 +455,7 @@ export class ScriptConversationAccess {
             metadata = { ...currentMetadata, scriptstate }
         }
         const baseVersion = session.version
+        const continuation = session.generationInvalidationVersion
         session.applyOperation({
             ...(this.options.origin ? { origin: this.options.origin } : {}),
             expectedVersion: baseVersion,
@@ -372,22 +463,24 @@ export class ScriptConversationAccess {
             metadata,
             ranges,
         })
-        if (session.version !== baseVersion) this.reportCommit(baseVersion)
+        if (session.version !== baseVersion) this.reportCommit(baseVersion, continuation)
     }
 
     /**
      * The receipt an operation reports, so a generation waiting on this conversation
-     * adopts the commit instead of treating it as a foreign edit.
+     * adopts the commit instead of treating it as a foreign edit. A generation that did not
+     * adopt another writer's change the commit was applied over does not adopt it either.
      */
-    private reportCommit(baseVersion: number): void {
+    private reportCommit(baseVersion: number, continuation = this.precedingGenerationVersion): void {
         const session = this.options.session
         const version = session.version
         const chat = this.options.chat
+        const oldest = Math.max(this.precedingGenerationVersion, continuation)
         this.options.onCommitted?.({
             follows: (current, previousVersion, target) =>
                 current === session &&
                 previousVersion !== null &&
-                previousVersion >= this.precedingGenerationVersion &&
+                previousVersion >= oldest &&
                 previousVersion <= baseVersion &&
                 target === chat &&
                 session.isActive &&
@@ -401,19 +494,6 @@ export class ScriptConversationAccess {
             this.flushVariables()
         } catch {
             this.pendingVariables.clear()
-        }
-    }
-
-    private requireMessagesSinceRead(): void {
-        const session = this.options.session
-        if (
-            this.firstReadMessageVersion !== null &&
-            session.messageVersion !== this.firstReadMessageVersion
-        ) {
-            this.fail(new ConversationSessionStaleError(
-                this.firstReadMessageVersion,
-                session.messageVersion,
-            ))
         }
     }
 

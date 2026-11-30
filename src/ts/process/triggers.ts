@@ -7,7 +7,7 @@ import { parseChatML } from "../parser/chatML";
 import { v4 } from "uuid";
 import { risuChatParser as risuChatParserGlobal } from "../parser/parser.svelte";
 import type { ActiveConversationPin } from "../storage/activeConversationSession";
-import { getCurrentCharacter, getDatabase, setCharacterByIndex, setDatabase, type Chat, type character } from "../storage/database.svelte";
+import { getCurrentCharacter, getDatabase, setCharacterByIndex, setDatabase, type Chat, type Message, type character } from "../storage/database.svelte";
 import { tokenize } from "../tokenizer";
 import { getModuleTriggers } from "./modules";
 import { get } from "svelte/store";
@@ -1178,8 +1178,6 @@ async function runTriggerImpl(char: character, mode: triggerMode, arg: RunTrigge
     let leaveFrame: (() => void) | undefined
     let restoreTriggerId: string | null | undefined
     try {
-    // Trigger conditions read messages from the start, so a later edit applies only
-    // if the messages are unchanged since then.
     access?.readChat()
     let chat = window?.read() ?? access?.currentChat() ?? conversationOperation?.chat ?? (
         arg.displayMode
@@ -1244,6 +1242,31 @@ async function runTriggerImpl(char: character, mode: triggerMode, arg: RunTrigge
     const writableChat = () => {
         if (access) adoptChat(access.writeChat())
         return chat
+    }
+    /** The conversation an effect removes messages from. */
+    const writableMessages = () => {
+        if (access) adoptChat(access.writeMessages())
+        else if (window) adoptChat(window.writeMessages())
+        return chat
+    }
+    /** Another writer may have changed the conversation while an effect waited. */
+    const resumeChat = () => {
+        if (access) adoptChat(access.currentChat())
+    }
+    const editMessage = (index: number, edit: (message: Message) => void) => {
+        if (!access) {
+            const message = getHistoryMessage(chat, index)
+            if (message) edit(message)
+            return
+        }
+        if (Number.isInteger(index) && index >= 0) access.editMessage(index, edit)
+        resumeChat()
+    }
+    const appendMessage = (message: Message) => {
+        if (access) {
+            access.appendMessage(message)
+            resumeChat()
+        } else chat.message.push(message)
     }
     const commandOperation = () => {
         if (!access) return conversationOperation ?? undefined
@@ -1413,6 +1436,7 @@ async function runTriggerImpl(char: character, mode: triggerMode, arg: RunTrigge
     for(const trigger of triggers){
         regexTrigger = JSON.stringify([trigger.type, trigger.comment])
         if (arg.generation?.signal.aborted) break
+        resumeChat()
         let tempVars:Record<string, number> = {}
 
         if(!canRunTrigger(trigger)){
@@ -1504,6 +1528,7 @@ async function runTriggerImpl(char: character, mode: triggerMode, arg: RunTrigge
         for(let index = 0; index < trigger.effect.length; index++){
             outputConversation?.requireActive()
             if (arg.generation?.signal.aborted) break
+            resumeChat()
             const effect = trigger.effect[index]
             regexRule = effect
             if(mode === 'display' && !displayAllowList.includes(effect.type)){
@@ -1561,10 +1586,10 @@ async function runTriggerImpl(char: character, mode: triggerMode, arg: RunTrigge
                 case 'impersonate':{
                     const effectValue = risuChatParser(effect.value,{chara:char})
                     if(effect.role === 'user'){
-                        writableChat().message.push({role: 'user', data: effectValue, chatId: v4()})
+                        appendMessage({role: 'user', data: effectValue, chatId: v4()})
                     }
                     else if(effect.role === 'char'){
-                        writableChat().message.push({role: 'char', data: effectValue, chatId: v4()})
+                        appendMessage({role: 'char', data: effectValue, chatId: v4()})
                     }
                     break
                 }
@@ -1604,17 +1629,16 @@ async function runTriggerImpl(char: character, mode: triggerMode, arg: RunTrigge
                 case 'cutchat':{
                     const start = Number(risuChatParser(effect.start,{chara:char}))
                     const end = Number(risuChatParser(effect.end,{chara:char}))
-                    const target = writableChat()
+                    const target = writableMessages()
                     target.message = sliceHistory(target, start, end)
                     break
                 }
                 case 'modifychat':{
                     const index = Number(risuChatParser(effect.index,{chara:char}))
                     const value = risuChatParser(effect.value,{chara:char})
-                    const message = getHistoryMessage(writableChat(), index)
-                    if(message){
+                    editMessage(index, (message) => {
                         message.data = value
-                    }
+                    })
                     break
                 }
 
@@ -2035,17 +2059,16 @@ async function runTriggerImpl(char: character, mode: triggerMode, arg: RunTrigge
                         end = historyLength(chat)
                     }
                     
-                    const target = writableChat()
+                    const target = writableMessages()
                     target.message = sliceHistory(target, start, end)
                     break
                 }
                 case 'v2ModifyChat':{
                     let index = effect.indexType === 'value' ? Number(risuChatParser(effect.index,{chara:char})) : Number(getVar(risuChatParser(effect.index,{chara:char})))
                     let value = effect.valueType === 'value' ? risuChatParser(effect.value,{chara:char}) : getVar(risuChatParser(effect.value,{chara:char}))
-                    const message = getHistoryMessage(writableChat(), index)
-                    if(message){
+                    editMessage(index, (message) => {
                         message.data = value
-                    }
+                    })
                     break
                 }
                 case 'v2SystemPrompt':{
@@ -2056,10 +2079,10 @@ async function runTriggerImpl(char: character, mode: triggerMode, arg: RunTrigge
                 case 'v2Impersonate':{
                     let value = effect.valueType === 'value' ? risuChatParser(effect.value,{chara:char}) : getVar(risuChatParser(effect.value,{chara:char}))
                     if(effect.role === 'user'){
-                        writableChat().message.push({role: 'user', data: value, chatId: v4()})
+                        appendMessage({role: 'user', data: value, chatId: v4()})
                     }
                     else if(effect.role === 'char'){
-                        writableChat().message.push({role: 'char', data: value, chatId: v4()})
+                        appendMessage({role: 'char', data: value, chatId: v4()})
                     }
                     break
                 }
@@ -3016,7 +3039,7 @@ async function runTriggerImpl(char: character, mode: triggerMode, arg: RunTrigge
     }
     outputConversation?.requireActive()
     if (arg.historyWindow && window) {
-        window.commit()
+        await window.commit()
         chat = arg.historyWindow.chat
     } else if (ownsAccess) {
         accessClosed = true

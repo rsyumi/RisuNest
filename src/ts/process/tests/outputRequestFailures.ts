@@ -6,7 +6,7 @@ import { getPluginPermissionStore } from '../../storage/nativePluginPermissions'
 import * as clock from '../../util'
 import { getGenerationOutputPhase } from '../generationOutputPhase'
 import { outputPluginName, readPluginChat, type OutputRequestFixture } from './outputRequestPlugin'
-import { whileStreaming } from './streamingPluginWrites'
+import { installOutputTrigger, whileStreaming } from './streamingPluginWrites'
 
 const target = { characterId: 'character-a', conversationId: 'chat-a' }
 type NestedFixture = (windowed: boolean, configure?: (seed: Database) => void) => Promise<OutputRequestFixture>
@@ -42,6 +42,8 @@ export function registerNestedRequestFailureCases(nestedFixture: NestedFixture) 
             seed.aiModel = 'echo_model'
             seed.echoDelay = 123
             seed.echoMessage = 'late echo'
+            // A setter waits only for a script that holds a list replacement.
+            installOutputTrigger(seed, true)
         })
         const release = gate()
         let entered = false

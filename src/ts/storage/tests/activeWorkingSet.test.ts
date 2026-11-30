@@ -2,7 +2,8 @@ import { IDBFactory, IDBKeyRange, IDBObjectStore } from 'fake-indexeddb'
 import { describe, expect, it, vi } from 'vitest'
 import { discardEditorDraft, keepEditorDraft, takeEditorDraft, type ChatEditorDraft } from '../../chatEditorDrafts'
 import { createSelectedConversationOperations } from '../../selectedConversationOperations'
-import { writeHistoryWindow } from '../../process/historyWindowWrite'
+import { conversationFieldsOf, createHistoryWindowController } from '../../process/historyWindowController'
+import { openHistoryWindowCopy, writeHistoryWindow } from '../../process/historyWindowWrite'
 import { ActiveWorkingSet } from '../activeWorkingSet.svelte'
 import type { Chat, Database, Message, character } from '../database.svelte'
 import { IndexedDbPersistentDataStore } from '../indexedDbPersistentDataStore'
@@ -486,6 +487,60 @@ describe('ActiveWorkingSet', () => {
         expect(other.applyRange(0, 1, [{ role: 'user', data: 'external edit', chatId: 'b' }], 'edit')).toBe(true)
         expect(first.applyRange(0, 1, [{ role: 'user', data: 'stale edit', chatId: 'b' }], 'edit')).toBe(false)
         expect(local.message[0].data).toBe('tail')
+    })
+
+    it.each([
+        { other: 'edits another message', stored: ['outside by other', 'first edited', 'second edited', 'unnamed edited', 'added'] },
+        // A message without an ID keeps its edit only while the list holds the same messages.
+        { other: 'replaces another message', stored: ['replaced', 'first edited', 'second edited', 'unnamed', 'added'] },
+        { other: 'removes messages', stored: ['first edited', 'unnamed', 'added'] },
+    ])('stores the edits of a window copy on the messages that have their IDs after another writer $other', async ({ other, stored }) => {
+        const full = makeChat('chat-a')
+        full.message = [
+            { role: 'user', data: 'outside', chatId: 'a' },
+            { role: 'char', data: 'first', chatId: 'b' },
+            { role: 'user', data: 'second', chatId: 'c' },
+            { role: 'char', data: 'unnamed' },
+        ] as Message[]
+        const harness = await makeWindowedHarness({ characters: [makeCharacter('a', [full])] })
+        await expect(harness.workingSet.activateCharacter('a')).resolves.toBe(true)
+        const target = harness.workingSet.captureSelectedConversationTarget()!
+        const local = { ...structuredClone(full), message: structuredClone(full.message.slice(1)) }
+        const controller = createHistoryWindowController({
+            captureWindowed: () => null,
+            captureSession: () => null,
+            getCurrentSession: () => null,
+            readLiveMetadata: () => conversationFieldsOf(harness.database.characters[0].chats[0]),
+        }, local, 1, harness.workingSet.captureWindowedConversationMutationController(target, local, 1))
+        const copy = openHistoryWindowCopy(controller)
+        copy.chat.message[0].data = 'first edited'
+        copy.chat.message[1].data = 'second edited'
+        copy.chat.message[2].data = 'unnamed edited'
+        copy.chat.message.push({ role: 'user', data: 'added', chatId: 'e' })
+
+        const whole = structuredClone(full)
+        const [a, b, , unnamed] = whole.message
+        const writer = harness.workingSet.captureWindowedConversationMutationController(target, whole, 0)!
+        expect(writeHistoryWindow(writer, other === 'removes messages'
+            ? [b, unnamed]
+            : [
+                other === 'edits another message'
+                    ? { ...a, data: 'outside by other' }
+                    : { role: 'user', data: 'replaced', chatId: 'x' },
+                ...whole.message.slice(1),
+            ])).toBe(true)
+        writer.release()
+
+        expect(copy.commit()).toBe(false)
+        expect(await copy.commitFollowing()).toBe(true)
+        const source = harness.workingSet.activeConversationViewportSource!
+        await source.ensureRange({ startIndex: 0, limit: stored.length, reason: 'viewport' })
+        const snapshot = source.snapshot()
+        expect(snapshot.totalMessages).toBe(stored.length)
+        expect(stored.map((_, index) => snapshot.rowAt(index)?.message.data)).toEqual(stored)
+        // The window keeps its length and ends at the last message.
+        expect(local.message.map((message) => message.data)).toEqual(stored.slice(-3))
+        controller.release()
     })
 
     it('records bounded generation tail mutations without promoting the conversation', async () => {

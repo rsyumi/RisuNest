@@ -2398,7 +2398,7 @@ test('runs variable-only Lua handlers and display listeners without visiting mes
   }
 })
 
-test.each(['after', 'before'].flatMap(edit => ['content', 'metadata'].map(change => ({ edit, change }))))('rejects a Lua message edit made $edit the message $change changed and keeps its variables', async ({ edit, change }) => {
+test.each(['after', 'before'].flatMap(edit => ['content', 'metadata'].map(change => ({ edit, change }))))('stores a Lua message edit made $edit another writer changed the message $change', async ({ edit, change }) => {
   const fixture = operationCharacterFixture(`stale-message-edit-${edit}-${change}`)
   if (change === 'metadata') fixture.chat.scriptstate = { $asked: 'yes' }
   const setChat = `setChat(id, 0, 'edited from ' .. before)`
@@ -2442,16 +2442,64 @@ test.each(['after', 'before'].flatMap(edit => ['content', 'metadata'].map(change
     }
     confirm(true)
 
-    await expect(click).rejects.toThrow(ConversationSessionStaleError)
+    await click
+    // The script's field replaces the other writer's value; a field it did not touch keeps that writer's value.
+    const edited = expect.stringContaining('edited from {"role":"user","data":"message"')
     expect(fixture.chat.message[0]).toMatchObject(change === 'metadata'
-      ? { data: 'message', pluginMetadata: 'external' }
-      : { data: 'external' })
+      ? { data: edited, pluginMetadata: 'external' }
+      : { data: edited })
     expect(fixture.chat.scriptstate).toEqual({ $asked: 'yes', $answered: 'yes' })
     expect(fixture.session.activePinReasons).toEqual([])
     expect(dialogs.messages()).toEqual([])
   } finally {
     confirm?.(true)
     dialogs.restore()
+    errors.mockRestore()
+    continuationRuntime.session = null
+    vi.mocked(alertConfirm).mockReset()
+  }
+})
+
+test.each([
+  { edit: `removeChat(id, 1)`, follows: false },
+  { edit: `cutChat(id, 0, 1)`, follows: false },
+  { edit: `insertChat(id, 0, 'char', 'inserted')`, follows: false },
+  { edit: `setFullChat(id, {{ role = 'user', data = 'replaced' }})`, follows: false },
+  // A whole-list write that keeps every message and its ID only changes fields.
+  { edit: `local all = getFullChat(id); all[2].data = 'rewritten'; setFullChat(id, all)`, follows: true },
+])('commits a Lua $edit after another writer changed a message only when it keeps the message list ($follows)', async ({ edit, follows }) => {
+  const fixture = operationCharacterFixture(`raced-list-edit-${follows}`, undefined, [
+    { role: 'user', data: 'first', chatId: 'message-first' },
+    { role: 'char', data: 'second', chatId: 'message-second' },
+  ])
+  fixture.char.triggerscript = luaTriggerScript(`
+    onButtonClick = async(function(id, data)
+      setChatVar(id, 'asked', 'yes')
+      ${edit}
+      alertConfirm(id, 'synthetic confirmation'):await()
+    end)
+  `)
+  installOperationCharacterFixture(fixture)
+  vi.mocked(getCurrentChat).mockReturnValue(fixture.chat)
+  vi.mocked(getCurrentCharacter).mockReturnValue(fixture.char)
+  continuationRuntime.session = fixture.session
+  let confirm!: (value: boolean) => void
+  vi.mocked(alertConfirm).mockImplementationOnce(() => new Promise<boolean>((resolve) => { confirm = resolve }))
+  const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+  const { runLuaInteractionTrigger } = await import('./scriptings')
+  try {
+    const click = runLuaInteractionTrigger('button', fixture.char, 'click')
+    await vi.waitFor(() => expect(confirm).toBeTypeOf('function'))
+    fixture.session.edit(fixture.session.locate(0), { ...fixture.chat.message[0], data: 'external' })
+    confirm(true)
+
+    if (follows) await click
+    else await expect(click).rejects.toThrow(ConversationSessionStaleError)
+    expect(fixture.chat.message.map(message => message.data)).toEqual(['external', follows ? 'rewritten' : 'second'])
+    expect(fixture.chat.scriptstate).toEqual({ $asked: 'yes' })
+    expect(fixture.session.activePinReasons).toEqual([])
+  } finally {
+    confirm?.(true)
     errors.mockRestore()
     continuationRuntime.session = null
     vi.mocked(alertConfirm).mockReset()
@@ -3286,13 +3334,13 @@ test.each(['current', 'version-changed', 'session-switched'] as const)(
     release(true)
     try {
       const result = await outcome
-      if (state === 'current') {
+      if (state === 'session-switched') {
+        expect(result).toHaveProperty('error')
+        expect(fixture.chat.message[0].data).toBe('message')
+      } else {
         expect(result).toEqual({ value: 'input' })
         expect(fixture.chat.message[0].data).toBe('started effect')
-        expect(mutation).toHaveBeenCalledOnce()
-      } else {
-        expect(result).toHaveProperty('error')
-        expect(fixture.chat.message[0].data).toBe(state === 'version-changed' ? 'concurrent' : 'message')
+        if (state === 'current') expect(mutation).toHaveBeenCalledOnce()
       }
       expect(alertNormal).not.toHaveBeenCalled()
       expect(fixture.session.activePinReasons).toEqual([])

@@ -447,6 +447,27 @@ export class WindowedConversationOverlay {
         return first.index === last.index ? { kind: 'unique', ...first } : { kind: 'duplicate' }
     }
 
+    /**
+     * Where the one message with this ID is now, among the rows this overlay holds and the stored
+     * rows of the reader's revision. Null when no row or more than one row has the ID.
+     */
+    async locateById(reader: Reader, id: string): Promise<{ index: number; message: Message } | null> {
+        const stored = await this.occurrence(reader, id)
+        if (reader.revision !== this.revision || stored.kind === 'duplicate') return null
+        const visible = stored.kind === 'unique' ? this.view.storedToVisible(stored.index) : null
+        let found = stored.kind === 'unique' && visible !== null ? { index: visible, message: stored.message } : null
+        let count = found ? 1 : 0
+        for (const interval of this.view.intervals(0, this.view.count)) {
+            if (!('messages' in interval)) continue
+            interval.messages.forEach((message, offset) => {
+                if (message.chatId !== id) return
+                count += 1
+                found = { index: interval.start + offset, message }
+            })
+        }
+        return count === 1 ? found : null
+    }
+
     async prove(target: Target, reader: Reader): Promise<void> {
         const binding = this.bindings.get(target)
         if (reader.revision !== this.revision || !binding?.id || binding.unique || binding.checked) return

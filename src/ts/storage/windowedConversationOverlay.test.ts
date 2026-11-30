@@ -206,3 +206,26 @@ describe('windowed conversation overlay', () => {
         expect(added).toEqual(row('supplied'))
     })
 })
+
+describe('locating a message by ID', () => {
+    it('finds a stored row and an unsaved row where they are now, and no row for an absent or repeated ID', async () => {
+        const { overlay, local } = await fixture(row('a'), row('b'), row('c'), row('same'), row('same'))
+        // Unsaved rows at the head move every stored row, and an unsaved edit covers its stored row.
+        overlay.applyRange(0, [], [row('new'), row('same', 'unsaved'), row('c', 'unsaved')], 1, { head: true })
+        overlay.applyRange(4, [row('b')], [row('b', 'edited')], 2)
+        const reader = await local.acquireRevision(overlay.revision)
+        try {
+            expect(await overlay.locateById(reader, 'a')).toMatchObject({ index: 3, message: { chatId: 'a', data: 'a' } })
+            expect(await overlay.locateById(reader, 'b')).toMatchObject({ index: 4, message: { chatId: 'b', data: 'edited' } })
+            expect(await overlay.locateById(reader, 'new')).toMatchObject({ index: 0, message: { chatId: 'new' } })
+            // Two stored rows, and a stored row with an unsaved one, share these IDs.
+            expect(await overlay.locateById(reader, 'same')).toBeNull()
+            expect(await overlay.locateById(reader, 'c')).toBeNull()
+            expect(await overlay.locateById(reader, 'absent')).toBeNull()
+            overlay.applyRange(3, [row('a')], [], 3)
+            expect(await overlay.locateById(reader, 'a')).toBeNull()
+        } finally {
+            await reader.release()
+        }
+    })
+})
