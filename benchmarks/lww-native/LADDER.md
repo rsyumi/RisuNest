@@ -66,9 +66,11 @@ The driver builds `cargo test --release --lib --no-run` in `src-tauri` with `RUS
 | Group | Phases |
 |---|---|
 | server | `initial-publication`, `source-receive-after-publication`, `bootstrap-remote`, `residency-status-remote`, `bootstrap-full`, `peer-receive-after-bootstrap`, `routine-setting`, `routine-append`, `routine-middle-edit`, `routine-burst` |
-| backup | `device-backup`, `restore-all-present`, `restore-missing-1pct` |
+| backup | `device-backup`, `restore-all-present`, `restore-missing-1pct`, and `restore-cold` with `-ColdRestore` |
 | maintenance | `residency-status`, `storage-stats`, `cleanup-preview`, `cleanup-execute` (1% unreferenced bodies injected during setup) |
 | serverless | `serverless-publish`, `serverless-bootstrap` |
+
+For a cross-version restore, run the backup group with `-KeepWork` and retain the archive named in its export summary. Run another build against the same synthetic rung with `-Groups backup -RestoreArchive <archive>`. The additional `restore-other-version` phase installs the bodies from that archive into an empty destination, checks their lengths and digests, and compares record counts after timing.
 
 ## Output
 

@@ -664,11 +664,15 @@ fn server_group(recorder:&Recorder,library:&Path,work:&Path,settings:&Settings) 
 fn backup_group(recorder:&Recorder,library:&Path,work:&Path,settings:&Settings) {
     use crate::native_file_jobs::{JobKind,JobRegistry,portable};
     let _=settings.seed;
-    let mut backup:Option<(PathBuf,Vec<(String,u64)>)>=None;
+    let mut backup=None;
     let exported=recorder.phase("device-backup",true,|| {
         let fork=fork_library(library,&work.join("source"))?;
         let store=PersistentStore::open(&work.join("source")).text()?;
         let rows=catalog(&store)?;
+        let generation=crate::persistent_store::active_generation(&store.connection).text()?;
+        let mut statement=store.connection.prepare("SELECT DISTINCT object_hash FROM asset_aliases WHERE generation=?1 AND object_hash IS NOT NULL").text()?;
+        let images=statement.query_map([generation],|row|row.get::<_,String>(0)).text()?
+            .collect::<rusqlite::Result<BTreeSet<_>>>().text()?;
         let revision=store.revision().text()?;
         let (owned,handoffs)=(work.join("backup-owned"),work.join("handoffs"));
         std::fs::create_dir_all(&owned).text()?;std::fs::create_dir_all(&handoffs).text()?;
@@ -685,23 +689,55 @@ fn backup_group(recorder:&Recorder,library:&Path,work:&Path,settings:&Settings) 
         let observers=take_observers(HashTotals::default());
         let path=PathBuf::from(encoded["handoffPath"].as_str().ok_or("backup handoff path absent")?);
         let bytes=std::fs::metadata(&path).text()?.len();
-        let line=json!({"elapsedMs":elapsed,"memory":memory,"setup":fork,
+        let mut line=json!({"elapsedMs":elapsed,"memory":memory,"setup":fork,
             "counts":{"backupBytes":bytes,"catalogObjects":rows.len(),"summary":encoded,"observers":observers},
             "sqlite":sqlite_sizes(store.repository_root())});
-        backup=Some((path,rows));Ok(line)
+        if std::env::var_os("RISUNEST_LADDER_DB_PHASES").is_some() {
+            let probe=crate::local_backup::NeverCancelled;
+            let archive=crate::portable_backup::VerifiedArchive::open_for_restore(File::open(&path).text()?,work,&probe).text()?;
+            let mut samples=Vec::new();
+            for _ in 0..3 {
+                let mut findings=crate::data_health::Findings::new(2000);
+                let started=Instant::now();
+                let preview=archive.scan_library(&mut findings,&probe).text()?;
+                let preview_ms=elapsed_ms(started);
+                let started=Instant::now();
+                let gate=archive.validate_library(&probe).text()?;
+                let gate_ms=elapsed_ms(started);
+                if preview!=gate || findings.omitted!=0 {return Err("synthetic preview and activation validation differ".into());}
+                samples.push(json!({"previewRuleMs":preview_ms,"activationRuleMs":gate_ms,"findings":findings.items.len()}));
+            }
+            line["databaseValidation"]=json!(samples);
+        }
+        backup=Some((path,rows,images));Ok(line)
     });
-    for (phase,missing_every) in [("restore-all-present",None),("restore-missing-1pct",Some(100usize))] {
+    let cold=std::env::var_os("RISUNEST_LADDER_COLD_RESTORE").map(|_|("restore-cold",Some(1)));
+    for (phase,missing_every) in [("restore-all-present",None),("restore-missing-1pct",Some(100usize))].into_iter().chain(cold) {
         recorder.phase(phase,exported,|| {
-            let (path,rows)=backup.as_ref().ok_or("backup absent")?;
+            let (path,rows,images)=backup.as_ref().ok_or("backup absent")?;
             let root=work.join(phase);std::fs::create_dir_all(&root).text()?;
             let (store,seeded,missing)=seed_destination(library,rows,&root,missing_every)?;
-            portable_restore(path,&root,store,settings,seeded,rows,&missing)
+            portable_restore(path,&root,store,settings,seeded,rows,&missing,images)
+        });
+    }
+    if let Some(input)=std::env::var_os("RISUNEST_LADDER_RESTORE_ARCHIVE") {
+        recorder.phase("restore-other-version",exported,|| {
+            let (_,rows,images)=backup.as_ref().ok_or("synthetic catalog absent")?;
+            let root=work.join("restore-other-version");std::fs::create_dir_all(&root).text()?;
+            let (store,seeded,missing)=seed_destination(library,rows,&root,Some(1))?;
+            let line=portable_restore(Path::new(&input),&root,store,settings,seeded,rows,&missing,images)?;
+            let expected=rung_counts(&PersistentStore::open(&work.join("source")).text()?)?;
+            let actual=rung_counts(&PersistentStore::open(&root).text()?)?;
+            for key in ["characters","conversations","messages","assetAliases","ownerHeads"] {
+                if actual[key]!=expected[key] {return Err(format!("cross-version restore changed {key}"));}
+            }
+            Ok(line)
         });
     }
 }
 
 /// Drives the restore job's selection, finalize and adoption gates the way the renderer does.
-fn portable_restore(backup:&Path,root:&Path,store:PersistentStore,settings:&Settings,seeded:Value,rows:&[(String,u64)],missing:&[(String,u64)])
+fn portable_restore(backup:&Path,root:&Path,store:PersistentStore,settings:&Settings,seeded:Value,rows:&[(String,u64)],missing:&[(String,u64)],images:&BTreeSet<String>)
     ->Result<Value,String> {
     use crate::{native_file_jobs::{JobPhase,JobState,NativeFileJobState,OpenedJobSource,portable},portable_backup::source_io};
     let file=File::open(backup).text()?;
@@ -717,6 +753,17 @@ fn portable_restore(backup:&Path,root:&Path,store:PersistentStore,settings:&Sett
     let (job,permit)=jobs.create_portable_restore_fixture(revision).map_err(|error|format!("{}: {}",error.code,error.message))?;
     let (worker_job,worker_device,worker_permit)=(Arc::clone(&job),Arc::clone(&device),Arc::clone(&permit));
     let window=Window::start(settings.sample);
+    let sample_database_phases=std::env::var_os("RISUNEST_LADDER_DB_PHASES").is_some();
+    let mut database_window=sample_database_phases.then(|| (Window::start(settings.sample),sqlite_sizes(root)));
+    let mut database_phases=json!({});
+    let mut finish_database_phase=|phase:&str,measure_next:bool| {
+        if let Some((current,before))=database_window.take() {
+            let (elapsed,memory)=current.stop();
+            let after=sqlite_sizes(root);
+            database_phases[phase]=json!({"elapsedMs":elapsed,"memory":memory,"sqliteBefore":before,"sqliteAfter":after});
+            if measure_next {database_window=Some((Window::start(settings.sample),after));}
+        }
+    };
     let worker=std::thread::spawn(move || {
         let _admission=worker_permit;
         reset_observers();
@@ -745,17 +792,20 @@ fn portable_restore(backup:&Path,root:&Path,store:PersistentStore,settings:&Sett
         }
         let step=(||->Result<(),String> {
             if !selected && status.state==JobState::WaitingForInput && status.phase==JobPhase::AwaitingBackupSelection {
+                finish_database_phase("preview",true);
                 jobs.select_portable_restore_fixture(&job.id(),portable::PortableSelection::default())
                     .map_err(|error|format!("{}: {}",error.code,error.message))?;
                 selected=true;
             }
             if !finalized && status.state==JobState::WaitingForInput && status.phase==JobPhase::AwaitingActivation {
+                finish_database_phase("staging",true);
                 jobs.finalize(&job.id(),Some(revision)).map_err(|error|format!("{}: {}",error.code,error.message))?;
                 finalized=true;
             }
             if !adopted {
                 if let Some(activated)=status.activation_revision {
                     activation_ms=Some(window.elapsed());
+                    finish_database_phase("activation",false);
                     let authority=status.activation_authority.as_deref().ok_or("activation authority absent")?;
                     let session=status.device_session_id.as_deref().ok_or("activation device session absent")?;
                     device.recovery_complete(session).map_err(|error|error.message)?;
@@ -781,22 +831,42 @@ fn portable_restore(backup:&Path,root:&Path,store:PersistentStore,settings:&Sett
     let source=source_io::take_source_io();
     let (result,worker_observers)=joined.map_err(|panic|format!("restore worker panicked: {}",panic_text(panic)))?;
     let missing_hashes=missing.iter().map(|(hash,_)|hash.as_str()).collect::<BTreeSet<_>>();
+    let missing_image_bytes=missing.iter().filter(|(hash,_)|images.contains(hash)).map(|(_,size)|size).sum::<u64>();
+    let image_bytes=source.objects.iter().filter(|(hash,_)|images.contains(*hash)).map(|(_,work)|work.bytes).sum::<u64>();
     let catalog_hashes=rows.iter().map(|(hash,_)|hash.as_str()).collect::<BTreeSet<_>>();
     let present_reads=source.objects.iter().filter(|(hash,_)|catalog_hashes.contains(hash.as_str()) && !missing_hashes.contains(hash.as_str()))
         .fold((0u64,0u64),|(count,bytes),(_,work)|(count+1,bytes+work.bytes));
     let cas=crate::asset_repository::PayloadCas::new(root).text()?;
     let mut restored=0u64;
-    for (hash,size) in missing {if cas.stat_object(hash).text()?==Some(*size) {restored+=1;}}
-    let line=json!({"elapsedMs":elapsed,"subTimingsMs":{"activationObserved":activation_ms},"memory":memory,"setup":seeded,
+    let mut buffer=[0u8;64*1024];
+    for (hash,size) in missing {
+        use std::io::Read;
+        use sha2::Digest;
+        let mut file=cas.open_object(hash).text()?.ok_or_else(||format!("restored body missing: {hash}"))?;
+        let mut digest=sha2::Sha256::new();
+        let mut count=0u64;
+        loop {
+            let read=file.read(&mut buffer).text()?;
+            if read==0 {break;}
+            digest.update(&buffer[..read]);
+            count+=read as u64;
+        }
+        if count!=*size || hex::encode(digest.finalize())!=*hash {return Err(format!("restored body mismatch: {hash}"));}
+        restored+=1;
+    }
+    let mut line=json!({"elapsedMs":elapsed,"subTimingsMs":{"activationObserved":activation_ms},"memory":memory,"setup":seeded,
         "counts":{"backupBytes":total_bytes,"selected":selected,"finalized":finalized,"adopted":adopted,"summary":result.as_ref().ok(),
             "missingObjects":missing.len(),"missingObjectsRestored":restored,
+            "missingOrdinaryBytes":missing_image_bytes,"archiveOrdinaryBytesRead":image_bytes,
             "archiveObjectsRead":source.objects.len(),"archiveBytesRead":source.objects.values().map(|work|work.bytes).sum::<u64>(),
             "archiveObjectsReadAlreadyPresent":present_reads.0,"archiveBytesReadAlreadyPresent":present_reads.1,
             "archiveHashedBytes":source.objects.values().map(|work|work.hashed_bytes).sum::<u64>(),
             "archiveCatalogHashedBytes":source.catalog_hashed_bytes,"workerObservers":worker_observers,"ownerObservers":parent},
         "sqlite":sqlite_sizes(root)});
+    if sample_database_phases {line["databasePhases"]=database_phases;}
     if let Err(error)=result {errors.push(error);}
     if !adopted {errors.push("restore was not adopted".into());}
+    if image_bytes!=missing_image_bytes {errors.push("ordinary archive bytes read differ from missing image bytes".into());}
     if restored!=missing.len() as u64 {errors.push("missing bodies were not all restored".into());}
     if errors.is_empty() {Ok(line)} else {Err(format!("{}; line {line}",errors.join("; ")))}
 }
