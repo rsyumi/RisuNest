@@ -20,6 +20,8 @@ pub(crate) struct SourceIo {
     pub catalog_hashed_bytes:u64, pub objects:BTreeMap<String,ObjectWork>,
     pub catalog_hash_checks:u64, pub catalog_hash_failures:u64,
     pub pack_hashed_bytes:u64,
+    pub inventory_bytes:BTreeMap<String,u64>,
+    pub packed_bytes:BTreeMap<String,u64>,
     pub declared_ranges:BTreeMap<String,ReadRange>,
     pub workers:BTreeMap<String,u64>,
     pub active_workers:u64, pub scope_violations:u64,
@@ -51,6 +53,12 @@ pub(crate) fn attach(scope:&Scope)->Attachment {
 }
 impl Drop for Attachment { fn drop(&mut self) {self.1.0.lock().unwrap().active_workers-=1; CURRENT.with(|v|*v.borrow_mut()=self.0.clone()); } }
 impl Scope {
+    pub(crate) fn inventory_read(&self, hash: &str, bytes: usize) {
+        *self.0.lock().unwrap().inventory_bytes.entry(hash.into()).or_default() += bytes as u64;
+    }
+    pub(crate) fn packed(&self, hash: &str, bytes: usize) {
+        *self.0.lock().unwrap().packed_bytes.entry(hash.into()).or_default() += bytes as u64;
+    }
     pub(crate) fn cached_sql_read(&self,hash:&str,result:&std::io::Result<usize>) {
         self.check_scope();let mut work=self.0.lock().unwrap();let row=work.cached_sql_reads.entry(hash.into()).or_default();row.reads+=1;
         match result {Ok(bytes)=>row.bytes+=*bytes as u64,Err(_)=>row.failures+=1}

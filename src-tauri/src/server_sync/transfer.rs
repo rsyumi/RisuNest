@@ -24,6 +24,8 @@ const CHUNK: usize = transfer::UPLOAD_CHUNK_BYTES;
 /// bin the peer still declined; past that the single-object path is the
 /// correct outcome, and the constant is what stops a rebinning loop.
 const REBIN_PASSES: usize = 2;
+#[path = "transfer_upload.rs"]
+mod upload_pipeline;
 #[path = "transfer_references.rs"]
 mod references;
 #[cfg(test)]
@@ -45,6 +47,7 @@ pub(crate) struct Transfer<'a> {
     pending_timeout: std::time::Duration,
     base_sizes: std::cell::RefCell<Option<(Vec<String>, Vec<(String, u64)>)>>,
     held: Option<&'a dyn HeldBodies>,
+    hydration_frames: Option<&'a dyn Fn(transfer::VerifiedBody) -> Result<Option<transfer::VerifiedBody>>>,
 }
 /// Bodies this device does not hold that a server or external storage holds.
 /// An upload asks the target first and fetches only what it lacks.
@@ -262,6 +265,7 @@ impl<'a> Transfer<'a> {
             pending_timeout: std::time::Duration::from_secs(120),
             base_sizes: std::cell::RefCell::new(None),
             held: None,
+            hydration_frames: None,
         })
     }
     pub(crate) fn with_held(mut self, held: &'a dyn HeldBodies) -> Self {
@@ -274,6 +278,10 @@ impl<'a> Transfer<'a> {
         self.check = Some(check);
         self
     }
+    pub(super) fn with_hydration_frames(mut self, accept: &'a dyn Fn(transfer::VerifiedBody) -> Result<Option<transfer::VerifiedBody>>) -> Self {
+        self.hydration_frames = Some(accept);
+        self
+    }
     #[cfg(test)]
     pub(crate) fn with_frame_depth(mut self, depth: usize) -> Self {
         assert!((1..=2).contains(&depth));
@@ -283,6 +291,12 @@ impl<'a> Transfer<'a> {
     #[cfg(test)]
     pub(crate) fn frame_byte_limit(&self) -> usize {
         self.frame_limit.get()
+    }
+    #[cfg(test)]
+    pub(crate) fn with_frame_byte_limit(self, bytes: usize) -> Self {
+        assert!((64 * 1024..=FRAME_TARGET_BYTES).contains(&bytes));
+        self.frame_limit.set(bytes);
+        self
     }
     pub(crate) fn with_destination(
         mut self,
@@ -377,7 +391,6 @@ impl<'a> Transfer<'a> {
                 .map(|target| (target.hash.as_str(), target))
                 .collect::<std::collections::BTreeMap<_, _>>();
             self.ensure_active()?;
-            let mut descriptors = Vec::with_capacity(page.len());
             let mut sizes = std::collections::BTreeMap::new();
             let mut elsewhere = BTreeSet::new();
             for hash in &page {
@@ -390,36 +403,12 @@ impl<'a> Transfer<'a> {
                             .ok_or_else(|| SyncError::new("cached-object-missing", 409))?
                     }
                 };
-                descriptors.push(serde_json::json!({"hash":hash,"size":size.to_string()}));
                 sizes.insert(hash.as_str(), size);
-            }
-            #[derive(Deserialize)]
-            #[serde(deny_unknown_fields)]
-            struct Missing {
-                missing: Vec<String>,
             }
             let lane = self.client.lane();
             lane.step(Step::Checking);
-            let (_, missing): (_, Missing) = self.client.json(
-                Method::POST,
-                "objects/missing",
-                &[],
-                Some(&descriptors),
-                &[],
-            )?;
-            let absent: BTreeSet<&str> = missing.missing.iter().map(String::as_str).collect();
-            if absent.len() != missing.missing.len()
-                || absent.iter().any(|h| !page.iter().any(|p| p == h))
-            {
-                return Err(SyncError::new("invalid-missing-response", 502));
-            }
-            let present = page
-                .iter()
-                .filter(|h| !absent.contains(h.as_str()))
-                .cloned()
-                .collect::<Vec<_>>();
+            let (present, missing) = self.upload_presence(&page, &sizes)?;
             let (fetched, local): (Vec<String>, Vec<String>) = missing
-                .missing
                 .into_iter()
                 .partition(|target| elsewhere.contains(target.as_str()));
             // Fetched bodies are planned by the transfer that uploads them.
@@ -448,76 +437,7 @@ impl<'a> Transfer<'a> {
                 }
                 Err(e) => return Err(e),
             };
-            let mut frames = Vec::new();
-            let mut used = 8usize;
-            let mut materialized = 0usize;
-            for target in &local {
-                self.ensure_active()?;
-                let base_candidates = contexts[target.as_str()].bases.as_ref();
-                let size = sizes[target.as_str()];
-                if size > delta::MAX_TARGET_BYTES as u64 {
-                    self.upload_large(target, size, base_candidates)?;
-                    self.client.verified(size);
-                    continue;
-                }
-                let bytes = self.cache.read(target, delta::MAX_TARGET_BYTES)?;
-                let candidates = self.select_bases(target, Some(size), base_candidates)?;
-                let mut frame = None;
-                if !candidates.is_empty() {
-                    // Missing/collected bases are an explicit full fallback, never
-                    // a reason to apply a recipe against a different object.
-                    match if bases_pinned {
-                        Ok(())
-                    } else {
-                        self.pin(&candidates)
-                    } {
-                        Ok(()) => {
-                            let bases = candidates
-                                .iter()
-                                .map(|h| self.cache.read(h, delta::MAX_TARGET_BYTES))
-                                .collect::<Result<Vec<_>>>()?;
-                            if let Ok(recipe) = delta::create(
-                                &bases.iter().map(Vec::as_slice).collect::<Vec<_>>(),
-                                &bytes,
-                            ) {
-                                if recipe.encoded_len()? + 64 < bytes.len() {
-                                    frame = Some(Frame::Delta(recipe));
-                                }
-                            }
-                        }
-                        Err(e) if e.status == 404 => (),
-                        Err(e) => return Err(e),
-                    }
-                }
-                let frame = frame.unwrap_or(Frame::Full(bytes));
-                let encoded = transfer::encoded_len(std::slice::from_ref(&frame));
-                let length = match encoded {
-                    Ok(length) => length - 8,
-                    Err(_) if size >= CHUNK as u64 => {
-                        self.upload_large(target, size, base_candidates)?;
-                        self.client.verified(size);
-                        continue;
-                    }
-                    Err(e) => return Err(e.into()),
-                };
-                if length + 8 > self.frame_limit.get() && matches!(frame, Frame::Full(_)) {
-                    self.upload_large(target, size, base_candidates)?;
-                    self.client.verified(size);
-                    continue;
-                }
-                if used + length > self.frame_limit.get().saturating_mul(2)
-                    || materialized + size as usize > 32 * 1024 * 1024
-                {
-                    self.send_frames(&frames)?;
-                    frames.clear();
-                    used = 8;
-                    materialized = 0;
-                }
-                used += length;
-                materialized += size as usize;
-                frames.push(frame);
-            }
-            self.send_frames(&frames)?;
+            self.upload_local_frames(&local, &contexts, &sizes, bases_pinned)?;
             if let Some(held) = self.held.filter(|_| !fetched.is_empty()) {
                 self.upload_fetched(held, &fetched, &sizes)?;
             }
@@ -559,145 +479,6 @@ impl<'a> Transfer<'a> {
             transfer.upload_with_hints(&group, &[], false, &std::collections::BTreeMap::new())?;
         }
         Ok(())
-    }
-    fn send_frames(&self, frames: &[Frame]) -> Result<()> {
-        self.ensure_active()?;
-        if frames.is_empty() {
-            return Ok(());
-        }
-        let _activity = self.client.transferring();
-        // Two bounded requests run together; all other transfer requests run
-        // on the coordinator only after both workers have joined.
-        let mut remaining = frames;
-        while !remaining.is_empty() {
-            if transfer::encoded_len(&remaining[..1])? > self.frame_limit.get() {
-                let (target, size) = match &remaining[0] {
-                    Frame::Full(bytes) => (transfer_hash(bytes), bytes.len() as u64),
-                    Frame::Delta(recipe) => (recipe.target_hash.clone(), recipe.target_size),
-                    Frame::FullRequired { .. } => {
-                        return Err(SyncError::new("invalid-upload-frame", 400))
-                    }
-                };
-                self.upload_large(&target, size, &[])?;
-                self.client.verified(size);
-                remaining = &remaining[1..];
-                continue;
-            }
-            let mut groups = Vec::with_capacity(2);
-            #[cfg(not(test))]
-            let depth = 2;
-            #[cfg(test)]
-            let depth = self.frame_depth;
-            for _ in 0..depth {
-                if remaining.is_empty() {
-                    break;
-                }
-                let mut split = 0;
-                let mut used = 8;
-                while split < remaining.len() {
-                    let size = transfer::encoded_len(&remaining[split..split + 1])? - 8;
-                    if used + size > self.frame_limit.get() {
-                        break;
-                    }
-                    used += size;
-                    split += 1;
-                }
-                if split == 0 {
-                    break;
-                }
-                groups.push(&remaining[..split]);
-                remaining = &remaining[split..];
-            }
-            let client = self.client;
-            let results = std::thread::scope(|scope| {
-                let workers = groups
-                    .into_iter()
-                    .filter(|group| !group.is_empty())
-                    .map(|group| {
-                        #[cfg(test)]
-                        let hash_scope = super::hash_metrics::capture();
-                        scope.spawn(move || {
-                            #[cfg(test)]
-                            let _hash_scope = super::hash_metrics::enter(hash_scope);
-                            let bytes = encode_frames(group)?;
-                            let length = bytes.len();
-                            let started = std::time::Instant::now();
-                            let result = client.frame_request(bytes);
-                            Ok::<_, SyncError>((length, started.elapsed(), result, group))
-                        })
-                    })
-                    .collect::<Vec<_>>();
-                workers
-                    .into_iter()
-                    .map(|worker| {
-                        worker
-                            .join()
-                            .map_err(|_| SyncError::new("frame-worker-failed", 500))
-                    })
-                    .collect::<Vec<_>>()
-            });
-            let mut failed = Vec::new();
-            let mut measured_limit = self.frame_limit.get();
-            for result in results {
-                let (length, elapsed, reply, group) = result??;
-                match reply {
-                    Ok(reply) if reply.status == 204 => {
-                        let safe =
-                            (length as f64 * 60.0 / elapsed.as_secs_f64().max(0.001)) as usize;
-                        measured_limit =
-                            measured_limit.min(safe.clamp(64 * 1024, FRAME_TARGET_BYTES));
-                        for frame in group {
-                            client.verified(match frame {
-                                Frame::Full(bytes) => bytes.len() as u64,
-                                Frame::Delta(recipe) => recipe.target_size,
-                                Frame::FullRequired { .. } => 0,
-                            });
-                        }
-                    }
-                    result => {
-                        failed.push((result, group, elapsed));
-                    }
-                }
-            }
-            self.frame_limit.set(measured_limit);
-            for (result, group, elapsed) in failed {
-                match result {
-                    Ok(reply) if super::client::retryable_response(&reply) => {
-                        let _ = client.resolve_identity();
-                        client.wait_transient_response(
-                            reply.retry_after,
-                            "server-unreachable",
-                            elapsed,
-                        )?
-                    }
-                    Err(error) if super::client::is_ambiguous_transient(&error) => {
-                        let _ = client.resolve_identity();
-                        client.wait_after_ambiguous(&error, elapsed)?
-                    }
-                    Ok(reply) => return Err(response_error(reply)),
-                    Err(error) => return Err(error),
-                }
-                self.frame_limit
-                    .set((self.frame_limit.get() / 2).max(64 * 1024));
-                if group.len() == 1 {
-                    let (target, size) = match &group[0] {
-                        Frame::Full(bytes) => (transfer_hash(bytes), bytes.len() as u64),
-                        Frame::Delta(recipe) => (recipe.target_hash.clone(), recipe.target_size),
-                        Frame::FullRequired { .. } => {
-                            return Err(SyncError::new("invalid-upload-frame", 400))
-                        }
-                    };
-                    self.upload_large(&target, size, &[])?;
-                    client.verified(size);
-                } else {
-                    let middle = group.len() / 2;
-                    self.send_frames(&group[..middle])?;
-                    self.send_frames(&group[middle..])?;
-                }
-            }
-            self.ensure_active()?;
-        }
-        self.ensure_active()
     }
     pub fn pin(&self, hashes: &[String]) -> Result<()> {
         for page in hashes.chunks(1024) {
@@ -788,22 +569,36 @@ impl<'a> Transfer<'a> {
         base_candidates: &[String],
         hints: &std::collections::BTreeMap<String, Vec<String>>,
     ) -> Result<Vec<(String, u64)>> {
+        let request = self.batch_request(targets, base_candidates, hints)?;
+        let reply = Self::request_download_frames(self.client, request, transfer::MAX_BATCH_BYTES)?;
+        self.store_download_frames(targets, reply)
+    }
+
+    fn batch_request(&self, targets: &[String], base_candidates: &[String], hints: &std::collections::BTreeMap<String, Vec<String>>) -> Result<Vec<u8>> {
         let mut requests = Vec::new();
         for target in targets {
             let candidates = hints.get(target).map_or(base_candidates, Vec::as_slice);
             requests.push(serde_json::json!({"target":target,"bases":self.select_bases(target,None,candidates)?}));
         }
-        let reply = self.client.request(
+        Ok(canonical::encode(&requests)?)
+    }
+
+    fn request_download_frames(client: &ServerClient, request: Vec<u8>, response_limit: usize) -> Result<super::client::Reply> {
+        let reply = client.request(
             Method::POST,
             "objects/transfer",
             &[],
-            Some(canonical::encode(&requests)?),
+            Some(request),
             &[],
-            risunest_sync_wire::transfer::MAX_BATCH_BYTES,
+            response_limit,
         )?;
         if reply.status != 200 {
             return Err(response_error(reply));
         }
+        Ok(reply)
+    }
+
+    fn store_download_frames(&self, targets: &[String], reply: super::client::Reply) -> Result<Vec<(String, u64)>> {
         // The encoded reply has no reader once its frames are owned, and
         // holding both keeps two copies of a batch alive until the last
         // body is stored.
@@ -818,11 +613,23 @@ impl<'a> Transfer<'a> {
         for (target, frame) in targets.iter().zip(frames) {
             self.ensure_active()?;
             match frame {
-                Frame::Full(bytes) => {
-                    if transfer_hash(&bytes) != *target {
+                Frame::Full(body) => {
+                    let size = body.as_slice().len();
+                    let body = if let Some(accept) = self.hydration_frames.filter(|_| size > super::cache::SMALL_OBJECT_BYTES) {
+                        if body.digest() != target { return Err(SyncError::new("transfer-target-mismatch", 502)); }
+                        match accept(body)? {
+                            Some(body) => body,
+                            None => {
+                                self.client.verified(size as u64);
+                                continue;
+                            }
+                        }
+                    } else { body };
+                    let bytes = body.as_slice();
+                    if transfer_hash(bytes) != *target {
                         return Err(SyncError::new("transfer-target-mismatch", 502));
                     }
-                    self.store_download(target, &bytes)?;
+                    self.store_download(target, bytes)?;
                     self.client.verified(bytes.len() as u64);
                 }
                 Frame::Delta(recipe) => {
@@ -855,7 +662,7 @@ impl<'a> Transfer<'a> {
     /// A reply starts at the eight-byte batch header and each full frame adds
     /// its body plus 45 bytes of framing, so a bin fits exactly when that sum
     /// stays within the shared reply target.
-    fn inline_bins(declined: Vec<(String, u64)>) -> (Vec<Vec<String>>, Vec<(String, u64)>) {
+    fn inline_bins(declined: Vec<(String, u64)>) -> (Vec<(Vec<String>, usize)>, Vec<(String, u64)>) {
         let (mut bins, mut oversized) = (Vec::new(), Vec::new());
         let (mut bin, mut used) = (Vec::new(), 8usize);
         for (target, size) in declined {
@@ -864,7 +671,7 @@ impl<'a> Transfer<'a> {
             let Some(framed) = usize::try_from(size)
                 .ok()
                 .and_then(|size| size.checked_add(45))
-                .filter(|framed| 8 + framed <= transfer::PREFERRED_BATCH_BYTES)
+                .filter(|framed| *framed <= transfer::PREFERRED_BATCH_BYTES - 8)
             else {
                 oversized.push((target, size));
                 continue;
@@ -873,14 +680,14 @@ impl<'a> Transfer<'a> {
                 && (used + framed > transfer::PREFERRED_BATCH_BYTES
                     || bin.len() == transfer::MAX_BATCH_OBJECTS)
             {
-                bins.push(std::mem::take(&mut bin));
+                bins.push((std::mem::take(&mut bin), used));
                 used = 8;
             }
             used += framed;
             bin.push(target);
         }
         if !bin.is_empty() {
-            bins.push(bin);
+            bins.push((bin, used));
         }
         (bins, oversized)
     }
@@ -890,6 +697,17 @@ impl<'a> Transfer<'a> {
         hashes: &[String],
         base_candidates: &[String],
         hints: &std::collections::BTreeMap<String, Vec<String>>,
+    ) -> Result<()> {
+        let window = if self.hydration_frames.is_some() { 2 } else { 1 };
+        self.download_with_window(hashes, base_candidates, hints, window)
+    }
+
+    pub(super) fn download_with_window(
+        &self,
+        hashes: &[String],
+        base_candidates: &[String],
+        hints: &std::collections::BTreeMap<String, Vec<String>>,
+        window: usize,
     ) -> Result<()> {
         // Page the absent targets, not the full inventory. A few changed hashes
         // scattered among 100k cached objects still belong to one request.
@@ -927,9 +745,54 @@ impl<'a> Transfer<'a> {
                 if bins.is_empty() {
                     break;
                 }
-                for bin in bins {
+                // Targets with hints can become one another's bases. Only
+                // independent full-body bins can be requested together.
+                let depth = if base_candidates.is_empty() && hints.is_empty() { window.clamp(1, 2) } else { 1 };
+                for group in bins.chunks(depth) {
                     self.ensure_active()?;
-                    pending.extend(self.transfer_batch(&bin, base_candidates, hints)?);
+                    match group {
+                      [(first, first_limit), (second, second_limit)] if first_limit + second_limit <= transfer::MAX_BATCH_BYTES => {
+                        let first_request = self.batch_request(first, base_candidates, hints)?;
+                        let second_request = self.batch_request(second, base_candidates, hints)?;
+                        let client = self.client;
+                        std::thread::scope(|scope| -> Result<()> {
+                            let worker = std::thread::Builder::new().name("sync-download".into())
+                                .spawn_scoped(scope, move || Self::request_download_frames(client, second_request, *second_limit));
+                            let first_result = Self::request_download_frames(client, first_request, *first_limit);
+                            match worker {
+                                Ok(worker) => {
+                                    let second_result = worker.join()
+                                        .map_err(|_| SyncError::new("transfer-worker-unavailable", 503))?;
+                                    if [&first_result, &second_result].into_iter().any(|result| result.as_ref().is_err_and(|error| error.code == "response-too-large")) {
+                                        // A peer answered outside its earlier size estimate. Retry
+                                        // each reply independently under the ordinary wire ceiling.
+                                        drop((first_result, second_result));
+                                        for (targets, _) in group {
+                                            self.ensure_active()?;
+                                            pending.extend(self.transfer_batch(targets, base_candidates, hints)?);
+                                        }
+                                        return Ok(());
+                                    }
+                                    pending.extend(self.store_download_frames(first, first_result?)?);
+                                    self.ensure_active()?;
+                                    pending.extend(self.store_download_frames(second, second_result?)?);
+                                }
+                                Err(_) => {
+                                    pending.extend(self.store_download_frames(first, first_result?)?);
+                                    self.ensure_active()?;
+                                    pending.extend(self.transfer_batch(second, base_candidates, hints)?);
+                                }
+                            }
+                            Ok(())
+                        })?;
+                      }
+                      _ => {
+                        for (targets, _) in group {
+                            self.ensure_active()?;
+                            pending.extend(self.transfer_batch(targets, base_candidates, hints)?);
+                        }
+                      }
+                    }
                 }
             }
             for (target, size) in pending {
@@ -1575,18 +1438,36 @@ pub(crate) fn stage_checked(
     size: u64,
     check: &dyn Fn() -> Result<()>,
 ) -> Result<crate::asset_repository::StagedPayload> {
-    struct Checked<'a, R> {
-        reader: R,
-        check: &'a dyn Fn() -> Result<()>,
+    with_checked_reader(reader, check, |input| cas.stage_reader_expected(input, hash, size))
+}
+
+pub(super) fn stage_checked_for_batch(
+    cas: &crate::asset_repository::PayloadCas,
+    reader: &mut impl Read,
+    hash: &str,
+    size: u64,
+    check: &dyn Fn() -> Result<()>,
+) -> Result<crate::asset_repository::StagedPayload> {
+    with_checked_reader(reader, check, |input| cas.stage_reader_for_batch(input, hash, size))
+}
+
+struct CheckedReader<'a, R> {
+    reader: &'a mut R,
+    check: &'a dyn Fn() -> Result<()>,
+}
+impl<R: Read> Read for CheckedReader<'_, R> {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        (self.check)().map_err(|error| std::io::Error::other(error.code))?;
+        self.reader.read(buffer)
     }
-    impl<R: Read> Read for Checked<'_, R> {
-        fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
-            (self.check)().map_err(|error| std::io::Error::other(error.code))?;
-            self.reader.read(buffer)
-        }
-    }
+}
+fn with_checked_reader<R: Read, T>(
+    reader: &mut R,
+    check: &dyn Fn() -> Result<()>,
+    stage: impl FnOnce(&mut CheckedReader<'_, R>) -> std::io::Result<T>,
+) -> Result<T> {
     check()?;
-    let outcome = cas.stage_reader_expected(&mut Checked { reader, check }, hash, size);
+    let outcome = stage(&mut CheckedReader { reader, check });
     check()?;
     Ok(outcome?)
 }
@@ -1673,22 +1554,20 @@ fn transfer_hash(bytes: &[u8]) -> String {
     super::hash_metrics::record("c_transfer_verify", bytes.len());
     risunest_sync_wire::hash(bytes)
 }
-fn encode_frames(frames: &[Frame]) -> risunest_sync_wire::Result<Vec<u8>> {
-    let result = transfer::encode(frames);
-    #[cfg(test)]
-    observe_frames(frames, "c_transfer_identity", result.is_ok());
-    result
+fn encode_verified_frames(frames: &[Frame<transfer::VerifiedBody>]) -> risunest_sync_wire::Result<Vec<u8>> {
+    transfer::encode_verified(frames)
 }
-fn decode_frames(bytes: &[u8]) -> risunest_sync_wire::Result<Vec<Frame>> {
-    let result = transfer::decode(bytes);
+
+fn decode_frames(bytes: &[u8]) -> risunest_sync_wire::Result<Vec<Frame<transfer::VerifiedBody>>> {
+    let result = transfer::decode_verified(bytes);
     #[cfg(test)]
     match &result { Ok(frames) => observe_frames(frames, "c_transfer_decode_verify", true), Err(_) => super::hash_metrics::incomplete() }
     result
 }
 #[cfg(test)]
-fn observe_frames(frames: &[Frame], domain: &str, succeeded: bool) {
+fn observe_frames(frames: &[Frame<transfer::VerifiedBody>], domain: &str, succeeded: bool) {
     if !succeeded {super::hash_metrics::incomplete(); return;}
     for frame in frames {
-        match frame { Frame::Full(bytes) => super::hash_metrics::record(domain, bytes.len()), Frame::Delta(_) => super::hash_metrics::incomplete(), Frame::FullRequired{..} => () }
+        match frame { Frame::Full(body) => super::hash_metrics::record(domain, body.as_slice().len()), Frame::Delta(_) => super::hash_metrics::incomplete(), Frame::FullRequired{..} => () }
     }
 }

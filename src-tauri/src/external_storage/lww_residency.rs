@@ -131,6 +131,13 @@ impl<O> PackedSource<O> {
     fn rooted(mut self,rooting:&mut Rooting)->Self {self.connection_root=rooting.root(std::mem::take(&mut self.connection_root));self}
 }
 impl FrozenBodySource {
+    fn decode(kind: i64, source: &str) -> Result<Self> {
+        if kind == 0 {
+            serde_json::from_str(source).map(Self::Standalone).map_err(local)
+        } else {
+            serde_json::from_str(source).map(Self::Packed).map_err(local)
+        }
+    }
     /// The same source, read with `root` as the registry's root.
     pub(crate) fn rooted(self,root:&Path)->Self {self.rooted_by(&mut Rooting::new(root))}
     fn rooted_by(self,rooting:&mut Rooting)->Self {
@@ -269,11 +276,37 @@ impl RemoteBodies {
         let row:Option<(i64,String)>=db.query_row("SELECT kind,source FROM (SELECT 0 AS kind,library,source FROM sources WHERE hash=?1
             UNION ALL SELECT 1,library,source FROM packed_sources WHERE hash=?1) ORDER BY kind,library LIMIT 1",[hash],|r|Ok((r.get(0)?,r.get(1)?)))
             .optional().map_err(local)?;
-        row.map(|(kind,source)| if kind==0 {serde_json::from_str(&source).map(FrozenBodySource::Standalone)} else {serde_json::from_str(&source).map(FrozenBodySource::Packed)})
-            .transpose().map(|source|source.map(|source|source.rooted_by(&mut self.rooting))).map_err(local)
+        row.map(|(kind,source)| FrozenBodySource::decode(kind, &source))
+            .transpose().map(|source|source.map(|source|source.rooted_by(&mut self.rooting)))
     }
     pub(crate) fn stat(&mut self,hash:&str)->std::io::Result<Option<u64>> {
         self.frozen(hash).map(|source|source.map(|source|source.byte_length())).map_err(invalid_source)
+    }
+    /// Validate the same first source as `stat` for each hash without loading other libraries' records.
+    pub(crate) fn registered_among(&mut self, hashes: &[&str]) -> std::io::Result<BTreeSet<String>> {
+        let mut found = BTreeSet::new();
+        if hashes.is_empty() { return Ok(found); }
+        let Some(db) = self.db().map_err(invalid_source)? else { return Ok(found); };
+        for page in hashes.chunks(LOOKUP_PAGE) {
+            let values = (0..page.len()).map(|_| "(?)").collect::<Vec<_>>().join(",");
+            let mut statement = db.prepare(&format!(
+                "WITH wanted(hash) AS (VALUES {values})
+                 SELECT w.hash,s.source,CASE WHEN s.hash IS NULL THEN
+                   (SELECT p.source FROM packed_sources p WHERE p.hash=w.hash ORDER BY p.library LIMIT 1) END
+                 FROM wanted w LEFT JOIN sources s ON s.rowid=(
+                   SELECT rowid FROM sources WHERE hash=w.hash ORDER BY library LIMIT 1)"
+            )).map_err(invalid_source)?;
+            let mut rows = statement.query(rusqlite::params_from_iter(page)).map_err(invalid_source)?;
+            while let Some(row) = rows.next().map_err(invalid_source)? {
+                let standalone: Option<String> = row.get(1).map_err(invalid_source)?;
+                let packed: Option<String> = row.get(2).map_err(invalid_source)?;
+                if let Some((kind, source)) = standalone.map(|s| (0, s)).or_else(|| packed.map(|s| (1, s))) {
+                    FrozenBodySource::decode(kind, &source).map_err(invalid_source)?;
+                    found.insert(row.get(0).map_err(invalid_source)?);
+                }
+            }
+        }
+        Ok(found)
     }
     /// The source `frozen` would choose, for every hash in `hashes` that has one.
     fn registered(&mut self,hashes:&[&str])->Result<BTreeMap<String,Registered>> {
@@ -368,7 +401,7 @@ impl RemoteBodies {
         Ok(found)
     }
 }
-fn invalid_source(_:ProviderError)->std::io::Error {std::io::Error::other("external-source-invalid")}
+fn invalid_source(_:impl std::fmt::Display)->std::io::Error {std::io::Error::other("external-source-invalid")}
 pub(crate) fn register(root: &Path, source: &Source) -> Result<()> {
     risunest_sync_wire::validate_hash(&source.hash).map_err(local)?;
     let locator = source.body.locator.as_ref().ok_or_else(segment::corrupt)?;

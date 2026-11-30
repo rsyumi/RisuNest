@@ -96,6 +96,7 @@ impl PersistentStore {
         Ok(BackupDependencyClosure {controls,payload_bodies,managed_payloads,record_payloads:inventory.record_payloads})
     }
 
+    #[cfg(test)]
     pub(crate) fn lww_backup_dependency_inventory(
         &self, lease: &str,
         units: &BTreeMap<risunest_sync_wire::unit::UnitKey,risunest_sync_wire::unit::UnitValue>,
@@ -112,7 +113,7 @@ impl PersistentStore {
         })?;
         self.lww_backup_dependency_inventory_streamed(lease,&source,probe,copy_bodies,emit)
     }
-    fn lww_backup_dependency_inventory_streamed(
+    pub(super) fn lww_backup_dependency_inventory_streamed(
         &self,
         lease: &str,
         units: &crate::external_storage::capture::OriginalBackupUnits,

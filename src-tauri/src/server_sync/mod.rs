@@ -10,6 +10,7 @@ pub(crate) mod events;
 pub(crate) mod management;
 pub(crate) mod media;
 pub(crate) mod residency;
+mod receive_hashes;
 pub(crate) mod previous_storage;
 pub(crate) mod progress;
 #[cfg(test)]

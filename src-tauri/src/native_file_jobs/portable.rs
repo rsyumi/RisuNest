@@ -15,10 +15,10 @@ use crate::{
 };
 use std::{
     fs::{self, File},
-    io::Read,
     path::Path,
 };
 use tauri::Manager;
+use crate::persistent_store::export::destination::{DestinationWriteError, DestinationWriteResult, PortableCandidate};
 
 #[derive(Debug, Clone, serde::Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -114,61 +114,72 @@ fn append_cleanup_failure(
 
 struct Probe<'a> {
     job: &'a JobControl,
-    progress: std::sync::Mutex<(super::JobProgress, bool, Option<String>)>,
-    export: Option<std::sync::Arc<ExportProgress>>,
+    progress: std::sync::Arc<PortableProgress>,
+    export_job: Option<std::sync::Arc<JobControl>>,
 }
-struct ExportProgress {
-    job: std::sync::Arc<JobControl>,
-    detail: std::sync::Mutex<super::JobDetail>,
+struct PortableProgress {
+    state: std::sync::Mutex<(super::JobDetail, super::JobProgress)>,
     failure: std::sync::Mutex<Option<String>>,
 }
-impl ExportProgress {
-    fn begin(&self, stage: super::JobStage, total: Option<u64>) -> Result<(), NativeJobError> {
-        let mut detail = self.detail.lock().map_err(|failure| error(failure.to_string()))?;
-        *detail = detail.advance(stage, super::StageUnit::Bytes, total);
-        self.job.set_detail(detail.clone()).map_err(error)
+impl PortableProgress {
+    fn new(stage: super::JobStage, unit: super::StageUnit) -> Self {
+        let detail = super::JobDetail::new(stage, unit, 0, None, super::ImportCounts::default());
+        Self { state: std::sync::Mutex::new((detail, super::JobProgress::default())), failure: Default::default() }
     }
-    fn add(&self, bytes: u64, downloaded: bool) {
-        let mut detail = self.detail.lock().unwrap();
-        if downloaded {
-            if detail.stage == super::JobStage::PreparingExport {
-                *detail = detail.advance(super::JobStage::DownloadingExport, super::StageUnit::Bytes, None);
-            }
-            if detail.stage != super::JobStage::DownloadingExport { return; }
-        } else if matches!(detail.stage, super::JobStage::PreparingExport | super::JobStage::DownloadingExport) { return; }
-        detail.stage_completed = detail.stage_completed.saturating_add(bytes);
-        if let Err(error) = self.job.set_detail(detail.clone()) {
-            *self.failure.lock().unwrap() = Some(error);
+    fn report(&self, result: Result<(), String>) {
+        if let Err(failure) = result {
+            self.failure.lock().unwrap().get_or_insert(failure);
+        }
+    }
+    fn download(&self, job: &JobControl, bytes: u64) {
+        let mut state = self.state.lock().unwrap();
+        let detail = &mut state.0;
+        if detail.stage == super::JobStage::PreparingExport {
+            *detail = detail.advance(super::JobStage::DownloadingExport, super::StageUnit::Bytes, None);
+        }
+        if detail.stage == super::JobStage::DownloadingExport {
+            detail.stage_completed += bytes;
+            self.report(job.set_detail(detail.clone()));
         }
     }
 }
 impl<'a> Probe<'a> {
-    fn new(job: &'a JobControl) -> Self { Self { job, progress: std::sync::Mutex::new((super::JobProgress::default(), false, None)), export: None } }
+    fn new(job: &'a JobControl) -> Self {
+        Self { job, progress: std::sync::Arc::new(PortableProgress::new(super::JobStage::ReadingArchive, super::StageUnit::Bytes)), export_job: None }
+    }
     fn for_export(job: &'a std::sync::Arc<JobControl>) -> Self {
-        let mut probe = Self::new(job);
-        probe.export = Some(std::sync::Arc::new(ExportProgress {
-            job: job.clone(),
-            detail: std::sync::Mutex::new(super::JobDetail::new(super::JobStage::PreparingExport, super::StageUnit::Bytes, 0, None, super::ImportCounts::default())),
-            failure: std::sync::Mutex::new(None),
-        }));
-        probe
+        Self { job, progress: std::sync::Arc::new(PortableProgress::new(super::JobStage::PreparingExport, super::StageUnit::Items)), export_job: Some(job.clone()) }
+    }
+    fn progress_error(&self, message: String) -> NativeJobError {
+        if self.is_cancelled() {
+            portable_error(portable_backup::Error::Cancelled)
+        } else {
+            NativeJobError::new("job-error", message)
+        }
+    }
+    fn stage(&self, stage: super::JobStage, unit: super::StageUnit, total: Option<u64>) -> Result<(), NativeJobError> {
+        let mut state = self.progress.state.lock().unwrap();
+        state.0 = state.0.advance(stage, unit, total);
+        self.job.set_detail(state.0.clone()).map_err(|message| self.progress_error(message))
     }
     fn export_stage(&self, stage: super::JobStage, total: Option<u64>) -> Result<(), NativeJobError> {
-        if let Some(export) = &self.export { export.begin(stage, total)?; }
-        Ok(())
+        self.stage(stage, super::StageUnit::Bytes, total)
     }
-    fn track_bytes(&self, total: u64) -> Result<(), NativeJobError> {
-        let mut state = self.progress.lock().map_err(|_| error("portable progress mutex poisoned"))?;
-        state.0.total_bytes = Some(total);
-        state.1 = true;
-        self.job.set_progress(state.0).map_err(error)
+    fn plan_missing(&self) -> Result<(), NativeJobError> {
+        self.stage(super::JobStage::CopyingAssets, super::StageUnit::Bytes, None)
+    }
+    fn missing_bytes(&self, completed: u64, total: u64) -> Result<(), NativeJobError> {
+        let mut state = self.progress.state.lock().unwrap();
+        state.0.stage_completed = completed;
+        state.0.stage_total = Some(total);
+        self.job.set_detail(state.0.clone()).map_err(|message| self.progress_error(message))?;
+        self.job.set_progress(super::JobProgress { completed_bytes: completed, total_bytes: Some(total), ..Default::default() })
+            .map_err(|message| self.progress_error(message))
     }
     fn result(&self) -> Result<(), NativeJobError> {
-        if let Some(export) = &self.export {
-            if let Some(failure) = export.failure.lock().map_err(|failure| error(failure.to_string()))?.clone() { return Err(error(failure)); }
-        }
-        match self.progress.lock().map_err(|_| error("portable progress mutex poisoned"))?.2.as_ref() {
-            Some(message) => Err(NativeJobError::new("job-error", message)), None => Ok(())
+        match self.progress.failure.lock().unwrap().as_ref() {
+            Some(message) => Err(self.progress_error(message.clone())),
+            None => Ok(())
         }
     }
 }
@@ -176,22 +187,40 @@ impl CancellationProbe for Probe<'_> {
     fn cancellation_flag(&self) -> Option<std::sync::Arc<std::sync::atomic::AtomicBool>> { Some(self.job.cancellation_flag()) }
     fn is_cancelled(&self) -> bool { self.job.is_cancel_requested() }
     fn backup_bytes_processed(&self, bytes: u64) {
-        if let Some(export) = &self.export { export.add(bytes, false); }
-        let mut state = self.progress.lock().unwrap();
-        if state.1 {
-            state.0.completed_bytes = state.0.completed_bytes.saturating_add(bytes).min(state.0.total_bytes.unwrap_or(u64::MAX));
-            if let Err(error) = self.job.set_progress(state.0) { state.2 = Some(error); }
+        let mut state = self.progress.state.lock().unwrap();
+        if state.0.stage == super::JobStage::CopyingAssets {
+            state.0.stage_completed += bytes;
+            self.progress.report(self.job.set_detail(state.0.clone()));
+            self.progress.report(self.job.set_progress(super::JobProgress { completed_bytes: state.0.stage_completed,
+                total_bytes: state.0.stage_total, ..Default::default() }));
+        } else if matches!(state.0.stage, super::JobStage::ReadingArchive | super::JobStage::WritingExport | super::JobStage::VerifyingExport | super::JobStage::PublishingDestination) {
+            state.0.stage_completed += bytes;
+            self.progress.report(self.job.set_detail(state.0.clone()));
+            if self.export_job.is_some() {
+                state.1.completed_bytes += bytes;
+                self.progress.report(self.job.set_progress(state.1));
+            }
+        }
+    }
+    fn backup_items_examined(&self, items: u64) {
+        let mut state = self.progress.state.lock().unwrap();
+        if state.0.stage_unit == super::StageUnit::Items {
+            state.0.stage_completed += items;
+            self.progress.report(self.job.set_detail(state.0.clone()));
         }
     }
     fn backup_item_processed(&self) {
-        let mut state = self.progress.lock().unwrap();
-        state.0.completed_items = state.0.completed_items.saturating_add(1);
-        if let Err(error) = self.job.set_progress(state.0) { state.2 = Some(error); }
+        if self.export_job.is_some() {
+            let mut state = self.progress.state.lock().unwrap();
+            state.1.completed_items += 1;
+            self.progress.report(self.job.set_progress(state.1));
+        }
     }
     fn backup_download_observer(&self) -> Option<std::sync::Arc<dyn Fn(u64) + Send + Sync>> {
-        self.export.as_ref().map(|export| {
-            let export = export.clone();
-            std::sync::Arc::new(move |bytes| export.add(bytes, true)) as std::sync::Arc<dyn Fn(u64) + Send + Sync>
+        self.export_job.as_ref().map(|job| {
+            let job = job.clone();
+            let progress = self.progress.clone();
+            std::sync::Arc::new(move |bytes| progress.download(&job, bytes)) as std::sync::Arc<dyn Fn(u64) + Send + Sync>
         })
     }
 }
@@ -237,6 +266,11 @@ fn device_error(failure: DeviceBackupError) -> NativeJobError {
 }
 fn portable_error(failure: portable_backup::Error) -> NativeJobError {
     match failure {
+        portable_backup::Error::OwnerManifestTooLarge => NativeJobError::too_large("owner-manifest", failure.to_string()),
+        portable_backup::Error::SourceNeedsPreservation => NativeJobError::new(
+            "source-preservation-confirmation-required",
+            "Source preservation may include account information and requires confirmation",
+        ),
         portable_backup::Error::Store(failure) => super::error::store_error(failure),
         portable_backup::Error::Cancelled => {
             NativeJobError::new("cancelled", "Portable backup was cancelled")
@@ -333,75 +367,63 @@ fn capture(
     allow_source_preservation: bool,
     job: Option<&JobControl>,
 ) -> Result<portable_backup::CapturedLibrary, NativeJobError> {
-    match portable_backup::capture_library_with_ready(store, revision, owned, pins, allow_source_preservation, probe, source_build, &|| {
+    portable_backup::capture_library_with_ready(store, revision, owned, pins, allow_source_preservation, true, probe, source_build, &|| {
         match job {
             Some(job) => job.publish_export_capture(revision).map_err(|failure| portable_backup::Error::Io(std::io::Error::other(failure))),
             None => Ok(()),
         }
-    }) {
-        Err(portable_backup::Error::SourceNeedsPreservation) => {
-            Err(NativeJobError::new(
-                "source-preservation-confirmation-required",
-                "Source preservation may include account information and requires confirmation",
-            ))
-        }
-        result => result.map_err(portable_error),
-    }
+    }).map_err(portable_error)
 }
 
 fn write_verified(
     catalog: Catalog,
     repair: bool,
-    path: &Path,
+    file: &mut File,
     owned: &Path,
     probe: &Probe<'_>,
-) -> Result<VerifiedArchive, NativeJobError> {
-    catalog
-        .write_candidate(path, repair, probe)
-        .map_err(portable_error)?;
+) -> Result<(VerifiedArchive, DestinationWriteResult), NativeJobError> {
+    catalog.write_archive(file, repair, probe).map_err(portable_error)?;
+    file.sync_all().map_err(error)?;
+    let bytes = file.metadata().map_err(error)?.len();
     probe.export_stage(super::JobStage::VerifyingExport, None)?;
-    let verified = VerifiedArchive::open(File::open(path).map_err(error)?, owned, probe)
-        .map_err(portable_error)?;
+    let (verified, sha256) = VerifiedArchive::open_for_publication(file.try_clone().map_err(error)?, owned, probe).map_err(portable_error)?;
     if !verified.manifest.repair_required && verified.manifest.library_included {
-        verified.validate_library(probe).map_err(error)?;
+        verified.validate_library(probe).map_err(portable_error)?;
     }
-    Ok(verified)
+    Ok((verified, DestinationWriteResult { bytes, sha256 }))
 }
 
 fn publish(
-    source: &Path,
-    destination: &Path,
+    candidate: &PortableCandidate,
+    identity: &crate::asset_repository::ExactFileIdentity,
+    receipt: &DestinationWriteResult,
     owned: &Path,
     job: &JobControl,
     probe: &Probe<'_>,
-) -> Result<crate::persistent_store::export::destination::DestinationWriteResult, NativeJobError> {
+) -> Result<(), NativeJobError> {
+    let commit = || {
+        candidate.revalidate(identity)?;
+        job.commit_export_publication().map_err(|message| {
+            if job.is_cancel_requested() { DestinationWriteError::Cancelled }
+            else { DestinationWriteError::Io { operation: "commit portable export publication", source: std::io::Error::other(message) } }
+        })
+    };
+    if candidate.copy_destination().is_none() {
+        commit().and_then(|()| candidate.replace(identity)).map_err(destination_error)?;
+        return Ok(());
+    }
     let copied = std::cell::Cell::new(0_u64);
-    crate::persistent_store::export::destination::write_portable_destination_controlled(
-        owned,
-        source,
-        destination
-            .parent()
-            .ok_or_else(|| error("destination has no parent"))?,
-        destination,
+    candidate.copy_verified(owned, receipt,
         || job.is_cancel_requested(),
         |progress| {
             let previous = copied.replace(progress.copied_bytes);
             probe.backup_bytes_processed(progress.copied_bytes.saturating_sub(previous));
         },
-        || {
-            job.commit_export_publication().map_err(|message| {
-                if job.is_cancel_requested() {
-                    crate::persistent_store::export::destination::DestinationWriteError::Cancelled
-                } else {
-                    crate::persistent_store::export::destination::DestinationWriteError::Io {
-                        operation: "commit portable export publication",
-                        source: std::io::Error::other(message),
-                    }
-                }
-            })
-        },
-    )
-    .map_err(|failure| {
+        commit,
+    ).map_err(destination_error)
+}
+
+fn destination_error(failure: DestinationWriteError) -> NativeJobError {
         if let crate::persistent_store::export::destination::DestinationWriteError::Io { source, .. } = &failure {
             if storage_full(source) { return NativeJobError::new("local-storage-full", source.to_string()); }
         }
@@ -411,7 +433,6 @@ fn publish(
             "Portable backup destination is invalid",
             "Portable backup publication was cancelled",
         )
-    })
 }
 
 pub(crate) fn export_portable(
@@ -460,10 +481,18 @@ fn export_portable_running(
             "Library changed before portable backup capture",
         ));
     }
-    if selection.library {
-        require_capacity(owned, store.portable_export_lower_bound().map_err(error)?)?;
-    }
     let probe = Probe::for_export(job);
+    probe.stage(super::JobStage::PreparingExport, super::StageUnit::Items, None)?;
+    if probe.is_cancelled() { return Err(portable_error(portable_backup::Error::Cancelled)); }
+    let (destination, handoff) = match destination {
+        Some(path) => (path.to_owned(), None),
+        None => {
+            fs::create_dir_all(handoffs).map_err(error)?;
+            let path = handoffs.join(format!("risunest-backup-{}.risunest", uuid::Uuid::new_v4()));
+            (path.clone(), Some(path.to_string_lossy().into_owned()))
+        }
+    };
+    let mut candidate = PortableCandidate::create(owned, &destination).map_err(destination_error)?;
     let mut pins = new_pins(&store, CasJobKind::OfficialPublicationOrExportPreparation)?;
     let outcome = (|| {
         let captured = if selection.library {
@@ -484,32 +513,23 @@ fn export_portable_running(
             }
         };
         let payload_bytes: i64 = captured.catalog.db.query_row("SELECT coalesce(sum(byte_length),0) FROM objects", [], |row| row.get(0)).map_err(error)?;
-        probe.track_bytes((payload_bytes.max(0) as u64).saturating_mul(3))?;
+        let candidate_volume = candidate.path().parent().ok_or_else(|| error("candidate has no parent"))?;
+        super::portable_capacity::check_export(candidate_volume, candidate.copy_destination().and_then(Path::parent), payload_bytes as u64)?;
         probe.export_stage(super::JobStage::WritingExport, None)?;
-        let path = owned.join("archive.risunest.part");
-        let archive = write_verified(
+        let (archive, published) = write_verified(
             captured.catalog,
             captured.repair_required,
-            &path,
+            candidate.file(),
             owned,
             &probe,
         )?;
         let counts = counts(&archive)?;
         let repair = archive.manifest.repair_required;
-        drop(archive);
-        let (destination, handoff) = match destination {
-            Some(path) => (path.to_path_buf(), None),
-            None => {
-                fs::create_dir_all(handoffs).map_err(error)?;
-                let path =
-                    handoffs.join(format!("risunest-backup-{}.risunest", uuid::Uuid::new_v4()));
-                (path.clone(), Some(path.to_string_lossy().into_owned()))
-            }
-        };
+        let (_, identity) = archive.source_identity_guard().map_err(portable_error)?;
         super::job_transition(job, job.set_phase(JobPhase::PublishingDestination))?;
-        probe.export_stage(super::JobStage::PublishingDestination, Some(fs::metadata(&path).map_err(error)?.len()))?;
+        probe.export_stage(super::JobStage::PublishingDestination, candidate.copy_destination().map(|_| published.bytes))?;
         probe.result()?;
-        let published = publish(&path, &destination, owned, job, &probe)?;
+        publish(&candidate, &identity, &published, owned, job, &probe)?;
         probe.result()?;
         Ok(JobResultSummary {
             export_exclusions: None,
@@ -646,7 +666,7 @@ fn restore_portable_inner(
     #[cfg(test)] let _source_observer = portable_backup::source_io::attach(&job.source_io_scope);
     job.start(JobPhase::ReadingSource).map_err(error)?;
     let probe = Probe::new(job);
-    probe.track_bytes(source.total_bytes.saturating_mul(3))?;
+    probe.stage(super::JobStage::ReadingArchive, super::StageUnit::Bytes, None)?;
     let _ = already_owned;
     let mut input = source.file;
     if super::raw_recovery::is_raw_recovery_archive(&mut input)? {
@@ -670,21 +690,30 @@ fn restore_portable_inner(
     }
     job.set_replaces_library(selection.library).map_err(error)?;
     if selection.library {
-        archive.validate_library(&probe).map_err(error)?;
+        archive.validate_library(&probe).map_err(portable_error)?;
     }
     let mut pins = new_pins_for_job(&store, CasJobKind::LocalBackupRestore, &job.id())?;
     let mut journal_owned = false;
     let outcome = (|| {
         job.set_phase(JobPhase::StagingDatabase).map_err(error)?;
+        probe.stage(super::JobStage::FinalizingStaging, super::StageUnit::Items, None)?;
         let stage = store
             .stage_portable_records(&archive.db, &probe)
             .map_err(error)?;
-        store.stage_portable_units(&stage.staging_id,&archive.db,&probe).map_err(error)?;
-        let scratch = crate::external_storage::leftovers::scratch_directory(store.repository_root()).map_err(error)?;
-        let prepared_device =
-            prepare_native_sections(&archive, &selection.device_sections, &scratch, &probe).map_err(error)?;
         let mut committed = false;
+        let mut restore_inventory = None;
+        let mut unsettled = Vec::new();
         let activated = (|| {
+            store.stage_portable_units(&stage.staging_id,&archive.db,&probe).map_err(error)?;
+            let scratch = crate::external_storage::leftovers::scratch_directory(store.repository_root()).map_err(error)?;
+            let prepared_device =
+                prepare_native_sections(&archive, &selection.device_sections, &scratch, &probe).map_err(error)?;
+            super::portable_capacity::check_restore(&store.repository_root().join("assets/objects"), owned, source.total_bytes, || {
+                let inventory = portable_backup::RestoreInventory::build(&archive, owned, &probe).map_err(portable_error)?;
+                let sizes = inventory.additional_body_bytes(&store, &probe).map_err(error)?;
+                restore_inventory = Some(inventory);
+                Ok(sizes)
+            })?;
             let counts = store.portable_staged_counts(&stage.staging_id).map_err(error)?;
             if let Some(finalized) = job.wait_for_restore_finalization().map_err(error)? {
                 revision = finalized;
@@ -766,14 +795,24 @@ fn restore_portable_inner(
                 job.prepare_portable_body_retry(&stage.staging_id,&source_sha256,archive.source_identity_guard().map_err(error)?).map_err(error)?;
             }
             job.set_phase(JobPhase::CopyingMissingBodies).map_err(error)?;
+            let mut retrying = false;
             loop {
+                let probe = Probe::new(job);
                 let bodies=(|| {
+                    if retrying { pins.resume_restore().map_err(error)?; }
                     if selection.library {
-                        let inventory = portable_backup::RestoreInventory::build(&archive, owned, &probe).map_err(error)?;
-                        install(&archive,&inventory,&mut store,&mut pins,&probe)?;
+                        probe.plan_missing()?;
+                        archive.check_identity().map_err(error)?;
+                        if restore_inventory.is_none() {
+                            restore_inventory = Some(portable_backup::RestoreInventory::build(&archive, owned, &probe).map_err(portable_error)?);
+                        }
+                        let inventory = restore_inventory.as_mut().unwrap();
+                        if retrying { inventory.resume(&archive, owned, &probe).map_err(error)?; }
+                        install(&archive, inventory, &store, &mut pins, &mut unsettled, &probe)?;
                         if let Some(report)=inventory.preserve(&archive,&store,&mut pins,&probe).map_err(error)? {
                             job.set_preservation_report(report).map_err(error)?;
                         }
+                        probe.result()?;
                     }
                     pins.seal(&mut store,now()).map_err(error)?;
                     archive.check_identity().map_err(error)
@@ -788,6 +827,7 @@ fn restore_portable_inner(
                         if !job.wait_for_portable_body_retry(&failure).map_err(error)? {
                             return Err(NativeJobError::new("portable-body-source-required","Portable library is restored, but the backup source is required"));
                         }
+                        retrying = true;
                     }
                     Err(failure)=>return Err(failure),
                 }
@@ -823,87 +863,57 @@ fn restore_portable_inner(
     }
 }
 
-fn require_capacity(directory: &Path, bytes: u64) -> Result<(), NativeJobError> {
-    if let Ok(available) = fs2::available_space(directory) {
-        check_capacity(available, bytes)?;
+fn restore_stage_io(failure: portable_backup::Error) -> std::io::Error {
+    match failure {
+        portable_backup::Error::Io(io) => io,
+        other => std::io::Error::other(other),
     }
-    Ok(())
-}
-
-fn check_capacity(available: u64, bytes: u64) -> Result<(), NativeJobError> {
-    let required = bytes.checked_add(1024 * 1024).ok_or_else(|| NativeJobError::new("insufficient-storage", "Backup staging size exceeds available storage"))?;
-    if available < required {
-        return Err(NativeJobError::new("insufficient-storage", "Not enough storage to stage the backup"));
-    }
-    Ok(())
 }
 
 fn install(
     archive: &VerifiedArchive,
     inventory: &portable_backup::RestoreInventory,
-    store: &mut PersistentStore,
+    store: &PersistentStore,
     pins: &mut DurableCasJob,
-    probe: &dyn CancellationProbe,
+    unsettled: &mut Vec<(String, u64, CasObjectRole)>,
+    probe: &Probe<'_>,
 ) -> Result<(), NativeJobError> {
+    use crate::asset_repository::parallel_stage::{batch_len, stage_restore_batch, RESTORE_BATCH, RESTORE_WORKERS};
     let cas = PayloadCas::new(store.repository_root()).map_err(error)?;
-    let mut statement = inventory
-        .db
-        .prepare("SELECT hash,owner FROM live_objects ORDER BY hash")
-        .map_err(error)?;
-    let mut rows = statement.query([]).map_err(error)?;
-    let mut batch = Vec::with_capacity(crate::persistent_store::portable::PRESENCE_BATCH);
+    if !unsettled.is_empty() {
+        let adopted = pins.reconcile_restore_batch(&cas, unsettled, &|| probe.is_cancelled()).map_err(error)?;
+        inventory.settle(unsettled.iter().zip(&adopted).filter_map(|(pin, identity)|
+            identity.as_ref().map(|identity| (pin.0.as_str(), identity)))).map_err(error)?;
+    }
+    unsettled.clear();
+    let (live, preserved) = inventory.classify(store, Some(pins), probe).map_err(error)?;
+    let total = live.checked_add(preserved).ok_or_else(|| NativeJobError::new("portable-backup-failed", "Restore byte count overflow"))?;
+    probe.missing_bytes(0, total)?;
+    let mut reader = archive.restore_reader().map_err(error)?;
+    let mut after = 0;
+    let mut installed = 0;
     loop {
-        batch.clear();
-        while batch.len() < crate::persistent_store::portable::PRESENCE_BATCH {
-            let Some(row) = rows.next().map_err(error)? else { break };
-            let hash: String = row.get(0).map_err(error)?;
-            let owner: bool = row.get(1).map_err(error)?;
-            let hash_bytes=hex::decode(&hash).map_err(error)?;
-            let size:i64=archive.db.query_row("SELECT byte_length FROM objects WHERE sha256=?1",[&hash_bytes],|row|row.get(0)).map_err(error)?;
-            batch.push((hash, u64::try_from(size).map_err(error)?, owner));
-        }
-        if batch.is_empty() {
-            return Ok(());
-        }
+        let mut batch = inventory.missing_batch(after, RESTORE_BATCH).map_err(error)?;
+        batch.truncate(batch_len(batch.iter().map(|body| body.size)));
+        let Some(last) = batch.last() else { return Ok(()) };
+        after = last.id;
         if probe.is_cancelled() {
             return Err(NativeJobError::new("cancelled", "Portable restore cancelled during CAS staging"));
         }
-        let objects = batch.iter().map(|(hash, size, _)| (hash.as_str(), *size)).collect::<Vec<_>>();
-        let present = store.portable_objects_present(&objects).map_err(error)?;
-        for ((hash, _, owner), present) in batch.iter().zip(present) {
-            if present { continue; }
-            if probe.is_cancelled() {
-                return Err(NativeJobError::new("cancelled", "Portable restore cancelled during CAS staging"));
-            }
-            let (input, size) = archive.open_object(hash).map_err(error)?;
-            let mut input = CancelledRead { input, probe };
-            pins.prepare_reader_expected(
-                &cas,
-                &mut input,
-                hash,
-                size,
-                if *owner {
-                    CasObjectRole::OwnerManifest
-                } else {
-                    CasObjectRole::DirectObject
-                },
-            )
-            .map_err(error)?;
-        }
-    }
-}
-struct CancelledRead<'a> {
-    input: portable_backup::ArchiveObjectReader,
-    probe: &'a dyn CancellationProbe,
-}
-impl Read for CancelledRead<'_> {
-    fn read(&mut self, bytes: &mut [u8]) -> std::io::Result<usize> {
-        if self.probe.is_cancelled() {
-            return Err(std::io::Error::other("portable restore cancelled"));
-        }
-        let count = self.input.read(bytes)?;
-        self.probe.backup_bytes_processed(count as u64);
-        Ok(count)
+        let inputs = batch.iter().map(|b| (b.hash.as_str(), b.size)).collect::<Vec<_>>();
+        let staged = stage_restore_batch(&cas, &inputs, RESTORE_WORKERS, |index, sink| {
+            let body = &batch[index];
+            reader.copy(&body.hash, body.pack, body.offset, body.size, sink, probe)
+                .map_err(restore_stage_io)
+        }).map_err(error)?;
+        unsettled.extend(batch.iter().map(|body| (body.hash.clone(), body.size,
+            if body.owner { CasObjectRole::OwnerManifest } else { CasObjectRole::DirectObject })));
+        let published = pins.publish_restore_batch(&cas, staged.into_iter().zip(unsettled.iter().map(|entry| entry.2)).collect(),
+            &|| probe.is_cancelled()).map_err(error)?;
+        inventory.settle(published.iter().map(|(body, identity)| (body.content_hash.as_str(), identity))).map_err(error)?;
+        unsettled.clear();
+        installed += published.iter().filter(|(body, _)| !body.deduplicated).map(|(body, _)| body.byte_size).sum::<u64>();
+        probe.missing_bytes(installed, total)?;
     }
 }
 
@@ -1019,6 +1029,57 @@ mod tests {
     }
 
     #[test]
+    fn oversized_owner_manifest_reports_its_limit_and_allows_confirmed_source_preservation() {
+        let directory = tempfile::tempdir().unwrap();
+        let source = directory.path().join("source");
+        let mut store = library(&source);
+        let key = "assets/synthetic-owner.png";
+        let hash = crate::persistent_store::tests::data_health_tests::add_character_with_owner_manifest(&mut store, "size-owner", key, key);
+        let size = crate::asset_repository::PayloadCas::new(&source).unwrap().stat_object(&hash).unwrap().unwrap();
+        let revision = store.revision().unwrap();
+        drop(store);
+        let jobs = directory.path().join("jobs");
+        fs::create_dir(&jobs).unwrap();
+        let handoffs = directory.path().join("handoffs");
+        let export = |name: &str, limit: u64, preserve| {
+            let job = super::super::JobRegistry::default().create_with_context(super::super::JobKind::ExportPortableBackup, Some(revision), vec![]).unwrap();
+            job.start(JobPhase::WritingExport).unwrap();
+            let original = portable_backup::OWNER_MANIFEST_TEST_LIMIT.replace(limit);
+            let result = export_portable_running(Some(&directory.path().join(name)), revision, &jobs, &handoffs,
+                PersistentStore::open(&source).unwrap(), &job,
+                &PortableSelection { allow_source_preservation: preserve, ..PortableSelection::default() }, "synthetic");
+            portable_backup::OWNER_MANIFEST_TEST_LIMIT.set(original);
+            result
+        };
+        assert!(export("exact.risunest", size, false).unwrap().warning_codes.is_empty());
+        let rejected = export("oversized.risunest", size - 1, false).unwrap_err();
+        assert_eq!(rejected.code, "payload-too-large");
+        assert_eq!(rejected.item_kind.as_deref(), Some("owner-manifest"));
+        assert!(!directory.path().join("oversized.risunest").exists());
+        let target = library(&directory.path().join("target"));
+        let target_revision = target.revision().unwrap();
+        let job = super::super::JobRegistry::default().create_with_context(super::super::JobKind::RestorePortableBackup, Some(target_revision), vec![]).unwrap();
+        let file = File::open(directory.path().join("exact.risunest")).unwrap();
+        let input = OpenedJobSource { total_bytes: file.metadata().unwrap().len(), file, custody: None };
+        let original = portable_backup::OWNER_MANIFEST_TEST_LIMIT.replace(size - 1);
+        let refused_restore = restore_portable(input, true, target_revision, &jobs, target, &job, None).unwrap_err();
+        portable_backup::OWNER_MANIFEST_TEST_LIMIT.set(original);
+        assert_eq!(refused_restore.code, "payload-too-large");
+        assert_eq!(refused_restore.item_kind.as_deref(), Some("owner-manifest"));
+        assert_eq!(PersistentStore::open(&directory.path().join("target")).unwrap().revision().unwrap(), target_revision);
+        let preserved = export("preserved.risunest", size - 1, true).unwrap();
+        assert_eq!(preserved.warning_codes, ["source-preserved-repair-required"]);
+        let file = File::open(directory.path().join("preserved.risunest")).unwrap();
+        let archive = VerifiedArchive::open_for_restore(file, &jobs, &NeverCancelled).unwrap();
+        assert!(archive.manifest.repair_required);
+        let (mut input, length) = archive.open_object(&hash).unwrap();
+        let mut content = Vec::new();
+        std::io::Read::read_to_end(&mut input, &mut content).unwrap();
+        assert_eq!(length, size);
+        assert_eq!(risunest_sync_wire::hash(&content), hash);
+    }
+
+    #[test]
     fn cancelled_device_capture_returns_the_canonical_worker_cancellation() {
         let directory = tempfile::tempdir().unwrap();
         let source = directory.path().join("source");
@@ -1105,14 +1166,21 @@ mod tests {
     }
 
     fn test_archive(root: &Path, with_asset: bool) -> (std::path::PathBuf, u64, Option<String>) {
+        let (path, bytes, hashes) = test_archive_with_assets(root, usize::from(with_asset));
+        (path, bytes, hashes.into_iter().next())
+    }
+
+    fn test_archive_with_assets(root: &Path, count: usize) -> (std::path::PathBuf, u64, Vec<String>) {
         let source = root.join("source");
         let jobs = root.join("export-job");
         fs::create_dir(&jobs).unwrap();
         let mut store = library(&source);
-        let hash = with_asset.then(|| {
-            let payload = b"synthetic incoming object";
-            crate::server_sync::lww_tests::put_asset(&mut store, "assets/synthetic-0.bin", payload).object_hash.unwrap()
-        });
+        let mut hashes = Vec::new();
+        for index in 0..count {
+            let payload = if index == 0 { "synthetic incoming object".to_owned() } else { format!("synthetic incoming object {index}") };
+            let alias = format!("assets/synthetic-{index}.bin");
+            hashes.push(crate::server_sync::lww_tests::put_asset(&mut store, &alias, payload.as_bytes()).object_hash.unwrap());
+        }
         let revision = store.revision().unwrap();
         let job = super::super::JobRegistry::default()
             .create_internal(
@@ -1127,31 +1195,34 @@ mod tests {
         (
             result.handoff_path.unwrap().into(),
             result.source_bytes,
-            hash,
+            hashes,
         )
     }
 
     #[test]
-    fn portable_progress_reports_real_bytes_without_resetting_between_passes() {
+    fn portable_export_progress_counts_each_stage_in_its_own_unit() {
         let job = super::super::JobRegistry::default().create(super::super::JobKind::ExportPortableBackup).unwrap();
         job.start(JobPhase::WritingExport).unwrap();
         let probe = Probe::for_export(&job);
+        probe.backup_items_examined(2);
         portable_backup::copy_hash(&mut &b"fixture"[..], &mut std::io::sink(), 7, &probe).unwrap();
         assert_eq!(job.status().progress.completed_items, 1);
         assert_eq!(job.status().progress.total_bytes, None);
-        assert_eq!(job.status().detail.unwrap().stage_completed, 0);
+        let inventory = job.status().detail.unwrap();
+        assert_eq!((inventory.stage_unit, inventory.stage_completed), (super::super::StageUnit::Items, 2));
         probe.backup_download_observer().unwrap()(5);
         portable_backup::copy_hash(&mut &b"fixture"[..], &mut std::io::sink(), 7, &probe).unwrap();
         let downloaded = job.status().detail.unwrap();
         assert_eq!(downloaded.stage, super::super::JobStage::DownloadingExport);
         assert_eq!(downloaded.stage_completed, 5);
         assert_eq!(downloaded.stage_total, None);
-        probe.track_bytes(21).unwrap();
         for (stage, expected) in [(super::super::JobStage::WritingExport, 7), (super::super::JobStage::VerifyingExport, 14), (super::super::JobStage::PublishingDestination, 21)] {
-            probe.export_stage(stage, None).unwrap();
+            let stage_total = (stage == super::super::JobStage::PublishingDestination).then_some(7);
+            probe.export_stage(stage, stage_total).unwrap();
             portable_backup::copy_hash(&mut &b"fixture"[..], &mut std::io::sink(), 7, &probe).unwrap();
             assert_eq!(job.status().progress.completed_bytes, expected);
-            assert_eq!(job.status().progress.total_bytes, Some(21));
+            assert_eq!(job.status().progress.total_bytes, None);
+            assert_eq!(job.status().detail.unwrap().stage_total, stage_total);
             assert_eq!(job.status().detail.unwrap().stage_completed, 7);
             probe.result().unwrap();
         }
@@ -1159,11 +1230,14 @@ mod tests {
 
     fn portable_body_retry_case(retire: bool, source_changed: bool) {
         use super::super::{JobKind, JobState, NativeFileJobState, PortableBodyRetryRequest, WorkerPermit};
-        use std::sync::{Arc, atomic::{AtomicBool, Ordering}, mpsc};
+        use crate::asset_repository::body_io;
+        use std::sync::{Arc, atomic::{AtomicUsize, Ordering}, mpsc};
         use std::time::{Duration, Instant};
         let directory = tempfile::tempdir().unwrap();
-        let (path, bytes, hash) = test_archive(directory.path(), true);
-        let hash = hash.unwrap();
+        // Cancel in a later physical batch so the retry has both durable and missing bodies.
+        let count = if retire { 1 } else { crate::asset_repository::parallel_stage::RESTORE_BATCH + 1 };
+        let (path, bytes, hashes) = test_archive_with_assets(directory.path(), count);
+        let hash = hashes.iter().max().unwrap().clone();
         let target = directory.path().join("target");
         drop(library(&target));
         let retained_hash = PayloadCas::new(&target).unwrap().prepare_bytes(b"synthetic existing retained").unwrap().content_hash;
@@ -1171,12 +1245,13 @@ mod tests {
         let coordinator = Arc::new(DeviceBackupState::initialize(target.join("device-backup")));
         portable_backup::source_io::reset_source_io();
         let (job, _admission) = state.create_portable_restore_fixture(1).unwrap();
-        let cancelled = Arc::new(AtomicBool::new(false));
+        let cancelled = Arc::new(AtomicUsize::new(0));
         let cancel_job = Arc::downgrade(&job);
         let cancel_once = cancelled.clone();
         let cancel_hash = hash.clone();
         portable_backup::source_io::on_object_read(move |actual| {
-            if actual == cancel_hash && !cancel_once.swap(true, Ordering::AcqRel) {
+            if actual == cancel_hash && cancel_once.fetch_update(Ordering::AcqRel, Ordering::Acquire,
+                |count| (count < if retire { 1 } else { 2 }).then_some(count + 1)).is_ok() {
                 assert_eq!(cancel_job.upgrade().unwrap().request_cancel().unwrap(), super::super::CancelOutcome::Requested);
             }
         });
@@ -1188,7 +1263,9 @@ mod tests {
         let worker_target = target.clone();
         let permit = WorkerPermit::acquire(state.active_workers.clone(), state.max_concurrent_jobs).unwrap();
         let (done, completion) = mpsc::channel();
-        let worker = std::thread::spawn(move || {
+        body_io::reset_body_io();
+        let body_scope = body_io::capture_body_io_scope();
+        let worker = std::thread::spawn(move || body_io::with_body_io_scope(body_scope, || {
             let _permit = permit;
             let persistent = crate::persistent_store::commands::PersistentStoreState::default();
             let context = NativePortableRestoreContext {persistent: &persistent, coordinator: &worker_coordinator};
@@ -1196,7 +1273,7 @@ mod tests {
             let receipt = result.as_ref().map(|result| result.revision).map_err(|error| error.code.clone());
             super::super::finish_worker_outcome(&worker_job, JobKind::RestorePortableBackup, result, vec![], None);
             done.send(receipt).unwrap();
-        });
+        }));
         struct Retire(Arc<NativeFileJobState>);
         impl Drop for Retire {fn drop(&mut self) {let _ = self.0.begin_cleanup();}}
         let _retire_on_failure = Retire(state.clone());
@@ -1222,7 +1299,7 @@ mod tests {
         coordinator.cleanup(&session).unwrap();
         let failed = wait(&|status| status.portable_body_retry.as_ref().is_some_and(|receipt| receipt.available));
         assert_eq!(failed.state, JobState::Cancelled);
-        assert!(cancelled.load(Ordering::Acquire));
+        assert_eq!(cancelled.load(Ordering::Acquire), 1);
         assert!(!state.cleanup_drained());
         assert!(state.forget(&job.id()).is_err());
         let body = failed.portable_body_retry.unwrap();
@@ -1255,6 +1332,27 @@ mod tests {
             let restarted = NativeFileJobState::initialize(target.join("native-file-jobs"));
             assert_eq!(restarted.retry_portable_restore_bodies(&request).unwrap_err().code, "portable-body-source-required");
         } else {
+            let cas = PayloadCas::new(&target).unwrap();
+            let settled: Vec<_> = hashes.iter().filter(|hash| cas.stat_object(hash).unwrap().is_some()).collect();
+            assert!(!settled.is_empty());
+            assert!(cas.stat_object(&hash).unwrap().is_none());
+            let before = portable_backup::source_io::snapshot_source_io();
+            let local_before = body_io::snapshot_body_io();
+            state.retry_portable_restore_bodies(&request).unwrap();
+            wait(&|status| cancelled.load(Ordering::Acquire) == 2 && status.portable_body_retry.as_ref().is_some_and(|receipt| receipt.available));
+            let local_retry = body_io::snapshot_body_io();
+            let local_reads = |sample: &body_io::BodyIo, hash: &str| {
+                sample.objects.get(hash).map_or(0, |object| object.work.read_bytes + object.owned_work.read_bytes)
+            };
+            for hash in &settled {
+                assert_eq!(local_reads(&local_before, hash), local_reads(&local_retry, hash));
+            }
+            // Replacing a settled file must invalidate its receipt even when its bytes and size match.
+            let changed = settled[0];
+            let canonical = cas.object_path(changed).unwrap().unwrap();
+            let previous = directory.path().join("prior-synthetic-image");
+            fs::rename(&canonical, &previous).unwrap();
+            let replaced_size = fs::copy(previous, canonical).unwrap();
             state.retry_portable_restore_bodies(&request).unwrap();
             let completed = completion.recv_timeout(Duration::from_secs(30)).unwrap();
             assert!(completed.is_ok(), "body retry failed: {:?}", job.status());
@@ -1263,7 +1361,17 @@ mod tests {
             let status = job.status();
             assert_eq!(status.state, JobState::Succeeded);
             assert!(!status.portable_body_retry.unwrap().pending);
-            assert!(PayloadCas::new(&target).unwrap().stat_object(&hash).unwrap().is_some());
+            let after = portable_backup::source_io::snapshot_source_io();
+            let local_after = body_io::take_body_io();
+            for hash in settled {
+                assert_eq!(before.objects[hash].bytes, after.objects[hash].bytes);
+                let verified_bytes = if hash == changed { replaced_size } else { 0 };
+                assert_eq!(local_reads(&local_after, hash) - local_reads(&local_retry, hash), verified_bytes);
+            }
+            for hash in &hashes {
+                let body = cas.read_object(hash).unwrap().unwrap();
+                assert_eq!(&risunest_sync_wire::hash(&body), hash);
+            }
             assert!(state.cleanup_drained());
         }
         let store = PersistentStore::open(&target).unwrap();
@@ -1382,6 +1490,8 @@ mod tests {
         restore.worker.join().unwrap();
         let status = restore.job.status();
         assert_eq!(status.state, super::super::JobState::Succeeded);
+        let incoming = b"synthetic incoming object".len() as u64;
+        assert_eq!((status.progress.completed_bytes, status.progress.total_bytes), (incoming, Some(incoming)));
         assert!(status.restore_adoption_confirmed);
         assert_restored_body_settled(&restore.target, &restore.job.id(), &restore.hash, restore.revision);
         assert!(restore.state.cleanup_drained());
@@ -1476,6 +1586,14 @@ mod tests {
     #[test]
     fn portable_disk_full_keeps_its_classification_through_wrappers() {
         let disk_full = || std::io::Error::from(std::io::ErrorKind::StorageFull);
+        let directory = tempfile::tempdir().unwrap();
+        let cas = PayloadCas::new(directory.path()).unwrap();
+        let bytes = vec![0; 256 * 1024];
+        let rejected = crate::asset_repository::parallel_stage::stage_restore_batch(
+            &cas, &[("invalid hash", bytes.len() as u64)], 1,
+            |_, sink| sink.write_all(&bytes).map_err(portable_backup::Error::Io).map_err(restore_stage_io)).err().unwrap();
+        assert_eq!(rejected.kind(), std::io::ErrorKind::InvalidInput);
+        assert_eq!(error(restore_stage_io(portable_backup::Error::Io(disk_full()))).code, "local-storage-full");
         assert_eq!(error(disk_full()).code, "local-storage-full");
         assert_eq!(error(portable_backup::Error::Io(disk_full())).code, "local-storage-full");
         assert_eq!(error(Box::new(portable_backup::Error::Io(disk_full()))).code, "local-storage-full");
@@ -1538,6 +1656,64 @@ mod tests {
     }
 
     #[test]
+    fn portable_export_reads_ordinary_payloads_twice_and_returns_the_delivered_digest() {
+        use sha2::{Digest, Sha256};
+        for (count, handoff) in [(4, false), (8, true)] {
+            portable_backup::source_io::reset_source_io();
+            let root = tempfile::tempdir().unwrap();
+            let mut store = library(&root.path().join("source"));
+            let mut objects = Vec::new();
+            for i in 0..count {
+                let bytes = vec![i; 257];
+                let alias = crate::server_sync::lww_tests::put_asset(&mut store, &format!("assets/image-{i}.png"), &bytes);
+                objects.push((alias.object_hash.unwrap(), bytes.len() as u64));
+            }
+            let revision = store.revision().unwrap();
+            let job = super::super::JobRegistry::default().create_internal(
+                super::super::JobKind::ExportPortableBackup, Some(revision), vec![], false,
+            ).unwrap();
+            let owned = root.path().join("job");
+            fs::create_dir(&owned).unwrap();
+            let destination = root.path().join("library.risunest");
+            let result = export_portable((!handoff).then_some(destination.as_path()), revision, &owned,
+                &root.path().join("handoffs"), store, &job, None, "synthetic").unwrap();
+            let path = result.handoff_path.map(std::path::PathBuf::from).unwrap_or(destination);
+            let bytes = fs::read(path).unwrap();
+            assert_eq!(result.source_sha256, hex::encode(Sha256::digest(&bytes)));
+            assert_eq!(result.source_bytes, bytes.len() as u64);
+            let _observed = portable_backup::source_io::attach(&job.source_io_scope);
+            let io = portable_backup::source_io::snapshot_source_io();
+            for (hash, len) in objects {
+                assert_eq!(io.inventory_bytes.get(&hash).copied().unwrap_or(0), 0);
+                assert_eq!(io.packed_bytes.get(&hash), Some(&len));
+                assert_eq!(io.objects[&hash].bytes, len);
+            }
+        }
+    }
+
+    #[test]
+    fn portable_export_requests_preservation_for_a_mismatch_discovered_while_packing() {
+        let directory = tempfile::tempdir().unwrap();
+        let source = directory.path().join("source");
+        let mut store = library(&source);
+        let hash = crate::server_sync::lww_tests::put_asset(&mut store, "assets/image.png", b"original").object_hash.unwrap();
+        let path = PayloadCas::new(&source).unwrap().object_path(&hash).unwrap().unwrap();
+        fs::write(path, b"modified").unwrap();
+        let revision = store.revision().unwrap();
+        let job = super::super::JobRegistry::default().create_internal(
+            super::super::JobKind::ExportPortableBackup, Some(revision), vec![], false,
+        ).unwrap();
+        let owned = directory.path().join("job");
+        fs::create_dir(&owned).unwrap();
+        let destination = directory.path().join("backup.risunest");
+        fs::write(&destination, b"previous").unwrap();
+        let failure = export_portable(Some(&destination), revision, &owned, &directory.path().join("handoffs"),
+            store, &job, None, "synthetic").unwrap_err();
+        assert_eq!(failure.code, "source-preservation-confirmation-required");
+        assert_eq!(fs::read(destination).unwrap(), b"previous");
+    }
+
+    #[test]
     fn device_only_portable_export_is_refused_before_writing_a_partial_backup() {
         let directory = tempfile::tempdir().unwrap();
         let store = library(&directory.path().join("source"));
@@ -1552,10 +1728,75 @@ mod tests {
     }
 
     #[test]
-    fn capacity_preflight_requires_copy_plus_margin_without_overflow() {
-        assert!(check_capacity(1024 * 1024 + 7, 7).is_ok());
-        assert_eq!(check_capacity(1024 * 1024 + 6, 7).unwrap_err().code, "insufficient-storage");
-        assert_eq!(check_capacity(u64::MAX, u64::MAX).unwrap_err().code, "insufficient-storage");
+    fn export_capacity_rejects_known_payload_size_before_replacing_an_existing_backup() {
+        let directory = tempfile::tempdir().unwrap();
+        let source = directory.path().join("source");
+        let mut store = library(&source);
+        crate::server_sync::lww_tests::put_asset(&mut store, "assets/image.png", b"synthetic payload");
+        let jobs = directory.path().join("job");
+        fs::create_dir(&jobs).unwrap();
+        let destination = directory.path().join("backup.risunest");
+        fs::write(&destination, b"prior backup").unwrap();
+        let revision = store.revision().unwrap();
+        let job = super::super::JobRegistry::default().create_internal(
+            super::super::JobKind::ExportPortableBackup, Some(revision), vec![], false,
+        ).unwrap();
+        let failure = super::super::portable_capacity::with_available(1, || {
+            export_portable(Some(&destination), revision, &jobs, &directory.path().join("handoffs"), store, &job, None, "synthetic")
+        }).unwrap_err();
+        assert_eq!(failure.code, "insufficient-storage");
+        assert_eq!(fs::read(destination).unwrap(), b"prior backup");
+        assert!(!jobs.join("archive.risunest.part").exists());
+    }
+
+    #[test]
+    fn failure_preparing_portable_device_scratch_discards_the_staged_library() {
+        let directory = tempfile::tempdir().unwrap();
+        let (archive, bytes, _) = test_archive(directory.path(), false);
+        let target = directory.path().join("target");
+        let store = library(&target);
+        let revision = store.revision().unwrap();
+        let observer = store.open_native_job_store().unwrap();
+        let root = store.read_root(None).unwrap().value;
+        let scratch = target.join("external-storage").join("scratch");
+        fs::create_dir_all(scratch.parent().unwrap()).unwrap();
+        if scratch.exists() { fs::rename(&scratch, scratch.with_file_name("saved-scratch")).unwrap(); }
+        fs::write(&scratch, b"synthetic unavailable scratch").unwrap();
+        let jobs = directory.path().join("restore-job");
+        fs::create_dir(&jobs).unwrap();
+        let job = super::super::JobRegistry::default().create_internal(
+            super::super::JobKind::RestorePortableBackup, Some(revision), vec![], false,
+        ).unwrap();
+        let failure = restore_portable(OpenedJobSource { file: File::open(archive).unwrap(), custody: None, total_bytes: bytes },
+            true, revision, &jobs, store, &job, None).unwrap_err();
+        assert_eq!(failure.code, "portable-backup-failed");
+        assert_eq!(observer.revision().unwrap(), revision);
+        assert_eq!(observer.read_root(None).unwrap().value, root);
+        let remaining: i64 = observer.library_rows().query_row(
+            "SELECT count(*) FROM generations WHERE state='staging'", [], |row| row.get(0)).unwrap();
+        assert_eq!(remaining, 0);
+        assert_eq!(observer.replacement_source_row_total().unwrap(), 0);
+    }
+
+    #[test]
+    fn portable_restore_with_insufficient_space_keeps_the_previous_generation() {
+        let directory = tempfile::tempdir().unwrap();
+        let (archive, bytes, hash) = test_archive(directory.path(), true);
+        let target = directory.path().join("target");
+        let store = library(&target);
+        let revision = store.revision().unwrap();
+        let jobs = directory.path().join("restore-job");
+        fs::create_dir(&jobs).unwrap();
+        let job = super::super::JobRegistry::default().create_internal(
+            super::super::JobKind::RestorePortableBackup, Some(revision), vec![], false,
+        ).unwrap();
+        let failure = super::super::portable_capacity::with_available(1, || {
+            restore_portable(OpenedJobSource { file: File::open(archive).unwrap(), custody: None, total_bytes: bytes },
+                true, revision, &jobs, store, &job, None)
+        }).unwrap_err();
+        assert_eq!(failure.code, "insufficient-storage");
+        assert_eq!(PersistentStore::open(&target).unwrap().revision().unwrap(), revision);
+        assert!(PayloadCas::new(&target).unwrap().stat_object(&hash.unwrap()).unwrap().is_none());
     }
 
     #[test]
@@ -1625,12 +1866,22 @@ mod tests {
 
     #[test]
     fn restore_checks_present_bodies_in_metadata_batches_instead_of_per_object() {
+        check_warm_restore(true);
+        check_warm_restore(false);
+    }
+
+    fn check_warm_restore(registered: bool) {
         let directory = tempfile::tempdir().unwrap();
         let (path, bytes, hash) = test_archive(directory.path(), true);
         let hash = hash.unwrap();
         let target = directory.path().join("target");
-        let store = library(&target);
-        PayloadCas::new(&target).unwrap().prepare_bytes(b"synthetic incoming object").unwrap();
+        let mut store = library(&target);
+        let object = PayloadCas::new(&target).unwrap().prepare_bytes(b"synthetic incoming object").unwrap();
+        if registered {
+            store.asset_object_catalog().register(&[crate::persistent_store::asset_object_catalog::AssetObjectRegistration {
+                object_hash: hash.clone(), byte_size: object.byte_size }], 0).unwrap();
+        }
+        portable_backup::source_io::reset_source_io();
         let jobs = directory.path().join("restore-job");
         fs::create_dir(&jobs).unwrap();
         let job = super::super::JobRegistry::default()
@@ -1644,9 +1895,17 @@ mod tests {
         .unwrap();
         let io = crate::asset_repository::body_io::take_body_io();
         assert_eq!(result.revision, 2);
-        assert_eq!(io.stat_requests, 0);
-        assert_eq!(io.presence_queries, 0);
+        if registered {
+            assert_eq!((io.stat_requests, io.presence_queries), (0, 0));
+        } else {
+            let work = &io.objects[&hash].work;
+            assert_eq!(work.body_sha["cas_existing_verify"].bytes, object.byte_size);
+            assert_eq!(work.staging_written_bytes, 0);
+        }
         assert!(io.batch_stat_requests >= 1);
+        assert!(!portable_backup::source_io::take_source_io().objects.contains_key(&hash));
+        assert_eq!(PersistentStore::open(&target).unwrap().asset_object_byte_size(&hash).unwrap(), Some(object.byte_size));
+        assert_eq!((job.status().progress.completed_bytes, job.status().progress.total_bytes), (0, Some(0)));
         assert_eq!(PayloadCas::new(&target).unwrap().stat_object(&hash).unwrap(), Some(b"synthetic incoming object".len() as u64));
     }
 
@@ -1904,7 +2163,9 @@ mod tests {
         let handoffs = directory.path().join("handoffs");
         fs::create_dir_all(&jobs).unwrap();
         fs::create_dir_all(&restore_jobs).unwrap();
-        let store = library(&source);
+        let mut store = library(&source);
+        let image = b"synthetic ordinary live image";
+        crate::server_sync::lww_tests::put_asset(&mut store, "assets/live-image.bin", image);
         let revision = store.revision().unwrap();
         let payload = b"synthetic unclassified original";
         let hash = hex::encode(Sha256::digest(payload));
@@ -1963,7 +2224,10 @@ mod tests {
         assert_eq!(exported.source_fingerprint_kind,crate::native_file_jobs::SourceFingerprintKind::WholeFileSha256);
         assert_eq!(result.source_fingerprint_kind,crate::native_file_jobs::SourceFingerprintKind::PortableCatalogSha256);
         assert_eq!(result.source_sha256, expected_catalog);
-        let report = restore.status().preservation_report.unwrap();
+        let status = restore.status();
+        let expected_written = image.len() as u64 + if present { 0 } else { payload.len() as u64 };
+        assert_eq!((status.progress.completed_bytes, status.progress.total_bytes), (expected_written, Some(expected_written)));
+        let report = status.preservation_report.unwrap();
         assert_eq!(report.files, "1");
         assert_eq!(report.bytes, if present {"0".into()} else {payload.len().to_string()});
         assert!(report.deletable);
@@ -1974,8 +2238,7 @@ mod tests {
             assert!(!portable_backup::source_io::take_source_io().objects.contains_key(&hash));
             if let Some(object) = crate::asset_repository::body_io::take_body_io().objects.get(&hash) {
                 for work in [&object.work, &object.owned_work] {
-                    assert_eq!((work.opens, work.read_bytes, work.staging_write_attempts, work.publication_attempts), (0, 0, 0, 0));
-                    assert!(work.body_sha.is_empty());
+                    assert_eq!((work.staging_write_attempts, work.publication_attempts), (0, 0));
                 }
             }
         } else {

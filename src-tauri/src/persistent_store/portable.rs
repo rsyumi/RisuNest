@@ -264,18 +264,19 @@ impl PersistentStore {
         let (_, target) = self.read_view(Some(lease))?;
         Ok(target.generation.clone())
     }
-    pub(crate) fn portable_export_lower_bound(&self) -> StoreResult<u64> {
-        let objects: i64 = self.connection.query_row("SELECT coalesce(sum(byte_size),0) FROM asset_objects", [], |row| row.get(0))?;
-        let database = super::snapshot::active_database_bytes(&self.connection)?;
-        u64::try_from(objects).ok().and_then(|objects| database.checked_add(objects))
-            .ok_or_else(|| invalid("portable export size overflow"))
-    }
-
     pub(crate) fn capture_portable_units(&self, lease: &str, destination: &Connection, probe: &dyn CancellationProbe) -> StoreResult<super::external_capture::BackupDependencyInventory> {
         use super::external_capture::BackupBodyRole;
-        let units = self.lww_backup_unit_values(lease)?;
+        let units = {
+            let mut insert = destination.prepare("INSERT INTO backup_units VALUES(?1,?2)")?;
+            crate::external_storage::capture::OriginalBackupUnits::capture(&self.repository_root, |emit| {
+                self.lww_visit_backup_units(lease, probe, &mut |key, value| {
+                    insert.execute(rusqlite::params![key.as_str(), serde_json::to_string(&value)?])?;
+                    emit(key, value)
+                })
+            })?
+        };
         destination.execute_batch("CREATE TEMP TABLE backup_payload_spool(hash TEXT PRIMARY KEY,body BLOB NOT NULL)")?;
-        let inventory = self.lww_backup_dependency_inventory(lease, &units, probe, true, &mut |hash,body,role| {
+        let inventory = self.lww_backup_dependency_inventory_streamed(lease, &units, probe, true, &mut |hash,body,role| {
             cancelled(probe)?;
             match role {
                 BackupBodyRole::Control=>{destination.execute("INSERT INTO backup_controls VALUES(?1,?2)",rusqlite::params![hash,body])?;},
@@ -283,10 +284,6 @@ impl PersistentStore {
             }
             Ok(())
         })?;
-        for (key, value) in units {
-            cancelled(probe)?;
-            destination.execute("INSERT INTO backup_units VALUES(?1,?2)",rusqlite::params![String::from(key),serde_json::to_string(&value)?])?;
-        }
         for (hash, size) in &inventory.payloads {
             let size=size.ok_or_else(||invalid("original payload size is unavailable"))?;
             destination.execute("INSERT INTO backup_payloads VALUES(?1,?2,?3)",rusqlite::params![hash,i64::try_from(size).map_err(|_|invalid("original payload size exceeds SQLite limit"))?,inventory.record_payloads.contains(hash)])?;
@@ -432,6 +429,25 @@ impl PersistentStore {
             .collect()
     }
 
+    pub(crate) fn portable_objects_registered(&self, objects: &[(&str, u64)]) -> StoreResult<Vec<bool>> {
+        let hashes = objects.iter().map(|(hash, _)| *hash).collect::<Vec<_>>();
+        let mut select = self.connection.prepare_cached(
+            "SELECT o.byte_size,d.object_hash IS NOT NULL FROM json_each(?1) q
+             LEFT JOIN asset_objects o ON o.object_hash=q.value
+             LEFT JOIN asset_object_deletions d ON d.object_hash=q.value ORDER BY q.key")?;
+        let mut rows = select.query([serde_json::to_string(&hashes)?])?;
+        let mut registered = Vec::with_capacity(objects.len());
+        for (_, expected) in objects {
+            let row = rows.next()?.ok_or_else(|| invalid("incomplete portable registration lookup"))?;
+            let size: Option<i64> = row.get(0)?;
+            if size.is_some_and(|size| u64::try_from(size).ok() != Some(*expected)) {
+                return Err(invalid("registered portable payload size mismatch"));
+            }
+            registered.push(size.is_some() && !row.get::<_, bool>(1)?);
+        }
+        Ok(registered)
+    }
+
     /// Prepare raw rows without activating them. The file restore coordinator must additionally
     /// validate payloads, owner manifests and the F0 reference contract, publish recovery, and
     /// obtain the existing replacement fence before using the normal commit API.
@@ -441,10 +457,10 @@ impl PersistentStore {
         probe: &dyn CancellationProbe,
     ) -> StoreResult<super::StagingResult> {
         super::portable_validation::validate_records(source, probe)?;
-        let expected = digest_raw_tables(source, probe)?;
         let stage = self.replace_begin()?;
         let result = (|| -> StoreResult<()> {
             let transaction = self.connection.transaction()?;
+            let mut expected = Vec::with_capacity(TABLES.len());
             for table in TABLES {
                 cancelled(probe)?;
                 transaction.execute(
@@ -466,16 +482,23 @@ impl PersistentStore {
                 ))?;
                 let mut rows = select.query([])?;
                 let mut message_owner: Option<(String, String)> = None;
+                let mut digest = table_hasher(table);
+                let mut count = 0u64;
                 while let Some(row) = rows.next()? {
                     cancelled(probe)?;
+                    digest.update([0xf0]);
                     insert.raw_bind_parameter(1, &stage.staging_id)?;
                     for index in 0..table.columns.len() {
+                        let value = row.get_ref(index)?;
+                        hash_value(&mut digest, value);
                         insert.raw_bind_parameter(
                             index + 2,
-                            rusqlite::types::ToSqlOutput::Borrowed(row.get_ref(index)?),
+                            rusqlite::types::ToSqlOutput::Borrowed(value),
                         )?;
                     }
                     insert.raw_execute()?;
+                    count = count.checked_add(1).ok_or_else(|| invalid("portable row count overflow"))?;
+                    if count % 128 == 0 { probe.backup_items_examined(128); }
                     if table.name == "messages" {
                         let owner = (row.get::<_, String>(0)?, row.get::<_, String>(1)?);
                         if message_owner.as_ref().is_some_and(|previous| previous != &owner) {
@@ -498,6 +521,9 @@ impl PersistentStore {
                         &transaction, &stage.staging_id, &character, &conversation, &|| cancelled(probe),
                     )?;
                 }
+                if count % 128 != 0 { probe.backup_items_examined(count % 128); }
+                digest.update(count.to_le_bytes());
+                expected.push(RawTableDigest { table: table.name, rows: count, sha256: digest.finalize().into() });
             }
             if digest_tables(&transaction, Some(&stage.staging_id), probe)? != expected {
                 return Err(invalid("portable staging changed raw SQL values"));
@@ -544,6 +570,7 @@ impl PersistentStore {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn digest_raw_tables(
     source: &Connection,
     probe: &dyn CancellationProbe,
@@ -767,6 +794,73 @@ mod tests {
             "{\"marker\":\"before\"}"
         );
         store.release_revision(&lease).unwrap();
+    }
+
+    #[test]
+    #[ignore = "compares pinned-source statement work on small synthetic captures"]
+    fn measure_portable_capture_and_staging_source_work() {
+        use std::sync::{Arc, atomic::{AtomicUsize, Ordering}};
+        fn sample(connection: &Connection) -> Arc<AtomicUsize> {
+            let steps = Arc::new(AtomicUsize::new(0));
+            let observed = steps.clone();
+            connection.progress_handler(16, Some(move || { observed.fetch_add(16, Ordering::Relaxed); false })).unwrap();
+            steps
+        }
+        for count in [64, 128] {
+            let directory = tempfile::tempdir().unwrap();
+            let mut store = PersistentStore::open(directory.path()).unwrap();
+            let stage = store.replace_begin().unwrap().staging_id;
+            store.replace_put_root(&stage, &serde_json::json!({"language":"en"})).unwrap();
+            let presets = (0..count).map(|i| serde_json::json!({"id":format!("p{i}"),"name":format!("preset {i}"),"temperature":0.5}))
+                .collect::<Vec<_>>();
+            store.replace_put_presets(&stage, &presets).unwrap();
+            let message_bytes = count * 1024;
+            store.replace_add_characters(&stage, &[serde_json::json!({
+                "chaId":"synthetic-owner","type":"character","name":"Synthetic",
+                "chats":[{"id":"concentrated-chat","name":"Synthetic","message":[
+                    {"role":"user","chatId":"large-message","data":"m".repeat(message_bytes)}
+                ]}]
+            })]).unwrap();
+            store.replace_commit(&stage, Some(0)).unwrap();
+            let lease = store.lww_acquire_library_backup_capture(store.revision().unwrap()).unwrap().lease;
+            let pinned = &store.revision_leases.get(&lease).unwrap().connection;
+            let old_work = sample(pinned);
+            let original = store.lww_backup_unit_values(&lease).unwrap();
+            // Previous capture asked for the complete source twice, including the dependency consistency check.
+            let expected = store.lww_backup_dependency_inventory(&lease, &original, &Never, true, &mut |_, _, _| Ok(())).unwrap();
+            let old_steps = old_work.load(Ordering::Relaxed);
+
+            let mut catalog = crate::portable_backup::Catalog::create(directory.path(), "synthetic", store.revision().unwrap()).unwrap();
+            let expected_records = store.capture_portable_records(&lease, &mut catalog.db, &Never).unwrap();
+            catalog.begin_inventory().unwrap();
+            let new_work = sample(pinned);
+            let actual = store.capture_portable_units(&lease, &catalog.db, &Never).unwrap();
+            let new_steps = new_work.load(Ordering::Relaxed);
+            pinned.progress_handler(0, None::<fn() -> bool>).unwrap();
+            assert_eq!(actual.controls, expected.controls);
+            assert_eq!(actual.payloads, expected.payloads);
+            let mut statement = catalog.db.prepare("SELECT key,value FROM backup_units ORDER BY key").unwrap();
+            let rows = statement.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))).unwrap()
+                .collect::<rusqlite::Result<Vec<_>>>().unwrap();
+            assert_eq!(rows, original.iter().map(|(key,value)| (key.as_str().to_owned(), serde_json::to_string(value).unwrap())).collect::<Vec<_>>());
+            drop(statement);
+            assert!(new_steps < old_steps);
+            store.release_revision(&lease).unwrap();
+
+            let target_root = tempfile::tempdir().unwrap();
+            let mut target = PersistentStore::open(target_root.path()).unwrap();
+            let before = sample(&catalog.db);
+            assert_eq!(digest_raw_tables(&catalog.db, &Never).unwrap(), expected_records);
+            let eliminated_scan = before.load(Ordering::Relaxed);
+            let during = sample(&catalog.db);
+            let staged = target.stage_portable_records(&catalog.db, &Never).unwrap();
+            let stage_steps = during.load(Ordering::Relaxed);
+            catalog.db.progress_handler(0, None::<fn() -> bool>).unwrap();
+            assert_eq!(digest_tables(&target.connection, Some(&staged.staging_id), &Never).unwrap(), expected_records);
+            assert!(eliminated_scan > 0);
+            eprintln!("{count} presets, {message_bytes} large message bytes, {} units: capture source VM steps {old_steps} -> {new_steps}; staging source VM steps {} -> {stage_steps}",
+                original.len(), stage_steps + eliminated_scan);
+        }
     }
 
     #[test]

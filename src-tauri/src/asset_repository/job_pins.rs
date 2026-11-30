@@ -404,7 +404,101 @@ impl DurableCasJob {
     pub(crate) fn publish_import_batch(
         &mut self,
         cas: &PayloadCas,
+        staged: Vec<super::StagedPayload>,
+        cancelled: &dyn Fn() -> bool,
+    ) -> io::Result<Vec<PreparedPayload>> {
+        self.publish_pinned_batch(cas, staged, &|_| CasObjectRole::DirectObject, None, cancelled)
+    }
+
+    pub(crate) fn publish_restore_batch(
+        &mut self,
+        cas: &PayloadCas,
+        staged: Vec<(super::StagedPayload, CasObjectRole)>,
+        cancelled: &dyn Fn() -> bool,
+    ) -> io::Result<Vec<(PreparedPayload, super::ExactFileIdentity)>> {
+        if self.state.kind != CasJobKind::LocalBackupRestore {
+            return invalid_data("CAS job is not a backup restore");
+        }
+        let mut owners = std::collections::BTreeSet::new();
+        let staged = staged.into_iter().map(|(payload, role)| {
+            if role == CasObjectRole::OwnerManifest {
+                owners.insert(payload.content_hash.clone());
+            }
+            payload
+        }).collect();
+        let mut identities = Vec::new();
+        let published = self.publish_pinned_batch(cas, staged, &|hash| {
+            if owners.contains(hash) { CasObjectRole::OwnerManifest } else { CasObjectRole::DirectObject }
+        }, Some(&mut identities), cancelled)?;
+        Ok(published.into_iter().zip(identities).collect())
+    }
+
+    /// Recover a short journal append, or a completed frame whose flush failed, before retrying.
+    pub(crate) fn resume_restore(&mut self) -> io::Result<()> {
+        if self.kind() != CasJobKind::LocalBackupRestore { return invalid_data("not a restore job"); }
+        let recovered = Self::open(&self.repository_root, &self.state.job_id)?;
+        if recovered.kind() != self.kind() || recovered.owner() != self.owner() ||
+            recovered.state.created_at_ms != self.state.created_at_ms || recovered.state.released {
+            return invalid_data("restore pin journal ownership changed");
+        }
+        OpenOptions::new().append(true).open(&recovered.journal_path)?.sync_data()?;
+        *self = recovered;
+        Ok(())
+    }
+
+    /// A failed batch may have linked a prefix before flushing its directories. Verify those
+    /// files and finish their durability boundary before a retry's presence scan can skip them.
+    pub(crate) fn reconcile_restore_batch(
+        &mut self,
+        cas: &PayloadCas,
+        attempted: &[(String, u64, CasObjectRole)],
+        cancelled: &dyn Fn() -> bool,
+    ) -> io::Result<Vec<Option<super::ExactFileIdentity>>> {
+        if attempted.is_empty() { return Ok(Vec::new()); }
+        self.ensure_preparable()?;
+        self.ensure_cas(cas)?;
+        if self.kind() != CasJobKind::LocalBackupRestore { return invalid_data("not a restore job"); }
+        loop {
+            let verified = attempted.iter().map(|(hash, size, _)| {
+                cas.verify_import_destination(hash, *size, cancelled)
+            }).collect::<io::Result<Vec<_>>>()?;
+            let _guard = super::coordinator::lock_repository_mutation()?;
+            let mut directories = std::collections::BTreeSet::new();
+            let mut pins = Vec::new();
+            let mut present = Vec::with_capacity(attempted.len());
+            let mut changed = false;
+            for (pin, verified) in attempted.iter().zip(verified) {
+                if cancelled() { return Err(io::Error::other("restore cancelled")); }
+                match (cas.object_path(&pin.0)?, verified) {
+                    (None, None) => present.push(None),
+                    (Some(path), Some(verified)) if cas.existing_verification_matches(&path, &verified)? => {
+                        present.push(Some(verified.identity));
+                        directories.insert(path.parent().expect("CAS shard").to_owned());
+                        pins.push(pin.clone());
+                    }
+                    _ => { changed = true; break; }
+                }
+            }
+            if changed { continue; }
+            if !pins.is_empty() {
+                for directory in directories { sync_directory(&directory)?; }
+                let assets = self.repository_root.join("assets");
+                sync_directory(&assets.join("objects"))?;
+                sync_directory(&assets)?;
+                sync_directory(&self.repository_root)?;
+                self.pin_existing_batch(cas, &pins)?;
+                OpenOptions::new().append(true).open(&self.journal_path)?.sync_data()?;
+            }
+            return Ok(present);
+        }
+    }
+
+    fn publish_pinned_batch(
+        &mut self,
+        cas: &PayloadCas,
         mut staged: Vec<super::StagedPayload>,
+        role: &dyn Fn(&str) -> CasObjectRole,
+        identities: Option<&mut Vec<super::ExactFileIdentity>>,
         cancelled: &dyn Fn() -> bool,
     ) -> io::Result<Vec<PreparedPayload>> {
         self.ensure_preparable()?;
@@ -421,10 +515,10 @@ impl DurableCasJob {
         // Record the whole batch before publication, including a possible partial failure.
         for (payload, existing_size) in staged.iter().zip(existing) {
             self.record_pin_in(&mut journal, &payload.content_hash, payload.byte_size,
-                CasObjectRole::DirectObject, existing_size.is_none())?;
+                role(&payload.content_hash), existing_size.is_none())?;
         }
         journal.sync_data()?;
-        cas.publish_verified_import_batch(staged)
+        cas.publish_verified_batch_with_identities(staged, identities)
     }
 
     pub(crate) fn publish_unmapped_content_batch(
@@ -710,6 +804,11 @@ impl DurableCasJob {
 
     pub(crate) fn pin_count(&self) -> usize {
         self.state.pins.len()
+    }
+
+    pub(crate) fn has_restore_pin(&self, hash: &str, size: u64, role: CasObjectRole) -> bool {
+        !self.state.released && self.state.kind == CasJobKind::LocalBackupRestore &&
+            self.state.pins.get(hash).is_some_and(|pin| pin.byte_size == size && pin.role == role)
     }
 
     pub(crate) fn has_exact_pins(&self, pins: &[(String, u64, CasObjectRole)]) -> bool {
@@ -1709,6 +1808,52 @@ mod tests {
         assert!(journal_directory
             .join(format!("job-limit-{MAX_DURABLE_CAS_JOB_JOURNALS}.journal"))
             .is_file());
+    }
+
+    #[test]
+    fn interrupted_restore_batch_rechecks_a_published_prefix_before_reuse() {
+        let root = tempfile::tempdir().unwrap();
+        let cas = PayloadCas::new(root.path()).unwrap();
+        let data = b"published restore prefix";
+        let object = cas.prepare_bytes(data).unwrap();
+        let path = cas.object_path(&object.content_hash).unwrap().unwrap();
+        let absent = risunest_sync_wire::hash(b"restore suffix");
+        let attempted = vec![
+            (object.content_hash.clone(), object.byte_size, CasObjectRole::DirectObject),
+            (absent, 14, CasObjectRole::DirectObject),
+        ];
+        let mut job = DurableCasJob::begin(root.path(), "retry-partial", CasJobKind::LocalBackupRestore, CasJobOwner::for_test(), 1).unwrap();
+        OpenOptions::new().append(true).open(job.journal_path()).unwrap().write_all(&[3, 0]).unwrap();
+        job.resume_restore().unwrap();
+        std::fs::write(&path, vec![0; data.len()]).unwrap();
+        assert!(job.reconcile_restore_batch(&cas, &attempted, &|| false).is_err());
+        std::fs::write(path, data).unwrap();
+        job.reconcile_restore_batch(&cas, &attempted, &|| false).unwrap();
+        assert!(DurableCasJob::open(root.path(), "retry-partial").unwrap().has_exact_pins(&attempted[..1]));
+    }
+
+    #[test]
+    fn restored_manifest_also_referenced_directly_protects_its_children_after_reopening() {
+        let root = tempfile::tempdir().unwrap();
+        let mut store = PersistentStore::open(root.path()).unwrap();
+        let cas = PayloadCas::new(root.path()).unwrap();
+        let child = cas.prepare_bytes(b"child reachable only through a restored manifest").unwrap();
+        let bytes = encode_owner_manifest(&[OwnerManifestEntry {
+            tuple: ["Child".to_owned(), "assets/child.bin".to_owned(), "bin".to_owned()],
+            payload_hash: Some(hex::decode(&child.content_hash).unwrap().try_into().unwrap()),
+        }]).unwrap();
+        let hash = risunest_sync_wire::hash(&bytes);
+        let inputs = [(hash.as_str(), bytes.len() as u64); 2];
+        let staged = super::super::parallel_stage::stage_restore_batch(&cas, &inputs, 2, |_, writer| writer.write_all(&bytes)).unwrap();
+        let mut job = DurableCasJob::begin(root.path(), "restore-role", CasJobKind::LocalBackupRestore, CasJobOwner::for_test(), 1).unwrap();
+        let roles = [CasObjectRole::DirectObject, CasObjectRole::OwnerManifest];
+        job.publish_restore_batch(&cas, staged.into_iter().zip(roles).collect(), &|| false).unwrap();
+        drop(job);
+        let mut job = DurableCasJob::open(root.path(), "restore-role").unwrap();
+        job.seal(&mut store, 2).unwrap();
+        assert!(collect_durable_cas_job_roots(root.path()).manifest_hashes.contains(&hash));
+        let page = store.asset_gc_dry_run(16, None, 100, 10).unwrap();
+        assert!(page.report.marked_hashes.contains(&child.content_hash));
     }
 
     #[test]

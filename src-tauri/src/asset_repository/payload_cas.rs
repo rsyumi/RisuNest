@@ -1,4 +1,6 @@
-use crate::trust_boundary::{is_link_like, is_lower_hex_256, sync_directory};
+use crate::trust_boundary::{is_link_like, is_lower_hex_256};
+#[cfg(not(test))]
+use crate::trust_boundary::sync_directory;
 use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
@@ -13,6 +15,12 @@ use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
 
 const COPY_BUFFER_BYTES: usize = 64 * 1024;
+
+#[cfg(test)]
+fn sync_directory(path: &Path) -> io::Result<bool> {
+    super::body_io::directory_sync_requested();
+    crate::trust_boundary::sync_directory(path)
+}
 
 fn removal_epoch_for(root: &Path) -> io::Result<std::sync::Arc<std::sync::atomic::AtomicU64>> {
     use std::sync::{Arc, Mutex, OnceLock, Weak, atomic::AtomicU64};
@@ -70,13 +78,14 @@ pub(crate) struct StagedPayload {
     pub(super) content_hash: String,
     pub(super) byte_size: u64,
     directory_entries_synced: bool,
+    staging_directory_pending: bool,
     move_on_publish: bool,
     verified_existing: Option<VerifiedExistingObject>,
 }
 
-struct VerifiedExistingObject {
+pub(super) struct VerifiedExistingObject {
     file: File,
-    identity: ExactFileIdentity,
+    pub(super) identity: ExactFileIdentity,
 }
 
 pub(crate) struct OwnedPayloadUpload {
@@ -196,7 +205,8 @@ impl OwnedPayloadUpload {
             #[cfg(test)]
             body_identity: super::body_io::OwnedIdentity::new(&content_hash),
             verified_file, staging, repository_root: cas.repository_root.clone(), identity,
-            content_hash, byte_size, directory_entries_synced, move_on_publish: false, verified_existing: None,
+            content_hash, byte_size, directory_entries_synced, staging_directory_pending: false,
+            move_on_publish: false, verified_existing: None,
         })
     }
 }
@@ -519,7 +529,7 @@ impl PayloadCas {
         reader: &mut impl Read,
         expected: Option<(&str, u64)>,
     ) -> Result<PreparedPayload, io::Error> {
-        let staged = self.stage_reader_inner(reader, expected)?;
+        let staged = self.stage_reader_inner(reader, expected, false)?;
         self.publish_staged(staged)
     }
 
@@ -599,6 +609,7 @@ impl PayloadCas {
             content_hash,
             byte_size: expected_size,
             directory_entries_synced: true,
+            staging_directory_pending: false,
             move_on_publish: cfg!(any(windows, target_os = "android")),
             verified_existing,
         })
@@ -611,58 +622,101 @@ impl PayloadCas {
         expected_byte_size: u64,
     ) -> io::Result<StagedPayload> {
         validate_content_hash(expected_content_hash)?;
-        self.stage_reader_inner(reader, Some((expected_content_hash, expected_byte_size)))
+        self.stage_reader_inner(reader, Some((expected_content_hash, expected_byte_size)), false)
+    }
+
+    /// Flushes the new file here. The publisher flushes its staging directory
+    /// and ancestors once for all files in the batch before linking any of them.
+    pub(crate) fn stage_reader_for_batch(
+        &self,
+        reader: &mut impl Read,
+        expected_content_hash: &str,
+        expected_byte_size: u64,
+    ) -> io::Result<StagedPayload> {
+        validate_content_hash(expected_content_hash)?;
+        let mut bounded = reader.take(expected_byte_size.saturating_add(1));
+        self.stage_reader_inner(&mut bounded, Some((expected_content_hash, expected_byte_size)), true)
     }
 
     fn stage_reader_inner(
         &self,
         reader: &mut impl Read,
         expected: Option<(&str, u64)>,
+        defer_directory_sync: bool,
+    ) -> io::Result<StagedPayload> {
+        self.stage_private_file(expected, defer_directory_sync, |file| {
+            let mut hasher = Sha256::new();
+            #[cfg(test)]
+            {
+                crate::persistent_store::hash_work::begin("cas_stage");
+                super::body_io::body_sha_begin("owned", "cas_stage");
+            }
+            let mut byte_size = 0_u64;
+            let mut buffer = [0_u8; COPY_BUFFER_BYTES];
+            loop {
+                let read = reader.read(&mut buffer)?;
+                if read == 0 { break; }
+                write_staging_bytes(file, &buffer[..read])?;
+                hasher.update(&buffer[..read]);
+                #[cfg(test)]
+                {
+                    crate::persistent_store::hash_work::update("cas_stage", read);
+                    super::body_io::body_sha_update("owned", "cas_stage", read);
+                }
+                byte_size = byte_size.checked_add(read as u64)
+                    .ok_or_else(|| io::Error::new(ErrorKind::InvalidData, "payload size overflow"))?;
+            }
+            Ok((hex::encode(hasher.finalize()), byte_size))
+        })
+    }
+
+    /// Only the wire decoder's immutable, digest-checked bytes can take this route.
+    pub(crate) fn stage_verified_frame_for_batch(
+        &self,
+        body: &risunest_sync_wire::transfer::VerifiedBody,
+        expected_hash: &str,
+        expected_size: u64,
+        check: impl Fn() -> io::Result<()>,
+    ) -> io::Result<StagedPayload> {
+        if body.digest() != expected_hash || body.as_slice().len() as u64 != expected_size {
+            return Err(io::Error::new(ErrorKind::InvalidData, "frame does not match expected payload"));
+        }
+        self.stage_private_file(Some((expected_hash, expected_size)), true, |file| {
+            for bytes in body.as_slice().chunks(COPY_BUFFER_BYTES) {
+                check()?;
+                write_staging_bytes(file, bytes)?;
+            }
+            check()?;
+            Ok((body.digest().to_owned(), file.metadata()?.len()))
+        })
+    }
+
+    fn stage_private_file(
+        &self,
+        expected: Option<(&str, u64)>,
+        defer_directory_sync: bool,
+        write: impl FnOnce(&mut File) -> io::Result<(String, u64)>,
     ) -> io::Result<StagedPayload> {
         self.ensure_repository_root()?;
         let mut directory_entries_synced = true;
-        let assets_directory = self.ensure_directory(
+        let sync_parent = |path: &Path| if defer_directory_sync { Ok(true) } else { sync_directory(path) };
+        let assets_directory = self.ensure_directory_with_sync(
             &self.repository_root,
             "assets",
             &mut directory_entries_synced,
+            sync_parent,
         )?;
         let staging_directory =
-            self.ensure_directory(&assets_directory, "staging", &mut directory_entries_synced)?;
+            self.ensure_directory_with_sync(&assets_directory, "staging", &mut directory_entries_synced, sync_parent)?;
         let staging_path = staging_directory.join(format!("{}.tmp", uuid::Uuid::new_v4()));
         let (mut file, staging) = create_staging_file(&staging_path, &staging_directory)?;
         #[cfg(test)]
         let mut observed_identity = super::body_io::PendingOwnedIdentity::new();
-        let mut hasher = Sha256::new();
-        #[cfg(test)]
-        crate::persistent_store::hash_work::begin("cas_stage");
-        #[cfg(test)]
-        super::body_io::body_sha_begin("owned", "cas_stage");
-        let mut byte_size = 0_u64;
-        let mut buffer = [0_u8; COPY_BUFFER_BYTES];
-        loop {
-            let read = reader.read(&mut buffer)?;
-            if read == 0 {
-                break;
-            }
-            #[cfg(not(test))]
-            file.write_all(&buffer[..read])?;
-            #[cfg(test)]
-            {
-                let written = file.write_all(&buffer[..read]);
-                super::body_io::staging_write_result(&written, read);
-                written?;
-            }
-            hasher.update(&buffer[..read]);
-            #[cfg(test)]
-            crate::persistent_store::hash_work::update("cas_stage", read);
-            #[cfg(test)]
-            super::body_io::body_sha_update("owned", "cas_stage", read);
-            byte_size = byte_size
-                .checked_add(read as u64)
-                .ok_or_else(|| io::Error::new(ErrorKind::InvalidData, "payload size overflow"))?;
-        }
+        let (content_hash, byte_size) = write(&mut file)?;
         file.flush()?;
         file.sync_all()?;
+        #[cfg(test)]
+        super::body_io::staged_file_sync();
         let identity = exact_file_identity(&file)?;
         drop(file);
         let opened = self.open_exact_owned_file(&staging_path);
@@ -674,9 +728,8 @@ impl PayloadCas {
         }
         #[cfg(test)]
         super::body_io::verified_identity_metadata_open();
-        directory_entries_synced &= sync_directory(&staging_directory)?;
+        directory_entries_synced &= sync_parent(&staging_directory)?;
 
-        let content_hash = hex::encode(hasher.finalize());
         if let Some((expected_content_hash, expected_byte_size)) = expected {
             if content_hash != expected_content_hash || byte_size != expected_byte_size {
                 return Err(io::Error::new(
@@ -697,16 +750,35 @@ impl PayloadCas {
             content_hash,
             byte_size,
             directory_entries_synced,
+            staging_directory_pending: defer_directory_sync,
             move_on_publish: false,
             verified_existing: None,
         })
     }
 
-    pub(crate) fn publish_staged(&self, staged: StagedPayload) -> io::Result<PreparedPayload> {
+    fn sync_pending_staging(&self, staged: &mut [StagedPayload]) -> io::Result<()> {
+        if let Some(payload) = staged.iter().find(|payload| payload.staging_directory_pending) {
+            // Every deferred input was created by stage_reader_for_batch in
+            // this repository's assets/staging directory.
+            let directory = &payload.staging.parent;
+            reject_link_components(directory)?;
+            let synced = sync_directory(directory)?
+                & sync_directory(&self.repository_root.join("assets"))?
+                & sync_directory(&self.repository_root)?;
+            for payload in staged.iter_mut().filter(|payload| payload.staging_directory_pending) {
+                payload.directory_entries_synced &= synced;
+                payload.staging_directory_pending = false;
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn publish_staged(&self, mut staged: StagedPayload) -> io::Result<PreparedPayload> {
         #[cfg(test)]
         staged.body_identity.check_scope();
         self.check_staged_repository(&staged)?;
         self.ensure_repository_root()?;
+        self.sync_pending_staging(std::slice::from_mut(&mut staged))?;
         let (mut prepared, mut staging) = self.link_staged(staged, &mut sync_directory, None)?;
         prepared.directory_entries_synced &= staging.remove_and_sync()?;
         Ok(prepared)
@@ -722,19 +794,33 @@ impl PayloadCas {
         self.publish_staged_batch_inner(staged, None)
     }
 
-    pub(crate) fn publish_verified_import_batch(&self, mut staged: Vec<StagedPayload>) -> io::Result<Vec<PreparedPayload>> {
+    pub(crate) fn publish_verified_import_batch(&self, staged: Vec<StagedPayload>) -> io::Result<Vec<PreparedPayload>> {
+        self.publish_verified_batch_with_identities(staged, None)
+    }
+
+    pub(super) fn publish_verified_batch_with_identities(&self, mut staged: Vec<StagedPayload>,
+        identities: Option<&mut Vec<ExactFileIdentity>>) -> io::Result<Vec<PreparedPayload>> {
         let mut verified = HashMap::new();
         for payload in &mut staged {
             if let Some(existing) = payload.verified_existing.take() {
                 verified.insert(payload.content_hash.clone(), existing);
             }
         }
-        self.publish_staged_batch_inner(staged, Some(&mut verified))
+        let published = self.publish_staged_batch_inner(staged, Some(&mut verified))?;
+        if let Some(identities) = identities {
+            for body in &published {
+                // Unlinking the staging name changes the identity. Sample the verified open
+                // file after that unlink, while the caller still holds repository exclusion.
+                let held = verified.get(&body.content_hash).ok_or_else(|| io::Error::other("missing verified publication"))?;
+                identities.push(exact_file_identity(&held.file)?);
+            }
+        }
+        Ok(published)
     }
 
     fn publish_staged_batch_inner(
         &self,
-        staged: Vec<StagedPayload>,
+        mut staged: Vec<StagedPayload>,
         mut verified: Option<&mut HashMap<String, VerifiedExistingObject>>,
     ) -> io::Result<Vec<PreparedPayload>> {
         for payload in &staged {
@@ -746,6 +832,7 @@ impl PayloadCas {
             return Ok(Vec::new());
         }
         self.ensure_repository_root()?;
+        self.sync_pending_staging(&mut staged)?;
         let mut changed = BTreeSet::new();
         let mut linked = Vec::with_capacity(staged.len());
         for payload in staged {
@@ -755,7 +842,8 @@ impl PayloadCas {
             }, verified.as_deref_mut())?);
         }
         let mut synced = true;
-        for directory in &changed {
+        // A child directory becomes durable before its own containing entry.
+        for directory in changed.iter().rev() {
             synced &= sync_directory(directory)?;
         }
         let mut staging_directories = BTreeSet::new();
@@ -910,6 +998,15 @@ impl PayloadCas {
             return Ok(None);
         };
         Ok(Some(fs::symlink_metadata(path)?.len()))
+    }
+
+    pub(crate) fn restore_object_identity(&self, hash: &str) -> io::Result<Option<ExactFileIdentity>> {
+        let Some(path) = self.existing_object_path(hash)? else { return Ok(None) };
+        match self.open_exact_owned_file(&path) {
+            Ok(file) => exact_file_identity(&file).map(Some),
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error),
+        }
     }
 
     /// The length of every object file, read in one pass over the shard
@@ -1464,7 +1561,7 @@ impl PayloadCas {
         exact_object_changed()
     }
 
-    fn verify_import_destination(&self, hash: &str, size: u64, cancelled: &dyn Fn() -> bool) -> io::Result<Option<VerifiedExistingObject>> {
+    pub(super) fn verify_import_destination(&self, hash: &str, size: u64, cancelled: &dyn Fn() -> bool) -> io::Result<Option<VerifiedExistingObject>> {
         let path = self.existing_object_path(hash)?;
         self.verify_destination(path, hash, size, cancelled)
     }
@@ -1478,7 +1575,7 @@ impl PayloadCas {
         }
     }
 
-    fn existing_verification_matches(&self, path: &Path, verified: &VerifiedExistingObject) -> io::Result<bool> {
+    pub(super) fn existing_verification_matches(&self, path: &Path, verified: &VerifiedExistingObject) -> io::Result<bool> {
         let file = match self.open_exact_owned_file(path) {
             Ok(file) => file,
             Err(error) if error.kind() == ErrorKind::NotFound => return Ok(false),
@@ -1581,6 +1678,13 @@ impl PayloadCasReadScan {
     fn checked_objects_directory(&self) -> io::Result<Option<PathBuf>> {
         self.cas.checked_objects_directory()
     }
+}
+
+fn write_staging_bytes(file: &mut File, bytes: &[u8]) -> io::Result<()> {
+    let written = file.write_all(bytes);
+    #[cfg(test)]
+    super::body_io::staging_write_result(&written, bytes.len());
+    written
 }
 
 fn create_staging_file(path: &Path, parent: &Path) -> io::Result<(File, StagingFile)> {
@@ -1710,7 +1814,7 @@ fn exact_object_changed<T>() -> io::Result<T> {
 }
 
 #[cfg(unix)]
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize)]
 pub(crate) struct ExactFileIdentity {
     device: u64,
     inode: u64,
@@ -1727,6 +1831,18 @@ pub(crate) struct ExactFileIdentity {
 impl ExactFileIdentity {
     fn byte_size(self) -> u64 {
         self.byte_size
+    }
+}
+
+impl ExactFileIdentity {
+    /// Identity that survives writes to the held file or entries inside the held directory.
+    pub(crate) fn filesystem_id(&self) -> Option<(u64, u64)> {
+        #[cfg(unix)]
+        { Some((self.device, self.inode)) }
+        #[cfg(windows)]
+        { (self.file_index != 0).then_some((u64::from(self.volume), self.file_index)) }
+        #[cfg(not(any(unix, windows)))]
+        { None }
     }
 }
 
@@ -1747,7 +1863,7 @@ pub(crate) fn exact_file_identity(file: &File) -> io::Result<ExactFileIdentity> 
 }
 
 #[cfg(windows)]
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize)]
 pub(crate) struct ExactFileIdentity {
     volume: u32,
     file_index: u64,
@@ -1793,7 +1909,7 @@ pub(crate) fn exact_file_identity(file: &File) -> io::Result<ExactFileIdentity> 
 }
 
 #[cfg(not(any(unix, windows)))]
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize)]
 pub(crate) struct ExactFileIdentity {
     byte_size: u64,
     modified: Option<std::time::SystemTime>,

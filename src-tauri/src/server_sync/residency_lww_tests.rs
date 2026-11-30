@@ -31,6 +31,173 @@ fn present_bulk_hydration_completes_without_any_body_open_or_hash() {
     assert!(hashes_work.domains.is_empty()); assert!(hashes_work.incomplete.is_empty());
 }
 
+#[test]
+fn interrupted_full_download_reuses_published_batch_after_session_restart() {
+    use super::client::{with_test_io, ServerClient, TestIoCounters};
+    use super::residency::{HydrationOutcome, HydrationSession};
+    use crate::asset_repository::parallel_stage::MAX_BATCH;
+    let server = LocalServerFixture::new();
+    let (_directory, store) = local();
+    let root = store.repository_root();
+    let (config, stored) = server.candidate(&store);
+    let device = server.device(&config.library_id, &config.token);
+    let client = ServerClient::new(config).unwrap();
+    let count = MAX_BATCH * 2;
+    let mut hashes = Vec::new();
+    let mut sizes = Vec::new();
+    let body = |n: usize| if n % MAX_BATCH == 0 {
+        vec![n as u8; super::cache::SMALL_OBJECT_BYTES + 1]
+    } else { n.to_le_bytes().to_vec() };
+    for n in 0..count {
+        let bytes = body(n);
+        let hash = risunest_sync_wire::hash(&bytes);
+        server.server.put_object(&device, &hash, &bytes).unwrap();
+        sizes.push((hash.clone(), Some(bytes.len() as u64)));
+        hashes.push(hash);
+    }
+    Residency::open(root).unwrap().retain(&client, &stored, &client.resolve_identity().unwrap(), &sizes).unwrap();
+
+    let completed = std::cell::Cell::new(0);
+    let check = || if completed.get() >= MAX_BATCH {
+        Err(super::SyncError::new("cancelled", 409))
+    } else { Ok(()) };
+    let mut first = HydrationSession::new(root, None).unwrap();
+    let failure = first.hydrate_many_outcomes(&hashes, &check, |_, outcome| {
+        assert_eq!(outcome, HydrationOutcome::Downloaded);
+        completed.set(completed.get() + 1);
+    }).unwrap_err();
+    assert_eq!(failure.code, "cancelled");
+    assert_eq!(completed.get(), MAX_BATCH);
+    drop(first);
+    let cas = PayloadCas::new(root).unwrap();
+    for (n, hash) in hashes.iter().enumerate() {
+        assert_eq!(cas.stat_object(hash).unwrap().is_some(), n < MAX_BATCH);
+    }
+
+    let io = Arc::new(TestIoCounters::default());
+    let lane = Arc::new(super::progress::ProgressLane::default());
+    let mut fetched = Vec::new();
+    let mut reused = Vec::new();
+    with_test_io(root, io.clone(), || super::progress::within(&lane, || {
+        let mut session = HydrationSession::new(root, None).unwrap();
+        assert!(session.hydrate_many_outcomes(&hashes, &|| Ok(()), |hash, outcome| match outcome {
+            HydrationOutcome::Downloaded => fetched.push(hash.to_owned()),
+            HydrationOutcome::AlreadyLocal => reused.push(hash.to_owned()),
+        }).unwrap().is_empty());
+    }));
+    assert_eq!(reused, hashes[..MAX_BATCH]);
+    assert_eq!(fetched, hashes[MAX_BATCH..]);
+    assert_eq!(io.traffic.lock().unwrap().object_transfer_requests, 1);
+    assert_eq!(lane.snapshot("hydration").bytes_done, (MAX_BATCH..count).map(|n| body(n).len() as u64).sum::<u64>());
+    for (n, hash) in hashes.iter().enumerate() {
+        assert_eq!(cas.read_object(hash).unwrap().unwrap(), body(n));
+    }
+}
+
+#[test]
+fn corrupted_full_frames_leave_no_local_body_and_recover_on_retry() {
+    use risunest_sync_wire::transfer::{encode, Frame};
+    use super::{client::ServerClient, residency::HydrationSession};
+    let bytes = vec![29; super::cache::SMALL_OBJECT_BYTES + 1];
+    let mut damaged = encode(&[Frame::Full(bytes.clone())]).unwrap();
+    *damaged.last_mut().unwrap() ^= 1;
+    let wrong = encode(&[Frame::Full(vec![31; bytes.len()])]).unwrap();
+    let replies = Arc::new(std::sync::Mutex::new(vec![wrong, damaged]));
+    let server = LocalServerFixture::with_router(move |router| router.layer(axum::middleware::from_fn(
+        move |request: axum::extract::Request, next: axum::middleware::Next| {
+            let response = if request.uri().path().ends_with("/objects/transfer") {
+                replies.lock().unwrap().pop()
+            } else { None };
+            async move {
+                if let Some(body) = response { return axum::response::Response::new(axum::body::Body::from(body)); }
+                next.run(request).await
+            }
+        },
+    )));
+    let (_root, store) = local();
+    let root = store.repository_root();
+    let (config, stored) = server.candidate(&store);
+    let device = server.device(&config.library_id, &config.token);
+    let hash = risunest_sync_wire::hash(&bytes);
+    server.server.put_object(&device, &hash, &bytes).unwrap();
+    let interactive = b"synthetic interactive image";
+    let other = risunest_sync_wire::hash(interactive);
+    server.server.put_object(&device, &other, interactive).unwrap();
+    let client = ServerClient::new(config).unwrap();
+    Residency::open(root).unwrap().retain(&client, &stored, &client.resolve_identity().unwrap(),
+        &[(hash.clone(), Some(bytes.len() as u64)), (other.clone(), Some(interactive.len() as u64))]).unwrap();
+    let cas = PayloadCas::new(root).unwrap();
+    let mut session = HydrationSession::new(root, None).unwrap();
+    static FRAME_BUDGET: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    session.frame_budget = Some(&FRAME_BUDGET);
+    for _ in 0..2 {
+        assert!(session.hydrate_many(std::slice::from_ref(&hash), &|| Ok(())).is_err());
+        assert!(cas.stat_object(&hash).unwrap().is_none());
+    }
+    // Pause the recovered frame at its first local write. An interactive reader
+    // for a different image must be able to finish while the disk is stalled.
+    let (writing, started) = std::sync::mpsc::sync_channel(1);
+    let (complete, finished) = std::sync::mpsc::sync_channel(1);
+    let signals = std::sync::Mutex::new(Some((writing, finished)));
+    let watchdog = std::time::Duration::from_secs(10);
+    session.before_frame_write = Some(Arc::new(move || {
+        if let Some((writing, finished)) = signals.lock().unwrap().take() {
+            writing.send(()).unwrap();
+            finished.recv_timeout(watchdog).expect("interactive read waited for the staging writer");
+        }
+    }));
+    std::thread::scope(|scope| {
+        let scratch = tempfile::tempdir().unwrap();
+        let scratch_path = scratch.path().to_owned();
+        let reader = scope.spawn(move || {
+            use std::io::Read;
+            started.recv_timeout(watchdog).expect("direct staging did not begin");
+            let mut body = super::residency::open_transient_server_with_check(root, &scratch_path, &other, &|| Ok(())).unwrap().unwrap();
+            let mut bytes = Vec::new();
+            body.read_to_end(&mut bytes).unwrap();
+            assert_eq!(bytes, interactive);
+            complete.send(()).unwrap();
+        });
+        assert!(session.hydrate_many(std::slice::from_ref(&hash), &|| Ok(())).unwrap().is_empty());
+        reader.join().unwrap();
+    });
+    assert_eq!(cas.read_object(&hash).unwrap().unwrap(), bytes);
+}
+
+#[test]
+fn receiving_a_large_owner_waits_for_every_custody_group_before_catalog_registration() {
+    use super::{client::ServerClient, receive_hashes::ReceiveHashes};
+    let server = LocalServerFixture::new();
+    let (_root, store) = local();
+    let (config, stored) = server.candidate(&store);
+    let client = ServerClient::new(config.clone()).unwrap();
+    let device = server.device(&config.library_id, &config.token);
+    let mut bodies = [b"alpha".as_slice(), b"beta", b"gamma"].map(|bytes| (risunest_sync_wire::hash(bytes), bytes));
+    bodies.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut requested = ReceiveHashes::with_page_size(store.repository_root(), 2);
+    requested.add(bodies.iter().rev().map(|(hash, _)| hash.clone())).unwrap();
+    requested.add(bodies.iter().map(|(hash, _)| hash.clone())).unwrap();
+    assert_eq!(requested.len(), bodies.len());
+    for (hash, bytes) in &bodies[..2] { server.server.put_object(&device, hash, bytes).unwrap(); }
+    let mut ledger = Residency::open(store.repository_root()).unwrap();
+    let mut registered = Vec::new();
+    let failure = ledger.receive_sizes(&client, &stored, &mut requested, || Ok(()), |group| {
+        registered.extend(group);
+        Ok(())
+    }).unwrap_err();
+    assert_eq!(failure.code, "object-not-found");
+    assert!(registered.is_empty());
+    let (hash, bytes) = &bodies[2];
+    server.server.put_object(&device, hash, bytes).unwrap();
+    ledger.receive_sizes(&client, &stored, &mut requested, || Ok(()), |group| {
+        registered.extend(group);
+        Ok(())
+    }).unwrap();
+    assert_eq!(registered, bodies.iter().map(|(hash, bytes)| (hash.clone(), bytes.len() as u64)).collect::<Vec<_>>());
+    let cas = PayloadCas::new(store.repository_root()).unwrap();
+    assert!(registered.iter().all(|(hash, _)| cas.stat_object(hash).unwrap().is_none()));
+}
+
 /// Received remote bodies are retained under the epoch this device last confirmed custody
 /// under, so a receive of many pages reads the server head once, and again only when the
 /// server has left that epoch.
@@ -87,11 +254,29 @@ fn received_pages_retain_under_the_confirmed_epoch_and_read_the_head_only_when_i
 
 #[test]
 fn server_hydration_prepares_downloaded_bodies_with_four_joined_workers() {
+    static BUDGET: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let partially_reserved = risunest_sync_wire::transfer::MAX_BATCH_BYTES - 4 * 80 * 1024;
+    check_hydration_batch(8, true, &BUDGET, partially_reserved);
+    check_hydration_batch(16, true, &BUDGET, 0);
+}
+
+#[test]
+#[ignore = "compare identical full-policy downloads using the cache or verified full frames"]
+fn full_policy_direct_staging_comparison() {
+    static BUDGET: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    for count in [8, 16] {
+        for direct in [false, true, true, false] { check_hydration_batch(count, direct, &BUDGET, 0); }
+    }
+}
+
+fn check_hydration_batch(count: u8, direct: bool, budget: &'static std::sync::atomic::AtomicUsize, reserved: usize) {
     use crate::asset_repository::body_io;
+    use crate::persistent_store::asset_object_catalog::REGISTRATION_TRANSACTIONS;
+    use super::client::{with_test_io, TestIoCounters};
     let server = LocalServerFixture::new();
     let (_root, mut store) = local();
     let core = server.client(&store);
-    let bodies = (0_u8..8).map(|index| vec![index; 80 * 1024]).collect::<Vec<_>>();
+    let bodies = (0..count).map(|index| vec![index; 80 * 1024]).collect::<Vec<_>>();
     let hashes = bodies.iter().enumerate().map(|(index, body)| {
         put_asset(&mut store, &format!("assets/parallel-{index}.png"), body).object_hash.unwrap()
     }).collect::<Vec<_>>();
@@ -101,8 +286,39 @@ fn server_hydration_prepares_downloaded_bodies_with_four_joined_workers() {
     body_io::reset_body_io();
     for hash in &hashes { body_io::register_object_purpose(hash, body_io::BodyPurpose::Asset); }
     let mut session = super::residency::HydrationSession::new(store.repository_root(), None).unwrap();
-    assert!(session.hydrate_many(&hashes, &|| Ok(())).unwrap().is_empty());
+    assert_eq!(budget.swap(reserved, Ordering::SeqCst), 0);
+    session.frame_budget = Some(budget);
+    session.direct_frames = direct;
+    REGISTRATION_TRANSACTIONS.with(|tx| tx.set(0));
+    super::hash_metrics::reset_hash_metrics();
+    let io = Arc::new(TestIoCounters::default());
+    let started = std::time::Instant::now();
+    with_test_io(store.repository_root(), io.clone(), || {
+        assert!(session.hydrate_many(&hashes, &|| Ok(())).unwrap().is_empty());
+    });
+    let elapsed = started.elapsed();
     let observed = body_io::take_body_io();
+    let hashes_observed = super::hash_metrics::take_hash_metrics();
+    let transactions = REGISTRATION_TRANSACTIONS.with(|tx| tx.get());
+    let requests = io.traffic.lock().unwrap().object_transfer_requests;
+    let owned = &observed.domains["owned"];
+    let stage_hash = owned.body_sha.get("cas_stage").map_or(0, |work| work.bytes);
+    let bytes = count as u64 * 80 * 1024;
+    assert_eq!(hashes_observed.domains["c_transfer_decode_verify"].bytes, bytes);
+    let direct_count = if direct {
+        (count as usize).min((risunest_sync_wire::transfer::MAX_BATCH_BYTES - reserved) / (80 * 1024))
+    } else { 0 };
+    let cached = u64::from(count) - direct_count as u64;
+    let cache_bytes = cached * 80 * 1024;
+    assert_eq!(hashes_observed.domains.get("c_transfer_verify").map_or(0, |work| work.bytes), cache_bytes);
+    assert_eq!(stage_hash, 2 * cache_bytes);
+    assert_eq!(owned.staging_written_bytes, bytes + cache_bytes);
+    assert_eq!(observed.staged_file_syncs, count as u64 + cached);
+    assert_eq!(budget.swap(0, Ordering::SeqCst), reserved);
+    eprintln!("full hydration bodies={count} bytes_each={} direct={direct} requests={requests} transactions={transactions} staged_bytes={} cas_sha_bytes={stage_hash} file_syncs={} batch_directory_sync_requests={} elapsed_us={}",
+        80 * 1024, owned.staging_written_bytes, observed.staged_file_syncs, observed.directory_sync_requests, elapsed.as_micros());
+    assert!(transactions <= 2);
+    assert_eq!(requests, 1);
     assert_eq!(observed.worker_scopes_started, 4);
     assert_eq!(observed.worker_scopes_settled, 4);
     let cas = PayloadCas::new(store.repository_root()).unwrap();

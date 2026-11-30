@@ -8,7 +8,7 @@ use std::{
 };
 use zip::{CompressionMethod, ZipArchive};
 
-struct IdentityFile {
+pub(crate) struct IdentityFile {
     file: File,
     identity: crate::asset_repository::ExactFileIdentity,
     metadata: bool,
@@ -38,8 +38,8 @@ impl Read for IdentityFile {
 }
 impl Seek for IdentityFile { fn seek(&mut self,position:SeekFrom)->io::Result<u64> {self.check()?;self.file.seek(position)} }
 
-pub(crate) struct ArchiveObjectReader {
-    input: std::io::Take<IdentityFile>,
+pub(crate) struct ArchiveObjectReader<R: Read + Seek = IdentityFile> {
+    input: std::io::Take<R>,
     hash: String,
     hasher: Sha256,
     size: u64,
@@ -47,7 +47,7 @@ pub(crate) struct ArchiveObjectReader {
     verified: bool,
     #[cfg(test)] scope: super::source_io::Scope,
 }
-impl Read for ArchiveObjectReader {
+impl<R: Read + Seek> Read for ArchiveObjectReader<R> {
     fn read(&mut self,bytes:&mut[u8])->io::Result<usize> {
         #[cfg(test)] self.scope.before_object_read(&self.hash);
         #[cfg(test)] let offset=self.input.get_mut().stream_position()?;
@@ -68,7 +68,51 @@ impl Read for ArchiveObjectReader {
     }
 }
 #[cfg(test)]
-impl Drop for ArchiveObjectReader {fn drop(&mut self) {self.scope.closed(&self.hash,self.verified);}}
+impl<R: Read + Seek> Drop for ArchiveObjectReader<R> {fn drop(&mut self) {self.scope.closed(&self.hash,self.verified);}}
+
+impl<R: Read + Seek> ArchiveObjectReader<R> {
+    fn new(input: R, hash: &str, size: u64) -> Result<Self> {
+        #[cfg(test)] let scope = super::source_io::capture_scope();
+        #[cfg(test)] scope.opened(hash);
+        if size == 0 {
+            let valid = hash == EMPTY_HASH;
+            #[cfg(test)] scope.hashed(hash, 0, valid);
+            if !valid { return Err(Error::Invalid("empty object hash mismatch")); }
+        }
+        Ok(Self { input: input.take(size), hash: hash.into(), hasher: Sha256::new(), size,
+            consumed: 0, verified: size == 0, #[cfg(test)] scope })
+    }
+}
+
+/// Only the restore coordinator owns the seek cursor. Staging workers receive bytes.
+pub(crate) struct RestoreRangeReader<'a> {
+    input: IdentityFile,
+    packs: &'a BTreeMap<i64, Entry>,
+    position: Option<u64>,
+}
+
+impl RestoreRangeReader<'_> {
+    pub(crate) fn copy(&mut self, hash: &str, pack: Option<i64>, offset: u64, size: u64,
+        output: &mut dyn Write, probe: &dyn CancellationProbe) -> Result<()> {
+        let previous = self.position.take();
+        let mut end = previous;
+        if let Some(id) = pack {
+            let pack = self.packs.get(&id).ok_or(Error::Invalid("object references unknown pack"))?;
+            if offset.checked_add(size).is_none_or(|end| end > pack.size) {
+                return Err(Error::Invalid("object exceeds pack range"));
+            }
+            let start = pack.start.checked_add(offset).ok_or(Error::Invalid("object file offset overflow"))?;
+            if previous != Some(start) { self.input.seek(SeekFrom::Start(start))?; }
+            end = Some(start.checked_add(size).ok_or(Error::Invalid("object file offset overflow"))?);
+        } else if size != 0 || offset != 0 {
+            return Err(Error::Invalid("missing object pack"));
+        }
+        let mut reader = ArchiveObjectReader::new(&mut self.input, hash, size)?;
+        copy_verified_object(&mut reader, output, size, probe)?;
+        self.position = end;
+        Ok(())
+    }
+}
 
 struct Entry {
     start: u64,
@@ -90,11 +134,17 @@ impl VerifiedArchive {
     /// The input handle must already refer to an immutable, managed input. Verification does not
     /// turn an arbitrary mutable desktop path into an immutable restore source.
     pub(crate) fn open(input: File, job_directory: &Path, probe: &dyn CancellationProbe) -> Result<Self> {
-        Self::open_inner(input, job_directory, probe, true)
+        Self::open_inner(input, job_directory, probe, true, None)
+    }
+
+    pub(crate) fn open_for_publication(input: File, job_directory: &Path, probe: &dyn CancellationProbe) -> Result<(Self, String)> {
+        let mut digest = Sha256::new();
+        let archive = Self::open_inner(input, job_directory, probe, true, Some(&mut digest))?;
+        Ok((archive, hex::encode(digest.finalize())))
     }
 
     pub(crate) fn open_for_restore(input: File, job_directory: &Path, probe: &dyn CancellationProbe) -> Result<Self> {
-        Self::open_inner(input, job_directory, probe, false)
+        Self::open_inner(input, job_directory, probe, false, None)
     }
 
     fn open_inner(
@@ -102,6 +152,7 @@ impl VerifiedArchive {
         job_directory: &Path,
         probe: &dyn CancellationProbe,
         verify_bodies: bool,
+        whole_file: Option<&mut Sha256>,
     ) -> Result<Self> {
         check(probe)?;
         let identity = crate::asset_repository::exact_file_identity(&input)?;
@@ -331,7 +382,7 @@ impl VerifiedArchive {
         if !entries.is_empty() {
             return Err(Error::Invalid("undeclared ZIP entries"));
         }
-        let mut verified = Self {
+        let verified = Self {
             db,
             manifest,
             _directory: directory,
@@ -339,7 +390,7 @@ impl VerifiedArchive {
             identity,
             packs,
         };
-        verified.verify_objects(probe, verify_bodies)?;
+        verified.verify_objects(probe, verify_bodies, whole_file)?;
         verified.verify_file_mappings(probe)?;
         crate::device_backup::validate_archive_catalog(&verified.db, probe).map_err(|failure| {
             if failure.code == "device-cancelled" {
@@ -364,7 +415,7 @@ impl VerifiedArchive {
         Ok((self.input.file.try_clone()?, self.identity.clone()))
     }
 
-    fn verify_objects(&mut self, probe: &dyn CancellationProbe, verify_bodies: bool) -> Result<()> {
+    fn verify_objects(&self, probe: &dyn CancellationProbe, verify_bodies: bool, mut whole_file: Option<&mut Sha256>) -> Result<()> {
         let mut statement = self.db.prepare(
             "SELECT sha256,pack_id,offset,byte_length FROM objects ORDER BY pack_id,offset,sha256",
         )?;
@@ -372,6 +423,10 @@ impl VerifiedArchive {
         let mut coverage: BTreeMap<i64, u64> = self.packs.keys().map(|id| (*id, 0)).collect();
         let mut pack_hashes: BTreeMap<i64, Sha256> =
             self.packs.keys().map(|id| (*id, Sha256::new())).collect();
+        let mut input = self.input.try_clone()?;
+        input.metadata = false;
+        let mut position = 0;
+        if verify_bodies { input.seek(SeekFrom::Start(0))?; }
         while let Some(row) = rows.next()? {
             check(probe)?;
             let hash = hex::encode(row.get::<_, Vec<u8>>(0)?);
@@ -401,13 +456,23 @@ impl VerifiedArchive {
             coverage.insert(id, end);
             #[cfg(test)] super::source_io::capture_scope().declare(&hash,entry.start+offset,size);
             if !verify_bodies { continue; }
-            let (mut input,_) = self.open_object(&hash)?;
+            let start = entry.start.checked_add(offset).ok_or(Error::Invalid("object range overflow"))?;
+            if let Some(whole) = whole_file.as_deref_mut() {
+                // Our writer emits packs in catalog order. Include the intervening ZIP bytes.
+                hash_gap(&mut input, start.checked_sub(position).ok_or(Error::Invalid("candidate pack order"))?, whole, probe)?;
+            } else if start != position {
+                input.seek(SeekFrom::Start(start))?;
+            }
+            let mut body = ArchiveObjectReader::new(&mut input, &hash, size)?;
             let mut sink = PackHashSink(
                 pack_hashes
                     .get_mut(&id)
                     .ok_or(Error::Invalid("unknown pack hash state"))?,
+                whole_file.as_deref_mut(),
             );
-            copy_verified_object(&mut input, &mut sink, size, probe)?;
+            copy_verified_object(&mut body, &mut sink, size, probe)?;
+            if whole_file.is_some() { probe.backup_bytes_processed(size); }
+            position = start.checked_add(size).ok_or(Error::Invalid("object range overflow"))?;
         }
         if self
             .packs
@@ -417,6 +482,10 @@ impl VerifiedArchive {
             return Err(Error::Invalid("unclaimed pack payload"));
         }
         if !verify_bodies { return Ok(()); }
+        if let Some(whole) = whole_file {
+            let length = input.metadata()?.len();
+            hash_gap(&mut input, length.checked_sub(position).ok_or(Error::Invalid("candidate length"))?, whole, probe)?;
+        }
         for (id, hash) in pack_hashes {
             if self.packs[&id].expected_hash.as_deref()
                 != Some(hex::encode(hash.finalize()).as_str())
@@ -520,22 +589,40 @@ impl VerifiedArchive {
                     .ok_or(Error::Invalid("object file offset overflow"))?,
             ))?;
         }
-        #[cfg(test)] let scope=super::source_io::capture_scope();
-        #[cfg(test)] scope.opened(hash);
-        let verified=size==0;
-        if verified {
-            let valid=hex::encode(Sha256::digest([]))==hash;
-            #[cfg(test)] scope.hashed(hash,0,valid);
-            if !valid {return Err(Error::Invalid("empty object hash mismatch"));}
-        }
-        Ok((ArchiveObjectReader {input:input.take(size),hash:hash.into(),hasher:Sha256::new(),size,consumed:0,verified,#[cfg(test)] scope}, size))
+        Ok((ArchiveObjectReader::new(input, hash, size)?, size))
+    }
+
+    pub(crate) fn restore_reader(&self) -> Result<RestoreRangeReader<'_>> {
+        self.check_identity()?;
+        let mut input = self.input.try_clone()?;
+        input.metadata = false;
+        Ok(RestoreRangeReader { input, packs: &self.packs, position: None })
+    }
+
+    pub(super) fn pack_layout(&self) -> impl Iterator<Item = (i64, u64)> + '_ {
+        self.packs.iter().map(|(id, entry)| (*id, entry.start))
     }
 }
 
-struct PackHashSink<'a>(&'a mut Sha256);
+fn hash_gap(input: &mut IdentityFile, mut remaining: u64, digest: &mut Sha256, probe: &dyn CancellationProbe) -> Result<()> {
+    if remaining == 0 { return Ok(()); }
+    let mut buffer = [0; 64 * 1024];
+    while remaining != 0 {
+        check(probe)?;
+        let size = remaining.min(buffer.len() as u64) as usize;
+        input.read_exact(&mut buffer[..size])?;
+        digest.update(&buffer[..size]);
+        probe.backup_bytes_processed(size as u64);
+        remaining -= size as u64;
+    }
+    Ok(())
+}
+
+struct PackHashSink<'a>(&'a mut Sha256, Option<&'a mut Sha256>);
 impl Write for PackHashSink<'_> {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
         self.0.update(bytes);
+        if let Some(whole) = self.1.as_deref_mut() { whole.update(bytes); }
         #[cfg(test)] super::source_io::capture_scope().pack_hash(bytes.len() as u64);
         Ok(bytes.len())
     }
@@ -544,7 +631,7 @@ impl Write for PackHashSink<'_> {
     }
 }
 
-fn copy_verified_object(input:&mut ArchiveObjectReader, output:&mut (impl Write + ?Sized), size:u64, probe:&dyn CancellationProbe)->Result<()> {
+fn copy_verified_object<R: Read + Seek>(input:&mut ArchiveObjectReader<R>, output:&mut (impl Write + ?Sized), size:u64, probe:&dyn CancellationProbe)->Result<()> {
     let mut copied=0u64;
     let mut bytes=[0u8;64*1024];
     loop {

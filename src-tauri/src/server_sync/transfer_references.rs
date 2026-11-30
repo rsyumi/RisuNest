@@ -97,12 +97,26 @@ impl Transfer<'_> {
         &self,
         roots: Vec<(String, Vec<String>)>,
     ) -> Result<Vec<String>> {
+        let mut dependencies = BTreeSet::new();
+        self.visit_reference_dependencies(roots, |hashes| {
+            dependencies.extend(hashes);
+            Ok(dependencies.len())
+        })?;
+        Ok(dependencies.into_iter().collect())
+    }
+
+    /// The recipient accounts for distinct object hashes, including those
+    /// seen in other leaves of this tree, before the next page is consumed.
+    pub(crate) fn visit_reference_dependencies(
+        &self,
+        roots: Vec<(String, Vec<String>)>,
+        mut add: impl FnMut(Vec<String>) -> Result<usize>,
+    ) -> Result<()> {
         let mut pending = roots
             .into_iter()
             .map(|(hash, bases)| (hash, bases, 0usize))
             .collect::<Vec<_>>();
         let mut seen = BTreeSet::new();
-        let mut dependencies = BTreeSet::new();
         while !pending.is_empty() {
             if !reference_queue_has_capacity(seen.len(), pending.len(), 0) {
                 return Err(SyncError::new("invalid-descriptor-tree", 409));
@@ -159,15 +173,16 @@ impl Transfer<'_> {
                             ));
                         }
                     }
-                    ReferencePage::Objects { hashes } => dependencies.extend(hashes),
+                    ReferencePage::Objects { hashes } => {
+                        if add(hashes)? > MAX_DESCRIPTOR_REFERENCES {
+                            return Err(SyncError::new("invalid-descriptor-tree", 409));
+                        }
+                    }
                     ReferencePage::Relations { .. } => (),
-                }
-                if dependencies.len() > MAX_DESCRIPTOR_REFERENCES {
-                    return Err(SyncError::new("invalid-descriptor-tree", 409));
                 }
             }
         }
-        Ok(dependencies.into_iter().collect())
+        Ok(())
     }
 }
 

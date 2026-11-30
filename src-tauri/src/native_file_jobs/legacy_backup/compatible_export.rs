@@ -86,17 +86,15 @@ fn export_compatible_local_backup_with_limit(
             .map_err(io_job_error)?,
         );
         let pins = durable.as_mut().unwrap();
-        let mut attachments = compatible_assets::prepare(
+        let mut plan = compatible_assets::plan(
             target,
-            owned_directory,
             &cas,
             &inventory,
             pins,
             &cancellation,
         )?;
-        pins.seal(&mut store, now_millis()).map_err(io_job_error)?;
         compatible_assets::count_affected_conversations(
-            &mut attachments,
+            &mut plan.attachments,
             &reader.connection,
             &reader.target,
             &inventory,
@@ -106,7 +104,7 @@ fn export_compatible_local_backup_with_limit(
             &reader.connection,
             &reader.target,
             &prepared.snapshots_dir,
-            std::mem::take(&mut attachments.owner_replacement_keys),
+            std::mem::take(&mut plan.attachments.owner_replacement_keys),
         )
         .map_err(store_job_error)?;
         let mut projector = Projector::new(target)?;
@@ -157,13 +155,7 @@ fn export_compatible_local_backup_with_limit(
                 }
             }
         }
-        projector.set_inventory(
-            attachments
-                .entries
-                .iter()
-                .map(|entry| entry.logical_name.clone())
-                .collect(),
-        );
+        projector.set_inventory(plan.entry_names().cloned().collect());
         projector.set_source_assets(
             inventory
                 .assets
@@ -178,13 +170,15 @@ fn export_compatible_local_backup_with_limit(
             &reader.target,
             &owner,
             &mut projector,
-            &attachments.replacements,
-            &attachments.inlay_replacements,
+            &plan.attachments.replacements,
+            &plan.attachments.inlay_replacements,
             &database,
             &cancellation,
             max_decoded_bytes,
         )?;
         validate_database(&database, &cancellation)?;
+        let mut attachments = plan.materialize(owned_directory, &cas, pins, &cancellation)?;
+        pins.seal(&mut store, now_millis()).map_err(io_job_error)?;
         attachments.entries.push(LegacyBackupWriteEntry {
             logical_name: DATABASE_ENTRY.into(),
             source: LegacyBackupWriteSource::File(database),
@@ -1043,7 +1037,7 @@ mod tests {
                         },
                         AssetAlias {
                             key: "assets/nested/icon.webp".into(),
-                            object_hash: Some(payload.content_hash),
+                            object_hash: Some(payload.content_hash.clone()),
                             kind: "asset".into(),
                             size: payload.byte_size as i64,
                             mime: "image/png".into(),
@@ -1148,18 +1142,6 @@ mod tests {
                     )
                 }).collect::<Vec<_>>();
             assert_eq!(durable_ids.len(), durable_ids.iter().collect::<HashSet<_>>().len());
-            let limited_owned = directory.path().join("limited-owned");
-            std::fs::create_dir(&limited_owned).unwrap();
-            let limited_job = JobRegistry::default().create(JobKind::ExportCompatibleLocalBackup).unwrap();
-            let error = export_compatible_local_backup_with_limit(
-                target, Some(&output), revision, &limited_owned, &handoff,
-                PersistentStore::open(directory.path()).unwrap(), &limited_job, 64,
-            ).unwrap_err();
-            assert_eq!(error.code, "payload-too-large");
-            assert!(error.message.contains("use a RisuNest backup"));
-            assert!(!output.exists());
-            assert_eq!(std::fs::read_dir(&handoff).unwrap().count(), 0);
-            assert_eq!(store.revision().unwrap(), revision);
             export_compatible_local_backup(
                 target,
                 Some(&output),
@@ -1171,6 +1153,36 @@ mod tests {
             )
             .unwrap();
             let report = job.status().compatibility_report.unwrap();
+            let mut database = File::open(owned.join("compatible-database.risudat")).unwrap();
+            let mut magic = [0; COMPRESSED_MAGIC.len()];
+            database.read_exact(&mut magic).unwrap();
+            assert_eq!(magic, COMPRESSED_MAGIC);
+            let decoded_size = io::copy(&mut GzDecoder::new(database), &mut io::sink()).unwrap();
+            let limited_output = directory.path().join("limited.bin");
+            let limited_export = |limit| {
+                let owned = directory.path().join(format!("limited-{limit}"));
+                std::fs::create_dir(&owned).unwrap();
+                let job = JobRegistry::default().create(JobKind::ExportCompatibleLocalBackup).unwrap();
+                export_compatible_local_backup_with_limit(
+                    target, Some(&limited_output), revision, &owned, &handoff,
+                    PersistentStore::open(directory.path()).unwrap(), &job, limit,
+                )?;
+                Ok::<_, NativeJobError>(job.status().compatibility_report.unwrap())
+            };
+            // The same remote-only image occurs as an alias and an owner payload.
+            use crate::server_sync::residency::test_remote;
+            test_remote::keep_only_on_server(directory.path(), &payload.content_hash);
+            let error = limited_export(decoded_size - 1).unwrap_err();
+            assert_eq!(error.code, "payload-too-large");
+            assert!(error.message.contains("use a RisuNest backup"));
+            assert_eq!(test_remote::fetched(directory.path()), 0);
+            assert!(!limited_output.exists());
+            assert_eq!(std::fs::read_dir(&handoff).unwrap().count(), 0);
+            assert_eq!(PersistentStore::open(directory.path()).unwrap().revision().unwrap(), revision);
+            let exact_report = limited_export(decoded_size).unwrap();
+            assert_eq!(serde_json::to_value(&exact_report).unwrap(), serde_json::to_value(&report).unwrap());
+            assert_eq!(std::fs::read(&limited_output).unwrap(), std::fs::read(&output).unwrap());
+            assert!(test_remote::fetched(directory.path()) > 0);
             assert_eq!(report.target, target);
             for (code, count) in [("archived-characters", 2), ("colliding-plugin-values", 2)] {
                 assert_eq!(report.excluded.iter().find(|item| item.code == code).unwrap().items,
@@ -1278,15 +1290,9 @@ mod tests {
             if let Some(dir) = std::env::var_os("RISUNEST_COMPAT_FIXTURE_DIR") {
                 let dir = Path::new(&dir);
                 std::fs::create_dir_all(dir).unwrap();
-                std::fs::copy(
-                    &output,
-                    dir.join(if target == CompatibilityTarget::RisuAi {
-                        "risuai.bin"
-                    } else {
-                        "pocket.bin"
-                    }),
-                )
-                .unwrap();
+                let name = if target == CompatibilityTarget::RisuAi { "risuai" } else { "pocket" };
+                std::fs::copy(&output, dir.join(format!("{name}.bin"))).unwrap();
+                serde_json::to_writer(File::create(dir.join(format!("{name}-report.json"))).unwrap(), &report).unwrap();
             }
         }
     }

@@ -321,7 +321,7 @@ pub(crate) fn plan(result: &ScanResult) -> Vec<RepairCandidate> {
                     false,
                 ));
             }
-            codes::RECORD_INVALID => candidates.extend(record_candidates(index, finding)),
+            codes::RECORD_INVALID | codes::OWNER_MANIFEST_TOO_LARGE => candidates.extend(record_candidates(index, finding)),
             codes::RECORD_ORPHAN => {
                 let table = finding.owner.kind.as_str();
                 if ORPHANABLE.contains(&table) {

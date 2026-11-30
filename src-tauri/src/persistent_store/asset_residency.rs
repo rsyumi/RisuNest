@@ -52,6 +52,7 @@ enum Holder {
 }
 /// Bodies classified per registry question.
 const HOLDER_PAGE: usize = 1024;
+const HYDRATION_PLAN_PAGE: usize = 128;
 /// Offloaded bodies unlinked under one hold of the repository mutation lock.
 const EVICTION_PAGE: usize = 64;
 /// Connection IDs per connection root, read once per status or download.
@@ -379,7 +380,7 @@ impl PersistentStore {
         if missing.is_empty() { return check_authority(); }
         let mut hydration = crate::server_sync::residency::HydrationSession::new(&self.repository_root, cancellation)?;
         let mut completed = Vec::new();
-        hydration.hydrate_many_outcomes_prioritized(&missing, &priority, &check_authority, |hash, _| {
+        hydration.hydrate_many_in_display_order(&missing, &priority, &|_| true, &check_authority, |hash, _| {
             completed.push(hash.to_owned()); on_object_done();
         })?;
         // Recheck completed images under the offload lock before remembering them.
@@ -478,6 +479,23 @@ impl PersistentStore {
     ) -> Result<()> {
         self.hydrate_registered_remote_assets_prioritized(cancellation, None, check, on_object_done)
     }
+    fn registered_hydration_page(
+        residency: Option<&Residency>,
+        remote: &mut RemoteBodies,
+        page: &[String],
+    ) -> Result<Vec<String>> {
+        let server = match residency {
+            Some(residency) => residency.active_sizes(page)?,
+            None => vec![None; page.len()],
+        };
+        let other = page.iter().zip(&server)
+            .filter_map(|(hash, size)| size.is_none().then_some(hash.as_str()))
+            .collect::<Vec<_>>();
+        let external = remote.registered_among(&other)?;
+        Ok(page.iter().zip(server)
+            .filter_map(|(hash, size)| (size.is_some() || external.contains(hash)).then(|| hash.clone()))
+            .collect())
+    }
     pub(crate) fn hydrate_registered_remote_assets_prioritized(
         &self,
         cancellation: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
@@ -489,13 +507,21 @@ impl PersistentStore {
         let residency = Residency::exists(&self.repository_root).then(||Residency::open(&self.repository_root)).transpose()?;
         let mut hydration = crate::server_sync::residency::HydrationSession::new(&self.repository_root, cancellation)?;
         let priority=selected_character_id.map(|id|self.selected_character_asset_hashes(id)).transpose()?.unwrap_or_default().into_iter().collect::<BTreeSet<_>>();
-        let mut inventory=priority.iter().cloned().collect::<Vec<_>>();
-        let mut included=priority.clone();
+        let mut remote = RemoteBodies::open(&self.repository_root)?;
+        let mut included = priority.clone();
+        let mut registered = Vec::new();
+        let selected = priority.iter().cloned().collect::<Vec<_>>();
+        for page in selected.chunks(HYDRATION_PLAN_PAGE) {
+            check()?;
+            registered.extend(Self::registered_hydration_page(residency.as_ref(), &mut remote, page)?);
+        }
         let mut cursor = None;
         loop {
             check()?;
-            let page = self.query_asset_object_catalog(128, cursor.as_deref())?;
-            for object in page.items {if included.insert(object.object_hash.clone()) {inventory.push(object.object_hash);}}
+            let page = self.query_asset_object_catalog(HYDRATION_PLAN_PAGE as i64, cursor.as_deref())?;
+            let hashes = page.items.into_iter().map(|object| object.object_hash)
+                .filter(|hash| included.insert(hash.clone())).collect::<Vec<_>>();
+            registered.extend(Self::registered_hydration_page(residency.as_ref(), &mut remote, &hashes)?);
             cursor = page.next_cursor;
             if cursor.is_none() {break;}
         }
@@ -504,42 +530,36 @@ impl PersistentStore {
         // roots independently of catalog membership; backup must do the same.
         let roots = snapshot_archive::Archive::open(&self.snapshots_dir)?.roots()?;
         let cas = PayloadCas::new(&self.repository_root)?;
-        let mut remote = crate::external_storage::lww_residency::RemoteBodies::open(&self.repository_root)?;
         let mut historical = BTreeSet::new();
         let mut manifests = BTreeSet::new();
         for root in roots {
             historical.extend(root.object_hashes);
             manifests.extend(root.manifest_hashes);
         }
-        for manifest in manifests {
-            // Ownership manifests must be available before their payload inventory is known.
-            let registered=residency.as_ref().map(|residency|residency.object(&manifest,None)).transpose()?.flatten().is_some()
-                || remote.stat(&manifest)?.is_some();
-            if registered && !hydration.hydrate_many_before_plan(std::slice::from_ref(&manifest),&check,&on_object_done)?.is_empty() {
-                return Err(SyncError::new("required-asset-unavailable",409));
+        let manifests = manifests.into_iter().collect::<Vec<_>>();
+        for page in manifests.chunks(HYDRATION_PLAN_PAGE) {
+            check()?;
+            // Fetch the ownership manifests before expanding the historical payload inventory.
+            let registered = Self::registered_hydration_page(residency.as_ref(), &mut remote, page)?;
+            if !registered.is_empty() && !hydration.hydrate_many_before_plan(&registered, &check, &on_object_done)?.is_empty() {
+                return Err(SyncError::new("required-asset-unavailable", 409));
             }
-            // Missing or damaged local files remain for the backup's existing
-            // preservation path. Only verified manifests supply dependencies.
-            if let Some(bytes) = cas.read_object(&manifest)? {
-                if risunest_sync_wire::hash(&bytes) == manifest {
-                    if let Ok(entries) =
-                        crate::asset_repository::owner_manifest_codec::decode_owner_manifest(&bytes)
-                    {
-                        historical.extend(
-                            entries
-                                .into_iter()
-                                .filter_map(|entry| entry.payload_hash.map(hex::encode)),
-                        );
+            for manifest in page {
+                check()?;
+                // Missing or damaged local files remain for the backup's preservation path.
+                if let Some(bytes) = cas.read_object(manifest)? {
+                    if risunest_sync_wire::hash(&bytes) == *manifest {
+                        if let Ok(entries) = crate::asset_repository::owner_manifest_codec::decode_owner_manifest(&bytes) {
+                            historical.extend(entries.into_iter().filter_map(|entry| entry.payload_hash.map(hex::encode)));
+                        }
                     }
                 }
             }
         }
-        for hash in historical {if included.insert(hash.clone()) {inventory.push(hash);}}
-        let mut registered=Vec::new();
-        for hash in inventory {
+        let historical = historical.into_iter().filter(|hash| !included.contains(hash)).collect::<Vec<_>>();
+        for page in historical.chunks(HYDRATION_PLAN_PAGE) {
             check()?;
-            if residency.as_ref().map(|residency|residency.object(&hash,None)).transpose()?.flatten().is_some()
-                || remote.stat(&hash)?.is_some() {registered.push(hash);}
+            registered.extend(Self::registered_hydration_page(residency.as_ref(), &mut remote, page)?);
         }
         if !hydration.hydrate_many_outcomes_prioritized(&registered,&priority,&check,|_,_|on_object_done())?.is_empty() {
             return Err(SyncError::new("required-asset-unavailable",409));
@@ -868,8 +888,10 @@ impl PersistentStore {
         // Representative images come before the other bodies, so a received avatar shows early.
         let mut ordered = if targets.is_empty() { Vec::new() } else { self.representative_image_plan(selected_character_id, icon_priority)?.0 };
         ordered.retain(|hash| targets.contains(hash));
+        let display_count = ordered.len();
         ordered.extend(targets);
-        if !hydration.hydrate_many_outcomes(&ordered, &check, &mut opened)?.is_empty() {
+        let display_images = ordered[..display_count].iter().map(String::as_str).collect::<BTreeSet<_>>();
+        if !hydration.hydrate_many_in_display_order(&ordered, &BTreeSet::new(), &|hash| display_images.contains(hash), &check, &mut opened)?.is_empty() {
             return Err(SyncError::new("required-asset-unavailable", 409));
         }
         let status = self.asset_residency_status()?;
@@ -942,6 +964,16 @@ impl PersistentStore {
         check: impl Fn() -> Result<()>,
         progress: &mut crate::server_sync::asset_cleanup_progress::Progress,
     ) -> Result<ResidencyStatus> {
+        self.asset_residency_evict_in_groups(cancellation, check, progress, 1024)
+    }
+
+    pub(crate) fn asset_residency_evict_in_groups(
+        &self,
+        cancellation: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+        check: impl Fn() -> Result<()>,
+        progress: &mut crate::server_sync::asset_cleanup_progress::Progress,
+        retention_group_size: usize,
+    ) -> Result<ResidencyStatus> {
         use crate::server_sync::asset_cleanup_progress::Stage;
         progress.stage(Stage::Preparing, 0, None);
         check()?;
@@ -974,7 +1006,7 @@ impl PersistentStore {
         }
         let total = objects.len();
         progress.stage(Stage::Checking, 0, Some(total));
-        for (index, page) in objects.chunks(1024).enumerate() {
+        for (index, page) in objects.chunks(retention_group_size).enumerate() {
             check()?;
             let requested = page.iter().map(|(hash, size)| (hash.clone(), Some(*size))).collect::<Vec<_>>();
             // Retention checks current server presence and size in the same
@@ -992,20 +1024,23 @@ impl PersistentStore {
                 let cache = crate::server_sync::cache::Cache::open(directory.path())?.with_library(&self.repository_root)?;
                 progress.stage(Stage::Uploading, 0, Some(missing.missing.len()));
                 let mut expected = page.iter().cloned().collect::<std::collections::BTreeMap<_, _>>();
-                for hash in missing.missing {
+                for hash in &missing.missing {
                     check()?;
-                    let size = expected.remove(&hash).ok_or_else(|| SyncError::new("invalid-missing-response", 502))?;
+                    let size = expected.remove(hash).ok_or_else(|| SyncError::new("invalid-missing-response", 502))?;
                     // A snapshot-only object may never have been published.
-                    if cache.stat_object(&hash)? != Some(size) { return Err(SyncError::new("asset-changed", 409)); }
-                    cache.verify(&hash, &check)?;
-                    crate::server_sync::transfer::Transfer::new(&client, &cache)?
-                        .with_check(&check).upload_with_hints(&[hash], &[], false, &Default::default())?;
-                    progress.completed(None);
+                    if cache.stat_object(hash)? != Some(size) { return Err(SyncError::new("asset-changed", 409)); }
+                    cache.verify(hash, &check)?;
+                }
+                let transfer = crate::server_sync::transfer::Transfer::new(&client, &cache)?.with_check(&check);
+                for group in missing.missing.chunks(risunest_sync_wire::transfer::MAX_BATCH_OBJECTS) {
+                    transfer.upload_with_hints(group, &[], false, &Default::default())?;
+                    for _ in group { progress.completed(None); }
+                    progress.flush();
                 }
                 check()?;
                 residency.retain(&client, &config, &head, &requested)?;
             }
-            progress.stage(Stage::Checking, index * 1024 + page.len(), Some(total));
+            progress.stage(Stage::Checking, index * retention_group_size + page.len(), Some(total));
         }
         if !objects.is_empty() {
             check()?;
@@ -1077,28 +1112,22 @@ impl PersistentStore {
         let mut residency = Residency::open(&self.repository_root)?;
         let cas = PayloadCas::new(&self.repository_root)?;
         let revision = self.revision()?;
-        let mut after = String::new();
+        let mut after = None;
         loop {
-            let page = residency.page(&after)?;
-            if page.is_empty() {
-                break;
-            }
+            let page = residency.page(after.as_ref())?;
+            let Some(last) = page.last() else { break; };
+            after = Some(last.clone());
             let mut candidates = std::collections::BTreeMap::<String, Vec<String>>::new();
             {
                 let _guard = crate::asset_repository::coordinator::lock_repository_mutation()?;
                 let used = inventory.current(self)?;
                 if used.release_blocked { return Ok(()); }
-                for (cursor, hash, _) in page {
+                for (context, hash) in page {
                     check()?;
-                    after = cursor.clone();
                     if used.referenced.contains(&hash) || used.local.contains(&hash) {
                         continue;
                     }
-                    let context = cursor
-                        .split_once('/')
-                        .ok_or_else(|| SyncError::new("invalid-custody-cursor", 409))?
-                        .0;
-                    candidates.entry(context.to_owned()).or_default().push(hash);
+                    candidates.entry(context).or_default().push(hash);
                 }
             }
             for (context, hashes) in candidates {

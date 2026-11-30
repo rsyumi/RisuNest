@@ -20,6 +20,66 @@ pub(super) struct PreparedAttachments {
     owner_playback_unverified: HashSet<AssetOwnerLocator>,
 }
 
+enum PlannedFile<'a> {
+    Payload { hash: String, size: Option<u64>, role: CasObjectRole, signature: bool },
+    Sidecar { alias: &'a AssetAlias, loss_index: usize },
+    Provenance { value: Value, loss_index: usize },
+}
+
+pub(super) struct AttachmentPlan<'a> {
+    entries: Vec<(String, PlannedFile<'a>)>,
+    pub(super) attachments: PreparedAttachments,
+    unverified_owner_payloads: HashSet<String>,
+}
+
+impl AttachmentPlan<'_> {
+    pub(super) fn entry_names(&self) -> impl Iterator<Item = &String> {
+        self.entries.iter().map(|(name, _)| name)
+    }
+
+    pub(super) fn materialize(
+        self, directory: &Path, cas: &PayloadCas, pins: &mut DurableCasJob,
+        cancellation: &dyn CancellationProbe,
+    ) -> Result<PreparedAttachments, NativeJobError> {
+        let mut result = self.attachments;
+        let mut owner_losses = self.unverified_owner_payloads;
+        for (index, (logical_name, file)) in self.entries.into_iter().enumerate() {
+            check_cancelled(cancellation).map_err(local_backup_error)?;
+            let path = directory.join(format!("compatible-asset-{index}.entry"));
+            match file {
+                PlannedFile::Payload { hash, size, role, signature } => {
+                    let length = match size {
+                        Some(length) => length,
+                        None => available_payload_size(cas, &hash, cancellation, io_job_error)?
+                            .ok_or_else(|| asset_missing("owner attachment object is missing"))?,
+                    };
+                    copy_verified(cas, pins, &hash, length, role, &path, cancellation)?;
+                    if signature {
+                        validate_signature(&path, cancellation)?;
+                    }
+                    if size.is_none() && owner_losses.remove(&hash) {
+                        loss(&mut result, "asset-playback-unverified", length);
+                    }
+                    result.preserved_files += 1;
+                    result.preserved_bytes = result.preserved_bytes.saturating_add(length);
+                }
+                PlannedFile::Sidecar { alias, loss_index } => {
+                    let mut value = serde_json::json!({"ext":inlay_extension(&alias.ext),"name":alias.name,"type":alias.inlay_type});
+                    for (key, dimension) in [("width", alias.width), ("height", alias.height)] {
+                        if let Some(n) = dimension { value[key] = Value::from(n); }
+                    }
+                    result.losses[loss_index].2 = result.losses[loss_index].2.saturating_add(write_json(&path, &value)?);
+                }
+                PlannedFile::Provenance { value, loss_index } => {
+                    result.losses[loss_index].2 = result.losses[loss_index].2.saturating_add(write_json(&path, &value)?);
+                }
+            }
+            result.entries.push(LegacyBackupWriteEntry { logical_name, source: LegacyBackupWriteSource::File(path) });
+        }
+        Ok(result)
+    }
+}
+
 fn invalid_source(message: &'static str) -> NativeJobError {
     NativeJobError::new("invalid-source", message)
 }
@@ -184,14 +244,16 @@ fn warning(result: &mut PreparedAttachments, code: &str) {
     }
 }
 
-fn loss(result: &mut PreparedAttachments, code: &str, bytes: u64) {
-    if let Some(item) = result.losses.iter_mut().find(|item| item.0 == code) {
+fn loss(result: &mut PreparedAttachments, code: &str, bytes: u64) -> usize {
+    warning(result, code);
+    if let Some((index, item)) = result.losses.iter_mut().enumerate().find(|(_, item)| item.0 == code) {
         item.1 += 1;
         item.2 = item.2.saturating_add(bytes);
+        index
     } else {
         result.losses.push((code.to_owned(), 1, bytes));
+        result.losses.len() - 1
     }
-    warning(result, code);
 }
 
 /// Prefer an existing flat name. Reserve all valid source names before allocation,
@@ -272,7 +334,16 @@ fn copy_verified(
     Ok(())
 }
 
-fn write_json(path: &Path, value: &Value) -> Result<(), NativeJobError> {
+fn validate_signature(path: &Path, cancellation: &dyn CancellationProbe) -> Result<(), NativeJobError> {
+    let reader = CancellationReader::new(File::open(path).map_err(io_job_error)?, cancellation);
+    let mut decoder = serde_json::Deserializer::from_reader(BufReader::new(reader));
+    serde::Deserialize::deserialize(&mut decoder)
+        .map(|_: IgnoredAny| ())
+        .map_err(|_| invalid_source("signature payload is not valid JSON"))?;
+    decoder.end().map_err(|_| invalid_source("signature payload has trailing data"))
+}
+
+fn write_json(path: &Path, value: &Value) -> Result<u64, NativeJobError> {
     let bytes = serde_json::to_vec(value)
         .map_err(|_| invalid_source("attachment metadata cannot be serialized"))?;
     std::fs::OpenOptions::new()
@@ -280,7 +351,8 @@ fn write_json(path: &Path, value: &Value) -> Result<(), NativeJobError> {
         .write(true)
         .open(path)
         .and_then(|mut file| file.write_all(&bytes))
-        .map_err(io_job_error)
+        .map_err(io_job_error)?;
+    Ok(bytes.len() as u64)
 }
 
 fn provenance(alias: &AssetAlias) -> Option<Value> {
@@ -304,15 +376,15 @@ fn provenance(alias: &AssetAlias) -> Option<Value> {
     if result.is_empty() { None } else { Some(Value::Object(result)) }
 }
 
-pub(super) fn prepare(
+pub(super) fn plan<'a>(
     target: CompatibilityTarget,
-    owned_directory: &Path,
     cas: &PayloadCas,
-    inventory: &export::PinnedLegacyBackupInventory,
+    inventory: &'a export::PinnedLegacyBackupInventory,
     pins: &mut DurableCasJob,
     cancellation: &dyn CancellationProbe,
-) -> Result<PreparedAttachments, NativeJobError> {
+) -> Result<AttachmentPlan<'a>, NativeJobError> {
     let mut result = PreparedAttachments::default();
+    let mut entries = Vec::new();
     let manifests: HashSet<&str> = inventory
         .owner_heads
         .iter()
@@ -351,7 +423,7 @@ pub(super) fn prepare(
         }
     }
     let mut seen_aliases = HashSet::new();
-    for (index, alias) in aliases.iter().enumerate() {
+    for alias in aliases {
         check_cancelled(cancellation).map_err(local_backup_error)?;
         if !seen_aliases.insert((&alias.kind, &alias.key)) {
             return Err(invalid_source("duplicate attachment alias"));
@@ -370,10 +442,10 @@ pub(super) fn prepare(
             .ok_or_else(|| invalid_source("attachment alias has no payload"))?;
         let size = u64::try_from(alias.size)
             .map_err(|_| invalid_source("attachment length is invalid"))?;
-        let path = owned_directory.join(format!("compatible-asset-{index}.entry"));
-        copy_verified(cas, pins, hash, size, role(hash), &path, cancellation)?;
-        result.preserved_files += 1;
-        result.preserved_bytes = result.preserved_bytes.saturating_add(size);
+        let payload = PlannedFile::Payload {
+            hash: hash.to_owned(), size: Some(size), role: role(hash),
+            signature: alias.kind == "inlay" && alias.inlay_type.as_deref() == Some("signature"),
+        };
         if alias.kind == "inlay" {
             let ext = inlay_extension(&alias.ext);
             if ext != alias.ext {
@@ -406,52 +478,12 @@ pub(super) fn prepare(
             if alias.width.is_some_and(|v| v < 0) || alias.height.is_some_and(|v| v < 0) {
                 return Err(invalid_source("inlay dimensions are invalid"));
             }
-            if kind == "signature" {
-                let reader =
-                    CancellationReader::new(File::open(&path).map_err(io_job_error)?, cancellation);
-                let mut decoder = serde_json::Deserializer::from_reader(BufReader::new(reader));
-                serde::Deserialize::deserialize(&mut decoder)
-                    .map(|_: IgnoredAny| ())
-                    .map_err(|_| invalid_source("signature payload is not valid JSON"))?;
-                decoder
-                    .end()
-                    .map_err(|_| invalid_source("signature payload has trailing data"))?;
-            }
-            result.entries.push(LegacyBackupWriteEntry {
-                logical_name: format!("inlay/{id}.{ext}"),
-                source: LegacyBackupWriteSource::File(path),
-            });
-            let mut sidecar = serde_json::json!({"ext":ext,"name":alias.name,"type":kind});
-            for (key, dimension) in [("width", alias.width), ("height", alias.height)] {
-                if let Some(value) = dimension {
-                    sidecar[key] = Value::from(value);
-                }
-            }
-            let sidecar_path = owned_directory.join(format!("compatible-sidecar-{index}.json"));
-            write_json(&sidecar_path, &sidecar)?;
-            loss(
-                &mut result,
-                "converted-inlay-sidecars",
-                std::fs::metadata(&sidecar_path)
-                    .map_err(io_job_error)?
-                    .len(),
-            );
-            result.entries.push(LegacyBackupWriteEntry {
-                logical_name: format!("inlay_sidecar/{id}"),
-                source: LegacyBackupWriteSource::File(sidecar_path),
-            });
+            entries.push((format!("inlay/{id}.{ext}"), payload));
+            let loss_index = loss(&mut result, "converted-inlay-sidecars", 0);
+            entries.push((format!("inlay_sidecar/{id}"), PlannedFile::Sidecar { alias, loss_index }));
             if let Some(value) = provenance(alias) {
-                let meta_path = owned_directory.join(format!("compatible-provenance-{index}.json"));
-                write_json(&meta_path, &value)?;
-                loss(
-                    &mut result,
-                    "converted-inlay-provenance",
-                    std::fs::metadata(&meta_path).map_err(io_job_error)?.len(),
-                );
-                result.entries.push(LegacyBackupWriteEntry {
-                    logical_name: format!("inlay_meta/{id}"),
-                    source: LegacyBackupWriteSource::File(meta_path),
-                });
+                let loss_index = loss(&mut result, "converted-inlay-provenance", 0);
+                entries.push((format!("inlay_meta/{id}"), PlannedFile::Provenance { value, loss_index }));
             }
             if kind != "signature" {
                 loss(&mut result, "inlay-codec-playback-unverified", size);
@@ -490,10 +522,7 @@ pub(super) fn prepare(
                 warning(&mut result, "asset-paths-remapped");
                 warning(&mut result, "opaque-plugin-asset-references-unverified");
             }
-            result.entries.push(LegacyBackupWriteEntry {
-                logical_name: name,
-                source: LegacyBackupWriteSource::File(path),
-            });
+            entries.push((name, payload));
         } else {
             return Err(invalid_source("unknown attachment alias type"));
         }
@@ -514,12 +543,12 @@ pub(super) fn prepare(
         }
         pins.pin_existing(cas, hash, size, CasObjectRole::OwnerManifest)
             .map_err(io_job_error)?;
-        let entries = read_owner_manifest(cas, hash, size, cancellation)?;
-        if entries.len() as i64 != head.entry_count {
+        let manifest = read_owner_manifest(cas, hash, size, cancellation)?;
+        if manifest.len() as i64 != head.entry_count {
             return Err(invalid_source("owner manifest count mismatch"));
         }
-        let mut keys = Vec::with_capacity(entries.len());
-        for entry in entries {
+        let mut keys = Vec::with_capacity(manifest.len());
+        for entry in manifest {
             let hash = hex::encode(
                 entry
                     .payload_hash
@@ -535,32 +564,17 @@ pub(super) fn prepare(
                 key.clone()
             } else {
                 let name = allocate_asset_name(&format!("owner:{hash}"), &ext, &mut names);
-                let path =
-                    owned_directory.join(format!("compatible-owner-{}.entry", payload_keys.len()));
-                let size = available_payload_size(cas, &hash, cancellation, io_job_error)?
-                    .ok_or_else(|| asset_missing("owner attachment object is missing"))?;
-                copy_verified(cas, pins, &hash, size, role(&hash), &path, cancellation)?;
-                result.preserved_files += 1;
-                result.preserved_bytes = result.preserved_bytes.saturating_add(size);
                 let key = format!("assets/{name}");
-                result.entries.push(LegacyBackupWriteEntry {
-                    logical_name: name,
-                    source: LegacyBackupWriteSource::File(path),
-                });
+                entries.push((name, PlannedFile::Payload {
+                    hash: hash.clone(), size: None, role: role(&hash), signature: false,
+                }));
                 payload_keys.insert(identity, key.clone());
                 key
             };
             if target == CompatibilityTarget::RisuAi && !supported_image_extension(&entry.tuple[2])
             {
                 result.owner_playback_unverified.insert(head.owner.clone());
-            }
-            if target == CompatibilityTarget::RisuAi
-                && !supported_image_extension(&entry.tuple[2])
-                && unverified_owner_payloads.insert(hash.clone())
-            {
-                let size = available_payload_size(cas, &hash, cancellation, io_job_error)?
-                    .ok_or_else(|| asset_missing("owner attachment object is missing"))?;
-                loss(&mut result, "asset-playback-unverified", size);
+                unverified_owner_payloads.insert(hash);
             }
             keys.push(key);
         }
@@ -568,7 +582,7 @@ pub(super) fn prepare(
             .owner_replacement_keys
             .insert(head.owner.clone(), keys);
     }
-    Ok(result)
+    Ok(AttachmentPlan { entries, attachments: result, unverified_owner_payloads })
 }
 
 type ImpactCodes = HashSet<String>;
@@ -979,6 +993,14 @@ pub(super) fn count_affected_conversations(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn prepare(
+        target: CompatibilityTarget, directory: &Path, cas: &PayloadCas,
+        inventory: &export::PinnedLegacyBackupInventory, pins: &mut DurableCasJob,
+        cancellation: &dyn CancellationProbe,
+    ) -> Result<PreparedAttachments, NativeJobError> {
+        plan(target, cas, inventory, pins, cancellation)?.materialize(directory, cas, pins, cancellation)
+    }
 
     fn synthetic_alias(cas: &PayloadCas, key: &str, kind: &str, bytes: &[u8]) -> AssetAlias {
         let payload = cas.prepare_bytes(bytes).unwrap();

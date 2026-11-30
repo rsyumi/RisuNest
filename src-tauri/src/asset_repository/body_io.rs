@@ -120,6 +120,8 @@ pub(crate) struct BodyIo {
     pub stat_requests: u64,
     pub batch_stat_requests: u64,
     pub presence_queries: u64,
+    pub staged_file_syncs: u64,
+    pub directory_sync_requests: u64,
 }
 
 impl Default for BodyIo {
@@ -131,6 +133,7 @@ impl Default for BodyIo {
             worker_scopes_started: 0, worker_scopes_settled: 0, worker_threads: BTreeSet::new(),
             scope_violations: 0, closed: false,
             stat_requests: 0, batch_stat_requests: 0, presence_queries: 0,
+            staged_file_syncs: 0, directory_sync_requests: 0,
         }
     }
 }
@@ -180,6 +183,8 @@ pub(crate) fn take_body_io() -> BodyIo {
     let work = scope.lock().unwrap().clone();
     reset_body_io(); work
 }
+
+pub(crate) fn snapshot_body_io() -> BodyIo { current_scope().lock().unwrap().clone() }
 
 pub(crate) struct BodyIoScope { pub(super) scope: Arc<Mutex<BodyIo>>, entered: bool }
 
@@ -369,6 +374,8 @@ impl Drop for OwnedIdentity {
 pub(super) fn stat_request() { current_scope().lock().unwrap().stat_requests += 1; }
 pub(super) fn batch_stat_request() { current_scope().lock().unwrap().batch_stat_requests += 1; }
 pub(super) fn presence_query() { current_scope().lock().unwrap().presence_queries += 1; }
+pub(super) fn staged_file_sync() { current_scope().lock().unwrap().staged_file_syncs += 1; }
+pub(super) fn directory_sync_requested() { current_scope().lock().unwrap().directory_sync_requests += 1; }
 
 pub(crate) fn open_result<T>(kind: &'static str, result: &io::Result<T>) {
     domain(kind, |work| {

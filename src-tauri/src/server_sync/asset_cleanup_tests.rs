@@ -61,28 +61,53 @@ fn retained_cleanup_uses_one_page_and_no_payload_hashing() {
 
 #[test]
 fn cleanup_uploads_unpublished_objects_before_offloading_and_reports_each_stage() {
-    let server = LocalServerFixture::new();
+    for count in [4, 8] { check_batched_cleanup(count); }
+}
+
+fn check_batched_cleanup(count: u8) {
+    let uploads = Arc::new(AtomicUsize::new(0));
+    let observed = uploads.clone();
+    let server = LocalServerFixture::with_router(move |router| router.layer(axum::middleware::from_fn(
+        move |request: axum::extract::Request, next: axum::middleware::Next| {
+            let observed = observed.clone();
+            async move {
+                if request.uri().path().ends_with("/uploads/frames") { observed.fetch_add(1, Ordering::Relaxed); }
+                next.run(request).await
+            }
+        },
+    )));
     let (_root, mut store) = local();
     let _core = server.client(&store);
     let body = b"synthetic unpublished retained content";
-    let object = put_asset(&mut store, "assets/unpublished.png", body);
+    let objects = (0..count).map(|index| {
+        let bytes = [body.as_slice(), &[index]].concat();
+        (put_asset(&mut store, &format!("assets/unpublished-{index}.png"), &bytes).object_hash.unwrap(), bytes)
+    }).collect::<Vec<_>>();
+    let total = objects.iter().map(|(_, bytes)| bytes.len() as u64).sum::<u64>();
     store.asset_residency_set_policy(AssetPolicy::Remote, || Ok(())).unwrap();
     let readings = Arc::new(std::sync::Mutex::new(Vec::new()));
     let observed = readings.clone();
     let mut progress = Progress::new(move |snapshot| observed.lock().unwrap().push(snapshot));
-    assert_eq!(store.asset_residency_evict_observed(None, || Ok(()), &mut progress).unwrap().evicted_bytes, body.len() as u64);
+    assert_eq!(store.asset_residency_evict_observed(None, || Ok(()), &mut progress).unwrap().evicted_bytes, total);
     drop(progress);
     let readings = readings.lock().unwrap();
     for stage in [Stage::Preparing, Stage::Checking, Stage::Uploading, Stage::Deleting, Stage::Finalizing] {
         assert!(readings.iter().any(|snapshot| snapshot.stage == stage), "missing {stage:?}");
     }
     let last = readings.last().unwrap();
-    assert_eq!((last.evicted_items, last.evicted_bytes), (1, body.len() as u64));
+    assert_eq!((last.evicted_items, last.evicted_bytes), (objects.len(), total));
     assert!(readings.windows(2).all(|pair| pair[0].sequence < pair[1].sequence));
     let cas = PayloadCas::new(store.repository_root()).unwrap();
-    assert!(cas.stat_object(object.object_hash.as_ref().unwrap()).unwrap().is_none());
+    let frames = uploads.load(Ordering::Relaxed);
+    eprintln!("repair: objects={count} bytes={total} frame_uploads={frames}");
+    assert_eq!(frames, 1);
+    for (hash, _) in &objects {
+        assert!(cas.stat_object(hash).unwrap().is_none());
+    }
     store.asset_residency_set_policy(AssetPolicy::Full, || Ok(())).unwrap();
-    assert_eq!(cas.read_object(object.object_hash.as_ref().unwrap()).unwrap().unwrap(), body);
+    for (hash, bytes) in objects {
+        assert_eq!(cas.read_object(&hash).unwrap().unwrap(), bytes);
+    }
 }
 
 #[test]
@@ -97,6 +122,66 @@ fn cleanup_repairs_damaged_server_bodies_with_or_without_an_unpublished_neighbor
 #[test]
 fn cleanup_keeps_every_local_body_when_the_repair_source_is_corrupt() {
     damaged_server_cleanup(false, true, true);
+}
+
+#[test]
+fn interrupted_later_repair_keeps_all_local_bodies_and_retries_only_missing_bytes() {
+    use std::sync::atomic::AtomicBool;
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let uploads = Arc::new(AtomicUsize::new(0));
+    let interrupted = cancelled.clone();
+    let seen = uploads.clone();
+    let server = LocalServerFixture::with_router(move |router| router.layer(axum::middleware::from_fn(
+        move |request: axum::extract::Request, next: axum::middleware::Next| {
+            let upload = request.uri().path().ends_with("/uploads/frames");
+            let interrupted = interrupted.clone();
+            let seen = seen.clone();
+            async move {
+                let reply = next.run(request).await;
+                if upload && seen.fetch_add(1, Ordering::SeqCst) == 1 {
+                    assert_eq!(reply.status(), 204);
+                    interrupted.store(true, Ordering::Release);
+                    return axum::response::Response::builder().status(503)
+                        .body(axum::body::Body::empty()).unwrap();
+                }
+                reply
+            }
+        },
+    )));
+    let (_root, mut store) = local();
+    let _core = server.client(&store);
+    let mut bodies = (0..5_u8).map(|n| {
+        let bytes = vec![n; 30 + n as usize];
+        let hash = put_asset(&mut store, &format!("assets/repair-{n}.png"), &bytes).object_hash.unwrap();
+        (hash, bytes)
+    }).collect::<Vec<_>>();
+    store.snapshot_create("synthetic before alias replacement").unwrap();
+    let replacement = put_asset(&mut store, "assets/repair-0.png", &bodies[1].1);
+    assert_eq!(replacement.object_hash.as_ref(), Some(&bodies[1].0));
+    bodies.sort_by(|a, b| a.0.cmp(&b.0));
+    store.asset_residency_set_policy(AssetPolicy::Remote, || Ok(())).unwrap();
+    let check = || if cancelled.load(Ordering::Acquire) {
+        Err(super::SyncError::new("cancelled", 409))
+    } else { Ok(()) };
+    let mut progress = Progress::new(|_| {});
+    assert!(store.asset_residency_evict_in_groups(Some(cancelled.clone()), check, &mut progress, 2).is_err());
+    let cas = PayloadCas::new(store.repository_root()).unwrap();
+    for (n, (hash, bytes)) in bodies.iter().enumerate() {
+        assert_eq!(&cas.read_object(hash).unwrap().unwrap(), bytes);
+        if n < 4 {
+            assert_eq!(&server.server.get_object(hash).unwrap(), bytes);
+        } else {
+            assert!(server.server.get_object(hash).is_err());
+        }
+    }
+    assert_eq!(uploads.load(Ordering::SeqCst), 2);
+    cancelled.store(false, Ordering::Release);
+    let result = store.asset_residency_evict_in_groups(None, || Ok(()), &mut progress, 2).unwrap();
+    assert_eq!(result.evicted_bytes, bodies.iter().map(|(_, bytes)| bytes.len() as u64).sum::<u64>());
+    assert_eq!(uploads.load(Ordering::SeqCst), 3);
+    for (hash, _) in &bodies { assert!(cas.stat_object(hash).unwrap().is_none()); }
+    store.asset_residency_set_policy(AssetPolicy::Full, || Ok(())).unwrap();
+    for (hash, bytes) in bodies { assert_eq!(cas.read_object(&hash).unwrap().unwrap(), bytes); }
 }
 
 fn damaged_server_cleanup(missing_file: bool, neighbor: bool, corrupt_local: bool) {

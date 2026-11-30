@@ -220,6 +220,46 @@ fn latest_release_claim_uses_the_newest_id_and_stale_completion_preserves_a_new_
 }
 
 #[test]
+fn cleanup_cursor_visits_each_live_context_hash_in_order_with_linear_work() {
+    fn scan(count: usize) -> usize {
+        let root = tempfile::tempdir().unwrap();
+        let mut store = Residency::open(root.path()).unwrap();
+        let mut expected = Vec::new();
+        for device in ["first", "second"] {
+            let objects = (0..count).map(|index| RetainedObject {
+                hash: hash(&index.to_le_bytes()), retention_id: hash(device.as_bytes()), size: 10.into(),
+            }).collect::<Vec<_>>();
+            let config = config(device);
+            store.confirm(&config, &head(), &objects).unwrap();
+            let context = Residency::context_id(&config, &head().epoch);
+            for (index, object) in objects.into_iter().enumerate() {
+                if index % 13 == 0 {
+                    store.db.execute("UPDATE objects SET state='released' WHERE context=?1 AND hash=?2", params![context, object.hash]).unwrap();
+                } else {
+                    expected.push((context.clone(), object.hash));
+                }
+            }
+        }
+        expected.sort();
+        let steps = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let observer = steps.clone();
+        store.db.progress_handler(64, Some(move || { observer.fetch_add(64, std::sync::atomic::Ordering::Relaxed); false })).unwrap();
+        let mut actual = Vec::new();
+        loop {
+            let page = store.page(actual.last()).unwrap();
+            if page.is_empty() { break; }
+            actual.extend(page);
+        }
+        assert_eq!(actual, expected);
+        steps.load(std::sync::atomic::Ordering::Relaxed)
+    }
+    let small = scan(512);
+    let large = scan(1024);
+    eprintln!("cleanup cursor steps: 1024 rows={small}, 2048 rows={large}");
+    assert!(large < 3 * small, "cleanup work grew from {small} to {large} steps");
+}
+
+#[test]
 fn invalid_confirmation_is_atomic_and_unknown_schema_is_rejected() {
     let root = tempfile::tempdir().unwrap();
     let mut store = Residency::open(root.path()).unwrap();
@@ -228,7 +268,7 @@ fn invalid_confirmation_is_atomic_and_unknown_schema_is_rejected() {
     assert!(store
         .confirm(&config("device"), &head(), &[object(b"first"), invalid])
         .is_err());
-    assert!(store.page("").unwrap().is_empty());
+    assert!(store.page(None).unwrap().is_empty());
     let mut wrong = head();
     wrong.library_id = "other".into();
     assert!(store
@@ -379,6 +419,12 @@ fn active_sizes_are_what_object_finds_for_each_digest() {
     let sizes = store.active_sizes(&paged).unwrap();
     assert!(sizes[..1100].iter().all(Option::is_none));
     assert_eq!(sizes[1100..], one_at_a_time[..]);
+    let proofs = store.active_objects(&paged.iter().map(String::as_str).collect::<Vec<_>>()).unwrap();
+    assert_eq!(proofs.len(), 2);
+    for digest in &digests[..2] {
+        let expected = store.object(digest, None).unwrap().unwrap();
+        assert_eq!(serde_json::to_value(&proofs[digest]).unwrap(), serde_json::to_value(expected).unwrap());
+    }
     assert_eq!(store.active_sizes(&["invalid".into()]).unwrap_err().code, store.object("invalid", None).err().unwrap().code);
 
     store.db.execute("UPDATE contexts SET config='not json' WHERE device_id='device-b'", []).unwrap();
@@ -386,5 +432,6 @@ fn active_sizes_are_what_object_finds_for_each_digest() {
     assert_eq!(store.active_sizes(&[hash(b"one"), hash(b"absent")]).unwrap(), [Some(7), None]);
     for digests in [vec![hash(b"two")], vec![hash(b"one"), hash(b"two")]] {
         assert_eq!(store.active_sizes(&digests).unwrap_err().code, "invalid-retention-config");
+        assert_eq!(store.active_objects(&digests.iter().map(String::as_str).collect::<Vec<_>>()).err().unwrap().code, "invalid-retention-config");
     }
 }

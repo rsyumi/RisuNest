@@ -20,6 +20,8 @@ use uuid::Uuid;
 mod classification;
 #[path = "lww_quarantine.rs"]
 mod quarantine;
+#[path = "lww_receive_custody.rs"]
+mod receive_custody;
 #[path = "lww_binding_stage.rs"]
 mod binding_stage;
 pub(crate) use binding_stage::{BindingUnitStage, StagingObserver, StagingProgress};
@@ -977,6 +979,7 @@ pub(super) fn visit_backup_units(reader: &super::snapshot::RevisionReadLease, re
 }
 
 impl PersistentStore {
+    #[cfg(test)]
     pub(crate) fn lww_backup_unit_values(&self, lease: &str) -> StoreResult<BTreeMap<UnitKey, UnitValue>> {
         let mut values = BTreeMap::new();
         self.lww_visit_backup_units(lease, &crate::local_backup::NeverCancelled, &mut |key,value| { values.insert(key,value); Ok(()) })?;
@@ -2335,11 +2338,13 @@ impl PersistentStore {
             });
         }
         self.stage_receive_rows(&staged)?;
+        let waiting = self.server_page_awaiting_custody(Some(&request.header.request_id))?;
         let archived = self.restore_incoming_archives(
             request.header.binding_authority,
             Some(&request.header.request_id),
+            waiting.as_deref(),
         )?;
-        let mut result = self.apply_receive_rows(&request.generating, false)?;
+        let mut result = self.apply_receive_rows(&request.generating, false, waiting.as_deref())?;
         result.affected_keys.extend(archived);
         let tx = self.device_store_mut()?.transaction()?;
         verify(&tx, request.header.binding_authority)?;
@@ -2415,6 +2420,7 @@ impl PersistentStore {
         &mut self,
         binding_authority: DecimalU64,
         own_request: Option<&str>,
+        waiting_for_custody: Option<&str>,
     ) -> StoreResult<Vec<UnitKey>> {
         self.lww_recover_intents()?;
         let pending = {
@@ -2437,6 +2443,7 @@ impl PersistentStore {
         };
         let mut affected = Vec::new();
         for (request_id, change) in &pending {
+            if waiting_for_custody == Some(request_id.as_str()) { continue; }
             let Some(restore) = self.incoming_archive_transition(change)? else {
                 continue;
             };
@@ -2512,6 +2519,7 @@ impl PersistentStore {
         &mut self,
         generating: &[MessageLocator],
         drain: bool,
+        waiting_for_custody: Option<&str>,
     ) -> StoreResult<ApplyResult> {
         let current_authority = self.lww_binding_authority()?;
         let mut result = ApplyResult::default();
@@ -2542,6 +2550,7 @@ impl PersistentStore {
                 let mut v = Vec::new();
                 for row in rows {
                     let (id, key, stamp, value, status) = row?;
+                    if waiting_for_custody == Some(id.as_str()) { continue; }
                     v.push((
                         id,
                         Change {
@@ -2769,8 +2778,9 @@ impl PersistentStore {
             self.device_store()?.connection(),
             request.header.binding_authority,
         )?;
-        let archived = self.restore_incoming_archives(request.header.binding_authority, None)?;
-        let mut result = self.apply_receive_rows(&request.generating, true)?;
+        let waiting = self.server_page_awaiting_custody(None)?;
+        let archived = self.restore_incoming_archives(request.header.binding_authority, None, waiting.as_deref())?;
+        let mut result = self.apply_receive_rows(&request.generating, true, waiting.as_deref())?;
         result.affected_keys.extend(archived);
         self.prune_receive_history()?;
         Ok(result)

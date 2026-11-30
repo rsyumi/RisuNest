@@ -78,7 +78,12 @@ pub(crate) fn native_backup_source_format(
 ) -> Result<BackupSourceFormat, NativeJobError> {
     logged("native_backup_source_format", (|| if matches!(source,JobSource::SavedConflict{..}|JobSource::AndroidSeekable{..}|JobSource::IosScoped{..}) {
         portable_source_custody::ensure_platform_source(&app,&source)?;
-        let detected=portable_source_custody::probe_format(&source)?;
+        let copy_directory = match &source {
+            JobSource::AndroidSeekable { .. } => Some(state.root.join("sources")),
+            JobSource::IosScoped { .. } => crate::app_paths::data_root(&app).ok().map(|root| root.join("ios-file-staging/custody")),
+            _ => None,
+        };
+        let detected=portable_source_custody::probe_format(&source, copy_directory.as_deref())?;
         portable_source_custody::confirm_platform_probe(&app,&source,detected)?;
         Ok(detected)
     } else { detect(open_job_source(&state.root,&source)?.file) })())
@@ -146,7 +151,7 @@ mod tests {
         for side in ["local", "remote"] {
             let source = conflict_backup_source(&store, side).unwrap();
             assert!(matches!(source, JobSource::SavedConflict { .. }));
-            assert_eq!(portable_source_custody::probe_format(&source).unwrap(), BackupSourceFormat::BlockRisuSave);
+            assert_eq!(portable_source_custody::probe_format(&source, None).unwrap(), BackupSourceFormat::BlockRisuSave);
             let pins = || crate::asset_repository::job_pins::collect_durable_cas_job_roots(directory.path());
             let hash = hex::encode(sha2::Sha256::digest(format!("RISUSAVE\0synthetic {side} backup bytes").as_bytes()));
             assert!(pins().object_hashes.contains(&hash));

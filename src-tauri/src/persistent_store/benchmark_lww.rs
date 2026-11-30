@@ -2073,9 +2073,10 @@ fn actual_source_read_barrier_allows_real_foreground_publication_during_hydratio
     assert!(record.source_reached.is_some());assert!(record.source_release.is_some());
     assert!(record.foreground_revision.is_some());assert!(record.foreground_publication_ms.is_some());
     assert!(record.native_bodies_settled_ms.is_some());
-    assert_eq!(record.native_observation.body_worker_scopes_started,1);
-    assert_eq!(record.native_observation.body_worker_scopes_settled,1);
-    assert_eq!(record.native_observation.native_worker_hash_receipts.len(),1);
+    // The hydration coordinator and its one asset staging worker must both settle.
+    assert_eq!(record.native_observation.body_worker_scopes_started,2);
+    assert_eq!(record.native_observation.body_worker_scopes_settled,2);
+    assert_eq!(record.native_observation.native_worker_hash_receipts.len(),2);
     let source:source_receipt::SettledSource=serde_json::from_value(record.source_end_and_shutdown.unwrap()).unwrap();
     source.validate().unwrap();assert_eq!(source.end.observation.read_barrier.unwrap().status,"released");
     record.native_observation.validate_costly_native_coverage().unwrap();
