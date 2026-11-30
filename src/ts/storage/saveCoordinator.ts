@@ -80,6 +80,7 @@ import { jsonByteLength } from './nativePersistenceValue'
 import { collectOwnedAssetKeys } from './deletedOwnerAssetCleanup'
 import { captureMessagePages, cloneConversationByMessage, createsConversation, planConversationInsertPages, type ConversationInsertPlan } from './conversationInsertPages'
 import { committedUnitKeys } from './displayedDataChanges'
+import { PresetBodyNotLoadedError, createPresetSummaryStandIn, isPresetSummaryStandIn, type PresetBodyScope } from './presetMutationScope'
 
 export { canonicalJson }
 
@@ -797,6 +798,11 @@ export class PersistentRootModuleAppendRejectedError extends Error {
         super(message)
         this.name = 'PersistentRootModuleAppendRejectedError'
     }
+}
+
+// A stand-in keeps its identity, which tells a preset that was not read from one that changed.
+function clonePresetBody(value: botPreset): botPreset {
+    return isPresetSummaryStandIn(value) ? value : canonicalClone(value)
 }
 
 function persistentRootModuleAppendRejected(error: unknown): PersistentRootModuleAppendRejectedError {
@@ -1764,111 +1770,127 @@ export class SaveCoordinator {
         })
     }
 
-    mutatePersistentPresets(reason: string, mutate: PersistentPresetMutation): Promise<void> {
+    mutatePersistentPresets(reason: string, mutate: PersistentPresetMutation, bodies?: PresetBodyScope): Promise<void> {
         this.assertInitialized()
         this.assertPersistentMutationAllowed()
         this.cancelDebounce()
+        // A preset list holding stand-ins is stored by unit only; a whole-list write needs every body.
+        const scope = this.dependencies.onRoutineUnitsCommitted ? bodies : undefined
         return this.enqueue(async () => {
             await this.flushIterations(reason, true)
-            const operationStart = this.capture()
-            const livePresetsBefore = operationStart.presetsCanonical
-            const { revision, rootValue, presets } = await this.readAtCurrentHead(async (revision) => {
-                const [rootValue, catalog] = await Promise.all([
-                    this.dependencies.store.readRoot(),
-                    this.dependencies.store.queryPresets(),
-                ])
-                this.assertReadRevision(revision, rootValue.revision)
-                this.assertReadRevision(revision, catalog.revision)
-
-                const ordered = [...catalog.items].sort(
-                    (left, right) => left.configuredIndex - right.configuredIndex,
-                )
-                const presets = await Promise.all(
-                    ordered.map(async (summary) => {
-                        const value = await this.dependencies.store.readPreset(summary.id)
-                        if (!value) throw new Error(`Preset ${summary.id} was not found`)
-                        this.assertReadRevision(revision, value.revision)
-                        return canonicalClone(value.value)
-                    }),
-                )
-                return { revision, rootValue, presets }
-            })
-            const state: PersistentPresetMutationState = {
-                root: { ...canonicalClone(rootValue.value),
-                    botPresetsId: typeof rootValue.value.botPresetsId === 'string' ? Math.max(0, presets.findIndex((value) => value['id'] === rootValue.value.botPresetsId)) : rootValue.value.botPresetsId,
-                    selectedPersona: typeof rootValue.value.selectedPersona === 'string' ? Math.max(0, rootValue.value.personas?.findIndex((value) => value.id === rootValue.value.selectedPersona)) : rootValue.value.selectedPersona },
-                presets,
+            try { await this.runPresetMutation(reason, mutate, scope) }
+            catch (error) {
+                if (!scope || !(error instanceof PresetBodyNotLoadedError)) throw error
+                await this.runPresetMutation(reason, mutate, undefined)
             }
-            const presetRootBaseline = canonicalClone(state.root)
-            // Operations edit `state.presets` in place, so the stored list is diffed from a copy.
-            const storedPresets = canonicalClone(presets)
-            await mutate(state)
+        })
+    }
 
-            const liveBeforeCommit = this.capture()
-            const persistedMutation = { ...state.root,
-                botPresetsId: typeof state.presets[state.root.botPresetsId]?.['id'] === 'string' ? state.presets[state.root.botPresetsId]['id'] as string : state.root.botPresetsId,
-                selectedPersona: typeof state.root.personas?.[state.root.selectedPersona]?.id === 'string' ? state.root.personas![state.root.selectedPersona].id : state.root.selectedPersona }
-            const mutatedRoot = rebaseRootMutation({ ...presetRootBaseline, botPresetsId: rootValue.value.botPresetsId, selectedPersona: rootValue.value.selectedPersona }, persistedMutation, rootValue.value)
-            const committedRoot = rebaseConcurrentLiveDelta(
-                operationStart.root,
-                liveBeforeCommit.root,
-                mutatedRoot,
+    private async runPresetMutation(reason: string, mutate: PersistentPresetMutation, scope: PresetBodyScope | undefined): Promise<void> {
+        const operationStart = this.capture()
+        const livePresetsBefore = operationStart.presetsCanonical
+        const { revision, rootValue, presets } = await this.readAtCurrentHead(async (revision) => {
+            const [rootValue, catalog] = await Promise.all([
+                this.dependencies.store.readRoot(),
+                this.dependencies.store.queryPresets(),
+            ])
+            this.assertReadRevision(revision, rootValue.revision)
+            this.assertReadRevision(revision, catalog.revision)
+
+            const ordered = [...catalog.items].sort(
+                (left, right) => left.configuredIndex - right.configuredIndex,
             )
-            const committedPresets = canonicalClone(state.presets)
-            const presetUnits = committedPresets.every((value) => typeof value['id'] === 'string') && storedPresets.every((value) => typeof value['id'] === 'string')
-                ? this.diffPresets(storedPresets, committedPresets) : null
-            const presetRootMutations = diffRootMutations(rootValue.value, committedRoot)
-            if (!presetRootMutations.length && presetUnits?.length === 0) return
-            const committed = await this.commitRoutine({
-                expectedRevision: revision,
-                rootMutations: presetRootMutations,
-                ...(presetUnits ? { unitMutations: presetUnits } : { replacePresets: committedPresets }),
-            })
-            if (presetUnits && this.dependencies.onRoutineUnitsCommitted) {
-                this.currentRevision = committed.revision
-                const keys = [...presetUnits.map((value) => value.key), ...presetRootMutations.map((value) => JSON.stringify(['root', value.key]))]
-                try { await this.dependencies.onRoutineUnitsCommitted(committed.revision, keys) }
-                catch (error) { this.markCommittedWorkingSetRefreshRequired(committed.revision, error); throw error }
-                if (this.windowedCharacterBaseline?.authority.overlay) await this.prepareWindowedRevision(committed.revision)
-                this.dependencies.onLocalRevision?.(committed.revision, this.untouchedWindowedTotal())
-                await this.finishExplicitCommit(committed.revision)
-                return
-            }
-            const liveAfterCommit = this.capture()
-            if (
-                livePresetsBefore !== null &&
-                liveAfterCommit.presetsCanonical !== livePresetsBefore
-            ) {
-                this.currentRevision = committed.revision
-                this.rootBaseline = canonicalJson(committedRoot)
-                this.presetsBaseline = canonicalJson(committedPresets)
-                if (this.windowedCharacterBaseline?.authority.overlay) await this.prepareWindowedRevision(committed.revision)
-                this.dependencies.onLocalRevision?.(committed.revision, this.untouchedWindowedTotal())
-                await this.flushIterations(`${reason}-concurrent-live-presets`, true)
-                throw new Error('Persistent working set changed during preset mutation')
-            }
+            const selected = rootValue.value.botPresetsId
+            const wanted = scope && new Set(scope(ordered, typeof selected === 'string'
+                ? Math.max(0, ordered.findIndex((summary) => summary.id === selected)) : selected))
+            const presets = await Promise.all(
+                ordered.map(async (summary) => {
+                    if (wanted && !wanted.has(summary.id)) return createPresetSummaryStandIn(summary)
+                    const value = await this.dependencies.store.readPreset(summary.id)
+                    if (!value) throw new Error(`Preset ${summary.id} was not found`)
+                    this.assertReadRevision(revision, value.revision)
+                    return canonicalClone(value.value)
+                }),
+            )
+            return { revision, rootValue, presets }
+        })
+        const state: PersistentPresetMutationState = {
+            root: { ...canonicalClone(rootValue.value),
+                botPresetsId: typeof rootValue.value.botPresetsId === 'string' ? Math.max(0, presets.findIndex((value) => value['id'] === rootValue.value.botPresetsId)) : rootValue.value.botPresetsId,
+                selectedPersona: typeof rootValue.value.selectedPersona === 'string' ? Math.max(0, rootValue.value.personas?.findIndex((value) => value.id === rootValue.value.selectedPersona)) : rootValue.value.selectedPersona },
+            presets,
+        }
+        const presetRootBaseline = canonicalClone(state.root)
+        // Operations edit `state.presets` in place, so the stored list is diffed from a copy.
+        const storedPresets = presets.map(clonePresetBody)
+        await mutate(state)
+
+        const liveBeforeCommit = this.capture()
+        const persistedMutation = { ...state.root,
+            botPresetsId: typeof state.presets[state.root.botPresetsId]?.['id'] === 'string' ? state.presets[state.root.botPresetsId]['id'] as string : state.root.botPresetsId,
+            selectedPersona: typeof state.root.personas?.[state.root.selectedPersona]?.id === 'string' ? state.root.personas![state.root.selectedPersona].id : state.root.selectedPersona }
+        const mutatedRoot = rebaseRootMutation({ ...presetRootBaseline, botPresetsId: rootValue.value.botPresetsId, selectedPersona: rootValue.value.selectedPersona }, persistedMutation, rootValue.value)
+        const committedRoot = rebaseConcurrentLiveDelta(
+            operationStart.root,
+            liveBeforeCommit.root,
+            mutatedRoot,
+        )
+        const committedPresets = state.presets.map(clonePresetBody)
+        const presetUnits = committedPresets.every((value) => typeof value['id'] === 'string') && storedPresets.every((value) => typeof value['id'] === 'string')
+            ? this.diffPresets(storedPresets, committedPresets) : null
+        const unread = presetUnits ? undefined : committedPresets.find(isPresetSummaryStandIn)
+        if (unread) throw new PresetBodyNotLoadedError(unread['id'] as string)
+        const presetRootMutations = diffRootMutations(rootValue.value, committedRoot)
+        if (!presetRootMutations.length && presetUnits?.length === 0) return
+        const committed = await this.commitRoutine({
+            expectedRevision: revision,
+            rootMutations: presetRootMutations,
+            ...(presetUnits ? { unitMutations: presetUnits } : { replacePresets: committedPresets }),
+        })
+        if (presetUnits && this.dependencies.onRoutineUnitsCommitted) {
             this.currentRevision = committed.revision
-            this.dirtyGeneration++
-            this.rootBaseline = canonicalJson(committedRoot)
-            this.presetsBaseline = null
-            const publishedRoot = rebaseRootMutation(
-                liveBeforeCommit.root,
-                liveAfterCommit.root,
-                committedRoot,
-            )
-            this.dependencies.publishPresetWorkingSet?.({
-                revision: committed.revision,
-                root: publishedRoot,
-                presets: committedPresets,
-            })
-            const published = this.capture()
-            this.presetsBaseline = published.presetsCanonical
+            const keys = [...presetUnits.map((value) => value.key), ...presetRootMutations.map((value) => JSON.stringify(['root', value.key]))]
+            try { await this.dependencies.onRoutineUnitsCommitted(committed.revision, keys) }
+            catch (error) { this.markCommittedWorkingSetRefreshRequired(committed.revision, error); throw error }
             if (this.windowedCharacterBaseline?.authority.overlay) await this.prepareWindowedRevision(committed.revision)
             this.dependencies.onLocalRevision?.(committed.revision, this.untouchedWindowedTotal())
-            this.pendingByteCount = 0
-            this.lastBackgroundErrorMessage = null
             await this.finishExplicitCommit(committed.revision)
+            return
+        }
+        const liveAfterCommit = this.capture()
+        if (
+            livePresetsBefore !== null &&
+            liveAfterCommit.presetsCanonical !== livePresetsBefore
+        ) {
+            this.currentRevision = committed.revision
+            this.rootBaseline = canonicalJson(committedRoot)
+            this.presetsBaseline = canonicalJson(committedPresets)
+            if (this.windowedCharacterBaseline?.authority.overlay) await this.prepareWindowedRevision(committed.revision)
+            this.dependencies.onLocalRevision?.(committed.revision, this.untouchedWindowedTotal())
+            await this.flushIterations(`${reason}-concurrent-live-presets`, true)
+            throw new Error('Persistent working set changed during preset mutation')
+        }
+        this.currentRevision = committed.revision
+        this.dirtyGeneration++
+        this.rootBaseline = canonicalJson(committedRoot)
+        this.presetsBaseline = null
+        const publishedRoot = rebaseRootMutation(
+            liveBeforeCommit.root,
+            liveAfterCommit.root,
+            committedRoot,
+        )
+        this.dependencies.publishPresetWorkingSet?.({
+            revision: committed.revision,
+            root: publishedRoot,
+            presets: committedPresets,
         })
+        const published = this.capture()
+        this.presetsBaseline = published.presetsCanonical
+        if (this.windowedCharacterBaseline?.authority.overlay) await this.prepareWindowedRevision(committed.revision)
+        this.dependencies.onLocalRevision?.(committed.revision, this.untouchedWindowedTotal())
+        this.pendingByteCount = 0
+        this.lastBackgroundErrorMessage = null
+        await this.finishExplicitCommit(committed.revision)
     }
 
     appendPersistentRootModule(
@@ -5412,8 +5434,11 @@ export class SaveCoordinator {
         const next = new Map(after.map((value) => [value['id'] as string, value]))
         const mutations: PersistentUnitMutation[] = []
         for (const [id, value] of next) {
-            if (!previous.has(id)) mutations.push({ key: JSON.stringify(['exists', 'preset', id]), type: 'set', value: true })
-            mutations.push(...diffFields(['preset', id], previous.get(id) ?? {}, value, new Set(['id'])))
+            const stored = previous.get(id)
+            // A preset whose body was not read is unchanged while its stand-in still holds its place.
+            if (stored === value && isPresetSummaryStandIn(value)) continue
+            if (!stored) mutations.push({ key: JSON.stringify(['exists', 'preset', id]), type: 'set', value: true })
+            mutations.push(...diffFields(['preset', id], stored ?? {}, value, new Set(['id'])))
         }
         for (const id of previous.keys()) if (!next.has(id)) mutations.push({ key: JSON.stringify(['exists', 'preset', id]), type: 'delete' })
         if (canonicalJson([...previous.keys()]) !== canonicalJson([...next.keys()])) mutations.push({ key: JSON.stringify(['order', 'presets']), type: 'set', value: [...next.keys()] })

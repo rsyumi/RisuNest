@@ -1673,7 +1673,7 @@ describe('preset list operations', () => {
         const controller = createPresetWorkingSetController({
             getDatabase, captureCurrentPreset, getEffectivePresetId,
             applyPreset: (root, preset) => setPreset(root as Database, preset),
-            mutatePersistentPresets: (reason, mutate) => runtime.mutatePersistentPresets(reason, mutate),
+            mutatePersistentPresets: (reason, mutate, bodies) => runtime.mutatePersistentPresets(reason, mutate, bodies),
         })
         const stored = async () => (await store.queryPresets()).items.sort((a, b) => a.configuredIndex - b.configuredIndex).map((item) => item.name)
         const live = () => getDatabase().botPresets.map((value) => value.name)
@@ -1726,7 +1726,7 @@ describe('preset list operations', () => {
         const controller = createPresetWorkingSetController({
             getDatabase, captureCurrentPreset, getEffectivePresetId,
             applyPreset: (root, preset) => setPreset(root as Database, preset),
-            mutatePersistentPresets: (reason, mutate) => runtime.mutatePersistentPresets(reason, mutate),
+            mutatePersistentPresets: (reason, mutate, bodies) => runtime.mutatePersistentPresets(reason, mutate, bodies),
         })
         // The chat lifecycle reads a bound catalog stub through the runtime this test does not install.
         await carryPresetBinding('preset-b', runtime)
@@ -1779,7 +1779,7 @@ describe('preset list operations', () => {
         const controller = createPresetWorkingSetController({
             getDatabase, captureCurrentPreset, getEffectivePresetId,
             applyPreset: (root, preset) => setPreset(root as Database, preset),
-            mutatePersistentPresets: (reason, mutate) => runtime.mutatePersistentPresets(reason, mutate),
+            mutatePersistentPresets: (reason, mutate, bodies) => runtime.mutatePersistentPresets(reason, mutate, bodies),
         })
 
         // Two number hotkeys pressed quickly: the second selection comes while the first is still saving.
@@ -1788,6 +1788,69 @@ describe('preset list operations', () => {
         expect(getDatabase().botPresetsId).toBe(0)
         expect(getDatabase().mainPrompt).toBe('Prompt A')
         expect((await store.readRoot()).value.botPresetsId).toBe('preset-a')
+    })
+
+    async function presetLibrary() {
+        const initial = normalizeDatabaseDefaults({} as Database)
+        const preset = initial.botPresets[0]
+        initial.botPresets = ['a', 'b', 'c', 'd'].map((id) => ({ ...structuredClone(preset), id: `preset-${id}`, name: id.toUpperCase(), mainPrompt: `Prompt ${id.toUpperCase()}` }))
+        initial.botPresetsId = 1
+        initial.mainPrompt = 'Prompt B'
+        initial.personas[0].id = 'persona'
+        const store = new IndexedDbPersistentDataStore(`preset-library-${crypto.randomUUID()}`, new IDBFactory(), IDBKeyRange) as PersistentDataStore
+        await store.open()
+        const {revision} = await store.replaceFromDatabase(initial)
+        setDatabaseLite(projectCompleteScalableWorkingSet(initial, null, revision, new Set()))
+        selectedCharID.set(-1)
+        const runtime = createPersistentDataRuntime({store, state: createProductionStateAdapter(), prepareDatabase: async (value) => value})
+        await runtime.initializeActiveWorkingSet(getDatabase())
+        const stored = async () => Promise.all((await store.queryPresets()).items.sort((a, b) => a.configuredIndex - b.configuredIndex)
+            .map(async (item) => { const body = (await store.readPreset(item.id))!.value; return `${body.name}: ${body.mainPrompt}` }))
+        return {store, runtime, stored}
+    }
+
+    it('reads only the stored presets an operation uses', async () => {
+        const {store, runtime, stored} = await presetLibrary()
+        const controller = createPresetWorkingSetController({
+            getDatabase, captureCurrentPreset, getEffectivePresetId,
+            applyPreset: (root, preset) => setPreset(root as Database, preset),
+            mutatePersistentPresets: (reason, mutate, bodies) => runtime.mutatePersistentPresets(reason, mutate, bodies),
+        })
+        const library = ['preset-a', 'preset-b', 'preset-c', 'preset-d']
+        const readPreset = vi.spyOn(store, 'readPreset')
+        const bodiesRead = async (operation: () => Promise<unknown>) => {
+            readPreset.mockClear()
+            await operation()
+            return library.filter((id) => readPreset.mock.calls.some(([read]) => read === id))
+        }
+
+        // Each operation also saves the applied preset, B until the selection changes.
+        expect(await bodiesRead(() => controller.renamePreset(3, 'Renamed'))).toEqual(['preset-b', 'preset-d'])
+        expect(await bodiesRead(() => controller.movePreset(3, 0))).toEqual(['preset-b'])
+        expect(await bodiesRead(() => controller.copyPreset(3))).toEqual(['preset-b', 'preset-c'])
+        expect(await bodiesRead(() => controller.updatePresetById('preset-c', (preset) => { preset.temperature = 7 }))).toEqual(['preset-b', 'preset-c'])
+        expect(await bodiesRead(() => controller.addPresetFrom('preset-a', (preset) => { preset.name = 'From A' }))).toEqual(['preset-a', 'preset-b'])
+        expect(await bodiesRead(() => controller.changeToPreset(0))).toEqual(['preset-b', 'preset-d'])
+        expect(getDatabase().mainPrompt).toBe('Prompt D')
+        // Removing the selection applies the preset that becomes the first one.
+        expect(await bodiesRead(() => controller.removePreset(0))).toEqual(['preset-a', 'preset-d'])
+        expect(getDatabase().mainPrompt).toBe('Prompt A')
+        readPreset.mockRestore()
+
+        expect(await stored()).toEqual(['A: Prompt A', 'B: Prompt B', 'C: Prompt C', 'C Copy: Prompt C', 'From A: Prompt A'])
+        expect((await store.readPreset('preset-c'))!.value.temperature).toBe(7)
+        expect((await store.readRoot()).value.botPresetsId).toBe('preset-a')
+        expect(getDatabase().botPresets.map((value) => value.name)).toEqual(['A', 'B', 'C', 'C Copy', 'From A'])
+    })
+
+    it('runs a preset change again on every stored preset when it reaches one outside its scope', async () => {
+        const {store, runtime, stored} = await presetLibrary()
+        await runtime.mutatePersistentPresets('edit-outside-scope', (state) => {
+            state.presets[0].mainPrompt = 'Edited A'
+            state.presets[2].mainPrompt = 'Edited C'
+        }, () => ['preset-a'])
+        expect(await stored()).toEqual(['A: Edited A', 'B: Prompt B', 'C: Edited C', 'D: Prompt D'])
+        expect((await store.queryPresets()).items).toHaveLength(4)
     })
 })
 
@@ -2013,7 +2076,7 @@ describe('received preset selection', () => {
         const controller = createPresetWorkingSetController({
             getDatabase, captureCurrentPreset, getEffectivePresetId,
             applyPreset: (root, preset) => setPreset(root as Database, preset),
-            mutatePersistentPresets: (reason, mutate) => runtime.mutatePersistentPresets(reason, mutate),
+            mutatePersistentPresets: (reason, mutate, bodies) => runtime.mutatePersistentPresets(reason, mutate, bodies),
         })
         await controller.saveCurrentPreset()
         expect((await store.readPreset('preset-a'))!.value).toMatchObject({mainPrompt: 'Prompt A', temperature: 3})
@@ -2078,7 +2141,7 @@ describe('received preset selection', () => {
         const controller = createPresetWorkingSetController({
             getDatabase, captureCurrentPreset, getEffectivePresetId,
             applyPreset: (root, preset) => setPreset(root as Database, preset),
-            mutatePersistentPresets: (reason, mutate) => runtime.mutatePersistentPresets(reason, mutate),
+            mutatePersistentPresets: (reason, mutate, bodies) => runtime.mutatePersistentPresets(reason, mutate, bodies),
         })
         await controller.saveCurrentPreset()
         expect((await store.readPreset('preset-a'))!.value).toMatchObject({mainPrompt: 'Prompt A', temperature: 3})
@@ -2109,7 +2172,7 @@ describe('received preset selection', () => {
         const controller = createPresetWorkingSetController({
             getDatabase, captureCurrentPreset, getEffectivePresetId,
             applyPreset: (root, preset) => setPreset(root as Database, preset),
-            mutatePersistentPresets: (reason, mutate) => runtime.mutatePersistentPresets(reason, mutate),
+            mutatePersistentPresets: (reason, mutate, bodies) => runtime.mutatePersistentPresets(reason, mutate, bodies),
         })
         await controller.saveCurrentPreset()
         expect((await store.readPreset('preset-a'))!.value).toMatchObject({mainPrompt: 'Prompt A', temperature: 3})

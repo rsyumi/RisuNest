@@ -18,7 +18,7 @@ vi.mock('../storage/persistentDataRuntime.svelte', async (importOriginal) => {
         ...actual,
         getPersistentDataRuntime: runtime,
         flushPendingData: (reason) => runtime().flushPendingData(reason),
-        mutatePersistentPresets: (reason, mutate) => runtime().mutatePersistentPresets(reason, mutate),
+        mutatePersistentPresets: (reason, mutate, bodies) => runtime().mutatePersistentPresets(reason, mutate, bodies),
     } satisfies typeof actual
 })
 

@@ -8,6 +8,7 @@ import {
 import { safeStructuredClone } from '../safeStructuredClone'
 import { v4 } from 'uuid'
 import { presetMirrorMap, protectedPresetGroups, type ProtectedPresetField } from './effectiveIdentityState'
+import type { PresetBodyScope } from './presetMutationScope'
 
 export class PresetListChangedError extends Error {
     constructor() { super('Preset list changed'); this.name = 'PresetListChangedError' }
@@ -57,6 +58,7 @@ export interface PresetWorkingSetControllerDependencies {
     mutatePersistentPresets(
         reason: string,
         mutate: (state: PresetWorkingSetMutationState) => void | Promise<void>,
+        bodies?: PresetBodyScope,
     ): Promise<void>
 }
 
@@ -78,6 +80,10 @@ export interface PresetWorkingSetController {
     addPresetFrom(source: string | botPreset, edit: (preset: botPreset) => void): Promise<string>
     updatePresetById(id: string, edit: (preset: botPreset) => void): Promise<void>
 }
+
+type StoredPresets = Parameters<PresetBodyScope>[0]
+/** Picks one stored preset an operation reads, by ID. */
+type StoredPreset = (presets: StoredPresets, selected: number) => string | undefined
 
 function clonePreset(preset: botPreset): botPreset {
     return safeStructuredClone(preset)
@@ -146,6 +152,18 @@ export function createPresetWorkingSetController(
         }
     }
 
+    // Every operation saves the applied values first, so its scope starts with the preset `saveActive` writes.
+    const activeAnd = (...others: StoredPreset[]): PresetBodyScope => (presets, selected) => [
+        dependencies.getEffectivePresetId?.() || presets[dependencies.getDatabase().botPresetsId]?.id,
+        ...others.map(other => other(presets, selected)),
+    ]
+    const at = (index: number): StoredPreset => (presets) => presets[index]?.id
+    // Removing the selection applies the preset that becomes the first one.
+    const firstAfterRemoving = (removed: (presets: StoredPresets) => number): StoredPreset => (presets, selected) => {
+        const index = removed(presets)
+        return index === selected ? presets[index === 0 ? 1 : 0]?.id : undefined
+    }
+
     const select = (state: PresetWorkingSetMutationState, id: number): void => {
         assertPresetIndex(state.presets, id)
         state.root.botPresetsId = id
@@ -176,6 +194,7 @@ export function createPresetWorkingSetController(
                 if (expectedNames) assertPresetNames(dependencies.getDatabase().botPresets, expectedNames)
                 saveActive(state)
             },
+            activeAnd(),
         ),
         async changeToPreset(id = 0, saveCurrent = true, expectedNames = capturePresetNames(dependencies.getDatabase().botPresets)) {
             const database = dependencies.getDatabase()
@@ -191,7 +210,7 @@ export function createPresetWorkingSetController(
                 if (state.root.botPresetsId === id && !dependencies.getEffectivePresetOverride?.()) return
                 if (saveCurrent) saveActive(state)
                 select(state, id)
-            })
+            }, activeAnd(at(id)))
             dependencies.clearEffectivePresetOverride?.()
         },
         async addPreset(preset, activate = false) {
@@ -201,7 +220,7 @@ export function createPresetWorkingSetController(
                 addedIndex = state.presets.length
                 state.presets.push({ ...clonePreset(preset), id: v4() })
                 if (activate) select(state, addedIndex)
-            })
+            }, activeAnd())
             if (activate) dependencies.clearEffectivePresetOverride?.()
             return addedIndex
         },
@@ -219,7 +238,7 @@ export function createPresetWorkingSetController(
                 copied.name = `${copied.name} Copy`
                 addedIndex = state.presets.length
                 state.presets.push(copied)
-            })
+            }, activeAnd(at(id)))
             return addedIndex
         },
         async removePreset(id, expectedNames = capturePresetNames(dependencies.getDatabase().botPresets)) {
@@ -230,7 +249,7 @@ export function createPresetWorkingSetController(
                 assertPresetNames(dependencies.getDatabase().botPresets, expectedNames)
                 assertPresetNames(state.presets, presetNames(expectedNames))
                 removedId = remove(state, id)
-            })
+            }, activeAnd(firstAfterRemoving(() => id)))
             forgetRemovedOverride(removedId)
         },
         movePreset(fromIndex, toIndex, expectedNames = capturePresetNames(dependencies.getDatabase().botPresets)) {
@@ -254,7 +273,7 @@ export function createPresetWorkingSetController(
                 } else if (fromIndex > activeIndex && adjustedToIndex <= activeIndex) {
                     state.root.botPresetsId = activeIndex + 1
                 }
-            })
+            }, activeAnd())
         },
         renamePreset(id, name, expectedNames = capturePresetNames(dependencies.getDatabase().botPresets)) {
             const before = capturePresetNames(dependencies.getDatabase().botPresets)
@@ -265,7 +284,7 @@ export function createPresetWorkingSetController(
                 saveActive(state)
                 assertPresetIndex(state.presets, id)
                 state.presets[id].name = name
-            })
+            }, activeAnd(at(id)))
         },
         updateActivePresetImage(image) {
             return dependencies.mutatePersistentPresets('update-preset-image', (state) => {
@@ -273,7 +292,7 @@ export function createPresetWorkingSetController(
                 // The settings window names the selection, also while a binding or chain pick applies another preset.
                 assertPresetIndex(state.presets, state.root.botPresetsId)
                 state.presets[state.root.botPresetsId].image = image
-            })
+            }, activeAnd((presets, selected) => presets[selected]?.id))
         },
         clearPluginProvider(names) {
             return dependencies.mutatePersistentPresets('clear-plugin-provider', (state) => {
@@ -291,14 +310,14 @@ export function createPresetWorkingSetController(
                 if (state.root.botPresetsId === index && !dependencies.getEffectivePresetOverride?.()) return
                 saveActive(state)
                 select(state, index)
-            })
+            }, activeAnd(() => id))
             dependencies.clearEffectivePresetOverride?.()
         },
         async removePresetById(id) {
             let removedId: string | undefined
             await dependencies.mutatePersistentPresets('remove-preset', (state) => {
                 removedId = remove(state, presetIndexOf(state.presets, id))
-            })
+            }, activeAnd(firstAfterRemoving(presets => presets.findIndex(preset => preset.id === id))))
             forgetRemovedOverride(removedId)
         },
         async addPresetFrom(source, edit) {
@@ -311,7 +330,7 @@ export function createPresetWorkingSetController(
                 edit(added)
                 added.id = addedId = v4()
                 state.presets.push(added)
-            })
+            }, activeAnd(() => typeof source === 'string' ? source : undefined))
             return addedId
         },
         updatePresetById(id, edit) {
@@ -320,7 +339,7 @@ export function createPresetWorkingSetController(
                 // Unsaved edits of the applied preset are saved first, so they cannot overwrite this one.
                 saveActive(state)
                 edit(state.presets[index])
-            })
+            }, activeAnd(() => id))
         },
     }
 }
