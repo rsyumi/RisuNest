@@ -109,7 +109,7 @@ it('reports the chosen Android archive destination before capture and preserves 
 })
 
 describe('local source preservation consent', () => {
-    it.each(['accept', 'refuse', 'cancel'] as const)('requires explicit %s before retrying damaged source export', async (decision) => {
+    it.each(['accept', 'refuse', 'cancel', 'oversized owner'] as const)('requires explicit %s before retrying source preservation', async (decision) => {
         const requests: Record<string, unknown>[] = []
         const controller = new AbortController()
         const confirm = vi.fn(async () => {
@@ -129,7 +129,9 @@ describe('local source preservation consent', () => {
                 invoke: async (command, args) => {
                     if (command === 'native_file_job_start') { requests.push(args!.request as Record<string, unknown>); return { jobId: `synthetic-${requests.length}` } }
                     if (command === 'native_file_job_status') return requests.length === 1
-                        ? { ...status('failed'), error: { code: 'source-preservation-confirmation-required', message: 'synthetic source requires preservation' } }
+                        ? { ...status('failed'), error: decision === 'oversized owner'
+                            ? { code: 'payload-too-large', itemKind: 'owner-manifest', message: 'synthetic size limit' }
+                            : { code: 'source-preservation-confirmation-required', message: 'synthetic source requires preservation' } }
                         : {...status('succeeded', result), exportCaptureRevision: 4}
                     if (command === 'native_portable_confirm_restore_adoption') return undefined
                 if (command === 'native_file_job_forget') return true
@@ -139,7 +141,7 @@ describe('local source preservation consent', () => {
                 copyToAndroidSaf: async () => { throw new Error('Desktop test must not use Android') },
             },
         )
-        if (decision === 'accept') {
+        if (decision === 'accept' || decision === 'oversized owner') {
             await expect(operation).resolves.toEqual(result)
             expect(requests).toHaveLength(2)
             expect(requests[1].selection).toEqual({ library: true, deviceSections: [], allowSourcePreservation: true })
@@ -147,7 +149,7 @@ describe('local source preservation consent', () => {
             await expect(operation).rejects.toMatchObject({ name: 'AbortError' })
             expect(requests).toHaveLength(1)
         }
-        expect(confirm).toHaveBeenCalledOnce()
+        expect(confirm).toHaveBeenCalledExactlyOnceWith(decision === 'oversized owner' ? 'owner-manifest' : undefined)
         expect(requests[0].selection).toEqual({ library: true, deviceSections: [] })
     })
 

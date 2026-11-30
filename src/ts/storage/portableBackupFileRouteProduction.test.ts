@@ -511,7 +511,10 @@ describe('common backup file production route', () => {
         const { language } = await import('src/lang')
         m.confirm.mockResolvedValue(false)
         await expect(m.export.mock.calls[0][3].confirmSourcePreservation()).resolves.toBe(false)
-        expect(m.confirm).toHaveBeenCalledExactlyOnceWith(language.risuNest.backup.sourcePreservationConfirm)
+        const copy = language.risuNest.backup
+        expect(m.confirm).toHaveBeenCalledExactlyOnceWith([copy.sourceRequiresRepair, copy.sourcePreservationConfirm].join(' '))
+        await expect(m.export.mock.calls[0][3].confirmSourcePreservation('owner-manifest')).resolves.toBe(false)
+        expect(m.confirm).toHaveBeenLastCalledWith([copy.ownerManifestTooLarge, copy.sourcePreservationConfirm].join(' '))
     })
     it('a cancelled section chooser never starts or picks a destination', async () => {
         m.chooseExport.mockResolvedValue(null)

@@ -3173,8 +3173,10 @@ export const languageEnglish = {
             localBackupRestored: 'Local backup restored.',
             sourcePreserved:
                 'The original database and files were saved. This source archive requires data repair before it can replace a library.',
+            sourceRequiresRepair: 'This data requires repair.',
+            ownerManifestTooLarge: 'A character or module asset list exceeds the 64 MiB limit for a RisuNest backup.',
             sourcePreservationConfirm:
-                'This data requires repair. A recovery backup may include account information. Save a recovery backup?',
+                'A recovery backup may include account information. Save a recovery backup?',
             originalDataAccountConfirm:
                 'The original database and files will be exported without changes and may include account information. Export original data?',
         

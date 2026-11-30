@@ -112,6 +112,7 @@
         'alias-object-absent': strings.codeAliasObjectAbsent,
         'alias-object-mismatch': strings.codeAliasObjectMismatch,
         'record-invalid': strings.codeRecordInvalid,
+        'owner-manifest-too-large': language.risuNest.backup.ownerManifestTooLarge,
         'record-orphan': strings.codeRecordOrphan,
         'object-unreferenced': strings.codeObjectUnreferenced,
         unclassified: strings.codeUnclassified,

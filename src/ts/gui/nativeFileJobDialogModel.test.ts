@@ -114,12 +114,24 @@ it('shows dataset writing item progress while byte size is unknown', () => {
 })
 
 it('shows cancellable body copying after activation using the existing file copy label', () => {
-    const current=status({kind:'restore-portable-backup',phase:'copying-missing-bodies',activationRevision:8,detail:detail('activating')})
+    const current=status({kind:'restore-portable-backup',phase:'copying-missing-bodies',activationRevision:8,
+        detail:detail('copying-assets', { stageCompleted: 12, stageTotal: 48, stageUnit: 'bytes' })})
+    expect(resolveNativeFileJobStage({ ...current, detail: detail('activating') })).toBe('copying-assets')
     expect(resolveNativeFileJobStage(current)).toBe('copying-assets')
     const model=buildNativeFileJobDialogModel(running({format:'library-backup',status:current,observedStages:['activating','copying-assets']}),null,2000)
     expect(model.cancelEnabled).toBe(true)
+    expect(model.overallPercent).toBe(25)
+    expect(model.stages.find(row=>row.stage==='copying-assets')?.detail).toBe(fillTemplate(copy.overall, formatBytes(12), formatBytes(48)))
     expect(model.stages.find(row=>row.stage==='copying-assets')?.label).toBe(copy.stageCopyingSource)
     expect(model.stages.findIndex(row=>row.stage==='activating')).toBeLessThan(model.stages.findIndex(row=>row.stage==='copying-assets'))
+})
+
+it('shows the staged record count while the portable restore total is unknown', () => {
+    const current = status({kind: 'restore-portable-backup', phase: 'staging-database',
+        detail: detail('finalizing-staging', {stageCompleted: 128, stageUnit: 'items'})})
+    const model = buildNativeFileJobDialogModel(running({format: 'library-backup', status: current, observedStages: ['finalizing-staging']}), null, 2000)
+    expect(model.overallPercent).toBeNull()
+    expect(model.overallText).toBe(fillTemplate(copy.itemsCount, '128'))
 })
 
 it('shows a cancellable wait without invented file progress before synchronization settles', () => {

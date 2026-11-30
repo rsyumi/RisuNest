@@ -2992,8 +2992,10 @@ export const languageKorean = {
             localBackupRestored: '로컬 백업을 복원했습니다.',
             sourcePreserved:
                 '원본 DB와 파일을 보존했습니다. 이 보존용 백업으로 라이브러리를 교체하려면 데이터 점검에서 문제를 수정해야 합니다.',
+            sourceRequiresRepair: '데이터를 복구해야 합니다.',
+            ownerManifestTooLarge: '캐릭터 또는 모듈의 에셋 목록 하나가 RisuNest 백업의 64 MiB 제한을 초과했습니다.',
             sourcePreservationConfirm:
-                '데이터를 복구해야 합니다. 보존용 백업에 계정 정보가 포함될 수 있습니다. 보존용 백업을 저장하시겠습니까?',
+                '보존용 백업에 계정 정보가 포함될 수 있습니다. 보존용 백업을 저장하시겠습니까?',
             originalDataAccountConfirm:
                 '원본 DB와 파일을 변경 없이 내보내며, 계정 정보가 포함될 수 있습니다. 원본 데이터를 내보내시겠습니까?',
         

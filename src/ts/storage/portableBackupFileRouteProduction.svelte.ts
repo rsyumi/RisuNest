@@ -119,7 +119,10 @@ export async function exportPortableBackupFromSystemPicker(
                     {
                         ...options,
                         signal: joined.signal,
-                        confirmSourcePreservation: () => alertConfirm(language.risuNest.backup.sourcePreservationConfirm),
+                        confirmSourcePreservation: (reason) => {
+                            const copy = language.risuNest.backup
+                            return alertConfirm([reason === 'owner-manifest' ? copy.ownerManifestTooLarge : copy.sourceRequiresRepair, copy.sourcePreservationConfirm].join(' '))
+                        },
                         onStatus(status) {
                             onStatus(status)
                             options.onStatus?.(status)
