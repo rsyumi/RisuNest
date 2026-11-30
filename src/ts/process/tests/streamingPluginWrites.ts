@@ -218,22 +218,29 @@ export async function checkStreamingWrite(fixture: OutputFixture, edit: SetterCa
     if (edit === 'character field') expect((await reader.readCharacter(target.characterId))!.value.desc).toBe(marker)
 }
 
-export function installOutputTrigger(db: Database) {
+/** With `replacesList`, the trigger also replaces the message list (by the same messages) before its request. */
+export function installOutputTrigger(db: Database, replacesList = false) {
     const character = db.characters[0]
     character.lowLevelAccess = true
     const index = character.chats[0].message.length
     character.triggerscript = [{ type: 'output', comment: '', conditions: [], effect: [
         { type: 'modifychat', index: String(index), value: 'reply edited by trigger' },
+        ...(replacesList ? [{ type: 'cutchat' as const, start: '0', end: String(index + 1) }] : []),
         { type: 'runLLM', value: 'synthetic trigger request', inputVar: 'result' },
     ] }]
 }
 
-export async function checkOutputProcessing(fixture: OutputFixture) {
+/**
+ * A setter and a patch that arrive while an output trigger waits for its request. They apply
+ * at once, and the trigger's field edit then follows the reply that the setter's insert moved.
+ * They wait only for a trigger that replaced the list.
+ */
+export async function checkOutputProcessing(fixture: OutputFixture, replacesList: boolean) {
     const { access, runtime } = fixture
     let entered = false
     const release = gate()
-    const patch = { ...target, mutationId: 'processing-retry', messages: [
-        { index: 0, messageId: null as string | null, set: { __retry: 'applied after generation' } },
+    const patch = { ...target, mutationId: 'processing-patch', messages: [
+        { index: 0, messageId: null as string | null, set: { __patch: 'applied' } },
     ], chatVariables: [] }
     let writing: Promise<void> | undefined
     try {
@@ -243,6 +250,7 @@ export async function checkOutputProcessing(fixture: OutputFixture) {
             const chat = (await access.getChatFromIndex(0, 0, context))!
             patch.messages[0].messageId = chat.message[0].chatId!
             chat.message[0].data = 'setter during script'
+            chat.message.splice(1, 0, { role: 'user', data: 'inserted by setter', chatId: 'setter-insert' })
             vi.mocked(requestChatData).mockImplementationOnce(async () => {
                 entered = true
                 await release.promise
@@ -254,21 +262,27 @@ export async function checkOutputProcessing(fixture: OutputFixture) {
                 let settled = false
                 writing = access.setChatToIndex(0, 0, chat, context).then(async () => {
                     settled = true
-                    expect((await liveMessage(runtime, fixture.length))?.data).toBe('reply edited by trigger')
+                    // A setter that waited applies after the trigger's commit.
+                    if (replacesList) expect((await liveMessage(runtime, fixture.length + 1))?.data).toBe('reply edited by trigger')
                 })
                 void writing.catch(() => {})
-                expect((await conversationPatchAccess.patchConversation(patch, signal)).status).toBe('busy')
+                if (!replacesList) await writing
+                expect((await conversationPatchAccess.patchConversation(patch, signal)).status).toBe(replacesList ? 'busy' : 'applied')
                 await new Promise<void>(done => setImmediate(done))
-                expect(settled).toBe(false)
+                expect(settled).toBe(!replacesList)
+                // The trigger is still waiting for its request and has not committed.
+                expect((await liveMessage(runtime, fixture.length + (replacesList ? 0 : 1)))?.data).toBe(finalText)
                 expect(runtime.getActiveConversationSession() ?? runtime.getActiveConversationViewportSource()).toBe(owner)
             } finally { release.resolve() }
             await writing
         })
-        expect((await conversationPatchAccess.patchConversation(patch)).status).toBe('applied')
+        if (replacesList) expect((await conversationPatchAccess.patchConversation(patch)).status).toBe('applied')
         await runtime.flushPendingDataLocally('output-trigger-test')
         const reader = await fixture.connect()
         const stored = (await reader.readConversation(target.characterId, target.conversationId))!.value
-        expect(stored.message[0]).toMatchObject({ data: 'setter during script', __retry: 'applied after generation' })
+        expect(stored.message[0]).toMatchObject({ data: 'setter during script', __patch: 'applied' })
+        expect(stored.message[1].data).toBe('inserted by setter')
+        expect(stored.message).toHaveLength(fixture.length + 2)
         expect(stored.message.at(-1)?.data).toBe('reply edited by trigger')
         expect(stored.scriptstate?.$result).toBe('trigger result')
     } finally {

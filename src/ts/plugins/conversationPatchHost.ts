@@ -1,7 +1,7 @@
 import { get } from 'svelte/store'
 import { activeRerollConversations } from '../durableReroll'
 import { isGenerationRequestPhaseOpen, trackConversationPatch } from '../process/generationRequestPhase'
-import { getGenerationOutputPhase, type GenerationOutputPhase } from '../process/generationOutputPhase'
+import { getGenerationOutputPhase, type GenerationOutputPhase, type GenerationOutputWrite } from '../process/generationOutputPhase'
 import { doingChat } from '../process/index.svelte'
 import {
     acquireCompleteConversation,
@@ -120,7 +120,7 @@ function captureStreamingPublication(
     }
 }
 
-async function commitStreamingPatch(request: ConversationPatchRequest, signal?: AbortSignal, intervalOwner?: GenerationOutputPhase): Promise<ConversationPatchResult | null> {
+async function commitStreamingPatch(request: ConversationPatchRequest, signal?: AbortSignal, processingWrite?: GenerationOutputWrite): Promise<ConversationPatchResult | null> {
     const runtime = getPersistentDataRuntime()
     let outcome: ConversationPatchResult | null = null
     let publication: ReturnType<typeof captureStreamingPublication> | undefined
@@ -144,7 +144,7 @@ async function commitStreamingPatch(request: ConversationPatchRequest, signal?: 
             // The interval can close while this admitted patch is queued. Its caller holds
             // admission through publication, and the script waits for that caller before resuming.
             const admitted = () => getGenerationOutputPhase(request) === phase &&
-                (intervalOwner ? phase === intervalOwner : phase.phase === 'streaming')
+                (processingWrite ? phase === processingWrite.phase && !processingWrite.scriptWait : phase.phase === 'streaming')
             if (!admitted()) { outcome = busy; return null }
             const target = runtime.captureSelectedConversationTarget()
             const shell = getSelectedConversation()
@@ -209,7 +209,7 @@ async function commitStreamingPatch(request: ConversationPatchRequest, signal?: 
             committed: () => { committed = true },
             retire: releasePublication,
             // A callback may catch a rejected save. Its suspended script still needs to stop.
-            saveFailed: intervalOwner?.fail,
+            saveFailed: processingWrite && (error => processingWrite.failIntervalSave(error)),
         }).finally(() => {
             // A durable write whose first projection failed is still owned by the save
             // queue. Retry must publish to the same rows before the generation closes.

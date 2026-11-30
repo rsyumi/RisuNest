@@ -479,7 +479,7 @@ describe.each([false, true])('plugin conversation patch from a beforeRequest rep
         }
     })
 
-    it('drains an admitted background patch before resuming and refuses the next patch after admission closes', async () => {
+    it('drains an admitted background patch before resuming and refuses the next patch while the script holds a list replacement', async () => {
         fixture.replacers.clear()
         await resetDatabase(database())
         const observed: string[] = []
@@ -487,13 +487,16 @@ describe.each([false, true])('plugin conversation patch from a beforeRequest rep
         const original = trigger.getMockImplementation()
         trigger.mockImplementation(async (_character, mode, options) => {
             if (mode !== 'output') return null
-            const close = getGenerationOutputScript(options.onConversationCommit)!.openInterval()
+            const script = getGenerationOutputScript(options.onConversationCommit)!
+            const close = script.openInterval()
             const patch = { ...target, mutationId: 'before-resume', chatVariables: [],
                 messages: [{ index: 0, messageId: 'user-message', set: { data: 'saved before resume' } }] }
             const first = conversationPatchAccess.patchConversation(patch)
             const draining = close()
+            const releaseEdit = script.holdStructuralEdit()
             const next = await conversationPatchAccess.patchConversation({ ...patch, mutationId: 'after-close' })
             await draining
+            releaseEdit()
             const published = await liveMessage(getPersistentDataRuntime(), 0)
             const stored = await reloadedConversation()
             observed.push(next.status, published!.data, stored.message[0].data, (await first).status)

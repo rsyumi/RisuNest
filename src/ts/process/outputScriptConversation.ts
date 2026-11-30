@@ -13,23 +13,53 @@ import { requestChatData, type OutputPluginRequestBoundary } from './request/req
 export class ScriptHistoryWindow {
     private sourceCurrent: () => boolean
     private draft: HistoryWindowCopy | null = null
+    private structuralObserver: (() => () => void) | null = null
+    private releaseStructural: (() => void) | null = null
 
     constructor(readonly controller: HistoryWindowController, private readonly onCommit?: ConversationCommitObserver) {
         this.sourceCurrent = captureHistoryWindowSource(controller)
     }
 
+    /** Another writer may have changed the window; the copy's edits then follow their messages by ID. */
+    private get available(): boolean {
+        return this.sourceCurrent() || (this.controller.isOwnerCurrent?.() ?? this.controller.isCurrent())
+    }
+
     read(): Chat {
         if (!this.draft) {
-            if (!this.sourceCurrent()) throw new PersistentMutationFencedError()
+            if (!this.available) throw new PersistentMutationFencedError()
             this.draft = openHistoryWindowCopy(this.controller, this.onCommit)
         }
         return this.draft.chat
     }
 
-    commit(checkSource = false): void {
+    /**
+     * The copy to remove, insert, reorder or replace messages in. From this call until the
+     * commit, it holds an edit that cannot follow another writer's change.
+     */
+    writeMessages(): Chat {
+        const chat = this.read()
+        this.releaseStructural ??= this.structuralObserver?.() ?? null
+        return chat
+    }
+
+    /** Calls `begin` when the copy starts holding a structural edit and its result when that ends. */
+    observeStructuralEdits(begin: () => () => void): void {
+        this.structuralObserver = begin
+    }
+
+    async commit(checkOwner = false): Promise<void> {
         const draft = this.draft
         this.draft = null
-        if (draft ? !draft.commit() : checkSource && !this.sourceCurrent()) throw new PersistentMutationFencedError()
+        try {
+            if (draft ? !await draft.commitFollowing() : checkOwner && !this.available) {
+                throw new PersistentMutationFencedError()
+            }
+        } finally {
+            const release = this.releaseStructural
+            this.releaseStructural = null
+            release?.()
+        }
     }
 
     reopen(): void {
@@ -48,7 +78,11 @@ export class OutputScriptConversation {
         private readonly owner: GenerationOutputScript,
         readonly access: ScriptConversationAccess | null,
         readonly window: ScriptHistoryWindow | null,
-    ) {}
+    ) {
+        const hold = () => owner.holdStructuralEdit()
+        access?.observeStructuralEdits(hold)
+        window?.observeStructuralEdits(hold)
+    }
 
     get signal(): AbortSignal {
         return this.owner.signal
@@ -118,7 +152,7 @@ export class OutputScriptConversation {
                 try {
                     this.requireActive()
                     this.owner.assertOwner()
-                    if (this.window) this.window.commit(true)
+                    if (this.window) await this.window.commit(true)
                     else if (this.access) this.access.checkpoint()
                     else throw new PersistentMutationFencedError()
                     await flushPendingDataLocally('output-script-plugin-request')

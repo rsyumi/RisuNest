@@ -616,7 +616,7 @@ describe.each<Mode>(['history-limit', 'complete', 'standard-hypa'])('public chat
 
 
 describe('public writes to the complete streaming conversation', () => {
-    async function setup(edit?: SetterCase, hasSibling = false) {
+    async function setup(edit?: SetterCase, hasSibling = false, triggerReplacesList = false) {
         const initial = database()
         const chat = initial.characters[0].chats[0]
         chat.message = [
@@ -626,7 +626,7 @@ describe('public writes to the complete streaming conversation', () => {
         ]
         if (hasSibling) initial.characters[0].chats.push({ ...chat, id: 'former-sibling', message: [] })
         if (edit === 'legacy row') delete chat.message[0].chatId
-        if (!edit) installOutputTrigger(initial)
+        if (!edit) installOutputTrigger(initial, triggerReplacesList)
         fixture.historyLimit = false
         fixture.onRequest = () => {}
         fixture.replyGate = Promise.resolve()
@@ -734,9 +734,9 @@ describe('public writes to the complete streaming conversation', () => {
         }
     })
 
-    it('waits for an output trigger before applying a complete setter and accepts the patch retry', async () => {
-        const fixture = await setup()
-        try { await checkOutputProcessing(fixture) }
+    it.each([false, true])('applies a complete setter and a patch while an output trigger waits for its request, unless the trigger replaced the message list (%s)', async replacesList => {
+        const fixture = await setup(undefined, false, replacesList)
+        try { await checkOutputProcessing(fixture, replacesList) }
         finally { fixture.access.closeReadBaselines() }
     })
 

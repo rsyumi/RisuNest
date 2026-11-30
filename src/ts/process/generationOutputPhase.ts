@@ -10,6 +10,7 @@ export interface GenerationScriptPosition {
 
 export interface GenerationOutputWrite {
     readonly phase: GenerationOutputPhase
+    /** Pending while a running script holds an edit that this write would discard. */
     readonly scriptWait: Promise<void> | null
     assertIntervalOwner(): void
     failIntervalSave(error: unknown): void
@@ -20,7 +21,6 @@ export interface GenerationOutputPhase {
     readonly phase: 'streaming' | 'processing'
     readonly messageId: string | undefined
     readonly messageIndex: number
-    readonly pluginWritesOpen: boolean
     readonly scriptRunning: boolean
     readonly acceptCommit: ConversationCommitObserver
     loseOutput(): void
@@ -37,6 +37,11 @@ export interface GenerationOutputScript {
     assertOwner(): void
     openInterval(): () => Promise<void>
     refresh(): Promise<void>
+    /**
+     * Plugin writes wait from this call until the returned function is called: the script holds a
+     * removal, insert, reorder or list replacement, which another writer's change would discard.
+     */
+    holdStructuralEdit(): () => void
 }
 
 const scripts = new WeakMap<ConversationCommitObserver, {
@@ -74,6 +79,7 @@ export function openGenerationOutputPhase(
     const identity = key(target)
     let phase = initialPhase
     let invocations = 0
+    const structuralEdits = new Set<object>()
     let scriptWait: Promise<void> | null = null
     let wakeScriptWaiters: (() => void) | undefined
     const lifetime = new AbortController()
@@ -85,7 +91,7 @@ export function openGenerationOutputPhase(
     const updateWait = () => {
         wakeScriptWaiters?.()
         wakeScriptWaiters = undefined
-        scriptWait = phase === 'processing' && invocations > 0 && !intervalOpen && !closing
+        scriptWait = phase === 'processing' && invocations > 0 && structuralEdits.size > 0 && !intervalOpen && !closing
             ? new Promise<void>(resolve => { wakeScriptWaiters = resolve }) : null
     }
     const hold = (patch: boolean): GenerationOutputWrite => {
@@ -108,7 +114,6 @@ export function openGenerationOutputPhase(
     }
     const state: GenerationOutputPhase = {
         get phase() { return phase },
-        get pluginWritesOpen() { return intervalOpen },
         get scriptRunning() { return phase === 'processing' && invocations > 0 && !closing },
         get messageId() { return output()?.messageId },
         get messageIndex() {
@@ -181,12 +186,22 @@ export function openGenerationOutputPhase(
             }
             assertOwner()
         },
+        holdStructuralEdit() {
+            const hold = {}
+            structuralEdits.add(hold)
+            if (structuralEdits.size === 1) updateWait()
+            return () => { if (structuralEdits.delete(hold) && structuralEdits.size === 0) updateWait() }
+        },
     }
     scripts.set(acceptCommit, {
         current: () => phase === 'processing' ? script : undefined,
         begin() {
             if (++invocations === 1) updateWait()
-            return () => { if (--invocations === 0) updateWait() }
+            return () => {
+                if (--invocations > 0) return
+                structuralEdits.clear()
+                updateWait()
+            }
         },
     })
     generationSignal?.addEventListener('abort', onAbort, { once: true })

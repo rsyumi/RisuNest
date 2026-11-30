@@ -7,8 +7,12 @@ import {
     cloneConversationMetadata,
     type ActiveConversationSession,
 } from '../storage/activeConversationSession'
-import type { WindowedConversationMutationController } from '../storage/activeWorkingSet.svelte'
-import type { Chat } from '../storage/database.svelte'
+import type {
+    WindowFollowResult,
+    WindowedConversationMutationController,
+} from '../storage/activeWorkingSet.svelte'
+import type { Chat, Message } from '../storage/database.svelte'
+import { followRanges, resolveFollowEdits } from '../storage/messageFollowEdits'
 import { cloneConversationMetadata as cloneMetadataFields } from '../storage/selectedConversationLifecycle'
 
 type ConversationFields = Omit<Chat, 'message'>
@@ -51,6 +55,12 @@ export function conversationFieldsOf(conversation: Chat | ConversationFields): C
         if (key !== 'message') fields[key] = (conversation as unknown as Record<string, unknown>)[key]
     }
     return fields as ConversationFields
+}
+
+function uniqueMessageIndex(messages: readonly Message[], id: string | undefined): number {
+    if (!id) return -1
+    const first = messages.findIndex((message) => message.chatId === id)
+    return first >= 0 && messages.findLastIndex((message) => message.chatId === id) === first ? first : -1
 }
 
 function sessionHoldsWindow(
@@ -157,6 +167,46 @@ export function captureSessionHistoryWindowController(
             replaceArrayRange(chat.message, localStart, deleteCount, safeStructuredClone(detached))
             expectedVersion = session.version
             return true
+        },
+        followEdits({ started, startIndex, edits, appended }, beforeApply) {
+            if (!isCurrentOwner() || session.materializeCompatibilityArray() !== conversation.message) return null
+            // A window that another writer displaced stays displaced: its edits are stored without it.
+            const windowCurrent = isCurrent()
+            if (beforeApply && !beforeApply()) return null
+            const live = conversation.message
+            const firstId = chat.message[0]?.chatId
+            const expectedMetadata = conversationFieldsOf(conversation)
+            session.applyOperation({
+                expectedVersion: session.version,
+                expectedMetadata,
+                metadata: isEqual(conversationFieldsOf(chat), expectedMetadata)
+                    ? expectedMetadata
+                    : cloneConversationMetadata(chat),
+                ranges: followRanges(
+                    live,
+                    resolveFollowEdits(started, live, edits, startIndex),
+                    safeStructuredClone([...appended]),
+                    (index) => session.positionAt(index),
+                ),
+            })
+            if (!windowCurrent) return {}
+            // The window keeps its first message and runs to the end of the conversation.
+            const first = uniqueMessageIndex(conversation.message, firstId)
+            absoluteStartIndex = first >= 0 ? first : Math.min(absoluteStartIndex, session.totalMessages)
+            replaceArrayRange(
+                chat.message,
+                0,
+                chat.message.length,
+                safeStructuredClone(conversation.message.slice(absoluteStartIndex)),
+            )
+            attachHistoryWindow(chat, absoluteStartIndex)
+            expectedVersion = session.version
+            return {
+                remapTarget(message) {
+                    const index = uniqueMessageIndex(chat.message, message.chatId)
+                    return index < 0 ? null : index
+                },
+            }
         },
         release() {
             if (released) return
@@ -294,6 +344,26 @@ export function createHistoryWindowController(
         },
         isCurrent: () => resolve() !== null,
         applyRange,
+        get structureVersion() { return backend?.structureVersion },
+        followEdits(change, beforeApply) {
+            const current = backend?.isOwnerCurrent?.() ? backend : resolve()
+            if (!current?.followEdits) return null
+            let changed: string[] = []
+            const done = (result: WindowFollowResult | null) => {
+                if (!result) return null
+                mutationVersion += 1
+                updateBaseline(baseline, chat, changed)
+                attachHistoryWindow(chat, current.absoluteStartIndex)
+                return result
+            }
+            const result = current.followEdits(change, () => {
+                const live = beforeApply && !beforeApply() ? null : environment.readLiveMetadata()
+                if (!live) return false
+                changed = mergeLiveMetadata(chat, baseline, live)
+                return true
+            })
+            return result instanceof Promise ? result.then(done) : done(result)
+        },
         reconcileMetadata() {
             const live = resolve() ? environment.readLiveMetadata() : null
             if (!live) return false

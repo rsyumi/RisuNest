@@ -1,10 +1,11 @@
 import { describe, expect, it, vi } from 'vitest'
 
+import { ActiveConversationSession } from '../storage/activeConversationSession'
 import type { WindowedConversationMutationController } from '../storage/activeWorkingSet.svelte'
 import type { Chat, Message } from '../storage/database.svelte'
 import { diffHistoryWindow, openHistoryWindowCopy, writeHistoryWindow } from './historyWindowWrite'
 import { captureGenerationConversationOperation } from './generationConversationOperation'
-import { createHistoryWindowController } from './historyWindowController'
+import { conversationFieldsOf, createHistoryWindowController } from './historyWindowController'
 
 const message = (data: string): Message => ({ role: 'user', data, chatId: `id-${data}` })
 const list = (...values: string[]) => values.map(message)
@@ -132,5 +133,100 @@ describe('writeHistoryWindow', () => {
         applyRange.mockReturnValueOnce(false)
 
         expect(writeHistoryWindow(controller, list('b'))).toBe(false)
+    })
+})
+
+describe('a window copy committed after another writer changed the conversation', () => {
+    function sessionWindow(messages: Message[], start: number) {
+        const conversation: Chat = { id: 'conversation-a', name: '', note: '', localLore: [], message: messages }
+        const session = new ActiveConversationSession({
+            characterId: 'character-a', conversationId: 'conversation-a', conversation, storeRevision: 7,
+        })
+        const { message: all, ...metadata } = conversation
+        const chat: Chat = { ...structuredClone(metadata), message: structuredClone(all.slice(start)) }
+        const controller = createHistoryWindowController({
+            captureWindowed: () => null,
+            captureSession: () => ({ session, conversation }),
+            getCurrentSession: () => session,
+            readLiveMetadata: () => conversationFieldsOf(conversation),
+        }, chat, start)
+        const stored = () => conversation.message.map(row => row.data)
+        return { session, conversation, controller, stored }
+    }
+
+    it('stores field edits and added messages on the messages that have their IDs', async () => {
+        const { session, conversation, controller, stored } = sessionWindow(list('a', 'b', 'c', 'd'), 2)
+        const copy = openHistoryWindowCopy(controller)
+        copy.chat.message[0].data = 'c edited'
+        copy.chat.message[1].data = 'd edited'
+        copy.chat.message.push(message('added'))
+        copy.chat.scriptstate = { $script: 'set' }
+
+        // The window's first message moves and gains a field, its second is removed, and a message is added.
+        session.replaceRange(session.positionAt(0), 0, [message('inserted')])
+        session.edit(session.locate(3), { ...conversation.message[3], name: 'renamed' })
+        session.delete(session.locate(4))
+        session.append(message('other'))
+        conversation.note = 'live note'
+
+        expect(copy.commit()).toBe(false)
+        expect(await copy.commitFollowing()).toBe(true)
+        expect(stored()).toEqual(['inserted', 'a', 'b', 'c edited', 'other', 'added'])
+        expect(conversation.message[3]).toMatchObject({ chatId: 'id-c', name: 'renamed' })
+        expect(conversation.scriptstate).toEqual({ $script: 'set' })
+        expect(conversation.note).toBe('live note')
+        controller.release()
+    })
+
+    it('keeps a window that is still current on its first message and reports where its messages are', async () => {
+        const { session, conversation, controller, stored } = sessionWindow(list('a', 'b', 'c'), 1)
+        const remapped: Array<number | null | undefined> = []
+        const copy = openHistoryWindowCopy(controller, (commit) => {
+            remapped.push(commit.remapWindowTarget?.(controller, copy.chat.message[1]))
+        })
+        copy.chat.message[1].data = 'c edited'
+        copy.chat.message.push(message('added'))
+
+        // Stored fields of the same messages arrive, which the window follows.
+        expect(session.adoptPersistedMetadata({
+            ...conversation,
+            message: conversation.message.map((row) => ({ ...row, pluginMetadata: 'stored' })),
+        }, 8)).toBe(true)
+
+        expect(await copy.commitFollowing()).toBe(true)
+        expect(stored()).toEqual(['a', 'b', 'c edited', 'added'])
+        expect(controller.isCurrent()).toBe(true)
+        expect(controller.chat.message).toEqual(conversation.message.slice(1))
+        expect(controller.chat.message[1]).toMatchObject({ data: 'c edited', pluginMetadata: 'stored' })
+        expect(remapped).toEqual([1])
+        controller.release()
+    })
+
+    it.each([false, true])('edits a message without an ID only at its unchanged position (list changed: %s)', async (changed) => {
+        const messages = list('a', 'b', 'c')
+        delete messages[1].chatId
+        const { session, conversation, controller, stored } = sessionWindow(messages, 1)
+        const copy = openHistoryWindowCopy(controller)
+        copy.chat.message[0].data = 'b edited'
+
+        if (changed) session.replaceRange(session.positionAt(0), 0, [message('inserted')])
+        else session.edit(session.locate(2), { ...conversation.message[2], data: 'c by other' })
+
+        expect(await copy.commitFollowing()).toBe(true)
+        expect(stored()).toEqual(changed ? ['inserted', 'a', 'b', 'c'] : ['a', 'b edited', 'c by other'])
+        controller.release()
+    })
+
+    it('refuses a copy that removed a message', async () => {
+        const { session, conversation, controller, stored } = sessionWindow(list('a', 'b', 'c'), 1)
+        const copy = openHistoryWindowCopy(controller)
+        copy.chat.message[0].data = 'b edited'
+        copy.chat.message.pop()
+
+        session.edit(session.locate(0), { ...conversation.message[0], data: 'a by other' })
+
+        expect(await copy.commitFollowing()).toBe(false)
+        expect(stored()).toEqual(['a by other', 'b', 'c'])
+        controller.release()
     })
 })

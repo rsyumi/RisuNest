@@ -1,6 +1,12 @@
+import isEqual from 'lodash/isEqual'
+
 import { safeStructuredClone } from '../safeStructuredClone'
-import type { WindowedConversationMutationController } from '../storage/activeWorkingSet.svelte'
+import type {
+    WindowFollowResult,
+    WindowedConversationMutationController,
+} from '../storage/activeWorkingSet.svelte'
 import type { Chat, Message } from '../storage/database.svelte'
+import { collectFollowEdits, hasFollowShape } from '../storage/messageFollowEdits'
 import type { HistoryWindowController } from './historyWindowController'
 import { inheritHistoryWindow } from './historyWindowIndex'
 import type { ConversationCommitObserver } from './conversationOperationContext'
@@ -95,6 +101,12 @@ export interface HistoryWindowCopy {
     readonly chat: Chat
     /** Writes the copy's changes back through the controller. */
     commit(): boolean
+    /**
+     * Commits like `commit`. When the window is no longer the one copied, a copy that only
+     * changed fields of its messages and added messages at the end is applied to the
+     * conversation as it is now, each edit on the message that has its ID.
+     */
+    commitFollowing(): boolean | Promise<boolean>
 }
 
 /** A script may publish its positional copy only into the window it read. */
@@ -115,6 +127,8 @@ export function openHistoryWindowCopy(
     onCommit?: ConversationCommitObserver,
 ): HistoryWindowCopy {
     const isSourceCurrent = captureHistoryWindowSource(controller)
+    const startIndex = controller.absoluteStartIndex
+    const structureVersion = controller.isCurrent() ? controller.structureVersion : undefined
     const source = [...controller.chat.message]
     const chat = safeStructuredClone(controller.chat)
     const drafts = [...chat.message]
@@ -122,6 +136,37 @@ export function openHistoryWindowCopy(
     let committed = false
     return {
         chat,
+        commitFollowing() {
+            if (committed) return false
+            if (isSourceCurrent()) return this.commit()
+            if (!controller.followEdits || !hasFollowShape(source, chat.message)) return false
+            const { edits, appended } = collectFollowEdits(source, chat.message)
+            // The window chat still holds the metadata the copy started from.
+            const window = controller.chat as unknown as Record<string, unknown>
+            const draft = chat as unknown as Record<string, unknown>
+            let metadataChanged = false
+            for (const key of new Set([...Object.keys(window), ...Object.keys(draft)])) {
+                if (key === 'message' || isEqual(window[key], draft[key])) continue
+                metadataChanged = true
+                if (Object.hasOwn(draft, key)) window[key] = draft[key]
+                else delete window[key]
+            }
+            if (!edits.length && !appended.length && !metadataChanged) return committed = true
+            const finish = (result: WindowFollowResult | null) => {
+                if (!result) return false
+                committed = true
+                const remap = result.remapTarget
+                onCommit?.({
+                    follows: () => false,
+                    ...(remap
+                        ? { remapWindowTarget: (owner, message) => owner === controller ? remap(message) : null }
+                        : {}),
+                })
+                return true
+            }
+            const result = controller.followEdits({ started: source, startIndex, structureVersion, edits, appended })
+            return result instanceof Promise ? result.then(finish) : finish(result)
+        },
         commit() {
             if (committed || !isSourceCurrent()) return false
             if (!writeHistoryWindowChat(controller, chat)) return false

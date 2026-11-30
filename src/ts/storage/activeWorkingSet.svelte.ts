@@ -10,6 +10,7 @@ import {
     type ActiveConversationMutationEvent,
 } from './activeConversationSession'
 import isEqual from 'lodash/isEqual'
+import { withMessageFields, type FollowEdit } from './messageFollowEdits'
 import type {
     CharacterDetail,
     ConversationSummary,
@@ -173,6 +174,23 @@ export interface WindowedConversationRowEdit {
     tail?: boolean
 }
 
+/** Field edits and added messages made on a copy of a window. */
+export interface WindowFollowEdits {
+    /** The window's messages when it was copied. */
+    started: readonly Message[]
+    /** The absolute index of the first of them then. */
+    startIndex: number
+    /** The controller's `structureVersion` then, when the window was current. */
+    structureVersion?: number
+    edits: readonly FollowEdit[]
+    appended: readonly Message[]
+}
+
+export interface WindowFollowResult {
+    /** The window index of a message after the commit moved the window's rows. */
+    remapTarget?(message: Message): number | null
+}
+
 export interface WindowedConversationWriteTarget {
     readonly absoluteIndex: number | null
     read(): Message | null
@@ -189,6 +207,17 @@ export interface WindowedConversationMutationController {
     prepareTarget?(localIndex: number, reader?: PersistentRevisionReader): Promise<boolean>
     refreshWindow?(anchorIndex?: number): Promise<boolean>
     applyAbsoluteRanges?(ranges: readonly WindowedConversationRowEdit[]): boolean
+    /** Changes when a message is inserted, removed or moved. */
+    readonly structureVersion?: number
+    /**
+     * Applies the edits to the conversation as it is now, each on the message that has its ID,
+     * and the window's metadata with them. `beforeApply` runs right before the write and stops
+     * it by returning false. Null when the owner is gone.
+     */
+    followEdits?(
+        change: WindowFollowEdits,
+        beforeApply?: () => boolean,
+    ): WindowFollowResult | null | Promise<WindowFollowResult | null>
     readonly chat: Chat
     readonly absoluteStartIndex: number
     isCurrent(): boolean
@@ -675,6 +704,63 @@ export class ActiveWorkingSet {
                 return false
             },
             applyAbsoluteRanges: ranges => current() && apply(ranges, ranges.length ? 'replace-range' : 'update-metadata'),
+            get structureVersion() { return overlay.epoch },
+            async followEdits({ started, startIndex, structureVersion, edits, appended }, beforeApply) {
+                const copies = new Map<string, number>()
+                for (const message of started) {
+                    if (message.chatId) copies.set(message.chatId, (copies.get(message.chatId) ?? 0) + 1)
+                }
+                while (ownerCurrent()) {
+                    const revision = overlay.revision
+                    const version = state.authority.sessionVersion
+                    const rows: WindowedConversationRowEdit[] = []
+                    try {
+                        const lease = edits.length ? await store.acquireRevision(revision) : null
+                        try {
+                            for (const edit of edits) {
+                                const copied = started[edit.index]
+                                const id = copied.chatId
+                                let found: { index: number; message: Message } | null = null
+                                if (id && copies.get(id) === 1) found = await overlay.locateById(lease!, id)
+                                else if (structureVersion === overlay.epoch) {
+                                    // Without a unique ID the message is only its own position in an unchanged order.
+                                    const index = startIndex + edit.index
+                                    const row = overlay.row(index)
+                                    const message = !row ? undefined : 'message' in row ? row.message
+                                        : (await lease!.readConversationWindow({
+                                            characterId: state.characterId, conversationId: state.conversationId,
+                                            startIndex: row.storedIndex, limit: 1,
+                                        }))?.value.messages[0]
+                                    if (message && isEqual(message, copied)) found = { index, message }
+                                }
+                                if (!found) continue
+                                const message = withMessageFields(found.message, edit.draft, edit.keys)
+                                if (!isEqual(message, found.message)) rows.push({ start: found.index, before: [found.message], messages: [message] })
+                            }
+                        } finally {
+                            await lease?.release()
+                        }
+                    } catch (error) {
+                        if (!ownerCurrent()) return null
+                        if (error instanceof RevisionConflictError && coordinator.adoptObservedRevision) {
+                            await coordinator.adoptObservedRevision(error.actualRevision)
+                            continue
+                        }
+                        if (revision !== overlay.revision || version !== state.authority.sessionVersion) continue
+                        throw error
+                    }
+                    if (!ownerCurrent()) return null
+                    if (revision !== overlay.revision || version !== state.authority.sessionVersion) continue
+                    if (beforeApply && !beforeApply()) return null
+                    if (appended.length) rows.push({ start: overlay.count, before: [], messages: appended })
+                    const command = appended.length ? (rows.length > 1 ? 'replace-range' : 'append')
+                        : rows.length === 1 ? 'edit' : rows.length ? 'replace-range' : 'update-metadata'
+                    if (!apply(rows, command)) return null
+                    await controller.refreshWindow!()
+                    return {}
+                }
+                return null
+            },
             applyRange: (localStart, deleteCount, messages, command) => {
                 if (!Number.isSafeInteger(localStart) || !Number.isSafeInteger(deleteCount) || localStart < 0 ||
                     deleteCount < 0 || localStart + deleteCount > chat.message.length ||

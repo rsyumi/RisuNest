@@ -127,6 +127,8 @@ interface BasicScriptingEngineState {
     access?: ScriptConversationAccess
     readChat?: () => Chat
     writeChat?: () => Chat
+    /** The conversation to remove, insert, reorder or replace messages in. */
+    writeMessages?: () => Chat
     readDatabase?: () => Database
     flushVariables?: () => void
     outputConversation?: OutputScriptConversation
@@ -163,6 +165,7 @@ function clearScriptingEngineInvocationState(state: ScriptingEngineState) {
     state.access = undefined
     state.readChat = undefined
     state.writeChat = undefined
+    state.writeMessages = undefined
     state.readDatabase = undefined
     state.flushVariables = undefined
     state.outputConversation = undefined
@@ -308,6 +311,13 @@ export async function runScripted(code:string, arg:{
         ScriptingEngineState.access = access
         ScriptingEngineState.readChat = access ? () => access.readChat() : legacyChat
         ScriptingEngineState.writeChat = access ? () => access.writeChat() : legacyChat
+        ScriptingEngineState.writeMessages = access
+            ? () => access.writeMessages()
+            : () => {
+                const chat = legacyChat()
+                arg.outputConversation?.window?.writeMessages()
+                return chat
+            }
         ScriptingEngineState.readDatabase = access
             ? () => {
                 access.readChat()
@@ -357,6 +367,7 @@ export async function runScripted(code:string, arg:{
             }
             const readScriptingChat = () => ScriptingEngineState.readChat()
             const writeScriptingChat = () => ScriptingEngineState.writeChat()
+            const writeScriptingMessages = () => ScriptingEngineState.writeMessages()
             const editScriptingMessage = (index: number, edit: (message: Message) => void) => {
                 if (ScriptingEngineState.access) {
                     ScriptingEngineState.access.editMessage(index, edit)
@@ -544,14 +555,14 @@ export async function runScripted(code:string, arg:{
                 if(!ScriptingSafeIds.has(id)){
                     return
                 }
-                const chat = writeScriptingChat()
+                const chat = writeScriptingMessages()
                 chat.message = sliceHistory(chat, start, end)
             })
             declareChatAPI('removeChat', (id:string, index:number) => {
                 if(!ScriptingSafeIds.has(id)){
                     return
                 }
-                const chat = writeScriptingChat()
+                const chat = writeScriptingMessages()
                 const start = toHistorySpliceIndex(chat, index)
                 if (start === null) return
                 chat.message.splice(start, 1)
@@ -572,7 +583,7 @@ export async function runScripted(code:string, arg:{
                 if(!ScriptingSafeIds.has(id)){
                     return
                 }
-                const chat = writeScriptingChat()
+                const chat = writeScriptingMessages()
                 let roleData:'user'|'char' = role === 'user' ? 'user' : 'char'
                 const start = toHistorySpliceIndex(chat, index)
                 if (start === null) return
@@ -622,7 +633,7 @@ export async function runScripted(code:string, arg:{
                 if(!ScriptingSafeIds.has(id)){
                     return
                 }
-                const chat = writeScriptingChat()
+                const chat = writeScriptingMessages()
                 const realValue = JSON.parse(value)
                 const originals = new Map<string, { count: number, message: Chat['message'][number] | null }>()
                 for (const message of chat.message) {
@@ -1988,7 +1999,7 @@ async function runLuaEditTriggerBatch<T extends string | OpenAIChat[]>(
             if (outputConversation?.stopped) {
                 access?.discard()
             } else {
-                window?.commit()
+                await window?.commit()
                 // A listener that changed nothing keeps its result after the conversation closes.
                 access?.commitIfChanged()
             }

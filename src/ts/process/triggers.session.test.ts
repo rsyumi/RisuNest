@@ -1,6 +1,6 @@
 import { beforeEach, expect, test, vi } from 'vitest'
 import { get } from 'svelte/store'
-import { ActiveConversationSession } from '../storage/activeConversationSession'
+import { ActiveConversationSession, ConversationSessionStaleError } from '../storage/activeConversationSession'
 import type { Chat, character } from '../storage/database.svelte'
 import { CurrentTriggerIdStore, DBState, selectedCharID } from '../stores.svelte'
 import { processMultiCommand } from './command'
@@ -40,12 +40,13 @@ const { requestChatData } = await import('./request/request')
 const { generateAIImage } = await import('./stableDiff')
 const { HypaProcesser } = await import('./memory/hypamemory')
 
-function fixture() {
+function fixture(ids: readonly (string | undefined)[] = ['message-0', 'message-1']) {
+    const identified = (id: string | undefined) => id === undefined ? {} : { chatId: id }
     const chat = {
         id: 'conversation-1',
         message: [
-            { role: 'user', data: 'zero', chatId: 'message-0' },
-            { role: 'char', data: 'one', chatId: 'message-1' },
+            { role: 'user', data: 'zero', ...identified(ids[0]) },
+            { role: 'char', data: 'one', ...identified(ids[1]) },
         ],
         scriptstate: {},
     } as Chat
@@ -450,10 +451,10 @@ test.each(['manual', 'output'] as const)('keeps eager %s trigger metadata on its
     expect(session.activePinReasons).toEqual([])
 })
 
-test('rejects an awaited trigger batch after the active conversation advances', async () => {
+test('adds a trigger message after the message another writer added while the trigger waited', async () => {
     const { chat, char, session } = fixture()
     char.triggerscript[0].effect = [
-        { type: 'impersonate', role: 'char', value: 'stale-tail' },
+        { type: 'impersonate', role: 'char', value: 'added' },
         { type: 'v2Wait', value: '0.001', valueType: 'value' },
     ] as never
     runtime.session = session
@@ -473,20 +474,100 @@ test('rejects an awaited trigger batch after the active conversation advances', 
             (error: unknown) => error,
         )
         await vi.advanceTimersByTimeAsync(0)
-        session.edit(session.locate(0), {
-            role: 'user',
-            data: 'concurrent',
-            chatId: 'message-0',
-        })
+        session.append({ role: 'user', data: 'other', chatId: 'message-other' })
         await vi.advanceTimersByTimeAsync(1)
 
-        expect(await settled).toEqual(expect.objectContaining({
-            message: expect.stringMatching(/session version/i),
-        }))
-        expect(chat.message.map((entry) => entry.data)).toEqual(['concurrent', 'one'])
+        expect(await settled).toBeNull()
+        expect(chat.message.map((entry) => entry.data)).toEqual(['zero', 'one', 'other', 'added'])
         expect(session.activePinReasons).toEqual([])
     }
     finally {
+        vi.useRealTimers()
+    }
+})
+
+// The trigger edits the second message, then waits while another writer changes the conversation.
+test.each([
+    { ids: ['message-0', 'message-1'], other: 'removes it', expected: ['zero'] },
+    { ids: ['message-0', 'message-1'], other: 'inserts before it', expected: ['inserted', 'zero', 'edited'] },
+    { ids: ['message-0', undefined], other: 'edits another message', expected: ['concurrent', 'edited'] },
+    { ids: ['message-0', ''], other: 'edits another message', expected: ['concurrent', 'edited'] },
+    { ids: ['same', 'same'], other: 'edits another message', expected: ['concurrent', 'edited'] },
+    { ids: ['message-0', undefined], other: 'inserts before it', expected: ['inserted', 'zero', 'one'] },
+    { ids: ['message-0', undefined], other: 'replaces another message', expected: ['replaced', 'one'] },
+    { ids: ['message-0', undefined], other: 'edits it', expected: ['zero', 'concurrent'] },
+    { ids: ['same', 'same'], other: 'removes another message', expected: ['one'] },
+] as const)(
+    'keeps a trigger edit on the message it edited when another writer $other (ids $ids)',
+    async ({ ids, other, expected }) => {
+        const { chat, char, session } = fixture(ids)
+        char.triggerscript[0].effect = [
+            { type: 'modifychat', index: '1', value: 'edited' },
+            { type: 'setvar', var: 'state', value: 'new', operator: '=' },
+            { type: 'v2Wait', value: '0.001', valueType: 'value' },
+        ] as never
+        runtime.session = session
+        DBState.db = { characters: [char], templateDefaultVariables: '' } as never
+        vi.useFakeTimers()
+
+        try {
+            const settled = runTrigger(char, 'manual', { chat, manualName: 'ordered' }).then(
+                () => null,
+                (error: unknown) => error,
+            )
+            await vi.advanceTimersByTimeAsync(0)
+            if (other === 'edits another message' || other === 'edits it') {
+                const index = other === 'edits it' ? 1 : 0
+                session.edit(session.locate(index), { ...chat.message[index], data: 'concurrent' })
+            } else if (other === 'replaces another message') {
+                session.replaceRange(session.positionAt(0), 1, [
+                    { role: 'user', data: 'replaced', chatId: 'message-replaced' },
+                ])
+            } else if (other === 'inserts before it') {
+                session.replaceRange(session.positionAt(0), 0, [
+                    { role: 'user', data: 'inserted', chatId: 'message-inserted' },
+                ])
+            } else {
+                session.delete(session.locate(other === 'removes it' ? 1 : 0))
+            }
+            await vi.advanceTimersByTimeAsync(1)
+
+            // An edit whose message is gone, or can no longer be told apart, is dropped without an error.
+            expect(await settled).toBeNull()
+            expect(chat.message.map((entry) => entry.data)).toEqual(expected)
+            expect(chat.scriptstate).toEqual({ $state: 'new' })
+            expect(session.activePinReasons).toEqual([])
+        } finally {
+            vi.useRealTimers()
+        }
+    },
+)
+
+test('discards a trigger cut that another writer raced and keeps its variables', async () => {
+    const { chat, char, session } = fixture()
+    char.triggerscript[0].effect = [
+        { type: 'cutchat', start: '0', end: '1' },
+        { type: 'setvar', var: 'state', value: 'new', operator: '=' },
+        { type: 'v2Wait', value: '0.001', valueType: 'value' },
+    ] as never
+    runtime.session = session
+    DBState.db = { characters: [char], templateDefaultVariables: '' } as never
+    vi.useFakeTimers()
+
+    try {
+        const settled = runTrigger(char, 'manual', { chat, manualName: 'ordered' }).then(
+            () => null,
+            (error: unknown) => error,
+        )
+        await vi.advanceTimersByTimeAsync(0)
+        session.edit(session.locate(1), { ...chat.message[1], data: 'concurrent' })
+        await vi.advanceTimersByTimeAsync(1)
+
+        expect(await settled).toBeInstanceOf(ConversationSessionStaleError)
+        expect(chat.message.map((entry) => entry.data)).toEqual(['zero', 'concurrent'])
+        expect(chat.scriptstate).toEqual({ $state: 'new' })
+        expect(session.activePinReasons).toEqual([])
+    } finally {
         vi.useRealTimers()
     }
 })
@@ -544,14 +625,14 @@ test.each(['variables', 'message edit'] as const)(
             session.edit(session.locate(0), { role: 'user', data: 'concurrent', chatId: 'message-0' })
             await vi.advanceTimersByTimeAsync(1)
 
-            // An edit computed before the change is not applied over it.
-            expect(await settled).toEqual(kind === 'variables'
-                ? null
-                : expect.objectContaining({ message: expect.stringMatching(/session version/i) }))
-            expect(chat.message.map((entry) => entry.data)).toEqual(['concurrent', 'one'])
+            expect(await settled).toBeNull()
+            // The edit goes onto its own message, beside the other writer's change.
+            expect(chat.message.map((entry) => entry.data)).toEqual(
+                kind === 'variables' ? ['concurrent', 'one'] : ['concurrent', 'edited'],
+            )
             expect(chat.scriptstate).toEqual({ $state: 'new' })
-            // The external edit and the trigger's variable commit.
-            expect(session.version).toBe(2)
+            // The trigger's variable commit, the external edit, and the trigger's message commit.
+            expect(session.version).toBe(kind === 'variables' ? 2 : 3)
             expect(session.activePinReasons).toEqual([])
         } finally {
             vi.useRealTimers()

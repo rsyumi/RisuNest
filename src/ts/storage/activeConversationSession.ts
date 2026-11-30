@@ -532,7 +532,8 @@ export function replaceConversationMetadata(
     Object.assign(chatRecord, safeStructuredClone(metadata))
 }
 
-const VARIABLE_METADATA_KEYS = ['scriptstate', 'GLGlobalVariables'] as const
+/** The metadata maps a commit merges per key instead of comparing with its baseline. */
+export const VARIABLE_METADATA_KEYS = ['scriptstate', 'GLGlobalVariables'] as const
 
 interface VariableOnlyCommit {
     display: boolean

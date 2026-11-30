@@ -287,9 +287,10 @@ it('runs the input step over a history window when the loading limit is on', asy
     const store = stored(4)
     const window = windowOver(store, 2)
     mocks.openWindow.mockResolvedValue(window)
-    mocks.trigger.mockImplementation(async (_character, _mode, { chat }) => ({
-        chat: { ...chat, message: chat.message.map((message: any, index: number) => index ? message : { ...message, data: 'triggered' }) },
-    }))
+    mocks.trigger.mockImplementation(async (_character, _mode, { chat, historyWindow }) => {
+        historyWindow.applyRange(0, 1, [{ ...chat.message[0], data: 'triggered' }])
+        return { chat }
+    })
     mocks.process.mockImplementation(async (_character, value) => `${value} processed`)
     type('Hello')
     send()
@@ -297,6 +298,7 @@ it('runs the input step over a history window when the loading limit is on', asy
     expect(mocks.openWindow).toHaveBeenCalledWith({ register: true, signal: expect.any(AbortSignal) })
     expect(mocks.trigger).toHaveBeenCalledWith(DBState.db.characters[0], 'input', {
         chat: window.chat,
+        historyWindow: window.controller,
         generation: { signal: mocks.generate.mock.calls[0][0].signal, reservation: mocks.generate.mock.calls[0][1] },
     })
     expect(mocks.createScope).toHaveBeenCalledWith(DBState.db.characters[0], {
