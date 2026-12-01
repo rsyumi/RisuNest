@@ -475,6 +475,7 @@ function restoreMessageRollback(
     }
 }
 
+/** Compares values as the store keeps them, where a key whose value is undefined is not stored. */
 function valuesEqual(left: unknown, right: unknown): boolean {
     if (Object.is(left, right)) return true
     if (typeof left !== typeof right || left === null || right === null) return false
@@ -487,8 +488,8 @@ function valuesEqual(left: unknown, right: unknown): boolean {
     if (typeof left !== 'object') return false
     const leftRecord = left as Record<string, unknown>
     const rightRecord = right as Record<string, unknown>
-    const leftKeys = Object.keys(leftRecord)
-    const rightKeys = Object.keys(rightRecord)
+    const leftKeys = Object.keys(leftRecord).filter((key) => leftRecord[key] !== undefined)
+    const rightKeys = Object.keys(rightRecord).filter((key) => rightRecord[key] !== undefined)
     if (leftKeys.length !== rightKeys.length) return false
     return leftKeys.every((key) =>
         Object.prototype.hasOwnProperty.call(rightRecord, key) &&

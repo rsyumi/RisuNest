@@ -672,6 +672,22 @@ describe('ActiveConversationSession', () => {
         expect(conversation.name).toBe('Triggered')
     })
 
+    it('re-applies only rows that differ from a published generation head as stored', () => {
+        const { conversation, onMutation, session } = createSession(chat([
+            { ...message('a', 'zero'), saying: undefined },
+            message('b', 'one'),
+            message('c', 'local edit'),
+        ]))
+        const stored = chat([message('a', 'zero'), message('b', 'one'), message('c', 'stored')])
+
+        session.adoptGenerationHead(structuredClone(stored), stored, 8, -1, true)
+
+        expect(onMutation.mock.calls.flatMap(([event]) => event.mutations)).toEqual([
+            expect.objectContaining({ start: 2, deleteCount: 1, messages: [message('c', 'local edit')] }),
+        ])
+        expect(conversation.message.map((row) => row.data)).toEqual(['zero', 'one', 'local edit'])
+    })
+
     it('replaces tails for reroll and exposes an inclusive branch source without cloning the chat shape', () => {
         const { conversation, session } = createSession()
 

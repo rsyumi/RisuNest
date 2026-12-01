@@ -69,19 +69,6 @@ interface DirtyRecord extends ConversationDirtyMutation, RangeRecord {
     firstSessionVersion: number
 }
 
-interface PersistentSequenceSpan {
-    kind: 'persistent'
-    persistentStartIndex: number
-    length: number
-}
-
-interface LocalSequenceSpan {
-    kind: 'local'
-    length: number
-}
-
-type SequenceSpan = PersistentSequenceSpan | LocalSequenceSpan
-
 function validateIndex(value: number, name: string): void {
     if (!Number.isSafeInteger(value) || value < 0) {
         throw new RangeError(`${name} must be a nonnegative safe integer`)
@@ -121,80 +108,6 @@ function transformRange(
     range.endIndex = Math.max(nextStart, nextEnd)
 }
 
-function sequenceLength(spans: readonly SequenceSpan[]): number {
-    return spans.reduce((total, span) => total + span.length, 0)
-}
-
-function sliceSequenceSpan(
-    span: SequenceSpan,
-    startOffset: number,
-    endOffset: number,
-): SequenceSpan {
-    const length = endOffset - startOffset
-    if (span.kind === 'local') return { kind: 'local', length }
-    return {
-        kind: 'persistent',
-        persistentStartIndex: span.persistentStartIndex + startOffset,
-        length,
-    }
-}
-
-function splitSequenceSpans(
-    spans: readonly SequenceSpan[],
-    absoluteIndex: number,
-): [SequenceSpan[], SequenceSpan[]] {
-    const before: SequenceSpan[] = []
-    const after: SequenceSpan[] = []
-    let cursor = 0
-    for (const span of spans) {
-        const spanEnd = cursor + span.length
-        if (spanEnd <= absoluteIndex) before.push({ ...span })
-        else if (cursor >= absoluteIndex) after.push({ ...span })
-        else {
-            const splitOffset = absoluteIndex - cursor
-            before.push(sliceSequenceSpan(span, 0, splitOffset))
-            after.push(sliceSequenceSpan(span, splitOffset, span.length))
-        }
-        cursor = spanEnd
-    }
-    return [before, after]
-}
-
-function mergeSequenceSpans(spans: readonly SequenceSpan[]): SequenceSpan[] {
-    const merged: SequenceSpan[] = []
-    for (const span of spans) {
-        if (span.length === 0) continue
-        const previous = merged.at(-1)
-        if (previous?.kind === 'local' && span.kind === 'local') {
-            previous.length += span.length
-        } else if (
-            previous?.kind === 'persistent' &&
-            span.kind === 'persistent' &&
-            previous.persistentStartIndex + previous.length === span.persistentStartIndex
-        ) {
-            previous.length += span.length
-        } else {
-            merged.push({ ...span })
-        }
-    }
-    return merged
-}
-
-function replaceSequenceRange(
-    spans: readonly SequenceSpan[],
-    start: number,
-    deleteCount: number,
-    insertCount: number,
-): SequenceSpan[] {
-    const [before, fromStart] = splitSequenceSpans(spans, start)
-    const [, after] = splitSequenceSpans(fromStart, deleteCount)
-    return mergeSequenceSpans([
-        ...before,
-        ...(insertCount === 0 ? [] : [{ kind: 'local' as const, length: insertCount }]),
-        ...after,
-    ])
-}
-
 export class SegmentedConversationResidency {
     readonly maxResidentBytes: number
 
@@ -209,7 +122,6 @@ export class SegmentedConversationResidency {
     private messageCount: number
     private baseRevision: DataRevision
     private baseMessageCount: number
-    private sequenceSpans: SequenceSpan[]
 
     constructor(options: SegmentedConversationResidencyOptions) {
         validateIndex(options.totalMessages, 'Conversation totalMessages')
@@ -217,9 +129,6 @@ export class SegmentedConversationResidency {
         this.baseRevision = options.revision
         this.baseMessageCount = options.totalMessages
         this.messageCount = options.totalMessages
-        this.sequenceSpans = options.totalMessages === 0
-            ? []
-            : [{ kind: 'persistent', persistentStartIndex: 0, length: options.totalMessages }]
         this.maxResidentBytes = options.maxResidentBytes
         this.measureMessage = options.measureMessage
     }
@@ -262,7 +171,6 @@ export class SegmentedConversationResidency {
         this.discardResidentState()
         this.baseRevision = revision
         this.messageCount = this.baseMessageCount = count
-        this.sequenceSpans = count ? [{ kind: 'persistent', persistentStartIndex: 0, length: count }] : []
         this.currentSessionVersion = this.acknowledgedVersion = version
     }
 
@@ -418,12 +326,6 @@ export class SegmentedConversationResidency {
         const replacementByteSizes = replacement.map((message) => this.measure(message))
         const removedEnd = input.start + input.deleteCount
         const delta = replacement.length - input.deleteCount
-        this.sequenceSpans = replaceSequenceRange(
-            this.sequenceSpans,
-            input.start,
-            input.deleteCount,
-            replacement.length,
-        )
         const nextEntries = new Map<number, ResidentEntry>()
         for (const [absoluteIndex, entry] of this.entries) {
             if (absoluteIndex < input.start) nextEntries.set(absoluteIndex, entry)
@@ -538,28 +440,19 @@ export class SegmentedConversationResidency {
         const remainingDirty = this.dirtyRecords.filter(
             (dirty) => dirty.sessionVersion > sessionVersion,
         )
-        let nextSequence: SequenceSpan[] = nextBaseMessageCount === 0
-            ? []
-            : [{
-                kind: 'persistent',
-                persistentStartIndex: 0,
-                length: nextBaseMessageCount,
-            }]
+        let replayedCount = nextBaseMessageCount
         for (const dirty of remainingDirty) {
-            nextSequence = replaceSequenceRange(
-                nextSequence,
-                dirty.start,
-                dirty === partial ? dirty.messages.length : dirty.deleteCount,
-                dirty.messages.length,
-            )
+            const start = Math.min(dirty.start, replayedCount)
+            const deleteCount = dirty === partial ? dirty.messages.length : dirty.deleteCount
+            replayedCount = start + dirty.messages.length +
+                Math.max(0, replayedCount - start - deleteCount)
         }
-        if (sequenceLength(nextSequence) !== this.messageCount) {
+        if (replayedCount !== this.messageCount) {
             throw new Error('Conversation persistence rebase does not match current message count')
         }
 
         this.baseRevision = revision
         this.baseMessageCount = nextBaseMessageCount
-        this.sequenceSpans = nextSequence
         this.acknowledgedVersion = sessionVersion
         if (partial) {
             partial.deleteCount = partial.messages.length
