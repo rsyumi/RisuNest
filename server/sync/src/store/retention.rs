@@ -1,10 +1,13 @@
 //! Durable device custody for remotely resident payloads and local snapshots.
 //! Unlike transfer leases, custody does not expire when a device goes offline
 //! or is revoked. Only an explicit release with the current custody ID removes it.
-use super::{Device, Store};
+use super::{
+    objects::{catalog_bodies, BodyPresence},
+    Device, Store,
+};
 use crate::{Error, Result};
 use risunest_sync_wire::{validate_hash, Sequence};
-use rusqlite::{params, OptionalExtension};
+use rusqlite::params;
 use serde::{Deserialize, Serialize};
 
 const PAGE_SIZE: usize = 1024;
@@ -62,21 +65,19 @@ impl Store {
             return Err(Error::new("epoch-mismatch", 409));
         }
         let paths = self.object_paths();
+        let bodies = catalog_bodies(&tx, objects, |object| &object.hash)?;
         let mut retained = Vec::with_capacity(objects.len());
         let mut seen = std::collections::BTreeSet::new();
+        let mut grant = tx.prepare("INSERT INTO object_custody(device,hash,retention_id) VALUES(?1,?2,?3) ON CONFLICT(device,hash) DO UPDATE SET retention_id=excluded.retention_id")?;
         for object in objects {
             validate_hash(&object.hash)?;
             if !seen.insert(&object.hash) {
                 return Err(Error::new("duplicate-object", 400));
             }
-            let size: Option<i64> = tx
-                .query_row(
-                    "SELECT size FROM objects WHERE hash=?1",
-                    [&object.hash],
-                    |r| r.get(0),
-                )
-                .optional()?;
-            let size = size.ok_or(Error::new("object-not-found", 404))?;
+            let body = bodies
+                .get(&object.hash)
+                .ok_or(Error::new("object-not-found", 404))?;
+            let size = body.size;
             if size < 0
                 || object
                     .size
@@ -85,15 +86,22 @@ impl Store {
             {
                 return Err(Error::new("object-size-mismatch", 409));
             }
-            self.check_object_body(&tx, &paths, &object.hash, size as u64)?;
+            match body.presence(&paths, &object.hash)? {
+                BodyPresence::Present => {}
+                BodyPresence::MissingFile => {
+                    return Err(std::io::Error::from(std::io::ErrorKind::NotFound).into())
+                }
+                BodyPresence::WrongBody => return Err(Error::new("corrupt-object", 503)),
+            }
             let retention_id = crate::identity::secret_token()?;
-            tx.execute("INSERT INTO object_custody(device,hash,retention_id) VALUES(?1,?2,?3) ON CONFLICT(device,hash) DO UPDATE SET retention_id=excluded.retention_id",params![device.id,object.hash,retention_id])?;
+            grant.execute(params![device.id, object.hash, retention_id])?;
             retained.push(RetainedObject {
                 hash: object.hash.clone(),
                 size: Sequence::from(size as u64),
                 retention_id,
             });
         }
+        drop(grant);
         tx.commit()?;
         Ok(retained)
     }

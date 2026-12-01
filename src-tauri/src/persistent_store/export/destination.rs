@@ -5,6 +5,10 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
+mod portable;
+pub(crate) use portable::PortableCandidate;
+pub(crate) use portable::recovery::remove_owned_job_files;
+
 const COPY_BUFFER_BYTES: usize = 64 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -96,7 +100,7 @@ macro_rules! destination_controlled_writer {
                 destination,
                 is_cancelled,
                 on_progress,
-                before_replace,
+                |_| before_replace(),
             )
         }
     };
@@ -237,7 +241,7 @@ fn write_desktop_destination_with_commit<F: DestinationFileSystem>(
         destination,
         is_cancelled,
         on_progress,
-        before_replace,
+        |_| before_replace(),
     )
 }
 
@@ -283,7 +287,7 @@ fn write_desktop_destination_with_commit_kind<F: DestinationFileSystem>(
     destination: &Path,
     is_cancelled: impl Fn() -> bool,
     mut on_progress: impl FnMut(DestinationProgress),
-    before_replace: impl FnOnce() -> Result<(), DestinationWriteError>,
+    before_replace: impl FnOnce(&DestinationWriteResult) -> Result<(), DestinationWriteError>,
 ) -> Result<DestinationWriteResult, DestinationWriteError> {
     let source = match source_kind.allowed_file_names() {
         None => validated_source(source_root, source)?,
@@ -391,8 +395,9 @@ fn write_desktop_destination_with_commit_kind<F: DestinationFileSystem>(
     if primary_error.is_none() && is_cancelled() {
         primary_error = Some(DestinationWriteError::Cancelled);
     }
+    let receipt = DestinationWriteResult { bytes: copied_bytes, sha256: hex::encode(hasher.finalize()) };
     if primary_error.is_none() {
-        if let Err(error) = before_replace() {
+        if let Err(error) = before_replace(&receipt) {
             primary_error = Some(error);
         }
     }
@@ -408,10 +413,7 @@ fn write_desktop_destination_with_commit_kind<F: DestinationFileSystem>(
         return Err(error);
     }
 
-    Ok(DestinationWriteResult {
-        bytes: copied_bytes,
-        sha256: hex::encode(hasher.finalize()),
-    })
+    Ok(receipt)
 }
 
 // One shared validator enforces the path-containment boundary (canonical

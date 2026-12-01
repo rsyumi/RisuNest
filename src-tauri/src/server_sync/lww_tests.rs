@@ -477,6 +477,62 @@ fn receive_crash_replays_exact_page_and_refuses_ack_before_native_durability() {
     assert_eq!(target.read_root(None).unwrap().value["language"], "ja");
 }
 #[test]
+fn staged_remote_alias_rechecks_physical_custody_on_restart_but_applied_page_can_settle() {
+    let server = LocalServerFixture::new();
+    let (_source_root, mut source) = local();
+    let (root, mut target) = local();
+    let a = server.client(&source);
+    let b = server.client(&target);
+    let bytes = vec![42; 128 * 1024];
+    let alias = put_asset(&mut source, "assets/replay.png", &bytes);
+    save(&mut source, &["root", "language"], serde_json::json!("ja"));
+    push(&a, &mut source);
+    let hash = alias.object_hash.as_ref().unwrap();
+    let remote = server.root().join("objects").join(&hash[..2]).join(hash);
+    let request = header(&target);
+    let page = b.receive_page(&mut target, &request).unwrap();
+    target.lww_stage_receive(&page).unwrap();
+    let config = b.client.config();
+    drop(b);
+    drop(target);
+
+    std::fs::remove_file(&remote).unwrap();
+    let mut target = PersistentStore::open(root.path()).unwrap();
+    let mut b = LwwClient::new(root.path(), config).unwrap();
+    b.client.retry_transient = false;
+    let other = crate::persistent_store::lww::ApplyReceive { header: header(&target), generating: vec![] };
+    target.lww_drain_deferred(&other).unwrap();
+    let mut external = page.clone();
+    external.header = other.header.clone();
+    external.changes.clear();
+    external.progress.kind = "external".into();
+    external.progress.writer_id = Some("00000000-0000-4000-8000-000000000002".into());
+    target.lww_stage_receive(&external).unwrap();
+    target.lww_apply_receive(&other).unwrap();
+    target.lww_finish_receive(&other.header).unwrap();
+    let failure = receive_cycle(&b, &mut target, &[]).err().expect("the server lost the body");
+    assert_eq!(failure.code, "storage-io");
+    assert!(target.read_asset_alias("asset", &alias.key, None).unwrap().is_none());
+    assert_ne!(target.read_root(None).unwrap().value["language"], "ja");
+    assert_eq!(server_cursor(&target), None);
+
+    std::fs::write(&remote, &bytes).unwrap();
+    let request = header(&target);
+    let replay = b.receive_page(&mut target, &request).unwrap();
+    assert_eq!(replay.header, page.header);
+    target.lww_stage_receive(&replay).unwrap();
+    target.lww_apply_receive(&crate::persistent_store::lww::ApplyReceive {
+        header: replay.header.clone(),
+        generating: vec![],
+    }).unwrap();
+    assert_eq!(target.read_asset_alias("asset", &alias.key, None).unwrap().unwrap().value, alias);
+    assert_eq!(target.read_root(None).unwrap().value["language"], "ja");
+
+    std::fs::remove_file(&remote).unwrap();
+    receive_cycle(&b, &mut target, &[]).unwrap();
+    assert_eq!(server_cursor(&target), Some(page.progress.cursor.0.to_string()));
+}
+#[test]
 fn messages_converge_as_a_whole_list_without_merging_concurrent_appends() {
     use crate::persistent_store::ConversationMutation;
     let server = LocalServerFixture::new();

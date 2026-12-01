@@ -1,6 +1,13 @@
 use super::PersistentStore;
 use crate::server_sync::{credentials::StoredConfig, Result, SyncError};
 use rusqlite::{Connection, OptionalExtension};
+
+pub(crate) enum ServerReceiveState {
+    Unapplied,
+    Applied,
+    Finished,
+}
+
 impl PersistentStore {
     pub(crate) fn server_asset_policy(&self)->Result<crate::server_sync::residency::AssetPolicy> {Ok(self.device_store()?.asset_residency_policy()?)}
     pub(crate) fn server_outbox_for_repair(&self,authority:risunest_sync_wire::stamp::DecimalU64)->Result<Vec<super::lww::OutboxEntry>> {
@@ -12,10 +19,29 @@ impl PersistentStore {
             for row in rows {let (key,stamp,value,version)=row?;entries.push(super::lww::OutboxEntry{key:key.try_into()?,stamp:serde_json::from_str(&stamp).map_err(|_|SyncError::new("outbox-integrity",409))?,value:serde_json::from_str(&value).map_err(|_|SyncError::new("outbox-integrity",409))?,version,target_authority:authority});}
         }Ok(entries)
     }
-    pub(crate) fn server_assert_receive_finished(&self, request:&super::lww::StageReceive) -> Result<()> {
-        if self.lww_binding_authority()?!=request.header.binding_authority {return Err(SyncError::new("binding-authority-changed",409));}
-        let body:Option<String>=self.device_store()?.connection().query_row("SELECT body FROM lww_receive WHERE request_id=?1 AND authority=?2 AND applied=1 AND finished=1",rusqlite::params![request.header.request_id,request.header.binding_authority.0.to_string()],|r|r.get(0)).optional()?;
-        if body.as_deref()!=Some(&serde_json::to_string(request).map_err(|_|SyncError::new("receive-page-integrity",409))?) {return Err(SyncError::new("receive-not-durable",409));}Ok(())
+    pub(crate) fn server_receive_state(&self, request: &super::lww::StageReceive) -> Result<ServerReceiveState> {
+        if self.lww_binding_authority()? != request.header.binding_authority {
+            return Err(SyncError::new("binding-authority-changed", 409));
+        }
+        let state: Option<(String, bool, bool)> = self.device_store()?.connection().query_row(
+            "SELECT body,applied,finished FROM lww_receive WHERE request_id=?1 AND authority=?2",
+            rusqlite::params![request.header.request_id, request.header.binding_authority.0.to_string()],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        ).optional()?;
+        let Some((body, applied, finished)) = state else { return Ok(ServerReceiveState::Unapplied); };
+        if body != serde_json::to_string(request).map_err(|_| SyncError::new("receive-page-integrity", 409))? {
+            return Err(SyncError::new("receive-not-durable", 409));
+        }
+        match (applied, finished) {
+            (false, false) => Ok(ServerReceiveState::Unapplied),
+            (true, false) => Ok(ServerReceiveState::Applied),
+            (true, true) => Ok(ServerReceiveState::Finished),
+            _ => Err(SyncError::new("receive-not-durable", 409)),
+        }
+    }
+    pub(crate) fn server_assert_receive_finished(&self, request: &super::lww::StageReceive) -> Result<()> {
+        if matches!(self.server_receive_state(request)?, ServerReceiveState::Finished) { Ok(()) }
+        else { Err(SyncError::new("receive-not-durable", 409)) }
     }
     pub(crate) fn server_save_config(&self, config: &StoredConfig) -> Result<()> {
         self.connection.execute("INSERT INTO server_sync_state VALUES(1,?1) ON CONFLICT(singleton) DO UPDATE SET config=excluded.config", [serde_json::to_string(config).map_err(|_|SyncError::new("invalid-local-server-config",409))?])?;

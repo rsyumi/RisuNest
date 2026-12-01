@@ -20,7 +20,7 @@ pub(crate) struct PreviousStorage<'a> {
     root: PathBuf,
     server: std::cell::RefCell<Option<Residency>>,
     external: std::cell::RefCell<crate::external_storage::lww_residency::RemoteBodies>,
-    sizes: BTreeMap<String, u64>,
+    sizes: std::cell::RefCell<BTreeMap<String, u64>>,
     check: &'a dyn Fn() -> Result<()>,
     cancelled: Option<Arc<AtomicBool>>,
 }
@@ -33,7 +33,7 @@ impl<'a> PreviousStorage<'a> {
     ) -> Self {
         Self { root: root.to_owned(), server: Default::default(),
             external: std::cell::RefCell::new(crate::external_storage::lww_residency::RemoteBodies::deferred(root)),
-            sizes: BTreeMap::new(), check, cancelled }
+            sizes: Default::default(), check, cancelled }
     }
     fn custody(&self, hash: &str) -> Result<Option<super::residency::RemoteObject>> {
         (self.check)()?;
@@ -43,7 +43,7 @@ impl<'a> PreviousStorage<'a> {
     }
     /// Records the size of a body this device does not hold. A body that no
     /// catalog or storage knows stays unrecorded and fails the upload.
-    pub(crate) fn observe(&mut self, store: &PersistentStore, hash: &str) -> Result<()> {
+    pub(crate) fn observe(&self, store: &PersistentStore, hash: &str) -> Result<()> {
         let size = match store.asset_object_byte_size(hash)? {
             Some(size) => Some(size),
             None => match self.custody(hash)? {
@@ -52,20 +52,23 @@ impl<'a> PreviousStorage<'a> {
             },
         };
         if let Some(size) = size {
-            self.sizes.insert(hash.to_owned(), size);
+            self.sizes.borrow_mut().insert(hash.to_owned(), size);
         }
         Ok(())
+    }
+    pub(crate) fn take_group(&self) -> BTreeMap<String, u64> {
+        self.sizes.take()
     }
     /// Records custody on the server this device publishes to, so later
     /// downloads of these bodies come from it while the previous storage keeps
     /// its copy.
-    pub(crate) fn retain(&self, client: &ServerClient, config: &StoredConfig) -> Result<()> {
+    pub(crate) fn retain(&self, client: &ServerClient, config: &StoredConfig, group: Vec<(String, u64)>) -> Result<()> {
         let mut objects = Vec::new();
-        for (hash, size) in &self.sizes {
-            if self.custody(hash)?.is_some_and(|object| object.config.library_id == config.library_id) {
+        for (hash, size) in group {
+            if self.custody(&hash)?.is_some_and(|object| object.config.library_id == config.library_id) {
                 continue;
             }
-            objects.push((hash.clone(), Some(*size)));
+            objects.push((hash, Some(size)));
         }
         if objects.is_empty() {
             return Ok(());
@@ -83,7 +86,7 @@ impl<'a> PreviousStorage<'a> {
 
 impl HeldBodies for PreviousStorage<'_> {
     fn size(&self, hash: &str) -> Option<u64> {
-        self.sizes.get(hash).copied()
+        self.sizes.borrow().get(hash).copied()
     }
     fn fetch(&self, hash: &str, size: u64, destination: &Cache) -> Result<bool> {
         (self.check)()?;
@@ -131,7 +134,7 @@ mod tests {
         for index in 0..257 {lww_residency::register_synthetic_source(root.path(),&format!("{index:064x}"),index+1);}
         lww_residency::forget_registry_opens(root.path());
         let check=||Ok(());
-        let mut previous=PreviousStorage::new(root.path(),&check,None);
+        let previous=PreviousStorage::new(root.path(),&check,None);
         for index in 0..257 {
             let hash=format!("{index:064x}");
             previous.observe(&store,&hash).unwrap();

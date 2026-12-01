@@ -518,6 +518,38 @@ fn an_archive_a_drain_or_another_receive_reaches_first_after_a_restart_keeps_loc
 }
 
 #[test]
+fn a_local_archive_waits_for_custody_of_a_shared_image_only_the_sender_has() {
+    let mut f = Server::new();
+    add_character(&mut f.a);
+    let bytes = vec![42; 128 * 1024];
+    let image = crate::server_sync::lww_tests::put_asset(&mut f.a, ASSET_KEY, &bytes)
+        .object_hash.unwrap();
+    f.publish_a();
+    f.receive_b().unwrap();
+    assert!(character(&f.b).is_some());
+    assert!(!is_local(&f.b, &image));
+    let sender = archive(&mut f.a);
+    assert!(sender.shared_asset_hashes.contains(&image));
+    f.publish_a();
+    let request = header(&f.b);
+    let page = f.cb.receive_page(&mut f.b, &request).unwrap();
+    f.b.lww_stage_receive(&page).unwrap();
+
+    let remote = f._server.root().join("objects").join(&image[..2]).join(&image);
+    std::fs::remove_file(&remote).unwrap();
+    let request = ApplyReceive { header: header(&f.b), generating: vec![] };
+    f.b.lww_drain_deferred(&request).unwrap();
+    assert!(archived(&f.b).is_none());
+    f.cb.client.retry_transient = false;
+    assert_eq!(f.receive_b().unwrap_err().code, "storage-io");
+    assert!(archived(&f.b).is_none());
+
+    std::fs::write(remote, bytes).unwrap();
+    f.receive_b().unwrap();
+    assert!(archived(&f.b).unwrap().shared_asset_hashes.contains(&image));
+}
+
+#[test]
 fn a_restore_a_drain_or_another_receive_reaches_first_after_a_restart_keeps_local_content() {
     for first in [FirstApply::Drain, FirstApply::AnotherReceive] {
         let mut f = Server::new();

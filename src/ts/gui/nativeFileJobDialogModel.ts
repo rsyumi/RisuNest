@@ -731,6 +731,9 @@ function overallOf(
     const completed = progress?.completedBytes ?? 0
     const exporting = (status?.kind.startsWith('export-') && status.kind !== 'export-raw-recovery' && status.kind !== 'export-dataset') || status?.kind === 'official-publication-upload'
     if (terminalState === 'succeeded') {
+        if (status?.kind === 'restore-portable-backup') {
+            return { overallPercent: 100, overallText: completed > 0 ? formatBytes(completed) : '', indeterminate: false }
+        }
         const bytes = exporting ? status?.result?.sourceBytes : total
         return {
             overallPercent: 100,
@@ -747,8 +750,7 @@ function overallOf(
                 indeterminate: false,
             }
         }
-        // A restore stage that reads bytes of unknown total still shows how much it has read.
-        const measured = detail && (exporting || detail.stageUnit === 'bytes')
+        const measured = detail && (exporting || status.kind === 'restore-portable-backup' || detail.stageUnit === 'bytes')
         return { overallPercent: null, overallText: measured ? progressText(detail.stageCompleted, detail.stageTotal, detail.stageUnit) : '', indeterminate: terminalState === null }
     }
     if (total && total > 0) {

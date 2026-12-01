@@ -259,14 +259,14 @@ fn link_directory(link: &std::path::Path, target: &std::path::Path) {
 
 #[test]
 fn retaining_file_objects_checks_the_data_directory_once_per_request() {
-    use crate::store::objects::frame_metrics::PATH_CHECKS;
+    use crate::store::objects::frame_metrics::{CATALOG_QUERIES, PATH_CHECKS};
     let root = tempfile::tempdir().unwrap();
     let store = Store::init(root.path()).unwrap();
     let device = Device {
         id: store.add_device().unwrap().device_id,
         format_level: None,
     };
-    let bodies = (0..24).map(file_body).collect::<Vec<_>>();
+    let bodies = (0..16).map(file_body).collect::<Vec<_>>();
     for body in &bodies {
         store
             .put_object(&device, &risunest_sync_wire::hash(body), body)
@@ -276,17 +276,94 @@ fn retaining_file_objects_checks_the_data_directory_once_per_request() {
     let checks = |bodies: &[Vec<u8>]| {
         let objects = bodies.iter().map(|body| object(body)).collect::<Vec<_>>();
         PATH_CHECKS.with(|count| count.set(0));
+        CATALOG_QUERIES.with(|count| count.set(0));
         store.retain_objects(&device, &epoch, &objects).unwrap();
+        assert_eq!(CATALOG_QUERIES.with(|count| count.get()), 1);
         PATH_CHECKS.with(|count| count.get())
     };
-    let few = checks(&bodies[..4]);
-    let many = checks(&bodies[4..]);
+    let few = checks(&bodies[..8]);
+    let many = checks(&bodies);
     // Each further object adds its own file and at most its shard, however deep
     // the data directory is.
     assert!(
-        many - few <= 2 * 16,
-        "{few} checks for 4 objects, {many} for 20"
+        many - few <= 2 * 8,
+        "{few} checks for 8 objects, {many} for 16"
     );
+}
+
+#[test]
+fn missing_and_retention_check_physical_bodies_in_request_order() {
+    use crate::store::SizedObject;
+
+    let root = tempfile::tempdir().unwrap();
+    let store = Store::init(root.path()).unwrap();
+    let device = Device {
+        id: store.add_device().unwrap().device_id,
+        format_level: None,
+    };
+    let epoch = store.head().unwrap().epoch;
+    let inline = b"synthetic inline body";
+    let file = file_body(11);
+    let intact = b"still present";
+    for body in [inline.as_slice(), file.as_slice(), intact.as_slice()] {
+        store.put_object(&device, &object(body).hash, body).unwrap();
+    }
+    let inline_hash = object(inline).hash;
+    let file_hash = object(&file).hash;
+    store
+        .db()
+        .unwrap()
+        .execute(
+            "UPDATE small_objects SET body=x'00' WHERE hash=?1",
+            [&inline_hash],
+        )
+        .unwrap();
+    std::fs::remove_file(store.object_path(&file_hash).unwrap()).unwrap();
+    let inputs = [
+        inline.as_slice(),
+        intact.as_slice(),
+        file.as_slice(),
+        inline.as_slice(),
+    ];
+    let mut candidates = inputs
+        .iter()
+        .map(|body| SizedObject {
+            hash: object(body).hash,
+            size: (body.len() as u64).into(),
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        store.missing_objects(&candidates).unwrap(),
+        [inline_hash.clone(), file_hash, inline_hash]
+    );
+    candidates[0].size = 0.into();
+    candidates[1].hash = "invalid".to_owned();
+    assert_eq!(
+        store.missing_objects(&candidates).unwrap_err().code,
+        "object-size-mismatch"
+    );
+    for (first, second, code) in [
+        (inline.as_slice(), file.as_slice(), "corrupt-object"),
+        (file.as_slice(), inline.as_slice(), "storage-io"),
+    ] {
+        assert_eq!(
+            store
+                .retain_objects(
+                    &device,
+                    &epoch,
+                    &[object(intact), object(first), object(second)]
+                )
+                .err()
+                .unwrap()
+                .code,
+            code
+        );
+        assert!(store
+            .retained_objects(&device, &epoch, None)
+            .unwrap()
+            .objects
+            .is_empty());
+    }
 }
 
 #[test]

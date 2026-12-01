@@ -401,27 +401,54 @@ describe('RisuNestDataHealth', () => {
         expect(onOpenUnusedImages).toHaveBeenCalledOnce()
     })
 
-    it('lists an incomplete recovery record with its own help and the error it stopped on', async () => {
-        const target = await setup({
-            ...damaged,
+    it.each([
+        {
+            name: 'an incomplete recovery record with the error it stopped on',
+            item: {
+                code: 'intent-quarantined',
+                severity: 'degraded',
+                owner: { kind: 'intent', id: 'synthetic-request' },
+                locator: null,
+                target: { kind: 'intent', key: 'commit' },
+                detail: 'synthetic store failure',
+            },
             counts: { blocking: 0, degraded: 1, informational: 0 },
-            omitted: 0,
-            items: [
-                {
-                    code: 'intent-quarantined',
-                    severity: 'degraded',
-                    owner: { kind: 'intent', id: 'synthetic-request' },
-                    locator: null,
-                    target: { kind: 'intent', key: 'commit' },
-                    detail: 'synthetic store failure',
-                },
-            ],
-        })
+            label: strings.codeIntentQuarantined,
+            help: strings.codeIntentQuarantinedHelp,
+            severityHelp: strings.severityDegradedHelp,
+            shown: 'synthetic store failure',
+        },
+        {
+            name: 'an oversized asset list with its owner',
+            item: {
+                code: 'owner-manifest-too-large',
+                severity: 'blocking',
+                owner: { kind: 'character-additional-assets', id: 'synthetic-character' },
+                locator: null,
+                target: null,
+                detail: 'owner manifest exceeds the portable backup size limit',
+            },
+            counts: { blocking: 1, degraded: 0, informational: 0 },
+            label: strings.codeOwnerManifestTooLarge,
+            help: strings.codeOwnerManifestTooLargeHelp,
+            severityHelp: strings.severityBlockingHelp,
+            shown: 'synthetic-character',
+        },
+    ] satisfies {
+        name: string
+        item: DataHealthResult['items'][number]
+        counts: DataHealthResult['counts']
+        label: string
+        help: string
+        severityHelp: string
+        shown: string
+    }[])('lists $name under its own label and help', async ({ item, counts, label, help, severityHelp, shown }) => {
+        const target = await setup({ ...damaged, counts, omitted: 0, items: [item] })
         const group = target.querySelector('[data-data-health-group]')
-        expect(group?.querySelector('summary')?.textContent).toContain(strings.codeIntentQuarantined)
-        expect(group?.textContent).toContain(strings.codeIntentQuarantinedHelp)
-        expect(group?.textContent).not.toContain(strings.severityDegradedHelp)
-        expect(group?.querySelector('[data-data-health-item]')?.textContent?.trim()).toBe('synthetic store failure')
+        expect(group?.querySelector('summary')?.textContent).toContain(label)
+        expect(group?.textContent).toContain(help)
+        expect(group?.textContent).not.toContain(severityHelp)
+        expect(group?.querySelector('[data-data-health-item]')?.textContent?.trim()).toBe(shown)
     })
 
     it.each([true, false, 'failure'])('waits for report save settlement (%s) before reporting the outcome', async (result) => {

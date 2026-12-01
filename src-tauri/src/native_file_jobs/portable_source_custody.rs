@@ -236,6 +236,7 @@ pub(crate) fn register_saved_conflict(file: File, pins: crate::asset_repository:
 }
 pub(crate) fn probe_format(
     source: &JobSource,
+    copy_directory: Option<&std::path::Path>,
 ) -> Result<super::BackupSourceFormat, NativeJobError> {
     let (token, platform) = parts(source)?;
     let mut selected = sources()
@@ -265,6 +266,11 @@ pub(crate) fn probe_format(
         .map_err(|_| error("Source is no longer seekable"))?;
     if let Some(probe) = probe {
         probe.finish()?;
+    }
+    if format != super::BackupSourceFormat::Portable {
+        if let Some(directory) = copy_directory {
+            super::portable_capacity::check_input_copy(directory, file.metadata().map_err(|_| error("Source size is unavailable"))?.len())?;
+        }
     }
     owned.format = Some(format);
     Ok(format)
@@ -714,7 +720,7 @@ mod tests {
     #[test]
     fn lost_claim_response_releases_only_the_exact_owned_job_before_reporting_failure() {
         let (_directory, source) = selected();
-        probe_format(&source).unwrap();
+        probe_format(&source, None).unwrap();
         let (token, _) = parts(&source).unwrap();
         let job = uuid::Uuid::new_v4().to_string();
         let expected = job.clone();
@@ -861,7 +867,7 @@ mod tests {
         assert!(cleanup_orphan(token, |_| panic!("ACK of foreign owner")).is_err());
         assert!(discard(&source).unwrap());
         let (_directory, source) = selected_on(Platform::Ios);
-        probe_format(&source).unwrap();
+        probe_format(&source, None).unwrap();
         let mut opened = claim(&source, &uuid::Uuid::new_v4().to_string()).unwrap();
         let (token, _) = parts(&source).unwrap();
         assert!(cleanup_orphan(token, |_| panic!("ACK of claimed owner")).is_err());
@@ -873,7 +879,7 @@ mod tests {
         assert!(probe(&source).unwrap().total_bytes > 65536);
         assert!(claim(&source, &uuid::Uuid::new_v4().to_string()).is_err());
         assert_eq!(
-            probe_format(&source).unwrap(),
+            probe_format(&source, None).unwrap(),
             super::super::BackupSourceFormat::Portable
         );
         let mut opened = claim(&source, &uuid::Uuid::new_v4().to_string()).unwrap();
@@ -905,7 +911,7 @@ mod tests {
         use std::io::{Read, Seek};
         let (directory, source) = selected();
         assert_eq!(
-            probe_format(&source).unwrap(),
+            probe_format(&source, None).unwrap(),
             super::super::BackupSourceFormat::Portable
         );
         assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 1);
@@ -924,7 +930,7 @@ mod tests {
             b"PK\x03\x04invalid",
         )
         .unwrap();
-        assert!(probe_format(&source).is_err());
+        assert!(probe_format(&source, None).is_err());
         let (token, _) = parts(&source).unwrap();
         assert_eq!(sources().lock().unwrap().get(token).unwrap().format, None);
         assert!(claim(&source, &uuid::Uuid::new_v4().to_string()).is_err());
@@ -934,7 +940,7 @@ mod tests {
     fn claimed_scope_release_completes_before_finish_and_wrong_owner_cannot_release() {
         use std::sync::atomic::{AtomicUsize, Ordering};
         let (_directory, source) = selected();
-        probe_format(&source).unwrap();
+        probe_format(&source, None).unwrap();
         let calls = Arc::new(AtomicUsize::new(0));
         let observed = calls.clone();
         let (token, platform) = parts(&source).unwrap();
@@ -959,7 +965,7 @@ mod tests {
     #[test]
     fn failed_scope_cleanup_retains_exact_job_authority_and_is_not_success() {
         let (_directory, source) = selected();
-        probe_format(&source).unwrap();
+        probe_format(&source, None).unwrap();
         let (token, platform) = parts(&source).unwrap();
         sources().lock().unwrap().get_mut(token).unwrap().release = Some(Arc::new(|_| {
             Err(NativeJobError::new(

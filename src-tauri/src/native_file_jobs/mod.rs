@@ -17,6 +17,7 @@ mod backup_source;
 mod legacy_backup;
 mod restore_receipts;
 mod portable_export_receipts;
+mod portable_capacity;
 pub(crate) mod snapshot_bodies;
 mod snapshot_restore;
 #[cfg(test)]
@@ -924,7 +925,7 @@ fn cleanup_owned_directories(jobs_root: &Path) -> Result<(), String> {
         if owned.parent() != Some(canonical_root.as_path()) {
             continue;
         }
-        if let Err(error) = fs::remove_dir_all(&owned) {
+        if let Err(error) = crate::persistent_store::export::destination::remove_owned_job_files(&owned) {
             record_cleanup_error(
                 &mut errors,
                 format!("native job directory cannot be removed: {error}"),
@@ -3342,7 +3343,7 @@ fn cleanup_one_owned_directory(
     if manifest.job_id != job_id {
         return Err("native job ownership does not match cleanup target".to_owned());
     }
-    fs::remove_dir_all(canonical_owned)
+    crate::persistent_store::export::destination::remove_owned_job_files(&canonical_owned)
         .map_err(|error| format!("native job directory cannot be removed: {error}"))
 }
 
@@ -3973,6 +3974,7 @@ pub(crate) enum JobStage {
     FinalizingStaging,
     AwaitingActivation,
     Activating,
+    CopyingAssets,
     CleaningUp,
     PreparingExport,
     DownloadingExport,
@@ -4923,6 +4925,9 @@ impl JobControl {
         wait.portable_body_retry_requested=true;
         status.state=JobState::Running;
         status.phase=JobPhase::CopyingMissingBodies;
+        // Each attempt inventories what still needs to be written.
+        status.progress=JobProgress::default();
+        status.detail=Some(activation_detail(status.detail.as_ref(), JobStage::CopyingAssets));
         status.error=None;
         drop(wait);drop(status);
         self.wait_changed.notify_all();

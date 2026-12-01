@@ -30,6 +30,15 @@ pub(crate) struct BootstrapPolicy {
     pub timing_scope:&'static str,
 }
 
+fn worker_hash_receipt(worker:crate::external_storage::worker_observation::WorkerReceipt)
+    ->native_observation::NativeWorkerHashReceipt {
+    let mut incomplete=worker.hashes.incomplete.into_iter().map(|(domain,count)|format!("{domain}:{count}")).collect::<Vec<_>>();
+    if !worker.completed {incomplete.push("actual body worker did not complete".into());}
+    native_observation::NativeWorkerHashReceipt {thread:worker.thread,
+        domains:worker.hashes.domains.into_iter().map(|(name,work)|(name.into(),native_observation::HashDomain {
+            calls:work.calls,bytes:work.bytes})).collect(),incomplete}
+}
+
 /// Candidate configuration and verified producer inventories are excluded setup.
 /// The caller must supply a fresh unbound destination with its independent writer.
 pub(crate) fn server_bootstrap_native_raw(destination:&mut PersistentStore,
@@ -62,12 +71,7 @@ pub(crate) fn server_bootstrap_native_raw(destination:&mut PersistentStore,
         Ok(())
     })();
     let mut observation=take_work(false);
-    for worker in crate::external_storage::worker_observation::take() {
-        let mut incomplete=worker.hashes.incomplete.into_iter().map(|(domain,count)|format!("{domain}:{count}")).collect::<Vec<_>>();
-        if !worker.completed {incomplete.push("actual body worker did not complete".into());}
-        let receipt=native_observation::NativeWorkerHashReceipt {thread:worker.thread,
-            domains:worker.hashes.domains.into_iter().map(|(name,work)|(name.into(),native_observation::HashDomain {
-                calls:work.calls,bytes:work.bytes})).collect(),incomplete};
+    for receipt in crate::external_storage::worker_observation::take().into_iter().map(worker_hash_receipt) {
         if let Err(reason)=observation.attach_worker_hash_receipt(receipt) {observation.incomplete.push(reason);}
     }
     let [requests,sent,received]=io.snapshot();observation.requests=requests;
@@ -203,16 +207,18 @@ pub(crate) fn server_asset_transfer_overlap_raw(mut source:source_process::Sourc
     source.begin(&format!("asset-overlap-{iteration}"),"native-during-asset-transfer",roles)?;
     source.arm_read_barrier(&format!("asset-read-{iteration}"),barrier_hash)?;
     let token=crate::asset_repository::body_io::capture_body_io_scope();
+    crate::external_storage::worker_observation::begin();
+    let hash_scope=crate::external_storage::worker_observation::capture_scope();
     let worker_io=io.clone();let started=Instant::now();
     let worker=std::thread::spawn(move || {
-        super::super::hash_work::reset_hash_work();
         server_sync::hash_metrics::reset_hash_metrics();
         let outcome=crate::asset_repository::body_io::with_body_io_scope(token,|| {
-            server_sync::hydrate_binding_bodies(&job_store,worker_io,selected.as_deref(),||{})
-                .map_err(|e|format!("{e:?}"))
+            crate::external_storage::worker_observation::with_scope(hash_scope,|| {
+                server_sync::hydrate_binding_bodies(&job_store,worker_io,selected.as_deref(),||{})
+                    .map_err(|e|format!("{e:?}"))
+            })
         });
-        (outcome,super::super::hash_work::take_hash_work(),server_sync::hash_metrics::take_hash_metrics(),
-            format!("{:?}",std::thread::current().id()))
+        (outcome,server_sync::hash_metrics::take_hash_metrics(),format!("{:?}",std::thread::current().id()))
     });
     let mut errors=vec![];let mut reached=None;let mut released=None;
     let mut durable=None;let mut published=None;let mut revision=None;let mut receipt=None;
@@ -241,14 +247,14 @@ pub(crate) fn server_asset_transfer_overlap_raw(mut source:source_process::Sourc
     }
     let joined=worker.join();let body_ms=started.elapsed().as_secs_f64()*1000.0;
     let mut observation=take_work(false);let mut worker_hashes=None;let mut settled_ms=None;
+    for receipt in crate::external_storage::worker_observation::take().into_iter().map(worker_hash_receipt) {
+        if let Err(reason)=observation.attach_worker_hash_receipt(receipt) {errors.push(reason);}
+    }
     match joined {
-        Ok((outcome,native,c,thread))=>{
+        Ok((outcome,c,thread))=>{
             if let Err(reason)=outcome {errors.push(reason);}else {settled_ms=Some(body_ms);}
-            let incomplete=native.incomplete.iter().map(|(domain,count)|format!("{domain}:{count}")).collect();
-            let receipt=native_observation::NativeWorkerHashReceipt {thread,domains:native.domains.into_iter()
-                .map(|(name,work)|(name.into(),native_observation::HashDomain {calls:work.calls,bytes:work.bytes})).collect(),incomplete};
+            let receipt=observation.native_worker_hash_receipts.iter().find(|receipt|receipt.thread==thread);
             worker_hashes=Some(json!({"native":receipt,"C":c}));
-            if let Err(reason)=observation.attach_worker_hash_receipt(receipt) {errors.push(reason);}
             for (domain,work) in c.domains {
                 let total=observation.hashes.entry(format!("C/{domain}")).or_default();
                 total.calls=total.calls.checked_add(work.calls).ok_or("worker C hash-call overflow")?;

@@ -411,8 +411,6 @@ fn assert_retirement_accounting(index_heavy: bool) {
     assert!(active < before_active);
     let check_active = |store: &PersistentStore| {
         assert_eq!(snapshot::active_database_bytes(&store.connection).unwrap(), active);
-        let objects = store.storage_stats().unwrap().asset_objects.bytes;
-        assert_eq!(store.portable_export_lower_bound().unwrap(), active + objects);
         assert_storage_file_bytes(store);
     };
     check_active(&store);

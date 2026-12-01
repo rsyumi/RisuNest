@@ -16,7 +16,7 @@ use axum::{
     Extension, Json, Router,
 };
 use http_body::Body as _;
-use risunest_sync_wire::{body, canonical, library_format, transfer, Sequence, MAX_METADATA_BYTES};
+use risunest_sync_wire::{body, canonical, library_format, transfer, MAX_METADATA_BYTES};
 use serde::Deserialize;
 use std::{
     pin::Pin,
@@ -679,32 +679,10 @@ async fn device_status(
     })
     .await
 }
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ObjectRequest {
-    hash: String,
-    size: Sequence,
-}
 async fn missing(State(app): State<App>, body: Bytes) -> Result<Response> {
-    let candidates: Vec<ObjectRequest> = canonical::decode(&body, MAX_METADATA_BYTES)?;
-    if candidates.len() > 1024 {
-        return Err(Error::new("too-many-candidates", 400));
-    }
+    let candidates: Vec<crate::store::SizedObject> = canonical::decode(&body, MAX_METADATA_BYTES)?;
     blocking(move || {
-        let paths = app.store.object_paths();
-        let mut absent = Vec::new();
-        for candidate in candidates {
-            match app.store.object_size(&candidate.hash)? {
-                None => absent.push(candidate.hash),
-                Some(size) if candidate.size != size.into() => {
-                    return Err(Error::new("object-size-mismatch", 409))
-                }
-                Some(_) if !app.store.object_presence_in(&paths, &candidate.hash)? => {
-                    absent.push(candidate.hash)
-                }
-                _ => (),
-            }
-        }
+        let absent = app.store.missing_objects(&candidates)?;
         Ok(Json(serde_json::json!({"missing":absent})).into_response())
     })
     .await

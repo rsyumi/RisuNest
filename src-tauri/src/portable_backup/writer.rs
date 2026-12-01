@@ -22,7 +22,7 @@ impl Catalog {
     }
 
     /// Seekable archive construction is separate from publication and durable file sync.
-    pub(super) fn write_archive<W: Write + std::io::Seek>(
+    pub(crate) fn write_archive<W: Write + std::io::Seek>(
         self,
         output: &mut W,
         repair_required: bool,
@@ -37,24 +37,27 @@ impl Catalog {
         if self.db.is_autocommit() {
             self.db.execute_batch("BEGIN IMMEDIATE")?;
         }
-        let mut statement = self.db.prepare("SELECT o.sha256,o.byte_length,s.path FROM objects o JOIN sources s ON o.sha256=s.sha256 ORDER BY o.sha256")?;
+        let mut statement = self.db.prepare("SELECT o.sha256,o.byte_length,s.path,s.verify_while_packing FROM objects o JOIN sources s ON o.sha256=s.sha256 ORDER BY o.sha256")?;
         let mut rows = statement.query([])?;
         let mut pack_id = -1_i64;
         let mut offset = 0_u64;
         let mut pack_hash = Sha256::new();
+        let mut buffer = vec![0; BUFFER_BYTES];
         while let Some(row) = rows.next()? {
             check(probe)?;
             let binary_hash: Vec<u8> = row.get(0)?;
             let hash = hex::encode(&binary_hash);
             let size = sql_u64(row.get(1)?)?;
             let source: String = row.get(2)?;
+            let deferred: bool = row.get(3)?;
+            let mut input = crate::trust_boundary::open_regular_source(Path::new(&source))?;
+            if deferred && input.metadata()?.len() != size { return Err(Error::SourceNeedsPreservation); }
             if size == 0 {
                 if hash != EMPTY_HASH {
                     return Err(Error::Invalid("invalid empty object hash"));
                 }
-                let mut input = crate::trust_boundary::open_regular_source(Path::new(&source))?;
                 if input.read(&mut [0])? != 0 {
-                    return Err(Error::Invalid("empty object source grew"));
+                    return Err(if deferred { Error::SourceNeedsPreservation } else { Error::Invalid("empty object source grew") });
                 }
                 continue;
             }
@@ -72,16 +75,21 @@ impl Catalog {
                 pack_hash = Sha256::new();
                 zip.start_file(format!("payloads/{pack_id:06}.bin"), stored)?;
             }
-            let mut input = File::open(source)?;
             let mut sink = HashWriter {
                 output: &mut zip,
                 hash: &mut pack_hash,
             };
-            if copy_hash(&mut input, &mut sink, size, probe)? != hash {
-                return Err(Error::Invalid("object spool changed"));
+            let actual = match copy_hash_buffered(&mut input, &mut sink, size, probe, &mut buffer, |_bytes| {
+                #[cfg(test)] super::source_io::capture_scope().packed(&hash, _bytes);
+            }) {
+                Err(Error::Io(error)) if deferred && error.kind() == io::ErrorKind::UnexpectedEof => return Err(Error::SourceNeedsPreservation),
+                result => result?,
+            };
+            if actual != hash {
+                return Err(if deferred { Error::SourceNeedsPreservation } else { Error::Invalid("object spool changed") });
             }
             if input.read(&mut [0])? != 0 {
-                return Err(Error::Invalid("object source grew"));
+                return Err(if deferred { Error::SourceNeedsPreservation } else { Error::Invalid("object source grew") });
             }
             self.db.execute(
                 "UPDATE objects SET pack_id=?1,offset=?2 WHERE sha256=?3",

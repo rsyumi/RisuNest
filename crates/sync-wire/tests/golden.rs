@@ -77,6 +77,25 @@ fn full_frames_preserve_opaque_bytes_including_empty_and_noncanonical_json() {
         .map(|bytes| Frame::Full(bytes.to_vec()))
         .collect::<Vec<_>>();
     let encoded = transfer::encode(&frames).unwrap();
+    let verified = objects
+        .iter()
+        .map(|bytes| {
+            Frame::Full(transfer::VerifiedBody::check(bytes.to_vec(), &hash(bytes)).unwrap())
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(transfer::encode_verified(&verified).unwrap(), encoded);
+    assert_eq!(
+        transfer::encoded_len_verified(&verified).unwrap(),
+        encoded.len()
+    );
+    let incoming = transfer::decode_verified(&encoded).unwrap();
+    for (frame, expected) in incoming.iter().zip(objects) {
+        let Frame::Full(body) = frame else {
+            panic!("expected full frame")
+        };
+        assert_eq!(body.digest(), hash(expected));
+        assert_eq!(body.as_slice(), *expected);
+    }
     let decoded = transfer::decode(&encoded).unwrap();
     assert_eq!(decoded.len(), objects.len());
     for (frame, expected) in decoded.iter().zip(objects) {
@@ -99,6 +118,16 @@ fn frames_reject_every_truncated_prefix_trailing_bytes_corruption_and_unknown_co
     let mut bad = encoded.clone();
     *bad.last_mut().unwrap() ^= 1;
     assert!(transfer::decode(&bad).is_err());
+    assert_eq!(
+        transfer::decode_verified(&bad).unwrap_err().0,
+        "hash-mismatch"
+    );
+    assert_eq!(
+        transfer::VerifiedBody::check(b"changed".to_vec(), &hash(b"data"))
+            .unwrap_err()
+            .0,
+        "hash-mismatch"
+    );
     let mut bad = encoded.clone();
     bad[12] = 255;
     assert!(transfer::decode(&bad).is_err());

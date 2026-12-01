@@ -23,15 +23,6 @@ pub(crate) struct Catalog {
 }
 
 impl Catalog {
-    pub(crate) fn reference_captured_object(&self,kind:&str,key:&str,metadata:&str,hash:&str)->Result<bool> {
-        if !hash_valid(hash) {return Err(Error::Invalid("invalid captured object hash"));}
-        let hash_bytes=hex::decode(hash).map_err(|_|Error::Invalid("invalid captured object hash"))?;
-        let present:bool=self.db.query_row("SELECT EXISTS(SELECT 1 FROM objects WHERE sha256=?1)",[&hash_bytes],|row|row.get(0))?;
-        if present {
-            self.db.execute("INSERT INTO files VALUES(?1,?2,?3,?4,?5,'present')",params![kind,key,hash_bytes,hash,metadata])?;
-        }
-        Ok(present)
-    }
     /// Copy a sealed device stream into the job's immutable spool. The supplied length and
     /// digest are checked before its object can become part of the archive.
     pub(crate) fn add_reader(
@@ -44,11 +35,17 @@ impl Catalog {
         expected_hash: &str,
         probe: &dyn CancellationProbe,
     ) -> Result<()> {
+        self.add_reader_buffered(kind, key, metadata, input, size, expected_hash, probe, &mut vec![0; BUFFER_BYTES])
+    }
+
+    pub(super) fn add_reader_buffered(&self, kind: &str, key: &str, metadata: &str,
+        input: &mut dyn Read, size: u64, expected_hash: &str, probe: &dyn CancellationProbe,
+        scratch: &mut [u8]) -> Result<()> {
         if !hash_valid(expected_hash) {
             return Err(Error::Invalid("invalid stream object hash"));
         }
         let mut spool = tempfile::NamedTempFile::new_in(self.directory.path())?;
-        if copy_hash(input, &mut spool, size, probe)? != expected_hash {
+        if copy_hash_buffered(input, &mut spool, size, probe, scratch, |_| {})? != expected_hash {
             return Err(Error::Invalid("stream object hash mismatch"));
         }
         let mut extra = [0];
@@ -84,6 +81,13 @@ impl Catalog {
         hash: &str,
         probe: &dyn CancellationProbe,
     ) -> Result<bool> {
+        self.add_inventory_source(kind, key, metadata, path, size, hash, false, probe)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn add_inventory_source(&self, kind: &str, key: &str, metadata: &str,
+        path: &Path, size: u64, hash: &str, verify_while_packing: bool,
+        probe: &dyn CancellationProbe) -> Result<bool> {
         check(probe)?;
         if !matches!(
             kind,
@@ -119,16 +123,25 @@ impl Catalog {
                     params![bytes, size],
                 )?;
                 self.db.execute(
-                    "INSERT INTO sources VALUES(?1,?2)",
+                    "INSERT INTO sources(sha256,path,verify_while_packing) VALUES(?1,?2,?3)",
                     params![
                         bytes,
                         path.to_str()
-                            .ok_or(Error::Invalid("non-Unicode pinned path"))?
+                            .ok_or(Error::Invalid("non-Unicode pinned path"))?,
+                        verify_while_packing
                     ],
                 )?;
                 true
             }
-            _ => false,
+            _ => {
+                if verify_while_packing {
+                    // A spooled unit may already contain the same digest. Pack the local CAS
+                    // source so corruption in that independent physical file is still detected.
+                    self.db.execute("UPDATE sources SET path=?2,verify_while_packing=1 WHERE sha256=?1",
+                        params![bytes, path.to_str().ok_or(Error::Invalid("non-Unicode pinned path"))?])?;
+                }
+                false
+            }
         };
         self.db.execute(
             "INSERT INTO files VALUES(?1,?2,?3,?4,?5,'present')",
@@ -156,7 +169,7 @@ impl Catalog {
         }
         // This is an operational index in the connection's temporary database, never archived.
         db.execute_batch(
-            "CREATE TEMP TABLE sources (sha256 BLOB PRIMARY KEY, path TEXT NOT NULL)",
+            "CREATE TEMP TABLE sources (sha256 BLOB PRIMARY KEY, path TEXT NOT NULL, verify_while_packing INTEGER NOT NULL DEFAULT 0)",
         )?;
         let format = Format {
             magic: FORMAT.into(),
@@ -258,7 +271,7 @@ impl Catalog {
                 params![binary_hash, size_i64],
             )?;
             self.db.execute(
-                "INSERT INTO sources VALUES(?1,?2)",
+                "INSERT INTO sources(sha256,path) VALUES(?1,?2)",
                 params![
                     binary_hash,
                     destination

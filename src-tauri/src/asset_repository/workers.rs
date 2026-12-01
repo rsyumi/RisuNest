@@ -5,7 +5,7 @@ use std::{
 
 pub(super) const WORKERS: usize = 4;
 
-pub(super) fn spawn<'scope, 'env, F>(
+pub(crate) fn spawn<'scope, 'env, F>(
     scope: &'scope Scope<'scope, 'env>,
     run: F,
 ) -> io::Result<ScopedJoinHandle<'scope, ()>>

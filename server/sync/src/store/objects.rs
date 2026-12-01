@@ -8,11 +8,11 @@ use crate::{Error, Result};
 use risunest_small_object_store as small_object_store;
 #[cfg(not(all(test, feature = "source-observer")))]
 pub use risunest_small_object_store::Body;
-use risunest_sync_wire::{delta::MAX_TARGET_BYTES, hash, validate_hash};
+use risunest_sync_wire::{delta::MAX_TARGET_BYTES, hash, validate_hash, Sequence};
 use rusqlite::{params, Connection, OptionalExtension};
 #[cfg(any(not(all(test, feature = "source-observer")), unix))]
 use std::fs::File;
-use std::{fs, io::Write, path::Path};
+use std::{collections::HashMap, fs, io::Write, path::Path};
 
 /// Bodies at or below this are written into the metadata database. The
 /// threshold decides where a new body goes; where an existing one lives is
@@ -133,6 +133,77 @@ pub(super) fn placement(db: &Connection, digest: &str) -> Result<Option<(u64, bo
     }
 }
 
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct SizedObject {
+    pub hash: String,
+    pub size: Sequence,
+}
+
+pub(super) struct CatalogBody {
+    pub size: i64,
+    storage: String,
+    inline_size: Option<i64>,
+}
+
+pub(super) enum BodyPresence {
+    Present,
+    MissingFile,
+    WrongBody,
+}
+
+impl CatalogBody {
+    pub fn presence(&self, paths: &ObjectPaths, digest: &str) -> Result<BodyPresence> {
+        let present = match self.storage.as_str() {
+            "inline" => self.inline_size == Some(self.size),
+            "file" => match paths.metadata(digest)? {
+                None => return Ok(BodyPresence::MissingFile),
+                Some(meta) => meta.is_file() && meta.len() == self.size as u64,
+            },
+            _ => return Err(Error::new("corrupt-metadata", 503)),
+        };
+        Ok(if present {
+            BodyPresence::Present
+        } else {
+            BodyPresence::WrongBody
+        })
+    }
+}
+
+/// A placement and the length of the actual inline entry come from the same
+/// snapshot. Files still require the normal checked filesystem lookup.
+pub(super) fn catalog_bodies<T>(
+    db: &Connection,
+    objects: &[T],
+    hash: fn(&T) -> &str,
+) -> Result<HashMap<String, CatalogBody>> {
+    let mut bodies = HashMap::with_capacity(objects.len());
+    for group in objects.chunks(512) {
+        let parameters = vec!["?"; group.len()].join(",");
+        let sql = format!(
+            "SELECT o.hash,o.size,o.storage,length(i.body) FROM objects o
+             LEFT JOIN {} i ON o.storage='inline' AND i.hash=o.hash
+             WHERE o.hash IN ({parameters})",
+            small_object_store::TABLE
+        );
+        let mut statement = db.prepare_cached(&sql)?;
+        let mut rows = statement.query(rusqlite::params_from_iter(group.iter().map(hash)))?;
+        #[cfg(test)]
+        frame_metrics::CATALOG_QUERIES.with(|count| count.set(count.get() + 1));
+        while let Some(row) = rows.next()? {
+            bodies.insert(
+                row.get(0)?,
+                CatalogBody {
+                    size: row.get(1)?,
+                    storage: row.get(2)?,
+                    inline_size: row.get(3)?,
+                },
+            );
+        }
+    }
+    Ok(bodies)
+}
+
 // The private data directory must be owned by the daemon user. Also reject existing
 // symlinks/junctions in every path component; HTTP clients never supply paths.
 pub(super) fn check_path(path: &Path) -> Result<()> {
@@ -243,6 +314,33 @@ pub(super) fn publish(from: &Path, to: &Path) -> Result<()> {
     Ok(())
 }
 impl Store {
+    pub(crate) fn missing_objects(&self, candidates: &[SizedObject]) -> Result<Vec<String>> {
+        if candidates.len() > 1024 {
+            return Err(Error::new("too-many-candidates", 400));
+        }
+        let bodies = catalog_bodies(&*self.reader()?, candidates, |candidate| &candidate.hash)?;
+        let paths = self.object_paths();
+        let mut missing = Vec::new();
+        for candidate in candidates {
+            validate_hash(&candidate.hash)?;
+            if let Some(body) = bodies.get(&candidate.hash) {
+                let size =
+                    u64::try_from(body.size).map_err(|_| Error::new("corrupt-metadata", 503))?;
+                if candidate.size != size.into() {
+                    return Err(Error::new("object-size-mismatch", 409));
+                }
+                if matches!(
+                    body.presence(&paths, &candidate.hash)?,
+                    BodyPresence::Present
+                ) {
+                    continue;
+                }
+            }
+            missing.push(candidate.hash.clone());
+        }
+        Ok(missing)
+    }
+
     pub fn open_object(&self, digest: &str) -> Result<(Body, u64)> {
         #[cfg(all(test, feature = "source-observer"))]
         let _observed = crate::source_observer::operation(&self.root);
@@ -627,6 +725,7 @@ pub(super) mod frame_metrics {
         pub static HASHES: std::cell::RefCell<Vec<(&'static str, usize)>> = const { std::cell::RefCell::new(Vec::new()) };
         /// Counts the paths checked for links.
         pub static PATH_CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+        pub static CATALOG_QUERIES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     }
     pub fn record(stage: usize, started: std::time::Instant) {
         SAMPLES.with(|samples| {

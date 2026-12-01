@@ -32,7 +32,7 @@ fn own_publication(missing_body: bool) -> TestTraffic {
     if missing_body {
         // Remove only this synthetic published body, retaining its authoritative unit.
         store.connection.execute("DELETE FROM message_page_objects WHERE hash=?1", [&recovery_hash]).unwrap();
-        Cache::open(&store.repository_root().join("server-sync/lww-cache")).unwrap().remove_derived(&recovery_hash).unwrap();
+        Cache::open(&store.repository_root().join("server-sync/lww-cache")).unwrap().remove_derived_batch(&[&recovery_hash]).unwrap();
         assert!(!store.lww_verified_object_present(&recovery_hash).unwrap());
     }
     let counters = client.client.test_io.as_ref().unwrap();

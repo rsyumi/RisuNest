@@ -2658,7 +2658,7 @@ export async function runNativeArchiveExport(
     runtime: NativeBlockRestoreRuntime & {readonly revision: number; flushPendingData(reason: string): Promise<void>},
     destination: NativeBackupDestination,
     selection: NativePortableSelection,
-    options: NativeFileJobOptions & { confirmSourcePreservation?(): Promise<boolean> } = {},
+    options: NativeFileJobOptions & { confirmSourcePreservation?(reason?: 'owner-manifest'): Promise<boolean> } = {},
     dependencies: NativeBackupExportDependencies = productionBackupExportDependencies,
 ): Promise<NativeFileJobResult> {
     if (!dependencies.isTauri()) throw new Error('RisuNest backup requires Tauri')
@@ -2681,7 +2681,7 @@ async function runNativeArchiveExportAtRevision(
     expectedRevision: number,
     destination: NativeBackupDestination,
     selection: NativePortableSelection,
-    options: NativeFileJobOptions & { confirmSourcePreservation?(): Promise<boolean> } = {},
+    options: NativeFileJobOptions & { confirmSourcePreservation?(reason?: 'owner-manifest'): Promise<boolean> } = {},
     dependencies: NativeBackupExportDependencies = productionBackupExportDependencies,
     reservation?: AndroidSafDestinationReservation,
 ): Promise<NativeFileJobResult> {
@@ -2758,11 +2758,12 @@ async function runNativeArchiveExportAtRevision(
                     intent.clear(startedId)
             } catch {}
         }
+        const ownerTooLarge = error instanceof NativeFileJobError && error.code === 'payload-too-large' && error.itemKind === 'owner-manifest'
         if (error instanceof NativeFileJobError &&
-            error.code === 'source-preservation-confirmation-required' &&
+            (error.code === 'source-preservation-confirmation-required' || ownerTooLarge) &&
             !selection.allowSourcePreservation && options.confirmSourcePreservation) {
             if (options.signal?.aborted) throw abortError()
-            const confirmed = await options.confirmSourcePreservation()
+            const confirmed = await options.confirmSourcePreservation(ownerTooLarge ? 'owner-manifest' : undefined)
             if (options.signal?.aborted || !confirmed) throw abortError()
             return runNativeArchiveExport(runtime, destination,
                 { ...selection, allowSourcePreservation: true }, options, dependencies)

@@ -9,11 +9,11 @@ mod writer;
 #[cfg(test)]
 pub(crate) mod source_io;
 
-pub(crate) use capture::{
-    capture_library, capture_library_with_ready, capture_library_with_sections, CapturedLibrary,
-};
+#[cfg(test)]
+use capture::capture_library;
+pub(crate) use capture::{capture_library_with_ready, capture_library_with_sections, CapturedLibrary};
 pub(crate) use catalog::Catalog;
-pub(crate) use reader::{ArchiveObjectReader, VerifiedArchive};
+pub(crate) use reader::VerifiedArchive;
 pub(crate) use validation::{
     registered_object_totals, scan_live_library, scan_registered_objects, validate_live_library,
     ObjectPage, ObjectTotals,
@@ -30,6 +30,7 @@ const FORMAT: &str = "risunest-portable-backup";
 const VERSION: u32 = 1;
 const SMALL_DOCUMENT_LIMIT: u64 = 16 * 1024;
 const PACK_BYTES: u64 = 256 * 1024 * 1024;
+const OWNER_MANIFEST_BYTES: u64 = 64 * 1024 * 1024;
 const BUFFER_BYTES: usize = 1024 * 1024;
 const EMPTY_HASH: &str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
 
@@ -43,6 +44,7 @@ pub(crate) enum Error {
     Invalid(&'static str),
     Cancelled,
     SourceNeedsPreservation,
+    OwnerManifestTooLarge,
     /// A body the Sync server or an external storage connection holds could not be fetched.
     RemotePayloadUnavailable,
     /// A body is neither on this device nor held by any storage.
@@ -69,6 +71,7 @@ impl std::fmt::Display for Error {
             Self::Store(e) => e.fmt(f),
             Self::Invalid(e) => f.write_str(e),
             Self::Cancelled => f.write_str("portable backup cancelled"),
+            Self::OwnerManifestTooLarge => f.write_str("owner manifest exceeds the portable backup size limit"),
             Self::SourceNeedsPreservation => {
                 f.write_str("source requires a fresh preservation capture")
             }
@@ -200,6 +203,24 @@ fn decimal(value: &str) -> Result<u64> {
 fn sql_u64(value: i64) -> Result<u64> {
     u64::try_from(value).map_err(|_| Error::Invalid("negative archive count or range"))
 }
+
+#[cfg(test)]
+thread_local! { pub(crate) static OWNER_MANIFEST_TEST_LIMIT: std::cell::Cell<u64> = const { std::cell::Cell::new(OWNER_MANIFEST_BYTES) }; }
+
+fn read_owner_manifest(input: impl Read, size: u64, verify_hash: Option<&str>, limit: u64)
+    -> Result<Vec<crate::asset_repository::owner_manifest_codec::OwnerManifestEntry>>
+{
+    #[cfg(test)]
+    let limit = limit.min(OWNER_MANIFEST_TEST_LIMIT.get());
+    if size > limit { return Err(Error::OwnerManifestTooLarge); }
+    let mut bytes = Vec::with_capacity(size as usize);
+    input.take(size + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 != size || verify_hash.is_some_and(|hash| hex::encode(Sha256::digest(&bytes)) != hash) {
+        return Err(Error::Invalid("owner manifest identity differs"));
+    }
+    crate::asset_repository::owner_manifest_codec::decode_owner_manifest(&bytes)
+        .map_err(|_| Error::Invalid("invalid owner manifest"))
+}
 fn hash_valid(value: &str) -> bool {
     value.len() == 64
         && value
@@ -217,9 +238,13 @@ pub(crate) fn copy_hash(
 }
 
 fn copy_hash_observed(input:&mut (impl Read+?Sized),output:&mut (impl Write+?Sized),length:u64,probe:&dyn CancellationProbe,mut observe:impl FnMut(usize))->Result<String> {
+    copy_hash_buffered(input, output, length, probe, &mut vec![0; BUFFER_BYTES], &mut observe)
+}
+
+fn copy_hash_buffered(input: &mut (impl Read + ?Sized), output: &mut (impl Write + ?Sized),
+    length: u64, probe: &dyn CancellationProbe, buffer: &mut [u8], mut observe: impl FnMut(usize)) -> Result<String> {
     let mut hash = Sha256::new();
     let mut remaining = length;
-    let mut buffer = vec![0; BUFFER_BYTES];
     while remaining > 0 {
         check(probe)?;
         let size = remaining.min(buffer.len() as u64) as usize;

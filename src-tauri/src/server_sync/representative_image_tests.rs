@@ -419,6 +419,17 @@ fn visible_images_precede_selected_images_and_follow_display_order_instead_of_ha
         visible: vec![assets[0].key.clone(), assets[1].key.clone()],
     };
     let cas = PayloadCas::new(store.repository_root()).unwrap();
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let stopped = super::commands::hydrate_binding_assets_ordered(
+        &store, &header(&store), cancelled.clone(), Some("rank-2"), Some(&priority),
+        || cancelled.store(true, std::sync::atomic::Ordering::Release),
+    ).unwrap_err();
+    assert_eq!(stopped.code, "cancelled");
+    for (index, asset) in assets.iter().enumerate() {
+        assert_eq!(cas.stat_object(asset.object_hash.as_ref().unwrap()).unwrap().is_some(), index == 0);
+    }
+    let first = assets[0].object_hash.as_ref().unwrap();
+    cas.unlink_exact_object(first, assets[0].size as u64, &crate::asset_repository::object_physical_key(first)).unwrap();
     let done = std::cell::Cell::new(0);
     super::commands::hydrate_binding_assets_ordered(&store, &header(&store), Arc::new(AtomicBool::new(false)), Some("rank-2"), Some(&priority), || {
         let index = done.get();

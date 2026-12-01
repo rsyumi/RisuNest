@@ -225,7 +225,7 @@ impl Residency {
         objects: &[(String, Option<u64>)],
     ) -> Result<()> {
         Self::check_head(config, head)?;
-        self.retain_under(client, config, &head.epoch, objects)
+        self.retain_under(client, config, &head.epoch, objects, &mut |_| Ok(()))
     }
     /// Retains `objects` under the epoch of the newest custody confirmation, without asking the
     /// server for its head first, when that confirmation was this device's in the configured
@@ -237,19 +237,65 @@ impl Residency {
         config: &StoredConfig,
         objects: &[(String, Option<u64>)],
     ) -> Result<()> {
+        self.in_current_epoch(client, config, |ledger, epoch| {
+            ledger.retain_under(client, config, epoch, objects, &mut |_| Ok(()))
+        })
+    }
+
+    /// Register sizes after every group has a durable grant in one epoch. A
+    /// concurrent writer may have released or replaced a grant in the meantime.
+    pub(super) fn receive_sizes(
+        &mut self,
+        client: &super::client::ServerClient,
+        config: &StoredConfig,
+        objects: &mut super::receive_hashes::ReceiveHashes<'_>,
+        check: impl Fn() -> Result<()>,
+        mut register: impl FnMut(Vec<(String, u64)>) -> Result<()>,
+    ) -> Result<()> {
+        let version = |db: &Connection| db.query_row("PRAGMA data_version", [], |row| row.get::<_, i64>(0));
+        let before = version(&self.db)?;
+        self.in_current_epoch(client, config, |ledger, epoch| {
+            let mut after = String::new();
+            loop {
+                check()?;
+                let page = objects.page(&after)?;
+                let Some((last, _)) = page.last() else { return Ok(()); };
+                after.clone_from(last);
+                let requested = page.into_iter().map(|(hash, _)| (hash, None)).collect::<Vec<_>>();
+                ledger.retain_under(client, config, epoch, &requested, &mut |retained| objects.record_sizes(retained))?;
+            }
+        })?;
+        objects.for_each_page(|page| {
+            check()?;
+            if before == version(&self.db)? { return register(page); }
+            let hashes = page.into_iter().map(|(hash, _)| hash).collect::<Vec<_>>();
+            let current = self.active_sizes(&hashes)?;
+            register(hashes.into_iter().zip(current).map(|(hash, size)| {
+                size.map(|size| (hash, size)).ok_or_else(|| SyncError::new("remote-object-unavailable", 409))
+            }).collect::<Result<_>>()?)
+        })
+    }
+
+    fn in_current_epoch(
+        &mut self,
+        client: &super::client::ServerClient,
+        config: &StoredConfig,
+        mut retain: impl FnMut(&mut Self, &str) -> Result<()>,
+    ) -> Result<()> {
         let confirmed: Option<String> = self.db.query_row(
             "SELECT epoch FROM contexts WHERE id=(SELECT context FROM objects ORDER BY confirmation_order DESC LIMIT 1) AND library_id=?1 AND device_id=?2",
             params![config.library_id, config.device_id],
             |row| row.get(0),
         ).optional()?;
         if let Some(epoch) = confirmed {
-            match self.retain_under(client, config, &epoch, objects) {
+            match retain(self, &epoch) {
                 Err(error) if error.code == "epoch-mismatch" => {}
                 other => return other,
             }
         }
         let head = client.resolve_identity()?;
-        self.retain(client, config, &head, objects)
+        Self::check_head(config, &head)?;
+        retain(self, &head.epoch)
     }
     fn retain_under(
         &mut self,
@@ -257,6 +303,7 @@ impl Residency {
         config: &StoredConfig,
         epoch: &str,
         objects: &[(String, Option<u64>)],
+        confirmed_page: &mut impl FnMut(&[RetainedObject]) -> Result<()>,
     ) -> Result<()> {
         for page in objects.chunks(1024) {
             let requests=page.iter().map(|(hash,size)|serde_json::json!({"hash":hash,"size":size.map(|size|size.to_string())})).collect::<Vec<_>>();
@@ -283,6 +330,7 @@ impl Residency {
                 }
             }
             self.confirm_under(config, epoch, &retained)?;
+            confirmed_page(&retained)?;
         }
         Ok(())
     }
@@ -300,6 +348,34 @@ impl Residency {
             }
         }
         Ok(found)
+    }
+    /// The same current proofs as `object(digest, None)`, selected under the caller's repository lock.
+    pub(crate) fn active_objects(&self, hashes: &[&str]) -> Result<std::collections::BTreeMap<String, RemoteObject>> {
+        let mut objects = std::collections::BTreeMap::new();
+        for page in hashes.chunks(512) {
+            for hash in page { validate_hash(hash)?; }
+            let values = (0..page.len()).map(|_| "(?)").collect::<Vec<_>>().join(",");
+            let mut statement = self.db.prepare(&format!(
+                "WITH wanted(hash) AS (VALUES {values})
+                 SELECT o.hash,o.context,o.size,o.retention_id,c.device_id,c.config
+                 FROM wanted w JOIN objects o ON o.rowid=(
+                   SELECT rowid FROM objects INDEXED BY objects_hash
+                   WHERE hash=w.hash AND state='active' ORDER BY confirmation_order DESC LIMIT 1)
+                 JOIN contexts c ON c.id=o.context"
+            ))?;
+            let mut rows = statement.query(rusqlite::params_from_iter(page))?;
+            while let Some(row) = rows.next()? {
+                let hash: String = row.get(0)?;
+                let size: i64 = row.get(2)?;
+                let config: String = row.get(5)?;
+                objects.insert(hash.clone(), RemoteObject {
+                    hash, context: row.get(1)?, retention_id: row.get(3)?, device_id: row.get(4)?,
+                    size: u64::try_from(size).map_err(|_| SyncError::new("invalid-retention-size", 409))?,
+                    config: serde_json::from_str(&config).map_err(|_| SyncError::new("invalid-retention-config", 409))?,
+                });
+            }
+        }
+        Ok(objects)
     }
     /// The size of what `object(digest, None)` finds for each of `digests`, asked in pages.
     pub(crate) fn active_sizes(&self, digests: &[String]) -> Result<Vec<Option<u64>>> {
@@ -380,27 +456,21 @@ impl Residency {
     pub(crate) fn custody_size(&self, digest: &str) -> Result<Option<u64>> {
         Ok(self.lookup(digest, None, false)?.map(|object| object.size))
     }
-    pub fn page(&self, after: &str) -> Result<Vec<(String, String, u64)>> {
-        let mut statement=self.db.prepare("SELECT context||'/'||hash,hash,size FROM objects WHERE state!='released' AND context||'/'||hash>?1 ORDER BY context,hash LIMIT 128")?;
-        let rows = statement
-            .query_map([after], |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, i64>(2)?,
-                ))
-            })?
-            .collect::<std::result::Result<Vec<_>, _>>()?;
-        rows.into_iter()
-            .map(|(cursor, hash, size)| {
-                Ok((
-                    cursor,
-                    hash,
-                    u64::try_from(size)
-                        .map_err(|_| SyncError::new("invalid-retention-size", 409))?,
-                ))
-            })
-            .collect()
+    pub fn page(&self, after: Option<&(String, String)>) -> Result<Vec<(String, String)>> {
+        let sql = match after {
+            None => "SELECT context,hash FROM objects WHERE state!='released' ORDER BY context,hash LIMIT 128",
+            Some(_) => "SELECT context,hash FROM objects WHERE state!='released' AND (context,hash)>(?1,?2) ORDER BY context,hash LIMIT 128",
+        };
+        let mut statement = self.db.prepare_cached(sql)?;
+        let mut rows = match after {
+            Some((context, hash)) => statement.query(params![context, hash])?,
+            None => statement.query([])?,
+        };
+        let mut page = Vec::new();
+        while let Some(row) = rows.next()? {
+            page.push((row.get(0)?, row.get(1)?));
+        }
+        Ok(page)
     }
     pub fn begin_release(&self, object: &RemoteObject) -> Result<bool> {
         Ok(self.db.execute("UPDATE objects SET state='releasing' WHERE context=?1 AND hash=?2 AND retention_id=?3 AND state IN ('active','releasing')",params![object.context,object.hash,object.retention_id])?==1)
@@ -552,7 +622,42 @@ pub(crate) fn open_or_hydrate_with_check(
     HydrationSession::new(root, None)?.open(digest, check)
 }
 
-static TRANSFER_BUDGET: std::sync::Mutex<()> = std::sync::Mutex::new(());
+// A transient read waiting behind a download gets the next turn before that
+// session can submit another batch. Dropping a cancelled wait removes its turn.
+static TRANSFER_WAITERS: Mutex<std::collections::VecDeque<std::sync::Arc<std::thread::Thread>>> =
+    Mutex::new(std::collections::VecDeque::new());
+
+struct TransferTurn(std::sync::Arc<std::thread::Thread>);
+
+impl Drop for TransferTurn {
+    fn drop(&mut self) {
+        let mut queue = TRANSFER_WAITERS.lock().unwrap_or_else(|error| error.into_inner());
+        if let Some(position) = queue.iter().position(|entry| std::sync::Arc::ptr_eq(entry, &self.0)) {
+            queue.remove(position);
+            if position == 0 {
+                if let Some(next) = queue.front() { next.unpark(); }
+            }
+        }
+    }
+}
+
+fn transfer_permit(check: &dyn Fn() -> Result<()>) -> Result<TransferTurn> {
+    check()?;
+    let turn = TransferTurn(std::sync::Arc::new(std::thread::current()));
+    TRANSFER_WAITERS.lock().map_err(|_| SyncError::new("hydration-unavailable", 503))?.push_back(turn.0.clone());
+    loop {
+        check()?;
+        let queue = TRANSFER_WAITERS.lock().map_err(|_| SyncError::new("hydration-unavailable", 503))?;
+        if queue.front().is_some_and(|entry| std::sync::Arc::ptr_eq(entry, &turn.0)) {
+            return Ok(turn);
+        }
+        drop(queue);
+        std::thread::park_timeout(std::time::Duration::from_millis(20));
+    }
+}
+
+mod transient_batch;
+pub(crate) use transient_batch::TransientBatch;
 
 pub(crate) struct TransientBody {
     body: super::cache::Body,
@@ -627,49 +732,9 @@ fn open_transient_server_proof_observed(
     root: &Path, scratch_root: &Path, proof: &RemoteObject, check: &dyn Fn() -> Result<()>,
     observer: Option<std::sync::Arc<dyn Fn(u64) + Send + Sync>>,
 ) -> Result<Option<TransientBody>> {
-    check()?;
-    let digest = proof.hash.as_str();
-    validate_hash(digest)?;
-    let _budget = lock_with_check(&TRANSFER_BUDGET, check)?;
-    #[cfg(test)]
-    if let Some(bytes) = test_remote::body(&std::fs::canonicalize(root)?, digest) {
-        if bytes.len() > super::cache::SMALL_OBJECT_BYTES {
-            return Err(SyncError::new("transient-fixture-body-too-large", 409));
-        }
-        if bytes.len() as u64 != proof.size {
-            return Err(SyncError::new("hydration-size-mismatch", 409));
-        }
-        let directory = tempfile::Builder::new().prefix("asset-transient-").tempdir_in(scratch_root)?;
-        let cache = super::cache::Cache::open(directory.path())?;
-        check()?;
-        if cache.put(&bytes)? != digest {
-            return Err(SyncError::new("transfer-target-mismatch", 502));
-        }
-        cache.verify(digest, check)?;
-        if cache.stat_object(digest)? != Some(proof.size) {
-            return Err(SyncError::new("hydration-size-mismatch", 409));
-        }
-        let body = cache.open_object(digest)?.ok_or_else(|| SyncError::new("hydration-incomplete", 502))?;
-        check()?;
-        return Ok(Some(TransientBody { body, _directory: Some(directory) }));
-    }
-    let mut client = super::client::ServerClient::new(proof.config.resolve(root)?)?;
-    #[cfg(test)]
-    super::client::attach_test_io(root, &mut client);
-    client.resolve_identity()?;
-    client.body_download_observer = observer;
-    check()?;
-    let directory = tempfile::Builder::new().prefix("asset-transient-").tempdir_in(scratch_root)?;
-    let cache = super::cache::Cache::open(directory.path())?;
-    super::transfer::Transfer::new(&client, &cache)?.with_check(check)
-        .download(&[digest.to_owned()], &[])?;
-    cache.verify(digest, check)?;
-    if cache.stat_object(digest)? != Some(proof.size) {
-        return Err(SyncError::new("hydration-size-mismatch", 409));
-    }
-    let body = cache.open_object(digest)?.ok_or_else(|| SyncError::new("hydration-incomplete", 502))?;
-    check()?;
-    Ok(Some(TransientBody { body, _directory: Some(directory) }))
+    let batch = TransientBatch::download(root, scratch_root, std::slice::from_ref(proof), check, observer)?;
+    let body = batch.open(proof, check)?;
+    Ok(Some(TransientBody { body, _directory: Some(batch.directory) }))
 }
 
 pub(crate) struct HydrationSession {
@@ -680,6 +745,12 @@ pub(crate) struct HydrationSession {
     directory: Option<tempfile::TempDir>,
     cancellation: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     catalog: Option<AssetObjectRegistrar>,
+    #[cfg(test)]
+    pub(super) direct_frames: bool,
+    #[cfg(test)]
+    pub(super) before_frame_write: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
+    #[cfg(test)]
+    pub(super) frame_budget: Option<&'static std::sync::atomic::AtomicUsize>,
     /// Whether downloads count as the planned work of the current progress lane.
     planned: bool,
 }
@@ -687,7 +758,8 @@ pub(crate) struct HydrationSession {
 pub(crate) enum HydrationOutcome { AlreadyLocal, Downloaded }
 impl HydrationSession {
     pub(crate) fn new(root: &Path, cancellation: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>) -> Result<Self> {
-        Ok(Self { root: std::fs::canonicalize(root)?, residency: None, clients: Default::default(), cache: None, directory: None, cancellation, catalog: None, planned: true })
+        Ok(Self { root: std::fs::canonicalize(root)?, residency: None, clients: Default::default(), cache: None, directory: None, cancellation, catalog: None,
+            #[cfg(test)] direct_frames: true, #[cfg(test)] before_frame_write: None, #[cfg(test)] frame_budget: None, planned: true })
     }
     pub(crate) fn open(&mut self, digest: &str, check: &dyn Fn() -> Result<()>) -> Result<Option<std::fs::File>> {
         check()?;
@@ -715,7 +787,11 @@ impl HydrationSession {
     pub(crate) fn hydrate_many_outcomes(&mut self, digests: &[String], check: &dyn Fn() -> Result<()>, opened: impl FnMut(&str, HydrationOutcome)) -> Result<Vec<String>> {
         self.hydrate_many_outcomes_prioritized(digests, &Default::default(), check, opened)
     }
-    pub(crate) fn hydrate_many_outcomes_prioritized(&mut self, digests: &[String], priority: &std::collections::BTreeSet<String>, check: &dyn Fn() -> Result<()>, mut opened: impl FnMut(&str, HydrationOutcome)) -> Result<Vec<String>> {
+    pub(crate) fn hydrate_many_outcomes_prioritized(&mut self, digests: &[String], priority: &std::collections::BTreeSet<String>, check: &dyn Fn() -> Result<()>, opened: impl FnMut(&str, HydrationOutcome)) -> Result<Vec<String>> {
+        self.hydrate_many_in_display_order(digests, priority, &|_| false, check, opened)
+    }
+
+    pub(crate) fn hydrate_many_in_display_order(&mut self, digests: &[String], priority: &std::collections::BTreeSet<String>, display_image: &dyn Fn(&str) -> bool, check: &dyn Fn() -> Result<()>, mut opened: impl FnMut(&str, HydrationOutcome)) -> Result<Vec<String>> {
         let mut unavailable = Vec::new();
         let mut external = std::collections::BTreeSet::new();
         let mut server_pages = Vec::new();
@@ -752,13 +828,18 @@ impl HydrationSession {
                 let _guard = crate::asset_repository::coordinator::lock_repository_mutation()?;
                 let mut rows = Vec::with_capacity(hashes.len());
                 let sizes = cas.stat_objects(page.iter().map(String::as_str))?;
+                let missing = page.iter().zip(&sizes).filter_map(|(hash, size)| size.is_none().then_some(hash.as_str())).collect::<Vec<_>>();
+                let mut proofs = match &self.residency {
+                    Some(residency) => residency.active_objects(&missing)?,
+                    None => std::collections::BTreeMap::new(),
+                };
                 for (hash, size) in page.iter().zip(sizes) {
                     if let Some(size) = size {
                         rows.push(AssetObjectRegistration { object_hash: hash.clone(), byte_size: size });
                         local.push(hash);
                         continue;
                     }
-                    let Some(proof) = self.residency.as_ref().map(|residency| residency.object(hash, None)).transpose()?.flatten() else {
+                    let Some(proof) = proofs.remove(hash) else {
                         external.insert(hash.clone());
                         continue;
                     };
@@ -785,11 +866,10 @@ impl HydrationSession {
         for selected in [true, false] {
             for page in &server_pages {
                 let mut group: Vec<&RemoteObject> = Vec::new();
-                let mut previous = String::new();
                 for object in page.iter().filter(|object| priority.contains(&object.hash) == selected) {
-                    let key = format!("{}:{}", object.context, serde_json::to_string(&object.config).map_err(|_| SyncError::new("invalid-server-config", 409))?);
-                    if !group.is_empty() && previous != key { server_groups.push(std::mem::take(&mut group)); }
-                    previous = key;
+                    if group.last().is_some_and(|previous| previous.context != object.context || previous.config != object.config) {
+                        server_groups.push(std::mem::take(&mut group));
+                    }
                     group.push(object);
                 }
                 if !group.is_empty() { server_groups.push(group); }
@@ -803,14 +883,12 @@ impl HydrationSession {
             unavailable.extend(crate::external_storage::lww_residency::hydrate_registered_many_scheduled(
                 &root, &external, priority, cancellation, check, &mut opened,
                 &mut |first, opened| {
-                    while server_groups.peek().is_some_and(|group| rank(&group[0].hash) < rank(first)) {
-                        self.hydrate_server_objects(&server_groups.next().unwrap(), check, opened)?;
-                    }
-                    Ok(())
+                    let before = std::iter::from_fn(|| server_groups.next_if(|group| rank(&group[0].hash) < rank(first)));
+                    self.hydrate_server_groups(before, priority, display_image, check, opened)
                 },
             )?);
         }
-        for group in server_groups { self.hydrate_server_objects(&group, check, &mut opened)?; }
+        self.hydrate_server_groups(server_groups, priority, display_image, check, &mut opened)?;
         check()?;
         if unavailable.is_empty() {
             if let (Some(lane), Some(scope)) = (&lane, scope) { lane.asset_settled(scope); }
@@ -818,91 +896,9 @@ impl HydrationSession {
         Ok(unavailable)
     }
 
-    fn hydrate_server_objects(&mut self, objects: &[&RemoteObject], check: &dyn Fn() -> Result<()>, opened: &mut dyn FnMut(&str, HydrationOutcome)) -> Result<()> {
-        let cas = crate::asset_repository::PayloadCas::new(&self.root)?;
-        check()?;
-        let hashes = objects.iter().map(|object| &object.hash).collect::<std::collections::BTreeSet<_>>();
-        let locks = hashes.iter().map(|hash| hydration_lock(&self.root, hash)).collect::<Result<Vec<_>>>()?;
-        let guards = locks.iter().map(|lock| lock_with_check(lock, check)).collect::<Result<Vec<_>>>()?;
-        let mut groups = Vec::<(String, Vec<RemoteObject>)>::new();
-        for proof in objects {
-            let hash = &proof.hash;
-            check()?;
-            {
-                let _guard = crate::asset_repository::coordinator::lock_repository_mutation()?;
-                if cas.stat_object(hash)?.is_some() {
-                    opened(hash, HydrationOutcome::AlreadyLocal);
-                    continue;
-                }
-            }
-            #[cfg(test)]
-            if let Some(body) = test_remote::body(&self.root, hash) {
-                let staged = super::transfer::stage_checked(&cas, &mut body.as_slice(), hash, proof.size, check)?;
-                check()?;
-                let _guard = crate::asset_repository::coordinator::lock_repository_mutation()?;
-                check()?;
-                let outcome = publish_registered(&cas, &mut self.catalog, &self.root, staged);
-                check()?;
-                outcome?;
-                opened(hash, HydrationOutcome::Downloaded);
-                continue;
-            }
-            let key = format!("{}:{}", proof.context, serde_json::to_string(&proof.config)
-                .map_err(|_| SyncError::new("invalid-server-config", 409))?);
-            if let Some((_, batch)) = groups.last_mut().filter(|(previous, _)| *previous == key) {
-                batch.push((*proof).clone());
-            } else { groups.push((key, vec![(*proof).clone()])); }
-        }
-        for (key, objects) in groups {
-            let _budget = lock_with_check(&TRANSFER_BUDGET, check)?;
-            if !self.clients.contains_key(&key) {
-                let client = super::client::ServerClient::with_cancellation(objects[0].config.resolve(&self.root)?, self.cancellation.clone())?;
-                #[cfg(test)]
-                let client = { let mut client = client; super::client::attach_test_io(&self.root, &mut client); client };
-                client.resolve_identity()?;
-                self.clients.insert(key.clone(), client);
-            }
-            if self.cache.is_none() {
-                let directory = tempfile::Builder::new().prefix("asset-hydration-").tempdir_in(&self.root)?;
-                self.cache = Some(super::cache::Cache::open(directory.path())?);
-                self.directory = Some(directory);
-            }
-            let cache = self.cache.as_ref().unwrap();
-            let client = self.clients.get(&key).unwrap();
-            super::transfer::Transfer::new(client, cache)?.with_check(check)
-                .download(&objects.iter().map(|object| object.hash.clone()).collect::<Vec<_>>(), &[])?;
-            let mut remaining = objects.as_slice();
-            while !remaining.is_empty() {
-                let count = crate::asset_repository::parallel_stage::batch_len(remaining.iter().map(|object| object.size));
-                let (batch, rest) = remaining.split_at(count);
-                remaining = rest;
-                let staged = crate::asset_repository::parallel_stage::stage_batch(batch, check, &|object, stopped| {
-                    let mut body = cache.open_derived(&object.hash)?.ok_or_else(|| SyncError::new("hydration-incomplete", 502))?;
-                    super::transfer::stage_checked(&cas, &mut body, &object.hash, object.size, &|| {
-                        if stopped.load(std::sync::atomic::Ordering::Acquire) { Err(SyncError::new("cancelled", 409)) }
-                        else { Ok(()) }
-                    })
-                });
-                check()?;
-                for (object, staged) in batch.iter().zip(staged?) {
-                    check()?;
-                    {
-                        let _guard = crate::asset_repository::coordinator::lock_repository_mutation()?;
-                        check()?;
-                        let outcome = publish_registered(&cas, &mut self.catalog, &self.root, staged);
-                        check()?;
-                        outcome?;
-                        opened(&object.hash, HydrationOutcome::Downloaded);
-                    }
-                    cache.remove_derived(&object.hash)?;
-                }
-            }
-        }
-        drop(guards);
-        std::thread::yield_now();
-        Ok(())
-    }
 }
+
+mod hydration_batch;
 
 /// Registers the catalog rows not already in place, through the one catalog
 /// connection a session keeps.
@@ -919,19 +915,6 @@ fn register(catalog: &mut Option<AssetObjectRegistrar>, root: &Path, rows: &[Ass
         Some(catalog) => Ok(catalog.register_missing(rows, created_at_ms)?),
         None => Ok(()),
     }
-}
-
-/// Publishes a staged body and registers it again in the same hold, so a row a
-/// release took while the body was fetched is back before anything else runs.
-/// Called under the repository mutation lock.
-fn publish_registered(
-    cas: &crate::asset_repository::PayloadCas,
-    catalog: &mut Option<AssetObjectRegistrar>,
-    root: &Path,
-    staged: crate::asset_repository::StagedPayload,
-) -> Result<()> {
-    let published = cas.publish_staged(staged)?;
-    register(catalog, root, &[AssetObjectRegistration { object_hash: published.content_hash, byte_size: published.byte_size }])
 }
 
 pub(crate) fn with_hydration_lock<T>(

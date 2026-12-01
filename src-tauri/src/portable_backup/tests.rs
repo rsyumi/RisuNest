@@ -12,6 +12,20 @@ impl CancellationProbe for Never {
 }
 
 #[test]
+fn portable_owner_manifest_accepts_the_exact_encoded_limit() {
+    use crate::asset_repository::owner_manifest_codec::{encode_owner_manifest, OwnerManifestEntry};
+    let entries = [OwnerManifestEntry { tuple: ["sample".into(), "assets/a.png".into(), "png".into()], payload_hash: None }];
+    let bytes = encode_owner_manifest(&entries).unwrap();
+    let size = bytes.len() as u64;
+    let hash = hex::encode(Sha256::digest(&bytes));
+    assert_eq!(read_owner_manifest(bytes.as_slice(), size, Some(&hash), size).unwrap(), entries);
+    let mut input = std::io::Cursor::new(bytes);
+    assert!(matches!(read_owner_manifest(&mut input, size, Some(&hash), size - 1),
+        Err(Error::OwnerManifestTooLarge)));
+    assert_eq!(input.position(), 0);
+}
+
+#[test]
 fn preservation_keeps_distinct_source_paths_even_when_bytes_are_live() {
     let directory = tempfile::tempdir().unwrap();
     let catalog = fixture(directory.path());
@@ -42,15 +56,30 @@ fn preservation_keeps_distinct_source_paths_even_when_bytes_are_live() {
     catalog.write_candidate(&path, false, &Never).unwrap();
     let archive =
         VerifiedArchive::open(File::open(path).unwrap(), directory.path(), &Never).unwrap();
-    let inventory = RestoreInventory::build(&archive, directory.path(), &Never).unwrap();
+    let mut inventory = RestoreInventory::build(&archive, directory.path(), &Never).unwrap();
     let store=crate::persistent_store::PersistentStore::open(directory.path()).unwrap();
     let mut pins=crate::asset_repository::job_pins::DurableCasJob::begin(directory.path(),"preserve-distinct",crate::asset_repository::job_pins::CasJobKind::LocalBackupRestore,crate::asset_repository::job_pins::CasJobOwner::for_test(),0).unwrap();
+    let cancelled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let on_read = cancelled.clone();
+    source_io::on_object_read(move |_| on_read.store(true, std::sync::atomic::Ordering::Release));
+    assert!(matches!(inventory.preserve(&archive, &store, &mut pins,
+        &crate::local_backup::AtomicCancellation::new(cancelled)), Err(Error::Cancelled)));
+    assert_eq!(fs::read_dir(directory.path().join("source-preservation")).unwrap().count(), 0);
+    source_io::reset_source_io();
     let report = inventory
         .preserve(&archive, &store, &mut pins, &Never)
         .unwrap()
         .unwrap();
     assert_eq!(report.files, "1");
     assert_eq!(report.bytes, "20");
+    let reads = source_io::snapshot_source_io().objects[&hash].bytes;
+    let changed = rusqlite::Connection::open(inventory.db.path().unwrap()).unwrap();
+    changed.execute("DELETE FROM sources", []).unwrap();
+    drop(changed);
+    inventory.resume(&archive, directory.path(), &Never).unwrap();
+    assert_eq!(inventory.preserve(&archive, &store, &mut pins, &Never).unwrap(), Some(report.clone()));
+    assert_eq!(source_io::take_source_io().objects[&hash].bytes, reads);
+    assert_eq!(fs::read_dir(directory.path().join("source-preservation")).unwrap().count(), 1);
     let index = rusqlite::Connection::open(std::path::Path::new(&report.path).join("index.sqlite"))
         .unwrap();
     let (key, metadata): (String, String) = index
@@ -124,12 +153,17 @@ fn independent_backup_reads_server_held_body_without_source_promotion_or_outbox_
     let client=server.client(&store);
     let body=vec![73;128*1024+1];
     let hash=put_asset(&mut store,"assets/synthetic-held.bin",&body).object_hash.unwrap();
+    put_asset(&mut store,"assets/synthetic-held-alias.bin",&body);
+    let second_body = b"synthetic second remote asset";
+    let second_hash = put_asset(&mut store, "assets/second.bin", second_body).object_hash.unwrap();
     let request=crate::server_sync::lww_tests::header(&store);
     client.push(&mut store,&request,&[]).unwrap();
     store.asset_residency_set_policy(crate::server_sync::residency::AssetPolicy::Remote,||Ok(())).unwrap();
     store.asset_residency_evict(||Ok(())).unwrap();
     let cas=crate::asset_repository::PayloadCas::new(root.path()).unwrap();
     assert!(cas.stat_object(&hash).unwrap().is_none());
+    let local_body = b"new device-only asset";
+    let local_hash = put_asset(&mut store, "assets/local-only.bin", local_body).object_hash.unwrap();
     save(&mut store,&["root","language"],serde_json::json!("en"));
     assert_eq!(store.read_root(None).unwrap().value["language"],serde_json::json!("en"),"native fixture must contain a real projected root before capture");
     let authority=store.lww_binding_authority().unwrap();
@@ -141,7 +175,11 @@ fn independent_backup_reads_server_held_body_without_source_promotion_or_outbox_
     let job=tempfile::tempdir_in(root.path()).unwrap();
     let mut pins=crate::asset_repository::job_pins::DurableCasJob::begin(root.path(),"synthetic-held-backup",crate::asset_repository::job_pins::CasJobKind::OfficialPublicationOrExportPreparation,crate::asset_repository::job_pins::CasJobOwner::for_test(),0).unwrap();
     source_io::reset_source_io();
-    let capture=capture_library(&mut store,revision,job.path(),&mut pins,false,&Never,"synthetic").unwrap();
+    let counters = std::sync::Arc::new(crate::server_sync::client::TestIoCounters::default());
+    let capture = crate::server_sync::client::with_test_io(root.path(), counters.clone(), || {
+        capture_library(&mut store,revision,job.path(),&mut pins,false,&Never,"synthetic").unwrap()
+    });
+    assert_eq!(counters.traffic.lock().unwrap().object_transfer_requests, 1);
     assert!(!capture.repair_required,"synthetic validation: {:?}",capture.catalog.validate_library(&Never));
     assert_eq!(source_io::snapshot_source_io().captures.len(),1);
     assert_eq!(source_io::snapshot_source_io().captures[0].revision,revision);
@@ -151,9 +189,24 @@ fn independent_backup_reads_server_held_body_without_source_promotion_or_outbox_
     assert_eq!(serde_json::to_value(store.lww_clock_state().unwrap()).unwrap(),before_clock);
     assert_eq!(serde_json::to_value(store.lww_receive_progress(authority).unwrap()).unwrap(),before_progress);
     assert!(cas.stat_object(&hash).unwrap().is_none());
+    assert!(cas.stat_object(&second_hash).unwrap().is_none());
+    assert_eq!(cas.stat_object(&local_hash).unwrap(), Some(local_body.len() as u64));
     assert!(crate::server_sync::residency::Residency::open(root.path()).unwrap().object(&hash,None).unwrap().is_some());
     drop(server);
     let archive=VerifiedArchive::open_for_restore(File::open(path).unwrap(),job.path(),&Never).unwrap();
+    let (mut local_input, _) = archive.open_object(&local_hash).unwrap();
+    let mut local_bytes = Vec::new();
+    local_input.read_to_end(&mut local_bytes).unwrap();
+    assert_eq!(local_bytes, local_body);
+    let aliases: i64 = archive.db.query_row(
+        "SELECT count(*) FROM files WHERE kind='asset' AND object_hash=unhex(?1) AND state='present'",
+        [&hash], |row| row.get(0),
+    ).unwrap();
+    assert_eq!(aliases, 2);
+    let (mut second, _) = archive.open_object(&second_hash).unwrap();
+    let mut actual = Vec::new();
+    second.read_to_end(&mut actual).unwrap();
+    assert_eq!(actual, second_body);
     let (mut input,size)=archive.open_object(&hash).unwrap();
     let mut copied=Vec::new();
     input.read_to_end(&mut copied).unwrap();

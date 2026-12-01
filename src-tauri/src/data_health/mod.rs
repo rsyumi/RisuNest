@@ -9,6 +9,7 @@ pub(crate) mod codes {
     pub(crate) const ALIAS_OBJECT_ABSENT: &str = "alias-object-absent";
     pub(crate) const ALIAS_OBJECT_MISMATCH: &str = "alias-object-mismatch";
     pub(crate) const RECORD_INVALID: &str = "record-invalid";
+    pub(crate) const OWNER_MANIFEST_TOO_LARGE: &str = "owner-manifest-too-large";
     pub(crate) const RECORD_ORPHAN: &str = "record-orphan";
     pub(crate) const OBJECT_UNREFERENCED: &str = "object-unreferenced";
     /// A local change whose replay kept failing, so it was set aside unapplied.

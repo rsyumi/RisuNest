@@ -568,6 +568,7 @@ fn one_registry_connection_answers_every_page_in_the_order_a_single_lookup_would
     let mut lookup = hashes.iter().map(String::as_str).collect::<Vec<_>>();
     lookup.push(&unknown);
     let registered = remote.registered(&lookup).unwrap();
+    assert_eq!(remote.registered_among(&lookup).unwrap(), hashes.iter().cloned().collect::<BTreeSet<_>>());
     assert_eq!(registered.len(), hashes.len(), "every registered hash on every page, and nothing for an unknown one");
     for (index, hash) in hashes.iter().enumerate() {
         let frozen = remote.frozen(hash).unwrap().unwrap();
@@ -588,6 +589,11 @@ fn one_registry_connection_answers_every_page_in_the_order_a_single_lookup_would
     assert_eq!(observed("remote-bodies", root.path()).len(), 1);
     let full = remote.packed("library-b", hashes.iter().map(String::as_str)).unwrap();
     assert_eq!(full.len(), hashes.len());
+    // The standalone source for this hash wins even when its packed alternative is broken.
+    remote.db().unwrap().unwrap().execute("UPDATE packed_sources SET source='{}' WHERE hash=?1", [&hashes[2]]).unwrap();
+    assert!(remote.registered_among(&[&hashes[2]]).unwrap().contains(&hashes[2]));
+    remote.db().unwrap().unwrap().execute("UPDATE sources SET source='{}' WHERE hash=?1", [&hashes[2]]).unwrap();
+    assert_eq!(remote.registered_among(&[&hashes[2]]).unwrap_err().to_string(), remote.stat(&hashes[2]).unwrap_err().to_string());
 }
 
 #[test]

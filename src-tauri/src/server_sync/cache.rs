@@ -317,15 +317,22 @@ impl Cache {
         Ok(())
     }
     /// The derived cache only, without the library a receive may read through.
-    pub(crate) fn remove_derived(&self, hash: &str) -> Result<()> {
-        risunest_sync_wire::validate_hash(hash)?;
-        let mut objects = self.objects()?;
-        let tx = objects.transaction()?;
-        small_object_store::delete_batch(&tx, &[hash])
-            .map_err(|_| SyncError::new("cache-store-unavailable", 503))?;
-        tx.commit()?;
-        if let Some(size) = self.cas.stat_object(hash)? {
-            self.cas.unlink_exact_object(hash, size, &crate::asset_repository::object_physical_key(hash))?;
+    pub(crate) fn remove_derived_batch(&self, hashes: &[&str]) -> Result<()> {
+        for &hash in hashes {
+            risunest_sync_wire::validate_hash(hash)?;
+        }
+        {
+            let mut objects = self.objects()?;
+            let tx = objects.transaction()?;
+            small_object_store::delete_batch(&tx, hashes)
+                .map_err(|_| SyncError::new("cache-store-unavailable", 503))?;
+            tx.commit()?;
+        }
+        let sizes = self.cas.stat_objects(hashes.iter().copied())?;
+        for (&hash, size) in hashes.iter().zip(sizes) {
+            if let Some(size) = size {
+                self.cas.unlink_exact_object(hash, size, &crate::asset_repository::object_physical_key(hash))?;
+            }
         }
         Ok(())
     }
@@ -460,6 +467,10 @@ impl Cache {
     /// being read.
     #[track_caller]
     pub fn read(&self, hash: &str, limit: usize) -> Result<Vec<u8>> {
+        Ok(self.read_verified(hash, limit)?.into_parts().1)
+    }
+    #[track_caller]
+    pub fn read_verified(&self, hash: &str, limit: usize) -> Result<risunest_sync_wire::transfer::VerifiedBody> {
         let Some(body) = self.open_object(hash)? else {
             return Err(SyncError::new("cached-object-missing", 409));
         };
@@ -477,10 +488,8 @@ impl Cache {
         }
         #[cfg(test)]
         super::hash_metrics::record("c_cache_verify", bytes.len());
-        if risunest_sync_wire::hash(&bytes) != hash {
-            return Err(SyncError::new("cached-object-corrupt", 409));
-        }
-        Ok(bytes)
+        risunest_sync_wire::transfer::VerifiedBody::check(bytes, hash)
+            .map_err(|_| SyncError::new("cached-object-corrupt", 409))
     }
     pub fn project(
         &self,

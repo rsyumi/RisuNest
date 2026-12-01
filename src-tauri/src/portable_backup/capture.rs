@@ -5,11 +5,14 @@ use crate::{
 };
 use std::path::Path;
 
+mod remote_sources;
+
 pub(crate) struct CapturedLibrary {
     pub(crate) catalog: Catalog,
     pub(crate) repair_required: bool,
 }
 
+#[cfg(test)]
 pub(crate) fn capture_library(
     store: &mut PersistentStore,
     revision: i64,
@@ -19,7 +22,7 @@ pub(crate) fn capture_library(
     probe: &dyn CancellationProbe,
     source_build: &str,
 ) -> Result<CapturedLibrary> {
-    capture_library_with_ready(store, revision, job_directory, pins, preservation, probe, source_build, &|| Ok(()))
+    capture_library_with_ready(store, revision, job_directory, pins, preservation, false, probe, source_build, &|| Ok(()))
 }
 
 pub(crate) fn capture_library_with_ready(
@@ -28,11 +31,12 @@ pub(crate) fn capture_library_with_ready(
     job_directory: &Path,
     pins: &mut DurableCasJob,
     preservation: bool,
+    defer_ordinary_hashes: bool,
     probe: &dyn CancellationProbe,
     source_build: &str,
     ready: &dyn Fn() -> Result<()>,
 ) -> Result<CapturedLibrary> {
-    capture_library_inner(store, revision, job_directory, pins, preservation, probe, source_build, None, ready)
+    capture_library_inner(store, revision, job_directory, pins, preservation, defer_ordinary_hashes, probe, source_build, None, ready)
 }
 
 /// Captures the library with `sections` as its device sections instead of this device's own.
@@ -46,7 +50,7 @@ pub(crate) fn capture_library_with_sections(
     source_build: &str,
     sections: &[PreparedSectionRows],
 ) -> Result<CapturedLibrary> {
-    capture_library_inner(store, revision, job_directory, pins, preservation, probe, source_build, Some(sections), &|| Ok(()))
+    capture_library_inner(store, revision, job_directory, pins, preservation, false, probe, source_build, Some(sections), &|| Ok(()))
 }
 
 fn capture_library_inner(
@@ -55,6 +59,7 @@ fn capture_library_inner(
     job_directory: &Path,
     pins: &mut DurableCasJob,
     preservation: bool,
+    defer_ordinary_hashes: bool,
     probe: &dyn CancellationProbe,
     source_build: &str,
     given_sections: Option<&[PreparedSectionRows]>,
@@ -133,37 +138,22 @@ fn capture_library_inner(
                 let path=cas.object_path(hash)?.ok_or(Error::Invalid("pinned backup payload disappeared"))?;
                 catalog.add_pinned_file("unit",hash,"{}",&path,size,hash,probe)?;
             } else {
-                capture_remote_payload(&catalog,store.repository_root(),"unit",hash,"{}",hash,Some(size),probe)?;
+                // The immutable payload size is in backup_payloads. Resolve it with any aliases.
+                catalog.add_file("unit", hash, "{}", None, Some(hash), probe)?;
             }
         }
-        match catalog.capture_files(store, &cas, pins, preservation, probe) {
+        match catalog.capture_files(store, &cas, pins, preservation, defer_ordinary_hashes, probe) {
             Err(Error::Invalid("registered source payload differs")) if !preservation => {
                 return Err(Error::SourceNeedsPreservation)
             }
             result => result?,
         }
-        catalog.db.execute_batch("CREATE TEMP TABLE missing_sources AS SELECT kind,logical_key,metadata,expected_hash FROM files WHERE state='missing'")?;
-        let mut missing = catalog.db.prepare("SELECT kind,logical_key,metadata,expected_hash FROM missing_sources ORDER BY kind,logical_key")?;
-        let mut rows=missing.query([])?;
-        while let Some(row)=rows.next()? {
-            let kind:String=row.get(0)?;
-            let key:String=row.get(1)?;
-            let metadata:String=row.get(2)?;
-            let hash:Option<String>=row.get(3)?;
-            let hash=hash.ok_or(Error::Invalid("backup payload has no verified source identity"))?;
-            catalog.db.execute("DELETE FROM files WHERE kind=?1 AND logical_key=?2",rusqlite::params![kind,key])?;
-            if !catalog.reference_captured_object(&kind,&key,&metadata,&hash)? {
-                capture_remote_payload(&catalog,store.repository_root(),&kind,&key,&metadata,&hash,None,probe)?;
-            }
-            catalog.db.execute("DELETE FROM diagnostics WHERE code='missing-file' AND subject=?1",[&key])?;
-        }
-        drop(rows);
-        drop(missing);
-        catalog.db.execute_batch("DROP TABLE missing_sources")?;
+        remote_sources::resolve(&catalog, store.repository_root(), &cas, probe)?;
         let validation = catalog.validate_library(probe);
         check(probe)?;
         let repair_required = match validation {
             Ok(_) => false,
+            Err(Error::OwnerManifestTooLarge) if preservation => true,
             Err(
                 Error::Invalid(_) | Error::Json(_) | Error::Store(StoreError::Validation { .. }),
             ) => true,
@@ -189,32 +179,4 @@ fn capture_library_inner(
         (Err(error), Ok(_)) => Err(error),
         (_, Err(error)) => Err(error.into()),
     }
-}
-
-fn capture_remote_payload(catalog:&Catalog,root:&Path,kind:&str,key:&str,metadata:&str,hash:&str,expected_size:Option<u64>,probe:&dyn CancellationProbe)->Result<()> {
-    check(probe)?;
-    let server_check=|| {
-        if probe.is_cancelled() {Err(crate::server_sync::SyncError::new("cancelled",499))} else {Ok(())}
-    };
-    // The archive is written only after every body is in, so a body that cannot be fetched stops
-    // the backup before anything reaches its destination.
-    let unfetched=|| if probe.is_cancelled() {Error::Cancelled} else {Error::RemotePayloadUnavailable};
-    if let Some(mut body)=crate::server_sync::residency::open_transient_server_observed(root,catalog.directory.path(),hash,&server_check,probe.backup_download_observer())
-        .map_err(|_|unfetched())? {
-        let size=body.len()?;
-        if expected_size.is_some_and(|expected|expected!=size) {return Err(Error::Invalid("remote backup payload size mismatch"));}
-        return catalog.add_reader(kind,key,metadata,&mut body,size,hash,probe);
-    }
-    let cancel=probe.cancellation_flag().map(crate::external_storage::contract::Cancellation::with_external_flag).unwrap_or_default();
-    let mut body=tauri::async_runtime::block_on(crate::external_storage::lww_residency::spool_verified_remote_body_observed(root,hash,catalog.directory.path(),&cancel,probe.backup_download_observer()))
-        .map_err(|error| match error.kind {
-            // The connection that registered the body is gone, or the body is gone from it.
-            crate::external_storage::contract::ErrorKind::NotFound => Error::PayloadMissing,
-            _ => unfetched(),
-        })?
-        .ok_or(Error::PayloadMissing)?;
-    check(probe)?;
-    let size=body.as_file().metadata()?.len();
-    if expected_size.is_some_and(|expected|expected!=size) {return Err(Error::Invalid("remote backup payload size mismatch"));}
-    catalog.add_reader(kind,key,metadata,body.as_file_mut(),size,hash,probe)
 }

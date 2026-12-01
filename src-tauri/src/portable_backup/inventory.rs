@@ -24,6 +24,7 @@ impl Catalog {
         cas: &PayloadCas,
         pins: &mut DurableCasJob,
         preserving: bool,
+        defer_ordinary_hashes: bool,
         probe: &dyn CancellationProbe,
     ) -> Result<()> {
         self.db.execute_batch("CREATE TEMP TABLE physical_inventory (path TEXT PRIMARY KEY, object_hash BLOB NOT NULL, byte_length INTEGER NOT NULL)")?;
@@ -57,6 +58,7 @@ impl Catalog {
                     pins,
                     &owner_manifests,
                     preserving,
+                    defer_ordinary_hashes,
                     probe,
                 )?;
             }
@@ -170,6 +172,7 @@ impl Catalog {
         pins: &mut DurableCasJob,
         owner_manifests: &HashSet<String>,
         preserving: bool,
+        defer_ordinary_hashes: bool,
         probe: &dyn CancellationProbe,
     ) -> Result<()> {
         for entry in fs::read_dir(path)? {
@@ -181,7 +184,7 @@ impl Catalog {
                 return Err(Error::Invalid("linked backup source file"));
             }
             if before.is_dir() {
-                self.capture_directory(root, &path, cas, pins, owner_manifests, preserving, probe)?;
+                self.capture_directory(root, &path, cas, pins, owner_manifests, preserving, defer_ordinary_hashes, probe)?;
                 continue;
             }
             if !before.is_file() {
@@ -214,22 +217,29 @@ impl Catalog {
                         CasObjectRole::DirectObject
                     },
                 )?;
-                let mut input = fs::File::open(&path)?;
-                let actual = copy_hash(&mut input, &mut io::sink(), before.len(), probe)?;
-                if actual != expected && !preserving {
-                    return Err(Error::Invalid("registered source payload differs"));
-                }
-                let mut extra = [0];
-                if input.read(&mut extra)? != 0 {
-                    return Err(Error::Invalid("source grew during inventory"));
-                }
-                self.add_pinned_file(
+                let deferred = defer_ordinary_hashes && !preserving && !owner;
+                let actual = if deferred {
+                    if before.len() == 0 && expected != EMPTY_HASH {
+                        return Err(Error::SourceNeedsPreservation);
+                    }
+                    expected.clone()
+                } else {
+                    let mut input = crate::trust_boundary::open_regular_source(&path)?;
+                    let hash = copy_hash_observed(&mut input, &mut io::sink(), before.len(), probe, |_bytes| {
+                        #[cfg(test)] super::source_io::capture_scope().inventory_read(&expected, _bytes);
+                    })?;
+                    if hash != expected && !preserving { return Err(Error::SourceNeedsPreservation); }
+                    if input.read(&mut [0])? != 0 { return Err(Error::Invalid("source grew during inventory")); }
+                    hash
+                };
+                self.add_inventory_source(
                     "preserved",
                     &relative,
                     "{\"storage\":\"cas\"}",
                     &path,
                     before.len(),
                     &actual,
+                    deferred,
                     probe,
                 )?;
                 if actual != expected {
@@ -255,6 +265,7 @@ impl Catalog {
                 return Err(Error::Invalid("source changed during inventory"));
             }
             self.db.execute("INSERT INTO physical_inventory SELECT logical_key,object_hash,?2 FROM files WHERE kind='preserved' AND logical_key=?1",params![relative,i64::try_from(before.len()).map_err(|_|Error::Invalid("source file too large"))?])?;
+            probe.backup_items_examined(1);
         }
         Ok(())
     }

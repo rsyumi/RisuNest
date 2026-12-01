@@ -4,12 +4,14 @@ param(
     [string]$Output,
     [string]$Results,
     [string]$Executable,
+    [string]$RestoreArchive,
     [string]$TempDirectory,
     [int]$Repetitions = 5,
     [int]$Warmups = 1,
     [int]$SampleMs = 10,
     [int]$PollMs = 250,
     [string[]]$CargoArgs = @(),
+    [switch]$ColdRestore,
     [switch]$ConstructOnly,
     [switch]$KeepWork
 )
@@ -17,6 +19,15 @@ $ErrorActionPreference = 'Stop'
 # pwsh -File passes a comma list as one string.
 $Rungs = @($Rungs | ForEach-Object { $_ -split ',' } | Where-Object { $_ })
 $Groups = @($Groups | ForEach-Object { $_ -split ',' } | Where-Object { $_ })
+if ($RestoreArchive) {
+    if ($ConstructOnly -or $Rungs.Count -ne 1 -or $Groups.Count -ne 1 -or $Groups[0] -ne 'backup') {
+        throw 'RestoreArchive requires one matching synthetic rung and the backup group.'
+    }
+    $RestoreArchive = (Resolve-Path -LiteralPath $RestoreArchive).Path
+}
+if ($ColdRestore -and ($ConstructOnly -or $Groups -notcontains 'backup')) {
+    throw 'ColdRestore requires the backup group.'
+}
 foreach ($group in $Groups) {
     if ($group -notin 'server', 'backup', 'maintenance', 'serverless', 'eviction') { throw "Unknown group '$group'." }
 }
@@ -171,6 +182,8 @@ foreach ($spec in $Rungs) {
             RISUNEST_LADDER_SAMPLE_MS = $SampleMs
         }
         if ($KeepWork) { $environment['RISUNEST_LADDER_KEEP_WORK'] = '1' }
+        if ($ColdRestore) { $environment['RISUNEST_LADDER_COLD_RESTORE'] = '1' }
+        if ($RestoreArchive) { $environment['RISUNEST_LADDER_RESTORE_ARCHIVE'] = $RestoreArchive }
         $child = Invoke-Child 'ladder_run_group' $environment $rung.Name $group
         $children += $child
         if (!$KeepWork) {
@@ -190,3 +203,15 @@ $rows | ForEach-Object {
         PeakWorkingSetMB = if ($_.memory.peakWorkingSet) { [math]::Round($_.memory.peakWorkingSet / 1MB, 1) } else { $null }
     }
 } | Format-Table -AutoSize | Out-String -Width 200 | Write-Host
+foreach ($phase in @(
+    if ($ColdRestore) { 'restore-cold' }
+    if ($RestoreArchive) { 'restore-other-version' }
+)) {
+    foreach ($spec in $Rungs) {
+        $name = (Resolve-Rung $spec).Name
+        $evidence = @($rows | Where-Object { $_.rung.name -eq $name -and $_.phase -eq $phase })
+        if ($evidence.Count -ne 1 -or $evidence[0].status -ne 'ok') {
+            throw "Missing or unsuccessful $phase for $name. See $Results."
+        }
+    }
+}

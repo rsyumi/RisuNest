@@ -231,7 +231,8 @@ async fn proxy(State(state): State<Arc<Faults>>, request: Request, next: Next) -
     *state.paths.lock().unwrap().entry(request.uri().path().to_owned()).or_default() += 1;
     let counters = if request.uri().path().contains("/chunks/") || request.uri().path() == "/uploads/frames" {
         Some((&state.uploads_active, &state.uploads_peak))
-    } else if request.method().as_str() == "GET" && request.uri().path().starts_with("/objects/") {
+    } else if request.uri().path() == "/objects/transfer"
+        || request.method().as_str() == "GET" && request.uri().path().starts_with("/objects/") {
         Some((&state.downloads_active, &state.downloads_peak))
     } else {
         None
@@ -557,6 +558,101 @@ fn bounded_record_upload_measurement() {
     }
 }
 
+#[test]
+#[ignore = "Synthetic download-window comparison with bounded reply delay"]
+fn independent_download_window_measurement() {
+    let faults = Arc::new(Faults { latency: Duration::from_millis(50), ..Default::default() });
+    let observed = faults.clone();
+    let server = super::super::lww_tests::LocalServerFixture::with_router(move |router| {
+        router.layer(axum::middleware::from_fn_with_state(observed, proxy))
+    });
+    let credential = server.server.add_device().unwrap();
+    let device = server.device(&credential.library_id, &credential.token);
+    let client = ServerClient::new(ServerConfig {
+        directory: None, endpoint: server.endpoint.clone(), library_id: credential.library_id,
+        device_id: credential.device_id, token: credential.token,
+    }).unwrap();
+    for size in [1024, 256 * 1024] {
+        let mut hashes = Vec::new();
+        for n in 0..64_u32 {
+            let mut body = vec![0; size];
+            let mut state = n + 1;
+            for byte in &mut body {
+                state ^= state << 13;
+                state ^= state >> 17;
+                state ^= state << 5;
+                *byte = state as u8;
+            }
+            let hash = risunest_sync_wire::hash(&body);
+            server.server.put_object(&device, &hash, &body).unwrap();
+            hashes.push(hash);
+        }
+        for count in [32, 64] {
+            for depth in [1, 2, 2, 1] {
+                let target = tempfile::tempdir().unwrap();
+                let cache = Cache::open(target.path()).unwrap();
+                let transfer = Transfer::new(&client, &cache).unwrap();
+                faults.paths.lock().unwrap().clear();
+                faults.downloads_peak.store(0, Ordering::Relaxed);
+                let started = Instant::now();
+                transfer.download_with_window(&hashes[..count], &[], &Default::default(), depth).unwrap();
+                let elapsed = started.elapsed().as_millis();
+                let requests = faults.paths.lock().unwrap()["/objects/transfer"];
+                let peak = faults.downloads_peak.load(Ordering::Relaxed);
+                assert!(peak <= depth as u64);
+                for hash in &hashes[..count] {
+                    assert_eq!(&risunest_sync_wire::hash(&cache.read(hash, size).unwrap()), hash);
+                }
+                eprintln!("bodies={count} bytes_each={size} delay_ms=50 depth={depth} peak={peak} requests={requests} ms={elapsed}");
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "Compare full-frame hydration staging at the private handoff"]
+fn direct_hydration_staging_measurement() {
+    use crate::asset_repository::{parallel_stage, PayloadCas};
+    use crate::server_sync::transfer::stage_checked_for_batch;
+    for size in [1024, 256 * 1024] {
+        let inputs = (0..32_u8).map(|n| {
+            let bytes = vec![n; size];
+            (risunest_sync_wire::hash(&bytes), bytes)
+        }).collect::<Vec<_>>();
+        for count in [16, 32] {
+            for direct in [false, true, true, false] {
+                let cache_root = tempfile::tempdir().unwrap();
+                let cache = Cache::open(cache_root.path()).unwrap();
+                let repo_root = tempfile::tempdir().unwrap();
+                let cas = PayloadCas::new(repo_root.path()).unwrap();
+                let started = Instant::now();
+                let staged = if direct {
+                    inputs[..count].iter().map(|(hash, bytes)| {
+                        stage_checked_for_batch(&cas, &mut bytes.as_slice(), hash, size as u64, &|| Ok(()))
+                    }).collect::<crate::server_sync::Result<Vec<_>>>().unwrap()
+                } else {
+                    let batch = cache.begin_batch().unwrap();
+                    for (hash, bytes) in &inputs[..count] { assert_eq!(&cache.put(bytes).unwrap(), hash); }
+                    batch.commit().unwrap();
+                    parallel_stage::stage_batch(&inputs[..count], &|| Ok(()), &|(hash, _), _| {
+                        let mut body = cache.open_derived(hash)?.unwrap();
+                        stage_checked_for_batch(&cas, &mut body, hash, size as u64, &|| Ok(()))
+                    }).unwrap()
+                };
+                cas.publish_staged_batch(staged).unwrap();
+                if !direct {
+                    cache.remove_derived_batch(&inputs[..count].iter().map(|(hash, _)| hash.as_str()).collect::<Vec<_>>()).unwrap();
+                }
+                let elapsed = started.elapsed();
+                for (hash, original) in &inputs[..count] {
+                    assert_eq!(&cas.read_object(hash).unwrap().unwrap(), original);
+                }
+                eprintln!("hydration bodies={count} bytes_each={size} direct={direct} elapsed_us={}", elapsed.as_micros());
+            }
+        }
+    }
+}
+
 fn frame_case(sizes: &[usize], depth: usize, rate: u64, failure: u16, mixed_bases: bool) {
     let root = tempfile::tempdir().unwrap();
     let server = Arc::new(Store::init(root.path()).unwrap());
@@ -624,6 +720,82 @@ fn frame_batches_join_two_requests_and_shrink_after_transient_failure() {
 #[test]
 fn frame_batches_recover_after_server_request_timeout() {
     frame_case(&[1024 * 1024; 8], 2, 0, 408, false);
+}
+
+#[test]
+fn an_oversized_full_upload_reads_only_the_bytes_needed_by_the_chunk_route() {
+    use crate::asset_repository::body_io::{reset_body_io, take_body_io};
+    use super::super::lww_tests::{local, LocalServerFixture};
+    let server = LocalServerFixture::new();
+    let (directory, store) = local();
+    let client = server.client(&store);
+    let cache = Cache::open(&directory.path().join("upload")).unwrap();
+    let transfer = Transfer::new(&client.client, &cache).unwrap().with_frame_byte_limit(64 * 1024);
+    for count in [2, 4] {
+        let bodies: Vec<_> = (0..count).map(|n| vec![n + count; 65537]).collect();
+        let hashes: Vec<_> = bodies.iter().map(|body| cache.put(body).unwrap()).collect();
+        reset_body_io();
+        transfer.upload(&hashes, &[]).unwrap();
+        let io = take_body_io();
+        for (hash, body) in hashes.iter().zip(bodies) {
+            assert_eq!(io.objects[hash].work.read_bytes, body.len() as u64);
+            assert_eq!(server.server.get_object(hash).unwrap(), body);
+        }
+    }
+}
+
+#[test]
+fn frame_upload_replenishes_a_free_slot_and_recovers_a_lost_accept() {
+    use super::super::lww_tests::{local, LocalServerFixture};
+    for count in [4, 8] {
+        let frames = Arc::new(AtomicU64::new(0));
+        let chunks = Arc::new(AtomicU64::new(0));
+        let refilled = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let accepted = frames.clone();
+        let resent = chunks.clone();
+        let overlapped = refilled.clone();
+        let server = LocalServerFixture::with_router(move |router| {
+            let third = Arc::new(tokio::sync::Notify::new());
+            router.layer(axum::middleware::from_fn(move |request: Request, next: Next| {
+                let third = third.clone();
+                let accepted = accepted.clone();
+                let resent = resent.clone();
+                let overlapped = overlapped.clone();
+                async move {
+                    if request.uri().path().contains("/chunks/") { resent.fetch_add(1, Ordering::SeqCst); }
+                    if request.uri().path() == "/uploads/frames" {
+                        match accepted.fetch_add(1, Ordering::SeqCst) {
+                            0 => {
+                                let ready = tokio::time::timeout(RENDEZVOUS_WATCHDOG, third.notified()).await.is_ok();
+                                overlapped.store(ready, Ordering::SeqCst);
+                                let accepted = next.run(request).await;
+                                assert_eq!(accepted.status(), 204);
+                                return Response::builder().status(503).header("retry-after", "0").body(Body::empty()).unwrap();
+                            }
+                            2 => third.notify_one(),
+                            _ => (),
+                        }
+                    }
+                    next.run(request).await
+                }
+            }))
+        });
+        let (directory, store) = local();
+        let client = server.client(&store);
+        let cache = Cache::open(&directory.path().join("upload")).unwrap();
+        let hashes: Vec<_> = (0..count).map(|i| cache.put(&vec![i; 48 * 1024]).unwrap()).collect();
+        let before = client.client.lane().snapshot("send");
+        Transfer::new(&client.client, &cache).unwrap().with_frame_byte_limit(64 * 1024)
+            .upload(&hashes, &[]).unwrap();
+        assert!(refilled.load(Ordering::SeqCst), "the third frame waited for the first reply");
+        assert_eq!(frames.load(Ordering::SeqCst), u64::from(count));
+        assert_eq!(chunks.load(Ordering::SeqCst), 0, "the accepted frame was retransmitted as chunks");
+        let after = client.client.lane().snapshot("send");
+        assert_eq!(after.files_done - before.files_done, u64::from(count));
+        for (i, hash) in hashes.iter().enumerate() {
+            assert_eq!(server.server.get_object(hash).unwrap(), vec![i as u8; 48 * 1024]);
+        }
+    }
 }
 
 #[test]

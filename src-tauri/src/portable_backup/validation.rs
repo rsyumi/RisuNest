@@ -20,6 +20,7 @@ fn fail_fast(view: LibraryView<'_>, probe: &dyn CancellationProbe) -> Result<Ref
     let mut first = FirstFinding::default();
     let counts = view.validate(&mut Report::new(&mut first), probe)?;
     match first.into_inner() {
+        Some(finding) if finding.code == codes::OWNER_MANIFEST_TOO_LARGE => Err(Error::OwnerManifestTooLarge),
         Some(finding) => Err(Error::Store(StoreError::Validation {
             message: finding.detail,
         })),
@@ -835,12 +836,13 @@ impl LibraryView<'_> {
             let kind: String = row.get(0)?;
             let locator: String = row.get(1)?;
             if let Err(error) = self.validate_owner(row, &kind, &locator, root, probe) {
-                let detail = match &error {
-                    Error::Invalid(message) => *message,
-                    Error::Json(_) => "owner record JSON is invalid",
+                let finding = match &error {
+                    Error::Invalid(message) => Finding::new(codes::RECORD_INVALID, kind, locator, *message),
+                    Error::Json(_) => Finding::new(codes::RECORD_INVALID, kind, locator, "owner record JSON is invalid"),
+                    Error::OwnerManifestTooLarge => Finding::new(codes::OWNER_MANIFEST_TOO_LARGE, kind, locator, error.to_string()),
                     _ => return Err(error),
                 };
-                report.record(Finding::new(codes::RECORD_INVALID, kind, locator, detail));
+                report.record(finding);
             }
         }
         Ok(())
@@ -889,17 +891,8 @@ impl LibraryView<'_> {
             return Ok(());
         }
         let hash: String = row.get(3)?;
-        let (mut input, size) = self.open_object(&hash)?;
-        if size > 64 * 1024 * 1024 {
-            return Err(Error::Invalid("owner manifest exceeds decoding limit"));
-        }
-        let mut bytes = Vec::with_capacity(size as usize);
-        input.read_to_end(&mut bytes)?;
-        if bytes.len() as u64 != size || hex::encode(Sha256::digest(&bytes)) != hash {
-            return Err(Error::Invalid("owner manifest identity differs"));
-        }
-        let entries = crate::asset_repository::owner_manifest_codec::decode_owner_manifest(&bytes)
-            .map_err(|_| Error::Invalid("invalid owner manifest"))?;
+        let (input, size) = self.open_object(&hash)?;
+        let entries = read_owner_manifest(input, size, Some(&hash), OWNER_MANIFEST_BYTES)?;
         let tuples = match archived {
             true => None,
             false => Some(

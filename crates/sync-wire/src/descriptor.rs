@@ -128,7 +128,14 @@ pub type BuiltReferenceTree = (Option<String>, Vec<(String, Vec<u8>)>);
 /// Produce bounded CAS control pages. Returns their exact bytes and the root.
 /// This is a client-side builder, never a server-side application transform.
 pub fn build_reference_tree(values: &[String], relations: bool) -> Result<BuiltReferenceTree> {
-    if values.len() > MAX_DESCRIPTOR_REFERENCES || values.windows(2).any(|w| w[0] >= w[1]) {
+    build_reference_tree_with_limit(values, relations, MAX_DESCRIPTOR_REFERENCES)
+}
+
+fn build_reference_tree_with_limit(values: &[String], relations: bool, limit: usize) -> Result<BuiltReferenceTree> {
+    if values.len() > limit {
+        return Err(WireError("too-many-references"));
+    }
+    if values.windows(2).any(|w| w[0] >= w[1]) {
         return Err(WireError("invalid-reference-list"));
     }
     let mut objects = Vec::new();
@@ -227,9 +234,29 @@ fn publish_leaf(
 pub fn visit_reference_tree(
     root: &str,
     relations: bool,
-    mut load: impl FnMut(&str) -> Result<Vec<u8>>,
-    mut visit: impl FnMut(&str, bool) -> Result<()>,
+    load: impl FnMut(&str) -> Result<Vec<u8>>,
+    visit: impl FnMut(&str, bool) -> Result<()>,
 ) -> Result<()> {
+    try_visit_reference_tree(root, relations, load, visit)
+}
+
+/// Preserves storage and cancellation errors raised by either callback.
+pub fn try_visit_reference_tree<E: From<WireError>>(
+    root: &str,
+    relations: bool,
+    load: impl FnMut(&str) -> std::result::Result<Vec<u8>, E>,
+    visit: impl FnMut(&str, bool) -> std::result::Result<(), E>,
+) -> std::result::Result<(), E> {
+    visit_reference_tree_with_limit(root, relations, MAX_DESCRIPTOR_REFERENCES, load, visit)
+}
+
+fn visit_reference_tree_with_limit<E: From<WireError>>(
+    root: &str,
+    relations: bool,
+    limit: usize,
+    mut load: impl FnMut(&str) -> std::result::Result<Vec<u8>, E>,
+    mut visit: impl FnMut(&str, bool) -> std::result::Result<(), E>,
+) -> std::result::Result<(), E> {
     validate_hash(root)?;
     let mut pending = vec![(root.to_owned(), 0usize)];
     let mut count = 0usize;
@@ -238,13 +265,13 @@ pub fn visit_reference_tree(
     while let Some((digest, depth)) = pending.pop() {
         if depth >= MAX_TREE_DEPTH
             || !pages.insert(digest.clone())
-            || pages.len() > MAX_DESCRIPTOR_REFERENCES
+            || pages.len() > limit
         {
-            return Err(WireError("invalid-reference-tree"));
+            return Err(WireError("invalid-reference-tree").into());
         }
         let bytes = load(&digest)?;
         if hash(&bytes) != digest {
-            return Err(WireError("hash-mismatch"));
+            return Err(WireError("hash-mismatch").into());
         }
         let page: ReferencePage = canonical::decode(&bytes, MAX_METADATA_BYTES)?;
         page.validate()?;
@@ -257,15 +284,15 @@ pub fn visit_reference_tree(
             }
             leaf => {
                 if matches!(leaf, ReferencePage::Relations { .. }) != relations {
-                    return Err(WireError("reference-kind-mismatch"));
+                    return Err(WireError("reference-kind-mismatch").into());
                 }
                 for value in leaf.values() {
                     if prior.as_ref().is_some_and(|p| p >= value) {
-                        return Err(WireError("unordered-references"));
+                        return Err(WireError("unordered-references").into());
                     }
                     count += 1;
-                    if count > MAX_DESCRIPTOR_REFERENCES {
-                        return Err(WireError("too-many-references"));
+                    if count > limit {
+                        return Err(WireError("too-many-references").into());
                     }
                     visit(value, false)?;
                     prior = Some(value.clone());
@@ -274,4 +301,31 @@ pub fn visit_reference_tree(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reference_list_limit_applies_to_each_tree_at_build_and_read() {
+        let values: Vec<_> = (0..4).map(|n| format!("{n:064x}")).collect();
+        for count in [3, 4] {
+            let values = &values[..count];
+            let result = build_reference_tree_with_limit(values, false, 3);
+            if count == 4 {
+                assert_eq!(result.unwrap_err(), WireError("too-many-references"));
+            } else {
+                assert_eq!(result.unwrap(), build_reference_tree(values, false).unwrap());
+            }
+            let (root, bodies) = build_reference_tree(values, false).unwrap();
+            let pages: std::collections::BTreeMap<_, _> = bodies.into_iter().collect();
+            let mut visited = Vec::new();
+            let read: Result<()> = visit_reference_tree_with_limit(&root.unwrap(), false, 3,
+                |hash| Ok(pages[hash].clone()),
+                |hash, page| { if !page { visited.push(hash.to_owned()); } Ok(()) });
+            assert_eq!(visited, values[..3]);
+            assert_eq!(read, if count == 3 { Ok(()) } else { Err(WireError("too-many-references")) });
+        }
+    }
 }
