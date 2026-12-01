@@ -208,7 +208,7 @@ test("source check carries authoritative Sync compatibility and pinned vendor in
     ko: "- 최초 릴리즈.",
   });
   assert.equal(result.compatibility.storeFormatId, "risunest-sync-store/v8");
-  assert.equal(result.vendorInput.version, "2026.9.1");
+  assert.equal(result.vendorInput.version, "2026.11.2");
   assert.equal(result.vendorInput.assets["windows-aarch64"].actualArch, "x86_64");
 });
 
