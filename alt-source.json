@@ -23,6 +23,16 @@
       },
       "versions": [
         {
+          "version": "1.5.0",
+          "buildVersion": "1.5.0",
+          "date": "2026-12-01T16:30:16Z",
+          "localizedDescription": "### New Features\n\n- Applied RisuAI v2026.10.295 changes.\n- Added updating characters and modules from a new version.\n- Added per-chat prompt preset binding.\n- Added folder settings and text folder icons.\n- Added importing several files at once through drag and drop, opening files, and more.\n\n### Improvements\n\n- Redesigned prompt presets and overhauled their features.\n- Bind Persona now also shows the current persona's note.\n- Improved how Lua errors are shown.\n- Improved image transfer performance in backup, restore, and sync.\n- Improved the progress display while restoring a RisuNest backup.\n\n### Fixes\n\n- Fixed background sync issues on Android.\n- Fixed character or module HTML covering the sidebar.\n- Fixed message edits not being applied when the chat changed while a trigger or Lua script was running.\n- Fixed running scripts showing errors when leaving a chat.\n- Fixed paused sync resuming when the app was restarted after a restore.\n- Fixed data handling issues in RisuAI/PocketRisu imports and exports.\n- Fixed line breaks being saved as CRLF when using the pop-up editor on Windows.",
+          "downloadURL": "https://github.com/rsyumi/RisuNest/releases/download/app-v1.5.0/RisuNest-1.5.0-ios-aarch64-unsigned.ipa",
+          "size": 79820825,
+          "sha256": "3aed9b1fe55edfcf6910b03d96c9c7d0b31949687214befe7eaebf208ede37c5",
+          "minOSVersion": "16.4"
+        },
+        {
           "version": "1.4.1",
           "buildVersion": "1.4.1",
           "date": "2026-11-17T15:42:24Z",
@@ -103,11 +113,11 @@
           "minOSVersion": "16.4"
         }
       ],
-      "version": "1.4.1",
-      "versionDate": "2026-11-17T15:42:24Z",
-      "versionDescription": "### Improvements\n\n- Improved drag reordering and its UI in chats, lorebooks, presets, prompts, and more.\n- Fixed touch issues across the app, including dragging, and improved the touch UI.\n- Allowed long pressing to do what only a right click did, such as opening the pop-up editor and removing custom GUI elements.\n- Allowed keeping the desktop data folder in another location through a junction or symbolic link.\n- Improved signing in again to external storage.\n- Improved Sync server sync performance, and a brief connection failure no longer shows a warning.\n\n### Fixes\n\n- Fixed presets, prompts, trigger scripts, and similar lists not being reorderable by touch.\n- Fixed some Lua scripts with many local variables failing to run.\n- Fixed the message menu needing two taps to open after a tap elsewhere closed it.\n- Fixed bookmark, branch, and similar menu items on the first message causing errors.\n- Fixed the HypaV3 translate buttons not responding to a mouse in the desktop app on touch screens.\n- Fixed the progress not updating correctly during the first download from the Sync server.\n- Fixed sync error notices and resuming when several external storages are used.\n- Fixed Lua scripts occasionally losing their global variables after a timeout.\n- Fixed a duplicate Close Window item in the macOS menu bar.",
-      "downloadURL": "https://github.com/rsyumi/RisuNest/releases/download/app-v1.4.1/RisuNest-1.4.1-ios-aarch64-unsigned.ipa",
-      "size": 79067784
+      "version": "1.5.0",
+      "versionDate": "2026-12-01T16:30:16Z",
+      "versionDescription": "### New Features\n\n- Applied RisuAI v2026.10.295 changes.\n- Added updating characters and modules from a new version.\n- Added per-chat prompt preset binding.\n- Added folder settings and text folder icons.\n- Added importing several files at once through drag and drop, opening files, and more.\n\n### Improvements\n\n- Redesigned prompt presets and overhauled their features.\n- Bind Persona now also shows the current persona's note.\n- Improved how Lua errors are shown.\n- Improved image transfer performance in backup, restore, and sync.\n- Improved the progress display while restoring a RisuNest backup.\n\n### Fixes\n\n- Fixed background sync issues on Android.\n- Fixed character or module HTML covering the sidebar.\n- Fixed message edits not being applied when the chat changed while a trigger or Lua script was running.\n- Fixed running scripts showing errors when leaving a chat.\n- Fixed paused sync resuming when the app was restarted after a restore.\n- Fixed data handling issues in RisuAI/PocketRisu imports and exports.\n- Fixed line breaks being saved as CRLF when using the pop-up editor on Windows.",
+      "downloadURL": "https://github.com/rsyumi/RisuNest/releases/download/app-v1.5.0/RisuNest-1.5.0-ios-aarch64-unsigned.ipa",
+      "size": 79820825
     }
   ],
   "news": []
