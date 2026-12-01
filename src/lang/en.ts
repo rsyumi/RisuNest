@@ -3096,6 +3096,8 @@ export const languageEnglish = {
             codeAliasObjectAbsent: 'Files that are gone',
             codeAliasObjectMismatch: 'Files whose contents changed',
             codeRecordInvalid: 'Records in the wrong shape',
+            codeOwnerManifestTooLarge: 'Asset lists over 64 MiB',
+            codeOwnerManifestTooLargeHelp: 'These character or module asset lists exceed the 64 MiB limit for a RisuNest backup.',
             codeRecordOrphan: 'Records with no owner',
             codeObjectUnreferenced: 'Files nothing uses',
             codeUnclassified: 'Problems that could not be sorted',

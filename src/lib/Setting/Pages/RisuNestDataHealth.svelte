@@ -112,7 +112,7 @@
         'alias-object-absent': strings.codeAliasObjectAbsent,
         'alias-object-mismatch': strings.codeAliasObjectMismatch,
         'record-invalid': strings.codeRecordInvalid,
-        'owner-manifest-too-large': language.risuNest.backup.ownerManifestTooLarge,
+        'owner-manifest-too-large': strings.codeOwnerManifestTooLarge,
         'record-orphan': strings.codeRecordOrphan,
         'object-unreferenced': strings.codeObjectUnreferenced,
         unclassified: strings.codeUnclassified,
@@ -120,6 +120,7 @@
     }
     const codeHelp: Record<string, string> = {
         'intent-quarantined': strings.codeIntentQuarantinedHelp,
+        'owner-manifest-too-large': strings.codeOwnerManifestTooLargeHelp,
     }
     const severityColors: Record<DataHealthSeverity, string> = {
         blocking: 'bg-danger-400',

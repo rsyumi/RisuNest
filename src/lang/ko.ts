@@ -2915,6 +2915,8 @@ export const languageKorean = {
             codeAliasObjectAbsent: '사라진 파일',
             codeAliasObjectMismatch: '내용이 달라진 파일',
             codeRecordInvalid: '형식이 어긋난 기록',
+            codeOwnerManifestTooLarge: '64 MiB를 넘는 에셋 목록',
+            codeOwnerManifestTooLargeHelp: '캐릭터 또는 모듈의 에셋 목록이 RisuNest 백업의 64 MiB 제한을 초과했습니다.',
             codeRecordOrphan: '주인이 없는 기록',
             codeObjectUnreferenced: '아무 데서도 쓰지 않는 파일',
             codeUnclassified: '분류하지 못한 문제',
