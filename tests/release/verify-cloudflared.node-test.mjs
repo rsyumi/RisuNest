@@ -35,7 +35,7 @@ function fakeSpawn({ usageError = false, requestFails = () => false } = {}) {
         child.exitCode = 0;
         child.emit("exit", 0, null);
       } else if (requestFails(tunnel)) {
-        child.stderr.write("failed to request quick Tunnel: synthetic private diagnostic\n");
+        child.stderr.write("synthetic private diagnostic\nquick tunnel provisioning failed with status 429\n");
         child.exitCode = 1;
         child.emit("exit", 1, null);
       } else {
@@ -185,7 +185,7 @@ test("a failed Quick Tunnel request or unresolved hostname is retried with a new
   assert.ok(evidence.runs.every((run) => run.originProxied && run.stopped));
   assert.equal(fake.invocations.length, 5);
   assert.equal(warnings.length, 2);
-  assert.match(warnings[0], /attempt 1 of 3 .*"code":"QUICK_TUNNEL_REQUEST_FAILED"/);
+  assert.match(warnings[0], /attempt 1 of 3 .*"code":"QUICK_TUNNEL_REQUEST_FAILED","status":429/);
   assert.match(warnings[1], /attempt 2 of 3 .*"code":"ENOTFOUND"/);
   assert.doesNotMatch(warnings.join("\n"), /synthetic private diagnostic/);
 });

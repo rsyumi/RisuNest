@@ -87,13 +87,14 @@ async function runTunnel(binary, origin, token, options = {}) {
         });
       if (child.exitCode !== null || child.signalCode !== null) {
         const usageError = /Incorrect Usage/i.test(text);
+        const provisioningStatus = /quick tunnel provisioning failed with status (\d{3})/i.exec(text)?.[1];
         throw diagnosticError("cloudflared exited before readiness", {
           code: usageError
             ? "CLOUDFLARED_USAGE_ERROR"
-            : /failed to request quick Tunnel/i.test(text)
+            : provisioningStatus || /failed to (?:request|unmarshal) quick Tunnel/i.test(text)
               ? "QUICK_TUNNEL_REQUEST_FAILED"
               : "CLOUDFLARED_EXITED",
-          status: null,
+          status: provisioningStatus ? Number(provisioningStatus) : null,
           length: outputLength,
         }, !usageError);
       }
