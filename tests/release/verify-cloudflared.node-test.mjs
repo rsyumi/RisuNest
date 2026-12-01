@@ -18,11 +18,13 @@ function fakeChild() {
   return child;
 }
 
-function fakeSpawn({ usageError = false } = {}) {
+function fakeSpawn({ usageError = false, requestFails = () => false } = {}) {
   const invocations = [];
+  let tunnels = 0;
   const spawnProcess = (_binary, args) => {
     invocations.push(args);
     const child = fakeChild();
+    const tunnel = args[0] === "--version" ? 0 : ++tunnels;
     queueMicrotask(() => {
       if (args[0] === "--version") {
         child.stdout.write("cloudflared version 2026.9.1 (synthetic)\n");
@@ -32,6 +34,10 @@ function fakeSpawn({ usageError = false } = {}) {
         child.stderr.write("Incorrect Usage. flag provided but not defined: -logformat\n");
         child.exitCode = 0;
         child.emit("exit", 0, null);
+      } else if (requestFails(tunnel)) {
+        child.stderr.write("failed to request quick Tunnel: synthetic private diagnostic\n");
+        child.exitCode = 1;
+        child.emit("exit", 1, null);
       } else {
         child.stderr.write('{"message":"| https://synthetic-tunnel.trycloudflare.com |"}\n');
         child.stderr.write('{"message":"Registered tunnel connection"}\n');
@@ -39,7 +45,7 @@ function fakeSpawn({ usageError = false } = {}) {
     });
     return child;
   };
-  return { invocations, spawnProcess };
+  return { invocations, spawnProcess, tunnel: () => tunnels };
 }
 
 const response = (body, status = 200) => ({
@@ -56,6 +62,7 @@ const options = (spawnProcess, overrides = {}) => ({
   proxyReadinessTimeout: 100,
   proxyPollInterval: 1,
   proxyTimeout: 100,
+  warn: () => {},
   ...overrides,
 });
 
@@ -96,6 +103,7 @@ test("cloudflared usage text with exit code zero cannot pass readiness", async (
       return true;
     },
   );
+  assert.equal(fake.invocations.length, 2);
 });
 
 test("cloudflared proxy readiness tolerates transient network and HTTP failures", async () => {
@@ -135,7 +143,7 @@ test("permanent HTTP proxy failure reports only structured status and length", a
       return true;
     },
   );
-  assert.equal(fake.invocations.length, 2);
+  assert.equal(fake.invocations.length, 4);
 });
 
 test("permanent network proxy failure reports a bounded error code", async () => {
@@ -155,5 +163,29 @@ test("permanent network proxy failure reports a bounded error code", async () =>
       return true;
     },
   );
-  assert.equal(fake.invocations.length, 2);
+  assert.equal(fake.invocations.length, 4);
+});
+
+test("a failed Quick Tunnel request or unresolved hostname is retried with a new tunnel", async () => {
+  const fake = fakeSpawn({ requestFails: (tunnel) => tunnel === 1 });
+  const warnings = [];
+  const fetchUrl = async () => {
+    if (fake.tunnel() === 2) {
+      const error = new TypeError("synthetic lookup failure");
+      error.cause = { code: "ENOTFOUND" };
+      throw error;
+    }
+    return response(`risunest-cloudflared-${process.pid}`);
+  };
+  const evidence = await verifyCloudflared(
+    "synthetic-cloudflared",
+    options(fake.spawnProcess, { fetchUrl, proxyReadinessTimeout: 10, warn: (line) => warnings.push(line) }),
+  );
+  assert.equal(evidence.runs.length, 2);
+  assert.ok(evidence.runs.every((run) => run.originProxied && run.stopped));
+  assert.equal(fake.invocations.length, 5);
+  assert.equal(warnings.length, 2);
+  assert.match(warnings[0], /attempt 1 of 3 .*"code":"QUICK_TUNNEL_REQUEST_FAILED"/);
+  assert.match(warnings[1], /attempt 2 of 3 .*"code":"ENOTFOUND"/);
+  assert.doesNotMatch(warnings.join("\n"), /synthetic private diagnostic/);
 });

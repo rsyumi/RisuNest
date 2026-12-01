@@ -29,8 +29,12 @@ async function waitForExit(exit, timeout = 10000) {
 
 export const tunnelArgs = (origin) => ["tunnel", "--no-autoupdate", "--output", "json", "--url", origin];
 
-function diagnosticError(message, diagnostic) {
-  return new Error(`${message}: ${JSON.stringify(diagnostic)}`);
+// A retryable error can come from the account-less Quick Tunnel service or public DNS rather than
+// the pinned binary, so a fresh tunnel gets another chance to prove the lifecycle.
+function diagnosticError(message, diagnostic, retryable = false) {
+  const error = new Error(`${message}: ${JSON.stringify(diagnostic)}`);
+  error.retryable = retryable;
+  return error;
 }
 
 function diagnosticCode(error) {
@@ -45,7 +49,9 @@ async function runTunnel(binary, origin, token, options = {}) {
   const fetchUrl = options.fetchUrl ?? fetch;
   const readinessTimeout = options.readinessTimeout ?? 60000;
   const pollInterval = options.pollInterval ?? 250;
-  const proxyReadinessTimeout = options.proxyReadinessTimeout ?? 60000;
+  // Outlasts the 60 s negative-caching TTL of trycloudflare.com, so a lookup made before the new
+  // hostname is published can still succeed within the same tunnel.
+  const proxyReadinessTimeout = options.proxyReadinessTimeout ?? 120000;
   const proxyPollInterval = options.proxyPollInterval ?? 500;
   const proxyTimeout = options.proxyTimeout ?? 5000;
   const child = spawnProcess(binary, tunnelArgs(origin), {
@@ -79,22 +85,28 @@ async function runTunnel(binary, origin, token, options = {}) {
         throw diagnosticError("cloudflared failed before readiness", {
           code: diagnosticCode(spawnError), status: null, length: outputLength,
         });
-      if (child.exitCode !== null || child.signalCode !== null)
+      if (child.exitCode !== null || child.signalCode !== null) {
+        const usageError = /Incorrect Usage/i.test(text);
         throw diagnosticError("cloudflared exited before readiness", {
-          code: /Incorrect Usage/i.test(text) ? "CLOUDFLARED_USAGE_ERROR" : "CLOUDFLARED_EXITED",
+          code: usageError
+            ? "CLOUDFLARED_USAGE_ERROR"
+            : /failed to request quick Tunnel/i.test(text)
+              ? "QUICK_TUNNEL_REQUEST_FAILED"
+              : "CLOUDFLARED_EXITED",
           status: null,
           length: outputLength,
-        });
+        }, !usageError);
+      }
       await new Promise((resolveWait) => setTimeout(resolveWait, pollInterval));
     }
     if (!publicUrl)
       throw diagnosticError("cloudflared did not publish a Quick Tunnel URL", {
         code: "QUICK_TUNNEL_URL_NOT_PUBLISHED", status: null, length: outputLength,
-      });
+      }, true);
     if (!edgeRegistered)
       throw diagnosticError("cloudflared did not register an edge connection", {
         code: "QUICK_TUNNEL_EDGE_NOT_REGISTERED", status: null, length: outputLength,
-      });
+      }, true);
     let proxied = false;
     let attempts = 0;
     let lastFailure = { code: "PROXY_NOT_ATTEMPTED", status: null, length: null };
@@ -128,7 +140,7 @@ async function runTunnel(binary, origin, token, options = {}) {
       if (child.exitCode !== null || child.signalCode !== null)
         throw diagnosticError("cloudflared exited during proxy readiness", {
           code: "CLOUDFLARED_EXITED", status: null, length: outputLength,
-        });
+        }, true);
       const delay = Math.min(proxyPollInterval, proxyDeadline - Date.now());
       if (delay > 0) await new Promise((resolveWait) => setTimeout(resolveWait, delay));
     }
@@ -136,7 +148,7 @@ async function runTunnel(binary, origin, token, options = {}) {
       throw diagnosticError("Quick Tunnel did not proxy the synthetic origin", {
         ...lastFailure,
         attempts,
-      });
+      }, lastFailure.code !== "PROXY_BODY_MISMATCH");
     completed = true;
   } finally {
     const running = child.exitCode === null && child.signalCode === null;
@@ -155,6 +167,19 @@ async function runTunnel(binary, origin, token, options = {}) {
     exitCode: stopped.code ?? null,
     signal: stopped.signal ?? null,
   };
+}
+
+async function runLifecycle(binary, origin, token, options) {
+  const lifecycleAttempts = options.lifecycleAttempts ?? 3;
+  const warn = options.warn ?? ((line) => process.stderr.write(`${line}\n`));
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      return await runTunnel(binary, origin, token, options);
+    } catch (error) {
+      if (!error.retryable || attempt >= lifecycleAttempts) throw error;
+      warn(`Quick Tunnel attempt ${attempt} of ${lifecycleAttempts} failed, retrying with a new tunnel. ${error.message}`);
+    }
+  }
 }
 
 export async function verifyCloudflared(binary, options = {}) {
@@ -178,8 +203,8 @@ export async function verifyCloudflared(binary, options = {}) {
   const { port } = server.address();
   try {
     const runs = [
-      await runTunnel(binary, `http://127.0.0.1:${port}`, token, options),
-      await runTunnel(binary, `http://127.0.0.1:${port}`, token, options),
+      await runLifecycle(binary, `http://127.0.0.1:${port}`, token, options),
+      await runLifecycle(binary, `http://127.0.0.1:${port}`, token, options),
     ];
     return {
       schema: "risunest-cloudflared-lifecycle/v1",
