@@ -110,15 +110,25 @@ for (const kind of ['regex', 'trigger']) {
     })
 }
 
-test('persona: a persona stays where it was when its drag is abandoned and moves when dropped', async ({ page }) => {
+for (const view of [language.list, language.grid]) test(`persona: in the ${view} view a persona stays where it was when its drag is abandoned and moves when dropped, and the list keeps its scroll`, async ({ page }) => {
     const errors = await open(page, 'persona')
+    await page.getByRole('button', { name: view, exact: true }).click()
+    // The capped list height the app's styles give.
+    await page.addStyleTag({ content: ':has(> [data-risu-idx]) { display: grid; max-height: 200px; overflow-y: auto }' })
     const persona = (index: number) => page.locator('[data-risu-idx]').nth(index)
-    // The list is drawn again after each drag, and Sortable attaches to the new one.
+    const scrollTop = () => persona(0).locator('..').evaluate(list => list.scrollTop)
+    // The list is drawn again after each drag, and Sortable attaches to the new one, scrolled where the drag left it.
     const redrawn = async (finish: 'drop' | 'escape') => {
+        await persona(0).locator('..').evaluate(list => { list.scrollTop = 40 })
         const list = await persona(0).locator('..').elementHandle()
-        await drag(persona(2), persona(1), false, finish)
+        await drag(persona(2), persona(1), false, 'hold')
+        const scrolled = await scrollTop()
+        if (finish === 'escape') await page.keyboard.press('Escape')
+        await page.mouse.up()
         await page.waitForFunction(old => !old!.isConnected, list)
         await page.waitForFunction(() => Object.keys(document.querySelector('[data-risu-idx]')!.parentElement!).some(key => key.startsWith('Sortable')))
+        expect(scrolled).toBeGreaterThan(0)
+        expect(await scrollTop()).toBe(scrolled)
     }
     await redrawn('escape')
     expect(await order(page, 'persona')).toEqual(['First', 'Second', 'Last'])

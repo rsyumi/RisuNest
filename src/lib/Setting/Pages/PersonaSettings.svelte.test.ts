@@ -10,6 +10,7 @@ import { IndexedDbPersistentDataStore } from 'src/ts/storage/indexedDbPersistent
 import { SaveCoordinator } from 'src/ts/storage/saveCoordinator'
 import { capturePersistentRoot } from 'src/ts/storage/persistentDataRuntime'
 import { alertConfirm } from 'src/ts/alert'
+import { updateDeviceSettings } from 'src/ts/storage/deviceSettings'
 
 vi.mock('src/ts/stores.svelte', () => {
     const DBState = $state({ db: {} })
@@ -44,7 +45,35 @@ afterEach(async () => {
     if (instance) await unmount(instance)
     document.body.replaceChildren()
     platform.runtime = 'web'
+    updateDeviceSettings({ personaListView: 'list' })
     vi.clearAllMocks()
+})
+
+const personaRows = () => [...document.querySelectorAll('[data-risu-idx]')].map(row => row.textContent!.replace(/\s+/g, ' ').trim())
+const buttonNamed = (name: string) => [...document.querySelectorAll('button')].find(button => button.textContent!.trim() === name)!
+
+it('lists each persona by name and note, and this device keeps the view picked for the list', async () => {
+    DBState.db = {
+        personas: [
+            { id: 'hunter', name: 'Hunter', icon: '', personaPrompt: '', note: 'Night shift' },
+            { id: 'knight', name: 'Knight', icon: '', personaPrompt: '', note: '' },
+        ],
+        selectedPersona: 0, username: 'Hunter', userIcon: '', personaPrompt: '', userNote: 'Night shift', hotkeys: [],
+    } as any
+    deriveEffectivePersonaMirrors(DBState.db)
+    instance = mount(PersonaSettings, { target: document.body })
+    await tick()
+    expect(personaRows()).toEqual(['Hunter Night shift', 'Knight'])
+    buttonNamed(languageEnglish.grid).click()
+    await tick()
+    expect(personaRows()).toEqual(['', ''])
+    await unmount(instance)
+    instance = mount(PersonaSettings, { target: document.body })
+    await tick()
+    expect(personaRows()).toEqual(['', ''])
+    buttonNamed(languageEnglish.list).click()
+    await tick()
+    expect(personaRows()).toEqual(['Hunter Night shift', 'Knight'])
 })
 
 it('removes the confirmed persona after the active selection changes and deletes its assets once saved', async () => {
@@ -105,6 +134,7 @@ it('updates the persona used by bound chats while editing its current name, note
     prompt.dispatchEvent(new Event('input', { bubbles: true }))
     await tick()
     expect(DBState.db.personas[0]).toMatchObject({ id: 'persona', name: 'Edited name', note: 'Edited note', personaPrompt: 'Edited prompt' })
+    expect(personaRows()).toEqual(['Edited name Edited note'])
     expect(document.activeElement).toBe(inputs[0])
     expect(document.querySelector('textarea')).toBe(prompt)
     coordinator.markPersistentDataDirty(0)
