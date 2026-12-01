@@ -83,10 +83,10 @@ the release URLs in its validation manifest are not rehearsal download links.
 Use the run ID and recorded source commit to distinguish builds of the same
 version. Rehearsal packages and manifests are retained for two days.
 
-Before publishing a new version, prepare its release commit and rehearse that
-exact commit again. Same-version rehearsals do not prove an upgrade from the
-latest published version to the next version; the Sync Windows installer checks
-start from the newest published Sync version lower than the source version.
+A rehearsal is optional before publishing a new version. Same-version
+rehearsals do not prove an upgrade from the latest published version to the
+next version; the Sync Windows installer checks start from the newest published
+Sync version lower than the source version.
 
 ## Before the first publication
 
@@ -107,8 +107,6 @@ test the release build.
 4. Check the rehearsal's `rehearsal-*` artifacts: every expected package and
    signature is present, versions and the source commit match, and nothing
    unexpected is included.
-
-Publish only after the rehearsal of that same commit succeeds.
 
 ## Publish
 
