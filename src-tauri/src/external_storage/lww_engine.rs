@@ -2215,11 +2215,7 @@ impl ExternalLwwEngine {
             .lww_stage_binding_units_stream_observed(
                 header,
                 inspection,
-                DecimalU64(
-                    self.admitted_upper()?
-                        .checked_add(300_000)
-                        .ok_or_else(segment::corrupt)?,
-                ),
+                DecimalU64(published.upper),
                 |emit| published.catalog.visit_changes(&mut |change| {
                     cancel.check()?;
                     emit(change).map_err(store_error)

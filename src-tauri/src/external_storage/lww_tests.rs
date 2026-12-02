@@ -1408,6 +1408,27 @@ fn bootstrap_gap_blocks_activation_and_writer_authorization() {
     })
 }
 #[test]
+fn a_binding_whose_admission_ages_after_the_published_state_was_read_still_stages() {
+    run(async {
+        let mut f = CycleFixture::new();
+        set(&mut f.a, &["root", "language"], serde_json::json!("remote"));
+        f.publish_a().await;
+        let (header, inspection) = binding_context(&f.b, &f.receiver, "aged-binding");
+        // The admission ages while the segment above the published bound is read.
+        let barrier = f.provider.arm_read_barrier(&f.provider.uploaded_ids()[0]).unwrap();
+        let cancel = Cancellation::default();
+        let (receiver, store, provider) = (&f.receiver, &mut f.b, &f.provider);
+        let staging = receiver.stage_binding(store, &header, &inspection, &cancel);
+        let ageing = async {
+            barrier.reached.notified().await;
+            receiver.age_clock_for_test(std::time::Duration::from_secs(16 * 60));
+            provider.clear_read_barrier(&barrier);
+        };
+        tokio::pin!(staging);
+        tokio::select! { staged = &mut staging => staged, () = ageing => staging.await }.unwrap();
+    })
+}
+#[test]
 fn coherent_new_device_uses_native_settlement_and_collided_target_never_authorizes() {
     run(async {
         let mut f = CycleFixture::new();
