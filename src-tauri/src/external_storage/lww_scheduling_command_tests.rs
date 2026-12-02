@@ -207,3 +207,70 @@ fn invalid_routine_admission_refreshes_once_and_preserves_clock_failure_details(
         });
     }
 }
+
+#[test]
+fn an_aged_admission_renews_in_place_while_other_clock_failures_stay_failures() {
+    for case in ["cached", "listing", "date-missing", "server-offset", "wall-clock-jump"] {
+        tauri::async_runtime::block_on(async move {
+            use crate::external_storage::{fake, lww_engine::{Admission, ClockRenewal}, lww_tests::CycleFixture, providers::webdav, wire_fixture::{Reply, WireServer}};
+            let now = runtime::now_ms();
+            let listing = |date: Option<u64>, entries: &[&str]| Reply::Http {
+                status: 207,
+                headers: std::iter::once(("Content-Type".into(), "application/xml".into()))
+                    .chain(date.map(|ms| ("Date".into(), httpdate::fmt_http_date(std::time::UNIX_EPOCH + std::time::Duration::from_millis(ms)))))
+                    .collect(),
+                body: format!("<?xml version=\"1.0\"?><D:multistatus xmlns:D=\"DAV:\">{}</D:multistatus>",
+                    entries.iter().map(|href| format!("<D:response><D:href>{href}</D:href><D:propstat><D:prop><D:resourcetype><D:collection/></D:resourcetype></D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>")).collect::<String>()).into_bytes(),
+            };
+            // Only an opening response with a Date leaves a sample that can renew without a listing.
+            let mut replies = vec![listing((case == "cached").then_some(now), &["/synthetic/sync/", "/synthetic/sync/descriptors/"])];
+            let renewal_date = match case { "listing" => Some(now), "server-offset" => Some(now + 20 * 60_000), _ => None };
+            if matches!(case, "listing" | "date-missing" | "server-offset") {
+                replies.push(listing(renewal_date, &["/synthetic/sync/segments/"]));
+            }
+            let server = WireServer::start(replies);
+            let dependencies = fake::loopback_dependencies(fake::MemoryVault::with("synthetic", b"password"), now);
+            let provider = webdav::create(dependencies.dependencies.clone()).unwrap();
+            let config = ConnectionConfig { provider: "webdav".into(), profile: None,
+                endpoint: server.url.as_str().into(), account_id: "synthetic".into(),
+                location: BTreeMap::from([("root".into(), "sync".into())]), oauth_profile: None };
+            let (repository, _) = provider.open_repository(&config, &SecretRef("synthetic".into()), OpenMode::Existing, &Cancellation::default()).await.unwrap();
+            let fixture = CycleFixture::new();
+            let mut engine = fixture.receiver;
+            engine.provider = provider;
+            engine.repository = repository;
+            engine.clock_renewal = ClockRenewal::from_requests(dependencies.dependencies.requests.clone());
+            let mut admission = Admission::synthetic(now);
+            if case == "wall-clock-jump" {
+                admission.set_reading_for_test(now + 5001, 0);
+            } else {
+                admission.age_for_test(std::time::Duration::from_secs(16 * 60));
+            }
+            engine.admission = Some(admission);
+            let cancel = Cancellation::default();
+            let result = engine.renewable_upper(&cancel).await;
+            let requests = || server.requests.lock().unwrap().len();
+            match case {
+                "cached" | "listing" => {
+                    result.unwrap();
+                    assert_eq!(requests(), if case == "cached" { 1 } else { 2 });
+                    engine.renewable_upper(&cancel).await.unwrap();
+                    assert_eq!(requests(), if case == "cached" { 1 } else { 2 }, "a renewed admission needs no other listing");
+                    engine.age_clock_for_test(std::time::Duration::from_secs(16 * 60));
+                    assert!(engine.admitted_upper().is_err());
+                    engine.admit(&crate::external_storage::http::HttpClockSample::current_for_test()).unwrap();
+                    assert!(engine.admitted_upper().is_ok(), "the next command's admission replaces a renewed one");
+                }
+                reason => {
+                    let error = result.unwrap_err();
+                    assert_eq!(error.kind, ErrorKind::ClockSkew);
+                    let stage = if reason == "wall-clock-jump" { "admission" } else { "sample" };
+                    let detail = error.cause.0.unwrap();
+                    assert!(detail.contains(&format!("stage={stage} reason={reason}")), "{detail}");
+                    assert_eq!(requests(), if reason == "wall-clock-jump" { 1 } else { 2 }, "only an aged admission is renewed");
+                    assert!(engine.admitted_upper().is_err());
+                }
+            }
+        });
+    }
+}

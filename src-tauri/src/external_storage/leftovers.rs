@@ -235,6 +235,10 @@ fn reclaim_terminal_spool(
 
 fn remove_unowned(root: &Path) -> Result<()> {
     remove_managed(root, &root.join("external-storage").join("scratch")).map_err(local_error)?;
+    // Earlier releases staged maintenance rounds here and never removed them.
+    if let Err(error) = remove_managed(root, &root.join("external-storage").join("maintenance")) {
+        crate::nlog!("warn", "External storage leftover was not removed: {error}");
+    }
     let directories = connection_directories(root).map_err(local_error)?;
     let live: BTreeSet<String> = ConnectionStore::open(root)?
         .ids()?
@@ -332,8 +336,14 @@ mod tests {
         write(&captures.join("capture.sqlite"));
         let other = root.join("external-storage").join("A".repeat(64));
         write(&other.join("kept"));
+        let maintenance = root.join("external-storage").join("maintenance");
+        write(&maintenance.join("00000000-0000-4000-8000-000000000001").join("inputs").join("published.sqlite"));
+        let interrupted = super::super::lww_compaction::maintenance_directory(root).unwrap().keep();
+        write(&interrupted.join("inputs").join("published.sqlite"));
         remove_at_startup(root);
         assert!(!removed.exists());
+        assert!(!maintenance.exists());
+        assert!(!interrupted.exists());
         assert!(captures.join("capture.sqlite").is_file());
         assert!(other.join("kept").is_file());
     }

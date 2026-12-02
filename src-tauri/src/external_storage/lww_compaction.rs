@@ -75,6 +75,12 @@ impl CompactionTurn {
     }
 }
 
+/// The directory one maintenance round stages its compaction in. It is removed
+/// when the round drops it, and startup removes what a crash left behind.
+pub(crate) fn maintenance_directory(root:&Path)->Result<tempfile::TempDir> {
+    super::leftovers::managed_scratch(root,"lww-maintenance-")
+}
+
 fn maintenance_due<C:lww_checkpoint::Covering>(checkpoints:&[C],segments:&[ObjectReceipt])->Result<bool> {
     let retained=lww_checkpoint::retained(checkpoints)?;
     if retained.len()>1 {return Ok(true);}
@@ -369,7 +375,7 @@ impl ExternalLwwEngine {
             let id=journal.job_id();
             let mut job=CompactionPins(match DurableCasJob::open(&self.connection_root,id) {
                 Ok(job)=>job,Err(failure) if failure.kind()==std::io::ErrorKind::NotFound=>DurableCasJob::begin(&self.connection_root,id,
-                    CasJobKind::OfficialPublicationOrExportPreparation,crate::asset_repository::job_pins::CasJobOwner::external_compaction(id),self.admitted_upper()? as i64).map_err(error)?,
+                    CasJobKind::OfficialPublicationOrExportPreparation,crate::asset_repository::job_pins::CasJobOwner::external_compaction(id),self.renewable_upper(cancel).await? as i64).map_err(error)?,
                 Err(failure)=>return Err(error(failure)),
             });
             #[cfg(test)] tests::run_pin_hook(id,false);
@@ -544,7 +550,7 @@ impl ExternalLwwEngine {
             Ok(())
         }).map_err(super::lww_engine::store_error)?;
         if conflict {return Err(segment::corrupt());}
-        let upper=self.admitted_upper()?.checked_add(300_000).ok_or_else(segment::corrupt)?;
+        let upper=self.renewable_upper(cancel).await?.checked_add(300_000).ok_or_else(segment::corrupt)?;
         for (index,((writer,seq),(hash,receipt))) in groups.into_iter().enumerate() {
             if seq<=checkpoint_coverage.get(&writer).map_or(0,|prefix|prefix.0) {continue;}
             let bytes=read_bytes(self.provider.as_ref(),&self.repository,&receipt.locator,cancel).await?;
@@ -604,7 +610,8 @@ impl ExternalLwwEngine {
         let limits=super::packaging::PackageLimits::from_capabilities(capabilities)?;
         let (asset_catalogs,mut pins)=self.compact_asset_catalogs(std::mem::take(&mut state.asset_catalogs),&live,conservative,directory,limits,&mut journal,cancel,protection).await?;
         let standalone_bodies=state.standalone.into_iter().filter(|(hash,_)|conservative || live.contains(hash)).collect();
-        let metadata=super::packaging::SnapshotMetadata { snapshot_id:job_id.into(),repository_id:segment::format_repository_id(&self.repository.repository_id).into_owned(),library_id:self.library.clone(),author_device_id:writer.into(),created_at_ms:self.admitted_upper()?,logical_revision:0,parent_snapshot_id:None,content_fingerprint:fingerprint,
+        let created_at_ms=self.renewable_upper(cancel).await?;
+        let metadata=super::packaging::SnapshotMetadata { snapshot_id:job_id.into(),repository_id:segment::format_repository_id(&self.repository.repository_id).into_owned(),library_id:self.library.clone(),author_device_id:writer.into(),created_at_ms,logical_revision:0,parent_snapshot_id:None,content_fingerprint:fingerprint,
             purpose:super::packaging::SnapshotPurpose::LwwCheckpoint { covered_prefixes:state.catalog.coverage.clone(),state_identity:state.catalog.identity()?,asset_catalogs,standalone_bodies } };
         let captured=CapturedSnapshot{id:job_id.into(),identity:identity.clone(),catalog:capture,projected_records:count,shared:true};
         let completed=super::packaging::package_and_upload_protected(captured,Vec::new(),directory,&directory.join("cache"),metadata,&self.root_key,limits,None,&mut journal,self.provider.as_ref(),&self.repository,&self.provider.preparation_progress(),cancel,protection).await?;
@@ -660,6 +667,50 @@ mod tests {
                 assert!(result.is_err(),"failure {failure} must interrupt actual compaction");
                 assert!(!PIN_HOOKS.lock().unwrap().keys().any(|(job,_)|job==&id));
                 assert!(crate::asset_repository::job_pins::durable_cas_job_ids(f.directory_a.path()).unwrap().is_empty(),"failure {failure} left an ended journal");
+            }
+        });
+    }
+
+    #[test]
+    fn a_compaction_that_outlives_its_clock_admission_renews_it_and_completes() {
+        use super::super::{http::{HttpClockSample,RequestState},lww_engine::{ClockRenewal,ExternalLwwEngine}};
+        tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
+            // Each case lets the admission age just before a different read of it.
+            for (aged,repack) in [("published inputs",false),("pin job",true),("snapshot time",false)] {
+                let mut f=CycleFixture::new();
+                if repack {
+                    for n in 0..4 {small_asset(&mut f.a,&format!("asset-{n}"),format!("synthetic renewal body {n}").as_bytes());}
+                    f.publish_a().await;
+                    for n in 1..4 {f.a.delete_asset_alias("asset",&format!("asset-{n}"),f.a.revision().unwrap()).unwrap();}
+                } else {
+                    use crate::persistent_store::{WorkingSetCommit,lww::UnitMutation};
+                    f.a.commit(&WorkingSetCommit{expected_revision:f.a.revision().unwrap(),unit_mutations:Some(vec![UnitMutation::Set{
+                        key:risunest_sync_wire::unit::UnitKey::new(&["root","language"]).unwrap(),value:serde_json::json!("ko")}]),..Default::default()}).unwrap();
+                }
+                f.publish_a().await;
+                let requests=std::sync::Arc::new(RequestState::default());
+                f.sender.clock_renewal=ClockRenewal::from_requests(requests.clone());
+                let age=|engine:&ExternalLwwEngine| {
+                    engine.age_clock_for_test(std::time::Duration::from_secs(16*60));
+                    requests.record_sample_for_test(&engine.repository.account,HttpClockSample::current_for_test());
+                };
+                let id=uuid::Uuid::new_v4().to_string();
+                let barrier=CompactionBarrier::new();
+                if aged=="published inputs" {age(&f.sender);} else {install_compaction_barrier(&id,barrier.clone());}
+                let writer=f.a.lww_clock_state().unwrap().writer_id;
+                let work=tempfile::tempdir().unwrap();let cancel=Cancellation::default();let capabilities=fake::capabilities(true);
+                let (sender,store)=(&f.sender,&mut f.a);
+                let compaction=sender.compact_published(store,work.path(),&id,&writer,&capabilities,&cancel,None);
+                let ageing=async {
+                    if aged!="published inputs" {barrier.reached.notified().await;age(sender);barrier.resume.notify_one();}
+                };
+                tokio::pin!(compaction);
+                // A compaction that fails before the barrier must not leave the test waiting on it.
+                let completed=tokio::select! {completed=&mut compaction=>completed,()=ageing=>compaction.await};
+                let completed=completed.unwrap_or_else(|failure|panic!("{aged}: {failure:?}"));
+                assert!(f.sender.admitted_upper().is_ok(),"{aged}: the renewed admission stays installed");
+                let (_,checkpoint)=f.sender.checkpoint(&completed.reference.receipt,&cancel).await.unwrap();
+                assert_eq!(checkpoint.covered_prefixes.get(&writer).unwrap().0,if repack {2} else {1},"{aged}");
             }
         });
     }
@@ -754,8 +805,8 @@ mod tests {
             let root=base.path().join("r".repeat(66-base_length-1));
             assert_eq!(root.as_os_str().len(),66);
             let first="00000000-0000-4000-8000-000000000084";
-            let directory=root.join("external-storage").join("maintenance").join(first);
-            let completed=f.sender.compact_published(&mut f.a,&directory,first,&writer,&fake::capabilities(true),&cancel,None).await.unwrap();
+            let directory=maintenance_directory(&root).unwrap();
+            let completed=f.sender.compact_published(&mut f.a,directory.path(),first,&writer,&fake::capabilities(true),&cancel,None).await.unwrap();
             let (_,checkpoint)=f.sender.checkpoint(&completed.reference.receipt,&cancel).await.unwrap();
             assert_eq!(checkpoint.covered_prefixes.get(&writer).unwrap().0,seq);
             f.a.commit(&WorkingSetCommit{expected_revision:f.a.revision().unwrap(),unit_mutations:Some(vec![
@@ -763,8 +814,8 @@ mod tests {
             ]),..Default::default()}).unwrap();
             f.publish_a().await;
             let second="00000000-0000-4000-8000-000000000083";
-            let again=root.join("external-storage").join("maintenance").join(second);
-            let completed=f.sender.compact_published(&mut f.a,&again,second,&writer,&fake::capabilities(true),&cancel,None).await.unwrap();
+            let again=maintenance_directory(&root).unwrap();
+            let completed=f.sender.compact_published(&mut f.a,again.path(),second,&writer,&fake::capabilities(true),&cancel,None).await.unwrap();
             let (_,checkpoint)=f.sender.checkpoint(&completed.reference.receipt,&cancel).await.unwrap();
             assert_eq!(checkpoint.covered_prefixes.get(&writer).unwrap().0,seq+1);
             let deepest=deepest_path(&root);

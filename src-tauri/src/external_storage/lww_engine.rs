@@ -474,6 +474,14 @@ impl Admission {
         let now = super::runtime::now_ms();
         self.upper_at(now, elapsed)
     }
+    /// Whether the sample has outlived its lifetime, whatever the wall clock did.
+    fn aged(self) -> Result<bool> {
+        #[cfg(test)]
+        if let Some((_, elapsed)) = self.reading {
+            return Ok(elapsed > super::clock::SAMPLE_LIFETIME_MS);
+        }
+        Ok(self.at.elapsed().as_millis() > u128::from(super::clock::SAMPLE_LIFETIME_MS))
+    }
     fn upper_at(self, now: u64, elapsed: u64) -> Result<u64> {
         if elapsed > super::clock::SAMPLE_LIFETIME_MS {
             return Err(super::clock::failure("admission", "sample-expired",
@@ -659,12 +667,28 @@ pub(crate) mod cycle_keys {
         }
     }
 }
+/// Where a long operation takes a newer server sample once its admission has
+/// aged. Without a source an aged admission fails.
+#[derive(Default)]
+pub(crate) struct ClockRenewal {
+    source: Option<Arc<super::http::RequestState>>,
+    renewed: std::sync::Mutex<Option<Admission>>,
+}
+impl ClockRenewal {
+    pub(crate) fn from_requests(requests: Arc<super::http::RequestState>) -> Self {
+        Self { source: Some(requests), renewed: Default::default() }
+    }
+    fn clear(&mut self) {
+        *self.renewed.get_mut().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+    }
+}
 pub(crate) struct ExternalLwwEngine {
     pub provider: Arc<dyn Provider>,
     pub repository: RepositoryHandle,
     pub library: String,
     pub root_key: zeroize::Zeroizing<[u8; 32]>,
     pub admission: Option<Admission>,
+    pub clock_renewal: ClockRenewal,
     #[cfg(test)]
     pub test_lease_clock: Option<Arc<dyn super::leases::LeaseClock>>,
     pub connection_id: String,
@@ -678,15 +702,54 @@ impl ExternalLwwEngine {
     }
     pub(crate) fn admit(&mut self, sample: &HttpClockSample) -> Result<()> {
         self.admission = Some(Admission::from_sample(sample)?);
+        self.clock_renewal.clear();
         Ok(())
     }
     pub(crate) fn invalidate_clock(&mut self) {
         self.admission = None;
+        self.clock_renewal.clear();
+    }
+    fn current_admission(&self) -> Result<Option<Admission>> {
+        Ok(self.clock_renewal.renewed.lock().map_err(transient)?.or(self.admission))
     }
     pub(crate) fn admitted_upper(&self) -> Result<u64> {
-        self.admission
+        self.current_admission()?
             .ok_or_else(|| super::clock::failure("admission", "sample-missing", ""))?
             .upper()
+    }
+    /// `admitted_upper` for work that can run longer than one admission. An
+    /// admission that only aged is renewed from a newer server sample, or from
+    /// one segment listing when traffic recorded none, so the work goes on
+    /// instead of starting over. Any other clock failure is returned as is.
+    pub(crate) async fn renewable_upper(&self, cancel: &Cancellation) -> Result<u64> {
+        let (Some(requests), Some(current)) = (self.clock_renewal.source.as_ref(), self.current_admission()?) else {
+            return self.admitted_upper();
+        };
+        if !current.aged()? {
+            return self.admitted_upper();
+        }
+        let account = &self.repository.account;
+        let cached = requests.clock_sample_after(account, current.at)?
+            .and_then(|sample| Admission::from_sample(&sample).ok())
+            .filter(|admission| admission.upper().is_ok());
+        let renewed = match cached {
+            Some(admission) => admission,
+            None => {
+                let started = Instant::now();
+                self.provider.list_objects(&self.repository, Collection::Segments, None, 1, cancel).await?;
+                Admission::from_sample(&requests.require_clock_sample_after(account, started)?)?
+            }
+        };
+        let upper = renewed.upper()?;
+        *self.clock_renewal.renewed.lock().map_err(transient)? = Some(renewed);
+        Ok(upper)
+    }
+    #[cfg(test)]
+    pub(crate) fn age_clock_for_test(&self, elapsed: Duration) {
+        let mut renewed = self.clock_renewal.renewed.lock().unwrap();
+        let mut current = renewed.or(self.admission).unwrap();
+        current.age_for_test(elapsed);
+        *renewed = Some(current);
     }
     pub(super) fn intent(&self, id: &str, role: ObjectRole, bytes: &[u8]) -> ObjectIntent {
         ObjectIntent {

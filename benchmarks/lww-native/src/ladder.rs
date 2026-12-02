@@ -1115,7 +1115,7 @@ fn serverless_group(recorder:&Recorder,library:&Path,work:&Path,settings:&Settin
                 .await.at("open repository")?
         };
         let engine=crate::external_storage::lww_engine::ExternalLwwEngine {provider:sender.provider.clone(),repository,
-            library:sender.library.clone(),root_key:zeroize::Zeroizing::new(*sender.root_key),admission:sender.admission,
+            library:sender.library.clone(),root_key:zeroize::Zeroizing::new(*sender.root_key),admission:sender.admission,clock_renewal:Default::default(),
             test_lease_clock:sender.test_lease_clock.clone(),
             connection_id:sender.connection_id.clone(),connection_root:root.clone(),capabilities,descriptor:sender.descriptor.clone()};
         crate::external_storage::connection_store::ConnectionStore::open(&root).at("connection store")?.insert(&connected.stored)

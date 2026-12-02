@@ -586,7 +586,7 @@ fn engine(device: &Device, handle: RepositoryHandle, capabilities: super::capabi
         repository: handle,
         library: created.descriptor.repository_id.clone(),
         root_key: zeroize::Zeroizing::new(created.root_key),
-        admission: Some(Admission::synthetic(super::runtime::now_ms())),
+        admission: Some(Admission::synthetic(super::runtime::now_ms())), clock_renewal: Default::default(),
         test_lease_clock: Some(Arc::new(super::fake::FakeLeaseClock::new(super::runtime::now_ms()))),
         connection_id: id.into(),
         connection_root: device.directory.path().join(id),

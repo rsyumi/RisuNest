@@ -378,6 +378,19 @@ impl HttpClockSample {
 }
 
 #[cfg(test)]
+impl HttpClockSample {
+    /// A usable sample a response gave just now, with the server and local clocks agreeing.
+    pub(crate) fn current_for_test() -> Self {
+        let now = super::runtime::now_ms();
+        Self {
+            date_ms: Some(now), date_present: true, local_before_ms: now, local_after_ms: now,
+            round_trip_ms: 0, cache_bypass: true, age_seconds: None, cache_hit: false,
+            http_status: 200, observed_at: Instant::now(),
+        }
+    }
+}
+
+#[cfg(test)]
 fn clock_sample_within_five_minutes(date_ms: u64, local_before_ms: u64, local_after_ms: u64, rtt_ms: u64) -> bool {
     super::clock::validate_sample(date_ms, local_before_ms, local_after_ms, rtt_ms).is_ok()
 }
@@ -407,6 +420,11 @@ impl RequestState {
         }
         sample.validate()?;
         Ok(sample.clone())
+    }
+    /// Records `sample` for `account` as a response would.
+    #[cfg(test)]
+    pub(crate) fn record_sample_for_test(&self, account: &AccountKey, sample: HttpClockSample) {
+        self.samples.lock().unwrap().insert(account.clone(), sample);
     }
     pub fn resolve_pending(&self, pending: &AccountKey, account: &AccountKey) -> Result<()> {
         self.backoff.resolve_pending(pending, account)?;
