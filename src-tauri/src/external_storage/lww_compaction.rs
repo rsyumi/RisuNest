@@ -36,6 +36,8 @@ pub(crate) struct PublishedState {
     pub segments: Vec<(ObjectReceipt,segment::Segment)>,
     /// Every listed segment name as writer, sequence and hash.
     pub listed: Vec<(String,u64,String)>,
+    /// The time bound the uncovered segments were checked against.
+    pub upper: u64,
 }
 
 pub(crate) const COMPACTION_TAKEOVER: std::time::Duration=std::time::Duration::from_secs(60);
@@ -579,7 +581,7 @@ impl ExternalLwwEngine {
             segments.push((receipt,payload));
         }
         body_spool.seal().map_err(error)?;
-        Ok(PublishedState {catalog,body_spool,standalone,standalone_roots,asset_catalogs,snapshots,segments,listed})
+        Ok(PublishedState {catalog,body_spool,standalone,standalone_roots,asset_catalogs,snapshots,segments,listed,upper})
     }
     /// Publishes a checkpoint of the published state. `store` supplies only
     /// the versions the uncovered segments are checked against.
@@ -755,7 +757,7 @@ mod tests {
         }
         body_spool.seal().unwrap();
         let state=PublishedState{catalog,body_spool,standalone:Default::default(),standalone_roots:Default::default(),
-            asset_catalogs:vec![],snapshots:vec![],segments:vec![],listed:vec![]};
+            asset_catalogs:vec![],snapshots:vec![],segments:vec![],listed:vec![],upper:u64::MAX};
         let mut capture=super::super::capture::CaptureCatalog::create(&directory.path().join("external-storage/captures/current-payload"),&directory.path().join("external-storage"),None).unwrap();
         let identity=CaptureIdentity{store_id:"synthetic".into(),library_epoch:"synthetic".into(),generation:"synthetic".into(),selection_epoch:"synthetic".into(),revision:0};
         capture.begin(&identity,None).unwrap();capture.record("current",b"synthetic record").unwrap();

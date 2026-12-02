@@ -228,6 +228,10 @@ fn an_aged_admission_renews_in_place_while_other_clock_failures_stay_failures() 
             if matches!(case, "listing" | "date-missing" | "server-offset") {
                 replies.push(listing(renewal_date, &["/synthetic/sync/segments/"]));
             }
+            if matches!(case, "date-missing" | "server-offset" | "wall-clock-jump") {
+                // The one refresh a command may take after a clock failure.
+                replies.push(listing(Some(now), &["/synthetic/sync/segments/"]));
+            }
             let server = WireServer::start(replies);
             let dependencies = fake::loopback_dependencies(fake::MemoryVault::with("synthetic", b"password"), now);
             let provider = webdav::create(dependencies.dependencies.clone()).unwrap();
@@ -265,10 +269,26 @@ fn an_aged_admission_renews_in_place_while_other_clock_failures_stay_failures() 
                     let error = result.unwrap_err();
                     assert_eq!(error.kind, ErrorKind::ClockSkew);
                     let stage = if reason == "wall-clock-jump" { "admission" } else { "sample" };
-                    let detail = error.cause.0.unwrap();
+                    let detail = error.cause.0.clone().unwrap();
                     assert!(detail.contains(&format!("stage={stage} reason={reason}")), "{detail}");
                     assert_eq!(requests(), if reason == "wall-clock-jump" { 1 } else { 2 }, "only an aged admission is renewed");
                     assert!(engine.admitted_upper().is_err());
+                    // The command's retry sees what the renewal already sent.
+                    let mut session = Session::new();
+                    session.engine = Some(engine);
+                    session.dependencies = Some(dependencies.dependencies);
+                    let retried = retry_clock_failure(&mut session, error).await;
+                    assert_eq!(requests(), 2, "{reason}: one listing in all");
+                    if reason == "wall-clock-jump" {
+                        retried.unwrap();
+                    } else {
+                        assert!(retried.unwrap_err().cause.0.unwrap().contains("refresh_attempted=true"));
+                        // The next command keeps its own refresh.
+                        session.use_cancellation(&Cancellation::default());
+                        let missing = session.engine.as_ref().unwrap().admitted_upper().unwrap_err();
+                        retry_clock_failure(&mut session, missing).await.unwrap();
+                        assert_eq!(requests(), 3);
+                    }
                 }
             }
         });

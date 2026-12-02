@@ -249,10 +249,11 @@ async fn retry_clock_failure(session: &mut Session, error: ProviderError) -> Res
     if error.kind != ErrorKind::ClockSkew {
         return Err(error);
     }
-    if session.clock_refresh_attempted {
+    let engine = session.engine.as_ref().ok_or_else(lww_segment::corrupt)?;
+    if session.clock_refresh_attempted || engine.clock_renewal.failed() {
         return Err(super::clock::after_refresh(error));
     }
-    if session.engine.as_ref().ok_or_else(lww_segment::corrupt)?.admitted_upper().is_ok() {
+    if engine.admitted_upper().is_ok() {
         return Err(error);
     }
     refresh_clock(session).await
@@ -746,8 +747,8 @@ async fn maintain_round(app:&AppHandle,request:&Request,context:&Context,session
             super::leases::Admission::Yield{..}=>return Ok(None),
             super::leases::Admission::UnsupportedProtection=>return Err(ProviderError::new(ErrorKind::Unsupported)),
         };
-        let directory=super::lww_compaction::maintenance_directory(&root)?;
         let result=owner.run(&protection,cancel,async {
+            let directory=super::lww_compaction::maintenance_directory(&root)?;
             if let Some(reason)=owner.recheck(&protection,cancel).await? {return Err(super::leases::yield_error(reason));}
             check(app,request,true)?;
             let completed=engine.compact_published(&mut store,directory.path(),&job,&writer,&engine.capabilities,cancel,Some((&owner,&protection))).await?;
