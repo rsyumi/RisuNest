@@ -3414,6 +3414,10 @@ export const languageEnglish = {
 
             iosNotificationsHelp: 'Enable completion alerts in Display settings. Only a completion message is shown, without conversation text.',
             iosBackgroundHelp: 'RisuNest requests background time for response generation, backup, restore, sync, import and export. iOS may stop work after switching apps or locking the screen. Interrupted generation preserves its partial response when the app can run.',
+            iosPreventFocusZoom: 'Prevent input focus zoom',
+            iosPreventFocusZoomHelp: 'Keep the current zoom level when focusing a text field. Fully quit and reopen the app to apply either zoom setting.',
+            iosAllowPinchZoom: 'Allow pinch to zoom',
+            iosAllowPinchZoomHelp: 'Experimental. 0.5×–5.0× zoom may reflow the layout.',
             title: 'Platform',
             notifications: 'Notifications',
             notificationsHelp: 'Shows generation progress as notifications.',
