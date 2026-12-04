@@ -32,6 +32,12 @@ fn main() {
         println!("cargo:rustc-link-lib=framework=Foundation");
         println!("cargo:rustc-link-lib=framework=WebKit");
     }
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("ios") {
+        println!("cargo:rerun-if-changed=src/ios_viewport.m");
+        cc::Build::new().file("src/ios_viewport.m").flag("-fobjc-arc")
+            .compile("risunest_ios_viewport");
+        println!("cargo:rustc-link-lib=framework=UIKit");
+    }
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
         println!("cargo:rerun-if-changed=src/macos_termination.m");
         cc::Build::new().file("src/macos_termination.m").compile("risunest_termination");
