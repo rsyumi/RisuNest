@@ -129,6 +129,57 @@ fn partial_discovery_does_not_fallback_to_checkpoint_or_prune_but_complete_gap_d
 }
 
 #[test]
+fn a_checkpoint_receive_that_renews_its_admission_stages_pages_with_the_renewed_bound() {
+    use crate::external_storage::http::{HttpClockSample, RequestState};
+    run(async {
+        let mut f = CycleFixture::new();
+        publish(&mut f, 2).await;
+        let cancel = Cancellation::default();
+        let writer = f.a.lww_clock_state().unwrap().writer_id;
+        let directory = tempfile::tempdir().unwrap();
+        let completed = f.sender.compact_published(&mut f.a, directory.path(), "00000000-0000-4000-8000-0000000000e2",
+            &writer, &f.sender.capabilities, &cancel, None).await.unwrap();
+        let covered = f.sender.listing(&cancel).await.unwrap();
+        set(&mut f.a, "renewed");
+        f.publish_a().await;
+        for receipt in &covered { f.provider.forget(&receipt.locator.object); }
+        // Stamp the segment above the checkpoint past the bound the receive starts with.
+        let [above] = <[_; 1]>::try_from(f.sender.listing(&cancel).await.unwrap()).unwrap();
+        let id = above.locator.object.rsplit('/').next().unwrap().to_owned();
+        let bytes = f.provider.contents(&above.locator.object).unwrap();
+        f.provider.forget(&above.locator.object);
+        let (segment_writer, seq, _) = parse_segment_object_id(&id).unwrap();
+        let mut payload = segment::open(&bytes, &f.sender.library, segment_writer, seq, &[7; 32]).unwrap();
+        let stamp = f.receiver.admitted_upper().unwrap() + 300_500;
+        for change in &mut payload.changes { change.stamp.physical_ms = DecimalU64(stamp); }
+        let (sealed, _) = segment::seal(&payload, &[7; 32]).unwrap();
+        f.provider.seed(&segment_object_id(segment_writer, seq, &segment::digest(&sealed)).unwrap(), ObjectRole::Segment, sealed);
+        // The admission ages while the checkpoint data downloads.
+        let (_, checkpoint) = f.sender.checkpoint(&completed.reference.receipt, &cancel).await.unwrap();
+        let data = crate::external_storage::packaging::RemoteObject::from_stored(&checkpoint.library.record_catalog, &f.receiver.repository).unwrap();
+        let barrier = f.provider.arm_read_barrier(&data.receipt.locator.object).unwrap();
+        let requests = Arc::new(RequestState::default());
+        f.receiver.clock_renewal = ClockRenewal::from_requests(requests.clone());
+        let cache = Default::default();
+        let pages = {
+            let (receiver, store, provider) = (&f.receiver, &mut f.b, &f.provider);
+            let receive = receiver.receive_requests_limited(store, 0.into(), &cache, 10, &cancel);
+            let ageing = async {
+                barrier.reached.notified().await;
+                receiver.age_clock_for_test(std::time::Duration::from_secs(16 * 60));
+                requests.record_sample_for_test(&receiver.repository.account, HttpClockSample::current_for_test());
+                provider.clear_read_barrier(&barrier);
+            };
+            tokio::pin!(receive);
+            tokio::select! { received = &mut receive => received, () = ageing => receive.await }.unwrap().pages
+        };
+        assert!(!pages.is_empty() && pages.iter().all(|id| id.starts_with("external-snapshot-")));
+        apply(&mut f.b, &pages);
+        assert_eq!(f.b.read_root(None).unwrap().value["language"], "renewed");
+    });
+}
+
+#[test]
 fn only_held_segments_still_fail_clock_admission_without_progress() {
     run(async {
         let mut f = CycleFixture::new();

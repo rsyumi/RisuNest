@@ -124,6 +124,29 @@ pub(crate) fn remove_at_startup(root: &Path) {
     }
 }
 
+/// Removes the maintenance directories earlier releases staged rounds in and
+/// never removed. They can hold many rounds, so this runs beside startup.
+pub(crate) fn remove_legacy_maintenance_later(root: PathBuf) -> Option<std::thread::JoinHandle<()>> {
+    let directory = root.join("external-storage").join("maintenance");
+    if fs::symlink_metadata(&directory).is_err() {
+        return None;
+    }
+    let spawned = std::thread::Builder::new()
+        .name("external-storage-leftovers".into())
+        .spawn(move || {
+            if let Err(error) = remove_managed(&root, &directory) {
+                crate::nlog!("warn", "External storage leftover was not removed: {error}");
+            }
+        });
+    match spawned {
+        Ok(handle) => Some(handle),
+        Err(error) => {
+            crate::nlog!("warn", "External storage leftover was not removed: {error}");
+            None
+        }
+    }
+}
+
 /// How long a collection step waits for native file admission another
 /// operation holds.
 const COLLECTION_BUSY_RETRY: Duration = Duration::from_secs(30);
@@ -332,8 +355,15 @@ mod tests {
         write(&captures.join("capture.sqlite"));
         let other = root.join("external-storage").join("A".repeat(64));
         write(&other.join("kept"));
+        let maintenance = root.join("external-storage").join("maintenance");
+        write(&maintenance.join("00000000-0000-4000-8000-000000000001").join("inputs").join("published.sqlite"));
+        let interrupted = super::super::lww_compaction::maintenance_directory(root).unwrap().keep();
+        write(&interrupted.join("inputs").join("published.sqlite"));
         remove_at_startup(root);
+        remove_legacy_maintenance_later(root.to_path_buf()).unwrap().join().unwrap();
         assert!(!removed.exists());
+        assert!(!maintenance.exists());
+        assert!(!interrupted.exists());
         assert!(captures.join("capture.sqlite").is_file());
         assert!(other.join("kept").is_file());
     }

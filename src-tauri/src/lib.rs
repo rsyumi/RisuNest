@@ -635,6 +635,7 @@ fn builder_with_main_window(
                     .open_lease_ledger(&app.state::<app_paths::AppPaths>().cache)
                     .map_err(|error| format!("external lease ownership unavailable: {error}"))?;
                 external_storage::leftovers::remove_at_startup(&app_data_dir);
+                external_storage::leftovers::remove_legacy_maintenance_later(app_data_dir.clone());
                 let agent_build = app
                     .config()
                     .plugins

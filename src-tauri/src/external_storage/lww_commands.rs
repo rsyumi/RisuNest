@@ -190,6 +190,7 @@ async fn connect_with(
     }
     super::connection::validate_sync_location(&connected.stored.config)?;
     session.cancel.check()?;
+    let requests = connected.dependencies.requests.clone();
     session.dependencies = Some(connected.dependencies);
     session.engine = Some(ExternalLwwEngine {
         provider: session.progress.wrap(connected.provider),
@@ -197,6 +198,7 @@ async fn connect_with(
         library: connected.stored.descriptor.repository_id.clone(),
         root_key: connected.root_key,
         admission: None,
+        clock_renewal: super::lww_engine::ClockRenewal::from_requests(requests),
         #[cfg(test)]
         test_lease_clock: None,
         connection_id: stored.id.clone(),
@@ -247,10 +249,11 @@ async fn retry_clock_failure(session: &mut Session, error: ProviderError) -> Res
     if error.kind != ErrorKind::ClockSkew {
         return Err(error);
     }
-    if session.clock_refresh_attempted {
+    let engine = session.engine.as_ref().ok_or_else(lww_segment::corrupt)?;
+    if session.clock_refresh_attempted || engine.clock_renewal.failed() {
         return Err(super::clock::after_refresh(error));
     }
-    if session.engine.as_ref().ok_or_else(lww_segment::corrupt)?.admitted_upper().is_ok() {
+    if engine.admitted_upper().is_ok() {
         return Err(error);
     }
     refresh_clock(session).await
@@ -744,11 +747,11 @@ async fn maintain_round(app:&AppHandle,request:&Request,context:&Context,session
             super::leases::Admission::Yield{..}=>return Ok(None),
             super::leases::Admission::UnsupportedProtection=>return Err(ProviderError::new(ErrorKind::Unsupported)),
         };
-        let directory=root.join("external-storage").join("maintenance").join(&job);
         let result=owner.run(&protection,cancel,async {
+            let directory=super::lww_compaction::maintenance_directory(&root)?;
             if let Some(reason)=owner.recheck(&protection,cancel).await? {return Err(super::leases::yield_error(reason));}
             check(app,request,true)?;
-            let completed=engine.compact_published(&mut store,&directory,&job,&writer,&engine.capabilities,cancel,Some((&owner,&protection))).await?;
+            let completed=engine.compact_published(&mut store,directory.path(),&job,&writer,&engine.capabilities,cancel,Some((&owner,&protection))).await?;
             check(app,request,true)?;
             Ok(completed)
         }).await?;
@@ -1032,13 +1035,21 @@ mod tests {
             let opens = std::cell::Cell::new(0);
             let mut session = Session::new();
             connect_with(root.path(), &stored, &mut session, open_fixture(&stored, &opens)).await.unwrap();
+            // An aged admission renews from a sample the connection's own traffic recorded.
+            let mut aged = super::super::lww_engine::Admission::synthetic(runtime::now_ms());
+            aged.age_for_test(std::time::Duration::from_secs(16 * 60));
+            session.engine.as_mut().unwrap().admission = Some(aged);
+            let account = session.engine.as_ref().unwrap().repository.account.clone();
+            session.dependencies.as_ref().unwrap().requests
+                .record_sample_for_test(&account, super::super::http::HttpClockSample::current_for_test());
+            session.engine.as_ref().unwrap().renewable_upper(&session.cancel.clone()).await.unwrap();
             session.engine.as_mut().unwrap().admission = Some(super::super::lww_engine::Admission::synthetic(runtime::now_ms()));
             let cancel = session.cancel.clone();
             session.use_cancellation(&cancel);
             assert!(session.engine.as_ref().unwrap().admitted_upper().is_ok());
             cancel.cancel();
             session.use_cancellation(&Cancellation::default());
-            assert!(session.engine.as_ref().unwrap().admitted_upper().is_err());
+            assert!(session.engine.as_ref().unwrap().admitted_upper().is_err(), "a new cancellation drops a renewed admission too");
             connect_with(root.path(), &stored, &mut session, open_fixture(&stored, &opens)).await.unwrap();
             let now = runtime::now_ms();
             let mut skewed = super::super::lww_engine::Admission::synthetic(now);

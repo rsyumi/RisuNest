@@ -466,13 +466,17 @@ impl Admission {
         }
     }
     fn upper(self) -> Result<u64> {
+        let (now, elapsed) = self.reading()?;
+        self.upper_at(now, elapsed)
+    }
+    /// The wall clock and the time since the sample, read together.
+    fn reading(self) -> Result<(u64, u64)> {
         #[cfg(test)]
-        if let Some((now, elapsed)) = self.reading {
-            return self.upper_at(now, elapsed);
+        if let Some(reading) = self.reading {
+            return Ok(reading);
         }
         let elapsed = u64::try_from(self.at.elapsed().as_millis()).map_err(transient)?;
-        let now = super::runtime::now_ms();
-        self.upper_at(now, elapsed)
+        Ok((super::runtime::now_ms(), elapsed))
     }
     fn upper_at(self, now: u64, elapsed: u64) -> Result<u64> {
         if elapsed > super::clock::SAMPLE_LIFETIME_MS {
@@ -659,12 +663,34 @@ pub(crate) mod cycle_keys {
         }
     }
 }
+/// Where a long operation takes a newer server sample once its admission has
+/// aged. Without a source an aged admission fails.
+#[derive(Default)]
+pub(crate) struct ClockRenewal {
+    source: Option<Arc<super::http::RequestState>>,
+    renewed: std::sync::Mutex<Option<Admission>>,
+    /// A renewal listing failed on the clock. A refresh would only list again.
+    failed: std::sync::atomic::AtomicBool,
+}
+impl ClockRenewal {
+    pub(crate) fn from_requests(requests: Arc<super::http::RequestState>) -> Self {
+        Self { source: Some(requests), ..Default::default() }
+    }
+    fn clear(&mut self) {
+        *self.renewed.get_mut().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        *self.failed.get_mut() = false;
+    }
+    pub(crate) fn failed(&self) -> bool {
+        self.failed.load(std::sync::atomic::Ordering::Acquire)
+    }
+}
 pub(crate) struct ExternalLwwEngine {
     pub provider: Arc<dyn Provider>,
     pub repository: RepositoryHandle,
     pub library: String,
     pub root_key: zeroize::Zeroizing<[u8; 32]>,
     pub admission: Option<Admission>,
+    pub clock_renewal: ClockRenewal,
     #[cfg(test)]
     pub test_lease_clock: Option<Arc<dyn super::leases::LeaseClock>>,
     pub connection_id: String,
@@ -678,15 +704,59 @@ impl ExternalLwwEngine {
     }
     pub(crate) fn admit(&mut self, sample: &HttpClockSample) -> Result<()> {
         self.admission = Some(Admission::from_sample(sample)?);
+        self.clock_renewal.clear();
         Ok(())
     }
     pub(crate) fn invalidate_clock(&mut self) {
         self.admission = None;
+        self.clock_renewal.clear();
+    }
+    fn current_admission(&self) -> Result<Admission> {
+        self.clock_renewal.renewed.lock().map_err(transient)?.or(self.admission)
+            .ok_or_else(|| super::clock::failure("admission", "sample-missing", ""))
     }
     pub(crate) fn admitted_upper(&self) -> Result<u64> {
-        self.admission
-            .ok_or_else(|| super::clock::failure("admission", "sample-missing", ""))?
-            .upper()
+        self.current_admission()?.upper()
+    }
+    /// `admitted_upper` for work that can run longer than one admission. An
+    /// admission that only aged is renewed from a newer server sample, or from
+    /// one segment listing when traffic recorded none, so the work goes on
+    /// instead of starting over. Any other clock failure is returned as is.
+    pub(crate) async fn renewable_upper(&self, cancel: &Cancellation) -> Result<u64> {
+        let current = self.current_admission()?;
+        let (now, elapsed) = current.reading()?;
+        let requests = match self.clock_renewal.source.as_ref() {
+            Some(requests) if elapsed > super::clock::SAMPLE_LIFETIME_MS => requests,
+            _ => return current.upper_at(now, elapsed),
+        };
+        let account = &self.repository.account;
+        let usable = |admission: Admission| admission.upper().map(|upper| (admission, upper));
+        let cached = requests.clock_sample_after(account, current.at)?
+            .and_then(|sample| Admission::from_sample(&sample).and_then(usable).ok());
+        let (renewed, upper) = match cached {
+            Some(found) => found,
+            None => {
+                let started = Instant::now();
+                let listed = async {
+                    self.provider.list_objects(&self.repository, Collection::Segments, None, 1, cancel).await?;
+                    requests.require_clock_sample_after(account, started)
+                        .and_then(|sample| Admission::from_sample(&sample))
+                        .and_then(usable)
+                };
+                listed.await.inspect_err(|error| if error.kind == ErrorKind::ClockSkew {
+                    self.clock_renewal.failed.store(true, std::sync::atomic::Ordering::Release);
+                })?
+            }
+        };
+        *self.clock_renewal.renewed.lock().map_err(transient)? = Some(renewed);
+        Ok(upper)
+    }
+    #[cfg(test)]
+    pub(crate) fn age_clock_for_test(&self, elapsed: Duration) {
+        let mut renewed = self.clock_renewal.renewed.lock().unwrap();
+        let mut current = renewed.or(self.admission).unwrap();
+        current.age_for_test(elapsed);
+        *renewed = Some(current);
     }
     pub(super) fn intent(&self, id: &str, role: ObjectRole, bytes: &[u8]) -> ObjectIntent {
         ObjectIntent {
@@ -2149,11 +2219,7 @@ impl ExternalLwwEngine {
             .lww_stage_binding_units_stream_observed(
                 header,
                 inspection,
-                DecimalU64(
-                    self.admitted_upper()?
-                        .checked_add(300_000)
-                        .ok_or_else(segment::corrupt)?,
-                ),
+                DecimalU64(published.upper),
                 |emit| published.catalog.visit_changes(&mut |change| {
                     cancel.check()?;
                     emit(change).map_err(store_error)
@@ -2257,7 +2323,7 @@ impl ExternalLwwEngine {
             }
             offered.clear();
         }
-        self.receive_published(store, authority, &current, upper, &mut offered, cancel).await?;
+        self.receive_published(store, authority, &current, &mut offered, cancel).await?;
         store.external_lww_retain_receives(&target, &offered.iter().cloned().collect()).map_err(store_error)?;
         Ok(ReceiveBatch { pages: offered, more: false })
     }
@@ -2343,18 +2409,20 @@ impl ExternalLwwEngine {
     }
     /// Receives the published state as one catalog when the segments cannot
     /// reach what the checkpoints cover. The first writer's pages carry the
-    /// catalog and the rest only advance their writer's progress.
+    /// catalog and the rest only advance their writer's progress. The pages
+    /// carry the bound the published state was checked against, which a
+    /// renewal during a long download may have moved.
     async fn receive_published(
         &self,
         store: &mut PersistentStore,
         authority: DecimalU64,
         current: &BTreeMap<String, DecimalU64>,
-        upper: DecimalU64,
         offered: &mut Vec<String>,
         cancel: &Cancellation,
     ) -> Result<()> {
         let directory=super::leftovers::managed_scratch(store.repository_root(),"lww-published-")?;
         let mut state=self.published_state(store,directory.path(),cancel).await?;
+        let upper=DecimalU64(state.upper);
         self.stage_published_objects(store,&mut state,directory.path(),cancel).await?;
         let target = self.target_scope();
         for (writer, seq, hash) in state.covered() {

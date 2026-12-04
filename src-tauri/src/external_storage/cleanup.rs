@@ -1051,18 +1051,20 @@ impl<'a> LwwRepositoryView<'a> {
         let target=self.engine.target_scope();
         let cached=self.store()?.external_lww_segment_references(&target,writer,seq,hash).map_err(super::lww_engine::store_error)?;
         if let Some(references)=cached.filter(|references|receipt.complete && references.byte_length==receipt.byte_length) {
-            return self.referenced_node(receipt,name,hash,&references);
+            let upper=self.engine.renewable_upper(self.documents.cancel).await?;
+            return self.referenced_node(receipt,name,hash,&references,upper);
         }
         let bytes=super::lww_engine::read_bytes(self.engine.provider.as_ref(),&self.engine.repository,&receipt.locator,self.documents.cancel).await?;
         if !receipt.complete || bytes.len() as u64!=receipt.byte_length || super::lww_segment::digest(&bytes)!=hash {return Err(ProviderError::new(ErrorKind::Corrupt))}
         let document=super::lww_segment::open(&bytes,&self.engine.library,writer,seq,&self.engine.root_key)?;
         let references=super::lww_engine::segment_references(receipt.byte_length,&document)?;
-        let node=self.referenced_node(receipt,name,hash,&references)?;
+        let upper=self.engine.renewable_upper(self.documents.cancel).await?;
+        let node=self.referenced_node(receipt,name,hash,&references,upper)?;
         self.store()?.external_lww_record_seen(&target,writer,seq,hash,Some(&references)).map_err(super::lww_engine::store_error)?;
         Ok(node)
     }
-    fn referenced_node(&self,receipt:&ObjectReceipt,name:&str,hash:&str,document:&crate::persistent_store::external_lww::SegmentReferences)->Result<(RemoteObject,DocumentNode)> {
-        let upper=self.engine.admitted_upper()?.checked_add(300_000).ok_or_else(||ProviderError::new(ErrorKind::Corrupt))?;
+    fn referenced_node(&self,receipt:&ObjectReceipt,name:&str,hash:&str,document:&crate::persistent_store::external_lww::SegmentReferences,admitted_upper:u64)->Result<(RemoteObject,DocumentNode)> {
+        let upper=admitted_upper.checked_add(300_000).ok_or_else(||ProviderError::new(ErrorKind::Corrupt))?;
         if document.newest_physical_ms>upper {return Err(super::clock::future_change("cleanup",document.newest_physical_ms,upper))}
         let object=RemoteObject{repository_id:self.engine.repository.repository_id.clone(),object_id:name.into(),role:ObjectRole::Segment,
             receipt:receipt.clone(),ciphertext_sha256:hash.into(),plaintext_length:document.plaintext_length,
@@ -1575,6 +1577,32 @@ pub(super) mod tests {
         let second=run_lww(&context,&request,&f.sender,&sender_store,ConnectedRepositoryView{connected:&connected,writer_id:"collector",policy:RetentionPolicy::DEFAULT,
             now_ms:start+leases::UNREACHABLE_GRACE_MS,unfinished:vec![],cache_root:&cache,reads:Default::default()},&scratch,&cancel).await.unwrap();
         (first,second)
+    }
+
+    #[test]
+    fn cleanup_renews_an_admission_that_aged_before_it_read_the_segments() {
+        runtime().block_on(async {
+            use super::super::{http::{HttpClockSample,RequestState},lww_engine::ClockRenewal,lww_tests::CycleFixture};
+            use crate::persistent_store::{lww::UnitMutation,PersistentStore,WorkingSetCommit};
+            // This device has the references of its own segments and downloads the other device's.
+            for own in [true,false] {
+                let mut f=CycleFixture::new();
+                for value in ["one","two"] {
+                    let store:&mut PersistentStore=if own {&mut f.a} else {&mut f.b};
+                    store.commit(&WorkingSetCommit{expected_revision:store.revision().unwrap(),unit_mutations:Some(vec![UnitMutation::Set{
+                        key:risunest_sync_wire::unit::UnitKey::new(&["root","language"]).unwrap(),value:serde_json::json!(value)}]),..Default::default()}).unwrap();
+                    if own {f.publish_a().await;} else {f.receiver.publish(&mut f.b,risunest_sync_wire::stamp::DecimalU64(0),&[],&Cancellation::default()).await.unwrap();}
+                }
+                let requests=std::sync::Arc::new(RequestState::default());
+                f.sender.clock_renewal=ClockRenewal::from_requests(requests.clone());
+                f.sender.age_clock_for_test(Duration::from_secs(16*60));
+                requests.record_sample_for_test(&f.sender.repository.account,HttpClockSample::current_for_test());
+                let directory=tempfile::tempdir().unwrap();
+                let (first,second)=collect_after_grace(&f,directory.path()).await;
+                assert_eq!((first.stop_reason,second.stop_reason),(StopReason::Complete,StopReason::Complete),"own segments: {own}");
+                assert!(f.sender.admitted_upper().is_ok());
+            }
+        });
     }
 
     #[test]
