@@ -294,3 +294,81 @@ fn an_aged_admission_renews_in_place_while_other_clock_failures_stay_failures() 
         });
     }
 }
+
+#[test]
+fn a_renewal_listing_the_server_refuses_for_clock_skew_ends_the_command() {
+    tauri::async_runtime::block_on(async {
+        use crate::external_storage::{fake, lww_engine::{Admission, ClockRenewal}, lww_tests::CycleFixture};
+        let now = runtime::now_ms();
+        let fixture = CycleFixture::new();
+        let dependencies = fake::loopback_dependencies(fake::MemoryVault::with("synthetic", b"password"), now);
+        let mut engine = fixture.receiver;
+        engine.clock_renewal = ClockRenewal::from_requests(dependencies.dependencies.requests.clone());
+        let mut admission = Admission::synthetic(now);
+        admission.age_for_test(std::time::Duration::from_secs(16 * 60));
+        engine.admission = Some(admission);
+        // A server such as S3 refuses the request itself when the clocks differ.
+        fixture.provider.script_page(Collection::Segments, Err(super::super::clock::failure("provider", "server-offset", "")));
+        let error = engine.renewable_upper(&Cancellation::default()).await.unwrap_err();
+        let listings = fixture.provider.listing_count();
+        let mut session = Session::new();
+        session.engine = Some(engine);
+        session.dependencies = Some(dependencies.dependencies);
+        let detail = retry_clock_failure(&mut session, error).await.unwrap_err().cause.0.unwrap();
+        assert!(detail.contains("reason=server-offset") && detail.contains("refresh_attempted=true"), "{detail}");
+        assert_eq!(fixture.provider.listing_count(), listings, "the refused listing is not sent again");
+    });
+}
+
+#[test]
+fn a_stored_page_that_can_never_stage_takes_the_bound_of_a_later_receive() {
+    tauri::async_runtime::block_on(async {
+        use crate::external_storage::lww_tests::CycleFixture;
+        use crate::persistent_store::{lww::{ApplyReceive, UnitMutation}, PersistentStore, StoreError, WorkingSetCommit};
+        fn set(store: &mut PersistentStore, value: &str) {
+            store.commit(&WorkingSetCommit {
+                expected_revision: store.revision().unwrap(),
+                unit_mutations: Some(vec![UnitMutation::Set {
+                    key: risunest_sync_wire::unit::UnitKey::new(&["root", "language"]).unwrap(), value: serde_json::json!(value),
+                }]),
+                ..Default::default()
+            }).unwrap();
+        }
+        fn apply(store: &mut PersistentStore, page: &StageReceive) {
+            store.lww_stage_receive(page).unwrap();
+            store.lww_apply_receive(&ApplyReceive { header: page.header.clone(), generating: vec![] }).unwrap();
+            store.lww_finish_receive(&page.header).unwrap();
+        }
+        let mut f = CycleFixture::new();
+        for value in ["one", "two"] {
+            set(&mut f.a, value);
+            f.publish_a().await;
+        }
+        let mut session = Session::new();
+        session.engine = Some(f.receiver);
+        let checkpoints = Default::default();
+        let handed = receive_page(&mut f.b, &mut session, &checkpoints, 0.into(), false).await.unwrap().0.unwrap();
+        // A later receive offers the same pages with a higher bound.
+        let upper = session.engine.as_ref().unwrap().admitted_upper().unwrap();
+        session.engine.as_mut().unwrap().admission.as_mut().unwrap().set_reading_for_test(upper + 60_000, 60_000);
+        session.receive_pages.clear();
+        receive_page(&mut f.b, &mut session, &checkpoints, 0.into(), false).await.unwrap();
+        // A page that can stage keeps its body, so the copy handed out first still matches it.
+        f.b.lww_stage_receive(&handed).unwrap();
+        let stored = f.b.external_lww_unfinished_receive(&handed.header.request_id).unwrap().unwrap();
+        apply(&mut f.b, &stored);
+        // Release 1.5.0 could store a page whose bound is below one of its changes.
+        let mut stuck = session.receive_pages.iter()
+            .find_map(|id| f.b.external_lww_unfinished_receive(id).unwrap()).unwrap();
+        stuck.admitted_time_upper_ms = risunest_sync_wire::stamp::DecimalU64(stuck.changes.iter().map(|change| change.stamp.physical_ms.0).max().unwrap() - 1);
+        f.b.device_store().unwrap().connection().execute("UPDATE external_lww_receives SET body=?1 WHERE request_id=?2",
+            rusqlite::params![serde_json::to_string(&stuck).unwrap(), stuck.header.request_id]).unwrap();
+        assert!(matches!(f.b.lww_stage_receive(&stuck).unwrap_err(), StoreError::Validation { message } if message == "incoming-clock-skew"));
+        // The update restarts the app, so the next receive lists again.
+        session.receive_pages.clear();
+        let repaired = receive_page(&mut f.b, &mut session, &checkpoints, 0.into(), false).await.unwrap().0.unwrap();
+        assert_eq!(repaired.header, stuck.header);
+        apply(&mut f.b, &repaired);
+        assert_eq!(f.b.read_root(None).unwrap().value["language"], "two");
+    });
+}

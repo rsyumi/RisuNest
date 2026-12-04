@@ -669,7 +669,7 @@ pub(crate) mod cycle_keys {
 pub(crate) struct ClockRenewal {
     source: Option<Arc<super::http::RequestState>>,
     renewed: std::sync::Mutex<Option<Admission>>,
-    /// A renewal listing left no usable sample. A refresh would only list again.
+    /// A renewal listing failed on the clock. A refresh would only list again.
     failed: std::sync::atomic::AtomicBool,
 }
 impl ClockRenewal {
@@ -737,11 +737,15 @@ impl ExternalLwwEngine {
             Some(found) => found,
             None => {
                 let started = Instant::now();
-                self.provider.list_objects(&self.repository, Collection::Segments, None, 1, cancel).await?;
-                requests.require_clock_sample_after(account, started)
-                    .and_then(|sample| Admission::from_sample(&sample))
-                    .and_then(usable)
-                    .inspect_err(|_| self.clock_renewal.failed.store(true, std::sync::atomic::Ordering::Release))?
+                let listed = async {
+                    self.provider.list_objects(&self.repository, Collection::Segments, None, 1, cancel).await?;
+                    requests.require_clock_sample_after(account, started)
+                        .and_then(|sample| Admission::from_sample(&sample))
+                        .and_then(usable)
+                };
+                listed.await.inspect_err(|error| if error.kind == ErrorKind::ClockSkew {
+                    self.clock_renewal.failed.store(true, std::sync::atomic::Ordering::Release);
+                })?
             }
         };
         *self.clock_renewal.renewed.lock().map_err(transient)? = Some(renewed);
