@@ -1274,8 +1274,10 @@ class MainActivity : TauriActivity(), RendererRecoveryHost {
 
   private fun onFrontendReady() {
     val webView = lifecycleWebView ?: return
-    if (!frontendReady.onDocumentReady { GenerationForegroundService.stopAll(this) }) return
+    val firstDocument = frontendReady.onDocumentReady { GenerationForegroundService.stopAll(this) }
+    // A document reloaded in the same WebView starts on screen and needs the report again.
     optionKeptPage.replay()
+    if (!firstDocument) return
     safScope.launch {
       val replay = withContext(Dispatchers.IO) {
         replayLegacyOpenedFiles(File(cacheDir, "opened_files"), deliveredLegacyPaths)
