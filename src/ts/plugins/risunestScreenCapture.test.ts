@@ -15,6 +15,7 @@ vi.mock('@tauri-apps/api/core', async (importOriginal) => ({
 
 import { createRisunestScreenCapture, defaultScreenSnapshot, type ScreenSnapshotSource } from './risunestScreenCapture'
 import { risunestScreenError } from './risunestScreenErrors'
+import { PAGE_HIDDEN_EVENT } from '../pageVisibility'
 
 function deferred<T>() {
     let resolve!: (value: T) => void
@@ -119,6 +120,16 @@ describe('risunestCaptureScreen before the snapshot', () => {
             expect(asked).not.toHaveBeenCalled()
         } finally {
             visibility.mockRestore()
+        }
+        // A page the app shell keeps visible only for the always-keep-running option is in the background too.
+        const shell = (hidden: boolean) => window.dispatchEvent(new CustomEvent(PAGE_HIDDEN_EVENT, { detail: { hidden } }))
+        shell(true)
+        try {
+            const { capture, asked } = captureFor()
+            await expect(capture.captureScreen()).rejects.toMatchObject({ name: 'notVisible' })
+            expect(asked).not.toHaveBeenCalled()
+        } finally {
+            shell(false)
         }
     })
 

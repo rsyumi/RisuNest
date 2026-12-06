@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ExternalConnectionSummary, ExternalJobSummary, ExternalStorageState } from './types'
 import type { CommittedApplyOutcome } from '../../persistentDataRuntime'
 import { createLeaseStub, createStoreStub } from '../../persistentDataStore.testSupport'
+import { PAGE_HIDDEN_EVENT } from '../../../pageVisibility'
 
 const mocks = vi.hoisted(() => ({
     protected: false,
@@ -664,6 +665,19 @@ describe('external storage production integration', () => {
         const sessions = mocks.bridge.setExecutionSession.mock.calls.map(call => call[0].kind)
         expect(sessions).toEqual(['foreground', 'hidden', 'foreground'])
         visibilitySpy.mockRestore()
+    })
+
+    it('leaves the foreground session while the app shell keeps the page visible only for the always-keep-running option', async () => {
+        const { installExternalStorageProduction } = await import('./production')
+        await installExternalStorageProduction()
+        const shell = (hidden: boolean) => window.dispatchEvent(new CustomEvent(PAGE_HIDDEN_EVENT, { detail: { hidden } }))
+        shell(true)
+        shell(true)
+        await vi.waitFor(() => expect(mocks.bridge.setExecutionSession).toHaveBeenCalledTimes(2))
+        document.dispatchEvent(new Event('visibilitychange'))
+        shell(false)
+        await vi.waitFor(() => expect(mocks.bridge.getState).toHaveBeenCalledTimes(2))
+        expect(mocks.bridge.setExecutionSession.mock.calls.map(call => call[0].kind)).toEqual(['foreground', 'hidden', 'foreground'])
     })
 
     it('queues the current durable revision after reconnecting without another edit', async () => {

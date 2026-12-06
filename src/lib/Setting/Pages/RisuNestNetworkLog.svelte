@@ -11,6 +11,7 @@
         type LogBodyPage, type LogSide, type LogObservation, type LogArrivals,
     } from 'src/ts/network/networkLog'
     import { exportMayLeavePartialFile } from 'src/ts/storage/nativeExportFile'
+    import { isPageHidden } from 'src/ts/pageVisibility'
 
     const t = language.risuNest.networkLog
     const budgets = [128, 256, 512, 1024, 2048, 4096, 8192]
@@ -173,7 +174,7 @@
     onMount(() => {
         mounted = true
         void networkLog<NetworkLogSettings>({ op: 'settings' }).then(value => { if (mounted) settings = value; return refresh() }).catch(value => { error = reason(value) })
-        const interval = setInterval(() => { if (!document.hidden && !busy) void refresh() }, 1500)
+        const interval = setInterval(() => { if (!isPageHidden() && !busy) void refresh() }, 1500)
         return () => { mounted = false; listVersion++; detailVersion++; clearInterval(interval); clearTimeout(searchTimer); clearTimeout(noticeTimer) }
     })
 </script>

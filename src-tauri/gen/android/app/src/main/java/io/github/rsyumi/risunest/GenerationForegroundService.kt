@@ -153,11 +153,13 @@ internal data class BackgroundWorkRecord(val stage: String, val holds: Int, val 
  * Holds owned by the page. A deferred hold takes service time only while promoted, which is while the app is off screen.
  * [onHeldChanged] hears when the page starts or stops holding any work, deferred or not, protected or not; it hears
  * that the last hold ended before that hold's service time ends, so it can keep the service from stopping.
+ * [onWorkHeldChanged] hears the same for holds other than the always-keep-running option's.
  * [record] hears each departure and return, the first hold that begins and the last that ends off screen, and holds
  * that expire.
  */
 internal class BackgroundTaskRegistry(
   private val record: (BackgroundWorkRecord) -> Unit = {},
+  private val onWorkHeldChanged: (Boolean) -> Unit = {},
   private val onHeldChanged: (Boolean) -> Unit = {},
 ) {
   private class Entry(val kind: String, val deferred: Boolean, val userInitiated: Boolean, val onExpired: (String) -> Unit) {
@@ -169,12 +171,25 @@ internal class BackgroundTaskRegistry(
   var visible = true
     private set
 
+  private var reportedHeld = false
+  private var reportedWorkHeld = false
+
   val held: Boolean get() = tasks.isNotEmpty()
+
+  /** Whether the page holds work other than the always-keep-running option. */
+  val workHeld: Boolean get() = workHolds() > 0
 
   fun has(id: String): Boolean = id in tasks
 
-  private fun reportHeld(before: Boolean) {
-    if (held != before) runCatching { onHeldChanged(held) }
+  private fun reportHeld() {
+    if (held != reportedHeld) {
+      reportedHeld = held
+      runCatching { onHeldChanged(held) }
+    }
+    if (workHeld != reportedWorkHeld) {
+      reportedWorkHeld = workHeld
+      runCatching { onWorkHeldChanged(workHeld) }
+    }
   }
 
   private fun log(stage: String, entries: Collection<Entry>, outcome: String? = null) {
@@ -197,7 +212,7 @@ internal class BackgroundTaskRegistry(
     if ((kind !in BACKGROUND_TASK_KINDS && kind != KEEP_RUNNING_KIND) || !isCanonicalUuidV4(id) || id in tasks) return BACKGROUND_INVALID
     val entry = Entry(kind, deferred, userInitiated, onExpired)
     tasks[id] = entry
-    reportHeld(before = tasks.size > 1)
+    reportHeld()
     if (deferred && visible) return BACKGROUND_DEFERRED
     val result = protect(entry, start, refresh)
     if (!visible && kind != KEEP_RUNNING_KIND && workHolds() == 1) log("held", tasks.values, result)
@@ -226,7 +241,7 @@ internal class BackgroundTaskRegistry(
 
   fun end(id: String, stop: () -> Boolean, refresh: () -> Unit = {}): Boolean {
     val entry = tasks.remove(id) ?: return false
-    reportHeld(before = true)
+    reportHeld()
     if (!visible && entry.kind != KEEP_RUNNING_KIND && workHolds() == 0) log("idle", tasks.values)
     if (entry.holding) {
       stop()
@@ -273,20 +288,18 @@ internal class BackgroundTaskRegistry(
    * destroyed; their owners hear only then.
    */
   fun clear(expiry: String? = null) {
-    val before = held
     val ended = tasks.filterValues { it.holding }
     ended.keys.forEach(tasks::remove)
     if (expiry != null) {
       if (ended.isNotEmpty()) log("expire", ended.values, expiry)
       ended.forEach { (id, entry) -> runCatching { entry.onExpired(id) } }
     }
-    reportHeld(before)
+    reportHeld()
   }
 
   fun clearAll() {
-    val before = held
     tasks.clear()
-    reportHeld(before)
+    reportHeld()
   }
 }
 
@@ -408,6 +421,46 @@ internal class PageKeptActivePolicy(
     if (kept == value) return
     kept = value
     apply(value)
+  }
+}
+
+/**
+ * Tells the page when it counts as off screen although the WebView keeps it visible: the app is stopped and the page is
+ * kept for the always-keep-running option, not for its own work. [kept] follows the policy that keeps the page, and
+ * [keptForWork] one fed only work holds, so with the option off the two agree and nothing is sent. Once off screen the
+ * page stays so until the app starts again, so it never reads visible while the WebView lets it go hidden. [replay]
+ * sends that state to a new document.
+ */
+internal class OptionKeptPageReport(private val send: (Boolean) -> Unit) {
+  private var started = false
+  private var kept = false
+  private var keptForWork = false
+  private var hidden = false
+
+  fun onStarted(started: Boolean) {
+    this.started = started
+    update()
+  }
+
+  fun onKept(kept: Boolean) {
+    this.kept = kept
+    update()
+  }
+
+  fun onKeptForWork(kept: Boolean) {
+    keptForWork = kept
+    update()
+  }
+
+  fun replay() {
+    if (hidden) runCatching { send(true) }
+  }
+
+  private fun update() {
+    val next = !started && (hidden || (kept && !keptForWork))
+    if (next == hidden) return
+    hidden = next
+    runCatching { send(next) }
   }
 }
 
@@ -631,7 +684,11 @@ class GenerationForegroundService : Service() {
   companion object {
     private val lifecycle = GenerationForegroundLifecycle()
     private var heldObserver: ((Boolean) -> Unit)? = null
-    private val background = BackgroundTaskRegistry(BackgroundServiceLog::work) { held -> heldObserver?.invoke(held) }
+    private var workHeldObserver: ((Boolean) -> Unit)? = null
+    private val background = BackgroundTaskRegistry(
+      BackgroundServiceLog::work,
+      onWorkHeldChanged = { held -> workHeldObserver?.invoke(held) },
+    ) { held -> heldObserver?.invoke(held) }
     private val keepRunning = KeepRunningHold(background)
     private var instance: GenerationForegroundService? = null
 
@@ -644,6 +701,16 @@ class GenerationForegroundService : Service() {
     /** A newer activity may have replaced [observer] already, so only that observer detaches. */
     internal fun stopObservingHeld(observer: (Boolean) -> Unit) {
       if (heldObserver === observer) heldObserver = null
+    }
+
+    /** [observer] hears at once and on every change whether the page holds work besides the always-keep-running option. */
+    internal fun observeWorkHeld(observer: (Boolean) -> Unit) {
+      workHeldObserver = observer
+      observer(background.workHeld)
+    }
+
+    internal fun stopObservingWorkHeld(observer: (Boolean) -> Unit) {
+      if (workHeldObserver === observer) workHeldObserver = null
     }
 
     internal fun beginTask(

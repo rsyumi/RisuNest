@@ -1,6 +1,8 @@
 import type { AndroidGenerationKeepAliveBridge } from './androidGenerationKeepAlive'
 import type { AndroidBackupCopyProgress, AndroidSafJavascriptBridge } from './storage/androidSafBridge'
 import type { NativeFileSelectionBridge } from './storage/nativeFileSelection'
+// Hears the app shell's page visibility before the shell is told the page is ready.
+import './pageVisibility'
 
 export interface AndroidControlMessagePort {
     postMessage(message: string): void

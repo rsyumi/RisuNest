@@ -31,6 +31,7 @@ import { createRemainingTimeEstimator } from './remainingTime'
 import { setAssetResidencyPolicy, type AssetResidencyPolicy } from './serverAssetResidency'
 import { isLibraryFileOperationReserved, registerLibraryFileOperationGate, subscribeLibraryFileOperationReleased } from '../libraryFileOperation'
 import { getDeviceMarkers } from '../deviceMarkers'
+import { isPageHidden, subscribePageVisibility } from '../../pageVisibility'
 
 import { readRepresentativeImagePriority, subscribeRepresentativeImagePriority } from '../../ui/representativeImagePriority'
 
@@ -102,7 +103,7 @@ const holdRoutineSync = (): Hold => {
     // When the platform's time runs out, routine sync stops where it stands; returning to the screen resumes it.
     void Promise.resolve(hold).then(task => task.signal?.addEventListener('abort', () => {
         if (!isBackgroundExpiryReason(task.signal?.reason)) return
-        if (isTauriAndroid || document.visibilityState === 'hidden') outOfTime = true
+        if (isTauriAndroid || isPageHidden()) outOfTime = true
         halt(); if (hydrating) hydrationPending = true
         void scheduler.fence()
     }, { once: true }))
@@ -139,7 +140,7 @@ let offlineNoticePending = false
 let offlineNoticeClaimed = false
 const changed = () => {
     for (const listener of listeners) listener(snapshot())
-    if (offlineNoticePending || offlineNoticeClaimed || !isTauri || document.visibilityState === 'hidden'
+    if (offlineNoticePending || offlineNoticeClaimed || !isTauri || isPageHidden()
         // A committed restore keeps automatic sync stopped, so nothing retries while it holds.
         || binding || heldForCommittedRestore || (!context && persistedBinding?.target.kind !== 'server')
         || getDatabase().risunestSyncStatusUi === false
@@ -555,7 +556,7 @@ const transport: SyncBindingTransport = {
                 scheduler.reportFailure(value, 'pull')
             }
             persistedBinding = c.state; hydrationPending = true
-            if (!c.holdAutomaticSync) { await updateForeground(document.visibilityState !== 'hidden'); scheduler.remoteHint() }
+            if (!c.holdAutomaticSync) { await updateForeground(!isPageHidden()); scheduler.remoteHint() }
         } catch (value) { attemptFailed = true; throw value }
         finally { settleAttempt() }
     },
@@ -569,7 +570,7 @@ const transport: SyncBindingTransport = {
             await saveRestoreHold()
             if (remoteAssetsRequested(c)) await keepAssetsRemote(c)
             persistedBinding = c.state; error = ''; hydrationError = ''; hydrationPending = true
-            await scheduler.retry(); await updateForeground(document.visibilityState !== 'hidden'); scheduler.remoteHint()
+            await scheduler.retry(); await updateForeground(!isPageHidden()); scheduler.remoteHint()
         } catch (value) { attemptFailed = true; throw value }
         finally { settleAttempt() }
     },
@@ -655,7 +656,7 @@ async function syncServerNow(): Promise<void> {
         if (context) await ensureActivated(context)
         await retryNativeClock(); await scheduler.retry()
     } catch (value) { scheduler.reportFailure(value); throw value }
-    finally { await updateForeground(document.visibilityState !== 'hidden'); changed() }
+    finally { await updateForeground(!isPageHidden()); changed() }
 }
 /** With `resumeBound` false, the server transport is registered for settings but a bound server stays stopped. */
 export async function installServerSyncProduction({ resumeBound = true }: { resumeBound?: boolean } = {}): Promise<void> {
@@ -701,11 +702,10 @@ export async function installServerSyncProduction({ resumeBound = true }: { resu
     disposers.push(() => { clearTimeout(priorityTimer); priorityTimer = undefined })
     disposers.push(await listen<{ connected: boolean }>('risu-server-sync-notification', event => scheduler.socket(event.payload.connected)))
     const visibility = () => {
-        if (document.visibilityState !== 'hidden') outOfTime = false
-        void updateForeground(document.visibilityState !== 'hidden').catch(value => { if (serverSyncErrorCode(value) === 'cancelled') return; recordFailure(value); changed() })
+        if (!isPageHidden()) outOfTime = false
+        void updateForeground(!isPageHidden()).catch(value => { if (serverSyncErrorCode(value) === 'cancelled') return; recordFailure(value); changed() })
     }
-    document.addEventListener('visibilitychange', visibility)
-    disposers.push(() => document.removeEventListener('visibilitychange', visibility))
+    disposers.push(subscribePageVisibility(visibility))
     // A page Android keeps running off screen stays visible, so it hears the return only from the app's own start.
     const lifecycle = (event: Event) => { if (isTauriAndroid && (event as CustomEvent<{ reason?: unknown } | null>).detail?.reason === 'start') visibility() }
     window.addEventListener('risu-native-lifecycle', lifecycle)
@@ -760,7 +760,7 @@ const controller = {
     },
     beginReplacement: async () => {
         replacing = true; halt(); if (hydrating) hydrationPending = true
-        const release = async () => { replacing = false; await updateForeground(document.visibilityState !== 'hidden'); changed() }
+        const release = async () => { replacing = false; await updateForeground(!isPageHidden()); changed() }
         try { await scheduler.fence(); await hydrating } catch (value) { await release().catch(() => {}); throw value }
         changed(); return release
     },
@@ -791,10 +791,10 @@ export function createServerSyncExitDrainAdapter(id = 'server', _fence?: Retaina
             return { kind: 'complete' }
         } catch (value) { return { kind: 'blocked', reason: typeof value === 'object' && value && 'code' in value ? String(value.code) : 'server-unreachable' } }
         finally { signal.removeEventListener('abort', cancel) }
-    }, cancel: async () => { halt(); if (hydrating) hydrationPending = true; await scheduler.fence(); await hydrating }, resumeAfterExitCancel: async () => { await updateForeground(document.visibilityState !== 'hidden') } }
+    }, cancel: async () => { halt(); if (hydrating) hydrationPending = true; await scheduler.fence(); await hydrating }, resumeAfterExitCancel: async () => { await updateForeground(!isPageHidden()) } }
 }
 export function holdServerSyncAfterRestore(): void { heldForCommittedRestore = true; controller.holdAutomaticSync() }
-export function resumeServerSyncAfterBackup(): void { if (context) void updateForeground(document.visibilityState !== 'hidden') }
+export function resumeServerSyncAfterBackup(): void { if (context) void updateForeground(!isPageHidden()) }
 export interface ServerSyncCacheUsage {
   /** cacheBytes plus ledgerBytes. */
   totalBytes: number;

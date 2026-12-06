@@ -16,6 +16,7 @@ import { registerSyncBindingTransport, resumeCurrentSyncBinding } from '../bindi
 import { SERVER_SYNC_DEVICE_CHANGED_EVENT } from '../serverSyncNativeSignals'
 import { downloadRemoteAssets } from '../serverAssetResidency'
 import { isLibraryFileOperationReserved, registerLibraryFileOperationGate, subscribeLibraryFileOperationReleased } from '../../libraryFileOperation'
+import { isPageHidden, subscribePageVisibility } from '../../../pageVisibility'
 import { createLwwScheduler, failureKind, formatKinds, type LwwCall, type LwwOperation, type LwwTurn } from './lwwScheduler'
 import type { ExternalStorageState } from './types'
 import { EXTERNAL_ASSET_KEY_CODE, EXTERNAL_ASSET_REAUTH_CODE, externalRemedyConnection } from './connection'
@@ -55,7 +56,7 @@ const header = (connectionId: string, context: BindingContext, requestId: string
 const native = createNativeSyncBindingBridge()
 const networkAvailable = () => navigator.onLine && !isLibraryFileOperationReserved()
 /** Whether routine sync may run: on screen and online, and not away after sync's background time ran out. */
-const foregroundAvailable = () => document.visibilityState !== 'hidden' && networkAvailable() && !outOfTime
+const foregroundAvailable = () => !isPageHidden() && networkAvailable() && !outOfTime
 // A start that left sync off registers the transports, so settings can still change the sync target,
 // but leaves the bound target stopped until the user starts it.
 let resumeBoundTarget = true
@@ -65,7 +66,7 @@ let refreshGeneration = 0
 let outOfTime = false
 // Departures the page noticed, so a return pass that began before one runs again after the return that follows it.
 let departures = 0
-const ranOutOfTime = () => { if (isTauriAndroid || document.visibilityState === 'hidden') { outOfTime = true; departures++ } }
+const ranOutOfTime = () => { if (isTauriAndroid || isPageHidden()) { outOfTime = true; departures++ } }
 
 /**
  * Holds sync work outside the scheduler, such as waiting to start or resume it. If the app leaves the screen during
@@ -420,18 +421,18 @@ export async function installExternalLwwAdapters(state: ExternalStorageState, re
     const dirty = (generation = false) => { for (const adapter of adapters.values()) if (adapter.state) adapter.scheduler.dirty(generation) }
     // Everything is heard before the start below, so an event the start overlaps is not lost.
     const disposeDevice = await listen(SERVER_SYNC_DEVICE_CHANGED_EVENT, () => dirty())
-    let hiddenFlushed = document.visibilityState === 'hidden'
+    let hiddenFlushed = isPageHidden()
     let wasOnline = navigator.onLine
     let disposed = false
     const foreground = () => {
         if (disposed || isLibraryFileOperationReserved()) return
         const wentOffline = !navigator.onLine && wasOnline
         wasOnline = navigator.onLine
-        const flushHidden = document.visibilityState === 'hidden' && !hiddenFlushed
-        hiddenFlushed = document.visibilityState === 'hidden'
+        const flushHidden = isPageHidden() && !hiddenFlushed
+        hiddenFlushed = isPageHidden()
         if (flushHidden) departures++
         for (const adapter of adapters.values()) if (adapter.state) {
-            if (document.visibilityState === 'hidden' || !navigator.onLine) {
+            if (isPageHidden() || !navigator.onLine) {
                 if (wentOffline) { adapter.generation++; adapter.scheduler.stop(); void adapter.stopHydration() }
                 // Running sends, receives and hydration continue hidden; the scheduler's hold covers the publication,
                 // which waits for the return once that time ran out.
@@ -446,7 +447,7 @@ export async function installExternalLwwAdapters(state: ExternalStorageState, re
                 adapter.foreground = holdThroughDeparture(async () => {
                     await adapter.scheduler.settled()
                     if (adapters.get(adapter.state?.target.kind === 'external' ? adapter.state.target.connectionId : '') !== adapter
-                        || generation !== adapter.generation || document.visibilityState === 'hidden' || !navigator.onLine) return
+                        || generation !== adapter.generation || isPageHidden() || !navigator.onLine) return
                     const current = await native.state()
                     if (generation !== adapter.generation || current.targetAuthority !== authority || current.target.kind !== 'external' || !foregroundAvailable()) return
                     await invoke('external_lww_resume', { connectionId: current.target.connectionId })
@@ -461,12 +462,13 @@ export async function installExternalLwwAdapters(state: ExternalStorageState, re
     }
     // A return clears a background time that ran out. A page Android keeps running off screen stays visible, so it
     // hears the return only from the app's own start.
-    const visibility = () => { if (document.visibilityState !== 'hidden') outOfTime = false; foreground() }
+    const visibility = () => { if (!isPageHidden()) outOfTime = false; foreground() }
     const lifecycle = (event: Event) => {
         if (!isTauriAndroid || (event as CustomEvent<{ reason?: unknown } | null>).detail?.reason !== 'start') return
         outOfTime = false; foreground()
     }
     let lastConversation = ''
+    let disposeVisibility = () => {}
     const disposers = [disposeDevice, subscribeLocalPersistentRevision((_revision, cause) => dirty(cause === 'generation-complete')),
         getPersistentDataRuntime().subscribeActiveConversationViewportSource(source => {
             if (!source) return
@@ -482,9 +484,9 @@ export async function installExternalLwwAdapters(state: ExternalStorageState, re
             if (resuming.length) void Promise.allSettled(resuming).then(foreground)
             else foreground()
         }),
-        () => { document.removeEventListener('visibilitychange', visibility); window.removeEventListener('risu-native-lifecycle', lifecycle) },
+        () => { disposeVisibility(); window.removeEventListener('risu-native-lifecycle', lifecycle) },
         () => { window.removeEventListener('online', foreground); window.removeEventListener('offline', foreground) }]
-    document.addEventListener('visibilitychange', visibility)
+    disposeVisibility = subscribePageVisibility(visibility)
     window.addEventListener('risu-native-lifecycle', lifecycle)
     window.addEventListener('online', foreground)
     window.addEventListener('offline', foreground)

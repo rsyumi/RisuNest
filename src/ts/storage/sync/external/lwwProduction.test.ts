@@ -29,6 +29,7 @@ import { BackgroundExecutionExpiredError } from '../../../iosNative'
 import { beginDeferredMobileBackgroundTask, runWithMobileBackgroundTask, type MobileBackgroundTask } from '../../../mobileBackgroundTask'
 import { installExternalLwwAdapters, refreshExternalLwwAdapters, externalLwwExitDrain, requestExternalLwwNow, subscribeExternalLwwFailures, switchExternalLwwLibraryFormat } from './lwwProduction'
 import { externalProgressFor, subscribeExternalProgress, type ExternalOperationProgress } from './progress'
+import { PAGE_HIDDEN_EVENT } from '../../../pageVisibility'
 const binding = { target: { kind: 'external' as const, connectionId: 'sync' }, targetAuthority: '4', selectionEpoch: 'selection', libraryId: 'library', progress: [] }
 const context = (): BindingContext => ({ state: binding, signal: new AbortController().signal })
 const state = (providers = ['webdav']): ExternalStorageState => ({ connections: providers.map((providerId, i) => ({ id: i ? providerId : 'sync', providerId, purpose: 'sync' })) } as ExternalStorageState)
@@ -651,6 +652,19 @@ describe('bounded production calls and lifecycle ownership', () => {
         Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' }); document.dispatchEvent(new Event('visibilitychange'))
         for (let i = 0; i < 6; i++) await settle()
         expect(fixture.invoke.mock.calls.filter(([command]) => command === 'external_lww_publish')).toHaveLength(1)
+    })
+    it('leaves changes made while the app shell keeps the page visible only for the always-keep-running option for the return', async () => {
+        const shell = (hidden: boolean) => window.dispatchEvent(new CustomEvent(PAGE_HIDDEN_EVENT, { detail: { hidden } }))
+        try {
+            dispose = await installExternalLwwAdapters(state()); await settle()
+            shell(true); await settle()
+            fixture.invoke.mockClear()
+            fixture.revision!(20, 'generation-complete'); await vi.advanceTimersByTimeAsync(600_000); await settle()
+            expect(fixture.invoke.mock.calls.filter(([command]) => command === 'external_lww_publish')).toHaveLength(0)
+            shell(false)
+            for (let i = 0; i < 6; i++) await settle()
+            expect(fixture.invoke.mock.calls.filter(([command]) => command === 'external_lww_publish')).toHaveLength(1)
+        } finally { shell(false) }
     })
     it('holds one deferred sync hold while work runs and releases it when sync is idle', async () => {
         const holds: Array<{ disposed: boolean }> = []

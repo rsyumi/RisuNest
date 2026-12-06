@@ -1,6 +1,7 @@
 import { invoke } from '@tauri-apps/api/core'
 import { abortReason, joinAbortSignals, untilAborted } from '../abortSignals'
 import { isTauri, isTauriIOS, isTauriMacOS } from '../platform'
+import { isPageHidden, subscribePageVisibility } from '../pageVisibility'
 import { appLock } from '../appLock/appLock.svelte'
 import { waitForDisplayRendersIdle } from '../process/displayRenderActivity'
 import { isPlainJsonObject, throwIfAborted } from './risunestHostContext'
@@ -84,7 +85,7 @@ function readOptions(options: unknown): CaptureOptions {
 }
 
 function requireVisibleAndUnlocked(): void {
-    if (document.visibilityState !== 'visible') throw risunestScreenError('notVisible', 'the app is in the background')
+    if (isPageHidden()) throw risunestScreenError('notVisible', 'the app is in the background')
     if (appLock.gated) throw risunestScreenError('appLocked')
 }
 
@@ -113,17 +114,17 @@ function nextRenderedFrame(signal: AbortSignal): Promise<void> {
             clearTimeout(limit)
             if (frame !== undefined) cancelAnimationFrame(frame)
             signal.removeEventListener('abort', onAbort)
-            document.removeEventListener('visibilitychange', onVisibility)
+            stopVisibility()
             if (error === undefined) resolve()
             else reject(error)
         }
         const onAbort = () => finish(abortReason(signal))
         const onVisibility = () => {
-            if (document.visibilityState !== 'visible') finish(risunestScreenError('notVisible', 'the app is in the background'))
+            if (isPageHidden()) finish(risunestScreenError('notVisible', 'the app is in the background'))
         }
         const limit = setTimeout(() => finish(), FRAME_WAIT_LIMIT_MS)
         signal.addEventListener('abort', onAbort, { once: true })
-        document.addEventListener('visibilitychange', onVisibility)
+        const stopVisibility = subscribePageVisibility(onVisibility)
         // The first callback runs before the next frame is drawn, the second once it has been.
         frame = requestAnimationFrame(() => {
             frame = requestAnimationFrame(() => {
@@ -238,13 +239,13 @@ function snapshotWithin(snapshot: ScreenSnapshotSource, region: CaptureRegion | 
         const finish = (settle: () => void) => {
             clearTimeout(limit)
             signal.removeEventListener('abort', onAbort)
-            document.removeEventListener('visibilitychange', onVisibility)
+            stopVisibility()
             settle()
         }
         const onAbort = () => finish(() => reject(abortReason(signal)))
         // A screen sent to the background draws nothing more, so its snapshot is not waited for.
         const onVisibility = () => {
-            if (document.visibilityState !== 'visible') {
+            if (isPageHidden()) {
                 finish(() => reject(risunestScreenError('notVisible', 'the app is in the background')))
             }
         }
@@ -254,7 +255,7 @@ function snapshotWithin(snapshot: ScreenSnapshotSource, region: CaptureRegion | 
             SNAPSHOT_LIMIT_MS,
         )
         signal.addEventListener('abort', onAbort, { once: true })
-        document.addEventListener('visibilitychange', onVisibility)
+        const stopVisibility = subscribePageVisibility(onVisibility)
         let taken: Promise<Blob>
         try {
             taken = Promise.resolve(snapshot(region, pixelRatio))
