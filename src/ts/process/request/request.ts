@@ -23,6 +23,7 @@ import { openHistoryWindowCopy } from "../historyWindowWrite";
 import { requestClaude } from './anthropic';
 import { requestGoogleCloudVertex } from './google';
 import { requestOpenAI, requestOpenAILegacyInstruct, requestOpenAIResponseAPI } from "./openAI/requests";
+import { mergeReasoningPrefill } from "../reasoningPrefill";
 import { applyAdditionalParameters, applyParameters, getAdditionalParameters, type ModelModeExtended } from './shared';
 import { holdModelCall } from '../generationBackground';
 import { runOutputPluginRequest, type OutputPluginRequestBoundary, type ScriptStreamCollector } from './outputPluginRequest';
@@ -442,6 +443,10 @@ export function reformater(formated:OpenAIChat[],modelInfo:LLMModel|LLMFlags[]){
                         newFormated[newFormated.length-1].thoughts = []
                     }
                     newFormated[newFormated.length-1].thoughts.push(...m.thoughts)
+                }
+
+                if(m.reasoning_content){
+                    newFormated[newFormated.length-1].reasoning_content = mergeReasoningPrefill(newFormated[newFormated.length-1].reasoning_content, m.reasoning_content)
                 }
 
                 if(m.cachePoint){

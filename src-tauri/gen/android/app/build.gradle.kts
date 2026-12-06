@@ -57,7 +57,9 @@ android {
     ndkVersion = "28.2.13676358"
     namespace = "io.github.rsyumi.risunest"
     defaultConfig {
-        applicationId = "io.github.rsyumi.risunest"
+        // Install identity only, so this build installs beside the stock app. The Kotlin
+        // namespace above and the Rust JNI symbols that follow it stay unchanged.
+        applicationId = "io.github.rsyumi.risunest.prefill"
         minSdk = 24
         targetSdk = 36
         versionCode = tauriProperties.getProperty("tauri.android.versionCode", "1").toInt()

@@ -22,6 +22,7 @@ import { createPromptScriptOperationScope, processScript, processScriptFull, ris
 import { exampleMessage } from "./exampleMessages";
 import { sayTTS } from "./tts";
 import { supaMemory } from "./memory/supaMemory";
+import { promptReasoningPrefill } from "./reasoningPrefill";
 import { v4 } from "uuid";
 
 import { runTrigger } from "./triggers";
@@ -148,6 +149,8 @@ export interface OpenAIChat{
     attr?:string[]
     multimodals?: MultiModal[]
     thoughts?: string[]
+    /** Reasoning prefill from a prompt block, sent to OpenAI-compatible APIs as `reasoning_content`. */
+    reasoning_content?: string
     cachePoint?: boolean
 }
 
@@ -1758,6 +1761,10 @@ conversationResources: GenerationConversationResources):Promise<boolean> {
                         role: convertPromptRole[card.role],
                         content: content
                     }
+                    const reasoningPrefill = promptReasoningPrefill(card, (text) => risuChatParser(text, {chara: currentChar, role: card.role}))
+                    if(reasoningPrefill){
+                        prompt.reasoning_content = reasoningPrefill
+                    }
 
                     await tokenizeChatArray([prompt])
                     break
@@ -2379,7 +2386,7 @@ conversationResources: GenerationConversationResources):Promise<boolean> {
 
     function pushPrompts(cha:OpenAIChat[]){
         for(const chat of cha){
-            if(!chat.content.trim() && !(chat.multimodals && chat.multimodals.length > 0)){
+            if(!chat.content.trim() && !(chat.multimodals && chat.multimodals.length > 0) && !chat.reasoning_content){
                 continue
             }
             if(!(DBState.db.aiModel.startsWith('gpt') || DBState.db.aiModel.startsWith('claude') || DBState.db.aiModel === 'openrouter' || DBState.db.aiModel === 'reverse_proxy')){
@@ -2511,6 +2518,10 @@ conversationResources: GenerationConversationResources):Promise<boolean> {
                     const prompt:OpenAIChat ={
                         role: convertPromptRole[card.role],
                         content: content
+                    }
+                    const reasoningPrefill = promptReasoningPrefill(card, (text) => risuChatParser(text, {chara: currentChar, role: card.role}))
+                    if(reasoningPrefill){
+                        prompt.reasoning_content = reasoningPrefill
                     }
 
                     if(DBState.db.promptInfoInsideChat && DBState.db.promptTextInfoInsideChat && card.type2 !== 'globalNote'){
@@ -2663,7 +2674,7 @@ conversationResources: GenerationConversationResources):Promise<boolean> {
             pointer++
         }
         formated = formated.filter((v) => {
-            return v.content !== ''  || (v.multimodals && v.multimodals.length > 0)
+            return v.content !== ''  || (v.multimodals && v.multimodals.length > 0) || !!v.reasoning_content
         })
     }
 

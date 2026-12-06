@@ -1,5 +1,5 @@
 <script lang="ts">
-    import type { PromptItem, PromptItemChat, PromptRole, PromptType } from "src/ts/process/prompt";
+    import type { PromptItem, PromptItemChat, PromptItemPlain, PromptRole, PromptType } from "src/ts/process/prompt";
     import OptionInput from "./GUI/OptionInput.svelte";
     import TextAreaInput from "./GUI/TextAreaInput.svelte";
     import SelectInput from "./GUI/SelectInput.svelte";
@@ -102,6 +102,11 @@
     }
 
     const keepsText = (type: PromptType) => type === 'plain' || type === 'jailbreak' || type === 'cot'
+
+    const reasoningPrefillOf = (item: PromptItem) => (item as PromptItemPlain).reasoningPrefill ?? ''
+    const setReasoningPrefill = (item: PromptItem, value: string) => {
+        (item as PromptItemPlain).reasoningPrefill = value || undefined
+    }
 
     function roleName(role: unknown){
         if(role === 'user') return language.user
@@ -332,6 +337,11 @@
                 <OptionInput value="bot">{language.character}</OptionInput>
                 <OptionInput value="system">{language.systemPrompt}</OptionInput>
             </SelectInput>
+            {#if promptItem.role === 'bot'}
+                <span class="mt-2">{language.reasoningPrefill}</span>
+                <span class="text-textcolor2 text-sm mb-1">{language.reasoningPrefillDesc}</span>
+                <TextAreaInput highlight height="28" placeholder={language.reasoningPrefillPlaceholder} bind:value={() => reasoningPrefillOf(promptItem), (value) => setReasoningPrefill(promptItem, value)} />
+            {/if}
         {/if}
         {#if promptItem.type === 'chatML'}
             <span>{language.prompt}</span>

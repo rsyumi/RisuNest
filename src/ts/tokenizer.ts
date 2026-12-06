@@ -422,7 +422,7 @@ export class ChatTokenizer {
     async tokenizeChat(data:OpenAIChat, args:{
         countThoughts?:boolean,
     } = {}) {
-        const identity = this.reuseChatCounts && !data.multimodals?.length && !args.countThoughts
+        const identity = this.reuseChatCounts && !data.multimodals?.length && !args.countThoughts && !data.reasoning_content
             ? this.chatCountIdentity()
             : null
         const previous = identity === null ? undefined : this.chatCounts.get(data)
@@ -445,6 +445,9 @@ export class ChatTokenizer {
                 encoded += (await encode(thought)).length + 1
             }
         }
+        if(data.reasoning_content){
+            encoded += (await encode(data.reasoning_content)).length + 1
+        }
         if (identity !== null && identity === this.chatCountIdentity()
             && content === data.content && name === data.name && !data.multimodals?.length) {
             this.chatCounts.set(data, { content, name, identity, count: encoded })
@@ -464,7 +467,8 @@ export class ChatTokenizer {
     }
     async tokenizeChats(data:OpenAIChat[]){
         const db = getDatabase()
-        if(!db.useTokenizerCaching){
+        // The native batch counts only content and name, so a reasoning prefill takes the per-chat path.
+        if(!db.useTokenizerCaching && !data.some(chat => chat.reasoning_content)){
             let itemCount = data.length
             for(const chat of data){
                 if(chat.name && this.useName === 'name'){

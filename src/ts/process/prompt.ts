@@ -25,6 +25,8 @@ export interface PromptItemPlain {
     text: string;
     role: PromptRole;
     name?: string
+    /** Reasoning content sent with a `bot` role block as a prefill. Only OpenAI-compatible requests carry it. */
+    reasoningPrefill?: string
 }
 
 export interface PromptItemChatML {
