@@ -40,6 +40,7 @@ describe('Android generation notification bridge', () => {
 
 describe('Android always keep running setting', () => {
     afterEach(() => {
+        vi.useRealTimers()
         platform.android = true
         delete window.RisuGenerationKeepAlive
         localStorage.clear()
@@ -70,18 +71,36 @@ describe('Android always keep running setting', () => {
         await vi.waitFor(() => expect(keepRunning.mock.calls).toEqual([[false], [true], [false]]))
     })
 
-    it('sends a value the app shell refused again with the next settings change', async () => {
+    it('sends the stored value again after the app shell refused it, without another settings change', async () => {
+        vi.useFakeTimers()
         const { installAndroidKeepRunning, updateDeviceSettings } = await freshModules()
         const keepRunning = vi.fn(async (_enabled: boolean) => {})
-        keepRunning.mockRejectedValueOnce(new Error('bridge unavailable'))
         window.RisuGenerationKeepAlive = { keepRunning } as any
-
         installAndroidKeepRunning()
-        await vi.waitFor(() => expect(keepRunning).toHaveBeenCalledOnce())
-        // Lets the refusal settle before the next change.
-        await new Promise((resolve) => setTimeout(resolve))
-        updateDeviceSettings({ androidKeepAliveDuringGeneration: true })
-        await vi.waitFor(() => expect(keepRunning.mock.calls).toEqual([[false], [false]]))
+        updateDeviceSettings({ androidKeepRunningInBackground: true })
+        await vi.advanceTimersByTimeAsync(0)
+        expect(keepRunning.mock.calls).toEqual([[false], [true]])
+
+        // Turning it off while the bridge is busy still reaches the shell.
+        const busy = new Error('android-control-busy')
+        keepRunning.mockRejectedValueOnce(busy).mockRejectedValueOnce(busy)
+        updateDeviceSettings({ androidKeepRunningInBackground: false })
+        await vi.advanceTimersByTimeAsync(0)
+        await vi.advanceTimersByTimeAsync(1_000)
+        await vi.advanceTimersByTimeAsync(2_000)
+        expect(keepRunning.mock.calls).toEqual([[false], [true], [false], [false], [false]])
+        await vi.advanceTimersByTimeAsync(60_000)
+        expect(keepRunning).toHaveBeenCalledTimes(5)
+
+        // A retry carries the value stored by then, and a change does not wait for it.
+        keepRunning.mockRejectedValueOnce(busy)
+        updateDeviceSettings({ androidKeepRunningInBackground: true })
+        await vi.advanceTimersByTimeAsync(0)
+        updateDeviceSettings({ androidKeepRunningInBackground: false })
+        await vi.advanceTimersByTimeAsync(0)
+        expect(keepRunning.mock.calls.slice(5)).toEqual([[true], [false]])
+        await vi.advanceTimersByTimeAsync(60_000)
+        expect(keepRunning).toHaveBeenCalledTimes(7)
     })
 
     it('sends nothing outside Tauri Android', async () => {
