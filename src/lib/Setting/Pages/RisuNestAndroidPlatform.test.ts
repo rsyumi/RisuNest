@@ -3,8 +3,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { mount, tick, unmount } from 'svelte'
 
 const mocks = vi.hoisted(() => {
-    let listener: ((settings: { androidKeepAliveDuringGeneration: boolean }) => void) | undefined
-    const settings = { androidKeepAliveDuringGeneration: false }
+    type Settings = { androidKeepAliveDuringGeneration: boolean, androidKeepRunningInBackground: boolean }
+    let listener: ((settings: Settings) => void) | undefined
+    const settings: Settings = { androidKeepAliveDuringGeneration: false, androidKeepRunningInBackground: false }
     return {
         notificationStatus: null as boolean | null,
         getDetailedOSLabel: vi.fn(async () => 'Android 16'),
@@ -49,7 +50,7 @@ describe('RisuNest Android platform settings', () => {
         if (mounted) await unmount(mounted)
         mounted = null
         mocks.notificationStatus = null
-        mocks.updateDeviceSettings({ androidKeepAliveDuringGeneration: false })
+        mocks.updateDeviceSettings({ androidKeepAliveDuringGeneration: false, androidKeepRunningInBackground: false })
         vi.clearAllMocks()
         document.body.replaceChildren()
         delete window.RisuGenerationKeepAlive
@@ -62,6 +63,7 @@ describe('RisuNest Android platform settings', () => {
             requestNotifications: vi.fn(),
             openNotificationSettings: mocks.openNotificationSettings,
             webViewVersion: async () => '140.0.1',
+            keepRunning: vi.fn(),
         }
         const target = document.createElement('div')
         document.body.append(target)
@@ -143,6 +145,30 @@ describe('RisuNest Android platform settings', () => {
         toggle.click()
         await tick()
         expect(mocks.requestAndroidGenerationNotifications).toHaveBeenCalledOnce()
+    })
+
+    it('stores the always keep running toggle on its own and asks for notifications only when turning it on', async () => {
+        const target = await mountPlatform(false)
+        const [keepAlive, keepRunning] = [...target.querySelectorAll('input[type="checkbox"]')] as HTMLInputElement[]
+        expect(target.textContent).toContain('Always keep app running')
+        // It follows the keep-alive toggle and comes before the device facts.
+        expect(Boolean(keepAlive.compareDocumentPosition(keepRunning) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true)
+        expect(Boolean(keepRunning.compareDocumentPosition(target.querySelector('[data-platform-info]')!) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true)
+        expect(target.textContent!.split(hiddenNotificationNote()).length - 1).toBe(2)
+
+        keepRunning.click()
+        await vi.waitFor(() => expect(mocks.requestAndroidGenerationNotifications).toHaveBeenCalledOnce())
+        expect(mocks.updateDeviceSettings).toHaveBeenCalledExactlyOnceWith({ androidKeepRunningInBackground: true })
+        expect(keepAlive.checked).toBe(false)
+        keepRunning.click()
+        await tick()
+        expect(mocks.updateDeviceSettings).toHaveBeenLastCalledWith({ androidKeepRunningInBackground: false })
+        expect(mocks.requestAndroidGenerationNotifications).toHaveBeenCalledOnce()
+
+        // A restore or another screen changing the setting shows here.
+        mocks.updateDeviceSettings({ androidKeepRunningInBackground: true })
+        await tick()
+        expect(keepRunning.checked).toBe(true)
     })
 
     it('refreshes permission on native resume without browser focus or visibility events', async () => {

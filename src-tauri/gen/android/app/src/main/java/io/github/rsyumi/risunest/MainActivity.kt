@@ -1300,6 +1300,7 @@ class MainActivity : TauriActivity(), RendererRecoveryHost {
       "notification.completion" -> CompletionNotifications.post(this, args[0])
       "generation.openNotificationSettings" -> generationCommands.openNotificationSettings()
       "generation.webViewVersion" -> generationCommands.webViewVersion()
+      "generation.keepRunning" -> GenerationForegroundService.setKeepRunning(this, args[0].toBooleanStrict())
       "saf.pickBackupSource" -> safCommands.pickBackupSource(args[0])
       "saf.pickPortableBackupSource" -> safCommands.pickBackupSource(args[0], custody = true)
       "saf.pickLegacyBackupSource" -> safCommands.pickLegacyBackupSource(args[0])

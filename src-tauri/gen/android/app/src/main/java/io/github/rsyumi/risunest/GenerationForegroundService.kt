@@ -29,6 +29,8 @@ internal const val BACKGROUND_EXPIRED_TIMEOUT = "timeout"
 internal const val BACKGROUND_EXPIRED_DESTROYED = "destroyed"
 private const val BACKGROUND_NONE = "none"
 private val BACKGROUND_TASK_KINDS = setOf("backup", "restore", "sync", "import", "export", "maintenance", "generation")
+/** The hold the always-keep-running option owns, which no page work shares. */
+internal const val KEEP_RUNNING_KIND = "running"
 
 internal class GenerationForegroundLifecycle {
   private var count = 0
@@ -164,9 +166,12 @@ internal class BackgroundTaskRegistry(
   }
 
   private val tasks = linkedMapOf<String, Entry>()
-  private var visible = true
+  var visible = true
+    private set
 
   val held: Boolean get() = tasks.isNotEmpty()
+
+  fun has(id: String): Boolean = id in tasks
 
   private fun reportHeld(before: Boolean) {
     if (held != before) runCatching { onHeldChanged(held) }
@@ -186,7 +191,7 @@ internal class BackgroundTaskRegistry(
     onExpired: (String) -> Unit,
     refresh: () -> Unit = {},
   ): String {
-    if (kind !in BACKGROUND_TASK_KINDS || !isCanonicalUuidV4(id) || id in tasks) return BACKGROUND_INVALID
+    if ((kind !in BACKGROUND_TASK_KINDS && kind != KEEP_RUNNING_KIND) || !isCanonicalUuidV4(id) || id in tasks) return BACKGROUND_INVALID
     val entry = Entry(kind, deferred, userInitiated, onExpired)
     tasks[id] = entry
     reportHeld(before = tasks.size > 1)
@@ -275,6 +280,39 @@ internal class BackgroundTaskRegistry(
     val before = held
     tasks.clear()
     reportHeld(before)
+  }
+}
+
+/**
+ * The always-keep-running option: while it is on, one deferred hold keeps the page and the service as waiting work
+ * does, so the app keeps running whenever it leaves the screen. The hold begins only on screen, since one that begins
+ * off screen does not keep the page running; after the service times out or the holds are cleared, [resume] begins it
+ * again the next time the app is on screen.
+ */
+internal class KeepRunningHold(
+  private val registry: BackgroundTaskRegistry,
+  private val newId: () -> String = { java.util.UUID.randomUUID().toString() },
+) {
+  private var enabled = false
+  private var id: String? = null
+
+  fun set(enabled: Boolean, start: () -> String?, stop: () -> Boolean, refresh: () -> Unit = {}) {
+    this.enabled = enabled
+    if (enabled) {
+      resume(start, refresh)
+      return
+    }
+    val current = id ?: return
+    id = null
+    registry.end(current, stop)
+  }
+
+  fun resume(start: () -> String?, refresh: () -> Unit = {}) {
+    if (!enabled || !registry.visible) return
+    if (id?.let(registry::has) == true) return
+    val next = newId()
+    id = next
+    registry.begin(next, KEEP_RUNNING_KIND, deferred = true, userInitiated = false, start, {}, refresh)
   }
 }
 
@@ -396,6 +434,8 @@ internal data class BackgroundNotificationContent(
   val percent: Int,
   val icon: BackgroundNotificationIcon,
   val immediate: Boolean,
+  /** Only the always-keep-running option holds the service. */
+  val running: Boolean = false,
 )
 
 private fun meanPercent(tasks: List<BackgroundTaskStatus>): Int =
@@ -410,12 +450,14 @@ private fun backgroundTaskIcon(kind: String): BackgroundNotificationIcon = when 
 /**
  * One line per kind beside generation; the bar is determinate only when every task reports a percent.
  * Work the user started shows at once instead of after the platform's display delay.
+ * The always-keep-running hold shows only while nothing else runs.
  */
 internal fun backgroundNotificationContent(tasks: List<BackgroundTaskStatus>): BackgroundNotificationContent {
-  val work = tasks.filter { it.kind != "generation" }
+  val shown = tasks.filter { it.kind != KEEP_RUNNING_KIND }
+  val work = shown.filter { it.kind != "generation" }
   val icons = work.map { backgroundTaskIcon(it.kind) }.toSet()
   return BackgroundNotificationContent(
-    generation = work.size < tasks.size,
+    generation = work.size < shown.size,
     lines = work.groupBy { it.kind }.map { (kind, group) -> BackgroundNotificationLine(kind, meanPercent(group)) },
     percent = meanPercent(work),
     icon = when {
@@ -424,6 +466,7 @@ internal fun backgroundNotificationContent(tasks: List<BackgroundTaskStatus>): B
       else -> BackgroundNotificationIcon.SYNC
     },
     immediate = work.any { it.userInitiated },
+    running = shown.isEmpty() && tasks.isNotEmpty(),
   )
 }
 
@@ -533,8 +576,8 @@ class GenerationForegroundService : Service() {
           BackgroundNotificationIcon.DOWNLOAD -> android.R.drawable.stat_sys_download
           BackgroundNotificationIcon.CHAT -> android.R.drawable.stat_notify_chat
         })
-        .setContentTitle(getString(R.string.generation_notification_title))
-        .setContentText(getString(R.string.generation_notification_text))
+        .setContentTitle(getString(if (content.running) R.string.background_running_title else R.string.generation_notification_title))
+        .setContentText(getString(if (content.running) R.string.background_running_text else R.string.generation_notification_text))
         .setContentIntent(openAppIntent)
         .setOngoing(true)
         .setOnlyAlertOnce(true)
@@ -582,6 +625,7 @@ class GenerationForegroundService : Service() {
     private val lifecycle = GenerationForegroundLifecycle()
     private var heldObserver: ((Boolean) -> Unit)? = null
     private val background = BackgroundTaskRegistry(BackgroundServiceLog::work) { held -> heldObserver?.invoke(held) }
+    private val keepRunning = KeepRunningHold(background)
     private var instance: GenerationForegroundService? = null
 
     /** [observer] hears at once and on every change whether the page holds background work. */
@@ -602,7 +646,9 @@ class GenerationForegroundService : Service() {
       deferred: Boolean,
       userInitiated: Boolean,
       expired: (String) -> Unit,
-    ): String = background.begin(id, kind, deferred, userInitiated, { start(context) }, expired) { instance?.refreshNotification() }
+    ): String =
+      if (kind == KEEP_RUNNING_KIND) BACKGROUND_INVALID
+      else background.begin(id, kind, deferred, userInitiated, { start(context) }, expired) { instance?.refreshNotification() }
 
     internal fun taskProgress(id: String, percent: Int): Boolean {
       val updated = background.progress(id, percent)
@@ -620,9 +666,17 @@ class GenerationForegroundService : Service() {
 
     /** Off screen, deferred holds take the service; back on screen, they give it back. */
     internal fun setVisible(context: Context, visible: Boolean) {
-      if (visible) background.demote { stop(context) }
-      else background.promote({ start(context) }) { instance?.refreshNotification() }
+      if (visible) {
+        background.demote { stop(context) }
+        keepRunning.resume({ start(context) }) { instance?.refreshNotification() }
+      } else {
+        background.promote({ start(context) }) { instance?.refreshNotification() }
+      }
     }
+
+    /** Turns the always-keep-running option on or off; on, it takes effect the next time the app leaves the screen. */
+    internal fun setKeepRunning(context: Context, enabled: Boolean) =
+      keepRunning.set(enabled, { start(context) }, { stop(context) }) { instance?.refreshNotification() }
 
     private fun start(context: Context): String? {
       var refusal = BACKGROUND_FAILED

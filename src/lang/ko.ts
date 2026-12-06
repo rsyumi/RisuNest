@@ -3246,6 +3246,9 @@ export const languageKorean = {
                 '알림을 사용해 백그라운드에서도 생성을 이어가도록 돕습니다. Android가 앱을 일시 중지하거나 종료할 수 있습니다.',
             keepAliveWithoutNotification:
                 '알림이 꺼져 있는 경우 알림 없이 동작합니다.',
+            keepRunning: '항상 앱 유지',
+            keepRunningHelp:
+                '앱을 나간 뒤에도 백그라운드에서 계속 실행하며, 실행 중에는 알림이 표시됩니다. 배터리를 더 사용할 수 있습니다. Android가 앱을 일시 중지하거나 종료할 수 있습니다.',
             operatingSystem: '운영체제',
             webView: 'WebView',
             refreshScreen: '화면 새로고침',

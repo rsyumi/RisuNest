@@ -128,6 +128,7 @@ function installAndroidNativeControl(): void {
         requestNotifications: () => control.request<void>('generation.requestNotifications'),
         openNotificationSettings: () => control.request<boolean>('generation.openNotificationSettings'),
         webViewVersion: () => control.request<string>('generation.webViewVersion'),
+        keepRunning: (enabled) => control.request<void>('generation.keepRunning', String(enabled)),
     }
     window.RisuGenerationKeepAlive = generation
     window.RisuCompletionNotifications = {

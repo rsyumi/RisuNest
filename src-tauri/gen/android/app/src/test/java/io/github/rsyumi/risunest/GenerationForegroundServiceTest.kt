@@ -487,6 +487,73 @@ class GenerationForegroundServiceTest {
       BackgroundNotificationIcon.DOWNLOAD,
       backgroundNotificationContent(listOf(BackgroundTaskStatus("import"), BackgroundTaskStatus("restore"))).icon,
     )
+    // The always-keep-running hold shows its own text only while nothing else runs.
+    assertEquals(
+      BackgroundNotificationContent(false, emptyList(), -1, BackgroundNotificationIcon.CHAT, immediate = false, running = true),
+      backgroundNotificationContent(listOf(BackgroundTaskStatus(KEEP_RUNNING_KIND))),
+    )
+    assertEquals(
+      BackgroundNotificationContent(true, emptyList(), -1, BackgroundNotificationIcon.CHAT, immediate = false),
+      backgroundNotificationContent(listOf(BackgroundTaskStatus(KEEP_RUNNING_KIND), BackgroundTaskStatus("generation"))),
+    )
+    assertEquals(
+      BackgroundNotificationContent(false, listOf(BackgroundNotificationLine("sync", -1)), -1, BackgroundNotificationIcon.SYNC, immediate = false),
+      backgroundNotificationContent(listOf(BackgroundTaskStatus("sync"), BackgroundTaskStatus(KEEP_RUNNING_KIND))),
+    )
+  }
+
+  @Test
+  fun `the keep running option holds like waiting work, begins only on screen, and begins again after its hold ends`() {
+    val host = Hosted()
+    var ids = 0
+    val keep = KeepRunningHold(host.registry) { taskId(100 + ++ids) }
+    val running = listOf(BackgroundTaskStatus(KEEP_RUNNING_KIND))
+
+    // On screen it starts nothing but counts as held, so the page stays running when the app leaves.
+    keep.set(true, host.start, host.stop)
+    assertEquals(0, host.starts)
+    assertEquals(listOf(true), host.heldChanges)
+    host.registry.promote(host.start)
+    assertEquals(1, host.starts)
+    assertEquals(running, host.registry.snapshot())
+    host.registry.demote(host.stop)
+    keep.resume(host.start)
+    assertEquals(1, host.stops)
+    assertTrue(host.registry.held)
+
+    // Turned off while the app is away, it gives the service back.
+    host.registry.promote(host.start)
+    keep.set(false, host.start, host.stop)
+    assertEquals(2, host.stops)
+    assertFalse(host.registry.held)
+
+    // Turned on while the app is away, it waits for the screen.
+    keep.set(true, host.start, host.stop)
+    assertFalse(host.registry.held)
+    host.registry.demote(host.stop)
+    keep.resume(host.start)
+    assertTrue(host.registry.held)
+
+    // After the service times out it begins again only once the app is on screen.
+    host.registry.promote(host.start)
+    host.registry.clear(BACKGROUND_EXPIRED_TIMEOUT)
+    host.lifecycle.stopAll { true }
+    assertFalse(host.registry.held)
+    keep.resume(host.start)
+    assertFalse(host.registry.held)
+    host.registry.demote(host.stop)
+    keep.resume(host.start)
+    assertTrue(host.registry.held)
+
+    // A new document clears every hold; the page sending the setting again begins one hold, not two.
+    host.registry.clearAll()
+    keep.set(true, host.start, host.stop)
+    keep.set(true, host.start, host.stop)
+    keep.resume(host.start)
+    val starts = host.starts
+    host.registry.promote(host.start)
+    assertEquals(starts + 1, host.starts)
+    assertEquals(running, host.registry.snapshot())
   }
 
   @Test

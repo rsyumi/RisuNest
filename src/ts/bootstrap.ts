@@ -51,6 +51,7 @@ import {
 } from "./globalApi.svelte";
 import { isTauri, isTauriAndroid, isTauriDesktop, isTauriIOS } from "./platform";
 import { mobileDeferredHoldsSettled } from "./mobileBackgroundTask";
+import { installAndroidKeepRunning } from "./androidGenerationKeepAlive";
 import { setGenerationBackground } from "./process/generationState";
 import { beginGenerationBackground } from "./process/generationBackground";
 import { registerModelDynamic } from "./model/modellist";
@@ -253,6 +254,7 @@ export async function loadData() {
         disposeDisplayWorkResume ??= listenForDisplayWorkResume()
         applyHubSelection(markers)
         const deviceSettings = loadDeviceSettings(markers)
+        installAndroidKeepRunning()
         const pluginsExcludedAtStart = excluded('plugins')
         setPluginStartupSyncExcluded(excluded('sync'))
         // A restore or a received change later in this run must not start the plugins either.

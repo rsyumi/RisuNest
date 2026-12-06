@@ -1,11 +1,13 @@
 import './androidNativeControl'
 import { isTauriAndroid } from './platform'
+import { getDeviceSettings, subscribeDeviceSettings } from './storage/deviceSettings'
 
 export interface AndroidGenerationKeepAliveBridge {
     notificationsEnabled(): boolean | Promise<boolean>
     requestNotifications(): void | Promise<void>
     openNotificationSettings(): boolean | void | Promise<boolean | void>
     webViewVersion(): string | Promise<string>
+    keepRunning(enabled: boolean): void | Promise<void>
 }
 
 declare global {
@@ -35,4 +37,25 @@ export async function androidGenerationNotificationsEnabled(): Promise<boolean |
     } catch {
         return null
     }
+}
+
+let keepRunningInstalled = false
+
+/** Gives the app shell the always-keep-running setting now and on every change, restores included. */
+export function installAndroidKeepRunning(): void {
+    if (!isTauriAndroid || keepRunningInstalled) return
+    keepRunningInstalled = true
+    let sent: boolean | undefined
+    const send = (enabled: boolean) => {
+        if (enabled === sent) return
+        sent = enabled
+        Promise.resolve()
+            .then(() => bridge()?.keepRunning(enabled))
+            .catch(() => {
+                // The next change sends again.
+                if (sent === enabled) sent = undefined
+            })
+    }
+    send(getDeviceSettings().androidKeepRunningInBackground)
+    subscribeDeviceSettings((settings) => send(settings.androidKeepRunningInBackground))
 }

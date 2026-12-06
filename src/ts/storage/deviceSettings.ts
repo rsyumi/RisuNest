@@ -24,6 +24,7 @@ export interface RisuNestDeviceSettings {
     /** Sent with every snapshot request; see `KeepCount` in Rust. */
     snapshotKeepCount: number
     personaListView: PersonaListView
+    androidKeepRunningInBackground: boolean
 }
 
 /** The most snapshots this device keeps, matching the native rotation limit. */
@@ -44,9 +45,10 @@ const defaults: RisuNestDeviceSettings = {
     automaticSnapshotsEnabled: true,
     snapshotKeepCount: MAX_SNAPSHOT_KEEP_COUNT,
     personaListView: 'list',
+    androidKeepRunningInBackground: false,
 }
 
-const addedFields = ['pluginOutputCurrentChatOnly', 'automaticSnapshotsEnabled', 'snapshotKeepCount', 'personaListView'] as const
+const addedFields = ['pluginOutputCurrentChatOnly', 'automaticSnapshotsEnabled', 'snapshotKeepCount', 'personaListView', 'androidKeepRunningInBackground'] as const
 
 function snapshot(settings: RisuNestDeviceSettings): RisuNestDeviceSettings {
     return { ...settings }
@@ -65,7 +67,7 @@ function isValidSettings(value: unknown): value is RisuNestDeviceSettings {
     if (!value || typeof value !== 'object') return false
     const settings = value as Record<string, unknown>
     return (
-        Object.keys(settings).length === 11 &&
+        Object.keys(settings).length === 12 &&
         settings.schema === defaults.schema &&
         (settings.performanceProfile === 'normal' ||
             settings.performanceProfile === 'low-spec') &&
@@ -83,7 +85,8 @@ function isValidSettings(value: unknown): value is RisuNestDeviceSettings {
         Number.isInteger(settings.snapshotKeepCount) &&
         (settings.snapshotKeepCount as number) >= 1 &&
         (settings.snapshotKeepCount as number) <= MAX_SNAPSHOT_KEEP_COUNT &&
-        (settings.personaListView === 'list' || settings.personaListView === 'grid')
+        (settings.personaListView === 'list' || settings.personaListView === 'grid') &&
+        typeof settings.androidKeepRunningInBackground === 'boolean'
     )
 }
 
