@@ -16,10 +16,14 @@ import org.w3c.dom.Element
 class GenerationForegroundServiceTest {
   private fun taskId(index: Int) = "00000000-0000-4000-8000-%012d".format(index)
 
-  private class Hosted(onHeldChanged: (Boolean) -> Unit = {}) {
+  private class Hosted(onWorkHeldChanged: (Boolean) -> Unit = {}, onHeldChanged: (Boolean) -> Unit = {}) {
     val heldChanges = mutableListOf<Boolean>()
+    val workHeldChanges = mutableListOf<Boolean>()
     val records = mutableListOf<BackgroundWorkRecord>()
-    val registry = BackgroundTaskRegistry({ records.add(it) }) { heldChanges.add(it); onHeldChanged(it) }
+    val registry = BackgroundTaskRegistry(
+      { records.add(it) },
+      onWorkHeldChanged = { workHeldChanges.add(it); onWorkHeldChanged(it) },
+    ) { heldChanges.add(it); onHeldChanged(it) }
     val lifecycle = GenerationForegroundLifecycle()
     var starts = 0
     var stops = 0
@@ -487,6 +491,166 @@ class GenerationForegroundServiceTest {
       BackgroundNotificationIcon.DOWNLOAD,
       backgroundNotificationContent(listOf(BackgroundTaskStatus("import"), BackgroundTaskStatus("restore"))).icon,
     )
+    // The always-keep-running hold shows its own text only while nothing else runs.
+    assertEquals(
+      BackgroundNotificationContent(false, emptyList(), -1, BackgroundNotificationIcon.CHAT, immediate = false, running = true),
+      backgroundNotificationContent(listOf(BackgroundTaskStatus(KEEP_RUNNING_KIND))),
+    )
+    assertEquals(
+      BackgroundNotificationContent(true, emptyList(), -1, BackgroundNotificationIcon.CHAT, immediate = false),
+      backgroundNotificationContent(listOf(BackgroundTaskStatus(KEEP_RUNNING_KIND), BackgroundTaskStatus("generation"))),
+    )
+    assertEquals(
+      BackgroundNotificationContent(false, listOf(BackgroundNotificationLine("sync", -1)), -1, BackgroundNotificationIcon.SYNC, immediate = false),
+      backgroundNotificationContent(listOf(BackgroundTaskStatus("sync"), BackgroundTaskStatus(KEEP_RUNNING_KIND))),
+    )
+  }
+
+  @Test
+  fun `the keep running option holds like waiting work, begins only on screen, and begins again after its hold ends`() {
+    val host = Hosted()
+    var ids = 0
+    val keep = KeepRunningHold(host.registry) { taskId(100 + ++ids) }
+    val running = listOf(BackgroundTaskStatus(KEEP_RUNNING_KIND))
+
+    // On screen it starts nothing but counts as held, so the page stays running when the app leaves.
+    keep.set(true, host.start, host.stop)
+    assertEquals(0, host.starts)
+    assertEquals(listOf(true), host.heldChanges)
+    assertTrue(host.workHeldChanges.isEmpty())
+    host.registry.promote(host.start)
+    assertEquals(1, host.starts)
+    assertEquals(running, host.registry.snapshot())
+    host.registry.demote(host.stop)
+    keep.resume(host.start)
+    assertEquals(1, host.stops)
+    assertTrue(host.registry.held)
+
+    // Turned off while the app is away, it gives the service back.
+    host.registry.promote(host.start)
+    keep.set(false, host.start, host.stop)
+    assertEquals(2, host.stops)
+    assertFalse(host.registry.held)
+
+    // Turned on while the app is away, it waits for the screen.
+    keep.set(true, host.start, host.stop)
+    assertFalse(host.registry.held)
+    host.registry.demote(host.stop)
+    keep.resume(host.start)
+    assertTrue(host.registry.held)
+
+    // After the service times out it begins again only once the app is on screen.
+    host.registry.promote(host.start)
+    host.registry.clear(BACKGROUND_EXPIRED_TIMEOUT)
+    host.lifecycle.stopAll { true }
+    assertFalse(host.registry.held)
+    keep.resume(host.start)
+    assertFalse(host.registry.held)
+    host.registry.demote(host.stop)
+    keep.resume(host.start)
+    assertTrue(host.registry.held)
+
+    // A new document clears every hold; the page sending the setting again begins one hold, not two.
+    host.registry.clearAll()
+    keep.set(true, host.start, host.stop)
+    keep.set(true, host.start, host.stop)
+    keep.resume(host.start)
+    val starts = host.starts
+    host.registry.promote(host.start)
+    assertEquals(starts + 1, host.starts)
+    assertEquals(running, host.registry.snapshot())
+
+    // Work that ends while the app is away leaves the service to the option, and its notification shows only the option.
+    var refreshes = 0
+    host.records.clear()
+    assertEquals(BACKGROUND_ACTIVE, host.begin(taskId(1), "generation"))
+    assertEquals(listOf(KEEP_RUNNING_KIND, "generation"), host.registry.snapshot().map { it.kind })
+    val stops = host.stops
+    assertTrue(host.registry.end(taskId(1), host.stop) { refreshes++ })
+    // Only that work counts as page work.
+    assertEquals(listOf(true, false), host.workHeldChanges)
+    assertEquals(1, refreshes)
+    assertEquals(stops, host.stops)
+    assertEquals(running, host.registry.snapshot())
+    // The log still hears the first work that begins and the last that ends off screen.
+    assertEquals(listOf(
+      BackgroundWorkRecord("held", 2, listOf("generation", KEEP_RUNNING_KIND), BACKGROUND_ACTIVE),
+      BackgroundWorkRecord("idle", 1, listOf(KEEP_RUNNING_KIND)),
+    ), host.records)
+  }
+
+  @Test
+  fun `the page counts as off screen once only the keep running option keeps it there, until the app starts again`() {
+    class Rig(option: Boolean) {
+      val delays = Delays()
+      val sent = mutableListOf<Boolean>()
+      val report = OptionKeptPageReport { sent.add(it) }
+      val page = PageKeptActivePolicy(report::onKept, { null }, delays.post, delays.remove)
+      val work = PageKeptActivePolicy(report::onKeptForWork, { null }, delays.post, delays.remove)
+      val host = Hosted(work::onHeldChanged, page::onHeldChanged)
+      val keep = KeepRunningHold(host.registry) { taskId(200) }
+      fun arrive() {
+        report.onStarted(true)
+        page.onResumedChanged(true)
+        work.onResumedChanged(true)
+        delays.elapse()
+        delays.elapse()
+      }
+      fun leave() {
+        page.onResumedChanged(false)
+        work.onResumedChanged(false)
+        report.onStarted(false)
+      }
+      init {
+        report.onStarted(true)
+        page.onResumedChanged(true)
+        work.onResumedChanged(true)
+        keep.set(option, host.start, host.stop)
+        delays.elapse()
+        delays.elapse()
+      }
+    }
+
+    val rig = Rig(option = true)
+    assertTrue(rig.sent.isEmpty())
+    rig.leave()
+    assertEquals(listOf(true), rig.sent)
+    rig.arrive()
+    assertEquals(listOf(true, false), rig.sent)
+    rig.report.replay()
+    assertEquals(listOf(true, false), rig.sent)
+
+    // Work held when the app leaves keeps the page on screen for the page until a moment after it ends.
+    rig.host.begin(taskId(1), "generation", deferred = true)
+    rig.leave()
+    assertEquals(listOf(true, false), rig.sent)
+    rig.host.end(taskId(1))
+    assertEquals(listOf(true, false), rig.sent)
+    rig.delays.elapse()
+    assertEquals(listOf(true, false, true), rig.sent)
+
+    // Work begun off screen changes nothing, and the page stays off screen when the WebView lets it go.
+    rig.host.begin(taskId(2), "sync", deferred = true)
+    rig.host.end(taskId(2))
+    rig.keep.set(false, rig.host.start, rig.host.stop)
+    rig.delays.elapse()
+    rig.delays.elapse()
+    assertEquals(listOf(true, false, true), rig.sent)
+    rig.report.replay()
+    assertEquals(listOf(true, false, true, true), rig.sent)
+    rig.arrive()
+    assertEquals(listOf(true, false, true, true, false), rig.sent)
+
+    // With the option off the page hears nothing.
+    val off = Rig(option = false)
+    off.host.begin(taskId(3), "generation", deferred = true)
+    off.leave()
+    off.host.end(taskId(3))
+    off.delays.elapse()
+    off.delays.elapse()
+    off.arrive()
+    off.leave()
+    assertTrue(off.sent.isEmpty())
   }
 
   @Test

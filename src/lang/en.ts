@@ -3426,6 +3426,9 @@ export const languageEnglish = {
                 "Uses a notification to help generation continue in the background. Android can still suspend or stop the app.",
             keepAliveWithoutNotification:
                 'While notifications are off, this works without showing a notification.',
+            keepRunning: 'Always keep app running',
+            keepRunningHelp:
+                'Keeps running in the background after you leave the app, showing a notification while it runs. It may use more battery. Android can still suspend or stop the app.',
             operatingSystem: 'Operating system',
             webView: 'WebView',
             refreshScreen: 'Refresh screen',

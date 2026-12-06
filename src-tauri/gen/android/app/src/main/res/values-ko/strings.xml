@@ -14,6 +14,8 @@
     <string name="background_import">가져오는 중</string>
     <string name="background_export">내보내는 중</string>
     <string name="background_maintenance">정리 중</string>
+    <string name="background_running_title">백그라운드 실행 중</string>
+    <string name="background_running_text">백그라운드에서 계속 실행하고 있습니다.</string>
     <string name="exit_still_saving">저장 대기 중</string>
     <string name="exit_without_saving_warning">지금 종료할 경우 저장하지 않은 변경 사항이 손실될 수 있습니다.</string>
     <string name="exit_wait">대기</string>

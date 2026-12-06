@@ -151,6 +151,7 @@ class AndroidControlBridgeTest {
     assertEquals(0, androidControlArgumentCount("generation.notificationsEnabled"))
     assertEquals(3, androidControlArgumentCount("background.begin"))
     assertEquals(2, androidControlArgumentCount("background.defer"))
+    assertEquals(1, androidControlArgumentCount("generation.keepRunning"))
     assertEquals(1, androidControlArgumentCount("lifecycle.onFlushHold"))
     assertEquals(1, androidControlArgumentCount("saf.acknowledgeExport"))
     assertEquals(1, androidControlArgumentCount("saf.pickPortableBackupSource"))

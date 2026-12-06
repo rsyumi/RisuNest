@@ -4,6 +4,7 @@ import { languageKorean } from 'src/lang/ko'
 import { serverSyncProgressView, serverSyncRoutineView, type ServerSyncLane, type ServerSyncLaneName } from './serverSyncProgress'
 import { serverSyncLane } from './serverSyncProgress.testSupport'
 import { assetResidencyStatus } from './serverAssetResidency.testSupport'
+import { PAGE_HIDDEN_EVENT } from '../../pageVisibility'
 
 const f = vi.hoisted(() => ({
     native: true, os: 'windows' as 'windows' | 'android',
@@ -1381,6 +1382,19 @@ describe('production server LWW composition', () => {
         production.resumeServerSyncAfterBackup(); await vi.advanceTimersByTimeAsync(60_000)
         expect(f.invoke).not.toHaveBeenCalledWith('server_sync_lww_pull', expect.anything())
         window.dispatchEvent(new CustomEvent('risu-native-lifecycle', { detail: { reason: 'start' } })); await settle()
+        expect(f.invoke).toHaveBeenCalledWith('server_sync_lww_pull', expect.anything())
+    })
+    it('runs no routine sync on a page the app shell keeps visible only for the always-keep-running option', async () => {
+        f.os = 'android'
+        production.initializeNativeSyncBindings(); await production.installServerSyncProduction()
+        visible(true); await f.transport!.resumeBinding(bindingContext()); await settle()
+        const shell = (hidden: boolean) => window.dispatchEvent(new CustomEvent(PAGE_HIDDEN_EVENT, { detail: { hidden } }))
+        shell(true); await settle()
+        f.invoke.mockClear()
+        f.invoke.mockImplementation(async command => command === 'server_sync_lww_pull' ? emptyReceive() : null)
+        production.resumeServerSyncAfterBackup(); await vi.advanceTimersByTimeAsync(60_000)
+        expect(f.invoke).not.toHaveBeenCalledWith('server_sync_lww_pull', expect.anything())
+        shell(false); await settle()
         expect(f.invoke).toHaveBeenCalledWith('server_sync_lww_pull', expect.anything())
     })
     it('keeps a failed binding visible as a paused connection that 지금 동기화 resumes', async () => {

@@ -54,6 +54,7 @@ private const val EXIT_FLUSH_TIMEOUT_MILLIS = 1_500L
 private const val ROOT_BACK_EVENT = "risunest-root-back"
 private const val ROOT_BACK_REPLY_TIMEOUT_MILLIS = 1_000L
 private const val NATIVE_LIFECYCLE_EVENT = "risu-native-lifecycle"
+private const val PAGE_HIDDEN_EVENT = "risunest-page-hidden"
 private const val OPENED_FILES_EVENT = "risu-opened-files"
 private const val START_REASON = "start"
 private const val STOP_REASON = "stop"
@@ -737,13 +738,25 @@ class MainActivity : TauriActivity(), RendererRecoveryHost {
     )
   }
   private val mainHandler = Handler(Looper.getMainLooper())
+  private val optionKeptPage = OptionKeptPageReport(::dispatchPageHidden)
   private val pageKeptActive = PageKeptActivePolicy(
-    apply = ::setWebViewKeptActive,
+    apply = { kept ->
+      setWebViewKeptActive(kept)
+      optionKeptPage.onKept(kept)
+    },
     keepService = { GenerationForegroundService.keepService(this) },
     postDelayed = { task, delay -> mainHandler.postDelayed(task, delay) },
     removeCallbacks = { task -> mainHandler.removeCallbacks(task) },
   )
   private val heldObserver: (Boolean) -> Unit = pageKeptActive::onHeldChanged
+  // Whether page work alone would keep the page, so the page hears when only the always-keep-running option keeps it.
+  private val pageKeptForWork = PageKeptActivePolicy(
+    apply = optionKeptPage::onKeptForWork,
+    keepService = { null },
+    postDelayed = { task, delay -> mainHandler.postDelayed(task, delay) },
+    removeCallbacks = { task -> mainHandler.removeCallbacks(task) },
+  )
+  private val workHeldObserver: (Boolean) -> Unit = pageKeptForWork::onHeldChanged
   private val safScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
   private val portableSourceOwner = PortableSourceOwner()
   private val safSourcePickFlow = SafSourcePickFlow { block -> safScope.launch { block() } }
@@ -906,6 +919,7 @@ class MainActivity : TauriActivity(), RendererRecoveryHost {
     showRendererRecoveryWarning()
     diagnoseWebViewProvider()
     GenerationForegroundService.observeHeld(heldObserver)
+    GenerationForegroundService.observeWorkHeld(workHeldObserver)
   }
 
   override fun recoverRenderer(webView: WebView, didCrash: Boolean): Boolean {
@@ -1050,6 +1064,8 @@ class MainActivity : TauriActivity(), RendererRecoveryHost {
   override fun onStart() {
     super.onStart()
     GenerationForegroundService.setVisible(this, true)
+    // Before the start event, so the page handling it already reads as on screen.
+    optionKeptPage.onStarted(true)
     lifecycleFlushDispatcher.onStart()
   }
 
@@ -1057,6 +1073,7 @@ class MainActivity : TauriActivity(), RendererRecoveryHost {
     appLock.onStop()
     // Promote first, so a hold the hide flush begins starts protected.
     if (!isFinishing) GenerationForegroundService.setVisible(this, false)
+    optionKeptPage.onStarted(false)
     lifecycleFlushDispatcher.onStop()
     super.onStop()
   }
@@ -1064,6 +1081,7 @@ class MainActivity : TauriActivity(), RendererRecoveryHost {
   override fun onResume() {
     super.onResume()
     pageKeptActive.onResumedChanged(true)
+    pageKeptForWork.onResumedChanged(true)
     appLock.onResume()
     rendererRestartGate.onResume()
     dispatchNotificationStateRefresh()
@@ -1073,6 +1091,7 @@ class MainActivity : TauriActivity(), RendererRecoveryHost {
     appLock.onPause()
     rendererRestartGate.onPause()
     pageKeptActive.onResumedChanged(false)
+    pageKeptForWork.onResumedChanged(false)
     super.onPause()
   }
 
@@ -1159,6 +1178,7 @@ class MainActivity : TauriActivity(), RendererRecoveryHost {
   override fun onDestroy() {
     // Detached first, so ending the holds below posts no release after this activity is gone.
     GenerationForegroundService.stopObservingHeld(heldObserver)
+    GenerationForegroundService.stopObservingWorkHeld(workHeldObserver)
     appLock.close()
     exitWaitDialog?.dismiss()
     exitWaitDialog = null
@@ -1195,6 +1215,13 @@ class MainActivity : TauriActivity(), RendererRecoveryHost {
   override fun onTrimMemory(level: Int) {
     lifecycleFlushDispatcher.onTrimMemory(level)
     super.onTrimMemory(level)
+  }
+
+  private fun dispatchPageHidden(hidden: Boolean) {
+    lifecycleWebView?.evaluateJavascript(
+      "window.dispatchEvent(new CustomEvent('$PAGE_HIDDEN_EVENT',{detail:{hidden:$hidden}}));",
+      null,
+    )
   }
 
   private fun dispatchLifecycleFlush(reason: String, trimLevel: Int? = null) {
@@ -1247,7 +1274,10 @@ class MainActivity : TauriActivity(), RendererRecoveryHost {
 
   private fun onFrontendReady() {
     val webView = lifecycleWebView ?: return
-    if (!frontendReady.onDocumentReady { GenerationForegroundService.stopAll(this) }) return
+    val firstDocument = frontendReady.onDocumentReady { GenerationForegroundService.stopAll(this) }
+    // A document reloaded in the same WebView starts on screen and needs the report again.
+    optionKeptPage.replay()
+    if (!firstDocument) return
     safScope.launch {
       val replay = withContext(Dispatchers.IO) {
         replayLegacyOpenedFiles(File(cacheDir, "opened_files"), deliveredLegacyPaths)
@@ -1300,6 +1330,7 @@ class MainActivity : TauriActivity(), RendererRecoveryHost {
       "notification.completion" -> CompletionNotifications.post(this, args[0])
       "generation.openNotificationSettings" -> generationCommands.openNotificationSettings()
       "generation.webViewVersion" -> generationCommands.webViewVersion()
+      "generation.keepRunning" -> GenerationForegroundService.setKeepRunning(this, args[0].toBooleanStrict())
       "saf.pickBackupSource" -> safCommands.pickBackupSource(args[0])
       "saf.pickPortableBackupSource" -> safCommands.pickBackupSource(args[0], custody = true)
       "saf.pickLegacyBackupSource" -> safCommands.pickLegacyBackupSource(args[0])

@@ -12,10 +12,12 @@
 
     let notificationStatus = $state<boolean | null>(null)
     let keepAlive = $state(getDeviceSettings().androidKeepAliveDuringGeneration)
+    let keepRunning = $state(getDeviceSettings().androidKeepRunningInBackground)
     let operatingSystem = $state('')
     let webView = $state('')
     const unsubscribe = subscribeDeviceSettings((settings) => {
         keepAlive = settings.androidKeepAliveDuringGeneration
+        keepRunning = settings.androidKeepRunningInBackground
     })
 
     let refreshVersion = 0
@@ -64,15 +66,25 @@
     })
     onDestroy(unsubscribe)
 
+    async function requestNotificationsFor(next: boolean): Promise<void> {
+        if (!next) return
+        const version = refreshVersion
+        await requestAndroidGenerationNotifications()
+        if (version === refreshVersion) await refresh()
+    }
+
     async function setKeepAlive(next: boolean): Promise<void> {
         if (next === keepAlive) return
         keepAlive = next
         updateDeviceSettings({ androidKeepAliveDuringGeneration: next })
-        if (next) {
-            const version = refreshVersion
-            await requestAndroidGenerationNotifications()
-            if (version === refreshVersion) await refresh()
-        }
+        await requestNotificationsFor(next)
+    }
+
+    async function setKeepRunning(next: boolean): Promise<void> {
+        if (next === keepRunning) return
+        keepRunning = next
+        updateDeviceSettings({ androidKeepRunningInBackground: next })
+        await requestNotificationsFor(next)
     }
 
 </script>
@@ -97,6 +109,14 @@
             {/if}
         {/snippet}
         <SettingToggle checked={keepAlive} onchange={setKeepAlive} label={language.risuNest.platform.keepAlive} />
+    </SettingRow>
+    <SettingRow inline label={language.risuNest.platform.keepRunning} help={language.risuNest.platform.keepRunningHelp}>
+        {#snippet below()}
+            {#if notificationStatus === false}
+                <p class="mt-1 text-sm text-subtext">{language.risuNest.platform.keepAliveWithoutNotification}</p>
+            {/if}
+        {/snippet}
+        <SettingToggle checked={keepRunning} onchange={setKeepRunning} label={language.risuNest.platform.keepRunning} />
     </SettingRow>
     {#if operatingSystem || webView}
         <dl data-platform-info class="grid grid-cols-[auto_1fr] gap-x-5 gap-y-1 px-4 py-3 text-sm">

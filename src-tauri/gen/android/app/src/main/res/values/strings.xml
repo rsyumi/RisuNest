@@ -16,6 +16,8 @@
     <string name="background_import">Importing</string>
     <string name="background_export">Exporting</string>
     <string name="background_maintenance">Cleaning up</string>
+    <string name="background_running_title">Running in background</string>
+    <string name="background_running_text">RisuNest keeps running in the background.</string>
     <string name="exit_still_saving">Saving is still in progress</string>
     <string name="exit_without_saving_warning">Exiting now may lose unsaved changes.</string>
     <string name="exit_wait">Wait</string>

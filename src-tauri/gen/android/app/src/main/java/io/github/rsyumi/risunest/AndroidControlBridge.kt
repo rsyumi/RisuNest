@@ -42,7 +42,7 @@ internal fun androidControlArgumentCount(method: String): Int? = when (method) {
   "saf.pickBackupSource", "saf.pickPortableBackupSource", "saf.discardPortableSource", "saf.materializeBackupSource", "saf.pickLegacyBackupSource", "saf.cancelExport",
   "saf.cancelSource", "saf.discardSource", "saf.markExportPublicationReady",
   "saf.acknowledgeExport", "saf.releaseExport" -> 1
-  "background.end", "notification.completion", "files.pick", "files.discard" -> 1
+  "background.end", "notification.completion", "files.pick", "files.discard", "generation.keepRunning" -> 1
   "background.defer", "background.progress", "saf.pickContentSource", "saf.bindExport" -> 2
   "background.begin", "saf.copyExport", "saf.copyReservedExport", "saf.reserveExport" -> 3
   "lifecycle.requestExit", "lifecycle.requestRestart", "lifecycle.onFrontendReady",

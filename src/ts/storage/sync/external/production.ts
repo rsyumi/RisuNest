@@ -1,5 +1,6 @@
 import { externalErrorKind, externalJobIsPaused } from './connection'
 import { isTauriDesktop } from '../../../platform'
+import { isHiddenByShell, isPageHidden, subscribePageVisibility } from '../../../pageVisibility'
 import { get } from 'svelte/store'
 import { selectedCharID } from '../../../stores.svelte'
 import { getDatabase } from '../../database.svelte'
@@ -132,7 +133,7 @@ export function installExternalStorageProduction(): Promise<() => void> {
         const controller = createExternalStorageController(bridge, state)
         const scheduler = createExternalStorageScheduler(controller, {
             available: () => !hasPendingExternalApplication() && !isLibraryFileOperationReserved()
-                && document.visibilityState !== 'hidden' && navigator.onLine,
+                && !isPageHidden() && navigator.onLine,
             destinations: () => destinations(holder.current?.state ?? state),
             session: () => holder.current?.session ?? session,
             maintenance: () => {
@@ -179,7 +180,7 @@ export function installExternalStorageProduction(): Promise<() => void> {
 
         const onOnline = (): void => {
             current.lifecycle = current.lifecycle.then(async () => {
-                if (runtime === current && document.visibilityState !== 'hidden') {
+                if (runtime === current && !isPageHidden()) {
                     await refreshForeground(current)
                 }
             }).catch(() => {})
@@ -190,10 +191,10 @@ export function installExternalStorageProduction(): Promise<() => void> {
         const onVisibility = (): void => {
             if (isLibraryFileOperationReserved()) return
             if (isTauriDesktop) {
-                if (document.visibilityState !== 'hidden') current.scheduler.resume()
+                if (!isPageHidden()) current.scheduler.resume()
                 return
             }
-            const hidden = document.visibilityState === 'hidden'
+            const hidden = isPageHidden()
             current.lifecycle = current.lifecycle.then(async () => {
                 if (runtime !== current || isLibraryFileOperationReserved()) return
                 if (hidden) {
@@ -206,15 +207,16 @@ export function installExternalStorageProduction(): Promise<() => void> {
             }).catch(() => {})
         }
         disposers.push(subscribeMobileBackgroundTasks(() => {
-            if (document.visibilityState === 'hidden' && !hasMobileBackgroundTasks()) onVisibility()
+            if (isPageHidden() && !hasMobileBackgroundTasks()) onVisibility()
         }))
         window.addEventListener('online', onOnline)
         window.addEventListener('offline', onOffline)
-        document.addEventListener('visibilitychange', onVisibility)
         disposers.push(() => window.removeEventListener('online', onOnline))
         disposers.push(() => window.removeEventListener('offline', onOffline))
-        disposers.push(() => document.removeEventListener('visibilitychange', onVisibility))
+        disposers.push(subscribePageVisibility(onVisibility))
         disposers.push(subscribeLibraryFileOperationReleased(onVisibility))
+        // The app may have left the screen for the always-keep-running option while storage was starting.
+        if (isHiddenByShell()) onVisibility()
 
         const token = await capturePersistentMutationToken('external-storage-startup')
         scheduler.durableRevision(String(token.revision) as DecimalString)
