@@ -215,6 +215,8 @@ export function installExternalStorageProduction(): Promise<() => void> {
         disposers.push(() => window.removeEventListener('offline', onOffline))
         disposers.push(subscribePageVisibility(onVisibility))
         disposers.push(subscribeLibraryFileOperationReleased(onVisibility))
+        // The app may have left the screen while storage was starting.
+        if (isPageHidden()) onVisibility()
 
         const token = await capturePersistentMutationToken('external-storage-startup')
         scheduler.durableRevision(String(token.revision) as DecimalString)

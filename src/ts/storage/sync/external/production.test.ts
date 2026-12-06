@@ -669,15 +669,22 @@ describe('external storage production integration', () => {
 
     it('leaves the foreground session while the app shell keeps the page visible only for the always-keep-running option', async () => {
         const { installExternalStorageProduction } = await import('./production')
-        await installExternalStorageProduction()
         const shell = (hidden: boolean) => window.dispatchEvent(new CustomEvent(PAGE_HIDDEN_EVENT, { detail: { hidden } }))
+        // The app left the screen before storage started.
         shell(true)
-        shell(true)
+        await installExternalStorageProduction()
         await vi.waitFor(() => expect(mocks.bridge.setExecutionSession).toHaveBeenCalledTimes(2))
-        document.dispatchEvent(new Event('visibilitychange'))
         shell(false)
         await vi.waitFor(() => expect(mocks.bridge.getState).toHaveBeenCalledTimes(2))
-        expect(mocks.bridge.setExecutionSession.mock.calls.map(call => call[0].kind)).toEqual(['foreground', 'hidden', 'foreground'])
+
+        shell(true)
+        shell(true)
+        await vi.waitFor(() => expect(mocks.bridge.setExecutionSession).toHaveBeenCalledTimes(4))
+        document.dispatchEvent(new Event('visibilitychange'))
+        shell(false)
+        await vi.waitFor(() => expect(mocks.bridge.getState).toHaveBeenCalledTimes(3))
+        expect(mocks.bridge.setExecutionSession.mock.calls.map(call => call[0].kind))
+            .toEqual(['foreground', 'hidden', 'foreground', 'hidden', 'foreground'])
     })
 
     it('queues the current durable revision after reconnecting without another edit', async () => {
