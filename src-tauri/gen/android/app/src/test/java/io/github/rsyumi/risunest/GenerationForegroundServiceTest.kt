@@ -554,6 +554,16 @@ class GenerationForegroundServiceTest {
     host.registry.promote(host.start)
     assertEquals(starts + 1, host.starts)
     assertEquals(running, host.registry.snapshot())
+
+    // Work that ends while the app is away leaves the service to the option, and its notification shows only the option.
+    var refreshes = 0
+    assertEquals(BACKGROUND_ACTIVE, host.begin(taskId(1), "generation"))
+    assertEquals(listOf(KEEP_RUNNING_KIND, "generation"), host.registry.snapshot().map { it.kind })
+    val stops = host.stops
+    assertTrue(host.registry.end(taskId(1), host.stop) { refreshes++ })
+    assertEquals(1, refreshes)
+    assertEquals(stops, host.stops)
+    assertEquals(running, host.registry.snapshot())
   }
 
   @Test

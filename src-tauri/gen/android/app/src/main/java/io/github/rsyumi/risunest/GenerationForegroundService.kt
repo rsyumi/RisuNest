@@ -221,11 +221,15 @@ internal class BackgroundTaskRegistry(
     return entry.holding
   }
 
-  fun end(id: String, stop: () -> Boolean): Boolean {
+  fun end(id: String, stop: () -> Boolean, refresh: () -> Unit = {}): Boolean {
     val entry = tasks.remove(id) ?: return false
     reportHeld(before = true)
     if (!visible && tasks.isEmpty()) log("idle", emptyList())
-    if (entry.holding) stop()
+    if (entry.holding) {
+      stop()
+      // The service runs on for the holds that remain, so its notification drops the work that ended.
+      if (tasks.values.any { it.holding }) runCatching(refresh)
+    }
     return true
   }
 
@@ -304,7 +308,7 @@ internal class KeepRunningHold(
     }
     val current = id ?: return
     id = null
-    registry.end(current, stop)
+    registry.end(current, stop, refresh)
   }
 
   fun resume(start: () -> String?, refresh: () -> Unit = {}) {
@@ -656,7 +660,8 @@ class GenerationForegroundService : Service() {
       return updated
     }
 
-    internal fun endTask(context: Context, id: String): Boolean = background.end(id) { stop(context) }
+    internal fun endTask(context: Context, id: String): Boolean =
+      background.end(id, { stop(context) }) { instance?.refreshNotification() }
 
     /** Keeps the running service from stopping, without starting one; returns what lets it stop, or null. */
     internal fun keepService(context: Context): (() -> Unit)? {
