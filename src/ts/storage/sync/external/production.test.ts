@@ -687,6 +687,19 @@ describe('external storage production integration', () => {
             .toEqual(['foreground', 'hidden', 'foreground', 'hidden', 'foreground'])
     })
 
+    it('starts in the foreground session when only the document is hidden, as without the always-keep-running option', async () => {
+        let visibility: DocumentVisibilityState = 'hidden'
+        const visibilitySpy = vi.spyOn(document, 'visibilityState', 'get').mockImplementation(() => visibility)
+        const { installExternalStorageProduction } = await import('./production')
+        await installExternalStorageProduction()
+        visibility = 'visible'
+        document.dispatchEvent(new Event('visibilitychange'))
+        await vi.waitFor(() => expect(mocks.bridge.getState).toHaveBeenCalledTimes(2))
+        // A hidden session would cancel native jobs that are already running.
+        expect(mocks.bridge.setExecutionSession.mock.calls.map(call => call[0].kind)).toEqual(['foreground', 'foreground'])
+        visibilitySpy.mockRestore()
+    })
+
     it('queues the current durable revision after reconnecting without another edit', async () => {
         vi.useFakeTimers()
         try {

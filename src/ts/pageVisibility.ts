@@ -12,6 +12,11 @@ export function isPageHidden(): boolean {
     return hiddenByShell || document.visibilityState === 'hidden'
 }
 
+/** Whether the Android shell, not the document, says the page is hidden for the always-keep-running option. */
+export function isHiddenByShell(): boolean {
+    return hiddenByShell
+}
+
 if (typeof window !== 'undefined') {
     window.addEventListener(PAGE_HIDDEN_EVENT, (event) => {
         const before = isPageHidden()

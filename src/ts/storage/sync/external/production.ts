@@ -1,6 +1,6 @@
 import { externalErrorKind, externalJobIsPaused } from './connection'
 import { isTauriDesktop } from '../../../platform'
-import { isPageHidden, subscribePageVisibility } from '../../../pageVisibility'
+import { isHiddenByShell, isPageHidden, subscribePageVisibility } from '../../../pageVisibility'
 import { get } from 'svelte/store'
 import { selectedCharID } from '../../../stores.svelte'
 import { getDatabase } from '../../database.svelte'
@@ -215,8 +215,8 @@ export function installExternalStorageProduction(): Promise<() => void> {
         disposers.push(() => window.removeEventListener('offline', onOffline))
         disposers.push(subscribePageVisibility(onVisibility))
         disposers.push(subscribeLibraryFileOperationReleased(onVisibility))
-        // The app may have left the screen while storage was starting.
-        if (isPageHidden()) onVisibility()
+        // The app may have left the screen for the always-keep-running option while storage was starting.
+        if (isHiddenByShell()) onVisibility()
 
         const token = await capturePersistentMutationToken('external-storage-startup')
         scheduler.durableRevision(String(token.revision) as DecimalString)
