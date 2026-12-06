@@ -557,6 +557,7 @@ class GenerationForegroundServiceTest {
 
     // Work that ends while the app is away leaves the service to the option, and its notification shows only the option.
     var refreshes = 0
+    host.records.clear()
     assertEquals(BACKGROUND_ACTIVE, host.begin(taskId(1), "generation"))
     assertEquals(listOf(KEEP_RUNNING_KIND, "generation"), host.registry.snapshot().map { it.kind })
     val stops = host.stops
@@ -564,6 +565,11 @@ class GenerationForegroundServiceTest {
     assertEquals(1, refreshes)
     assertEquals(stops, host.stops)
     assertEquals(running, host.registry.snapshot())
+    // The log still hears the first work that begins and the last that ends off screen.
+    assertEquals(listOf(
+      BackgroundWorkRecord("held", 2, listOf("generation", KEEP_RUNNING_KIND), BACKGROUND_ACTIVE),
+      BackgroundWorkRecord("idle", 1, listOf(KEEP_RUNNING_KIND)),
+    ), host.records)
   }
 
   @Test

@@ -181,6 +181,9 @@ internal class BackgroundTaskRegistry(
     runCatching { record(BackgroundWorkRecord(stage, entries.size, entries.map { it.kind }.distinct().sorted(), outcome)) }
   }
 
+  /** Holds for page work, leaving out the always-keep-running option's hold. */
+  private fun workHolds(): Int = tasks.values.count { it.kind != KEEP_RUNNING_KIND }
+
   /** [start] starts or joins the service and returns null, or the reason the platform refused it. */
   fun begin(
     id: String,
@@ -197,7 +200,7 @@ internal class BackgroundTaskRegistry(
     reportHeld(before = tasks.size > 1)
     if (deferred && visible) return BACKGROUND_DEFERRED
     val result = protect(entry, start, refresh)
-    if (!visible && tasks.size == 1) log("held", tasks.values, result)
+    if (!visible && kind != KEEP_RUNNING_KIND && workHolds() == 1) log("held", tasks.values, result)
     return result
   }
 
@@ -224,7 +227,7 @@ internal class BackgroundTaskRegistry(
   fun end(id: String, stop: () -> Boolean, refresh: () -> Unit = {}): Boolean {
     val entry = tasks.remove(id) ?: return false
     reportHeld(before = true)
-    if (!visible && tasks.isEmpty()) log("idle", emptyList())
+    if (!visible && entry.kind != KEEP_RUNNING_KIND && workHolds() == 0) log("idle", tasks.values)
     if (entry.holding) {
       stop()
       // The service runs on for the holds that remain, so its notification drops the work that ended.
