@@ -1,0 +1,98 @@
+name: Android APK
+
+# Builds an installable arm64 release APK and uploads it as a workflow artifact.
+# Run it from the Actions tab: "Android APK" -> "Run workflow".
+#
+# Signing: add these repository secrets to keep one stable signing key, which lets
+# each new APK update the previous install:
+#   ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD
+# Without them the run signs with a throwaway key. That APK installs fine, but a
+# later build signed with a different key cannot update it (uninstall first).
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-apk-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  apk:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with: { persist-credentials: false }
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v5
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with: { node-version: "24", package-manager-cache: false }
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        with: { distribution: temurin, java-version: "21" }
+      - uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407 # v3
+        with:
+          packages: platform-tools
+      - uses: dtolnay/rust-toolchain@4716b85f2fac3e324e64fa2810f6b5c3905760a5 # 1.97.1
+        with: { targets: aarch64-linux-android }
+      - name: Install Android SDK packages
+        timeout-minutes: 15
+        run: bash scripts/retry-command.sh sdkmanager 'platforms;android-36' 'build-tools;36.0.0' 'ndk;28.2.13676358'
+      - run: pnpm install --frozen-lockfile
+      - name: Prepare Gradle distribution
+        timeout-minutes: 10
+        run: bash scripts/retry-command.sh bash src-tauri/gen/android/gradlew --version
+      - name: Configure signing keystore
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ] && [ -n "$ANDROID_KEYSTORE_PASSWORD" ] && [ -n "$ANDROID_KEY_ALIAS" ] && [ -n "$ANDROID_KEY_PASSWORD" ]; then
+            echo "Using the signing key from repository secrets."
+            node scripts/release/android-signing.mjs \
+              --keystore "$RUNNER_TEMP/risunest-release.jks" \
+              --properties src-tauri/gen/android/keystore.properties
+          else
+            echo "::warning::No signing secrets found. Signing with a throwaway key; a build signed with another key cannot update this APK."
+            password="$(openssl rand -hex 16)"
+            keytool -genkeypair -keystore "$RUNNER_TEMP/risunest-release.jks" \
+              -alias risunest -keyalg RSA -keysize 2048 -validity 10000 \
+              -storepass "$password" -keypass "$password" \
+              -dname "CN=RisuNest Prefill"
+            {
+              echo "storeFile=$RUNNER_TEMP/risunest-release.jks"
+              echo "storePassword=$password"
+              echo "keyAlias=risunest"
+              echo "keyPassword=$password"
+            } > src-tauri/gen/android/keystore.properties
+          fi
+      - name: Build signed arm64 APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          export NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358"
+          export PATH="$ANDROID_HOME/build-tools/36.0.0:$PATH"
+          pnpm exec -- tauri android build --apk --target aarch64 --ci -- --locked
+      - name: Locate the APK
+        id: apk
+        shell: bash
+        run: |
+          set -euo pipefail
+          apk=$(find src-tauri/gen/android/app/build/outputs/apk -type f -name '*.apk' -print -quit)
+          test -n "$apk"
+          mkdir -p dist
+          cp "$apk" dist/RisuNest-Prefill-arm64.apk
+          ls -lh dist
+      - name: Remove signing material
+        if: always()
+        run: rm -f "$RUNNER_TEMP/risunest-release.jks" src-tauri/gen/android/keystore.properties
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: RisuNest-Prefill-arm64-apk
+          path: dist/RisuNest-Prefill-arm64.apk
+          if-no-files-found: error
+          retention-days: 14
