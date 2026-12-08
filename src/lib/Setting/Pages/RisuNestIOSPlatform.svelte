@@ -24,13 +24,16 @@
   let os = $state("");
   let viewport = $state<IOSViewportPreferences>();
   let savingViewport = $state(false);
-  async function saveViewport(key: keyof IOSViewportPreferences, checked: boolean) {
+  async function saveViewport(update: Partial<IOSViewportPreferences>) {
     if (!viewport || savingViewport) return;
+    const previous = viewport;
+    const next = { ...previous, ...update };
     savingViewport = true;
+    viewport = next;
     try {
-      await setIOSViewportPreferences({ ...viewport });
+      await setIOSViewportPreferences(next);
     } catch (error) {
-      viewport[key] = !checked;
+      viewport = previous;
       alertError(String(error));
     } finally {
       savingViewport = false;
@@ -133,9 +136,9 @@
     >
       <SettingToggle
         label={language.risuNest.platform.iosPreventFocusZoom}
-        bind:checked={viewport.preventFocusZoom}
+        checked={viewport.preventFocusZoom}
         disabled={savingViewport}
-        onchange={(checked) => saveViewport("preventFocusZoom", checked)}
+        onchange={(checked) => saveViewport({ preventFocusZoom: checked })}
       />
     </SettingRow>
     {#if viewport.preventFocusZoom}
@@ -145,10 +148,37 @@
       >
         <SettingToggle
           label={language.risuNest.platform.iosAllowPinchZoom}
-          bind:checked={viewport.allowPinchZoom}
+          checked={viewport.allowPinchZoom}
           disabled={savingViewport}
-          onchange={(checked) => saveViewport("allowPinchZoom", checked)}
+          onchange={(checked) => saveViewport({ allowPinchZoom: checked })}
         />
+      </SettingRow>
+    {/if}
+    <SettingRow
+      label={language.risuNest.platform.iosExperimentalPageZoom}
+      help={language.risuNest.platform.iosExperimentalPageZoomHelp}
+    >
+      <SettingToggle
+        label={language.risuNest.platform.iosExperimentalPageZoom}
+        checked={viewport.experimentalPageZoom}
+        disabled={savingViewport}
+        onchange={(checked) => saveViewport({ experimentalPageZoom: checked })}
+      />
+    </SettingRow>
+    {#if viewport.experimentalPageZoom}
+      <SettingRow label={language.risuNest.platform.iosPageZoomPercent} labelFor="ios-page-zoom">
+        <input
+          id="ios-page-zoom"
+          class="w-32 max-w-full accent-primary-500"
+          type="range"
+          min="50"
+          max="100"
+          value={viewport.pageZoomPercent}
+          aria-valuetext={`${viewport.pageZoomPercent}%`}
+          disabled={savingViewport}
+          onchange={(event) => saveViewport({ pageZoomPercent: event.currentTarget.valueAsNumber })}
+        />
+        <span class="text-sm tabular-nums" aria-hidden="true">{viewport.pageZoomPercent}%</span>
       </SettingRow>
     {/if}
   {/if}

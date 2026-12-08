@@ -527,13 +527,16 @@ fn builder_with_main_window(
 
     #[cfg(not(any(windows, target_os = "android")))]
     {
-        builder = builder.on_page_load(|webview, payload| {
+        builder = builder.on_page_load(move |webview, payload| {
             if webview.label() == "main"
                 && matches!(payload.event(), tauri::webview::PageLoadEvent::Started)
             {
                 generation_diagnostics::document_started();
                 #[cfg(target_os = "ios")]
-                ios_lifecycle::main_document_started(webview.app_handle());
+                {
+                    ios_lifecycle::main_document_started(webview.app_handle());
+                    viewport_preferences.apply_page_zoom(webview);
+                }
                 #[cfg(target_os = "macos")]
                 macos_lifecycle::document_started(webview.app_handle());
                 #[cfg(target_os = "linux")]

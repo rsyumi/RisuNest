@@ -23,6 +23,8 @@ export interface IOSNativeState {
 export interface IOSViewportPreferences {
   preventFocusZoom: boolean;
   allowPinchZoom: boolean;
+  experimentalPageZoom: boolean;
+  pageZoomPercent: number;
 }
 export const getIOSViewportPreferences = () =>
   invoke<IOSViewportPreferences>("ios_viewport_preferences");
