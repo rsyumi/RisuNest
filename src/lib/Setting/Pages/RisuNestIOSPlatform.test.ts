@@ -4,16 +4,9 @@ import { mount, unmount } from 'svelte'
 
 const native = vi.hoisted(() => {
     const state = { status: 0, afterRequest: 0 }
-    const defaultViewport = {
-        preventFocusZoom: false,
-        allowPinchZoom: true,
-        experimentalPageZoom: false,
-        pageZoomPercent: 100,
-    }
-    const viewport = { ...defaultViewport }
+    const viewport = { preventFocusZoom: false, allowPinchZoom: true }
     return {
         state,
-        defaultViewport,
         viewport,
         invoke: vi.fn(async (command: string, args?: { preferences: typeof viewport }) => {
             if (command === 'ios_viewport_preferences') return { ...viewport }
@@ -59,7 +52,7 @@ describe('RisuNest iOS platform settings', () => {
     })
 
     async function mountPlatform(status: number, afterRequest = status): Promise<HTMLDivElement> {
-        Object.assign(native.viewport, native.defaultViewport)
+        Object.assign(native.viewport, { preventFocusZoom: false, allowPinchZoom: true })
         native.state.status = status
         native.state.afterRequest = afterRequest
         const target = document.createElement('div')
@@ -69,7 +62,7 @@ describe('RisuNest iOS platform settings', () => {
         return target
     }
 
-    it('offers native pinch zoom and saves the optional page scale', async () => {
+    it('offers a native pinch zoom toggle while focus zoom prevention is enabled', async () => {
         const target = await mountPlatform(2)
         const toggle = (label: string) =>
             [...target.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')]
@@ -81,25 +74,7 @@ describe('RisuNest iOS platform settings', () => {
         await vi.waitFor(() => expect(toggle(labels.iosAllowPinchZoom)?.checked).toBe(true))
         await vi.waitFor(() => expect(toggle(labels.iosAllowPinchZoom)?.disabled).toBe(false))
         toggle(labels.iosAllowPinchZoom)?.click()
-        await vi.waitFor(() => expect(native.viewport).toEqual({
-            ...native.defaultViewport, preventFocusZoom: true, allowPinchZoom: false,
-        }))
-
-        await vi.waitFor(() => expect(toggle(labels.iosExperimentalPageZoom)?.disabled).toBe(false))
-        expect(toggle(labels.iosExperimentalPageZoom)?.checked).toBe(false)
-        expect(target.querySelector('input[type="range"]')).toBeNull()
-        toggle(labels.iosExperimentalPageZoom)?.click()
-        const slider = await vi.waitFor(() => {
-            const input = target.querySelector<HTMLInputElement>('input[type="range"]')
-            expect(input?.disabled).toBe(false)
-            return input!
-        })
-        expect([slider.min, slider.max, slider.value]).toEqual(['50', '100', '100'])
-        slider.value = '50'
-        slider.dispatchEvent(new Event('change', { bubbles: true }))
-        await vi.waitFor(() => expect(native.viewport).toEqual({
-            preventFocusZoom: true, allowPinchZoom: false, experimentalPageZoom: true, pageZoomPercent: 50,
-        }))
+        await vi.waitFor(() => expect(native.viewport).toEqual({ preventFocusZoom: true, allowPinchZoom: false }))
     })
 
     it('asks iOS for permission before any request, then offers Settings once iOS has an answer', async () => {
