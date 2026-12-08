@@ -3237,7 +3237,7 @@ export const languageKorean = {
             iosPreventFocusZoom: '입력 포커스 자동 확대 방지',
             iosPreventFocusZoomHelp: '입력란에 포커스할 때 현재 확대 배율을 유지합니다. 확대 설정을 적용하려면 앱을 완전히 종료한 뒤 다시 여세요.',
             iosAllowPinchZoom: '핀치 줌 허용',
-            iosAllowPinchZoomHelp: '실험적 기능입니다. 0.5~5.0배 줌은 화면 배치를 바꿀 수 있습니다.',
+            iosAllowPinchZoomHelp: '입력 포커스 자동 확대를 방지하는 동안 WebKit 기본 핀치 줌을 허용합니다.',
             title: '플랫폼',
             notifications: '알림',
             notificationsHelp: '응답 생성 진행 상황을 알림으로 보여줍니다.',

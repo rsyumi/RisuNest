@@ -4,7 +4,7 @@ import { mount, unmount } from 'svelte'
 
 const native = vi.hoisted(() => {
     const state = { status: 0, afterRequest: 0 }
-    const viewport = { preventFocusZoom: false, allowPinchZoom: false }
+    const viewport = { preventFocusZoom: false, allowPinchZoom: true }
     return {
         state,
         viewport,
@@ -52,7 +52,7 @@ describe('RisuNest iOS platform settings', () => {
     })
 
     async function mountPlatform(status: number, afterRequest = status): Promise<HTMLDivElement> {
-        Object.assign(native.viewport, { preventFocusZoom: false, allowPinchZoom: false })
+        Object.assign(native.viewport, { preventFocusZoom: false, allowPinchZoom: true })
         native.state.status = status
         native.state.afterRequest = afterRequest
         const target = document.createElement('div')
@@ -62,7 +62,7 @@ describe('RisuNest iOS platform settings', () => {
         return target
     }
 
-    it('defaults to disabling pinch zoom and allows opting in', async () => {
+    it('offers a native pinch zoom toggle while focus zoom prevention is enabled', async () => {
         const target = await mountPlatform(2)
         const toggle = (label: string) =>
             [...target.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')]
@@ -71,10 +71,10 @@ describe('RisuNest iOS platform settings', () => {
         await vi.waitFor(() => expect(toggle(labels.iosPreventFocusZoom)?.checked).toBe(false))
         expect(toggle(labels.iosAllowPinchZoom)).toBeUndefined()
         toggle(labels.iosPreventFocusZoom)?.click()
-        await vi.waitFor(() => expect(toggle(labels.iosAllowPinchZoom)?.checked).toBe(false))
+        await vi.waitFor(() => expect(toggle(labels.iosAllowPinchZoom)?.checked).toBe(true))
         await vi.waitFor(() => expect(toggle(labels.iosAllowPinchZoom)?.disabled).toBe(false))
         toggle(labels.iosAllowPinchZoom)?.click()
-        await vi.waitFor(() => expect(native.viewport).toEqual({ preventFocusZoom: true, allowPinchZoom: true }))
+        await vi.waitFor(() => expect(native.viewport).toEqual({ preventFocusZoom: true, allowPinchZoom: false }))
     })
 
     it('asks iOS for permission before any request, then offers Settings once iOS has an answer', async () => {

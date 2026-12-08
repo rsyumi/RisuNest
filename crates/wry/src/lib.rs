@@ -390,6 +390,9 @@ pub use wkwebview::{
   web_content_process_termination_reason, PrintMargin, PrintOptions, WryWebView,
 };
 
+#[cfg(target_os = "ios")]
+pub use wkwebview::set_ios_ignores_viewport_scale_limits;
+
 #[cfg(target_os = "windows")]
 pub(crate) mod webview2;
 #[cfg(target_os = "windows")]
