@@ -733,7 +733,7 @@ async fn costly_external(output:&Path,fixture:&mut CycleFixture,hashes:&[String]
                     return Err("actual backup foreground repository reopen changed identity".into());
                 }
                 engines.push(crate::external_storage::lww_engine::ExternalLwwEngine {provider:engine.provider.clone(),repository:handle,
-                    library:engine.library.clone(),root_key:zeroize::Zeroizing::new(*engine.root_key),admission:engine.admission.clone(),
+                    library:engine.library.clone(),root_key:zeroize::Zeroizing::new(*engine.root_key),admission:engine.admission.clone(),clock_renewal:Default::default(),
                     test_lease_clock:engine.test_lease_clock.clone(),
                     connection_id:engine.connection_id.clone(),connection_root:engine.connection_root.clone(),
                     capabilities,descriptor:engine.descriptor.clone()});
@@ -794,7 +794,7 @@ async fn costly_external(output:&Path,fixture:&mut CycleFixture,hashes:&[String]
             let ledger=Arc::new(LocalLeaseLedger::open(setup.path()).map_err(|e|format!("{e:?}"))?);
             let job_id=uuid::Uuid::new_v4().to_string();
             let compactor=crate::external_storage::lww_engine::ExternalLwwEngine {provider:fixture.sender.provider.clone(),repository:crate::external_storage::fake::repository(),
-                library:fixture.sender.library.clone(),root_key:zeroize::Zeroizing::new(*fixture.sender.root_key),admission:fixture.sender.admission.clone(),
+                library:fixture.sender.library.clone(),root_key:zeroize::Zeroizing::new(*fixture.sender.root_key),admission:fixture.sender.admission.clone(),clock_renewal:Default::default(),
                 test_lease_clock:fixture.sender.test_lease_clock.clone(),
                 connection_id:fixture.sender.connection_id.clone(),connection_root:fixture.sender.connection_root.clone(),
                 capabilities:fixture.sender.capabilities.clone(),descriptor:fixture.sender.descriptor.clone()};
@@ -832,7 +832,7 @@ async fn fake_transfer_overlap(slot:&costly_runner::CostlySlot,destination:&mut 
             return Err("actual transfer foreground repository changed".into());
         }
         engines.push(crate::external_storage::lww_engine::ExternalLwwEngine {provider:fixture.sender.provider.clone(),repository,
-            library:fixture.sender.library.clone(),root_key:zeroize::Zeroizing::new(*fixture.sender.root_key),admission:fixture.sender.admission.clone(),
+            library:fixture.sender.library.clone(),root_key:zeroize::Zeroizing::new(*fixture.sender.root_key),admission:fixture.sender.admission.clone(),clock_renewal:Default::default(),
             test_lease_clock:fixture.sender.test_lease_clock.clone(),
             connection_id:fixture.sender.connection_id.clone(),connection_root:root.to_owned(),capabilities,descriptor:fixture.sender.descriptor.clone()});
     }

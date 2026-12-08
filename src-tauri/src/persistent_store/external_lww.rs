@@ -621,22 +621,37 @@ impl PersistentStore {
         Ok(false)
     }
     /// Stores a receive page unless it is finished. A page stored before is
-    /// kept as it was, so a page already staged is offered unchanged. Returns
-    /// the id of an unfinished page.
+    /// kept as it was, so a page already staged is offered unchanged, unless
+    /// its time bound is below one of its own changes: that page can never
+    /// stage, and it takes the higher bound of a later receive of the same
+    /// changes. Returns the id of an unfinished page.
     pub(crate) fn external_lww_stable_receive(
         &self,
         target: &str,
         request: &super::lww::StageReceive,
     ) -> StoreResult<Option<String>> {
         let id = &request.header.request_id;
+        let db = self.device_store()?.connection();
         if self.external_lww_receive_finished(id)? {
-            self.device_store()?.connection().execute("DELETE FROM external_lww_receives WHERE request_id=?1", [id])?;
+            db.execute("DELETE FROM external_lww_receives WHERE request_id=?1", [id])?;
             return Ok(None);
         }
-        self.device_store()?.connection().execute(
+        let body = serde_json::to_string(request)?;
+        if db.execute(
             "INSERT OR IGNORE INTO external_lww_receives(request_id,target,body) VALUES(?1,?2,?3)",
-            params![id, target, serde_json::to_string(request)?],
-        )?;
+            params![id, target, body],
+        )? == 0 {
+            let stored: super::lww::StageReceive = serde_json::from_str(&db.query_row(
+                "SELECT body FROM external_lww_receives WHERE request_id=?1", [id], |r| r.get::<_, String>(0),
+            )?)?;
+            let bound = stored.admitted_time_upper_ms;
+            if stored.changes.iter().any(|change| change.stamp.physical_ms > bound)
+                && bound < request.admitted_time_upper_ms
+                && serde_json::to_string(&super::lww::StageReceive { admitted_time_upper_ms: request.admitted_time_upper_ms, ..stored })? == body
+            {
+                db.execute("UPDATE external_lww_receives SET body=?1 WHERE request_id=?2", params![body, id])?;
+            }
+        }
         Ok(Some(id.clone()))
     }
     /// The stored receive page with this id, unless it is missing or finished.

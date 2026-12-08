@@ -781,7 +781,7 @@ fn hydrate_pack_group(root:&Path,connection:&OpenedSource,group:Vec<SharedPacked
                     let (current_repository,_)=provider.open_repository(&stored.config,&SecretRef(stored.credential_ref.clone()),OpenMode::Existing,cancel).await?;
                     if current_repository.repository_id!=repository.repository_id || current_repository.connection_identity!=repository.connection_identity {return Err(segment::corrupt());}
                     let engine=super::lww_engine::ExternalLwwEngine {provider:provider.clone(),repository:current_repository,library:library_id.clone(),
-                        root_key:zeroize::Zeroizing::new(**key),admission:None,connection_id:connection_id.clone(),connection_root:connection_root.clone(),
+                        root_key:zeroize::Zeroizing::new(**key),admission:None,clock_renewal:Default::default(),connection_id:connection_id.clone(),connection_root:connection_root.clone(),
                         #[cfg(test)]
                         test_lease_clock:None,
                         capabilities:stored.capabilities.clone(),descriptor:stored.descriptor.clone()};
@@ -1070,7 +1070,7 @@ async fn spool_frozen_remote_body_from(source:&FrozenBodySource,destination:&Pat
                     let (current_repository,_)=provider.open_repository(&stored.config,&SecretRef(stored.credential_ref.clone()),OpenMode::Existing,cancel).await?;
                     if current_repository.repository_id!=repository.repository_id || current_repository.connection_identity!=repository.connection_identity {return Err(segment::corrupt());}
                     let engine=super::lww_engine::ExternalLwwEngine{provider:provider.clone(),repository:current_repository,library:source.library_id.clone(),
-                        root_key:zeroize::Zeroizing::new(*key),admission:None,connection_id:connection_id.clone(),connection_root:connection_root.clone(),
+                        root_key:zeroize::Zeroizing::new(*key),admission:None,clock_renewal:Default::default(),connection_id:connection_id.clone(),connection_root:connection_root.clone(),
                         #[cfg(test)]
                         test_lease_clock:None,
                         capabilities:stored.capabilities.clone(),descriptor:stored.descriptor.clone()};

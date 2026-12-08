@@ -170,7 +170,7 @@ impl CycleFixture {
             repository: fake::repository(),
             library: "synthetic-lww-library".into(),
             root_key: zeroize::Zeroizing::new([7; 32]),
-            admission: Some(Admission::synthetic(now)),
+            admission: Some(Admission::synthetic(now)), clock_renewal: Default::default(),
             test_lease_clock: Some(clock.clone()),
             connection_id: id.into(),
             connection_root: root.into(),
@@ -583,7 +583,7 @@ fn real_publish_and_receive_continue_while_checkpoint_inputs_are_paused() {
         super::lww_compaction::install_compaction_barrier(id,barrier.clone());
         let writer=f.a.lww_clock_state().unwrap().writer_id;
         let caps=fake::capabilities(true); let cancel=Cancellation::default();
-        let compactor=ExternalLwwEngine{provider:f.provider.clone(),repository:fake::repository(),library:f.sender.library.clone(),root_key:zeroize::Zeroizing::new([7;32]),admission:f.sender.admission,test_lease_clock:f.sender.test_lease_clock.clone(),connection_id:"compactor".into(),connection_root:job.path().into(),capabilities:f.sender.capabilities.clone(),descriptor:f.sender.descriptor.clone()};
+        let compactor=ExternalLwwEngine{provider:f.provider.clone(),repository:fake::repository(),library:f.sender.library.clone(),root_key:zeroize::Zeroizing::new([7;32]),admission:f.sender.admission,clock_renewal:Default::default(),test_lease_clock:f.sender.test_lease_clock.clone(),connection_id:"compactor".into(),connection_root:job.path().into(),capabilities:f.sender.capabilities.clone(),descriptor:f.sender.descriptor.clone()};
         let compactor_directory=tempfile::tempdir().unwrap();let mut compactor_store=PersistentStore::open(compactor_directory.path()).unwrap();
         let compaction=compactor.compact_published(&mut compactor_store,job.path(),id,&writer,&caps,&cancel,None);
         let routine=async {
@@ -1405,6 +1405,27 @@ fn bootstrap_gap_blocks_activation_and_writer_authorization() {
                 .unwrap(),
             0
         );
+    })
+}
+#[test]
+fn a_binding_whose_admission_ages_after_the_published_state_was_read_still_stages() {
+    run(async {
+        let mut f = CycleFixture::new();
+        set(&mut f.a, &["root", "language"], serde_json::json!("remote"));
+        f.publish_a().await;
+        let (header, inspection) = binding_context(&f.b, &f.receiver, "aged-binding");
+        // The admission ages while the segment above the published bound is read.
+        let barrier = f.provider.arm_read_barrier(&f.provider.uploaded_ids()[0]).unwrap();
+        let cancel = Cancellation::default();
+        let (receiver, store, provider) = (&f.receiver, &mut f.b, &f.provider);
+        let staging = receiver.stage_binding(store, &header, &inspection, &cancel);
+        let ageing = async {
+            barrier.reached.notified().await;
+            receiver.age_clock_for_test(std::time::Duration::from_secs(16 * 60));
+            provider.clear_read_barrier(&barrier);
+        };
+        tokio::pin!(staging);
+        tokio::select! { staged = &mut staging => staged, () = ageing => staging.await }.unwrap();
     })
 }
 #[test]
@@ -2573,7 +2594,7 @@ fn switching_to_another_repository_never_sends_a_pending_segment_there() {
                 repository: fake::repository(),
                 library: "synthetic-elsewhere-library".into(),
                 root_key: f.sender.root_key.clone(),
-                admission: Some(Admission::synthetic(super::runtime::now_ms())),
+                admission: Some(Admission::synthetic(super::runtime::now_ms())), clock_renewal: Default::default(),
                 test_lease_clock: f.sender.test_lease_clock.clone(),
                 connection_id: id.into(),
                 connection_root: root.into(),
@@ -2650,7 +2671,7 @@ fn third_device(f: &CycleFixture) -> (tempfile::TempDir, PersistentStore, Extern
         repository: fake::repository(),
         library: f.receiver.library.clone(),
         root_key: f.receiver.root_key.clone(),
-        admission: Some(Admission::synthetic(super::runtime::now_ms())),
+        admission: Some(Admission::synthetic(super::runtime::now_ms())), clock_renewal: Default::default(),
         test_lease_clock: f.receiver.test_lease_clock.clone(),
         connection_id: "third".into(),
         connection_root: directory.path().into(),
