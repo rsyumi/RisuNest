@@ -927,6 +927,11 @@ describe('createInlayFromData', () => {
         await expect(createInlayFromData(data)).rejects.toThrow(error)
         expect(await listInlayAssetMetadata()).toEqual([])
     })
+
+    test('refuses bytes past the input size limit with the size error', async () => {
+        await expect(createInlayFromData(new Uint8Array(maxNewInlayInputBytes + 1))).rejects.toBeInstanceOf(InlayInputTooLargeError)
+        expect(await listInlayAssetMetadata()).toEqual([])
+    })
 })
 
 describe('set -> get round-trip', () => {
