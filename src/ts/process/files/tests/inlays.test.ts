@@ -935,25 +935,29 @@ describe('createInlayFromData', () => {
         expect(await listInlayAssetMetadata()).toEqual([])
     })
 
-    test('stores the image an SVG data URI shows as a PNG', async () => {
+    test.each([
+        ['at its own size', 16, 12, [16, 12]],
+        ['no larger than 4096 pixels on the longer side', 10000, 5000, [4096, 2048]],
+    ])('draws an SVG data URI into a PNG %s', async (_label, width, height, drawn) => {
         vi.stubGlobal('fetch', realFetch)
         const sources: string[] = []
         vi.stubGlobal('Image', class {
-            naturalWidth = 16
-            naturalHeight = 12
+            naturalWidth = width
+            naturalHeight = height
             onload: (() => void) | null = null
             onerror: (() => void) | null = null
             set src(value: string) { sources.push(value); queueMicrotask(() => this.onload?.()) }
         })
         canvasOutputMime = 'image/png'
         canvasOutputData = imageFixture('png')
-        const svg = `data:image/svg+xml;utf8,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="16" height="12"/>')}`
+        const svg = `data:image/svg+xml;utf8,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}"/>`)}`
 
         const id = await createInlayFromData(svg)
 
         // The WebView loads an SVG only under its declared type, so the URI itself is drawn.
         expect(sources[0]).toBe(svg)
-        expect(await getInlayAssetBlob(id)).toMatchObject({ name: id, type: 'image', ext: 'png', width: 16, height: 12 })
+        expect(fakeCtx.drawImage).toHaveBeenNthCalledWith(1, expect.anything(), 0, 0, ...drawn)
+        expect(await getInlayAssetBlob(id)).toMatchObject({ name: id, type: 'image', ext: 'png' })
     })
 
     test('stores bytes in a format only the WebView reads as a PNG, also when originals are kept', async () => {
