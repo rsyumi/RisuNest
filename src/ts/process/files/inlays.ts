@@ -19,6 +19,7 @@ import {
 } from "../../storage/blobStore";
 import { resolveBlobStore } from "../../storage/platformBlobStore";
 import {
+    decodeInlayImageBitmap,
     encodeInlayImageWithCanvas,
     inlayImageSignature,
     keepsBrowserOriginal,
@@ -222,6 +223,42 @@ export async function writeInlayImage(
     })
 
     return `${imgid}`
+}
+
+/** Plugin `createInlay`: image bytes or an image data URI, stored like an attached image. */
+export async function createInlayFromData(data: Uint8Array | string, name?: string) {
+    if(typeof data === 'string' && !data.startsWith('data:')){
+        //reject remote URLs so plugins can't bypass nativeFetch's URL restrictions
+        throw new Error('String input must be an image data URI')
+    }
+    const bytes = typeof data === 'string' ? await dataUriBytes(data) : data
+    validateNewInlayInput(bytes)
+    // The writer keeps bytes it cannot decode, so an unreadable image is refused here.
+    const mime = inlayImageSignature(bytes)?.mime ?? 'application/octet-stream'
+    try {
+        const bitmap = await decodeInlayImageBitmap(bytes, mime)
+        bitmap.close?.()
+    } catch (error) {
+        throw new Error('Failed to decode inlay image data', { cause: error })
+    }
+    const sourceUrl = URL.createObjectURL(new Blob([asBuffer(bytes)], { type: mime }))
+    try {
+        return await writeInlayImage(new Image(), {
+            name: typeof name === 'string' && name ? name : undefined,
+            data: bytes,
+        }, sourceUrl)
+    } finally {
+        URL.revokeObjectURL(sourceUrl)
+    }
+}
+
+async function dataUriBytes(uri: string): Promise<Uint8Array> {
+    try {
+        const response = await fetch(uri)
+        return new Uint8Array(await response.arrayBuffer())
+    } catch (error) {
+        throw new Error('Failed to decode inlay image data', { cause: error })
+    }
 }
 
 export type InlaySignature = {

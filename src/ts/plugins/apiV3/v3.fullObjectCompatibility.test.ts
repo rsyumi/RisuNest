@@ -111,7 +111,7 @@ vi.mock('../pluginDatabaseAccess', async () => (await import('./v3Host.testSuppo
 
 import { executePluginV3, loadV3Plugins, resetAllPluginPermissions, customV3ProviderMetaStore } from './v3.svelte'
 import { alertConfirm } from 'src/ts/alert'
-import { getInlayAsset } from 'src/ts/process/files/inlays'
+import { createInlayFromData, getInlayAsset } from 'src/ts/process/files/inlays'
 import { customProviderStore, pluginV2 } from '../plugins.svelte'
 import { get } from 'svelte/store'
 import { getPluginPermissionStore } from 'src/ts/storage/nativePluginPermissions'
@@ -249,6 +249,20 @@ describe('Plugin v3 full-object access routing', () => {
             writes.setCurrentCharacter, writes.setCharacterToIndex, writes.setChatToIndex,
             writes.setDatabase, writes.setDatabaseLite,
         ].map((write) => write.mock.calls.length)).toEqual(granted ? [2, 1, 1, 1, 1] : [0, 0, 0, 0, 0])
+    })
+
+    it.each([true, false])('asks for inlay before createInlay writes, and writes only when it is granted (%s)', async (granted) => {
+        vi.mocked(alertConfirm).mockResolvedValue(granted)
+        vi.mocked(createInlayFromData).mockResolvedValue('created-inlay')
+        const api = fixture.api!
+        const bytes = Uint8Array.of(1, 2, 3)
+
+        await expect(api.createInlay(new ArrayBuffer(3))).rejects.toThrow('data must be a Uint8Array or an image data URI string')
+        expect(alertConfirm).not.toHaveBeenCalled()
+
+        await expect(api.createInlay(bytes, { name: 'generated.png' })).resolves.toBe(granted ? 'created-inlay' : null)
+        expect(alertConfirm).toHaveBeenCalledWith(language.inlayPermissionConsent.replace('{}', pluginName))
+        expect(vi.mocked(createInlayFromData).mock.calls).toEqual(granted ? [[bytes, 'generated.png']] : [])
     })
 
     it('rejects risunestPatchConversation when dbWrite is declined', async () => {

@@ -8,9 +8,10 @@ import { setRuntimePerformanceProfile } from 'src/ts/runtimePerformanceProfile'
 vi.mock('src/ts/alert', () => ({ alertToast: vi.fn() }))
 import fc from 'fast-check'
 import localforage from 'localforage'
-import { beforeEach, describe, expect, test, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import type { InlayAsset } from '../inlays'
 import {
+    createInlayFromData,
     getInlayAsset,
     getInlayAssetMetadata,
     getInlayAssetBlob,
@@ -123,6 +124,9 @@ vi.mock(
 )
 
 //#endregion
+
+// The environment's own fetch, which reads data: URLs; beforeEach replaces it.
+const realFetch = globalThis.fetch
 
 const supportedAudioExts = ['wav', 'mp3', 'ogg', 'flac'] as const
 const supportedVideoExts = ['webm', 'mp4', 'mkv'] as const
@@ -881,6 +885,47 @@ describe('writeInlayImage', () => {
         const stored = await getInlayAssetBlob('png-fallback')
         expect(stored).toMatchObject({ ext: 'png', height: 40, width: 80 })
         expect(stored!.data.type).toBe('image/png')
+    })
+})
+
+describe('createInlayFromData', () => {
+    const undecodable = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0])
+
+    beforeEach(() => {
+        // The WebView decoder reads the fixtures and refuses anything else.
+        vi.stubGlobal('createImageBitmap', vi.fn(async (blob: Blob) => {
+            const bytes = new Uint8Array(await blob.arrayBuffer())
+            if (!Buffer.from(bytes).equals(Buffer.from(imageFixture('png')))) throw new DOMException('The source image could not be decoded.', 'InvalidStateError')
+            return { width: 4, height: 3, close() {} }
+        }))
+    })
+    afterEach(() => vi.unstubAllGlobals())
+
+    test('stores image bytes as an inlay under the given name', async () => {
+        const id = await createInlayFromData(imageFixture('png'), 'gen.png')
+
+        expect(id).toBe('test-uuid-1234')
+        expect(await getInlayAssetBlob(id)).toMatchObject({ name: 'gen.png', type: 'image', ext: 'webp' })
+    })
+
+    test('reads an image data URI and names the inlay after its id', async () => {
+        vi.stubGlobal('fetch', realFetch)
+        const uri = `data:image/png;base64,${Buffer.from(imageFixture('png')).toString('base64')}`
+
+        const id = await createInlayFromData(uri)
+
+        expect(await getInlayAssetBlob(id)).toMatchObject({ name: id, type: 'image' })
+    })
+
+    test.each([
+        ['undecodable bytes', undecodable, /Failed to decode/],
+        ['a malformed data URI', 'data:bad-image', /Failed to decode/],
+        ['a remote URL', 'https://example.com/x.png', /image data URI/],
+    ])('refuses %s without storing anything', async (_label, data, error) => {
+        vi.stubGlobal('fetch', realFetch)
+
+        await expect(createInlayFromData(data)).rejects.toThrow(error)
+        expect(await listInlayAssetMetadata()).toEqual([])
     })
 })
 

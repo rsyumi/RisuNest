@@ -107,6 +107,7 @@ vi.mock('src/ts/storage/database.svelte', () => ({ getDatabase: vi.fn() }))
 vi.mock('src/ts/util', () => ({ asBuffer: (value: Uint8Array) => value }))
 
 import {
+    createInlayFromData,
     getInlayAsset,
     getInlayAssetBlob,
     getInlayAssetMetadata,
@@ -297,6 +298,24 @@ describe('native inlay fresh-install boundary', () => {
             key: 'persona-image.png', data: source, name: 'assets/persona-image.png',
         }])
         expect(native.optimizedWrites.some(({ key }) => key.startsWith('assets/'))).toBe(false)
+    })
+
+    test('plugin inlays reach the native encoder only once the WebView decodes them', async () => {
+        const source = imageFixture('png')
+        vi.stubGlobal('createImageBitmap', vi.fn(async (blob: Blob) => {
+            const bytes = new Uint8Array(await blob.arrayBuffer())
+            if (!Buffer.from(bytes).equals(Buffer.from(source))) throw new DOMException('The source image could not be decoded.', 'InvalidStateError')
+            return { width: 4, height: 3, close() {} }
+        }))
+        try {
+            // The native encoder would keep these bytes as they are.
+            await expect(createInlayFromData(source.subarray(0, 8))).rejects.toThrow(/Failed to decode/)
+            await expect(createInlayFromData(source, 'plugin.png')).resolves.toBe('native-test-id')
+        } finally {
+            vi.unstubAllGlobals()
+        }
+
+        expect(native.optimizedWrites).toEqual([{ key: 'native-test-id', data: source, name: 'plugin.png' }])
     })
 
     test('hands a format the browser could draw to the native encoder, which keeps it', async () => {
