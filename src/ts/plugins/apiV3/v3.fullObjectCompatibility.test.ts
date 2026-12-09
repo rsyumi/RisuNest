@@ -262,7 +262,14 @@ describe('Plugin v3 full-object access routing', () => {
 
         await expect(api.createInlay(bytes, { name: 'generated.png' })).resolves.toBe(granted ? 'created-inlay' : null)
         expect(alertConfirm).toHaveBeenCalledWith(language.inlayPermissionConsent.replace('{}', pluginName))
-        expect(vi.mocked(createInlayFromData).mock.calls).toEqual(granted ? [[bytes, 'generated.png']] : [])
+        expect(vi.mocked(createInlayFromData).mock.calls).toEqual(granted ? [[bytes, 'generated.png', expect.any(AbortSignal)]] : [])
+        if (granted) {
+            // The write is told to stop when the plugin unloads.
+            const signal = vi.mocked(createInlayFromData).mock.calls[0][2]!
+            expect(signal.aborted).toBe(false)
+            await loadV3Plugins([])
+            expect(signal.aborted).toBe(true)
+        }
     })
 
     it('rejects risunestPatchConversation when dbWrite is declined', async () => {
@@ -401,8 +408,9 @@ describe('Plugin v3 runtime consent and ownership', () => {
         expect(fixture.replacers.get('beforeRequest')?.size).toBe(0)
     })
 
-    it('ends the writes waiting on the dbWrite question when the plugin unloads', async () => {
+    it('ends the writes waiting on a permission question when the plugin unloads', async () => {
         const api = await start()
+        vi.mocked(createInlayFromData).mockClear()
         vi.mocked(alertConfirm).mockImplementation(() => new Promise(() => {}))
         vi.mocked(linkPluginQueryAbortSignals).mockImplementation(() => ({ signal: new AbortController().signal, dispose() {} }))
         const write = api.setDatabaseLite({ username: 'synthetic' })
@@ -412,13 +420,16 @@ describe('Plugin v3 runtime consent and ownership', () => {
             mutationId: 'unloaded',
             messages: [{ index: 0, messageId: 'm0', set: { __tr: 'text' } }],
         })
-        await vi.waitFor(() => expect(alertConfirm).toHaveBeenCalled())
+        const inlay = api.createInlay(Uint8Array.of(1, 2, 3))
+        await vi.waitFor(() => expect(alertConfirm).toHaveBeenCalledWith(language.inlayPermissionConsent.replace('{}', 'owner')))
 
         await loadV3Plugins([])
 
         await expect(write).resolves.toBeUndefined()
         await expect(patch).rejects.toThrow()
+        await expect(inlay).resolves.toBeNull()
         expect(fixture.scopedAccess.setDatabaseLite).not.toHaveBeenCalled()
+        expect(createInlayFromData).not.toHaveBeenCalled()
     })
 
     it('replaces provider metadata and cleans up the currently owned registration', async () => {

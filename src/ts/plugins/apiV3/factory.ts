@@ -685,6 +685,7 @@ export const UNREAD_PLUGIN_STREAM_TIMEOUT_MS = 60_000;
 // Root calls that change stored data. Unloading a plugin waits for the ones already admitted.
 const rootStorageMutations = new Set<string>([
     'setChar', 'setCharacter', 'setCharacterToIndex', 'setChatToIndex', 'setDatabase', 'setDatabaseLite',
+    'saveAsset', 'createInlay',
     '_setPluginStorage', '_removePluginStorage', '_clearPluginStorage', '_setSafeLocalStorage', '_removeSafeLocalStorage', '_clearSafeLocalStorage',
     ...risunestStorageWriteMethods,
 ]);

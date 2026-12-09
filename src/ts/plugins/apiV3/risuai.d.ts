@@ -2241,7 +2241,9 @@ interface RisuaiPluginAPI {
      * rather than the character card, so generating many images does not grow
      * the card. The image is stored like an image the user attaches: the inlay
      * image settings decide its format and size, and animated images keep their
-     * frames.
+     * frames. Other images the WebView can display, such as an SVG data URI or
+     * BMP bytes, are first converted to a PNG at most 4096 pixels on the longer
+     * side.
      *
      * @param data - Image bytes (JPEG, PNG, GIF, WEBP, AVIF, ...) as a Uint8Array,
      * or an image data URI string. Remote URLs are rejected; fetch them with

@@ -41,6 +41,7 @@ const fakeCtx = {
     drawImage: vi.fn(),
 }
 let canvasOutputMime = 'image/webp'
+let canvasOutputData: BlobPart = 'fake-image'
 let canvasEncodeArgs: [string, number | undefined] | undefined
 let loadedImageWidth = 100
 let loadedImageHeight = 100
@@ -51,7 +52,7 @@ vi.spyOn(document, 'createElement').mockImplementation((tag: string, options?: a
         ;(el as HTMLCanvasElement).getContext = (() => fakeCtx) as any
         ;(el as HTMLCanvasElement).toBlob = ((cb: BlobCallback, mime?: string, quality?: number) => {
             canvasEncodeArgs = [mime ?? '', quality]
-            cb(new Blob(['fake-image'], { type: canvasOutputMime }))
+            cb(new Blob([canvasOutputData], { type: canvasOutputMime }))
         }) as any
     }
     return el
@@ -183,6 +184,7 @@ beforeEach(() => {
     legacyReads = 0
     legacyKeyLists = 0
     canvasOutputMime = 'image/webp'
+    canvasOutputData = 'fake-image'
     canvasEncodeArgs = undefined
     loadedImageWidth = 100
     loadedImageHeight = 100
@@ -930,6 +932,67 @@ describe('createInlayFromData', () => {
 
     test('refuses bytes past the input size limit with the size error', async () => {
         await expect(createInlayFromData(new Uint8Array(maxNewInlayInputBytes + 1))).rejects.toBeInstanceOf(InlayInputTooLargeError)
+        expect(await listInlayAssetMetadata()).toEqual([])
+    })
+
+    test('stores the image an SVG data URI shows as a PNG', async () => {
+        vi.stubGlobal('fetch', realFetch)
+        const sources: string[] = []
+        vi.stubGlobal('Image', class {
+            naturalWidth = 16
+            naturalHeight = 12
+            onload: (() => void) | null = null
+            onerror: (() => void) | null = null
+            set src(value: string) { sources.push(value); queueMicrotask(() => this.onload?.()) }
+        })
+        canvasOutputMime = 'image/png'
+        canvasOutputData = imageFixture('png')
+        const svg = `data:image/svg+xml;utf8,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="16" height="12"/>')}`
+
+        const id = await createInlayFromData(svg)
+
+        // The WebView loads an SVG only under its declared type, so the URI itself is drawn.
+        expect(sources[0]).toBe(svg)
+        expect(await getInlayAssetBlob(id)).toMatchObject({ name: id, type: 'image', ext: 'png', width: 16, height: 12 })
+    })
+
+    test('stores bytes in a format only the WebView reads as a PNG, also when originals are kept', async () => {
+        vi.mocked(getDatabase).mockReturnValue({ risunestInlayFormat: 'original' } as any)
+        canvasOutputMime = 'image/png'
+        canvasOutputData = imageFixture('png')
+
+        const id = await createInlayFromData(Uint8Array.of(0x42, 0x4d, 0, 0))
+
+        const stored = await getInlayAssetBlob(id)
+        expect(stored).toMatchObject({ ext: 'png' })
+        expect(stored!.data.type).toBe('image/png')
+        expect(new Uint8Array(await stored!.data.arrayBuffer())).toEqual(imageFixture('png'))
+    })
+
+    test.each([
+        ['cannot load', () => vi.stubGlobal('Image', class {
+            naturalWidth = 0
+            naturalHeight = 0
+            onload: (() => void) | null = null
+            onerror: (() => void) | null = null
+            set src(_value: string) { queueMicrotask(() => this.onerror?.()) }
+        })],
+        ['loads without a size', () => { loadedImageWidth = 0 }],
+    ])('refuses bytes the WebView %s without storing anything', async (_label, prepare) => {
+        prepare()
+
+        await expect(createInlayFromData(Uint8Array.of(1, 2, 3))).rejects.toThrow(/Failed to decode/)
+        expect(await listInlayAssetMetadata()).toEqual([])
+    })
+
+    test('writes nothing once the signal aborts', async () => {
+        const controller = new AbortController()
+        vi.stubGlobal('createImageBitmap', vi.fn(async () => {
+            controller.abort()
+            return { width: 4, height: 3, close() {} }
+        }))
+
+        await expect(createInlayFromData(imageFixture('png'), 'gen.png', controller.signal)).rejects.toMatchObject({ name: 'AbortError' })
         expect(await listInlayAssetMetadata()).toEqual([])
     })
 })
