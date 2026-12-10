@@ -31,6 +31,8 @@ mod external_storage;
 pub mod import_export_jobs;
 #[cfg(target_os = "ios")]
 mod ios_lifecycle;
+#[cfg(target_os = "ios")]
+mod ios_viewport;
 #[cfg_attr(not(desktop), allow(dead_code))]
 mod launch_profile;
 #[cfg(target_os = "linux")]
@@ -445,8 +447,10 @@ fn builder_with_main_window(
             .plugin(single_instance.build());
     }
     #[cfg(target_os = "ios")]
+    let viewport_preferences = ios_viewport::ios_viewport_preferences();
+    #[cfg(target_os = "ios")]
     {
-        builder = builder
+        builder = viewport_preferences.configure(builder)
             .append_invoke_initialization_script(include_str!("ios_ipc.js"))
             .manage(ios_lifecycle::RestartState::default());
     }
@@ -798,6 +802,10 @@ pub fn invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Sen
         external_storage::snapshot_export_commands::external_storage_export_snapshot,
         #[cfg(target_os = "ios")]
         ios_lifecycle::ios_prepare_restart,
+        #[cfg(target_os = "ios")]
+        ios_viewport::ios_viewport_preferences,
+        #[cfg(target_os = "ios")]
+        ios_viewport::ios_set_viewport_preferences,
         #[cfg(target_os = "macos")]
         macos_lifecycle::macos_lifecycle_ready,
         #[cfg(target_os = "macos")]

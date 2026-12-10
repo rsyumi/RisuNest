@@ -20,6 +20,15 @@ export interface IOSNativeState {
   backgroundRefreshStatus: number;
 }
 
+export interface IOSViewportPreferences {
+  preventFocusZoom: boolean;
+  allowPinchZoom: boolean;
+}
+export const getIOSViewportPreferences = () =>
+  invoke<IOSViewportPreferences>("ios_viewport_preferences");
+export const setIOSViewportPreferences = (preferences: IOSViewportPreferences) =>
+  invoke<void>("ios_set_viewport_preferences", { preferences });
+
 export const getIOSNativeState = () =>
   invoke<IOSNativeState>("plugin:ios-native|state");
 /** A new main document cannot retain work owned by the previous renderer. */
