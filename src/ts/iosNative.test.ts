@@ -235,6 +235,25 @@ describe("iOS generation lifecycle", () => {
     await vi.waitFor(() => expect(lease.signal?.aborted).toBe(true));
     await lease.dispose();
   });
+  it("keeps the page playing only while a task the app keeps running is active", async () => {
+    let playing = 0;
+    const holdPageAudio = () => {
+      playing++;
+      let held = true;
+      return () => {
+        if (held) playing--;
+        held = false;
+      };
+    };
+    const kept = { ...harness(), holdPageAudio, begin: vi.fn(async () => ({ id: "lease", keepAlive: true })) };
+    const lease = await beginIOSGeneration(undefined, kept);
+    expect(playing).toBe(1);
+    await lease.dispose(true);
+    expect(playing).toBe(0);
+    const limited = await beginIOSGeneration(undefined, { ...harness(), holdPageAudio });
+    expect(playing).toBe(0);
+    await limited.dispose();
+  });
   it("allows foreground work when the OS rejects additional runtime", async () => {
     const deps = harness();
     deps.begin.mockRejectedValue(new Error("unavailable"));

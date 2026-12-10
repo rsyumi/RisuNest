@@ -216,7 +216,7 @@ final class IosNativePlugin: Plugin, UIDocumentPickerDelegate, ASWebAuthenticati
                 }
             }
             #endif
-            invoke.resolve(["id": id, "mode": mode])
+            invoke.resolve(["id": id, "mode": mode, "keepAlive": audioHeld])
         }
     }
 
