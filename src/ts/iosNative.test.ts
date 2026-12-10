@@ -237,7 +237,7 @@ describe("iOS generation lifecycle", () => {
   });
   it("keeps the page playing and calling the app only while a task the app keeps running is active", async () => {
     vi.useFakeTimers();
-    onTestFinished(() => vi.useRealTimers());
+    onTestFinished(() => { vi.useRealTimers(); });
     let playing = 0;
     const holdPageAudio = () => {
       playing++;
