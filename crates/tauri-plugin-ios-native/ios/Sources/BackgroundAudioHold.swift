@@ -1,4 +1,5 @@
 import AVFoundation
+import UIKit
 
 /// Keeps RisuNest scheduled after it leaves the screen while work that asked for it runs.
 /// An inaudible loop plays through a playback session that mixes with other apps' audio,
@@ -8,6 +9,13 @@ final class BackgroundAudioHold {
     private var owners = Set<String>()
     private var player: AVAudioPlayer?
     private var observers: [NSObjectProtocol] = []
+    private var lastPageContact = Date()
+    private var watchdog: Timer?
+    // A running page calls the plugin every few seconds while it holds work.
+    private static let pageSilenceLimit: TimeInterval = 60
+
+    /// Receives the work the hold dropped because the page stopped running in the background.
+    var onPageSilent: ((Set<String>) -> Void)?
 
     var ownerIds: Set<String> { owners }
 
@@ -21,6 +29,9 @@ final class BackgroundAudioHold {
         release(id)
         return false
     }
+
+    /// Records that the page is running.
+    func pageContacted() { lastPageContact = Date() }
 
     func release(_ id: String) {
         guard owners.remove(id) != nil, owners.isEmpty else { return }
@@ -50,7 +61,19 @@ final class BackgroundAudioHold {
                 self?.play()
             },
         ]
+        lastPageContact = Date()
+        // A suspended page cannot finish the work, so the app would play on until the user returns.
+        watchdog = Timer.scheduledTimer(withTimeInterval: 15, repeats: true) { [weak self] _ in self?.checkPage() }
         play()
+    }
+
+    private func checkPage() {
+        guard !owners.isEmpty, UIApplication.shared.applicationState == .background,
+              Date().timeIntervalSince(lastPageContact) > Self.pageSilenceLimit else { return }
+        let dropped = owners
+        NSLog("RisuNest background audio stopped: the page stopped running")
+        releaseAll()
+        onPageSilent?(dropped)
     }
 
     private func play() {
@@ -68,6 +91,8 @@ final class BackgroundAudioHold {
     }
 
     private func finish() {
+        watchdog?.invalidate()
+        watchdog = nil
         for observer in observers { NotificationCenter.default.removeObserver(observer) }
         observers.removeAll()
         player?.stop()

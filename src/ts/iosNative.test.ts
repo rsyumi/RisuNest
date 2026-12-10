@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 const { invoke } = vi.hoisted(() => ({ invoke: vi.fn(async () => undefined) }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke }));
 vi.mock("./platform", async () => (await import("./platform.testSupport")).platformModule({ runtime: "tauri", os: "ios" }));
@@ -235,7 +235,9 @@ describe("iOS generation lifecycle", () => {
     await vi.waitFor(() => expect(lease.signal?.aborted).toBe(true));
     await lease.dispose();
   });
-  it("keeps the page playing only while a task the app keeps running is active", async () => {
+  it("keeps the page playing and calling the app only while a task the app keeps running is active", async () => {
+    vi.useFakeTimers();
+    onTestFinished(() => vi.useRealTimers());
     let playing = 0;
     const holdPageAudio = () => {
       playing++;
@@ -248,10 +250,18 @@ describe("iOS generation lifecycle", () => {
     const kept = { ...harness(), holdPageAudio, begin: vi.fn(async () => ({ id: "lease", keepAlive: true })) };
     const lease = await beginIOSGeneration(undefined, kept);
     expect(playing).toBe(1);
+    await vi.advanceTimersByTimeAsync(35_000);
+    expect(kept.state.mock.calls.length).toBeGreaterThanOrEqual(3);
     await lease.dispose(true);
     expect(playing).toBe(0);
-    const limited = await beginIOSGeneration(undefined, { ...harness(), holdPageAudio });
+    const calls = kept.state.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(35_000);
+    expect(kept.state).toHaveBeenCalledTimes(calls);
+    const limitedDeps = { ...harness(), holdPageAudio };
+    const limited = await beginIOSGeneration(undefined, limitedDeps);
+    await vi.advanceTimersByTimeAsync(35_000);
     expect(playing).toBe(0);
+    expect(limitedDeps.state).not.toHaveBeenCalled();
     await limited.dispose();
   });
   it("allows foreground work when the OS rejects additional runtime", async () => {

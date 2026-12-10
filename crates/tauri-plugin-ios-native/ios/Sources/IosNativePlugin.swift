@@ -82,6 +82,14 @@ final class IosNativePlugin: Plugin, UIDocumentPickerDelegate, ASWebAuthenticati
             return self.pickerCall != nil || self.authenticationSession != nil
         }
         appLock.load(webview)
+        backgroundAudio.onPageSilent = { [weak self] ids in
+            guard let self = self else { return }
+            for id in ids {
+                self.expired.insert(id)
+                if let task = self.tasks.removeValue(forKey: id) { UIApplication.shared.endBackgroundTask(task) }
+                self.emit("expired", id: id)
+            }
+        }
         #if compiler(>=6.2)
         if #available(iOS 26.0, *) {
             continuedRegistered = BGTaskScheduler.shared.register(forTaskWithIdentifier: taskIdentifier, using: .main) { [weak self] task in
@@ -141,6 +149,7 @@ final class IosNativePlugin: Plugin, UIDocumentPickerDelegate, ASWebAuthenticati
     @objc func state(_ invoke: Invoke) {
         UNUserNotificationCenter.current().getNotificationSettings { settings in
             DispatchQueue.main.async {
+                self.backgroundAudio.pageContacted()
                 invoke.resolve([
                     "notifications": settings.authorizationStatus == .authorized || settings.authorizationStatus == .provisional,
                     "notificationStatus": settings.authorizationStatus.rawValue,
@@ -193,6 +202,7 @@ final class IosNativePlugin: Plugin, UIDocumentPickerDelegate, ASWebAuthenticati
                 return
             }
             self.tasks[id] = task
+            self.backgroundAudio.pageContacted()
             let audioHeld = args.keepAlive == true && self.backgroundAudio.acquire(id)
             self.progress[id] = TaskProgress(completed: 0, total: kind == "generation" ? 3 : 0)
             self.continuedErrorCode = nil
@@ -293,6 +303,7 @@ final class IosNativePlugin: Plugin, UIDocumentPickerDelegate, ASWebAuthenticati
             invoke.reject("Invalid background progress"); return
         }
         DispatchQueue.main.async {
+            self.backgroundAudio.pageContacted()
             if self.tasks[args.id] != nil || self.continued[args.id] != nil || self.backgroundAudio.holds(args.id) {
                 let completed = args.total == nil ? max(self.progress[args.id]?.completed ?? 0, args.completed) : args.completed
                 self.progress[args.id] = TaskProgress(completed: completed, total: total)

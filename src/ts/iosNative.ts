@@ -96,6 +96,9 @@ export async function beginIOSBackgroundTask(
   };
 }
 
+// Well inside the time after which the app treats a silent page as stopped.
+const PAGE_CONTACT_MS = 10_000;
+
 // Tasks this page began; each one's expiry ends only its own work.
 const begunTasks = new Set<string>();
 export const isIOSTaskBegun = (id: string): boolean => begunTasks.has(id);
@@ -144,12 +147,17 @@ export async function beginIOSGeneration(
   };
   deps.events.addEventListener("risunest-ios-lifecycle", listener);
   let releasePageAudio: (() => void) | undefined;
+  let contact: ReturnType<typeof setInterval> | undefined;
   try {
     const begun = await deps.begin();
     id = begun.id;
     if (id) begunTasks.add(id);
     // The app stays running, but the page also has to keep running to do the work.
-    if (id && begun.keepAlive) releasePageAudio = deps.holdPageAudio?.();
+    if (id && begun.keepAlive) {
+      releasePageAudio = deps.holdPageAudio?.();
+      // The app stops keeping the task running once the page stops calling it.
+      contact = setInterval(() => void deps.state().catch(() => {}), PAGE_CONTACT_MS);
+    }
   } catch {
     /* Foreground generation remains available when iOS rejects extra runtime. */
   }
@@ -177,6 +185,7 @@ export async function beginIOSGeneration(
       deps.events.removeEventListener("risunest-ios-lifecycle", listener);
       signal?.removeEventListener("abort", abort);
       releasePageAudio?.();
+      clearInterval(contact);
       await pendingProgress;
       if (!id) return;
       try {
