@@ -8,6 +8,7 @@ import { getDatabase, type Database } from "../../storage/database.svelte";
 import { getModelInfo, LLMFlags, LLMFormat } from "src/ts/model/modellist";
 import { asBuffer } from "../../util";
 import {
+    defaultInlayEncodeOptions,
     normalizeInlayEncodeOptions,
     inferBlobMime,
     type BlobMetadata,
@@ -19,6 +20,7 @@ import {
 } from "../../storage/blobStore";
 import { resolveBlobStore } from "../../storage/platformBlobStore";
 import {
+    decodeInlayImageBitmap,
     encodeInlayImageWithCanvas,
     inlayImageSignature,
     keepsBrowserOriginal,
@@ -163,7 +165,7 @@ function imageReadiness(imgObj: HTMLImageElement, sourceUrl?: string): Promise<v
 
 export async function writeInlayImage(
     imgObj: HTMLImageElement,
-    arg: { name?: string, ext?: string, id?: string, data?: Uint8Array, metadata?: Record<string, unknown> } = {},
+    arg: { name?: string, ext?: string, id?: string, data?: Uint8Array, metadata?: Record<string, unknown>, signal?: AbortSignal } = {},
     sourceUrl?: string,
 ) {
     const imgid = inlayWriteId(arg.id)
@@ -182,7 +184,8 @@ export async function writeInlayImage(
         const blobStore = await resolveBlobStore()
         if (!blobStore.putNewInlayImage) throw new Error('Native Inlay image writer is unavailable')
         const metadata = await blobStore.putNewInlayImage(imgid, data, { name: arg.name ?? imgid, options, metadata: provenance })
-        if (metadata.preservationReason === 'animation-cost') alertToast(language.risuNest.inlay.animationPreserved)
+        // An aborted caller removes the inlay again.
+        if (metadata.preservationReason === 'animation-cost' && !arg.signal?.aborted) alertToast(language.risuNest.inlay.animationPreserved)
         return imgid
     }
     let drawHeight = 0
@@ -222,6 +225,80 @@ export async function writeInlayImage(
     })
 
     return `${imgid}`
+}
+
+/**
+ * Plugin `createInlay`: image bytes or an image data URI, stored like an attached image.
+ * Nothing stays stored once `signal` aborts.
+ */
+export async function createInlayFromData(data: Uint8Array | string, name?: string, signal?: AbortSignal) {
+    if(typeof data === 'string' && !data.startsWith('data:')){
+        //reject remote URLs so plugins can't bypass nativeFetch's URL restrictions
+        throw new Error('String input must be an image data URI')
+    }
+    let bytes = typeof data === 'string' ? await dataUriBytes(data) : data
+    validateNewInlayInput(bytes)
+    let mime = inlayImageSignature(bytes)?.mime
+    if (mime) {
+        // The writer keeps bytes it cannot decode, so an unreadable image is refused here.
+        try {
+            const bitmap = await decodeInlayImageBitmap(bytes, mime)
+            bitmap.close?.()
+        } catch (error) {
+            throw new Error('Failed to decode inlay image data', { cause: error })
+        }
+    } else {
+        // SVG, BMP and other formats only the WebView reads are stored as a PNG of what it shows.
+        ({ data: bytes, mime } = await rasterizeInlayImage(typeof data === 'string' ? data : bytes))
+    }
+    signal?.throwIfAborted()
+    const sourceUrl = URL.createObjectURL(new Blob([asBuffer(bytes)], { type: mime }))
+    let id: string
+    try {
+        id = await writeInlayImage(new Image(), {
+            name: typeof name === 'string' && name ? name : undefined,
+            data: bytes,
+            signal,
+        }, sourceUrl)
+    } finally {
+        URL.revokeObjectURL(sourceUrl)
+    }
+    if (signal?.aborted) {
+        // The plugin can no longer receive the id, and the native writer encodes and stores in one call.
+        await removeInlayAsset(id)
+        signal.throwIfAborted()
+    }
+    return id
+}
+
+async function dataUriBytes(uri: string): Promise<Uint8Array> {
+    try {
+        const response = await fetch(uri)
+        return new Uint8Array(await response.arrayBuffer())
+    } catch (error) {
+        throw new Error('Failed to decode inlay image data', { cause: error })
+    }
+}
+
+/** Longer side of the PNG an image in a format only the WebView reads is drawn into. */
+const maxRasterizedInlaySide = 4096
+
+/** A data URI keeps its declared type, which an SVG needs to load. */
+async function rasterizeInlayImage(source: string | Uint8Array): Promise<{ data: Uint8Array, mime: string }> {
+    const sourceUrl = typeof source === 'string' ? source : URL.createObjectURL(new Blob([asBuffer(source)]))
+    try {
+        const image = new Image()
+        await imageReadiness(image, sourceUrl)
+        if (!image.naturalWidth || !image.naturalHeight) throw new Error('The image has no size')
+        const encoded = await encodeInlayImageWithCanvas(image, image.naturalWidth, image.naturalHeight, {
+            ...defaultInlayEncodeOptions, format: 'png', maxDimension: maxRasterizedInlaySide,
+        })
+        return { data: encoded.data, mime: encoded.mime }
+    } catch (error) {
+        throw new Error('Failed to decode inlay image data', { cause: error })
+    } finally {
+        if (typeof source !== 'string') URL.revokeObjectURL(sourceUrl)
+    }
 }
 
 export type InlaySignature = {

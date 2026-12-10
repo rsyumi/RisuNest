@@ -142,7 +142,7 @@ export function pluginMcpModule() {
 }
 
 export function inlaysModule() {
-    return { getInlayAsset: vi.fn() } satisfies Partial<typeof import('src/ts/process/files/inlays')>
+    return { getInlayAsset: vi.fn(), createInlayFromData: vi.fn() } satisfies Partial<typeof import('src/ts/process/files/inlays')>
 }
 
 export function translatorModule() {

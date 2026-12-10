@@ -2235,6 +2235,34 @@ interface RisuaiPluginAPI {
      */
     saveAsset(data: any): Promise<string>;
 
+    /**
+     * Creates an inlay from image data, embeddable in chat messages via the
+     * `{{inlay::id}}` syntax. Unlike `saveAsset`, inlays live in inlay storage
+     * rather than the character card, so generating many images does not grow
+     * the card. The image is stored like an image the user attaches: the inlay
+     * image settings decide its format and size, and animated images keep their
+     * frames. Other images the WebView can display, such as an SVG data URI or
+     * BMP bytes, are first converted to a PNG at most 4096 pixels on the longer
+     * side.
+     *
+     * @param data - Image bytes (JPEG, PNG, GIF, WEBP, AVIF, ...) as a Uint8Array,
+     * or an image data URI string. Remote URLs are rejected; fetch them with
+     * `nativeFetch` and pass the bytes. The Uint8Array's buffer is transferred
+     * to the host and detached after the call; pass a copy if you still need it.
+     * @param options - `name` sets the display name in the inlay explorer; defaults to the id.
+     * @returns The inlay id; insert `{{inlay::<id>}}` into a message to render it.
+     * `null` if the user denies the inlay permission.
+     * @throws Error if the data is not decodable image data, the string is not a
+     * data URI, or the data is larger than 64 MiB.
+     *
+     * @example
+     * ```typescript
+     * const id = await risuai.createInlay(imageBytes, { name: 'generated.png' });
+     * // then insert `{{inlay::${id}}}` into a chat message
+     * ```
+     */
+    createInlay(data: Uint8Array | string, options?: { name?: string }): Promise<string | null>;
+
     // ========== Plugin Management ==========
 
     /**

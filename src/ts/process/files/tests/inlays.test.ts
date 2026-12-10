@@ -8,9 +8,10 @@ import { setRuntimePerformanceProfile } from 'src/ts/runtimePerformanceProfile'
 vi.mock('src/ts/alert', () => ({ alertToast: vi.fn() }))
 import fc from 'fast-check'
 import localforage from 'localforage'
-import { beforeEach, describe, expect, test, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import type { InlayAsset } from '../inlays'
 import {
+    createInlayFromData,
     getInlayAsset,
     getInlayAssetMetadata,
     getInlayAssetBlob,
@@ -40,7 +41,9 @@ const fakeCtx = {
     drawImage: vi.fn(),
 }
 let canvasOutputMime = 'image/webp'
+let canvasOutputData: BlobPart = 'fake-image'
 let canvasEncodeArgs: [string, number | undefined] | undefined
+let beforeCanvasEncode: (() => void) | undefined
 let loadedImageWidth = 100
 let loadedImageHeight = 100
 const origCreateElement = document.createElement.bind(document)
@@ -50,7 +53,8 @@ vi.spyOn(document, 'createElement').mockImplementation((tag: string, options?: a
         ;(el as HTMLCanvasElement).getContext = (() => fakeCtx) as any
         ;(el as HTMLCanvasElement).toBlob = ((cb: BlobCallback, mime?: string, quality?: number) => {
             canvasEncodeArgs = [mime ?? '', quality]
-            cb(new Blob(['fake-image'], { type: canvasOutputMime }))
+            beforeCanvasEncode?.()
+            cb(new Blob([canvasOutputData], { type: canvasOutputMime }))
         }) as any
     }
     return el
@@ -124,6 +128,9 @@ vi.mock(
 
 //#endregion
 
+// The environment's own fetch, which reads data: URLs; beforeEach replaces it.
+const realFetch = globalThis.fetch
+
 const supportedAudioExts = ['wav', 'mp3', 'ogg', 'flac'] as const
 const supportedVideoExts = ['webm', 'mp4', 'mkv'] as const
 const supportedImageExts = ['jpg', 'jpeg', 'png', 'gif', 'webp', 'avif'] as const
@@ -179,7 +186,9 @@ beforeEach(() => {
     legacyReads = 0
     legacyKeyLists = 0
     canvasOutputMime = 'image/webp'
+    canvasOutputData = 'fake-image'
     canvasEncodeArgs = undefined
+    beforeCanvasEncode = undefined
     loadedImageWidth = 100
     loadedImageHeight = 100
     configureBlobStoreStorageProvider(async () => localforage.createInstance({ name: 'risunest' }))
@@ -881,6 +890,123 @@ describe('writeInlayImage', () => {
         const stored = await getInlayAssetBlob('png-fallback')
         expect(stored).toMatchObject({ ext: 'png', height: 40, width: 80 })
         expect(stored!.data.type).toBe('image/png')
+    })
+})
+
+describe('createInlayFromData', () => {
+    const undecodable = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0])
+
+    beforeEach(() => {
+        // The WebView decoder reads the fixtures and refuses anything else.
+        vi.stubGlobal('createImageBitmap', vi.fn(async (blob: Blob) => {
+            const bytes = new Uint8Array(await blob.arrayBuffer())
+            if (!Buffer.from(bytes).equals(Buffer.from(imageFixture('png')))) throw new DOMException('The source image could not be decoded.', 'InvalidStateError')
+            return { width: 4, height: 3, close() {} }
+        }))
+    })
+    afterEach(() => vi.unstubAllGlobals())
+
+    test('stores image bytes as an inlay under the given name', async () => {
+        const id = await createInlayFromData(imageFixture('png'), 'gen.png')
+
+        expect(id).toBe('test-uuid-1234')
+        expect(await getInlayAssetBlob(id)).toMatchObject({ name: 'gen.png', type: 'image', ext: 'webp' })
+    })
+
+    test('reads an image data URI and names the inlay after its id', async () => {
+        vi.stubGlobal('fetch', realFetch)
+        const uri = `data:image/png;base64,${Buffer.from(imageFixture('png')).toString('base64')}`
+
+        const id = await createInlayFromData(uri)
+
+        expect(await getInlayAssetBlob(id)).toMatchObject({ name: id, type: 'image' })
+    })
+
+    test.each([
+        ['undecodable bytes', undecodable, /Failed to decode/],
+        ['a malformed data URI', 'data:bad-image', /Failed to decode/],
+        ['a remote URL', 'https://example.com/x.png', /image data URI/],
+    ])('refuses %s without storing anything', async (_label, data, error) => {
+        vi.stubGlobal('fetch', realFetch)
+
+        await expect(createInlayFromData(data)).rejects.toThrow(error)
+        expect(await listInlayAssetMetadata()).toEqual([])
+    })
+
+    test('refuses bytes past the input size limit with the size error', async () => {
+        await expect(createInlayFromData(new Uint8Array(maxNewInlayInputBytes + 1))).rejects.toBeInstanceOf(InlayInputTooLargeError)
+        expect(await listInlayAssetMetadata()).toEqual([])
+    })
+
+    test.each([
+        ['at its own size', 16, 12, [16, 12]],
+        ['no larger than 4096 pixels on the longer side', 10000, 5000, [4096, 2048]],
+    ])('draws an SVG data URI into a PNG %s', async (_label, width, height, drawn) => {
+        vi.stubGlobal('fetch', realFetch)
+        const sources: string[] = []
+        vi.stubGlobal('Image', class {
+            naturalWidth = width
+            naturalHeight = height
+            onload: (() => void) | null = null
+            onerror: (() => void) | null = null
+            set src(value: string) { sources.push(value); queueMicrotask(() => this.onload?.()) }
+        })
+        canvasOutputMime = 'image/png'
+        canvasOutputData = imageFixture('png')
+        const svg = `data:image/svg+xml;utf8,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}"/>`)}`
+
+        const id = await createInlayFromData(svg)
+
+        // The WebView loads an SVG only under its declared type, so the URI itself is drawn.
+        expect(sources[0]).toBe(svg)
+        expect(fakeCtx.drawImage).toHaveBeenNthCalledWith(1, expect.anything(), 0, 0, ...drawn)
+        expect(await getInlayAssetBlob(id)).toMatchObject({ name: id, type: 'image', ext: 'png' })
+    })
+
+    test('stores bytes in a format only the WebView reads as a PNG, also when originals are kept', async () => {
+        vi.mocked(getDatabase).mockReturnValue({ risunestInlayFormat: 'original' } as any)
+        canvasOutputMime = 'image/png'
+        canvasOutputData = imageFixture('png')
+
+        const id = await createInlayFromData(Uint8Array.of(0x42, 0x4d, 0, 0))
+
+        const stored = await getInlayAssetBlob(id)
+        expect(stored).toMatchObject({ ext: 'png' })
+        expect(stored!.data.type).toBe('image/png')
+        expect(new Uint8Array(await stored!.data.arrayBuffer())).toEqual(imageFixture('png'))
+    })
+
+    test.each([
+        ['cannot load', () => vi.stubGlobal('Image', class {
+            naturalWidth = 0
+            naturalHeight = 0
+            onload: (() => void) | null = null
+            onerror: (() => void) | null = null
+            set src(_value: string) { queueMicrotask(() => this.onerror?.()) }
+        })],
+        ['loads without a size', () => { loadedImageWidth = 0 }],
+    ])('refuses bytes the WebView %s without storing anything', async (_label, prepare) => {
+        prepare()
+
+        await expect(createInlayFromData(Uint8Array.of(1, 2, 3))).rejects.toThrow(/Failed to decode/)
+        expect(await listInlayAssetMetadata()).toEqual([])
+    })
+
+    test.each([
+        ['decodes', false],
+        ['encodes', true],
+    ])('keeps nothing once the signal aborts while it %s', async (phase, encodes) => {
+        const controller = new AbortController()
+        vi.stubGlobal('createImageBitmap', vi.fn(async () => {
+            if (phase === 'decodes') controller.abort()
+            return { width: 4, height: 3, close() {} }
+        }))
+        if (phase === 'encodes') beforeCanvasEncode = () => controller.abort()
+
+        await expect(createInlayFromData(imageFixture('png'), 'gen.png', controller.signal)).rejects.toMatchObject({ name: 'AbortError' })
+        expect(await listInlayAssetMetadata()).toEqual([])
+        // An abort before the write also skips the encode.
+        expect(canvasEncodeArgs !== undefined).toBe(encodes)
     })
 })
 

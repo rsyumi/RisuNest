@@ -558,7 +558,7 @@ describe('sandbox script completion', () => {
         host.terminate()
     })
 
-    it.each(['_setSafeLocalStorage', 'risunestWriteSettings'])('drains admitted %s calls after termination and refuses late ingress', async (method) => {
+    it.each(['_setSafeLocalStorage', 'risunestWriteSettings', 'saveAsset', 'createInlay'])('drains admitted %s calls after termination and refuses late ingress', async (method) => {
         let finish!: () => void
         const pending = new Promise<void>(resolve => { finish = resolve })
         const mutation = vi.fn(() => pending)

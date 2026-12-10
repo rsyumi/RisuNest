@@ -36,6 +36,7 @@ import type { ModelModeExtended } from "src/ts/process/request/shared";
 import { requestChatDataMain } from "src/ts/process/request/request";
 import { holdModelCall } from "src/ts/process/generationBackground";
 import { getModuleLorebooks } from "src/ts/process/modules";
+import { createInlayFromData } from "src/ts/process/files/inlays";
 import {
     registerTTSPreprocessor,
     unregisterTTSPreprocessor,
@@ -815,15 +816,16 @@ const makeRisuaiAPIV3 = (
         decisions: new Map(),
     }
     // An unload waits for the write calls in flight, so they stop waiting for the answer when it starts.
+    const writePermissionUntilUnload = (permissionDesc: PluginPermission) => new Promise<boolean>((resolve, reject) => {
+        const unloaded = () => resolve(false)
+        pluginLifetime.signal.addEventListener('abort', unloaded, { once: true })
+        getPluginPermission(permissionContext, permissionDesc, 'periodically')
+            .then(resolve, reject)
+            .finally(() => pluginLifetime.signal.removeEventListener('abort', unloaded))
+    })
     const hasDatabaseWritePermission = async () => {
         const authority = getPersistentStorageAuthorityEpoch()
-        const granted = await new Promise<boolean>((resolve, reject) => {
-            const unloaded = () => resolve(false)
-            pluginLifetime.signal.addEventListener('abort', unloaded, { once: true })
-            getPluginPermission(permissionContext, 'dbWrite', 'periodically')
-                .then(resolve, reject)
-                .finally(() => pluginLifetime.signal.removeEventListener('abort', unloaded))
-        })
+        const granted = await writePermissionUntilUnload('dbWrite')
         if (!granted || pluginLifetime.signal.aborted) return false
         assertPersistentMutationAllowed(authority)
         return true
@@ -1170,6 +1172,16 @@ const makeRisuaiAPIV3 = (
                     p.realArg[key] = value;
                 }
             }
+        },
+        createInlay: async (data: Uint8Array | string, options?: { name?: string }) => {
+            if(typeof data !== 'string' && !(data instanceof Uint8Array)){
+                throw new Error('data must be a Uint8Array or an image data URI string')
+            }
+            const conf = await writePermissionUntilUnload('inlay');
+            if(!conf){
+                return null;
+            }
+            return await createInlayFromData(data, options?.name, pluginLifetime.signal)
         },
         getCharacterFromIndex: (index:number) => {
             return databaseAccess.getFullObjectSnapshotStream(

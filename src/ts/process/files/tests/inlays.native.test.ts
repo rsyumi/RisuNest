@@ -23,6 +23,7 @@ const native = vi.hoisted(() => ({
     preservationReason: undefined as InlayBlobMetadata['preservationReason'],
     opaqueWrites: [] as string[],
     removes: [] as string[],
+    duringOptimizedWrite: undefined as (() => void) | undefined,
 }))
 
 const nativeStore = {
@@ -39,6 +40,7 @@ const nativeStore = {
         const webp = data.length >= 12 && new TextDecoder().decode(data.subarray(0, 4)) === 'RIFF'
             && new TextDecoder().decode(data.subarray(8, 12)) === 'WEBP'
         native.optimizedWrites.push({ key, data: data.slice(), name: input.name })
+        native.duringOptimizedWrite?.()
         if (!png && !jpeg && !webp) {
             // The native encoder keeps what it cannot improve, instead of refusing it.
             const bmp = data.length >= 2 && data[0] === 0x42 && data[1] === 0x4d
@@ -107,6 +109,7 @@ vi.mock('src/ts/storage/database.svelte', () => ({ getDatabase: vi.fn() }))
 vi.mock('src/ts/util', () => ({ asBuffer: (value: Uint8Array) => value }))
 
 import {
+    createInlayFromData,
     getInlayAsset,
     getInlayAssetBlob,
     getInlayAssetMetadata,
@@ -148,6 +151,7 @@ describe('native inlay fresh-install boundary', () => {
         native.optimizedWrites = []
         native.opaqueWrites = []
         native.removes = []
+        native.duringOptimizedWrite = undefined
         legacy.values.clear()
         legacy.reads = 0
         legacy.lists = 0
@@ -297,6 +301,41 @@ describe('native inlay fresh-install boundary', () => {
             key: 'persona-image.png', data: source, name: 'assets/persona-image.png',
         }])
         expect(native.optimizedWrites.some(({ key }) => key.startsWith('assets/'))).toBe(false)
+    })
+
+    test('plugin inlays reach the native encoder only once the WebView decodes them', async () => {
+        const source = imageFixture('png')
+        vi.stubGlobal('createImageBitmap', vi.fn(async (blob: Blob) => {
+            const bytes = new Uint8Array(await blob.arrayBuffer())
+            if (!Buffer.from(bytes).equals(Buffer.from(source))) throw new DOMException('The source image could not be decoded.', 'InvalidStateError')
+            return { width: 4, height: 3, close() {} }
+        }))
+        try {
+            // The native encoder would keep these bytes as they are.
+            await expect(createInlayFromData(source.subarray(0, 8))).rejects.toThrow(/Failed to decode/)
+            await expect(createInlayFromData(source, 'plugin.png')).resolves.toBe('native-test-id')
+        } finally {
+            vi.unstubAllGlobals()
+        }
+
+        expect(native.optimizedWrites).toEqual([{ key: 'native-test-id', data: source, name: 'plugin.png' }])
+    })
+
+    test('keeps and reports no plugin inlay once the signal aborts while the native encoder runs', async () => {
+        const controller = new AbortController()
+        native.duringOptimizedWrite = () => controller.abort()
+        native.preservationReason = 'animation-cost'
+        vi.stubGlobal('createImageBitmap', vi.fn(async () => ({ width: 4, height: 3, close() {} })))
+        try {
+            await expect(createInlayFromData(imageFixture('gif', true), 'plugin.gif', controller.signal))
+                .rejects.toMatchObject({ name: 'AbortError' })
+        } finally {
+            vi.unstubAllGlobals()
+        }
+
+        expect(native.optimizedWrites).toHaveLength(1)
+        expect([...native.metadata.keys()]).toEqual([])
+        expect(alertToast).not.toHaveBeenCalled()
     })
 
     test('hands a format the browser could draw to the native encoder, which keeps it', async () => {
