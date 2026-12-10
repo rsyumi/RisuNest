@@ -1,11 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-const mocks = vi.hoisted(() => ({ os: 'android' as 'android' | 'ios', toast: vi.fn() }))
+const mocks = vi.hoisted(() => ({ os: 'android' as 'android' | 'ios', toast: vi.fn(), invoke: vi.fn() }))
+vi.mock('@tauri-apps/api/core', async importOriginal => ({ ...await importOriginal<typeof import('@tauri-apps/api/core')>(), invoke: mocks.invoke }))
 vi.mock('./platform', async () => (await import('./platform.testSupport')).platformModule(() => ({ runtime: 'tauri', os: mocks.os })))
 vi.mock('./androidNativeControl', () => ({}))
 vi.mock('./alert', () => ({ alertToast: mocks.toast }))
 import { language } from '../lang'
 import { BackgroundExecutionExpiredError, beginIOSGeneration } from './iosNative'
 import { beginDeferredMobileBackgroundTask, beginMobileBackgroundTask, hasMobileBackgroundTasks, measuredTaskPercent, mobileDeferredHoldsSettled, runWithMobileBackgroundTask } from './mobileBackgroundTask'
+import { updateDeviceSettings } from './storage/deviceSettings'
 import { runSharedNativeFileOperation, cancelActiveNativeFileOperation } from './storage/nativeFileJobManager'
 import { syntheticNativeFileJobStatus, type NativeFileJobStatus } from './storage/nativeFileJobs'
 import { createExternalStorageController } from './storage/sync/external/controller'
@@ -286,6 +288,58 @@ describe('iOS deferred holds', () => {
         } finally { show('visible'); await own.dispose() }
         await vi.waitFor(() => expect(settled).toHaveBeenCalledOnce())
         expect(bridge.begin).not.toHaveBeenCalled()
+    })
+
+    it('keeps the app running for holds while it is away, when the device keeps it running for tasks', async () => {
+        mocks.os = 'ios'
+        let begun = 0
+        mocks.invoke.mockReset().mockImplementation(async (command: string, args?: { keepAlive?: boolean }) => {
+            if (command === 'plugin:ios-native|begin') return { id: `keeper-${++begun}`, keepAlive: args?.keepAlive === true }
+            if (command === 'plugin:ios-native|state') return { activeTasks: [], expiredTasks: [] }
+            return undefined
+        })
+        const native = (command: string) => mocks.invoke.mock.calls.filter(([name]) => name === `plugin:ios-native|${command}`)
+        const show = (value: 'hidden' | 'visible') => {
+            Object.defineProperty(document, 'visibilityState', { configurable: true, value })
+            document.dispatchEvent(new Event('visibilitychange'))
+        }
+        try {
+            const first = await beginDeferredMobileBackgroundTask('sync')
+            expect(native('begin')).toHaveLength(0)
+            show('hidden')
+            await vi.waitFor(() => expect(native('begin')).toEqual([['plugin:ios-native|begin', { kind: 'sync', continued: false, keepAlive: true }]]))
+            // Work that begins while the app is kept running shares the same keep-alive.
+            const second = await beginDeferredMobileBackgroundTask('generation')
+            await first.dispose()
+            await Promise.resolve()
+            expect(native('end')).toHaveLength(0)
+            await second.dispose()
+            await vi.waitFor(() => expect(native('end')).toEqual([['plugin:ios-native|end', { id: 'keeper-1', success: true }]]))
+
+            // Returning to the screen ends it, and work that begins while away starts it again.
+            const third = await beginDeferredMobileBackgroundTask('sync')
+            await vi.waitFor(() => expect(native('begin')).toHaveLength(2))
+            show('visible')
+            await vi.waitFor(() => expect(native('end').at(-1)).toEqual(['plugin:ios-native|end', { id: 'keeper-2', success: true }]))
+            // Its expiry while away ends the holds, as the departure's own expiry does.
+            show('hidden')
+            await vi.waitFor(() => expect(native('begin')).toHaveLength(3))
+            window.dispatchEvent(new CustomEvent('risunest-ios-lifecycle', { detail: { event: 'expired', id: 'keeper-3' } }))
+            await vi.waitFor(() => expect(third.signal?.reason).toBeInstanceOf(BackgroundExecutionExpiredError))
+            await third.dispose()
+
+            // With the setting off the app runs only on the departure's assertion.
+            show('visible')
+            updateDeviceSettings({ iosKeepAliveDuringTasks: false })
+            const fourth = await beginDeferredMobileBackgroundTask('sync')
+            show('hidden')
+            await Promise.resolve(); await Promise.resolve()
+            expect(native('begin')).toHaveLength(3)
+            await fourth.dispose()
+        } finally {
+            show('visible')
+            updateDeviceSettings({ iosKeepAliveDuringTasks: true })
+        }
     })
 })
 

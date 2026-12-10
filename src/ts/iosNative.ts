@@ -55,7 +55,7 @@ interface IOSGenerationDependencies {
   holdPageAudio?(): () => void;
 }
 // Read when each task begins, so a changed setting applies to the next task.
-const keepsAppRunning = () => getDeviceSettings().iosKeepAliveDuringTasks;
+export const keepsAppRunning = () => getDeviceSettings().iosKeepAliveDuringTasks;
 const productionDependencies: IOSGenerationDependencies = {
   enabled: () => isTauriIOS,
   begin: async () => {
@@ -184,14 +184,14 @@ export async function beginIOSGeneration(
       disposed = true;
       deps.events.removeEventListener("risunest-ios-lifecycle", listener);
       signal?.removeEventListener("abort", abort);
-      releasePageAudio?.();
-      clearInterval(contact);
-      await pendingProgress;
-      if (!id) return;
       try {
-        await deps.end(id, success);
+        await pendingProgress;
+        if (id) await deps.end(id, success);
       } finally {
-        begunTasks.delete(id);
+        if (id) begunTasks.delete(id);
+        // The page stops soon after its audio does, so the app hears the end first.
+        releasePageAudio?.();
+        clearInterval(contact);
       }
     },
   };

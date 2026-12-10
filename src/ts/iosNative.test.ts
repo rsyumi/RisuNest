@@ -247,12 +247,20 @@ describe("iOS generation lifecycle", () => {
         held = false;
       };
     };
-    const kept = { ...harness(), holdPageAudio, begin: vi.fn(async () => ({ id: "lease", keepAlive: true })) };
+    let playingAtEnd: number | undefined;
+    const kept = {
+      ...harness(),
+      holdPageAudio,
+      begin: vi.fn(async () => ({ id: "lease", keepAlive: true })),
+      end: vi.fn(async () => { playingAtEnd = playing; }),
+    };
     const lease = await beginIOSGeneration(undefined, kept);
     expect(playing).toBe(1);
     await vi.advanceTimersByTimeAsync(35_000);
     expect(kept.state.mock.calls.length).toBeGreaterThanOrEqual(3);
     await lease.dispose(true);
+    // The app hears the end while the page still runs.
+    expect(playingAtEnd).toBe(1);
     expect(playing).toBe(0);
     const calls = kept.state.mock.calls.length;
     await vi.advanceTimersByTimeAsync(35_000);
