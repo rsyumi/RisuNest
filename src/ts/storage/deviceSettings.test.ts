@@ -25,6 +25,7 @@ const defaults = {
     snapshotKeepCount: 8,
     personaListView: 'list',
     androidKeepRunningInBackground: false,
+    iosKeepAliveDuringTasks: true,
 }
 
 describe('device settings', () => {
@@ -236,6 +237,7 @@ describe('device settings', () => {
         ['a non-boolean automatic snapshot switch', { automaticSnapshotsEnabled: 'off' }],
         ['an unknown persona list view', { personaListView: 'table' }],
         ['a non-boolean keep running switch', { androidKeepRunningInBackground: 'on' }],
+        ['a non-boolean iOS keep-alive switch', { iosKeepAliveDuringTasks: 'on' }],
     ])('refuses %s and keeps every stored setting', async (_name, update) => {
         const { getDeviceSettings, subscribeDeviceSettings, updateDeviceSettings } = await loadDeviceSettings()
         updateDeviceSettings({ performanceProfile: 'low-spec', nativeFileLogEnabled: false })
@@ -291,10 +293,11 @@ describe('device settings', () => {
     })
 
     it.each([
-        ['the plugin output history field', ['pluginOutputCurrentChatOnly', 'automaticSnapshotsEnabled', 'snapshotKeepCount', 'personaListView', 'androidKeepRunningInBackground']],
-        ['the snapshot fields', ['automaticSnapshotsEnabled', 'snapshotKeepCount', 'personaListView', 'androidKeepRunningInBackground']],
-        ['the persona list view', ['personaListView', 'androidKeepRunningInBackground']],
-        ['the keep running switch', ['androidKeepRunningInBackground']],
+        ['the plugin output history field', ['pluginOutputCurrentChatOnly', 'automaticSnapshotsEnabled', 'snapshotKeepCount', 'personaListView', 'androidKeepRunningInBackground', 'iosKeepAliveDuringTasks']],
+        ['the snapshot fields', ['automaticSnapshotsEnabled', 'snapshotKeepCount', 'personaListView', 'androidKeepRunningInBackground', 'iosKeepAliveDuringTasks']],
+        ['the persona list view', ['personaListView', 'androidKeepRunningInBackground', 'iosKeepAliveDuringTasks']],
+        ['the keep running switch', ['androidKeepRunningInBackground', 'iosKeepAliveDuringTasks']],
+        ['the iOS keep-alive switch', ['iosKeepAliveDuringTasks']],
     ])('keeps settings stored before %s and takes the new defaults', async (_case, added) => {
         const released = Object.fromEntries(Object.entries(defaults).filter(([key]) => !added.includes(key)))
         localStorage.setItem('risuNestDeviceSettings', JSON.stringify({
@@ -309,7 +312,7 @@ describe('device settings', () => {
             generationHistoryLimitEnabled: true,
         })
 
-        updateDeviceSettings({ pluginOutputCurrentChatOnly: true, automaticSnapshotsEnabled: false, snapshotKeepCount: 3, personaListView: 'grid', androidKeepRunningInBackground: true })
+        updateDeviceSettings({ pluginOutputCurrentChatOnly: true, automaticSnapshotsEnabled: false, snapshotKeepCount: 3, personaListView: 'grid', androidKeepRunningInBackground: true, iosKeepAliveDuringTasks: false })
         const reloaded = await loadDeviceSettings()
         expect(reloaded.getDeviceSettings()).toMatchObject({
             performanceProfile: 'low-spec',
@@ -318,6 +321,7 @@ describe('device settings', () => {
             snapshotKeepCount: 3,
             personaListView: 'grid',
             androidKeepRunningInBackground: true,
+            iosKeepAliveDuringTasks: false,
         })
     })
 

@@ -67,7 +67,7 @@ targets:
         NSLocalNetworkUsageDescription: Connect to a local AI provider or RisuNest sync server that you choose.
         LSSupportsOpeningDocumentsInPlace: false
         BGTaskSchedulerPermittedIdentifiers: [io.github.rsyumi.risunest.generation]
-        UIBackgroundModes: [processing]
+        UIBackgroundModes: [audio, processing]
         UIRequiredDeviceCapabilities: [arm64, metal]
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait

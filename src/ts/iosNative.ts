@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { generationDiagnostics } from "./generationDiagnostics";
 import { isTauriIOS } from "./platform";
+import { getDeviceSettings } from "./storage/deviceSettings";
 
 export class BackgroundExecutionExpiredError extends DOMException {
   constructor() { super("Background execution expired", "AbortError"); }
@@ -18,6 +19,7 @@ export interface IOSNativeState {
   continuedRegistered: boolean;
   continuedErrorCode: number | null;
   backgroundRefreshStatus: number;
+  backgroundAudio: boolean;
 }
 
 export const getIOSNativeState = () =>
@@ -49,11 +51,13 @@ interface IOSGenerationDependencies {
   unavailable?(): void;
   expired?(): void;
 }
+// Read when each task begins, so a changed setting applies to the next task.
+const keepsAppRunning = () => getDeviceSettings().iosKeepAliveDuringTasks;
 const productionDependencies: IOSGenerationDependencies = {
   enabled: () => isTauriIOS,
   begin: async () => {
     await initializeIOSNative();
-    return invoke("plugin:ios-native|begin", { continued: true });
+    return invoke("plugin:ios-native|begin", { continued: true, keepAlive: keepsAppRunning() });
   },
   end: (id, success) => invoke("plugin:ios-native|end", { id, success }),
   progress: (id, completed) =>
@@ -70,7 +74,7 @@ export async function beginIOSBackgroundTask(
     ...productionDependencies,
     begin: async () => {
       await initializeIOSNative();
-      return invoke("plugin:ios-native|begin", { kind, continued: userInitiated });
+      return invoke("plugin:ios-native|begin", { kind, continued: userInitiated, keepAlive: keepsAppRunning() });
     },
     progress: (id, completed) => invoke("plugin:ios-native|generation_progress", {
       id, completed: Math.max(0, completed), total: completed < 0 ? 0 : 100,

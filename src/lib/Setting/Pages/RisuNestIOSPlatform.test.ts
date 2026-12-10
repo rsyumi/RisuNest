@@ -25,7 +25,9 @@ vi.mock('src/ts/alert', () => ({ alertError: vi.fn() }) satisfies Partial<typeof
 vi.mock('src/ts/platform', async () =>
     (await import('src/ts/platform.testSupport')).platformModule({ runtime: 'tauri', os: 'ios' }))
 
+import { tick } from 'svelte'
 import { language } from 'src/lang'
+import { getDeviceSettings, updateDeviceSettings } from 'src/ts/storage/deviceSettings'
 import RisuNestIOSPlatform from './RisuNestIOSPlatform.svelte'
 
 const commands = () => native.invoke.mock.calls.map(([command]) => command)
@@ -81,5 +83,22 @@ describe('RisuNest iOS platform settings', () => {
         notificationButton(target).click()
         await vi.waitFor(() => expect(commands()).toContain('plugin:ios-native|open_settings'))
         expect(commands()).not.toContain('plugin:ios-native|request_notifications')
+    })
+
+    it('stores the keep-alive switch, which starts on, and follows changes made elsewhere', async () => {
+        updateDeviceSettings({ iosKeepAliveDuringTasks: true })
+        const target = await mountPlatform(2)
+        const toggle = target.querySelector('input[type="checkbox"]') as HTMLInputElement
+        expect(target.textContent).toContain(language.risuNest.platform.iosKeepAlive)
+        expect(toggle.checked).toBe(true)
+
+        toggle.click()
+        await tick()
+        expect(getDeviceSettings().iosKeepAliveDuringTasks).toBe(false)
+
+        // A restore or another screen changing the setting shows here.
+        updateDeviceSettings({ iosKeepAliveDuringTasks: true })
+        await tick()
+        expect(toggle.checked).toBe(true)
     })
 })

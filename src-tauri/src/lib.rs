@@ -481,6 +481,13 @@ fn builder_with_main_window(
                 ));
                 generation_diagnostics::reload_result("requested");
                 renderer_recovery::renderer_exited(webview.app_handle());
+                // Its tasks would otherwise keep the app running in the background until the new document starts.
+                #[cfg(target_os = "ios")]
+                {
+                    use tauri_plugin_ios_native::IosNativeExt;
+                    let native = webview.app_handle().ios_native().clone();
+                    tauri::async_runtime::spawn(async move { native.reset_background_tasks().await });
+                }
                 // A quit that arrives before the reloaded document is ready no longer waits for it.
                 #[cfg(target_os = "macos")]
                 macos_lifecycle::document_started(webview.app_handle());

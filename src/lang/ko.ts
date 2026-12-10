@@ -3255,6 +3255,9 @@ export const languageKorean = {
             refreshBusy: '진행 중인 작업을 마친 후 다시 시도해주세요.',
             refreshFailed: '화면을 새로고침하지 못했습니다. 다시 시도해주세요.',
             "iosBackgroundLabel": '백그라운드 작업',
+            iosKeepAlive: '백그라운드 작업 중 앱 유지',
+            iosKeepAliveHelp:
+                '응답 생성, 백업, 복원, 동기화, 가져오기 및 내보내기가 진행되는 동안 앱을 전환하거나 화면을 잠가도 앱을 계속 실행합니다. 배터리를 더 사용할 수 있으며, iOS가 앱을 종료할 수 있습니다.',
         },
         boot: {
             title: 'RisuNest를 시작하지 못했습니다',
