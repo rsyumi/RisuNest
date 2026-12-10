@@ -23,6 +23,7 @@ const native = vi.hoisted(() => ({
     preservationReason: undefined as InlayBlobMetadata['preservationReason'],
     opaqueWrites: [] as string[],
     removes: [] as string[],
+    duringOptimizedWrite: undefined as (() => void) | undefined,
 }))
 
 const nativeStore = {
@@ -39,6 +40,7 @@ const nativeStore = {
         const webp = data.length >= 12 && new TextDecoder().decode(data.subarray(0, 4)) === 'RIFF'
             && new TextDecoder().decode(data.subarray(8, 12)) === 'WEBP'
         native.optimizedWrites.push({ key, data: data.slice(), name: input.name })
+        native.duringOptimizedWrite?.()
         if (!png && !jpeg && !webp) {
             // The native encoder keeps what it cannot improve, instead of refusing it.
             const bmp = data.length >= 2 && data[0] === 0x42 && data[1] === 0x4d
@@ -149,6 +151,7 @@ describe('native inlay fresh-install boundary', () => {
         native.optimizedWrites = []
         native.opaqueWrites = []
         native.removes = []
+        native.duringOptimizedWrite = undefined
         legacy.values.clear()
         legacy.reads = 0
         legacy.lists = 0
@@ -316,6 +319,21 @@ describe('native inlay fresh-install boundary', () => {
         }
 
         expect(native.optimizedWrites).toEqual([{ key: 'native-test-id', data: source, name: 'plugin.png' }])
+    })
+
+    test('keeps no plugin inlay once the signal aborts while the native encoder runs', async () => {
+        const controller = new AbortController()
+        native.duringOptimizedWrite = () => controller.abort()
+        vi.stubGlobal('createImageBitmap', vi.fn(async () => ({ width: 4, height: 3, close() {} })))
+        try {
+            await expect(createInlayFromData(imageFixture('png'), 'plugin.png', controller.signal))
+                .rejects.toMatchObject({ name: 'AbortError' })
+        } finally {
+            vi.unstubAllGlobals()
+        }
+
+        expect(native.optimizedWrites).toHaveLength(1)
+        expect([...native.metadata.keys()]).toEqual([])
     })
 
     test('hands a format the browser could draw to the native encoder, which keeps it', async () => {

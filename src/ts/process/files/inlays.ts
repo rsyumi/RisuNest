@@ -228,7 +228,7 @@ export async function writeInlayImage(
 
 /**
  * Plugin `createInlay`: image bytes or an image data URI, stored like an attached image.
- * Nothing is written once `signal` aborts.
+ * Nothing stays stored once `signal` aborts.
  */
 export async function createInlayFromData(data: Uint8Array | string, name?: string, signal?: AbortSignal) {
     if(typeof data === 'string' && !data.startsWith('data:')){
@@ -252,14 +252,21 @@ export async function createInlayFromData(data: Uint8Array | string, name?: stri
     }
     signal?.throwIfAborted()
     const sourceUrl = URL.createObjectURL(new Blob([asBuffer(bytes)], { type: mime }))
+    let id: string
     try {
-        return await writeInlayImage(new Image(), {
+        id = await writeInlayImage(new Image(), {
             name: typeof name === 'string' && name ? name : undefined,
             data: bytes,
         }, sourceUrl)
     } finally {
         URL.revokeObjectURL(sourceUrl)
     }
+    if (signal?.aborted) {
+        // The plugin can no longer receive the id, and the native writer encodes and stores in one call.
+        await removeInlayAsset(id)
+        signal.throwIfAborted()
+    }
+    return id
 }
 
 async function dataUriBytes(uri: string): Promise<Uint8Array> {

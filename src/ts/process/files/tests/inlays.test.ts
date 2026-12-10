@@ -43,6 +43,7 @@ const fakeCtx = {
 let canvasOutputMime = 'image/webp'
 let canvasOutputData: BlobPart = 'fake-image'
 let canvasEncodeArgs: [string, number | undefined] | undefined
+let beforeCanvasEncode: (() => void) | undefined
 let loadedImageWidth = 100
 let loadedImageHeight = 100
 const origCreateElement = document.createElement.bind(document)
@@ -52,6 +53,7 @@ vi.spyOn(document, 'createElement').mockImplementation((tag: string, options?: a
         ;(el as HTMLCanvasElement).getContext = (() => fakeCtx) as any
         ;(el as HTMLCanvasElement).toBlob = ((cb: BlobCallback, mime?: string, quality?: number) => {
             canvasEncodeArgs = [mime ?? '', quality]
+            beforeCanvasEncode?.()
             cb(new Blob([canvasOutputData], { type: canvasOutputMime }))
         }) as any
     }
@@ -186,6 +188,7 @@ beforeEach(() => {
     canvasOutputMime = 'image/webp'
     canvasOutputData = 'fake-image'
     canvasEncodeArgs = undefined
+    beforeCanvasEncode = undefined
     loadedImageWidth = 100
     loadedImageHeight = 100
     configureBlobStoreStorageProvider(async () => localforage.createInstance({ name: 'risunest' }))
@@ -989,15 +992,21 @@ describe('createInlayFromData', () => {
         expect(await listInlayAssetMetadata()).toEqual([])
     })
 
-    test('writes nothing once the signal aborts', async () => {
+    test.each([
+        ['decodes', false],
+        ['encodes', true],
+    ])('keeps nothing once the signal aborts while it %s', async (phase, encodes) => {
         const controller = new AbortController()
         vi.stubGlobal('createImageBitmap', vi.fn(async () => {
-            controller.abort()
+            if (phase === 'decodes') controller.abort()
             return { width: 4, height: 3, close() {} }
         }))
+        if (phase === 'encodes') beforeCanvasEncode = () => controller.abort()
 
         await expect(createInlayFromData(imageFixture('png'), 'gen.png', controller.signal)).rejects.toMatchObject({ name: 'AbortError' })
         expect(await listInlayAssetMetadata()).toEqual([])
+        // An abort before the write also skips the encode.
+        expect(canvasEncodeArgs !== undefined).toBe(encodes)
     })
 })
 
