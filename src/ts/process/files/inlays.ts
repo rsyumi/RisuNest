@@ -165,7 +165,7 @@ function imageReadiness(imgObj: HTMLImageElement, sourceUrl?: string): Promise<v
 
 export async function writeInlayImage(
     imgObj: HTMLImageElement,
-    arg: { name?: string, ext?: string, id?: string, data?: Uint8Array, metadata?: Record<string, unknown> } = {},
+    arg: { name?: string, ext?: string, id?: string, data?: Uint8Array, metadata?: Record<string, unknown>, signal?: AbortSignal } = {},
     sourceUrl?: string,
 ) {
     const imgid = inlayWriteId(arg.id)
@@ -184,7 +184,8 @@ export async function writeInlayImage(
         const blobStore = await resolveBlobStore()
         if (!blobStore.putNewInlayImage) throw new Error('Native Inlay image writer is unavailable')
         const metadata = await blobStore.putNewInlayImage(imgid, data, { name: arg.name ?? imgid, options, metadata: provenance })
-        if (metadata.preservationReason === 'animation-cost') alertToast(language.risuNest.inlay.animationPreserved)
+        // An aborted caller removes the inlay again.
+        if (metadata.preservationReason === 'animation-cost' && !arg.signal?.aborted) alertToast(language.risuNest.inlay.animationPreserved)
         return imgid
     }
     let drawHeight = 0
@@ -257,6 +258,7 @@ export async function createInlayFromData(data: Uint8Array | string, name?: stri
         id = await writeInlayImage(new Image(), {
             name: typeof name === 'string' && name ? name : undefined,
             data: bytes,
+            signal,
         }, sourceUrl)
     } finally {
         URL.revokeObjectURL(sourceUrl)

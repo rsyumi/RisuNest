@@ -321,12 +321,13 @@ describe('native inlay fresh-install boundary', () => {
         expect(native.optimizedWrites).toEqual([{ key: 'native-test-id', data: source, name: 'plugin.png' }])
     })
 
-    test('keeps no plugin inlay once the signal aborts while the native encoder runs', async () => {
+    test('keeps and reports no plugin inlay once the signal aborts while the native encoder runs', async () => {
         const controller = new AbortController()
         native.duringOptimizedWrite = () => controller.abort()
+        native.preservationReason = 'animation-cost'
         vi.stubGlobal('createImageBitmap', vi.fn(async () => ({ width: 4, height: 3, close() {} })))
         try {
-            await expect(createInlayFromData(imageFixture('png'), 'plugin.png', controller.signal))
+            await expect(createInlayFromData(imageFixture('gif', true), 'plugin.gif', controller.signal))
                 .rejects.toMatchObject({ name: 'AbortError' })
         } finally {
             vi.unstubAllGlobals()
@@ -334,6 +335,7 @@ describe('native inlay fresh-install boundary', () => {
 
         expect(native.optimizedWrites).toHaveLength(1)
         expect([...native.metadata.keys()]).toEqual([])
+        expect(alertToast).not.toHaveBeenCalled()
     })
 
     test('hands a format the browser could draw to the native encoder, which keeps it', async () => {
