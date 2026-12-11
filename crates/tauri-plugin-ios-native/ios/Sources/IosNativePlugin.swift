@@ -154,6 +154,7 @@ final class IosNativePlugin: Plugin, UIDocumentPickerDelegate, ASWebAuthenticati
                     if self.leftAt == nil { self.leftAt = Date() }
                 } else if event == "active" {
                     self.leftAt = nil
+                    self.backgroundAudio.resume()
                     if #available(iOS 16.2, *) { (self.liveActivityPresenter as? LiveActivityPresenter)?.returned() }
                     self.updateLiveActivity()
                 }

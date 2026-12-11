@@ -49,6 +49,9 @@ final class BackgroundAudioHold {
     /// Records that the page is running.
     func pageContacted() { lastPageContact = Date() }
 
+    /// Plays the loop again for the work it still holds, as after an interruption that never reported its end.
+    func resume() { play() }
+
     func release(_ id: String) {
         guard owners.remove(id) != nil, owners.isEmpty else { return }
         guard UIApplication.shared.applicationState == .background else { return finish() }
@@ -74,9 +77,11 @@ final class BackgroundAudioHold {
                 let type = (note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt).flatMap(AVAudioSession.InterruptionType.init)
                 guard let self = self else { return }
                 if type == .began {
+                    NSLog("RisuNest background audio interrupted")
                     self.interrupted = true
                     self.onPlayingChanged?()
                 } else if type == .ended {
+                    NSLog("RisuNest background audio interruption ended")
                     self.play()
                     self.onPlayingChanged?()
                 }
