@@ -871,6 +871,9 @@ final class NativeUITests: XCTestCase {
         let timeline = states.map { "\($0.state.rawValue)@" + String(format: "%.2f", $0.seconds) }
         print("RISUNEST_SIDEBAR_EXIT_STATES " + timeline.joined(separator: ","))
         guard let ended = states.last, ended.state == .notRunning else {
+            let steps = app.webViews.staticTexts.containing(NSPredicate(format: "label BEGINSWITH %@", "sidebar-exit-step:")).firstMatch
+            print("RISUNEST_SIDEBAR_EXIT_STEPS " + (steps.exists ? steps.label : "missing"))
+            print("RISUNEST_SIDEBAR_EXIT_ALERTS " + app.alerts.allElementsBoundByIndex.map { $0.label }.joined(separator: " | "))
             XCTFail("the app must end after it leaves")
             return
         }

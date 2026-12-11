@@ -178,12 +178,32 @@ export async function productSidebarExit() {
   const { DBState, sideBarStore } = await import("../../src/ts/stores.svelte");
   const marker = `ios-synthetic-sidebar-exit-${crypto.randomUUID()}`;
   localStorage.setItem(sidebarExitKey, marker);
+  // What the exit reached, for a run where the app stays open.
+  const steps: string[] = [];
+  const status = document.createElement("pre");
+  status.style.cssText = "position:fixed;right:0;bottom:0;margin:0;font-size:9px;pointer-events:none;z-index:2147483647";
+  document.body.append(status);
+  const step = (name: string) => {
+    steps.push(name);
+    status.textContent = "sidebar-exit-step:" + steps.join(",");
+  };
+  const { syncExitDialogState } = await import("../../src/ts/storage/syncExitProduction");
+  syncExitDialogState.subscribe(({ phase }) => step(phase));
+  window.addEventListener("unhandledrejection", (event) => step(`rejection:${String(event.reason?.message ?? event.reason)}`));
+  window.addEventListener("error", (event) => step(`error:${event.message}`));
+  const reportError = console.error.bind(console);
+  console.error = (...args: unknown[]) => {
+    step(`console:${args.map(arg => arg instanceof Error ? arg.message : String(arg)).join(" ").slice(0, 160)}`);
+    reportError(...args);
+  };
   // The edit lands as the exit is pressed, so the app must save it before it ends.
   const edit = (event: Event) => {
     const target = event.target instanceof Element ? event.target.closest("button") : null;
-    if (target?.textContent?.trim() === "Exit") DBState.db.username = marker;
+    if (target?.textContent?.trim() !== "Exit") return;
+    step(event.type);
+    if (event.type !== "click") DBState.db.username = marker;
   };
-  for (const type of ["pointerdown", "touchstart", "mousedown"]) {
+  for (const type of ["pointerdown", "touchstart", "touchend", "mousedown", "click"]) {
     document.addEventListener(type, edit, { capture: true });
   }
   sideBarStore.set(true);
