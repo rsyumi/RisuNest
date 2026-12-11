@@ -73,6 +73,8 @@ try {
         ['kind == "generation" ? nil : meanPercent(tasks)', 'meanPercent(tasks)', 'testGenerationNeverShowsAPercent'],
         ['let since = work.map(\\.startedAt).min()', 'let since = work.map(\\.startedAt).max()', 'testSeveralKindsListEachWithGenerationFirstAndAverageTheOtherWork'],
         ['let progress = work.filter { $0.kind != "generation" &&', 'let progress = work.filter {', 'testSeveralKindsListEachWithGenerationFirstAndAverageTheOtherWork'],
+        ['static let staleAfter: TimeInterval = 120', 'static let staleAfter: TimeInterval = 60', 'testTheActivityShowsStoppedOnlyAfterMissingARefreshAndIsReplacedAfterAnHour'],
+        ['now.timeIntervalSince(requestedAt) > replaceAfter', 'now.timeIntervalSince(requestedAt) > replaceAfter * 2', 'testTheActivityShowsStoppedOnlyAfterMissingARefreshAndIsReplacedAfterAnHour'],
     ]) {
         assert.equal(originalWorkText.split(before).length, 2)
         writeFileSync(workText, originalWorkText.replace(before, after))

@@ -12,12 +12,7 @@ final class LiveActivityPresenter {
         guard let plugIns = Bundle.main.builtInPlugInsURL else { return false }
         return FileManager.default.fileExists(atPath: plugIns.appendingPathComponent("RisuNestLiveActivity.appex/Info.plist").path)
     }()
-    // A running app refreshes the activity well before this, so the stopped state shows only once it stops.
-    private static let staleAfter: TimeInterval = 120
-    private static let refreshInterval: TimeInterval = 60
     private static let updateInterval: TimeInterval = 1
-    // iOS ends an activity after 8 hours; replacing an older one on return leaves most of that for the next stay away.
-    private static let replaceAfter: TimeInterval = 3_600
 
     /// The device setting, as the page last reported it.
     var enabled = false
@@ -43,7 +38,7 @@ final class LiveActivityPresenter {
     /// The app is back on screen.
     func returned() {
         dismissed = false
-        if activity != nil, Date().timeIntervalSince(requestedAt) > Self.replaceAfter { end() }
+        if activity != nil, LiveActivityTiming.replacesOnReturn(requestedAt: requestedAt, now: Date()) { end() }
     }
 
     /// Shows this text, or ends the activity when there is none.
@@ -62,7 +57,7 @@ final class LiveActivityPresenter {
             activity = created
             requestedAt = Date()
             sentAt = requestedAt
-            refresh = Timer.scheduledTimer(withTimeInterval: Self.refreshInterval, repeats: true) { [weak self] _ in self?.send() }
+            refresh = Timer.scheduledTimer(withTimeInterval: LiveActivityTiming.refreshInterval, repeats: true) { [weak self] _ in self?.send() }
             watch(created)
         } catch {
             NSLog("RisuNest Live Activity unavailable: %@", "\(error)")
@@ -120,6 +115,6 @@ final class LiveActivityPresenter {
             title: text.title, detail: text.detail, percent: text.percent, since: text.since,
             stoppedTitle: BackgroundWorkText.stoppedTitle(korean: korean),
             stoppedDetail: BackgroundWorkText.stoppedDetail(korean: korean))
-        return ActivityContent(state: state, staleDate: Date().addingTimeInterval(Self.staleAfter))
+        return ActivityContent(state: state, staleDate: LiveActivityTiming.staleDate(sentAt: Date()))
     }
 }

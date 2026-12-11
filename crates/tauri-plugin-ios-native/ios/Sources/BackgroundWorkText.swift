@@ -17,6 +17,20 @@ struct LiveActivityText: Equatable {
     let since: Date?
 }
 
+/// When the Live Activity is refreshed, shown as stopped and replaced.
+enum LiveActivityTiming {
+    static let refreshInterval: TimeInterval = 60
+    // A running app refreshes the activity well before this, so the stopped state shows only once it stops.
+    static let staleAfter: TimeInterval = 120
+    // iOS ends an activity after 8 hours; replacing an older one on return leaves most of that for the next stay away.
+    static let replaceAfter: TimeInterval = 3_600
+
+    static func staleDate(sentAt: Date) -> Date { sentAt.addingTimeInterval(staleAfter) }
+
+    /// Whether an activity requested then is replaced when the app returns to the screen now.
+    static func replacesOnReturn(requestedAt: Date, now: Date) -> Bool { now.timeIntervalSince(requestedAt) > replaceAfter }
+}
+
 /// The words iOS shows for background work, in the language the user reads.
 enum BackgroundWorkText {
     static let kinds = ["generation", "backup", "restore", "sync", "import", "export", "maintenance"]

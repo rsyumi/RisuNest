@@ -56,4 +56,12 @@ final class BackgroundWorkTextTests: XCTestCase {
         XCTAssertEqual(korean?.detail, "응답 생성 중 · 가져오는 중")
         XCTAssertNil(korean?.percent)
     }
+
+    func testTheActivityShowsStoppedOnlyAfterMissingARefreshAndIsReplacedAfterAnHour() {
+        let sent = left
+        XCTAssertGreaterThan(LiveActivityTiming.staleDate(sentAt: sent), sent.addingTimeInterval(LiveActivityTiming.refreshInterval))
+        XCTAssertLessThanOrEqual(LiveActivityTiming.staleDate(sentAt: sent), sent.addingTimeInterval(5 * 60))
+        XCTAssertFalse(LiveActivityTiming.replacesOnReturn(requestedAt: sent, now: sent.addingTimeInterval(50 * 60)))
+        XCTAssertTrue(LiveActivityTiming.replacesOnReturn(requestedAt: sent, now: sent.addingTimeInterval(70 * 60)))
+    }
 }
