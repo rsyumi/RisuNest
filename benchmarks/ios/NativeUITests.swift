@@ -864,6 +864,8 @@ final class NativeUITests: XCTestCase {
         exit.tap()
         var states: [(state: XCUIApplication.State, seconds: Double)] = []
         while Date().timeIntervalSince(pressed) < 20 {
+            // State changes reach the runner through its run loop, so a busy loop would keep reading the old state.
+            RunLoop.current.run(until: Date().addingTimeInterval(0.05))
             let state = app.state
             if states.last?.state != state { states.append((state, Date().timeIntervalSince(pressed))) }
             if state == .notRunning { break }
