@@ -7,8 +7,9 @@ import {
 import type { character } from 'src/ts/storage/database.svelte'
 import {
     deactivateActiveWorkingSet,
+    mutatePersistentCharacterDetail,
 } from 'src/ts/storage/persistentDataRuntime.svelte'
-import { alertStore, selectedCharID } from 'src/ts/stores.svelte'
+import { alertStore, DBState, selectedCharID } from 'src/ts/stores.svelte'
 import { findCharacterIndexbyId } from 'src/ts/util'
 import { get } from 'svelte/store'
 import { doingChat } from 'src/ts/process/generationState'
@@ -58,6 +59,23 @@ export async function activatePlaygroundCharacter(): Promise<boolean> {
             characterFormatUpdate(applyPlaygroundFields(value)) as character,
             'create-playground-character',
         )
+        characterIndex = findCharacterIndexbyId(PLAYGROUND_CHARACTER_ID)
+    } else if (DBState.db.characters[characterIndex].trashTime !== undefined) {
+        // Character lists leave this character out, so the trash tab cannot
+        // restore it. Opening the playground chat does instead.
+        try {
+            await mutatePersistentCharacterDetail(
+                PLAYGROUND_CHARACTER_ID,
+                'restore-playground-character',
+                ({ character }) => {
+                    delete character.trashTime
+                },
+            )
+        } catch (error) {
+            const { alertError } = await import('src/ts/alert')
+            alertError(backgroundErrorMessage(error))
+            return false
+        }
         characterIndex = findCharacterIndexbyId(PLAYGROUND_CHARACTER_ID)
     }
     if (characterIndex === -1 || !await changeChar(characterIndex, { normalize: applyPlaygroundFields })) {

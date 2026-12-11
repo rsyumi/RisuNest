@@ -2095,6 +2095,14 @@ describe('playground chat activation', () => {
             await openAndLeavePlayground(app, reader)
         })
     })
+
+    it('takes a trashed playground character out of the trash when the chat opens', async () => {
+        await withProductionApp(playgroundLibrary({ trashTime: Date.now() - 60_000 }), async (app, reader) => {
+            await openAndLeavePlayground(app, reader)
+            const resident = app.stores.DBState.db.characters.find((value) => value.chaId === playgroundId)
+            expect(resident?.trashTime).toBeUndefined()
+        })
+    })
 })
 
 describe('HypaV3 always-on memory on character switch', () => {
