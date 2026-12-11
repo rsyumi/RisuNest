@@ -182,7 +182,9 @@ final class IosNativePlugin: Plugin, UIDocumentPickerDelegate, ASWebAuthenticati
         guard let label = labels[kind] else { invoke.reject("Invalid background task kind"); return }
         DispatchQueue.main.async {
             let id = UUID().uuidString
-            guard UIApplication.shared.applicationState == .active else {
+            // Away from the screen only the audio can keep new work running.
+            let away = UIApplication.shared.applicationState != .active
+            guard !away || args.keepAlive == true else {
                 invoke.resolve(["id": NSNull(), "mode": "unavailable"])
                 return
             }
@@ -204,6 +206,12 @@ final class IosNativePlugin: Plugin, UIDocumentPickerDelegate, ASWebAuthenticati
             self.tasks[id] = task
             self.backgroundAudio.pageContacted()
             let audioHeld = args.keepAlive == true && self.backgroundAudio.acquire(id)
+            if away && !audioHeld {
+                self.tasks.removeValue(forKey: id)
+                UIApplication.shared.endBackgroundTask(task)
+                invoke.resolve(["id": NSNull(), "mode": "unavailable"])
+                return
+            }
             self.progress[id] = TaskProgress(completed: 0, total: kind == "generation" ? 3 : 0)
             self.continuedErrorCode = nil
             var mode = "limited"
