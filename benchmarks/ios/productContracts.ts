@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { check, initialize, pause } from "./contracts";
 
 const expectedKey = "ios-synthetic-product-edit";
+const sidebarExitKey = "ios-synthetic-sidebar-exit";
 async function acceptTerms() {
   const { createNativeDeviceSettings } = await import(
     "../../src/ts/storage/nativeDeviceSettings"
@@ -174,13 +175,45 @@ export async function productSidebarExit() {
   document.getElementById("benchmark")!.remove();
   const app = await import("../../src/main");
   await app.default;
-  const { sideBarStore } = await import("../../src/ts/stores.svelte");
+  const { DBState, sideBarStore } = await import("../../src/ts/stores.svelte");
+  const marker = `ios-synthetic-sidebar-exit-${crypto.randomUUID()}`;
+  localStorage.setItem(sidebarExitKey, marker);
+  // The edit lands as the exit is pressed, so the app must save it before it ends.
+  const edit = (event: Event) => {
+    const target = event.target instanceof Element ? event.target.closest("button") : null;
+    if (target?.textContent?.trim() === "Exit") DBState.db.username = marker;
+  };
+  for (const type of ["pointerdown", "touchstart", "mousedown"]) {
+    document.addEventListener(type, edit, { capture: true });
+  }
   sideBarStore.set(true);
   await until(
     () => [...document.querySelectorAll("button")].some(button => button.textContent?.trim() === "Exit"),
     "sidebar exit button did not render",
   );
   return { passed: true };
+}
+
+/** Reads back the edit made as the sidebar exit was pressed. */
+export async function productSidebarExitRestart() {
+  const marker = localStorage.getItem(sidebarExitKey);
+  check(marker, "sidebar exit marker was handed over");
+  await invoke("pds_open");
+  const root = await invoke<{ revision: number; value: { username?: string } }>("pds_read_root", {});
+  check(root.value.username === marker, "sidebar exit saved the edit before the app ended", {
+    expected: marker,
+    actual: root.value.username,
+  });
+  // Later product tests in this installation start from the default sidebar.
+  await invoke("pds_commit", {
+    commit: {
+      expectedRevision: root.revision,
+      rootMutations: [{ type: "set", key: "menuSideBar", value: false }],
+    },
+    assetAliases: [],
+  });
+  localStorage.removeItem(sidebarExitKey);
+  return { passed: true, revision: root.revision };
 }
 
 /** RisuNest settings, mounted directly for physical-device visual checks. */

@@ -849,7 +849,7 @@ final class NativeUITests: XCTestCase {
         attachScreenshot(app, name: "05-product-chat")
     }
 
-    func testSidebarExitReturnsToHomeScreenAndEnds() throws {
+    func testSidebarExitSavesAndReturnsToHomeScreen() throws {
         continueAfterFailure = false
         let app = XCUIApplication(bundleIdentifier: "io.github.rsyumi.risunest.ios.bench")
         app.launchEnvironment["RISUNEST_IOS_PHASE"] = "sidebar-exit"
@@ -860,18 +860,33 @@ final class NativeUITests: XCTestCase {
         if staleAlertButton.waitForExistence(timeout: 2) {
             staleAlertButton.tap()
         }
+        let pressed = Date()
         exit.tap()
-        var states: [XCUIApplication.State] = []
-        let deadline = Date().addingTimeInterval(20)
-        while Date() < deadline {
+        var states: [(state: XCUIApplication.State, seconds: Double)] = []
+        while Date().timeIntervalSince(pressed) < 20 {
             let state = app.state
-            if states.last != state { states.append(state) }
+            if states.last?.state != state { states.append((state, Date().timeIntervalSince(pressed))) }
             if state == .notRunning { break }
         }
-        print("RISUNEST_SIDEBAR_EXIT_STATES \(states.map(\.rawValue))")
-        XCTAssertEqual(states.last, .notRunning, "the app must end after it leaves")
-        XCTAssertTrue(states.contains(.runningBackground) || states.contains(.runningBackgroundSuspended),
-                      "the app must return to the Home Screen before it ends")
+        let timeline = states.map { "\($0.state.rawValue)@" + String(format: "%.2f", $0.seconds) }
+        print("RISUNEST_SIDEBAR_EXIT_STATES " + timeline.joined(separator: ","))
+        guard let ended = states.last, ended.state == .notRunning else {
+            XCTFail("the app must end after it leaves")
+            return
+        }
+        // Without the Home Screen animation the app would wait about 2 seconds in the foreground before it ends.
+        let backgrounded = states.contains { $0.state == .runningBackground || $0.state == .runningBackgroundSuspended }
+        XCTAssertTrue(backgrounded || ended.seconds < 1.9, "the app must return to the Home Screen before it ends")
+
+        app.launchEnvironment["RISUNEST_IOS_PHASE"] = "sidebar-exit-restart"
+        app.launch()
+        let texts = app.webViews.staticTexts
+        let result = texts.containing(NSPredicate(format: "label BEGINSWITH %@", "sidebar-exit-result:")).firstMatch
+        let failure = texts.containing(NSPredicate(format: "label BEGINSWITH %@", "verification-error:")).firstMatch
+        let settled = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in result.exists || failure.exists }, object: nil)
+        XCTAssertEqual(XCTWaiter().wait(for: [settled], timeout: 90), .completed, "the relaunched app did not read the save back")
+        if failure.exists { XCTFail(failure.label) }
+        XCTAssertTrue(result.exists, "the edit made as the exit was pressed must survive the exit")
     }
 
     func testSidebarTouchGestures() throws {

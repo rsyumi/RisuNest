@@ -192,6 +192,14 @@ async function main() {
     await report(phase, await productSidebarExit());
     return;
   }
+  if (phase === "sidebar-exit-restart") {
+    const { productSidebarExitRestart } = await import("./productContracts");
+    await report(phase, await productSidebarExitRestart());
+    const result = document.createElement("pre");
+    result.textContent = "sidebar-exit-result:passed";
+    document.getElementById("benchmark")!.append(result);
+    return;
+  }
   if (phase === "ui" || phase === "general-files") {
     await installPickerContracts(phase === "general-files");
     return;
