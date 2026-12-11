@@ -1,6 +1,7 @@
 import './androidNativeControl'
 import { isTauriAndroid, isTauriIOS } from './platform'
 import { beginIOSBackgroundTask, BackgroundExecutionExpiredError, isBackgroundExpiryReason, isIOSTaskBegun, keepsAppRunning } from './iosNative'
+import { holdPageAudio, pageAudioHeld } from './iosPageAudio'
 import { measuredTaskPercent } from './taskPercent'
 
 export { measuredTaskPercent }
@@ -53,13 +54,18 @@ function endIOSDeferredHolds(): void {
     for (const hold of iosDeferredHolds) hold.controller.abort(new BackgroundExecutionExpiredError())
 }
 
-/** Keeps the app running for deferred holds while it is away from the screen, where the device keeps it running for tasks. */
+/**
+ * Keeps the app running for deferred holds while it is away from the screen, where the device keeps it running for tasks.
+ * WebKit starts no audio for a page away from the screen, so this holds on only to a page another kept task keeps running.
+ */
 function keepIOSDeferredHolds(): void {
-    if (iosDeferredKeeper || iosDeferredHolds.size === 0 || document.visibilityState !== 'hidden') return
+    if (iosDeferredKeeper || iosDeferredHolds.size === 0 || document.visibilityState !== 'hidden' || !pageAudioHeld()) return
     let keep = false
     try { keep = keepsAppRunning() } catch {}
     if (!keep) return
     const [first] = iosDeferredHolds
+    // Holds the running page audio until the keep-alive takes its own, in case the other task ends meanwhile.
+    const bridge = holdPageAudio()
     const keeper: Promise<MobileBackgroundTask> = beginIOSBackgroundTask(first.kind, undefined, () => {}).then(task => {
         const signal = task.signal
         // Its expiry ends the holds, as the expiry of the assertion iOS takes on leaving the screen does.
@@ -71,7 +77,7 @@ function keepIOSDeferredHolds(): void {
         return task
     })
     iosDeferredKeeper = keeper
-    void keeper.catch(() => { if (iosDeferredKeeper === keeper) iosDeferredKeeper = undefined })
+    void keeper.catch(() => { if (iosDeferredKeeper === keeper) iosDeferredKeeper = undefined }).finally(bridge)
 }
 
 function releaseIOSDeferredKeeper(): void {

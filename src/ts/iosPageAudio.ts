@@ -38,6 +38,9 @@ function start(Context: AudioContextConstructor) {
   void current.resume().catch(() => {});
 }
 
+/** Whether some work holds the page audio now. */
+export const pageAudioHeld = () => context !== null;
+
 /** Keeps the page playing near-silent audio until every holder releases it. */
 export function holdPageAudio(): () => void {
   const Context = audioContextConstructor();
