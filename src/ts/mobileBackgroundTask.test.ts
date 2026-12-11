@@ -340,22 +340,27 @@ describe('iOS deferred holds', () => {
             expect(pagePlaying()).toBe(true)
             await second.dispose()
             await vi.waitFor(() => expect(native('end').at(-1)).toEqual(['plugin:ios-native|end', { id: 'task-2', success: true }]))
-            expect(pagePlaying()).toBe(false)
+            // Work that the end of the last kept task starts is kept too.
+            expect(pagePlaying()).toBe(true)
+            const late = await beginDeferredMobileBackgroundTask('sync')
+            await vi.waitFor(() => expect(native('begin')).toHaveLength(3))
+            await late.dispose()
+            await vi.waitFor(() => expect(native('end').at(-1)).toEqual(['plugin:ios-native|end', { id: 'task-3', success: true }]))
 
             // Routine work that begins away from the screen while a kept task runs is kept too, until the app returns.
             show('visible')
             const kept = await beginIOSGeneration()
             show('hidden')
             await Promise.resolve(); await Promise.resolve()
-            expect(native('begin')).toHaveLength(3)
+            expect(native('begin')).toHaveLength(4)
             const third = await beginDeferredMobileBackgroundTask('sync')
-            await vi.waitFor(() => expect(native('begin')).toHaveLength(4))
+            await vi.waitFor(() => expect(native('begin')).toHaveLength(5))
             show('visible')
-            await vi.waitFor(() => expect(native('end').at(-1)).toEqual(['plugin:ios-native|end', { id: 'task-4', success: true }]))
+            await vi.waitFor(() => expect(native('end').at(-1)).toEqual(['plugin:ios-native|end', { id: 'task-5', success: true }]))
             // Its expiry while away ends the holds, as the departure's own expiry does.
             show('hidden')
-            await vi.waitFor(() => expect(native('begin')).toHaveLength(5))
-            window.dispatchEvent(new CustomEvent('risunest-ios-lifecycle', { detail: { event: 'expired', id: 'task-5' } }))
+            await vi.waitFor(() => expect(native('begin')).toHaveLength(6))
+            window.dispatchEvent(new CustomEvent('risunest-ios-lifecycle', { detail: { event: 'expired', id: 'task-6' } }))
             await vi.waitFor(() => expect(third.signal?.reason).toBeInstanceOf(BackgroundExecutionExpiredError))
             await third.dispose()
 
@@ -365,9 +370,12 @@ describe('iOS deferred holds', () => {
             const fourth = await beginDeferredMobileBackgroundTask('sync')
             show('hidden')
             await Promise.resolve(); await Promise.resolve()
-            expect(native('begin')).toHaveLength(5)
+            expect(native('begin')).toHaveLength(6)
             await fourth.dispose()
+            // On screen the page audio stops with its last task.
+            show('visible')
             await kept.dispose()
+            expect(pagePlaying()).toBe(false)
         } finally {
             show('visible')
             updateDeviceSettings({ iosKeepAliveDuringTasks: true })

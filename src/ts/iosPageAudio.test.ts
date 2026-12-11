@@ -36,6 +36,32 @@ it("plays one near-silent loop for every holder and resumes it when interrupted 
   next();
 });
 
+it("plays on for a moment after the last holder leaves while hidden, so work that starts then takes the loop over", async () => {
+  vi.stubGlobal("AudioContext", FakeAudioContext);
+  vi.useFakeTimers();
+  Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" });
+  try {
+    const task = holdPageAudio();
+    const [context] = FakeAudioContext.created;
+    await vi.advanceTimersByTimeAsync(0);
+    task();
+    await vi.advanceTimersByTimeAsync(4_000);
+    expect(context.state).toBe("running");
+    const next = holdPageAudio();
+    expect(FakeAudioContext.created).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(context.state).toBe("running");
+    next();
+    await vi.advanceTimersByTimeAsync(4_000);
+    expect(context.state).toBe("running");
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(context.state).toBe("closed");
+  } finally {
+    Object.defineProperty(document, "visibilityState", { configurable: true, value: "visible" });
+    vi.useRealTimers();
+  }
+});
+
 it("does nothing where the page has no Web Audio", () => {
   vi.stubGlobal("AudioContext", undefined);
   vi.stubGlobal("webkitAudioContext", undefined);

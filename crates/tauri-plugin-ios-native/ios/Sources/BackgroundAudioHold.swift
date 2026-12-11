@@ -11,8 +11,11 @@ final class BackgroundAudioHold {
     private var observers: [NSObjectProtocol] = []
     private var lastPageContact = Date()
     private var watchdog: Timer?
+    private var lingering: DispatchWorkItem?
     // A running page calls the plugin every few seconds while it holds work.
     private static let pageSilenceLimit: TimeInterval = 60
+    // Work that the end of a task starts in the background has this long to take the loop over.
+    private static let linger: TimeInterval = 5
 
     /// Receives the work the hold dropped because the page stopped running in the background.
     var onPageSilent: ((Set<String>) -> Void)?
@@ -23,8 +26,10 @@ final class BackgroundAudioHold {
 
     /// Returns whether the loop is playing for this work; work it cannot hold is left to the UIKit assertion.
     func acquire(_ id: String) -> Bool {
+        lingering?.cancel()
+        lingering = nil
         owners.insert(id)
-        if owners.count == 1 { start() }
+        if observers.isEmpty { start() } else { play() }
         if player?.isPlaying == true { return true }
         release(id)
         return false
@@ -35,11 +40,17 @@ final class BackgroundAudioHold {
 
     func release(_ id: String) {
         guard owners.remove(id) != nil, owners.isEmpty else { return }
-        finish()
+        guard UIApplication.shared.applicationState == .background else { return finish() }
+        let item = DispatchWorkItem { [weak self] in
+            guard let self = self, self.owners.isEmpty else { return }
+            self.finish()
+        }
+        lingering = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.linger, execute: item)
     }
 
     func releaseAll() {
-        guard !owners.isEmpty else { return }
+        guard !owners.isEmpty || !observers.isEmpty else { return }
         owners.removeAll()
         finish()
     }
@@ -91,6 +102,8 @@ final class BackgroundAudioHold {
     }
 
     private func finish() {
+        lingering?.cancel()
+        lingering = nil
         watchdog?.invalidate()
         watchdog = nil
         for observer in observers { NotificationCenter.default.removeObserver(observer) }
