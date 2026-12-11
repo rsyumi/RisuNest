@@ -249,6 +249,7 @@ fn main() {
         let product_exit = matches!(&event, tauri::RunEvent::Exit) && macos_bench_phase() == "app";
         let session_exit = matches!(&event, tauri::RunEvent::Exit) && matches!(macos_bench_phase().as_str(), "session-deadline" | "session-upgrade");
         let escape_exit = matches!(&event, tauri::RunEvent::Exit) && macos_bench_phase() == "quit-escape";
+        let button_exit = matches!(&event, tauri::RunEvent::Exit) && macos_bench_phase() == "app-button-quit";
         let dispatch_exit = matches!(&event, tauri::RunEvent::Exit) && macos_bench_phase().starts_with("session-dispatch-");
         let name = match &event {
             #[cfg(target_os = "macos")]
@@ -293,6 +294,21 @@ fn main() {
                 "passed": replies == 2 && runtime_quits == 0 && exits == 1,
                 "nativeReplies": replies, "runtimeQuitRequests": runtime_quits,
                 "exitCount": exits, "productHandlerReturned": true,
+            }));
+        }
+        if button_exit {
+            let state = app.state::<Events>();
+            let (replies, runtime_quits, exits) = {
+                let events = state.0.lock().unwrap();
+                (events.iter().filter(|event| event.starts_with("native-reply-")).count(),
+                 events.iter().filter(|event| **event == "quit").count(),
+                 events.iter().filter(|event| **event == "exit").count())
+            };
+            // The button's runtime exit is held for the product, which approves it with a second one.
+            let passed = replies == 0 && runtime_quits == 2 && exits == 1;
+            let _ = macos_bench_report(if passed { "app-button-exit" } else { "failure" }.into(), serde_json::json!({
+                "passed": passed, "nativeReplies": replies, "runtimeQuitRequests": runtime_quits,
+                "exitCount": exits,
             }));
         }
         if session_exit {

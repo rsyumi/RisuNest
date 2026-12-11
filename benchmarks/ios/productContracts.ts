@@ -155,6 +155,34 @@ export async function productOnboarding() {
   return { passed: true };
 }
 
+/** The product with the labelled menu sidebar open, for the sidebar exit. */
+export async function productSidebarExit() {
+  await initialize();
+  const opened = await invoke<{ revision: number }>("pds_open");
+  await invoke("pds_commit", {
+    commit: {
+      expectedRevision: opened.revision,
+      rootMutations: [
+        { type: "set", key: "didFirstSetup", value: true },
+        { type: "set", key: "language", value: "en" },
+        { type: "set", key: "menuSideBar", value: true },
+      ],
+    },
+    assetAliases: [],
+  });
+  await acceptTerms();
+  document.getElementById("benchmark")!.remove();
+  const app = await import("../../src/main");
+  await app.default;
+  const { sideBarStore } = await import("../../src/ts/stores.svelte");
+  sideBarStore.set(true);
+  await until(
+    () => [...document.querySelectorAll("button")].some(button => button.textContent?.trim() === "Exit"),
+    "sidebar exit button did not render",
+  );
+  return { passed: true };
+}
+
 /** RisuNest settings, mounted directly for physical-device visual checks. */
 export async function productSettings() {
   await initialize();

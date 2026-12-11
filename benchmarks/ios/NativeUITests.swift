@@ -849,6 +849,31 @@ final class NativeUITests: XCTestCase {
         attachScreenshot(app, name: "05-product-chat")
     }
 
+    func testSidebarExitReturnsToHomeScreenAndEnds() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication(bundleIdentifier: "io.github.rsyumi.risunest.ios.bench")
+        app.launchEnvironment["RISUNEST_IOS_PHASE"] = "sidebar-exit"
+        app.launch()
+        let exit = app.webViews.buttons["Exit"]
+        XCTAssertTrue(exit.waitForExistence(timeout: 90))
+        let staleAlertButton = app.buttons["OK"]
+        if staleAlertButton.waitForExistence(timeout: 2) {
+            staleAlertButton.tap()
+        }
+        exit.tap()
+        var states: [XCUIApplication.State] = []
+        let deadline = Date().addingTimeInterval(20)
+        while Date() < deadline {
+            let state = app.state
+            if states.last != state { states.append(state) }
+            if state == .notRunning { break }
+        }
+        print("RISUNEST_SIDEBAR_EXIT_STATES \(states.map(\.rawValue))")
+        XCTAssertEqual(states.last, .notRunning, "the app must end after it leaves")
+        XCTAssertTrue(states.contains(.runningBackground) || states.contains(.runningBackgroundSuspended),
+                      "the app must return to the Home Screen before it ends")
+    }
+
     func testSidebarTouchGestures() throws {
         continueAfterFailure = false
         let app = XCUIApplication(bundleIdentifier: "io.github.rsyumi.risunest.ios.bench")

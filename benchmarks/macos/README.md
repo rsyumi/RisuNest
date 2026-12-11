@@ -25,11 +25,12 @@ The controller verifies:
 2. restart persistence
 3. the ordinary Svelte product flow with a synthetic character
 4. application restart
-5. the existing streaming display suite
-6. the native screen capture command on a synthetic scene: the whole visible area, two regions, a style change and the plugin host's image mapping
-7. a quit repeated while the first one waits ends the application without asking the product again
+5. the sidebar exit: the product saves an edit and approves the quit, and the edit survives a restart
+6. the existing streaming display suite
+7. the native screen capture command on a synthetic scene: the whole visible area, two regions, a style change and the plugin host's image mapping
+8. a quit repeated while the first one waits ends the application without asking the product again
 
-A failed phase skips only the phases that read the data it leaves: restart and the product flow after the contracts, and application restart after the product flow. The other phases still run, and the controller reports every failure at the end.
+A failed phase skips only the phases that read the data it leaves: restart and the product flow after the contracts, application restart after the product flow, and the sidebar exit restart after the sidebar exit. The other phases still run, and the controller reports every failure at the end.
 
 Before a remote macOS run, check locally what would otherwise fail only there: harness type errors, commands the harness invokes that no handler registers, and a harness lockfile or capability that no longer matches the product.
 
