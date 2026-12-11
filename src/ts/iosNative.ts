@@ -54,8 +54,15 @@ interface IOSGenerationDependencies {
   expired?(): void;
   holdPageAudio?(): () => void;
 }
-// Read when each task begins, so a changed setting applies to the next task.
-export const keepsAppRunning = () => getDeviceSettings().iosKeepAliveDuringTasks;
+// Read when each task begins, so a changed setting applies to the next task. A task that begins
+// before the device settings load still runs, without the keep-alive.
+export const keepsAppRunning = () => {
+  try {
+    return getDeviceSettings().iosKeepAliveDuringTasks;
+  } catch {
+    return false;
+  }
+};
 const productionDependencies: IOSGenerationDependencies = {
   enabled: () => isTauriIOS,
   begin: async () => {

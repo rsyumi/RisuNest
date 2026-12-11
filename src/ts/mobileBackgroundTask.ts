@@ -60,9 +60,7 @@ function endIOSDeferredHolds(): void {
  */
 function keepIOSDeferredHolds(): void {
     if (iosDeferredKeeper || iosDeferredHolds.size === 0 || document.visibilityState !== 'hidden' || !pageAudioHeld()) return
-    let keep = false
-    try { keep = keepsAppRunning() } catch {}
-    if (!keep) return
+    if (!keepsAppRunning()) return
     const [first] = iosDeferredHolds
     // Holds the running page audio until the keep-alive takes its own, in case the other task ends meanwhile.
     const bridge = holdPageAudio()

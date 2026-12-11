@@ -340,4 +340,18 @@ it('asks the app to keep running for each task only while the setting is on', as
   expect(invoke).toHaveBeenCalledWith('plugin:ios-native|begin', { kind: 'sync', continued: false, keepAlive: false })
   await next.dispose()
   await sync.dispose()
+
+  // A task that begins in the app before its device settings load still gets the app's background time.
+  vi.resetModules()
+  vi.stubGlobal('__TAURI_INTERNALS__', {})
+  try {
+    const early = await import('./iosNative')
+    invoke.mockClear()
+    const restore = await early.beginIOSBackgroundTask('restore', undefined, () => {})
+    expect(invoke).toHaveBeenCalledWith('plugin:ios-native|begin', { kind: 'restore', continued: false, keepAlive: false })
+    await restore.dispose()
+  } finally {
+    vi.unstubAllGlobals()
+    vi.resetModules()
+  }
 })
