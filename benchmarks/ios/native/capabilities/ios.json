@@ -58,6 +58,7 @@
     "ios-native:allow-request-notifications",
     "ios-native:allow-notify",
     "ios-native:allow-open-settings",
+    "ios-native:allow-leave-app",
     "ios-native:allow-pick-file",
     "ios-native:allow-pick-files",
     "ios-native:allow-pick-backup-source",

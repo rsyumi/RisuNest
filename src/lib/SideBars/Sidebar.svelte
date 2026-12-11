@@ -41,6 +41,7 @@
     import isEqual from "lodash/isEqual";
     import SidebarAvatar from "./SidebarAvatar.svelte";
     import SyncStatusButton from "./SyncStatusButton.svelte";
+    import SidebarAppControls from "./SidebarAppControls.svelte";
     import BaseRoundedButton from "../UI/BaseRoundedButton.svelte";
     import { getCharacterIndexObject } from "src/ts/util";
     import { v4 } from "uuid";
@@ -543,6 +544,7 @@
   <ShellIcon />
   <span class="text-xs">{language.playground.playground}</span>
 </button>
+<SidebarAppControls presentation="column" />
 <SyncStatusButton variant="menu" />
 </div>
 {:else}
@@ -613,6 +615,7 @@
           openGrid();
         }}><LayoutGridIcon /></BarIcon
       >
+      <SidebarAppControls presentation="dropdown" onActivate={() => { menuMode = 0 }} />
     </div>
     {/if}
   </div>
@@ -898,6 +901,7 @@
           openGrid();
         }}><LayoutGridIcon /></BarIcon
       >
+      <SidebarAppControls presentation="dropdown" onActivate={() => { menuMode = 0 }} />
     </div>
     {/if}
   </div>

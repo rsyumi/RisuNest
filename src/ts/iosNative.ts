@@ -31,6 +31,8 @@ export const requestIOSNotifications = () =>
   invoke<{ granted: boolean }>("plugin:ios-native|request_notifications");
 export const openIOSSettings = () =>
   invoke<{ opened: boolean }>("plugin:ios-native|open_settings");
+/** Returns to the Home Screen and ends the app once it is in the background. */
+export const leaveIOSApp = () => invoke<void>("plugin:ios-native|leave_app");
 export const notifyIOSGenerationComplete = () =>
   invoke("plugin:ios-native|notify", {
     body: navigator.language.startsWith("ko")

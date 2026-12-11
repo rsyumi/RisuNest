@@ -1,21 +1,15 @@
 <script lang="ts">
     import { language } from 'src/lang'
     import SettingButton from './SettingButton.svelte'
+    import { refreshScreen } from 'src/ts/gui/appControls'
 
     let busy = $state(false)
 
     async function refresh(): Promise<void> {
         if (busy) return
         busy = true
-        try {
-            const { refreshWebView } = await import('src/ts/storage/webViewRefresh')
-            await refreshWebView()
-        } catch (error) {
-            const { alertError } = await import('src/ts/alert')
-            busy = false
-            const blocked = error instanceof Error && ['webview-refresh-busy', 'library-file-operation-busy'].includes(error.message)
-            alertError(blocked ? language.risuNest.platform.refreshBusy : language.risuNest.platform.refreshFailed)
-        }
+        // Stays busy once the reload has started.
+        if (!await refreshScreen()) busy = false
     }
 </script>
 
