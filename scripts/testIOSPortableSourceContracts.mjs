@@ -68,13 +68,11 @@ try {
     run('BackgroundWorkTextTests')
     const originalWorkText = readFileSync(workText, 'utf8')
     for (const [before, after, test] of [
-        ['guard keepRunning else { return nil }', '', 'testKeepingTheAppRunningShowsTheTimeSinceLeavingOnlyWhileNoWorkRuns'],
-        ['guard let percent = item.percent else { return nil }', 'let percent = item.percent ?? 0', 'testOneKindOfWorkShowsItsLabelAndTheMeanPercentWhenEveryTaskReportsOne'],
-        ['kind == "generation" ? nil : meanPercent(tasks)', 'meanPercent(tasks)', 'testGenerationNeverShowsAPercent'],
-        ['let since = work.map(\\.startedAt).min()', 'let since = work.map(\\.startedAt).max()', 'testSeveralKindsListEachWithGenerationFirstAndAverageTheOtherWork'],
-        ['let progress = work.filter { $0.kind != "generation" &&', 'let progress = work.filter {', 'testSeveralKindsListEachWithGenerationFirstAndAverageTheOtherWork'],
-        ['static let staleAfter: TimeInterval = 120', 'static let staleAfter: TimeInterval = 60', 'testTheActivityShowsStoppedOnlyAfterMissingARefreshAndIsReplacedAfterAnHour'],
-        ['now.timeIntervalSince(requestedAt) > replaceAfter', 'now.timeIntervalSince(requestedAt) > replaceAfter * 2', 'testTheActivityShowsStoppedOnlyAfterMissingARefreshAndIsReplacedAfterAnHour'],
+        ['if keepRunning { return', 'if keepRunning && work.isEmpty { return', 'testKeepingTheAppRunningShowsOnlyThatWithTheTimeSinceLeavingEvenWhileWorkRuns'],
+        ['since: leftAt) }', 'since: nil) }', 'testKeepingTheAppRunningShowsOnlyThatWithTheTimeSinceLeavingEvenWhileWorkRuns'],
+        ['held.map(\\.startedAt).min()', 'held.map(\\.startedAt).max()', 'testOneKindOfWorkShowsItsLabelAndTheTimeSinceTheEarliestTaskBegan'],
+        ['labels.count == 1 ? first :', 'labels.count >= 1 ? first :', 'testSeveralKindsShowOneTitleAndTheTimeSinceTheEarliestTaskBegan'],
+        ['now.timeIntervalSince(requestedAt) > replaceAfter', 'now.timeIntervalSince(requestedAt) > replaceAfter * 2', 'testAnActivityIsReplacedOnReturnOnlyOnceItIsAboutAnHourOld'],
     ]) {
         assert.equal(originalWorkText.split(before).length, 2)
         writeFileSync(workText, originalWorkText.replace(before, after))

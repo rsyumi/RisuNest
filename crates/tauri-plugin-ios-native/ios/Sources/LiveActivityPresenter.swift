@@ -3,7 +3,9 @@ import Foundation
 import UIKit
 
 /// Shows on the Lock Screen and in the Dynamic Island what keeps RisuNest running in the background.
-/// iOS starts an activity only while the app is on screen, so one starts there and later changes update it.
+/// iOS starts an activity only while the app is on screen and refuses updates while only the audio keeps the app
+/// running, so the app requests and updates the activity on screen, sends what stays true just before leaving, and
+/// may only end it while away.
 /// Every method runs on the main queue.
 @available(iOS 16.2, *)
 final class LiveActivityPresenter {
@@ -19,11 +21,11 @@ final class LiveActivityPresenter {
     var enabled = false
     private var activity: Activity<RisuNestActivityAttributes>?
     private var requestedAt = Date.distantPast
+    // What the activity should say, and what it was last sent.
     private var shown: LiveActivityText?
-    private var korean = false
+    private var sent: LiveActivityText?
     private var sentAt = Date.distantPast
     private var pending: DispatchWorkItem?
-    private var refresh: Timer?
     // The user removed the activity; none starts again until the app returns to the screen.
     private var dismissed = false
 
@@ -42,35 +44,42 @@ final class LiveActivityPresenter {
         if activity != nil, LiveActivityTiming.replacesOnReturn(requestedAt: requestedAt, now: Date()) { end() }
     }
 
-    /// Shows this text, or ends the activity when there is none.
-    func show(_ text: LiveActivityText?, korean: Bool) {
+    /// Shows this text, or ends the activity when there is none. Away from the screen only ending reaches iOS.
+    func show(_ text: LiveActivityText?, onScreen: Bool) {
         guard let text = text, enabled, Self.available else { return end() }
-        let changed = self.korean != korean || shown != text
-        self.korean = korean
         shown = text
+        guard onScreen else { return }
         if activity != nil {
-            if changed { scheduleUpdate() }
+            if sent != text { scheduleUpdate() }
             return
         }
-        guard UIApplication.shared.applicationState == .active, !dismissed, systemEnabled else { return }
+        guard !dismissed, systemEnabled else { return }
         do {
-            let created = try Activity.request(attributes: RisuNestActivityAttributes(), content: content(text), pushType: nil)
-            activity = created
+            activity = try Activity.request(attributes: RisuNestActivityAttributes(), content: content(text), pushType: nil)
             requestedAt = Date()
+            sent = text
             sentAt = requestedAt
-            refresh = Timer.scheduledTimer(withTimeInterval: LiveActivityTiming.refreshInterval, repeats: true) { [weak self] _ in self?.send() }
-            watch(created)
+            if let created = activity { watch(created) }
         } catch {
             NSLog("RisuNest Live Activity unavailable: %@", "\(error)")
         }
     }
 
+    /// The app is about to leave the screen: sends at once what it should say while away, while iOS still takes it.
+    func depart(_ text: LiveActivityText?) {
+        guard let text = text, enabled, Self.available else { return end() }
+        shown = text
+        guard activity != nil, sent != text else { return }
+        pending?.cancel()
+        pending = nil
+        send()
+    }
+
     func end() {
         pending?.cancel()
         pending = nil
-        refresh?.invalidate()
-        refresh = nil
         shown = nil
+        sent = nil
         guard let current = activity else { return }
         activity = nil
         Task { await current.end(nil, dismissalPolicy: .immediate) }
@@ -82,10 +91,9 @@ final class LiveActivityPresenter {
                 DispatchQueue.main.async {
                     guard let self = self, self.activity?.id == created.id else { return }
                     self.activity = nil
+                    self.sent = nil
                     self.pending?.cancel()
                     self.pending = nil
-                    self.refresh?.invalidate()
-                    self.refresh = nil
                     if state == .dismissed { self.dismissed = true }
                 }
                 return
@@ -96,8 +104,10 @@ final class LiveActivityPresenter {
     private func scheduleUpdate() {
         guard pending == nil else { return }
         let item = DispatchWorkItem { [weak self] in
-            self?.pending = nil
-            self?.send()
+            guard let self = self else { return }
+            self.pending = nil
+            // iOS would refuse it once the app has left the screen; the departure already sent what stays true.
+            if UIApplication.shared.applicationState == .active { self.send() }
         }
         pending = item
         let wait = max(0, Self.updateInterval - Date().timeIntervalSince(sentAt))
@@ -106,16 +116,13 @@ final class LiveActivityPresenter {
 
     private func send() {
         guard let current = activity, let text = shown else { return }
+        sent = text
         sentAt = Date()
         let next = content(text)
         Task { await current.update(next) }
     }
 
     private func content(_ text: LiveActivityText) -> ActivityContent<RisuNestActivityAttributes.ContentState> {
-        let state = RisuNestActivityAttributes.ContentState(
-            title: text.title, detail: text.detail, percent: text.percent, since: text.since,
-            stoppedTitle: BackgroundWorkText.stoppedTitle(korean: korean),
-            stoppedDetail: BackgroundWorkText.stoppedDetail(korean: korean))
-        return ActivityContent(state: state, staleDate: LiveActivityTiming.staleDate(sentAt: Date()))
+        ActivityContent(state: RisuNestActivityAttributes.ContentState(title: text.title, since: text.since), staleDate: nil)
     }
 }

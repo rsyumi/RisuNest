@@ -95,6 +95,7 @@ final class IosNativePlugin: Plugin, UIDocumentPickerDelegate, ASWebAuthenticati
         appLock.load(webview)
         if #available(iOS 16.2, *), liveActivityPresenter == nil { liveActivityPresenter = LiveActivityPresenter() }
         backgroundAudio.onStopped = { [weak self] in self?.updateLiveActivity() }
+        backgroundAudio.onPlayingChanged = { [weak self] in self?.updateLiveActivity() }
         backgroundAudio.onPageSilent = { [weak self] ids in
             guard let self = self else { return }
             for id in ids where id != Self.keepRunningOwner {
@@ -133,6 +134,15 @@ final class IosNativePlugin: Plugin, UIDocumentPickerDelegate, ASWebAuthenticati
             }
         }
         #endif
+        // iOS refuses Live Activity updates once only the audio keeps the app running, so what the activity says
+        // while away is sent before the app leaves the screen.
+        observers.append(NotificationCenter.default.addObserver(
+            forName: UIApplication.willResignActiveNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            guard let self = self else { return }
+            self.leftAt = Date()
+            self.updateLiveActivity(departing: true)
+        })
         for (name, event) in [
             (UIApplication.didEnterBackgroundNotification, "background"),
             (UIApplication.didBecomeActiveNotification, "active"),
@@ -141,8 +151,7 @@ final class IosNativePlugin: Plugin, UIDocumentPickerDelegate, ASWebAuthenticati
             observers.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
                 guard let self = self else { return }
                 if event == "background" {
-                    self.leftAt = Date()
-                    self.updateLiveActivity()
+                    if self.leftAt == nil { self.leftAt = Date() }
                 } else if event == "active" {
                     self.leftAt = nil
                     if #available(iOS 16.2, *) { (self.liveActivityPresenter as? LiveActivityPresenter)?.returned() }
@@ -365,20 +374,23 @@ final class IosNativePlugin: Plugin, UIDocumentPickerDelegate, ASWebAuthenticati
         return false
     }
 
-    /// Describes the work the background audio keeps running. While the loop plays on for work that just ended,
-    /// the activity stays as it was until the loop stops.
-    private func updateLiveActivity() {
+    /// Describes the work the background audio keeps running, and ends the activity once the loop stops or a call,
+    /// an alarm or Siri pauses it. While the loop plays on for work that just ended, the activity stays as it was
+    /// until the loop stops.
+    private func updateLiveActivity(departing: Bool = false) {
         guard #available(iOS 16.2, *), let presenter = liveActivityPresenter as? LiveActivityPresenter else { return }
+        guard backgroundAudio.isHolding, backgroundAudio.isPlaying else { return presenter.end() }
         let owners = backgroundAudio.ownerIds
-        guard backgroundAudio.isHolding else { return presenter.show(nil, korean: korean) }
         guard !owners.isEmpty else { return }
-        let work = owners.subtracting([Self.keepRunningOwner]).compactMap { id -> BackgroundWork? in
-            guard let kind = kinds[id] else { return nil }
-            let reported = progress[id].flatMap { $0.total == 100 ? Int($0.completed) : nil }
-            return BackgroundWork(kind: kind, startedAt: startedAt[id] ?? Date(), percent: kind == "generation" ? nil : reported)
+        let work = owners.subtracting([Self.keepRunningOwner]).compactMap { id in
+            kinds[id].map { BackgroundWork(kind: $0, startedAt: startedAt[id] ?? Date()) }
         }
         let text = BackgroundWorkText.liveActivity(work: work, keepRunning: owners.contains(Self.keepRunningOwner), leftAt: leftAt, korean: korean)
-        presenter.show(text, korean: korean)
+        if departing {
+            presenter.depart(text)
+        } else {
+            presenter.show(text, onScreen: UIApplication.shared.applicationState == .active)
+        }
     }
 
     @objc func generationProgress(_ invoke: Invoke) throws {
@@ -398,7 +410,6 @@ final class IosNativePlugin: Plugin, UIDocumentPickerDelegate, ASWebAuthenticati
                     task.progress.completedUnitCount = completed
                 }
                 #endif
-                if self.backgroundAudio.holds(args.id) { self.updateLiveActivity() }
             }
             invoke.resolve()
         }

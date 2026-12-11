@@ -21,11 +21,17 @@ final class BackgroundAudioHold {
     var onPageSilent: ((Set<String>) -> Void)?
     /// Called once the loop has stopped.
     var onStopped: (() -> Void)?
+    /// Called when a call, an alarm or Siri pauses the loop, and when it plays again afterwards.
+    var onPlayingChanged: (() -> Void)?
+    private var interrupted = false
 
     var ownerIds: Set<String> { owners }
 
     /// The loop plays, or plays on for work that ended moments ago in the background.
     var isHolding: Bool { !observers.isEmpty }
+
+    /// The loop is playing now rather than paused by an interruption.
+    var isPlaying: Bool { !interrupted && player?.isPlaying == true }
 
     func holds(_ id: String) -> Bool { owners.contains(id) }
 
@@ -66,7 +72,14 @@ final class BackgroundAudioHold {
             // A call, an alarm or Siri pauses the loop; once it is over the loop plays again.
             center.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] note in
                 let type = (note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt).flatMap(AVAudioSession.InterruptionType.init)
-                if type == .ended { self?.play() }
+                guard let self = self else { return }
+                if type == .began {
+                    self.interrupted = true
+                    self.onPlayingChanged?()
+                } else if type == .ended {
+                    self.play()
+                    self.onPlayingChanged?()
+                }
             },
             center.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { [weak self] _ in
                 self?.play()
@@ -93,14 +106,22 @@ final class BackgroundAudioHold {
     }
 
     private func play() {
-        guard !owners.isEmpty, player?.isPlaying != true else { return }
+        guard !owners.isEmpty else { return }
+        if player?.isPlaying == true {
+            interrupted = false
+            return
+        }
         do {
             let session = AVAudioSession.sharedInstance()
             try session.setCategory(.playback, options: .mixWithOthers)
             try session.setActive(true)
             let current = try player ?? Self.loopPlayer()
             player = current
-            if !current.play() { NSLog("RisuNest background audio did not start") }
+            if current.play() {
+                interrupted = false
+            } else {
+                NSLog("RisuNest background audio did not start")
+            }
         } catch {
             NSLog("RisuNest background audio unavailable: %@", "\(error)")
         }
@@ -115,6 +136,7 @@ final class BackgroundAudioHold {
         observers.removeAll()
         player?.stop()
         player = nil
+        interrupted = false
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
         onStopped?()
     }
