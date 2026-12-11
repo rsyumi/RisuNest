@@ -7,7 +7,7 @@ import {
 import type { character } from 'src/ts/storage/database.svelte'
 import {
     deactivateActiveWorkingSet,
-    markPersistentDataDirty,
+    mutatePersistentCharacterDetail,
 } from 'src/ts/storage/persistentDataRuntime.svelte'
 import { alertStore, DBState, selectedCharID } from 'src/ts/stores.svelte'
 import { findCharacterIndexbyId } from 'src/ts/util'
@@ -15,8 +15,7 @@ import { get } from 'svelte/store'
 import { doingChat } from 'src/ts/process/generationState'
 import { language } from 'src/lang'
 import { backgroundErrorMessage } from 'src/ts/storage/backgroundErrorMessage'
-
-const PLAYGROUND_CHARACTER_ID = '§playground'
+import { PLAYGROUND_CHARACTER_ID } from 'src/ts/playgroundCharacter'
 
 // Leaving a conversation is refused while a response is being generated. The
 // control that triggered it would otherwise look broken, so say why. The toast
@@ -44,11 +43,11 @@ export async function clearCharacterSelection(): Promise<boolean> {
     }
 }
 
-function configurePlaygroundCharacter(value: character): character {
+function applyPlaygroundFields(value: character): character {
     value.utilityBot = true
     value.name = 'assistant'
     value.firstMessage = '{{none}}'
-    return characterFormatUpdate(value) as character
+    return value
 }
 
 export async function activatePlaygroundCharacter(): Promise<boolean> {
@@ -57,19 +56,30 @@ export async function activatePlaygroundCharacter(): Promise<boolean> {
         const value = createBlankChar()
         value.chaId = PLAYGROUND_CHARACTER_ID
         await commitDetachedCharacter(
-            configurePlaygroundCharacter(value),
+            characterFormatUpdate(applyPlaygroundFields(value)) as character,
             'create-playground-character',
         )
         characterIndex = findCharacterIndexbyId(PLAYGROUND_CHARACTER_ID)
+    } else if (DBState.db.characters[characterIndex].trashTime !== undefined) {
+        // Character lists leave this character out, so the trash tab cannot
+        // restore it. Opening the playground chat does instead.
+        try {
+            await mutatePersistentCharacterDetail(
+                PLAYGROUND_CHARACTER_ID,
+                'restore-playground-character',
+                ({ character }) => {
+                    delete character.trashTime
+                },
+            )
+        } catch (error) {
+            const { alertError } = await import('src/ts/alert')
+            alertError(backgroundErrorMessage(error))
+            return false
+        }
+        characterIndex = findCharacterIndexbyId(PLAYGROUND_CHARACTER_ID)
     }
-    if (characterIndex === -1 || !await changeChar(characterIndex)) {
+    if (characterIndex === -1 || !await changeChar(characterIndex, { normalize: applyPlaygroundFields })) {
         return reportBlockedNavigation()
     }
-
-    characterIndex = findCharacterIndexbyId(PLAYGROUND_CHARACTER_ID)
-    if (characterIndex === -1) return false
-    const characterValue = DBState.db.characters[characterIndex] as character
-    const updated = configurePlaygroundCharacter(characterValue)
-    markPersistentDataDirty(new TextEncoder().encode(JSON.stringify(updated)).byteLength)
     return true
 }

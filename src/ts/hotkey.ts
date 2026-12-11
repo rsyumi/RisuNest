@@ -12,6 +12,14 @@ import { changeChar } from "./characters"
 import { deactivateActiveWorkingSet } from "./storage/persistentDataRuntime.svelte"
 
 import { isCompositionKey, shortcutModifier } from './hotkeyModifier'
+import { isPlaygroundCharacter } from './playgroundCharacter'
+
+// Previous and next character move through the characters the character list shows.
+function listedCharactersByName(characters: { name: string, chaId?: string, trashTime?: number }[]) {
+    return characters.flatMap((v, i) => {
+        return isPlaygroundCharacter(v) || v.trashTime ? [] : [{name: v.name, i}]
+    }).sort((a, b) => a.name.localeCompare(b.name))
+}
 
 export function initHotkey(){
     document.addEventListener('keydown', async (ev) => {
@@ -99,14 +107,9 @@ export function initHotkey(){
                     break
                 }
                 case 'prevChar':{
-                    const sorted = database.characters.map((v, i) => {
-                        return {name: v.name, i}
-                    }).sort((a, b) => a.name.localeCompare(b.name))
+                    const sorted = listedCharactersByName(database.characters)
                     const currentIndex = sorted.findIndex(v => v.i === get(selectedCharID))
-                    if(currentIndex === 0){
-                        return
-                    }
-                    if(currentIndex >= sorted.length - 1){
+                    if(currentIndex <= 0){
                         return
                     }
                     if(!await changeChar(sorted[currentIndex - 1].i)){
@@ -117,14 +120,11 @@ export function initHotkey(){
                     break
                 }
                 case 'nextChar':{
-                    const sorted = database.characters.map((v, i) => {
-                        return {name: v.name, i}
-                    }).sort((a, b) => a.name.localeCompare(b.name))
-                    const currentIndex = sorted.findIndex(v => v.i === get(selectedCharID))
-                    if(currentIndex === 0){
-                        return
-                    }
-                    if(currentIndex >= sorted.length - 1){
+                    const sorted = listedCharactersByName(database.characters)
+                    const selected = get(selectedCharID)
+                    const currentIndex = sorted.findIndex(v => v.i === selected)
+                    // With no character open, next opens the first listed character.
+                    if((currentIndex < 0 && selected !== -1) || currentIndex >= sorted.length - 1){
                         return
                     }
                     if(!await changeChar(sorted[currentIndex + 1].i)){

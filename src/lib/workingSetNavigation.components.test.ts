@@ -5,7 +5,7 @@ import NavigationPanel from './test-fixtures/NavigationPanel.test.svelte'
 
 const persistence = vi.hoisted(() => ({
     deactivate: vi.fn<() => Promise<boolean>>(),
-    changeChar: vi.fn<(index: number) => Promise<boolean>>(),
+    changeChar: vi.fn<typeof import('src/ts/characters').changeChar>(),
     markDirty: vi.fn(),
     alertError: vi.fn(),
 }))
@@ -58,6 +58,7 @@ vi.mock('src/ts/util', async () => {
 vi.mock('src/ts/gui/guisize', async () => ({ sideBarSize: (await import('svelte/store')).writable(300) }))
 
 import { language } from 'src/lang'
+import type { character } from 'src/ts/storage/database.svelte'
 import { DBState, MobileSideBar, PlaygroundStore, selectedCharID, settingsOpen, SettingsMenuIndex } from 'src/ts/stores.svelte'
 import { createCatalogCharacterStub } from 'src/ts/storage/workingSetCatalog'
 
@@ -245,7 +246,7 @@ describe('mounted navigation waits for persistence', () => {
         await tick()
         buttonNamed(language.Chat).click()
         await tick()
-        expect(persistence.changeChar).toHaveBeenCalledExactlyOnceWith(1)
+        expect(persistence.changeChar).toHaveBeenCalledOnce()
         expect(get(PlaygroundStore)).toBe(1)
         expect(get(selectedCharID)).toBe(0)
         pending.resolve(false)
@@ -253,10 +254,12 @@ describe('mounted navigation waits for persistence', () => {
         await tick()
         expect(get(PlaygroundStore)).toBe(1)
         expect(get(selectedCharID)).toBe(0)
-        expect(persistence.markDirty).not.toHaveBeenCalled()
+        expect(DBState.db.characters[1]).toMatchObject({ name: 'Playground owner' })
         const retry = deferredPersistence()
-        persistence.changeChar.mockImplementationOnce(async (index) => {
+        persistence.changeChar.mockImplementationOnce(async (index, arg) => {
             if (!await retry.promise) return false
+            const activated = DBState.db.characters[index] as character
+            DBState.db.characters[index] = arg?.normalize ? arg.normalize(activated) : activated
             selectedCharID.set(index)
             return true
         })
@@ -269,6 +272,5 @@ describe('mounted navigation waits for persistence', () => {
         expect(get(selectedCharID)).toBe(1)
         expect(DBState.db.characters[1]).toMatchObject({ name: 'assistant', utilityBot: true, firstMessage: '{{none}}' })
         expect(persistence.changeChar).toHaveBeenCalledTimes(2)
-        expect(persistence.markDirty).toHaveBeenCalledOnce()
     })
 })

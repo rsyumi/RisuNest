@@ -1672,6 +1672,30 @@ fn trashed_characters_stay_out_of_the_character_order() {
 }
 
 #[test]
+fn the_playground_character_stays_out_of_the_character_order() {
+    let (_, mut store) = store();
+    save(&mut store, vec![
+        mutation(&["exists", "character", "a"], serde_json::json!({"type":"character"})),
+        mutation(&["order", "characters"], serde_json::json!(["a"])),
+    ]);
+    store.commit(&WorkingSetCommit {
+        expected_revision: store.revision().unwrap(),
+        add_character: Some(serde_json::json!({"type":"character","chaId":"§playground","name":"assistant","chats":[]})),
+        ..Default::default()
+    }).unwrap();
+    assert_eq!(character_order(&store), serde_json::json!(["a"]));
+    // An order that already lists it drops it, inside a folder as well.
+    save(&mut store, vec![mutation(
+        &["order", "characters"],
+        serde_json::json!([{"name":"folder","data":["§playground","a"]},"§playground"]),
+    )]);
+    assert_eq!(character_order(&store), serde_json::json!([{"name":"folder","data":["a"]}]));
+    save(&mut store, vec![mutation(&["character", "§playground", "trashTime"], serde_json::json!(1))]);
+    save(&mut store, vec![UnitMutation::Delete { key: unit_key(&["character", "§playground", "trashTime"]).unwrap() }]);
+    assert_eq!(character_order(&store), serde_json::json!([{"name":"folder","data":["a"]}]));
+}
+
+#[test]
 fn a_received_trash_leaves_the_character_order() {
     let (_, mut store) = store();
     receive(&mut store, "library", vec![

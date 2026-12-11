@@ -1058,6 +1058,10 @@ function applyHypaV3AlwaysToggleOn(candidate: character): character {
 
 export async function changeChar(index: number, arg:{
     reseter?:()=>any,
+    // Runs after the format update while the character is activated, so the
+    // change is saved with the activation. Selecting the character already
+    // open skips it.
+    normalize?:(character: character)=>character,
 } = {}): Promise<boolean> {
     const reseter = arg.reseter ?? (() => {})
     const target = DBState.db.characters?.[index]
@@ -1094,10 +1098,12 @@ export async function changeChar(index: number, arg:{
         let exhaustedGeneration: number | undefined
         const activationOptions = {
             onRetryExhausted: (generation: number) => { exhaustedGeneration = generation },
-            normalize: (candidate: character) =>
-                applyHypaV3AlwaysToggleOn(characterFormatUpdate(candidate, {
+            normalize: (candidate: character) => {
+                const formatted = applyHypaV3AlwaysToggleOn(characterFormatUpdate(candidate, {
                     updateInteraction: true,
-                })),
+                }))
+                return arg.normalize ? arg.normalize(formatted) : formatted
+            },
         }
         let activated = await activateCharacter(chaId, activationOptions)
         if (!activated && exhaustedGeneration === undefined) {

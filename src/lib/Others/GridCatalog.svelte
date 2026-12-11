@@ -12,6 +12,7 @@
     import { language } from "src/lang";
     import { parseMultilangString } from "src/ts/util";
     import { appendCharacterIdToOrder } from "src/ts/storage/characterOrderMutation";
+    import { isPlaygroundCharacter } from "src/ts/playgroundCharacter";
     import MobileCharacters from "../Mobile/MobileCharacters.svelte";
     import {
         archiveCharacterWithConfirmation,
@@ -62,6 +63,7 @@
 
         for (let index = 0; index < DBState.db.characters.length; index++) {
             const character = DBState.db.characters[index]
+            if (isPlaygroundCharacter(character)) continue
             if (!normalizeSearch(character.name).includes(normalizedSearch))
                 continue
 
