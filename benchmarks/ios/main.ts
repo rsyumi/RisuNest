@@ -11,7 +11,6 @@ import {
   initializeIOSNative,
 } from "../../src/ts/iosNative";
 import { isTauriIOS, isTauriDesktop } from "../../src/ts/platform";
-import { initializeDeviceMarkers } from "../../src/ts/storage/deviceMarkers";
 import { nativeDataPath } from "../../src/ts/storage/nativePaths";
 import { persistence, reload, regex, guard, check, pause } from "./contracts";
 import { PersistentBenchmarkMarker } from "./persistentMarker";
@@ -113,8 +112,6 @@ async function main() {
     await showNativeHarness();
   }
   await initializeIOSNative();
-  // The product loads the device settings at startup, before any task can begin.
-  await initializeDeviceMarkers();
   const generationReloadKey = "ios-synthetic-generation-reload";
   const obsoleteId = sessionStorage.getItem(generationReloadKey);
   if (phase === "contracts" && obsoleteId !== null) {
