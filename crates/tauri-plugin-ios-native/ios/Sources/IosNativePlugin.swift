@@ -382,13 +382,12 @@ final class IosNativePlugin: Plugin, UIDocumentPickerDelegate, ASWebAuthenticati
             var schedule = AppLeaveSchedule(requestedAt: ProcessInfo.processInfo.systemUptime)
             func check() {
                 let saving = self.departureSave.map { self.tasks[$0] != nil } ?? false
-                switch schedule.step(now: ProcessInfo.processInfo.systemUptime,
-                                     inBackground: application.applicationState == .background,
-                                     saving: saving) {
-                case .exit: Darwin.exit(0)
-                case .stay: self.leaving = false
-                case .wait: DispatchQueue.main.asyncAfter(deadline: .now() + 0.1, execute: check)
+                if schedule.shouldExit(now: ProcessInfo.processInfo.systemUptime,
+                                       inBackground: application.applicationState == .background,
+                                       saving: saving) {
+                    Darwin.exit(0)
                 }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.1, execute: check)
             }
             check()
         }

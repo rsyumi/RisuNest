@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { get } from 'svelte/store'
 import type { PlatformShape } from '../platform.testSupport'
@@ -14,6 +15,11 @@ vi.mock('src/ts/platform', async () => (await import('src/ts/platform.testSuppor
 vi.mock('@tauri-apps/api/core', () => ({ invoke: boundary.invoke }))
 vi.mock('@tauri-apps/api/window', () => ({ getCurrentWindow: () => ({ close: boundary.close }) }))
 vi.mock('@tauri-apps/plugin-process', () => ({ exit: boundary.exit }))
+
+const desktopCapability = JSON.parse(readFileSync('src-tauri/capabilities/desktop.json', 'utf8')) as {
+    windows: string[]
+    permissions: string[]
+}
 
 const target = { revision: 1, libraryEpoch: 'library', selectionEpoch: 'selection', selectionId: 'synthetic' }
 
@@ -67,6 +73,12 @@ describe('app exit from the sidebar menu', () => {
         await controls.exitApp()
         expect(boundary.close).not.toHaveBeenCalled()
         expect(boundary.exit).not.toHaveBeenCalled()
+    })
+
+    it('may close the main window and quit the desktop app', () => {
+        expect(desktopCapability.windows).toContain('main')
+        // process:default grants exit.
+        expect(desktopCapability.permissions).toEqual(expect.arrayContaining(['core:window:allow-close', 'process:default']))
     })
 
     it.each(['windows', 'linux'] as const)('on %s, a double press never turns the close into an exit without sync', async (os) => {
@@ -164,6 +176,10 @@ describe('app exit from the sidebar menu', () => {
         await vi.waitFor(() => expect(sync.adapter.drain).toHaveBeenCalledTimes(2))
         sync.finish()
         await exited
+        expect(leaves()).toHaveLength(1)
+        // The app is leaving, so another press starts nothing.
+        await controls.exitApp()
+        expect(sync.adapter.drain).toHaveBeenCalledTimes(2)
         expect(leaves()).toHaveLength(1)
     })
 })

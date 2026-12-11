@@ -6,13 +6,6 @@ import Foundation
 /// is in the background, after the local save that leaving the screen starts. If the app never
 /// reaches the background, it exits where it is: the user asked to exit and the data is saved.
 struct AppLeaveSchedule {
-    enum Step: Equatable {
-        case wait
-        case exit
-        /// The user came back before the departure ended, so the app stays.
-        case stay
-    }
-
     static let backgroundLimit: TimeInterval = 2
     static let saveLimit: TimeInterval = 2
 
@@ -24,13 +17,10 @@ struct AppLeaveSchedule {
     }
 
     /// `saving`: the local save that leaving the screen began is still open.
-    mutating func step(now: TimeInterval, inBackground: Bool, saving: Bool) -> Step {
-        if inBackground {
-            let since = backgroundAt ?? now
-            backgroundAt = since
-            return !saving || now - since >= Self.saveLimit ? .exit : .wait
-        }
-        if backgroundAt != nil { return .stay }
-        return now - requestedAt >= Self.backgroundLimit ? .exit : .wait
+    mutating func shouldExit(now: TimeInterval, inBackground: Bool, saving: Bool) -> Bool {
+        if inBackground && backgroundAt == nil { backgroundAt = now }
+        // Once the app has reached the background, the departure ends even if the user returns.
+        guard let since = backgroundAt else { return now - requestedAt >= Self.backgroundLimit }
+        return !saving || now - since >= Self.saveLimit
     }
 }

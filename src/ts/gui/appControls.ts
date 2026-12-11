@@ -41,14 +41,14 @@ export async function exitApp(): Promise<void> {
         if (isTauriAndroid || isTauriIOS) {
             if (await requestSyncExit() !== 'exit') return
             if (isTauriIOS) {
-                // The app ignores a second departure, and stays if the user returns during one.
                 const { leaveIOSApp } = await import('../iosNative')
                 await leaveIOSApp()
-                return
+            } else {
+                const bridge = window.RisuLifecycleBridge
+                if (typeof bridge?.requestExit !== 'function') throw new Error('Android exit bridge is unavailable')
+                bridge.requestExit()
             }
-            const bridge = window.RisuLifecycleBridge
-            if (typeof bridge?.requestExit !== 'function') throw new Error('Android exit bridge is unavailable')
-            bridge.requestExit()
+            // The process ends after this, so the lock is never released.
             leaving = true
             return
         }

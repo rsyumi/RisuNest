@@ -28,6 +28,9 @@ copyFileSync(new URL('../crates/tauri-plugin-ios-native/ios/Tests/NativeFileStat
 const appLockState = join(sources, 'AppLockState.swift')
 copyFileSync(new URL('../crates/tauri-plugin-ios-native/ios/Sources/AppLockState.swift', import.meta.url), appLockState)
 copyFileSync(new URL('../crates/tauri-plugin-ios-native/ios/Tests/AppLockStateTests.swift', import.meta.url), join(tests, 'AppLockStateTests.swift'))
+const appLeaveSchedule = join(sources, 'AppLeaveSchedule.swift')
+copyFileSync(new URL('../crates/tauri-plugin-ios-native/ios/Sources/AppLeaveSchedule.swift', import.meta.url), appLeaveSchedule)
+copyFileSync(new URL('../crates/tauri-plugin-ios-native/ios/Tests/AppLeaveScheduleTests.swift', import.meta.url), join(tests, 'AppLeaveScheduleTests.swift'))
 writeFileSync(join(root, 'Package.swift'), `// swift-tools-version:5.3
 import PackageDescription
 let package = Package(
@@ -93,6 +96,20 @@ try {
         writeFileSync(appLockState, originalAppLockState.replace(before, after))
         try { run('AppLockStateTests/testUnconfirmedReleaseEndsOnlyCoversWithoutALockDecision', true) }
         finally { writeFileSync(appLockState, originalAppLockState) }
+    }
+    run('AppLeaveScheduleTests')
+    const originalAppLeaveSchedule = readFileSync(appLeaveSchedule, 'utf8')
+    for (const [before, after, test] of [
+        ['return !saving || now - since >= Self.saveLimit', 'return now - since >= Self.saveLimit', 'testExitsOnceInTheBackgroundAndTheDepartureSaveHasEnded'],
+        ['return !saving || now - since >= Self.saveLimit', 'return !saving', 'testDoesNotWaitLongerThanTheSaveLimitInTheBackground'],
+        ['if inBackground && backgroundAt == nil { backgroundAt = now }', 'if inBackground { backgroundAt = now }', 'testDoesNotWaitLongerThanTheSaveLimitInTheBackground'],
+        ['else { return now - requestedAt >= Self.backgroundLimit }', 'else { return false }', 'testExitsInTheForegroundWhenTheAppNeverReachesTheBackground'],
+        ['guard let since = backgroundAt else', 'guard inBackground, let since = backgroundAt else', 'testFinishesTheDepartureAfterItsSaveWhenTheUserReturns'],
+    ]) {
+        assert.equal(originalAppLeaveSchedule.split(before).length, 2)
+        writeFileSync(appLeaveSchedule, originalAppLeaveSchedule.replace(before, after))
+        try { run(`AppLeaveScheduleTests/${test}`, true) }
+        finally { writeFileSync(appLeaveSchedule, originalAppLeaveSchedule) }
     }
     const original = readFileSync(source, 'utf8')
     for (const [before, after, test, occurrence = 0, count = 1] of [
