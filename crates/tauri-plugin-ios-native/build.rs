@@ -20,6 +20,7 @@ fn main() {
         "take_opened_files",
         "generation_progress",
         "reset_generation",
+        "keep_running",
         "authenticate",
         "cancel_authentication",
     ])

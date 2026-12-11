@@ -354,7 +354,7 @@ export function nativeLocalUrlsModule() {
 }
 
 export function iosNativeModule() {
-    return { initializeIOSNative: vi.fn(), installIOSPersistenceLifecycle: vi.fn() } satisfies Partial<typeof import('./iosNative')>
+    return { initializeIOSNative: vi.fn(), installIOSKeepRunning: vi.fn(), installIOSPersistenceLifecycle: vi.fn() } satisfies Partial<typeof import('./iosNative')>
 }
 
 export function externalStorageProductionModule(startup: BootstrapTestState) {

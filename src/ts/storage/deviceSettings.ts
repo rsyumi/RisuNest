@@ -26,6 +26,7 @@ export interface RisuNestDeviceSettings {
     personaListView: PersonaListView
     androidKeepRunningInBackground: boolean
     iosKeepAliveDuringTasks: boolean
+    iosKeepRunningInBackground: boolean
 }
 
 /** The most snapshots this device keeps, matching the native rotation limit. */
@@ -48,9 +49,10 @@ const defaults: RisuNestDeviceSettings = {
     personaListView: 'list',
     androidKeepRunningInBackground: false,
     iosKeepAliveDuringTasks: true,
+    iosKeepRunningInBackground: false,
 }
 
-const addedFields = ['pluginOutputCurrentChatOnly', 'automaticSnapshotsEnabled', 'snapshotKeepCount', 'personaListView', 'androidKeepRunningInBackground', 'iosKeepAliveDuringTasks'] as const
+const addedFields = ['pluginOutputCurrentChatOnly', 'automaticSnapshotsEnabled', 'snapshotKeepCount', 'personaListView', 'androidKeepRunningInBackground', 'iosKeepAliveDuringTasks', 'iosKeepRunningInBackground'] as const
 
 function snapshot(settings: RisuNestDeviceSettings): RisuNestDeviceSettings {
     return { ...settings }
@@ -69,7 +71,7 @@ function isValidSettings(value: unknown): value is RisuNestDeviceSettings {
     if (!value || typeof value !== 'object') return false
     const settings = value as Record<string, unknown>
     return (
-        Object.keys(settings).length === 13 &&
+        Object.keys(settings).length === 14 &&
         settings.schema === defaults.schema &&
         (settings.performanceProfile === 'normal' ||
             settings.performanceProfile === 'low-spec') &&
@@ -89,7 +91,8 @@ function isValidSettings(value: unknown): value is RisuNestDeviceSettings {
         (settings.snapshotKeepCount as number) <= MAX_SNAPSHOT_KEEP_COUNT &&
         (settings.personaListView === 'list' || settings.personaListView === 'grid') &&
         typeof settings.androidKeepRunningInBackground === 'boolean' &&
-        typeof settings.iosKeepAliveDuringTasks === 'boolean'
+        typeof settings.iosKeepAliveDuringTasks === 'boolean' &&
+        typeof settings.iosKeepRunningInBackground === 'boolean'
     )
 }
 

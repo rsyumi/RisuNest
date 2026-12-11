@@ -7,13 +7,15 @@ import {
   beginIOSGeneration,
   beginIOSBackgroundTask,
   initializeIOSNative,
+  installIOSKeepRunning,
   installIOSPersistenceLifecycle,
   type IOSNativeState,
 } from "./iosNative";
+import { FakeAudioContext } from "./iosPageAudio.testSupport";
 import { updateDeviceSettings } from "./storage/deviceSettings";
 beforeEach(() => {
   invoke.mockClear();
-  updateDeviceSettings({ iosKeepAliveDuringTasks: true });
+  updateDeviceSettings({ iosKeepAliveDuringTasks: true, iosKeepRunningInBackground: false });
 });
 
 const state = (
@@ -340,6 +342,12 @@ it('asks the app to keep running for each task only while the setting is on', as
   expect(invoke).toHaveBeenCalledWith('plugin:ios-native|begin', { kind: 'sync', continued: false, keepAlive: false })
   await next.dispose()
   await sync.dispose()
+  // Always keeping the app running keeps every task as well.
+  invoke.mockClear()
+  updateDeviceSettings({ iosKeepRunningInBackground: true })
+  const always = await beginIOSBackgroundTask('import', undefined, () => {})
+  expect(invoke).toHaveBeenCalledWith('plugin:ios-native|begin', { kind: 'import', continued: false, keepAlive: true })
+  await always.dispose()
 
   // A task that begins in the app before its device settings load still gets the app's background time.
   vi.resetModules()
@@ -354,4 +362,64 @@ it('asks the app to keep running for each task only while the setting is on', as
     vi.unstubAllGlobals()
     vi.resetModules()
   }
+})
+
+it('keeps the app and its page running from the screen onward while always keeping it running is on', async () => {
+  vi.useFakeTimers()
+  vi.stubGlobal('AudioContext', FakeAudioContext)
+  const setVisibility = (value: string) => {
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value })
+    document.dispatchEvent(new Event('visibilitychange'))
+  }
+  onTestFinished(() => {
+    setVisibility('visible')
+    vi.unstubAllGlobals()
+    FakeAudioContext.created = []
+    vi.useRealTimers()
+  })
+  const calls = () => invoke.mock.calls as unknown as [string, unknown?][]
+  const keepRunning = () => calls()
+    .filter(([command]) => command === 'plugin:ios-native|keep_running')
+    .map(([, args]) => args)
+  const contacts = () => calls().filter(([command]) => command === 'plugin:ios-native|state').length
+
+  // A page away from the screen cannot start its loop, so the hold waits for the user to return.
+  updateDeviceSettings({ iosKeepRunningInBackground: true })
+  setVisibility('hidden')
+  onTestFinished(installIOSKeepRunning())
+  await vi.advanceTimersByTimeAsync(0)
+  expect(FakeAudioContext.created).toHaveLength(0)
+  expect(keepRunning()).toEqual([])
+
+  setVisibility('visible')
+  await vi.advanceTimersByTimeAsync(0)
+  const [loop] = FakeAudioContext.created
+  expect(loop.state).toBe('running')
+  expect(keepRunning()).toEqual([{ enabled: true }])
+  invoke.mockClear()
+  await vi.advanceTimersByTimeAsync(35_000)
+  expect(contacts()).toBeGreaterThanOrEqual(3)
+
+  // Leaving keeps both loops; each return asks the app again, since it drops its loop when the page stops.
+  invoke.mockClear()
+  setVisibility('hidden')
+  await vi.advanceTimersByTimeAsync(0)
+  expect(keepRunning()).toEqual([])
+  setVisibility('visible')
+  await vi.advanceTimersByTimeAsync(0)
+  expect(keepRunning()).toEqual([{ enabled: true }])
+  expect(FakeAudioContext.created).toEqual([loop])
+
+  invoke.mockClear()
+  updateDeviceSettings({ iosKeepAliveDuringTasks: false })
+  await vi.advanceTimersByTimeAsync(0)
+  expect(keepRunning()).toEqual([])
+
+  updateDeviceSettings({ iosKeepRunningInBackground: false })
+  await vi.advanceTimersByTimeAsync(0)
+  expect(keepRunning()).toEqual([{ enabled: false }])
+  expect(loop.state).toBe('closed')
+  invoke.mockClear()
+  await vi.advanceTimersByTimeAsync(35_000)
+  expect(contacts()).toBe(0)
 })

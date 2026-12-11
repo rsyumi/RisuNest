@@ -62,6 +62,34 @@ it("plays on for a moment after the last holder leaves while hidden, so work tha
   }
 });
 
+it("resumes a loop that could not resume away from the screen once the page is back", async () => {
+  vi.stubGlobal("AudioContext", FakeAudioContext);
+  const release = holdPageAudio();
+  const [context] = FakeAudioContext.created;
+  await vi.waitFor(() => expect(context.state).toBe("running"));
+  const setVisibility = (value: string) => {
+    Object.defineProperty(document, "visibilityState", { configurable: true, value });
+    document.dispatchEvent(new Event("visibilitychange"));
+  };
+  // WebKit refuses to resume a context while the page is hidden.
+  context.resume = async () => {
+    if (document.visibilityState === "hidden") throw new DOMException("Not allowed", "NotAllowedError");
+    context.state = "running";
+  };
+  try {
+    setVisibility("hidden");
+    context.interrupt();
+    await Promise.resolve();
+    expect(context.state).toBe("interrupted");
+
+    setVisibility("visible");
+    await vi.waitFor(() => expect(context.state).toBe("running"));
+  } finally {
+    setVisibility("visible");
+    release();
+  }
+});
+
 it("does nothing where the page has no Web Audio", () => {
   vi.stubGlobal("AudioContext", undefined);
   vi.stubGlobal("webkitAudioContext", undefined);

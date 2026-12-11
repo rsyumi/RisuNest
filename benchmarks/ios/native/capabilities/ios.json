@@ -71,6 +71,7 @@
     "ios-native:allow-acknowledge-publication",
     "ios-native:allow-take-opened-files",
     "ios-native:allow-generation-progress",
-    "ios-native:allow-reset-generation"
+    "ios-native:allow-reset-generation",
+    "ios-native:allow-keep-running"
   ]
 }

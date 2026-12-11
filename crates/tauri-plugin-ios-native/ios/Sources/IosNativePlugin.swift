@@ -8,6 +8,7 @@ import BackgroundTasks
 
 private struct EndArgs: Decodable { let id: String; let success: Bool? }
 private struct BeginArgs: Decodable { let kind: String?; let continued: Bool?; let keepAlive: Bool? }
+private struct KeepRunningArgs: Decodable { let enabled: Bool }
 private struct ProgressArgs: Decodable { let id: String; let completed: Int64; let total: Int64? }
 private struct TaskProgress { let completed: Int64; let total: Int64 }
 private struct OpenedArgs: Decodable { let urls: [String] }
@@ -35,6 +36,8 @@ final class IosNativePlugin: Plugin, UIDocumentPickerDelegate, ASWebAuthenticati
     private var tasks: [String: UIBackgroundTaskIdentifier] = [:]
     // Work that keeps the app running after its UIKit assertion runs out.
     private let backgroundAudio = BackgroundAudioHold()
+    // Holds the audio while the always-keep-running setting is on; it is not a task.
+    private static let keepRunningOwner = "keep-running"
     private var expired = Set<String>()
     private var observers: [NSObjectProtocol] = []
     private let fileQueue = DispatchQueue(label: "io.github.rsyumi.risunest.files", qos: .userInitiated)
@@ -84,7 +87,7 @@ final class IosNativePlugin: Plugin, UIDocumentPickerDelegate, ASWebAuthenticati
         appLock.load(webview)
         backgroundAudio.onPageSilent = { [weak self] ids in
             guard let self = self else { return }
-            for id in ids {
+            for id in ids where id != Self.keepRunningOwner {
                 self.expired.insert(id)
                 if let task = self.tasks.removeValue(forKey: id) { UIApplication.shared.endBackgroundTask(task) }
                 self.emit("expired", id: id)
@@ -153,7 +156,8 @@ final class IosNativePlugin: Plugin, UIDocumentPickerDelegate, ASWebAuthenticati
                 invoke.resolve([
                     "notifications": settings.authorizationStatus == .authorized || settings.authorizationStatus == .provisional,
                     "notificationStatus": settings.authorizationStatus.rawValue,
-                    "activeTasks": Array(Set(self.tasks.keys).union(self.continued.keys).union(self.backgroundAudio.ownerIds)),
+                    "activeTasks": Array(Set(self.tasks.keys).union(self.continued.keys)
+                        .union(self.backgroundAudio.ownerIds.subtracting([Self.keepRunningOwner]))),
                     "backgroundAudio": !self.backgroundAudio.ownerIds.isEmpty,
                     "expiredTasks": Array(self.expired),
                     "foreground": UIApplication.shared.applicationState == .active,
@@ -249,6 +253,21 @@ final class IosNativePlugin: Plugin, UIDocumentPickerDelegate, ASWebAuthenticati
             self.progress.removeValue(forKey: args.id)
             self.expired.remove(args.id)
             invoke.resolve()
+        }
+    }
+
+    /// Keeps the app running whenever it leaves the screen, until turned off. The page asks on screen only,
+    /// because its own audio, which this needs, cannot start while hidden.
+    @objc func keepRunning(_ invoke: Invoke) throws {
+        let args = try invoke.parseArgs(KeepRunningArgs.self)
+        DispatchQueue.main.async {
+            self.backgroundAudio.pageContacted()
+            if args.enabled {
+                _ = self.backgroundAudio.acquire(Self.keepRunningOwner)
+            } else {
+                self.backgroundAudio.release(Self.keepRunningOwner)
+            }
+            invoke.resolve(["keepRunning": self.backgroundAudio.holds(Self.keepRunningOwner)])
         }
     }
 

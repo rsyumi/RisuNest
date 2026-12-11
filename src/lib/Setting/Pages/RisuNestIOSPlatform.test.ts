@@ -85,20 +85,26 @@ describe('RisuNest iOS platform settings', () => {
         expect(commands()).not.toContain('plugin:ios-native|request_notifications')
     })
 
-    it('stores the keep-alive switch, which starts on, and follows changes made elsewhere', async () => {
-        updateDeviceSettings({ iosKeepAliveDuringTasks: true })
+    it('stores the keep-alive switches, task one on and always one off at first, and follows changes made elsewhere', async () => {
+        updateDeviceSettings({ iosKeepAliveDuringTasks: true, iosKeepRunningInBackground: false })
         const target = await mountPlatform(2)
-        const toggle = target.querySelector('input[type="checkbox"]') as HTMLInputElement
-        expect(target.textContent).toContain(language.risuNest.platform.iosKeepAlive)
-        expect(toggle.checked).toBe(true)
+        const toggle = (label: string) => [...target.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')]
+            .find(input => input.closest('label')?.textContent?.trim() === label)!
+        const tasks = toggle(language.risuNest.platform.iosKeepAlive)
+        const always = toggle(language.risuNest.platform.keepRunning)
+        expect(target.textContent).toContain(language.risuNest.platform.iosKeepRunningHelp)
+        expect(tasks.checked).toBe(true)
+        expect(always.checked).toBe(false)
 
-        toggle.click()
+        tasks.click()
+        always.click()
         await tick()
-        expect(getDeviceSettings().iosKeepAliveDuringTasks).toBe(false)
+        expect(getDeviceSettings()).toMatchObject({ iosKeepAliveDuringTasks: false, iosKeepRunningInBackground: true })
 
         // A restore or another screen changing the setting shows here.
-        updateDeviceSettings({ iosKeepAliveDuringTasks: true })
+        updateDeviceSettings({ iosKeepAliveDuringTasks: true, iosKeepRunningInBackground: false })
         await tick()
-        expect(toggle.checked).toBe(true)
+        expect(tasks.checked).toBe(true)
+        expect(always.checked).toBe(false)
     })
 })

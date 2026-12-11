@@ -10,6 +10,7 @@ type AudioContextConstructor = new () => AudioContext;
 let context: AudioContext | null = null;
 let holders = 0;
 let lingering: ReturnType<typeof setTimeout> | undefined;
+let resumesOnReturn = false;
 
 function audioContextConstructor(): AudioContextConstructor | undefined {
   const scope = globalThis as { AudioContext?: AudioContextConstructor; webkitAudioContext?: AudioContextConstructor };
@@ -24,6 +25,14 @@ function start(Context: AudioContextConstructor) {
     return;
   }
   context = current;
+  if (!resumesOnReturn) {
+    resumesOnReturn = true;
+    // A context that could not resume away from the screen resumes once the page is back.
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "visible" && context && context.state !== "running" && context.state !== "closed")
+        void context.resume().catch(() => {});
+    });
+  }
   // Entering the background interrupts the context; resume it for as long as work holds it.
   current.addEventListener("statechange", () => {
     if (context === current && current.state !== "running" && current.state !== "closed")

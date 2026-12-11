@@ -2,7 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { generationDiagnostics } from "./generationDiagnostics";
 import { holdPageAudio } from "./iosPageAudio";
 import { isTauriIOS } from "./platform";
-import { getDeviceSettings } from "./storage/deviceSettings";
+import { getDeviceSettings, subscribeDeviceSettings } from "./storage/deviceSettings";
 
 export class BackgroundExecutionExpiredError extends DOMException {
   constructor() { super("Background execution expired", "AbortError"); }
@@ -58,7 +58,8 @@ interface IOSGenerationDependencies {
 // before the device settings load still runs, without the keep-alive.
 export const keepsAppRunning = () => {
   try {
-    return getDeviceSettings().iosKeepAliveDuringTasks;
+    const settings = getDeviceSettings();
+    return settings.iosKeepAliveDuringTasks || settings.iosKeepRunningInBackground;
   } catch {
     return false;
   }
@@ -109,6 +110,52 @@ const PAGE_CONTACT_MS = 10_000;
 // Tasks this page began; each one's expiry ends only its own work.
 const begunTasks = new Set<string>();
 export const isIOSTaskBegun = (id: string): boolean => begunTasks.has(id);
+
+let keepRunningInstalled = false;
+/**
+ * While the always-keep-running setting is on, the page and the app play their loops from the screen onward, so
+ * the app keeps running after the user leaves it. A hidden page cannot start audio, so the hold is taken only on
+ * screen, and each return takes the app's loop again in case the app dropped it while the page was stopped.
+ */
+export function installIOSKeepRunning(): () => void {
+  if (!isTauriIOS || keepRunningInstalled) return () => {};
+  keepRunningInstalled = true;
+  let releaseAudio: (() => void) | undefined;
+  let contact: ReturnType<typeof setInterval> | undefined;
+  const request = (enabled: boolean) => {
+    void initializeIOSNative()
+      .then(() => invoke("plugin:ios-native|keep_running", { enabled }))
+      .catch(() => {});
+  };
+  const release = () => {
+    if (!releaseAudio) return;
+    releaseAudio();
+    releaseAudio = undefined;
+    clearInterval(contact);
+    contact = undefined;
+    request(false);
+  };
+  const apply = (returned = false) => {
+    if (!getDeviceSettings().iosKeepRunningInBackground) return release();
+    if (document.visibilityState === "hidden" || (releaseAudio && !returned)) return;
+    releaseAudio ??= holdPageAudio();
+    // The app stops holding its loop once the page stops calling it.
+    contact ??= setInterval(() => void getIOSNativeState().catch(() => {}), PAGE_CONTACT_MS);
+    request(true);
+  };
+  const visibility = () => {
+    if (document.visibilityState === "visible") apply(true);
+  };
+  apply();
+  const unsubscribe = subscribeDeviceSettings(() => apply());
+  document.addEventListener("visibilitychange", visibility);
+  return () => {
+    unsubscribe();
+    document.removeEventListener("visibilitychange", visibility);
+    release();
+    keepRunningInstalled = false;
+  };
+}
 
 /** Retain the caller's cancellation and pair every native assertion with release. */
 export async function beginIOSGeneration(

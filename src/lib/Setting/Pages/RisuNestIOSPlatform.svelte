@@ -25,15 +25,22 @@
   let requesting = $state(false);
   let os = $state("");
   let keepAlive = $state(getDeviceSettings().iosKeepAliveDuringTasks);
+  let keepRunning = $state(getDeviceSettings().iosKeepRunningInBackground);
   onDestroy(
     subscribeDeviceSettings((settings) => {
       keepAlive = settings.iosKeepAliveDuringTasks;
+      keepRunning = settings.iosKeepRunningInBackground;
     }),
   );
   function setKeepAlive(next: boolean) {
     if (next === keepAlive) return;
     keepAlive = next;
     updateDeviceSettings({ iosKeepAliveDuringTasks: next });
+  }
+  function setKeepRunning(next: boolean) {
+    if (next === keepRunning) return;
+    keepRunning = next;
+    updateDeviceSettings({ iosKeepRunningInBackground: next });
   }
   async function refresh() {
     try {
@@ -120,6 +127,17 @@
       checked={keepAlive}
       onchange={setKeepAlive}
       label={language.risuNest.platform.iosKeepAlive}
+    />
+  </SettingRow>
+  <SettingRow
+    inline
+    label={language.risuNest.platform.keepRunning}
+    help={language.risuNest.platform.iosKeepRunningHelp}
+  >
+    <SettingToggle
+      checked={keepRunning}
+      onchange={setKeepRunning}
+      label={language.risuNest.platform.keepRunning}
     />
   </SettingRow>
   {#if os}
