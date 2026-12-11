@@ -62,6 +62,14 @@ function repository(product, version) {
   if (product === "app") {
     json(join(root, "version.json"), { version });
     json(join(root, "src-tauri/tauri.conf.json"), { version });
+    write(join(root, "src-tauri/gen/apple/RisuNestLiveActivity/Info.plist"), [
+      "<dict>",
+      "\t<key>CFBundleShortVersionString</key>",
+      `\t<string>${version}</string>`,
+      "\t<key>CFBundleVersion</key>",
+      `\t<string>${version}</string>`,
+      "</dict>",
+    ].join("\n"));
     write(join(root, "pnpm-lock.yaml"));
     write(join(root, "src-tauri/Cargo.lock"));
   } else {
@@ -221,6 +229,16 @@ test("source check rejects tag drift, missing notes and incomplete compatibility
     sourceCommit: "c".repeat(40),
     publishedAt: "2026-09-15T00:00:00Z",
   }), /Expected tag/);
+  // A release that leaves the Live Activity extension at the previous version.
+  const extension = join(app, "src-tauri/gen/apple/RisuNestLiveActivity/Info.plist");
+  writeFileSync(extension, readFileSync(extension, "utf8").replace("<string>1.2.3</string>", "<string>1.2.2</string>"));
+  assert.throws(() => sourceCheck({
+    repository: app,
+    product: "app",
+    tag: "app-v1.2.3",
+    sourceCommit: "c".repeat(40),
+    publishedAt: "2026-09-15T00:00:00Z",
+  }), /Live Activity extension version "1\.2\.2" does not match 1\.2\.3/);
   const sync = repository("sync", "1.2.3");
   json(join(sync, "server/version.json"), { version: "1.2.3" });
   assert.throws(() => sourceCheck({

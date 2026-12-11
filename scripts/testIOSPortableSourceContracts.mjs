@@ -28,6 +28,9 @@ copyFileSync(new URL('../crates/tauri-plugin-ios-native/ios/Tests/NativeFileStat
 const appLockState = join(sources, 'AppLockState.swift')
 copyFileSync(new URL('../crates/tauri-plugin-ios-native/ios/Sources/AppLockState.swift', import.meta.url), appLockState)
 copyFileSync(new URL('../crates/tauri-plugin-ios-native/ios/Tests/AppLockStateTests.swift', import.meta.url), join(tests, 'AppLockStateTests.swift'))
+const workText = join(sources, 'BackgroundWorkText.swift')
+copyFileSync(new URL('../crates/tauri-plugin-ios-native/ios/Sources/BackgroundWorkText.swift', import.meta.url), workText)
+copyFileSync(new URL('../crates/tauri-plugin-ios-native/ios/Tests/BackgroundWorkTextTests.swift', import.meta.url), join(tests, 'BackgroundWorkTextTests.swift'))
 writeFileSync(join(root, 'Package.swift'), `// swift-tools-version:5.3
 import PackageDescription
 let package = Package(
@@ -62,6 +65,20 @@ try {
     run('PortableSourceCustodyTests')
     run('NativeFileStateTests')
     run('AppLockStateTests')
+    run('BackgroundWorkTextTests')
+    const originalWorkText = readFileSync(workText, 'utf8')
+    for (const [before, after, test] of [
+        ['guard keepRunning else { return nil }', '', 'testKeepingTheAppRunningShowsTheTimeSinceLeavingOnlyWhileNoWorkRuns'],
+        ['guard let percent = item.percent else { return nil }', 'let percent = item.percent ?? 0', 'testOneKindOfWorkShowsItsLabelAndTheMeanPercentWhenEveryTaskReportsOne'],
+        ['kind == "generation" ? nil : meanPercent(tasks)', 'meanPercent(tasks)', 'testGenerationNeverShowsAPercent'],
+        ['let since = work.map(\\.startedAt).min()', 'let since = work.map(\\.startedAt).max()', 'testSeveralKindsListEachWithGenerationFirstAndAverageTheOtherWork'],
+        ['let progress = work.filter { $0.kind != "generation" &&', 'let progress = work.filter {', 'testSeveralKindsListEachWithGenerationFirstAndAverageTheOtherWork'],
+    ]) {
+        assert.equal(originalWorkText.split(before).length, 2)
+        writeFileSync(workText, originalWorkText.replace(before, after))
+        try { run(`BackgroundWorkTextTests/${test}`, true) }
+        finally { writeFileSync(workText, originalWorkText) }
+    }
     const originalAppLockState = readFileSync(appLockState, 'utf8')
     for (const [before, after, test] of [
         ['setHidden(content, true)', 'setHidden(content, false)', 'testNativeCoverHidesContentUntilRestoringItsPreviousAccessibility'],

@@ -10,6 +10,7 @@ import { assertBinaryArchitecture } from "../../scripts/release/platform/native.
 import { assertPackageFormat, writeZipArchive } from "../../scripts/release/platform/package.mjs";
 import {
   assertIosBundleMetadata,
+  assertIosExtensionMetadata,
   assertMacBundleMetadata,
   assertMacAdHocSignature,
   inspectMacAppRoot,
@@ -221,21 +222,29 @@ function iosInfo() {
 }
 
 test("iOS package inventory accepts only one complete RisuNest app", () => {
+  const extension = "Payload/RisuNest.app/PlugIns/RisuNestLiveActivity.appex/Info.plist";
   assert.deepEqual(validateIosArchiveEntries([
     "Payload/",
     "Payload/RisuNest.app/",
     "Payload/RisuNest.app/RisuNest",
     "Payload/RisuNest.app/Info.plist",
+    extension,
     "Payload/RisuNest.app/assets/index.html",
   ]), [
     "Payload/",
     "Payload/RisuNest.app/",
     "Payload/RisuNest.app/Info.plist",
+    extension,
     "Payload/RisuNest.app/RisuNest",
     "Payload/RisuNest.app/assets/index.html",
   ]);
   assert.throws(() => validateIosArchiveEntries([
+    "Payload/RisuNest.app/RisuNest",
     "Payload/RisuNest.app/Info.plist",
+  ]), /missing the Live Activity extension/);
+  assert.throws(() => validateIosArchiveEntries([
+    "Payload/RisuNest.app/Info.plist",
+    extension,
     "SwiftSupport/libswiftCore.dylib",
   ]), /only the Payload\/RisuNest.app bundle/);
   assert.throws(() => validateIosArchiveEntries([
@@ -246,6 +255,28 @@ test("iOS package inventory accepts only one complete RisuNest app", () => {
     "Payload/RisuNest.app/Info.plist",
     "Payload/RisuNest.app/Info.plist",
   ]), /duplicate path/);
+});
+
+test("iOS package proof requires a Live Activity extension that matches the app", () => {
+  const app = { ...iosInfo(), NSSupportsLiveActivities: true };
+  const extension = {
+    CFBundleIdentifier: "io.github.rsyumi.risunest.liveactivity",
+    CFBundleSupportedPlatforms: ["iPhoneOS"],
+    CFBundleShortVersionString: "2026.8.250",
+    CFBundleVersion: "2026.8.250",
+    CFBundleExecutable: "RisuNestLiveActivity",
+    NSExtension: { NSExtensionPointIdentifier: "com.apple.widgetkit-extension" },
+  };
+  assert.equal(assertIosExtensionMetadata(extension, app, tauriConfig).executable, "RisuNestLiveActivity");
+  for (const [name, extensionChange, appChange] of [
+    ["a version left behind", { CFBundleShortVersionString: "2026.8.249" }, {}],
+    ["a build number left behind", { CFBundleVersion: "2026.8.249" }, {}],
+    ["another identifier", { CFBundleIdentifier: "io.github.rsyumi.other.liveactivity" }, {}],
+    ["another extension point", { NSExtension: { NSExtensionPointIdentifier: "com.apple.share-services" } }, {}],
+    ["an app without Live Activities", {}, { NSSupportsLiveActivities: undefined }],
+  ])
+    assert.throws(() => assertIosExtensionMetadata({ ...extension, ...extensionChange }, { ...app, ...appChange }, tauriConfig),
+      /extension metadata does not match/, name);
 });
 
 test("iOS bundle proof requires the configured custom URL scheme", () => {

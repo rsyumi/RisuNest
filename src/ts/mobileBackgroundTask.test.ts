@@ -265,7 +265,7 @@ describe('iOS deferred holds', () => {
         expect(settled).not.toHaveBeenCalled()
         const own = await beginIOSGeneration(undefined, {
             enabled: () => true, begin: async () => ({ id: 'own-task' }), end: async () => {}, events: window,
-            state: async () => ({ activeTasks: ['own-task'], expiredTasks: [], foreground: false, notifications: false, notificationStatus: 0, backgroundMode: 'limited', continuedRegistered: false, continuedErrorCode: null, backgroundRefreshStatus: 2, backgroundAudio: false }),
+            state: async () => ({ activeTasks: ['own-task'], expiredTasks: [], foreground: false, notifications: false, notificationStatus: 0, backgroundMode: 'limited', continuedRegistered: false, continuedErrorCode: null, backgroundRefreshStatus: 2, backgroundAudio: false, liveActivitiesAvailable: false, liveActivitiesEnabled: false }),
         })
         try {
             // A task the page began ends only its own work, and an expiry heard back on screen arrived late.

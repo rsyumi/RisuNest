@@ -8,6 +8,7 @@ import {
   beginIOSBackgroundTask,
   initializeIOSNative,
   installIOSKeepRunning,
+  installIOSLiveActivity,
   installIOSPersistenceLifecycle,
   type IOSNativeState,
 } from "./iosNative";
@@ -15,7 +16,7 @@ import { FakeAudioContext } from "./iosPageAudio.testSupport";
 import { updateDeviceSettings } from "./storage/deviceSettings";
 beforeEach(() => {
   invoke.mockClear();
-  updateDeviceSettings({ iosKeepAliveDuringTasks: true, iosKeepRunningInBackground: false });
+  updateDeviceSettings({ iosKeepAliveDuringTasks: true, iosKeepRunningInBackground: false, iosLiveActivity: true });
 });
 
 const state = (
@@ -32,6 +33,8 @@ const state = (
   continuedErrorCode: null,
   backgroundRefreshStatus: 2,
   backgroundAudio: false,
+  liveActivitiesAvailable: true,
+  liveActivitiesEnabled: true,
 });
 function harness() {
   return {
@@ -422,4 +425,17 @@ it('keeps the app and its page running from the screen onward while always keepi
   invoke.mockClear()
   await vi.advanceTimersByTimeAsync(35_000)
   expect(contacts()).toBe(0)
+})
+
+it('tells the app the Live Activity setting at startup and whenever it changes', async () => {
+  const reports = () => (invoke.mock.calls as unknown as [string, unknown?][])
+    .filter(([command]) => command === 'plugin:ios-native|live_activity')
+    .map(([, args]) => args)
+  onTestFinished(installIOSLiveActivity())
+  await vi.waitFor(() => expect(reports()).toEqual([{ enabled: true }]))
+
+  updateDeviceSettings({ iosKeepAliveDuringTasks: false })
+  updateDeviceSettings({ iosLiveActivity: false })
+  await vi.waitFor(() => expect(reports()).toHaveLength(2))
+  expect(reports()).toEqual([{ enabled: true }, { enabled: false }])
 })

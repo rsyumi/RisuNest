@@ -21,6 +21,7 @@ fn main() {
         "generation_progress",
         "reset_generation",
         "keep_running",
+        "live_activity",
         "authenticate",
         "cancel_authentication",
     ])

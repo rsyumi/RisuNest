@@ -40,6 +40,7 @@ RisuNest는 [RisuAI](https://github.com/kwaroran/RisuAI)를 포크한 AI 채팅 
 <!-- release-downloads:app:end -->
 
 - iOS는 서명되지 않은 IPA로 배포하므로 AltStore, Sideloadly 같은 도구로 직접 설치해야 합니다.
+- iOS 앱에는 Live Activity 확장이 포함되어 있어 무료 Apple ID에서는 App ID를 하나 더 사용합니다. 설치 도구에서 App ID나 앱 개수가 부족할 경우 Remove App Extensions(또는 도구의 같은 옵션)를 선택하세요. Live Activity 없이 앱을 그대로 사용할 수 있습니다.
 - 직접 빌드하려면 [소스에서 빌드](#소스에서-빌드)를 참고하세요.
 
 AltStore Classic, SideStore, Feather에 [iOS 소스](https://raw.githubusercontent.com/rsyumi/RisuNest/main/alt-source.json)를 추가하면 새 릴리스를 확인할 수 있습니다.

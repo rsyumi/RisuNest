@@ -27,6 +27,7 @@ export interface RisuNestDeviceSettings {
     androidKeepRunningInBackground: boolean
     iosKeepAliveDuringTasks: boolean
     iosKeepRunningInBackground: boolean
+    iosLiveActivity: boolean
 }
 
 /** The most snapshots this device keeps, matching the native rotation limit. */
@@ -50,9 +51,10 @@ const defaults: RisuNestDeviceSettings = {
     androidKeepRunningInBackground: false,
     iosKeepAliveDuringTasks: true,
     iosKeepRunningInBackground: false,
+    iosLiveActivity: true,
 }
 
-const addedFields = ['pluginOutputCurrentChatOnly', 'automaticSnapshotsEnabled', 'snapshotKeepCount', 'personaListView', 'androidKeepRunningInBackground', 'iosKeepAliveDuringTasks', 'iosKeepRunningInBackground'] as const
+const addedFields = ['pluginOutputCurrentChatOnly', 'automaticSnapshotsEnabled', 'snapshotKeepCount', 'personaListView', 'androidKeepRunningInBackground', 'iosKeepAliveDuringTasks', 'iosKeepRunningInBackground', 'iosLiveActivity'] as const
 
 function snapshot(settings: RisuNestDeviceSettings): RisuNestDeviceSettings {
     return { ...settings }
@@ -71,7 +73,7 @@ function isValidSettings(value: unknown): value is RisuNestDeviceSettings {
     if (!value || typeof value !== 'object') return false
     const settings = value as Record<string, unknown>
     return (
-        Object.keys(settings).length === 14 &&
+        Object.keys(settings).length === 15 &&
         settings.schema === defaults.schema &&
         (settings.performanceProfile === 'normal' ||
             settings.performanceProfile === 'low-spec') &&
@@ -92,7 +94,8 @@ function isValidSettings(value: unknown): value is RisuNestDeviceSettings {
         (settings.personaListView === 'list' || settings.personaListView === 'grid') &&
         typeof settings.androidKeepRunningInBackground === 'boolean' &&
         typeof settings.iosKeepAliveDuringTasks === 'boolean' &&
-        typeof settings.iosKeepRunningInBackground === 'boolean'
+        typeof settings.iosKeepRunningInBackground === 'boolean' &&
+        typeof settings.iosLiveActivity === 'boolean'
     )
 }
 

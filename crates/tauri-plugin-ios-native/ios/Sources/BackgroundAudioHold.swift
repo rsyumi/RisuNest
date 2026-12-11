@@ -19,8 +19,13 @@ final class BackgroundAudioHold {
 
     /// Receives the work the hold dropped because the page stopped running in the background.
     var onPageSilent: ((Set<String>) -> Void)?
+    /// Called once the loop has stopped.
+    var onStopped: (() -> Void)?
 
     var ownerIds: Set<String> { owners }
+
+    /// The loop plays, or plays on for work that ended moments ago in the background.
+    var isHolding: Bool { !observers.isEmpty }
 
     func holds(_ id: String) -> Bool { owners.contains(id) }
 
@@ -111,6 +116,7 @@ final class BackgroundAudioHold {
         player?.stop()
         player = nil
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        onStopped?()
     }
 
     private static func loopPlayer() throws -> AVAudioPlayer {

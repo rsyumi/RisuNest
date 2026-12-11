@@ -68,6 +68,7 @@ targets:
         LSSupportsOpeningDocumentsInPlace: false
         BGTaskSchedulerPermittedIdentifiers: [io.github.rsyumi.risunest.generation]
         UIBackgroundModes: [audio, processing]
+        NSSupportsLiveActivities: true
         UIRequiredDeviceCapabilities: [arm64, metal]
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
@@ -102,6 +103,7 @@ targets:
     dependencies:
       - framework: libapp.a
         embed: false
+      - target: RisuNestLiveActivity
       - sdk: CoreGraphics.framework
       - sdk: Metal.framework
       - sdk: MetalKit.framework
@@ -116,3 +118,26 @@ targets:
         outputFiles:
           - $(SRCROOT)/Externals/x86_64/${CONFIGURATION}/libapp.a
           - $(SRCROOT)/Externals/arm64/${CONFIGURATION}/libapp.a
+  RisuNestLiveActivity:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: RisuNestLiveActivity
+      - path: ../../../crates/tauri-plugin-ios-native/ios/Sources/RisuNestActivityAttributes.swift
+    info:
+      path: RisuNestLiveActivity/Info.plist
+      properties:
+        CFBundleDisplayName: RisuNest
+        CFBundleShortVersionString: 1.5.0
+        CFBundleVersion: "1.5.0"
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: io.github.rsyumi.risunest.liveactivity
+        PRODUCT_NAME: RisuNestLiveActivity
+        TARGETED_DEVICE_FAMILY: "1,2"
+        ARCHS: [arm64]
+        APPLICATION_EXTENSION_API_ONLY: YES
+        SKIP_INSTALL: YES
+        LD_RUNPATH_SEARCH_PATHS: $(inherited) @executable_path/Frameworks @executable_path/../../Frameworks

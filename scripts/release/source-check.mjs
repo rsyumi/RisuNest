@@ -144,6 +144,11 @@ export function sourceCheck({
     requireVersion(readJson(join(repo, "src-tauri/tauri.conf.json")).version, version, "Tauri");
     mobileBuildNumber = androidVersionCode(version);
     iosBuildNumber = iosBundleVersion(version);
+    // The build sets the app's bundle versions; the Live Activity extension keeps its own and must match them.
+    const extension = readFileSync(join(repo, "src-tauri/gen/apple/RisuNestLiveActivity/Info.plist"), "utf8");
+    const plistString = key => new RegExp(`<key>${key}</key>\\s*<string>([^<]*)</string>`).exec(extension)?.[1];
+    requireVersion(plistString("CFBundleShortVersionString"), version, "Live Activity extension");
+    requireVersion(plistString("CFBundleVersion"), iosBuildNumber, "Live Activity extension build");
   } else {
     const versions = [
       ["server/manager/Cargo.toml", /\[package\][\s\S]*?\nversion\s*=\s*"([^"]+)"/],

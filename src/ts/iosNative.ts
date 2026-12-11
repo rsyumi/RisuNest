@@ -21,6 +21,9 @@ export interface IOSNativeState {
   continuedErrorCode: number | null;
   backgroundRefreshStatus: number;
   backgroundAudio: boolean;
+  // The widget extension is in the installed app, and iOS lets RisuNest show Live Activities.
+  liveActivitiesAvailable: boolean;
+  liveActivitiesEnabled: boolean;
 }
 
 export const getIOSNativeState = () =>
@@ -154,6 +157,28 @@ export function installIOSKeepRunning(): () => void {
     document.removeEventListener("visibilitychange", visibility);
     release();
     keepRunningInstalled = false;
+  };
+}
+
+let liveActivityInstalled = false;
+/** Tells the app whether to show a Live Activity while it keeps itself running: at startup and on every change. */
+export function installIOSLiveActivity(): () => void {
+  if (!isTauriIOS || liveActivityInstalled) return () => {};
+  liveActivityInstalled = true;
+  let reported: boolean | undefined;
+  const report = () => {
+    const enabled = getDeviceSettings().iosLiveActivity;
+    if (enabled === reported) return;
+    reported = enabled;
+    void initializeIOSNative()
+      .then(() => invoke("plugin:ios-native|live_activity", { enabled }))
+      .catch(() => {});
+  };
+  report();
+  const unsubscribe = subscribeDeviceSettings(report);
+  return () => {
+    unsubscribe();
+    liveActivityInstalled = false;
   };
 }
 
