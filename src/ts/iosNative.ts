@@ -21,7 +21,7 @@ export interface IOSNativeState {
   continuedErrorCode: number | null;
   backgroundRefreshStatus: number;
   backgroundAudio: boolean;
-  // The widget extension is in the installed app, and iOS lets RisuNest show Live Activities.
+  // An iPhone whose installed app has the widget extension, and whether iOS lets RisuNest show Live Activities.
   liveActivitiesAvailable: boolean;
   liveActivitiesEnabled: boolean;
 }

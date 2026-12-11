@@ -356,7 +356,7 @@ final class IosNativePlugin: Plugin, UIDocumentPickerDelegate, ASWebAuthenticati
     }
 
     private var liveActivitiesAvailable: Bool {
-        if #available(iOS 16.2, *) { return LiveActivityPresenter.extensionInstalled }
+        if #available(iOS 16.2, *) { return LiveActivityPresenter.available }
         return false
     }
 

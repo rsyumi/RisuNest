@@ -7,9 +7,10 @@ import UIKit
 /// Every method runs on the main queue.
 @available(iOS 16.2, *)
 final class LiveActivityPresenter {
-    /// The widget extension ships inside the app unless the installer removed it.
-    static let extensionInstalled: Bool = {
-        guard let plugIns = Bundle.main.builtInPlugInsURL else { return false }
+    /// The widget extension ships inside the app unless the installer removed it. iPad shows no Live Activity
+    /// an app starts, so there the app never requests one.
+    static let available: Bool = {
+        guard UIDevice.current.userInterfaceIdiom == .phone, let plugIns = Bundle.main.builtInPlugInsURL else { return false }
         return FileManager.default.fileExists(atPath: plugIns.appendingPathComponent("RisuNestLiveActivity.appex/Info.plist").path)
     }()
     private static let updateInterval: TimeInterval = 1
@@ -43,7 +44,7 @@ final class LiveActivityPresenter {
 
     /// Shows this text, or ends the activity when there is none.
     func show(_ text: LiveActivityText?, korean: Bool) {
-        guard let text = text, enabled, Self.extensionInstalled else { return end() }
+        guard let text = text, enabled, Self.available else { return end() }
         let changed = self.korean != korean || shown != text
         self.korean = korean
         shown = text

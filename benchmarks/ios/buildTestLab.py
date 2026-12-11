@@ -34,6 +34,10 @@ def find_app(directory, identifier):
 
 
 def sign_and_verify(app):
+    # codesign --deep leaves an unsigned app extension sealed as plain files; sign it first.
+    for extension in sorted((app / "PlugIns").glob("*.appex")):
+        run(["codesign", "--force", "--sign", "-", extension])
+        run(["codesign", "--verify", "--strict", "--verbose=2", extension])
     run(["codesign", "--force", "--deep", "--sign", "-", app])
     run(["codesign", "--verify", "--deep", "--strict", "--verbose=2", app])
     info = plistlib.loads((app / "Info.plist").read_bytes())
