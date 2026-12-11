@@ -2035,14 +2035,14 @@ describe('selected chat list edits', () => {
 
 async function withProductionApp(
     library: Database,
-    run: (app: ProductionApp, reader: IndexedDbPersistentDataStore) => Promise<void>,
+    run: (app: ProductionApp, reader: IndexedDbPersistentDataStore, indexedDB: IDBFactory) => Promise<void>,
 ) {
     const indexedDB = new IDBFactory()
     const previousGlobals = { indexedDB: globalThis.indexedDB, IDBKeyRange: globalThis.IDBKeyRange }
     const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {})
     try {
         const app = await bootProductionApp(indexedDB, library)
-        await run(app, new IndexedDbPersistentDataStore('risuai-persistent-data', indexedDB, IDBKeyRange))
+        await run(app, new IndexedDbPersistentDataStore('risuai-persistent-data', indexedDB, IDBKeyRange), indexedDB)
         expect(consoleError.mock.calls.map((args) => args.map((value) =>
             value instanceof Error ? `${value.name}: ${value.message}` : String(value).slice(0, 200)))).toEqual([])
     } finally {
@@ -2101,6 +2101,33 @@ describe('playground chat activation', () => {
             await openAndLeavePlayground(app, reader)
             const resident = app.stores.DBState.db.characters.find((value) => value.chaId === playgroundId)
             expect(resident?.trashTime).toBeUndefined()
+        })
+    })
+
+    it('leaves the playground character out of a saved character order that lists it', async () => {
+        await withProductionApp(playgroundLibrary({}), async (app, reader, indexedDB) => {
+            await app.runtime.flushPendingData('exit')
+            await reader.open()
+            const root = await reader.readRoot()
+            await reader.commit({
+                expectedRevision: root.revision,
+                root: {
+                    ...root.value,
+                    characterOrder: [
+                        { id: 'synthetic-folder', name: 'Folder', color: '#ffffff', data: [playgroundId, 'second-character'] },
+                        'edited-owner',
+                        playgroundId,
+                    ],
+                },
+            })
+            const rebooted = await bootProductionApp(indexedDB)
+            const listed = [{ id: 'synthetic-folder', name: 'Folder', color: '#ffffff', data: ['second-character'] }, 'edited-owner']
+            expect(rebooted.stores.DBState.db.characterOrder).toEqual(listed)
+            const navigation = await import('../../lib/workingSetNavigation')
+            expect(await navigation.activatePlaygroundCharacter()).toBe(true)
+            expect(await navigation.clearCharacterSelection()).toBe(true)
+            expect(get(rebooted.localSaveFailure)).toBeNull()
+            expect(rebooted.stores.DBState.db.characterOrder).toEqual(listed)
         })
     })
 })

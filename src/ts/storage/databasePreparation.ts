@@ -8,6 +8,7 @@ import {
     cloneBootstrapSnapshot,
     equalBootstrapSnapshots,
 } from './bootstrapJsonSnapshot'
+import { isPlaygroundCharacter, PLAYGROUND_CHARACTER_ID } from '../playgroundCharacter'
 
 export interface DatabasePreparationOptions {
     createId?: () => string
@@ -178,14 +179,11 @@ export function checkCharOrder(database: Database): Database {
     }
     const characterIds = new Set<string>()
     for (const character of database.characters) {
-        if (!character.trashTime) characterIds.add(character.chaId)
-        if (
-            !character.trashTime &&
-            character.chaId !== '§playground' &&
-            !ordered.has(character.chaId)
-        ) {
-            database.characterOrder.push(character.chaId)
-        }
+        // The sidebar order leaves out trashed characters and the playground
+        // character, which opens from the Playground menu.
+        if (character.trashTime || isPlaygroundCharacter(character)) continue
+        characterIds.add(character.chaId)
+        if (!ordered.has(character.chaId)) database.characterOrder.push(character.chaId)
     }
 
     for (let index = 0; index < database.characterOrder.length; index++) {
@@ -254,7 +252,18 @@ export async function preparePersistentRootForWorkingSet(
     const detachedRoot = JSON.parse(canonicalJson(input)) as PersistentRoot
     const initialFormatVersion = detachedRoot.formatversion
     const hasPendingCharacterMigration = !initialFormatVersion || initialFormatVersion < 3
-    const characterOrder = detachedRoot.characterOrder ?? []
+    // An order saved by an earlier version can list the playground character,
+    // which the sidebar leaves out.
+    const characterOrder: NonNullable<PersistentRoot['characterOrder']> = []
+    for (const entry of detachedRoot.characterOrder ?? []) {
+        if (typeof entry === 'string') {
+            if (entry !== PLAYGROUND_CHARACTER_ID) characterOrder.push(entry)
+        } else if (entry?.data?.includes(PLAYGROUND_CHARACTER_ID)) {
+            characterOrder.push({ ...entry, data: entry.data.filter((id) => id !== PLAYGROUND_CHARACTER_ID) })
+        } else {
+            characterOrder.push(entry)
+        }
+    }
     const candidate = {
         ...detachedRoot,
         botPresets: [],

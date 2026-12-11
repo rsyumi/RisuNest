@@ -2006,6 +2006,8 @@ pub(in crate::persistent_store) fn plugin_unit_value(db: &Connection, owner: &st
     let info = plugin_text::store_encoded(db, || Ok(db.blob_open(rusqlite::MAIN_DB, "plugin_device_storage", "value", rowid, true)?))?;
     wire(UnitValue::object(RecordDescriptor::content(info.hash)))
 }
+const PLAYGROUND_CHARACTER_ID: &str = "§playground";
+
 pub(in crate::persistent_store) fn refresh_orders(
     tx: &Transaction<'_>,
     generation: &str,
@@ -2175,7 +2177,8 @@ pub(in crate::persistent_store) fn refresh_orders_charged(
         let ids = risunest_sync_wire::order::read_order(&ordered, &live, &BTreeSet::new());
         if p[1] == "characters" {
             // Trashed characters keep their configured index for the trash
-            // view but stay out of the order the sidebar shows.
+            // view but stay out of the order the sidebar shows. So does the
+            // app-owned playground character, which the Playground menu opens.
             let trashed: BTreeSet<String> = {
                 let mut s = tx.prepare(
                     "SELECT character_id FROM characters WHERE generation=?1 AND trashed=1",
@@ -2187,7 +2190,7 @@ pub(in crate::persistent_store) fn refresh_orders_charged(
             };
             let valid = ids
                 .iter()
-                .filter(|id| !trashed.contains(*id))
+                .filter(|id| !trashed.contains(*id) && id.as_str() != PLAYGROUND_CHARACTER_ID)
                 .cloned()
                 .collect::<BTreeSet<_>>();
             let mut seen = BTreeSet::new();
