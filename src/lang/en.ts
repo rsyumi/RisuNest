@@ -3437,7 +3437,7 @@ export const languageEnglish = {
             "iosBackgroundLabel": 'Background tasks',
             iosKeepAlive: 'Keep app running during tasks',
             iosKeepAliveHelp:
-                'Keeps the app running after you switch apps or lock the screen while a response, backup, restore, sync, import or export is in progress. It may use more battery, and iOS can still stop the app.',
+                'Keeps the app running after you switch apps or lock the screen while a response, backup, restore, import or export is in progress. It may use more battery, and iOS can still stop the app.',
         },
         boot: {
             title: 'RisuNest could not start',
