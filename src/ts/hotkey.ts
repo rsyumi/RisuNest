@@ -121,8 +121,10 @@ export function initHotkey(){
                 }
                 case 'nextChar':{
                     const sorted = listedCharactersByName(database.characters)
-                    const currentIndex = sorted.findIndex(v => v.i === get(selectedCharID))
-                    if(currentIndex < 0 || currentIndex >= sorted.length - 1){
+                    const selected = get(selectedCharID)
+                    const currentIndex = sorted.findIndex(v => v.i === selected)
+                    // With no character open, next opens the first listed character.
+                    if((currentIndex < 0 && selected !== -1) || currentIndex >= sorted.length - 1){
                         return
                     }
                     if(!await changeChar(sorted[currentIndex + 1].i)){

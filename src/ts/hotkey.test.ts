@@ -128,7 +128,7 @@ describe('character hotkeys', () => {
         listener.mockRestore()
     })
 
-    it('moves through listed characters only and reaches the first and last ones', async () => {
+    it('moves through listed characters only, reaches the first and last ones and opens the first from home', async () => {
         const characters = mocks.database.characters
         mocks.database.characters = [
             { chaId: 'char-a', name: 'Alpha' },
@@ -150,10 +150,14 @@ describe('character hotkeys', () => {
         mocks.selectedCharID.set(1)
         await keydown(new KeyboardEvent('keydown', { key: 'p' }))
         await keydown(new KeyboardEvent('keydown', { key: 'n' }))
+        mocks.selectedCharID.set(-1)
+        await keydown(new KeyboardEvent('keydown', { key: 'p' }))
+        await keydown(new KeyboardEvent('keydown', { key: 'n' }))
 
-        expect(mocks.changeChar).toHaveBeenCalledTimes(2)
+        expect(mocks.changeChar).toHaveBeenCalledTimes(3)
         expect(mocks.changeChar).toHaveBeenNthCalledWith(1, 0)
         expect(mocks.changeChar).toHaveBeenNthCalledWith(2, 3)
+        expect(mocks.changeChar).toHaveBeenNthCalledWith(3, 0)
     })
 
     it.each([
