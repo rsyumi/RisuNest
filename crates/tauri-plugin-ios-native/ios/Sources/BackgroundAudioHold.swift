@@ -21,7 +21,8 @@ final class BackgroundAudioHold {
     var onPageSilent: ((Set<String>) -> Void)?
     /// Called once the loop has stopped.
     var onStopped: (() -> Void)?
-    /// Called when a call, an alarm or Siri pauses the loop, and when it plays again afterwards.
+    /// Called after a call, an alarm, Siri, a route change or a media server reset may have paused the loop or
+    /// let it play again.
     var onPlayingChanged: (() -> Void)?
     private var interrupted = false
 
@@ -88,11 +89,13 @@ final class BackgroundAudioHold {
             },
             center.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { [weak self] _ in
                 self?.play()
+                self?.onPlayingChanged?()
             },
             // The media server restarted, and every player it served is gone.
             center.addObserver(forName: AVAudioSession.mediaServicesWereResetNotification, object: nil, queue: .main) { [weak self] _ in
                 self?.player = nil
                 self?.play()
+                self?.onPlayingChanged?()
             },
         ]
         lastPageContact = Date()

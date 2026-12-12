@@ -375,9 +375,9 @@ final class IosNativePlugin: Plugin, UIDocumentPickerDelegate, ASWebAuthenticati
         return false
     }
 
-    /// Describes the work the background audio keeps running, and ends the activity once the loop stops or a call,
-    /// an alarm or Siri pauses it. While the loop plays on for work that just ended, the activity stays as it was
-    /// until the loop stops.
+    /// Describes the work the background audio keeps running, and ends the activity once the loop stops, pauses or
+    /// cannot play again. While the loop plays on for work that just ended, the activity stays as it was until the
+    /// loop stops.
     private func updateLiveActivity(departing: Bool = false) {
         guard #available(iOS 16.2, *), let presenter = liveActivityPresenter as? LiveActivityPresenter else { return }
         guard backgroundAudio.isHolding, backgroundAudio.isPlaying else { return presenter.end() }
