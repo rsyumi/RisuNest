@@ -7,6 +7,7 @@
     import { MobileSearch } from "src/ts/stores.svelte";
     import { MessageSquareIcon, PlusIcon } from "@lucide/svelte";
     import { getCatalogConversationCount } from "src/ts/storage/workingSetCatalog";
+    import { isPlaygroundCharacter } from "src/ts/playgroundCharacter";
     import { language } from "src/lang";
 
     import { onDestroy } from 'svelte';
@@ -81,6 +82,7 @@
         }> = []
         for (let index = 0; index < DBState.db.characters.length; index += 1) {
             const character = DBState.db.characters[index]
+            if (isPlaygroundCharacter(character)) continue
             if (hideTrash && character.trashTime) continue
             const name = character.name || 'Unnamed'
             if (!normalizeSearch(name).includes(normalizedSearch)) continue

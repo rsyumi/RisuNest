@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { get } from 'svelte/store'
 import { setAppLockInputBlocked } from './appLock/input'
 
@@ -41,7 +41,7 @@ const mocks = vi.hoisted(() => {
                 { chaId: 'char-a', name: 'Alpha' },
                 { chaId: 'char-b', name: 'Bravo' },
                 { chaId: 'char-c', name: 'Charlie' },
-            ],
+            ] as { chaId: string, name: string, trashTime?: number }[],
             hotkeys: [
                 { key: 'p', action: 'prevChar' },
                 { key: 'n', action: 'nextChar' },
@@ -126,6 +126,38 @@ describe('character hotkeys', () => {
 
         expect(mocks.events).toEqual(['deactivate', 'select:-1'])
         listener.mockRestore()
+    })
+
+    it('moves through listed characters only, reaches the first and last ones and opens the first from home', async () => {
+        const characters = mocks.database.characters
+        mocks.database.characters = [
+            { chaId: 'char-a', name: 'Alpha' },
+            { chaId: '§playground', name: 'assistant' },
+            { chaId: 'char-trashed', name: 'Beta', trashTime: 1 },
+            { chaId: 'char-b', name: 'Bravo' },
+        ]
+        onTestFinished(() => { mocks.database.characters = characters })
+        let keydown!: (event: KeyboardEvent) => Promise<void>
+        vi.spyOn(document, 'addEventListener').mockImplementation((type, handler) => {
+            if (type === 'keydown') keydown = handler as unknown as typeof keydown
+        })
+        initHotkey()
+
+        mocks.selectedCharID.set(3)
+        await keydown(new KeyboardEvent('keydown', { key: 'p' }))
+        mocks.selectedCharID.set(0)
+        await keydown(new KeyboardEvent('keydown', { key: 'n' }))
+        mocks.selectedCharID.set(1)
+        await keydown(new KeyboardEvent('keydown', { key: 'p' }))
+        await keydown(new KeyboardEvent('keydown', { key: 'n' }))
+        mocks.selectedCharID.set(-1)
+        await keydown(new KeyboardEvent('keydown', { key: 'p' }))
+        await keydown(new KeyboardEvent('keydown', { key: 'n' }))
+
+        expect(mocks.changeChar).toHaveBeenCalledTimes(3)
+        expect(mocks.changeChar).toHaveBeenNthCalledWith(1, 0)
+        expect(mocks.changeChar).toHaveBeenNthCalledWith(2, 3)
+        expect(mocks.changeChar).toHaveBeenNthCalledWith(3, 0)
     })
 
     it.each([

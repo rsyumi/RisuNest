@@ -31,6 +31,9 @@ copyFileSync(new URL('../crates/tauri-plugin-ios-native/ios/Tests/AppLockStateTe
 const appLeaveSchedule = join(sources, 'AppLeaveSchedule.swift')
 copyFileSync(new URL('../crates/tauri-plugin-ios-native/ios/Sources/AppLeaveSchedule.swift', import.meta.url), appLeaveSchedule)
 copyFileSync(new URL('../crates/tauri-plugin-ios-native/ios/Tests/AppLeaveScheduleTests.swift', import.meta.url), join(tests, 'AppLeaveScheduleTests.swift'))
+const workText = join(sources, 'BackgroundWorkText.swift')
+copyFileSync(new URL('../crates/tauri-plugin-ios-native/ios/Sources/BackgroundWorkText.swift', import.meta.url), workText)
+copyFileSync(new URL('../crates/tauri-plugin-ios-native/ios/Tests/BackgroundWorkTextTests.swift', import.meta.url), join(tests, 'BackgroundWorkTextTests.swift'))
 writeFileSync(join(root, 'Package.swift'), `// swift-tools-version:5.3
 import PackageDescription
 let package = Package(
@@ -65,6 +68,20 @@ try {
     run('PortableSourceCustodyTests')
     run('NativeFileStateTests')
     run('AppLockStateTests')
+    run('BackgroundWorkTextTests')
+    const originalWorkText = readFileSync(workText, 'utf8')
+    for (const [before, after, test] of [
+        ['if keepRunning { return', 'if keepRunning && work.isEmpty { return', 'testKeepingTheAppRunningShowsOnlyThatWithTheTimeSinceLeavingEvenWhileWorkRuns'],
+        ['since: leftAt) }', 'since: nil) }', 'testKeepingTheAppRunningShowsOnlyThatWithTheTimeSinceLeavingEvenWhileWorkRuns'],
+        ['held.map(\\.startedAt).min()', 'held.map(\\.startedAt).max()', 'testOneKindOfWorkShowsItsLabelAndTheTimeSinceTheEarliestTaskBegan'],
+        ['labels.count == 1 ? first :', 'labels.count >= 1 ? first :', 'testSeveralKindsShowOneTitleAndTheTimeSinceTheEarliestTaskBegan'],
+        ['now.timeIntervalSince(requestedAt) > replaceAfter', 'now.timeIntervalSince(requestedAt) > replaceAfter * 2', 'testAnActivityIsReplacedOnReturnOnlyOnceItIsAboutAnHourOld'],
+    ]) {
+        assert.equal(originalWorkText.split(before).length, 2)
+        writeFileSync(workText, originalWorkText.replace(before, after))
+        try { run(`BackgroundWorkTextTests/${test}`, true) }
+        finally { writeFileSync(workText, originalWorkText) }
+    }
     const originalAppLockState = readFileSync(appLockState, 'utf8')
     for (const [before, after, test] of [
         ['setHidden(content, true)', 'setHidden(content, false)', 'testNativeCoverHidesContentUntilRestoringItsPreviousAccessibility'],

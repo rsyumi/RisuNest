@@ -7,6 +7,7 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		030526233B046171D097693C /* RisuNestActivityAttributes.swift in Sources */ = {isa = PBXBuildFile; fileRef = 709B5BDF89F911CFE8F5A76D /* RisuNestActivityAttributes.swift */; };
 		0B591DF1D1C8B12FC850249D /* Metal.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = F8D13892CA475950BE9BA59C /* Metal.framework */; };
 		0EF02E3F2A0C5F625AB775A4 /* UIKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = C34A6ED9708332B28261C92C /* UIKit.framework */; };
 		460536AB480E638679C95754 /* Security.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 488152BF31FFC74FF77E38D5 /* Security.framework */; };
@@ -16,10 +17,37 @@
 		97BD9BF3CB94732B24F44FA2 /* LaunchScreen.storyboard in Resources */ = {isa = PBXBuildFile; fileRef = C1E2E09D430D6F31A301A0CF /* LaunchScreen.storyboard */; };
 		CDC5A5D6AA6D4AE0D0425872 /* libapp.a in Frameworks */ = {isa = PBXBuildFile; fileRef = D38FDC558A097D340AF2AF37 /* libapp.a */; };
 		CF1336C8A32F993570A80FB7 /* WebKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 68EEE2926E706D16E7D35D95 /* WebKit.framework */; };
+		D222C35D0F283EEE162F7C3C /* RisuNestLiveActivity.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = 3EBBC1294B91450059408833 /* RisuNestLiveActivity.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		D242ABED23FF51FF7ED12067 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = A0B57E472ACA143993A9B381 /* Assets.xcassets */; };
 		D403BA552EBD1F39FFB84D0C /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 7BD1A5473D904D3B9E6B3E01 /* Assets.xcassets */; };
 		DE1173C4B9B0099F6102F517 /* QuartzCore.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = F534E788D22F4409FCBD0482 /* QuartzCore.framework */; };
+		DFBFF9BD499B9781FBB3DFF9 /* RisuNestLiveActivity.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3BAF8ACFBCDB173E792E4932 /* RisuNestLiveActivity.swift */; };
 		E8455595D35D26E2276ABD84 /* main.mm in Sources */ = {isa = PBXBuildFile; fileRef = 69317F9B3F15B24818E22F18 /* main.mm */; };
 /* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		4A7FCC5CBC905C9E6C024339 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 000B699D7B249CE6B641F504 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = F54EC5AC366D48390650089D;
+			remoteInfo = RisuNestLiveActivity;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		52F563C7B9840BB919154204 /* Embed Foundation Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 13;
+			files = (
+				D222C35D0F283EEE162F7C3C /* RisuNestLiveActivity.appex in Embed Foundation Extensions */,
+			);
+			name = "Embed Foundation Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
 		03748419328CDEAAC52C54C0 /* capture.rs */ = {isa = PBXFileReference; path = capture.rs; sourceTree = "<group>"; };
@@ -46,6 +74,7 @@
 		1EF86785E4CEBA434C703E26 /* mod.rs */ = {isa = PBXFileReference; path = mod.rs; sourceTree = "<group>"; };
 		1F8652CB82FBB4D7BA02AEE7 /* mod.rs */ = {isa = PBXFileReference; path = mod.rs; sourceTree = "<group>"; };
 		2086F720DEB6EF09D28246C7 /* admission.rs */ = {isa = PBXFileReference; path = admission.rs; sourceTree = "<group>"; };
+		20EF140DB9E08E362A3D3507 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
 		21AF0E114C015810ADF427B1 /* server_sync_apply_tests.rs */ = {isa = PBXFileReference; path = server_sync_apply_tests.rs; sourceTree = "<group>"; };
 		28E409362AEDBD172526E726 /* staging.rs */ = {isa = PBXFileReference; path = staging.rs; sourceTree = "<group>"; };
 		2B7231C93074BDA0227FA064 /* server_sync_apply.rs */ = {isa = PBXFileReference; path = server_sync_apply.rs; sourceTree = "<group>"; };
@@ -61,7 +90,9 @@
 		396F9463EF502333521E7509 /* asset_alias_tests.rs */ = {isa = PBXFileReference; path = asset_alias_tests.rs; sourceTree = "<group>"; };
 		3A507E2E33D2E486EA524534 /* pocket-risu-v1.12.0.bin */ = {isa = PBXFileReference; lastKnownFileType = archive.macbinary; path = "pocket-risu-v1.12.0.bin"; sourceTree = "<group>"; };
 		3AE50C4EAAB2E655691BAAAD /* logical_records.rs */ = {isa = PBXFileReference; path = logical_records.rs; sourceTree = "<group>"; };
+		3BAF8ACFBCDB173E792E4932 /* RisuNestLiveActivity.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RisuNestLiveActivity.swift; sourceTree = "<group>"; };
 		3C945ABADEA85F91E4E7D45A /* benchmark.rs */ = {isa = PBXFileReference; path = benchmark.rs; sourceTree = "<group>"; };
+		3EBBC1294B91450059408833 /* RisuNestLiveActivity.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = RisuNestLiveActivity.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		3EC1F12C96FA8E5C8F1776E8 /* content.rs */ = {isa = PBXFileReference; path = content.rs; sourceTree = "<group>"; };
 		3F06C1C00773CA2865C88DA8 /* media.rs */ = {isa = PBXFileReference; path = media.rs; sourceTree = "<group>"; };
 		41938EE1FC55EA505349324C /* trust_boundary.rs */ = {isa = PBXFileReference; path = trust_boundary.rs; sourceTree = "<group>"; };
@@ -100,6 +131,7 @@
 		6E2AA5812075B65491DDD11A /* runtime.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = runtime.json; sourceTree = "<group>"; };
 		6F4BC2CAACE610D699B843E1 /* tests.rs */ = {isa = PBXFileReference; path = tests.rs; sourceTree = "<group>"; };
 		6F4CE7C34EDA6AE31C2024AD /* server_sync_initial_tests.rs */ = {isa = PBXFileReference; path = server_sync_initial_tests.rs; sourceTree = "<group>"; };
+		709B5BDF89F911CFE8F5A76D /* RisuNestActivityAttributes.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = RisuNestActivityAttributes.swift; path = ../../../crates/tauri-plugin-ios-native/ios/Sources/RisuNestActivityAttributes.swift; sourceTree = "<group>"; };
 		721FB99D86E0524CC499FC02 /* mod.rs */ = {isa = PBXFileReference; path = mod.rs; sourceTree = "<group>"; };
 		7342C314A56C889971E5E5A0 /* commands.rs */ = {isa = PBXFileReference; path = commands.rs; sourceTree = "<group>"; };
 		740BEDF791A073B6AE7806C5 /* compatible_export.rs */ = {isa = PBXFileReference; path = compatible_export.rs; sourceTree = "<group>"; };
@@ -134,6 +166,7 @@
 		998F09B51F293290712F3990 /* tests.rs */ = {isa = PBXFileReference; path = tests.rs; sourceTree = "<group>"; };
 		9BE936C655636F6BA58DE636 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
 		9C54F58E6EC9878EBBC09D81 /* remote.rs */ = {isa = PBXFileReference; path = remote.rs; sourceTree = "<group>"; };
+		A0B57E472ACA143993A9B381 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		A7604A988516DB6ABDF8F3FB /* owner_projection.rs */ = {isa = PBXFileReference; path = owner_projection.rs; sourceTree = "<group>"; };
 		A84CDF401A1DF1943FF441DB /* character_json_export.rs */ = {isa = PBXFileReference; path = character_json_export.rs; sourceTree = "<group>"; };
 		AA2804C9ECDEC3D95974307A /* migration_gc.rs */ = {isa = PBXFileReference; path = migration_gc.rs; sourceTree = "<group>"; };
@@ -317,9 +350,11 @@
 				7BD1A5473D904D3B9E6B3E01 /* Assets.xcassets */,
 				C1E2E09D430D6F31A301A0CF /* LaunchScreen.storyboard */,
 				8F4ADEBC3C43A95039A59D44 /* Externals */,
+				981B5B9FD2B23634073A57C5 /* RisuNestLiveActivity */,
 				4F76C750CBB2739793542190 /* risunest_iOS */,
 				7966304401E352FF85D71D6D /* Sources */,
 				F0A47E1910318F75A68B0E68 /* src */,
+				709B5BDF89F911CFE8F5A76D /* RisuNestActivityAttributes.swift */,
 				94CEBE35A6287ECB98A42321 /* Frameworks */,
 				3FD0D57299E95E26FEAD1976 /* Products */,
 			);
@@ -329,6 +364,7 @@
 			isa = PBXGroup;
 			children = (
 				87F704CB27F99A55AD108B33 /* risunest_iOS.app */,
+				3EBBC1294B91450059408833 /* RisuNestLiveActivity.appex */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -526,6 +562,16 @@
 			name = Frameworks;
 			sourceTree = "<group>";
 		};
+		981B5B9FD2B23634073A57C5 /* RisuNestLiveActivity */ = {
+			isa = PBXGroup;
+			children = (
+				A0B57E472ACA143993A9B381 /* Assets.xcassets */,
+				20EF140DB9E08E362A3D3507 /* Info.plist */,
+				3BAF8ACFBCDB173E792E4932 /* RisuNestLiveActivity.swift */,
+			);
+			path = RisuNestLiveActivity;
+			sourceTree = "<group>";
+		};
 		A26C954DC0B5EE7602F5599B /* import_export_jobs */ = {
 			isa = PBXGroup;
 			children = (
@@ -663,10 +709,12 @@
 				BEA0236CD217BD53DA8EAD54 /* Sources */,
 				1E904CCB5859FF39998915AD /* Resources */,
 				17EB52D07E1F58B1B611BDAD /* Frameworks */,
+				52F563C7B9840BB919154204 /* Embed Foundation Extensions */,
 			);
 			buildRules = (
 			);
 			dependencies = (
+				4DA2B43605DFC5AEF5CD862A /* PBXTargetDependency */,
 			);
 			name = risunest_iOS;
 			packageProductDependencies = (
@@ -674,6 +722,24 @@
 			productName = risunest_iOS;
 			productReference = 87F704CB27F99A55AD108B33 /* risunest_iOS.app */;
 			productType = "com.apple.product-type.application";
+		};
+		F54EC5AC366D48390650089D /* RisuNestLiveActivity */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = D95DBBA49919EEE60D29F629 /* Build configuration list for PBXNativeTarget "RisuNestLiveActivity" */;
+			buildPhases = (
+				C267F22403D3C52A7F71F1E0 /* Sources */,
+				5E80B98688B1D40F683F21ED /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = RisuNestLiveActivity;
+			packageProductDependencies = (
+			);
+			productName = RisuNestLiveActivity;
+			productReference = 3EBBC1294B91450059408833 /* RisuNestLiveActivity.appex */;
+			productType = "com.apple.product-type.app-extension";
 		};
 /* End PBXNativeTarget section */
 
@@ -700,6 +766,7 @@
 			projectDirPath = "";
 			projectRoot = "";
 			targets = (
+				F54EC5AC366D48390650089D /* RisuNestLiveActivity */,
 				0F085C5378F9BAB3819AD1B1 /* risunest_iOS */,
 			);
 		};
@@ -713,6 +780,14 @@
 				D403BA552EBD1F39FFB84D0C /* Assets.xcassets in Resources */,
 				97BD9BF3CB94732B24F44FA2 /* LaunchScreen.storyboard in Resources */,
 				911FE373150FA314D3281B39 /* assets in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		5E80B98688B1D40F683F21ED /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				D242ABED23FF51FF7ED12067 /* Assets.xcassets in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -751,7 +826,24 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		C267F22403D3C52A7F71F1E0 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				030526233B046171D097693C /* RisuNestActivityAttributes.swift in Sources */,
+				DFBFF9BD499B9781FBB3DFF9 /* RisuNestLiveActivity.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		4DA2B43605DFC5AEF5CD862A /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = F54EC5AC366D48390650089D /* RisuNestLiveActivity */;
+			targetProxy = 4A7FCC5CBC905C9E6C024339 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
 
 /* Begin XCBuildConfiguration section */
 		105B8FF9E409F614764D9725 /* release */ = {
@@ -904,6 +996,42 @@
 			};
 			name = release;
 		};
+		B11FB4F44DB8E0B606F7E616 /* debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				ARCHS = (
+					arm64,
+				);
+				CODE_SIGN_IDENTITY = "iPhone Developer";
+				INFOPLIST_FILE = RisuNestLiveActivity/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks @executable_path/../../Frameworks";
+				PRODUCT_BUNDLE_IDENTIFIER = io.github.rsyumi.risunest.liveactivity;
+				PRODUCT_NAME = RisuNestLiveActivity;
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = debug;
+		};
+		CFAB26CE61ED9354859DC564 /* release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				ARCHS = (
+					arm64,
+				);
+				CODE_SIGN_IDENTITY = "iPhone Developer";
+				INFOPLIST_FILE = RisuNestLiveActivity/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks @executable_path/../../Frameworks";
+				PRODUCT_BUNDLE_IDENTIFIER = io.github.rsyumi.risunest.liveactivity;
+				PRODUCT_NAME = RisuNestLiveActivity;
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = release;
+		};
 		E13861019FA31C44F4FF4652 /* debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
@@ -943,6 +1071,15 @@
 			buildConfigurations = (
 				E13861019FA31C44F4FF4652 /* debug */,
 				5720D79473A89E6061E5A617 /* release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = debug;
+		};
+		D95DBBA49919EEE60D29F629 /* Build configuration list for PBXNativeTarget "RisuNestLiveActivity" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				B11FB4F44DB8E0B606F7E616 /* debug */,
+				CFAB26CE61ED9354859DC564 /* release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = debug;

@@ -28,18 +28,19 @@ RisuNest는 [RisuAI](https://github.com/kwaroran/RisuAI)를 포크한 AI 채팅 
 ## 다운로드
 
 <!-- release-downloads:app:start -->
-[RisuNest v1.5.0](https://github.com/rsyumi/RisuNest/releases/tag/app-v1.5.0)에서 운영체제와 CPU 아키텍처에 맞는 파일을 다운로드하세요.
+[RisuNest v1.6.0](https://github.com/rsyumi/RisuNest/releases/tag/app-v1.6.0)에서 운영체제와 CPU 아키텍처에 맞는 파일을 다운로드하세요.
 
 | 플랫폼 | aarch64 (arm64) | x86_64 (x64) |
 | --- | --- | --- |
-| Windows | [EXE](https://github.com/rsyumi/RisuNest/releases/download/app-v1.5.0/RisuNest-1.5.0-windows-aarch64-setup.exe) | [EXE](https://github.com/rsyumi/RisuNest/releases/download/app-v1.5.0/RisuNest-1.5.0-windows-x86_64-setup.exe) |
-| macOS | [DMG](https://github.com/rsyumi/RisuNest/releases/download/app-v1.5.0/RisuNest-1.5.0-darwin-aarch64.dmg) | [DMG](https://github.com/rsyumi/RisuNest/releases/download/app-v1.5.0/RisuNest-1.5.0-darwin-x86_64.dmg) |
-| Linux | [DEB](https://github.com/rsyumi/RisuNest/releases/download/app-v1.5.0/RisuNest-1.5.0-linux-aarch64.deb) / [AppImage](https://github.com/rsyumi/RisuNest/releases/download/app-v1.5.0/RisuNest-1.5.0-linux-aarch64.AppImage) | [DEB](https://github.com/rsyumi/RisuNest/releases/download/app-v1.5.0/RisuNest-1.5.0-linux-x86_64.deb) / [AppImage](https://github.com/rsyumi/RisuNest/releases/download/app-v1.5.0/RisuNest-1.5.0-linux-x86_64.AppImage) |
-| Android | [APK](https://github.com/rsyumi/RisuNest/releases/download/app-v1.5.0/RisuNest-1.5.0-android-aarch64.apk) | - |
-| iOS | [IPA](https://github.com/rsyumi/RisuNest/releases/download/app-v1.5.0/RisuNest-1.5.0-ios-aarch64-unsigned.ipa) | - |
+| Windows | [EXE](https://github.com/rsyumi/RisuNest/releases/download/app-v1.6.0/RisuNest-1.6.0-windows-aarch64-setup.exe) | [EXE](https://github.com/rsyumi/RisuNest/releases/download/app-v1.6.0/RisuNest-1.6.0-windows-x86_64-setup.exe) |
+| macOS | [DMG](https://github.com/rsyumi/RisuNest/releases/download/app-v1.6.0/RisuNest-1.6.0-darwin-aarch64.dmg) | [DMG](https://github.com/rsyumi/RisuNest/releases/download/app-v1.6.0/RisuNest-1.6.0-darwin-x86_64.dmg) |
+| Linux | [DEB](https://github.com/rsyumi/RisuNest/releases/download/app-v1.6.0/RisuNest-1.6.0-linux-aarch64.deb) / [AppImage](https://github.com/rsyumi/RisuNest/releases/download/app-v1.6.0/RisuNest-1.6.0-linux-aarch64.AppImage) | [DEB](https://github.com/rsyumi/RisuNest/releases/download/app-v1.6.0/RisuNest-1.6.0-linux-x86_64.deb) / [AppImage](https://github.com/rsyumi/RisuNest/releases/download/app-v1.6.0/RisuNest-1.6.0-linux-x86_64.AppImage) |
+| Android | [APK](https://github.com/rsyumi/RisuNest/releases/download/app-v1.6.0/RisuNest-1.6.0-android-aarch64.apk) | - |
+| iOS | [IPA](https://github.com/rsyumi/RisuNest/releases/download/app-v1.6.0/RisuNest-1.6.0-ios-aarch64-unsigned.ipa) | - |
 <!-- release-downloads:app:end -->
 
 - iOS는 서명되지 않은 IPA로 배포하므로 AltStore, Sideloadly 같은 도구로 직접 설치해야 합니다.
+- iOS 앱에는 실시간 현황(Live Activity) 확장이 포함되어 있어 무료 Apple ID에서는 App ID를 하나 더 사용합니다. 설치 도구에서 App ID나 앱 개수가 부족할 경우 Remove App Extensions(또는 도구의 같은 옵션)를 선택하세요. 실시간 현황 없이 앱을 그대로 사용할 수 있습니다.
 - 직접 빌드하려면 [소스에서 빌드](#소스에서-빌드)를 참고하세요.
 
 AltStore Classic, SideStore, Feather에 [iOS 소스](https://raw.githubusercontent.com/rsyumi/RisuNest/main/alt-source.json)를 추가하면 새 릴리스를 확인할 수 있습니다.

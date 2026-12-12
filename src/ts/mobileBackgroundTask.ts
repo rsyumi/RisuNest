@@ -1,6 +1,7 @@
 import './androidNativeControl'
 import { isTauriAndroid, isTauriIOS } from './platform'
-import { beginIOSBackgroundTask, BackgroundExecutionExpiredError, isBackgroundExpiryReason, isIOSTaskBegun } from './iosNative'
+import { beginIOSBackgroundTask, BackgroundExecutionExpiredError, isBackgroundExpiryReason, isIOSTaskBegun, keepsAppRunning } from './iosNative'
+import { holdPageAudio, pageAudioHeld } from './iosPageAudio'
 import { measuredTaskPercent } from './taskPercent'
 
 export { measuredTaskPercent }
@@ -45,8 +46,43 @@ export function retainMobileBackgroundActivity(): () => void {
     return () => { if (active.delete(owner)) publish() }
 }
 
-interface IOSDeferredHold { controller: AbortController; settled: Promise<void> }
+interface IOSDeferredHold { kind: MobileTaskKind; controller: AbortController; settled: Promise<void> }
 const iosDeferredHolds = new Set<IOSDeferredHold>()
+let iosDeferredKeeper: Promise<MobileBackgroundTask> | undefined
+
+function endIOSDeferredHolds(): void {
+    for (const hold of iosDeferredHolds) hold.controller.abort(new BackgroundExecutionExpiredError())
+}
+
+/**
+ * Keeps the app running for deferred holds while it is away from the screen, where the device keeps it running for tasks.
+ * WebKit starts no audio for a page away from the screen, so this holds on only to a page another kept task keeps running.
+ */
+function keepIOSDeferredHolds(): void {
+    if (iosDeferredKeeper || iosDeferredHolds.size === 0 || document.visibilityState !== 'hidden' || !pageAudioHeld()) return
+    if (!keepsAppRunning()) return
+    const [first] = iosDeferredHolds
+    // Holds the running page audio until the keep-alive takes its own, in case the other task ends meanwhile.
+    const bridge = holdPageAudio()
+    const keeper: Promise<MobileBackgroundTask> = beginIOSBackgroundTask(first.kind, undefined, () => {}).then(task => {
+        const signal = task.signal
+        // Its expiry ends the holds, as the expiry of the assertion iOS takes on leaving the screen does.
+        signal?.addEventListener('abort', () => {
+            if (iosDeferredKeeper === keeper && document.visibilityState === 'hidden' && isBackgroundExpiryReason(signal.reason)) {
+                endIOSDeferredHolds()
+            }
+        }, { once: true })
+        return task
+    })
+    iosDeferredKeeper = keeper
+    void keeper.catch(() => { if (iosDeferredKeeper === keeper) iosDeferredKeeper = undefined }).finally(bridge)
+}
+
+function releaseIOSDeferredKeeper(): void {
+    const keeper = iosDeferredKeeper
+    iosDeferredKeeper = undefined
+    void keeper?.then(task => task.dispose(true)).catch(() => {})
+}
 
 /** Resolves once no deferred hold remains, including holds that begin while waiting. */
 export async function mobileDeferredHoldsSettled(): Promise<void> {
@@ -68,7 +104,11 @@ function hearIOSEntryExpiry(): void {
         if (detail?.event === 'background') entry = detail.id ?? ''
         if (detail?.event !== 'expired' || !detail.id || entry !== undefined && detail.id !== entry
             || isIOSTaskBegun(detail.id) || document.visibilityState !== 'hidden') return
-        for (const hold of iosDeferredHolds) hold.controller.abort(new BackgroundExecutionExpiredError())
+        endIOSDeferredHolds()
+    })
+    document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'hidden') keepIOSDeferredHolds()
+        else releaseIOSDeferredKeeper()
     })
 }
 
@@ -118,8 +158,10 @@ function beginTask(
         const abort = () => controller.abort(signal?.reason)
         signal?.addEventListener('abort', abort, { once: true })
         let finish!: () => void
-        const hold: IOSDeferredHold = { controller, settled: new Promise<void>(resolve => { finish = resolve }) }
+        const hold: IOSDeferredHold = { kind, controller, settled: new Promise<void>(resolve => { finish = resolve }) }
         iosDeferredHolds.add(hold)
+        // Work that begins while a kept task runs in the background holds on as well.
+        keepIOSDeferredHolds()
         return settle({
             signal: controller.signal,
             protection: { state: 'deferred' },
@@ -127,6 +169,7 @@ function beginTask(
             async dispose() {
                 signal?.removeEventListener('abort', abort)
                 iosDeferredHolds.delete(hold)
+                if (iosDeferredHolds.size === 0) releaseIOSDeferredKeeper()
                 finish()
             },
         })

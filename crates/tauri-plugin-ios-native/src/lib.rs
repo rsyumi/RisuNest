@@ -244,6 +244,15 @@ impl<R: Runtime> IosNative<R> {
             .run_mobile_plugin_async::<()>("cancelAuthentication", ())
             .await;
     }
+
+    /// Ends the background tasks of a renderer that exited, since none of its work can finish.
+    pub async fn reset_background_tasks(&self) {
+        let _ = self
+            .0
+            .handle
+            .run_mobile_plugin_async::<()>("resetGeneration", ())
+            .await;
+    }
 }
 
 /// The store root is resolved by the host, which is the only side holding a

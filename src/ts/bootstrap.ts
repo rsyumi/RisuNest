@@ -110,7 +110,7 @@ import {
     describeScreenshotPublicationError,
     listenRecoveredAndroidScreenshotPublications,
 } from "./nativeScreenshotArchiveWriter";
-import { initializeIOSNative, installIOSPersistenceLifecycle } from "./iosNative";
+import { initializeIOSNative, installIOSKeepRunning, installIOSLiveActivity, installIOSPersistenceLifecycle } from "./iosNative";
 import { checkpointNativePersistentStore, restartNativeApp, schedulePeriodicNativeSnapshot } from "./storage/nativePersistentMaintenance";
 import { yieldToUi } from './ui/yieldToUi'
 import { markBootStage, markBootSuspect } from './storage/bootAttempt'
@@ -255,6 +255,8 @@ export async function loadData() {
         applyHubSelection(markers)
         const deviceSettings = loadDeviceSettings(markers)
         installAndroidKeepRunning()
+        installIOSKeepRunning()
+        installIOSLiveActivity()
         const pluginsExcludedAtStart = excluded('plugins')
         setPluginStartupSyncExcluded(excluded('sync'))
         // A restore or a received change later in this run must not start the plugins either.

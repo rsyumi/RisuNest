@@ -293,15 +293,16 @@ describe('prepareDatabaseForPersistence', () => {
         expect(input).toEqual(original)
     })
 
-    it('repairs character order in place and preserves retained folder identity', () => {
+    it('repairs character order in place, leaves out the playground character and preserves retained folder identity', () => {
         const database = structuredClone(fixtureDatabase)
+        database.characters.push({ ...structuredClone(database.characters[0]), chaId: '§playground' })
         const folder = {
             name: 'Favorites',
             id: 'folder-favorites',
             color: '#ffffff',
-            data: ['char-a', 'missing-character'],
+            data: ['char-a', 'missing-character', '§playground'],
         }
-        database.characterOrder = [folder, 'missing-character']
+        database.characterOrder = [folder, 'missing-character', '§playground']
         const order = database.characterOrder
 
         checkCharOrder(database)
@@ -309,6 +310,7 @@ describe('prepareDatabaseForPersistence', () => {
         expect(database.characterOrder).toBe(order)
         expect(database.characterOrder[0]).toBe(folder)
         expect(folder.data).toEqual(['char-a'])
+        expect(database.characterOrder).not.toContain('§playground')
     })
 
     it('retains a folder emptied by invalid-ID repair until the next call', () => {

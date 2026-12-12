@@ -118,10 +118,11 @@ describe('MobileCharacters', () => {
         )
     })
 
-    it('excludes trash and sorts interaction ties by name', async () => {
+    it('excludes trash and the playground character and sorts interaction ties by name', async () => {
         DBState.db.characters = [
             summary('char-z', 'Zulu', 5),
             summary('char-b', 'Beta', 10),
+            summary('§playground', 'assistant', 30),
             summary('char-a', 'Alpha', 10),
             summary('char-trash', 'Trash', 20, 1),
         ]

@@ -1,11 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-const mocks = vi.hoisted(() => ({ os: 'android' as 'android' | 'ios', toast: vi.fn() }))
+const mocks = vi.hoisted(() => ({ os: 'android' as 'android' | 'ios', toast: vi.fn(), invoke: vi.fn() }))
+vi.mock('@tauri-apps/api/core', async importOriginal => ({ ...await importOriginal<typeof import('@tauri-apps/api/core')>(), invoke: mocks.invoke }))
 vi.mock('./platform', async () => (await import('./platform.testSupport')).platformModule(() => ({ runtime: 'tauri', os: mocks.os })))
 vi.mock('./androidNativeControl', () => ({}))
 vi.mock('./alert', () => ({ alertToast: mocks.toast }))
 import { language } from '../lang'
 import { BackgroundExecutionExpiredError, beginIOSGeneration } from './iosNative'
 import { beginDeferredMobileBackgroundTask, beginMobileBackgroundTask, hasMobileBackgroundTasks, measuredTaskPercent, mobileDeferredHoldsSettled, runWithMobileBackgroundTask } from './mobileBackgroundTask'
+import { FakeAudioContext } from './iosPageAudio.testSupport'
+import { updateDeviceSettings } from './storage/deviceSettings'
 import { runSharedNativeFileOperation, cancelActiveNativeFileOperation } from './storage/nativeFileJobManager'
 import { syntheticNativeFileJobStatus, type NativeFileJobStatus } from './storage/nativeFileJobs'
 import { createExternalStorageController } from './storage/sync/external/controller'
@@ -262,7 +265,7 @@ describe('iOS deferred holds', () => {
         expect(settled).not.toHaveBeenCalled()
         const own = await beginIOSGeneration(undefined, {
             enabled: () => true, begin: async () => ({ id: 'own-task' }), end: async () => {}, events: window,
-            state: async () => ({ activeTasks: ['own-task'], expiredTasks: [], foreground: false, notifications: false, notificationStatus: 0, backgroundMode: 'limited', continuedRegistered: false, continuedErrorCode: null, backgroundRefreshStatus: 2 }),
+            state: async () => ({ activeTasks: ['own-task'], expiredTasks: [], foreground: false, notifications: false, notificationStatus: 0, backgroundMode: 'limited', continuedRegistered: false, continuedErrorCode: null, backgroundRefreshStatus: 2, backgroundAudio: false, liveActivitiesAvailable: false, liveActivitiesEnabled: false }),
         })
         try {
             // A task the page began ends only its own work, and an expiry heard back on screen arrived late.
@@ -286,6 +289,99 @@ describe('iOS deferred holds', () => {
         } finally { show('visible'); await own.dispose() }
         await vi.waitFor(() => expect(settled).toHaveBeenCalledOnce())
         expect(bridge.begin).not.toHaveBeenCalled()
+    })
+
+    it('keeps routine work running away from the screen while another kept task keeps the page running', async () => {
+        mocks.os = 'ios'
+        vi.stubGlobal('AudioContext', FakeAudioContext)
+        let begun = 0
+        let admission: Promise<void> | undefined
+        mocks.invoke.mockReset().mockImplementation(async (command: string, args?: { keepAlive?: boolean }) => {
+            if (command === 'plugin:ios-native|begin') {
+                const id = `task-${++begun}`
+                await admission
+                return { id, keepAlive: args?.keepAlive === true }
+            }
+            if (command === 'plugin:ios-native|state') return { activeTasks: [], expiredTasks: [] }
+            return undefined
+        })
+        const native = (command: string) => mocks.invoke.mock.calls.filter(([name]) => name === `plugin:ios-native|${command}`)
+        const pagePlaying = () => FakeAudioContext.created.at(-1)?.state === 'running'
+        const show = (value: 'hidden' | 'visible') => {
+            Object.defineProperty(document, 'visibilityState', { configurable: true, value })
+            document.dispatchEvent(new Event('visibilitychange'))
+        }
+        try {
+            // Alone, routine work runs on the departure's assertion: the page cannot start its audio once away.
+            const alone = await beginDeferredMobileBackgroundTask('sync')
+            show('hidden')
+            await Promise.resolve(); await Promise.resolve()
+            expect(native('begin')).toHaveLength(0)
+            show('visible')
+            await alone.dispose()
+
+            // A response keeps the page playing; routine work that is running when the app leaves goes on after it ends.
+            const response = await beginIOSGeneration()
+            await vi.waitFor(() => expect(pagePlaying()).toBe(true))
+            const first = await beginDeferredMobileBackgroundTask('sync')
+            const admitted = deferred<void>()
+            admission = admitted.promise
+            show('hidden')
+            await vi.waitFor(() => expect(native('begin').at(-1)).toEqual(['plugin:ios-native|begin', { kind: 'sync', continued: false, keepAlive: true }]))
+            // The response can end before the app admits the keep-alive; the page goes on playing meanwhile.
+            await response.dispose(true)
+            expect(pagePlaying()).toBe(true)
+            admission = undefined
+            admitted.resolve()
+            // Work that begins while the app is kept running shares the same keep-alive.
+            const second = await beginDeferredMobileBackgroundTask('generation')
+            expect(native('begin')).toHaveLength(2)
+            await first.dispose()
+            expect(pagePlaying()).toBe(true)
+            await second.dispose()
+            await vi.waitFor(() => expect(native('end').at(-1)).toEqual(['plugin:ios-native|end', { id: 'task-2', success: true }]))
+            // Work that the end of the last kept task starts is kept too.
+            expect(pagePlaying()).toBe(true)
+            const late = await beginDeferredMobileBackgroundTask('sync')
+            await vi.waitFor(() => expect(native('begin')).toHaveLength(3))
+            await late.dispose()
+            await vi.waitFor(() => expect(native('end').at(-1)).toEqual(['plugin:ios-native|end', { id: 'task-3', success: true }]))
+
+            // Routine work that begins away from the screen while a kept task runs is kept too, until the app returns.
+            show('visible')
+            const kept = await beginIOSGeneration()
+            show('hidden')
+            await Promise.resolve(); await Promise.resolve()
+            expect(native('begin')).toHaveLength(4)
+            const third = await beginDeferredMobileBackgroundTask('sync')
+            await vi.waitFor(() => expect(native('begin')).toHaveLength(5))
+            show('visible')
+            await vi.waitFor(() => expect(native('end').at(-1)).toEqual(['plugin:ios-native|end', { id: 'task-5', success: true }]))
+            // Its expiry while away ends the holds, as the departure's own expiry does.
+            show('hidden')
+            await vi.waitFor(() => expect(native('begin')).toHaveLength(6))
+            window.dispatchEvent(new CustomEvent('risunest-ios-lifecycle', { detail: { event: 'expired', id: 'task-6' } }))
+            await vi.waitFor(() => expect(third.signal?.reason).toBeInstanceOf(BackgroundExecutionExpiredError))
+            await third.dispose()
+
+            // With the setting off the app runs only on the departure's assertion.
+            show('visible')
+            updateDeviceSettings({ iosKeepAliveDuringTasks: false })
+            const fourth = await beginDeferredMobileBackgroundTask('sync')
+            show('hidden')
+            await Promise.resolve(); await Promise.resolve()
+            expect(native('begin')).toHaveLength(6)
+            await fourth.dispose()
+            // On screen the page audio stops with its last task.
+            show('visible')
+            await kept.dispose()
+            expect(pagePlaying()).toBe(false)
+        } finally {
+            show('visible')
+            updateDeviceSettings({ iosKeepAliveDuringTasks: true })
+            vi.unstubAllGlobals()
+            FakeAudioContext.created = []
+        }
     })
 })
 

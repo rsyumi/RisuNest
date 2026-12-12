@@ -976,6 +976,84 @@ fn huge_gif_canvas_is_preserved_without_decoding_pixels() {
     assert_eq!(result.metadata.preservation_reason.as_deref(), Some("animation-cost"));
 }
 
+/// A still lossless 8 x 4 WebP in the extended format that ends in a `kind` chunk
+/// holding four bytes and declaring `declared`.
+pub(crate) fn extended_webp_ending_in(kind: &[u8; 4], declared: u32) -> Vec<u8> {
+    let simple = encoded_fixture(ImageFormat::WebP, 8, 4);
+    assert_eq!(&simple[12..16], b"VP8L");
+    let flag = if kind == b"ICCP" { 0x20 } else { 0x08 };
+    let mut body = b"WEBPVP8X".to_vec();
+    body.extend_from_slice(&10u32.to_le_bytes());
+    body.extend_from_slice(&[flag | 0x10, 0, 0, 0, 7, 0, 0, 3, 0, 0]);
+    body.extend_from_slice(&simple[12..]);
+    body.extend_from_slice(kind);
+    body.extend_from_slice(&declared.to_le_bytes());
+    body.extend_from_slice(&[0; 4]);
+    let mut output = b"RIFF".to_vec();
+    output.extend_from_slice(&(body.len() as u32).to_le_bytes());
+    output.extend(body);
+    output
+}
+
+fn assert_webp_stored_untouched(source: &[u8], case: &str) {
+    let stored = encode_inlay_image("declared", source, "declared.webp", None).unwrap();
+    let metadata = &stored.metadata;
+    assert_eq!(stored.data.as_ref(), source, "{case}");
+    assert_eq!(
+        (metadata.mime.as_str(), metadata.width, metadata.height, metadata.preservation_reason.as_deref()),
+        ("image/webp", None, None, None),
+        "{case}"
+    );
+}
+
+#[test]
+fn a_webp_declaring_more_than_it_holds_is_stored_as_it_arrived() {
+    for kind in [b"ICCP", b"EXIF"] {
+        let mut source = extended_webp_ending_in(kind, 4096);
+        assert_webp_stored_untouched(&source, &String::from_utf8_lossy(kind));
+
+        // The decoder can still read the last chunk's header just beyond the RIFF boundary.
+        let riff_size = (source.len() - 8 - 12) as u32;
+        source[4..8].copy_from_slice(&riff_size.to_le_bytes());
+        assert_webp_stored_untouched(&source, "metadata after RIFF");
+    }
+}
+
+fn webp_with_first_frame_prefix(prefix: &[u8]) -> Vec<u8> {
+    let mut source = animated_webp_fixture(&[30, 40], 8, 4);
+    let frame = source.windows(4).position(|bytes| bytes == b"ANMF").unwrap();
+    let first = frame + 8 + 16;
+    source.splice(first..first, prefix.iter().copied());
+    // Keep both enclosing lengths correct so only the nested declaration is suspect.
+    for offset in [4, frame + 4] {
+        let size = u32::from_le_bytes(source[offset..offset + 4].try_into().unwrap());
+        source[offset..offset + 4].copy_from_slice(&(size + prefix.len() as u32).to_le_bytes());
+    }
+    source
+}
+
+#[test]
+fn a_webp_frame_declaring_a_truncated_profile_preserves_the_animation() {
+    let source = webp_with_first_frame_prefix(b"ICCP\x00\x10\x00\x00");
+    assert_webp_stored_untouched(&source, "first frame profile");
+}
+
+#[test]
+fn a_webp_frame_payload_read_as_a_second_profile_header_preserves_the_animation() {
+    let source = webp_with_first_frame_prefix(b"ALPH\x08\x00\x00\x00ICCP\x00\x10\x00\x00");
+    assert_webp_stored_untouched(&source, "profile header in first frame payload");
+}
+
+#[test]
+fn text_after_a_complete_webp_does_not_prevent_conversion() {
+    let mut source = encoded_fixture(ImageFormat::WebP, 8, 4);
+    source.extend_from_slice(br#"{"note":"trailing text"}"#);
+    let options = InlayEncodeOptions { format: InlayEncodeFormat::Png, ..Default::default() };
+    let stored = encode_inlay_image("trailer", &source, "trailer.webp", Some(options)).unwrap();
+    assert_eq!((stored.metadata.width, stored.metadata.height), (Some(8), Some(4)));
+    assert_eq!(image::guess_format(&stored.data).unwrap(), ImageFormat::Png);
+}
+
 #[test]
 fn tagged_still_images_preserve_the_source_profile_and_exact_bytes() {
     use image::ImageEncoder;

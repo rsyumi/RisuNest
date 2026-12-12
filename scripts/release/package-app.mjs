@@ -60,7 +60,36 @@ export function validateIosArchiveEntries(entries) {
   if (normalized.some((entry) => entry !== "Payload/" && entry !== "Payload/RisuNest.app/" && !entry.startsWith("Payload/RisuNest.app/")))
     throw new Error("IPA must contain only the Payload/RisuNest.app bundle.");
   if (!seen.has("Payload/RisuNest.app/Info.plist")) throw new Error("IPA is missing Payload/RisuNest.app/Info.plist.");
+  if (!seen.has(`Payload/RisuNest.app/${IOS_LIVE_ACTIVITY_EXTENSION}/Info.plist`))
+    throw new Error(`IPA is missing the Live Activity extension ${IOS_LIVE_ACTIVITY_EXTENSION}.`);
   return normalized.sort();
+}
+
+export const IOS_LIVE_ACTIVITY_EXTENSION = "PlugIns/RisuNestLiveActivity.appex";
+
+/** The widget extension must carry the app's version and identifier prefix, or iOS refuses to install the app. */
+export function assertIosExtensionMetadata(extension, app, tauriConfig) {
+  const expected = {
+    identifier: `${tauriConfig.identifier}.liveactivity`,
+    platforms: ["iPhoneOS"],
+    version: app.CFBundleShortVersionString,
+    build: app.CFBundleVersion,
+    point: "com.apple.widgetkit-extension",
+    liveActivities: true,
+  };
+  const actual = {
+    identifier: extension.CFBundleIdentifier,
+    platforms: extension.CFBundleSupportedPlatforms,
+    version: extension.CFBundleShortVersionString,
+    build: extension.CFBundleVersion,
+    point: extension.NSExtension?.NSExtensionPointIdentifier,
+    liveActivities: app.NSSupportsLiveActivities,
+  };
+  if (!isDeepStrictEqual(actual, expected))
+    throw new Error(`IPA Live Activity extension metadata does not match the app: ${JSON.stringify(actual)}`);
+  if (typeof extension.CFBundleExecutable !== "string" || !extension.CFBundleExecutable)
+    throw new Error("IPA Live Activity extension does not name an executable.");
+  return { ...actual, executable: extension.CFBundleExecutable };
 }
 
 function expectedIosDocuments(tauriConfig) {
@@ -307,19 +336,27 @@ function iosAssets({ arch, packagePath, releaseInput, output, tauriConfig, iosCo
     const metadata = assertIosBundleMetadata(info, releaseInput, tauriConfig, iosConfig);
     const binary = join(app, metadata.executable);
     if (!entries.includes(`Payload/RisuNest.app/${metadata.executable}`)) throw new Error("IPA is missing its declared executable.");
-    const platform = run("xcrun", ["vtool", "-show-build", binary], true);
-    if (!/platform IOS\b/.test(platform) || /IOSSIMULATOR/.test(platform))
-      throw new Error("IPA binary is not an iPhoneOS device build.");
-    if (existsSync(join(app, "_CodeSignature")) || existsSync(join(app, "embedded.mobileprovision")))
-      throw new Error("Unsigned IPA contains signing material.");
-    const signing = spawnSync("codesign", ["-d", binary], { stdio: "ignore", windowsHide: true });
-    if (signing.status === 0) throw new Error("IPA executable is code signed.");
+    const extensionDirectory = join(app, ...IOS_LIVE_ACTIVITY_EXTENSION.split("/"));
+    const extensionInfo = JSON.parse(run("plutil", ["-convert", "json", "-o", "-", join(extensionDirectory, "Info.plist")], true));
+    const extension = assertIosExtensionMetadata(extensionInfo, info, tauriConfig);
+    if (!entries.includes(`Payload/RisuNest.app/${IOS_LIVE_ACTIVITY_EXTENSION}/${extension.executable}`))
+      throw new Error("IPA Live Activity extension is missing its declared executable.");
+    for (const [directory, executable] of [[app, binary], [extensionDirectory, join(extensionDirectory, extension.executable)]]) {
+      const platform = run("xcrun", ["vtool", "-show-build", executable], true);
+      if (!/platform IOS\b/.test(platform) || /IOSSIMULATOR/.test(platform))
+        throw new Error("IPA binary is not an iPhoneOS device build.");
+      if (existsSync(join(directory, "_CodeSignature")) || existsSync(join(directory, "embedded.mobileprovision")))
+        throw new Error("Unsigned IPA contains signing material.");
+      const signing = spawnSync("codesign", ["-d", executable], { stdio: "ignore", windowsHide: true });
+      if (signing.status === 0) throw new Error("IPA executable is code signed.");
+    }
     const proofBinary = join(output, "ios-app-proof");
     copyFileSync(binary, proofBinary);
     writeJson(join(output, "ios-package-inventory.json"), {
       schema: "risunest-ios-package-inventory/v1",
       entries,
       metadata,
+      extension,
     });
     return [{
       download: { product: "app", variant: "mobile", os: "ios", arch, format: "ipa" },

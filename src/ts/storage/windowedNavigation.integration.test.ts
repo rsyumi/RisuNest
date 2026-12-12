@@ -2033,6 +2033,105 @@ describe('selected chat list edits', () => {
 
 })
 
+async function withProductionApp(
+    library: Database,
+    run: (app: ProductionApp, reader: IndexedDbPersistentDataStore, indexedDB: IDBFactory) => Promise<void>,
+) {
+    const indexedDB = new IDBFactory()
+    const previousGlobals = { indexedDB: globalThis.indexedDB, IDBKeyRange: globalThis.IDBKeyRange }
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+        const app = await bootProductionApp(indexedDB, library)
+        await run(app, new IndexedDbPersistentDataStore('risuai-persistent-data', indexedDB, IDBKeyRange), indexedDB)
+        expect(consoleError.mock.calls.map((args) => args.map((value) =>
+            value instanceof Error ? `${value.name}: ${value.message}` : String(value).slice(0, 200)))).toEqual([])
+    } finally {
+        consoleError.mockRestore()
+        Object.assign(globalThis, previousGlobals)
+    }
+}
+
+describe('playground chat activation', () => {
+    const playgroundId = '§playground'
+
+    function playgroundLibrary(stored?: Partial<character>): Database {
+        const library = syntheticLibrary('character')
+        if (stored) {
+            library.characters.push(Object.assign(
+                syntheticCharacter(playgroundId, [{ role: 'char', data: 'Synthetic playground reply' }]),
+                { name: 'Renamed playground', utilityBot: false, firstMessage: 'Synthetic greeting' },
+                stored,
+            ))
+        }
+        return library
+    }
+
+    // Opening the playground chat and leaving it through Home, as the Playground menu and the sidebar do.
+    async function openAndLeavePlayground(app: ProductionApp, reader: IndexedDbPersistentDataStore) {
+        const navigation = await import('../../lib/workingSetNavigation')
+        expect(await navigation.activatePlaygroundCharacter()).toBe(true)
+        expect(app.runtime.getSelectedConversationMode()).toBe('windowed')
+        const selected = app.stores.DBState.db.characters[get(app.stores.selectedCharID)]
+        expect(selected).toMatchObject({ chaId: playgroundId, name: 'assistant', utilityBot: true, firstMessage: '{{none}}' })
+        expect(selected.trashTime).toBeUndefined()
+        expect(await navigation.clearCharacterSelection()).toBe(true)
+        expect(get(app.stores.selectedCharID)).toBe(-1)
+        expect(get(app.localSaveFailure)).toBeNull()
+        await reader.open()
+        const stored = (await reader.readCharacter(playgroundId))?.value
+        expect(stored).toMatchObject({ name: 'assistant', utilityBot: true, firstMessage: '{{none}}' })
+        expect(stored?.trashTime).toBeUndefined()
+        expect((await reader.readRoot()).value.characterOrder).not.toContain(playgroundId)
+    }
+
+    it('saves the playground fields on a character with a conversation and leaves it', async () => {
+        await withProductionApp(playgroundLibrary({}), async (app, reader) => {
+            await openAndLeavePlayground(app, reader)
+        })
+    })
+
+    it('creates the playground character, saves it and leaves it', async () => {
+        await withProductionApp(playgroundLibrary(), async (app, reader) => {
+            await openAndLeavePlayground(app, reader)
+        })
+    })
+
+    it('takes a trashed playground character out of the trash when the chat opens', async () => {
+        await withProductionApp(playgroundLibrary({ trashTime: Date.now() - 60_000 }), async (app, reader) => {
+            await openAndLeavePlayground(app, reader)
+            const resident = app.stores.DBState.db.characters.find((value) => value.chaId === playgroundId)
+            expect(resident?.trashTime).toBeUndefined()
+        })
+    })
+
+    it('leaves the playground character out of a saved character order that lists it', async () => {
+        await withProductionApp(playgroundLibrary({}), async (app, reader, indexedDB) => {
+            await app.runtime.flushPendingData('exit')
+            await reader.open()
+            const root = await reader.readRoot()
+            await reader.commit({
+                expectedRevision: root.revision,
+                root: {
+                    ...root.value,
+                    characterOrder: [
+                        { id: 'synthetic-folder', name: 'Folder', color: '#ffffff', data: [playgroundId, 'second-character'] },
+                        'edited-owner',
+                        playgroundId,
+                    ],
+                },
+            })
+            const rebooted = await bootProductionApp(indexedDB)
+            const listed = [{ id: 'synthetic-folder', name: 'Folder', color: '#ffffff', data: ['second-character'] }, 'edited-owner']
+            expect(rebooted.stores.DBState.db.characterOrder).toEqual(listed)
+            const navigation = await import('../../lib/workingSetNavigation')
+            expect(await navigation.activatePlaygroundCharacter()).toBe(true)
+            expect(await navigation.clearCharacterSelection()).toBe(true)
+            expect(get(rebooted.localSaveFailure)).toBeNull()
+            expect(rebooted.stores.DBState.db.characterOrder).toEqual(listed)
+        })
+    })
+})
+
 describe('HypaV3 always-on memory on character switch', () => {
     function hypaLibrary(alwaysToggleOn: boolean): Database {
         const library = syntheticLibrary('character')
@@ -2042,24 +2141,6 @@ describe('HypaV3 always-on memory on character switch', () => {
             hypaV3PresetId: 0,
             hypaV3Presets: [{ name: 'Synthetic preset', settings: { alwaysToggleOn } }],
         })
-    }
-
-    async function withProductionApp(
-        library: Database,
-        run: (app: ProductionApp, reader: IndexedDbPersistentDataStore) => Promise<void>,
-    ) {
-        const indexedDB = new IDBFactory()
-        const previousGlobals = { indexedDB: globalThis.indexedDB, IDBKeyRange: globalThis.IDBKeyRange }
-        const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {})
-        try {
-            const app = await bootProductionApp(indexedDB, library)
-            await run(app, new IndexedDbPersistentDataStore('risuai-persistent-data', indexedDB, IDBKeyRange))
-            expect(consoleError.mock.calls.map((args) => args.map((value) =>
-                value instanceof Error ? `${value.name}: ${value.message}` : String(value).slice(0, 200)))).toEqual([])
-        } finally {
-            consoleError.mockRestore()
-            Object.assign(globalThis, previousGlobals)
-        }
     }
 
     function switchTo(app: ProductionApp, id: string) {

@@ -274,6 +274,71 @@ fn inlay_animation(format: ImageFormat, data: &[u8]) -> Option<InlayAnimation> {
     }
 }
 
+/// The WebP decoder reserves a metadata chunk at its declared size before reading
+/// it. Check the headers first, leaving `source` at an unspecified position.
+pub(crate) fn webp_declares_past_end<R: Read + Seek>(source: &mut R) -> std::io::Result<bool> {
+    let length = source.seek(SeekFrom::End(0))?;
+    if length < 12 {
+        return Ok(false);
+    }
+    source.rewind()?;
+    let mut riff = [0; 12];
+    source.read_exact(&mut riff)?;
+    if &riff[..4] != b"RIFF" || &riff[8..] != b"WEBP" {
+        return Ok(false);
+    }
+    let riff_end = 8 + u64::from(u32::from_le_bytes(riff[4..8].try_into().unwrap()));
+    let is_metadata = |kind: &[u8; 4]| matches!(kind, b"ICCP" | b"EXIF" | b"XMP ");
+
+    let mut position = 12u64;
+    let mut header = |offset: u64| -> std::io::Result<([u8; 4], u64)> {
+        let skip = i64::try_from(i128::from(offset) - i128::from(position))
+            .map_err(|_| std::io::ErrorKind::InvalidInput)?;
+        source.seek_relative(skip)?;
+        let mut bytes = [0; 8];
+        source.read_exact(&mut bytes)?;
+        position = offset + 8;
+        let size = u32::from_le_bytes(bytes[4..].try_into().unwrap());
+        Ok((bytes[..4].try_into().unwrap(), u64::from(size)))
+    };
+
+    let mut offset = 12;
+    let mut first_frame = true;
+    while offset + 8 <= length {
+        let (kind, size) = header(offset)?;
+        let end = offset + 8 + size;
+        if end > length {
+            // Trailing text is not a chunk. The decoder can still register metadata
+            // and animation frames starting beyond the declared RIFF boundary.
+            return Ok(offset < riff_end || is_metadata(&kind) || &kind == b"ANMF");
+        }
+        if &kind == b"ANMF" {
+            let first = offset + 8 + 16;
+            let mut inner = first;
+            while inner + 8 <= end {
+                let (_, inner_size) = header(inner)?;
+                let inner_end = inner + 8 + inner_size;
+                if inner_end > length {
+                    return Ok(true);
+                }
+                let next = inner_end + inner_size % 2;
+                // image-webp 0.2.4 reads the second header at the first payload,
+                // but uses the second chunk's actual offset for its data range.
+                if first_frame && inner == first && inner_size > 0 && next + 8 <= end {
+                    let (kind, declared) = header(inner + 8)?;
+                    if is_metadata(&kind) && next + 8 + declared > length {
+                        return Ok(true);
+                    }
+                }
+                inner = next;
+            }
+            first_frame = false;
+        }
+        offset = end + size % 2;
+    }
+    Ok(false)
+}
+
 fn inlay_media_type(format: Option<ImageFormat>, name: &str) -> (String, String) {
     let known = format.and_then(|format| match format {
         ImageFormat::Png => Some(("image/png", "png")),
@@ -599,6 +664,10 @@ fn encode_inlay_image<'a>(
     let Ok(format) = image::guess_format(data) else {
         return Ok(preserved_inlay_image(id, data, name, None));
     };
+    // Stored as an image no decoder reads, before a decoder reserves what it declares.
+    if format == ImageFormat::WebP && webp_declares_past_end(&mut Cursor::new(data)).unwrap_or(true) {
+        return Ok(preserved_inlay_image(id, data, name, None));
+    }
     if let Some(source) = inlay_animation(format, data) {
         if let Ok(reader) = ImageReader::new(Cursor::new(data)).with_guessed_format() {
             if let Ok(mut decoder) = reader.into_decoder() {
@@ -894,4 +963,4 @@ fn respond(root: &Path, request: Request<Vec<u8>>) -> Response<Vec<u8>> {
 pub(crate) mod streaming;
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
