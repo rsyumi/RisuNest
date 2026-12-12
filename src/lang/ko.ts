@@ -3261,7 +3261,7 @@ export const languageKorean = {
             iosKeepRunningHelp:
                 '앱을 나간 뒤에도 백그라운드에서 계속 실행합니다. 배터리를 더 사용할 수 있으며, iOS가 앱을 일시 중지하거나 종료할 수 있습니다.',
             liveActivity: '실시간 현황',
-            liveActivityHelp: '앱이 백그라운드에서 실행 중일 때 잠금 화면과 Dynamic Island에 상태를 표시합니다.',
+            liveActivityHelp: '앱이 백그라운드에서 실행 중일 때 잠금 화면에 상태를 표시합니다.',
             openLiveActivitySettings: '실시간 현황 설정 열기',
         },
         boot: {

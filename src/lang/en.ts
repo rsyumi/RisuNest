@@ -3441,7 +3441,7 @@ export const languageEnglish = {
             iosKeepRunningHelp:
                 'Keeps running in the background after you leave the app. It may use more battery, and iOS can still suspend or stop the app.',
             liveActivity: 'Live Activities',
-            liveActivityHelp: 'Shows the status on the Lock Screen and in the Dynamic Island while the app runs in the background.',
+            liveActivityHelp: 'Shows the status on the Lock Screen while the app runs in the background.',
             openLiveActivitySettings: 'Open Live Activities settings',
         },
         boot: {
