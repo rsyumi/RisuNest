@@ -976,6 +976,41 @@ fn huge_gif_canvas_is_preserved_without_decoding_pixels() {
     assert_eq!(result.metadata.preservation_reason.as_deref(), Some("animation-cost"));
 }
 
+/// A still lossless 8 x 4 WebP in the extended format that ends in a `kind` chunk
+/// holding four bytes and declaring `declared`.
+pub(crate) fn extended_webp_ending_in(kind: &[u8; 4], declared: u32) -> Vec<u8> {
+    let simple = encoded_fixture(ImageFormat::WebP, 8, 4);
+    assert_eq!(&simple[12..16], b"VP8L");
+    let flag = if kind == b"ICCP" { 0x20 } else { 0x08 };
+    let mut body = b"WEBPVP8X".to_vec();
+    body.extend_from_slice(&10u32.to_le_bytes());
+    body.extend_from_slice(&[flag | 0x10, 0, 0, 0, 7, 0, 0, 3, 0, 0]);
+    body.extend_from_slice(&simple[12..]);
+    body.extend_from_slice(kind);
+    body.extend_from_slice(&declared.to_le_bytes());
+    body.extend_from_slice(&[0; 4]);
+    let mut output = b"RIFF".to_vec();
+    output.extend_from_slice(&(body.len() as u32).to_le_bytes());
+    output.extend(body);
+    output
+}
+
+#[test]
+fn a_webp_declaring_more_than_it_holds_is_stored_as_it_arrived() {
+    for kind in [b"ICCP", b"EXIF"] {
+        let source = extended_webp_ending_in(kind, 4096);
+        let stored = encode_inlay_image("declared", &source, "declared.webp", None).unwrap();
+        let metadata = &stored.metadata;
+        assert_eq!(stored.data, source, "{}", String::from_utf8_lossy(kind));
+        assert_eq!(
+            (metadata.mime.as_str(), metadata.width, metadata.height, metadata.preservation_reason.as_deref()),
+            ("image/webp", None, None, None),
+            "{}",
+            String::from_utf8_lossy(kind)
+        );
+    }
+}
+
 #[test]
 fn tagged_still_images_preserve_the_source_profile_and_exact_bytes() {
     use image::ImageEncoder;
