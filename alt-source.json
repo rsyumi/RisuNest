@@ -23,6 +23,16 @@
       },
       "versions": [
         {
+          "version": "1.6.0",
+          "buildVersion": "1.6.0",
+          "date": "2026-12-12T18:50:17Z",
+          "localizedDescription": "### New Features\n\n- Added the “Always keep app running” option for background use on Android and iOS.\n- Added a Live Activity on iOS to show the app's background status.\n- Added createInlay to the plugin API.\n- Added a list view for personas and improved the persona UI.\n\n### Improvements\n\n- Improved background execution on iOS.\n- Improved temporary file cleanup.\n\n### Fixes\n\n- Fixed clock errors that caused long syncs with external storage to fail.\n- Fixed changes received from other devices through external storage sometimes not being applied.\n- Fixed errors in Playground chat and the Playground character appearing in character lists.\n- Fixed excessive memory use when processing damaged WebP images.\n- Fixed issues with the previous and next character shortcuts.",
+          "downloadURL": "https://github.com/rsyumi/RisuNest/releases/download/app-v1.6.0/RisuNest-1.6.0-ios-aarch64-unsigned.ipa",
+          "size": 79976780,
+          "sha256": "31a37b27e12370a93d6669f9562eeda39d1cb1cac1852eaff563d4aa8a7e04da",
+          "minOSVersion": "16.4"
+        },
+        {
           "version": "1.5.0",
           "buildVersion": "1.5.0",
           "date": "2026-12-01T16:30:16Z",
@@ -113,11 +123,11 @@
           "minOSVersion": "16.4"
         }
       ],
-      "version": "1.5.0",
-      "versionDate": "2026-12-01T16:30:16Z",
-      "versionDescription": "### New Features\n\n- Applied RisuAI v2026.10.295 changes.\n- Added updating characters and modules from a new version.\n- Added per-chat prompt preset binding.\n- Added folder settings and text folder icons.\n- Added importing several files at once through drag and drop, opening files, and more.\n\n### Improvements\n\n- Redesigned prompt presets and overhauled their features.\n- Bind Persona now also shows the current persona's note.\n- Improved how Lua errors are shown.\n- Improved image transfer performance in backup, restore, and sync.\n- Improved the progress display while restoring a RisuNest backup.\n\n### Fixes\n\n- Fixed background sync issues on Android.\n- Fixed character or module HTML covering the sidebar.\n- Fixed message edits not being applied when the chat changed while a trigger or Lua script was running.\n- Fixed running scripts showing errors when leaving a chat.\n- Fixed paused sync resuming when the app was restarted after a restore.\n- Fixed data handling issues in RisuAI/PocketRisu imports and exports.\n- Fixed line breaks being saved as CRLF when using the pop-up editor on Windows.",
-      "downloadURL": "https://github.com/rsyumi/RisuNest/releases/download/app-v1.5.0/RisuNest-1.5.0-ios-aarch64-unsigned.ipa",
-      "size": 79820825
+      "version": "1.6.0",
+      "versionDate": "2026-12-12T18:50:17Z",
+      "versionDescription": "### New Features\n\n- Added the “Always keep app running” option for background use on Android and iOS.\n- Added a Live Activity on iOS to show the app's background status.\n- Added createInlay to the plugin API.\n- Added a list view for personas and improved the persona UI.\n\n### Improvements\n\n- Improved background execution on iOS.\n- Improved temporary file cleanup.\n\n### Fixes\n\n- Fixed clock errors that caused long syncs with external storage to fail.\n- Fixed changes received from other devices through external storage sometimes not being applied.\n- Fixed errors in Playground chat and the Playground character appearing in character lists.\n- Fixed excessive memory use when processing damaged WebP images.\n- Fixed issues with the previous and next character shortcuts.",
+      "downloadURL": "https://github.com/rsyumi/RisuNest/releases/download/app-v1.6.0/RisuNest-1.6.0-ios-aarch64-unsigned.ipa",
+      "size": 79976780
     }
   ],
   "news": []
