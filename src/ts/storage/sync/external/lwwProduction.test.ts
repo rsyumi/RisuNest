@@ -600,6 +600,22 @@ describe('bounded production calls and lifecycle ownership', () => {
         expect(received).toBe(10)
         expect(fixture.apply).toHaveBeenCalledTimes(9)
     })
+    it('keeps a full storage upload stop visible during a transient receive failure', async () => {
+        const full = { kind: 'storageFull' }
+        fixture.invoke.mockImplementation(async command => {
+            if (command === 'external_lww_publish') throw full
+            if (command === 'external_lww_receive') throw { kind: 'transient' }
+        })
+        dispose = await installExternalLwwAdapters(state()); await settle()
+        let failures: ReadonlyMap<string, unknown> = new Map()
+        const unsubscribe = subscribeExternalLwwFailures(value => { failures = value })
+        await vi.advanceTimersByTimeAsync(20_000)
+        expect(failures.get('sync')).toEqual(full)
+        fixture.invoke.mockImplementation(async command => command === 'external_lww_receive' ? null : { segments: '1', more: false })
+        await requestExternalLwwNow('sync')
+        expect(failures.has('sync')).toBe(false)
+        unsubscribe()
+    })
     it('clears a receive failure only after successful receive', async () => {
         dispose = await installExternalLwwAdapters(state()); await settle()
         let failures: ReadonlyMap<string, unknown> = new Map()

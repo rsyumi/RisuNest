@@ -1,6 +1,7 @@
 import { language } from 'src/lang'
 import { externalConnectionTitle, externalErrorKind, externalErrorMessage, type ExternalStorageStrings } from 'src/lib/Setting/ExternalStorage/strings'
 import { externalJobIsActive, externalJobIsPaused, externalNeedsRenewal, externalNeedsUnlock, externalRemedyConnection, externalRenewalConnection } from './external/connection'
+import { blocksLwwOperation } from './external/lwwScheduler'
 import type { ExternalOperationProgress } from './external/progress'
 import type { ExternalConnectionSummary, ExternalJobSummary } from './external/types'
 import { formatLevelLabel, registrationCodes, serverSyncErrorMessage } from './serverSyncErrorMessage'
@@ -63,6 +64,7 @@ export function externalSyncStatusView(
     if (job && externalJobIsActive(job)) return { label: strings.jobActive[job.kind], tone: 'working', stopped: false }
     const format = formatLevelLabel(externalFormatCode(failure) ?? '')
     if (format) return { label: format, tone: 'attention', stopped: true }
+    if (blocksLwwOperation(failure)) return { label: strings.statusError, tone: 'attention', stopped: true }
     // Between receive turns while changes remain, so the badge does not read as caught up.
     if (catchingUp) return { label: strings.transfer.syncing, tone: 'working', stopped: false }
     if (syncStopped) return { label: strings.statusPaused, tone: 'paused', stopped: false }
@@ -98,10 +100,10 @@ export function externalSyncFailureText(strings: ExternalStorageStrings, failure
     return externalErrorMessage(strings, failure)
 }
 
-/** A sign-in or recovery key stop with the connection that clears it, so a closed notice returns when either changes. */
-function externalRemedyKey(failure: unknown, connectionId: string): string {
+/** A closed notice returns when its cause or the connection that clears it changes. */
+function externalStopCause(failure: unknown, connectionId: string): string {
     const remedy = externalRemedyConnection(failure, connectionId)
-    return remedy ? `${externalNeedsUnlock(failure) ? 'unlock' : 'renew'}:${remedy}` : ''
+    return remedy ? `${externalNeedsUnlock(failure) ? 'unlock' : 'renew'}:${remedy}` : externalErrorKind(failure) ?? ''
 }
 
 export interface SyncStatusDisplay extends SyncStatusView {
@@ -138,7 +140,7 @@ export function syncStatusDisplay(source: SyncStatusSource, strings: ExternalSto
                     .replace('{0}', externalConnectionTitle(strings, remedyConnection))
                 : source.failure !== undefined ? externalSyncFailureText(strings, source.failure) : '',
             stopKey: status.stopped ? `external:${connection.id}:${connection.status}:${connection.lastError?.code
-                ?? externalFormatCode(source.failure) ?? externalRemedyKey(source.failure, connection.id)}` : '',
+                ?? externalFormatCode(source.failure) ?? externalStopCause(source.failure, connection.id)}` : '',
             lastSuccessAt: connection.lastSyncAtMs ? Number(connection.lastSyncAtMs) : undefined,
         }
     }

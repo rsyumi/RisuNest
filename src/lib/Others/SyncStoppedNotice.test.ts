@@ -131,6 +131,24 @@ it.each([
     expect(buttons.map(button => button.getAttribute('aria-label') ?? button.textContent?.trim())).toEqual([language.close, language.risuNest.tabs.sync])
 })
 
+it('reports external storage stops until recovery and distinguishes them from automatic retries', async () => {
+    component = mount(SyncStoppedNotice, { target: document.body })
+    await show(external({ kind: 'transient' }))
+    expect(notice()).toBeNull()
+
+    await show(external({ kind: 'storageFull' }))
+    expect(notice()?.querySelector('p')?.textContent).toBe(en.statusError)
+    expect(notice()?.textContent).toContain(en.freeSpace)
+    close(); await tick()
+    await show(external({ kind: 'storageFull' }))
+    expect(notice()).toBeNull()
+
+    await show(external({ kind: 'localStorageFull' }))
+    expect(notice()?.textContent).toContain(en.localStorageFull)
+    await show(external(undefined))
+    expect(notice()).toBeNull()
+})
+
 it('shows a closed external stop again once it names another storage or asks for the recovery key', async () => {
     component = mount(SyncStoppedNotice, { target: document.body })
     await show(external({ kind: 'reauthRequired' }))
