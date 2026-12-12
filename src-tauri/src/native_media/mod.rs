@@ -274,66 +274,69 @@ fn inlay_animation(format: ImageFormat, data: &[u8]) -> Option<InlayAnimation> {
     }
 }
 
-/// Visits the chunks of a RIFF WebP read from the start of `source`, and the chunks
-/// inside each animation frame, with each chunk's kind and the offset just past the
-/// payload it declares. Anything but a RIFF WebP has no chunks.
-pub(crate) fn walk_webp_chunks<R: Read + Seek>(
-    source: &mut R,
-    mut visit: impl FnMut([u8; 4], u64),
-) -> std::io::Result<()> {
-    let mut position = source.seek(SeekFrom::Start(0))?;
-    // Fills `bytes` from `offset`, which never lies behind the last read, and reports
-    // whether the source held them. Offsets only grow, so the walk ends at the first miss.
-    let mut read_at = |offset: u64, bytes: &mut [u8]| -> std::io::Result<bool> {
-        let skip = offset.checked_sub(position).and_then(|skip| i64::try_from(skip).ok());
-        source.seek_relative(skip.ok_or(std::io::ErrorKind::InvalidInput)?)?;
-        match source.read_exact(bytes) {
-            Ok(()) => {
-                position = offset + bytes.len() as u64;
-                Ok(true)
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::UnexpectedEof => Ok(false),
-            Err(error) => Err(error),
-        }
-    };
-    let mut riff = [0; 12];
-    if !read_at(0, &mut riff)? || &riff[..4] != b"RIFF" || &riff[8..] != b"WEBP" {
-        return Ok(());
+/// The WebP decoder reserves a metadata chunk at its declared size before reading
+/// it. Check the headers first, leaving `source` at an unspecified position.
+pub(crate) fn webp_declares_past_end<R: Read + Seek>(source: &mut R) -> std::io::Result<bool> {
+    let length = source.seek(SeekFrom::End(0))?;
+    if length < 12 {
+        return Ok(false);
     }
-    // The kind, declared size and payload end of the chunk header at `offset`.
-    let mut header = |offset: u64| -> std::io::Result<Option<([u8; 4], u64, u64)>> {
+    source.rewind()?;
+    let mut riff = [0; 12];
+    source.read_exact(&mut riff)?;
+    if &riff[..4] != b"RIFF" || &riff[8..] != b"WEBP" {
+        return Ok(false);
+    }
+    let riff_end = 8 + u64::from(u32::from_le_bytes(riff[4..8].try_into().unwrap()));
+    let is_metadata = |kind: &[u8; 4]| matches!(kind, b"ICCP" | b"EXIF" | b"XMP ");
+
+    let mut position = 12u64;
+    let mut header = |offset: u64| -> std::io::Result<([u8; 4], u64)> {
+        let skip = i64::try_from(i128::from(offset) - i128::from(position))
+            .map_err(|_| std::io::ErrorKind::InvalidInput)?;
+        source.seek_relative(skip)?;
         let mut bytes = [0; 8];
-        if !read_at(offset, &mut bytes)? {
-            return Ok(None);
-        }
-        let size = u64::from(u32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]));
-        Ok(Some(([bytes[0], bytes[1], bytes[2], bytes[3]], size, offset + 8 + size)))
+        source.read_exact(&mut bytes)?;
+        position = offset + 8;
+        let size = u32::from_le_bytes(bytes[4..].try_into().unwrap());
+        Ok((bytes[..4].try_into().unwrap(), u64::from(size)))
     };
-    let mut offset = 12u64;
-    while let Some((kind, size, end)) = header(offset)? {
-        visit(kind, end);
+
+    let mut offset = 12;
+    let mut first_frame = true;
+    while offset + 8 <= length {
+        let (kind, size) = header(offset)?;
+        let end = offset + 8 + size;
+        if end > length {
+            // Trailing text is not a chunk. The decoder can still register metadata
+            // and animation frames starting beyond the declared RIFF boundary.
+            return Ok(offset < riff_end || is_metadata(&kind) || &kind == b"ANMF");
+        }
         if &kind == b"ANMF" {
-            // A frame's own chunks follow its 16-byte frame header.
-            let mut inner = offset + 24;
+            let first = offset + 8 + 16;
+            let mut inner = first;
             while inner + 8 <= end {
-                let Some((inner_kind, inner_size, inner_end)) = header(inner)? else { return Ok(()) };
-                visit(inner_kind, inner_end);
-                inner = inner_end + inner_size % 2;
+                let (_, inner_size) = header(inner)?;
+                let inner_end = inner + 8 + inner_size;
+                if inner_end > length {
+                    return Ok(true);
+                }
+                let next = inner_end + inner_size % 2;
+                // image-webp 0.2.4 reads the second header at the first payload,
+                // but uses the second chunk's actual offset for its data range.
+                if first_frame && inner == first && inner_size > 0 && next + 8 <= end {
+                    let (kind, declared) = header(inner + 8)?;
+                    if is_metadata(&kind) && next + 8 + declared > length {
+                        return Ok(true);
+                    }
+                }
+                inner = next;
             }
+            first_frame = false;
         }
         offset = end + size % 2;
     }
-    Ok(())
-}
-
-/// Whether a WebP declares a chunk that ends past its bytes, leaving `source` at an
-/// unspecified position. The WebP decoder reserves a metadata chunk at its declared
-/// size before reading it, so a few bytes could otherwise ask for gigabytes.
-pub(crate) fn webp_declares_past_end<R: Read + Seek>(source: &mut R) -> std::io::Result<bool> {
-    let length = source.seek(SeekFrom::End(0))?;
-    let mut past = false;
-    walk_webp_chunks(source, |_, end| past |= end > length)?;
-    Ok(past)
+    Ok(false)
 }
 
 fn inlay_media_type(format: Option<ImageFormat>, name: &str) -> (String, String) {
