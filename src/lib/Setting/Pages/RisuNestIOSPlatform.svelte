@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from "svelte";
+  import { onDestroy, onMount } from "svelte";
   import { language } from "src/lang";
   import { alertError } from "src/ts/alert";
   import { getDetailedOSLabel } from "src/ts/platform";
@@ -11,6 +11,12 @@
   import SettingGroup from "../RisuNest/SettingGroup.svelte";
   import SettingRow from "../RisuNest/SettingRow.svelte";
   import SettingButton from "../RisuNest/SettingButton.svelte";
+  import SettingToggle from "../RisuNest/SettingToggle.svelte";
+  import {
+    getDeviceSettings,
+    subscribeDeviceSettings,
+    updateDeviceSettings,
+  } from "src/ts/storage/deviceSettings";
   import WebViewRefreshButton from "../RisuNest/WebViewRefreshButton.svelte";
 
   let notifications = $state<boolean | null>(null);
@@ -18,15 +24,46 @@
   let undetermined = $state(false);
   let requesting = $state(false);
   let os = $state("");
+  let keepAlive = $state(getDeviceSettings().iosKeepAliveDuringTasks);
+  let keepRunning = $state(getDeviceSettings().iosKeepRunningInBackground);
+  let liveActivity = $state(getDeviceSettings().iosLiveActivity);
+  // The widget extension is in the installed app, and whether iOS lets the app show Live Activities.
+  let liveAvailable = $state(false);
+  let liveAllowed = $state(true);
+  onDestroy(
+    subscribeDeviceSettings((settings) => {
+      keepAlive = settings.iosKeepAliveDuringTasks;
+      keepRunning = settings.iosKeepRunningInBackground;
+      liveActivity = settings.iosLiveActivity;
+    }),
+  );
+  function setKeepAlive(next: boolean) {
+    if (next === keepAlive) return;
+    keepAlive = next;
+    updateDeviceSettings({ iosKeepAliveDuringTasks: next });
+  }
+  function setKeepRunning(next: boolean) {
+    if (next === keepRunning) return;
+    keepRunning = next;
+    updateDeviceSettings({ iosKeepRunningInBackground: next });
+  }
+  function setLiveActivity(next: boolean) {
+    if (next === liveActivity) return;
+    liveActivity = next;
+    updateDeviceSettings({ iosLiveActivity: next });
+  }
   async function refresh() {
     try {
       const native = await getIOSNativeState();
       notifications = native.notifications;
       undetermined = native.notificationStatus === 0;
+      liveAvailable = native.liveActivitiesAvailable === true;
+      liveAllowed = native.liveActivitiesEnabled !== false;
       os = await getDetailedOSLabel();
     } catch {
       notifications = null;
       undetermined = false;
+      liveAvailable = false;
     }
   }
   onMount(() => {
@@ -94,6 +131,55 @@
     label={language.risuNest.platform.iosBackgroundLabel}
     help={language.risuNest.platform.iosBackgroundHelp}
   />
+  <SettingRow
+    inline
+    label={language.risuNest.platform.iosKeepAlive}
+    help={language.risuNest.platform.iosKeepAliveHelp}
+  >
+    <SettingToggle
+      checked={keepAlive}
+      onchange={setKeepAlive}
+      label={language.risuNest.platform.iosKeepAlive}
+    />
+  </SettingRow>
+  <SettingRow
+    inline
+    label={language.risuNest.platform.keepRunning}
+    help={language.risuNest.platform.iosKeepRunningHelp}
+  >
+    <SettingToggle
+      checked={keepRunning}
+      onchange={setKeepRunning}
+      label={language.risuNest.platform.keepRunning}
+    />
+  </SettingRow>
+  {#if liveAvailable && (keepAlive || keepRunning)}
+    <SettingRow
+      inline
+      label={language.risuNest.platform.liveActivity}
+      help={language.risuNest.platform.liveActivityHelp}
+    >
+      <SettingToggle
+        checked={liveActivity}
+        onchange={setLiveActivity}
+        label={language.risuNest.platform.liveActivity}
+      />
+      {#snippet below()}
+        {#if liveActivity && !liveAllowed}
+          <div data-live-activity-off class="mt-2 flex flex-wrap items-center gap-2">
+            <span
+              class="inline-flex items-center gap-1.5 rounded-full border border-draculared bg-draculared/10 px-2 py-0.5 text-xs font-semibold text-textcolor"
+              ><span class="h-2 w-2 rounded-full bg-draculared" aria-hidden="true"
+              ></span>{language.risuNest.platform.notificationsOff}</span
+            >
+            <SettingButton variant="secondary" onclick={settings}
+              >{language.risuNest.platform.openLiveActivitySettings}</SettingButton
+            >
+          </div>
+        {/if}
+      {/snippet}
+    </SettingRow>
+  {/if}
   {#if os}
     <dl
       data-platform-info

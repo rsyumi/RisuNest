@@ -40,6 +40,7 @@ Download [RisuNest v1.5.0](https://github.com/rsyumi/RisuNest/releases/tag/app-v
 <!-- release-downloads:app:end -->
 
 - iOS builds are distributed as unsigned IPAs and must be sideloaded using tools such as AltStore or Sideloadly.
+- The iOS app includes a Live Activity extension, which uses one more App ID on a free Apple ID. If your tool runs out of App IDs or app slots, choose Remove App Extensions (or your tool's equivalent); the app keeps working without Live Activities.
 - To build from source yourself, see [Building from Source](#building-from-source).
 
 Add the [iOS source](https://raw.githubusercontent.com/rsyumi/RisuNest/main/alt-source.json) to AltStore Classic, SideStore, or Feather to receive release updates:

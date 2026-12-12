@@ -3,12 +3,15 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { mount, unmount } from 'svelte'
 
 const native = vi.hoisted(() => {
-    const state = { status: 0, afterRequest: 0 }
+    const state = { status: 0, afterRequest: 0, liveAvailable: false, liveEnabled: true }
     return {
         state,
         invoke: vi.fn(async (command: string) => {
             if (command === 'plugin:ios-native|state') {
-                return { notifications: state.status === 2, notificationStatus: state.status }
+                return {
+                    notifications: state.status === 2, notificationStatus: state.status,
+                    liveActivitiesAvailable: state.liveAvailable, liveActivitiesEnabled: state.liveEnabled,
+                }
             }
             if (command === 'plugin:ios-native|request_notifications') {
                 state.status = state.afterRequest
@@ -25,7 +28,9 @@ vi.mock('src/ts/alert', () => ({ alertError: vi.fn() }) satisfies Partial<typeof
 vi.mock('src/ts/platform', async () =>
     (await import('src/ts/platform.testSupport')).platformModule({ runtime: 'tauri', os: 'ios' }))
 
+import { tick } from 'svelte'
 import { language } from 'src/lang'
+import { getDeviceSettings, updateDeviceSettings } from 'src/ts/storage/deviceSettings'
 import RisuNestIOSPlatform from './RisuNestIOSPlatform.svelte'
 
 const commands = () => native.invoke.mock.calls.map(([command]) => command)
@@ -41,6 +46,8 @@ describe('RisuNest iOS platform settings', () => {
         if (mounted) await unmount(mounted)
         mounted = null
         native.invoke.mockClear()
+        native.state.liveAvailable = false
+        native.state.liveEnabled = true
         document.body.replaceChildren()
     })
 
@@ -81,5 +88,81 @@ describe('RisuNest iOS platform settings', () => {
         notificationButton(target).click()
         await vi.waitFor(() => expect(commands()).toContain('plugin:ios-native|open_settings'))
         expect(commands()).not.toContain('plugin:ios-native|request_notifications')
+    })
+
+    it('stores the keep-alive switches, task one on and always one off at first, and follows changes made elsewhere', async () => {
+        updateDeviceSettings({ iosKeepAliveDuringTasks: true, iosKeepRunningInBackground: false })
+        const target = await mountPlatform(2)
+        const toggle = (label: string) => [...target.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')]
+            .find(input => input.closest('label')?.textContent?.trim() === label)!
+        const tasks = toggle(language.risuNest.platform.iosKeepAlive)
+        const always = toggle(language.risuNest.platform.keepRunning)
+        expect(target.textContent).toContain(language.risuNest.platform.iosKeepRunningHelp)
+        expect(tasks.checked).toBe(true)
+        expect(always.checked).toBe(false)
+
+        tasks.click()
+        always.click()
+        await tick()
+        expect(getDeviceSettings()).toMatchObject({ iosKeepAliveDuringTasks: false, iosKeepRunningInBackground: true })
+
+        // A restore or another screen changing the setting shows here.
+        updateDeviceSettings({ iosKeepAliveDuringTasks: true, iosKeepRunningInBackground: false })
+        await tick()
+        expect(tasks.checked).toBe(true)
+        expect(always.checked).toBe(false)
+    })
+
+    it('offers the Live Activity switch only when the installed app can show one and the app keeps itself running', async () => {
+        updateDeviceSettings({ iosKeepAliveDuringTasks: true, iosKeepRunningInBackground: false, iosLiveActivity: true })
+        const labels = (target: HTMLElement) => [...target.querySelectorAll('label')].map(label => label.textContent?.trim())
+        // Installed without the extension: nothing to switch.
+        let target = await mountPlatform(2)
+        expect(labels(target)).not.toContain(language.risuNest.platform.liveActivity)
+        await unmount(mounted!)
+        mounted = null
+
+        native.state.liveAvailable = true
+        target = await mountPlatform(2)
+        await vi.waitFor(() => expect(labels(target)).toContain(language.risuNest.platform.liveActivity))
+        const live = [...target.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')]
+            .find(input => input.closest('label')?.textContent?.trim() === language.risuNest.platform.liveActivity)!
+        expect(live.checked).toBe(true)
+        expect(target.textContent).toContain(language.risuNest.platform.liveActivityHelp)
+        expect(target.querySelector('[data-live-activity-off]')).toBeNull()
+
+        live.click()
+        await tick()
+        expect(getDeviceSettings().iosLiveActivity).toBe(false)
+
+        // Neither keep-alive setting on: the app never shows one.
+        updateDeviceSettings({ iosKeepAliveDuringTasks: false })
+        await tick()
+        expect(labels(target)).not.toContain(language.risuNest.platform.liveActivity)
+        updateDeviceSettings({ iosKeepRunningInBackground: true, iosLiveActivity: true })
+        await tick()
+        expect(labels(target)).toContain(language.risuNest.platform.liveActivity)
+    })
+
+    it('shows when iOS has Live Activities off for the app and opens Settings', async () => {
+        updateDeviceSettings({ iosKeepAliveDuringTasks: true, iosLiveActivity: true })
+        native.state.liveAvailable = true
+        native.state.liveEnabled = false
+        const target = await mountPlatform(2)
+        const off = await vi.waitFor(() => {
+            const element = target.querySelector<HTMLElement>('[data-live-activity-off]')
+            expect(element).not.toBeNull()
+            return element!
+        })
+        expect(off.textContent).toContain(language.risuNest.platform.notificationsOff)
+        const open = [...off.querySelectorAll('button')]
+            .find(button => button.textContent?.trim() === language.risuNest.platform.openLiveActivitySettings)!
+        open.click()
+        await vi.waitFor(() => expect(commands()).toContain('plugin:ios-native|open_settings'))
+
+        // Off in the app as well: iOS's switch no longer matters here.
+        updateDeviceSettings({ iosLiveActivity: false })
+        await tick()
+        expect(target.querySelector('[data-live-activity-off]')).toBeNull()
     })
 })

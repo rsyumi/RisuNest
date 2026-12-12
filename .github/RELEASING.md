@@ -15,8 +15,9 @@ For an App release, set the same version in:
 - `version.json`
 - `src-tauri/Cargo.toml`
 - `src-tauri/tauri.conf.json`
-- `src-tauri/gen/apple/project.yml` (`CFBundleShortVersionString` and `CFBundleVersion`)
+- `src-tauri/gen/apple/project.yml` (`CFBundleShortVersionString` and `CFBundleVersion` of both targets)
 - `src-tauri/gen/apple/risunest_iOS/Info.plist` (both bundle version fields)
+- `src-tauri/gen/apple/RisuNestLiveActivity/Info.plist` (both bundle version fields)
 - `release-notes/app/<version>.md`
 
 For a Sync release, set the same version in:
