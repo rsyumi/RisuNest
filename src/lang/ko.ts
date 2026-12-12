@@ -3234,6 +3234,10 @@ export const languageKorean = {
 
             iosNotificationsHelp: '디스플레이 설정에서 완료 알림을 켤 수 있습니다. 대화 내용 없이 완료 메시지만 표시합니다.',
             iosBackgroundHelp: '응답 생성, 백업, 복원, 동기화, 가져오기 및 내보내기 중 백그라운드 실행 시간을 요청합니다. 앱 전환 또는 화면 잠금 후 iOS가 작업을 중단할 수 있으며, 중단된 생성의 부분 응답은 앱이 실행될 수 있을 때 저장됩니다.',
+            iosPreventFocusZoom: '입력 포커스 자동 확대 방지',
+            iosPreventFocusZoomHelp: '입력란에 포커스할 때 현재 확대 배율을 유지합니다. 확대 설정을 적용하려면 앱을 완전히 종료한 뒤 다시 여세요.',
+            iosAllowPinchZoom: '핀치 줌 허용',
+            iosAllowPinchZoomHelp: '입력 포커스 자동 확대를 방지하는 동안 WebKit 기본 핀치 줌을 허용합니다.',
             title: '플랫폼',
             notifications: '알림',
             notificationsHelp: '응답 생성 진행 상황을 알림으로 보여줍니다.',
