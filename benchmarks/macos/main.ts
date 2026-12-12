@@ -637,9 +637,10 @@ async function main() {
     const { DBState, sideBarStore } = await import("../../src/ts/stores.svelte");
     const { language } = await import("../../src/lang");
     const { settled: domSettled } = await import("svelte");
-    // An edit the exit must save before the app ends.
+    // An edit the exit must save before the app ends. A username edit would also store the
+    // selected persona, which outlives later fixture replacements.
     const marker = `macos-synthetic-button-quit-${crypto.randomUUID()}`;
-    DBState.db.username = marker;
+    DBState.db.webUiUrl = marker;
     DBState.db.menuSideBar = true;
     sideBarStore.set(true);
     await domSettled();
@@ -656,9 +657,9 @@ async function main() {
     const expected = stored ? JSON.parse(stored) as { marker?: string } : null;
     check(expected?.marker, "sidebar exit marker was handed over", { stored });
     await invoke("pds_open");
-    const root = await invoke<{ revision: number; value: { username?: string } }>("pds_read_root", {});
-    check(root.value.username === expected!.marker, "sidebar exit saved the edit before the app ended",
-      { expected: expected!.marker, actual: root.value.username });
+    const root = await invoke<{ revision: number; value: { webUiUrl?: string } }>("pds_read_root", {});
+    check(root.value.webUiUrl === expected!.marker, "sidebar exit saved the edit before the app ended",
+      { expected: expected!.marker, actual: root.value.webUiUrl });
     await report("app-button-restart", { passed: true, revision: root.revision });
     await invoke("macos_bench_quit");
   } else if (phase === "quit-escape") {

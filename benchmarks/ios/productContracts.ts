@@ -196,12 +196,13 @@ export async function productSidebarExit() {
     step(`console:${args.map(arg => arg instanceof Error ? arg.message : String(arg)).join(" ").slice(0, 160)}`);
     reportError(...args);
   };
-  // The edit lands as the exit is pressed, so the app must save it before it ends.
+  // The edit lands as the exit is pressed, so the app must save it before it ends. A username
+  // edit would also store the selected persona, which outlives later fixture replacements.
   const edit = (event: Event) => {
     const target = event.target instanceof Element ? event.target.closest("button") : null;
     if (target?.textContent?.trim() !== "Exit") return;
     step(event.type);
-    if (event.type !== "click") DBState.db.username = marker;
+    if (event.type !== "click") DBState.db.webUiUrl = marker;
   };
   for (const type of ["pointerdown", "touchstart", "touchend", "mousedown", "click"]) {
     document.addEventListener(type, edit, { capture: true });
@@ -219,11 +220,12 @@ export async function productSidebarExitRestart() {
   const marker = localStorage.getItem(sidebarExitKey);
   check(marker, "sidebar exit marker was handed over");
   await invoke("pds_open");
-  const root = await invoke<{ revision: number; value: { username?: string } }>("pds_read_root", {});
-  check(root.value.username === marker, "sidebar exit saved the edit before the app ended", {
+  const root = await invoke<{ revision: number; value: { webUiUrl?: string } }>("pds_read_root", {});
+  check(root.value.webUiUrl === marker, "sidebar exit saved the edit before the app ended", {
     expected: marker,
-    actual: root.value.username,
+    actual: root.value.webUiUrl,
   });
+  const displayRecovery = await invoke<unknown>("pds_get_device_setting", { key: "risuNestDisplayRecovery" });
   // Later product tests in this installation start from the default sidebar.
   await invoke("pds_commit", {
     commit: {
@@ -233,7 +235,7 @@ export async function productSidebarExitRestart() {
     assetAliases: [],
   });
   localStorage.removeItem(sidebarExitKey);
-  return { passed: true, revision: root.revision };
+  return { passed: true, revision: root.revision, displayRecovery };
 }
 
 /** RisuNest settings, mounted directly for physical-device visual checks. */

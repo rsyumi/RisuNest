@@ -891,6 +891,8 @@ final class NativeUITests: XCTestCase {
         let settled = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in result.exists || failure.exists }, object: nil)
         XCTAssertEqual(XCTWaiter().wait(for: [settled], timeout: 90), .completed, "the relaunched app did not read the save back")
         if failure.exists { XCTFail(failure.label) }
+        let recovery = texts.containing(NSPredicate(format: "label BEGINSWITH %@", "sidebar-exit-display-recovery:")).firstMatch
+        print("RISUNEST_SIDEBAR_EXIT_DISPLAY_RECOVERY " + (recovery.exists ? recovery.label : "missing"))
         XCTAssertTrue(result.exists, "the edit made as the exit was pressed must survive the exit")
     }
 
