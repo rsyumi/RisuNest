@@ -491,9 +491,15 @@ fn classify_health(status: &Value) -> HealthObservation {
     let publication = || match status["publication"]["phase"].as_str() {
         Some("published" | "disabled" | "stopped") => HealthObservation::Healthy(None),
         Some("failed") => match status["publication"]["error"].as_str() {
-            Some("directory-unreachable" | "directory-publication-failed") => {
-                HealthObservation::Healthy(Some("external-connectivity-pending"))
-            }
+            Some(
+                "directory-unreachable"
+                | "directory-publication-failed"
+                | "directory-unavailable"
+                | "directory-full"
+                | "directory-admission-limited"
+                | "directory-record-owned"
+                | "directory-rejected",
+            ) => HealthObservation::Healthy(Some("external-connectivity-pending")),
             _ => HealthObservation::LocalFailure,
         },
         _ => HealthObservation::Pending,
@@ -1715,24 +1721,41 @@ mod tests {
             classify_health(&external),
             HealthObservation::Healthy(Some("external-connectivity-pending"))
         ));
-        let publication_outage = serde_json::json!({
-            "connectionState":{"mode":"managed"},
-            "tunnel":{"phase":"connected","error":null},
-            "publication":{"phase":"failed","error":"directory-unreachable"}
-        });
-        assert!(matches!(
-            classify_health(&publication_outage),
-            HealthObservation::Healthy(Some("external-connectivity-pending"))
-        ));
-        let publication_storage_failure = serde_json::json!({
-            "connectionState":{"mode":"managed"},
-            "tunnel":{"phase":"connected","error":null},
-            "publication":{"phase":"failed","error":"storage-unavailable"}
-        });
-        assert!(matches!(
-            classify_health(&publication_storage_failure),
-            HealthObservation::LocalFailure
-        ));
+        for (mode, tunnel) in [("managed", "connected"), ("fixed", "external")] {
+            let failed = |error: &str| {
+                serde_json::json!({
+                    "connectionState":{"mode":mode},
+                    "tunnel":{"phase":tunnel,"error":null},
+                    "publication":{"phase":"failed","error":error}
+                })
+            };
+            for error in [
+                "directory-unreachable",
+                "directory-publication-failed",
+                "directory-unavailable",
+                "directory-full",
+                "directory-admission-limited",
+                "directory-record-owned",
+                "directory-rejected",
+            ] {
+                assert!(
+                    matches!(
+                        classify_health(&failed(error)),
+                        HealthObservation::Healthy(Some("external-connectivity-pending"))
+                    ),
+                    "{mode}: {error}"
+                );
+            }
+            for error in ["storage-unavailable", "directory-unknown"] {
+                assert!(
+                    matches!(
+                        classify_health(&failed(error)),
+                        HealthObservation::LocalFailure
+                    ),
+                    "{mode}: {error}"
+                );
+            }
+        }
         let exited_tunnel = serde_json::json!({
             "connectionState":{"mode":"managed"},
             "tunnel":{"phase":"failed","error":"tunnel-exited"},

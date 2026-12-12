@@ -208,9 +208,20 @@ export function message(error: unknown): string {
   );
 }
 
+const completedUpdateReasons = {
+  "already-current": "이미 최신 버전입니다.",
+  "update-available": "새 버전을 사용할 수 있습니다.",
+  "manual-update-required": "새 버전을 직접 설치하세요.",
+  "external-connectivity-pending": "업데이트를 완료했습니다. 연결 메뉴에서 서버 연결 상태를 확인하세요.",
+};
+
+export function isCompletedUpdateReason(reason: string): boolean {
+  return Object.hasOwn(completedUpdateReasons, reason);
+}
+
 export function updateReason(reason: string): string {
   return ({
-    "already-current": "이미 최신 버전입니다.",
+    ...completedUpdateReasons,
     "update-recovery-schedule-mismatch": "관리 앱을 다시 실행한 뒤 업데이트를 다시 확인하세요.",
     "management-active": "관리 작업이 끝난 뒤 다시 확인하세요.",
     "management-app-open-or-install-locked": "다른 관리 앱을 닫거나 설치가 끝난 뒤 다시 확인하세요.",
