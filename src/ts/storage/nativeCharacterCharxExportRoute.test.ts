@@ -186,15 +186,15 @@ describe('native character CharX export route', () => {
             }),
         }
 
-        await exportNativeCharacterCharxFromPicker(input, {}, dependencies)
+        await exportNativeCharacterCharxFromPicker({ ...input, suggestedName: 'Android/character.charx' }, {}, dependencies)
 
         expect(calls).toEqual([
-            ['pick', 'Android character.charx', 'risuSave'],
+            ['pick', 'Android_character.charx', 'risuSave'],
             ['flush', 'native-character-charx-export'],
             ['read', 13],
             ['export', {
                 characterId: 'android-character',
-                destination: { type: 'androidSaf', suggestedName: 'Android character.charx', reservation },
+                destination: { type: 'androidSaf', suggestedName: 'Android_character.charx', reservation },
                 expectedRevision: 13,
                 card: { spec: 'chara_card_v3', data: leasedCharacter },
                 module: {},
@@ -234,11 +234,11 @@ describe('native character CharX export route', () => {
 
         await expect(exportNativeCharacterCharxFromPicker({
             ...base,
-            suggestedName: 'Current.jpeg',
+            suggestedName: 'Current:card.jpeg',
             container: 'appended-charx-jpeg',
         })).resolves.toBeNull()
         expect(save).toHaveBeenLastCalledWith({
-            defaultPath: 'Current.jpeg',
+            defaultPath: 'Current_card.jpeg',
             filters: [{ name: 'CharX JPEG', extensions: ['jpeg'] }],
         })
 

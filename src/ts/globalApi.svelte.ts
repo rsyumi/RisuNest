@@ -116,7 +116,7 @@ let fetchLog: fetchLog[] = []
 import { normalizeDownloadFileName } from "./downloadFileName"
 
 export async function downloadFile(name: string, dat: Uint8Array | ArrayBuffer | string): Promise<boolean> {
-    name = normalizeDownloadFileName(name)
+    name = normalizeDownloadFileName(name, isTauriIOS)
     if (typeof (dat) === 'string') {
         dat = Buffer.from(dat, 'utf-8')
     }
@@ -1139,6 +1139,7 @@ export class LocalWriter {
      * @returns {Promise<boolean>} - A promise that resolves to a boolean indicating success.
      */
     async init(name = 'Binary', ext = ['bin'], defaultName?: string): Promise<boolean> {
+        const suggestedName = normalizeDownloadFileName(defaultName ?? `${name}.${ext[0] ?? 'bin'}`, isTauriIOS)
         if (isTauriIOS) {
             const folder = await iosStagingPath()
             const path = await join(folder, 'export.bin')
@@ -1146,7 +1147,7 @@ export class LocalWriter {
             try {
                 await writeFile(path, new Uint8Array())
                 this.writer = new TauriWriter(path)
-                this.iosExport = { folder, path, name: defaultName ?? `${name}.${ext[0] ?? 'bin'}` }
+                this.iosExport = { folder, path, name: suggestedName }
                 return true
             } catch (error) {
                 await remove(folder, { recursive: true })
@@ -1156,7 +1157,7 @@ export class LocalWriter {
         if (isTauri) {
             // Android never appends the filter extension, so the suggested name has to carry it.
             const filePath = await save({
-                defaultPath: defaultName ?? `${name}.${ext[0] ?? 'bin'}`,
+                defaultPath: suggestedName,
                 filters: [{
                     name: name,
                     extensions: ext

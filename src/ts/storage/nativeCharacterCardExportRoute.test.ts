@@ -50,7 +50,7 @@ describe('native character card export route', () => {
         await exportNativeCharacterCardFromPicker(
             {
                 characterId: 'json-character',
-                suggestedName: 'Leased JSON.json',
+                suggestedName: 'Leased/JSON.json',
                 format: 'json-card',
                 projectCharacter: (character) => {
                     const leased = character as typeof character & typeof leasedCharacter
@@ -100,7 +100,7 @@ describe('native character card export route', () => {
         )
 
         expect(calls).toEqual([
-            ['pick', 'Leased JSON.json', 'json-card'],
+            ['pick', 'Leased_JSON.json', 'json-card'],
             ['flush', 'native-character-card-export'],
             ['read', 'json-character', 42],
             ['export', {

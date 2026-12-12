@@ -12,7 +12,7 @@ import { nativeFileOperation } from './nativeFileJobManager'
 
 describe('native RISUM export route', () => {
     it('pins metadata-only module changes before exporting the exact identity index', async () => {
-        const selected = { id: 'duplicate', name: 'Selected' }
+        const selected = { id: 'duplicate', name: 'Selected/Module' }
         const modules = [{ id: 'duplicate', name: 'Other' }, selected]
         const calls: unknown[] = []
         let revision = 12
@@ -31,7 +31,10 @@ describe('native RISUM export route', () => {
         await exportNativeModuleRisumFromPicker(selected as never, {}, {
             isDesktop: () => true,
             isAndroid: () => false,
-            chooseDestination: async () => 'C:\\chosen\\Selected.risum',
+            chooseDestination: async name => {
+                expect(name).toBe('Selected_Module.risum')
+                return 'C:\\chosen\\Selected.risum'
+            },
             runtime: () => runtime,
             modules: () => modules as never,
             runExport: async (input) => {
