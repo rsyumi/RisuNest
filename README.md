@@ -105,7 +105,7 @@ Download [RisuNest Sync v1.1.4](https://github.com/rsyumi/RisuNest/releases/tag/
 ## Migrating from RisuAI
 
 1. Export a backup (`.bin`) from RisuAI.
-2. On the welcome screen shown when you first launch RisuNest, select **Import from a backup file**. If you are already using the app, open **Settings → RisuNest → Backup & restore → RisuSave file → Import**.
+2. On the welcome screen shown when you first launch RisuNest, select **Import from a backup file**. If you are already using the app, open **Settings → RisuNest → Storage → Backup & restore → Backup files → Import**.
 3. If you used RisuAI account backup, select **Connect to a sync server → From a RisuAI account backup** on the welcome screen.
 
 ## Building from Source
