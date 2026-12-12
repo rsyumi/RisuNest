@@ -5,7 +5,7 @@ import type { Chat, Database, botPreset, character } from './database.svelte'
 import type { PersistentRevisionReader, PersistentRoot } from './persistentDataStore'
 import { canonicalClone, canonicalJson, clonePersistentRootFields } from './saveCoordinatorHelpers'
 import { captureMaterializedCharacter, CHARACTER_SHARED_FIELDS, CONVERSATION_SHARED_FIELDS } from './persistentUnitCapture'
-import { isWorkingSetCharacterStub, patchCatalogCharacterField } from './workingSetCatalog'
+import { getCatalogCharacterMetadata, isWorkingSetCharacterStub, patchCatalogCharacterField } from './workingSetCatalog'
 import { defineOwnEnumerableProperty } from './ownEnumerableProperty'
 
 type CompleteCharacter = character
@@ -124,9 +124,23 @@ export async function applyLwwWorkingSetUnits(
             if (!details.has(field)) { const value = await store.readCharacter(field); details.set(field, value ? { ...value.value, chats: [] } as CompleteCharacter : null) }
         }
         if (kind === 'exists' && id === 'character' && !summaries.has(field)) summaries.set(field, await store.readCharacterSummary(field))
-        if (kind === 'exists' && id === 'conversation' && !metadata.has(pair(field, metadataField))) metadata.set(pair(field, metadataField), await store.readConversationMetadata(field, metadataField))
+        if (kind === 'exists' && id === 'conversation') {
+            const live = charactersById.get(field)
+            if (!live) continue
+            if (isWorkingSetCharacterStub(live)) {
+                // One summary gives the final count for every addition and removal in the receive.
+                if (!summaries.has(field)) summaries.set(field, await store.readCharacterSummary(field))
+            } else if (!metadata.has(pair(field, metadataField))) {
+                metadata.set(pair(field, metadataField), await store.readConversationMetadata(field, metadataField))
+            }
+        }
     }
     beforeProjection?.()
+    for (const [id, summary] of summaries) {
+        const live = charactersById.get(id)
+        const catalog = live && getCatalogCharacterMetadata(live)
+        if (catalog?.residency === 'catalog' && summary && !summary.archived) catalog.conversationCount = summary.conversationCount
+    }
     for (const [kind, id, field, metadataField] of keys) {
         if (kind === 'root' && root && (allowLocalFields || sharedRootFields.has(id))) {
             if (id === 'botPresetsId' && typeof root.botPresetsId === 'string') {

@@ -177,6 +177,7 @@ async function bootProductionApp(indexedDB: IDBFactory, seed?: Database) {
     await globalApi.saveDb()
     return {
         svelte, stores, runtime, characters, generation, mutations, residency, Harness, chatListRows,
+        getCatalogConversationCount: catalog.getCatalogConversationCount,
         getDatabase: databaseModule.getDatabase,
         localSaveFailure: runtimeModule.persistentLocalSaveFailure,
         appendDefaultChatInput, saveCapturedChatMessage, createSelectedConversationOperations,
@@ -1002,6 +1003,7 @@ describe('selected chat list edits', () => {
             expect(await characters.removeChat(selected(), second)).toBe(true)
             expect(chatIds()).toEqual([originalId, first])
             expect(selectedChatId()).toBe(originalId)
+            expect(app.getCatalogConversationCount(selected())).toBe(2)
 
             expect(runtime.pendingWorkingSetRefreshRevision).toBeNull()
             expect(consoleError.mock.calls.map((args) => args.map((value) =>
@@ -1144,6 +1146,11 @@ describe('selected chat list edits', () => {
             expect((await reader.readConversation(ownerId, added))?.value.message
                 .map((message) => message.saying ?? null))
                 .toEqual([])
+
+            expect(await characters.removeChat(selected(), selectedId)).toBe(true)
+            expect(await runtime.deactivateActiveWorkingSet()).toBe(true)
+            const released = stores.DBState.db.characters.find((candidate) => candidate.chaId === ownerId)!
+            expect(app.getCatalogConversationCount(released)).toBe(2)
         } finally {
             consoleError.mockRestore()
             Object.assign(globalThis, previousGlobals)

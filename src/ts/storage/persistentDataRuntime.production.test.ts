@@ -1,7 +1,7 @@
 import { assetGalleryItems, deleteGalleryAssets, replaceGalleryAsset, prepareGalleryModuleMutation, readPinnedAssetOwner } from '../gallery/assetGallery'
 import { UNOWNED_PLUGIN_OWNER } from '../plugins/pluginOwner'
-import { afterEach, describe, expect, it, vi } from 'vitest'
-import { get } from 'svelte/store'
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
+import { get, toStore } from 'svelte/store'
 import { flushSync } from 'svelte'
 import { IDBFactory, IDBKeyRange } from 'fake-indexeddb'
 
@@ -33,6 +33,7 @@ import {
 } from './persistentDataRuntime.svelte'
 import {
     createCatalogCharacterStub,
+    getCatalogConversationCount,
     isCatalogCharacterStub,
     isCatalogPresetWorkingSet,
     projectCompleteScalableWorkingSet,
@@ -1612,6 +1613,9 @@ describe('detail mutations of a catalog character', () => {
         expect(await runtime.activateCharacter('other')).toBe(true)
         const released = () => getDatabase().characters.find((value) => value.chaId === 'live')!
         expect(isCatalogCharacterStub(released())).toBe(true)
+        let displayedCount: number | undefined
+        onTestFinished(toStore(() => getCatalogConversationCount(released())).subscribe(count => { displayedCount = count }))
+        expect(displayedCount).toBe(1)
         const folders = [{ id: 'folder', name: 'Folder', folded: false }]
         await receive(store, runtime, {
             conversations: [{ type: 'replace-range', characterId: 'live', conversationId: 'live-chat-2', start: 0, deleteCount: 0, messages: [],
@@ -1624,6 +1628,12 @@ describe('detail mutations of a catalog character', () => {
         expect(isCatalogCharacterStub(released())).toBe(true)
         expect(released().chats).toEqual([])
         expect(released()).not.toHaveProperty('chatFolders')
+        flushSync()
+        expect(displayedCount).toBe(2)
+        const key = '["exists","conversation","live","live-chat-2"]'
+        await receive(store, runtime, { unitMutations: [{ key, type: 'delete' }] }, [key])
+        flushSync()
+        expect(displayedCount).toBe(1)
         const commit = vi.spyOn(store, 'commit')
         await runtime.flushPendingDataLocally('after-released-receive')
         expect(commit).not.toHaveBeenCalled()
