@@ -384,7 +384,8 @@ final class IosNativePlugin: Plugin, UIDocumentPickerDelegate, ASWebAuthenticati
     /// loop stops.
     private func updateLiveActivity(departing: Bool = false) {
         guard #available(iOS 16.2, *), let presenter = liveActivityPresenter as? LiveActivityPresenter else { return }
-        guard backgroundAudio.isHolding, backgroundAudio.isPlaying else { return presenter.end() }
+        // An app that is ending runs nothing on.
+        guard !leaving, backgroundAudio.isHolding, backgroundAudio.isPlaying else { return presenter.end() }
         let owners = backgroundAudio.ownerIds
         guard !owners.isEmpty else { return }
         let work = owners.subtracting([Self.keepRunningOwner]).compactMap { id in
@@ -492,6 +493,12 @@ final class IosNativePlugin: Plugin, UIDocumentPickerDelegate, ASWebAuthenticati
         DispatchQueue.main.async {
             guard !self.leaving else { return }
             self.leaving = true
+            // An activity outlives the process, so the exit waits until iOS has ended them all.
+            var activitiesEnded = true
+            if #available(iOS 16.2, *), let presenter = self.liveActivityPresenter as? LiveActivityPresenter {
+                activitiesEnded = false
+                presenter.endAll { activitiesEnded = true }
+            }
             let application = UIApplication.shared
             // Private, undocumented: animates back to the Home Screen as the Home gesture does.
             let suspend = NSSelectorFromString("suspend")
@@ -502,7 +509,7 @@ final class IosNativePlugin: Plugin, UIDocumentPickerDelegate, ASWebAuthenticati
                 let saving = self.departureSave.map { self.tasks[$0] != nil } ?? false
                 if schedule.shouldExit(now: ProcessInfo.processInfo.systemUptime,
                                        inBackground: application.applicationState == .background,
-                                       saving: saving) {
+                                       saving: saving || !activitiesEnded) {
                     Darwin.exit(0)
                 }
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.1, execute: check)
