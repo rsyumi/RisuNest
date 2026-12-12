@@ -417,6 +417,12 @@ fn encode(bytes: &[u8]) -> Result<Vec<u8>, ThumbnailError> {
 fn encode_with_budget(bytes: &[u8], decode_bytes: u64) -> Result<Vec<u8>, ThumbnailError> {
     let mut reader = ImageReader::new(Cursor::new(bytes)).with_guessed_format().map_err(|_| unavailable())?;
     if reader.format().is_none() { return Err(ThumbnailError::Unavailable); }
+    // The decoder would reserve what such a chunk declares before finding it missing.
+    if reader.format() == Some(image::ImageFormat::WebP)
+        && super::webp_declares_past_end(&mut Cursor::new(bytes)).unwrap_or(true)
+    {
+        return Err(ThumbnailError::Fallback);
+    }
     let jpeg_working = if reader.format() == Some(image::ImageFormat::Jpeg) {
         let working = jpeg_working_bytes(bytes)?;
         if working > decode_bytes { return Err(ThumbnailError::Fallback); }
