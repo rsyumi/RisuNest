@@ -165,3 +165,45 @@ test('real sidebar reorders bots and preserves folder creation, entry and exit',
     expect(await page.evaluate(() => (window as any).sidebarModel.clicks)).toBe(0)
     expect(errors).toEqual([])
 })
+
+test('real sidebar menus keep every item reachable on a short screen', async ({ page }) => {
+    const errors: string[] = []
+    page.on('pageerror', error => errors.push(error.message))
+    await page.setViewportSize({ width: 568, height: 320 })
+    await page.goto('/sidebarTouch.html?product')
+    await expect(page.locator('[data-sidebar-drag-id="bot-1"]')).toBeVisible()
+    await page.evaluate(() => {
+        document.body.style.height = '100%'
+        const menu = (name: string) => ({ name, icon: '', iconType: 'none', callback() {} })
+        ;(window as any).sidebarMenus.push(menu('Plugin A'), menu('Plugin B'))
+    })
+    const sidebar = page.locator('.rs-sidebar')
+    // Script can scroll an overflow: hidden box that a finger cannot, so each item may come into view only
+    // through boxes the user can scroll, and must then take the press itself.
+    const reachable = async (items: Locator, count: number) => {
+        await expect(items).toHaveCount(count)
+        expect(await items.evaluateAll(buttons => buttons.flatMap((button, index) => {
+            button.scrollIntoView({ block: 'nearest' })
+            for (let box = button.parentElement; box; box = box.parentElement) {
+                if (box.scrollTop !== 0 && !/auto|scroll/.test(getComputedStyle(box).overflowY)) return [index]
+            }
+            const { left, top, width, height } = button.getBoundingClientRect()
+            const hit = document.elementFromPoint(left + width / 2, top + height / 2)
+            return top >= 0 && top + height <= innerHeight && hit && button.contains(hit) ? [] : [index]
+        }))).toEqual([])
+    }
+    const dropdown = sidebar.locator('.absolute.w-20.z-20')
+    const toggle = sidebar.locator(':scope > button').first()
+    await toggle.click()
+    await expect(dropdown.getByRole('button', { name: 'Exit', exact: true })).toBeAttached()
+    await reachable(dropdown.locator('button'), 8)
+    await toggle.click()
+    await page.evaluate(() => { (window as any).sidebarModel.db.hamburgerButtonBottom = true })
+    await sidebar.locator(':scope > button').last().click()
+    await expect(dropdown.getByRole('button', { name: 'Exit', exact: true })).toBeAttached()
+    await reachable(dropdown.locator('button'), 8)
+    await page.evaluate(() => { (window as any).sidebarModel.db.menuSideBar = true })
+    await expect(sidebar.getByRole('button', { name: 'Exit', exact: true })).toBeAttached()
+    await reachable(sidebar.locator('button'), 6)
+    expect(errors).toEqual([])
+})

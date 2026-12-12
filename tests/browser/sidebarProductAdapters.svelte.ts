@@ -11,6 +11,12 @@ export const selectedCharID = writable(-1)
 export const DynamicGUI = writable(false)
 export const sideBarClosing = writable(false)
 export const sideBarSize = writable(0)
+export const settingsOpen = writable(false)
+export const PlaygroundStore = writable(0)
+export const additionalHamburgerMenu = $state([] as { name: string, icon: string, iconType: 'html' | 'img' | 'none', callback: () => void }[])
+export const appExitAvailable = () => true
+export const exitApp = async () => {}
+export const refreshScreen = async () => true
 export const tooltipRight = () => ({})
 export const checkCharOrder = () => {}
 export const getCharacterIndexObject = () => indexCharactersById(DBState.db.characters)
