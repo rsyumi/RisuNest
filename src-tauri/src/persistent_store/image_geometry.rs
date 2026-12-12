@@ -1,4 +1,4 @@
-use std::io::BufReader;
+use std::io::{BufReader, Seek};
 use std::path::Path;
 use image::{ImageDecoder, ImageReader, metadata::Orientation};
 use rusqlite::{Connection, OptionalExtension, params};
@@ -97,7 +97,12 @@ pub(crate) fn compute(root: &Path, hash: &str) -> StoreResult<Option<ImageGeomet
     validate_hash(hash)?;
     let cas = crate::asset_repository::PayloadCas::new(root)?;
     let Some(file) = cas.open_object(hash)? else { return Ok(None); };
-    let reader = ImageReader::new(BufReader::new(file)).with_guessed_format()?;
+    let mut source = BufReader::new(file);
+    // A WebP whose chunk runs past the file is skipped like an unsupported image,
+    // before the decoder reserves what that chunk declares.
+    if crate::native_media::webp_declares_past_end(&mut source)? { return Ok(None); }
+    source.rewind()?;
+    let reader = ImageReader::new(source).with_guessed_format()?;
     if reader.format().is_none() { return Ok(None); }
     let mut decoder = match reader.into_decoder() {
         Ok(decoder) => decoder,
@@ -148,6 +153,15 @@ mod tests {
         assert!(compute(directory.path(), &"a".repeat(64)).unwrap().is_none());
         let unsupported = cas.prepare_bytes(b"synthetic unsupported image").unwrap();
         assert!(compute(directory.path(), &unsupported.content_hash).unwrap().is_none());
+        // A WebP chunk declared past the end is skipped like unsupported bytes.
+        for kind in [b"ICCP", b"EXIF"] {
+            let name = String::from_utf8_lossy(kind);
+            let whole = cas.prepare_bytes(&crate::native_media::tests::extended_webp_ending_in(kind, 4)).unwrap();
+            let measured = compute(directory.path(), &whole.content_hash).unwrap().map(|value| (value.width, value.height));
+            assert_eq!(measured, Some((8, 4)), "{name}");
+            let declared = cas.prepare_bytes(&crate::native_media::tests::extended_webp_ending_in(kind, 4096)).unwrap();
+            assert!(matches!(compute(directory.path(), &declared.content_hash), Ok(None)), "{name}");
+        }
     }
 
     #[test]

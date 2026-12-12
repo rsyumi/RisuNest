@@ -231,6 +231,14 @@ fn decode_failure_and_memory_budget_never_return_original_bytes_or_publish_a_cac
     let source = image_bytes(32, 16, 1);
     assert!(encode_with_budget(&source, 1024).is_err());
     assert!(encode(b"<svg xmlns='http://www.w3.org/2000/svg'/>").is_err());
+    // A WebP chunk declared past the end leaves the preview to the original.
+    for kind in [b"ICCP", b"EXIF"] {
+        let name = String::from_utf8_lossy(kind);
+        let whole = crate::native_media::tests::extended_webp_ending_in(kind, 4);
+        assert!(encode(&whole).is_ok(), "{name}");
+        let declared = crate::native_media::tests::extended_webp_ending_in(kind, 4096);
+        assert!(matches!(encode(&declared), Err(ThumbnailError::Fallback)), "{name}");
+    }
     let root = TempDir::new().unwrap();
     let corrupt = b"not a raster image";
     let hash = stored(root.path(), corrupt);
