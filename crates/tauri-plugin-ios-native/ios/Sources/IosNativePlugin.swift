@@ -374,13 +374,13 @@ final class IosNativePlugin: Plugin, UIDocumentPickerDelegate, ASWebAuthenticati
         DispatchQueue.main.async {
             guard !self.leaving else { return }
             self.leaving = true
-            self.departureSave = nil
             let application = UIApplication.shared
             // Private, undocumented: animates back to the Home Screen as the Home gesture does.
             let suspend = NSSelectorFromString("suspend")
             if application.responds(to: suspend) { application.perform(suspend) }
             var schedule = AppLeaveSchedule(requestedAt: ProcessInfo.processInfo.systemUptime)
             func check() {
+                // The save may come from a departure before this request, such as Home pressed while the exit waited for sync.
                 let saving = self.departureSave.map { self.tasks[$0] != nil } ?? false
                 if schedule.shouldExit(now: ProcessInfo.processInfo.systemUptime,
                                        inBackground: application.applicationState == .background,

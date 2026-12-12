@@ -879,9 +879,9 @@ final class NativeUITests: XCTestCase {
             XCTFail("the app must end after it leaves")
             return
         }
-        // Without the Home Screen animation the app would wait about 2 seconds in the foreground before it ends.
+        // An exit that skips the Home Screen would end the app straight from the foreground.
         let backgrounded = states.contains { $0.state == .runningBackground || $0.state == .runningBackgroundSuspended }
-        XCTAssertTrue(backgrounded || ended.seconds < 1.9, "the app must return to the Home Screen before it ends")
+        XCTAssertTrue(backgrounded, "the app must return to the Home Screen before it ends")
 
         app.launchEnvironment["RISUNEST_IOS_PHASE"] = "sidebar-exit-restart"
         app.launch()
