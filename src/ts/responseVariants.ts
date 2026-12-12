@@ -1,3 +1,4 @@
+import isEqual from 'lodash/isEqual'
 import type { Chat, Message } from './storage/database.svelte'
 import { safeStructuredClone } from './safeStructuredClone'
 import { toAbsoluteIndex, toWindowIndex } from './process/historyWindowIndex'
@@ -16,6 +17,28 @@ export function snapshotResponse(messages: readonly Message[]): MessageSnapshot[
     })
 }
 
+// A user can delete individual rows of a response. Only the contiguous surviving
+// members before its carrier belong to it. The carrier itself uses the group ID.
+function responseProjection(
+    messages: readonly Message[], carrier: number, selected: readonly MessageSnapshot[], from = 0,
+) {
+    let start = carrier
+    let member = selected.length - 1
+    for (let i = member - 1; i >= 0 && start > from; i--) {
+        const row = messages[start - 1]
+        if (row.responseVariants) break
+        const expected = selected[i]
+        // Older imports can lack an ID, or gain one only on the live row.
+        const matches = row.chatId && expected.chatId
+            ? row.chatId === expected.chatId && row.role === expected.role
+            : isEqual({ ...row, chatId: undefined }, { ...expected, chatId: undefined })
+        if (!matches) continue
+        start--
+        member = i
+    }
+    return { start, member }
+}
+
 export function responseRange(messages: readonly Message[]): { start: number; end: number } | null {
     let end = messages.length
     while (end && (messages[end - 1].isComment || messages[end - 1].disabled)) end--
@@ -24,8 +47,8 @@ export function responseRange(messages: readonly Message[]): { start: number; en
     const selected = carrier.responseVariants?.candidates.find(
         (candidate) => candidate.id === carrier.responseVariants?.selectedId,
     )
-    if (selected) return { start: Math.max(0, end - selected.messages.length), end }
-    return { start: end - 1, end }
+    const start = selected ? responseProjection(messages, end - 1, selected.messages).start : end - 1
+    return { start, end }
 }
 
 export function captureResponseVariants(
@@ -78,12 +101,15 @@ export interface RerollRecovery {
     followingIds?: string[]
 }
 
-export function trackRerollOutput(chat: Chat, message: Message, index?: number): void {
+export function trackRerollOutput(chat: Chat, message: Message, index?: number, previousId?: string): void {
     const recovery = chat.rerollRecovery
     if (recovery?.phase === 'generating' && message.chatId) {
         if (!recovery.firstOutput && Object.keys(recovery.outputs).length === 0) {
             const position = index ?? toAbsoluteIndex(chat, chat.message.length)
             recovery.firstOutput = { id: message.chatId, offset: Math.max(0, position - recovery.startIndex) }
+        } else if (previousId && previousId !== message.chatId && recovery.firstOutput?.id === previousId) {
+            // A non-streaming continuation gives the same reply a new generation ID.
+            recovery.firstOutput.id = message.chatId
         }
         if (index !== undefined && recovery.firstOutput?.id === message.chatId) {
             recovery.startIndex = Math.max(0, index - recovery.firstOutput.offset)
@@ -155,7 +181,19 @@ export function rerollAfterPluginRanges(
 export function recoverRerollMessages(chat: Chat): Message[] {
     const recovery = chat.rerollRecovery
     if (!recovery || recovery.phase === 'prepared') return chat.message
-    const start = rerollStart(chat, recovery)
+    let start = rerollStart(chat, recovery)
+    if (start < 0 && recovery.firstOutput) {
+        // Older checkpoints kept the ID from before a continuation. Recover only
+        // when another recorded output uniquely occupies its saved position.
+        const first = recovery.firstOutput
+        const savedStart = toWindowIndex(chat, recovery.startIndex)
+        const position = savedStart + first.offset
+        const id = chat.message[position]?.chatId
+        if (id && recovery.outputs[id]?.chatId === id && uniqueMessageIndex(chat.message, id) === position &&
+            !chat.message.some(message => message.chatId === first.id)) {
+            start = savedStart
+        }
+    }
     if (start < 0) return chat.message
     const retained = chat.message.slice(start).filter((message) => {
         const owned = message.chatId ? recovery.outputs[message.chatId] : undefined
@@ -176,7 +214,9 @@ export function responseEditReplacement(
         const variants = source.responseVariants
         if (!variants) continue
         const selected = variants.candidates.find((candidate) => candidate.id === variants.selectedId)
-        if (!selected || index < end - selected.messages.length + 1) continue
+        if (!selected?.messages.length || index < end - selected.messages.length + 1) continue
+        const { start, member } = responseProjection(messages, end, selected.messages, index)
+        if (start !== index) continue
         const replacement = safeStructuredClone(messages.slice(index, end + 1))
         replacement[0] = safeStructuredClone(updated)
         const carrier = replacement.at(-1)!
@@ -184,7 +224,7 @@ export function responseEditReplacement(
         const snapshot = carrier.responseVariants.candidates.find(
             (candidate) => candidate.id === variants.selectedId,
         )!
-        snapshot.messages[index - (end - selected.messages.length + 1)] = snapshotResponse([updated])[0]
+        snapshot.messages[member] = snapshotResponse([updated])[0]
         return replacement
     }
     return [updated]
