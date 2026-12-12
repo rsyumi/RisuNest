@@ -28,6 +28,8 @@ const defaults = {
     iosKeepAliveDuringTasks: true,
     iosKeepRunningInBackground: false,
     iosLiveActivity: true,
+    iosPreventFocusZoom: false,
+    iosAllowPinchZoom: true,
 }
 
 describe('device settings', () => {
@@ -91,6 +93,14 @@ describe('device settings', () => {
         expect(secondWrite).toHaveBeenCalledExactlyOnceWith('risuNestDeviceSettings', expect.any(String))
     })
 
+
+    it('keeps a zoom choice when another setting changes while the write is pending', async () => {
+        const device = await loadDeviceSettings()
+        const zoom = device.commitIOSZoomSetting('iosPreventFocusZoom', true)
+        device.updateDeviceSettings({ iosKeepAliveDuringTasks: false })
+        await zoom
+        expect(device.reloadDeviceSettings()).toMatchObject({ iosPreventFocusZoom: true, iosKeepAliveDuringTasks: false })
+    })
 
     it('recovers defaults from malformed stored JSON', async () => {
         localStorage.setItem('risuNestDeviceSettings', '{not json')
@@ -242,6 +252,8 @@ describe('device settings', () => {
         ['a non-boolean iOS keep-alive switch', { iosKeepAliveDuringTasks: 'on' }],
         ['a non-boolean iOS keep running switch', { iosKeepRunningInBackground: 'on' }],
         ['a non-boolean Live Activity switch', { iosLiveActivity: 'on' }],
+        ['a non-boolean focus zoom switch', { iosPreventFocusZoom: 1 }],
+        ['a non-boolean pinch zoom switch', { iosAllowPinchZoom: 'on' }],
     ])('refuses %s and keeps every stored setting', async (_name, update) => {
         const { getDeviceSettings, subscribeDeviceSettings, updateDeviceSettings } = await loadDeviceSettings()
         updateDeviceSettings({ performanceProfile: 'low-spec', nativeFileLogEnabled: false })
@@ -303,6 +315,7 @@ describe('device settings', () => {
         ['the keep running switch', ['androidKeepRunningInBackground', 'iosKeepAliveDuringTasks', 'iosKeepRunningInBackground', 'iosLiveActivity']],
         ['the iOS keep-alive switches', ['iosKeepAliveDuringTasks', 'iosKeepRunningInBackground', 'iosLiveActivity']],
         ['the Live Activity switch', ['iosLiveActivity']],
+        ['the iOS zoom switches', ['iosPreventFocusZoom', 'iosAllowPinchZoom']],
     ])('keeps settings stored before %s and takes the new defaults', async (_case, added) => {
         const released = Object.fromEntries(Object.entries(defaults).filter(([key]) => !added.includes(key)))
         localStorage.setItem('risuNestDeviceSettings', JSON.stringify({

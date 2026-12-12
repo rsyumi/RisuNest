@@ -3417,7 +3417,7 @@ export const languageEnglish = {
             iosPreventFocusZoom: 'Prevent input focus zoom',
             iosPreventFocusZoomHelp: 'Keep the current zoom level when focusing a text field. Fully quit and reopen the app to apply zoom settings.',
             iosAllowPinchZoom: 'Allow pinch to zoom',
-            iosAllowPinchZoomHelp: 'Allow WebKit’s built-in pinch zoom while input focus zoom is prevented.',
+            iosAllowPinchZoomHelp: 'Spread two fingers apart to zoom in or pinch them together to zoom out.',
             title: 'Platform',
             notifications: 'Notifications',
             notificationsHelp: 'Shows generation progress as notifications.',

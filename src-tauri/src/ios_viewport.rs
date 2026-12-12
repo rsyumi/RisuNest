@@ -1,88 +1,124 @@
-use core_foundation::{
-    base::{CFTypeRef, TCFType},
-    number::CFNumber,
-    string::{CFString, CFStringRef},
-};
-use serde::{Deserialize, Serialize};
+use crate::persistent_store::device_store::DEVICE_DATABASE_FILE;
+use rusqlite::OpenFlags;
+use std::path::Path;
 
-const KEY: &str = "RisuNestIOSViewport";
-
-unsafe extern "C" {
-    static kCFPreferencesCurrentApplication: CFStringRef;
-    fn CFPreferencesGetAppIntegerValue(key: CFStringRef, app: CFStringRef, valid: *mut u8) -> isize;
-    fn CFPreferencesSetAppValue(key: CFStringRef, value: CFTypeRef, app: CFStringRef);
-    fn CFPreferencesAppSynchronize(app: CFStringRef) -> u8;
+#[derive(Debug, PartialEq)]
+enum Zoom {
+    System,
+    PreventFocus { allow_pinch: bool },
 }
 
-#[derive(Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct ViewportPreferences {
-    prevent_focus_zoom: bool,
-    allow_pinch_zoom: bool,
-}
+impl Zoom {
+    fn read(root: &Path) -> Self {
+        Self::read_setting(root).unwrap_or(Self::System)
+    }
 
-#[tauri::command]
-pub(crate) fn ios_viewport_preferences() -> ViewportPreferences {
-    let key = CFString::new(KEY);
-    // Store both options together so startup always reads a coherent pair.
-    let value = unsafe {
-        CFPreferencesGetAppIntegerValue(
-            key.as_concrete_TypeRef(),
-            kCFPreferencesCurrentApplication,
-            std::ptr::null_mut(),
+    // The renderer has not opened the store yet. Never create or migrate it here.
+    fn read_setting(root: &Path) -> Option<Self> {
+        let db = crate::sqlite_open::open_with_flags(
+            root.join("persistent").join(DEVICE_DATABASE_FILE),
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
         )
-    };
-    ViewportPreferences::decode(value)
+        .ok()?;
+        db.busy_timeout(std::time::Duration::ZERO).ok()?;
+        // Bound the startup read even if a damaged backup put a large blob in this row.
+        let encoded: String = db.query_row(
+            "SELECT value FROM device_settings WHERE key = ?1 AND length(CAST(value AS BLOB)) <= 65536",
+            ["risuNestDeviceSettings"],
+            |row| row.get(0),
+        ).ok()?;
+        // Device markers are JSON strings inside the store's JSON value.
+        let marker: String = serde_json::from_str(&encoded).ok()?;
+        let settings: serde_json::Value = serde_json::from_str(&marker).ok()?;
+        if settings["schema"] != "risunest.device-settings/v1"
+            || settings["iosPreventFocusZoom"] != true
+        {
+            return None;
+        }
+        let allow_pinch = match settings.get("iosAllowPinchZoom") {
+            Some(value) => value.as_bool()?,
+            None => true,
+        };
+        Some(Self::PreventFocus { allow_pinch })
+    }
 }
 
-#[tauri::command]
-pub(crate) fn ios_set_viewport_preferences(preferences: ViewportPreferences) -> Result<(), String> {
-    let key = CFString::new(KEY);
-    let value = CFNumber::from(
-        i32::from(preferences.prevent_focus_zoom) | (i32::from(!preferences.allow_pinch_zoom) << 1),
-    );
-    unsafe {
-        let app = kCFPreferencesCurrentApplication;
-        CFPreferencesSetAppValue(key.as_concrete_TypeRef(), value.as_CFTypeRef(), app);
-        if CFPreferencesAppSynchronize(app) == 0 {
-            return Err("Could not save iOS viewport preferences.".into());
-        }
-    }
-    Ok(())
-}
-
-impl ViewportPreferences {
-    fn decode(value: isize) -> Self {
-        // Earlier builds stored experimental settings above the two viewport flags.
-        let flags = value.max(0) & 0b11;
-        Self {
-            prevent_focus_zoom: matches!(flags, 1 | 3),
-            allow_pinch_zoom: !matches!(flags, 2 | 3),
-        }
-    }
-
-    pub(crate) fn configure(&self, builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri::Wry> {
-        wry::set_ios_ignores_viewport_scale_limits(self.prevent_focus_zoom && self.allow_pinch_zoom);
-        if self.prevent_focus_zoom {
-            builder.append_invoke_initialization_script(include_str!("ios_viewport.js"))
-        } else {
-            builder
-        }
+#[cfg(target_os = "ios")]
+pub(crate) fn configure<'a>(
+    root: &Path,
+    builder: tauri::WebviewWindowBuilder<'a, tauri::Wry, tauri::App>,
+) -> tauri::WebviewWindowBuilder<'a, tauri::Wry, tauri::App> {
+    let zoom = Zoom::read(root);
+    wry::set_ios_ignores_viewport_scale_limits(zoom == Zoom::PreventFocus { allow_pinch: true });
+    match zoom {
+        Zoom::System => builder,
+        Zoom::PreventFocus { .. } => builder.initialization_script(include_str!("ios_viewport.js")),
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::ViewportPreferences;
+    use super::*;
+    use crate::persistent_store::device_store::sections::{
+        freeze_backup_sections, restore_frozen_backup_sections,
+    };
+    use crate::persistent_store::device_store::DeviceStore;
+    use risunest_external_storage_format::section::SectionKind;
+    use serde_json::json;
 
     #[test]
-    fn viewport_preferences_preserve_flags_from_earlier_builds() {
-        let defaults = ViewportPreferences::decode(0);
-        assert!(!defaults.prevent_focus_zoom);
-        assert!(defaults.allow_pinch_zoom);
+    fn startup_follows_saved_zoom_choices_without_creating_a_store() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("persistent");
+        assert_eq!(Zoom::read(root.path()), Zoom::System);
+        assert!(!dir.exists());
 
-        let saved = ViewportPreferences::decode((50 << 3) | 0b111);
-        assert!(saved.prevent_focus_zoom);
-        assert!(!saved.allow_pinch_zoom);
+        std::fs::create_dir(&dir).unwrap();
+        let mut store = DeviceStore::open(&dir).unwrap();
+        let save = |focus: bool, pinch: bool| {
+            let marker = json!({
+                "schema": "risunest.device-settings/v1", "iosPreventFocusZoom": focus,
+                "iosAllowPinchZoom": pinch, "performanceProfile": "low-spec",
+            });
+            store
+                .write_setting("risuNestDeviceSettings", &json!(marker.to_string()))
+                .unwrap();
+            Zoom::read(root.path())
+        };
+        assert_eq!(save(false, false), Zoom::System);
+        assert_eq!(save(true, true), Zoom::PreventFocus { allow_pinch: true });
+        assert_eq!(save(true, false), Zoom::PreventFocus { allow_pinch: false });
+        let captured = store
+            .capture_backup_sections(
+                &[
+                    SectionKind::LocalSettings,
+                    SectionKind::Hypa,
+                    SectionKind::LocalPlugins,
+                ],
+                root.path(),
+            )
+            .unwrap();
+        let backup = freeze_backup_sections(&captured.iter().collect::<Vec<_>>()).unwrap();
+        let restored = tempfile::tempdir().unwrap();
+        let destination = restored.path().join("persistent");
+        std::fs::create_dir(&destination).unwrap();
+        let mut target = DeviceStore::open(&destination).unwrap();
+        assert_eq!(Zoom::read(restored.path()), Zoom::System);
+        let tx = target.transaction().unwrap();
+        let stamp = risunest_sync_wire::stamp::Stamp {
+            physical_ms: 1.into(),
+            logical: 0,
+            writer_id: uuid::Uuid::new_v4().to_string(),
+        };
+        restore_frozen_backup_sections(&tx, &backup, &stamp).unwrap();
+        tx.commit().unwrap();
+        assert_eq!(
+            Zoom::read(restored.path()),
+            Zoom::PreventFocus { allow_pinch: false }
+        );
+        store
+            .write_setting("risuNestDeviceSettings", &json!("broken"))
+            .unwrap();
+        assert_eq!(Zoom::read(root.path()), Zoom::System);
     }
 }

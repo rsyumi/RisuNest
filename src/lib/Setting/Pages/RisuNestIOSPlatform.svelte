@@ -5,9 +5,6 @@
   import { getDetailedOSLabel } from "src/ts/platform";
   import {
     getIOSNativeState,
-    getIOSViewportPreferences,
-    setIOSViewportPreferences,
-    type IOSViewportPreferences,
     openIOSSettings,
     requestIOSNotifications,
   } from "src/ts/iosNative";
@@ -16,6 +13,7 @@
   import SettingButton from "../RisuNest/SettingButton.svelte";
   import SettingToggle from "../RisuNest/SettingToggle.svelte";
   import {
+    commitIOSZoomSetting,
     getDeviceSettings,
     subscribeDeviceSettings,
     updateDeviceSettings,
@@ -30,6 +28,8 @@
   let keepAlive = $state(getDeviceSettings().iosKeepAliveDuringTasks);
   let keepRunning = $state(getDeviceSettings().iosKeepRunningInBackground);
   let liveActivity = $state(getDeviceSettings().iosLiveActivity);
+  let preventFocusZoom = $state(getDeviceSettings().iosPreventFocusZoom);
+  let allowPinchZoom = $state(getDeviceSettings().iosAllowPinchZoom);
   // The widget extension is in the installed app, and whether iOS lets the app show Live Activities.
   let liveAvailable = $state(false);
   let liveAllowed = $state(true);
@@ -38,6 +38,8 @@
       keepAlive = settings.iosKeepAliveDuringTasks;
       keepRunning = settings.iosKeepRunningInBackground;
       liveActivity = settings.iosLiveActivity;
+      preventFocusZoom = settings.iosPreventFocusZoom;
+      allowPinchZoom = settings.iosAllowPinchZoom;
     }),
   );
   function setKeepAlive(next: boolean) {
@@ -55,15 +57,15 @@
     liveActivity = next;
     updateDeviceSettings({ iosLiveActivity: next });
   }
-  let viewport = $state<IOSViewportPreferences>();
   let savingViewport = $state(false);
-  async function saveViewport(key: keyof IOSViewportPreferences, checked: boolean) {
-    if (!viewport || savingViewport) return;
+  async function saveViewport(key: "iosPreventFocusZoom" | "iosAllowPinchZoom", checked: boolean) {
+    if (savingViewport) return;
     savingViewport = true;
     try {
-      await setIOSViewportPreferences({ ...viewport });
+      await commitIOSZoomSetting(key, checked);
     } catch (error) {
-      viewport[key] = !checked;
+      preventFocusZoom = getDeviceSettings().iosPreventFocusZoom;
+      allowPinchZoom = getDeviceSettings().iosAllowPinchZoom;
       alertError(String(error));
     } finally {
       savingViewport = false;
@@ -85,9 +87,6 @@
   }
   onMount(() => {
     void refresh();
-    void getIOSViewportPreferences().then((preferences) => {
-      viewport = preferences;
-    }).catch((error) => alertError(String(error)));
     window.addEventListener("focus", refresh);
     window.addEventListener("risunest-ios-lifecycle", refresh);
     return () => {
@@ -200,6 +199,32 @@
       {/snippet}
     </SettingRow>
   {/if}
+  <SettingRow
+    inline
+    label={language.risuNest.platform.iosPreventFocusZoom}
+    help={language.risuNest.platform.iosPreventFocusZoomHelp}
+  >
+    <SettingToggle
+      label={language.risuNest.platform.iosPreventFocusZoom}
+      bind:checked={preventFocusZoom}
+      disabled={savingViewport}
+      onchange={(checked) => saveViewport("iosPreventFocusZoom", checked)}
+    />
+  </SettingRow>
+  {#if preventFocusZoom}
+    <SettingRow
+      inline
+      label={language.risuNest.platform.iosAllowPinchZoom}
+      help={language.risuNest.platform.iosAllowPinchZoomHelp}
+    >
+      <SettingToggle
+        label={language.risuNest.platform.iosAllowPinchZoom}
+        bind:checked={allowPinchZoom}
+        disabled={savingViewport}
+        onchange={(checked) => saveViewport("iosAllowPinchZoom", checked)}
+      />
+    </SettingRow>
+  {/if}
   {#if os}
     <dl
       data-platform-info
@@ -210,32 +235,6 @@
       </dt>
       <dd>{os}</dd>
     </dl>
-  {/if}
-  {#if viewport}
-    <SettingRow
-      label={language.risuNest.platform.iosPreventFocusZoom}
-      help={language.risuNest.platform.iosPreventFocusZoomHelp}
-    >
-      <SettingToggle
-        label={language.risuNest.platform.iosPreventFocusZoom}
-        bind:checked={viewport.preventFocusZoom}
-        disabled={savingViewport}
-        onchange={(checked) => saveViewport("preventFocusZoom", checked)}
-      />
-    </SettingRow>
-    {#if viewport.preventFocusZoom}
-      <SettingRow
-        label={language.risuNest.platform.iosAllowPinchZoom}
-        help={language.risuNest.platform.iosAllowPinchZoomHelp}
-      >
-        <SettingToggle
-          label={language.risuNest.platform.iosAllowPinchZoom}
-          bind:checked={viewport.allowPinchZoom}
-          disabled={savingViewport}
-          onchange={(checked) => saveViewport("allowPinchZoom", checked)}
-        />
-      </SettingRow>
-    {/if}
   {/if}
   <WebViewRefreshButton />
 </SettingGroup>

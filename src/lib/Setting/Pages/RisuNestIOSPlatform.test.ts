@@ -4,16 +4,9 @@ import { mount, unmount } from 'svelte'
 
 const native = vi.hoisted(() => {
     const state = { status: 0, afterRequest: 0, liveAvailable: false, liveEnabled: true }
-    const viewport = { preventFocusZoom: false, allowPinchZoom: true }
     return {
         state,
-        viewport,
-        invoke: vi.fn(async (command: string, args?: { preferences: typeof viewport }) => {
-            if (command === 'ios_viewport_preferences') return { ...viewport }
-            if (command === 'ios_set_viewport_preferences') {
-                Object.assign(viewport, args?.preferences)
-                return
-            }
+        invoke: vi.fn(async (command: string) => {
             if (command === 'plugin:ios-native|state') {
                 return {
                     notifications: state.status === 2, notificationStatus: state.status,
@@ -37,7 +30,8 @@ vi.mock('src/ts/platform', async () =>
 
 import { tick } from 'svelte'
 import { language } from 'src/lang'
-import { getDeviceSettings, updateDeviceSettings } from 'src/ts/storage/deviceSettings'
+import { getDeviceSettings, reloadDeviceSettings, updateDeviceSettings } from 'src/ts/storage/deviceSettings'
+import { alertError } from 'src/ts/alert'
 import RisuNestIOSPlatform from './RisuNestIOSPlatform.svelte'
 
 const commands = () => native.invoke.mock.calls.map(([command]) => command)
@@ -53,13 +47,15 @@ describe('RisuNest iOS platform settings', () => {
         if (mounted) await unmount(mounted)
         mounted = null
         native.invoke.mockClear()
+        vi.restoreAllMocks()
+        localStorage.clear()
+        reloadDeviceSettings()
         native.state.liveAvailable = false
         native.state.liveEnabled = true
         document.body.replaceChildren()
     })
 
     async function mountPlatform(status: number, afterRequest = status): Promise<HTMLDivElement> {
-        Object.assign(native.viewport, { preventFocusZoom: false, allowPinchZoom: true })
         native.state.status = status
         native.state.afterRequest = afterRequest
         const target = document.createElement('div')
@@ -69,7 +65,7 @@ describe('RisuNest iOS platform settings', () => {
         return target
     }
 
-    it('offers a native pinch zoom toggle while focus zoom prevention is enabled', async () => {
+    it('persists each zoom choice and keeps the pinch choice while the switch is hidden', async () => {
         const target = await mountPlatform(2)
         const toggle = (label: string) =>
             [...target.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')]
@@ -80,8 +76,29 @@ describe('RisuNest iOS platform settings', () => {
         toggle(labels.iosPreventFocusZoom)?.click()
         await vi.waitFor(() => expect(toggle(labels.iosAllowPinchZoom)?.checked).toBe(true))
         await vi.waitFor(() => expect(toggle(labels.iosAllowPinchZoom)?.disabled).toBe(false))
+        expect(reloadDeviceSettings()).toMatchObject({ iosPreventFocusZoom: true, iosAllowPinchZoom: true })
         toggle(labels.iosAllowPinchZoom)?.click()
-        await vi.waitFor(() => expect(native.viewport).toEqual({ preventFocusZoom: true, allowPinchZoom: false }))
+        await vi.waitFor(() => expect(getDeviceSettings().iosAllowPinchZoom).toBe(false))
+        toggle(labels.iosPreventFocusZoom)?.click()
+        await vi.waitFor(() => expect(getDeviceSettings().iosPreventFocusZoom).toBe(false))
+        expect(toggle(labels.iosAllowPinchZoom)).toBeUndefined()
+        expect(reloadDeviceSettings()).toMatchObject({ iosPreventFocusZoom: false, iosAllowPinchZoom: false })
+        toggle(labels.iosPreventFocusZoom)?.click()
+        await vi.waitFor(() => expect(toggle(labels.iosAllowPinchZoom)?.checked).toBe(false))
+    })
+
+    it('rolls back a failed device write and lets the user retry', async () => {
+        const target = await mountPlatform(2)
+        const focus = [...target.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')]
+            .find(input => input.closest('label')?.textContent?.trim() === language.risuNest.platform.iosPreventFocusZoom)!
+        vi.spyOn(localStorage, 'setItem').mockImplementationOnce(() => { throw new Error('storage full') })
+        focus.click()
+        await vi.waitFor(() => expect(alertError).toHaveBeenCalledWith('Error: storage full'))
+        expect(focus.checked).toBe(false)
+        expect(getDeviceSettings().iosPreventFocusZoom).toBe(false)
+        focus.click()
+        await vi.waitFor(() => expect(getDeviceSettings().iosPreventFocusZoom).toBe(true))
+        expect(reloadDeviceSettings().iosPreventFocusZoom).toBe(true)
     })
 
     it('asks iOS for permission before any request, then offers Settings once iOS has an answer', async () => {

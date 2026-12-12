@@ -28,6 +28,8 @@ export interface RisuNestDeviceSettings {
     iosKeepAliveDuringTasks: boolean
     iosKeepRunningInBackground: boolean
     iosLiveActivity: boolean
+    iosPreventFocusZoom: boolean
+    iosAllowPinchZoom: boolean
 }
 
 /** The most snapshots this device keeps, matching the native rotation limit. */
@@ -52,9 +54,15 @@ const defaults: RisuNestDeviceSettings = {
     iosKeepAliveDuringTasks: true,
     iosKeepRunningInBackground: false,
     iosLiveActivity: true,
+    iosPreventFocusZoom: false,
+    iosAllowPinchZoom: true,
 }
 
-const addedFields = ['pluginOutputCurrentChatOnly', 'automaticSnapshotsEnabled', 'snapshotKeepCount', 'personaListView', 'androidKeepRunningInBackground', 'iosKeepAliveDuringTasks', 'iosKeepRunningInBackground', 'iosLiveActivity'] as const
+const addedFields = [
+    'pluginOutputCurrentChatOnly', 'automaticSnapshotsEnabled', 'snapshotKeepCount', 'personaListView',
+    'androidKeepRunningInBackground', 'iosKeepAliveDuringTasks', 'iosKeepRunningInBackground', 'iosLiveActivity',
+    'iosPreventFocusZoom', 'iosAllowPinchZoom',
+] as const
 
 function snapshot(settings: RisuNestDeviceSettings): RisuNestDeviceSettings {
     return { ...settings }
@@ -73,7 +81,7 @@ function isValidSettings(value: unknown): value is RisuNestDeviceSettings {
     if (!value || typeof value !== 'object') return false
     const settings = value as Record<string, unknown>
     return (
-        Object.keys(settings).length === 15 &&
+        Object.keys(settings).length === Object.keys(defaults).length &&
         settings.schema === defaults.schema &&
         (settings.performanceProfile === 'normal' ||
             settings.performanceProfile === 'low-spec') &&
@@ -95,7 +103,9 @@ function isValidSettings(value: unknown): value is RisuNestDeviceSettings {
         typeof settings.androidKeepRunningInBackground === 'boolean' &&
         typeof settings.iosKeepAliveDuringTasks === 'boolean' &&
         typeof settings.iosKeepRunningInBackground === 'boolean' &&
-        typeof settings.iosLiveActivity === 'boolean'
+        typeof settings.iosLiveActivity === 'boolean' &&
+        typeof settings.iosPreventFocusZoom === 'boolean' &&
+        typeof settings.iosAllowPinchZoom === 'boolean'
     )
 }
 
@@ -185,6 +195,25 @@ export function updateDeviceSettings(
         listener(snapshot(settings))
     }
     return snapshot(settings)
+}
+
+/** Only publish a restart setting after the next WebView can read it from disk. */
+export async function commitIOSZoomSetting(key: 'iosPreventFocusZoom' | 'iosAllowPinchZoom', checked: boolean): Promise<void> {
+    let current = initializeSettings()
+    const markers = storage
+    if (!markers?.commitItem) throw new Error('Zoom settings require durable device markers')
+    while (current[key] !== checked) {
+        const next = { ...current, [key]: checked }
+        await markers.commitItem(storageKey, JSON.stringify(next))
+        if (storage !== markers) return
+        if (settings === current) {
+            settings = next
+            for (const listener of listeners) listener(snapshot(next))
+            return
+        }
+        // Another setting queued a newer copy of the whole record during this write.
+        current = initializeSettings()
+    }
 }
 
 function reportStoreFailure(error: unknown): void {
