@@ -5,7 +5,7 @@ import type { Chat, Database, botPreset, character } from './database.svelte'
 import type { PersistentRevisionReader, PersistentRoot } from './persistentDataStore'
 import { canonicalClone, canonicalJson, clonePersistentRootFields } from './saveCoordinatorHelpers'
 import { captureMaterializedCharacter, CHARACTER_SHARED_FIELDS, CONVERSATION_SHARED_FIELDS } from './persistentUnitCapture'
-import { isWorkingSetCharacterStub, patchCatalogCharacterField } from './workingSetCatalog'
+import { getCatalogCountMetadata, isWorkingSetCharacterStub, patchCatalogCharacterField } from './workingSetCatalog'
 import { defineOwnEnumerableProperty } from './ownEnumerableProperty'
 
 type CompleteCharacter = character
@@ -116,17 +116,34 @@ export async function applyLwwWorkingSetUnits(
                 } else if (!metadata.has(key)) metadata.set(key, await store.readConversationMetadata(id, field))
             }
         }
-        if (kind === 'order' && id === 'conversations' && charactersById.has(field) && baselineById.has(field) && !orders.has(field)) {
+        if (kind === 'order' && id === 'conversations' && baselineById.has(field) && !orders.has(field)) {
+            const live = charactersById.get(field)
+            if (!live) continue
+            if (!details.has(field)) { const value = await store.readCharacter(field); details.set(field, value ? { ...value.value, chats: [] } as CompleteCharacter : null) }
+            if (getCatalogCountMetadata(live)) continue
             const ids: string[] = []
             let cursor: string | undefined
             do { const page = await store.queryConversations({ characterId: field, order: 'configured', limit: 128, cursor }); ids.push(...page.items.map((item) => item.id)); cursor = page.nextCursor } while (cursor)
             orders.set(field, ids)
-            if (!details.has(field)) { const value = await store.readCharacter(field); details.set(field, value ? { ...value.value, chats: [] } as CompleteCharacter : null) }
         }
         if (kind === 'exists' && id === 'character' && !summaries.has(field)) summaries.set(field, await store.readCharacterSummary(field))
-        if (kind === 'exists' && id === 'conversation' && !metadata.has(pair(field, metadataField))) metadata.set(pair(field, metadataField), await store.readConversationMetadata(field, metadataField))
+        if (kind === 'exists' && id === 'conversation') {
+            const live = charactersById.get(field)
+            if (!live) continue
+            if (getCatalogCountMetadata(live)) {
+                // One summary gives the final count for every addition and removal in the receive.
+                if (!summaries.has(field)) summaries.set(field, await store.readCharacterSummary(field))
+            } else if (!metadata.has(pair(field, metadataField))) {
+                metadata.set(pair(field, metadataField), await store.readConversationMetadata(field, metadataField))
+            }
+        }
     }
     beforeProjection?.()
+    for (const [id, summary] of summaries) {
+        const live = charactersById.get(id)
+        const catalog = live && getCatalogCountMetadata(live)
+        if (catalog && catalog.residency !== 'archived' && summary && !summary.archived) catalog.conversationCount = summary.conversationCount
+    }
     for (const [kind, id, field, metadataField] of keys) {
         if (kind === 'root' && root && (allowLocalFields || sharedRootFields.has(id))) {
             if (id === 'botPresetsId' && typeof root.botPresetsId === 'string') {
@@ -252,13 +269,14 @@ export async function applyLwwWorkingSetUnits(
             const live = charactersById.get(field)
             const before = baselineById.get(field)
             if (!live || !before) continue
-            const ids = orders.get(field) ?? []
+            const remoteDetail = details.get(field)
+            if (remoteDetail) patchField(live, before, remoteDetail, 'chatFolders')
+            const ids = orders.get(field)
+            if (!ids) continue
             const order = new Map(ids.map((value,index) => [value,index]))
             const sort = (chats: Chat[]) => [...chats].sort((a,b) => (order.get(a.id) ?? Infinity) - (order.get(b.id) ?? Infinity))
             if (canonicalJson(live.chats.map((value) => value.id)) === canonicalJson(before.chats.map((value) => value.id))) live.chats = sort(live.chats)
             before.chats = sort(before.chats)
-            const remoteDetail = details.get(field)
-            if (remoteDetail) patchField(live, before, remoteDetail, 'chatFolders')
         } else if (root && kind === 'order' && ['modules', 'plugins', 'personas', 'loadouts', 'customModels'].includes(id)) {
             const identity = id === 'plugins' ? 'name' : 'id'
             const remote = root as unknown as Record<string, Record<string, unknown>[]>
@@ -306,6 +324,7 @@ export async function applyLwwWorkingSetUnits(
             const live = charactersById.get(field)
             const before = baselineById.get(field)
             const conversationMetadata = metadata.get(pair(field, metadataField))
+            if (conversationMetadata === undefined) continue
             if (live && before && conversationMetadata && !live.chats.some((value) => value.id === metadataField)) {
                 const stub = createConversationSummaryStub(createConversationSummaryFromMetadata(field, conversationMetadata.value.conversation, live.chats.length, conversationMetadata.value.totalMessages, 0))
                 live.chats.push(stub)

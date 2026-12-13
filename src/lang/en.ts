@@ -3149,7 +3149,7 @@ export const languageEnglish = {
             title: 'Backup & restore',
             groupFiles: 'Backup files',
             filesHelp:
-                'A backup file compatible with RisuAI. Use it to move data to another device or keep a copy.',
+                'Import restores a backup file. Export saves only the database (.risudat). To include assets and chat attachments, choose Account & Files → RisuNest full backup (.risunest).',
             importFile: 'Import',
             exportFile: 'Export',
             groupRestore: 'Restore',

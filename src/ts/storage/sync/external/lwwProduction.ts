@@ -17,7 +17,7 @@ import { SERVER_SYNC_DEVICE_CHANGED_EVENT } from '../serverSyncNativeSignals'
 import { downloadRemoteAssets } from '../serverAssetResidency'
 import { isLibraryFileOperationReserved, registerLibraryFileOperationGate, subscribeLibraryFileOperationReleased } from '../../libraryFileOperation'
 import { isPageHidden, subscribePageVisibility } from '../../../pageVisibility'
-import { createLwwScheduler, failureKind, formatKinds, type LwwCall, type LwwOperation, type LwwTurn } from './lwwScheduler'
+import { blocksLwwOperation, createLwwScheduler, failureKind, formatKinds, type LwwCall, type LwwOperation, type LwwTurn } from './lwwScheduler'
 import type { ExternalStorageState } from './types'
 import { EXTERNAL_ASSET_KEY_CODE, EXTERNAL_ASSET_REAUTH_CODE, externalRemedyConnection } from './connection'
 import { beginExternalProgress, clearExternalProgress, clearExternalSyncProgress, externalProgressFailure, type ExternalProgressRun } from './progress'
@@ -107,8 +107,10 @@ function createAdapter(connectionId: string): Adapter {
     const operationFailures = new Map<LwwOperation | 'assets', unknown>()
     const reportOperations = () => {
         const values = [...operationFailures.values()]
-        // A format level stop stays reported with its switch while another operation fails.
-        reportFailure(connectionId, values.find(value => formatKinds.includes(failureKind(value))) ?? values.at(-1))
+        // Keep the format switch and account remedies available. A transient error must not hide a stop.
+        const format = values.find(value => formatKinds.includes(failureKind(value)))
+        const remedy = values.find(value => externalRemedyConnection(value, connectionId))
+        reportFailure(connectionId, format ?? remedy ?? values.find(blocksLwwOperation) ?? values.at(-1))
     }
     const reportOperation = (operation: LwwOperation | 'assets', error?: unknown) => {
         if (error === undefined) operationFailures.delete(operation)

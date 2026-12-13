@@ -9,6 +9,8 @@ import {
     type OpenResponseTail,
 } from './durableReroll'
 import { attachHistoryWindow } from './process/historyWindowIndex'
+import { captureGenerationConversationOperation } from './process/generationConversationOperation'
+import { ActiveConversationSession } from './storage/activeConversationSession'
 import { captureResponseVariants, projectResponseVariant, recoverRerollMessages, rerollAfterPluginRanges, trackRerollOutput } from './responseVariants'
 
 const message = (data: string, role: Message['role'] = 'char', saying = 'bot'): Message => ({
@@ -197,6 +199,47 @@ describe('durable response candidates', () => {
         expect(reopened.message.at(-1)?.data).toBe('original')
     })
 
+    it.each([0, 1])('keeps the preceding turn after deleting response member %i and switching candidates', async removed => {
+        const response = [message('a'), message('b'), message('c')]
+        const variants = captureResponseVariants(response, () => 'original')
+        const question = { ...message('question', 'user'), chatId: response[removed].chatId }
+        const f = fixture([question, ...projectResponseVariant(variants, variants.selectedId)])
+        await generateResponseCandidate(f.options)
+        expect(moveResponseCandidate(f.chat, null, -1, f.options.createId)).toBe(true)
+        f.chat.message.splice(1 + removed, 1)
+        const reopened = structuredClone(f.chat)
+        expect(moveResponseCandidate(reopened, null, 1, f.options.createId)).toBe(true)
+        expect(reopened.message.map(row => row.data)).toEqual(['question', 'new'])
+        expect(moveResponseCandidate(reopened, null, -1, f.options.createId)).toBe(true)
+        expect(reopened.message.map(row => row.data)).toEqual(['question', ...response.filter((_, i) => i !== removed).map(row => row.data)])
+    })
+
+    it.each([true, false])('keeps the original candidate across a nonstreaming continuation with session=%s', async active => {
+        const f = fixture()
+        const session = active ? new ActiveConversationSession({
+            characterId: 'character', conversationId: f.chat.id!, conversation: f.chat, storeRevision: 1,
+        }) : null
+        const owner = { chat: f.chat, session, getCurrentSession: () => session, getCurrentChat: () => f.chat }
+        const completed = await generateResponseCandidate({
+            ...f.options,
+            session: owner.getCurrentSession,
+            generate: async () => {
+                captureGenerationConversationOperation({ ...owner, append: message('partial') }).release()
+                const continuation = captureGenerationConversationOperation({ ...owner, continueLast: true })
+                expect(continuation.commitMessage(message('continued'))).toBe(true)
+                continuation.release()
+                const interrupted = structuredClone(f.chat)
+                recoverInterruptedReroll(interrupted, null)
+                expect(interrupted.message.map(row => row.data)).toEqual(['question', 'original'])
+                return true
+            },
+        })
+        expect(completed).toBe(true)
+        expect(f.persisted().message.at(-1)?.data).toBe('continued')
+        expect(moveResponseCandidate(f.chat, session, -1, f.options.createId)).toBe(true)
+        expect(f.chat.message.map(row => row.data)).toEqual(['question', 'original'])
+    })
+
     it('preserves a variable length response and trailing comments without a user message', async () => {
         const original = [message('a'), message('b')]
         const variants = captureResponseVariants(original, () => 'original')
@@ -321,6 +364,27 @@ describe('response candidates over a history window', () => {
         expect(Math.min(...conversation.starts)).toBe(92)
     })
 
+    it('keeps both candidates when a windowed continuation rewrites the generation ID', async () => {
+        const conversation = storedConversation(longConversation(100))
+        const { open } = conversation.options
+        conversation.options.generate = async () => {
+            const window = (await open(total => total - 2))!
+            const owner = {
+                chat: window.chat, getCurrentChat: () => window.chat, session: null, getCurrentSession: () => null,
+                windowedController: window.controller,
+            }
+            captureGenerationConversationOperation({ ...owner, append: message('partial') }).release()
+            const continuation = captureGenerationConversationOperation({ ...owner, continueLast: true })
+            expect(continuation.commitMessage(message('continued'))).toBe(true)
+            continuation.release()
+            window.release()
+            return true
+        }
+        expect((await generateWindowedResponseCandidate(conversation.options))?.completed).toBe(true)
+        const candidates = conversation.flushed().messages.at(-1)?.responseVariants?.candidates
+        expect(candidates?.map(candidate => candidate.messages[0].data)).toEqual(['m99', 'continued'])
+    })
+
     it('restores the original response when the generation fails', async () => {
         const conversation = storedConversation(longConversation(100))
         const before = structuredClone(conversation.stored.messages.slice(0, 99))
@@ -397,6 +461,21 @@ describe('response candidates over a history window', () => {
         expect(conversation.starts).toEqual([22, 14])
     })
 
+    it('rerolls only the surviving rows of an imported response without member IDs', async () => {
+        const variants = captureResponseVariants([
+            { role: 'char', data: 'deleted' }, { role: 'char', data: 'kept' }, message('carrier'),
+        ], () => 'original')
+        const earlier = [...longConversation(20), { role: 'char' as const, data: 'earlier' }]
+        const surviving = projectResponseVariant(variants, variants.selectedId).slice(1)
+        surviving[0].chatId = 'assigned-after-import'
+        const conversation = storedConversation([...earlier, ...surviving])
+        await generateWindowedResponseCandidate(conversation.options)
+        expect(conversation.flushed().messages.slice(0, -1)).toEqual(earlier)
+        const { open, createId, flush } = conversation.options
+        expect(await moveWindowedResponseCandidate(open, -1, createId, flush)).toEqual({ moved: true, lastMessage: null })
+        expect(conversation.flushed().messages.slice(-3).map(row => row.data)).toEqual(['earlier', 'kept', 'carrier'])
+    })
+
     it('reads one tail window when the newest message is not a response', async () => {
         const conversation = storedConversation([...longConversation(1000), message('question', 'user')])
         const before = structuredClone(conversation.stored)
@@ -450,6 +529,23 @@ describe('response candidates over a history window', () => {
         expect(await moveWindowedResponseCandidate(open, 1, createId, flush)).toEqual({ moved: true, lastMessage: null })
         expect(conversation.stored.messages.at(-1)?.data).toBe('new')
         expect(conversation.stored.messages).toHaveLength(100)
+    })
+
+    it('recovers a saved continuation with an obsolete first output ID and keeps independent edits', () => {
+        const partial = message('partial')
+        const continued = message('continued')
+        const chat: Chat = {
+            id: 'chat', name: '', note: '', localLore: [],
+            message: [message('question', 'user'), { ...continued, data: 'plugin edit' }],
+            rerollRecovery: {
+                attemptId: 'attempt', phase: 'generating', startIndex: 51,
+                original: [message('original')], responseCount: 1,
+                firstOutput: { id: partial.chatId!, offset: 0 },
+                outputs: { [partial.chatId!]: partial, [continued.chatId!]: continued },
+            },
+        }
+        attachHistoryWindow(chat, 50)
+        expect(recoverRerollMessages(chat).map(row => row.data)).toEqual(['question', 'original', 'plugin edit'])
     })
 
     it('recovers a window by its absolute start when the anchor is missing', () => {

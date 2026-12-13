@@ -25,7 +25,7 @@ type ExplicitKind = 'publish' | 'receive' | 'manual'
 export const formatKinds = ['libraryFormatSwitchRequired', 'appUpdateRequired']
 export const failureKind = (error: unknown) => (error as { kind?: string; code?: string } | undefined)?.kind ?? (error as { code?: string } | undefined)?.code ?? ''
 /** Whether a failure stops the operation until recovery instead of retrying it. */
-const blocks = (error: unknown) => {
+export const blocksLwwOperation = (error: unknown) => {
     const failure = error as { retryable?: boolean; action?: string } | undefined
     const kind = failureKind(error)
     return kind !== 'clockSkew' && kind !== 'cancelled' && (failure?.retryable === false || ['reauthenticate', 'unlock-key', 'free-space', 'check-endpoint'].includes(failure?.action ?? '')
@@ -107,7 +107,7 @@ export function createLwwScheduler(dependencies: LwwSchedulerDependencies) {
         if (Number.isFinite(deadline)) serviceRetryAt[operation] = Math.max(serviceRetryAt[operation], now() + Math.max(0, deadline - wallNow()))
         retryAt[operation] = Math.max(retryAt[operation], serviceRetryAt[operation],
             now() + (operation === 'publish' ? 15_000 : operation === 'receive' ? 20_000 : 60_000))
-        if (blocks(error)) blocked.add(operation)
+        if (blocksLwwOperation(error)) blocked.add(operation)
         failureByOperation.set(operation, error)
         dependencies.failed(error, operation)
     }
@@ -124,7 +124,7 @@ export function createLwwScheduler(dependencies: LwwSchedulerDependencies) {
                 dependencies.succeeded?.(operation)
             }
         }, error => {
-            if (captured === epoch && !signal.aborted && blocks(error)) for (const operation of formatBlocks()) rememberFailure(error, operation)
+            if (captured === epoch && !signal.aborted && blocksLwwOperation(error)) for (const operation of formatBlocks()) rememberFailure(error, operation)
             throw error
         }).finally(() => { rechecking = undefined; pump(); scheduleMaintenance(); checkSettled() })
         reportBusy()

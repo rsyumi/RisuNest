@@ -699,6 +699,7 @@ interface PluginPermissionContext {
     signal: AbortSignal
     epoch: number
     decisions: Map<PluginPermission, { granted: boolean; grantedAt: number }>
+    pending: Map<PluginPermission, { periodic: boolean; answer: Promise<boolean> }>
 }
 
 export async function resetAllPluginPermissions() {
@@ -716,14 +717,30 @@ const getPluginPermission = async (context: PluginPermissionContext, permissionD
     if (context.signal.aborted) return false
     if (context.epoch !== permissionEpoch) {
         context.decisions.clear()
+        context.pending.clear()
         context.epoch = permissionEpoch
     }
-    const epoch = permissionEpoch
     const periodic = reconfirm === 'periodically' || periodicPermissions.has(permissionDesc)
     const cached = context.decisions.get(permissionDesc)
     if (reconfirm !== true && cached && (!cached.granted || !periodic
         || Date.now() - cached.grantedAt < permissionReconfirmInterval)) return cached.granted
 
+    // Parallel calls from one plugin share the question until the answer is recorded.
+    const pending = context.pending.get(permissionDesc)
+    if (reconfirm !== true && pending?.periodic === periodic) return pending.answer
+    const answer = resolvePluginPermission(context, permissionDesc, periodic, reconfirm === true)
+    if (reconfirm === true) return answer
+    context.pending.set(permissionDesc, { periodic, answer })
+    try {
+        return await answer
+    } finally {
+        // A reset can start a fresh question while the previous one is open.
+        if (context.pending.get(permissionDesc)?.answer === answer) context.pending.delete(permissionDesc)
+    }
+}
+
+async function resolvePluginPermission(context: PluginPermissionContext, permissionDesc: PluginPermission, periodic: boolean, force: boolean) {
+    const epoch = permissionEpoch
     const pluginName = context.name
     const pluginHash = await context.hash
     const permissions = getPluginPermissionStore()
@@ -731,7 +748,7 @@ const getPluginPermission = async (context: PluginPermissionContext, permissionD
         lastGrantAt: periodic ? await permissions.lastGrantAt(pluginName, permissionDesc) : 0,
         persistedGrant: await permissions.isGranted(pluginHash, permissionDesc),
     }))
-    const requiresReconfirm = reconfirm === true || (periodic && (!lastGrantAt
+    const requiresReconfirm = force || (periodic && (!lastGrantAt
         || Date.now() - lastGrantAt >= permissionReconfirmInterval))
     if (!requiresReconfirm && persistedGrant) {
         if (context.signal.aborted || epoch !== permissionEpoch) return false
@@ -814,6 +831,7 @@ const makeRisuaiAPIV3 = (
         signal: pluginLifetime.signal,
         epoch: permissionEpoch,
         decisions: new Map(),
+        pending: new Map(),
     }
     // An unload waits for the write calls in flight, so they stop waiting for the answer when it starts.
     const writePermissionUntilUnload = (permissionDesc: PluginPermission) => new Promise<boolean>((resolve, reject) => {

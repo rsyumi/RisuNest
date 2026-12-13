@@ -818,8 +818,14 @@ it("requires confirmation before releasing revoked device custody", async () => 
   expect(banner()).toBeNull();
 });
 
-it.each([false, true])("shows an already-current result without a warning after a manual check: %s", async (manual) => {
-  const current = { ...environmentSnapshot.updateStatus, phase: "completed", reason: "already-current" };
+it.each([
+  ["already-current", false],
+  ["already-current", true],
+  ["update-available", false],
+  ["manual-update-required", false],
+  ["external-connectivity-pending", false],
+] as const)("shows completed result %s without a failure warning (manual check: %s)", async (reason, manual) => {
+  const current = { ...environmentSnapshot.updateStatus, phase: "completed", reason };
   if (manual) {
     environmentSnapshot.updateStatus.phase = "failed";
     environmentSnapshot.updateStatus.reason = "synthetic-previous-failure";
@@ -840,11 +846,11 @@ it.each([false, true])("shows an already-current result without a warning after 
     expect(backend.updateCheck).toHaveBeenCalledExactlyOnceWith(false);
   }
   const result = [...target.querySelectorAll("p")].find(p => p.textContent?.includes("마지막 결과:"))!;
-  expect(result.textContent?.trim()).toBe(`마지막 결과: ${updateReason("already-current")}`);
+  expect(result.textContent?.trim()).toBe(`마지막 결과: ${updateReason(reason)}`);
   expect(result.classList.contains("warning")).toBe(false);
   expect(result.querySelector("code")).toBeNull();
   expect(target.textContent).not.toContain(updateReason("synthetic-previous-failure"));
-  expect(target.textContent).not.toContain("already-current");
+  expect(target.textContent).not.toContain(reason);
   if (manual) {
     expect(banner()?.textContent).toBe(updateReason("already-current"));
     await vi.advanceTimersByTimeAsync(4000);
@@ -853,8 +859,8 @@ it.each([false, true])("shows an already-current result without a warning after 
   }
 });
 
-it("renders unknown update reasons as a localized outcome with a separate diagnostic code", async () => {
-  environmentSnapshot.updateStatus.phase = "failed";
+it.each(["failed", "completed"])("keeps the diagnostic code for an unknown %s update result", async (phase) => {
+  environmentSnapshot.updateStatus.phase = phase;
   environmentSnapshot.updateStatus.reason = "synthetic-unknown-reason";
   await open();
   pageButton("settings").click();

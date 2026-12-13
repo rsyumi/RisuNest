@@ -85,8 +85,7 @@ export async function exportNativeCharacterCharxFromPicker(
     return runNativeContentExport({
         suggestedName: input.suggestedName,
         flushReason: 'native-character-charx-export',
-        chooseDestination: () =>
-            dependencies.chooseDestination(input.suggestedName, input.container),
+        chooseDestination: name => dependencies.chooseDestination(name, input.container),
     }, options, dependencies, 'dialog', async (flow, options) => {
         const character = await dependencies.readCharacter(input.characterId, flow.expectedRevision)
         const projected = input.projectCharacter(character)

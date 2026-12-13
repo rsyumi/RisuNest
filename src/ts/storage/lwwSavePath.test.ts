@@ -524,15 +524,16 @@ describe('LWW renderer save path', () => {
         const full = database.characters[2] as character
         delete (full as unknown as Record<string, unknown>).chatFolders
         const baseline = captureLwwWorkingSetBaseline(database, capturePersistentRoot(database), database.botPresets)
-        const stub = createCatalogCharacterStub({id: full.chaId, name: full.name, image: full.image, configuredIndex: 2, recentAt: full.lastInteraction ?? 0,
-            trashed: true, conversationCount: full.chats.length, type: full.type, trashTime: full.trashTime})
+        const summary = {id: full.chaId, name: full.name, image: full.image, configuredIndex: 2, recentAt: full.lastInteraction ?? 0,
+            trashed: true, conversationCount: full.chats.length, type: full.type, trashTime: full.trashTime}
+        const stub = createCatalogCharacterStub(summary)
         database.characters[2] = stub
         const folders = [{id: 'folder', name: 'Folder', folded: false}]
         const reader = createLeaseStub({
             readRoot: async () => ({revision: 2, value: capturePersistentRoot(database)}),
             readCharacter: async () => ({revision: 2, value: {...structuredClone(full), chatFolders: folders, chats: []}}),
             queryConversations: async () => ({revision: 2, items: [{id: 'conv-trash'}, {id: 'conv-new'}] as ConversationSummary[]}),
-            readConversationMetadata: async () => ({revision: 2, value: {characterId: full.chaId, conversationId: 'conv-new', conversation: {id: 'conv-new', name: 'New', note: '', localLore: []}, totalMessages: 0}}),
+            readCharacterSummary: async () => ({ ...summary, conversationCount: 2 }),
         })
         await applyLwwWorkingSetUnits(database, baseline, reader, ['["exists","conversation","char-c","conv-new"]', '["order","conversations","char-c"]'])
         expect(database.characters[2]).toBe(stub)

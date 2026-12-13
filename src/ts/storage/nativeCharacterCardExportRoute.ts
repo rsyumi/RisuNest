@@ -86,8 +86,7 @@ export async function exportNativeCharacterCardFromPicker(
     return runNativeContentExport({
         suggestedName: input.suggestedName,
         flushReason: 'native-character-card-export',
-        chooseDestination: () =>
-            dependencies.chooseDestination(input.suggestedName, input.format),
+        chooseDestination: name => dependencies.chooseDestination(name, input.format),
     }, options, dependencies, 'dialog', async (flow, options) => {
         const character = await dependencies.readCharacter(input.characterId, flow.expectedRevision)
         const metadata = input.projectCharacter(character)

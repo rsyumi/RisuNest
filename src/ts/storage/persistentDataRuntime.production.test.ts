@@ -1,7 +1,7 @@
 import { assetGalleryItems, deleteGalleryAssets, replaceGalleryAsset, prepareGalleryModuleMutation, readPinnedAssetOwner } from '../gallery/assetGallery'
 import { UNOWNED_PLUGIN_OWNER } from '../plugins/pluginOwner'
-import { afterEach, describe, expect, it, vi } from 'vitest'
-import { get } from 'svelte/store'
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
+import { get, toStore } from 'svelte/store'
 import { flushSync } from 'svelte'
 import { IDBFactory, IDBKeyRange } from 'fake-indexeddb'
 
@@ -33,6 +33,7 @@ import {
 } from './persistentDataRuntime.svelte'
 import {
     createCatalogCharacterStub,
+    getCatalogConversationCount,
     isCatalogCharacterStub,
     isCatalogPresetWorkingSet,
     projectCompleteScalableWorkingSet,
@@ -1473,7 +1474,7 @@ describe('received removal of the selected character or conversation', () => {
 describe('detail mutations of a catalog character', () => {
     const character = (chaId: string, extra: Record<string, unknown> = {}) => ({ type: 'character', chaId, name: chaId, chatPage: 0, chatFolders: [], chats: [{ id: `${chaId}-chat`, name: 'Chat', note: '', localLore: [], message: [] }], ...extra })
 
-    async function catalogRuntime(eviction: boolean, resident: readonly string[] = ['live'], live: Record<string, unknown> = {}) {
+    async function catalogRuntime(eviction: boolean, resident: readonly string[] = ['live'], live: Record<string, unknown> = {}, pinnedSelection?: string) {
         workingSetResidency.setEvictionAllowed(eviction)
         const initial = normalizeDatabaseDefaults({} as Database)
         initial.botPresets[0].id = 'preset'
@@ -1487,10 +1488,13 @@ describe('detail mutations of a catalog character', () => {
         const store = new IndexedDbPersistentDataStore(`catalog-detail-${crypto.randomUUID()}`, new IDBFactory(), IDBKeyRange) as PersistentDataStore
         await store.open()
         const { revision } = await store.replaceFromDatabase(initial)
-        setDatabaseLite(projectCompleteScalableWorkingSet(initial, 'live', revision, new Set(resident)))
+        const activeCharacterIds = new Set(resident)
+        setDatabaseLite(pinnedSelection
+            ? await projectScalableWorkingSetAtRevision(store, revision, { selectedCharacterId: pinnedSelection, activeCharacterIds })
+            : projectCompleteScalableWorkingSet(initial, 'live', revision, activeCharacterIds))
         // Bootstrap marks every stub it installs as released.
         for (const value of getDatabase().characters) if (isCatalogCharacterStub(value)) workingSetResidency.markCharacterReleased(value.chaId)
-        selectedCharID.set(0)
+        selectedCharID.set(getDatabase().characters.findIndex(value => value.chaId === (pinnedSelection ?? 'live')))
         const saveFailures: unknown[] = []
         const runtime = createPersistentDataRuntime({
             store, state: createProductionStateAdapter(), prepareDatabase: async (value) => value,
@@ -1607,11 +1611,18 @@ describe('detail mutations of a catalog character', () => {
         expect(saveFailures).toEqual([])
     })
 
-    it('keeps received conversations and folders out of a character released to the catalog', async () => {
-        const { store, runtime, saveFailures } = await catalogRuntime(true, ['live'], { chatFolders: undefined })
-        expect(await runtime.activateCharacter('other')).toBe(true)
-        const released = () => getDatabase().characters.find((value) => value.chaId === 'live')!
-        expect(isCatalogCharacterStub(released())).toBe(true)
+    it.each(['catalog', 'detail'])('updates the received count without loading the conversation list for a %s character', async (residency) => {
+        const catalog = residency === 'catalog'
+        const { store, runtime, saveFailures } = catalog
+            ? await catalogRuntime(true, ['live'], { chatFolders: undefined })
+            : await catalogRuntime(true, ['live', 'other'], {}, 'other')
+        if (catalog) expect(await runtime.activateCharacter('other')).toBe(true)
+        const unselected = () => getDatabase().characters.find((value) => value.chaId === 'live')!
+        expect(isCatalogCharacterStub(unselected())).toBe(catalog)
+        expect(unselected().chats).toEqual([])
+        let displayedCount: number | undefined
+        onTestFinished(toStore(() => getCatalogConversationCount(unselected())).subscribe(count => { displayedCount = count }))
+        expect(displayedCount).toBe(1)
         const folders = [{ id: 'folder', name: 'Folder', folded: false }]
         await receive(store, runtime, {
             conversations: [{ type: 'replace-range', characterId: 'live', conversationId: 'live-chat-2', start: 0, deleteCount: 0, messages: [],
@@ -1621,11 +1632,18 @@ describe('detail mutations of a catalog character', () => {
 
         expect((await store.readCharacter('live'))!.value.chatFolders).toEqual(folders)
         expect(await store.readConversationMetadata('live', 'live-chat-2')).not.toBeNull()
-        expect(isCatalogCharacterStub(released())).toBe(true)
-        expect(released().chats).toEqual([])
-        expect(released()).not.toHaveProperty('chatFolders')
+        expect(isCatalogCharacterStub(unselected())).toBe(catalog)
+        if (catalog) expect(unselected()).not.toHaveProperty('chatFolders')
+        else expect(unselected().chatFolders).toEqual(folders)
+        flushSync()
+        expect(displayedCount).toBe(2)
+        expect(unselected().chats).toEqual([])
+        const key = '["exists","conversation","live","live-chat-2"]'
+        await receive(store, runtime, { unitMutations: [{ key, type: 'delete' }] }, [key])
+        flushSync()
+        expect(displayedCount).toBe(1)
         const commit = vi.spyOn(store, 'commit')
-        await runtime.flushPendingDataLocally('after-released-receive')
+        await runtime.flushPendingDataLocally('after-unselected-receive')
         expect(commit).not.toHaveBeenCalled()
         expect(saveFailures).toEqual([])
     })

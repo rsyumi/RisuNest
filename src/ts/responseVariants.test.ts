@@ -23,6 +23,21 @@ it('keeps message edits and generation metadata with their selected candidate', 
     expect(projectResponseVariant(saved, 'other')[0]).toMatchObject({ data: 'Other', time: 12, chatId: 'b' })
 })
 
+it('keeps edits outside a shortened response out of the selected candidate', () => {
+    const question: Message = { role: 'user', data: 'Question', chatId: 'q' }
+    const variants = captureResponseVariants([
+        { role: 'char', data: 'A', chatId: 'a' },
+        { role: 'char', data: 'B', chatId: 'b' },
+        { role: 'char', data: 'C', chatId: 'c' },
+    ], () => 'original')
+    const [a, , c] = projectResponseVariant(variants, variants.selectedId)
+    const edited = { ...question, data: 'Edited question' }
+    expect(responseEditReplacement([question, a, c], 0, edited)).toEqual([edited])
+    const replacement = responseEditReplacement([a, c], 0, { ...a, data: 'Edited A' })
+    const selected = replacement.at(-1)!.responseVariants!.candidates[0]
+    expect(selected.messages.filter(row => row.chatId === 'a').map(row => row.data)).toEqual(['Edited A'])
+})
+
 it('keeps inactive candidate and pending recovery assets alive in backup reference collection', () => {
     const accumulator = createPinnedBackupReferenceAccumulator('full')
     accumulator.visitConversation({

@@ -1,4 +1,5 @@
 import { androidSafReservationFixture } from '../../../tests/support/androidSafReservation'
+import { selectPortableBackupExport } from './deviceBackup/selectionDialog'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { language } from '../../lang'
 import { buildNativeFileJobDialogModel, formatBytes } from '../gui/nativeFileJobDialogModel'
@@ -112,16 +113,20 @@ describe('local source preservation consent', () => {
     it.each(['accept', 'refuse', 'cancel', 'oversized owner'] as const)('requires explicit %s before retrying source preservation', async (decision) => {
         const requests: Record<string, unknown>[] = []
         const controller = new AbortController()
+        const runtime = { ...restoreRuntime(4), flushPendingData: async () => {}, revision: 4 }
+        const selection = await selectPortableBackupExport()
         const confirm = vi.fn(async () => {
             expect(requests).toHaveLength(1)
             if (decision === 'cancel') controller.abort()
+            // Writes resume after the first capture, before the user answers.
+            Object.assign(runtime, restoreRuntime(5), { revision: 5 })
             return decision !== 'refuse'
         })
-        const result = { revision: 4, sourceBytes: 12, sourceFingerprintKind: 'whole-file-sha256' as const, sourceSha256: 'a'.repeat(64), characterCount: 1, presetCount: 1, warningCodes: ['source-preserved-repair-required'] }
+        const result = { revision: 5, sourceBytes: 12, sourceFingerprintKind: 'whole-file-sha256' as const, sourceSha256: 'a'.repeat(64), characterCount: 1, presetCount: 1, warningCodes: ['source-preserved-repair-required'] }
         const operation = runNativeArchiveExport(
-            { ...restoreRuntime(4), flushPendingData: async () => {}, revision: 4 },
+            runtime,
             { type: 'desktopPath', path: 'C:\\synthetic\\recovery.risunest' },
-            { library: true, deviceSections: [] },
+            selection,
             { signal: controller.signal, confirmSourcePreservation: confirm },
             {
                 isTauri: () => true,
@@ -129,12 +134,12 @@ describe('local source preservation consent', () => {
                 invoke: async (command, args) => {
                     if (command === 'native_file_job_start') { requests.push(args!.request as Record<string, unknown>); return { jobId: `synthetic-${requests.length}` } }
                     if (command === 'native_file_job_status') return requests.length === 1
-                        ? { ...status('failed'), error: decision === 'oversized owner'
+                        ? { ...status('failed'), exportCaptureRevision: 4, error: decision === 'oversized owner'
                             ? { code: 'payload-too-large', itemKind: 'owner-manifest', message: 'synthetic size limit' }
                             : { code: 'source-preservation-confirmation-required', message: 'synthetic source requires preservation' } }
-                        : {...status('succeeded', result), exportCaptureRevision: 4}
-                    if (command === 'native_portable_confirm_restore_adoption') return undefined
-                if (command === 'native_file_job_forget') return true
+                        : { ...status('succeeded', result), exportCaptureRevision: 5 }
+                    if (command === 'native_file_job_list') return []
+                    if (command === 'native_file_job_forget') return true
                     throw new Error(`Unexpected command: ${command}`)
                 },
                 reserveAndroidDestination: androidSafReservationFixture().reserve,
@@ -144,13 +149,59 @@ describe('local source preservation consent', () => {
         if (decision === 'accept' || decision === 'oversized owner') {
             await expect(operation).resolves.toEqual(result)
             expect(requests).toHaveLength(2)
-            expect(requests[1].selection).toEqual({ library: true, deviceSections: [], allowSourcePreservation: true })
+            expect(requests[1]).toMatchObject({ expectedRevision: 5, selection: { ...selection, allowSourcePreservation: true } })
         } else {
             await expect(operation).rejects.toMatchObject({ name: 'AbortError' })
             expect(requests).toHaveLength(1)
         }
         expect(confirm).toHaveBeenCalledExactlyOnceWith(decision === 'oversized owner' ? 'owner-manifest' : undefined)
-        expect(requests[0].selection).toEqual({ library: true, deviceSections: [] })
+        expect(requests[0].selection).toEqual(await selectPortableBackupExport())
+    })
+
+    it.each(['save', 'decline', 'cancel picker', 'copy failure'] as const)('keeps the first Android destination warning on preservation %s', async decision => {
+        let reserved = false
+        const picker = androidSafReservationFixture(() => {
+            if (reserved) throw new Error('destination-busy')
+            reserved = true
+        })
+        picker.failRelease()
+        picker.bridge.releaseExport.mockImplementationOnce(async () => {
+            reserved = false
+            return true
+        }).mockResolvedValue(false)
+        const result = {
+            revision: 4, sourceBytes: 12, sourceFingerprintKind: 'whole-file-sha256' as const,
+            sourceSha256: 'a'.repeat(64), characterCount: 1, presetCount: 1,
+            warningCodes: ['source-preserved-repair-required'], handoffPath: 'synthetic.risunest',
+        }
+        const host = createNativeJobHost([
+            { ...status('failed'), exportCaptureRevision: 4, error: { code: 'source-preservation-confirmation-required', message: 'Preservation required' } },
+            { ...status('succeeded', result), exportCaptureRevision: 4 },
+        ], { native_file_job_list: [], native_portable_handoff_cleanup: true })
+        const operation = runNativeArchiveExport(
+            { ...restoreRuntime(4), flushPendingData: async () => {}, revision: 4 },
+            { type: 'androidSaf', suggestedName: 'synthetic.risunest' },
+            await selectPortableBackupExport(),
+            { confirmSourcePreservation: async () => {
+                if (decision === 'cancel picker') picker.bridge.reserveExport.mockImplementationOnce(picker.backOut)
+                return decision !== 'decline'
+            } },
+            {
+                ...host.dependencies,
+                reserveAndroidDestination: picker.reserve,
+                copyToAndroidSaf: async () => {
+                    if (decision === 'copy failure') throw new NativeFileJobError('copy-failed', 'Copy failed', ['android-saf-provider-not-atomic'])
+                    return { bytes: result.sourceBytes, warningCodes: [] }
+                },
+            },
+        )
+        if (decision === 'save') {
+            await expect(operation).resolves.toMatchObject({ warningCodes: expect.arrayContaining(['source-preserved-repair-required', 'partial-destination-may-remain']) })
+        } else if (decision === 'copy failure') {
+            await expect(operation).rejects.toMatchObject({ code: 'copy-failed', warningCodes: expect.arrayContaining(['partial-destination-may-remain', 'android-saf-provider-not-atomic']) })
+        } else {
+            await expect(operation).rejects.toMatchObject({ name: 'AbortError', warningCodes: ['partial-destination-may-remain'] })
+        }
     })
 
     it.each(['failed', 'cancelled'] as const)('keeps Android partial-file warnings on %s publication', async (state) => {

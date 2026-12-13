@@ -230,14 +230,16 @@ describe('Plugin v3 full-object access routing', () => {
         )
     })
 
-    it.each([true, false])('asks for dbWrite once and writes only when it is granted (%s)', async (granted) => {
+    it.each([true, false])('asks for dbWrite once across concurrent and later writes and honors the answer (%s)', async (granted) => {
         vi.mocked(alertConfirm).mockResolvedValue(granted)
         const api = fixture.api!
         const character = structuredClone(fixture.database.characters[1])
         const writes = fixture.scopedAccess
 
-        await expect(api.setChar(character)).resolves.toBeUndefined()
-        await expect(api.setCharacter(character)).resolves.toBeUndefined()
+        await Promise.all([
+            expect(api.setChar(character)).resolves.toBeUndefined(),
+            expect(api.setCharacter(character)).resolves.toBeUndefined(),
+        ])
         await expect(api.setCharacterToIndex(1, character)).resolves.toBeUndefined()
         await expect(api.setChatToIndex(1, 0, character.chats[0])).resolves.toBeUndefined()
         await expect(api.setDatabase({ username: 'synthetic' })).resolves.toBeUndefined()
@@ -355,6 +357,39 @@ describe('Plugin v3 runtime consent and ownership', () => {
         expect(alertConfirm).toHaveBeenCalledTimes(2)
     })
 
+    it('keeps concurrent answers separate by plugin and permission', async () => {
+        const owner = await start()
+        const other = await start('other', 'other-code')
+        vi.mocked(alertConfirm).mockImplementation(async message => message === language.dbWriteConsent.replace('{}', 'owner'))
+        expect(await Promise.all([
+            owner.requestPluginPermission('db'),
+            owner.requestPluginPermission('dbWrite'),
+            other.requestPluginPermission('dbWrite'),
+        ])).toEqual([false, true, false])
+    })
+
+    it('keeps a new question open when a pre-reset answer arrives', async () => {
+        const api = await start()
+        let previous!: (answer: boolean) => void
+        let current!: (answer: boolean) => void
+        vi.mocked(alertConfirm)
+            .mockImplementationOnce(() => new Promise(resolve => { previous = resolve }))
+            .mockImplementationOnce(() => new Promise(resolve => { current = resolve }))
+            .mockResolvedValue(false)
+        const before = api.requestPluginPermission('db')
+        await vi.waitFor(() => expect(previous).toBeTypeOf('function'))
+        await resetAllPluginPermissions()
+        const after = api.requestPluginPermission('db')
+        await vi.waitFor(() => expect(current).toBeTypeOf('function'))
+        previous(true)
+        expect(await before).toBe(false)
+
+        const concurrent = api.requestPluginPermission('db')
+        current(true)
+        expect(await Promise.all([after, concurrent])).toEqual([true, true])
+        expect(alertConfirm).toHaveBeenCalledTimes(2)
+    })
+
     it('drops denied runtime decisions when the same name loads new code', async () => {
         vi.mocked(alertConfirm).mockResolvedValue(false)
         const first = await start()
@@ -380,7 +415,10 @@ describe('Plugin v3 runtime consent and ownership', () => {
         expect(await next.requestPluginPermission(permission)).toBe(true)
         expect(alertConfirm).toHaveBeenCalledOnce()
         now += 1
-        expect(await next.requestPluginPermission(permission)).toBe(true)
+        expect(await Promise.all([
+            next.requestPluginPermission(permission),
+            next.requestPluginPermission(permission),
+        ])).toEqual([true, true])
         expect(alertConfirm).toHaveBeenCalledTimes(2)
         await resetAllPluginPermissions()
         expect(await next.requestPluginPermission(permission)).toBe(true)

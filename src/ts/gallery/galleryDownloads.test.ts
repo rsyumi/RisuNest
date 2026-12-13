@@ -53,12 +53,26 @@ describe('gallery downloads', () => {
             return {...result, warningCodes: ['gallery-skipped:2']}
         })
         deps.runtime = () => ({get revision() {return revision}, flushPendingData: async () => {revision++}})
-        const answer = await downloadGallery({kind: 'asset', archive: true, suggestedName: 'owner.zip',
+        deps.chooseDestination = async name => {
+            expect(name).toBe('owner_icons.zip')
+            return '/synthetic/chosen.zip'
+        }
+        const answer = await downloadGallery({kind: 'asset', archive: true, suggestedName: 'owner/icons.zip',
             captureEntries: async at => { captured = at; return [{key: 'assets/shared.png', name: `at-${at}`, section: 'icons'}] }}, {}, deps)
         expect(answer).toEqual({cancelled: false, skipped: 2})
         expect(captured).toBe(5)
         expect(requests.map(request => request.expectedRevision)).toEqual([4, 5])
         expect(requests[1].selection).toEqual({kind: 'asset', entries: [{key: 'assets/shared.png', name: 'at-5', section: 'icons'}]})
+    })
+    it('keeps the extension when an iOS gallery name exceeds the Files picker byte limit', async () => {
+        const deps = dependencies(async request => {
+            expect(request.destination).toEqual({type: 'iosFiles', suggestedName: `A_B${'한'.repeat(77)}.zip`})
+            return result
+        })
+        deps.isDesktop = () => false
+        deps.isIOS = () => true
+        await expect(downloadGallery({kind: 'asset', archive: true, suggestedName: `A/B${'한'.repeat(80)}.zip`}, {}, deps))
+            .resolves.toEqual({cancelled: false, skipped: 0})
     })
     it('picks the Android destination once and keeps it for the stale-revision retry', async () => {
         const events: unknown[] = []

@@ -2,7 +2,7 @@
 
 RisuNest Sync is a standalone daemon for synchronizing a RisuNest library between devices. It runs without Tauri, a WebView, Node.js, providers, or plugins.
 
-This project has not shipped a stable release yet. Use synthetic data while developing or validating it.
+Use synthetic data while developing or validating the server.
 
 ## Choose a distribution
 
@@ -13,6 +13,8 @@ The managed distribution is recommended for normal use. Its GUI or TUI configure
 
 ## Raw daemon quick start
 
+These examples connect RisuNest on the same computer as the server. For another device, see [Registration and remote access](#registration-and-remote-access) before issuing a registration link.
+
 Choose a new absolute data directory. The daemon refuses an existing incompatible store, symlink, or junction.
 
 ### Windows
@@ -20,6 +22,7 @@ Choose a new absolute data directory. The daemon refuses an existing incompatibl
 ```powershell
 $data = Join-Path $env:LOCALAPPDATA 'RisuNestSyncData'
 ./risunest-sync-server.exe init --data-dir $data
+./risunest-sync-server.exe connection configure --data-dir $data --endpoint http://127.0.0.1:14319
 ./risunest-sync-server.exe device add --data-dir $data
 ./risunest-sync-server.exe serve --data-dir $data
 ```
@@ -29,6 +32,7 @@ $data = Join-Path $env:LOCALAPPDATA 'RisuNestSyncData'
 ```sh
 data="${XDG_DATA_HOME:-$HOME/.local/share}/risunest-sync"
 ./risunest-sync-server init --data-dir "$data"
+./risunest-sync-server connection configure --data-dir "$data" --endpoint http://127.0.0.1:14319
 ./risunest-sync-server device add --data-dir "$data"
 ./risunest-sync-server serve --data-dir "$data"
 ```
@@ -38,30 +42,32 @@ data="${XDG_DATA_HOME:-$HOME/.local/share}/risunest-sync"
 ```sh
 data="$HOME/Library/Application Support/RisuNest Sync"
 ./risunest-sync-server init --data-dir "$data"
+./risunest-sync-server connection configure --data-dir "$data" --endpoint http://127.0.0.1:14319
 ./risunest-sync-server device add --data-dir "$data"
 ./risunest-sync-server serve --data-dir "$data"
 ```
 
-`device add` prints a library ID, device ID, and token once. Transfer the credential privately to the intended device. The server stores only its verifier.
+`device add` prints a private registration link once. With the daemon running, paste the whole link into the registration code field in RisuNest's server synchronization settings. Issue a separate link for each device.
 
-In RisuNest, open the server synchronization settings and enter the values printed by the daemon. `http://127.0.0.1:14319` works only on the server machine.
+If you skip `connection configure`, `device add` prints credentials in JSON. The app accepts registration links only. With the daemon stopped, revoke the unused credential with `device revoke ID` using the JSON's `deviceId`, configure the address and run `device add` again.
 
-Run `risunest-sync-server --help` or a subcommand with `--help` for the complete CLI reference.
+Run `risunest-sync-server --help` for CLI usage.
 
 ## Registration and remote access
 
-Configure a fixed HTTP or HTTPS address while the daemon is stopped:
+After initialization, stop the daemon if it is running. Configure an HTTP or HTTPS address that the device can reach. Replace `https://sync.example` with your server's address. The optional `--qr` flag also displays the link as a QR code.
 
 ```powershell
 ./risunest-sync-server.exe connection configure --data-dir $data --endpoint https://sync.example
 ./risunest-sync-server.exe device add --data-dir $data --qr
+./risunest-sync-server.exe serve --data-dir $data
 ```
 
 Add `--registry https://registry.example` when the address should be discovered through an endpoint registry. The registry receives only an encrypted address, never the device token or decryption key.
 
-For direct LAN access, set the listener to the server's LAN IP or `0.0.0.0` and use the server's reachable address, for example `http://192.168.0.10:14319`, as the fixed endpoint. Listener changes apply on the next server start. HTTP endpoints also work with registry discovery; HTTP is not restricted to loopback or private addresses. HTTPS endpoints continue to use normal certificate verification.
+For direct LAN access, set the listener with `network configure --listen IP:PORT` and the same `--data-dir`. Use the server's LAN IP or `0.0.0.0` for the listener and a reachable address such as `http://192.168.0.10:14319` for the fixed endpoint. Listener changes apply on the next server start. HTTP endpoints also work with registry discovery. HTTP sends credentials and library data in clear text. Use HTTPS for connections over untrusted networks.
 
-For a daemon-owned Quick Tunnel, use `--cloudflared ABSOLUTE_EXECUTABLE` instead of `--endpoint`. Quick Tunnel addresses may change after restart, so configure a registry when registration must remain reusable. For stable remote access, prefer a named Tunnel or another trusted HTTPS reverse proxy.
+For a daemon-owned Quick Tunnel, use `--cloudflared ABSOLUTE_EXECUTABLE` instead of `--endpoint` and include `--registry`. Quick Tunnel registration requires a registry because the address can change on restart. For the first registration, run `serve` to let the tunnel connect, stop the daemon, and check that `connection status` shows an endpoint. Then run `device add` and restart `serve` before connecting the app. For stable remote access, prefer a named Tunnel or another trusted HTTPS reverse proxy.
 
 The `--https-proxy` option acknowledges an existing HTTPS proxy configuration. It does not install a proxy or add TLS to a public HTTP listener.
 
