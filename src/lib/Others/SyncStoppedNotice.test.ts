@@ -44,7 +44,7 @@ const close = () => notice()!.querySelector<HTMLButtonElement>(`button[aria-labe
 const en = externalStorageStrings('en')
 // Another storage connection an asset download read through.
 const drive = { id: 'drive-2', providerId: 'google_drive', endpoint: { accountHint: 'synthetic@example.invalid' } } as Partial<ExternalConnectionSummary> as ExternalConnectionSummary
-const external = (failure: unknown, remedyConnection?: ExternalConnectionSummary, state: Partial<ExternalConnectionSummary> = { status: 'ready' }): SyncStatusSource => ({
+const external = (failure: unknown, remedyConnection?: ExternalConnectionSummary, state: Partial<ExternalConnectionSummary> = { status: 'ready' }): Extract<SyncStatusSource, { target: 'external' }> => ({
     target: 'external', connection: { id: 'webdav-1', purpose: 'sync', ...state } as Partial<ExternalConnectionSummary> as ExternalConnectionSummary,
     failure, remedyConnection, syncStopped: false, refresh: () => {}, syncNow: async () => {},
 })
@@ -136,9 +136,19 @@ it('reports external storage stops until recovery and distinguishes them from au
     await show(external({ kind: 'transient' }))
     expect(notice()).toBeNull()
 
-    await show(external({ kind: 'storageFull' }))
+    const blocked = external({ kind: 'storageFull' })
+    await show(blocked)
     expect(notice()?.querySelector('p')?.textContent).toBe(en.statusError)
     expect(notice()?.textContent).toContain(en.freeSpace)
+    const alert = notice()
+    await show({ ...blocked, operation: {
+        id: 'receive', connectionId: blocked.connection.id, kind: 'sync', stage: 'checking', state: 'running', visible: false,
+        amounts: { preparedBytes: '0', uploadedBytes: '0', downloadedBytes: '0', uploadedObjects: '0', downloadedObjects: '0' },
+    } })
+    expect(notice()).toBe(alert)
+    expect(notice()?.querySelector('p')?.textContent).toBe(en.statusError)
+    await show(blocked)
+    expect(notice()).toBe(alert)
     close(); await tick()
     await show(external({ kind: 'storageFull' }))
     expect(notice()).toBeNull()
@@ -147,6 +157,21 @@ it('reports external storage stops until recovery and distinguishes them from au
     expect(notice()?.textContent).toContain(en.localStorageFull)
     await show(external(undefined))
     expect(notice()).toBeNull()
+})
+
+it('keeps a dismissed receive stop closed across uploads and reports a new stop after recovery', async () => {
+    component = mount(SyncStoppedNotice, { target: document.body })
+    const full = { kind: 'localStorageFull' }
+    await show(external(full, undefined, { status: 'ready', lastSyncAtMs: '1' }))
+    close(); await tick()
+    const uploaded = { status: 'ready', lastSyncAtMs: '2' } as const
+    await show(external(full, undefined, uploaded))
+    expect(notice()).toBeNull()
+
+    // A successful receive with no new page can clear its failure without advancing the timestamp.
+    await show(external(undefined, undefined, uploaded))
+    await show(external(full, undefined, uploaded))
+    expect(notice()?.textContent).toContain(en.localStorageFull)
 })
 
 it('shows a closed external stop again once it names another storage or asks for the recovery key', async () => {

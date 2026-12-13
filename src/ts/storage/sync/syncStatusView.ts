@@ -13,7 +13,7 @@ export type ServerSyncView = ReturnType<ReturnType<typeof getServerSyncControlle
 export interface SyncStatusView {
     label: string
     tone: SyncStatusTone
-    /** Automatic sync stopped until the user acts in settings. */
+    /** At least one automatic sync operation needs user action. */
     stopped: boolean
 }
 
@@ -56,15 +56,16 @@ export function externalSyncStatusView(
     // Sync stops on a sign-in or recovery key failure without marking the connection.
     if (externalNeedsRenewal(failure)) return { label: strings.statusReauth, tone: 'attention', stopped: true }
     if (externalNeedsUnlock(failure)) return { label: strings.statusLocked, tone: 'attention', stopped: true }
+    // One direction can still run while the other waits for the user.
+    const format = formatLevelLabel(externalFormatCode(failure) ?? '')
+    if (format) return { label: format, tone: 'attention', stopped: true }
+    if (blocksLwwOperation(failure)) return { label: strings.statusError, tone: 'attention', stopped: true }
     if (job && (job.state === 'uncertain' || externalJobIsPaused(job))) return { label: strings.statusError, tone: 'attention', stopped: false }
     if (operation?.state === 'running') {
         if (operation.stage === 'waiting') return { label: strings.transfer.waiting, tone: 'idle', stopped: false }
         return { label: operation.kind === 'binding' ? strings.transfer.connecting : strings.transfer.syncing, tone: 'working', stopped: false }
     }
     if (job && externalJobIsActive(job)) return { label: strings.jobActive[job.kind], tone: 'working', stopped: false }
-    const format = formatLevelLabel(externalFormatCode(failure) ?? '')
-    if (format) return { label: format, tone: 'attention', stopped: true }
-    if (blocksLwwOperation(failure)) return { label: strings.statusError, tone: 'attention', stopped: true }
     // Between receive turns while changes remain, so the badge does not read as caught up.
     if (catchingUp) return { label: strings.transfer.syncing, tone: 'working', stopped: false }
     if (syncStopped) return { label: strings.statusPaused, tone: 'paused', stopped: false }
@@ -111,7 +112,7 @@ export interface SyncStatusDisplay extends SyncStatusView {
     title: string
     /** The sentence the settings card shows for the current error, or empty. */
     error: string
-    /** Names the current stop, so the stopped notice returns only when its cause changes. Empty while sync runs. */
+    /** Names the current stop, even while another operation runs. */
     stopKey: string
     lastSuccessAt?: number
 }
