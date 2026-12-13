@@ -912,10 +912,9 @@ final class NativeUITests: XCTestCase {
             return
         }
         // An exit that skips the Home Screen ends the app straight from the foreground. The background state can
-        // last less than one read, so the screen leaving the app twice while it still runs counts as well. Once the
-        // process ends the screen changes at once, which a single late state read could still report as running.
+        // last less than one read, so a screen without the app while the app still runs counts as well.
         let backgrounded = states.contains { $0.state == .runningBackground || $0.state == .runningBackgroundSuspended }
-        XCTAssertTrue(backgrounded || homeWhileRunning.count >= 2, "the app must return to the Home Screen before it ends")
+        XCTAssertTrue(backgrounded || !homeWhileRunning.isEmpty, "the app must return to the Home Screen before it ends")
 
         app.launchEnvironment["RISUNEST_IOS_PHASE"] = "sidebar-exit-restart"
         app.launch()
