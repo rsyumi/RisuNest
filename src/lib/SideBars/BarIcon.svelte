@@ -4,16 +4,17 @@
   interface Props {
     onClick?: any;
     additionalStyle?: string | Promise<string>;
+    label?: string;
     children?: import('svelte').Snippet;
   }
 
-  let { onClick = () => {}, additionalStyle = "", children }: Props = $props();
+  let { onClick = () => {}, additionalStyle = "", label, children }: Props = $props();
 </script>
 
 {#await additionalStyle}
-  <button onclick={onClick} class="ico">{@render children?.()}</button>
+  <button onclick={onClick} class="ico" aria-label={label} title={label}>{@render children?.()}</button>
 {:then as}
-  <button onclick={onClick} class="ico" style={as}>{@render children?.()}</button>
+  <button onclick={onClick} class="ico" style={as} aria-label={label} title={label}>{@render children?.()}</button>
 {/await}
 
 <style>

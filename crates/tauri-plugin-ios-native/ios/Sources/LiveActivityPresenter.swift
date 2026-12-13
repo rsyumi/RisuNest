@@ -88,6 +88,17 @@ final class LiveActivityPresenter {
         Task { await current.end(nil, dismissalPolicy: .immediate) }
     }
 
+    /// Ends every activity of the app, also one an earlier end has not finished, and calls `ended` on the main
+    /// queue once iOS has taken them all.
+    func endAll(then ended: @escaping () -> Void) {
+        end()
+        let all = Activity<RisuNestActivityAttributes>.activities
+        Task {
+            for activity in all { await activity.end(nil, dismissalPolicy: .immediate) }
+            DispatchQueue.main.async(execute: ended)
+        }
+    }
+
     private func watch(_ created: Activity<RisuNestActivityAttributes>) {
         Task { [weak self] in
             for await state in created.activityStateUpdates where state == .dismissed || state == .ended {

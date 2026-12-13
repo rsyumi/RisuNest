@@ -363,7 +363,7 @@ async function main() {
     await appLockFixture('macos', phase, initialize);
     return;
   }
-  if (phase !== "app" && !/^appearance-(seed|app)-(light|dark)$/.test(phase)
+  if (phase !== "app" && phase !== "app-button-quit" && !/^appearance-(seed|app)-(light|dark)$/.test(phase)
     && !/^sync-(publish|receive|pull)$/.test(phase)
     && !/^(external-storage|external-sync|backup-file)(-restart)?$/.test(phase)) {
     await showNativeHarness();
@@ -617,6 +617,50 @@ async function main() {
     check(Number.isSafeInteger(expected.revision) && saved.revision === expected.revision,
       "native quit saved revision survives restart exactly", { stored, actual });
     await report("app-restart", { passed: true, revision: saved.revision });
+    await invoke("macos_bench_quit");
+  } else if (phase === "app-button-quit") {
+    document.getElementById("benchmark")!.remove();
+    // This profile is entirely synthetic; preseed completed local onboarding.
+    const opened = await invoke<{ revision: number }>("pds_open");
+    await invoke("pds_commit", {
+      commit: {
+        expectedRevision: opened.revision,
+        rootMutations: [{ type: "set", key: "didFirstSetup", value: true }],
+      },
+      assetAliases: [],
+    });
+    localStorage.setItem("tos4", "true");
+    const app = await import("../../src/main");
+    await app.default;
+    await until(async () => performance.getEntriesByName("boot:interactive").length > 0,
+      "product Svelte app did not initialize");
+    const { DBState, sideBarStore } = await import("../../src/ts/stores.svelte");
+    const { language } = await import("../../src/lang");
+    const { settled: domSettled } = await import("svelte");
+    // An edit the exit must save before the app ends. A username edit would also store the
+    // selected persona, which outlives later fixture replacements.
+    const marker = `macos-synthetic-button-quit-${crypto.randomUUID()}`;
+    DBState.db.webUiUrl = marker;
+    DBState.db.menuSideBar = true;
+    sideBarStore.set(true);
+    await domSettled();
+    const exitButton = () => [...document.querySelectorAll("button")]
+      .find(button => button.textContent?.trim() === language.risuNest.appMenu.exit);
+    await until(async () => !!exitButton(), "sidebar exit button did not render");
+    await report("app-button-requested", { passed: true, marker });
+    exitButton()!.click();
+    // The native report at Exit shows whether the product quit handler approved it.
+    await pause(15_000);
+    throw new Error("the sidebar exit did not end the app");
+  } else if (phase === "app-button-restart") {
+    const stored = await invoke<string | null>("macos_bench_expected");
+    const expected = stored ? JSON.parse(stored) as { marker?: string } : null;
+    check(expected?.marker, "sidebar exit marker was handed over", { stored });
+    await invoke("pds_open");
+    const root = await invoke<{ revision: number; value: { webUiUrl?: string } }>("pds_read_root", {});
+    check(root.value.webUiUrl === expected!.marker, "sidebar exit saved the edit before the app ended",
+      { expected: expected!.marker, actual: root.value.webUiUrl });
+    await report("app-button-restart", { passed: true, revision: root.revision });
     await invoke("macos_bench_quit");
   } else if (phase === "quit-escape") {
     // The document never acknowledges, as a hung renderer would not.

@@ -41,6 +41,12 @@ final class IosNativePlugin: Plugin, UIDocumentPickerDelegate, ASWebAuthenticati
     private static let keepRunningOwner = "keep-running"
     private var expired = Set<String>()
     private var observers: [NSObjectProtocol] = []
+    /// The local save the latest departure from the screen began.
+    private var departureSave: String?
+    private var leaving = false
+    private var leaveTask: UIBackgroundTaskIdentifier = .invalid
+    /// Ends the process once the exit may end it. Set while the app is leaving.
+    private var leaveCheck: (() -> Void)?
     private let fileQueue = DispatchQueue(label: "io.github.rsyumi.risunest.files", qos: .userInitiated)
     private var stagingSweepStarted = false
     private var openedFiles: [[String: String]] = []
@@ -166,9 +172,13 @@ final class IosNativePlugin: Plugin, UIDocumentPickerDelegate, ASWebAuthenticati
                         self.expired.insert(id)
                         self.emit("expired", id: id)
                         UIApplication.shared.endBackgroundTask(task)
+                        self.leaveCheck?()
                     }
                     if task != .invalid { self.tasks[id] = task }
+                    self.departureSave = task == .invalid ? nil : id
                     self.emit(event, id: task == .invalid ? "" : id)
+                    // After every observer of the notification has run.
+                    DispatchQueue.main.async { self.leaveCheck?() }
                 } else { self.emit(event) }
             })
         }
@@ -281,6 +291,7 @@ final class IosNativePlugin: Plugin, UIDocumentPickerDelegate, ASWebAuthenticati
             self.expired.remove(args.id)
             self.updateLiveActivity()
             invoke.resolve()
+            self.leaveCheck?()
         }
     }
 
@@ -380,7 +391,8 @@ final class IosNativePlugin: Plugin, UIDocumentPickerDelegate, ASWebAuthenticati
     /// loop stops.
     private func updateLiveActivity(departing: Bool = false) {
         guard #available(iOS 16.2, *), let presenter = liveActivityPresenter as? LiveActivityPresenter else { return }
-        guard backgroundAudio.isHolding, backgroundAudio.isPlaying else { return presenter.end() }
+        // An app that is ending runs nothing on.
+        guard !leaving, backgroundAudio.isHolding, backgroundAudio.isPlaying else { return presenter.end() }
         let owners = backgroundAudio.ownerIds
         guard !owners.isEmpty else { return }
         let work = owners.subtracting([Self.keepRunningOwner]).compactMap { id in
@@ -479,6 +491,53 @@ final class IosNativePlugin: Plugin, UIDocumentPickerDelegate, ASWebAuthenticati
         let request = UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil)
         UNUserNotificationCenter.current().add(request) { error in
             if let error = error { invoke.reject(error.localizedDescription) } else { invoke.resolve() }
+        }
+    }
+
+    private func finishExit() -> Never {
+        let task = leaveTask
+        leaveTask = .invalid
+        if task != .invalid { UIApplication.shared.endBackgroundTask(task) }
+        Darwin.exit(0)
+    }
+
+    /// Returns to the Home Screen and ends the process once the app is in the background.
+    @objc func leaveApp(_ invoke: Invoke) {
+        invoke.resolve()
+        DispatchQueue.main.async {
+            guard !self.leaving else { return }
+            self.leaving = true
+            let application = UIApplication.shared
+            // Keep the app running after the departure save until it is ready to exit.
+            self.leaveTask = application.beginBackgroundTask(withName: "RisuNest app exit") { self.finishExit() }
+            // An activity outlives the process, so the exit waits until iOS has ended them all.
+            var activitiesEnded = true
+            if #available(iOS 16.2, *), let presenter = self.liveActivityPresenter as? LiveActivityPresenter {
+                activitiesEnded = false
+                presenter.endAll {
+                    activitiesEnded = true
+                    self.leaveCheck?()
+                }
+            }
+            // Private, undocumented: animates back to the Home Screen as the Home gesture does.
+            let suspend = NSSelectorFromString("suspend")
+            if application.responds(to: suspend) { application.perform(suspend) }
+            var schedule = AppLeaveSchedule(requestedAt: ProcessInfo.processInfo.systemUptime)
+            // Runs on every poll and as soon as the app reaches the background, the save ends or the activities end.
+            self.leaveCheck = {
+                // The save may come from a departure before this request, such as Home pressed while the exit waited for sync.
+                let saving = self.departureSave.map { self.tasks[$0] != nil } ?? false
+                if schedule.shouldExit(now: ProcessInfo.processInfo.systemUptime,
+                                       inBackground: application.applicationState == .background,
+                                       saving: saving || !activitiesEnded) {
+                    self.finishExit()
+                }
+            }
+            func poll() {
+                self.leaveCheck?()
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.1, execute: poll)
+            }
+            poll()
         }
     }
 

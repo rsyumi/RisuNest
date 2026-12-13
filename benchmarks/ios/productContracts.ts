@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { check, initialize, pause } from "./contracts";
 
 const expectedKey = "ios-synthetic-product-edit";
+const sidebarExitKey = "ios-synthetic-sidebar-exit";
 async function acceptTerms() {
   const { createNativeDeviceSettings } = await import(
     "../../src/ts/storage/nativeDeviceSettings"
@@ -153,6 +154,88 @@ export async function productOnboarding() {
     "product onboarding did not initialize",
   );
   return { passed: true };
+}
+
+/** The product with the labelled menu sidebar open, for the sidebar exit. */
+export async function productSidebarExit() {
+  await initialize();
+  const opened = await invoke<{ revision: number }>("pds_open");
+  await invoke("pds_commit", {
+    commit: {
+      expectedRevision: opened.revision,
+      rootMutations: [
+        { type: "set", key: "didFirstSetup", value: true },
+        { type: "set", key: "language", value: "en" },
+        { type: "set", key: "menuSideBar", value: true },
+      ],
+    },
+    assetAliases: [],
+  });
+  await acceptTerms();
+  document.getElementById("benchmark")!.remove();
+  const app = await import("../../src/main");
+  await app.default;
+  const { DBState, sideBarStore } = await import("../../src/ts/stores.svelte");
+  const marker = `ios-synthetic-sidebar-exit-${crypto.randomUUID()}`;
+  localStorage.setItem(sidebarExitKey, marker);
+  // What the exit reached, for a run where the app stays open.
+  const steps: string[] = [];
+  const status = document.createElement("pre");
+  status.style.cssText = "position:fixed;right:0;bottom:0;margin:0;font-size:9px;pointer-events:none;z-index:2147483647";
+  document.body.append(status);
+  const step = (name: string) => {
+    steps.push(name);
+    status.textContent = "sidebar-exit-step:" + steps.join(",");
+  };
+  const { syncExitDialogState } = await import("../../src/ts/storage/syncExitProduction");
+  syncExitDialogState.subscribe(({ phase }) => step(phase));
+  window.addEventListener("unhandledrejection", (event) => step(`rejection:${String(event.reason?.message ?? event.reason)}`));
+  window.addEventListener("error", (event) => step(`error:${event.message}`));
+  const reportError = console.error.bind(console);
+  console.error = (...args: unknown[]) => {
+    step(`console:${args.map(arg => arg instanceof Error ? arg.message : String(arg)).join(" ").slice(0, 160)}`);
+    reportError(...args);
+  };
+  // The edit lands as the exit is pressed, so the app must save it before it ends. A username
+  // edit would also store the selected persona, which outlives later fixture replacements.
+  const edit = (event: Event) => {
+    const target = event.target instanceof Element ? event.target.closest("button") : null;
+    if (target?.textContent?.trim() !== "Exit") return;
+    step(event.type);
+    if (event.type !== "click") DBState.db.webUiUrl = marker;
+  };
+  for (const type of ["pointerdown", "touchstart", "touchend", "mousedown", "click"]) {
+    document.addEventListener(type, edit, { capture: true });
+  }
+  sideBarStore.set(true);
+  await until(
+    () => [...document.querySelectorAll("button")].some(button => button.textContent?.trim() === "Exit"),
+    "sidebar exit button did not render",
+  );
+  return { passed: true };
+}
+
+/** Reads back the edit made as the sidebar exit was pressed. */
+export async function productSidebarExitRestart() {
+  const marker = localStorage.getItem(sidebarExitKey);
+  check(marker, "sidebar exit marker was handed over");
+  await invoke("pds_open");
+  const root = await invoke<{ revision: number; value: { webUiUrl?: string } }>("pds_read_root", {});
+  check(root.value.webUiUrl === marker, "sidebar exit saved the edit before the app ended", {
+    expected: marker,
+    actual: root.value.webUiUrl,
+  });
+  const displayRecovery = await invoke<unknown>("pds_get_device_setting", { key: "risuNestDisplayRecovery" });
+  // Later product tests in this installation start from the default sidebar.
+  await invoke("pds_commit", {
+    commit: {
+      expectedRevision: root.revision,
+      rootMutations: [{ type: "set", key: "menuSideBar", value: false }],
+    },
+    assetAliases: [],
+  });
+  localStorage.removeItem(sidebarExitKey);
+  return { passed: true, revision: root.revision, displayRecovery };
 }
 
 /** RisuNest settings, mounted directly for physical-device visual checks. */

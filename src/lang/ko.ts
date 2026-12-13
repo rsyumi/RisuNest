@@ -1802,6 +1802,10 @@ export const languageKorean = {
     nanoGPTManualInput: "수동 입력",
     nanoGPTManualModelSelect: "수동 모델 선택",
     risuNest: {
+        appMenu: {
+            refresh: '새로고침',
+            exit: '종료',
+        },
         contentUpdate: {
             updateAction: '새 버전으로 업데이트',
             title: '설치된 캐릭터를 업데이트하시겠습니까?',

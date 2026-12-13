@@ -252,7 +252,7 @@ def run_phase(app, phase, artifacts, fixtures, expected=None):
             required = ({'session-dispatch-ready', 'session-dispatch-sent', 'session-dispatch-exit'}
                         if phase.startswith('session-dispatch-') else
                         {phase} if phase.startswith('appearance-') else
-                        {'session-upgrade': {'session-deadline-started', 'session-deadline-reply', 'session-deadline-exit'}, 'session-deadline': {'session-deadline-started', 'session-deadline-reply', 'session-deadline-exit'}, 'termination-probe': {'termination-probe-cancel', 'termination-probe-reload', 'termination-probe-approved'}, 'contracts': {'persistence', 'regex', 'tokenizer', 'reload', 'closed', 'reopened', 'finder', 'quit-cancelled', 'quit-saved'}, 'restart': {'restart'}, 'app': {'app', 'app-native-saving', 'app-native-reload-cancelled', 'app-native-stale-rejected', 'app-native-saved', 'app-native-exit'}, 'app-restart': {'app-restart'}, 'streaming': {'streaming'}, 'screen-capture': {'screen-capture'}, 'quit-escape': {'quit-escape-delivered', 'quit-escape-exit'},
+                        {'session-upgrade': {'session-deadline-started', 'session-deadline-reply', 'session-deadline-exit'}, 'session-deadline': {'session-deadline-started', 'session-deadline-reply', 'session-deadline-exit'}, 'termination-probe': {'termination-probe-cancel', 'termination-probe-reload', 'termination-probe-approved'}, 'contracts': {'persistence', 'regex', 'tokenizer', 'reload', 'closed', 'reopened', 'finder', 'quit-cancelled', 'quit-saved'}, 'restart': {'restart'}, 'app': {'app', 'app-native-saving', 'app-native-reload-cancelled', 'app-native-stale-rejected', 'app-native-saved', 'app-native-exit'}, 'app-restart': {'app-restart'}, 'app-button-quit': {'app-button-requested', 'app-button-exit'}, 'app-button-restart': {'app-button-restart'}, 'streaming': {'streaming'}, 'screen-capture': {'screen-capture'}, 'quit-escape': {'quit-escape-delivered', 'quit-escape-exit'},
                          **{name: {name} for name in (*SYNC_PHASES, *EXTERNAL_PHASES)}}[phase])
             stages = {entry['stage'] for entry in result}
             if not required <= stages or 'failure' in stages:
@@ -308,6 +308,14 @@ def run_phase(app, phase, artifacts, fixtures, expected=None):
                 captured = [entry['result'] for entry in result if entry['stage'] == 'screen-capture']
                 if len(captured) != 1 or captured[0].get('passed') is not True:
                     raise RuntimeError('Screen capture requires one passing probe report')
+            if phase == 'app-button-quit':
+                exited = [entry['result'] for entry in result if entry['stage'] == 'app-button-exit']
+                if len(exited) != 1 or exited[0]['passed'] is not True or exited[0]['runtimeQuitRequests'] != 2 or exited[0]['nativeReplies'] != 0:
+                    raise RuntimeError('Sidebar exit requires one runtime quit held for the product and one it approved')
+            if phase == 'app-button-restart':
+                restarted = [entry['result'] for entry in result if entry['stage'] == 'app-button-restart']
+                if len(restarted) != 1 or restarted[0]['passed'] is not True:
+                    raise RuntimeError('Sidebar exit restart requires the saved edit')
             if phase == 'app-restart':
                 restarted = [entry['result'] for entry in result if entry['stage'] == 'app-restart']
                 if len(restarted) != 1 or restarted[0]['passed'] is not True or type(restarted[0]['revision']) is not int or restarted[0]['revision'] < 0:
@@ -463,11 +471,11 @@ def main():
         fixture.write_text('synthetic file association fixture')
     configured_phases = os.environ.get('RISUNEST_MACOS_PHASES')
     phases = configured_phases.split(',') if configured_phases else [
-        'contracts', 'restart', 'app', 'app-restart', 'streaming', 'screen-capture',
+        'contracts', 'restart', 'app', 'app-restart', 'app-button-quit', 'app-button-restart', 'streaming', 'screen-capture',
         'session-dispatch-initial', 'session-dispatch-local', 'session-dispatch-drain', 'session-dispatch-dialog',
         'quit-escape', 'session-deadline', 'session-upgrade',
     ]
-    allowed_phases = {'session-upgrade', 'session-deadline', 'termination-probe', 'contracts', 'restart', 'app', 'app-restart', 'streaming', 'screen-capture', 'quit-escape',
+    allowed_phases = {'session-upgrade', 'session-deadline', 'termination-probe', 'contracts', 'restart', 'app', 'app-restart', 'app-button-quit', 'app-button-restart', 'streaming', 'screen-capture', 'quit-escape',
                       'session-dispatch-initial', 'session-dispatch-local', 'session-dispatch-drain', 'session-dispatch-dialog',
                       'appearance-seed-light', 'appearance-app-light', 'appearance-seed-dark', 'appearance-app-dark',
                       *SYNC_PHASES, *EXTERNAL_PHASES}
@@ -490,7 +498,7 @@ def main():
         if not args.webdav_server and external_phases[0] not in FILE_PHASES:
             parser.error('External storage phases require --webdav-server')
     # A failed phase skips only the phases that read the data it leaves; the rest still run.
-    dependencies = {'restart': 'contracts', 'app': 'contracts', 'app-restart': 'app',
+    dependencies = {'restart': 'contracts', 'app': 'contracts', 'app-restart': 'app', 'app-button-restart': 'app-button-quit',
                     'appearance-app-light': 'appearance-seed-light', 'appearance-app-dark': 'appearance-seed-dark',
                     **SYNC_DEPENDENCIES, **EXTERNAL_DEPENDENCIES}
     results = {}
@@ -511,6 +519,8 @@ def main():
                     expected = next(entry['result'] for entry in results['contracts'] if entry['stage'] == 'quit-saved')
                 if phase == 'app-restart' and 'app' in results:
                     expected = next(entry['result'] for entry in results['app'] if entry['stage'] == 'app-native-saved')
+                if phase == 'app-button-restart' and 'app-button-quit' in results:
+                    expected = next(entry['result'] for entry in results['app-button-quit'] if entry['stage'] == 'app-button-requested')
                 if phase in SYNC_PHASES:
                     if sync is None:
                         sync = SyncSession(args.sync_server, artifacts)

@@ -6,6 +6,7 @@ fn main() {
         "request_notifications",
         "notify",
         "open_settings",
+        "leave_app",
         "pick_file",
         "pick_files",
         "pick_backup_source",
