@@ -1,5 +1,6 @@
 import XCTest
 import Foundation
+import UIKit
 
 final class NativeUITests: XCTestCase {
     private func legacyRestoreNumber(_ value: Any?) -> UInt64? {
@@ -188,6 +189,30 @@ final class NativeUITests: XCTestCase {
         attachment.name = name
         attachment.lifetime = .keepAlways
         add(attachment)
+    }
+
+    /// The screen reduced to a coarse grid of colours.
+    private func screenGrid() -> [UInt8] {
+        guard let image = XCUIScreen.main.screenshot().image.cgImage else { return [] }
+        let width = 12, height = 26
+        var pixels = [UInt8](repeating: 0, count: width * height * 4)
+        pixels.withUnsafeMutableBytes { buffer in
+            guard let context = CGContext(data: buffer.baseAddress, width: width, height: height, bitsPerComponent: 8,
+                                          bytesPerRow: width * 4, space: CGColorSpaceCreateDeviceRGB(),
+                                          bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return }
+            context.interpolationQuality = .medium
+            context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+        }
+        return pixels
+    }
+
+    /// Whether most of the screen no longer looks like `before`. Dimming and text changes move a cell's colour far
+    /// less than another screen does.
+    private func screenReplaced(_ grid: [UInt8], from before: [UInt8]) -> Bool {
+        guard !grid.isEmpty, grid.count == before.count else { return false }
+        let cells = stride(from: 0, to: grid.count, by: 4)
+        let moved = cells.filter { cell in (0..<3).contains { abs(Int(grid[cell + $0]) - Int(before[cell + $0])) > 64 } }
+        return moved.count * 2 > grid.count / 4
     }
 
     func testNetworkReachability() throws {
@@ -860,18 +885,25 @@ final class NativeUITests: XCTestCase {
         if staleAlertButton.waitForExistence(timeout: 2) {
             staleAlertButton.tap()
         }
+        let onScreen = screenGrid()
         let pressed = Date()
         exit.tap()
         var states: [(state: XCUIApplication.State, seconds: Double)] = []
+        var homeWhileRunning: [Double] = []
         while Date().timeIntervalSince(pressed) < 20 {
             // State changes reach the runner through its run loop, so a busy loop would keep reading the old state.
             RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+            // The screen is read before the state, so a state that still finds the app running means the app was
+            // running while the screen no longer showed it.
+            let away = screenReplaced(screenGrid(), from: onScreen)
             let state = app.state
+            if away && state != .notRunning { homeWhileRunning.append(Date().timeIntervalSince(pressed)) }
             if states.last?.state != state { states.append((state, Date().timeIntervalSince(pressed))) }
             if state == .notRunning { break }
         }
         let timeline = states.map { "\($0.state.rawValue)@" + String(format: "%.2f", $0.seconds) }
         print("RISUNEST_SIDEBAR_EXIT_STATES " + timeline.joined(separator: ","))
+        print("RISUNEST_SIDEBAR_EXIT_AWAY " + homeWhileRunning.map { String(format: "%.2f", $0) }.joined(separator: ","))
         guard let ended = states.last, ended.state == .notRunning else {
             let steps = app.webViews.staticTexts.containing(NSPredicate(format: "label BEGINSWITH %@", "sidebar-exit-step:")).firstMatch
             print("RISUNEST_SIDEBAR_EXIT_STEPS " + (steps.exists ? steps.label : "missing"))
@@ -879,9 +911,11 @@ final class NativeUITests: XCTestCase {
             XCTFail("the app must end after it leaves")
             return
         }
-        // An exit that skips the Home Screen would end the app straight from the foreground.
+        // An exit that skips the Home Screen ends the app straight from the foreground. The background state can
+        // last less than one read, so the screen leaving the app twice while it still runs counts as well. Once the
+        // process ends the screen changes at once, which a single late state read could still report as running.
         let backgrounded = states.contains { $0.state == .runningBackground || $0.state == .runningBackgroundSuspended }
-        XCTAssertTrue(backgrounded, "the app must return to the Home Screen before it ends")
+        XCTAssertTrue(backgrounded || homeWhileRunning.count >= 2, "the app must return to the Home Screen before it ends")
 
         app.launchEnvironment["RISUNEST_IOS_PHASE"] = "sidebar-exit-restart"
         app.launch()
