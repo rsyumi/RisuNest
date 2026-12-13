@@ -74,6 +74,9 @@ mod tests {
         assert!(!dir.exists());
 
         std::fs::create_dir(&dir).unwrap();
+        assert_eq!(Zoom::read(root.path()), Zoom::System);
+        assert!(!dir.join(DEVICE_DATABASE_FILE).exists());
+
         let mut store = DeviceStore::open(&dir).unwrap();
         let save = |focus: bool, pinch: bool| {
             let marker = json!({

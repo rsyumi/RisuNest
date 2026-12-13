@@ -142,7 +142,8 @@ libc = "0.2"
 
 [target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies]
 security-framework = "3.7.0"
-# Reads the WebKit termination reason inside the web content process handler.
+# Read the WebKit termination reason in the web content process handler
+# and configure iOS pinch zoom before creating the WebView.
 wry = "=0.57.0"
 
 [target.'cfg(target_os = "linux")'.dependencies]
@@ -198,6 +199,8 @@ regex = "1.13.1"
 # On Android, run main-frame-only scripts in the top frame, stream large
 # custom-protocol responses instead of copying them into one Java array, and
 # hand a WebView whose renderer exited to the app's recovery.
+# On iOS, expose ignoresViewportScaleLimits so pinch zoom can stay enabled
+# when automatic zoom on input focus is disabled.
 wry = { path = "../crates/wry" }
 # Keep failed desktop updates from closing or discarding the installed app.
 tauri-plugin-updater = { path = "../crates/tauri-plugin-updater" }

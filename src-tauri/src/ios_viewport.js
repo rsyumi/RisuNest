@@ -1,4 +1,3 @@
-
 if (window === window.top) {
   // This runs before the parser necessarily reaches the viewport declaration.
   const updateViewport = () => {
