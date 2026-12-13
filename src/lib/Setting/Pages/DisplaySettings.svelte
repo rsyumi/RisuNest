@@ -7,8 +7,9 @@
         displaySizeSettingsItems,
         displayThemeSettingsItems,
     } from "src/ts/setting/displaySettingsData.svelte";
+    import { takeDisplaySettingsTab } from "src/ts/setting/displaySettingsTab";
 
-    let submenu = $state(DBState.db.useLegacyGUI ? -1 : 0);
+    let submenu = $state(takeDisplaySettingsTab(DBState.db.useLegacyGUI ? -1 : 0));
 </script>
 
 <h2 class="mb-2 text-2xl font-bold mt-2">{language.display}</h2>

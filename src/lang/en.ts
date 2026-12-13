@@ -3451,6 +3451,8 @@ export const languageEnglish = {
             liveActivity: 'Live Activities',
             liveActivityHelp: 'Shows the status on the Lock Screen while the app runs in the background.',
             openLiveActivitySettings: 'Open Live Activities settings',
+            completionAlertsOff: 'Completion alerts off',
+            openDisplaySettings: 'Open Display settings',
         },
         boot: {
             title: 'RisuNest could not start',
