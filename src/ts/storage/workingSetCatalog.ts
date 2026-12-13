@@ -150,10 +150,14 @@ export function isWorkingSetCharacterStub(value: CompleteCharacter): boolean {
     return residency === 'catalog' || residency === 'archived'
 }
 
-export function getCatalogConversationCount(value: CompleteCharacter): number {
-    // A detail-only character has an empty array even when the store holds chats.
+/** A character can have its detail loaded while the catalog still supplies its conversation count. */
+export function getCatalogCountMetadata(value: CompleteCharacter): CatalogCharacterMetadata | undefined {
     const metadata = getCatalogCharacterMetadata(value)
-    return metadata && !metadata.conversationListLoaded ? metadata.conversationCount : value.chats.length
+    return metadata?.conversationListLoaded ? undefined : metadata
+}
+
+export function getCatalogConversationCount(value: CompleteCharacter): number {
+    return getCatalogCountMetadata(value)?.conversationCount ?? value.chats.length
 }
 
 const catalogCharacterFields = [
@@ -221,7 +225,7 @@ export function hydrateWorkingSetCharacterDetail(
                 ...metadata,
                 residency: 'detail',
             } satisfies CatalogCharacterMetadata,
-            writable: false,
+            writable: true,
         })
     }
     database.characters[index] = hydrated
