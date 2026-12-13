@@ -44,6 +44,8 @@ final class IosNativePlugin: Plugin, UIDocumentPickerDelegate, ASWebAuthenticati
     /// The local save the latest departure from the screen began.
     private var departureSave: String?
     private var leaving = false
+    /// Ends the process once the exit may end it. Set while the app is leaving.
+    private var leaveCheck: (() -> Void)?
     private let fileQueue = DispatchQueue(label: "io.github.rsyumi.risunest.files", qos: .userInitiated)
     private var stagingSweepStarted = false
     private var openedFiles: [[String: String]] = []
@@ -169,10 +171,13 @@ final class IosNativePlugin: Plugin, UIDocumentPickerDelegate, ASWebAuthenticati
                         self.expired.insert(id)
                         self.emit("expired", id: id)
                         UIApplication.shared.endBackgroundTask(task)
+                        self.leaveCheck?()
                     }
                     if task != .invalid { self.tasks[id] = task }
                     self.departureSave = task == .invalid ? nil : id
                     self.emit(event, id: task == .invalid ? "" : id)
+                    // After every observer of the notification has run.
+                    DispatchQueue.main.async { self.leaveCheck?() }
                 } else { self.emit(event) }
             })
         }
@@ -285,6 +290,7 @@ final class IosNativePlugin: Plugin, UIDocumentPickerDelegate, ASWebAuthenticati
             self.expired.remove(args.id)
             self.updateLiveActivity()
             invoke.resolve()
+            self.leaveCheck?()
         }
     }
 
@@ -493,18 +499,25 @@ final class IosNativePlugin: Plugin, UIDocumentPickerDelegate, ASWebAuthenticati
         DispatchQueue.main.async {
             guard !self.leaving else { return }
             self.leaving = true
+            let application = UIApplication.shared
+            // Held until the process ends. Once the departure save ends nothing else may keep the app running, and an
+            // app suspended before it exits would exit when the user next opens it.
+            _ = application.beginBackgroundTask(withName: "RisuNest app exit") { Darwin.exit(0) }
             // An activity outlives the process, so the exit waits until iOS has ended them all.
             var activitiesEnded = true
             if #available(iOS 16.2, *), let presenter = self.liveActivityPresenter as? LiveActivityPresenter {
                 activitiesEnded = false
-                presenter.endAll { activitiesEnded = true }
+                presenter.endAll {
+                    activitiesEnded = true
+                    self.leaveCheck?()
+                }
             }
-            let application = UIApplication.shared
             // Private, undocumented: animates back to the Home Screen as the Home gesture does.
             let suspend = NSSelectorFromString("suspend")
             if application.responds(to: suspend) { application.perform(suspend) }
             var schedule = AppLeaveSchedule(requestedAt: ProcessInfo.processInfo.systemUptime)
-            func check() {
+            // Runs on every poll and as soon as the app reaches the background, the save ends or the activities end.
+            self.leaveCheck = {
                 // The save may come from a departure before this request, such as Home pressed while the exit waited for sync.
                 let saving = self.departureSave.map { self.tasks[$0] != nil } ?? false
                 if schedule.shouldExit(now: ProcessInfo.processInfo.systemUptime,
@@ -512,9 +525,12 @@ final class IosNativePlugin: Plugin, UIDocumentPickerDelegate, ASWebAuthenticati
                                        saving: saving || !activitiesEnded) {
                     Darwin.exit(0)
                 }
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.1, execute: check)
             }
-            check()
+            func poll() {
+                self.leaveCheck?()
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.1, execute: poll)
+            }
+            poll()
         }
     }
 
