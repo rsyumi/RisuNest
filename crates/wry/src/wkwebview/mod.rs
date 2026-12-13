@@ -88,6 +88,8 @@ use std::{
   sync::{Arc, Mutex, RwLock},
   time::Duration,
 };
+#[cfg(target_os = "ios")]
+use std::sync::atomic::{AtomicBool, Ordering};
 
 #[cfg(feature = "mac-proxy")]
 use crate::{
@@ -106,6 +108,15 @@ use http::Request;
 use crate::util::Counter;
 
 static COUNTER: Counter = Counter::new();
+
+#[cfg(target_os = "ios")]
+static IOS_IGNORES_VIEWPORT_SCALE_LIMITS: AtomicBool = AtomicBool::new(false);
+
+/// Allow manual zoom beyond viewport scale limits in subsequently created iOS webviews.
+#[cfg(target_os = "ios")]
+pub fn set_ios_ignores_viewport_scale_limits(enabled: bool) {
+  IOS_IGNORES_VIEWPORT_SCALE_LIMITS.store(enabled, Ordering::Relaxed);
+}
 
 static WEBVIEW_STATE: Lazy<RwLock<HashMap<String, WebViewState>>> = Lazy::new(Default::default);
 
@@ -218,6 +229,10 @@ impl InnerWebView {
         .unwrap_or_else(|| WKWebViewConfiguration::new(mtm));
       #[cfg(target_os = "ios")]
       let config = WKWebViewConfiguration::new(mtm);
+      #[cfg(target_os = "ios")]
+      if IOS_IGNORES_VIEWPORT_SCALE_LIMITS.load(Ordering::Relaxed) {
+        let () = objc2::msg_send![&*config, setIgnoresViewportScaleLimits: objc2::runtime::Bool::YES];
+      }
 
       // Incognito mode
       let (os_major_version, _, _) = util::operating_system_version();

@@ -31,6 +31,8 @@ mod external_storage;
 pub mod import_export_jobs;
 #[cfg(target_os = "ios")]
 mod ios_lifecycle;
+#[cfg(any(target_os = "ios", test))]
+mod ios_viewport;
 #[cfg_attr(not(desktop), allow(dead_code))]
 mod launch_profile;
 #[cfg(target_os = "linux")]
@@ -607,6 +609,8 @@ fn builder_with_main_window(
                 }
                 #[cfg(any(target_os = "linux", target_os = "macos"))]
                 let window_builder = startup_appearance::configure(app.handle(), &main_window.config, window_builder);
+                #[cfg(target_os = "ios")]
+                let window_builder = ios_viewport::configure(&app_data_dir, window_builder);
                 window_builder.build()?;
             }
             let setup_result = (|| -> Result<(), String> {
@@ -1240,9 +1244,12 @@ pub fn run() {
     #[cfg(all(desktop, not(target_os = "macos")))]
     let data_store = None;
     #[cfg(desktop)]
-    let main_window = app_paths::take_main_window(&mut context, &paths, data_store)
+    let main_window = app_paths::take_main_window(&mut context, paths.webview.clone(), data_store)
         .expect("desktop WebView data directory unavailable");
-    #[cfg(not(desktop))]
+    #[cfg(target_os = "ios")]
+    let main_window = app_paths::take_main_window(&mut context, None, None)
+        .expect("iOS main window unavailable");
+    #[cfg(target_os = "android")]
     let main_window = None;
     #[cfg(desktop)]
     let instance_id = launch_profile::instance_id(profiles.identifier(), profiles.agent(), profile.as_ref());
