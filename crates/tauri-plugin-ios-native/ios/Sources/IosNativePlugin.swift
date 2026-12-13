@@ -44,6 +44,7 @@ final class IosNativePlugin: Plugin, UIDocumentPickerDelegate, ASWebAuthenticati
     /// The local save the latest departure from the screen began.
     private var departureSave: String?
     private var leaving = false
+    private var leaveTask: UIBackgroundTaskIdentifier = .invalid
     /// Ends the process once the exit may end it. Set while the app is leaving.
     private var leaveCheck: (() -> Void)?
     private let fileQueue = DispatchQueue(label: "io.github.rsyumi.risunest.files", qos: .userInitiated)
@@ -493,6 +494,13 @@ final class IosNativePlugin: Plugin, UIDocumentPickerDelegate, ASWebAuthenticati
         }
     }
 
+    private func finishExit() -> Never {
+        let task = leaveTask
+        leaveTask = .invalid
+        if task != .invalid { UIApplication.shared.endBackgroundTask(task) }
+        Darwin.exit(0)
+    }
+
     /// Returns to the Home Screen and ends the process once the app is in the background.
     @objc func leaveApp(_ invoke: Invoke) {
         invoke.resolve()
@@ -500,9 +508,8 @@ final class IosNativePlugin: Plugin, UIDocumentPickerDelegate, ASWebAuthenticati
             guard !self.leaving else { return }
             self.leaving = true
             let application = UIApplication.shared
-            // Held until the process ends. Once the departure save ends nothing else may keep the app running, and an
-            // app suspended before it exits would exit when the user next opens it.
-            _ = application.beginBackgroundTask(withName: "RisuNest app exit") { Darwin.exit(0) }
+            // Keep the app running after the departure save until it is ready to exit.
+            self.leaveTask = application.beginBackgroundTask(withName: "RisuNest app exit") { self.finishExit() }
             // An activity outlives the process, so the exit waits until iOS has ended them all.
             var activitiesEnded = true
             if #available(iOS 16.2, *), let presenter = self.liveActivityPresenter as? LiveActivityPresenter {
@@ -523,7 +530,7 @@ final class IosNativePlugin: Plugin, UIDocumentPickerDelegate, ASWebAuthenticati
                 if schedule.shouldExit(now: ProcessInfo.processInfo.systemUptime,
                                        inBackground: application.applicationState == .background,
                                        saving: saving || !activitiesEnded) {
-                    Darwin.exit(0)
+                    self.finishExit()
                 }
             }
             func poll() {
