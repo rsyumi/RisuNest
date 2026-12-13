@@ -4376,8 +4376,12 @@ dependencies = [
 name = "risunest-ios-bench"
 version = "0.1.0"
 dependencies = [
+ "block2",
  "libc",
  "mach2",
+ "objc2",
+ "objc2-foundation",
+ "objc2-ui-kit",
  "risunest",
  "serde_json",
  "tauri",

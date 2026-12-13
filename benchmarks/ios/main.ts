@@ -195,12 +195,15 @@ async function main() {
   if (phase === "sidebar-exit-restart") {
     const { productSidebarExitRestart } = await import("./productContracts");
     const { displayRecovery } = await productSidebarExitRestart();
-    await report(phase, { passed: true });
+    const departures = await invoke<number>("ios_bench_sidebar_exit_departures");
+    await report(phase, { passed: true, departures });
     const recovery = document.createElement("pre");
     recovery.textContent = "sidebar-exit-display-recovery:" + JSON.stringify(displayRecovery ?? null);
+    const background = document.createElement("pre");
+    background.textContent = "sidebar-exit-departures:" + departures;
     const result = document.createElement("pre");
     result.textContent = "sidebar-exit-result:passed";
-    document.getElementById("benchmark")!.append(recovery, result);
+    document.getElementById("benchmark")!.append(recovery, background, result);
     return;
   }
   if (phase === "ui" || phase === "general-files") {
