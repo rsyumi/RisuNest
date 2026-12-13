@@ -182,6 +182,14 @@ final class IosNativePlugin: Plugin, UIDocumentPickerDelegate, ASWebAuthenticati
                 } else { self.emit(event) }
             })
         }
+        // An activity outlives the process. No queue: nothing runs after the notification returns, so the activities
+        // end within it.
+        observers.append(NotificationCenter.default.addObserver(
+            forName: UIApplication.willTerminateNotification, object: nil, queue: nil
+        ) { [weak self] _ in
+            guard #available(iOS 16.2, *), let presenter = self?.liveActivityPresenter as? LiveActivityPresenter else { return }
+            presenter.endAllBeforeTermination()
+        })
     }
 
     private func emit(_ event: String, id: String = "") {
