@@ -125,6 +125,9 @@
                   .join(' · '),
     )
     const selectedItems = $derived(visible.filter((item) => selected.has(pluginDataItemId(item))))
+    const reassignmentOwners = $derived(
+        installedPlugins.filter((owner) => visible.some((item) => item.owner !== owner)),
+    )
 
     function ownerLabel(owner: string): string {
         return isUnownedPluginOwner(owner) ? strings.ownerUnknown : owner
@@ -383,12 +386,13 @@
 
     /** The automatic bucket has no bundles, so the plugin is chosen once here. */
     async function reassignVisible(): Promise<void> {
-        if (visible.length === 0 || installedPlugins.length === 0 || busy) return
+        const owners = reassignmentOwners
+        if (owners.length === 0 || busy) return
         const { alertSelect } = await import('src/ts/alert')
-        const index = Number(await alertSelect(installedPlugins, strings.choosePlugin))
-        const owner = installedPlugins[index]
+        const index = Number(await alertSelect(owners, strings.choosePlugin))
+        const owner = owners[index]
         if (!owner) return
-        startAssign(owner, visible, null)
+        startAssign(owner, visible.filter((item) => item.owner !== owner), null)
     }
 
     async function reloadPlugins(): Promise<void> {
@@ -592,7 +596,7 @@
             </span>
             <div class="flex flex-wrap gap-2">
                 {#if automaticOnly}
-                    <SettingButton variant="secondary" disabled={visible.length === 0 || installedPlugins.length === 0} busy={busy} onclick={reassignVisible}>{strings.reassign}</SettingButton>
+                    <SettingButton variant="secondary" disabled={reassignmentOwners.length === 0} busy={busy} onclick={reassignVisible}>{strings.reassign}</SettingButton>
                 {/if}
                 <SettingButton variant="danger" disabled={visible.length === 0} busy={busy} onclick={() => remove(visible, visible.length === items.length ? 'all' : 'visible')}>
                     {visible.length === items.length

@@ -2,6 +2,7 @@
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { mount, settled as domSettled, unmount } from 'svelte'
+import { invoke } from '@tauri-apps/api/core'
 
 vi.mock('src/ts/platform', async () => (await import('src/ts/platform.testSupport')).platformModule({ runtime: 'tauri', os: 'windows' }))
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }))
@@ -75,6 +76,45 @@ afterEach(async () => {
     inventory.searchPluginDataValues.mockReset().mockImplementation(async (items) => new Set(
         items.map((item: PluginDataItem) => JSON.stringify([item.space ?? '', item.owner, item.key]))))
     vi.useRealTimers()
+})
+
+describe('automatic plugin data reassignment', () => {
+    it('only reports collisions for values moving to the chosen plugin', async () => {
+        const destination = 'destination'
+        const rows = [
+            { ...items[0], automatic: true },
+            { ...items[1], automatic: true },
+            { ...items[2], owner: destination, automatic: true },
+            { ...items[0], owner: destination },
+        ]
+        inventory.listPluginDataItems.mockResolvedValue(rows)
+        alerts.alertSelect.mockResolvedValueOnce('0')
+        vi.mocked(invoke).mockImplementationOnce(async (command, args) => {
+            if (command !== 'pds_colliding_plugin_storage_keys') throw new Error(command)
+            const { keys, owner } = args as { keys: string[]; owner: string }
+            return keys.filter(key => rows.some(row => row.owner === owner && row.key === key))
+        })
+        const root = await open(false, [destination, items[0].owner])
+        root.querySelector<HTMLButtonElement>('[data-plugin-data-automatic]')!.click()
+        await settle()
+        button(root, strings.reassign)!.click()
+        await vi.waitFor(() => expect(button(root, strings.assign.confirmAction)).toBeDefined())
+        button(root, strings.assign.confirmAction)!.click()
+
+        await vi.waitFor(() => {
+            const dialog = root.querySelector('[role="dialog"]')!
+            expect([...dialog.querySelectorAll('li')].map(row => row.textContent)).toEqual([items[0].key])
+            expect(dialog.textContent).toContain(strings.assign.collisionBody.replaceAll('{0}', destination).replace('{1}', '1'))
+        })
+    })
+
+    it('disables reassignment when the only installed plugin already owns every visible value', async () => {
+        inventory.listPluginDataItems.mockResolvedValue([{ ...items[0], automatic: true }])
+        const root = await open(false, [items[0].owner])
+        root.querySelector<HTMLButtonElement>('[data-plugin-data-automatic]')!.click()
+        await settle()
+        expect(button(root, strings.reassign)?.disabled).toBe(true)
+    })
 })
 
 describe('plugin data manager deletions', () => {
