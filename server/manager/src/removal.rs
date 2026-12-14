@@ -920,18 +920,31 @@ fn storage_identity(data: &DataLocation) -> Result<Option<String>> {
         .map_err(|_| "removal-path-unavailable".into())
 }
 
-/// A retry may write to or delete only the data directory its removal
-/// started with; a link or drive that now leads to another one is refused.
+/// The location a retry may use. It may write to or delete only the data
+/// directory its removal started with: a link or drive that now leads to
+/// another one is refused, and a directory that was not there when the
+/// removal started is left alone, which gives none.
 #[cfg(windows)]
-fn same_storage(receipt: &FinalizationReceipt, data: &DataLocation) -> Result<()> {
+fn started_location(
+    receipt: &FinalizationReceipt,
+    data: DataLocation,
+) -> Result<Option<DataLocation>> {
     let Some(started) = &receipt.storage else {
-        return Ok(());
+        return Ok(Some(data));
     };
-    match storage_identity(data)? {
-        Some(now) if started.directory.as_ref() != Some(&now) => {
-            Err("removal-data-dir-changed".into())
-        }
-        _ => Ok(()),
+    match (&started.directory, storage_identity(&data)?) {
+        (Some(started), Some(now)) if *started != now => Err("removal-data-dir-changed".into()),
+        (None, Some(_)) => Ok(None),
+        _ => Ok(Some(data)),
+    }
+}
+
+/// A location that removal finishes without reading or writing below it.
+#[cfg(windows)]
+fn left_alone(entry: &Path) -> DataLocation {
+    DataLocation::Refused {
+        entry: entry.to_owned(),
+        refusal: data_dir::LinkRefusal::TargetMissing,
     }
 }
 
@@ -1039,20 +1052,21 @@ fn resume_finalization_at(
     profiles: impl FnOnce() -> Result<Vec<PathBuf>>,
 ) -> Result<bool> {
     let receipt = read_finalization(registry, server)?;
-    same_storage(&receipt, &data_dir::locate_entry(&receipt.data)?)?;
+    let started = started_location(&receipt, data_dir::locate_entry(&receipt.data)?)?;
     let registered = delete_data
         && record_path(registry, &receipt.data)
             .try_exists()
             .map_err(|_| "removal-path-unavailable")?;
-    let data_kept = delete_data && !registered && entry_exists(&receipt.data)?;
+    let data_kept =
+        delete_data && (!registered || started.is_none()) && entry_exists(&receipt.data)?;
     if delete_data && registered {
-        let data = data_dir::locate_entry(&receipt.data)?;
-        same_storage(&receipt, &data)?;
-        delete_registered_data_at(registry, &data, server, profiles, TRANSIENT_REMOVAL_BUDGET)?;
+        if let Some(data) = started_location(&receipt, data_dir::locate_entry(&receipt.data)?)? {
+            delete_registered_data_at(registry, &data, server, profiles, TRANSIENT_REMOVAL_BUDGET)?;
+        }
     }
     // Deleting a linked directory removes its target and link, so locate it again.
-    let data = data_dir::locate_entry(&receipt.data)?;
-    same_storage(&receipt, &data)?;
+    let data = started_location(&receipt, data_dir::locate_entry(&receipt.data)?)?
+        .unwrap_or_else(|| left_alone(&receipt.data));
     let storage = data.usable().map(DataDir::storage);
     let _lock = if storage.is_some_and(Path::exists) {
         let storage = storage.unwrap_or(&receipt.data);
@@ -1425,14 +1439,15 @@ fn forget_finalization_at(registry: &Path, data: &DataLocation, server: &Path) -
     if receipt.data != data.entry() {
         return Err("removal-registration-conflict".into());
     }
-    same_storage(&receipt, data)?;
+    let data =
+        started_location(&receipt, data.clone())?.unwrap_or_else(|| left_alone(&receipt.data));
     if final_files(&install_directory(server)?)
         .iter()
         .any(|file| file.exists())
     {
         return Err("removal-finalization-pending".into());
     }
-    forget_records_at(registry, data, server)
+    forget_records_at(registry, &data, server)
 }
 
 fn forget_records_at(registry: &Path, data: &DataLocation, server: &Path) -> Result<()> {
@@ -2545,6 +2560,29 @@ mod tests {
         assert!(!record_path(&registry, &root).exists());
         assert!(!target.join(RECORD).exists());
         assert_eq!(fs::read_dir(&other).unwrap().count(), 0);
+
+        // A removal that started without its directory finishes without the
+        // directory that can be reached again.
+        let (_temp, root, target, server, registry) = linked_fixture();
+        let install = server.parent().unwrap();
+        let files = final_files(install);
+        for file in &files {
+            fs::write(file, b"synthetic").unwrap();
+        }
+        let helper = install.join("source-helper");
+        fs::write(&helper, b"synthetic").unwrap();
+        let away = target.with_file_name("away");
+        fs::rename(&target, &away).unwrap();
+        let started = data_dir::locate_entry(&root).unwrap();
+        assert!(started.usable().is_none());
+        prepare_finalization(&registry, &started, &server, false, &helper).unwrap();
+        fs::rename(&away, &target).unwrap();
+        let before = fs::read_dir(&target).unwrap().count();
+        resume_finalization_at(&registry, &server, false, || Ok(Vec::new())).unwrap();
+        assert!(files.iter().all(|file| !file.exists()));
+        assert!(!record_path(&registry, &root).exists());
+        assert!(target.join(RECORD).exists());
+        assert_eq!(fs::read_dir(&target).unwrap().count(), before);
     }
     #[cfg(windows)]
     #[test]
