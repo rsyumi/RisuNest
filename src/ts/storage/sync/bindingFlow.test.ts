@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { bindingMode, createSyncBindingFlow, type InspectedSyncTarget, type SyncBindingDependencies, type SyncBindingState, type SyncBindingTransport } from './bindingFlow'
+import { bindingMode, createSyncBindingFlow, SYNC_PAUSED, type InspectedSyncTarget, type SyncBindingDependencies, type SyncBindingState, type SyncBindingTransport } from './bindingFlow'
 import { IDBFactory, IDBKeyRange } from 'fake-indexeddb'
 import { IndexedDbPersistentDataStore } from '../indexedDbPersistentDataStore'
 import { createMutationGatedPersistentDataStore } from '../mutationGatedPersistentDataStore'
@@ -13,6 +13,10 @@ function setup(options: Partial<InspectedSyncTarget> & { characters?: boolean; s
         native: {
             state: async () => structuredClone(state),
             assertAuthority: async expected => { if (expected.targetAuthority !== state.targetAuthority) throw Error('stale authority') },
+            setPaused: async (expected, paused) => {
+                if (expected.selectionEpoch !== state.selectionEpoch) throw Error('stale selection')
+                events.push(`paused:${paused}`); state = { ...state, paused }; return structuredClone(state)
+            },
             switchTarget: async (expected, target, inspection, _requestId, initialPublication) => {
                 if (expected.targetAuthority !== state.targetAuthority) throw Error('stale authority')
                 initialPublications.push(initialPublication)
@@ -572,6 +576,60 @@ describe('transport-neutral first binding', () => {
         expect((await s.flow.unbind()).target).toEqual({ kind: 'none' })
         expect(fence).toHaveBeenCalledWith(expect.objectContaining({ state: persisted }))
         expect(s.events.indexOf('persisted-fence')).toBeLessThan(s.events.indexOf('switch'))
+    })
+})
+
+describe('pause', () => {
+    const bound = (paused = false): SyncBindingState => ({ target, targetAuthority: '4', selectionEpoch: 'bound', libraryId: 'library', progress: null, ...(paused ? { paused } : {}) })
+    function paused(state = bound(), options: Parameters<typeof setup>[0] = { previouslyBoundLibrary: true }) {
+        const s = setup(options)
+        s.setState(state)
+        const transport = { ...s.transport, pauseBinding: vi.fn(async () => { s.events.push('pause-transport') }) }
+        Object.assign(s.deps, { resolveTransport: () => transport })
+        return { ...s, transport, flow: createSyncBindingFlow(s.deps) }
+    }
+
+    it('stores the pause before stopping the transport, keeps the binding unfenced and refuses to resume until it clears', async () => {
+        const s = paused()
+        await s.flow.resumeCurrent(target)
+        const persisted = vi.fn()
+        const stored = await s.flow.pauseCurrent(target, persisted)
+        expect(s.events).toEqual(['resume', 'paused:true', 'pause-transport'])
+        expect(stored).toEqual(bound(true))
+        expect(persisted).toHaveBeenCalledWith(bound(true))
+        await expect(s.flow.resumeCurrent(target)).rejects.toMatchObject({ code: SYNC_PAUSED })
+        expect(s.events.filter(event => event === 'resume')).toHaveLength(1)
+
+        await s.flow.clearPause(target)
+        await s.flow.resumeCurrent(target)
+        expect(s.events.slice(3)).toEqual(['paused:false', 'resume'])
+    })
+
+    it('refuses to pause a target other than the bound one', async () => {
+        const s = paused()
+        await expect(s.flow.pauseCurrent({ kind: 'external', connectionId: 'other' })).rejects.toThrow('Sync binding changed')
+        s.setState({ ...bound(), target: { kind: 'none' } })
+        await expect(s.flow.pauseCurrent({ kind: 'none' })).rejects.toThrow('Sync binding changed')
+        expect(s.events).toEqual([])
+    })
+
+    it('keeps a paused binding stopped when a switch to another target is cancelled or fails after stopping it', async () => {
+        const cancelled = paused(bound(true), { confirm: false })
+        expect(await cancelled.flow.bind({ kind: 'external', connectionId: 'other' }, cancelled.transport)).toEqual({ kind: 'cancelled' })
+        const failed = paused(bound(true), { empty: true })
+        failed.deps.withPausedWrites = async () => { throw Error('interrupted') }
+        await expect(failed.flow.bind({ kind: 'external', connectionId: 'other' }, failed.transport)).rejects.toThrow('interrupted')
+        for (const s of [cancelled, failed]) {
+            expect(s.events).not.toContain('resume')
+            await expect(s.flow.resumeCurrent(target)).rejects.toMatchObject({ code: SYNC_PAUSED })
+        }
+        expect(failed.events).toContain('jobs-fence')
+    })
+
+    it('clears the pause when the same binding is connected again', async () => {
+        const s = paused(bound(true))
+        await s.flow.bind(target, s.transport)
+        expect(s.events).toEqual(['inspect', 'jobs-fence', 'pause-flush', 'gate', 'paused:false', 'resume'])
     })
 })
 

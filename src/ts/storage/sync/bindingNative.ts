@@ -14,6 +14,10 @@ export function createNativeSyncBindingBridge(): SyncBindingNative {
         switchTarget: (expected, target, inspection, requestId, initialPublication) => invoke<SyncBindingState>('pds_lww_switch_target', {
             request: { bindingAuthority: expected.targetAuthority, requestId, expectedSelectionEpoch: expected.selectionEpoch, target, inspectionId: inspection?.inspectionId ?? null, initialPublication },
         }),
+        async setPaused(expected, paused) {
+            await invoke('external_storage_set_sync_paused', { request: { paused, expectedSelectionEpoch: expected.selectionEpoch } })
+            return state()
+        },
     }
 }
 

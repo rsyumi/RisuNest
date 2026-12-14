@@ -367,6 +367,14 @@ describe('exit sync target', () => {
         expect(drain).toBeNull()
     })
 
+    it.each(['server', 'external'] as const)('leaves a %s target the user paused alone at exit, also while its work still stops', async kind => {
+        startup.serverPaused = false
+        startup.lwwRunning = true
+        const { target, drain } = await exitTarget({ ...selection(kind, 'target-1'), paused: true }, false, false)
+        expect(target.selectionId).toBe('none:2')
+        expect(drain).toBeNull()
+    })
+
     it('does not start sync at exit when the exclusion was cleared during the session', async () => {
         const { target, drain } = await exitTarget(selection('external', 'connection-1'), true)
         expect(target.selectionId).toBe('none:2')

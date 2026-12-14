@@ -1,5 +1,5 @@
 import type { BindingTarget, SyncBindingOptions, SyncBindingState, SyncBindingTransport } from './bindingFlow'
-import { createSyncBindingFlow } from './bindingFlow'
+import { createSyncBindingFlow, isSyncPaused, SyncPausedError } from './bindingFlow'
 import { createNativeSyncBindingBridge } from './bindingNative'
 import { notifySyncBindingChanged } from './bindingChanges'
 
@@ -22,6 +22,22 @@ export async function resumeCurrentSyncBinding(target: BindingTarget): Promise<v
     finally { notifySyncBindingChanged() }
 }
 
+/** Pauses sync with the current target, as `target` expects it, until a resume or a binding change. Views hear the
+ * pause as soon as it is stored, and again once running work has stopped. */
+export async function pauseCurrentSyncBinding(target: BindingTarget): Promise<SyncBindingState> {
+    if (!bindingFlow) throw new Error('Sync binding flow is unavailable')
+    if (isSyncBindingReplacementPending()) throw new Error('A sync binding change is already running')
+    try { return await bindingFlow.pauseCurrent(target, notifySyncBindingChanged) }
+    finally { notifySyncBindingChanged() }
+}
+
+/** Clears a pause of the current target, as `target` expects it. Starting sync again is left to the caller. */
+export async function clearSyncBindingPause(target: BindingTarget): Promise<void> {
+    if (!bindingFlow) throw new Error('Sync binding flow is unavailable')
+    try { await bindingFlow.clearPause(target) }
+    finally { notifySyncBindingChanged() }
+}
+
 /** A bound library cannot be replaced until its sync target delivers the changes available now. */
 export class SyncBindingUnavailableError extends Error {
     readonly code = 'sync-unavailable'
@@ -38,6 +54,8 @@ export async function prepareBoundLibraryReplacement(options: {
     const native = createNativeSyncBindingBridge()
     const control = options.control ?? (<T>(work: Promise<T>) => work)
     const state = await control(native.state(), 'binding state')
+    // A paused target is not asked for its changes, so the library it holds would be replaced without them.
+    if (state.paused && !options.confirmedCommittedRestore) throw new SyncPausedError()
     const transport = state.target.kind === 'none' ? undefined : transports.get(key(state.target))
     if (state.target.kind !== 'none' && (!transport || (!options.confirmedCommittedRestore && !transport.receiveAvailableChanges))) throw new SyncBindingUnavailableError()
     const context = { state, signal: new AbortController().signal }
@@ -50,7 +68,7 @@ export async function prepareBoundLibraryReplacement(options: {
     }
     if (!options.confirmedCommittedRestore && transport?.receiveAvailableChanges) {
         try { await transport.receiveAvailableChanges(context) }
-        catch (error) { throw new SyncBindingUnavailableError(error) }
+        catch (error) { throw isSyncPaused(error) ? error : new SyncBindingUnavailableError(error) }
     }
     await assertUnchanged()
     const release = () => { if (pendingReplacements.delete(state)) notifySyncBindingChanged() }
@@ -66,7 +84,14 @@ export async function prepareBoundLibraryReplacement(options: {
         assertAuthority: assertUnchanged,
         release,
         resume: async (options: {holdAutomaticSync?: boolean} = {}) => {
-            try { await transport?.resumeBinding({...context, ...options}) }
+            try {
+                if (transport) {
+                    // A pause stored meanwhile keeps the binding stopped.
+                    const current = await native.state().catch(() => state)
+                    const paused = current.selectionEpoch === state.selectionEpoch && current.paused === true
+                    await transport.resumeBinding({...context, state: paused === !!state.paused ? state : {...state, paused}, ...options})
+                }
+            }
             finally { pendingReplacements.delete(state); notifySyncBindingChanged() }
         },
     }

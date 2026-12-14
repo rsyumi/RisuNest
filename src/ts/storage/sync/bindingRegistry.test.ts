@@ -2,10 +2,15 @@ import {beforeEach, describe, expect, it, vi} from 'vitest'
 import type {SyncBindingState, SyncBindingTransport} from './bindingFlow'
 const native = vi.hoisted(()=>({state:vi.fn(),assertAuthority:vi.fn()}))
 vi.mock('./bindingNative',()=>({createNativeSyncBindingBridge:()=>native}))
-import {bindSyncTarget,isSyncBindingReplacementPending,prepareBoundLibraryReplacement,registerSyncBindingFlow,registerSyncBindingTransport,resumeCurrentSyncBinding,unbindSyncTarget} from './bindingRegistry'
+// Syncing now reads whether the binding it starts is still paused.
+const syncNow = vi.hoisted(()=>({paused:[] as (boolean|undefined)[]}))
+vi.mock('./serverSyncProduction',()=>({retryServerSync:async()=>{syncNow.paused.push((await native.state()).paused)}}))
+vi.mock('./external/lwwProduction',()=>({requestExternalLwwNow:async()=>{syncNow.paused.push((await native.state()).paused)}}))
+import {bindSyncTarget,isSyncBindingReplacementPending,pauseCurrentSyncBinding,prepareBoundLibraryReplacement,registerSyncBindingFlow,registerSyncBindingTransport,resumeCurrentSyncBinding,unbindSyncTarget} from './bindingRegistry'
 import {subscribeSyncBindingChanges} from './bindingChanges'
-import {createSyncBindingFlow} from './bindingFlow'
+import {createSyncBindingFlow,SyncPausedError} from './bindingFlow'
 import {createPluginStartupGate} from '../../plugins/pluginStartupGate'
+import {pauseSync,resumeSync} from './syncPause'
 import {get} from 'svelte/store'
 const state: SyncBindingState={target:{kind:'server',connectionId:'synthetic'},targetAuthority:'1',selectionEpoch:'2',libraryId:'synthetic-library',progress:null}
 beforeEach(()=>{native.state.mockReset().mockResolvedValue(state);native.assertAuthority.mockReset().mockResolvedValue(undefined)})
@@ -151,6 +156,32 @@ describe('bound library replacement prerequisite',()=>{
         const release=registerSyncBindingTransport(state.target as {kind:'server';connectionId:string},adapter)
         try{await expect(prepareBoundLibraryReplacement()).rejects.toThrow('changed')}finally{release()}
     })
+    it('refuses a paused target before asking it for changes, except to finish a committed restore that leaves it paused',async()=>{
+        native.state.mockResolvedValue({...state,paused:true})
+        const adapter=transport()
+        const release=registerSyncBindingTransport(state.target as {kind:'server';connectionId:string},adapter)
+        try {
+            await expect(prepareBoundLibraryReplacement()).rejects.toMatchObject({code:'sync-paused'})
+            expect(adapter.receiveAvailableChanges).not.toHaveBeenCalled()
+            const prepared=await prepareBoundLibraryReplacement({confirmedCommittedRestore:true})
+            await prepared.fence();await prepared.resume()
+            expect(adapter.resumeBinding).toHaveBeenCalledWith(expect.objectContaining({state:{...state,paused:true}}))
+        } finally {release()}
+    })
+    it('reports a pause that stops the catch-up as a pause, and resumes a replacement paused meanwhile as paused',async()=>{
+        const refused=transport(vi.fn(async()=>{throw new SyncPausedError()}))
+        let release=registerSyncBindingTransport(state.target as {kind:'server';connectionId:string},refused)
+        try {await expect(prepareBoundLibraryReplacement()).rejects.toMatchObject({code:'sync-paused'})} finally {release()}
+        const adapter=transport()
+        release=registerSyncBindingTransport(state.target as {kind:'server';connectionId:string},adapter)
+        try {
+            const prepared=await prepareBoundLibraryReplacement()
+            await prepared.fence()
+            native.state.mockResolvedValue({...state,paused:true})
+            await prepared.resume()
+            expect(adapter.resumeBinding).toHaveBeenCalledWith(expect.objectContaining({state:{...state,paused:true}}))
+        } finally {release()}
+    })
     it('captures unbound authority so a new binding cannot pass unchanged abort proof',async()=>{
         native.state.mockResolvedValue({...state,target:{kind:'none'}})
         const prepared=await prepareBoundLibraryReplacement()
@@ -161,6 +192,57 @@ describe('bound library replacement prerequisite',()=>{
 })
 describe('sync target change notices',()=>{
     const target={kind:'external' as const,connectionId:'synthetic-connection'}
+    it('tells views about a pause once it is stored and again once running work has stopped, and refuses one during a replacement',async()=>{
+        let finish!:()=>void
+        const stopped=new Promise<void>(resolve=>{finish=resolve})
+        const adapter={...transport(),pauseBinding:vi.fn(()=>stopped)} as SyncBindingTransport
+        let stored:SyncBindingState=state
+        native.state.mockImplementation(async()=>stored)
+        const unsupported=async():Promise<never>=>{throw new Error('Unexpected binding operation')}
+        const releaseFlow=registerSyncBindingFlow(createSyncBindingFlow({
+            native:{state:native.state,assertAuthority:native.assertAuthority,switchTarget:unsupported,setPaused:async(_expected,paused)=>(stored={...stored,paused})},
+            resolveTransport:()=>adapter,
+            gate:{runTransition:operation=>operation(),runWrite:operation=>operation(),runKeyedWrite:(_key,operation)=>operation()},
+            plugins:{fenceExecution:unsupported,invalidateCaches:unsupported,restart:unsupported},
+            withPausedWrites:operation=>operation(),hasLocalCharacters:unsupported,hasNonDefaultSharedData:unsupported,
+            confirmReplacement:unsupported,refreshActivatedLibrary:unsupported,beginActivatedLibraryGuard:()=>{throw new Error('Unexpected activation')},
+        }))
+        const releaseTransport=registerSyncBindingTransport(state.target as {kind:'server';connectionId:string},adapter)
+        const seen:(boolean|undefined)[]=[]
+        const stop=subscribeSyncBindingChanges(()=>seen.push(stored.paused))
+        try {
+            const pausing=pauseCurrentSyncBinding(state.target)
+            await vi.waitFor(()=>expect(seen).toEqual([true]))
+            expect(adapter.pauseBinding).toHaveBeenCalledOnce()
+            finish();await pausing
+            expect(seen).toEqual([true,true])
+            const prepared=await prepareBoundLibraryReplacement({confirmedCommittedRestore:true})
+            await prepared.fence()
+            await expect(pauseCurrentSyncBinding(state.target)).rejects.toThrow('already running')
+            prepared.release()
+        } finally {stop();releaseFlow();releaseTransport()}
+    })
+    it.each([{kind:'server',connectionId:'synthetic'},{kind:'external',connectionId:'synthetic'}] as const)('resumes a $kind target by clearing its pause before it syncs now',async target=>{
+        let stored:SyncBindingState={...state,target}
+        native.state.mockImplementation(async()=>stored)
+        const adapter={...transport(),pauseBinding:vi.fn(async()=>{})} as SyncBindingTransport
+        const unsupported=async():Promise<never>=>{throw new Error('Unexpected binding operation')}
+        const releaseFlow=registerSyncBindingFlow(createSyncBindingFlow({
+            native:{state:native.state,assertAuthority:native.assertAuthority,switchTarget:unsupported,setPaused:async(_expected,paused)=>(stored={...stored,paused})},
+            resolveTransport:()=>adapter,
+            gate:{runTransition:operation=>operation(),runWrite:operation=>operation(),runKeyedWrite:(_key,operation)=>operation()},
+            plugins:{fenceExecution:unsupported,invalidateCaches:unsupported,restart:unsupported},
+            withPausedWrites:operation=>operation(),hasLocalCharacters:unsupported,hasNonDefaultSharedData:unsupported,
+            confirmReplacement:unsupported,refreshActivatedLibrary:unsupported,beginActivatedLibraryGuard:()=>{throw new Error('Unexpected activation')},
+        }))
+        syncNow.paused=[]
+        try {
+            await pauseSync(target)
+            expect(stored.paused).toBe(true)
+            await resumeSync(target)
+            expect(syncNow.paused).toEqual([false])
+        } finally {releaseFlow()}
+    })
     function flow(bind:()=>Promise<unknown>,unbind:()=>Promise<unknown>=async()=>state) {
         return registerSyncBindingFlow({bind,unbind} as unknown as Parameters<typeof registerSyncBindingFlow>[0])
     }
