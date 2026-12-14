@@ -11,7 +11,7 @@ import type { OpenAIChat } from "../process/index.svelte";
 import { fetchNative, globalFetch, readImage, saveAsset } from "../globalApi.svelte";
 import { DBState, hotReloading } from "../stores.svelte";
 import type { ScriptMode } from "../process/scripts";
-import { areV3PluginsIdle, canInterruptV3Plugins, customV3ProviderMetaStore, loadV3Plugins, prepareV3PluginsForReload, subscribeV3PluginActivity } from "./apiV3/v3.svelte";
+import { areV3PluginsIdle, canInterruptV3Plugins, customV3ProviderMetaStore, loadV3Plugins, prepareV3PluginsForReload, subscribeV3PluginActivity, waitForV3PluginStartup } from "./apiV3/v3.svelte";
 import { pluginCodeTranspiler } from "./apiV3/transpiler";
 import {
     createPluginLoadOrchestrator,
@@ -34,6 +34,14 @@ import { UNOWNED_PLUGIN_OWNER } from "./pluginOwner";
 import { compareVersions, parsePluginHeader, stripPluginBom } from "./pluginHeader";
 import { applyPluginDatabaseUpdate } from "./pluginDatabaseAccess";
 import type { ChatOutputListener } from './pluginChatOutputListeners'
+import { doingChat } from '../process/generationState'
+import {
+    installUserActivityTracking,
+    PLUGIN_RELOAD_IDLE_MS,
+    pluginReloadWaiting,
+    setPluginReloadGenerationGate,
+    userActivity,
+} from './pluginReloadActivity'
 
 export const customProviderStore = writable([] as string[])
 
@@ -306,32 +314,64 @@ setPluginStorageReloadHandler(requestPluginReloadAfterSync)
 
 const applyPluginLoad = createPluginLoadOrchestrator<RisuPlugin>({
     resetRegistry: resetPluginRuntimeRegistry,
-    loadV3: async (plugins, isCurrent) => {
+    loadV3: async (plugins, isCurrent, starts) => {
         const started = await loadV3Plugins([...plugins], isCurrent)
-        if (started && isCurrent()) for (const listener of [...pluginStartListeners]) await listener()
+        if (started && starts && isCurrent()) for (const listener of [...pluginStartListeners]) await listener()
     },
 })
 const pluginLoadReentrancy = createPluginLoadReentrancyGuard((error) => console.error(error))
 let syncReload: ReturnType<typeof createDeferredPluginReload> | undefined
+let directLoads = 0
+installUserActivityTracking(doingChat)
 
-/** How long a received plugin change waits for plugin work before interrupting it. */
+/** How long a reload that user input released waits for plugin work before interrupting it. */
 export const PLUGIN_SYNC_RELOAD_WAIT_LIMIT_MS = 60_000
 
-export function requestPluginReloadAfterSync(): void {
-    syncReload ??= createDeferredPluginReload({
+// A direct load in progress outranks the unload, so the unload does not start and replace it.
+async function unloadPluginsForReload(isCurrent: () => boolean, admit: () => boolean): Promise<boolean> {
+    const allowed = () => isCurrent() && !pluginsOffForThisStart
+    if (!allowed() || directLoads > 0) return false
+    let unloaded = false
+    await applyPluginLoad([], () => (unloaded = allowed() && admit() && prepareV3PluginsForReload()), allowed, false)
+    return unloaded && allowed()
+}
+
+function syncReloadController() {
+    return syncReload ??= createDeferredPluginReload({
         isIdle: areV3PluginsIdle,
         canInterrupt: canInterruptV3Plugins,
         subscribe: subscribeV3PluginActivity,
         reload: (isCurrent, interrupt) => loadPlugins(true, isCurrent, interrupt),
+        unload: unloadPluginsForReload,
         onError: (error) => console.error(error),
+        onWaitingChanged: (since) => pluginReloadWaiting.set(since),
+        activity: userActivity,
+        idleAfterMs: PLUGIN_RELOAD_IDLE_MS,
         waitLimitMs: PLUGIN_SYNC_RELOAD_WAIT_LIMIT_MS,
     })
-    syncReload.request()
+}
+
+/** A received change needs the plugins restarted; they restart on the next user input. */
+export function requestPluginReloadAfterSync(): void {
+    if (pluginsOffForThisStart) return
+    syncReloadController().request()
 }
 
 export function cancelPluginReloadAfterSync(): void {
     syncReload?.cancel()
 }
+
+setPluginReloadGenerationGate({
+    holds: () => syncReload?.holdsGeneration() ?? false,
+    async wait() {
+        if (!syncReload?.holdsGeneration()) return
+        let timer: ReturnType<typeof setTimeout> | undefined
+        const limit = new Promise<void>((resolve) => { timer = setTimeout(resolve, PLUGIN_SYNC_RELOAD_WAIT_LIMIT_MS) })
+        try {
+            await Promise.race([syncReload.whenGenerationMayStart().then(waitForV3PluginStartup), limit])
+        } finally { clearTimeout(timer) }
+    },
+})
 
 function isSupportedPluginVersion(plugin: RisuPlugin): boolean {
     return plugin.version === '3.0'
@@ -377,7 +417,14 @@ export function afterPluginsStarted(listener: () => void | Promise<void>): () =>
 configurePluginStartup(() => getDatabase().plugins?.some(plugin => plugin.enabled && isSupportedPluginVersion(plugin)) ?? false, () => loadPlugins())
 
 export async function loadPlugins(whenIdle = false, isCurrent: () => boolean = () => true, interrupt = false) {
-    if (!whenIdle) cancelPluginReloadAfterSync()
+    if (whenIdle) return loadPluginsNow(true, isCurrent, interrupt)
+    cancelPluginReloadAfterSync()
+    directLoads++
+    try { return await loadPluginsNow(false, isCurrent, interrupt) }
+    finally { directLoads-- }
+}
+
+async function loadPluginsNow(whenIdle: boolean, isCurrent: () => boolean, interrupt: boolean) {
     if (pluginsOffForThisStart) return
     if (!await pluginStartupGate.ensure()) return
     if (!isCurrent() || pluginsOffForThisStart) return
@@ -397,7 +444,7 @@ export async function loadPlugins(whenIdle = false, isCurrent: () => boolean = (
     await applyPluginLoad(enabledPlugins.filter(isSupportedPluginVersion), () => {
         if (!allowed()) return false
         if (!whenIdle || prepareV3PluginsForReload(interrupt)) return true
-        requestPluginReloadAfterSync()
+        syncReload?.retry()
         return false
     }, allowed)
 }
