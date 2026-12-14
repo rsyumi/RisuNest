@@ -187,6 +187,17 @@ async fn run(entry: Entry, installer_diagnostics: &mut bool) -> Result<()> {
         }
         ["installer", "finish", nonce] => update::finish_installer_guard(root, nonce),
         ["installer", "cancel", nonce] => update::cancel_installer_guard(root, nonce),
+        // The Unix installer takes its lock where the data is stored, after a
+        // link at the data directory has been accepted.
+        #[cfg(unix)]
+        ["installer", "data-storage"] => {
+            use std::{io::Write, os::unix::ffi::OsStrExt};
+            let mut output = std::io::stdout().lock();
+            output
+                .write_all(root.as_os_str().as_bytes())
+                .and_then(|()| output.write_all(b"\n"))
+                .map_err(|_| "output-failed".into())
+        }
         #[cfg(windows)]
         ["installer", "register"] => crate::removal::register(&data, &executable),
         ["autostart", "status"] => {
