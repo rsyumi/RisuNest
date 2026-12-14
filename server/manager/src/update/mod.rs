@@ -1320,55 +1320,56 @@ mod tests {
     fn installer_finish_waits_for_the_guard_process_after_ready_is_removed() {
         use std::{io::Write, process::Stdio, sync::mpsc};
 
-        let root = tempfile::tempdir().unwrap();
-        let nonce = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
-        let ready = installer_guard_path(root.path(), nonce, "ready").unwrap();
-        let release = installer_guard_path(root.path(), nonce, "release").unwrap();
-        let mut child = platform::process("cmd.exe")
-            .args(["/D", "/Q", "/C", "set /p RISUNEST_TEST_WAIT="])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap();
-        let guard = platform::InstallerOwner::open(child.id()).unwrap();
-        let mut state = serde_json::json!({
-            "ready": true,
-            "wasRunning": false,
-            "processId": child.id(),
-            "processStarted": guard.started().unwrap() + 1,
-        });
-        write_json(&ready, &state, "test-write-failed").unwrap();
-        assert_eq!(
-            finish_installer_guard(root.path(), nonce).unwrap_err(),
-            "installer-guard-invalid"
-        );
-        assert!(!release.exists());
-        state["processStarted"] = serde_json::json!(guard.started().unwrap());
-        write_json(&ready, &state, "test-write-failed").unwrap();
-        let (sender, receiver) = mpsc::channel();
-        let guard_root = root.path().to_owned();
-        let finish = thread::spawn(move || {
-            sender
-                .send(finish_installer_guard(&guard_root, nonce))
+        for (_temp, root) in guard_roots() {
+            let nonce = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+            let ready = installer_guard_path(root.as_path(), nonce, "ready").unwrap();
+            let release = installer_guard_path(root.as_path(), nonce, "release").unwrap();
+            let mut child = platform::process("cmd.exe")
+                .args(["/D", "/Q", "/C", "set /p RISUNEST_TEST_WAIT="])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
                 .unwrap();
-        });
-        let deadline = std::time::Instant::now() + Duration::from_secs(5);
-        while !release.exists() && std::time::Instant::now() < deadline {
-            thread::sleep(Duration::from_millis(10));
+            let guard = platform::InstallerOwner::open(child.id()).unwrap();
+            let mut state = serde_json::json!({
+                "ready": true,
+                "wasRunning": false,
+                "processId": child.id(),
+                "processStarted": guard.started().unwrap() + 1,
+            });
+            write_json(&ready, &state, "test-write-failed").unwrap();
+            assert_eq!(
+                finish_installer_guard(root.as_path(), nonce).unwrap_err(),
+                "installer-guard-invalid"
+            );
+            assert!(!release.exists());
+            state["processStarted"] = serde_json::json!(guard.started().unwrap());
+            write_json(&ready, &state, "test-write-failed").unwrap();
+            let (sender, receiver) = mpsc::channel();
+            let guard_root = root.clone();
+            let finish = thread::spawn(move || {
+                sender
+                    .send(finish_installer_guard(&guard_root, nonce))
+                    .unwrap();
+            });
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            while !release.exists() && std::time::Instant::now() < deadline {
+                thread::sleep(Duration::from_millis(10));
+            }
+            let released = release.exists();
+            fs::remove_file(&ready).unwrap();
+            let before_exit = receiver.recv_timeout(Duration::from_millis(200));
+            child.stdin.take().unwrap().write_all(b"\r\n").unwrap();
+            child.wait().unwrap();
+            finish.join().unwrap();
+            assert!(released);
+            assert!(matches!(before_exit, Err(mpsc::RecvTimeoutError::Timeout)));
+            assert_eq!(
+                receiver.recv_timeout(Duration::from_secs(5)).unwrap(),
+                Ok(())
+            );
         }
-        let released = release.exists();
-        fs::remove_file(&ready).unwrap();
-        let before_exit = receiver.recv_timeout(Duration::from_millis(200));
-        child.stdin.take().unwrap().write_all(b"\r\n").unwrap();
-        child.wait().unwrap();
-        finish.join().unwrap();
-        assert!(released);
-        assert!(matches!(before_exit, Err(mpsc::RecvTimeoutError::Timeout)));
-        assert_eq!(
-            receiver.recv_timeout(Duration::from_secs(5)).unwrap(),
-            Ok(())
-        );
     }
 
     #[test]
@@ -1432,22 +1433,46 @@ mod tests {
 
     #[test]
     fn a_guard_is_cancelled_only_through_an_existing_update_directory() {
-        let root = tempfile::tempdir().unwrap();
-        let nonce = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
-        assert_eq!(
-            cancel_installer_guard(root.path(), nonce).unwrap_err(),
-            "installer-guard-not-active"
-        );
-        assert!(!directory(root.path()).exists());
-        assert_eq!(
-            cancel_installer_guard(root.path(), "not-a-nonce").unwrap_err(),
-            "installer-guard-invalid"
-        );
-        fs::create_dir(directory(root.path())).unwrap();
-        cancel_installer_guard(root.path(), nonce).unwrap();
-        assert!(installer_guard_path(root.path(), nonce, "cancel")
+        for (_temp, root) in guard_roots() {
+            let nonce = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+            assert_eq!(
+                cancel_installer_guard(root.as_path(), nonce).unwrap_err(),
+                "installer-guard-not-active"
+            );
+            assert!(!directory(root.as_path()).exists());
+            assert_eq!(
+                cancel_installer_guard(root.as_path(), "not-a-nonce").unwrap_err(),
+                "installer-guard-invalid"
+            );
+            fs::create_dir(directory(root.as_path())).unwrap();
+            cancel_installer_guard(root.as_path(), nonce).unwrap();
+            assert!(installer_guard_path(root.as_path(), nonce, "cancel")
+                .unwrap()
+                .is_file());
+            if _temp.path() != root {
+                assert_eq!(crate::data_dir::tests::units(&root), 200);
+            }
+        }
+    }
+
+    /// A plain temporary data directory and the storage of a linked one whose
+    /// target has the longest resolved path the Sync installer accepts.
+    fn guard_roots() -> Vec<(tempfile::TempDir, PathBuf)> {
+        let plain = tempfile::tempdir().unwrap();
+        let plain_root = plain.path().to_owned();
+        let linked = tempfile::tempdir().unwrap();
+        let base = linked.path().canonicalize().unwrap();
+        let target = crate::data_dir::tests::padded_directory(&base, 200);
+        let entry = linked.path().join("data");
+        crate::data_dir::tests::link(&target, &entry);
+        let storage = crate::data_dir::locate(&entry)
             .unwrap()
-            .is_file());
+            .into_usable()
+            .unwrap()
+            .storage()
+            .to_owned();
+        assert_eq!(storage, target);
+        vec![(plain, plain_root), (linked, storage)]
     }
 
     #[test]

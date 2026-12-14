@@ -195,11 +195,15 @@ pub(crate) mod tests {
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
+            let plain = |path: &Path| {
+                let text = path.to_str().unwrap();
+                PathBuf::from(text.strip_prefix(r"\\?\").unwrap_or(text))
+            };
             let result = std::process::Command::new("cmd.exe")
                 .creation_flags(0x08000000)
                 .args(["/c", "mklink", "/J"])
-                .arg(link)
-                .arg(target)
+                .arg(plain(link))
+                .arg(plain(target))
                 .output()
                 .unwrap();
             assert!(
@@ -208,6 +212,26 @@ pub(crate) mod tests {
                 String::from_utf8_lossy(&result.stderr)
             );
         }
+    }
+
+    /// UTF-16 code units of a resolved path, without the `\\?\` prefix.
+    pub(crate) fn units(path: &Path) -> usize {
+        let text = path.to_str().unwrap();
+        text.strip_prefix(r"\\?\")
+            .unwrap_or(text)
+            .encode_utf16()
+            .count()
+    }
+
+    /// A directory under the canonical `base` whose resolved path is exactly
+    /// `length` UTF-16 code units, whatever the length of the temporary directory.
+    pub(crate) fn padded_directory(base: &Path, length: usize) -> PathBuf {
+        let prefix = "데이터 😀 ";
+        let fill = length - units(base) - 1 - prefix.encode_utf16().count();
+        let path = base.join(format!("{prefix}{}", "x".repeat(fill)));
+        assert_eq!(units(&path), length);
+        fs::create_dir(&path).unwrap();
+        path
     }
 
     #[test]
