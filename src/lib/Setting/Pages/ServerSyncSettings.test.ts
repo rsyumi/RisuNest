@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mount, settled as domSettled, unmount } from 'svelte'
 import { languageEnglish } from 'src/lang/en'
 import type { PlatformShape } from 'src/ts/platform.testSupport'
-const f = vi.hoisted(() => ({ pending: vi.fn(async (): Promise<number | undefined> => undefined), ensure: vi.fn(), connect: vi.fn(), dismiss: vi.fn(), complete: vi.fn(), configure: vi.fn(), bind: vi.fn(), disconnect: vi.fn(), hold: vi.fn(), release: vi.fn(), status: vi.fn(), policy: vi.fn(), evict: vi.fn(), cancel: vi.fn(), checkbox: vi.fn(), action: vi.fn(), native: true, scan: false, scanner: { scan: vi.fn(), cancel: vi.fn() }, switchFormat: vi.fn(), retry: vi.fn(), os: 'windows', listeners: new Set<(value: Record<string, unknown>) => void>(), bindingState: vi.fn(), preset: vi.fn(), state: { db: {} as Record<string, unknown> }, view: { status: { configured: false }, paused: false } as Record<string, unknown> }))
+const f = vi.hoisted(() => ({ pending: vi.fn(async (): Promise<number | undefined> => undefined), ensure: vi.fn(), connect: vi.fn(), dismiss: vi.fn(), complete: vi.fn(), configure: vi.fn(), bind: vi.fn(), disconnect: vi.fn(), hold: vi.fn(), release: vi.fn(), status: vi.fn(), policy: vi.fn(), evict: vi.fn(), cancel: vi.fn(), checkbox: vi.fn(), action: vi.fn(), native: true, scan: false, scanner: { scan: vi.fn(), cancel: vi.fn() }, switchFormat: vi.fn(), retry: vi.fn(), pauseSync: vi.fn(), resumeSync: vi.fn(), os: 'windows', listeners: new Set<(value: Record<string, unknown>) => void>(), bindingState: vi.fn(), preset: vi.fn(), state: { db: {} as Record<string, unknown> }, view: { status: { configured: false }, paused: false } as Record<string, unknown> }))
 vi.mock('src/ts/platform', async () => (await import('src/ts/platform.testSupport')).platformModule(() => ({ runtime: f.native ? 'tauri' : 'web', os: f.os as PlatformShape['os'] })))
 vi.mock('@tauri-apps/plugin-os', () => ({ platform: () => f.os }))
 vi.mock('src/ts/alert', () => ({ alertConfirm: vi.fn(), alertCheckboxConfirm: f.checkbox, alertActionConfirm: f.action, alertError: vi.fn(), alertNormal: vi.fn(), openRisuAccountLogin: vi.fn() }))
@@ -12,6 +12,7 @@ vi.mock('src/ts/storage/sync/serverSyncProduction', () => ({
     getServerSyncCacheUsage: vi.fn(), cleanupServerSyncCache: vi.fn(),
     getServerSyncController: () => ({ snapshot: () => f.view, subscribe: (listener: (value: Record<string, unknown>) => void) => { f.listeners.add(listener); listener(f.view); return () => { f.listeners.delete(listener) } }, ensureStatus: f.ensure, watchProgress: () => () => {}, pendingChanges: f.pending, track: (_stage: string, operation: () => Promise<unknown>) => operation() }),
 }))
+vi.mock('src/ts/storage/sync/syncPause', () => ({ pauseSync: f.pauseSync, resumeSync: f.resumeSync }) satisfies typeof import('src/ts/storage/sync/syncPause'))
 vi.mock('src/ts/storage/sync/serverAssetResidency', () => ({ getAssetResidencyStatus: f.status, setAssetResidencyPolicy: f.policy, evictLocalAssets: f.evict, cancelLocalAssetCleanup: f.cancel, cancelAssetResidencyOperation: f.cancel }))
 vi.mock('src/ts/storage/sync/serverSyncRegistration', () => ({ parseServerRegistration: () => ({ endpoint: 'https://synthetic.invalid', libraryId: 'library', deviceId: 'registration', token: 'synthetic' }) }))
 vi.mock('src/ts/storage/sync/serverSyncQr', () => ({ get canScanServerRegistration() { return f.scan }, createServerQrScanner: () => f.scanner }))
@@ -675,6 +676,33 @@ it('removes the asset storage controls once the server is disconnected', async (
     expect(host.textContent).not.toContain(sync.residency.title)
     for (const label of [sync.residency.clean, sync.residency.download]) expect(findButton(label)).toBeUndefined()
     expect(host.querySelector('[role="radiogroup"]')).toBeNull()
+})
+it('pauses from the server card, holds its actions while stopping, and once paused offers resume, disconnect and local cleanup only', async () => {
+    const status = languageEnglish.risuNest.syncStatus
+    const bound = { status: { configured: true, bound: true }, running: false, paused: false, error: '' }
+    await mountBound(residencyStatus({ policy: 'full' }))
+    // Whether an action is offered and can be pressed, or `busy` while its work runs.
+    const shown = (text: string) => {
+        const button = [...host.querySelectorAll('button')].find(item => item.textContent?.replace(languageEnglish.loading, '').trim() === text)
+        return button && (button.getAttribute('aria-busy') === 'true' ? 'busy' : !button.disabled)
+    }
+    const radios = () => [...host.querySelectorAll<HTMLInputElement>('[role="radiogroup"] input[type="radio"]')].map(option => option.disabled)
+    expect([shown(sync.syncNow), shown(status.pause), shown(sync.disconnect), shown(sync.residency.download)]).toEqual([true, true, true, true])
+    let finish!: () => void
+    f.pauseSync.mockImplementation(() => new Promise<void>(resolve => { finish = resolve }))
+    click(status.pause); await settle()
+    expect(f.pauseSync).toHaveBeenCalledExactlyOnceWith({ kind: 'server', connectionId: 'server' })
+    finish(); await settle()
+
+    publish({ ...bound, userPaused: true, pausing: true, running: true }); await settle()
+    expect([shown(sync.syncNow), shown(status.pause), shown(sync.disconnect)]).toEqual([false, 'busy', false])
+    publish({ ...bound, userPaused: true, paused: true }); await settle()
+    expect([shown(sync.syncNow), shown(status.pause), shown(status.resume), shown(sync.disconnect)]).toEqual([undefined, undefined, true, true])
+    expect(radios()).toEqual([true, true])
+    expect([shown(sync.residency.download), shown(sync.residency.clean)]).toEqual([false, true])
+    click(status.resume); await settle()
+    expect(f.resumeSync).toHaveBeenCalledExactlyOnceWith({ kind: 'server', connectionId: 'server' })
+    expect(f.retry).not.toHaveBeenCalled()
 })
 it('changes the asset storage choice from its radio options', async () => {
     await mountBound(residencyStatus({ policy: 'full' }))

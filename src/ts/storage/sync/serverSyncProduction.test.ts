@@ -4,6 +4,7 @@ import { languageKorean } from 'src/lang/ko'
 import { serverSyncProgressView, serverSyncRoutineView, type ServerSyncLane, type ServerSyncLaneName } from './serverSyncProgress'
 import { serverSyncLane } from './serverSyncProgress.testSupport'
 import { assetResidencyStatus } from './serverAssetResidency.testSupport'
+import { serverSyncStatusView } from './syncStatusView'
 import { PAGE_HIDDEN_EVENT } from '../../pageVisibility'
 
 const f = vi.hoisted(() => ({
@@ -1602,7 +1603,9 @@ describe('server sync pause', () => {
         expect(before.filter(command => command === 'server_sync_lww_pull')).toHaveLength(1)
         const paused = pause(); await settle()
         expect(production.getServerSyncController().snapshot()).toMatchObject({ pausing: true, userPaused: true })
+        expect(serverSyncStatusView(production.getServerSyncController().snapshot())).toMatchObject({ tone: 'working', control: 'pausing' })
         complete(); await paused
+        expect(serverSyncStatusView(production.getServerSyncController().snapshot())).toMatchObject({ tone: 'paused', control: 'resume' })
         expect(f.invoke).toHaveBeenCalledWith('server_sync_notify_stop')
         await tryEveryRestart()
         expect(syncCommands()).toEqual(before)

@@ -2298,6 +2298,9 @@ export const languageEnglish = {
             saving: 'Saving',
             saved: 'Saved',
             saveFailed: 'Save failed',
+            pause: 'Pause',
+            resume: 'Resume',
+            pausing: 'Pausing',
         },
 
         backgroundDataFailed: 'Some changes to the data could not be completed.',

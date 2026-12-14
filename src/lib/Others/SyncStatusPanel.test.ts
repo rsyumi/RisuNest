@@ -45,7 +45,7 @@ it('lists server rows it knows and reads pending changes when an attempt ends, n
         target: 'server',
         view: { status: { configured: true, bound: true }, running: false, paused: false, error: '', ...view } as ServerSyncView,
         pendingChanges,
-        syncNow: async () => { throw { code: 'clock-skew' } },
+        syncNow: async () => { throw { code: 'clock-skew' } }, pauseSync: async () => {}, resumeSync: async () => {},
     })
     const copy = language.risuNest.serverSync
     await open(server({}))
@@ -82,7 +82,7 @@ it('lists server rows it knows and reads pending changes when an attempt ends, n
 it('reads external storage again when it opens and shows its last sync without pending changes', async () => {
     const refresh = vi.fn()
     const connection = { id: 'webdav-1', purpose: 'sync', status: 'ready', lastSyncAtMs: '0' } as Partial<ExternalConnectionSummary> as ExternalConnectionSummary
-    const source: SyncStatusSource = { target: 'external', connection, syncStopped: false, refresh, syncNow: async () => {} }
+    const source: SyncStatusSource = { target: 'external', connection, syncStopped: false, refresh, syncNow: async () => {}, pauseSync: async () => {}, resumeSync: async () => {} }
     await open(source)
     syncStatus.set({ ...source }); await tick()
     expect(refresh).toHaveBeenCalledTimes(1)
@@ -96,9 +96,9 @@ it('reads external storage again when it opens and shows its last sync without p
 it('offers to sign in again in place of Sync Now while an external sync stops on its sign-in', async () => {
     const strings = externalStorageStrings('en')
     const connection = { id: 'drive-1', purpose: 'sync', status: 'ready' } as Partial<ExternalConnectionSummary> as ExternalConnectionSummary
-    await open({ target: 'external', connection, failure: { kind: 'reauthRequired' }, syncStopped: false, refresh: () => {}, syncNow: async () => {} })
+    await open({ target: 'external', connection, failure: { kind: 'reauthRequired' }, syncStopped: false, refresh: () => {}, syncNow: async () => {}, pauseSync: async () => {}, resumeSync: async () => {} })
     const buttons = () => [...document.querySelectorAll('[data-sync-status-panel] .border-t button')].map(button => button.textContent?.trim())
-    expect(buttons()).toEqual([strings.renew, language.risuNest.tabs.sync])
+    expect(buttons()).toEqual([strings.renew, language.risuNest.syncStatus.pause, language.risuNest.tabs.sync])
 
     ;[...document.querySelectorAll<HTMLButtonElement>('[data-sync-status-panel] button')].find(button => button.textContent?.trim() === strings.renew)!.click()
     await tick()
@@ -106,7 +106,66 @@ it('offers to sign in again in place of Sync Now while an external sync stops on
     expect(get(externalRenewalRequest)).toBe('drive-1')
     expect([get(settingsOpen), get(SettingsMenuIndex)]).toEqual([true, 17])
 
-    syncStatus.set({ target: 'external', connection, syncStopped: false, refresh: () => {}, syncNow: async () => {} })
+    syncStatus.set({ target: 'external', connection, syncStopped: false, refresh: () => {}, syncNow: async () => {}, pauseSync: async () => {}, resumeSync: async () => {} })
     syncStatusPanel.set({ anchor: document.body.querySelector('button')!, placement: 'side' }); await tick()
     expect(buttons()[0]).toBe(language.risuNest.serverSync.syncNow)
+})
+
+it('offers a pause beside the sync action, holds both while it stops, and offers only resume once paused', async () => {
+    const copy = language.risuNest.serverSync
+    const status = language.risuNest.syncStatus
+    let finish!: () => void
+    const pauseSync = vi.fn(() => new Promise<void>(resolve => { finish = resolve }))
+    const resumeSync = vi.fn(async () => {})
+    const server = (view: Partial<ServerSyncView>): SyncStatusSource => ({
+        target: 'server',
+        view: { status: { configured: true, bound: true }, running: false, paused: false, error: '', ...view } as ServerSyncView,
+        pendingChanges: async () => 0,
+        syncNow: async () => {}, pauseSync, resumeSync,
+    })
+    // Each footer action with whether it can be pressed; `busy` while its work runs.
+    const footer = () => [...document.querySelectorAll<HTMLButtonElement>('[data-sync-status-panel] .border-t button')]
+        .map(button => [button.textContent?.replace(language.loading, '').trim(), button.getAttribute('aria-busy') === 'true' ? 'busy' : !button.disabled])
+    const click = (label: string) => [...document.querySelectorAll<HTMLButtonElement>('[data-sync-status-panel] button')].find(button => button.textContent?.trim() === label)!.click()
+    const panelText = () => document.querySelector('[data-sync-status-panel]')?.textContent ?? ''
+    const notice = () => {
+        const next = document.querySelector('[data-sync-status-panel] dl')?.nextElementSibling
+        return next && !next.classList.contains('border-t') ? next.textContent?.trim() : ''
+    }
+
+    // A server that is not connected has nothing to pause.
+    await open(server({ status: { configured: true, bound: false } as ServerSyncView['status'] }))
+    expect(footer()).toEqual([[copy.syncNow, true], [language.risuNest.tabs.sync, true]])
+    // A sync stopped by an error still offers the pause.
+    syncStatus.set(server({ error: 'server-unreachable' })); await tick()
+    expect(footer()).toEqual([[copy.syncNow, true], [status.pause, true], [language.risuNest.tabs.sync, true]])
+    click(status.pause); await tick()
+    expect(pauseSync).toHaveBeenCalledOnce()
+    syncStatus.set(server({ userPaused: true, pausing: true })); await tick()
+    expect(panelText()).toContain(status.pausing)
+    expect(footer()).toEqual([[copy.syncNow, false], [status.pause, 'busy'], [language.risuNest.tabs.sync, true]])
+    finish(); await tick()
+
+    syncStatus.set(server({ userPaused: true, paused: true })); await tick()
+    expect(panelText()).toContain(copy.paused)
+    expect(footer()).toEqual([[status.resume, true], [language.risuNest.tabs.sync, true]])
+    click(status.resume)
+    await vi.waitFor(() => expect(resumeSync).toHaveBeenCalledOnce())
+
+    // A pause of external storage hides the error it stopped on, and a restore hold offers the same resume.
+    const strings = externalStorageStrings('en')
+    const connection = { id: 'webdav-1', purpose: 'sync', status: 'ready', lastError: { code: 'storageFull', message: 'synthetic', retryable: false } } as Partial<ExternalConnectionSummary> as ExternalConnectionSummary
+    const external = (source: Partial<Extract<SyncStatusSource, { target: 'external' }>>): SyncStatusSource =>
+        ({ target: 'external', connection, syncStopped: false, refresh: () => {}, syncNow: async () => {}, pauseSync, resumeSync, ...source })
+    syncStatus.set(external({})); await tick()
+    expect(notice()).not.toBe('')
+    syncStatus.set(external({ pause: 'pausing' })); await tick()
+    expect(panelText()).toContain(status.pausing)
+    expect(footer().slice(0, 2)).toEqual([[copy.syncNow, false], [status.pause, 'busy']])
+    syncStatus.set(external({ pause: 'paused' })); await tick()
+    expect(panelText()).toContain(strings.statusPaused)
+    expect(notice()).toBe('')
+    expect(footer()).toEqual([[status.resume, true], [language.risuNest.tabs.sync, true]])
+    syncStatus.set(external({ syncStopped: true, connection: { ...connection, lastError: undefined } })); await tick()
+    expect(footer()).toEqual([[status.resume, true], [language.risuNest.tabs.sync, true]])
 })

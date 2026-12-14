@@ -21,8 +21,9 @@
     import { subscribeSyncBindingChanges } from 'src/ts/storage/sync/bindingChanges'
     import { isExternalLwwRunning, requestExternalLwwNow, subscribeExternalLwwCatchUp, subscribeExternalLwwFailures, supportsExternalLwwNewDevice, switchExternalLwwLibraryFormat } from 'src/ts/storage/sync/external/lwwProduction'
     import { externalErrorLabel, externalFormatCode, externalSyncFailureText, externalSyncStatusView } from 'src/ts/storage/sync/syncStatusView'
+    import { pauseSync, resumeSync } from 'src/ts/storage/sync/syncPause'
     import BindingTargetSwitch from 'src/ts/storage/sync/BindingTargetSwitch.svelte'
-    import { PREVIOUS_FILES_DOWNLOAD_FAILED } from 'src/ts/storage/sync/bindingFlow'
+    import { isSyncPaused, PREVIOUS_FILES_DOWNLOAD_FAILED } from 'src/ts/storage/sync/bindingFlow'
     import { language } from 'src/lang'
     import { externalJobFixedOn, externalJobIsActive, externalJobIsPaused, externalJobProgress, externalNeedsUnlock, externalRemedyConnection, externalRenewalConnection, mergeExternalHistoryItems } from 'src/ts/storage/sync/external/connection'
     import { externalRenewalOpen, externalRenewalRequest } from 'src/ts/setting/externalRenewalRequest'
@@ -141,13 +142,16 @@
             busy = false
         }
     }
-    async function syncNow(connection: ExternalConnectionSummary): Promise<void> {
+    async function runSyncAction(connection: ExternalConnectionSummary, action: 'sync' | 'pause' | 'resume'): Promise<void> {
         busy = true
-        try { await requestExternalLwwNow(connection.id) }
+        activeAction = `${action}:${connection.id}`
+        const target = { kind: 'external', connectionId: connection.id } as const
+        try { await (action === 'pause' ? pauseSync(target) : action === 'resume' ? resumeSync(target) : requestExternalLwwNow(connection.id)) }
         catch (reason) { error = externalErrorMessage(strings, reason) }
         finally {
             await refresh(true)
             busy = false
+            activeAction = ''
         }
     }
     async function switchFormat(connection: ExternalConnectionSummary): Promise<void> {
@@ -213,7 +217,8 @@
             syncRunning = Object.fromEntries(storageState.connections.map(connection => [connection.id, isExternalLwwRunning(connection.id)]))
             estimateRemaining(storageState)
             for (const connection of storageState.connections) {
-                if (historyRequested.has(connection.id)) continue
+                // A paused sync target reads its history when the user opens it or sync resumes.
+                if (historyRequested.has(connection.id) || syncPause(connection)) continue
                 historyRequested.add(connection.id)
                 void loadHistory(connection, false)
             }
@@ -225,11 +230,11 @@
                 if (!completed || externalJobIsActive(completed)) continue
                 historyJobs.delete(jobId)
                 const connection = storageState.connections.find(item => item.id === connectionId)
-                if (completed.state === 'succeeded' && connection && selectedTab(connectionId) === 'history') {
+                if (completed.state === 'succeeded' && connection && !syncPause(connection) && selectedTab(connectionId) === 'history') {
                     await loadHistory(connection, false)
                 }
             }
-            await Promise.all(storageState.connections.filter(connection => selectedTab(connection.id) === 'quota').map(loadQuota))
+            await Promise.all(storageState.connections.filter(connection => selectedTab(connection.id) === 'quota' && !syncPause(connection)).map(loadQuota))
             if (!silent) error = ''
             pollError = ''
         } catch (reason) {
@@ -245,7 +250,7 @@
 
     async function refreshWithHistory(): Promise<void> {
         await refresh()
-        const open = storageState?.connections.filter(connection => selectedTab(connection.id) === 'history') ?? []
+        const open = storageState?.connections.filter(connection => selectedTab(connection.id) === 'history' && !syncPause(connection)) ?? []
         await Promise.all(open.map(connection => loadHistory(connection, false)))
     }
 
@@ -353,9 +358,14 @@
         finally { busy = false }
     }
 
-    async function confirmRestore(): Promise<boolean> {
+    async function confirmRestore(connection: ExternalConnectionSummary): Promise<boolean> {
         // A device that syncs receives the latest changes first, so its characters match the remote.
-        const prepared = await prepareBoundLibraryReplacement().catch(() => undefined)
+        let refusal: unknown
+        const prepared = await prepareBoundLibraryReplacement().catch(reason => { refusal = reason; return undefined })
+        // Paused sync refuses a restore before asking, except one whose library already changed, which finishes.
+        const committed = storageState?.jobs.some(job => job.connectionId === connection.id && job.kind === 'restore'
+            && !['succeeded', 'failed', 'cancelled'].includes(job.state) && job.applicationStarted === true && job.result?.receivedRevision !== undefined)
+        if (isSyncPaused(refusal) && !committed) { error = externalErrorMessage(strings, refusal); return false }
         if (prepared && !await hasLibraryCharacters()) return true
         const bound = prepared?.bound ?? (await createNativeSyncBindingBridge().state()).target.kind !== 'none'
         return (await alertCheckboxConfirm({
@@ -379,7 +389,7 @@
     ): Promise<void> {
         if (job === 'restore') {
             busy = true
-            const confirmed = await confirmRestore().finally(() => { busy = false })
+            const confirmed = await confirmRestore(connection).finally(() => { busy = false })
             if (!confirmed) return
         }
         busy = true
@@ -537,7 +547,7 @@
     async function resumeJobsWaitingOn(connectionId: string): Promise<void> {
         for (const connection of storageState?.connections ?? []) {
             const job = activeJob(connection)
-            if (job && externalJobIsPaused(job) && externalJobFixedOn(job) === connectionId) await resumeJob(connection, job)
+            if (job && externalJobIsPaused(job) && externalJobFixedOn(job) === connectionId && !pausedMaintenance(connection, job)) await resumeJob(connection, job)
         }
     }
 
@@ -844,6 +854,18 @@
             && connection.lastError?.reason === job?.error?.reason
     }
 
+    /** The user's pause of this sync target: `pausing` while its running sync still stops. */
+    function syncPause(connection: ExternalConnectionSummary): 'pausing' | 'paused' | undefined {
+        const selection = storageState?.selection
+        if (selection?.kind !== 'external' || selection.connectionId !== connection.id || !selection.paused) return undefined
+        return syncRunning[connection.id] ? 'pausing' : 'paused'
+    }
+
+    /** Maintenance waits while its sync target is paused. A restore stays available, since a paused target refuses it with its own message. */
+    function pausedMaintenance(connection: ExternalConnectionSummary, job: ExternalJobSummary): boolean {
+        return !!syncPause(connection) && ['cleanup', 'check-repository', 'pin-history', 'delete-history'].includes(job.kind)
+    }
+
     /** A sync target that this start left off, or that stopped, until its switch or sync button starts it again. */
     function syncStopped(connection: ExternalConnectionSummary): boolean {
         const selection = storageState?.selection
@@ -861,7 +883,7 @@
 
     // The status button shows the same badge, so the mapping lives with the sync status view.
     function connectionBadge(connection: ExternalConnectionSummary) {
-        return externalSyncStatusView(strings, connection, activeJob(connection), externalProgressFor(progress, connection.id), syncStopped(connection), syncCatchingUp.has(connection.id), syncFailureFor(connection.id))
+        return externalSyncStatusView(strings, connection, activeJob(connection), externalProgressFor(progress, connection.id), syncStopped(connection), syncCatchingUp.has(connection.id), syncFailureFor(connection.id), syncPause(connection))
     }
 
     // A backup registers each pack as it seals it, so its upload has no total until it ends.
@@ -980,7 +1002,8 @@
             {@const retryable = !!job && externalJobIsPaused(job) && (!ownError || ['retry', 'wait', 'free-space'].includes(job.error?.action ?? '')) && ['backup', 'cleanup', 'restore', 'check-repository', 'pin-history', 'delete-history'].includes(job.kind)}
             {@const remedy = renewable || lockable || recheckable || retryable}
             {@const syncTarget = storageState.selection.kind === 'external' && storageState.selection.connectionId === connection.id}
-            {@const syncing = syncTarget && !!syncRunning[connection.id]}
+            {@const paused = !!syncPause(connection)}
+            {@const syncing = syncTarget && (paused || !!syncRunning[connection.id])}
             {@const backedUp = connection.purpose === 'backup' || !!connection.lastBackupAtMs}
             {@const synced = connection.purpose === 'sync' && !!connection.lastSyncAtMs}
             {@const place = externalConnectionPlace(strings, connection)}
@@ -997,7 +1020,7 @@
                 {#if connection.lastError && !restoreReportsError(connection, job)}<SettingNotice text={errorLabel(connection.lastError)} />{/if}
                 {#if failure !== undefined}
                     <SettingNotice role="status" text={externalSyncFailureText(strings, failure)} />
-                    {#if syncTarget && externalFormatCode(failure) === 'library-format-switch-required'}
+                    {#if syncTarget && !paused && externalFormatCode(failure) === 'library-format-switch-required'}
                         <div class="actions"><SettingButton disabled={busy} onclick={() => void switchFormat(connection)}>{language.lwwSync.formatSwitch}</SettingButton></div>
                     {/if}
                     {#if ['clockSkew', 'corrupt'].includes(externalErrorKind(failure) ?? '') && supportsExternalLwwNewDevice(connection.id)}
@@ -1044,15 +1067,19 @@
                     {#if connection.purpose === 'backup'}
                         <SettingToggle showLabel label={strings.automaticBackup} disabled={busy} checked={automaticRequest[connection.id] ?? !connection.automaticBackupPaused} onchange={enabled => setAutomaticWork(connection, enabled)} />
                     {:else}
-                        <SettingToggle showLabel label={strings.makeSyncTarget} disabled={busy} checked={syncRequest[connection.id] ?? syncing} onchange={enabled => setSyncBinding(connection, enabled)} />
+                        <SettingToggle showLabel label={strings.makeSyncTarget} disabled={busy || badge.control === 'pausing'} checked={syncRequest[connection.id] ?? syncing} onchange={enabled => setSyncBinding(connection, enabled)} />
                     {/if}
                     <div class="actions">
                         {#if renewable}<SettingButton disabled={busy} onclick={() => renewalConnection = connection}>{strings.renew}</SettingButton>{/if}
                         {#if lockable}<SettingButton disabled={busy} onclick={() => unlockConnection = connection}>{strings.unlock}</SettingButton>{/if}
-                        {#if recheckable && job}<SettingButton disabled={busy} onclick={() => resumeJob(connection, job)}>{strings.recheckPublication}</SettingButton>{/if}
-                        {#if retryable && job}<SettingButton disabled={busy || Number(job.error?.retryAtMs ?? 0) > Date.now()} onclick={() => resumeJob(connection, job)}>{strings.retryAction}</SettingButton>{/if}
+                        {#if recheckable && job}<SettingButton disabled={busy || paused} onclick={() => resumeJob(connection, job)}>{strings.recheckPublication}</SettingButton>{/if}
+                        {#if retryable && job}<SettingButton disabled={busy || Number(job.error?.retryAtMs ?? 0) > Date.now() || pausedMaintenance(connection, job)} onclick={() => resumeJob(connection, job)}>{strings.retryAction}</SettingButton>{/if}
                         {#if connection.purpose === 'backup'}<SettingButton variant={remedy ? 'secondary' : 'primary'} busy={activeAction === `backup:${connection.id}`} disabled={busy || (job && externalJobIsActive(job))} onclick={() => runJob(connection, 'backup')}>{strings.runBackup}</SettingButton>
-                        {:else if syncTarget}<SettingButton variant={remedy ? 'secondary' : 'primary'} disabled={busy} onclick={() => syncNow(connection)}>{strings.runSync}</SettingButton>{/if}
+                        {:else if syncTarget && badge.control === 'resume'}<SettingButton variant={remedy ? 'secondary' : 'primary'} busy={activeAction === `resume:${connection.id}`} disabled={busy} onclick={() => runSyncAction(connection, 'resume')}>{strings.resumeSync}</SettingButton>
+                        {:else if syncTarget}
+                            <SettingButton variant={remedy ? 'secondary' : 'primary'} busy={activeAction === `sync:${connection.id}`} disabled={busy || badge.control === 'pausing'} onclick={() => runSyncAction(connection, 'sync')}>{strings.runSync}</SettingButton>
+                            <SettingButton variant="secondary" busy={activeAction === `pause:${connection.id}` || badge.control === 'pausing'} disabled={busy} onclick={() => runSyncAction(connection, 'pause')}>{strings.pauseSync}</SettingButton>
+                        {/if}
                         {#if job && externalJobIsActive(job)}<SettingButton variant="secondary" onclick={() => cancelJob(job)}>{strings.cancel}</SettingButton>{/if}
                         {#if job && unfinishedRestore(job)}<SettingButton variant="secondary" disabled={busy} onclick={() => stopRestore(job)}>{strings.stopRestore}</SettingButton>{/if}
                         {#if connection.providerId === 'webdav' || connection.providerId === 's3'}
@@ -1083,7 +1110,7 @@
                         <div class="panel" role="tabpanel" id="{connection.id}-history-panel" aria-labelledby="{connection.id}-history-tab">
                             {#if historyLoading[connection.id]}<p class="empty">{strings.loading}</p>
                             {:else if historyError[connection.id]}<SettingNotice role="status" text={historyError[connection.id]} />
-                            {:else if items.length === 0}<p class="empty">{connection.purpose === 'sync' ? strings.noSyncHistory : strings.noHistory}</p>{/if}
+                            {:else if items.length === 0 && history[connection.id] !== undefined}<p class="empty">{connection.purpose === 'sync' ? strings.noSyncHistory : strings.noHistory}</p>{/if}
                             {#if items.length > 0}
                                 <ul class="rows">
                                     {#each items as item (item.id)}
@@ -1102,9 +1129,9 @@
                                             <div class="item-actions">
                                                 <SettingButton size="sm" variant="secondary" disabled={busy || (job && externalJobIsActive(job)) || !usable} onclick={() => beginRestore(connection, item)}>{strings.restore}</SettingButton>
                                                 <SettingButton size="sm" variant="quiet" disabled={busy || (job && externalJobIsActive(job)) || !usable} onclick={() => exportSnapshot(connection.id, item.snapshotId)}>{strings.download}</SettingButton>
-                                                <SettingButton size="sm" variant="quiet" disabled={busy || !usable} onclick={() => runJob(connection, 'check-repository', { snapshotId: item.snapshotId })}>{strings.check}</SettingButton>
-                                                {#if !item.pinned}<SettingButton size="sm" variant="quiet" disabled={busy || (job && externalJobIsActive(job))} onclick={() => runJob(connection, 'pin-history', { snapshotId: item.snapshotId })}>{strings.pin}</SettingButton>{/if}
-                                                {#if item.deletable}<SettingButton size="sm" variant="danger" class="ml-auto" disabled={busy} onclick={() => deleteHistory(connection, item)}>{strings.deleteHistory}</SettingButton>{/if}
+                                                <SettingButton size="sm" variant="quiet" disabled={busy || !usable || paused} onclick={() => runJob(connection, 'check-repository', { snapshotId: item.snapshotId })}>{strings.check}</SettingButton>
+                                                {#if !item.pinned}<SettingButton size="sm" variant="quiet" disabled={busy || (job && externalJobIsActive(job)) || paused} onclick={() => runJob(connection, 'pin-history', { snapshotId: item.snapshotId })}>{strings.pin}</SettingButton>{/if}
+                                                {#if item.deletable}<SettingButton size="sm" variant="danger" class="ml-auto" disabled={busy || paused} onclick={() => deleteHistory(connection, item)}>{strings.deleteHistory}</SettingButton>{/if}
                                             </div>
                                         </li>
                                     {/each}
@@ -1187,7 +1214,7 @@
                             <section class="usage-section">
                                 {#if connection.capabilities.snapshotDiscovery && connection.capabilities.leaseOperations && connection.capabilities.deleteObjects}
                                     <div class="actions">
-                                        <SettingButton variant="secondary" busy={activeAction === `cleanup:${connection.id}`} disabled={busy || !connectionUsable(connection) || storageState.jobs.some(job => job.connectionId === connection.id && externalJobIsActive(job))} onclick={() => runJob(connection, 'cleanup')}>{strings.cleanup}</SettingButton>
+                                        <SettingButton variant="secondary" busy={activeAction === `cleanup:${connection.id}`} disabled={busy || paused || !connectionUsable(connection) || storageState.jobs.some(job => job.connectionId === connection.id && externalJobIsActive(job))} onclick={() => runJob(connection, 'cleanup')}>{strings.cleanup}</SettingButton>
                                     </div>
                                 {/if}
                                 <p class="help">{strings.cleanupTrashNotice} {strings.providerCapacityHelp}</p>
@@ -1204,7 +1231,7 @@
                         {:else if removalCheck?.connectionId === connection.id}
                             <SettingButton variant="secondary" onclick={() => removalCheck?.controller.abort()}>{strings.cancel}</SettingButton>
                         {/if}
-                        <SettingButton variant="danger" busy={activeAction === `remove:${connection.id}`} disabled={busy} onclick={() => removeConnection(connection)}>{strings.remove}</SettingButton>
+                        <SettingButton variant="danger" busy={activeAction === `remove:${connection.id}`} disabled={busy || badge.control === 'pausing'} onclick={() => removeConnection(connection)}>{strings.remove}</SettingButton>
                     </span>
                 </footer>
             </article>

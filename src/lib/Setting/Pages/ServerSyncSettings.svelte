@@ -6,6 +6,7 @@
     import { isTauri } from 'src/ts/platform'
     import { serverSyncErrorMessage, writerRecoveryCodes, usedRegistrationCodes } from 'src/ts/storage/sync/serverSyncErrorMessage'
     import { serverSyncStatusView } from 'src/ts/storage/sync/syncStatusView'
+    import { pauseSync, resumeSync } from 'src/ts/storage/sync/syncPause'
     import { completeServerSyncBinding, connectServerSync, disconnectServerSync, dismissServerSyncConnectionFailure, holdServerSync, retryServerSync, switchServerSyncLibraryFormat, getServerSyncController, getServerSyncCacheUsage, cleanupServerSyncCache, type ServerSyncCacheUsage } from 'src/ts/storage/sync/serverSyncProduction'
     import { parseServerRegistration } from 'src/ts/storage/sync/serverSyncRegistration'
     import { serverRegistrationInbox } from 'src/ts/storage/sync/serverSyncRegistrationInbox'
@@ -71,6 +72,10 @@
     // A connected device keeps its registration input folded until a code is needed again.
     let codeShown = $derived(!view.status.bound || !!view.error || !!failure || !!candidate || codeOpen)
     let status = $derived(serverSyncStatusView(view))
+    // A paused server is not asked for anything but a resume or a disconnect.
+    let pausing = $derived(status.control === 'pausing')
+    let paused = $derived(view.userPaused || pausing)
+    const serverTarget = { kind: 'server', connectionId: 'server' } as const
     // Automatic sync shows one bar as soon as it has anything to move, and keeps it finished for a moment.
     let shown = $derived(view.progress ?? view.finished)
     let summary = $derived(shown?.mode === 'routine' ? serverSyncRoutineView(shown, copy, !view.progress) : undefined)
@@ -253,8 +258,13 @@
             {#if progressPlace === 'bound'}{@render progressPanel()}{/if}
             <div class="actions">
                 {#if view.paused && view.error === 'library-format-switch-required'}<SettingButton onclick={() => void switchFormat()} disabled={busy}>{language.lwwSync.formatSwitch}</SettingButton>{/if}
-                {#if !view.bindingIncomplete}<SettingButton onclick={() => void run(retryServerSync)} disabled={busy}>{copy.syncNow}</SettingButton>{/if}
-                <SettingButton variant="danger" class="ml-auto" onclick={() => void run(disconnect)} busy={checkingFiles} disabled={busy}>{copy.disconnect}</SettingButton>
+                {#if status.control === 'resume'}
+                    <SettingButton onclick={() => void run(() => resumeSync(serverTarget))} disabled={busy}>{language.risuNest.syncStatus.resume}</SettingButton>
+                {:else if !view.bindingIncomplete}
+                    <SettingButton onclick={() => void run(retryServerSync)} disabled={busy || pausing}>{copy.syncNow}</SettingButton>
+                    {#if status.control}<SettingButton variant="secondary" onclick={() => void run(() => pauseSync(serverTarget))} busy={pausing} disabled={busy}>{language.risuNest.syncStatus.pause}</SettingButton>{/if}
+                {/if}
+                <SettingButton variant="danger" class="ml-auto" onclick={() => void run(disconnect)} busy={checkingFiles} disabled={busy || pausing}>{copy.disconnect}</SettingButton>
             </div>
             {@render alert()}
         </div>
@@ -307,12 +317,12 @@
     {#if view.error || failure}{@const retrying = !failure && status.tone === 'failed'}<SettingNotice role={retrying ? 'status' : 'alert'} tone={retrying ? 'info' : 'danger'} text={failure || message({ code: view.error })} />{/if}
 {/snippet}
 
-{#snippet residencyChoices(apply?: (next: AssetResidencyPolicy) => void)}
-    <div class="choices" role="radiogroup" aria-label={copy.residency.title} aria-disabled={busy ? 'true' : undefined}>
+{#snippet residencyChoices(apply?: (next: AssetResidencyPolicy) => void, locked = busy)}
+    <div class="choices" role="radiogroup" aria-label={copy.residency.title} aria-disabled={locked ? 'true' : undefined}>
         {#each residencyOptions as option (option.value)}
             {@const checked = policy === option.value}
-            <label class="choice" data-checked={checked} data-disabled={busy}>
-                <input class="sr-only" type="radio" name="risunest-asset-residency" value={option.value} {checked} disabled={busy} onchange={() => { policy = option.value; apply?.(option.value) }} />
+            <label class="choice" data-checked={checked} data-disabled={locked}>
+                <input class="sr-only" type="radio" name="risunest-asset-residency" value={option.value} {checked} disabled={locked} onchange={() => { policy = option.value; apply?.(option.value) }} />
                 <span class="choice-icon" aria-hidden="true">
                     {#if option.value === 'full'}<HardDriveIcon size={18} />{:else}<CloudDownloadIcon size={18} />{/if}
                 </span>
@@ -363,7 +373,7 @@
     {#if connected && storedPolicy}
         <SettingGroup title={copy.residency.title} description={copy.residency.description}>
             <div class="sync-block">
-                {@render residencyChoices(choosePolicy)}
+                {@render residencyChoices(choosePolicy, busy || paused)}
             </div>
             {#if residency}
                 {@const externalBytes = residency.remoteObjects > residency.serverObjects ? residency.remoteBytes - residency.serverBytes : 0}
@@ -398,7 +408,7 @@
             {/if}
             <div class="sync-block">
                 <div class="actions">
-                    {#if residency?.policy === 'full' && residency.remoteObjects > 0}<SettingButton onclick={() => void run(downloadHeld)} busy={downloading} disabled={busy}>{copy.residency.download}</SettingButton>{/if}
+                    {#if residency?.policy === 'full' && residency.remoteObjects > 0}<SettingButton onclick={() => void run(downloadHeld)} busy={downloading} disabled={busy || paused}>{copy.residency.download}</SettingButton>{/if}
                     <SettingButton variant="secondary" onclick={() => void run(cleanCopies)} disabled={busy}>{copy.residency.clean}</SettingButton>
                     {#if cleaning || (operating && !$assetCleanupProgress)}<SettingButton variant="secondary" disabled={$assetCleanupProgress?.state === 'cancelling'} onclick={() => cleaning ? cancelLocalAssetCleanup() : void cancelAssetResidencyOperation()}>{copy.residency.cancel}</SettingButton>{/if}
                 </div>

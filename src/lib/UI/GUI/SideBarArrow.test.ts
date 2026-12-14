@@ -27,7 +27,7 @@ const server = (view: Partial<ServerSyncView>): SyncStatusSource => ({
     target: 'server',
     view: { status: { configured: true, bound: true }, running: false, paused: false, error: '', ...view } as ServerSyncView,
     pendingChanges: async () => 0,
-    syncNow: async () => {},
+    syncNow: async () => {}, pauseSync: async () => {}, resumeSync: async () => {},
 })
 
 it('marks the closed sidebar tab with every sync state except connected', async () => {

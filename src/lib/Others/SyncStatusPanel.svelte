@@ -26,7 +26,7 @@
     let panel = $state<HTMLElement>()
     let place = $state<{ top?: number; bottom?: number; left: number; right?: number; width?: number; height: number }>({ left: 8, height: 0 })
     let pending = $state<number | undefined>()
-    let running = $state(false)
+    let running = $state<false | 'syncNow' | 'pauseSync' | 'resumeSync'>(false)
     let failure = $state('')
 
     function close() {
@@ -91,13 +91,13 @@
         const target = event.target as Node | null
         if (current && target && !panel?.contains(target) && !current.anchor.contains(target)) close()
     }
-    async function syncNow() {
+    async function act(action: 'syncNow' | 'pauseSync' | 'resumeSync') {
         const source = get(syncStatus)
         if (!source || running) return
-        running = true
+        running = action
         failure = ''
         try {
-            await source.syncNow()
+            await source[action]()
         } catch (error) {
             failure = source.target === 'server' ? serverSyncErrorMessage(error) : externalErrorMessage(strings, error)
         } finally {
@@ -123,6 +123,7 @@
 {#if $syncStatusPanel && display}
     {@const copy = language.risuNest.serverSync}
     {@const error = failure || display.error}
+    {@const pausing = display.control === 'pausing'}
     <div bind:this={panel} role="dialog" aria-label={language.risuNest.tabs.sync} use:backNavigationLayer={{ close }}
         class="fixed z-[1000] overflow-y-auto rounded-lg border border-darkborderc bg-darkbg p-4 break-keep text-textcolor shadow-lg"
         style:top={place.top === undefined ? null : `${place.top}px`} style:bottom={place.bottom === undefined ? null : `${place.bottom}px`}
@@ -146,10 +147,17 @@
             </div>
         {/if}
         <div class="mt-3 flex items-center gap-2 border-t border-darkborderc pt-3">
-            {#if renewal}
-                <SettingButton onclick={renew}>{strings.renew}</SettingButton>
+            {#if display.control === 'resume'}
+                <SettingButton busy={running === 'resumeSync'} disabled={!!running} onclick={() => act('resumeSync')}>{language.risuNest.syncStatus.resume}</SettingButton>
             {:else}
-                <SettingButton busy={running} onclick={syncNow}>{copy.syncNow}</SettingButton>
+                {#if renewal}
+                    <SettingButton disabled={pausing} onclick={renew}>{strings.renew}</SettingButton>
+                {:else}
+                    <SettingButton busy={running === 'syncNow'} disabled={!!running || pausing} onclick={() => act('syncNow')}>{copy.syncNow}</SettingButton>
+                {/if}
+                {#if display.control}
+                    <SettingButton variant="secondary" busy={running === 'pauseSync' || pausing} disabled={!!running} onclick={() => act('pauseSync')}>{language.risuNest.syncStatus.pause}</SettingButton>
+                {/if}
             {/if}
             {#if !($settingsOpen && $SettingsMenuIndex === 17 && $activeRisuNestSettingsTab === 'sync')}
                 <button type="button" class="ml-auto min-h-11 text-sm text-subtext underline hover:text-textcolor" onclick={openSettings}>{language.risuNest.tabs.sync}</button>

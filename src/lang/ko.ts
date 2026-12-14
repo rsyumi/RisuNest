@@ -2119,6 +2119,9 @@ export const languageKorean = {
             saving: '저장 중',
             saved: '저장 완료',
             saveFailed: '저장 실패',
+            pause: '일시 중지',
+            resume: '재개',
+            pausing: '일시 중지 중',
         },
 
         backgroundDataFailed: '일부 데이터 변경을 완료하지 못했습니다.',
