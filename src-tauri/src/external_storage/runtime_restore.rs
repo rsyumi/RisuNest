@@ -1094,7 +1094,7 @@ fn cleanup_staging(path: &Path) {
 }
 
 #[cfg(test)]
-pub(super) mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::persistent_store::sync_selection::CaptureIdentity;
 
@@ -1233,19 +1233,45 @@ pub(super) mod tests {
         root
     }
 
+    /// A data root of exactly `units` UTF-16 units, spelled the way the app
+    /// reaches it: resolved, without short names or the verbatim prefix that
+    /// would lift MAX_PATH. `fill` repeats before the ASCII padding.
+    pub(crate) fn resolved_root(base:&Path,units:usize,fill:&str)->std::path::PathBuf {
+        let units_of=|path:&Path|path.to_string_lossy().encode_utf16().count();
+        let plain=|path:std::path::PathBuf|match path.to_str().and_then(|text|text.strip_prefix(r"\\?\")) {Some(text)=>text.into(),None=>path};
+        let base=plain(std::fs::canonicalize(base).unwrap());
+        let mut name=units.to_string();
+        let available=units.checked_sub(units_of(&base)+1).filter(|available|*available>name.len()).unwrap_or_else(||panic!("{base:?} is too long for a {units}-unit data root"));
+        for character in fill.chars().cycle().take_while(|_|!fill.is_empty()) {
+            if name.encode_utf16().count()+character.len_utf16()>=available {break}
+            name.push(character);
+        }
+        while name.encode_utf16().count()<available {name.push('r')}
+        let root=base.join(name);
+        std::fs::create_dir_all(&root).unwrap();
+        assert_eq!(units_of(&root),units);
+        assert_eq!(plain(std::fs::canonicalize(&root).unwrap()),root,"the data root is already resolved");
+        root
+    }
+
     /// Both databases sit below the job directory, where Windows still limits
     /// the path SQLite opens to MAX_PATH.
     #[test]
     fn restore_staging_and_transfer_receipts_open_below_a_long_data_root() {
         let base=tempfile::tempdir().unwrap();
-        for length in [47,90] {
-            let root=padded_root(base.path(),length);
+        let longest=[resolved_root(base.path(),96,"r"),resolved_root(base.path(),96,"데이터 😀 ")];
+        for root in [47,90].map(|length|padded_root(base.path(),length)).into_iter().chain(longest) {
             let input=serde_json::from_value(json!({"connectionId":"synthetic-connection","kind":"restore","snapshotId":"synthetic-snapshot","targetRevision":"0"})).unwrap();
             let job=DurableJob::new(input,1,identity());
             let staging=staging_directory(&root,&job).join("external-storage");
             let mut content=super::super::content_store::ContentStore::open(&staging).expect("open restore staging below a long root");
             content.put(&hex::encode(risunest_external_storage_format::content_identity::hash(b"synthetic")),b"synthetic").unwrap();
+            // A body past the small-object bound is a file of its own.
+            let large=vec![b'r';super::super::content_store::SMALL_OBJECT_BYTES+1];
+            let large_hash=hex::encode(risunest_external_storage_format::content_identity::hash(&large));
+            content.put(&large_hash,&large).expect("write a file-backed body below a long root");
             content.commit().unwrap();
+            assert_eq!(content.read_all(&large_hash).unwrap(),large);
             super::super::journal::TransferJournal::open(&runtime::job_directory(&root,&job.request.connection_id,&job.id),
                 super::super::journal::JobIdentity{job_id:job.id.clone(),connection_id:job.request.connection_id.clone(),
                     repository_id:"synthetic-repository".into(),capture_id:"synthetic-capture".into(),capture:identity()})

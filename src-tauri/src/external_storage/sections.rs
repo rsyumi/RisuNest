@@ -870,9 +870,11 @@ mod tests {
     /// the Windows MAX_PATH when the user name is long.
     #[test]
     fn backup_sections_are_captured_below_a_deep_job_directory() {
+        use crate::external_storage::runtime_restore::tests::{padded_root, resolved_root};
         let base = tempfile::tempdir().expect("create base");
-        for length in [47, 120] {
-            let root = crate::external_storage::runtime_restore::tests::padded_root(base.path(), length);
+        for (length, root) in [47, 120].map(|length| (length, padded_root(base.path(), length)))
+            .into_iter().chain([(96, resolved_root(base.path(), 96, "데이터 😀 "))])
+        {
             let mut store = PersistentStore::open(&root).expect("open store");
             store.device_store_mut().expect("open device store").write_setting(
                 "risuNestDeviceSettings", &serde_json::json!({"startup": "restore"}),
