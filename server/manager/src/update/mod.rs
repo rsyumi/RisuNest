@@ -1431,6 +1431,26 @@ mod tests {
     }
 
     #[test]
+    fn a_guard_is_cancelled_only_through_an_existing_update_directory() {
+        let root = tempfile::tempdir().unwrap();
+        let nonce = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+        assert_eq!(
+            cancel_installer_guard(root.path(), nonce).unwrap_err(),
+            "installer-guard-not-active"
+        );
+        assert!(!directory(root.path()).exists());
+        assert_eq!(
+            cancel_installer_guard(root.path(), "not-a-nonce").unwrap_err(),
+            "installer-guard-invalid"
+        );
+        fs::create_dir(directory(root.path())).unwrap();
+        cancel_installer_guard(root.path(), nonce).unwrap();
+        assert!(installer_guard_path(root.path(), nonce, "cancel")
+            .unwrap()
+            .is_file());
+    }
+
+    #[test]
     fn installer_parent_wait_outlives_the_server_stop_budget() {
         assert!(INSTALLER_GUARD_PREPARE_TIMEOUT > Duration::from_secs(30));
         assert!(INSTALLER_GUARD_PREPARE_TIMEOUT >= Duration::from_secs(40));

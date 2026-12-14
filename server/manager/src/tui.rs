@@ -182,6 +182,9 @@ pub fn error_message(code: &str) -> &str {
         "data-dir-busy" => "다른 서버가 같은 데이터 폴더를 사용하고 있습니다. 해당 서버를 종료한 뒤 다시 시도하세요.",
         "incompatible-store" => "서버 데이터 형식이 현재 버전과 호환되지 않습니다.",
         "unsafe-storage-path" => "데이터 폴더에 링크가 포함되어 있습니다. 데이터 폴더 경로를 확인하세요.",
+        "data-dir-link-target-missing" => "데이터 폴더 링크가 가리키는 폴더를 찾을 수 없습니다. 해당 폴더가 있는 드라이브를 연결하거나 링크를 다시 만드세요.",
+        "data-dir-link-network" => "데이터 폴더 링크가 네트워크 위치를 가리킵니다. 로컬 드라이브에 있는 폴더를 가리키도록 링크를 다시 만드세요.",
+        "data-dir-link-not-directory" => "데이터 폴더 링크가 폴더가 아닌 항목을 가리킵니다. 폴더를 가리키도록 링크를 다시 만드세요.",
         "not-initialized" => "서버 데이터가 초기화되지 않았습니다. 서버 설치 상태를 확인하세요.",
         "managed-registration-needs-directory" => "임시 주소로 기기를 등록하려면 주소 레지스트리를 사용하세요.",
         "directory-unreachable" => "레지스트리 서버에 연결하지 못했습니다. 네트워크와 레지스트리 서버 주소를 확인하세요.",
@@ -683,6 +686,23 @@ pub async fn run(data: &DataDir, executable: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn each_data_directory_link_refusal_has_its_own_message() {
+        let messages = [
+            "data-dir-link-target-missing",
+            "data-dir-link-network",
+            "data-dir-link-not-directory",
+            "unsafe-storage-path",
+            "synthetic-unknown-code",
+        ]
+        .map(error_message);
+        let distinct = messages
+            .iter()
+            .collect::<std::collections::HashSet<_>>()
+            .len();
+        assert_eq!(distinct, messages.len());
+    }
 
     #[test]
     fn management_input_blocks_updates_only_until_the_action_finishes() {

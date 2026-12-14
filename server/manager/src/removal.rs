@@ -573,6 +573,18 @@ fn plan_at_with_force(
     Ok(plan)
 }
 
+/// Whether an uninstaller should hold an installer guard before cleanup. Only
+/// a data directory that can be used and exists has an update lock to hold.
+pub fn installer_guard_needed(data: &DataLocation) -> Result<bool> {
+    match data.usable() {
+        Some(data) => data
+            .storage()
+            .try_exists()
+            .map_err(|_| "removal-path-unavailable".into()),
+        None => Ok(false),
+    }
+}
+
 pub async fn cleanup_services(data: &DataLocation, server: &Path) -> Result<()> {
     let manager = platform::manager_executable()?;
     let Some(data) = data.usable() else {
@@ -2391,6 +2403,155 @@ mod tests {
         remove_planned_files(&plan, Duration::ZERO).unwrap();
         assert!(!baseline.exists());
     }
+    /// A registered installation whose data directory entry is a link to a
+    /// `target` directory beside it.
+    fn linked_fixture() -> (tempfile::TempDir, PathBuf, PathBuf, PathBuf, PathBuf) {
+        let (temp, root, server, registry) = fixture();
+        fs::remove_dir_all(&root).unwrap();
+        fs::remove_dir_all(&registry).unwrap();
+        let target = root.with_file_name("target");
+        fs::create_dir(&target).unwrap();
+        crate::data_dir::tests::link(&temp.path().join("target"), &temp.path().join("data"));
+        let data = crate::data_dir::resolve(&root).unwrap();
+        register_at(&registry, &data, &server, server.parent().unwrap()).unwrap();
+        (temp, root, target, server, registry)
+    }
+    #[test]
+    fn a_linked_data_directory_is_registered_by_its_entry_and_deleted_through_its_target() {
+        let (temp, root, target, server, registry) = linked_fixture();
+        let record = read_record(&record_path(&registry, &root)).unwrap();
+        assert_eq!(record.data, root);
+        assert_eq!(record.instance, platform::instance_name(&root));
+        assert_eq!(read_record(&target.join(RECORD)).unwrap(), record);
+        let location = crate::data_dir::locate(&root).unwrap();
+        assert!(installer_guard_needed(&location).unwrap());
+        let plan = plan_at(&registry, &location, &server, true).unwrap();
+        assert!(plan.delete_data);
+        assert!(plan.blockers.is_empty());
+        assert_eq!(plan.data, root);
+        assert_eq!(plan.registrations[0], platform::instance_name(&root));
+
+        let outside = temp.path().join("outside");
+        fs::create_dir(&outside).unwrap();
+        crate::data_dir::tests::link(&outside, &temp.path().join("target").join("staging"));
+        assert_eq!(
+            plan_at(&registry, &location, &server, true).unwrap_err(),
+            "removal-linked-path"
+        );
+        remove_link(
+            &target.join("staging"),
+            &fs::read_link(target.join("staging")).unwrap(),
+        )
+        .unwrap();
+
+        fs::create_dir(target.join("objects")).unwrap();
+        fs::write(target.join("objects/blob"), "synthetic").unwrap();
+        fs::write(target.join("metadata.sqlite"), "synthetic").unwrap();
+        fs::write(temp.path().join("export.zip"), "external").unwrap();
+        remove_data(&location, Duration::ZERO).unwrap();
+        assert!(!target.exists());
+        assert!(fs::symlink_metadata(&root).is_err());
+        assert!(outside.exists());
+        assert!(temp.path().join("export.zip").exists());
+        remove_data(&crate::data_dir::locate(&root).unwrap(), Duration::ZERO).unwrap();
+    }
+    #[test]
+    fn a_refused_link_is_removed_by_its_registration_without_opening_its_target() {
+        for not_directory in [false, true] {
+            let (_temp, root, target, server, registry) = linked_fixture();
+            fs::write(target.join("metadata.sqlite"), "synthetic").unwrap();
+            let moved = target.with_file_name("moved");
+            fs::rename(&target, &moved).unwrap();
+            if not_directory {
+                fs::write(&target, "file").unwrap();
+            }
+            let location = crate::data_dir::locate(&root).unwrap();
+            assert!(location.usable().is_none());
+            assert!(!installer_guard_needed(&location).unwrap());
+            let plan = plan_at(&registry, &location, &server, true).unwrap();
+            assert!(plan.delete_data);
+            assert!(plan.blockers.is_empty());
+            assert_eq!(plan.registrations[0], platform::instance_name(&root));
+
+            let saved = fs::read(record_path(&registry, &root)).unwrap();
+            forget_records_at(&registry, &location, &server).unwrap();
+            assert!(!record_path(&registry, &root).exists());
+            assert_eq!(
+                plan_at(&registry, &location, &server, true).unwrap_err(),
+                "removal-registration-missing"
+            );
+            fs::create_dir_all(&registry).unwrap();
+            fs::write(record_path(&registry, &root), saved).unwrap();
+
+            remove_data(&location, Duration::ZERO).unwrap();
+            assert!(fs::symlink_metadata(&root).is_err());
+            assert!(moved.join("metadata.sqlite").exists());
+            assert!(moved.join(RECORD).exists());
+            assert_eq!(target.is_file(), not_directory);
+        }
+    }
+    #[test]
+    fn only_the_link_an_operation_started_with_is_removed() {
+        let temp = tempfile::tempdir().unwrap();
+        let (first, second, entry) = (
+            temp.path().join("first"),
+            temp.path().join("second"),
+            temp.path().join("entry"),
+        );
+        fs::create_dir(&first).unwrap();
+        fs::create_dir(&second).unwrap();
+        crate::data_dir::tests::link(&first, &entry);
+        let started = fs::read_link(&entry).unwrap();
+        remove_link(&entry, &started).unwrap();
+        crate::data_dir::tests::link(&second, &entry);
+        remove_link(&entry, &started).unwrap();
+        assert_ne!(fs::read_link(&entry).unwrap(), started);
+        remove_link(&entry, &fs::read_link(&entry).unwrap()).unwrap();
+        fs::create_dir(&entry).unwrap();
+        remove_link(&entry, &started).unwrap();
+        assert!(entry.is_dir());
+        assert!(first.is_dir() && second.is_dir());
+    }
+    #[test]
+    fn registrations_that_share_storage_through_a_link_block_removal() {
+        let (temp, root, target, server, registry) = linked_fixture();
+        let install = root.with_file_name("other-install");
+        let alias = root.with_file_name("alias");
+        crate::data_dir::tests::link(&temp.path().join("target"), &temp.path().join("alias"));
+        let location = crate::data_dir::locate(&root).unwrap();
+        for other in [target.join("nested"), alias] {
+            let path = record_path(&registry, &other);
+            let record = Registration {
+                schema: 1,
+                data: other.clone(),
+                install: install.clone(),
+                server: install.join("server"),
+                instance: platform::instance_name(&other),
+                linger_changed: false,
+            };
+            update::write_json(&path, &record, "synthetic").unwrap();
+            let plan = plan_at(&registry, &location, &server, true).unwrap();
+            assert!(
+                plan.blockers
+                    .contains(&"removal-shared-installation-or-data".into()),
+                "{}",
+                other.display()
+            );
+            fs::remove_file(path).unwrap();
+        }
+        assert!(plan_at(&registry, &location, &server, true)
+            .unwrap()
+            .blockers
+            .is_empty());
+    }
+    #[test]
+    fn an_absent_or_plain_data_directory_decides_the_installer_guard_by_existence() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("data");
+        assert!(!installer_guard_needed(&located(&root)).unwrap());
+        fs::create_dir(&root).unwrap();
+        assert!(installer_guard_needed(&located(&root)).unwrap());
+    }
     #[cfg(unix)]
     #[test]
     fn linked_data_is_never_traversed() {
@@ -2399,7 +2560,7 @@ mod tests {
         fs::create_dir(&outside).unwrap();
         fs::write(outside.join("keep"), "keep").unwrap();
         std::os::unix::fs::symlink(&outside, root.join("link")).unwrap();
-        assert!(plan_at(&registry, &root, &server, true).is_err());
+        assert!(plan_at(&registry, &located(&root), &server, true).is_err());
         assert!(outside.join("keep").exists());
     }
 }

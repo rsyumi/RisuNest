@@ -411,13 +411,14 @@ Var SyncPreviousInstall
     MessageBox MB_OK|MB_ICONSTOP "$SyncFailureMessage"
   Goto sync_install_done
   sync_cancel_guard:
-  CreateDirectory "$LOCALAPPDATA\RisuNestSyncData\manager-update"
-  ClearErrors
-  FileOpen $0 "$LOCALAPPDATA\RisuNestSyncData\manager-update\installer-$R7.cancel" w
-  IfErrors sync_cancel_guard_failed
-  FileWrite $0 '{"cancel":true}'
-  FileClose $0
-  Goto sync_install_done
+  !ifdef SYNC_INSTALLER_MANAGER
+  nsExec::ExecToStack '"$PLUGINSDIR\risunest-sync-manager.exe" --server "$INSTDIR\risunest-sync-server.exe" installer cancel "$R7"'
+  !else
+  nsExec::ExecToStack '"$INSTDIR\risunest-sync-manager.exe" installer cancel "$R7"'
+  !endif
+  Pop $0
+  Pop $1
+  StrCmp $0 "0" sync_install_done
   sync_cancel_guard_failed:
   DetailPrint "$(SyncRecoveryFailed)"
   sync_install_done:
@@ -563,7 +564,12 @@ Var SyncPreviousInstall
     DetailPrint "$(SyncDataKept)"
   ${EndIf}
   StrCpy $R7 ""
-  IfFileExists "$R9\." 0 sync_uninstall_cleanup
+  nsExec::ExecToStack '"$INSTDIR\risunest-sync-manager.exe" --data-dir "$R9" installer removal-guard'
+  Pop $0
+  Pop $1
+  StrCmp $0 "0" 0 sync_uninstall_failed
+  StrCpy $2 $1 7
+  StrCmp $2 "prepare" 0 sync_uninstall_cleanup
   System::Call 'kernel32::GetCurrentProcessId()i.r0'
   StrCpy $SyncFailureMessage "$(SyncRemoveGuardFailed)"
   DetailPrint "$(SyncRemovePrepare)"
@@ -608,12 +614,9 @@ Var SyncPreviousInstall
   sync_uninstall_failed:
   Call un.SyncCommandError
   StrCmp $R7 "" sync_uninstall_cancel_done
-  CreateDirectory "$R9\manager-update"
-  ClearErrors
-  FileOpen $0 "$R9\manager-update\installer-$R7.cancel" w
-  IfErrors sync_uninstall_cancel_done
-  FileWrite $0 '{"cancel":true}'
-  FileClose $0
+  nsExec::ExecToStack '"$PLUGINSDIR\risunest-sync-remove.exe" --data-dir "$R9" installer cancel "$R7"'
+  Pop $0
+  Pop $0
   sync_uninstall_cancel_done:
   DetailPrint "$SyncFailureMessage"
   IfSilent sync_uninstall_quiet sync_uninstall_interactive

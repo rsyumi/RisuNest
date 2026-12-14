@@ -374,19 +374,11 @@ async fn removal_command(
         ["installer", "removal-check", mode, data] => {
             removal_check(location, executable, mode, data)
         }
-        // Whether an uninstaller holds the update lock through an installer
-        // guard: only a data directory that can be used and exists has one.
         #[cfg(windows)]
         ["installer", "removal-guard"] => {
-            let prepare = match location.usable() {
-                Some(data) => match data.storage().try_exists() {
-                    Ok(exists) => exists,
-                    Err(_) => return Some(Err("removal-path-unavailable".into())),
-                },
-                None => false,
-            };
-            println!("{}", if prepare { "prepare" } else { "skip" });
-            Ok(())
+            crate::removal::installer_guard_needed(location).map(|prepare| {
+                println!("{}", if prepare { "prepare" } else { "skip" });
+            })
         }
         #[cfg(windows)]
         ["installer", action @ ("remove-files" | "remove-files-resumable"), mode] => {
