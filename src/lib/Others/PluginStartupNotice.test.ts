@@ -9,6 +9,7 @@ import { DBState, settingsOpen, SettingsMenuIndex } from 'src/ts/stores.svelte'
 import { activeRisuNestSettingsTab, risuNestSettingsTabRequest } from 'src/ts/setting/risuNestSettingsTabs'
 import { externalRenewalOpen, externalRenewalRequest } from 'src/ts/setting/externalRenewalRequest'
 import { configurePluginStartup, pluginStartupState } from 'src/ts/plugins/pluginStartupGate'
+import { pluginReloadWaiting } from 'src/ts/plugins/pluginReloadActivity'
 import PluginStartupNotice from './PluginStartupNotice.svelte'
 import { syncStatus, type SyncStatusSource } from 'src/ts/storage/sync/syncStatus'
 import { syncStatusDisplay, type ServerSyncView } from 'src/ts/storage/sync/syncStatusView'
@@ -23,6 +24,7 @@ afterEach(async () => {
     component = inlineComponent = undefined
     document.body.replaceChildren()
     pluginStartupState.set({ phase: 'released', since: 0 })
+    pluginReloadWaiting.set(null)
     syncStatus.set(null)
     configurePluginStartup(() => false, async () => {})
     settingsOpen.set(false)
@@ -95,6 +97,53 @@ it.each(['unauthorized', 'invalid-device-token', 'rate-limited'])('reports the s
     expect(document.querySelector('[role="alert"]')?.textContent).toContain(display.label)
     if (code !== 'rate-limited') expect(document.querySelector('[role="alert"]')?.textContent).toContain(display.error)
     expect(labels()).toContain(language.retry)
+})
+
+it('asks for input a second after a received plugin change, until the input or a startup wait takes over', async () => {
+    vi.useFakeTimers()
+    await render()
+    const reloadText = () => document.querySelector('[data-plugin-reload] [role="status"]')?.textContent ?? null
+
+    pluginReloadWaiting.set(Date.now())
+    await vi.advanceTimersByTimeAsync(500)
+    // Input within the second releases the reload before the notice shows.
+    pluginReloadWaiting.set(null)
+    await vi.advanceTimersByTimeAsync(2000); await domSettled()
+    expect(document.querySelector('aside')).toBeNull()
+
+    pluginReloadWaiting.set(Date.now())
+    await vi.advanceTimersByTimeAsync(999); await domSettled()
+    expect(reloadText()).toBeNull()
+    await vi.advanceTimersByTimeAsync(1); await domSettled()
+    expect(reloadText()).toBe(language.risuNest.pluginStartup.reloadOnInput)
+    expect(labels()).toEqual([])
+
+    // Plugins that startup holds are not running, so only its notice speaks for them.
+    pluginStartupState.set({ phase: 'waiting', since: Date.now() }); await domSettled()
+    expect(document.querySelector('aside')).toBeNull()
+    await vi.advanceTimersByTimeAsync(1000); await domSettled()
+    expect(reloadText()).toBeNull()
+    expect(document.querySelector('[role="status"]')?.textContent).toBe(language.risuNest.pluginStartup.waiting)
+    pluginStartupState.set({ phase: 'released', since: 0 }); await domSettled()
+    expect(reloadText()).toBe(language.risuNest.pluginStartup.reloadOnInput)
+
+    pluginReloadWaiting.set(null); await domSettled()
+    expect(document.querySelector('aside')).toBeNull()
+})
+
+it('leaves the reload request out of the inline copy and out of a hidden sync UI', async () => {
+    vi.useFakeTimers()
+    pluginReloadWaiting.set(Date.now() - 1000)
+    inlineComponent = mount(PluginStartupNotice, { target: document.body, props: { inline: true } })
+    await vi.advanceTimersByTimeAsync(0); await domSettled()
+    expect(document.querySelector('aside')).toBeNull()
+
+    DBState.db.risunestSyncStatusUi = false
+    await render()
+    await vi.advanceTimersByTimeAsync(1000); await domSettled()
+    expect(document.querySelector('aside')).toBeNull()
+    DBState.db.risunestSyncStatusUi = true; await domSettled()
+    expect(document.querySelectorAll('[data-plugin-reload]')).toHaveLength(1)
 })
 
 it('uses the language loaded after the app mounted', async () => {

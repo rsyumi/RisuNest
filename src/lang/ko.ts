@@ -2113,6 +2113,7 @@ export const languageKorean = {
             loadNow: '플러그인 불러오기',
             syncUnfinished: '동기화를 마치지 못해 플러그인을 불러오지 않았습니다.',
             requestRefused: '플러그인을 불러온 뒤 다시 시도해주세요.',
+            reloadOnInput: '플러그인을 다시 불러오려면 화면을 클릭하세요.',
         },
         syncStatus: {
             menuLabel: '동기화',

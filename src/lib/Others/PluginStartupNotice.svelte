@@ -10,6 +10,7 @@
     import { DBState, settingsOpen, SettingsMenuIndex } from 'src/ts/stores.svelte'
     import { openRisuNestSettingsTab, activeRisuNestSettingsTab } from 'src/ts/setting/risuNestSettingsTabs'
     import { pluginStartupGate, pluginStartupState, retryPluginStartup } from 'src/ts/plugins/pluginStartupGate'
+    import { pluginReloadWaiting } from 'src/ts/plugins/pluginReloadActivity'
     import { serverSyncErrorMessage } from 'src/ts/storage/sync/serverSyncErrorMessage'
     import { externalErrorMessage, externalStorageStrings } from '../Setting/ExternalStorage/strings'
     import { syncStatus } from 'src/ts/storage/sync/syncStatus'
@@ -19,6 +20,7 @@
 
     let { inline = false }: { inline?: boolean } = $props()
     let elapsed = $state(false)
+    let reloadElapsed = $state(false)
     // Closing holds for the current wait, stop or failure; the next one shows again.
     let dismissed = $state<{ phase: string; since: number; stop?: string }>()
     const failed = $derived($pluginStartupState.phase === 'failed')
@@ -35,6 +37,9 @@
         || (!!stopped && dismissed.stop !== stopped.stopKey))
     // With the sync UI turned off, only a failure or stop that holds plugins is reported.
     const visible = $derived($pluginStartupState.phase !== 'released' && (inline || ($inlineShown === 0 && !$externalRenewalOpen && shown && (failed || !!stopped || (elapsed && (DBState.db.risunestSyncStatusUi ?? true))))))
+    // A received plugin change waits for input. Only the floating copy says so, after startup has released the plugins.
+    const reloadVisible = $derived(!inline && $pluginStartupState.phase === 'released' && $pluginReloadWaiting !== null
+        && reloadElapsed && (DBState.db.risunestSyncStatusUi ?? true))
     const error = $derived.by(() => {
         const value = $pluginStartupState.error
         const unavailable = value instanceof Error && value.message === 'Sync is unavailable'
@@ -48,6 +53,13 @@
         elapsed = false
         if (phase === 'released') return
         const timer = setTimeout(() => { elapsed = true }, Math.max(0, since + 1000 - Date.now()))
+        return () => clearTimeout(timer)
+    })
+    $effect(() => {
+        const since = $pluginReloadWaiting
+        reloadElapsed = false
+        if (since === null) return
+        const timer = setTimeout(() => { reloadElapsed = true }, Math.max(0, since + 1000 - Date.now()))
         return () => clearTimeout(timer)
     })
     $effect(() => {
@@ -98,5 +110,9 @@
         {:else}
             <button type="button" class="-my-2 min-h-11 text-sm underline" onclick={() => pluginStartupGate.loadOnce()}>{language.risuNest.pluginStartup.loadNow}</button>
         {/if}
+    </aside>
+{:else if reloadVisible}
+    <aside class="rounded-lg border border-darkborderc bg-darkbg p-3 break-keep text-textcolor shadow-lg" data-plugin-reload>
+        <p role="status">{language.risuNest.pluginStartup.reloadOnInput}</p>
     </aside>
 {/if}

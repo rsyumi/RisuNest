@@ -2292,6 +2292,7 @@ export const languageEnglish = {
             loadNow: 'Load plugins',
             syncUnfinished: 'Plugins have not loaded because synchronization did not finish.',
             requestRefused: 'Try again after plugins load.',
+            reloadOnInput: 'Click the screen to reload plugins.',
         },
         syncStatus: {
             menuLabel: 'Sync',
