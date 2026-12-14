@@ -33,10 +33,14 @@ vi.mock('src/ts/stores.svelte', async () => {
     const { navigationDBState } = await import('src/lib/test-fixtures/navigationState.test.svelte')
     return { DBState: navigationDBState, SettingsMenuIndex: writable(-1) } satisfies Partial<typeof import('src/ts/stores.svelte')>
 })
+// The display settings data stays real; these are what it would load the rest of the app through.
+vi.mock('src/ts/util', () => ({ changeFullscreen: vi.fn() }) satisfies Partial<typeof import('src/ts/util')>)
+vi.mock('src/ts/gui/animation', () => ({ updateAnimationSpeed: vi.fn() }) satisfies Partial<typeof import('src/ts/gui/animation')>)
+vi.mock('src/ts/gui/guisize', () =>
+    ({ guiSizeText: vi.fn(), updateGuisize: vi.fn() }) satisfies Partial<typeof import('src/ts/gui/guisize')>)
+vi.mock('src/ts/gui/colorscheme', () =>
+    ({ updateTextThemeAndCSS: vi.fn() }) satisfies Partial<typeof import('src/ts/gui/colorscheme')>)
 // The display settings page renders each of its sections as a marker carrying the section's name.
-vi.mock('src/ts/setting/displaySettingsData.svelte', () => ({
-    displayThemeSettingsItems: [], displaySizeSettingsItems: [], displayOtherSettingsItems: [],
-}) satisfies Partial<typeof import('src/ts/setting/displaySettingsData.svelte')>)
 vi.mock('../SettingRenderer.svelte', async () => {
     const { default: Stub } = await import('./RisuNestSettingsChildStub.test.svelte')
     const data = await import('src/ts/setting/displaySettingsData.svelte')
@@ -55,6 +59,7 @@ import { getDeviceSettings, reloadDeviceSettings, updateDeviceSettings } from 's
 import { alertError } from 'src/ts/alert'
 import { DBState, SettingsMenuIndex } from 'src/ts/stores.svelte'
 import { takeDisplaySettingsTab } from 'src/ts/setting/displaySettingsTab'
+import { displayOtherSettingsItems } from 'src/ts/setting/displaySettingsData.svelte'
 import RisuNestIOSPlatform from './RisuNestIOSPlatform.svelte'
 import DisplaySettings from './DisplaySettings.svelte'
 
@@ -278,6 +283,8 @@ describe('RisuNest iOS platform settings', () => {
         displaySettingsButton(target)!.click()
         expect(get(SettingsMenuIndex)).toBe(3)
         expect(await sections()).toEqual(['others'])
+        // The option completion alerts need is in that section.
+        expect(displayOtherSettingsItems.some(item => item.componentId === 'NotificationToggle')).toBe(true)
         // Opened any other way, the page starts on the first tab.
         expect(await sections()).toEqual(['theme'])
 
