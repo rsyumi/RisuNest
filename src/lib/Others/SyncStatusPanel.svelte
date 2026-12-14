@@ -148,7 +148,7 @@
                 <button type="button" class="-my-2 min-h-11 underline" onclick={() => pluginStartupGate.loadOnce()}>{language.risuNest.pluginStartup.loadNow}</button>
             </div>
         {/if}
-        <div class="mt-3 flex items-center gap-2 border-t border-darkborderc pt-3">
+        <div class="mt-3 flex flex-wrap items-center gap-2 border-t border-darkborderc pt-3">
             {#if display.control === 'resume'}
                 <SettingButton busy={running === 'resumeSync'} disabled={!!running} onclick={() => act('resumeSync')}>{language.risuNest.syncStatus.resume}</SettingButton>
             {:else}
@@ -162,7 +162,7 @@
                 {/if}
             {/if}
             {#if !($settingsOpen && $SettingsMenuIndex === 17 && $activeRisuNestSettingsTab === 'sync')}
-                <button type="button" class="ml-auto min-h-11 text-sm text-subtext underline hover:text-textcolor" onclick={openSettings}>{language.risuNest.tabs.sync}</button>
+                <button type="button" class="ml-auto min-h-11 whitespace-nowrap text-sm text-subtext underline hover:text-textcolor" onclick={openSettings}>{language.risuNest.tabs.sync}</button>
             {/if}
         </div>
     </div>
