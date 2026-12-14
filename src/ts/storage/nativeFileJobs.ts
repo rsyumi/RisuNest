@@ -749,6 +749,8 @@ export class NativeFileJobError extends Error {
 
 const isSyncUnavailable = (error: unknown): boolean =>
     typeof error === 'object' && error !== null && 'code' in error && error.code === 'sync-unavailable'
+const isSyncPaused = (error: unknown): boolean =>
+    typeof error === 'object' && error !== null && 'code' in error && error.code === 'sync-paused'
 
 /** The restore committed its data, but some asset bodies are still missing. */
 export const PORTABLE_BODIES_INCOMPLETE = 'portable-bodies-incomplete'
@@ -1649,7 +1651,7 @@ async function runNativeReplacementRestore(
                         ? undefined : error instanceof NativeFileJobError
                             ? error
                             : new NativeFileJobError(
-                                  error instanceof NativeRestoreControlTimeout ? error.code : isSyncUnavailable(error) ? 'sync-unavailable' : 'revision-conflict',
+                                  error instanceof NativeRestoreControlTimeout ? error.code : isSyncUnavailable(error) ? 'sync-unavailable' : isSyncPaused(error) ? 'sync-paused' : 'revision-conflict',
                                   error instanceof Error
                                       ? error.message
                                       : String(error),

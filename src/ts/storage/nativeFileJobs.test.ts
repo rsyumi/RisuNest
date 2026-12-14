@@ -3323,7 +3323,7 @@ describe('native file jobs', () => {
         expect(commands).not.toContain('native_file_job_finalize')
     })
 
-    it('cancels staged data and reports an unavailable bound sync target as sync-unavailable', async () => {
+    it.each(['sync-unavailable', 'sync-paused'])('cancels staged data and reports a bound sync target that refuses the replacement as %s', async code => {
         const commands: string[] = []
         const statuses = [
             {
@@ -3333,7 +3333,7 @@ describe('native file jobs', () => {
             status('cancelled'),
         ]
         binding.prepare.mockRejectedValue(
-            Object.assign(new Error('Sync is unavailable for library replacement'), { code: 'sync-unavailable' }),
+            Object.assign(new Error('Library replacement refused'), { code }),
         )
         const acquire = vi.fn()
 
@@ -3358,7 +3358,7 @@ describe('native file jobs', () => {
                     wait: async () => undefined,
                 },
             ),
-        ).rejects.toMatchObject({ name: 'NativeFileJobError', code: 'sync-unavailable' })
+        ).rejects.toMatchObject({ name: 'NativeFileJobError', code })
 
         expect(restoreAlerts.checkbox).not.toHaveBeenCalled()
         expect(acquire).not.toHaveBeenCalled()

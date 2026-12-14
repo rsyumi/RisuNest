@@ -269,9 +269,12 @@ describe('nativeFileJobDialogModel', () => {
         expect(location()).toBe('')
     })
 
-    it('asks to connect sync when a bound restore cannot reach its sync target', () => {
-        const model = buildNativeFileJobDialogModel(null, outcome({ state: 'failed', error: { code: 'sync-unavailable', message: 'synthetic detail', recoveryRequired: false } }), 0)
-        expect(model.terminal?.reason).toBe(languageEnglish.risuNest.backup.syncUnavailable)
+    it.each([
+        ['cannot reach its sync target', 'sync-unavailable', 'syncUnavailable'],
+        ['is refused while sync is paused', 'sync-paused', 'syncPaused'],
+    ] as const)('explains why a bound restore %s', (_case, code, key) => {
+        const model = buildNativeFileJobDialogModel(null, outcome({ state: 'failed', error: { code, message: 'synthetic detail', recoveryRequired: false } }), 0)
+        expect(model.terminal?.reason).toBe(languageEnglish.risuNest.backup[key])
         expect(model.terminal?.reason).not.toBe(copy.reasonRevisionConflict)
     })
 

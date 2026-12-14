@@ -3146,6 +3146,7 @@ export const languageEnglish = {
                 'The synchronization outcome could not be confirmed. Resolve the pending operation before restoring.',
             syncUnavailable:
                 'Sync is not connected, so the backup cannot be restored. Connect sync and try again.',
+            syncPaused: 'Restoring is unavailable while sync is paused. Resume sync and try again.',
             title: 'Backup & restore',
             groupFiles: 'Backup files',
             filesHelp:

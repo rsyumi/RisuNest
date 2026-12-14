@@ -138,6 +138,7 @@ const english = {
     clockSkew: 'Correct this device’s date and time, then try again.',
     folderTooLarge: 'This folder contains too many entries. Select another folder.',
     repositoryBusy: 'Another storage operation is running. Try again after it finishes.',
+    syncPaused: languageEnglish.risuNest.backup.syncPaused,
     locationOccupied: 'This location is already in use. Select another location.',
     authorizationTimedOut: 'Sign-in timed out. Sign in again.',
     localStorageFull: 'This device is out of space. Free space and try again.',
@@ -346,6 +347,7 @@ const korean: typeof english = {
     clockSkew: '기기의 날짜와 시간을 확인한 뒤 다시 시도하세요.',
     folderTooLarge: '폴더에 항목이 너무 많습니다. 다른 폴더를 선택하세요.',
     repositoryBusy: '다른 저장소 작업이 진행 중입니다. 완료된 뒤 다시 시도하세요.',
+    syncPaused: languageKorean.risuNest.backup.syncPaused,
     locationOccupied: '이미 사용 중인 위치입니다. 다른 위치를 선택하세요.',
     authorizationTimedOut: '로그인 시간이 초과되었습니다. 다시 로그인하세요.',
     localStorageFull: '기기 공간이 부족합니다. 공간을 확보한 뒤 다시 시도하세요.',
@@ -481,6 +483,8 @@ export function externalErrorMessage(
     const code = value instanceof Error ? value.message : value
     if (code === 'qr-camera-permission-denied' || code === 'qr-camera-permission-blocked') return strings.cameraDenied
     if (code === 'qr-camera-unavailable' || code === 'qr-scan-timeout' || code === 'qr-scan-busy') return strings.cameraUnavailable
+    // A refusal this app made carries no service detail.
+    if (externalErrorKind(value) === 'sync-paused') return strings.syncPaused
     const summary = externalErrorSummary(strings, value)
     const details: string[] = []
     if (typeof value === 'string' && value.trim()) details.push(value)
