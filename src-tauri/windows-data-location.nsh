@@ -17,6 +17,10 @@
 !endif
 !define DATA_LOCATION_INPUT_VARIABLE "RISUNEST_DATA_FOLDER"
 !define DATA_LOCATION_INSTALL_VARIABLE "RISUNEST_DATA_INSTALL_DIR"
+; A check that accepts a new folder leaves its anchor in this file, and the
+; link of the same choice refuses a folder that no longer matches it.
+!define DATA_LOCATION_ANCHOR_VARIABLE "RISUNEST_DATA_ANCHOR"
+!define DATA_LOCATION_ANCHOR_FILE "$PLUGINSDIR\data-location.anchor"
 
 Var DataLocationDefault
 Var DataLocationInput
@@ -27,6 +31,7 @@ Var DataLocationRegistered
 Var DataLocationField
 Var DataLocationSpace
 Var DataLocationDirectoryText
+Var DataLocationCommandLine
 
 LangString DataLocationTitle 1033 "Choose Data Location"
 LangString DataLocationTitle 1042 "데이터 저장 위치 선택"
@@ -83,8 +88,8 @@ LangString DataLocationRecovery 1042 "데이터 폴더를 확인할 수 없어 �
 !macroend
 
 ; Asks whether to retry the link or use the default location; leaves 1 in $0
-; to retry. The dialog has no cancel button, so closing it never picks the
-; default.
+; to retry, 0 for the default and 2 to stop. The dialog has no cancel button,
+; so closing it never picks the default.
 !ifmacrondef DataLocationAskRetry
   !macro DataLocationAskRetry
     Push $1
@@ -103,14 +108,20 @@ LangString DataLocationRecovery 1042 "데이터 폴더를 확인할 수 없어 �
     System::Call 'comctl32::TaskDialogIndirect(p r5, *i 0 r1, p 0, p 0) i .r2'
     System::Free $5
     System::Free $3
-    ${If} $2 <> 0
-      ; Without the dialog the passive outcome applies.
-      MessageBox MB_OK|MB_ICONEXCLAMATION "$(DataLocationFallback)"
-      StrCpy $0 0
-    ${ElseIf} $1 = 1000
+    ; A failed call leaves "error" rather than an HRESULT.
+    ${If} $2 == 0
+    ${AndIf} $1 = 1000
       StrCpy $0 1
-    ${Else}
+    ${ElseIf} $2 == 0
+    ${AndIf} $1 = 1001
       StrCpy $0 0
+    ${Else}
+      ; Without the dialog only a retry or a stop is offered, so the default
+      ; is never chosen for the user.
+      StrCpy $0 2
+      ${If} ${Cmd} `MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "$(DataLocationRetry)$\r$\n$(DataLocationRetryDetail)" IDRETRY`
+        StrCpy $0 1
+      ${EndIf}
     ${EndIf}
     Pop $5
     Pop $4
@@ -164,6 +175,7 @@ Function DataLocationParseCommandLine
   StrCpy $DataLocationRequested 0
   StrCpy $DataLocationOptionError 0
   StrCpy $DataLocationInput ""
+  StrCpy $DataLocationCommandLine $CMDLINE
   StrCpy $9 $CMDLINE
   System::Call 'shell32::CommandLineToArgvW(w r9, *i 0 r8) p .r7'
   ${If} $7 P<> 0
@@ -226,6 +238,61 @@ Function DataLocationParseCommandLine
       ${Loop}
       IntOp $3 $3 % 2
       ${IfThen} $3 = 1 ${|} StrCpy $DataLocationOptionError 1 ${|}
+      ; Options read after installation, such as /R, come from the command
+      ; line without this argument, whose value may contain their names.
+      StrCpy $DataLocationCommandLine ""
+      StrCpy $0 0
+      ${Do}
+        StrCpy $1 $9 1 $0
+        ${IfThen} $1 == "" ${|} ${Break} ${|}
+        ${If} $1 == " "
+        ${OrIf} $1 == "$\t"
+          StrCpy $DataLocationCommandLine "$DataLocationCommandLine$1"
+          IntOp $0 $0 + 1
+          ${Continue}
+        ${EndIf}
+        StrCpy $1 $9 3 $0
+        ${If} $1 S== "/D="
+          StrCpy $1 $9 "" $0
+          StrCpy $DataLocationCommandLine "$DataLocationCommandLine$1"
+          ${Break}
+        ${EndIf}
+        ; One argument, split as CommandLineToArgvW splits it: whitespace in
+        ; quotes belongs to it, and a quote after an odd run of backslashes
+        ; is literal. $5 keeps the start of its unquoted text.
+        StrCpy $2 $0
+        StrCpy $3 0
+        StrCpy $4 0
+        StrCpy $5 ""
+        ${Do}
+          StrCpy $1 $9 1 $0
+          ${IfThen} $1 == "" ${|} ${Break} ${|}
+          ${If} $3 = 0
+            ${IfThen} $1 == " " ${|} ${Break} ${|}
+            ${IfThen} $1 == "$\t" ${|} ${Break} ${|}
+          ${EndIf}
+          ${If} $1 == '"'
+            IntOp $6 $4 % 2
+            ${If} $6 = 0
+              IntOp $3 1 - $3
+              StrCpy $1 ""
+            ${EndIf}
+          ${EndIf}
+          ${If} $1 == "\"
+            IntOp $4 $4 + 1
+          ${Else}
+            StrCpy $4 0
+          ${EndIf}
+          StrLen $6 $5
+          ${IfThen} $6 < 9 ${|} StrCpy $5 "$5$1" ${|}
+          IntOp $0 $0 + 1
+        ${Loop}
+        ${If} $5 != "/DATADIR="
+          IntOp $6 $0 - $2
+          StrCpy $1 $9 $6 $2
+          StrCpy $DataLocationCommandLine "$DataLocationCommandLine$1"
+        ${EndIf}
+      ${Loop}
     ${EndIf}
   ${EndIf}
   Pop $9
@@ -317,6 +384,7 @@ Function DataLocationRunCheck
   StrCpy $2 $DataLocationInput
   System::Call 'kernel32::SetEnvironmentVariableW(w "${DATA_LOCATION_INPUT_VARIABLE}", w r2)'
   System::Call 'kernel32::SetEnvironmentVariableW(w "${DATA_LOCATION_INSTALL_VARIABLE}", w r1)'
+  System::Call 'kernel32::SetEnvironmentVariableW(w "${DATA_LOCATION_ANCHOR_VARIABLE}", w "${DATA_LOCATION_ANCHOR_FILE}")'
   System::Call 'user32::LoadCursorW(p 0, p 32514) p .r3'
   System::Call 'user32::SetCursor(p r3) p .r4'
   !ifmacrodef DataLocationCheck
@@ -327,6 +395,7 @@ Function DataLocationRunCheck
   System::Call 'user32::SetCursor(p r4)'
   System::Call 'kernel32::SetEnvironmentVariableW(w "${DATA_LOCATION_INPUT_VARIABLE}", p 0)'
   System::Call 'kernel32::SetEnvironmentVariableW(w "${DATA_LOCATION_INSTALL_VARIABLE}", p 0)'
+  System::Call 'kernel32::SetEnvironmentVariableW(w "${DATA_LOCATION_ANCHOR_VARIABLE}", p 0)'
   Pop $4
   Pop $3
   Pop $2
@@ -378,11 +447,13 @@ Function DataLocationInit
       Call DataLocationFail
     ${EndIf}
   ${Else}
-    ; Only a request the current state already satisfies may continue.
+    ; Only an existing link to the requested folder may continue.
     Call DataLocationRunCheck
-    ${If} $0 <> 10
-    ${AndIf} $0 <> 11
-      ${IfThen} $0 = 0 ${|} StrCpy $0 29 ${|}
+    ${If} $0 <> 11
+      ${If} $0 = 0
+      ${OrIf} $0 = 10
+        StrCpy $0 29
+      ${EndIf}
       Call DataLocationMessage
       Call DataLocationFail
     ${EndIf}
@@ -525,9 +596,11 @@ Function DataLocationDirectoryLeave
     Call DataLocationPageVisible
     ${If} $0 <> 1
       Call DataLocationRunCheck
-      ${If} $0 <> 10
-      ${AndIf} $0 <> 11
-        ${IfThen} $0 = 0 ${|} StrCpy $0 29 ${|}
+      ${If} $0 <> 11
+        ${If} $0 = 0
+        ${OrIf} $0 = 10
+          StrCpy $0 29
+        ${EndIf}
         Call DataLocationMessage
         MessageBox MB_OK|MB_ICONEXCLAMATION "$1"
         Abort
@@ -564,18 +637,12 @@ FunctionEnd
 Function DataLocationPageLeave
   ${NSD_GetText} $DataLocationField $DataLocationInput
   StrCpy $DataLocationPending 0
+  StrCpy $0 $DataLocationInput
+  StrCpy $1 $DataLocationDefault
+  System::Call 'kernel32::CompareStringOrdinal(w r0, i -1, w r1, i -1, i 1) i .r3'
+  ${IfThen} $3 = 2 ${|} Return ${|}
   Call DataLocationEligible
   StrCpy $2 $0
-  ${If} $2 <> 1
-    ; Data or a link appeared, or the installation folder changed; leave the
-    ; default as it is unless the location was requested explicitly.
-    ${IfThen} $DataLocationRequested <> 1 ${|} Return ${|}
-  ${Else}
-    StrCpy $0 $DataLocationInput
-    StrCpy $1 $DataLocationDefault
-    System::Call 'kernel32::CompareStringOrdinal(w r0, i -1, w r1, i -1, i 1) i .r3'
-    ${IfThen} $3 = 2 ${|} Return ${|}
-  ${EndIf}
   Call DataLocationRunCheck
   ${If} $0 = 10
   ${OrIf} $0 = 11
@@ -586,11 +653,9 @@ Function DataLocationPageLeave
       StrCpy $DataLocationPending 1
       Return
     ${EndIf}
+    ; Data or a link appeared, or an installation was registered, since the
+    ; page opened. Only the default location remains.
     StrCpy $0 29
-  ${EndIf}
-  ${If} $0 = 29
-  ${AndIf} $DataLocationRequested <> 1
-    Return
   ${EndIf}
   Call DataLocationMessage
   MessageBox MB_OK|MB_ICONEXCLAMATION "$1"
@@ -612,17 +677,14 @@ Function DataLocationApply
   StrCpy $2 $DataLocationInput
   System::Call 'kernel32::SetEnvironmentVariableW(w "${DATA_LOCATION_INPUT_VARIABLE}", w r2)'
   System::Call 'kernel32::SetEnvironmentVariableW(w "${DATA_LOCATION_INSTALL_VARIABLE}", w r1)'
+  System::Call 'kernel32::SetEnvironmentVariableW(w "${DATA_LOCATION_ANCHOR_VARIABLE}", w "${DATA_LOCATION_ANCHOR_FILE}")'
   !insertmacro DataLocationLink
   System::Call 'kernel32::SetEnvironmentVariableW(w "${DATA_LOCATION_INPUT_VARIABLE}", p 0)'
   System::Call 'kernel32::SetEnvironmentVariableW(w "${DATA_LOCATION_INSTALL_VARIABLE}", p 0)'
+  System::Call 'kernel32::SetEnvironmentVariableW(w "${DATA_LOCATION_ANCHOR_VARIABLE}", p 0)'
   ${If} $0 = 0
   ${OrIf} $0 = 10
   ${OrIf} $0 = 11
-    Goto data_location_apply_done
-  ${EndIf}
-  ${If} $0 = 29
-  ${AndIf} $DataLocationRequested <> 1
-    ; The default entry changed after the page; keep it as it is.
     Goto data_location_apply_done
   ${EndIf}
   ; Exit codes other than a refusal or a verified rollback leave the default
@@ -643,6 +705,7 @@ Function DataLocationApply
   ${Else}
     !insertmacro DataLocationAskRetry
     ${IfThen} $0 = 1 ${|} Goto data_location_apply ${|}
+    ${IfThen} $0 = 2 ${|} Goto data_location_apply_recovery ${|}
   ${EndIf}
   DetailPrint "$(DataLocationFallback)"
   Goto data_location_apply_done

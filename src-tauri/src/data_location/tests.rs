@@ -5,6 +5,9 @@ use risunest_data_location::utf16_len;
 /// Synthetic roots of the default profile below a temporary directory.
 struct Fixture {
     _directory: tempfile::TempDir,
+    /// The installer's private folder, apart from the product roots.
+    _plugins: tempfile::TempDir,
+    anchor: PathBuf,
     base: PathBuf,
     profiles: DesktopProfiles,
     entry: PathBuf,
@@ -21,17 +24,25 @@ impl Fixture {
         std::fs::create_dir(base.join("local")).unwrap();
         let profiles = DesktopProfiles::synthetic(&base, agent);
         let entry = profiles.manifest(None).unwrap().data_entry;
-        Self { install: base.join("local").join("RisuNest"), _directory: directory, base, profiles, entry }
+        let plugins = tempfile::tempdir().unwrap();
+        let anchor = plugins.path().join("data-location.anchor");
+        Self { install: base.join("local").join("RisuNest"), _directory: directory, _plugins: plugins, anchor, base, profiles, entry }
     }
 
     fn run(&self, command: &str, input: impl Into<OsString>) -> (i32, String) {
-        capture(&[command.into()], &self.profiles, Some(input.into()), Some(self.install.clone().into()))
+        capture(&[command.into()], &self.profiles, Some(input.into()), Some(self.install.clone().into()), Some(&self.anchor))
     }
 }
 
-fn capture(arguments: &[OsString], profiles: &DesktopProfiles, input: Option<OsString>, install: Option<OsString>) -> (i32, String) {
+fn capture(
+    arguments: &[OsString],
+    profiles: &DesktopProfiles,
+    input: Option<OsString>,
+    install: Option<OsString>,
+    anchor: Option<&Path>,
+) -> (i32, String) {
     let mut out = Vec::new();
-    let code = execute(arguments, profiles, input, install, &mut out, &mut std::io::sink());
+    let code = execute(arguments, profiles, input, install, anchor, &mut out, &mut std::io::sink());
     (code, String::from_utf8(out).unwrap())
 }
 
@@ -62,11 +73,11 @@ fn only_the_bare_command_with_both_variables_runs() {
     for arguments in [[CHECK, "--profile=work"], ["--profile=work", LINK], [CHECK, LINK], [LINK, "extra"]] {
         let arguments = arguments.map(OsString::from);
         assert!(names_command(&arguments));
-        assert_eq!(capture(&arguments, &f.profiles, input(), install()), usage, "{arguments:?}");
+        assert_eq!(capture(&arguments, &f.profiles, input(), install(), None), usage, "{arguments:?}");
     }
-    assert_eq!(capture(&[CHECK.into()], &f.profiles, None, install()), usage);
-    assert_eq!(capture(&[LINK.into()], &f.profiles, input(), None), usage);
-    assert_eq!(capture(&[CHECK.into()], &f.profiles, input(), Some("relative".into())), usage);
+    assert_eq!(capture(&[CHECK.into()], &f.profiles, None, install(), None), usage);
+    assert_eq!(capture(&[LINK.into()], &f.profiles, input(), None, None), usage);
+    assert_eq!(capture(&[CHECK.into()], &f.profiles, input(), Some("relative".into()), None), usage);
     // A variable that is set but empty is an invalid folder, not a usage error.
     assert_eq!(f.run(CHECK, ""), printed(20, "data-location-invalid-path"));
     assert!(!names_command(&["--profile=work".into(), "synthetic.risum".into()]));
@@ -95,6 +106,7 @@ fn a_check_names_the_outcome_and_creates_nothing() {
 fn the_link_is_the_one_startup_follows() {
     let f = Fixture::new(false);
     let destination = f.base.join("Library").join("Data");
+    assert_eq!(f.run(CHECK, &destination), printed(0, "data-location-custom"));
     assert_eq!(f.run(LINK, &destination), printed(0, "data-location-linked"));
     assert_eq!(app_paths::inspect_data_root(&f.entry).unwrap(), DataRoot::Linked(destination.clone()));
     let settled = f.profiles.manifest(None).unwrap().resolved().unwrap();
@@ -158,7 +170,27 @@ fn a_new_location_may_have_at_most_96_resolved_units() {
     }
     let f = Fixture::new(false);
     let destination = folder(&f.base, 96, "데이터 😀 ");
+    assert_eq!(f.run(CHECK, &destination), printed(0, "data-location-custom"));
     assert_eq!(f.run(LINK, &destination), printed(0, "data-location-linked"));
     assert_eq!(app_paths::inspect_data_root(&f.entry).unwrap(), DataRoot::Linked(destination.clone()));
     assert_eq!(f.profiles.manifest(None).unwrap().resolved().unwrap().data, destination);
+}
+
+#[test]
+fn a_link_takes_only_the_folder_its_check_anchored() {
+    let f = Fixture::new(false);
+    let destination = f.base.join("Library").join("Data");
+    let link = |anchor| capture(&[LINK.into()], &f.profiles, Some(destination.clone().into()), Some(f.install.clone().into()), anchor);
+    assert_eq!(f.run(CHECK, &destination), printed(0, "data-location-custom"));
+    assert!(f.anchor.is_file());
+    assert_eq!(link(None), printed(25, "data-location-unusable"), "no anchor");
+    // A refused check leaves no anchor behind for a later link.
+    assert_eq!(f.run(CHECK, f.install.join("Data")), printed(26, "data-location-install-folder"));
+    assert!(!f.anchor.exists());
+    assert_eq!(f.run(LINK, &destination), printed(25, "data-location-unusable"));
+    // The library folder that appears since the check is the same choice.
+    assert_eq!(f.run(CHECK, &destination), printed(0, "data-location-custom"));
+    std::fs::create_dir(f.base.join("Library")).unwrap();
+    assert_eq!(f.run(LINK, &destination), printed(0, "data-location-linked"));
+    assert_eq!(app_paths::inspect_data_root(&f.entry).unwrap(), DataRoot::Linked(destination));
 }

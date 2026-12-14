@@ -5,6 +5,9 @@ use crate::platform::paths::{layout, Hives, Platform};
 /// Synthetic Sync roots below a temporary directory.
 struct Fixture {
     _directory: tempfile::TempDir,
+    /// The installer's private folder, apart from the product roots.
+    _plugins: tempfile::TempDir,
+    anchor: PathBuf,
     base: PathBuf,
     paths: SyncPaths,
     install: PathBuf,
@@ -24,10 +27,13 @@ impl Fixture {
             local: Some(local.clone()),
             ..Hives::default()
         };
+        let plugins = tempfile::tempdir().unwrap();
         Self {
             paths: layout(Platform::Windows, &hives).unwrap(),
             install: base.join("Programs").join("RisuNest Sync"),
             _directory: directory,
+            anchor: plugins.path().join("data-location.anchor"),
+            _plugins: plugins,
             base,
         }
     }
@@ -38,6 +44,7 @@ impl Fixture {
             Ok(self.paths.clone()),
             Some(input.into()),
             Some(self.install.clone().into()),
+            Some(&self.anchor),
         )
     }
 }
@@ -47,6 +54,7 @@ fn capture(
     paths: std::result::Result<SyncPaths, String>,
     input: Option<OsString>,
     install: Option<OsString>,
+    anchor: Option<&Path>,
 ) -> (i32, String) {
     let mut out = Vec::new();
     let code = execute(
@@ -54,6 +62,7 @@ fn capture(
         paths,
         input,
         install,
+        anchor,
         &mut out,
         &mut std::io::sink(),
     );
@@ -84,7 +93,7 @@ fn only_the_bare_command_with_both_variables_runs() {
     let data_dir = arguments(&["--data-dir", "D:\\x", "installer", "link-data"]);
     let link = arguments(&["installer", "link-data"]);
     let run = |arguments: &[OsString], input, install| {
-        capture(arguments, Ok(f.paths.clone()), input, install)
+        capture(arguments, Ok(f.paths.clone()), input, install, None)
     };
     assert_eq!(run(&data_dir, input(), install()), usage);
     assert_eq!(
@@ -103,7 +112,8 @@ fn only_the_bare_command_with_both_variables_runs() {
             &link,
             Err("user-data-directory-unavailable".into()),
             input(),
-            install()
+            install(),
+            None
         ),
         printed(1, "data-location-failed")
     );
@@ -164,6 +174,10 @@ fn a_link_at_200_units_is_where_the_manager_stores_its_data() {
     let f = Fixture::new();
     let folder = padded_directory(&f.base, DATA_LOCATION_LIMIT - 5).join("Data");
     assert_eq!(
+        f.run("check-data", &folder),
+        printed(0, "data-location-custom")
+    );
+    assert_eq!(
         f.run("link-data", &folder),
         printed(0, "data-location-linked")
     );
@@ -182,4 +196,46 @@ fn a_link_at_200_units_is_where_the_manager_stores_its_data() {
         printed(11, "data-location-already-linked")
     );
     assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 0);
+}
+
+#[test]
+fn a_link_takes_only_the_folder_its_check_anchored() {
+    let f = Fixture::new();
+    let (first, second) = (f.base.join("first"), f.base.join("second"));
+    std::fs::create_dir(&first).unwrap();
+    std::fs::create_dir(&second).unwrap();
+    let alias = f.base.join("alias");
+    crate::data_dir::tests::link(&first, &alias);
+    let typed = alias.join("Store");
+    assert_eq!(
+        f.run("check-data", &typed),
+        printed(0, "data-location-custom")
+    );
+    // The alias leads elsewhere by the time the files are copied.
+    std::fs::remove_dir(&alias).unwrap();
+    crate::data_dir::tests::link(&second, &alias);
+    assert_eq!(
+        f.run("link-data", &typed),
+        printed(25, "data-location-unusable")
+    );
+    assert!(std::fs::symlink_metadata(&f.paths.data).is_err());
+    assert!(!first.join("Store").exists() && !second.join("Store").exists());
+    // A refused check leaves no anchor behind for a later link.
+    assert_eq!(
+        f.run("check-data", f.install.join("Data")),
+        printed(26, "data-location-install-folder")
+    );
+    assert!(!f.anchor.exists());
+    assert_eq!(
+        f.run("check-data", &typed),
+        printed(0, "data-location-custom")
+    );
+    assert_eq!(
+        f.run("link-data", &typed),
+        printed(0, "data-location-linked")
+    );
+    assert_eq!(
+        crate::data_dir::resolve(&f.paths.data).unwrap().storage(),
+        second.join("Store").canonicalize().unwrap()
+    );
 }

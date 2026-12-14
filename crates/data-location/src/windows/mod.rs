@@ -7,7 +7,7 @@ mod syntax;
 mod tests;
 
 use self::fs::{Handle, Identity, Place};
-use crate::{LinkFailure, Outcome, Refusal, Request};
+use crate::{Anchor, LinkFailure, Outcome, Refusal, Request};
 use std::ffi::{OsStr, OsString};
 use std::io;
 use std::os::windows::fs::MetadataExt;
@@ -54,12 +54,34 @@ enum Checked {
     Custom(Plan),
 }
 
-pub(crate) fn check(input: &OsStr, request: &Request<'_>) -> Result<Outcome, Refusal> {
+pub(crate) fn check(input: &OsStr, request: &Request<'_>) -> Result<(Outcome, Option<Anchor>), Refusal> {
     Ok(match examine(input, request)? {
-        Checked::Default => Outcome::Default,
-        Checked::AlreadyLinked { target, .. } => Outcome::AlreadyLinked { target },
-        Checked::Custom(plan) => Outcome::Custom { destination: plan.destination },
+        Checked::Default => (Outcome::Default, None),
+        Checked::AlreadyLinked { target, .. } => (Outcome::AlreadyLinked { target }, None),
+        Checked::Custom(plan) => {
+            let anchor = Anchor { existing: plan.existing, identity: plan.existing_identity, destination: plan.destination.clone() };
+            (Outcome::Custom { destination: plan.destination }, Some(anchor))
+        }
     })
+}
+
+pub(crate) fn directory_identity(path: &Path) -> io::Result<Identity> {
+    let handle = Handle::open(path, ATTRIBUTES, true)?;
+    let (attributes, _) = fs::attributes(handle.raw())?;
+    if attributes & FILE_ATTRIBUTE_DIRECTORY == 0 {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "not a directory"));
+    }
+    fs::identity(handle.raw())
+}
+
+/// The folder is still the one the check anchored: the same resolved path,
+/// below the same directory it found.
+fn anchored(plan: &Plan, anchor: &Anchor) -> bool {
+    syntax::same(&plan.destination, &anchor.destination)
+        && syntax::contains(&anchor.existing, &plan.destination)
+        && Handle::open(&anchor.existing, ATTRIBUTES, true).is_ok_and(|handle| {
+            fs::identity(handle.raw()).is_ok_and(|identity| identity == anchor.identity)
+        })
 }
 
 fn is_link_like(metadata: &std::fs::Metadata) -> bool {
@@ -306,9 +328,10 @@ fn holds_links(entry: &Path) -> bool {
 pub(crate) fn link(
     input: &OsStr,
     request: &Request<'_>,
+    anchor: Option<&Anchor>,
     verify: &dyn Fn(&Path) -> Result<PathBuf, String>,
 ) -> Result<Outcome, LinkFailure> {
-    link_with(input, request, verify, &|_| false)
+    link_with(input, request, anchor, verify, &|_| false)
 }
 
 /// Points of an attempt where a test can make it fail.
@@ -353,6 +376,7 @@ struct Attempt {
 fn link_with(
     input: &OsStr,
     request: &Request<'_>,
+    anchor: Option<&Anchor>,
     verify: &dyn Fn(&Path) -> Result<PathBuf, String>,
     fault: &dyn Fn(Stage) -> bool,
 ) -> Result<Outcome, LinkFailure> {
@@ -369,7 +393,10 @@ fn link_with(
                 false => Err(LinkFailure::Refused(Refusal::Ineligible)),
             };
         }
-        Checked::Custom(plan) => plan,
+        // A new folder must be the one the check found: an alias, drive or
+        // directory that changed since then would put the data elsewhere.
+        Checked::Custom(plan) if anchor.is_some_and(|anchor| anchored(&plan, anchor)) => plan,
+        Checked::Custom(_) => return Err(LinkFailure::Refused(Refusal::Unusable)),
     };
     let mut attempt = Attempt::default();
     let Err(stop) = apply(&plan, request, verify, fault, &mut attempt) else {

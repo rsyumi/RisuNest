@@ -47,6 +47,7 @@ const managerCommands = 'server/manager/src/data_location.rs';
 const contract = {
   input: rustString('crates/data-location/src/lib.rs', 'INPUT_VARIABLE'),
   install: rustString('crates/data-location/src/lib.rs', 'INSTALL_DIR_VARIABLE'),
+  anchor: rustString('crates/data-location/src/lib.rs', 'ANCHOR_VARIABLE'),
   check: [rustString(appCommands, 'CHECK'), `installer ${rustString(managerCommands, 'CHECK')}`],
   link: [rustString(appCommands, 'LINK'), `installer ${rustString(managerCommands, 'LINK')}`],
   appLimit: rustLimit(appCommands, 'DATA_LOCATION_LIMIT'),
@@ -114,6 +115,7 @@ Function .onInit
   ReadEnvStr $0 RISUNEST_NSIS_FIXTURE
   ReadEnvStr $1 ${contract.input}
   ReadEnvStr $2 ${contract.install}
+  ReadEnvStr $R0 ${contract.anchor}
   #{GetParameters} $3
   StrCpy $5 "other"
   #{If} $3 == "${contract.check[0]}"
@@ -126,7 +128,7 @@ Function .onInit
   #{EndIf}
   FileOpen $4 "$0\calls" a
   FileSeek $4 0 END
-  FileWriteUTF16LE $4 "$5|$1|$2|$EXEDIR#{U+1E}"
+  FileWriteUTF16LE $4 "$5|$1|$2|$EXEDIR|$R0#{U+1E}"
   FileClose $4
   StrCpy $6 0
   #{If} #{FileExists} "$0\$5-codes"
@@ -171,6 +173,13 @@ function fixtureLocationSource(root) {
     .replace(/MessageBox MB_OK\|MB_ICON\w+ "([^"\r\n]+)"/g, '!insertmacro FixtureRecord "message|$1"');
 }
 
+// The template's unattended restart, recording the launch instead.
+function templateRestart() {
+  const source = readFileSync(resolve('src-tauri/windows-installer.nsi'), 'utf8').match(/^Function \.onInstSuccess\r?\n[\s\S]*?^FunctionEnd/m)?.[0];
+  assert.ok(source?.includes('nsis_tauri_utils::RunAsUser'), 'the template restarts the app from .onInstSuccess');
+  return source.replace(/nsis_tauri_utils::RunAsUser [^\r\n]+/, '!insertmacro FixtureRecord "run|$R0"');
+}
+
 const fixtureCommon = (root, product, hooks, section) => String.raw`Unicode true
 RequestExecutionLevel user
 AutoCloseWindow true
@@ -207,8 +216,10 @@ Var FixtureAsked
   IntOp $FixtureAsked $FixtureAsked + 1
   #{If} $0 == "R"
     StrCpy $0 1
-  #{Else}
+  #{ElseIf} $0 == "D"
     StrCpy $0 0
+  #{Else}
+    StrCpy $0 2
   #{EndIf}
 !macroend
 !macro CheckIfAppIsRunning executable product
@@ -216,6 +227,7 @@ Var FixtureAsked
 ${hooks}
 !include "${quote(join(root, 'location.nsh'))}"
 ${section}
+${templateRestart()}
 Function InitializationFailure
   !insertmacro FixtureRecord "failure|$InstallFailureMessage"
   SetErrorLevel 1
@@ -323,7 +335,19 @@ SectionEnd`));
     assert.equal(check[1], chosen);
     assert.equal(check[2], result.install);
     assert.notEqual(check[3], result.install);
-    assert.deepEqual(link.slice(1), [chosen, result.install, result.install]);
+    assert.deepEqual(link.slice(1, 4), [chosen, result.install, result.install]);
+    // The link reads the anchor its check left in the installer's own folder.
+    assert.ok(check[4].startsWith(join(result.fixture, 'temp')), check[4]);
+    assert.equal(link[4], check[4]);
+
+    // The option's value never supplies the restart options read after
+    // installation, and the restart still sees the real ones.
+    const slashed = join(root, 'R', 'ARGS', 'Data').replaceAll('\\', '/');
+    result = run(['/S', `/DATADIR=${slashed}`]);
+    assert.equal(result.status, 0);
+    assert.deepEqual(kinds(result.calls), ['check', 'mode', 'install', 'link', 'complete']);
+    result = run(['/S', '/R', `/DATADIR=${slashed}`, '/ARGS', 'synthetic']);
+    assert.deepEqual(result.calls.at(-1), ['run', 'synthetic']);
 
     // Quoting keeps spaces and a trailing separator in the value, and the value
     // cannot switch modes.
@@ -373,10 +397,12 @@ SectionEnd`));
       result = run(['/S', `/DATADIR=${chosen}`], { env, codes: { check: [exit.ALREADY_LINKED] } });
       assert.equal(result.status, 0, setup);
       assert.deepEqual(kinds(result.calls), ['check', 'mode', 'install', 'complete'], setup);
-      result = run(['/S', `/DATADIR=${chosen}`], { env, codes: { check: [exit.CUSTOM] } });
-      assert.equal(result.status, 1, setup);
-      assert.deepEqual(kinds(result.calls), ['check', 'failure'], setup);
-      assert.ok(messages('DataLocationUnusable').includes(result.calls[1][1]), setup);
+      for (const code of [exit.CUSTOM, exit.DEFAULT]) {
+        result = run(['/S', `/DATADIR=${chosen}`], { env, codes: { check: [code] } });
+        assert.equal(result.status, 1, `${setup} ${code}`);
+        assert.deepEqual(kinds(result.calls), ['check', 'failure'], `${setup} ${code}`);
+        assert.ok(messages('DataLocationUnusable').includes(result.calls[1][1]), `${setup} ${code}`);
+      }
       rmSync(defaultEntry, { recursive: true, force: true });
     }
 
@@ -410,7 +436,7 @@ SectionEnd`));
 });
 
 // Drives the page through window messages. The fixture window stays off screen.
-const driverSource = String.raw`param([int] $ProcessId, [string] $Fixture, [string] $DataTitle, [string] $DataGroup, [string] $Typed = '', [int] $Refusals = 0, [string] $Folder = '', [switch] $FolderRefusal, [switch] $Direct)
+const driverSource = String.raw`param([int] $ProcessId, [string] $Fixture, [string] $DataTitle, [string] $DataGroup, [string] $Typed = '', [int] $Refusals = 0, [string] $Folder = '', [switch] $FolderRefusal, [switch] $Direct, [switch] $CloseFailed)
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 Add-Type @'
@@ -517,6 +543,8 @@ for ($refusal = 1; $refusal -le $Refusals; $refusal++) {
   $result.stayed = [PageDriver]::Header($main) -eq $DataTitle
 }
 [PageDriver]::Click($main, 1)
+# A failed installation waits for its Cancel button.
+if ($CloseFailed) { Wait-Until { if ([PageDriver]::Window($ProcessId) -eq [IntPtr]::Zero) { $true } else { [PageDriver]::Click($main, 2) } } 'the failed installation to close' | Out-Null }
 $result | ConvertTo-Json -Compress
 `;
 
@@ -526,7 +554,7 @@ const buttons = { next: '&Next >', install: '&Install', clickNext: 'Click Next t
 // Runs the installer with the window driver and returns what the pages showed.
 function pageDriver(root, executable, running) {
   writeFileSync(join(root, 'driver.ps1'), '\ufeff' + driverSource);
-  return async (name, args, { codes = {}, answers = '', typed = '', refusals = 0, folder = '', folderRefusal = false, direct = false, env: extra = {} }) => {
+  return async (name, args, { codes = {}, answers = '', typed = '', refusals = 0, folder = '', folderRefusal = false, direct = false, closeFailed = false, env: extra = {} }) => {
     const fixture = join(root, name);
     const temp = join(fixture, 'temp');
     mkdirSync(temp, { recursive: true });
@@ -538,7 +566,7 @@ function pageDriver(root, executable, running) {
     const exited = once(installer, 'exit', { signal: AbortSignal.timeout(120000) });
     const driver = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', join(root, 'driver.ps1'),
       '-ProcessId', String(installer.pid), '-Fixture', fixture, '-DataTitle', strings.DataLocationTitle['1033'], '-DataGroup', strings.DataLocationGroup['1033'],
-      '-Typed', typed, '-Refusals', String(refusals), '-Folder', folder, ...(folderRefusal ? ['-FolderRefusal'] : []), ...(direct ? ['-Direct'] : [])], { encoding: 'utf8', timeout: 120000, windowsHide: true });
+      '-Typed', typed, '-Refusals', String(refusals), '-Folder', folder, ...(folderRefusal ? ['-FolderRefusal'] : []), ...(direct ? ['-Direct'] : []), ...(closeFailed ? ['-CloseFailed'] : [])], { encoding: 'utf8', timeout: 120000, windowsHide: true });
     assert.equal(driver.status, 0, `${driver.error ?? ''}\n${driver.stdout}\n${driver.stderr}`);
     const readCalls = () => readFileSync(join(fixture, 'calls'), 'utf16le').split('\u001e').filter(Boolean).map(line => line.split('|'));
     const [status] = await exited.catch(error => { throw new Error(`${name}: the installer did not finish after ${kinds(readCalls())}`, { cause: error }); });
@@ -599,7 +627,8 @@ SectionEnd`;
     assert.equal(result.status, 0);
     assert.deepEqual(kinds(result.calls), ['check', 'mode', 'install', 'link', ...setup, 'complete']);
     assert.deepEqual(result.calls[0].slice(1, 3), [chosen, effectiveInstall]);
-    assert.deepEqual(result.calls[3].slice(1), [chosen, effectiveInstall, effectiveInstall]);
+    assert.deepEqual(result.calls[3].slice(1, 4), [chosen, effectiveInstall, effectiveInstall]);
+    assert.equal(result.calls[3][4], result.calls[0][4]);
     rmSync(effectiveInstall, { recursive: true });
 
     // A failed link still registers at the default and keeps exit code 1.
@@ -697,11 +726,20 @@ SectionEnd`));
     assert.equal(result.observed.initial, requested);
     assert.deepEqual(kinds(result.calls), ['mode', 'check', 'install', 'link', 'ask', 'complete']);
 
-    // A page choice whose default entry changed before the link keeps the
-    // default without asking.
-    result = await interactive('changed', [], { codes: { check: [exit.CUSTOM], link: [exit.refusal.Ineligible] }, typed });
+    // A folder that became unusable while the page was open is reported there;
+    // the page never falls back to the default on its own.
+    result = await interactive('conflict', [], { codes: { check: [exit.refusal.Ineligible, exit.CUSTOM] }, typed, refusals: 1 });
     assert.equal(result.status, 0);
-    assert.deepEqual(kinds(result.calls), ['mode', 'check', 'install', 'link', 'complete']);
+    assert.equal(result.observed.stayed, true);
+    assert.deepEqual(kinds(result.calls), ['mode', 'check', 'message', 'check', 'install', 'link', 'complete']);
+    assert.ok(messages('DataLocationUnusable').includes(result.calls[2][1]));
+
+    // A link refused after the files asks too, and a question answered with
+    // neither choice stops the installation instead of using the default.
+    result = await interactive('changed', [], { codes: { check: [exit.CUSTOM], link: [exit.refusal.Ineligible] }, typed, closeFailed: true });
+    assert.equal(result.status, 1);
+    assert.deepEqual(kinds(result.calls), ['mode', 'check', 'install', 'link', 'ask', 'message', 'aborted']);
+    assert.ok(messages('DataLocationRecovery', { DataLocationDefault: defaultEntry }).includes(result.calls[5][1]));
 
     // A request already satisfied on a registered installation continues
     // without the page; the folder page checks it again before installing.

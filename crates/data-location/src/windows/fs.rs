@@ -36,11 +36,7 @@ fn last_error<T>() -> io::Result<T> {
 
 /// The volume serial number and file ID, which name one directory however a
 /// path reaches it.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) struct Identity {
-    volume: u64,
-    file: [u8; 16],
-}
+pub(super) use crate::DirectoryIdentity as Identity;
 
 pub(super) struct Handle(HANDLE);
 

@@ -2,7 +2,7 @@
 
 use super::fs::{self, Handle, Place};
 use super::{link_with, security, syntax, Stage, ATTRIBUTES};
-use crate::{check, link, utf16_len, LinkFailure, Outcome, Refusal, Request};
+use crate::{check, check_anchored, link, utf16_len, Anchor, LinkFailure, Outcome, Refusal, Request};
 use std::ffi::{OsStr, OsString};
 use std::os::windows::ffi::OsStringExt;
 use std::os::windows::process::CommandExt;
@@ -44,7 +44,12 @@ impl Fixture {
     }
 
     fn link(&self, input: impl AsRef<OsStr>) -> Result<Outcome, LinkFailure> {
-        link(input.as_ref(), &self.request(200), &resolver)
+        link(input.as_ref(), &self.request(200), self.anchor(input.as_ref(), 200).as_ref(), &resolver)
+    }
+
+    /// What a check of the input anchors, as the installer hands it to the link.
+    fn anchor(&self, input: impl AsRef<OsStr>, limit: usize) -> Option<Anchor> {
+        check_anchored(input.as_ref(), &self.request(limit)).ok().and_then(|(_, anchor)| anchor)
     }
 }
 
@@ -346,7 +351,7 @@ fn link_creates_a_private_folder_and_a_junction_the_product_follows() {
     assert_eq!(f.check(&another), Err(Refusal::Ineligible));
     // The product's own resolver has to agree before a repeat counts as done.
     let elsewhere = |_: &Path| Ok(another.clone());
-    assert_eq!(link(destination.as_os_str(), &f.request(200), &elsewhere), Err(LinkFailure::Refused(Refusal::Ineligible)));
+    assert_eq!(link(destination.as_os_str(), &f.request(200), None, &elsewhere), Err(LinkFailure::Refused(Refusal::Ineligible)));
 }
 
 #[test]
@@ -367,7 +372,8 @@ fn a_verified_folder_in_verbatim_form_is_measured_as_its_plain_path() {
     // Sync's resolver names the folder with the `\\?\` prefix.
     let verbatim = |entry: &Path| std::fs::canonicalize(entry).map_err(|error| error.to_string());
     let request = f.request(utf16_len(&destination));
-    assert_eq!(link(destination.as_os_str(), &request, &verbatim), Ok(Outcome::Custom { destination }));
+    let anchor = f.anchor(&destination, utf16_len(&destination));
+    assert_eq!(link(destination.as_os_str(), &request, anchor.as_ref(), &verbatim), Ok(Outcome::Custom { destination }));
 }
 
 #[test]
@@ -411,7 +417,8 @@ fn a_failed_attempt_restores_the_default_entry_and_removes_only_what_it_created(
                 }
                 let before = layout(&f);
                 let verify = |entry: &Path| if stage.is_none() { Err("synthetic failure".into()) } else { resolver(entry) };
-                let result = link_with(destination.as_os_str(), &f.request(200), &verify, &|at| Some(at) == stage);
+                let anchor = f.anchor(&destination, 200);
+                let result = link_with(destination.as_os_str(), &f.request(200), anchor.as_ref(), &verify, &|at| Some(at) == stage);
                 assert_eq!(result, Err(LinkFailure::RolledBack(code)), "{stage:?} {empty_entry} {reuse}");
                 assert_eq!(layout(&f), before, "{stage:?} {empty_entry} {reuse}");
             }
@@ -427,7 +434,7 @@ fn a_rollback_keeps_foreign_entries() {
         std::fs::write(resolver(entry)?.join("foreign.txt"), b"synthetic").unwrap();
         Err("synthetic failure".to_owned())
     };
-    let result = link_with(destination.as_os_str(), &f.request(200), &verify, &|_| false);
+    let result = link_with(destination.as_os_str(), &f.request(200), f.anchor(&destination, 200).as_ref(), &verify, &|_| false);
     assert_eq!(result, Err(LinkFailure::RolledBack("data-location-verify-failed")));
     assert_eq!(observe(&f.entry), "absent");
     assert_eq!(std::fs::read(destination.join("foreign.txt")).unwrap(), b"synthetic");
@@ -437,7 +444,8 @@ fn a_rollback_keeps_foreign_entries() {
 fn an_unverified_restoration_is_unrecoverable() {
     let f = Fixture::new();
     let destination = f.root.join("Data");
-    let result = link_with(destination.as_os_str(), &f.request(200), &|_| Err("synthetic failure".into()), &|at| at == Stage::Restoring);
+    let anchor = f.anchor(&destination, 200);
+    let result = link_with(destination.as_os_str(), &f.request(200), anchor.as_ref(), &|_| Err("synthetic failure".into()), &|at| at == Stage::Restoring);
     assert_eq!(result, Err(LinkFailure::Unrecoverable("data-location-verify-failed")));
     assert_eq!(resolver(&f.entry), Ok(destination));
     std::fs::remove_dir(&f.entry).unwrap();
@@ -453,8 +461,43 @@ fn a_default_entry_that_changes_after_the_check_is_left_alone() {
         }
         false
     };
-    let result = link_with(destination.as_os_str(), &f.request(200), &resolver, &arrive);
+    let result = link_with(destination.as_os_str(), &f.request(200), f.anchor(&destination, 200).as_ref(), &resolver, &arrive);
     assert_eq!(result, Err(LinkFailure::Refused(Refusal::Ineligible)));
     assert_eq!(std::fs::read(&f.entry).unwrap(), b"synthetic arrival");
     assert!(!f.root.join("new").exists());
+}
+
+#[test]
+fn a_folder_that_changed_after_the_check_is_refused_untouched() {
+    let f = Fixture::new();
+    let (first, second) = (f.root.join("first"), f.root.join("second"));
+    std::fs::create_dir(&first).unwrap();
+    std::fs::create_dir(&second).unwrap();
+    let alias = f.root.join("alias");
+    junction(&alias, &first);
+    let typed = alias.join("Store");
+    let anchor = f.anchor(&typed, 200);
+    assert!(anchor.is_some());
+    // The alias now leads to another directory, as a swapped drive would.
+    std::fs::remove_dir(&alias).unwrap();
+    junction(&alias, &second);
+    assert_eq!(link(typed.as_os_str(), &f.request(200), anchor.as_ref(), &resolver), Err(LinkFailure::Refused(Refusal::Unusable)));
+    assert_eq!(observe(&f.entry), "absent");
+    assert!(!first.join("Store").exists() && !second.join("Store").exists());
+
+    // Another empty folder took the place of the checked one.
+    let reused = f.root.join("reused");
+    std::fs::create_dir(&reused).unwrap();
+    let anchor = f.anchor(&reused, 200);
+    std::fs::remove_dir(&reused).unwrap();
+    std::fs::create_dir(&reused).unwrap();
+    assert_eq!(link(reused.as_os_str(), &f.request(200), anchor.as_ref(), &resolver), Err(LinkFailure::Refused(Refusal::Unusable)));
+    assert_eq!(link(reused.as_os_str(), &f.request(200), None, &resolver), Err(LinkFailure::Refused(Refusal::Unusable)), "no anchor");
+    assert_eq!(observe(&f.entry), "absent");
+
+    // A missing folder that appeared since the check is still the same choice.
+    let later = f.root.join("later").join("Data");
+    let anchor = f.anchor(&later, 200);
+    std::fs::create_dir(f.root.join("later")).unwrap();
+    assert_eq!(link(later.as_os_str(), &f.request(200), anchor.as_ref(), &resolver), Ok(Outcome::Custom { destination: later.clone() }));
 }

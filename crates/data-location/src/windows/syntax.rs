@@ -133,6 +133,11 @@ pub(super) fn plain_units(path: &Path) -> usize {
     }
 }
 
+/// Whether `inner` is `outer` or lies below it.
+pub(super) fn contains(outer: &Path, inner: &Path) -> bool {
+    matches!((parts(outer), parts(inner)), (Some(outer), Some(inner)) if within(&outer, &inner))
+}
+
 /// Equality, or containment in either direction.
 pub(super) fn overlap(left: &Path, right: &Path) -> bool {
     matches!((parts(left), parts(right)), (Some(left), Some(right)) if within(&left, &right) || within(&right, &left))

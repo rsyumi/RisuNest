@@ -1,10 +1,11 @@
 //! The data folder commands the Windows installer runs: `installer check-data`
 //! before it copies files and `installer link-data` after. Both read their
 //! input from the environment, print one code word and exit with its code. A
-//! check creates nothing.
+//! check creates nothing but the anchor file the installer names, which the
+//! link reads.
 
 use crate::platform::paths::{self, SyncPaths};
-use risunest_data_location::{self as location, exit, Outcome, Request};
+use risunest_data_location::{self as location, exit, Anchor, Outcome, Request};
 use std::ffi::{OsStr, OsString};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -27,12 +28,14 @@ pub fn run_cli(arguments: impl IntoIterator<Item = OsString>) -> Option<i32> {
     }
     let input = std::env::var_os(location::INPUT_VARIABLE);
     let install = std::env::var_os(location::INSTALL_DIR_VARIABLE);
+    let anchor = std::env::var_os(location::ANCHOR_VARIABLE).map(PathBuf::from);
     let paths = paths::current().map_err(|error| error.to_string());
     Some(execute(
         &arguments,
         paths,
         input,
         install,
+        anchor.as_deref(),
         &mut std::io::stdout(),
         &mut std::io::stderr(),
     ))
@@ -51,6 +54,7 @@ fn execute(
     paths: std::result::Result<SyncPaths, String>,
     input: Option<OsString>,
     install: Option<OsString>,
+    anchor: Option<&Path>,
     out: &mut dyn Write,
     diagnostics: &mut dyn Write,
 ) -> i32 {
@@ -61,7 +65,7 @@ fn execute(
                 && install.is_absolute() =>
         {
             match paths.map(|paths| Roots::of(&paths)) {
-                Ok(Some(roots)) => run(command == LINK, &input, &roots.request(&install)),
+                Ok(Some(roots)) => run(command == LINK, &input, &roots.request(&install), anchor),
                 Ok(None) => (FAILED, Some("removal-registry-unavailable".to_owned())),
                 Err(error) => (FAILED, Some(error)),
             }
@@ -76,14 +80,32 @@ fn execute(
     code
 }
 
-fn run(link: bool, input: &OsStr, request: &Request<'_>) -> ((i32, &'static str), Option<String>) {
+fn run(
+    link: bool,
+    input: &OsStr,
+    request: &Request<'_>,
+    anchor: Option<&Path>,
+) -> ((i32, &'static str), Option<String>) {
     if !link {
-        return match location::check(input, request) {
-            Ok(outcome) => ((outcome.exit_code(), outcome.code()), None),
-            Err(refusal) => ((refusal.exit_code(), refusal.code()), None),
+        let checked = location::check_anchored(input, request);
+        let found = checked.as_ref().ok().and_then(|(_, found)| found.as_ref());
+        let kept = anchor.map_or(Ok(()), |path| Anchor::replace_file(path, found));
+        return match (checked, kept) {
+            (Err(refusal), _) => ((refusal.exit_code(), refusal.code()), None),
+            (Ok((outcome, _)), Ok(())) => ((outcome.exit_code(), outcome.code()), None),
+            (Ok(_), Err(error)) => (
+                FAILED,
+                Some(format!("data-location-anchor-unwritable: {error}")),
+            ),
         };
     }
-    match location::link(input, request, &crate::data_dir::verify_link) {
+    let anchor = anchor.and_then(Anchor::read_file);
+    match location::link(
+        input,
+        request,
+        anchor.as_ref(),
+        &crate::data_dir::verify_link,
+    ) {
         Ok(Outcome::Custom { .. }) => ((exit::CUSTOM, exit::LINKED_CODE), None),
         Ok(outcome) => ((outcome.exit_code(), outcome.code()), None),
         Err(
