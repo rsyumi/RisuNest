@@ -90,6 +90,7 @@ async_commands![
     external_storage::lww_commands::external_lww_receive,
     external_storage::lww_commands::external_lww_maintenance,
     external_storage::lww_commands::external_lww_fence,
+    external_storage::lww_commands::external_lww_cancel,
     external_storage::lww_commands::external_lww_resume,
     external_storage::lww_commands::external_lww_prepare_new_device,
     external_storage::runtime::external_storage_set_sync_target,
