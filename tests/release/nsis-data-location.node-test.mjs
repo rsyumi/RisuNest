@@ -403,14 +403,14 @@ SectionEnd`));
         assert.deepEqual(kinds(result.calls), ['check', 'failure'], `${setup} ${code}`);
         assert.ok(messages('DataLocationUnusable').includes(result.calls[1][1]), `${setup} ${code}`);
       }
-      rmSync(defaultEntry, { recursive: true, force: true });
+      rmSync(defaultEntry, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
     }
 
     // An empty default directory still counts as a new installation.
     mkdirSync(defaultEntry);
     result = run(['/S', `/DATADIR=${chosen}`]);
     assert.deepEqual(kinds(result.calls), ['check', 'mode', 'install', 'link', 'complete']);
-    rmSync(defaultEntry, { recursive: true });
+    rmSync(defaultEntry, { recursive: true, maxRetries: 20, retryDelay: 100 });
 
     // A failure after the files, or a default entry that changed after the
     // check, completes silently at the default with exit 1, and a passive
@@ -430,7 +430,7 @@ SectionEnd`));
       result = run(['/S', `/DATADIR=${chosen}`], { codes: { link: codes }, touch });
       assert.equal(result.status, 1, `${codes}`);
       assert.deepEqual(kinds(result.calls), ['check', 'mode', 'install', 'link', 'aborted'], `${codes}`);
-      rmSync(defaultEntry, { recursive: true, force: true });
+      rmSync(defaultEntry, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
     }
   } finally { removeRoot(root); }
 });
@@ -629,7 +629,7 @@ SectionEnd`;
     assert.deepEqual(result.calls[0].slice(1, 3), [chosen, effectiveInstall]);
     assert.deepEqual(result.calls[3].slice(1, 4), [chosen, effectiveInstall, effectiveInstall]);
     assert.equal(result.calls[3][4], result.calls[0][4]);
-    rmSync(effectiveInstall, { recursive: true });
+    rmSync(effectiveInstall, { recursive: true, maxRetries: 20, retryDelay: 100 });
 
     // A failed link still registers at the default and keeps exit code 1.
     result = withManager(['/S', `/DATADIR=${chosen}`], { codes: { link: [exit.ROLLED_BACK] } });
