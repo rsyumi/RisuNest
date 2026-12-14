@@ -3271,6 +3271,8 @@ export const languageKorean = {
             liveActivity: '실시간 현황',
             liveActivityHelp: '앱이 백그라운드에서 실행 중일 때 잠금 화면에 상태를 표시합니다.',
             openLiveActivitySettings: '실시간 현황 설정 열기',
+            completionAlertsOff: '완료 알림 꺼짐',
+            openDisplaySettings: '디스플레이 설정 열기',
         },
         boot: {
             title: 'RisuNest를 시작하지 못했습니다',

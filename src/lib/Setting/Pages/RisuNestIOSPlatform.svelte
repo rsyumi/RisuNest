@@ -19,6 +19,8 @@
     updateDeviceSettings,
   } from "src/ts/storage/deviceSettings";
   import WebViewRefreshButton from "../RisuNest/WebViewRefreshButton.svelte";
+  import { DBState, SettingsMenuIndex } from "src/ts/stores.svelte";
+  import { openDisplaySettingsTab } from "src/ts/setting/displaySettingsTab";
 
   let notifications = $state<boolean | null>(null);
   // UNAuthorizationStatus.notDetermined: Settings shows no notification switch until the app asks.
@@ -112,6 +114,11 @@
     await refresh();
     requesting = false;
   }
+  // Completion alerts need the upstream notification option, on the Others tab of the display settings page (3).
+  function openDisplaySettings() {
+    openDisplaySettingsTab("others");
+    SettingsMenuIndex.set(3);
+  }
 </script>
 
 <SettingGroup id="risunest-platform" title={language.risuNest.platform.title}>
@@ -145,6 +152,20 @@
         >{language.risuNest.platform.openSettings}</SettingButton
       >
     {/if}
+    {#snippet below()}
+      {#if !DBState.db.notification}
+        <div data-completion-alerts-off class="mt-2 flex flex-wrap items-center gap-2">
+          <span
+            class="inline-flex items-center gap-1.5 rounded-full border border-draculared bg-draculared/10 px-2 py-0.5 text-xs font-semibold text-textcolor"
+            ><span class="h-2 w-2 rounded-full bg-draculared" aria-hidden="true"
+            ></span>{language.risuNest.platform.completionAlertsOff}</span
+          >
+          <SettingButton variant="secondary" onclick={openDisplaySettings}
+            >{language.risuNest.platform.openDisplaySettings}</SettingButton
+          >
+        </div>
+      {/if}
+    {/snippet}
   </SettingRow>
   <SettingRow
     label={language.risuNest.platform.iosBackgroundLabel}

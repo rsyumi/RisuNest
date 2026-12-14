@@ -3,11 +3,12 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { mount, unmount } from 'svelte'
 
 const native = vi.hoisted(() => {
-    const state = { status: 0, afterRequest: 0, liveAvailable: false, liveEnabled: true }
+    const state = { status: 0, afterRequest: 0, liveAvailable: false, liveEnabled: true, unreadable: false }
     return {
         state,
         invoke: vi.fn(async (command: string) => {
             if (command === 'plugin:ios-native|state') {
+                if (state.unreadable) throw new Error('state unavailable')
                 return {
                     notifications: state.status === 2, notificationStatus: state.status,
                     liveActivitiesAvailable: state.liveAvailable, liveActivitiesEnabled: state.liveEnabled,
@@ -27,18 +28,49 @@ vi.mock('@tauri-apps/api/core', () => ({ invoke: native.invoke }))
 vi.mock('src/ts/alert', () => ({ alertError: vi.fn() }) satisfies Partial<typeof import('src/ts/alert')>)
 vi.mock('src/ts/platform', async () =>
     (await import('src/ts/platform.testSupport')).platformModule({ runtime: 'tauri', os: 'ios' }))
+vi.mock('src/ts/stores.svelte', async () => {
+    const { writable } = await import('svelte/store')
+    const { navigationDBState } = await import('src/lib/test-fixtures/navigationState.test.svelte')
+    return { DBState: navigationDBState, SettingsMenuIndex: writable(-1) } satisfies Partial<typeof import('src/ts/stores.svelte')>
+})
+// The display settings data stays real; these are what it would load the rest of the app through.
+vi.mock('src/ts/util', () => ({ changeFullscreen: vi.fn() }) satisfies Partial<typeof import('src/ts/util')>)
+vi.mock('src/ts/gui/animation', () => ({ updateAnimationSpeed: vi.fn() }) satisfies Partial<typeof import('src/ts/gui/animation')>)
+vi.mock('src/ts/gui/guisize', () =>
+    ({ guiSizeText: vi.fn(), updateGuisize: vi.fn() }) satisfies Partial<typeof import('src/ts/gui/guisize')>)
+vi.mock('src/ts/gui/colorscheme', () =>
+    ({ updateTextThemeAndCSS: vi.fn() }) satisfies Partial<typeof import('src/ts/gui/colorscheme')>)
+// The display settings page renders each of its sections as a marker carrying the section's name.
+vi.mock('../SettingRenderer.svelte', async () => {
+    const { default: Stub } = await import('./RisuNestSettingsChildStub.test.svelte')
+    const data = await import('src/ts/setting/displaySettingsData.svelte')
+    const sections = new Map<unknown, string>([
+        [data.displayThemeSettingsItems, 'theme'],
+        [data.displaySizeSettingsItems, 'size'],
+        [data.displayOtherSettingsItems, 'others'],
+    ])
+    return { default: (anchor: never, props: { items: unknown }) => Stub(anchor, { name: sections.get(props.items)! }) }
+})
 
-import { tick } from 'svelte'
+import { flushSync, tick } from 'svelte'
+import { get } from 'svelte/store'
 import { language } from 'src/lang'
 import { getDeviceSettings, reloadDeviceSettings, updateDeviceSettings } from 'src/ts/storage/deviceSettings'
 import { alertError } from 'src/ts/alert'
+import { DBState, SettingsMenuIndex } from 'src/ts/stores.svelte'
+import { takeDisplaySettingsTab } from 'src/ts/setting/displaySettingsTab'
+import { displayOtherSettingsItems } from 'src/ts/setting/displaySettingsData.svelte'
 import RisuNestIOSPlatform from './RisuNestIOSPlatform.svelte'
+import DisplaySettings from './DisplaySettings.svelte'
 
 const commands = () => native.invoke.mock.calls.map(([command]) => command)
 const notificationButton = (target: HTMLElement) =>
     [...target.querySelectorAll('button')].find(button =>
         [language.risuNest.platform.allowNotifications, language.risuNest.platform.openSettings]
             .includes(button.textContent?.trim() ?? ''))!
+const alertsOff = (target: HTMLElement) => target.querySelector<HTMLElement>('[data-completion-alerts-off]')
+const displaySettingsButton = (target: HTMLElement) => [...alertsOff(target)?.querySelectorAll('button') ?? []]
+    .find(button => button.textContent?.trim() === language.risuNest.platform.openDisplaySettings)
 
 describe('RisuNest iOS platform settings', () => {
     let mounted: ReturnType<typeof mount> | null = null
@@ -52,6 +84,12 @@ describe('RisuNest iOS platform settings', () => {
         reloadDeviceSettings()
         native.state.liveAvailable = false
         native.state.liveEnabled = true
+        native.state.unreadable = false
+        DBState.db.notification = false
+        DBState.db.useLegacyGUI = false
+        SettingsMenuIndex.set(-1)
+        // Drops a display settings tab request a failed test left.
+        takeDisplaySettingsTab(0)
         document.body.replaceChildren()
     })
 
@@ -204,5 +242,56 @@ describe('RisuNest iOS platform settings', () => {
         updateDeviceSettings({ iosLiveActivity: false })
         await tick()
         expect(target.querySelector('[data-live-activity-off]')).toBeNull()
+    })
+
+    it('shows that completion alerts are off whatever iOS allows, until the option is turned on', async () => {
+        const expectOff = (target: HTMLElement) => {
+            expect(alertsOff(target)?.textContent).toContain(language.risuNest.platform.completionAlertsOff)
+            expect(displaySettingsButton(target)).toBeDefined()
+        }
+        for (const status of [0, 1, 2]) {
+            expectOff(await mountPlatform(status))
+            await unmount(mounted!)
+            mounted = null
+        }
+
+        // Shown without the native state as well.
+        native.state.unreadable = true
+        const target = document.createElement('div')
+        document.body.append(target)
+        mounted = mount(RisuNestIOSPlatform, { target })
+        await vi.waitFor(() => expect(commands()).toContain('plugin:ios-native|state'))
+        await tick()
+        expectOff(target)
+
+        DBState.db.notification = true
+        await tick()
+        expect(alertsOff(target)).toBeNull()
+    })
+
+    it('opens the display settings on the Others tab once, and as before with the legacy GUI', async () => {
+        const sections = async () => {
+            const target = document.createElement('div')
+            document.body.append(target)
+            const display = mount(DisplaySettings, { target })
+            flushSync()
+            const shown = [...target.querySelectorAll<HTMLElement>('[data-child]')].map(element => element.dataset.child)
+            await unmount(display)
+            return shown
+        }
+        const target = await mountPlatform(2)
+        displaySettingsButton(target)!.click()
+        expect(get(SettingsMenuIndex)).toBe(3)
+        expect(await sections()).toEqual(['others'])
+        // The option completion alerts need is in that section.
+        expect(displayOtherSettingsItems.some(item => item.componentId === 'NotificationToggle')).toBe(true)
+        // Opened any other way, the page starts on the first tab.
+        expect(await sections()).toEqual(['theme'])
+
+        DBState.db.useLegacyGUI = true
+        displaySettingsButton(target)!.click()
+        expect(await sections()).toEqual(['theme', 'size', 'others'])
+        DBState.db.useLegacyGUI = false
+        expect(await sections()).toEqual(['theme'])
     })
 })
