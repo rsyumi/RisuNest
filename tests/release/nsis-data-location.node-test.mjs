@@ -23,11 +23,13 @@ function compile(root, name, source) {
   return join(root, `${name}.exe`);
 }
 
-function rustString(file, name) {
-  const value = readFileSync(resolve(file), 'utf8').match(new RegExp(`const ${name}: &str = "([^"]+)";`))?.[1];
+function rustConstant(file, name, type, pattern) {
+  const value = readFileSync(resolve(file), 'utf8').match(new RegExp(`const ${name}: ${type} = ${pattern};`))?.[1];
   assert.ok(value, `${file}: ${name}`);
   return value;
 }
+const rustString = (file, name) => rustConstant(file, name, '&str', '"([^"]+)"');
+const rustLimit = (file, name) => Number(rustConstant(file, name, 'usize', '(\\d+)'));
 
 // Both language variants of a message, with its defines and variables filled in.
 // The installer picks the language, so a message matches either variant.
@@ -51,12 +53,13 @@ test('installer hooks use the data folder names of the products they install', {
   try {
     const appLeaf = rustString('src-tauri/src/app_paths.rs', 'WINDOWS_DATA_LEAF');
     const agentSuffix = rustString('src-tauri/src/app_paths.rs', 'AGENT_SUFFIX');
+    const appLimit = rustLimit('src-tauri/src/data_location.rs', 'DATA_LOCATION_LIMIT');
     const syncLeaf = rustString('server/manager/src/platform/paths.rs', 'WINDOWS_DATA_LEAF');
     const agentConfig = JSON.parse(readFileSync(resolve('src-tauri/tauri.agent.conf.json'), 'utf8'));
     const agentHook = resolve('src-tauri', agentConfig.bundle.windows.nsis.installerHooks);
     for (const [name, hook, leaf, limit] of [
-      ['app', resolve('src-tauri/windows.nsh'), appLeaf, 96],
-      ['agent', agentHook, `${appLeaf}${agentSuffix}`, 96],
+      ['app', resolve('src-tauri/windows.nsh'), appLeaf, appLimit],
+      ['agent', agentHook, `${appLeaf}${agentSuffix}`, appLimit],
       ['sync', resolve('server/manager/install/windows.nsh'), syncLeaf, 200],
     ]) {
       const output = join(root, name);
