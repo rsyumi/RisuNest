@@ -29,6 +29,8 @@ export function serverSyncStatusView(view: ServerSyncView): SyncStatusView {
     const connected = !!view.status.configured && !!view.status.bound
     // A pause comes before the work it waits for; the snapshot hides the error it stopped on.
     if (connected && view.pausing) return { label: language.risuNest.syncStatus.pausing, tone: 'working', stopped: false, control: 'pausing' }
+    // The download a disconnect asks for can run while paused.
+    if (connected && view.userPaused) return { label: language.risuNest.serverSync.paused, tone: 'paused', stopped: false, control: 'resume' }
     const status = serverStatus(view, connected)
     return connected ? withControl(status) : status
 }

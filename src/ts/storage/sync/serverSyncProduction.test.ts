@@ -1577,13 +1577,15 @@ describe('server sync pause', () => {
         f.invoke.mockImplementation(async (command, args) => command === 'pds_lww_binding_state' ? pausedContext().state : base(command, args))
         return f.transport!.pauseBinding!(pausedContext())
     }
-    // Everything that starts sync on its own: returns to the app, the Android start event, coming online, file work, backups and retry timers.
+    // Everything that starts sync on its own: returns to the app, the Android start event, coming online, file work, backups,
+    // a cancelled exit and retry timers.
     async function tryEveryRestart() {
         visible(false); await settle(); visible(true); await settle()
         window.dispatchEvent(new CustomEvent('risu-native-lifecycle', { detail: { reason: 'start' } }))
         window.dispatchEvent(new Event('online'))
         await (await production.holdServerSync())()
         production.resumeServerSyncAfterBackup()
+        await production.createServerSyncExitDrainAdapter().resumeAfterExitCancel!()
         f.revision!(40, 'edit')
         await vi.advanceTimersByTimeAsync(120_000); await settle()
     }
@@ -1613,6 +1615,12 @@ describe('server sync pause', () => {
         await expect(production.retryServerSync()).rejects.toMatchObject({ code: 'sync-paused' })
         await expect(f.transport!.receiveAvailableChanges!(pausedContext())).rejects.toMatchObject({ code: 'sync-paused' })
         expect(syncCommands()).toEqual(before)
+        // Disconnecting can download every asset first, which offers no pause either.
+        let downloaded!: () => void
+        const downloading = production.getServerSyncController().track('assets', () => new Promise<void>(resolve => { downloaded = resolve }))
+        expect(production.getServerSyncController().snapshot().progress).toBeTruthy()
+        expect(serverSyncStatusView(production.getServerSyncController().snapshot())).toMatchObject({ tone: 'paused', control: 'resume' })
+        downloaded(); await downloading
     })
 
     it('asks native code to cancel a request still running after the soft wait', async () => {
