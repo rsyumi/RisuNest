@@ -46,7 +46,7 @@ async function runGuest(host: SandboxHost, code: string, prepare?: (child: Windo
             ports: transfer as MessagePort[],
         }))
     })
-    const source = frame.srcdoc.match(/<script nonce="[^"]+">([\s\S]*)<\/script>/)?.[1]
+    const source = frame.srcdoc.match(/[\s\S]*<script nonce="[^"]+">([\s\S]*)<\/script>/)?.[1]
     if (!source) throw new Error('Sandbox guest script was not found')
     prepare?.(child)
     await childRealm.eval(source)

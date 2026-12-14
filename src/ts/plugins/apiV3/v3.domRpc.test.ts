@@ -276,7 +276,7 @@ function __postToParent(message) {
             const sourceValue = value
                 .replace(/window\.parent\.postMessage/g, '__postToParent')
                 .replace(/parent\.postMessage/g, '__postToParent')
-                .replace(/(<script nonce="[^"]+">)/, `$1${transportShim}`)
+                .replace(/([\s\S]*<script nonce="[^"]+">)/, `$1${transportShim}`)
             const settings = happyDOMWindow.happyDOM.settings
             settings.enableJavaScriptEvaluation = false
             srcdocDescriptor?.set?.call(this, sourceValue)
@@ -292,7 +292,7 @@ function __postToParent(message) {
                     source: child.parent,
                 }))
             })
-            const source = sourceValue.match(/<script nonce="[^"]+">([\s\S]*)<\/script>/)?.[1]
+            const source = sourceValue.match(/[\s\S]*<script nonce="[^"]+">([\s\S]*)<\/script>/)?.[1]
             if (!source) throw new Error('Sandbox guest script was not found')
             guestEvaluation = childRealm.eval(source)
             guestEvaluations.push(guestEvaluation)
