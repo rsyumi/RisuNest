@@ -429,7 +429,7 @@ export async function refreshExternalLwwAdapters(state: ExternalStorageState): P
     if (generation !== refreshGeneration) return
     for (const [id, adapter] of adapters) if (binding.target.kind !== 'external' || binding.target.connectionId !== id) {
         adapter.generation++; adapter.scheduler.stop(); void adapter.stopHydration(); adapter.state = undefined
-    } else if (adapter.state?.targetAuthority === binding.targetAuthority && recovered.has(adapter)) {
+    } else if (adapter.state?.targetAuthority === binding.targetAuthority && recovered.has(adapter) && !binding.paused) {
         adapter.resumeHydration(true)
     }
     // A paused target stays stopped until the pause is cleared.

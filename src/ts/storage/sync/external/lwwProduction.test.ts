@@ -1042,8 +1042,8 @@ describe('external sync pause', () => {
     const syncCommands = () => fixture.invoke.mock.calls.map(call => call[0] as string)
         .filter(command => ['external_lww_receive', 'external_lww_publish', 'external_lww_resume', 'pds_lww_finish_initial_publication'].includes(command))
     const cancels = () => fixture.invoke.mock.calls.filter(([command]) => command === 'external_lww_cancel')
-    // Everything that starts sync on its own: returns to the app, coming online, opening a conversation, edits and timers.
-    // The binding flow refuses to resume a paused target.
+    // Everything that starts sync on its own: returns to the app, coming online, opening a conversation, edits, file work
+    // and backups, a cancelled exit and timers. The binding flow refuses to resume a paused target.
     beforeEach(() => {
         const resume = fixture.resumeCurrent.getMockImplementation()!
         fixture.resumeCurrent.mockImplementation(async target => { if ((await fixture.state()).paused) throw new SyncPausedError(); await resume(target) })
@@ -1053,11 +1053,15 @@ describe('external sync pause', () => {
         Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' }); document.dispatchEvent(new Event('visibilitychange'))
         window.dispatchEvent(new Event('online'))
         fixture.viewport!({}); fixture.revision!(20, 'generation-complete')
+        ;(await import('../../libraryFileOperation')).reserveLibraryFileOperation()(); await settle()
+        await externalLwwExitDrain('sync', 'selection')!.resumeAfterExitCancel!()
         await refreshExternalLwwAdapters(state())
         await vi.advanceTimersByTimeAsync(120_000); await settle()
     }
 
     it('lets the page being applied finish, asks for no other page and starts nothing more', async () => {
+        // The asset download stopped on the sign-in, which is renewed while the pause waits.
+        fixture.download.mockRejectedValueOnce({ code: 'unauthorized', status: 401, retryable: false })
         dispose = await installExternalLwwAdapters(state()); await settle()
         let complete!: () => void
         fixture.apply.mockImplementationOnce(() => new Promise<void>(resolve => { complete = resolve }))
@@ -1070,6 +1074,7 @@ describe('external sync pause', () => {
         fixture.state.mockResolvedValue(paused)
         const pausing = fixture.registrations.get('sync')!.pauseBinding!(pausedContext()); await settle()
         expect(isExternalLwwRunning('sync')).toBe(true)
+        await refreshExternalLwwAdapters({ connections: [{ id: 'sync', providerId: 'webdav', purpose: 'sync', lastVerifiedAtMs: '2' }] } as unknown as ExternalStorageState)
         complete(); await pausing; await syncing
         expect(isExternalLwwRunning('sync')).toBe(false)
         await tryEveryRestart()
