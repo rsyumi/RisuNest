@@ -14,6 +14,7 @@ import {
     fencePluginExecutionForAuthorityReplacement,
     restartPluginsAfterAuthorityReplacement,
     canInterruptV3Plugins,
+    waitForV3PluginStartup,
 } from './v3.svelte'
 import { registerOwnedPluginMCP } from '../hostToolHost'
 import { requestChatDataMain } from '../../process/request/request'
@@ -526,13 +527,18 @@ function __postToParent(message) {
             await new Promise(() => {});
         `)
         expect(areV3PluginsIdle()).toBe(false)
+        let started = false
+        void waitForV3PluginStartup().then(() => { started = true })
         expect(prepareV3PluginsForReload()).toBe(false)
         doingChat.set(true)
         expect(prepareV3PluginsForReload(true)).toBe(false)
         doingChat.set(false)
+        await new Promise(resolve => setTimeout(resolve, 0))
+        expect(started).toBe(false)
         expect(prepareV3PluginsForReload(true)).toBe(true)
         await loadV3Plugins([])
         expect(document.querySelectorAll('iframe[data-risu-plugin-frame]')).toHaveLength(0)
+        await vi.waitFor(() => expect(started).toBe(true))
     })
 
     it('aborts a running model request when its sandbox unloads', async () => {
