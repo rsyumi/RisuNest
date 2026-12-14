@@ -32,7 +32,7 @@ const server = (view: Partial<ServerSyncView>): SyncStatusSource => ({
     target: 'server',
     view: { status: { configured: true, bound: true }, running: false, paused: false, error: '', ...view } as ServerSyncView,
     pendingChanges: async () => 0,
-    syncNow: async () => {},
+    syncNow: async () => {}, pauseSync: async () => {}, resumeSync: async () => {},
 })
 const stopped = (error: string, lastSuccessAt?: number) => server({ paused: true, error, lastSuccessAt })
 async function show(source: SyncStatusSource | null) {
@@ -46,7 +46,7 @@ const en = externalStorageStrings('en')
 const drive = { id: 'drive-2', providerId: 'google_drive', endpoint: { accountHint: 'synthetic@example.invalid' } } as Partial<ExternalConnectionSummary> as ExternalConnectionSummary
 const external = (failure: unknown, remedyConnection?: ExternalConnectionSummary, state: Partial<ExternalConnectionSummary> = { status: 'ready' }): Extract<SyncStatusSource, { target: 'external' }> => ({
     target: 'external', connection: { id: 'webdav-1', purpose: 'sync', ...state } as Partial<ExternalConnectionSummary> as ExternalConnectionSummary,
-    failure, remedyConnection, syncStopped: false, refresh: () => {}, syncNow: async () => {},
+    failure, remedyConnection, syncStopped: false, refresh: () => {}, syncNow: async () => {}, pauseSync: async () => {}, resumeSync: async () => {},
 })
 
 it('shows a stop once until its cause changes or a sync succeeds', async () => {

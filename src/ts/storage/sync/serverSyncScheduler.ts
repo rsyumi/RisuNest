@@ -29,7 +29,8 @@ export function serverSyncErrorCode(error: unknown): string {
     if ('message' in error && typeof error.message === 'string' && integrityCodes.includes(error.message)) return error.message
     return 'code' in error ? String(error.code) : ''
 }
-const isCancellation = (error: unknown) => serverSyncErrorCode(error) === 'cancelled' || (typeof error === 'object' && !!error && 'name' in error && error.name === 'AbortError')
+// A pause stops work without failing it.
+const isCancellation = (error: unknown) => ['cancelled', 'sync-paused'].includes(serverSyncErrorCode(error)) || (typeof error === 'object' && !!error && 'name' in error && error.name === 'AbortError')
 export function isServerSyncUnavailable(error: unknown): boolean {
     if (typeof error === 'object' && error && 'retryable' in error && error.retryable === false) return false
     const code = serverSyncErrorCode(error)
@@ -287,6 +288,11 @@ export function createServerSyncScheduler(dependencies: ServerSyncSchedulerDepen
         blockedCode: () => blocked ? blockedCode : '',
         isRunning: () => !!sending || !!receiving || !!completingReceive || !!rechecking,
         async fence() { foreground = false; pushAgain = false; pullAgain = false; clear(); await disconnect(); await Promise.allSettled([sending, receiving, completingReceive, rechecking]) },
+        /** Starts nothing more and stops only the notification channel, so sends and receives already running finish. */
+        async pause() {
+            foreground = false; pushAgain = false; pullAgain = false; connected = false; notificationOperationId = undefined; clear()
+            await disconnect(dependencies.stopNotifications ?? dependencies.disconnect)
+        },
         dispose() { foreground = false; clear(); void disconnect().catch(fail) },
     }
 }

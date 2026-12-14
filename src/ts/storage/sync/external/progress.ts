@@ -146,7 +146,7 @@ export function beginExternalProgress(connectionId: string, kind: ExternalOperat
 export type ExternalProgressRun = ReturnType<typeof beginExternalProgress>
 export const externalProgressFailure = (error: unknown) => {
     const e = error as { name?: string; code?: string; kind?: string } | null
-    return e?.name === 'AbortError' || e?.code === 'cancelled' || e?.kind === 'cancelled' ? 'cancelled' : 'failed'
+    return e?.name === 'AbortError' || e?.code === 'cancelled' || e?.code === 'sync-paused' || e?.kind === 'cancelled' ? 'cancelled' : 'failed'
 }
 export const externalJobTotalGrows = (job: ExternalJobSummary) => job.kind === 'backup' && job.counters === 'transferred' && externalJobIsActive(job)
 export function externalJobFraction(job: ExternalJobSummary): number | null {

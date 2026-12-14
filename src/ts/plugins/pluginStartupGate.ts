@@ -17,6 +17,8 @@ export interface PluginStartupContext {
     target?: 'server' | 'external'
     bound: boolean
     heldByRestore?: boolean
+    /** The user paused sync, so plugins load from local data. */
+    paused?: boolean
     replacementPending?: boolean
     receive(signal: AbortSignal): Promise<void>
     assertCurrent(): Promise<void>
@@ -84,7 +86,7 @@ export function createPluginStartupGate(dependencies: {
                 state.set({ phase: 'waiting', since: Date.now(), target: context.target })
                 return false
             }
-            if (!context.bound || context.heldByRestore || ready === context.identity) { release(); return true }
+            if (!context.bound || context.heldByRestore || context.paused || ready === context.identity) { release(); return true }
             if (controller && !controller.signal.aborted) return false
             const active = controller = new AbortController()
             state.set({ phase: 'waiting', since: Date.now(), target: context.target })
@@ -161,6 +163,7 @@ export const pluginStartupGate = createPluginStartupGate({
             target: state.target.kind === 'none' ? undefined : state.target.kind,
             bound: state.target.kind !== 'none',
             heldByRestore: transport?.heldForCommittedRestore?.() ?? false,
+            paused: state.paused === true,
             replacementPending: isSyncBindingReplacementPending(state),
             async receive(signal) {
                 const prepare = transport?.preparePluginStartup ?? transport?.receiveAvailableChanges
@@ -200,11 +203,12 @@ export async function retryPluginStartup(): Promise<void> {
     }
     try {
         const { createNativeSyncBindingBridge } = await import('../storage/sync/bindingNative')
-        const { target } = await createNativeSyncBindingBridge().state()
-        if (target.kind === 'server') {
+        const { target, paused } = await createNativeSyncBindingBridge().state()
+        // A paused target stays stopped, and plugins load from local data.
+        if (!paused && target.kind === 'server') {
             const { retryServerSync } = await import('../storage/sync/serverSyncProduction')
             await retryServerSync()
-        } else if (target.kind === 'external') {
+        } else if (!paused && target.kind === 'external') {
             const { requestExternalLwwNow } = await import('../storage/sync/external/lwwProduction')
             await requestExternalLwwNow(target.connectionId)
         }

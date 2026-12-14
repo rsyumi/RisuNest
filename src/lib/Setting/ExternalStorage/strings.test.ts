@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import { externalConnectionFolder, externalConnectionPlace, externalConnectionTitle, externalErrorMessage, externalFolderErrorKind, externalStorageStrings } from './strings'
+import { languageEnglish } from 'src/lang/en'
+import { languageKorean } from 'src/lang/ko'
+import { SyncPausedError } from 'src/ts/storage/sync/bindingFlow'
 
 const strings = externalStorageStrings('en')
 
@@ -65,6 +68,12 @@ describe('externalErrorMessage', () => {
                 .toBe([copy.endpointRejected, 'HTTP 502', detail].join('\n'))
         }
     })
+
+    it('explains a refusal while sync is paused with the backup copy in both languages', () => {
+        expect(externalErrorMessage(externalStorageStrings('en'), new SyncPausedError())).toBe(languageEnglish.risuNest.backup.syncPaused)
+        expect(externalErrorMessage(externalStorageStrings('ko'), new SyncPausedError())).toBe(languageKorean.risuNest.backup.syncPaused)
+    })
+
     it('reads the kind of a rejected command and the code of a job error', () => {
         expect(externalErrorMessage(strings, { kind: 'storageFull', httpStatus: null, retryAtMs: null }))
             .toBe(strings.freeSpace)

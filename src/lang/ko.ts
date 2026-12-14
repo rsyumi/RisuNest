@@ -2120,6 +2120,9 @@ export const languageKorean = {
             saving: '저장 중',
             saved: '저장 완료',
             saveFailed: '저장 실패',
+            pause: '일시 중지',
+            resume: '재개',
+            pausing: '일시 중지 중',
         },
 
         backgroundDataFailed: '일부 데이터 변경을 완료하지 못했습니다.',
@@ -2966,6 +2969,7 @@ export const languageKorean = {
                 '동기화 결과를 확정하지 못했습니다. 미확정 작업을 해결한 뒤 복원해주세요.',
             syncUnavailable:
                 '동기화가 연결되지 않아 백업을 복원할 수 없습니다. 동기화를 연결한 후 다시 시도해주세요.',
+            syncPaused: '동기화를 일시 중지한 동안에는 복원할 수 없습니다. 동기화를 재개한 후 다시 시도해주세요.',
             title: '백업·복원',
             groupFiles: '백업 파일',
             filesHelp:

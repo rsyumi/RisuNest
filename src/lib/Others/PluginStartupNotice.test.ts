@@ -57,7 +57,7 @@ it('waits one second, closes until the next wait, stop or failure, and hides aft
     expect(document.querySelector('aside')).toBeNull()
 
     // A stop while plugins still wait shows again; closing it holds even after it clears.
-    syncStatus.set({ target: 'server', syncNow: async () => {}, pendingChanges: async () => 0,
+    syncStatus.set({ target: 'server', syncNow: async () => {}, pauseSync: async () => {}, resumeSync: async () => {}, pendingChanges: async () => 0,
         view: { status: { configured: true, bound: true }, running: false, paused: true, error: 'clock-skew' } as ServerSyncView }); await domSettled()
     expect(document.querySelector('[role="alert"]')).not.toBeNull()
     close(); await domSettled()
@@ -85,7 +85,7 @@ it.each(['unauthorized', 'invalid-device-token', 'rate-limited'])('reports the s
     await vi.advanceTimersByTimeAsync(1000); await domSettled()
     expect(document.querySelector('aside')).toBeNull()
     const source: SyncStatusSource = {
-        target: 'server', syncNow: async () => {}, pendingChanges: async () => 0,
+        target: 'server', syncNow: async () => {}, pauseSync: async () => {}, resumeSync: async () => {}, pendingChanges: async () => 0,
         view: { status: { configured: true, bound: true }, running: false, paused: true, error: code } as ServerSyncView,
     }
     syncStatus.set(source); await domSettled()
@@ -181,7 +181,7 @@ it('leaves the plugin settings page to its inline notice', async () => {
 
 it.each(['waiting', 'failed'] as const)('carries the stopped sync label and shared error while %s', async phase => {
     const source: SyncStatusSource = {
-        target: 'server', syncNow: async () => {}, pendingChanges: async () => 0,
+        target: 'server', syncNow: async () => {}, pauseSync: async () => {}, resumeSync: async () => {}, pendingChanges: async () => 0,
         view: { status: { configured: true, bound: true }, running: false, paused: true, error: 'clock-skew' } as ServerSyncView,
     }
     syncStatus.set(source)
@@ -203,7 +203,7 @@ it('uses shared external unavailable text without printing the internal error', 
 
 it('carries the external stop label and action text while its own notice is hidden', async () => {
     const source: SyncStatusSource = {
-        target: 'external', syncNow: async () => {}, refresh: () => {}, syncStopped: false,
+        target: 'external', syncNow: async () => {}, pauseSync: async () => {}, resumeSync: async () => {}, refresh: () => {}, syncStopped: false,
         connection: {id:'synthetic',status:'reauth-required',lastError:{code:'unauthorized',message:'',retryable:false,action:'reauthenticate'}} as ExternalConnectionSummary,
     }
     syncStatus.set(source)
@@ -218,7 +218,7 @@ it('carries the external stop label and action text while its own notice is hidd
 
 it('signs in again instead of retrying an external startup that failed on its sign-in, and steps aside while the form is open', async () => {
     // Only the gate's error names the sign-in failure here.
-    syncStatus.set({ target: 'external', syncNow: async () => {}, refresh: () => {}, syncStopped: false,
+    syncStatus.set({ target: 'external', syncNow: async () => {}, pauseSync: async () => {}, resumeSync: async () => {}, refresh: () => {}, syncStopped: false,
         connection: { id: 'synthetic', status: 'ready' } as ExternalConnectionSummary })
     pluginStartupState.set({ phase: 'failed', since: Date.now(), target: 'external', error: { kind: 'reauthRequired' } })
     await render()

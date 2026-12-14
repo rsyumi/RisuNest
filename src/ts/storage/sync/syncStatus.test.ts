@@ -40,3 +40,29 @@ it('follows the bound target, ignores a stale read, and draws nothing without a 
     await vi.waitFor(() => expect(get(syncStatus)).toBeNull())
     expect(stopped).toEqual(['server', 'webdav-1'])
 })
+
+it('keeps the state of a target bound again until its new source reports, and clears it for another target', async () => {
+    const reads: { resolve(target: BindingTarget): void }[] = []
+    const emits: ((value: SyncStatusSource | null) => void)[] = []
+    const first = { target: 'external' } as SyncStatusSource
+    uninstall = installSyncStatus({
+        target: () => new Promise(resolve => reads.push({ resolve })),
+        server() { return () => {} },
+        external(_connectionId, emit) { emits.push(emit); return () => {} },
+    })
+    reads[0].resolve({ kind: 'external', connectionId: 'webdav-1' })
+    await vi.waitFor(() => expect(emits).toHaveLength(1))
+    emits[0](first)
+    expect(get(syncStatus)).toBe(first)
+
+    // A pause reports a binding change for the same target.
+    notifySyncBindingChanged()
+    reads[1].resolve({ kind: 'external', connectionId: 'webdav-1' })
+    await vi.waitFor(() => expect(emits).toHaveLength(2))
+    expect(get(syncStatus)).toBe(first)
+
+    notifySyncBindingChanged()
+    reads[2].resolve({ kind: 'external', connectionId: 'webdav-2' })
+    await vi.waitFor(() => expect(emits).toHaveLength(3))
+    expect(get(syncStatus)).toBeNull()
+})

@@ -4,27 +4,38 @@ import type { ExternalConnectionSummary } from './external/types'
 import { syncStatus, type SyncStatusSource } from './syncStatus'
 import { installProductionSyncStatus } from './syncStatusProduction'
 
-const state = vi.hoisted(() => ({ failure: undefined as unknown }))
+const state = vi.hoisted(() => ({ failure: undefined as unknown, paused: false, running: true }))
 vi.mock('./bindingNative', () => ({ createNativeSyncBindingBridge: () => ({ state: async () => ({ target: { kind: 'external', connectionId: 'webdav-1' } }) }) }))
 vi.mock('./serverSyncProduction', () => ({ getServerSyncController: vi.fn(), retryServerSync: vi.fn() }))
 vi.mock('./external/bridge', () => ({
     getExternalStorageBridge: () => ({
         getState: async () => ({
-            selection: { kind: 'external', connectionId: 'webdav-1', selectionEpoch: '0', paused: false },
+            selection: { kind: 'external', connectionId: 'webdav-1', selectionEpoch: '0', paused: state.paused },
             connections: ['webdav-1', 'drive-2'].map(id => ({ id, purpose: id === 'webdav-1' ? 'sync' : 'backup', status: 'ready' }) as Partial<ExternalConnectionSummary>),
             jobs: [],
         }),
     }),
 }))
 vi.mock('./external/lwwProduction', () => ({
-    isExternalLwwRunning: () => true,
+    isExternalLwwRunning: () => state.running,
     requestExternalLwwNow: vi.fn(),
     subscribeExternalLwwCatchUp(listener) { listener(new Set()); return () => {} },
     subscribeExternalLwwFailures(listener) { listener(new Map([['webdav-1', state.failure]])); return () => {} },
 } satisfies Partial<typeof import('./external/lwwProduction')>))
 
 let uninstall = () => {}
-afterEach(() => uninstall())
+afterEach(() => { uninstall(); state.failure = undefined; state.paused = false; state.running = true })
+
+it.each([
+    ['pausing while its sync still runs', true, true, 'pausing'],
+    ['paused once it stopped', true, false, 'paused'],
+    ['not paused when only the start left it off', false, false, undefined],
+] as const)('reports a stored pause of the sync target as %s', async (_, paused, running, pause) => {
+    state.paused = paused; state.running = running
+    uninstall = installProductionSyncStatus()
+    await vi.waitFor(() => expect(get(syncStatus)).toMatchObject({ target: 'external', syncStopped: !running }))
+    expect((get(syncStatus) as Extract<SyncStatusSource, { target: 'external' }>).pause).toBe(pause)
+})
 
 it.each([
     // An asset download reads every storage connection that holds a body and names the one that stopped it.

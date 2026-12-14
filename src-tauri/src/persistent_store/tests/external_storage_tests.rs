@@ -183,10 +183,11 @@ fn capture(store: &mut PersistentStore, job: &str) -> selection::CaptureIdentity
 
 
 #[test]
-fn set_paused_preserves_selection_epoch_and_rejects_stale_selection() {
+fn set_paused_holds_either_target_until_the_selection_changes_and_rejects_stale_or_no_selection() {
     let (_dir, mut store, _) = open_fixture();
-    let selected = store.external_selection().unwrap();
-    let selected = store.external_select(&selected.epoch, &selection::SyncTarget::External("repository".into())).unwrap();
+    let unselected = store.external_selection().unwrap();
+    assert!(store.external_set_paused(&unselected.epoch, true).is_err());
+    let selected = store.external_select(&unselected.epoch, &selection::SyncTarget::External("repository".into())).unwrap();
     let paused = store.external_set_paused(&selected.epoch, true).unwrap();
     assert_eq!(paused.epoch, selected.epoch);
     assert!(paused.paused);
@@ -195,6 +196,12 @@ fn set_paused_preserves_selection_epoch_and_rejects_stale_selection() {
     assert!(!resumed.paused);
     assert!(store.external_set_paused("stale-selection", true).is_err());
     assert!(!store.external_selection().unwrap().paused);
+    let server = store.external_select(&resumed.epoch, &selection::SyncTarget::Server("server".into())).unwrap();
+    let paused = store.external_set_paused(&server.epoch, true).unwrap();
+    assert_eq!(paused.epoch, server.epoch);
+    assert!(store.external_selection().unwrap().paused);
+    let switched = store.external_select(&paused.epoch, &selection::SyncTarget::External("repository".into())).unwrap();
+    assert!(!switched.paused);
 }
 
 

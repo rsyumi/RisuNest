@@ -816,6 +816,15 @@ async fn fence(app: &AppHandle, id: &str, session: &mut Session, new_device: boo
         .fence_binding_change(&mut store, new_device, &session.cancel)
         .await
 }
+/// Stops the connection's running sync requests without fencing its binding. The pages the last listing stored
+/// stay queued, and new work waits for `external_lww_resume`.
+#[tauri::command]
+pub(crate) async fn external_lww_cancel(connection_id: String) -> Result<()> {
+    logged("external_lww_cancel", async move {
+        context(&connection_id)?.cancel.lock().map_err(runtime::local_error)?.cancel();
+        Ok(())
+    }.await)
+}
 #[tauri::command]
 pub(crate) async fn external_lww_resume(connection_id: String) -> Result<()> {
     logged("external_lww_resume", async move {

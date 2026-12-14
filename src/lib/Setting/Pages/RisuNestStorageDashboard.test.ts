@@ -544,17 +544,20 @@ describe('RisuNestStorageDashboard', () => {
         expect(alerts.alertError).not.toHaveBeenCalled()
     })
 
-    it('asks to connect sync when a snapshot restore cannot reach the bound sync target', async () => {
+    it.each([
+        ['cannot reach the bound sync target', 'sync-unavailable', 'syncUnavailable'],
+        ['is refused while sync is paused', 'sync-paused', 'syncPaused'],
+    ] as const)('explains why a snapshot restore %s', async (_case, code, key) => {
         const target = setup()
         maintenance.restoreNativePersistentSnapshot.mockRejectedValue(
-            Object.assign(new Error('Sync is unavailable for library replacement'), { code: 'sync-unavailable' }),
+            Object.assign(new Error('Library replacement refused'), { code }),
         )
         await vi.waitFor(() => expect(exact(target, 'Restore')).toBeDefined())
 
         exact(target, 'Restore')!.click()
 
         await vi.waitFor(() => expect(alerts.alertError).toHaveBeenCalledOnce())
-        expect(alerts.alertError).toHaveBeenCalledWith(languageEnglish.risuNest.backup.syncUnavailable)
+        expect(alerts.alertError).toHaveBeenCalledWith(languageEnglish.risuNest.backup[key])
         expect(alerts.alertError).not.toHaveBeenCalledWith(languageEnglish.risuNest.storage.actionFailed)
     })
 

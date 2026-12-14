@@ -9,18 +9,34 @@ import type { getServerSyncController } from './serverSyncProduction'
 import type { SyncStatusSource } from './syncStatus'
 
 export type SyncStatusTone = 'idle' | 'connected' | 'working' | 'paused' | 'failed' | 'attention'
+/** `pause` and `resume` are the actions offered; `pausing` offers none until running work has stopped. */
+export type SyncStatusControl = 'pause' | 'resume' | 'pausing'
 export type ServerSyncView = ReturnType<ReturnType<typeof getServerSyncController>['snapshot']>
 export interface SyncStatusView {
     label: string
     tone: SyncStatusTone
     /** At least one automatic sync operation needs user action. */
     stopped: boolean
+    /** The bound target's pause action. */
+    control?: SyncStatusControl
 }
+
+/** Whatever shows as paused, the user's pause or another stop, offers `resume`. */
+const withControl = (status: SyncStatusView): SyncStatusView => ({ ...status, control: status.tone === 'paused' ? 'resume' : 'pause' })
 
 /** The server settings card's badge, shared with the status button so the two never disagree. */
 export function serverSyncStatusView(view: ServerSyncView): SyncStatusView {
-    const copy = language.risuNest.serverSync
     const connected = !!view.status.configured && !!view.status.bound
+    // A pause comes before the work it waits for; the snapshot hides the error it stopped on.
+    if (connected && view.pausing) return { label: language.risuNest.syncStatus.pausing, tone: 'working', stopped: false, control: 'pausing' }
+    // The download a disconnect asks for can run while paused.
+    if (connected && view.userPaused) return { label: language.risuNest.serverSync.paused, tone: 'paused', stopped: false, control: 'resume' }
+    const status = serverStatus(view, connected)
+    return connected ? withControl(status) : status
+}
+
+function serverStatus(view: ServerSyncView, connected: boolean): SyncStatusView {
+    const copy = language.risuNest.serverSync
     if (view.progress || (connected && view.running)) return { label: copy.running, tone: 'working', stopped: false }
     if (!connected) return { label: copy.disconnected, tone: view.bindingIncomplete ? 'attention' : 'idle', stopped: false }
     if (registrationCodes.includes(view.error)) return { label: copy.registrationRequired, tone: 'attention', stopped: true }
@@ -46,6 +62,22 @@ export function externalSyncStatusView(
     syncStopped: boolean,
     catchingUp = false,
     failure?: unknown,
+    pause?: 'pausing' | 'paused',
+): SyncStatusView {
+    // A pause comes before the work it waits for and the error it hides.
+    if (pause === 'pausing') return { label: strings.statusPausing, tone: 'working', stopped: false, control: 'pausing' }
+    if (pause === 'paused') return { label: strings.statusPaused, tone: 'paused', stopped: false, control: 'resume' }
+    return withControl(externalStatus(strings, connection, job, operation, syncStopped, catchingUp, failure))
+}
+
+function externalStatus(
+    strings: ExternalStorageStrings,
+    connection: ExternalConnectionSummary,
+    job: ExternalJobSummary | undefined,
+    operation: ExternalOperationProgress | undefined,
+    syncStopped: boolean,
+    catchingUp: boolean,
+    failure: unknown,
 ): SyncStatusView {
     const usable = connection.status === 'ready' || connection.status === 'paused'
     if (!usable) {
@@ -132,11 +164,12 @@ export function syncStatusDisplay(source: SyncStatusSource, strings: ExternalSto
         }
     } else {
         const { connection, remedyConnection } = source
-        const status = externalSyncStatusView(strings, connection, source.job, source.operation, source.syncStopped, source.catchingUp, source.failure)
+        const status = externalSyncStatusView(strings, connection, source.job, source.operation, source.syncStopped, source.catchingUp, source.failure, source.pause)
         display = {
             ...status,
             title: strings.title,
-            error: connection.lastError ? externalErrorLabel(strings, connection.lastError)
+            // A pause hides the error that stopped sync; resuming checks it again.
+            error: source.pause ? '' : connection.lastError ? externalErrorLabel(strings, connection.lastError)
                 : remedyConnection ? (externalNeedsUnlock(source.failure) ? strings.unlockKeyOtherAssets : strings.reauthenticateOtherAssets)
                     .replace('{0}', externalConnectionTitle(strings, remedyConnection))
                 : source.failure !== undefined ? externalSyncFailureText(strings, source.failure) : '',
