@@ -10,6 +10,15 @@ make_manager() {
   cat > "$path" <<EOF
 #!/bin/sh
 role=$role
+if test "\${1:-}:\${3:-}:\${4:-}" = '--data-dir:installer:data-storage'; then
+  printf '%s\n' "\$2" >> "\$RISUNEST_TEST_LOG.storage"
+  if test -n "\${RISUNEST_TEST_STORAGE_ERROR:-}"; then
+    printf '%s\n' "\$RISUNEST_TEST_STORAGE_ERROR" >&2
+    exit 1
+  fi
+  printf '%s\n' "\${RISUNEST_TEST_STORAGE:-\$2}"
+  exit 0
+fi
 printf '%s:%s\n' "\$role" "\$*" >> "\$RISUNEST_TEST_LOG"
 if flock -n "\$RISUNEST_TEST_LOCK" -c true; then
   printf '%s\n' 'manager command ran without the installer lock' >&2
@@ -132,6 +141,7 @@ run_installer() {
 make_fixture success
 run_installer >/dev/null
 test "$(cat "$test_home/.local/lib/risunest-sync/risunest-sync-server")" = new-risunest-sync-server
+test "$(cat "$log.storage")" = "$test_home/.local/share/risunest-sync"
 grep -q '^new:--data-dir .* installer sync-stage lock-held ' "$log"
 grep -qx 'new:update policy notify lock-held' "$log"
 grep -qx 'new:autostart install lock-held' "$log"
@@ -277,5 +287,32 @@ grep -qx 'new:update schedule remove lock-held' "$log"
 grep -qx 'new:autostart remove lock-held' "$log"
 test -x "$test_home/.local/lib/risunest-sync/risunest-sync-manager"
 test -x "$test_home/.local/bin/risunest-sync-manager"
+
+make_fixture linked-data
+mkdir -p "$test_home/.local/share" "$case_root/target" "$case_root/storage"
+ln -s "$case_root/target" "$test_home/.local/share/risunest-sync"
+export RISUNEST_TEST_STORAGE="$case_root/storage"
+lock="$case_root/storage/manager-update/instance.lock"
+run_installer >/dev/null
+unset RISUNEST_TEST_STORAGE
+test -f "$case_root/storage/manager-update/instance.lock"
+test ! -e "$case_root/target/manager-update"
+test -L "$test_home/.local/share/risunest-sync"
+grep -qx 'new:installer start-and-verify lock-held' "$log"
+
+make_fixture refused-data
+mkdir -p "$test_home/.local/share"
+ln -s "$case_root/missing" "$test_home/.local/share/risunest-sync"
+export RISUNEST_TEST_STORAGE_ERROR=data-dir-link-target-missing
+if run_installer >/dev/null 2>"$case_root/stderr"; then
+  printf '%s\n' 'a refused data directory link unexpectedly installed' >&2
+  exit 1
+fi
+unset RISUNEST_TEST_STORAGE_ERROR
+grep -q 'data-dir-link-target-missing' "$case_root/stderr"
+test ! -e "$case_root/missing"
+test ! -e "$test_home/.local/lib"
+test ! -e "$test_home/.local/bin"
+test ! -e "$log"
 
 printf '%s\n' 'Linux installer transaction tests passed.'

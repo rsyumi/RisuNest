@@ -1,5 +1,6 @@
 pub mod config;
 pub mod connection;
+pub mod data_root;
 pub mod http;
 pub mod identity;
 pub mod management;
@@ -22,25 +23,14 @@ pub const STORE_FORMAT_ID: &str = "risunest-sync-store/v1";
 /// The highest library format level this server accepts.
 pub const LIBRARY_FORMAT_MAX_LEVEL: u64 = 2;
 
+/// The storage directory of a data directory entry. A usable link at the
+/// entry leads to its canonical target; otherwise the entry's parent is
+/// canonicalized and the entry's own name kept.
 pub fn resolve_data_root(path: &std::path::Path) -> Result<std::path::PathBuf> {
-    if !path.is_absolute() {
-        return Err(Error::new("absolute-data-dir-required", 400));
-    }
-    match std::fs::symlink_metadata(path) {
-        Ok(meta) => {
-            #[cfg(windows)]
-            let linked = {
-                use std::os::windows::fs::MetadataExt;
-                meta.file_attributes() & 0x400 != 0
-            };
-            #[cfg(not(windows))]
-            let linked = meta.file_type().is_symlink();
-            if linked {
-                return Err(Error::new("unsafe-storage-path", 400));
-            }
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
-        Err(error) => return Err(error.into()),
+    match data_root::inspect(path)? {
+        data_root::DataRoot::Linked(target) => return Ok(target),
+        data_root::DataRoot::Refused(refusal) => return Err(refusal.into()),
+        data_root::DataRoot::Absent | data_root::DataRoot::Ordinary => (),
     }
     let parent = path.parent().ok_or(Error::new("invalid-data-dir", 400))?;
     let name = path

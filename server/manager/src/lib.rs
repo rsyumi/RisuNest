@@ -1,5 +1,6 @@
 pub mod cli;
 pub mod client;
+pub mod data_dir;
 pub mod lifecycle;
 pub mod platform;
 pub mod terminal;

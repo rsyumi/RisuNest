@@ -1,5 +1,9 @@
 use risunest_sync_manager::platform::gui as gui_startup;
-use risunest_sync_manager::{client::Client, platform, update, Result};
+use risunest_sync_manager::{
+    client::Client,
+    data_dir::{self, DataDir, DataLocation},
+    platform, update, Result,
+};
 use serde_json::{json, Value};
 use std::{
     path::{Path, PathBuf},
@@ -28,7 +32,9 @@ fn window_system_menu(window: tauri::WebviewWindow, x: f64, y: f64) {
 }
 
 struct Context {
-    root: PathBuf,
+    /// For a data directory that cannot be used, only its entry, which is never read.
+    data: DataDir,
+    readable: bool,
     executable: PathBuf,
     client: Client,
     updates: UpdateCoordination,
@@ -92,6 +98,44 @@ impl UpdateCoordination {
         Ok(())
     }
 }
+/// Locates the configured data directory. The configured path stays the
+/// instance identity, and only a usable data directory is registered or read.
+fn open_data(
+    root: &Path,
+    register: impl FnOnce(&DataDir) -> Result<()>,
+) -> (DataDir, bool, Option<String>) {
+    match data_dir::locate(root) {
+        Ok(DataLocation::Usable(data)) => {
+            let error = register(&data).err();
+            (data, true, error)
+        }
+        Ok(DataLocation::Refused { entry, refusal }) => {
+            (DataDir::plain(entry), false, Some(refusal.code().to_owned()))
+        }
+        Err(error) => (DataDir::plain(root), false, Some(error)),
+    }
+}
+
+/// The settings shown for a data directory. One that cannot be used is never
+/// read through, so it shows the defaults.
+fn stored_settings(
+    root: &Path,
+    readable: bool,
+) -> Result<(
+    risunest_sync_server::config::NetworkSettings,
+    update::UpdateSettings,
+    update::UpdateStatus,
+)> {
+    if !readable {
+        return Ok(Default::default());
+    }
+    Ok((
+        risunest_sync_server::config::NetworkSettings::load(root).map_err(|e| e.code.to_owned())?,
+        update::load_settings(root)?,
+        update::load_status(root)?,
+    ))
+}
+
 fn path_text(path: &Path) -> String {
     path.to_string_lossy().into_owned()
 }
@@ -170,47 +214,49 @@ async fn manager_start(ctx: State<'_, Context>) -> Result<()> {
     if ctx.client.status().await.is_ok() {
         return Ok(());
     }
-    let root = ctx.root.clone();
+    let data = ctx.data.clone();
     let executable = ctx.executable.clone();
-    tauri::async_runtime::spawn_blocking(move || platform::start(&root, &executable))
+    tauri::async_runtime::spawn_blocking(move || platform::start(&data, &executable))
         .await
         .map_err(|_| "server-start-failed")??;
     for _ in 0..50 {
         if ctx.client.status().await.is_ok() {
             return Ok(());
         }
-        if let Some(error) = platform::startup_error(&ctx.root) { return Err(error); }
+        if let Some(error) = platform::startup_error(ctx.data.storage()) { return Err(error); }
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
-    Err(platform::startup_error(&ctx.root).unwrap_or_else(|| "server-not-ready".into()))
+    Err(platform::startup_error(ctx.data.storage()).unwrap_or_else(|| "server-not-ready".into()))
 }
 #[tauri::command]
 async fn manager_environment(ctx: State<'_, Context>) -> Result<Value> {
-    let root = ctx.root.clone();
+    let data = ctx.data.clone();
+    let readable = ctx.readable;
     let executable = ctx.executable.clone();
     let registration_error = ctx.registration_error.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let cloudflared = executable.with_file_name(if cfg!(windows) { "cloudflared.exe" } else { "cloudflared" });
-        Ok(json!({"network":risunest_sync_server::config::NetworkSettings::load(&root).map_err(|e| e.code.to_owned())?,
-            "platform":std::env::consts::OS,"dataDir":path_text(&root),"cloudflared":path_text(&cloudflared),
-            "updateSettings":update::load_settings(&root)?,"updateStatus":update::load_status(&root)?,
+        let (network, settings, status) = stored_settings(data.storage(), readable)?;
+        Ok(json!({"network":network,
+            "platform":std::env::consts::OS,"dataDir":path_text(data.entry()),"cloudflared":path_text(&cloudflared),
+            "updateSettings":settings,"updateStatus":status,
             "registrationError":registration_error}))
     }).await.map_err(|_| "environment-unavailable")?
 }
 #[tauri::command]
 async fn manager_platform_status(ctx: State<'_, Context>) -> Result<Value> {
     if let Some(error) = &ctx.registration_error { return Err(error.clone()); }
-    let root = ctx.root.clone();
+    let data = ctx.data.clone();
     let executable = ctx.executable.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let (startup, error) = match platform::startup(&root, &executable, "status") {
+        let (startup, error) = match platform::startup(&data, &executable, "status") {
             Ok(value) => (Some(value), None), Err(error) => (None, Some(error)),
         };
-        let policy = update::load_settings(&root)?.policy;
-        let (schedule, schedule_error) = match platform::manager_executable().and_then(|manager| platform::update_schedule(&root, &manager, &executable, policy, "status")) {
+        let policy = update::load_settings(data.storage())?.policy;
+        let (schedule, schedule_error) = match platform::manager_executable().and_then(|manager| platform::update_schedule(&data, &manager, &executable, policy, "status")) {
             Ok(value) => (Some(value), None), Err(error) => (None, Some(error)),
         };
-        Ok(json!({"startup":startup,"startupError":error,"trayStartup":gui_startup::setting(&root,None)?,"updateSchedule":schedule,"updateScheduleError":schedule_error}))
+        Ok(json!({"startup":startup,"startupError":error,"trayStartup":gui_startup::setting(&data,None)?,"updateSchedule":schedule,"updateScheduleError":schedule_error}))
     }).await.map_err(|_| "environment-unavailable")?
 }
 
@@ -219,7 +265,7 @@ async fn manager_network(ctx: State<'_, Context>, settings: Value) -> Result<()>
     if let Some(error) = &ctx.registration_error { return Err(error.clone()); }
     let settings: risunest_sync_server::config::NetworkSettings =
         serde_json::from_value(settings).map_err(|_| "invalid-network-settings")?;
-    let root = ctx.root.clone();
+    let root = ctx.data.storage().to_owned();
     tauri::async_runtime::spawn_blocking(move || {
         let _lock = update::try_lock(&root)?;
         if root.join("manager-update/transaction.json").exists() {
@@ -240,12 +286,12 @@ async fn manager_startup(
     if !["install", "remove"].contains(&action.as_str()) {
         return Err("invalid-startup-action".into());
     }
-    let root = ctx.root.clone();
+    let data = ctx.data.clone();
     let executable = ctx.executable.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let manager = platform::manager_executable()?;
         risunest_sync_manager::update::set_autostart(
-            &root,
+            &data,
             &manager,
             &executable,
             action == "install",
@@ -257,12 +303,12 @@ async fn manager_startup(
 #[tauri::command]
 async fn manager_update_policy(ctx: State<'_, Context>, policy: String) -> Result<Value> {
     if let Some(error) = &ctx.registration_error { return Err(error.clone()); }
-    let root = ctx.root.clone();
+    let data = ctx.data.clone();
     let server = ctx.executable.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let policy = risunest_sync_manager::update::UpdatePolicy::parse(&policy)?;
         let manager = platform::manager_executable()?;
-        let value = risunest_sync_manager::update::set_policy(&root, &manager, &server, policy)?;
+        let value = risunest_sync_manager::update::set_policy(&data, &manager, &server, policy)?;
         serde_json::to_value(value).map_err(|_| "update-settings-unavailable".into())
     })
     .await
@@ -275,17 +321,17 @@ async fn manager_update_check(
     automatic: bool,
 ) -> Result<Value> {
     if let Some(error) = &ctx.registration_error { return Err(error.clone()); }
-    let lock = ctx.updates.begin(&ctx.root)?;
+    let lock = ctx.updates.begin(ctx.data.storage())?;
     let mode = if automatic {
-        let settings = match update::load_settings(&ctx.root) {
+        let settings = match update::load_settings(ctx.data.storage()) {
             Ok(settings) => settings,
             Err(error) => {
-                ctx.updates.restore(&ctx.root, lock)?;
+                ctx.updates.restore(ctx.data.storage(), lock)?;
                 return Err(error);
             }
         };
         let Some(mode) = update_mode_for_request(true, settings.policy) else {
-            ctx.updates.restore(&ctx.root, lock)?;
+            ctx.updates.restore(ctx.data.storage(), lock)?;
             return serde_json::to_value(update::RunOutcome::Skipped)
                 .map_err(|_| "update-status-unavailable".into());
         };
@@ -293,18 +339,18 @@ async fn manager_update_check(
     } else {
         update::RunMode::Manual
     };
-    if let Err(error) = update::prepare_gui_relaunch(&ctx.root, &ctx.executable, automatic) {
-        ctx.updates.restore(&ctx.root, lock)?;
+    if let Err(error) = update::prepare_gui_relaunch(ctx.data.storage(), &ctx.executable, automatic) {
+        ctx.updates.restore(ctx.data.storage(), lock)?;
         return Err(error);
     }
     let outcome =
-        risunest_sync_manager::update::run_while_locked(&ctx.root, &ctx.executable, mode, &lock)
+        risunest_sync_manager::update::run_while_locked(&ctx.data, &ctx.executable, mode, &lock)
             .await;
     let outcome = match outcome {
         Ok(outcome) => outcome,
         Err(error) => {
-            let _ = update::cancel_gui_relaunch(&ctx.root);
-            ctx.updates.restore(&ctx.root, lock)?;
+            let _ = update::cancel_gui_relaunch(ctx.data.storage());
+            ctx.updates.restore(ctx.data.storage(), lock)?;
             return Err(error);
         }
     };
@@ -312,7 +358,7 @@ async fn manager_update_check(
         outcome,
         risunest_sync_manager::update::RunOutcome::Started(_)
     ) {
-        if let Err(error) = ctx.updates.restore(&ctx.root, lock) {
+        if let Err(error) = ctx.updates.restore(ctx.data.storage(), lock) {
             if arm_exit_watchdog(Duration::from_secs(5), || std::process::exit(1)).is_err() {
                 std::process::exit(1);
             }
@@ -324,8 +370,8 @@ async fn manager_update_check(
             app.exit(0);
         });
     } else {
-        update::cancel_gui_relaunch(&ctx.root)?;
-        ctx.updates.restore(&ctx.root, lock)?;
+        update::cancel_gui_relaunch(ctx.data.storage())?;
+        ctx.updates.restore(ctx.data.storage(), lock)?;
     }
     let value = serde_json::to_value(&outcome).map_err(|_| "update-status-unavailable")?;
     Ok(value)
@@ -333,9 +379,9 @@ async fn manager_update_check(
 #[tauri::command]
 async fn manager_tray_startup(ctx: State<'_, Context>, enabled: bool) -> Result<()> {
     if let Some(error) = &ctx.registration_error { return Err(error.clone()); }
-    let root = ctx.root.clone();
+    let data = ctx.data.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        gui_startup::setting(&root, Some(enabled)).map(|_| ())
+        gui_startup::setting(&data, Some(enabled)).map(|_| ())
     })
     .await
     .map_err(|_| "startup-operation-failed")?
@@ -366,17 +412,18 @@ fn manager_qr(uri: String) -> Result<String> {
 #[tauri::command]
 async fn manager_uninstall(app: tauri::AppHandle, ctx: State<'_, Context>, delete_data: bool) -> Result<()> {
     if let Some(error) = &ctx.registration_error { return Err(error.clone()); }
-    let preview = risunest_sync_manager::removal::plan(&ctx.root, &ctx.executable, delete_data)?;
+    let location = DataLocation::Usable(ctx.data.clone());
+    let preview = risunest_sync_manager::removal::plan(&location, &ctx.executable, delete_data)?;
     if !preview.blockers.is_empty() { return Err(preview.blockers.join(", ")); }
-    let lock = ctx.updates.begin(&ctx.root)?;
+    let lock = ctx.updates.begin(ctx.data.storage())?;
     let result: Result<()> = async {
         #[cfg(windows)]
-        risunest_sync_manager::removal::execute(&ctx.root, &ctx.executable, delete_data).await?;
+        risunest_sync_manager::removal::execute(&location, &ctx.executable, delete_data).await?;
         #[cfg(not(windows))]
-        risunest_sync_manager::removal::spawn_after_exit(&ctx.root, &ctx.executable, delete_data)?;
+        risunest_sync_manager::removal::spawn_after_exit(&location, &ctx.executable, delete_data)?;
         Ok(())
     }.await;
-    if let Err(error) = result { ctx.updates.restore(&ctx.root, lock)?; return Err(error); }
+    if let Err(error) = result { ctx.updates.restore(ctx.data.storage(), lock)?; return Err(error); }
     ctx.updates.retain_until_exit(lock)?;
     app.exit(0);
     Ok(())
@@ -400,37 +447,34 @@ pub fn run() {
     }
     assert!(root.is_absolute(), "absolute data directory required");
     let executable = platform::server_executable().expect("server path unavailable");
-    let registration_error = match platform::resolve_manager_root(&root) {
-        Ok(resolved) => {
-            root = resolved;
-            risunest_sync_manager::removal::register(&root, &executable).err()
-        }
-        Err(error) => Some(error),
-    };
+    let (data, readable, registration_error) = open_data(&root, |data| {
+        risunest_sync_manager::removal::register(data, &executable)
+    });
     if registration_error.is_none() {
+        let root = data.storage();
         if let Ok(manager) = platform::manager_executable() {
-            if let Ok(_lock) = update::try_lock(&root) {
+            if let Ok(_lock) = update::try_lock(root) {
                 if !root.join("manager-update/transaction.json").exists() {
-                    if platform::startup(&root, &executable, "status").is_ok_and(|state| state.registered && !state.action_matches) {
-                        let _ = platform::startup(&root, &executable, "install");
+                    if platform::startup(&data, &executable, "status").is_ok_and(|state| state.registered && !state.action_matches) {
+                        let _ = platform::startup(&data, &executable, "install");
                     }
-                    if let Ok(settings) = update::load_settings(&root) {
+                    if let Ok(settings) = update::load_settings(root) {
                         let _ = reconcile_schedule_environment(settings.policy,
-                            || platform::update_schedule(&root, &manager, &executable, settings.policy, "status"),
-                            || update::reconcile_schedule_while_locked(&root, &manager, &executable));
+                            || platform::update_schedule(&data, &manager, &executable, settings.policy, "status"),
+                            || update::reconcile_schedule_while_locked(&data, &manager, &executable));
                     }
-                    if gui_startup::setting(&root, None).unwrap_or(false) {
-                        let _ = gui_startup::setting(&root, Some(true));
+                    if gui_startup::setting(&data, None).unwrap_or(false) {
+                        let _ = gui_startup::setting(&data, Some(true));
                     }
                 }
             }
         }
     }
-    let client = Client::new(root.clone()).expect("management client unavailable");
+    let client = Client::new(data.storage().to_owned()).expect("management client unavailable");
     let updates = if registration_error.is_some() {
         UpdateCoordination { activity: Mutex::new(None), handoff_lock: Mutex::new(None) }
     } else {
-        UpdateCoordination::new(&root).expect("update activity unavailable")
+        UpdateCoordination::new(data.storage()).expect("update activity unavailable")
     };
     let mut tauri_context = tauri::generate_context!();
     let main_window = if let Some(data_directory) =
@@ -458,7 +502,8 @@ pub fn run() {
             }
         }))
         .manage(Context {
-            root,
+            data,
+            readable,
             executable,
             client,
             updates,
@@ -544,6 +589,82 @@ pub fn run() {
 mod tests {
     use super::*;
     use std::{cell::Cell, ffi::OsString};
+
+    /// Creates a directory junction on Windows and a symlink elsewhere, inside
+    /// the calling test's temporary directory.
+    fn link(target: &Path, link: &Path) {
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(target, link).unwrap();
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            let result = std::process::Command::new("cmd.exe")
+                .creation_flags(0x08000000)
+                .args(["/c", "mklink", "/J"])
+                .arg(link)
+                .arg(target)
+                .output()
+                .unwrap();
+            assert!(result.status.success());
+        }
+    }
+
+    /// A temporary directory removed with the links inside it, never their targets.
+    struct Scratch(PathBuf);
+    impl Scratch {
+        fn new() -> Self {
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            let path = std::env::temp_dir()
+                .join(format!("risunest-sync-gui-test-{}-{nanos}", std::process::id()));
+            std::fs::create_dir(&path).unwrap();
+            Self(path)
+        }
+        fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn a_linked_data_directory_registers_its_entry_and_a_refused_one_is_never_opened() {
+        let temp = Scratch::new();
+        let target = temp.path().join("target");
+        let entry = temp.path().join("RisuNestSyncData");
+        std::fs::create_dir(&target).unwrap();
+        link(&target, &entry);
+        let canonical = temp.path().canonicalize().unwrap();
+        let registered = Cell::new(false);
+        let (data, readable, error) = open_data(&entry, |data| {
+            assert_eq!(data.entry(), canonical.join("RisuNestSyncData"));
+            assert_eq!(data.storage(), target.canonicalize().unwrap());
+            registered.set(true);
+            Ok(())
+        });
+        assert!(registered.get() && readable && error.is_none());
+        assert_eq!(data.entry(), canonical.join("RisuNestSyncData"));
+
+        std::fs::rename(&target, temp.path().join("moved")).unwrap();
+        std::fs::write(&target, b"file").unwrap();
+        let (data, readable, error) =
+            open_data(&entry, |_| panic!("a refused link is never registered"));
+        assert!(!readable);
+        assert_eq!(error.as_deref(), Some("data-dir-link-not-directory"));
+        assert_eq!(data.entry(), canonical.join("RisuNestSyncData"));
+
+        std::fs::remove_file(&target).unwrap();
+        let (_, readable, error) = open_data(&entry, |_| panic!("a refused link is never registered"));
+        assert!(!readable);
+        assert_eq!(error.as_deref(), Some("data-dir-link-target-missing"));
+        assert!(!target.exists());
+        assert!(!temp.path().join("moved/manager-update").exists());
+    }
 
     #[test]
     fn registration_qr_uses_integer_module_sizes_at_least_240_pixels_wide() {

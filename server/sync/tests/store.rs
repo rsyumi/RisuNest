@@ -150,38 +150,104 @@ fn objects_publish_before_metadata_and_raw_content_is_preserved() {
     }
     assert_eq!(store.head().unwrap(), head);
 }
-#[test]
-fn linked_data_directory_and_cas_shard_cannot_escape_private_storage() {
-    fn link_directory(link: &std::path::Path, target: &std::path::Path) {
-        #[cfg(windows)]
-        {
-            // Directory junctions require no symlink privilege. Arguments refer
-            // only to this test's temporary directories; no cleanup shell runs.
-            let output = std::process::Command::new("cmd")
-                .args(["/C", "mklink", "/J"])
-                .arg(link)
-                .arg(target)
-                .output()
-                .unwrap();
-            assert!(
-                output.status.success(),
-                "synthetic junction creation failed"
-            );
-        }
-        #[cfg(unix)]
-        std::os::unix::fs::symlink(target, link).unwrap();
+fn link_directory(link: &std::path::Path, target: &std::path::Path) {
+    #[cfg(windows)]
+    {
+        // Directory junctions require no symlink privilege. Arguments refer
+        // only to this test's temporary directories; no cleanup shell runs.
+        let plain = |path: &std::path::Path| {
+            let text = path.to_str().unwrap();
+            std::path::PathBuf::from(text.strip_prefix(r"\\?\").unwrap_or(text))
+        };
+        let output = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(plain(link))
+            .arg(plain(target))
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "synthetic junction creation failed"
+        );
     }
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(target, link).unwrap();
+}
+
+/// UTF-16 code units of a resolved path, without the `\\?\` prefix.
+fn units(path: &std::path::Path) -> usize {
+    let text = path.to_str().unwrap();
+    text.strip_prefix(r"\\?\")
+        .unwrap_or(text)
+        .encode_utf16()
+        .count()
+}
+
+#[test]
+fn a_linked_data_directory_at_the_installer_length_limit_keeps_objects_and_uploads() {
+    use risunest_sync_server::store::{UploadManifest, UPLOAD_CHUNK_BYTES};
+    let parent = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(parent.path()).unwrap();
+    let prefix = "데이터 😀 ";
+    let fill = 200 - units(&base) - 1 - prefix.encode_utf16().count();
+    let target = base.join(format!("{prefix}{}", "x".repeat(fill)));
+    assert_eq!(units(&target), 200);
+    std::fs::create_dir(&target).unwrap();
+    let linked = parent.path().join("linked-root");
+    link_directory(&linked, &target);
+    let store = Store::init(&linked).unwrap();
+    assert_eq!(store.data_path(), target);
+    let a = device(&store);
+    let body = vec![b'l'; 128 * 1024];
+    let digest = hash(&body);
+    store.put_object(&a, &digest, &body).unwrap();
+    let object = target.join("objects").join(&digest[..2]).join(&digest);
+    assert_eq!(units(&object), 276);
+    assert!(object.is_file());
+    let bytes = (0..UPLOAD_CHUNK_BYTES as usize + 17)
+        .map(|i| (i % 251) as u8)
+        .collect::<Vec<_>>();
+    let uploaded = hash(&bytes);
+    let id = store
+        .begin_upload(
+            &a,
+            &UploadManifest {
+                hash: uploaded.clone(),
+                size: (bytes.len() as u64).into(),
+            },
+        )
+        .unwrap();
+    let (head, tail) = bytes.split_at(UPLOAD_CHUNK_BYTES as usize);
+    store
+        .put_upload_chunk(&a, &id, 0, &hash(head), head)
+        .unwrap();
+    drop(store);
+    let store = Store::open(&linked).unwrap();
+    store
+        .put_upload_chunk(&a, &id, 1, &hash(tail), tail)
+        .unwrap();
+    assert_eq!(store.finish_upload(&a, &id).unwrap(), uploaded);
+    assert_eq!(store.get_object(&digest).unwrap(), body);
+    assert_eq!(
+        store
+            .read_object_range(&uploaded, UPLOAD_CHUNK_BYTES, 17)
+            .unwrap(),
+        tail
+    );
+}
+
+#[test]
+fn linked_data_directory_is_followed_but_a_cas_shard_cannot_escape_private_storage() {
     let parent = tempfile::tempdir().unwrap();
     let external = tempfile::tempdir().unwrap();
+    let target = parent.path().join("target");
+    std::fs::create_dir(&target).unwrap();
     let linked = parent.path().join("linked-root");
-    link_directory(&linked, external.path());
-    assert_eq!(
-        Store::init(&linked).err().unwrap().code,
-        "unsafe-storage-path"
-    );
-    assert!(!external.path().join("metadata.sqlite").exists());
-    let root = parent.path().join("private");
-    let store = Store::init(&root).unwrap();
+    link_directory(&linked, &target);
+    let store = Store::init(&linked).unwrap();
+    assert_eq!(store.data_path(), std::fs::canonicalize(&target).unwrap());
+    assert!(target.join("metadata.sqlite").is_file());
+    let root = target;
     let a = device(&store);
     // Only a body large enough to become a file reaches the shard layout at
     // all, so that is what the escape has to be attempted with.

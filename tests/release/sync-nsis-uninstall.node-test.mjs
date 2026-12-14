@@ -195,6 +195,7 @@ fn main() {
  if args=="installer removal-check normal delete" {println!("delete-data");}
  if args=="installer removal-check normal preserve" {println!("keep-data");}
  if args=="installer removal-check force delete" {println!("keep-data");}
+ if args=="installer removal-guard" {println!("{}", if data.exists() {"prepare"} else {"skip"});}
  let mut log=fs::OpenOptions::new().create(true).append(true).open(root.join("calls")).unwrap();
  writeln!(log,"{args}: {}",data.display()).unwrap();
  if values.first().is_some_and(|v| v=="installer") && values.get(1).is_some_and(|v| v=="prepare") {
