@@ -55,12 +55,13 @@ test('installer hooks use the data folder names of the products they install', {
     const agentSuffix = rustString('src-tauri/src/app_paths.rs', 'AGENT_SUFFIX');
     const appLimit = rustLimit('src-tauri/src/data_location.rs', 'DATA_LOCATION_LIMIT');
     const syncLeaf = rustString('server/manager/src/platform/paths.rs', 'WINDOWS_DATA_LEAF');
+    const syncLimit = rustLimit('server/manager/src/data_location.rs', 'DATA_LOCATION_LIMIT');
     const agentConfig = JSON.parse(readFileSync(resolve('src-tauri/tauri.agent.conf.json'), 'utf8'));
     const agentHook = resolve('src-tauri', agentConfig.bundle.windows.nsis.installerHooks);
     for (const [name, hook, leaf, limit] of [
       ['app', resolve('src-tauri/windows.nsh'), appLeaf, appLimit],
       ['agent', agentHook, `${appLeaf}${agentSuffix}`, appLimit],
-      ['sync', resolve('server/manager/install/windows.nsh'), syncLeaf, 200],
+      ['sync', resolve('server/manager/install/windows.nsh'), syncLeaf, syncLimit],
     ]) {
       const output = join(root, name);
       compile(root, name, String.raw`Unicode true

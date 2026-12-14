@@ -16,6 +16,14 @@ pub enum Entry {
 }
 
 pub async fn main(entry: Entry) {
+    // The installer's data folder commands take no data directory and run
+    // before one is resolved.
+    #[cfg(windows)]
+    if entry == Entry::Console {
+        if let Some(code) = crate::data_location::run_cli(std::env::args_os().skip(1)) {
+            std::process::exit(code);
+        }
+    }
     let mut installer_diagnostics = false;
     if let Err(error) = run(entry, &mut installer_diagnostics).await {
         if installer_diagnostics {

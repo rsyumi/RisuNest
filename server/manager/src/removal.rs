@@ -58,12 +58,16 @@ fn registry() -> Result<PathBuf> {
     registry_for_default(&platform::default_data_dir()?)
 }
 
+/// The instance registry beside the default data directory, unresolved.
+pub(crate) fn registry_location(default: &Path) -> Option<PathBuf> {
+    default
+        .parent()
+        .map(|parent| parent.join(".risunest-sync-instances"))
+}
+
 fn registry_for_default(default: &Path) -> Result<PathBuf> {
     platform::resolve_manager_root(
-        &default
-            .parent()
-            .ok_or("removal-registry-unavailable")?
-            .join(".risunest-sync-instances"),
+        &registry_location(default).ok_or("removal-registry-unavailable")?,
     )
 }
 
