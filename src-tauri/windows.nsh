@@ -6,6 +6,29 @@ LangString AppRemoveFailed 1033 "RisuNest application data could not be removed.
 LangString AppRemoveFailed 1042 "RisuNest 애플리케이션 데이터를 삭제할 수 없습니다. 제거 프로그램을 다시 실행해주세요."
 LangString AppExitRequest 1033 "Closing RisuNest..."
 LangString AppExitRequest 1042 "RisuNest를 종료합니다..."
+LangString DataLocationSubtitle 1033 "Choose the folder where RisuNest stores its data."
+LangString DataLocationSubtitle 1042 "RisuNest 데이터를 저장할 폴더를 선택하세요."
+LangString DataLocationText 1033 "RisuNest stores its data, such as characters, chats and assets, in the following folder. To use a different folder, click Browse and select it."
+LangString DataLocationText 1042 "캐릭터, 채팅, 에셋 등 RisuNest 데이터가 다음 폴더에 저장됩니다. 다른 폴더에 저장할 경우 '찾아보기'를 눌러 폴더를 선택하세요."
+
+; The leaf and limit match WINDOWS_DATA_LEAF and DATA_LOCATION_LIMIT in the app.
+!ifndef DATA_LOCATION_LEAF
+  !define DATA_LOCATION_LEAF "RisuNestData"
+!endif
+!define DATA_LOCATION_LIMIT 96
+
+; The installer stores the main binary once, so the copy used for the check
+; before installation adds nothing to its size.
+!macro DataLocationCheck
+  ${IfNot} ${FileExists} "$PLUGINSDIR\${MAINBINARYNAME}.exe"
+    File "/oname=$PLUGINSDIR\${MAINBINARYNAME}.exe" "${MAINBINARYSRCPATH}"
+  ${EndIf}
+  !insertmacro DataLocationExec '"$PLUGINSDIR\${MAINBINARYNAME}.exe" --check-data-folder'
+!macroend
+
+!macro DataLocationLink
+  !insertmacro DataLocationExec '"$INSTDIR\${MAINBINARYNAME}.exe" --link-data-folder'
+!macroend
 
 ; Asks every running instance of this installation, in any launch profile, to
 ; close the way its window does, so each one saves and can finish syncing. The
@@ -54,6 +77,12 @@ LangString AppExitRequest 1042 "RisuNest를 종료합니다..."
 !macro NSIS_HOOK_PREINSTALL
   !insertmacro CheckInstallDestination
   !insertmacro RequestAppExit
+!macroend
+
+!macro NSIS_HOOK_POSTINSTALL
+  !ifdef RISUNEST_DATA_LOCATION
+    Call DataLocationApply
+  !endif
 !macroend
 
 !macro NSIS_HOOK_PREUNINSTALL

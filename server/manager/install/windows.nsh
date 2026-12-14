@@ -78,6 +78,10 @@ LangString SyncFiles 1033 "Removing RisuNest Sync program files..."
 LangString SyncFiles 1042 "RisuNest Sync 프로그램 파일을 제거합니다..."
 LangString SyncFilesFailed 1033 "RisuNest Sync removal is incomplete. Program files could not all be removed."
 LangString SyncFilesFailed 1042 "RisuNest Sync 프로그램 파일을 모두 제거하지 못했습니다. 다시 시도해주세요."
+LangString DataLocationSubtitle 1033 "Choose the folder where RisuNest Sync stores its server data."
+LangString DataLocationSubtitle 1042 "RisuNest Sync 서버 데이터를 저장할 폴더를 선택하세요."
+LangString DataLocationText 1033 "RisuNest Sync stores its server data in the following folder. To use a different folder, click Browse and select it."
+LangString DataLocationText 1042 "RisuNest Sync 서버 데이터가 다음 폴더에 저장됩니다. 다른 폴더에 저장할 경우 '찾아보기'를 눌러 폴더를 선택하세요."
 
 !ifndef RISUNEST_SYNC_DEFAULT_INSTALL_DIR
   !define RISUNEST_SYNC_DEFAULT_INSTALL_DIR "$LOCALAPPDATA\RisuNest Sync"
@@ -85,6 +89,41 @@ LangString SyncFilesFailed 1042 "RisuNest Sync 프로그램 파일을 모두 제
 !ifndef RISUNEST_SYNC_INSTALL_DIR
   !define RISUNEST_SYNC_INSTALL_DIR "$LOCALAPPDATA\RisuNestSync"
 !endif
+; The leaf and limit match WINDOWS_DATA_LEAF and the data location limit in the manager.
+!define DATA_LOCATION_LEAF "RisuNestSyncData"
+!define DATA_LOCATION_LIMIT 200
+
+; A new installation uses RISUNEST_SYNC_INSTALL_DIR in place of the default folder; see
+; NSIS_HOOK_PREINSTALL.
+!macro DataLocationInstallDir
+  StrCpy $1 $INSTDIR
+  ${If} $ExistingNsis == ""
+  ${AndIf} $1 == "${RISUNEST_SYNC_DEFAULT_INSTALL_DIR}"
+    StrCpy $1 "${RISUNEST_SYNC_INSTALL_DIR}"
+  ${EndIf}
+!macroend
+
+; installer prepare writes below the current data folder when either file is present.
+!macro DataLocationInstallClean
+  ${If} ${FileExists} "$1\risunest-sync-bundle.json"
+  ${OrIf} ${FileExists} "$1\risunest-sync-manager.exe"
+    StrCpy $2 0
+  ${EndIf}
+!macroend
+
+!ifdef SYNC_INSTALLER_MANAGER
+  !macro DataLocationCheck
+    ${IfNot} ${FileExists} "$PLUGINSDIR\risunest-sync-manager.exe"
+      File /oname=$PLUGINSDIR\risunest-sync-manager.exe "${SYNC_INSTALLER_MANAGER}"
+    ${EndIf}
+    !insertmacro DataLocationExec '"$PLUGINSDIR\risunest-sync-manager.exe" installer check-data'
+  !macroend
+!endif
+
+!macro DataLocationLink
+  !insertmacro DataLocationExec '"$INSTDIR\risunest-sync-manager.exe" installer link-data'
+!macroend
+
 ; installer delete-data removes the GUI profile unless another registered instance shares it.
 !define RISUNEST_HOOK_OWNS_APP_DATA
 !define RISUNEST_DEFER_UNINSTALL_TEARDOWN
@@ -338,6 +377,10 @@ Var SyncPreviousInstall
 
 !macro NSIS_HOOK_POSTINSTALL
   SetDetailsPrint both
+  !ifdef RISUNEST_DATA_LOCATION
+    ; Registration creates the data folder, so the location is settled first.
+    Call DataLocationApply
+  !endif
   StrCpy $SyncFailureMessage ""
   StrCpy $R6 "0"
   DetailPrint "$(SyncRegister)"

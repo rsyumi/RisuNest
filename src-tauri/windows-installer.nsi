@@ -408,6 +408,10 @@ FunctionEnd
 
 ; 5. Choose install directory page
 !define MUI_PAGE_CUSTOMFUNCTION_PRE SkipExistingDirectory
+!ifdef DATA_LOCATION_LEAF
+  !define MUI_PAGE_CUSTOMFUNCTION_SHOW DataLocationDirectoryShow
+  !define MUI_PAGE_CUSTOMFUNCTION_LEAVE DataLocationDirectoryLeave
+!endif
 !insertmacro MUI_PAGE_DIRECTORY
 
 ; 6. Start menu shortcut page
@@ -420,10 +424,16 @@ Var AppStartMenuFolder
 !endif
 !insertmacro MUI_PAGE_STARTMENU Application $AppStartMenuFolder
 
-; 7. Installation page
+; 7. Data location page
+!ifdef DATA_LOCATION_LEAF
+  !include "${RISUNEST_DATA_LOCATION_NSH}"
+  Page custom DataLocationPage DataLocationPageLeave
+!endif
+
+; 8. Installation page
 !insertmacro MUI_PAGE_INSTFILES
 
-; 8. Finish page
+; 9. Finish page
 ;
 ; Don't auto jump to finish page after installation page,
 ; because the installation page has useful info that can be used debug any issues with the installer.
@@ -537,6 +547,10 @@ Function .onInit
     StrCpy $UpdateMode 1
   ${EndIf}
 
+  !ifdef DATA_LOCATION_LEAF
+    Call DataLocationParseCommandLine
+  !endif
+
   !if "${DISPLAYLANGUAGESELECTOR}" == "true"
     !insertmacro MUI_LANGDLL_DISPLAY
   !endif
@@ -554,6 +568,9 @@ Function .onInit
     !insertmacro MULTIUSER_INIT
   !endif
   ReadRegStr $0 SHCTX "${UNINSTKEY}" "UninstallString"
+  !ifdef DATA_LOCATION_LEAF
+    ${IfThen} $0 != "" ${|} StrCpy $DataLocationRegistered 1 ${|}
+  !endif
   StrCpy $PackageArchitecture "${ARCH}"
   StrCpy $DetectedArchitecture "x86"
   ${If} ${IsNativeAMD64}
@@ -610,6 +627,9 @@ Function .onInit
       StrCpy $ExistingNsis ""
       StrCpy $ExistingLocationUnavailable 1
       Call SetDefaultInstallLocation
+      !ifdef DATA_LOCATION_LEAF
+        Call DataLocationInit
+      !endif
       Return
     ${EndIf}
     ${If} ${Silent}
@@ -655,6 +675,9 @@ Function .onInit
       version_confirmed:
     ${EndIf}
   ${EndIf}
+  !ifdef DATA_LOCATION_LEAF
+    Call DataLocationInit
+  !endif
 FunctionEnd
 
 Function InitializationFailure

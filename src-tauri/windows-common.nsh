@@ -1,5 +1,6 @@
 !ifndef RISUNEST_WINDOWS_COMMON
 !define RISUNEST_WINDOWS_COMMON
+!define RISUNEST_DATA_LOCATION_NSH "${__FILEDIR__}\windows-data-location.nsh"
 !include FileFunc.nsh
 !pragma warning error 7025
 !pragma warning error 6040
