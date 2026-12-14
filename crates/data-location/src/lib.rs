@@ -246,6 +246,11 @@ pub fn directory_identity(path: &Path) -> io::Result<DirectoryIdentity> {
         file[..8].copy_from_slice(&metadata.ino().to_le_bytes());
         Ok(DirectoryIdentity { volume: metadata.dev(), file })
     }
+    #[cfg(not(any(windows, unix)))]
+    {
+        let _ = path;
+        Err(io::ErrorKind::Unsupported.into())
+    }
 }
 
 impl fmt::Display for DirectoryIdentity {

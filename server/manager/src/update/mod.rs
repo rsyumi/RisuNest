@@ -933,18 +933,25 @@ pub async fn run_installer_guard(
 }
 
 /// Asks the installer guard of `nonce` to restore the previous state and exit.
-/// Only an existing update directory is written to, so a data directory link
-/// that now leads elsewhere never receives a new tree.
+/// Only a directory where that guard is ready is written to, so a data
+/// directory link that now leads elsewhere receives nothing; the guard still
+/// restores the previous state when its installer exits.
 pub fn cancel_installer_guard(root: &Path, nonce: &str) -> Result<()> {
     let cancel = installer_guard_path(root, nonce, "cancel")?;
-    if !directory(root).is_dir() {
-        return Err("installer-guard-not-active".into());
-    }
+    installer_guard_ready(root, nonce)?;
     write_json(
         &cancel,
         &serde_json::json!({"cancel":true}),
         "installer-guard-release-failed",
     )
+}
+
+/// Whether the installer guard of `nonce` holds the data directory `root`.
+pub fn installer_guard_ready(root: &Path, nonce: &str) -> Result<()> {
+    if !installer_guard_path(root, nonce, "ready")?.is_file() {
+        return Err("installer-guard-not-active".into());
+    }
+    Ok(())
 }
 
 pub fn finish_installer_guard(root: &Path, nonce: &str) -> Result<()> {
@@ -1432,7 +1439,7 @@ mod tests {
     }
 
     #[test]
-    fn a_guard_is_cancelled_only_through_an_existing_update_directory() {
+    fn a_guard_is_cancelled_only_where_it_is_ready() {
         for (_temp, root) in guard_roots() {
             let nonce = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
             assert_eq!(
@@ -1444,11 +1451,18 @@ mod tests {
                 cancel_installer_guard(root.as_path(), "not-a-nonce").unwrap_err(),
                 "installer-guard-invalid"
             );
+            // An update directory alone may belong to another installation.
+            let cancel = installer_guard_path(root.as_path(), nonce, "cancel").unwrap();
             fs::create_dir(directory(root.as_path())).unwrap();
+            assert_eq!(
+                cancel_installer_guard(root.as_path(), nonce).unwrap_err(),
+                "installer-guard-not-active"
+            );
+            assert!(!cancel.exists());
+            let ready = installer_guard_path(root.as_path(), nonce, "ready").unwrap();
+            fs::write(&ready, b"{}").unwrap();
             cancel_installer_guard(root.as_path(), nonce).unwrap();
-            assert!(installer_guard_path(root.as_path(), nonce, "cancel")
-                .unwrap()
-                .is_file());
+            assert!(cancel.is_file());
             if _temp.path() != root {
                 assert_eq!(crate::data_dir::tests::units(&root), 200);
             }

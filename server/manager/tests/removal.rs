@@ -240,6 +240,11 @@ mod windows {
         assert!(!invoke(&["installer", "cancel", nonce]).status.success());
         assert!(!target.join("manager-update").exists());
         fs::create_dir(target.join("manager-update")).unwrap();
+        fs::write(
+            target.join(format!("manager-update/installer-{nonce}.ready")),
+            b"{}",
+        )
+        .unwrap();
         ok(&["installer", "cancel", nonce]);
         assert!(target.join(&cancel).is_file());
         fs::remove_file(target.join(&cancel)).unwrap();
