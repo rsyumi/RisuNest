@@ -6,6 +6,7 @@ use risunest_release_update::{
 };
 use risunest_sync_manager::{
     client::Client,
+    data_dir::DataDir,
     lifecycle, platform,
     update::{
         extract_package, load_status, try_lock, InstallTransaction, TransactionKind,
@@ -195,6 +196,11 @@ struct Scenario {
 }
 
 impl Scenario {
+    /// The fixture's data directory, which is never a link.
+    fn data(&self) -> DataDir {
+        DataDir::plain(&self.root)
+    }
+
     fn new(fixture: &VerifiedFixture, suffix: &str) -> Result<Self, String> {
         let temporary = tempfile::Builder::new()
             .prefix(&format!("risunest-sync-mac-update-{suffix}-"))
@@ -232,11 +238,11 @@ impl Scenario {
     }
 
     fn install_and_start(&self) -> Result<(), String> {
-        let status = platform::startup(&self.root, &self.server, "install")?;
+        let status = platform::startup(&self.data(), &self.server, "install")?;
         if !status.registered || !status.enabled || !status.action_matches {
             return Err("synthetic LaunchAgent did not reach the expected state".into());
         }
-        platform::start(&self.root, &self.server)
+        platform::start(&self.data(), &self.server)
     }
 
     async fn stop(&self) -> Result<(), String> {
@@ -259,7 +265,7 @@ impl Scenario {
                 .stderr(Stdio::null())
                 .status();
         }
-        let _ = platform::startup(&self.root, &self.server, "remove");
+        let _ = platform::startup(&self.data(), &self.server, "remove");
     }
 
     fn cleanup_launchd_checked(&self) -> Result<(), String> {
@@ -279,7 +285,7 @@ impl Scenario {
                 return Err(format!("synthetic launchd job remains loaded: {label}"));
             }
         }
-        if platform::startup(&self.root, &self.server, "status")?.registered {
+        if platform::startup(&self.data(), &self.server, "status")?.registered {
             return Err("synthetic startup plist remains installed".into());
         }
         Ok(())
@@ -515,7 +521,7 @@ async fn spawn_production_helper(scenario: &Scenario, parent_pid: u32) -> Result
         .arg(&scenario.server)
         .args(["update", "helper", &parent_pid.to_string()])
         .arg(&scenario.install);
-    platform::spawn_update_helper(&scenario.root, &mut command)?;
+    platform::spawn_update_helper(&scenario.data(), &mut command)?;
     let helper_label = scenario.remember_helper_label()?;
     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
     loop {
@@ -662,7 +668,7 @@ async fn successful_update(
             return Err("stopped update left a management locator".into());
         }
     }
-    let startup = platform::startup(&scenario.root, &scenario.server, "status")?;
+    let startup = platform::startup(&scenario.data(), &scenario.server, "status")?;
     if !startup.registered || !startup.enabled || !startup.action_matches {
         return Err("update changed the synthetic startup registration".into());
     }
@@ -714,7 +720,7 @@ async fn failing_update_rolls_back(fixture: &VerifiedFixture) -> Result<(), Stri
     if status.reason.as_deref() != Some("updated-server-health-failed") {
         return Err(format!("unexpected rollback reason: {:?}", status.reason));
     }
-    let startup = platform::startup(&scenario.root, &scenario.server, "status")?;
+    let startup = platform::startup(&scenario.data(), &scenario.server, "status")?;
     if !startup.registered || !startup.enabled || !startup.action_matches {
         return Err("rollback changed the synthetic startup registration".into());
     }
@@ -757,18 +763,18 @@ async fn failed_helper_exec_is_cleaned_up(fixture: &VerifiedFixture) -> Result<(
         .arg(&scenario.server)
         .args(["update", "helper", &std::process::id().to_string()])
         .arg(&scenario.install);
-    platform::spawn_update_helper(&scenario.root, &mut command)?;
+    platform::spawn_update_helper(&scenario.data(), &mut command)?;
     let helper_label = scenario.remember_helper_label()?;
     tokio::time::sleep(Duration::from_secs(6)).await;
     if helper_lock_active(&scenario.root)? {
         return Err("non-executable helper unexpectedly claimed its lock".into());
     }
-    platform::cleanup_update_helpers(&scenario.root)?;
+    platform::cleanup_update_helpers(&scenario.data())?;
     drop(parent_lock);
     InstallTransaction::load(&scenario.root, &scenario.install)?
         .ok_or("prepared transaction disappeared before parent recovery")?
         .cancel_prepared(&scenario.root)?;
-    platform::start(&scenario.root, &scenario.server)?;
+    platform::start(&scenario.data(), &scenario.server)?;
     wait_healthy(&scenario.root, &fixture.version).await?;
     wait_helper_job_gone(&scenario.root, &helper_label).await?;
     if file_hash(&scenario.data_probe)? != data_hash {
