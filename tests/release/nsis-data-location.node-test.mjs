@@ -386,11 +386,14 @@ SectionEnd`));
     assert.deepEqual(kinds(result.calls), ['check', 'mode', 'install', 'link', 'complete']);
     rmSync(defaultEntry, { recursive: true });
 
-    // A failure after the files completes silently at the default with exit 1,
-    // and a passive install warns and continues.
-    result = run(['/S', `/DATADIR=${chosen}`], { codes: { link: [exit.ROLLED_BACK] } });
-    assert.equal(result.status, 1);
-    assert.deepEqual(kinds(result.calls), ['check', 'mode', 'install', 'link', 'complete']);
+    // A failure after the files, or a default entry that changed after the
+    // check, completes silently at the default with exit 1, and a passive
+    // install warns and continues.
+    for (const code of [exit.ROLLED_BACK, exit.refusal.Ineligible]) {
+      result = run(['/S', `/DATADIR=${chosen}`], { codes: { link: [code] } });
+      assert.equal(result.status, 1, `${code}`);
+      assert.deepEqual(kinds(result.calls), ['check', 'mode', 'install', 'link', 'complete'], `${code}`);
+    }
     result = run(['/P', `/DATADIR=${chosen}`], { codes: { link: [exit.refusal.NotEmpty] } });
     assert.equal(result.status, 0);
     assert.deepEqual(kinds(result.calls), ['check', 'mode', 'install', 'link', 'message', 'complete']);
@@ -693,6 +696,12 @@ SectionEnd`));
     assert.equal(result.status, 0);
     assert.equal(result.observed.initial, requested);
     assert.deepEqual(kinds(result.calls), ['mode', 'check', 'install', 'link', 'ask', 'complete']);
+
+    // A page choice whose default entry changed before the link keeps the
+    // default without asking.
+    result = await interactive('changed', [], { codes: { check: [exit.CUSTOM], link: [exit.refusal.Ineligible] }, typed });
+    assert.equal(result.status, 0);
+    assert.deepEqual(kinds(result.calls), ['mode', 'check', 'install', 'link', 'complete']);
 
     // A request already satisfied on a registered installation continues
     // without the page; the folder page checks it again before installing.
