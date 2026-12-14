@@ -221,7 +221,39 @@ mod windows {
             );
             String::from_utf8_lossy(&output.stdout).trim().to_owned()
         };
-        ok(&["installer", "register"]);
+        // A step under an installer guard runs only where that guard is ready.
+        let guard = "ffffffff-ffff-4fff-8fff-ffffffffffff";
+        let guarded = |args: &[&str]| {
+            Command::new(&manager)
+                .arg("--data-dir")
+                .arg(&root)
+                .arg("--server")
+                .arg(&server)
+                .args(args)
+                .env("LOCALAPPDATA", &local)
+                .env("APPDATA", base.join("roaming"))
+                .env("RISUNEST_SYNC_INSTALLER_GUARD", guard)
+                .output()
+                .unwrap()
+        };
+        let refused = guarded(&["installer", "register"]);
+        assert!(!refused.status.success());
+        assert!(String::from_utf8_lossy(&refused.stderr).contains("installer-guard-not-active"));
+        assert!(!local.join(".risunest-sync-instances").exists());
+        assert_eq!(fs::read_dir(&target).unwrap().count(), 0);
+        fs::create_dir(target.join("manager-update")).unwrap();
+        fs::write(
+            target.join(format!("manager-update/installer-{guard}.ready")),
+            b"{}",
+        )
+        .unwrap();
+        let accepted = guarded(&["installer", "register"]);
+        assert!(
+            accepted.status.success(),
+            "{}",
+            String::from_utf8_lossy(&accepted.stderr)
+        );
+        fs::remove_dir_all(target.join("manager-update")).unwrap();
         let instance = risunest_sync_manager::platform::instance_name(&root);
         let registration = local
             .join(".risunest-sync-instances")

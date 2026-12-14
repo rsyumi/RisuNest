@@ -185,6 +185,7 @@ pub fn error_message(code: &str) -> &str {
         "data-dir-link-target-missing" => "데이터 폴더 링크가 가리키는 폴더를 찾을 수 없습니다. 해당 폴더가 있는 드라이브를 연결하거나 링크를 다시 만드세요.",
         "data-dir-link-network" => "데이터 폴더 링크가 네트워크 위치를 가리킵니다. 로컬 드라이브에 있는 폴더를 가리키도록 링크를 다시 만드세요.",
         "data-dir-link-not-directory" => "데이터 폴더 링크가 폴더가 아닌 항목을 가리킵니다. 폴더를 가리키도록 링크를 다시 만드세요.",
+        "removal-data-dir-changed" => "데이터 폴더가 제거를 시작할 때와 다른 폴더로 바뀌었습니다. 데이터 폴더 링크를 원래 폴더로 되돌리거나 현재 폴더를 다른 위치로 옮긴 뒤 다시 시도하세요.",
         "not-initialized" => "서버 데이터가 초기화되지 않았습니다. 서버 설치 상태를 확인하세요.",
         "managed-registration-needs-directory" => "임시 주소로 기기를 등록하려면 주소 레지스트리를 사용하세요.",
         "directory-unreachable" => "레지스트리 서버에 연결하지 못했습니다. 네트워크와 레지스트리 서버 주소를 확인하세요.",

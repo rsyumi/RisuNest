@@ -778,13 +778,22 @@ it("renders registration conflicts and publication failures as actionable messag
   expect(target.textContent).toContain(message("directory-full"));
 });
 
-it("explains each data directory link that cannot be used with its own message", async () => {
+it("explains each data directory link that cannot be used with its own message and still offers removal", async () => {
   const codes = ["data-dir-link-target-missing", "data-dir-link-network", "data-dir-link-not-directory"];
   const messages = [...codes, "unsafe-storage-path", "synthetic-unknown-code"].map(code => message(code));
   expect(new Set(messages).size).toBe(messages.length);
   environmentSnapshot.registrationError = codes[0];
+  vi.mocked(backend.status).mockRejectedValue(codes[0]);
   await open();
   expect(target.textContent).toContain(message(codes[0]));
+  pageButton("settings").click();
+  await settle();
+  button("제거").click();
+  await settle();
+  const dialog = target.querySelector("dialog")!;
+  [...dialog.querySelectorAll("button")].find(b => b.textContent?.trim() === "제거")!.click();
+  await settle();
+  expect(backend.uninstall).toHaveBeenCalledWith(false);
 });
 
 it("shows the last successful device sync and refreshes it without inventing a missing history", async () => {
