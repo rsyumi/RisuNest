@@ -2164,9 +2164,11 @@ mod tests {
 
     #[test]
     fn a_staged_batch_publishes_every_payload_and_leaves_no_staging() {
-        let directory = tempfile::tempdir().unwrap();
+        let base = tempfile::tempdir().unwrap();
+        // The longest data folder the installer accepts.
+        let root = crate::external_storage::runtime_restore::tests::resolved_root(base.path(), 96, "데이터 😀 ");
         let other_directory = tempfile::tempdir().unwrap();
-        let cas = PayloadCas::new(directory.path()).unwrap();
+        let cas = PayloadCas::new(&root).unwrap();
         let other = PayloadCas::new(other_directory.path()).unwrap();
         let bodies: [&[u8]; 3] = [b"synthetic batch one", b"synthetic batch two", b"synthetic batch three"];
         let stage = |bytes: &[u8]| {
@@ -2179,11 +2181,11 @@ mod tests {
         for (bytes, payload) in bodies.iter().zip(&published) {
             assert_eq!(cas.read_object(&payload.content_hash).unwrap().unwrap(), *bytes);
         }
-        assert_eq!(std::fs::read_dir(directory.path().join("assets/staging")).unwrap().count(), 0);
+        assert_eq!(std::fs::read_dir(root.join("assets/staging")).unwrap().count(), 0);
         assert!(cas.publish_staged_batch(Vec::new()).unwrap().is_empty());
         let error = other.publish_staged_batch(vec![stage(b"synthetic foreign batch")]).unwrap_err();
         assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
-        assert_eq!(std::fs::read_dir(directory.path().join("assets/staging")).unwrap().count(), 0);
+        assert_eq!(std::fs::read_dir(root.join("assets/staging")).unwrap().count(), 0);
         assert!(!other_directory.path().join("assets").exists());
     }
 

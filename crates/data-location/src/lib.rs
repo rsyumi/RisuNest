@@ -74,7 +74,15 @@ pub mod exit {
     pub const ROLLED_BACK: i32 = 40;
     pub const UNRECOVERABLE: i32 = 41;
     pub const USAGE: i32 = 2;
+
+    /// A link that is in place and verified.
+    pub const LINKED_CODE: &str = "data-location-linked";
+    /// A missing variable or an argument the command does not take.
+    pub const USAGE_CODE: &str = "data-location-usage";
 }
+
+#[cfg(windows)]
+mod windows;
 
 impl Refusal {
     pub const fn exit_code(self) -> i32 {
@@ -136,6 +144,14 @@ impl LinkFailure {
             Self::Unrecoverable(_) => exit::UNRECOVERABLE,
         }
     }
+
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::Refused(refusal) => refusal.code(),
+            Self::RolledBack(_) => "data-location-rolled-back",
+            Self::Unrecoverable(_) => "data-location-unrecoverable",
+        }
+    }
 }
 
 /// UTF-16 code units of a path as Windows counts them: no terminating NUL and
@@ -154,8 +170,13 @@ pub fn utf16_len(path: &Path) -> usize {
 
 /// Checks the input without changing anything.
 pub fn check(input: &OsStr, request: &Request<'_>) -> Result<Outcome, Refusal> {
-    let _ = (input, request);
-    unimplemented!("data location check")
+    #[cfg(windows)]
+    return windows::check(input, request);
+    #[cfg(not(windows))]
+    {
+        let _ = (input, request);
+        Err(Refusal::Unusable)
+    }
 }
 
 /// Repeats every check, then creates the folder and links the default path to
@@ -166,6 +187,25 @@ pub fn link(
     request: &Request<'_>,
     verify: &dyn Fn(&Path) -> Result<PathBuf, String>,
 ) -> Result<Outcome, LinkFailure> {
-    let _ = (input, request, verify);
-    unimplemented!("data location link")
+    #[cfg(windows)]
+    return windows::link(input, request, verify);
+    #[cfg(not(windows))]
+    {
+        let _ = (input, request, verify);
+        Err(LinkFailure::Refused(Refusal::Unusable))
+    }
+}
+
+#[cfg(all(test, not(windows)))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn other_platforms_refuse_every_folder() {
+        let entry = PathBuf::from("/synthetic/entry");
+        let request = Request { default_entry: &entry, install_dir: &entry, owned_roots: &[], limit: 96 };
+        assert_eq!(check(OsStr::new("/synthetic/data"), &request), Err(Refusal::Unusable));
+        assert_eq!(link(OsStr::new("/synthetic/data"), &request, &|_| Err(String::new())),
+            Err(LinkFailure::Refused(Refusal::Unusable)));
+    }
 }

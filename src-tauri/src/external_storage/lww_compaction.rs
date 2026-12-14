@@ -771,17 +771,31 @@ mod tests {
         assert!(roots.assets.object_hashes.contains(&hash));assert!(!roots.assets.object_hashes.contains(&dead_hash));
     }
 
+    /// The longest path below `directory`, in the UTF-16 units Windows counts.
     fn deepest_path(directory:&Path)->usize {
-        let mut deepest=directory.as_os_str().len();
+        let units=|path:&Path|path.to_string_lossy().encode_utf16().count();
+        let mut deepest=units(directory);
         for entry in std::fs::read_dir(directory).unwrap() {
             let path=entry.unwrap().path();
-            deepest=deepest.max(if path.is_dir() {deepest_path(&path)} else {path.as_os_str().len()});
+            deepest=deepest.max(if path.is_dir() {deepest_path(&path)} else {units(&path)});
         }
         deepest
     }
 
     #[test]
     fn maintenance_compaction_stays_within_windows_path_limits_under_a_long_app_data_root() {
+        // macOS puts the default temporary directory under a long /var/folders path, and its /tmp is a link the provider refuses.
+        let base=if cfg!(windows) {tempfile::tempdir()} else {tempfile::tempdir_in(std::fs::canonicalize("/tmp").unwrap())}.unwrap();
+        let base_length=base.path().as_os_str().len();
+        assert!(base_length<59,"temporary directory {base_length} characters long");
+        let root=base.path().join("r".repeat(66-base_length-1));
+        assert_eq!(root.as_os_str().len(),66);
+        // The longest data folder the installer accepts for a new location.
+        let longest=crate::external_storage::runtime_restore::tests::resolved_root(base.path(),96,"데이터 😀 ");
+        for root in [root,longest] {compact_twice_below(&root)}
+    }
+
+    fn compact_twice_below(root:&Path) {
         tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
             use crate::persistent_store::{WorkingSetCommit,ConversationMutation,lww::UnitMutation};
             use risunest_sync_wire::unit::UnitKey;
@@ -800,14 +814,8 @@ mod tests {
             let (_,seq,_)=parse_segment_object_id(&published.locator.object).unwrap();
             let payload=segment::open(&f.provider.contents(&published.locator.object).unwrap(),&f.sender.library,&writer,seq,&f.sender.root_key).unwrap();
             assert_eq!(payload.data_catalogs.len(),1,"the compacted segment carries a data catalog");
-            // macOS puts the default temporary directory under a long /var/folders path, and its /tmp is a link the provider refuses.
-            let base=if cfg!(windows) {tempfile::tempdir()} else {tempfile::tempdir_in(std::fs::canonicalize("/tmp").unwrap())}.unwrap();
-            let base_length=base.path().as_os_str().len();
-            assert!(base_length<59,"temporary directory {base_length} characters long");
-            let root=base.path().join("r".repeat(66-base_length-1));
-            assert_eq!(root.as_os_str().len(),66);
             let first="00000000-0000-4000-8000-000000000084";
-            let directory=maintenance_directory(&root).unwrap();
+            let directory=maintenance_directory(root).unwrap();
             let completed=f.sender.compact_published(&mut f.a,directory.path(),first,&writer,&fake::capabilities(true),&cancel,None).await.unwrap();
             let (_,checkpoint)=f.sender.checkpoint(&completed.reference.receipt,&cancel).await.unwrap();
             assert_eq!(checkpoint.covered_prefixes.get(&writer).unwrap().0,seq);
@@ -816,11 +824,11 @@ mod tests {
             ]),..Default::default()}).unwrap();
             f.publish_a().await;
             let second="00000000-0000-4000-8000-000000000083";
-            let again=maintenance_directory(&root).unwrap();
+            let again=maintenance_directory(root).unwrap();
             let completed=f.sender.compact_published(&mut f.a,again.path(),second,&writer,&fake::capabilities(true),&cancel,None).await.unwrap();
             let (_,checkpoint)=f.sender.checkpoint(&completed.reference.receipt,&cancel).await.unwrap();
             assert_eq!(checkpoint.covered_prefixes.get(&writer).unwrap().0,seq+1);
-            let deepest=deepest_path(&root);
+            let deepest=deepest_path(root);
             assert!(deepest<260,"staging path reaches {deepest} characters");
         });
     }

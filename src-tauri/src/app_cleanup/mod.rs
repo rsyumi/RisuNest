@@ -1227,11 +1227,14 @@ mod tests {
         }
 
         /// Replaces a profile's data root with a link to a directory outside
-        /// it that holds app entries and, optionally, a file of the user's.
+        /// it, as long as the installer accepts, that holds app entries and,
+        /// optionally, a file of the user's.
         fn link_data_root(fixture: &Fixture, profile: &str, user_file: bool) -> (PathBuf, PathBuf) {
             let data = fixture.create(Some(profile));
             fs::remove_dir_all(&data).unwrap();
-            let target = fixture.webview_root.with_file_name(format!("moved-{profile}"));
+            let parent = fixture.webview_root.with_file_name(format!("moved-{profile}"));
+            fs::create_dir(&parent).unwrap();
+            let target = crate::external_storage::runtime_restore::tests::resolved_root(&parent, 96, "데이터 😀 ");
             for directory in ["persistent/records", "logs", "assets/objects"] {
                 fs::create_dir_all(target.join(directory)).unwrap();
                 fs::write(target.join(directory).join("synthetic"), b"fixture").unwrap();

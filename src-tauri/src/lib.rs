@@ -24,6 +24,8 @@ mod boot_marker;
 mod windows_session;
 mod cold_payload_codec;
 mod data_health;
+#[cfg(windows)]
+mod data_location;
 #[cfg(any(windows, target_os = "linux"))]
 mod desktop_session;
 pub(crate) mod device_backup;
@@ -1197,6 +1199,13 @@ fn cancel_incomplete_boot(app: &tauri::AppHandle) {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     native_log::install_panic_hook();
+    let mut context = tauri::generate_context!();
+    // The installer's data folder commands take no launch profile and run
+    // before any root is resolved or created.
+    #[cfg(windows)]
+    if let Some(code) = data_location::run_cli(std::env::args_os().skip(1), context.config()) {
+        std::process::exit(code);
+    }
     // The profile decides every root and identity, so it is settled before any
     // of them is resolved. A malformed option never falls back to the default.
     #[cfg(desktop)]
@@ -1207,7 +1216,6 @@ pub fn run() {
             std::process::exit(2);
         }
     };
-    let mut context = tauri::generate_context!();
     #[cfg(desktop)]
     let profiles = app_paths::DesktopProfiles::new(context.config());
     #[cfg(desktop)]
