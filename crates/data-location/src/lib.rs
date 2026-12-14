@@ -1,0 +1,171 @@
+//! Checks a data folder chosen in a Windows installer and links a product's
+//! default data path to it with a directory junction.
+//!
+//! Callers pass every path. The crate never derives a product root, so the
+//! same code serves RisuNest and RisuNest Sync.
+
+use std::ffi::OsStr;
+use std::path::{Path, PathBuf};
+
+/// The installer's environment variable that carries the raw input. Passing
+/// the value outside the command line keeps a trailing backslash or a quote
+/// from changing the argument list.
+pub const INPUT_VARIABLE: &str = "RISUNEST_DATA_FOLDER";
+/// The installer's environment variable that carries the installation folder.
+pub const INSTALL_DIR_VARIABLE: &str = "RISUNEST_DATA_INSTALL_DIR";
+
+/// What one check or link concerns.
+#[derive(Clone, Copy, Debug)]
+pub struct Request<'a> {
+    /// The product's default data path. It is inspected without following it.
+    pub default_entry: &'a Path,
+    /// The installation folder of this run.
+    pub install_dir: &'a Path,
+    /// Every other root the product owns: cache, WebView, cleanup, profiles
+    /// and similar. The chosen folder may neither equal nor contain one.
+    pub owned_roots: &'a [PathBuf],
+    /// The most UTF-16 code units the resolved folder may have.
+    pub limit: usize,
+}
+
+/// A usable answer.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Outcome {
+    /// The input names the default path; nothing is linked.
+    Default,
+    /// The default path already links to the same folder; nothing is linked.
+    AlreadyLinked { target: PathBuf },
+    /// A folder the default path can link to, as a plain absolute path.
+    Custom { destination: PathBuf },
+}
+
+/// Why a folder cannot be used. Each maps to one installer message.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Refusal {
+    InvalidPath,
+    Network,
+    DriveMissing,
+    FileSystem,
+    TooLong,
+    Unusable,
+    InstallFolder,
+    NotEmpty,
+    Access,
+    /// The default path holds data, a file or another link.
+    Ineligible,
+}
+
+/// Why linking stopped.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum LinkFailure {
+    /// A check failed before anything changed.
+    Refused(Refusal),
+    /// Applying failed, and the default path is back as it was.
+    RolledBack(&'static str),
+    /// Restoring the default path could not be verified.
+    Unrecoverable(&'static str),
+}
+
+/// The process exit codes and stdout words both product commands use.
+pub mod exit {
+    pub const CUSTOM: i32 = 0;
+    pub const DEFAULT: i32 = 10;
+    pub const ALREADY_LINKED: i32 = 11;
+    pub const ROLLED_BACK: i32 = 40;
+    pub const UNRECOVERABLE: i32 = 41;
+    pub const USAGE: i32 = 2;
+}
+
+impl Refusal {
+    pub const fn exit_code(self) -> i32 {
+        match self {
+            Self::InvalidPath => 20,
+            Self::Network => 21,
+            Self::DriveMissing => 22,
+            Self::FileSystem => 23,
+            Self::TooLong => 24,
+            Self::Unusable => 25,
+            Self::InstallFolder => 26,
+            Self::NotEmpty => 27,
+            Self::Access => 28,
+            Self::Ineligible => 29,
+        }
+    }
+
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::InvalidPath => "data-location-invalid-path",
+            Self::Network => "data-location-network",
+            Self::DriveMissing => "data-location-drive-missing",
+            Self::FileSystem => "data-location-file-system",
+            Self::TooLong => "data-location-too-long",
+            Self::Unusable => "data-location-unusable",
+            Self::InstallFolder => "data-location-install-folder",
+            Self::NotEmpty => "data-location-not-empty",
+            Self::Access => "data-location-access",
+            Self::Ineligible => "data-location-ineligible",
+        }
+    }
+}
+
+impl Outcome {
+    /// The exit code of a successful check. A link that is in place and
+    /// verified reports [`exit::CUSTOM`] too.
+    pub const fn exit_code(&self) -> i32 {
+        match self {
+            Self::Default => exit::DEFAULT,
+            Self::AlreadyLinked { .. } => exit::ALREADY_LINKED,
+            Self::Custom { .. } => exit::CUSTOM,
+        }
+    }
+
+    pub const fn code(&self) -> &'static str {
+        match self {
+            Self::Default => "data-location-default",
+            Self::AlreadyLinked { .. } => "data-location-already-linked",
+            Self::Custom { .. } => "data-location-custom",
+        }
+    }
+}
+
+impl LinkFailure {
+    pub const fn exit_code(self) -> i32 {
+        match self {
+            Self::Refused(refusal) => refusal.exit_code(),
+            Self::RolledBack(_) => exit::ROLLED_BACK,
+            Self::Unrecoverable(_) => exit::UNRECOVERABLE,
+        }
+    }
+}
+
+/// UTF-16 code units of a path as Windows counts them: no terminating NUL and
+/// no `\\?\` prefix unless the path itself carries one.
+pub fn utf16_len(path: &Path) -> usize {
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        path.as_os_str().encode_wide().count()
+    }
+    #[cfg(not(windows))]
+    {
+        path.as_os_str().to_string_lossy().encode_utf16().count()
+    }
+}
+
+/// Checks the input without changing anything.
+pub fn check(input: &OsStr, request: &Request<'_>) -> Result<Outcome, Refusal> {
+    let _ = (input, request);
+    unimplemented!("data location check")
+}
+
+/// Repeats every check, then creates the folder and links the default path to
+/// it. `verify` is the product's own resolver of its data path; it returns the
+/// folder the path resolves to.
+pub fn link(
+    input: &OsStr,
+    request: &Request<'_>,
+    verify: &dyn Fn(&Path) -> Result<PathBuf, String>,
+) -> Result<Outcome, LinkFailure> {
+    let _ = (input, request, verify);
+    unimplemented!("data location link")
+}

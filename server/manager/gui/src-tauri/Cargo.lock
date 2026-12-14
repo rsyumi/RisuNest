@@ -3274,6 +3274,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "risunest-data-location"
+version = "0.1.0"
+dependencies = [
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "risunest-release-update"
 version = "0.1.0"
 dependencies = [
@@ -3341,6 +3348,7 @@ dependencies = [
  "libc",
  "qrcode",
  "reqwest 0.12.28",
+ "risunest-data-location",
  "risunest-release-update",
  "risunest-sync-server",
  "semver",

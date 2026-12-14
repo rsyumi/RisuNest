@@ -4434,6 +4434,7 @@ dependencies = [
  "rcgen",
  "regex",
  "reqwest 0.12.28",
+ "risunest-data-location",
  "risunest-external-storage-format",
  "risunest-network-log",
  "risunest-release-update",
@@ -4490,6 +4491,13 @@ dependencies = [
  "zeroize",
  "zip 0.6.6",
  "zune-jpeg",
+]
+
+[[package]]
+name = "risunest-data-location"
+version = "0.1.0"
+dependencies = [
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
