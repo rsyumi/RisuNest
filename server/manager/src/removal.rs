@@ -1,4 +1,8 @@
-use crate::{client::Client, lifecycle, platform, update, Result};
+use crate::{
+    client::Client,
+    data_dir::{self, DataDir, DataLocation},
+    lifecycle, platform, update, Result,
+};
 use serde::{Deserialize, Serialize};
 use std::{
     fs,
@@ -98,6 +102,16 @@ fn linked(metadata: &fs::Metadata) -> bool {
 }
 
 fn safe_path(path: &Path) -> Result<()> {
+    checked_path(path, false)
+}
+
+/// Like `safe_path`, but the final component may be a link. Only a data
+/// directory entry located as a link is checked this way.
+fn safe_entry_path(path: &Path) -> Result<()> {
+    checked_path(path, true)
+}
+
+fn checked_path(path: &Path, linked_leaf: bool) -> Result<()> {
     if !path.is_absolute()
         || path.parent().is_none()
         || path
@@ -113,13 +127,68 @@ fn safe_path(path: &Path) -> Result<()> {
             continue;
         }
         match fs::symlink_metadata(&current) {
-            Ok(meta) if linked(&meta) => return Err("removal-linked-path".into()),
+            Ok(meta) if linked(&meta) && !(linked_leaf && current == path) => {
+                return Err("removal-linked-path".into())
+            }
             Ok(_) => (),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
             Err(_) => return Err("removal-path-unavailable".into()),
         }
     }
     Ok(())
+}
+
+/// Checks a data directory: the entry may be a link only when it was located
+/// as one, and a usable link's target must contain none.
+fn safe_data_location(data: &DataLocation) -> Result<()> {
+    if !data.is_linked() {
+        return safe_path(data.entry());
+    }
+    safe_entry_path(data.entry())?;
+    if let Some(data) = data.usable() {
+        safe_path(data.storage())?;
+    }
+    Ok(())
+}
+
+fn overlaps(left: &Path, right: &Path) -> bool {
+    left.starts_with(right) || right.starts_with(left)
+}
+
+/// Whether the entry or the storage of `data` overlaps `path`.
+fn data_overlaps(data: &DataLocation, path: &Path) -> bool {
+    overlaps(data.entry(), path)
+        || data
+            .usable()
+            .is_some_and(|data| overlaps(data.storage(), path))
+}
+
+/// Whether another registration's data directory overlaps this one, by entry
+/// or by the storage it leads to. One that cannot be inspected counts as shared.
+fn shares_data(data: &DataLocation, other: &Path) -> bool {
+    if data_overlaps(data, other) {
+        return true;
+    }
+    match data_dir::locate_entry(other) {
+        Ok(DataLocation::Usable(other)) => data_overlaps(data, other.storage()),
+        Ok(DataLocation::Refused { .. }) => false,
+        Err(_) => true,
+    }
+}
+
+/// Whether anything, a dangling link included, exists at `path`.
+fn entry_exists(path: &Path) -> Result<bool> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(_) => Err("removal-path-unavailable".into()),
+    }
+}
+
+/// The instance names of a data directory. A refused link has no storage, so
+/// this is used only for schedules, startup entries and helper tasks.
+fn names_only(data: &DataLocation) -> DataDir {
+    DataDir::plain(data.entry())
 }
 
 fn safe_tree(path: &Path) -> Result<()> {
@@ -229,7 +298,7 @@ fn record_path(registry: &Path, root: &Path) -> PathBuf {
     registry.join(format!("{}.json", platform::instance_name(root)))
 }
 
-pub fn register(root: &Path, server: &Path) -> Result<()> {
+pub fn register(data: &DataDir, server: &Path) -> Result<()> {
     let install = install_directory(server)?;
     if !marker(&install).exists() {
         return Ok(());
@@ -254,35 +323,38 @@ pub fn register(root: &Path, server: &Path) -> Result<()> {
         }
     }
     update::managed_bundle_version(&install)?;
-    register_at_with(&registry()?, root, server, &install, || {
-        platform::reconcile_relocated_registration(root, server)
+    register_at_with(&registry()?, data, server, &install, || {
+        platform::reconcile_relocated_registration(data, server)
     })
 }
 
 #[cfg(test)]
-fn register_at(registry: &Path, root: &Path, server: &Path, install: &Path) -> Result<()> {
-    register_at_with(registry, root, server, install, || Ok(()))
+fn register_at(registry: &Path, data: &DataDir, server: &Path, install: &Path) -> Result<()> {
+    register_at_with(registry, data, server, install, || Ok(()))
 }
 
 fn register_at_with(
     registry: &Path,
-    root: &Path,
+    data: &DataDir,
     server: &Path,
     install: &Path,
     reconcile: impl FnOnce() -> Result<()>,
 ) -> Result<()> {
-    for path in [registry, root, server, install] {
+    let location = DataLocation::Usable(data.clone());
+    for path in [registry, server, install] {
         safe_path(path)?;
     }
-    if root.starts_with(install) || install.starts_with(root) || root.parent().is_none() {
+    safe_data_location(&location)?;
+    if data_overlaps(&location, install) || data.entry().parent().is_none() {
         return Err("removal-overlapping-roots".into());
     }
+    let root = data.storage();
     let mut record = Registration {
         schema: 1,
-        data: root.to_owned(),
+        data: data.entry().to_owned(),
         install: install.to_owned(),
         server: server.to_owned(),
-        instance: platform::instance_name(root),
+        instance: platform::instance_name(data.entry()),
         linger_changed: std::env::var("RISUNEST_SYNC_LINGER_CHANGED")
             .is_ok_and(|value| value == "true"),
     };
@@ -314,39 +386,48 @@ fn register_at_with(
     }
     update::write_json(&local, &record, "removal-registration-write-failed")
         .map_err(|error| format!("{error}: {}", local.display()))?;
-    let path = record_path(registry, root);
+    let path = record_path(registry, data.entry());
     update::write_json(&path, &record, "removal-registration-write-failed")
         .map_err(|error| format!("{error}: {}", path.display()))
 }
 
-pub fn plan(root: &Path, server: &Path, delete_data: bool) -> Result<RemovalPlan> {
-    plan_at(&registry()?, root, server, delete_data)
+pub fn plan(data: &DataLocation, server: &Path, delete_data: bool) -> Result<RemovalPlan> {
+    plan_at(&registry()?, data, server, delete_data)
 }
 
-fn plan_at(registry: &Path, root: &Path, server: &Path, delete_data: bool) -> Result<RemovalPlan> {
-    plan_at_with_force(registry, root, server, delete_data, false)
+fn plan_at(
+    registry: &Path,
+    data: &DataLocation,
+    server: &Path,
+    delete_data: bool,
+) -> Result<RemovalPlan> {
+    plan_at_with_force(registry, data, server, delete_data, false)
 }
 
 pub fn plan_with_force(
-    root: &Path,
+    data: &DataLocation,
     server: &Path,
     delete_data: bool,
     force: bool,
 ) -> Result<RemovalPlan> {
-    plan_at_with_force(&registry()?, root, server, delete_data, force)
+    plan_at_with_force(&registry()?, data, server, delete_data, force)
 }
 
 fn plan_at_with_force(
     registry: &Path,
-    root: &Path,
+    data: &DataLocation,
     server: &Path,
     delete_data: bool,
     force: bool,
 ) -> Result<RemovalPlan> {
     let install = install_directory(server)?;
-    for path in [registry, root, server, &install] {
+    for path in [registry, server, &install] {
         safe_path(path)?;
     }
+    safe_data_location(data)?;
+    let root = data.entry();
+    // A refused link has no storage to read; only its registry record counts.
+    let storage = data.usable().map(DataDir::storage);
     let mut plan = RemovalPlan {
         data: root.to_owned(),
         install: install.clone(),
@@ -363,11 +444,22 @@ fn plan_at_with_force(
         linger_preserved: cfg!(target_os = "linux"),
         remove_gui_profile: delete_data,
     };
-    if root.starts_with(&install) || install.starts_with(root) {
+    if data_overlaps(data, &install) {
         return Err("removal-registration-invalid".into());
     }
+    let data_present = storage.map_or(Ok(false), |storage| {
+        storage
+            .try_exists()
+            .map_err(|_| "removal-path-unavailable".to_owned())
+    })?;
     let mut records = Vec::new();
-    for path in [record_path(registry, root), root.join(RECORD)] {
+    for path in [
+        Some(record_path(registry, root)),
+        storage.map(|s| s.join(RECORD)),
+    ] {
+        let Some(path) = path else {
+            continue;
+        };
         match read_record(&path) {
             Ok(record) => {
                 if record.schema != 1
@@ -382,7 +474,7 @@ fn plan_at_with_force(
             }
             Err(error)
                 if error == "removal-registration-missing"
-                    && (force || (!root.exists() && !records.is_empty())) =>
+                    && (force || (!data_present && !records.is_empty())) =>
             {
                 ()
             }
@@ -411,16 +503,12 @@ fn plan_at_with_force(
         if other.data != root {
             plan.remove_gui_profile = false;
         }
-        if other.data != root
-            && (other.install == install
-                || other.data.starts_with(root)
-                || root.starts_with(&other.data))
-        {
+        if other.data != root && (other.install == install || shares_data(data, &other.data)) {
             plan.blockers
                 .push("removal-shared-installation-or-data".into());
         }
     }
-    if root.join("manager-update/transaction.json").exists() {
+    if storage.is_some_and(|storage| storage.join("manager-update/transaction.json").exists()) {
         plan.blockers.push("update-recovery-required".into());
     }
     let inventory: serde_json::Value = serde_json::from_slice(
@@ -453,7 +541,9 @@ fn plan_at_with_force(
         }
     }
     if plan.delete_data {
-        safe_data_tree(root)?;
+        if let Some(storage) = storage {
+            safe_data_tree(storage)?;
+        }
     }
     #[cfg(target_os = "linux")]
     {
@@ -483,19 +573,38 @@ fn plan_at_with_force(
     Ok(plan)
 }
 
-pub async fn cleanup_services(root: &Path, server: &Path) -> Result<()> {
+pub async fn cleanup_services(data: &DataLocation, server: &Path) -> Result<()> {
+    let manager = platform::manager_executable()?;
+    let Some(data) = data.usable() else {
+        // A refused link leads to no store to stop or read settings from.
+        let names = names_only(data);
+        #[cfg(windows)]
+        platform::sweep_stale_update_helpers(&names)?;
+        platform::update_schedule(
+            &names,
+            &manager,
+            server,
+            update::UpdatePolicy::default(),
+            "remove",
+        )?;
+        platform::remove_startup(&names, server)?;
+        #[cfg(any(windows, target_os = "macos"))]
+        platform::gui::remove(&names)?;
+        return Ok(());
+    };
+    let root = data.storage();
     #[cfg(windows)]
-    platform::sweep_stale_update_helpers(root)?;
+    platform::sweep_stale_update_helpers(data)?;
     if root.join("manager-update/transaction.json").exists() {
         return Err("update-recovery-required".into());
     }
-    update::remove_schedule_while_locked(root, &platform::manager_executable()?, server)?;
+    update::remove_schedule_while_locked(data, &manager, server)?;
     lifecycle::stop(root, &Client::new(root.to_owned())?).await?;
-    platform::remove_startup(root, server)?;
+    platform::remove_startup(data, server)?;
     #[cfg(any(windows, target_os = "macos"))]
-    platform::gui::remove(root)?;
+    platform::gui::remove(data)?;
     #[cfg(not(windows))]
-    platform::cleanup_update_helpers(root)?;
+    platform::cleanup_update_helpers(data)?;
     Ok(())
 }
 
@@ -610,23 +719,30 @@ pub fn remove_obsolete_owned_files(server: &Path, previous: &Path) -> Result<boo
 }
 
 #[cfg(windows)]
-pub fn remove_owned_files(root: &Path, server: &Path, force: bool) -> Result<()> {
-    remove_owned_files_with(root, server, force, false)
+pub fn remove_owned_files(data: &DataLocation, server: &Path, force: bool) -> Result<()> {
+    remove_owned_files_with(data, server, force, false)
 }
 
 #[cfg(windows)]
-pub fn remove_owned_files_resumable(root: &Path, server: &Path, force: bool) -> Result<()> {
-    remove_owned_files_with(root, server, force, true)
+pub fn remove_owned_files_resumable(data: &DataLocation, server: &Path, force: bool) -> Result<()> {
+    remove_owned_files_with(data, server, force, true)
 }
 
 #[cfg(windows)]
-fn remove_owned_files_with(root: &Path, server: &Path, force: bool, resumable: bool) -> Result<()> {
-    let plan = plan_with_force(root, server, false, force)?;
+fn remove_owned_files_with(
+    data: &DataLocation,
+    server: &Path,
+    force: bool,
+    resumable: bool,
+) -> Result<()> {
+    let plan = plan_with_force(data, server, false, force)?;
     if !plan.blockers.is_empty() {
         return Err(plan.blockers.join(", "));
     }
-    if lifecycle::owner_active(root)? {
-        return Err("removal-process-still-running".into());
+    if let Some(data) = data.usable() {
+        if lifecycle::owner_active(data.storage())? {
+            return Err("removal-process-still-running".into());
+        }
     }
     // These shipped command semantics must survive archive updates that retain uninstall.exe.
     if !resumable {
@@ -635,7 +751,7 @@ fn remove_owned_files_with(root: &Path, server: &Path, force: bool, resumable: b
     remove_planned_files_with(&plan, TRANSIENT_REMOVAL_BUDGET, || {
         prepare_finalization(
             &registry()?,
-            root,
+            data.entry(),
             server,
             force,
             &std::env::current_exe().map_err(|_| "removal-helper-unavailable")?,
@@ -771,7 +887,7 @@ fn read_finalization(registry: &Path, server: &Path) -> Result<FinalizationRecei
         serde_json::from_slice(&fs::read(path).map_err(|_| "removal-finalization-invalid")?)
             .map_err(|_| "removal-finalization-invalid")?;
     let install = install_directory(server)?;
-    safe_path(&receipt.data)?;
+    safe_entry_path(&receipt.data)?;
     if receipt.schema != 1
         || receipt.server != server
         || receipt.data.starts_with(&install)
@@ -837,20 +953,20 @@ fn resume_finalization_at(
         && record_path(registry, &receipt.data)
             .try_exists()
             .map_err(|_| "removal-path-unavailable")?;
-    let data_kept = delete_data
-        && !registered
-        && receipt
-            .data
-            .try_exists()
-            .map_err(|_| "removal-path-unavailable")?;
+    let data_kept = delete_data && !registered && entry_exists(&receipt.data)?;
     if delete_data && registered {
-        delete_registered_data_at(registry, &receipt.data, server, profiles)?;
+        let data = data_dir::locate_entry(&receipt.data)?;
+        delete_registered_data_at(registry, &data, server, profiles)?;
     }
-    let _lock = if receipt.data.exists() {
-        safe_tree(&receipt.data.join("manager-update"))?;
+    // Deleting a linked directory removes its target and link, so locate it again.
+    let data = data_dir::locate_entry(&receipt.data)?;
+    let storage = data.usable().map(DataDir::storage);
+    let _lock = if storage.is_some_and(Path::exists) {
+        let storage = storage.unwrap_or(&receipt.data);
+        safe_tree(&storage.join("manager-update"))?;
         let started = Instant::now();
         Some(loop {
-            match update::try_lock(&receipt.data) {
+            match update::try_lock(storage) {
                 Ok(lock) => break lock,
                 Err(_) if started.elapsed() < TRANSIENT_REMOVAL_BUDGET => {
                     std::thread::sleep(Duration::from_millis(50))
@@ -861,16 +977,18 @@ fn resume_finalization_at(
     } else {
         None
     };
-    safe_path(&receipt.data.join("owner.lock"))?;
-    if lifecycle::owner_active(&receipt.data)? {
-        return Err("removal-process-still-running".into());
+    if let Some(storage) = storage {
+        safe_path(&storage.join("owner.lock"))?;
+        if lifecycle::owner_active(storage)? {
+            return Err("removal-process-still-running".into());
+        }
     }
     let files = final_files(&install_directory(server)?);
     for file in &files {
         safe_path(file)?;
     }
     remove_final_files(&files, TRANSIENT_REMOVAL_BUDGET)?;
-    forget_finalization_at(registry, &receipt.data, server)?;
+    forget_finalization_at(registry, &data, server)?;
     commit_finalization_at(registry, server)?;
     Ok(data_kept)
 }
@@ -1056,29 +1174,33 @@ fn removal_profiles() -> Result<Vec<PathBuf>> {
         .collect())
 }
 
-pub fn delete_registered_data(root: &Path, server: &Path) -> Result<()> {
-    delete_registered_data_at(&registry()?, root, server, removal_profiles)
+pub fn delete_registered_data(data: &DataLocation, server: &Path) -> Result<()> {
+    delete_registered_data_at(&registry()?, data, server, removal_profiles)
 }
 
 fn delete_registered_data_at(
     registry: &Path,
-    root: &Path,
+    data: &DataLocation,
     server: &Path,
     profiles: impl FnOnce() -> Result<Vec<PathBuf>>,
 ) -> Result<()> {
-    let record = read_record(&record_path(&registry, root))?;
+    let root = data.entry();
+    let record = read_record(&record_path(registry, root))?;
     if record.schema != 1
         || record.data != root
         || record.server != server
         || record.install != install_directory(server)?
         || record.instance != platform::instance_name(root)
-        || root.starts_with(&record.install)
-        || record.install.starts_with(root)
+        || data_overlaps(data, &record.install)
     {
         return Err("removal-registration-invalid".into());
     }
-    if root.exists() && read_record(&root.join(RECORD))? != record {
-        return Err("removal-registration-conflict".into());
+    safe_data_location(data)?;
+    let storage = data.usable().map(DataDir::storage);
+    if let Some(storage) = storage {
+        if storage.exists() && read_record(&storage.join(RECORD))? != record {
+            return Err("removal-registration-conflict".into());
+        }
     }
     let mut shared_profile = false;
     for entry in fs::read_dir(&registry).map_err(|_| "removal-registry-unavailable")? {
@@ -1090,28 +1212,70 @@ fn delete_registered_data_at(
         if other.data == root {
             continue;
         }
-        if other.data.starts_with(root)
-            || root.starts_with(&other.data)
-            || other.install == record.install
-        {
+        if shares_data(data, &other.data) || other.install == record.install {
             return Err("removal-shared-installation-or-data".into());
         }
         shared_profile = true;
     }
-    if lifecycle::owner_active(root)? || update::has_active_activity(root)? {
-        return Err("removal-process-still-running".into());
+    if let Some(storage) = storage {
+        if lifecycle::owner_active(storage)? || update::has_active_activity(storage)? {
+            return Err("removal-process-still-running".into());
+        }
+        if storage.join("manager-update/transaction.json").exists() {
+            return Err("update-recovery-required".into());
+        }
+        safe_data_tree(storage)?;
     }
-    if root.join("manager-update/transaction.json").exists() {
-        return Err("update-recovery-required".into());
-    }
-    safe_data_tree(root)?;
     if !shared_profile {
         remove_profiles(&profiles()?)?;
     }
-    platform::cleanup_update_helpers(root)?;
+    match data.usable() {
+        Some(data) => platform::cleanup_update_helpers(data)?,
+        // Helper tasks are named by the entry; their files are in the unreachable target.
+        #[cfg(windows)]
+        None => platform::cleanup_update_helpers(&names_only(data))?,
+        #[cfg(not(windows))]
+        None => (),
+    }
     // The installer guard publishes its release before its executable in manager-update exits.
-    remove_data_files(root, TRANSIENT_REMOVAL_BUDGET)?;
-    Ok(())
+    remove_data(data, TRANSIENT_REMOVAL_BUDGET)
+}
+
+/// Deletes a data directory. A linked one loses the owned entries of its
+/// target, then the emptied target, then the link; a refused link is only
+/// detached, without opening what it leads to.
+fn remove_data(data: &DataLocation, budget: Duration) -> Result<()> {
+    if !data.is_linked() {
+        return remove_data_files(data.entry(), budget);
+    }
+    let entry = data.entry();
+    let link = match fs::read_link(entry) {
+        Ok(link) => link,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(_) => return Err("removal-data-failed".into()),
+    };
+    if let Some(data) = data.usable() {
+        remove_data_files(data.storage(), budget)?;
+    }
+    remove_link(entry, &link)
+}
+
+/// Removes the link at `entry` if it still leads where it did when the
+/// operation started. A replaced entry is left alone.
+fn remove_link(entry: &Path, expected: &Path) -> Result<()> {
+    let metadata = match fs::symlink_metadata(entry) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(_) => return Err("removal-data-failed".into()),
+    };
+    if !linked(&metadata) || fs::read_link(entry).ok().as_deref() != Some(expected) {
+        return Ok(());
+    }
+    #[cfg(windows)]
+    let removed = fs::remove_dir(entry);
+    #[cfg(not(windows))]
+    let removed = fs::remove_file(entry);
+    removed.map_err(|_| "removal-data-failed".into())
 }
 
 fn remove_data_files(root: &Path, budget: Duration) -> Result<()> {
@@ -1136,23 +1300,23 @@ fn remove_data_files(root: &Path, budget: Duration) -> Result<()> {
     Ok(())
 }
 
-pub fn forget_registration(root: &Path, server: &Path) -> Result<()> {
-    forget_registration_at(&registry()?, root, server)
+pub fn forget_registration(data: &DataLocation, server: &Path) -> Result<()> {
+    forget_registration_at(&registry()?, data, server)
 }
 
-fn forget_registration_at(registry: &Path, root: &Path, server: &Path) -> Result<()> {
-    forget_records_at(registry, root, server)
-}
-
-#[cfg(windows)]
-pub fn forget_finalization(root: &Path, server: &Path) -> Result<()> {
-    forget_finalization_at(&registry()?, root, server)
+fn forget_registration_at(registry: &Path, data: &DataLocation, server: &Path) -> Result<()> {
+    forget_records_at(registry, data, server)
 }
 
 #[cfg(windows)]
-fn forget_finalization_at(registry: &Path, root: &Path, server: &Path) -> Result<()> {
+pub fn forget_finalization(data: &DataLocation, server: &Path) -> Result<()> {
+    forget_finalization_at(&registry()?, data, server)
+}
+
+#[cfg(windows)]
+fn forget_finalization_at(registry: &Path, data: &DataLocation, server: &Path) -> Result<()> {
     let receipt = read_finalization(registry, server)?;
-    if receipt.data != root {
+    if receipt.data != data.entry() {
         return Err("removal-registration-conflict".into());
     }
     if final_files(&install_directory(server)?)
@@ -1161,10 +1325,11 @@ fn forget_finalization_at(registry: &Path, root: &Path, server: &Path) -> Result
     {
         return Err("removal-finalization-pending".into());
     }
-    forget_records_at(registry, root, server)
+    forget_records_at(registry, data, server)
 }
 
-fn forget_records_at(registry: &Path, root: &Path, server: &Path) -> Result<()> {
+fn forget_records_at(registry: &Path, data: &DataLocation, server: &Path) -> Result<()> {
+    let root = data.entry();
     let path = record_path(registry, root);
     if !path.exists() {
         return Ok(());
@@ -1178,29 +1343,31 @@ fn forget_records_at(registry: &Path, root: &Path, server: &Path) -> Result<()> 
     {
         return Err("removal-registration-invalid".into());
     }
-    let local = root.join(RECORD);
-    if local.exists() {
-        if read_record(&local)? != record {
-            return Err("removal-registration-conflict".into());
+    if let Some(data) = data.usable() {
+        let local = data.storage().join(RECORD);
+        if local.exists() {
+            if read_record(&local)? != record {
+                return Err("removal-registration-conflict".into());
+            }
+            remove_file(&local)?;
         }
-        remove_file(&local)?;
     }
     remove_file(&path)?;
     let _ = fs::remove_dir(registry);
     Ok(())
 }
 
-pub async fn execute(root: &Path, server: &Path, delete_data: bool) -> Result<()> {
-    execute_with_force(root, server, delete_data, false).await
+pub async fn execute(data: &DataLocation, server: &Path, delete_data: bool) -> Result<()> {
+    execute_with_force(data, server, delete_data, false).await
 }
 
 async fn execute_with_force(
-    root: &Path,
+    data: &DataLocation,
     server: &Path,
     delete_data: bool,
     force: bool,
 ) -> Result<()> {
-    let plan = plan_with_force(root, server, delete_data, force)?;
+    let plan = plan_with_force(data, server, delete_data, force)?;
     if !plan.blockers.is_empty() {
         return Err(plan.blockers.join(", "));
     }
@@ -1212,7 +1379,7 @@ async fn execute_with_force(
             return Err("removal-use-windows-installed-uninstaller".into());
         }
         let mut command = platform::process(&uninstaller);
-        command.env("RISUNEST_SYNC_UNINSTALL_DATA_DIR", root);
+        command.env("RISUNEST_SYNC_UNINSTALL_DATA_DIR", data.entry());
         if delete_data {
             command.arg("/DELETEAPPDATA");
         }
@@ -1229,11 +1396,17 @@ async fn execute_with_force(
     }
     #[cfg(not(windows))]
     {
-        let lock = update::try_lock(root)?;
-        if update::has_active_activity(root)? {
-            return Err("removal-close-other-managers".into());
-        }
-        cleanup_services(root, server).await?;
+        let lock = match data.usable() {
+            Some(data) => {
+                let lock = update::try_lock(data.storage())?;
+                if update::has_active_activity(data.storage())? {
+                    return Err("removal-close-other-managers".into());
+                }
+                Some(lock)
+            }
+            None => None,
+        };
+        cleanup_services(data, server).await?;
         #[cfg(target_os = "macos")]
         if plan.remove_gui_profile {
             clear_macos_profile(&plan.install)?;
@@ -1243,7 +1416,7 @@ async fn execute_with_force(
         }
         drop(lock);
         if delete_data {
-            delete_registered_data(root, server)?;
+            delete_registered_data(data, server)?;
         }
         // Retain every binary until data cleanup succeeds so retries can clear the GUI profile.
         let manager = server.with_file_name("risunest-sync-manager");
@@ -1256,7 +1429,7 @@ async fn execute_with_force(
         for file in [&manager, &inventory] {
             remove_file(file)?;
         }
-        forget_registration(root, server)?;
+        forget_registration(data, server)?;
         remove_empty_directories(&plan.install)?;
         Ok(())
     }
@@ -1319,7 +1492,7 @@ fn remove_empty_directories(path: &Path) -> Result<()> {
     }
 }
 
-pub async fn cli(root: &Path, server: &Path, arguments: &[String]) -> Result<()> {
+pub async fn cli(data: &DataLocation, server: &Path, arguments: &[String]) -> Result<()> {
     let mut delete_data = false;
     let mut dry_run = false;
     let mut yes = false;
@@ -1334,7 +1507,7 @@ pub async fn cli(root: &Path, server: &Path, arguments: &[String]) -> Result<()>
             _ => return Err("invalid-uninstall-option".into()),
         }
     }
-    let preview = plan_with_force(root, server, delete_data, force)?;
+    let preview = plan_with_force(data, server, delete_data, force)?;
     println!(
         "{}",
         serde_json::to_string_pretty(&preview).map_err(|_| "removal-preview-failed")?
@@ -1360,7 +1533,7 @@ pub async fn cli(root: &Path, server: &Path, arguments: &[String]) -> Result<()>
             return Err("removal-cancelled".into());
         }
     }
-    execute_with_force(root, server, delete_data, force).await?;
+    execute_with_force(data, server, delete_data, force).await?;
     #[cfg(windows)]
     println!("제거 프로그램을 실행했습니다.");
     Ok(())
@@ -1369,6 +1542,10 @@ pub async fn cli(root: &Path, server: &Path, arguments: &[String]) -> Result<()>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn located(root: &Path) -> DataLocation {
+        DataLocation::Usable(DataDir::plain(root))
+    }
     #[test]
     fn relocation_reconciles_under_lock_before_publishing_either_record() {
         let (_temp, root, server, registry) = fixture();
@@ -1386,19 +1563,31 @@ mod tests {
             );
         };
         assert_eq!(
-            register_at_with(&registry, &root, &moved_server, &install, || {
-                check();
-                Err("synthetic-reconcile-failure".into())
-            })
+            register_at_with(
+                &registry,
+                &DataDir::plain(&root),
+                &moved_server,
+                &install,
+                || {
+                    check();
+                    Err("synthetic-reconcile-failure".into())
+                }
+            )
             .unwrap_err(),
             "synthetic-reconcile-failure"
         );
         assert_eq!(read_record(&root.join(RECORD)).unwrap(), prior);
         assert_eq!(read_record(&record_path(&registry, &root)).unwrap(), prior);
-        register_at_with(&registry, &root, &moved_server, &install, || {
-            check();
-            Ok(())
-        })
+        register_at_with(
+            &registry,
+            &DataDir::plain(&root),
+            &moved_server,
+            &install,
+            || {
+                check();
+                Ok(())
+            },
+        )
         .unwrap();
         assert_eq!(
             read_record(&root.join(RECORD)).unwrap().server,
@@ -1440,7 +1629,7 @@ mod tests {
         let bundle = marker(&install);
         fs::create_dir_all(bundle.parent().unwrap()).unwrap();
         fs::write(bundle, serde_json::to_vec(&serde_json::json!({"schema":"risunest-sync-bundle/v1", "product":"sync", "variant":"managed", "version":"1.0.0", "protocolId":risunest_sync_server::PROTOCOL_ID,"storeFormatId":risunest_sync_server::STORE_FORMAT_ID,"files":["server"],"vendor":[]})).unwrap()).unwrap();
-        register_at(&registry, &root, &server, &install).unwrap();
+        register_at(&registry, &DataDir::plain(&root), &server, &install).unwrap();
         (temp, root, server, registry)
     }
     #[cfg(windows)]
@@ -1465,7 +1654,7 @@ mod tests {
                 fs::remove_file(file).unwrap();
             }
             if deleted == 4 {
-                forget_finalization_at(&registry, &root, &server).unwrap();
+                forget_finalization_at(&registry, &located(&root), &server).unwrap();
                 assert!(!finalization_directory(&server)
                     .unwrap()
                     .join("complete")
@@ -1496,7 +1685,7 @@ mod tests {
         fs::write(&helper, b"synthetic helper").unwrap();
         prepare_finalization(&registry, &root, &server, false, &helper).unwrap();
         assert_eq!(
-            forget_finalization_at(&registry, &root, &server).unwrap_err(),
+            forget_finalization_at(&registry, &located(&root), &server).unwrap_err(),
             "removal-finalization-pending"
         );
         assert!(record_path(&registry, &root).exists());
@@ -1511,7 +1700,7 @@ mod tests {
         }] {
             fs::write(&receipt, malformed).unwrap();
             assert!(resume_finalization_at(&registry, &server, false, || Ok(Vec::new())).is_err());
-            assert!(forget_finalization_at(&registry, &root, &server).is_err());
+            assert!(forget_finalization_at(&registry, &located(&root), &server).is_err());
             assert!(record_path(&registry, &root).exists());
             assert!(files.iter().all(|file| file.exists()));
         }
@@ -1538,7 +1727,7 @@ mod tests {
     #[test]
     fn removal_inventory_cannot_delete_the_retry_entry_point() {
         let (_temp, root, server, registry) = fixture();
-        let mut plan = plan_at(&registry, &root, &server, false).unwrap();
+        let mut plan = plan_at(&registry, &located(&root), &server, false).unwrap();
         let uninstaller = plan.install.join("UNINSTALL.EXE");
         fs::write(&uninstaller, b"retry entry").unwrap();
         plan.files.push(uninstaller.clone());
@@ -1588,12 +1777,12 @@ mod tests {
         let moved_server = install.join("server");
         fs::write(&moved_server, b"synthetic").unwrap();
         assert_eq!(
-            register_at(&registry, &root, &moved_server, &install).unwrap_err(),
+            register_at(&registry, &DataDir::plain(&root), &moved_server, &install).unwrap_err(),
             "removal-registration-conflict"
         );
         assert_eq!(read_record(&root.join(RECORD)).unwrap().server, server);
         fs::remove_file(marker(old_install)).unwrap();
-        register_at(&registry, &root, &moved_server, &install).unwrap();
+        register_at(&registry, &DataDir::plain(&root), &moved_server, &install).unwrap();
         let local = read_record(&root.join(RECORD)).unwrap();
         assert_eq!(local.server, moved_server);
         assert_eq!(local, read_record(&record_path(&registry, &root)).unwrap());
@@ -1608,7 +1797,13 @@ mod tests {
         let install = server.parent().unwrap().with_file_name("moved");
         fs::create_dir(&install).unwrap();
         assert_eq!(
-            register_at(&registry, &root, &install.join("server"), &install).unwrap_err(),
+            register_at(
+                &registry,
+                &DataDir::plain(&root),
+                &install.join("server"),
+                &install
+            )
+            .unwrap_err(),
             "update-recovery-required"
         );
         assert_eq!(read_record(&root.join(RECORD)).unwrap().server, server);
@@ -1630,7 +1825,7 @@ mod tests {
     fn preview_preserves_data_and_does_not_create_update_state() {
         let (_temp, root, server, registry) = fixture();
         fs::write(root.join("synthetic"), "keep").unwrap();
-        let plan = plan_at(&registry, &root, &server, false).unwrap();
+        let plan = plan_at(&registry, &located(&root), &server, false).unwrap();
         assert!(!plan.delete_data);
         assert!(plan.blockers.is_empty());
         assert_eq!(fs::read(root.join("synthetic")).unwrap(), b"keep");
@@ -1642,7 +1837,7 @@ mod tests {
         let root = temp.path().join("absent");
         assert!(plan_at(
             &temp.path().join("registry"),
-            &root,
+            &located(&root),
             &temp.path().join("install/server"),
             true
         )
@@ -1657,8 +1852,8 @@ mod tests {
         fs::remove_file(root.join(RECORD)).unwrap();
         fs::write(root.join("keep-data"), "synthetic").unwrap();
         fs::write(server.with_file_name("keep-file"), "synthetic").unwrap();
-        assert!(plan_at(&registry, &root, &server, true).is_err());
-        let plan = plan_at_with_force(&registry, &root, &server, true, true).unwrap();
+        assert!(plan_at(&registry, &located(&root), &server, true).is_err());
+        let plan = plan_at_with_force(&registry, &located(&root), &server, true, true).unwrap();
         assert!(plan.blockers.is_empty());
         assert!(!plan.delete_data && !plan.remove_gui_profile);
         assert!(plan.data_kept_without_registration);
@@ -1673,18 +1868,24 @@ mod tests {
         let (_temp, root, server, registry) = fixture();
         let other = root.with_file_name("other");
         fs::create_dir(&other).unwrap();
-        register_at(&registry, &other, &server, server.parent().unwrap()).unwrap();
+        register_at(
+            &registry,
+            &DataDir::plain(&other),
+            &server,
+            server.parent().unwrap(),
+        )
+        .unwrap();
         fs::remove_file(record_path(&registry, &root)).unwrap();
         fs::remove_file(root.join(RECORD)).unwrap();
         fs::create_dir(root.join("manager-update")).unwrap();
         fs::write(root.join("manager-update/transaction.json"), "{}").unwrap();
-        let plan = plan_at_with_force(&registry, &root, &server, true, true).unwrap();
+        let plan = plan_at_with_force(&registry, &located(&root), &server, true, true).unwrap();
         assert!(plan
             .blockers
             .contains(&"removal-shared-installation-or-data".into()));
         assert!(plan.blockers.contains(&"update-recovery-required".into()));
         fs::write(root.join(RECORD), "{}").unwrap();
-        assert!(plan_at_with_force(&registry, &root, &server, false, true).is_err());
+        assert!(plan_at_with_force(&registry, &located(&root), &server, false, true).is_err());
     }
 
     #[test]
@@ -1784,7 +1985,7 @@ mod tests {
         assert!(server.exists() && unowned.exists());
         assert!(remove_obsolete_owned_files(&server, &previous).unwrap());
         fs::remove_file(&unowned).unwrap();
-        assert!(plan_at(&registry, &root, &server, false)
+        assert!(plan_at(&registry, &located(&root), &server, false)
             .unwrap()
             .blockers
             .is_empty());
@@ -1809,10 +2010,16 @@ mod tests {
         let (_temp, root, server, registry) = fixture();
         let other = root.with_file_name("other");
         fs::create_dir(&other).unwrap();
-        register_at(&registry, &other, &server, server.parent().unwrap()).unwrap();
+        register_at(
+            &registry,
+            &DataDir::plain(&other),
+            &server,
+            server.parent().unwrap(),
+        )
+        .unwrap();
         fs::create_dir(root.join("manager-update")).unwrap();
         fs::write(root.join("manager-update/transaction.json"), "{}").unwrap();
-        let plan = plan_at(&registry, &root, &server, true).unwrap();
+        let plan = plan_at(&registry, &located(&root), &server, true).unwrap();
         assert!(plan
             .blockers
             .contains(&"removal-shared-installation-or-data".into()));
@@ -1822,13 +2029,13 @@ mod tests {
     fn missing_inventory_files_are_retryable_but_parent_paths_are_rejected() {
         let (_temp, root, server, registry) = fixture();
         fs::remove_file(&server).unwrap();
-        assert!(plan_at(&registry, &root, &server, false).is_ok());
+        assert!(plan_at(&registry, &located(&root), &server, false).is_ok());
         let path = marker(server.parent().unwrap());
         let mut value: serde_json::Value =
             serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
         value["files"] = serde_json::json!(["../outside"]);
         fs::write(path, value.to_string()).unwrap();
-        assert!(plan_at(&registry, &root, &server, true).is_err());
+        assert!(plan_at(&registry, &located(&root), &server, true).is_err());
     }
     #[test]
     fn deletes_owned_data_but_preserves_external_exports_and_other_roots() {
@@ -1846,10 +2053,10 @@ mod tests {
     fn unknown_data_or_install_files_prevent_destructive_removal() {
         let (_temp, root, server, registry) = fixture();
         fs::write(root.join("unrelated.txt"), "keep").unwrap();
-        assert!(plan_at(&registry, &root, &server, true).is_err());
+        assert!(plan_at(&registry, &located(&root), &server, true).is_err());
         assert!(root.join("unrelated.txt").exists());
         fs::write(server.with_file_name("unrelated.txt"), "keep").unwrap();
-        assert!(plan_at(&registry, &root, &server, false)
+        assert!(plan_at(&registry, &located(&root), &server, false)
             .unwrap()
             .blockers
             .contains(&"removal-unowned-install-files".into()));
@@ -1967,7 +2174,7 @@ mod tests {
             .share_mode(0)
             .open(install.join("risunest-sync-server.exe"))
             .unwrap();
-        let plan = plan_at(&registry, &root, &server, false).unwrap();
+        let plan = plan_at(&registry, &located(&root), &server, false).unwrap();
         assert!(plan.blockers.is_empty());
         assert!(remove_planned_files(&plan, Duration::ZERO).is_err());
         for name in [
@@ -1981,7 +2188,7 @@ mod tests {
             std::thread::sleep(Duration::from_millis(200));
             drop(handle);
         });
-        let plan = plan_at(&registry, &root, &server, false).unwrap();
+        let plan = plan_at(&registry, &located(&root), &server, false).unwrap();
         remove_planned_files(&plan, Duration::from_secs(5)).unwrap();
         scan.join().unwrap();
         assert_eq!(fs::read_dir(&install).unwrap().count(), 0);
@@ -2003,7 +2210,7 @@ mod tests {
             .share_mode(7)
             .open(install.join("risunest-sync-manager.exe"))
             .unwrap();
-        let plan = plan_at(&registry, &root, &server, false).unwrap();
+        let plan = plan_at(&registry, &located(&root), &server, false).unwrap();
         let budget = Duration::from_millis(75);
         let started = Instant::now();
         let result = remove_planned_files_with(&plan, budget, || {
@@ -2023,7 +2230,7 @@ mod tests {
         );
         assert!(info.DeletePending);
         assert_eq!(
-            forget_finalization_at(&registry, &root, &server).unwrap_err(),
+            forget_finalization_at(&registry, &located(&root), &server).unwrap_err(),
             "removal-finalization-pending"
         );
         let retry = finalization_directory(&server).unwrap();
@@ -2099,7 +2306,7 @@ mod tests {
         assert!(super::final_files(install)
             .iter()
             .all(|file| !file.exists()));
-        forget_finalization_at(&registry, &root, &server).unwrap();
+        forget_finalization_at(&registry, &located(&root), &server).unwrap();
         commit_finalization_at(&registry, &server).unwrap();
     }
 
@@ -2154,13 +2361,14 @@ mod tests {
             fs::write(&helper, b"synthetic").unwrap();
             prepare_finalization(&registry, &root, &server, false, &helper).unwrap();
             if deleted {
-                delete_registered_data_at(&registry, &root, &server, || Ok(Vec::new())).unwrap();
+                delete_registered_data_at(&registry, &located(&root), &server, || Ok(Vec::new()))
+                    .unwrap();
             }
             if !registered {
                 for file in final_files(install) {
                     remove_file(&file).unwrap();
                 }
-                forget_finalization_at(&registry, &root, &server).unwrap();
+                forget_finalization_at(&registry, &located(&root), &server).unwrap();
             }
             let kept = resume_finalization_at(&registry, &server, true, || Ok(Vec::new())).unwrap();
             assert_eq!(kept, !registered && !deleted);
@@ -2178,7 +2386,7 @@ mod tests {
         let (_temp, root, server, registry) = fixture();
         let baseline = server.with_file_name(INSTALL_BASELINE);
         fs::write(&baseline, "synthetic").unwrap();
-        let plan = plan_at(&registry, &root, &server, false).unwrap();
+        let plan = plan_at(&registry, &located(&root), &server, false).unwrap();
         assert!(plan.blockers.is_empty(), "{:?}", plan.blockers);
         remove_planned_files(&plan, Duration::ZERO).unwrap();
         assert!(!baseline.exists());
@@ -2197,8 +2405,8 @@ mod tests {
 }
 
 #[cfg(not(windows))]
-pub fn spawn_after_exit(root: &Path, server: &Path, delete_data: bool) -> Result<()> {
-    let preview = plan(root, server, delete_data)?;
+pub fn spawn_after_exit(data: &DataLocation, server: &Path, delete_data: bool) -> Result<()> {
+    let preview = plan(data, server, delete_data)?;
     if !preview.blockers.is_empty() {
         return Err(preview.blockers.join(", "));
     }
@@ -2215,7 +2423,7 @@ pub fn spawn_after_exit(root: &Path, server: &Path, delete_data: bool) -> Result
     command.process_group(0);
     command
         .arg("--data-dir")
-        .arg(root)
+        .arg(data.entry())
         .arg("--server")
         .arg(server)
         .arg("removal-helper")
@@ -2235,7 +2443,7 @@ pub fn spawn_after_exit(root: &Path, server: &Path, delete_data: bool) -> Result
 
 #[cfg(not(windows))]
 pub async fn finish_after_exit(
-    root: &Path,
+    data: &DataLocation,
     server: &Path,
     parent: u32,
     delete_data: bool,
@@ -2253,7 +2461,7 @@ pub async fn finish_after_exit(
     }
     let result = async {
         platform::wait_for_parent_exit(parent, std::time::Duration::from_secs(60))?;
-        execute(root, server, delete_data).await
+        execute(data, server, delete_data).await
     }
     .await;
     if let Err(error) = &result {

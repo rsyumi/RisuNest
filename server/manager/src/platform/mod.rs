@@ -1,3 +1,4 @@
+use crate::data_dir::DataDir;
 use crate::update::UpdatePolicy;
 use crate::Result;
 pub mod gui;
@@ -44,54 +45,10 @@ pub fn default_data_dir() -> Result<PathBuf> {
     Ok(paths::current()?.data)
 }
 
+/// Resolves a manager path that must not be a link itself, such as the
+/// instance registry. A data directory uses [`crate::data_dir::resolve`].
 pub fn resolve_manager_root(path: &Path) -> Result<PathBuf> {
-    if !path.is_absolute() {
-        return Err("absolute-data-dir-required".into());
-    }
-    if path
-        .components()
-        .any(|part| matches!(part, std::path::Component::ParentDir))
-    {
-        return Err("unsafe-storage-path".into());
-    }
-    match std::fs::symlink_metadata(path) {
-        Ok(metadata) => {
-            #[cfg(windows)]
-            let linked = {
-                use std::os::windows::fs::MetadataExt;
-                metadata.file_attributes() & 0x400 != 0
-            };
-            #[cfg(not(windows))]
-            let linked = metadata.file_type().is_symlink();
-            if linked {
-                return Err("unsafe-storage-path".into());
-            }
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
-        Err(_) => return Err("storage-io".into()),
-    }
-    let mut ancestor = path.parent().ok_or("invalid-data-dir")?;
-    let mut missing = vec![path.file_name().ok_or("invalid-data-dir")?.to_owned()];
-    loop {
-        match std::fs::canonicalize(ancestor) {
-            Ok(mut resolved) => {
-                for name in missing.iter().rev() {
-                    resolved.push(name);
-                }
-                return Ok(resolved);
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                match std::fs::symlink_metadata(ancestor) {
-                    Ok(_) => return Err("unsafe-storage-path".into()),
-                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
-                    Err(_) => return Err("storage-io".into()),
-                }
-                missing.push(ancestor.file_name().ok_or("invalid-data-dir")?.to_owned());
-                ancestor = ancestor.parent().ok_or("invalid-data-dir")?;
-            }
-            Err(_) => return Err("storage-io".into()),
-        }
-    }
+    crate::data_dir::unlinked(path)
 }
 
 pub fn webview_data_dir() -> Result<Option<PathBuf>> {
@@ -168,16 +125,14 @@ pub fn startup_error(root: &Path) -> Option<String> {
     startup_error_code(&value)
 }
 
-pub fn initialize(root: &Path, executable: &Path) -> Result<()> {
-    let resolved = resolve_manager_root(root)?;
-    let root = resolved.as_path();
-    if !root.is_absolute() || !executable.is_absolute() || !executable.is_file() {
+pub fn initialize(data: &DataDir, executable: &Path) -> Result<()> {
+    if !data.entry().is_absolute() || !executable.is_absolute() || !executable.is_file() {
         return Err("server-executable-or-data-path-invalid".into());
     }
-    if !root.join("metadata.sqlite").exists() {
+    if !data.storage().join("metadata.sqlite").exists() {
         let output = process(executable)
             .args(["init", "--data-dir"])
-            .arg(root)
+            .arg(data.entry())
             .stdin(Stdio::null())
             .output()
             .map_err(|error| {
@@ -191,30 +146,30 @@ pub fn initialize(root: &Path, executable: &Path) -> Result<()> {
                 .unwrap_or_else(|| format!("server-init-failed: exit={}", output.status)));
         }
     }
-    crate::removal::register(root, executable)?;
+    crate::removal::register(data, executable)?;
     Ok(())
 }
 
-pub fn start(root: &Path, executable: &Path) -> Result<()> {
-    initialize(root, executable)?;
-    let _ = std::fs::remove_file(root.join("startup-error.txt"));
-    let state = startup(root, executable, "status")?;
+pub fn start(data: &DataDir, executable: &Path) -> Result<()> {
+    initialize(data, executable)?;
+    let _ = std::fs::remove_file(data.storage().join("startup-error.txt"));
+    let state = startup(data, executable, "status")?;
     let state = if state.registered && !state.action_matches {
-        startup(root, executable, "install")?
+        startup(data, executable, "install")?
     } else {
         state
     };
     if state.registered && state.enabled && state.action_matches {
-        startup(root, executable, "start")?;
+        startup(data, executable, "start")?;
     } else {
         #[cfg(windows)]
-        windows::startup(root, executable, "manual")?;
+        windows::startup(data.entry(), executable, "manual")?;
         #[cfg(not(windows))]
         {
             let mut command = process(executable);
             command
                 .args(["serve", "--data-dir"])
-                .arg(root)
+                .arg(data.entry())
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null());
@@ -237,40 +192,40 @@ fn spawn_background(command: &mut Command) -> Result<u32> {
     Ok(pid)
 }
 
-pub fn startup(root: &Path, executable: &Path, action: &str) -> Result<StartupStatus> {
+pub fn startup(data: &DataDir, executable: &Path, action: &str) -> Result<StartupStatus> {
     if !["status", "install", "remove", "start"].contains(&action) {
         return Err("invalid-startup-action".into());
     }
-    if !root.is_absolute() || !executable.is_absolute() {
+    if !data.entry().is_absolute() || !executable.is_absolute() {
         return Err("absolute-path-required".into());
     }
     if action == "install" {
-        initialize(root, executable)?;
+        initialize(data, executable)?;
     }
     #[cfg(windows)]
     {
-        windows::startup(root, executable, action)
+        windows::startup(data.entry(), executable, action)
     }
     #[cfg(unix)]
     {
-        unix::startup(root, executable, action)
+        unix::startup(data.entry(), executable, action)
     }
 }
 
-pub(crate) fn reconcile_relocated_registration(root: &Path, server: &Path) -> Result<()> {
-    let state = startup(root, server, "status")?;
+pub(crate) fn reconcile_relocated_registration(data: &DataDir, server: &Path) -> Result<()> {
+    let state = startup(data, server, "status")?;
     if state.registered && !state.action_matches {
         if !state.enabled {
             return Err("update-startup-state-not-verifiable".into());
         }
         #[cfg(windows)]
-        windows::startup(root, server, "install")?;
+        windows::startup(data.entry(), server, "install")?;
         #[cfg(unix)]
-        unix::startup(root, server, "install")?;
+        unix::startup(data.entry(), server, "install")?;
     }
     #[cfg(any(windows, target_os = "macos"))]
     gui::reconcile(
-        root,
+        data,
         &server.with_file_name(if cfg!(windows) {
             "risunest-sync-gui.exe"
         } else {
@@ -282,10 +237,10 @@ pub(crate) fn reconcile_relocated_registration(root: &Path, server: &Path) -> Re
     } else {
         "risunest-sync-manager"
     });
-    crate::update::reconcile_schedule_while_locked(root, &manager, server)
+    crate::update::reconcile_schedule_while_locked(data, &manager, server)
 }
 
-pub fn spawn_update_helper(root: &Path, command: &mut Command) -> Result<u32> {
+pub fn spawn_update_helper(data: &DataDir, command: &mut Command) -> Result<u32> {
     command
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -293,7 +248,7 @@ pub fn spawn_update_helper(root: &Path, command: &mut Command) -> Result<u32> {
     #[cfg(unix)]
     {
         #[cfg(target_os = "macos")]
-        return spawn_macos_update_helper(root, command);
+        return spawn_macos_update_helper(data, command);
         #[cfg(not(target_os = "macos"))]
         {
             let program = command.get_program().to_owned();
@@ -305,7 +260,7 @@ pub fn spawn_update_helper(root: &Path, command: &mut Command) -> Result<u32> {
                 let mut value = process("systemd-run");
                 value
                     .args(["--user", "--collect", "--quiet", "--unit"])
-                    .arg(format!("{}-update-apply", instance_name(root)))
+                    .arg(format!("{}-update-apply", instance_name(data.entry())))
                     .arg(program)
                     .args(arguments);
                 value
@@ -321,21 +276,22 @@ pub fn spawn_update_helper(root: &Path, command: &mut Command) -> Result<u32> {
         }
     }
     #[cfg(windows)]
-    windows::spawn_update_helper(root, command)
+    windows::spawn_update_helper(data.entry(), command)
 }
 
-pub fn spawn_installer_guard(root: &Path, command: &mut Command) -> Result<()> {
+pub fn spawn_installer_guard(data: &DataDir, command: &mut Command) -> Result<()> {
     command
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
     #[cfg(windows)]
     {
-        windows::spawn_update_helper(root, command)?;
+        windows::spawn_update_helper(data.entry(), command)?;
         Ok(())
     }
     #[cfg(not(windows))]
     {
+        let _ = data;
         command
             .spawn()
             .map(|_| ())
@@ -343,26 +299,28 @@ pub fn spawn_installer_guard(root: &Path, command: &mut Command) -> Result<()> {
     }
 }
 
-pub fn finish_update_helper(root: &Path, task_name: &str) -> Result<()> {
+pub fn finish_update_helper(data: &DataDir, task_name: &str) -> Result<()> {
     #[cfg(windows)]
-    return windows::finish_update_helper(root, task_name);
+    return windows::finish_update_helper(data.entry(), task_name);
     #[cfg(target_os = "macos")]
-    return finish_macos_update_helper(root, task_name);
+    return finish_macos_update_helper(data, task_name);
     #[cfg(all(unix, not(target_os = "macos")))]
     {
-        let _ = (root, task_name);
+        let _ = (data, task_name);
         Err("update-helper-task-invalid".into())
     }
 }
 
-pub fn cleanup_update_helpers(root: &Path) -> Result<()> {
+/// Removes the temporary helper tasks of an instance. A refused data
+/// directory has no storage, so only the tasks named by the entry are removed.
+pub fn cleanup_update_helpers(data: &DataDir) -> Result<()> {
     #[cfg(windows)]
-    return windows::cleanup_update_helpers(root);
+    return windows::cleanup_update_helpers(data.entry());
     #[cfg(target_os = "macos")]
-    return cleanup_macos_update_helpers(root);
+    return cleanup_macos_update_helpers(data);
     #[cfg(all(unix, not(target_os = "macos")))]
     {
-        let _ = root;
+        let _ = data;
         Ok(())
     }
 }
@@ -386,8 +344,9 @@ fn macos_helper_prefix(root: &Path) -> String {
 }
 
 #[cfg(target_os = "macos")]
-fn macos_helper_plist(root: &Path, task_name: &str) -> PathBuf {
-    root.join("manager-update/helper")
+fn macos_helper_plist(storage: &Path, task_name: &str) -> PathBuf {
+    storage
+        .join("manager-update/helper")
         .join(format!("{task_name}.plist"))
 }
 
@@ -423,10 +382,10 @@ fn macos_helper_names_require_own_root_and_canonical_uuid() {
 }
 
 #[cfg(target_os = "macos")]
-fn spawn_macos_update_helper(root: &Path, command: &mut Command) -> Result<u32> {
+fn spawn_macos_update_helper(data: &DataDir, command: &mut Command) -> Result<u32> {
     let task_name = format!(
         "{}{}",
-        macos_helper_prefix(root),
+        macos_helper_prefix(data.entry()),
         risunest_sync_server::management::discovery::request_id()
             .map_err(|_| "update-helper-start-failed".to_owned())?
     );
@@ -454,7 +413,7 @@ fn spawn_macos_update_helper(root: &Path, command: &mut Command) -> Result<u32> 
         body.push_str("</string>");
     }
     body.push_str("</array><key>RunAtLoad</key><true/><key>KeepAlive</key><false/><key>LaunchOnlyOnce</key><true/><key>ProcessType</key><string>Background</string><key>AbandonProcessGroup</key><true/></dict></plist>");
-    let path = macos_helper_plist(root, &task_name);
+    let path = macos_helper_plist(data.storage(), &task_name);
     let directory = path.parent().ok_or("update-helper-start-failed")?;
     fs::create_dir_all(directory).map_err(|_| "update-helper-start-failed".to_owned())?;
     let domain = launchd_user_domain()?;
@@ -487,11 +446,11 @@ fn spawn_macos_update_helper(root: &Path, command: &mut Command) -> Result<u32> 
 }
 
 #[cfg(target_os = "macos")]
-fn finish_macos_update_helper(root: &Path, task_name: &str) -> Result<()> {
-    if !valid_macos_helper_task(root, task_name) {
+fn finish_macos_update_helper(data: &DataDir, task_name: &str) -> Result<()> {
+    if !valid_macos_helper_task(data.entry(), task_name) {
         return Err("update-helper-task-invalid".into());
     }
-    remove_macos_helper_plist(&macos_helper_plist(root, task_name))?;
+    remove_macos_helper_plist(&macos_helper_plist(data.storage(), task_name))?;
     let service = format!("{}/{}", launchd_user_domain()?, task_name);
     process("launchctl")
         .args(["bootout", &service])
@@ -504,8 +463,8 @@ fn finish_macos_update_helper(root: &Path, task_name: &str) -> Result<()> {
 }
 
 #[cfg(target_os = "macos")]
-fn cleanup_macos_update_helpers(root: &Path) -> Result<()> {
-    let directory = root.join("manager-update/helper");
+fn cleanup_macos_update_helpers(data: &DataDir) -> Result<()> {
+    let directory = data.storage().join("manager-update/helper");
     if !directory.exists() {
         return Ok(());
     }
@@ -522,7 +481,7 @@ fn cleanup_macos_update_helpers(root: &Path) -> Result<()> {
             .file_stem()
             .and_then(|value| value.to_str())
             .ok_or("update-helper-task-cleanup-failed")?;
-        if !valid_macos_helper_task(root, task) {
+        if !valid_macos_helper_task(data.entry(), task) {
             return Err("update-helper-task-cleanup-failed".into());
         }
         tasks.push(task.to_owned());
@@ -531,7 +490,7 @@ fn cleanup_macos_update_helpers(root: &Path) -> Result<()> {
     for task in tasks {
         remove_macos_helper(
             &format!("{domain}/{task}"),
-            &macos_helper_plist(root, &task),
+            &macos_helper_plist(data.storage(), &task),
         )?;
     }
     Ok(())
@@ -640,8 +599,8 @@ impl Drop for InstallerOwner {
 }
 
 #[cfg(windows)]
-pub fn sweep_stale_update_helpers(root: &Path) -> Result<()> {
-    windows::sweep_stale_update_helpers(root)
+pub fn sweep_stale_update_helpers(data: &DataDir) -> Result<()> {
+    windows::sweep_stale_update_helpers(data.entry())
 }
 
 pub fn wait_for_parent_exit(process_id: u32, timeout: std::time::Duration) -> Result<()> {
@@ -685,12 +644,13 @@ pub fn wait_for_parent_exit(process_id: u32, timeout: std::time::Duration) -> Re
 }
 
 pub fn update_schedule(
-    root: &Path,
+    data: &DataDir,
     manager: &Path,
     server: &Path,
     policy: UpdatePolicy,
     action: &str,
 ) -> Result<UpdateScheduleStatus> {
+    let root = data.entry();
     if !["status", "install", "install-recovery", "remove"].contains(&action) {
         return Err("invalid-update-schedule-action".into());
     }
@@ -845,13 +805,13 @@ mod tests {
     }
 }
 
-pub fn remove_startup(root: &Path, executable: &Path) -> Result<()> {
+pub fn remove_startup(data: &DataDir, executable: &Path) -> Result<()> {
     #[cfg(windows)]
     {
-        startup(root, executable, "remove").map(|_| ())
+        startup(data, executable, "remove").map(|_| ())
     }
     #[cfg(unix)]
     {
-        unix::remove_startup(root, executable)
+        unix::remove_startup(data.entry(), executable)
     }
 }

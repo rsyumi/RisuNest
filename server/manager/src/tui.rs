@@ -1,3 +1,4 @@
+use crate::data_dir::DataDir;
 use crate::{
     client::Client,
     platform,
@@ -471,7 +472,8 @@ fn network_settings(root: &Path, status: Option<&Value>) -> Result<()> {
     pause()
 }
 
-pub async fn run(root: &Path, executable: &Path) -> Result<()> {
+pub async fn run(data: &DataDir, executable: &Path) -> Result<()> {
+    let root = data.storage();
     let _screen = if capable() {
         execute!(io::stdout(), terminal::EnterAlternateScreen)
             .map_err(|_| "terminal-write-failed")?;
@@ -521,7 +523,12 @@ pub async fn run(root: &Path, executable: &Path) -> Result<()> {
             if input("제거하려면 '제거' 입력", "")? != "제거" {
                 continue;
             }
-            crate::removal::execute(root, executable, choice == 1).await?;
+            crate::removal::execute(
+                &crate::data_dir::DataLocation::Usable(data.clone()),
+                executable,
+                choice == 1,
+            )
+            .await?;
             return Ok(());
         } else if action == 4 {
             network_settings(root, status.as_ref().ok())
@@ -542,7 +549,7 @@ pub async fn run(root: &Path, executable: &Path) -> Result<()> {
                     if status.is_ok() {
                         Ok(())
                     } else {
-                        platform::start(root, executable)?;
+                        platform::start(data, executable)?;
                         let mut ready = false;
                         for _ in 0..50 {
                             if client.status().await.is_ok() {
@@ -580,21 +587,21 @@ pub async fn run(root: &Path, executable: &Path) -> Result<()> {
                     }
                 }
                 Some(2) => crate::update::set_autostart(
-                    root,
+                    data,
                     &platform::manager_executable()?,
                     executable,
                     true,
                 )
                 .map(|_| ()),
                 Some(3) => crate::update::set_autostart(
-                    root,
+                    data,
                     &platform::manager_executable()?,
                     executable,
                     false,
                 )
                 .map(|_| ()),
                 Some(4) => {
-                    let state = platform::startup(root, executable, "status")?;
+                    let state = platform::startup(data, executable, "status")?;
                     println!(
                         "자동 실행: {}",
                         if state.enabled {
@@ -633,7 +640,7 @@ pub async fn run(root: &Path, executable: &Path) -> Result<()> {
                         crate::update::UpdatePolicy::Off,
                     ][policy];
                     let manager = platform::manager_executable()?;
-                    crate::update::set_policy(root, &manager, executable, policy)?;
+                    crate::update::set_policy(data, &manager, executable, policy)?;
                     println!(
                         "업데이트 정책: {}",
                         match policy {
