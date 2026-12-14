@@ -79,6 +79,7 @@ async fn run(entry: Entry, installer_diagnostics: &mut bool) -> Result<()> {
     if !root.is_absolute() {
         return Err("absolute-data-dir-required".into());
     }
+    #[cfg(windows)]
     if let Some(result) = installation_command(&executable, &command_parts) {
         return result;
     }
@@ -344,23 +345,19 @@ async fn run(entry: Entry, installer_diagnostics: &mut bool) -> Result<()> {
 
 /// Installer commands that act on the installation only and never read the
 /// data directory.
+#[cfg(windows)]
 fn installation_command(executable: &Path, command: &[&str]) -> Option<Result<()>> {
-    let _ = executable;
     Some(match command {
-        #[cfg(windows)]
         ["installer", "preserve-files"] => crate::removal::preserve_install_baseline(executable)
             .map(|preserved| {
                 println!("{}", if preserved { "preserved" } else { "skipped" });
             }),
-        #[cfg(windows)]
         ["installer", "resume-removal", data @ ("delete" | "preserve")] => {
             crate::removal::resume_finalization(executable, *data == "delete").map(|kept| {
                 println!("{}", if kept { "keep-data" } else { "complete" });
             })
         }
-        #[cfg(windows)]
         ["installer", "commit-removal"] => crate::removal::commit_finalization(executable),
-        #[cfg(windows)]
         ["installer", "obsolete-files", previous] => {
             crate::removal::remove_obsolete_owned_files(executable, &PathBuf::from(previous)).map(
                 |removed| {

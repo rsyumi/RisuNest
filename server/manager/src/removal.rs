@@ -177,6 +177,7 @@ fn shares_data(data: &DataLocation, other: &Path) -> bool {
 }
 
 /// Whether anything, a dangling link included, exists at `path`.
+#[cfg(windows)]
 fn entry_exists(path: &Path) -> Result<bool> {
     match fs::symlink_metadata(path) {
         Ok(_) => Ok(true),
