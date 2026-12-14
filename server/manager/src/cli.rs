@@ -5,6 +5,10 @@ use crate::{
 };
 use std::path::{Path, PathBuf};
 
+/// The Windows installer names the guard it prepared in this variable while
+/// it runs the steps that guard protects.
+const INSTALLER_GUARD_VARIABLE: &str = "RISUNEST_SYNC_INSTALLER_GUARD";
+
 /// The executable that received the command line.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Entry {
@@ -92,6 +96,11 @@ async fn run(entry: Entry, installer_diagnostics: &mut bool) -> Result<()> {
         return result;
     }
     let location = data_dir::locate(&root)?;
+    guarded_location(
+        &command_parts,
+        &location,
+        std::env::var(INSTALLER_GUARD_VARIABLE).ok().as_deref(),
+    )?;
     if let Some(result) = removal_command(&location, &executable, &command).await {
         return result;
     }
@@ -490,9 +499,30 @@ async fn start_server(
     Err(platform::startup_error(data.storage()).unwrap_or_else(|| "server-not-ready".into()))
 }
 
+/// A step the installer runs under its guard writes only to the data
+/// directory that guard holds, so a link that now leads elsewhere is refused.
+fn guarded_location(command: &[&str], location: &DataLocation, guard: Option<&str>) -> Result<()> {
+    let guarded = matches!(
+        command,
+        ["installer", "register"]
+            | ["update", "schedule", "reconcile", "lock-held"]
+            | ["autostart", "install", "lock-held"]
+            | ["installer", "start-and-verify", "lock-held"]
+            | ["uninstall", "lock-held", ..]
+    );
+    match (guard.filter(|nonce| !nonce.is_empty()), location.usable()) {
+        (Some(nonce), Some(data)) if guarded => {
+            update::installer_guard_ready(data.storage(), nonce)
+        }
+        (Some(_), None) if guarded => Err("installer-guard-not-active".into()),
+        _ => Ok(()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::background_command;
+    use super::{background_command, guarded_location};
+    use crate::data_dir::{DataDir, DataLocation};
 
     #[test]
     fn the_windowless_build_accepts_only_task_scheduler_commands() {
@@ -541,5 +571,52 @@ mod tests {
         for command in refused {
             assert!(!background_command(command), "{command:?}");
         }
+    }
+
+    #[test]
+    fn installer_steps_under_a_guard_run_only_where_it_is_ready() {
+        let temp = tempfile::tempdir().unwrap();
+        let held = DataLocation::Usable(DataDir::plain(temp.path()));
+        let nonce = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
+        let guarded: [&[&str]; 5] = [
+            &["installer", "register"],
+            &["update", "schedule", "reconcile", "lock-held"],
+            &["autostart", "install", "lock-held"],
+            &["installer", "start-and-verify", "lock-held"],
+            &["uninstall", "lock-held", "--force"],
+        ];
+        // Without a guard, or for a step it does not cover, nothing is required.
+        assert!(guarded_location(guarded[0], &held, None).is_ok());
+        assert!(guarded_location(&["installer", "finish", nonce], &held, Some(nonce)).is_ok());
+        for command in guarded {
+            assert_eq!(
+                guarded_location(command, &held, Some(nonce)).unwrap_err(),
+                "installer-guard-not-active",
+                "{command:?}"
+            );
+        }
+        let ready = temp
+            .path()
+            .join(format!("manager-update/installer-{nonce}.ready"));
+        std::fs::create_dir(ready.parent().unwrap()).unwrap();
+        std::fs::write(&ready, b"{}").unwrap();
+        for command in guarded {
+            assert!(
+                guarded_location(command, &held, Some(nonce)).is_ok(),
+                "{command:?}"
+            );
+        }
+        // A link that can no longer be followed is not the directory the guard holds.
+        let target = temp.path().join("target");
+        let entry = temp.path().join("entry");
+        std::fs::create_dir(&target).unwrap();
+        crate::data_dir::tests::link(&target, &entry);
+        std::fs::remove_dir(&target).unwrap();
+        let refused = crate::data_dir::locate(&entry).unwrap();
+        assert!(refused.usable().is_none());
+        assert_eq!(
+            guarded_location(guarded[4], &refused, Some(nonce)).unwrap_err(),
+            "installer-guard-not-active"
+        );
     }
 }

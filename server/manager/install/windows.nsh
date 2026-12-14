@@ -127,6 +127,8 @@ LangString DataLocationText 1042 "RisuNest Sync 서버 데이터가 다음 폴�
 ; installer delete-data removes the GUI profile unless another registered instance shares it.
 !define RISUNEST_HOOK_OWNS_APP_DATA
 !define RISUNEST_DEFER_UNINSTALL_TEARDOWN
+; The steps an installer guard protects run only in the data folder it holds.
+!define SYNC_INSTALLER_GUARD_VARIABLE "RISUNEST_SYNC_INSTALLER_GUARD"
 
 Var SyncFailureMessage
 Var SyncForce
@@ -383,6 +385,7 @@ Var SyncPreviousInstall
   !endif
   StrCpy $SyncFailureMessage ""
   StrCpy $R6 "0"
+  System::Call 'kernel32::SetEnvironmentVariableW(w "${SYNC_INSTALLER_GUARD_VARIABLE}", w R7)'
   DetailPrint "$(SyncRegister)"
   nsExec::ExecToStack '"$INSTDIR\risunest-sync-manager.exe" installer register'
   Pop $0
@@ -441,6 +444,7 @@ Var SyncPreviousInstall
   IfSilent sync_release_guard 0
   MessageBox MB_OK|MB_ICONEXCLAMATION "$SyncFailureMessage"
   sync_release_guard:
+  System::Call 'kernel32::SetEnvironmentVariableW(w "${SYNC_INSTALLER_GUARD_VARIABLE}", p 0)'
   StrCmp $R7 "" sync_install_done
   StrCmp $R6 "1" sync_cancel_guard
   DetailPrint "$(SyncFinish)"
@@ -626,7 +630,9 @@ Var SyncPreviousInstall
   sync_uninstall_cleanup:
   StrCpy $SyncFailureMessage "$(SyncCleanupFailed)"
   DetailPrint "$(SyncCleanup)"
+  System::Call 'kernel32::SetEnvironmentVariableW(w "${SYNC_INSTALLER_GUARD_VARIABLE}", w R7)'
   nsExec::ExecToStack '"$INSTDIR\risunest-sync-manager.exe" --data-dir "$R9" uninstall lock-held $SyncForceOption'
+  System::Call 'kernel32::SetEnvironmentVariableW(w "${SYNC_INSTALLER_GUARD_VARIABLE}", p 0)'
   Pop $0
   Pop $1
   StrCmp $0 "0" 0 sync_uninstall_failed

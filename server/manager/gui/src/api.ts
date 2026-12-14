@@ -154,6 +154,7 @@ export function message(error: unknown): string {
     "removal-installation-not-writable": "관리 앱을 쓰기 가능한 Applications 폴더로 옮긴 뒤 다시 실행하세요.",
     "removal-unowned-profile-files": "관리 앱 데이터 폴더에 별도로 저장한 파일이 있습니다. 해당 파일을 다른 폴더로 옮긴 뒤 다시 시도하세요.",
     "data-dir-busy": "다른 서버가 같은 데이터 폴더를 사용하고 있습니다. 해당 서버를 종료한 뒤 다시 시도하세요.",
+    "manager-restart-required": "관리 앱을 다시 실행한 뒤 다시 시도하세요.",
     "incompatible-store": "서버 데이터 형식이 현재 버전과 호환되지 않습니다.",
     "unsafe-storage-path": "데이터 폴더에 링크가 포함되어 있습니다. 데이터 폴더 경로를 확인하세요.",
     "data-dir-link-target-missing": "데이터 폴더 링크가 가리키는 폴더를 찾을 수 없습니다. 해당 폴더가 있는 드라이브를 연결하거나 링크를 다시 만드세요.",

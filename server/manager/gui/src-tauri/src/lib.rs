@@ -411,11 +411,14 @@ fn manager_qr(uri: String) -> Result<String> {
 
 #[tauri::command]
 async fn manager_uninstall(app: tauri::AppHandle, ctx: State<'_, Context>, delete_data: bool) -> Result<()> {
-    if let Some(error) = &ctx.registration_error { return Err(error.clone()); }
-    let location = DataLocation::Usable(ctx.data.clone());
+    let location = uninstall_location(&ctx.data, ctx.readable, ctx.registration_error.as_deref())?;
     let preview = risunest_sync_manager::removal::plan(&location, &ctx.executable, delete_data)?;
     if !preview.blockers.is_empty() { return Err(preview.blockers.join(", ")); }
-    let lock = ctx.updates.begin(ctx.data.storage())?;
+    // A refused link is never written through, so its removal takes no update lock.
+    let lock = match location.usable() {
+        Some(data) => Some(ctx.updates.begin(data.storage())?),
+        None => None,
+    };
     let result: Result<()> = async {
         #[cfg(windows)]
         risunest_sync_manager::removal::execute(&location, &ctx.executable, delete_data).await?;
@@ -423,10 +426,29 @@ async fn manager_uninstall(app: tauri::AppHandle, ctx: State<'_, Context>, delet
         risunest_sync_manager::removal::spawn_after_exit(&location, &ctx.executable, delete_data)?;
         Ok(())
     }.await;
-    if let Err(error) = result { ctx.updates.restore(ctx.data.storage(), lock)?; return Err(error); }
-    ctx.updates.retain_until_exit(lock)?;
+    if let Err(error) = result {
+        if let Some(lock) = lock { ctx.updates.restore(ctx.data.storage(), lock)?; }
+        return Err(error);
+    }
+    if let Some(lock) = lock { ctx.updates.retain_until_exit(lock)?; }
     app.exit(0);
     Ok(())
+}
+
+/// The location an uninstall runs on. A link that could not be followed at
+/// startup is removed without being read, as the uninstallers do; one that
+/// can be followed again is registered by restarting the app first.
+fn uninstall_location(data: &DataDir, readable: bool, registration_error: Option<&str>) -> Result<DataLocation> {
+    if readable {
+        return match registration_error {
+            Some(error) => Err(error.to_owned()),
+            None => Ok(DataLocation::Usable(data.clone())),
+        };
+    }
+    match data_dir::locate(data.entry())? {
+        refused @ DataLocation::Refused { .. } => Ok(refused),
+        DataLocation::Usable(_) => Err("manager-restart-required".into()),
+    }
 }
 
 pub fn run() {
@@ -664,6 +686,34 @@ mod tests {
         assert_eq!(error.as_deref(), Some("data-dir-link-target-missing"));
         assert!(!target.exists());
         assert!(!temp.path().join("moved/manager-update").exists());
+    }
+
+    #[test]
+    fn an_uninstall_runs_on_a_refused_link_without_reading_it() {
+        let temp = Scratch::new();
+        let target = temp.path().join("target");
+        let entry = temp.path().join("RisuNestSyncData");
+        std::fs::create_dir(&target).unwrap();
+        link(&target, &entry);
+        let (data, readable, error) = open_data(&entry, |_| Ok(()));
+        let usable = uninstall_location(&data, readable, error.as_deref()).unwrap();
+        assert_eq!(usable.usable(), Some(&data));
+        assert_eq!(
+            uninstall_location(&data, readable, Some("removal-registration-conflict")).unwrap_err(),
+            "removal-registration-conflict"
+        );
+
+        std::fs::rename(&target, temp.path().join("moved")).unwrap();
+        let (data, readable, error) = open_data(&entry, |_| panic!("a refused link is never registered"));
+        let refused = uninstall_location(&data, readable, error.as_deref()).unwrap();
+        assert!(refused.usable().is_none());
+        assert_eq!(refused.entry(), data.entry());
+
+        std::fs::rename(temp.path().join("moved"), &target).unwrap();
+        assert_eq!(
+            uninstall_location(&data, readable, error.as_deref()).unwrap_err(),
+            "manager-restart-required"
+        );
     }
 
     #[test]

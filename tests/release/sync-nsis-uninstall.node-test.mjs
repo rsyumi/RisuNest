@@ -198,6 +198,10 @@ fn main() {
  if args=="installer removal-guard" {println!("{}", if data.exists() {"prepare"} else {"skip"});}
  let mut log=fs::OpenOptions::new().create(true).append(true).open(root.join("calls")).unwrap();
  writeln!(log,"{args}: {}",data.display()).unwrap();
+ if let Some(guard)=env::var("RISUNEST_SYNC_INSTALLER_GUARD").ok().filter(|guard| !guard.is_empty()) {
+  let mut guards=fs::OpenOptions::new().create(true).append(true).open(root.join("guards")).unwrap();
+  writeln!(guards,"{args}={guard}").unwrap();
+ }
  if values.first().is_some_and(|v| v=="installer") && values.get(1).is_some_and(|v| v=="prepare") {
   assert_eq!(values.len(),3);
   let owner=values[2].parse::<u32>().unwrap();
@@ -384,6 +388,8 @@ SectionEnd
         assert.equal([...calls.matchAll(/^installer prepare ([1-9]\d*):/gm)].length, 1, `${scenario.name}: prepare receives the uninstaller owner PID`);
         assert.match(calls, /^uninstall lock-held(?: --force)?:/m);
         assert.ok(calls.indexOf('installer prepare ') < calls.indexOf('uninstall lock-held'), `${scenario.name}: acquire guard before cleanup`);
+        const guarded = readFileSync(join(location, 'guards'), 'utf8').trim().split(/\r?\n/);
+        assert.ok(guarded.length === 1 && /^uninstall lock-held(?: --force)?=aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa$/.test(guarded[0]), `${scenario.name}: only cleanup names the guard ${guarded}`);
       }
       if (scenario.name === 'delete') {
         assert.match(calls, /^installer finish aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa:/m);
@@ -648,13 +654,20 @@ File /oname=risunest-sync-bundle.json "${q(replacement)}"
     assert.equal(install(location).status, 1);
     assert.equal(readFileSync(join(location, 'risunest-sync-bundle.json'), 'utf8'), readFileSync(replacement, 'utf8'));
     assert.equal(readFileSync(baseline, 'utf8'), previous, 'a failed setup keeps the replaced bundle list');
+    rmSync(join(location, 'guards'));
     assert.equal(install(location).status, 0);
     assert.equal(readFileSync(join(location, 'baseline-received'), 'utf8'), previous, 'the retry removes files the first attempt replaced');
+    const guard = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    assert.deepEqual(readFileSync(join(location, 'guards'), 'utf8').trim().split(/\r?\n/), [
+      `installer register=${guard}`, `installer obsolete-files ${baseline}=${guard}`, `update schedule reconcile lock-held=${guard}`,
+      `autostart install lock-held=${guard}`, `installer start-and-verify lock-held=${guard}`,
+    ], 'the steps under the guard name it and later steps do not');
     assert.equal(existsSync(baseline), false);
     const fresh = join(directory, 'fresh');
     assert.equal(install(fresh).status, 0);
     assert.equal(existsSync(join(fresh, 'risunest-sync-bundle.previous.json')), false);
     assert.doesNotMatch(readFileSync(join(fresh, 'calls'), 'utf8'), /obsolete-files/);
+    assert.equal(existsSync(join(fresh, 'guards')), false, 'a new installation has no guard to name');
     const corrupt = join(directory, 'corrupt');
     mkdirSync(corrupt);
     copyFileSync(binary, join(corrupt, 'risunest-sync-manager.exe'));
