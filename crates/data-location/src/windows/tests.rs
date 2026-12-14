@@ -361,6 +361,16 @@ fn the_junction_is_the_one_mklink_makes() {
 }
 
 #[test]
+fn a_verified_folder_in_verbatim_form_is_measured_as_its_plain_path() {
+    let f = Fixture::new();
+    let destination = f.root.join("Verbatim Library").join("Data");
+    // Sync's resolver names the folder with the `\\?\` prefix.
+    let verbatim = |entry: &Path| std::fs::canonicalize(entry).map_err(|error| error.to_string());
+    let request = f.request(utf16_len(&destination));
+    assert_eq!(link(destination.as_os_str(), &request, &verbatim), Ok(Outcome::Custom { destination }));
+}
+
+#[test]
 fn link_keeps_an_empty_default_directory_and_an_empty_folder_as_they_are() {
     let f = Fixture::new();
     security::create_directory_as(&f.entry, &format!("{}(A;OICI;FR;;;BU)", private_sddl())).unwrap();

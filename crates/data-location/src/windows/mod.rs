@@ -516,7 +516,7 @@ fn confirm(plan: &Plan, request: &Request<'_>, verify: &dyn Fn(&Path) -> Result<
     let Ok(link) = Handle::open(request.default_entry, ATTRIBUTES, false) else { return false };
     fs::identity(reached.raw()).is_ok_and(|identity| identity == folder)
         && syntax::same(&target, &plan.destination)
-        && crate::utf16_len(&target) <= request.limit
+        && syntax::plain_units(&target) <= request.limit
         && fs::file_system(reached.raw()).is_ok_and(|(name, _)| supported_file_system(&name))
         && security::private(reached.raw()).unwrap_or(false)
         && security::allows(reached.raw(), STORE_ACCESS).unwrap_or(false)

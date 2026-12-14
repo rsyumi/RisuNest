@@ -123,6 +123,16 @@ pub(super) fn same(left: &Path, right: &Path) -> bool {
     matches!((parts(left), parts(right)), (Some(left), Some(right)) if left.len() == right.len() && within(&left, &right))
 }
 
+/// UTF-16 units of a drive path as it is written plainly. The verbatim
+/// `\\?\` prefix only lifts the length limit, so it is not counted.
+pub(super) fn plain_units(path: &Path) -> usize {
+    let units = crate::utf16_len(path);
+    match path.components().next() {
+        Some(Component::Prefix(prefix)) if matches!(prefix.kind(), Prefix::VerbatimDisk(_)) => units - 4,
+        _ => units,
+    }
+}
+
 /// Equality, or containment in either direction.
 pub(super) fn overlap(left: &Path, right: &Path) -> bool {
     matches!((parts(left), parts(right)), (Some(left), Some(right)) if within(&left, &right) || within(&right, &left))
