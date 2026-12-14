@@ -80,6 +80,87 @@ fn binary_rejects_multicast_before_creating_storage() {
     assert!(!target.exists());
 }
 
+#[cfg(any(unix, windows))]
+#[test]
+fn linked_data_directory_keeps_settings_and_store_in_its_target() {
+    fn link(target: &std::path::Path, link: &std::path::Path) {
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(target, link).unwrap();
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            let result = Command::new("cmd.exe")
+                .creation_flags(0x08000000)
+                .args(["/c", "mklink", "/J"])
+                .arg(link)
+                .arg(target)
+                .output()
+                .unwrap();
+            assert!(
+                result.status.success(),
+                "synthetic junction creation failed"
+            );
+        }
+    }
+    let stderr = |output: Output| String::from_utf8(output.stderr).unwrap().trim().to_owned();
+    let dir = tempfile::tempdir().unwrap();
+    let target = dir.path().join("target");
+    std::fs::create_dir(&target).unwrap();
+    let entry = dir.path().join("RisuNestSyncData");
+    link(&target, &entry);
+    let configured = cli(
+        &entry,
+        &["network", "configure", "--listen", "127.0.0.1:24319"],
+    );
+    assert!(configured.status.success(), "{}", stderr(configured));
+    assert!(target.join("network.json").is_file());
+    let initialized = cli(&entry, &["init"]);
+    assert!(initialized.status.success(), "{}", stderr(initialized));
+    assert!(target.join("metadata.sqlite").is_file());
+    let status = cli(&entry, &["network", "status"]);
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&status.stdout).unwrap()["port"],
+        24319
+    );
+    let backup = dir.path().join("backup");
+    let backed_up = command()
+        .args(["backup", "--data-dir"])
+        .arg(&entry)
+        .arg("--backup-dir")
+        .arg(&backup)
+        .output()
+        .unwrap();
+    assert!(backed_up.status.success(), "{}", stderr(backed_up));
+    let restored = command()
+        .args(["restore", "--data-dir"])
+        .arg(&entry)
+        .arg("--backup-dir")
+        .arg(&backup)
+        .output()
+        .unwrap();
+    assert_eq!(stderr(restored), "restore-destination-exists");
+
+    let moved = dir.path().join("moved");
+    std::fs::rename(&target, &moved).unwrap();
+    for args in [
+        &["status"][..],
+        &["serve"],
+        &["network", "status"],
+        &["network", "configure", "--listen", "127.0.0.1:24320"],
+    ] {
+        assert_eq!(stderr(cli(&entry, args)), "data-dir-link-target-missing");
+    }
+    assert!(!target.exists());
+    assert!(std::fs::symlink_metadata(&entry).is_ok());
+    assert!(!moved.join("startup-error.txt").exists());
+    std::fs::write(&target, b"file").unwrap();
+    assert_eq!(
+        stderr(cli(&entry, &["init"])),
+        "data-dir-link-not-directory"
+    );
+    assert_eq!(std::fs::read(&target).unwrap(), b"file");
+}
+
 #[tokio::test]
 async fn saved_wildcard_listener_is_used_and_management_remains_local() {
     use risunest_sync_server::management::discovery::Discovery;

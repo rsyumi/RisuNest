@@ -151,7 +151,7 @@ fn objects_publish_before_metadata_and_raw_content_is_preserved() {
     assert_eq!(store.head().unwrap(), head);
 }
 #[test]
-fn linked_data_directory_and_cas_shard_cannot_escape_private_storage() {
+fn linked_data_directory_is_followed_but_a_cas_shard_cannot_escape_private_storage() {
     fn link_directory(link: &std::path::Path, target: &std::path::Path) {
         #[cfg(windows)]
         {
@@ -173,15 +173,14 @@ fn linked_data_directory_and_cas_shard_cannot_escape_private_storage() {
     }
     let parent = tempfile::tempdir().unwrap();
     let external = tempfile::tempdir().unwrap();
+    let target = parent.path().join("target");
+    std::fs::create_dir(&target).unwrap();
     let linked = parent.path().join("linked-root");
-    link_directory(&linked, external.path());
-    assert_eq!(
-        Store::init(&linked).err().unwrap().code,
-        "unsafe-storage-path"
-    );
-    assert!(!external.path().join("metadata.sqlite").exists());
-    let root = parent.path().join("private");
-    let store = Store::init(&root).unwrap();
+    link_directory(&linked, &target);
+    let store = Store::init(&linked).unwrap();
+    assert_eq!(store.data_path(), std::fs::canonicalize(&target).unwrap());
+    assert!(target.join("metadata.sqlite").is_file());
+    let root = target;
     let a = device(&store);
     // Only a body large enough to become a file reaches the shard layout at
     // all, so that is what the escape has to be attempted with.
