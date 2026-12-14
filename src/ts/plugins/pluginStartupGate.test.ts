@@ -1,10 +1,10 @@
 import { describe, expect, it, vi } from 'vitest'
 import { get } from 'svelte/store'
 import { configurePluginStartup, createPluginStartupGate, delayPluginLoadingUntilSync, PLUGIN_SYNC_SETTING,
-    pluginStartupGate, retryPluginStartup } from './pluginStartupGate'
+    pluginStartupGate, pluginStartupState, retryPluginStartup } from './pluginStartupGate'
 import { notifySyncBindingChanged, notifySyncReceiveCompleted } from '../storage/sync/bindingChanges'
 import { prepareBoundLibraryReplacement, registerSyncBindingTransport } from '../storage/sync/bindingRegistry'
-import type { SyncBindingState } from '../storage/sync/bindingFlow'
+import { SyncPausedError, type SyncBindingState } from '../storage/sync/bindingFlow'
 
 const native = vi.hoisted(() => ({ unavailable: false, state: { target: { kind: 'none' }, libraryId: 'synthetic', targetAuthority: '1', selectionEpoch: '1', progress: null } as SyncBindingState }))
 vi.mock('../platform', async () => (await import('../platform.testSupport')).platformModule({runtime:'tauri',os:'windows'}))
@@ -191,22 +191,33 @@ describe('plugin initial receive gate', () => {
     it.each([
         ['server', { kind: 'server', connectionId: 'server' }],
         ['external', { kind: 'external', connectionId: 'synthetic-external' }],
-    ] as const)('loads plugins without a %s sync, also on retry, while sync is paused', async (_kind, target) => {
+    ] as const)('loads plugins without a %s sync once it is paused while they wait, after a restart and on retry', async (_kind, target) => {
         let starts = 0
         configurePluginStartup(() => true, async () => { starts++ })
-        native.state = { ...native.state, target, paused: true }
+        native.state = { ...native.state, target, paused: false }
         sync.server.mockClear(); sync.external.mockClear()
-        const receive = vi.fn(async () => {})
+        const waiting = deferred()
+        const receive = vi.fn(() => waiting.promise)
         const unsupported = async (): Promise<never> => { throw new Error('Unexpected binding switch') }
         const unregister = registerSyncBindingTransport(target, {
             inspectTarget: unsupported, pullAvailableState: unsupported, replaceFromTarget: unsupported,
             publishInitialSharedState: unsupported, fenceOldJobs: unsupported, resumeBinding: unsupported, receiveAvailableChanges: receive,
         })
         try {
-            expect(await pluginStartupGate.ensure()).toBe(true)
-            expect(receive).not.toHaveBeenCalled()
-            await retryPluginStartup()
+            expect(await pluginStartupGate.ensure()).toBe(false)
+            expect(get(pluginStartupState).phase).toBe('waiting')
+            // The pause is stored and announced before it ends the receive the plugins wait on.
+            native.state = { ...native.state, paused: true }
+            notifySyncBindingChanged()
             expect(starts).toBe(1)
+            expect(await pluginStartupGate.ensure()).toBe(true)
+            waiting.reject(new SyncPausedError()); await new Promise(resolve => setTimeout(resolve, 0))
+            expect(get(pluginStartupState).phase).toBe('released')
+            pluginStartupGate.invalidate()
+            expect(await pluginStartupGate.ensure()).toBe(true)
+            expect(receive).toHaveBeenCalledOnce()
+            await retryPluginStartup()
+            expect(starts).toBe(2)
             expect(sync.server).not.toHaveBeenCalled()
             expect(sync.external).not.toHaveBeenCalled()
             native.state = { ...native.state, paused: false }
