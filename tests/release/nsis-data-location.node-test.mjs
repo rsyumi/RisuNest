@@ -31,6 +31,29 @@ function rustConstant(file, name, type, pattern) {
 const rustString = (file, name) => rustConstant(file, name, '&str', '"([^"]+)"');
 const rustLimit = (file, name) => Number(rustConstant(file, name, 'usize', '(\\d+)'));
 
+// The exit codes of the product commands, with each refusal under its name.
+function rustCodes() {
+  const source = readFileSync(resolve('crates/data-location/src/lib.rs'), 'utf8');
+  const codes = Object.fromEntries([...source.matchAll(/pub const (\w+): i32 = (\d+);/g)].map(([, name, value]) => [name, Number(value)]));
+  const refusals = source.match(/impl Refusal \{([\s\S]*?)pub const fn code/)?.[1] ?? '';
+  codes.refusal = Object.fromEntries([...refusals.matchAll(/Self::(\w+) => (\d+),/g)].map(([, name, value]) => [name, Number(value)]));
+  assert.equal(Object.keys(codes.refusal).length, 10);
+  return codes;
+}
+
+// What the hooks and the product commands must agree on, read from the products.
+const appCommands = 'src-tauri/src/data_location.rs';
+const managerCommands = 'server/manager/src/data_location.rs';
+const contract = {
+  input: rustString('crates/data-location/src/lib.rs', 'INPUT_VARIABLE'),
+  install: rustString('crates/data-location/src/lib.rs', 'INSTALL_DIR_VARIABLE'),
+  check: [rustString(appCommands, 'CHECK'), `installer ${rustString(managerCommands, 'CHECK')}`],
+  link: [rustString(appCommands, 'LINK'), `installer ${rustString(managerCommands, 'LINK')}`],
+  appLimit: rustLimit(appCommands, 'DATA_LOCATION_LIMIT'),
+  syncLimit: rustLimit(managerCommands, 'DATA_LOCATION_LIMIT'),
+};
+const exit = rustCodes();
+
 // Both language variants of a message, with its defines and variables filled in.
 // The installer picks the language, so a message matches either variant.
 const strings = {};
@@ -53,15 +76,13 @@ test('installer hooks use the data folder names of the products they install', {
   try {
     const appLeaf = rustString('src-tauri/src/app_paths.rs', 'WINDOWS_DATA_LEAF');
     const agentSuffix = rustString('src-tauri/src/app_paths.rs', 'AGENT_SUFFIX');
-    const appLimit = rustLimit('src-tauri/src/data_location.rs', 'DATA_LOCATION_LIMIT');
     const syncLeaf = rustString('server/manager/src/platform/paths.rs', 'WINDOWS_DATA_LEAF');
-    const syncLimit = rustLimit('server/manager/src/data_location.rs', 'DATA_LOCATION_LIMIT');
     const agentConfig = JSON.parse(readFileSync(resolve('src-tauri/tauri.agent.conf.json'), 'utf8'));
     const agentHook = resolve('src-tauri', agentConfig.bundle.windows.nsis.installerHooks);
     for (const [name, hook, leaf, limit] of [
-      ['app', resolve('src-tauri/windows.nsh'), appLeaf, appLimit],
-      ['agent', agentHook, `${appLeaf}${agentSuffix}`, appLimit],
-      ['sync', resolve('server/manager/install/windows.nsh'), syncLeaf, syncLimit],
+      ['app', resolve('src-tauri/windows.nsh'), appLeaf, contract.appLimit],
+      ['agent', agentHook, `${appLeaf}${agentSuffix}`, contract.appLimit],
+      ['sync', resolve('server/manager/install/windows.nsh'), syncLeaf, contract.syncLimit],
     ]) {
       const output = join(root, name);
       compile(root, name, String.raw`Unicode true
@@ -91,13 +112,17 @@ OutFile "${quote(join(root, 'stub.exe'))}"
 !include FileFunc.nsh
 Function .onInit
   ReadEnvStr $0 RISUNEST_NSIS_FIXTURE
-  ReadEnvStr $1 RISUNEST_DATA_FOLDER
-  ReadEnvStr $2 RISUNEST_DATA_INSTALL_DIR
+  ReadEnvStr $1 ${contract.input}
+  ReadEnvStr $2 ${contract.install}
   #{GetParameters} $3
-  StrCpy $5 "link"
-  #{If} $3 == "--check-data-folder"
-  #{OrIf} $3 == "installer check-data"
+  StrCpy $5 "other"
+  #{If} $3 == "${contract.check[0]}"
+  #{OrIf} $3 == "${contract.check[1]}"
     StrCpy $5 "check"
+  #{EndIf}
+  #{If} $3 == "${contract.link[0]}"
+  #{OrIf} $3 == "${contract.link[1]}"
+    StrCpy $5 "link"
   #{EndIf}
   FileOpen $4 "$0\calls" a
   FileSeek $4 0 END
@@ -308,18 +333,19 @@ SectionEnd`));
     assert.deepEqual(result.calls[1], ['mode', '0', '0', '0']);
 
     // The default value and a same-folder link continue without linking.
-    for (const code of [10, 11]) {
+    for (const code of [exit.DEFAULT, exit.ALREADY_LINKED]) {
       result = run(['/S', `/DATADIR=${defaultEntry}`], { codes: { check: [code] } });
       assert.equal(result.status, 0, `${code}`);
       assert.deepEqual(kinds(result.calls), ['check', 'mode', 'install', 'complete'], `${code}`);
     }
 
     // A rejected choice exits 1 before installation with the product's message.
-    for (const [code, key] of [[20, 'DataLocationInvalidPath'], [21, 'DataLocationNetwork'], [22, 'DataLocationDriveMissing'], [23, 'DataLocationFileSystem'], [24, 'DataLocationTooLong'], [25, 'DataLocationUnusable'], [26, 'DataLocationInstallFolder'], [27, 'DataLocationNotEmpty'], [28, 'DataLocationAccess'], [2, 'DataLocationUnusable']]) {
+    const rejected = Object.entries(exit.refusal).filter(([name]) => name !== 'Ineligible').map(([name, code]) => [code, `DataLocation${name}`]);
+    for (const [code, key] of [...rejected, [exit.USAGE, 'DataLocationUnusable']]) {
       result = run(['/S', `/DATADIR=${chosen}`], { codes: { check: [code] } });
       assert.equal(result.status, 1, `${code}`);
       assert.deepEqual(kinds(result.calls), ['check', 'failure'], `${code}`);
-      assert.ok(messages(key, { DATA_LOCATION_LIMIT: 96 }).includes(result.calls[1][1]), `${code}: ${result.calls[1][1]}`);
+      assert.ok(messages(key, { DATA_LOCATION_LIMIT: contract.appLimit }).includes(result.calls[1][1]), `${code}: ${result.calls[1][1]}`);
       assert.equal(existsSync(result.install), false, `${code}`);
     }
 
@@ -344,10 +370,10 @@ SectionEnd`));
     for (const setup of ['registered', 'data']) {
       const env = setup === 'registered' ? { RISUNEST_NSIS_FIXTURE_REGISTERED: '1' } : {};
       if (setup === 'data') { mkdirSync(defaultEntry, { recursive: true }); writeFileSync(join(defaultEntry, 'store'), 'fixture'); }
-      result = run(['/S', `/DATADIR=${chosen}`], { env, codes: { check: [11] } });
+      result = run(['/S', `/DATADIR=${chosen}`], { env, codes: { check: [exit.ALREADY_LINKED] } });
       assert.equal(result.status, 0, setup);
       assert.deepEqual(kinds(result.calls), ['check', 'mode', 'install', 'complete'], setup);
-      result = run(['/S', `/DATADIR=${chosen}`], { env, codes: { check: [0] } });
+      result = run(['/S', `/DATADIR=${chosen}`], { env, codes: { check: [exit.CUSTOM] } });
       assert.equal(result.status, 1, setup);
       assert.deepEqual(kinds(result.calls), ['check', 'failure'], setup);
       assert.ok(messages('DataLocationUnusable').includes(result.calls[1][1]), setup);
@@ -362,16 +388,16 @@ SectionEnd`));
 
     // A failure after the files completes silently at the default with exit 1,
     // and a passive install warns and continues.
-    result = run(['/S', `/DATADIR=${chosen}`], { codes: { link: [40] } });
+    result = run(['/S', `/DATADIR=${chosen}`], { codes: { link: [exit.ROLLED_BACK] } });
     assert.equal(result.status, 1);
     assert.deepEqual(kinds(result.calls), ['check', 'mode', 'install', 'link', 'complete']);
-    result = run(['/P', `/DATADIR=${chosen}`], { codes: { link: [27] } });
+    result = run(['/P', `/DATADIR=${chosen}`], { codes: { link: [exit.refusal.NotEmpty] } });
     assert.equal(result.status, 0);
     assert.deepEqual(kinds(result.calls), ['check', 'mode', 'install', 'link', 'message', 'complete']);
     assert.ok(messages('DataLocationFallback', { DataLocationDefault: defaultEntry }).includes(result.calls[4][1]), result.calls[4][1]);
 
     // When the default entry cannot be shown to be untouched, installation stops.
-    for (const [codes, touch] of [[[41]], [[2]], [[40], defaultEntry]]) {
+    for (const [codes, touch] of [[[exit.UNRECOVERABLE]], [[exit.USAGE]], [[exit.ROLLED_BACK], defaultEntry]]) {
       result = run(['/S', `/DATADIR=${chosen}`], { codes: { link: codes }, touch });
       assert.equal(result.status, 1, `${codes}`);
       assert.deepEqual(kinds(result.calls), ['check', 'mode', 'install', 'link', 'aborted'], `${codes}`);
@@ -574,7 +600,7 @@ SectionEnd`;
     rmSync(effectiveInstall, { recursive: true });
 
     // A failed link still registers at the default and keeps exit code 1.
-    result = withManager(['/S', `/DATADIR=${chosen}`], { codes: { link: [40] } });
+    result = withManager(['/S', `/DATADIR=${chosen}`], { codes: { link: [exit.ROLLED_BACK] } });
     assert.equal(result.status, 1);
     assert.deepEqual(kinds(result.calls), ['check', 'mode', 'install', 'link', ...setup, 'complete']);
 
@@ -600,7 +626,7 @@ SectionEnd`;
 
     // A requested location is not silently dropped when the folder changes:
     // the folder page reports the conflict and keeps the request.
-    result = await interactive('sync-request', [`/DATADIR=${chosen}`], { codes: { check: [0, 0] }, folder: leftover, folderRefusal: true });
+    result = await interactive('sync-request', [`/DATADIR=${chosen}`], { codes: { check: [exit.CUSTOM, exit.CUSTOM] }, folder: leftover, folderRefusal: true });
     assert.equal(result.status, 0);
     assert.equal(result.observed.changedButton, buttons.install);
     assert.equal(result.observed.folderStayed, true);
@@ -641,7 +667,7 @@ SectionEnd`));
     // The page opens on the default folder with its free space, keeps a typed
     // folder across Back, stays open on a refusal, and retries a failed link.
     const typed = join(root, '입력한 폴더', 'RisuNestData');
-    let result = await interactive('typed', [], { codes: { check: [24, 0], link: [40, 0] }, answers: 'R', typed, refusals: 1 });
+    let result = await interactive('typed', [], { codes: { check: [exit.refusal.TooLong, exit.CUSTOM], link: [exit.ROLLED_BACK, exit.CUSTOM] }, answers: 'R', typed, refusals: 1 });
     assert.equal(result.status, 0);
     // The folder page leads to the data page, so it offers to continue.
     assert.equal(result.observed.folderButton, buttons.next);
@@ -654,7 +680,7 @@ SectionEnd`));
     assert.equal(result.observed.stayed, true);
     assert.deepEqual(kinds(result.calls), ['mode', 'check', 'message', 'check', 'install', 'link', 'ask', 'link', 'complete']);
     assert.equal(result.calls[1][1], typed);
-    assert.ok(messages('DataLocationTooLong', { DATA_LOCATION_LIMIT: 96 }).includes(result.calls[2][1]));
+    assert.ok(messages('DataLocationTooLong', { DATA_LOCATION_LIMIT: contract.appLimit }).includes(result.calls[2][1]));
     const ask = result.calls[6].slice(1);
     assert.ok(messages('DataLocationRetry').includes(ask[0]));
     assert.ok(messages('DataLocationRetryDetail', { DataLocationInput: typed, DataLocationDefault: defaultEntry }).includes(ask[1]));
@@ -663,14 +689,14 @@ SectionEnd`));
     // /DATADIR fills the page; choosing the default after a failure finishes
     // without another attempt.
     const requested = join(root, 'requested', 'RisuNestData');
-    result = await interactive('requested', [`/DATADIR=${requested}`], { codes: { link: [27] }, answers: 'D' });
+    result = await interactive('requested', [`/DATADIR=${requested}`], { codes: { link: [exit.refusal.NotEmpty] }, answers: 'D' });
     assert.equal(result.status, 0);
     assert.equal(result.observed.initial, requested);
     assert.deepEqual(kinds(result.calls), ['mode', 'check', 'install', 'link', 'ask', 'complete']);
 
     // A request already satisfied on a registered installation continues
     // without the page; the folder page checks it again before installing.
-    result = await interactive('satisfied', [`/DATADIR=${requested}`], { codes: { check: [11, 11] }, direct: true, env: { RISUNEST_NSIS_FIXTURE_REGISTERED: '1' } });
+    result = await interactive('satisfied', [`/DATADIR=${requested}`], { codes: { check: [exit.ALREADY_LINKED, exit.ALREADY_LINKED] }, direct: true, env: { RISUNEST_NSIS_FIXTURE_REGISTERED: '1' } });
     assert.equal(result.status, 0);
     assert.equal(result.observed.folderButton, buttons.install);
     assert.deepEqual(kinds(result.calls), ['check', 'mode', 'check', 'install', 'complete']);
