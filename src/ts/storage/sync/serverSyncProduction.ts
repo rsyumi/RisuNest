@@ -682,7 +682,11 @@ async function syncServerNow(): Promise<void> {
         await hydrating
         if (context) await ensureActivated(context)
         await retryNativeClock(); await scheduler.retry()
-    } catch (value) { scheduler.reportFailure(value); throw value }
+    } catch (value) {
+        // A pause that lands meanwhile ends this request as paused rather than failed.
+        if (pausedByUser) throw new SyncPausedError()
+        scheduler.reportFailure(value); throw value
+    }
     finally { await updateForeground(!isPageHidden()); changed() }
 }
 /** With `resumeBound` false, the server transport is registered for settings but a bound server stays stopped. */

@@ -147,7 +147,8 @@
         activeAction = `${action}:${connection.id}`
         const target = { kind: 'external', connectionId: connection.id } as const
         try { await (action === 'pause' ? pauseSync(target) : action === 'resume' ? resumeSync(target) : requestExternalLwwNow(connection.id)) }
-        catch (reason) { error = externalErrorMessage(strings, reason) }
+        // A pause from elsewhere ends a sync running here, which the badge already shows.
+        catch (reason) { if (!isSyncPaused(reason)) error = externalErrorMessage(strings, reason) }
         finally {
             await refresh(true)
             busy = false

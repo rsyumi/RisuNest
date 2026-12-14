@@ -1647,6 +1647,20 @@ describe('server sync pause', () => {
         expect(f.invoke).not.toHaveBeenCalledWith('server_sync_lww_switch_format', expect.anything())
     })
 
+    it('ends a sync requested here as paused, not failed, when a pause lands meanwhile', async () => {
+        await startServer({ again: false })
+        visible(true); await settle()
+        let fail: ((reason: unknown) => void) | undefined
+        const base = f.invoke.getMockImplementation()!
+        f.invoke.mockImplementation(async (command, args) => command === 'server_sync_lww_retry' ? new Promise((_resolve, reject) => { fail = reject }) : base(command, args))
+        const syncing = production.retryServerSync().catch(error => error)
+        await vi.waitFor(() => expect(fail).toBeDefined())
+        const paused = pause(); await settle()
+        fail!({ code: 'cancelled' }); await paused
+        expect(await syncing).toMatchObject({ code: 'sync-paused' })
+        expect(production.getServerSyncController().snapshot()).toMatchObject({ userPaused: true, error: '' })
+    })
+
     it('hides the error that stopped sync while paused, and shows no offline notice', async () => {
         await startServer({ again: false })
         visible(true); await settle()

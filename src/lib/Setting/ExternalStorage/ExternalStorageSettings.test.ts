@@ -103,6 +103,7 @@ import { externalConnectionTitle, externalErrorMessage, externalStorageStrings }
 import { externalSyncFailureText } from 'src/ts/storage/sync/syncStatusView'
 import type { ExternalConnectionSummary } from 'src/ts/storage/sync/external/types'
 import { notifySyncBindingChanged } from 'src/ts/storage/sync/bindingChanges'
+import { SyncPausedError } from 'src/ts/storage/sync/bindingFlow'
 import { externalRenewalOpen, externalRenewalRequest } from 'src/ts/setting/externalRenewalRequest'
 
 beforeEach(() => { clearExternalProgress('connection-1'); state.failures.clear(); state.stopped.clear(); state.form = undefined; state.remedy = true; state.binding = { target: { kind: 'none' } } })
@@ -1525,7 +1526,11 @@ describe('the sync switch', () => {
         state.binding = { target: { kind: 'external', connectionId: 'connection-1' } }
         await show(selection('external', 'connection-1'))
         const button = (text: string) => [...target.querySelectorAll('button')].find(item => item.textContent?.replace(language.loading, '').trim() === text)
-        expect(button(strings.runSync)).toBeDefined()
+        // A pause from elsewhere ends a sync started here, which shows no failure.
+        state.syncNow.mockRejectedValueOnce(new SyncPausedError())
+        button(strings.runSync)!.click(); await settle()
+        expect(state.syncNow).toHaveBeenCalledExactlyOnceWith('connection-1')
+        expect(target.querySelector('[role="alert"]')).toBeNull()
         // The pause is stored at once, and running work still stops after the action returns.
         state.pauseSync.mockImplementation(async () => { state.getState.mockResolvedValue(view({ ...selection('external', 'connection-1'), paused: true })) })
         button(strings.pauseSync)!.click(); await settle()

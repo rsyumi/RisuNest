@@ -7,6 +7,7 @@
     import { serverSyncErrorMessage, writerRecoveryCodes, usedRegistrationCodes } from 'src/ts/storage/sync/serverSyncErrorMessage'
     import { serverSyncStatusView } from 'src/ts/storage/sync/syncStatusView'
     import { pauseSync, resumeSync } from 'src/ts/storage/sync/syncPause'
+    import { isSyncPaused } from 'src/ts/storage/sync/bindingFlow'
     import { completeServerSyncBinding, connectServerSync, disconnectServerSync, dismissServerSyncConnectionFailure, holdServerSync, retryServerSync, switchServerSyncLibraryFormat, getServerSyncController, getServerSyncCacheUsage, cleanupServerSyncCache, type ServerSyncCacheUsage } from 'src/ts/storage/sync/serverSyncProduction'
     import { parseServerRegistration } from 'src/ts/storage/sync/serverSyncRegistration'
     import { serverRegistrationInbox } from 'src/ts/storage/sync/serverSyncRegistrationInbox'
@@ -116,7 +117,8 @@
         operating = true; failure = ''
         assetCleanupProgress.set(undefined); cleanupDetailsOpen = false
         // A failure the operation already explained stays over a later refresh error.
-        try { const result = await operation(); if (mounted) await refresh(result) } catch (error) { failure ||= message(error) } finally { operating = false }
+        // A pause from elsewhere ends a sync running here, which the badge already shows.
+        try { const result = await operation(); if (mounted) await refresh(result) } catch (error) { if (!isSyncPaused(error)) failure ||= message(error) } finally { operating = false }
     }
     async function cleanCopies() {
         try { return await evictLocalAssets() }

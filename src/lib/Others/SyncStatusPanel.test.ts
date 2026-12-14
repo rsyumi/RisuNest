@@ -15,6 +15,7 @@ import { externalRenewalRequest } from 'src/ts/setting/externalRenewalRequest'
 import { syncStatus, type SyncStatusSource } from 'src/ts/storage/sync/syncStatus'
 import type { ServerSyncView } from 'src/ts/storage/sync/syncStatusView'
 import type { ExternalConnectionSummary } from 'src/ts/storage/sync/external/types'
+import { SyncPausedError } from 'src/ts/storage/sync/bindingFlow'
 import SyncStatusPanel from './SyncStatusPanel.svelte'
 
 let component: ReturnType<typeof mount> | undefined
@@ -168,4 +169,14 @@ it('offers a pause beside the sync action, holds both while it stops, and offers
     expect(footer()).toEqual([[status.resume, true], [language.risuNest.tabs.sync, true]])
     syncStatus.set(external({ syncStopped: true, connection: { ...connection, lastError: undefined } })); await tick()
     expect(footer()).toEqual([[status.resume, true], [language.risuNest.tabs.sync, true]])
+
+    // A pause from elsewhere ends a sync started here, which shows no failure.
+    let stop!: () => void
+    const syncNow = () => new Promise<void>((_resolve, reject) => { stop = () => reject(new SyncPausedError()) })
+    syncStatus.set({ ...server({}), syncNow }); await tick()
+    click(copy.syncNow); await tick()
+    syncStatus.set({ ...server({ userPaused: true, paused: true }), syncNow }); await tick()
+    stop()
+    await vi.waitFor(() => expect(footer()).toEqual([[status.resume, true], [language.risuNest.tabs.sync, true]]))
+    expect(notice()).toBe('')
 })

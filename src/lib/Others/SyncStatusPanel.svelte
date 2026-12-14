@@ -8,6 +8,7 @@
     import { pluginStartupGate, pluginStartupState } from 'src/ts/plugins/pluginStartupGate'
     import { activeRisuNestSettingsTab, openRisuNestSettingsTab } from 'src/ts/setting/risuNestSettingsTabs'
     import { persistentLocalSaveFailure } from 'src/ts/storage/persistentDataRuntime.svelte'
+    import { isSyncPaused } from 'src/ts/storage/sync/bindingFlow'
     import { serverSyncErrorMessage } from 'src/ts/storage/sync/serverSyncErrorMessage'
     import { syncStatus } from 'src/ts/storage/sync/syncStatus'
     import { externalRenewalTarget, syncStatusDisplay } from 'src/ts/storage/sync/syncStatusView'
@@ -99,7 +100,8 @@
         try {
             await source[action]()
         } catch (error) {
-            failure = source.target === 'server' ? serverSyncErrorMessage(error) : externalErrorMessage(strings, error)
+            // A pause from elsewhere ends a sync running here, which the badge already shows.
+            if (!isSyncPaused(error)) failure = source.target === 'server' ? serverSyncErrorMessage(error) : externalErrorMessage(strings, error)
         } finally {
             running = false
         }

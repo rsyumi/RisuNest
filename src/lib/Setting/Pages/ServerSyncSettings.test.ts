@@ -44,6 +44,7 @@ import type { AssetResidencyStatus } from 'src/ts/storage/sync/serverAssetReside
 import { assetResidencyStatus } from 'src/ts/storage/sync/serverAssetResidency.testSupport'
 import { serverSyncLane as lane } from 'src/ts/storage/sync/serverSyncProgress.testSupport'
 import { QrScanError } from 'src/ts/ui/qrScanner'
+import { SyncPausedError } from 'src/ts/storage/sync/bindingFlow'
 import Onboarding from 'src/lib/Others/Onboarding/Onboarding.svelte'
 let component: ReturnType<typeof mount> | undefined
 let host: HTMLDivElement
@@ -688,6 +689,12 @@ it('pauses from the server card, holds its actions while stopping, and once paus
     }
     const radios = () => [...host.querySelectorAll<HTMLInputElement>('[role="radiogroup"] input[type="radio"]')].map(option => option.disabled)
     expect([shown(sync.syncNow), shown(status.pause), shown(sync.disconnect), shown(sync.residency.download)]).toEqual([true, true, true, true])
+    // A pause from elsewhere ends a sync started here, which shows no failure.
+    f.retry.mockRejectedValueOnce(new SyncPausedError())
+    click(sync.syncNow); await settle()
+    expect(f.retry).toHaveBeenCalledOnce()
+    expect(host.querySelector('[role="alert"]')).toBeNull()
+    f.retry.mockClear()
     let finish!: () => void
     f.pauseSync.mockImplementation(() => new Promise<void>(resolve => { finish = resolve }))
     click(status.pause); await settle()

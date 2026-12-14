@@ -541,7 +541,11 @@ export async function requestExternalLwwNow(connectionId: string): Promise<void>
         task.signal?.throwIfAborted()
         if (adapter.pausing) throw new SyncPausedError()
         if (adapters.get(connectionId) !== adapter || !adapter.state) throw new DOMException('Binding changed', 'AbortError')
-        await adapter.scheduler.manualNow(task.signal)
+        try { await adapter.scheduler.manualNow(task.signal) } catch (error) {
+            // A pause that lands meanwhile ends this request as paused rather than failed.
+            if (adapter.pausing || await native.state().then(state => state.paused === true, () => false)) throw new SyncPausedError()
+            throw error
+        }
         adapter.resumeHydration(true, true)
     }, undefined, true)
 }

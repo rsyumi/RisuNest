@@ -1075,7 +1075,9 @@ describe('external sync pause', () => {
         const pausing = fixture.registrations.get('sync')!.pauseBinding!(pausedContext()); await settle()
         expect(isExternalLwwRunning('sync')).toBe(true)
         await refreshExternalLwwAdapters({ connections: [{ id: 'sync', providerId: 'webdav', purpose: 'sync', lastVerifiedAtMs: '2' }] } as unknown as ExternalStorageState)
-        complete(); await pausing; await syncing
+        complete(); await pausing
+        // The sync requested here ends as paused, which shows no failure.
+        expect(await syncing).toMatchObject({ code: 'sync-paused' })
         expect(isExternalLwwRunning('sync')).toBe(false)
         await tryEveryRestart()
         expect(syncCommands()).toEqual(before)
