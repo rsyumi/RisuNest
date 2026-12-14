@@ -721,7 +721,7 @@ async function changeTheme(theme) {
 // user retry changeTheme. Keep the requested theme, not the old settings object.
 ```
 
-`getItem()` observes missing keys too. A full storage snapshot observes the owner's keys; listing keys or reading the length does not observe their contents. Writes to keys the instance has never read or written remain ordinary blind writes. A received change to an observed key requests a reload of all plugins after ongoing plugin work completes, with the existing 60-second interruption limit. Timer and unload writes receive the same checks.
+`getItem()` observes missing keys too. A full storage snapshot observes the owner's keys; listing keys or reading the length does not observe their contents. Writes to keys the instance has never read or written remain ordinary blind writes. A received change to an observed key requests a reload of all plugins. The reload waits for the user's next input in the app, then for ongoing plugin work to complete, and interrupts that work 60 seconds after the input. If the change reaches a device that has gone about 10 minutes without user activity, RisuNest unloads all plugins until that input. Timer and unload writes receive the same checks.
 
 With synchronization configured, RisuNest delays plugin loading by default until its initial receive completes. Users can load plugins for the current launch or disable the delay in RisuNest's backup and synchronization settings. Runtime stale-write checks still apply. The preference is local to the installation and is not included in portable backups.
 
