@@ -3,6 +3,7 @@ import { DBState, selectedCharID } from 'src/ts/stores.svelte';
 import { get } from 'svelte/store';
 import { sendChat } from '../index.svelte';
 import { reserveGeneration } from '../generationState';
+import { pluginReloadHoldsGeneration, waitForPluginReloadBeforeGeneration } from 'src/ts/plugins/pluginReloadActivity';
 import { HypaProcesser } from '../memory/hypamemory';
 import { BufferToText as BufferToText, selectMultipleFile } from 'src/ts/util';
 import { InlayInputTooLargeError, postInlayAsset } from './inlays';
@@ -28,6 +29,11 @@ type sendFileArg = {
 }
 
 async function sendPofile(arg:sendFileArg){
+    // Choosing the file can be the input that reloads the plugins; the request waits for them in the same conversation.
+    if (pluginReloadHoldsGeneration() && !await waitForPluginReloadBeforeGeneration(() => {
+        const character = DBState.db.characters[get(selectedCharID)]
+        return `${character?.chaId}\u0000${character?.chats[character.chatPage]?.id}`
+    })) return
     const reservation = reserveGeneration()
     if (!reservation) return
     let completeLease: CompleteConversationLease | null = null

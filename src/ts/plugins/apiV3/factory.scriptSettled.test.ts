@@ -46,7 +46,7 @@ async function runGuest(host: SandboxHost, code: string, prepare?: (child: Windo
             ports: transfer as MessagePort[],
         }))
     })
-    const source = frame.srcdoc.match(/<script nonce="[^"]+">([\s\S]*)<\/script>/)?.[1]
+    const source = frame.srcdoc.match(/[\s\S]*<script nonce="[^"]+">([\s\S]*)<\/script>/)?.[1]
     if (!source) throw new Error('Sandbox guest script was not found')
     prepare?.(child)
     await childRealm.eval(source)
@@ -384,15 +384,33 @@ describe('sandbox script completion', () => {
             slowCall,
         })
         host.onScriptSettled(settled)
+        let started = false
+        void host.whenScriptSettled().then(() => { started = true })
 
         await runGuest(host, `window.answer = await risuai.slowCall()`)
         await new Promise((resolve) => setTimeout(resolve, 0))
         expect(slowCall).toHaveBeenCalledTimes(1)
         expect(settled).not.toHaveBeenCalled()
+        expect(started).toBe(false)
 
         release?.()
         await new Promise((resolve) => setTimeout(resolve, 0))
         expect(settled).toHaveBeenCalledTimes(1)
+        expect(started).toBe(true)
+        await host.whenScriptSettled()
+    })
+
+    it('stops waiting for a script that never settles once its sandbox ends', async () => {
+        const host = new SandboxHost(bridgeStubs())
+        let started = false
+        await runGuest(host, `await new Promise(() => {})`)
+        void host.whenScriptSettled().then(() => { started = true })
+        await new Promise((resolve) => setTimeout(resolve, 0))
+        expect(started).toBe(false)
+        host.terminate()
+        await new Promise((resolve) => setTimeout(resolve, 0))
+        expect(started).toBe(true)
+        await host.whenScriptSettled()
     })
 
     it('reports completion once even when the script throws', async () => {
