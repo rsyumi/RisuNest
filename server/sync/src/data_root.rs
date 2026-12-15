@@ -51,6 +51,8 @@ pub fn inspect(entry: &Path) -> Result<DataRoot> {
     if !entry.is_absolute() {
         return Err(Error::new("absolute-data-dir-required", 400));
     }
+    // A trailing separator or `.` would follow the link instead of naming it.
+    let entry = &entry.components().collect::<PathBuf>();
     let metadata = match fs::symlink_metadata(entry) {
         Ok(metadata) => metadata,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(DataRoot::Absent),
@@ -313,6 +315,10 @@ pub(crate) mod tests {
         );
         assert_eq!(storage(&entry).unwrap(), canonical);
         assert_eq!(crate::resolve_data_root(&entry).unwrap(), canonical);
+        // A trailing separator or `.` names the same entry.
+        for spelling in [entry.join(""), entry.join(".")] {
+            assert_eq!(storage(&spelling).unwrap(), canonical, "{spelling:?}");
+        }
 
         let plain = dir.path().join("plain");
         assert_eq!(inspect(&plain).unwrap(), DataRoot::Absent);
@@ -346,6 +352,13 @@ pub(crate) mod tests {
             storage(&entry).unwrap_err().code,
             "data-dir-link-target-missing"
         );
+        for spelling in [entry.join(""), entry.join(".")] {
+            assert_eq!(
+                inspect(&spelling).unwrap(),
+                DataRoot::Refused(LinkRefusal::TargetMissing),
+                "{spelling:?}"
+            );
+        }
 
         fs::write(&target, b"file").unwrap();
         assert_eq!(
