@@ -778,14 +778,15 @@ it("renders registration conflicts and publication failures as actionable messag
   expect(target.textContent).toContain(message("directory-full"));
 });
 
-it("explains each data directory link that cannot be used with its own message and still offers removal", async () => {
+// A link refused at startup is reported as the registration error; one lost while the app is open only fails status.
+it.each([true, false])("still offers removal when the data directory link cannot be used, explaining a refusal at startup with its own message (refused at startup: %s)", async atStartup => {
   const codes = ["data-dir-link-target-missing", "data-dir-link-network", "data-dir-link-not-directory"];
   const messages = [...codes, "unsafe-storage-path", "synthetic-unknown-code"].map(code => message(code));
   expect(new Set(messages).size).toBe(messages.length);
-  environmentSnapshot.registrationError = codes[0];
+  environmentSnapshot.registrationError = atStartup ? codes[0] : null;
   vi.mocked(backend.status).mockRejectedValue(codes[0]);
   await open();
-  expect(target.textContent).toContain(message(codes[0]));
+  if (atStartup) expect(target.textContent).toContain(message(codes[0]));
   pageButton("settings").click();
   await settle();
   button("제거").click();
