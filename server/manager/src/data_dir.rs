@@ -168,6 +168,18 @@ pub fn resolve(path: &Path) -> Result<DataDir> {
     locate(path)?.into_usable()
 }
 
+/// Fails when `data`, located earlier, no longer leads to the same storage:
+/// its link now leads nowhere usable or to another directory. A manager that
+/// stays open checks this before it writes, so it never recreates a link's
+/// target that went away.
+pub fn unchanged(data: &DataDir) -> Result<()> {
+    match locate(data.entry())? {
+        DataLocation::Usable(now) if now.storage == data.storage => Ok(()),
+        DataLocation::Usable(_) => Err("manager-restart-required".into()),
+        DataLocation::Refused { refusal, .. } => Err(refusal.code().into()),
+    }
+}
+
 /// Verifies a link just placed at a data directory entry and returns the
 /// canonical directory it leads to (`\\?\`-prefixed on Windows). An entry that
 /// is absent or not a link fails with `data-dir-not-linked`; a link that
@@ -271,6 +283,7 @@ pub(crate) mod tests {
         assert_eq!(data.entry(), canonical.join("entry"));
         assert_eq!(data.storage(), target.canonicalize().unwrap());
         assert!(data.is_linked());
+        assert_eq!(unchanged(&data), Ok(()));
         assert_eq!(
             verify_link(&temp.path().join("entry")).unwrap(),
             target.canonicalize().unwrap()
@@ -298,6 +311,11 @@ pub(crate) mod tests {
             }
         );
         assert!(location.is_linked());
+        // A directory located earlier is not used once its link leads nowhere.
+        assert_eq!(
+            unchanged(&data).unwrap_err(),
+            "data-dir-link-target-missing"
+        );
         assert_eq!(
             resolve(&temp.path().join("entry")).unwrap_err(),
             "data-dir-link-target-missing"
@@ -312,5 +330,13 @@ pub(crate) mod tests {
             "data-dir-link-not-directory"
         );
         assert!(!temp.path().join("moved/manager-update").exists());
+
+        // Nor once it leads to another directory.
+        #[cfg(windows)]
+        fs::remove_dir(temp.path().join("entry")).unwrap();
+        #[cfg(unix)]
+        fs::remove_file(temp.path().join("entry")).unwrap();
+        link(&temp.path().join("moved"), &temp.path().join("entry"));
+        assert_eq!(unchanged(&data).unwrap_err(), "manager-restart-required");
     }
 }

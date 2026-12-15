@@ -178,6 +178,7 @@ pub fn bytes(value: &Value) -> String {
 pub fn error_message(code: &str) -> &str {
     match code {
         "update-recovery-schedule-mismatch" => "관리 앱을 다시 실행한 뒤 업데이트를 다시 확인하세요.",
+        "manager-restart-required" => "관리 앱을 다시 실행한 뒤 다시 시도하세요.",
         "removal-unowned-profile-files" => "관리 앱 데이터 폴더에 별도로 저장한 파일이 있습니다. 해당 파일을 다른 폴더로 옮긴 뒤 다시 시도하세요.",
         "data-dir-busy" => "다른 서버가 같은 데이터 폴더를 사용하고 있습니다. 해당 서버를 종료한 뒤 다시 시도하세요.",
         "incompatible-store" => "서버 데이터 형식이 현재 버전과 호환되지 않습니다.",
@@ -515,7 +516,10 @@ pub async fn run(data: &DataDir, executable: &Path) -> Result<()> {
         else {
             break;
         };
-        let result = if action == 5 {
+        // A link that went away or changed while the console was open is not used.
+        let result = if let Err(error) = crate::data_dir::unchanged(data) {
+            Err(error)
+        } else if action == 5 {
             let Some(choice) = menu(
                 "RisuNest Sync 제거",
                 &["서버 데이터 보존", "서버 데이터 삭제"],
