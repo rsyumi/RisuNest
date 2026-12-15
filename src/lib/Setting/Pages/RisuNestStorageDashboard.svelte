@@ -244,8 +244,9 @@
                 onEmpty: () => { listed = false },
             })
         } catch (error) {
-            const syncUnavailable = typeof error === 'object' && error !== null && 'code' in error && error.code === 'sync-unavailable'
-            showActionError(error, syncUnavailable ? language.risuNest.backup.syncUnavailable : strings.actionFailed)
+            const code = typeof error === 'object' && error !== null && 'code' in error ? error.code : undefined
+            showActionError(error, code === 'sync-unavailable' ? language.risuNest.backup.syncUnavailable
+                : code === 'sync-paused' ? language.risuNest.backup.syncPaused : strings.actionFailed)
         } finally {
             restoringSnapshot = null
         }

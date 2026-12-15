@@ -94,7 +94,8 @@ const english = {
     switchSyncTitle: 'Sync with this repository?',
     switchSyncFromServer: 'This device stops syncing with the sync server and syncs with this repository.',
     switchSyncFromExternal: 'This device stops syncing with the other external storage and syncs with this repository.',
-    startSync: 'Sync', statusPaused: 'Paused',
+    startSync: 'Sync', statusPaused: 'Paused', statusPausing: languageEnglish.risuNest.syncStatus.pausing,
+    pauseSync: languageEnglish.risuNest.syncStatus.pause, resumeSync: languageEnglish.risuNest.syncStatus.resume,
     loadMore: 'Show older history', statusReady: 'Connected', statusReauth: 'Sign-in required', statusLocked: 'Recovery key required', statusError: 'Needs attention',
     usedByService: 'Used on the service', unknownUsage: 'Unknown', uploadedLowerBound: 'Repository data known to this device', lastUsageUpdate: 'Last checked', latestReachable: 'Size of the latest known backup', atLeast: '{0} or more', files: '{0} files', remoteOnlyFiles: 'Files only in this external storage',
     transferConcurrency: 'Concurrent transfers',
@@ -138,6 +139,7 @@ const english = {
     clockSkew: 'Correct this device’s date and time, then try again.',
     folderTooLarge: 'This folder contains too many entries. Select another folder.',
     repositoryBusy: 'Another storage operation is running. Try again after it finishes.',
+    syncPaused: languageEnglish.risuNest.backup.syncPaused,
     locationOccupied: 'This location is already in use. Select another location.',
     authorizationTimedOut: 'Sign-in timed out. Sign in again.',
     localStorageFull: 'This device is out of space. Free space and try again.',
@@ -302,7 +304,8 @@ const korean: typeof english = {
     switchSyncTitle: '이 저장소로 동기화하시겠습니까?',
     switchSyncFromServer: '동기화 서버와의 동기화를 중지하고 이 저장소와 동기화합니다.',
     switchSyncFromExternal: '다른 외부 저장소와의 동기화를 중지하고 이 저장소와 동기화합니다.',
-    startSync: '동기화', statusPaused: '일시 중지됨',
+    startSync: '동기화', statusPaused: '일시 중지됨', statusPausing: languageKorean.risuNest.syncStatus.pausing,
+    pauseSync: languageKorean.risuNest.syncStatus.pause, resumeSync: languageKorean.risuNest.syncStatus.resume,
     loadMore: '이전 이력 더 보기', statusReady: '연결됨', statusReauth: '다시 로그인 필요', statusLocked: '복구 키 필요', statusError: '확인 필요',
     usedByService: '서비스에서 쓰는 용량', unknownUsage: '알 수 없음', uploadedLowerBound: '이 기기에서 확인한 저장소 데이터', lastUsageUpdate: '마지막 확인', latestReachable: '확인한 최신 백업 크기', atLeast: '{0} 이상', files: '파일 {0}개', remoteOnlyFiles: '이 외부 저장소에만 있는 파일',
     transferConcurrency: '동시 전송 수',
@@ -346,6 +349,7 @@ const korean: typeof english = {
     clockSkew: '기기의 날짜와 시간을 확인한 뒤 다시 시도하세요.',
     folderTooLarge: '폴더에 항목이 너무 많습니다. 다른 폴더를 선택하세요.',
     repositoryBusy: '다른 저장소 작업이 진행 중입니다. 완료된 뒤 다시 시도하세요.',
+    syncPaused: languageKorean.risuNest.backup.syncPaused,
     locationOccupied: '이미 사용 중인 위치입니다. 다른 위치를 선택하세요.',
     authorizationTimedOut: '로그인 시간이 초과되었습니다. 다시 로그인하세요.',
     localStorageFull: '기기 공간이 부족합니다. 공간을 확보한 뒤 다시 시도하세요.',
@@ -481,6 +485,8 @@ export function externalErrorMessage(
     const code = value instanceof Error ? value.message : value
     if (code === 'qr-camera-permission-denied' || code === 'qr-camera-permission-blocked') return strings.cameraDenied
     if (code === 'qr-camera-unavailable' || code === 'qr-scan-timeout' || code === 'qr-scan-busy') return strings.cameraUnavailable
+    // A refusal this app made carries no service detail.
+    if (externalErrorKind(value) === 'sync-paused') return strings.syncPaused
     const summary = externalErrorSummary(strings, value)
     const details: string[] = []
     if (typeof value === 'string' && value.trim()) details.push(value)

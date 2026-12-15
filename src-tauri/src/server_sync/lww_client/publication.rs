@@ -123,7 +123,7 @@ impl LwwClient {
         config: &StoredConfig,
         group_limit: usize,
     ) -> Result<()> {
-        let check = || self.check();
+        let check = || { self.check()?; super::check_sync_active(store) };
         let previous =
             PreviousStorage::new(store.repository_root(), &check, self.cancelled.clone());
         let transfer = Transfer::new(&self.client, cache)?

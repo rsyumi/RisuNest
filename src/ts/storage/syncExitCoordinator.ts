@@ -1,3 +1,15 @@
+/** How long sync waits for requests already running before it asks native code to cancel them. */
+export const SYNC_SOFT_WAIT_MS = 5_000
+/** Waits for `work`, asking `cancel` once it is still running after `delay`. Local commits finish either way. */
+export async function settleOrCancel(work: Promise<unknown>, cancel: () => Promise<unknown>, delay = SYNC_SOFT_WAIT_MS): Promise<void> {
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const late = await Promise.race([work.then(() => false, () => false), new Promise<boolean>(resolve => { timer = setTimeout(() => resolve(true), delay) })])
+    clearTimeout(timer)
+    if (!late) return
+    await cancel().catch(() => {})
+    await work.catch(() => {})
+}
+
 export interface SyncExitTarget {
     revision: number
     libraryEpoch: string
@@ -118,7 +130,7 @@ export function createSyncExitCoordinator(
         ?? ((timer: unknown): void => globalThis.clearTimeout(
             timer as ReturnType<typeof globalThis.setTimeout>,
         ))
-    const softWaitMillis = dependencies.softWaitMillis ?? 5_000
+    const softWaitMillis = dependencies.softWaitMillis ?? SYNC_SOFT_WAIT_MS
 
     const publish = (next: SyncExitState): void => {
         state = next

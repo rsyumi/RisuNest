@@ -93,7 +93,23 @@ impl ServerSyncCommandState {
     pub(crate) fn begin_cleanup(&self) -> Result<()> { self.cleanup_closed.store(true, Ordering::Release);if let Some(job)=self.notification.lock().map_err(|_|SyncError::new("server-sync-state-unavailable",503))?.as_ref(){job.abort();}self.cancel() }
     pub(crate) fn cleanup_drained(&self) -> Result<bool> { let jobs=self.transports.lock().map_err(|_|SyncError::new("server-sync-state-unavailable",503))?;let asset=self.asset_operation.lock().map_err(|_|SyncError::new("server-sync-state-unavailable",503))?;Ok(!self.running.load(Ordering::Acquire)&&!self.notification_active.load(Ordering::Acquire)&&jobs.send.is_none()&&jobs.receive.is_none()&&jobs.hydrate.is_none()&&asset.is_none()) }
     pub(crate) fn finish_cleanup(&self) -> Result<()> { if !self.cleanup_drained()? { return Err(SyncError::new("server-sync-busy",409)); } self.cleanup_closed.store(false,Ordering::Release); Ok(()) }
-    pub(crate) fn cancel(&self) -> Result<()> { self.cancelled.lock().map_err(|_| SyncError::new("server-sync-state-unavailable",503))?.store(true,Ordering::Release);let jobs=self.transports.lock().map_err(|_|SyncError::new("server-sync-state-unavailable",503))?;for flag in [&jobs.send,&jobs.receive,&jobs.hydrate].into_iter().flatten(){flag.store(true,Ordering::Release);}let mut slot=self.asset_operation.lock().map_err(|_|SyncError::new("server-sync-state-unavailable",503))?;if let Some(operation)=slot.as_ref(){operation.cancelled.store(true,Ordering::Release);if !operation.started{*slot=None;}}Ok(()) }
+    // The HTTP client checks this between attempts, never during a blocking response read.
+    pub(crate) fn stop_transports(&self) {
+        let jobs = self.transports.lock().unwrap_or_else(|error| error.into_inner());
+        for flag in [&jobs.send, &jobs.receive, &jobs.hydrate].into_iter().flatten() {
+            flag.store(true, Ordering::Release);
+        }
+    }
+    pub(crate) fn cancel(&self) -> Result<()> {
+        self.cancelled.lock().map_err(|_| SyncError::new("server-sync-state-unavailable",503))?.store(true,Ordering::Release);
+        self.stop_transports();
+        let mut slot = self.asset_operation.lock().map_err(|_| SyncError::new("server-sync-state-unavailable",503))?;
+        if let Some(operation) = slot.as_ref() {
+            operation.cancelled.store(true,Ordering::Release);
+            if !operation.started { *slot = None; }
+        }
+        Ok(())
+    }
     fn claim_transport(&self, admission: &Arc<crate::native_file_jobs::admission::Admission>, lane: &'static str)->Result<(TransportJob<'_>,Arc<AtomicBool>)> {
         let mut jobs=self.transports.lock().map_err(|_|SyncError::new("server-sync-state-unavailable",503))?;
         if self.cleanup_closed.load(Ordering::Acquire)||self.running.load(Ordering::Acquire){return Err(SyncError::new("server-sync-busy",409));}
@@ -395,7 +411,14 @@ pub(crate) async fn server_sync_lww_ack(app:AppHandle,request:crate::persistent_
     logged_blocking("ack",move|| within(&LANES.receive,|| {let state=app.state::<ServerSyncCommandState>();let (_job,cancelled)=state.claim_transport(&app.state::<crate::native_file_jobs::NativeFileJobState>().admission,"receive")?;let mut store=job_store(&app)?;with_lww_client(&mut store,Some(cancelled),|core,store|core.finish_receive(store,&request))})).await
 }
 #[tauri::command]
-pub(crate) async fn server_sync_cancel(app:AppHandle,operation_id:Option<String>)->Result<()> {recorded("cancel",match operation_id {Some(id)=>app.state::<ServerSyncCommandState>().cancel_asset_operation(&id),None=>app.state::<ServerSyncCommandState>().cancel()})}
+pub(crate) async fn server_sync_cancel(app:AppHandle,operation_id:Option<String>,transport_only:Option<bool>)->Result<()> {
+    let state = app.state::<ServerSyncCommandState>();
+    recorded("cancel", match operation_id {
+        Some(id) => state.cancel_asset_operation(&id),
+        None if transport_only == Some(true) => { state.stop_transports(); Ok(()) },
+        None => state.cancel(),
+    })
+}
 #[tauri::command]
 pub(crate) async fn server_sync_lww_fence(app:AppHandle,new_device:bool)->Result<()> {
     logged_blocking("fence",move|| {let state=app.state::<ServerSyncCommandState>();if !state.cleanup_drained()?{return Err(SyncError::new("server-sync-busy",409));}let mut store=job_store(&app)?;super::binding::fence_stored(&mut store,new_device)}).await
@@ -450,7 +473,11 @@ pub(crate) fn hydrate_binding_assets(store:&crate::persistent_store::PersistentS
 }
 pub(crate) fn hydrate_binding_assets_ordered(store:&crate::persistent_store::PersistentStore,request:&crate::persistent_store::lww::Header,cancelled:Arc<AtomicBool>,selected_character_id:Option<&str>,icon_priority:Option<&crate::persistent_store::asset_residency::RepresentativeImagePriority>,on_object_done:impl Fn())->Result<()> {
     let authority=request.binding_authority;
-    let check=||{if cancelled.load(Ordering::Acquire){return Err(SyncError::new("cancelled",409));}if store.lww_binding_authority()?!=authority{return Err(SyncError::new("binding-authority-changed",409));}Ok(())};
+    let check=||{
+        if cancelled.load(Ordering::Acquire){return Err(SyncError::new("cancelled",409));}
+        if store.lww_binding_authority()?!=authority{return Err(SyncError::new("binding-authority-changed",409));}
+        super::lww_client::check_sync_active(store)
+    };
     check()?;
     match store.server_asset_policy()? {
         super::residency::AssetPolicy::Full => store.hydrate_registered_remote_assets_prioritized(Some(cancelled.clone()),selected_character_id,check,on_object_done),
@@ -512,6 +539,9 @@ mod tests {
         let retry = state.claim_asset_operation(retry_id).unwrap();
         state.cancel_asset_operation(&first_id).unwrap();
         assert!(!retry.cancelled.load(Ordering::Acquire));
+        state.stop_transports();
+        assert!(transport_cancel.load(Ordering::Acquire));
+        assert!(!retry.cancelled.load(Ordering::Acquire));
     }
     #[test]
     fn cleanup_tracks_and_cancels_a_download_before_its_blocking_worker_starts() {
@@ -568,6 +598,33 @@ mod tests {
         assert!(state.prepare_asset_operation(uuid::Uuid::new_v4().to_string()).is_err());
     }
     use super::*;
+    #[test]
+    fn a_pause_preserves_the_in_flight_push_receipt_and_blocks_further_requests() {
+        use super::super::lww_tests::{LocalServerFixture, local, save, header};
+        let state = Arc::new(ServerSyncCommandState::default());
+        let stop = state.clone();
+        let server = LocalServerFixture::with_router(move |router| router.layer(axum::middleware::from_fn(move |request: axum::extract::Request, next: axum::middleware::Next| {
+            let stop = stop.clone();
+            async move {
+                let pushing = request.uri().path().ends_with("/push");
+                let response = next.run(request).await;
+                if pushing { stop.stop_transports(); }
+                response
+            }
+        })));
+        let (root, mut store) = local();
+        let setup = server.client(&store);
+        setup.require_library_format(&mut store, false).unwrap();
+        let config = setup.client.config();
+        save(&mut store, &["root","language"], serde_json::json!("en"));
+        let admission = Arc::new(crate::native_file_jobs::admission::Admission::default());
+        let (_job, cancelled) = state.claim_transport(&admission, "send").unwrap();
+        let core = super::super::lww_client::LwwClient::with_cancellation(root.path(), config, Some(cancelled)).unwrap();
+        let request = header(&store);
+        assert!(core.push(&mut store, &request, &[]).unwrap().is_some());
+        assert!(store.lww_read_outbox(request.binding_authority, 1).unwrap().entries.is_empty());
+        assert_eq!(core.client.resolve_identity().err().unwrap().code, "cancelled");
+    }
     #[test]
     fn a_stalled_real_receive_does_not_delay_push_and_finished_jobs_release_admission() {
         use super::super::lww_tests::{LocalServerFixture, local, save, header};

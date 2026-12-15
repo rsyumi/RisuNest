@@ -2,6 +2,7 @@
     import { risuChatParser } from 'src/ts/parser/parser.svelte'
     import { pluginStartupGate } from 'src/ts/plugins/pluginStartupGate'
     import { refuseGenerationWhilePluginsWait } from 'src/ts/plugins/pluginStartupRefusal'
+    import { reserveUserGeneration } from 'src/ts/process/userGeneration'
     import { captureChatParserContextSeed, createChatParserContextSeed } from 'src/ts/chatParserContextSeed.svelte'
     import { ScreenshotPreparationError } from 'src/ts/chatScreenshotErrors'
     import { v4 } from 'uuid'
@@ -405,11 +406,15 @@
         if($doingChat || sending || rerollBusy){
             return
         }
-        const generation = reserveChatGeneration()
-        if (!generation) return
         sending = true
-        const submittedInput = submittedComposer.text
         const submittedFiles = [...fileInput]
+        const attempt = reserveUserGeneration(reserveChatGeneration)
+        const generation = attempt instanceof Promise ? await attempt : attempt
+        if (!generation) {
+            sending = false
+            return
+        }
+        const submittedInput = submittedComposer.text
         let windowed = false
         try {
             if (!submittedInput.startsWith('/') && historyLimitApplies()) {
@@ -658,9 +663,13 @@
     async function rerollCandidate(expectedLastMessage?: string) {
         if (refuseGenerationWhilePluginsWait()) return
         if ($doingChat || rerollBusy || sending) return
-        const generation = reserveChatGeneration()
-        if (!generation) return
         rerollBusy = true
+        const attempt = reserveUserGeneration(reserveChatGeneration)
+        const generation = attempt instanceof Promise ? await attempt : attempt
+        if (!generation) {
+            rerollBusy = false
+            return
+        }
         const signal = generation.signal
         const endTarget = persistentRuntime.captureSelectedConversationTarget()
         const endRun = endTarget ? beginGenerationEndRun(endTarget, { reroll: true }) : null
@@ -850,7 +859,8 @@
 
     async function sendChatMain(continued:boolean = false) {
         if (refuseGenerationWhilePluginsWait()) return
-        const generation = reserveChatGeneration()
+        const attempt = reserveUserGeneration(reserveChatGeneration)
+        const generation = attempt instanceof Promise ? await attempt : attempt
         if (!generation) return
         try {
             if (historyLimitApplies() || getSelectedBoundedGenerationFallbackReason() === null) {

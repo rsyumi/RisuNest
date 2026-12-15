@@ -123,7 +123,7 @@ pub(crate) fn select(
 
 pub(crate) fn set_paused(tx: &Transaction<'_>, expected_epoch: &str, paused: bool) -> StoreResult<Selection> {
     let current = read(tx)?;
-    if current.epoch != expected_epoch || !matches!(current.target, SyncTarget::External(_)) {
+    if current.epoch != expected_epoch || matches!(current.target, SyncTarget::None) {
         return Err(invalid("Sync selection changed"));
     }
     tx.execute("UPDATE library_sync_selection SET paused=?1 WHERE singleton=1", [paused])?;
@@ -483,6 +483,22 @@ mod binding_tests {
     }
 
     #[test]
+    fn the_binding_state_reports_a_pause_until_a_switch_or_unbinding_clears_it() {
+        let dir=tempfile::tempdir().unwrap();let mut store=super::super::PersistentStore::open(dir.path()).unwrap();
+        let server=SyncTarget::Server("server".into());let inspection=inspect(&store,&server);let bound=switch(&mut store,&inspection,&server);
+        assert!(!bound.paused);
+        store.external_set_paused(&bound.selection_epoch,true).unwrap();
+        let paused=store.lww_binding_state().unwrap();
+        assert!(paused.paused);
+        assert_eq!((paused.selection_epoch.as_str(),paused.target_authority),(bound.selection_epoch.as_str(),bound.target_authority));
+        let other=SyncTarget::External("other".into());let inspection=inspect_as(&store,&other,"other-target","remote-library");
+        let switched=switch(&mut store,&inspection,&other);
+        assert!(!switched.paused);
+        store.external_set_paused(&switched.selection_epoch,true).unwrap();
+        assert!(!unbind(&mut store).paused);
+    }
+
+    #[test]
     fn binding_switch_fences_old_mutations_and_never_relays_pending_versions() {
         use super::super::device_store::plugin_values::PluginDeviceMutation;
         let dir=tempfile::tempdir().unwrap();let mut store=super::super::PersistentStore::open(dir.path()).unwrap();
@@ -583,6 +599,9 @@ pub(crate) struct BindingState {
     pub selection_epoch: String,
     pub library_id: Option<String>,
     pub progress: serde_json::Value,
+    /// The user paused sync with this selection on this device.
+    #[serde(default)]
+    pub paused: bool,
 }
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -614,7 +633,7 @@ impl super::PersistentStore {
         let mut statement = self.device_store()?.connection().prepare("SELECT kind,writer_id,cursor FROM lww_progress WHERE authority=?1 ORDER BY kind,writer_id")?;
         let rows = statement.query_map([self.lww_binding_authority()?.0.to_string()], |r| Ok(serde_json::json!({"kind":r.get::<_,String>(0)?,"writerId":r.get::<_,String>(1)?,"cursor":r.get::<_,String>(2)?})))?;
         let progress = rows.collect::<Result<Vec<_>, _>>()?;
-        Ok(BindingState { target: selection.target, target_authority: self.lww_binding_authority()?, selection_epoch: selection.epoch, library_id, progress: serde_json::Value::Array(progress) })
+        Ok(BindingState { target: selection.target, target_authority: self.lww_binding_authority()?, selection_epoch: selection.epoch, library_id, progress: serde_json::Value::Array(progress), paused: selection.paused })
     }
 
     pub(crate) fn lww_previously_bound(&self, library_id: &str, target_id: &str) -> StoreResult<bool> {

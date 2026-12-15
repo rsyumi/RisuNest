@@ -5,6 +5,7 @@ import { externalJobIsPaused, externalRemedyConnection } from './external/connec
 import { isExternalLwwRunning, requestExternalLwwNow, subscribeExternalLwwCatchUp, subscribeExternalLwwFailures } from './external/lwwProduction'
 import { externalProgressFor, externalSyncAttempt, subscribeExternalProgress, type ExternalOperationProgress } from './external/progress'
 import { getServerSyncController, retryServerSync } from './serverSyncProduction'
+import { pauseSync, resumeSync } from './syncPause'
 import { installSyncStatus, type SyncStatusSource } from './syncStatus'
 
 type ExternalSource = Extract<SyncStatusSource, { target: 'external' }>
@@ -31,12 +32,17 @@ function externalSource(connectionId: string, emit: (value: SyncStatusSource | n
                     if (!connection) { last = undefined; emit(null); continue }
                     const job = state.jobs.find(item => item.connectionId === connectionId && (item.state === 'uncertain' || externalJobIsPaused(item)))
                     const selected = state.selection.kind === 'external' && state.selection.connectionId === connectionId
+                    // A stored pause shows as pausing while the adapter still holds the running binding.
+                    const running = isExternalLwwRunning(connectionId)
+                    const pause = selected && state.selection.paused ? running ? 'pausing' : 'paused' : undefined
                     const remedy = externalRemedyConnection(failure, connectionId)
                     const remedyConnection = remedy === connectionId ? undefined : state.connections.find(item => item.id === remedy)
                     last = {
                         target: 'external', connection, job, operation, failure, remedyConnection, catchingUp, refresh: read,
-                        syncStopped: connection.purpose === 'sync' && selected && !isExternalLwwRunning(connectionId),
+                        syncStopped: connection.purpose === 'sync' && selected && !running, pause,
                         syncNow: () => requestExternalLwwNow(connectionId),
+                        pauseSync: () => pauseSync({ kind: 'external', connectionId }),
+                        resumeSync: () => resumeSync({ kind: 'external', connectionId }),
                     }
                     emit(last)
                 } while (again && !disposed)
@@ -81,7 +87,9 @@ export function installProductionSyncStatus(): () => void {
         target: async () => (await createNativeSyncBindingBridge().state()).target,
         server(emit) {
             const controller = getServerSyncController()
-            return controller.subscribe(view => emit({ target: 'server', view, pendingChanges: controller.pendingChanges, syncNow: retryServerSync }))
+            const target = { kind: 'server', connectionId: 'server' } as const
+            return controller.subscribe(view => emit({ target: 'server', view, pendingChanges: controller.pendingChanges, syncNow: retryServerSync,
+                pauseSync: () => pauseSync(target), resumeSync: () => resumeSync(target) }))
         },
         external: externalSource,
     })

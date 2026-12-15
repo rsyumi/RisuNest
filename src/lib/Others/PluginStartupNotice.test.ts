@@ -9,6 +9,7 @@ import { DBState, settingsOpen, SettingsMenuIndex } from 'src/ts/stores.svelte'
 import { activeRisuNestSettingsTab, risuNestSettingsTabRequest } from 'src/ts/setting/risuNestSettingsTabs'
 import { externalRenewalOpen, externalRenewalRequest } from 'src/ts/setting/externalRenewalRequest'
 import { configurePluginStartup, pluginStartupState } from 'src/ts/plugins/pluginStartupGate'
+import { pluginReloadWaiting } from 'src/ts/plugins/pluginReloadActivity'
 import PluginStartupNotice from './PluginStartupNotice.svelte'
 import { syncStatus, type SyncStatusSource } from 'src/ts/storage/sync/syncStatus'
 import { syncStatusDisplay, type ServerSyncView } from 'src/ts/storage/sync/syncStatusView'
@@ -23,6 +24,7 @@ afterEach(async () => {
     component = inlineComponent = undefined
     document.body.replaceChildren()
     pluginStartupState.set({ phase: 'released', since: 0 })
+    pluginReloadWaiting.set(null)
     syncStatus.set(null)
     configurePluginStartup(() => false, async () => {})
     settingsOpen.set(false)
@@ -55,7 +57,7 @@ it('waits one second, closes until the next wait, stop or failure, and hides aft
     expect(document.querySelector('aside')).toBeNull()
 
     // A stop while plugins still wait shows again; closing it holds even after it clears.
-    syncStatus.set({ target: 'server', syncNow: async () => {}, pendingChanges: async () => 0,
+    syncStatus.set({ target: 'server', syncNow: async () => {}, pauseSync: async () => {}, resumeSync: async () => {}, pendingChanges: async () => 0,
         view: { status: { configured: true, bound: true }, running: false, paused: true, error: 'clock-skew' } as ServerSyncView }); await domSettled()
     expect(document.querySelector('[role="alert"]')).not.toBeNull()
     close(); await domSettled()
@@ -83,7 +85,7 @@ it.each(['unauthorized', 'invalid-device-token', 'rate-limited'])('reports the s
     await vi.advanceTimersByTimeAsync(1000); await domSettled()
     expect(document.querySelector('aside')).toBeNull()
     const source: SyncStatusSource = {
-        target: 'server', syncNow: async () => {}, pendingChanges: async () => 0,
+        target: 'server', syncNow: async () => {}, pauseSync: async () => {}, resumeSync: async () => {}, pendingChanges: async () => 0,
         view: { status: { configured: true, bound: true }, running: false, paused: true, error: code } as ServerSyncView,
     }
     syncStatus.set(source); await domSettled()
@@ -95,6 +97,53 @@ it.each(['unauthorized', 'invalid-device-token', 'rate-limited'])('reports the s
     expect(document.querySelector('[role="alert"]')?.textContent).toContain(display.label)
     if (code !== 'rate-limited') expect(document.querySelector('[role="alert"]')?.textContent).toContain(display.error)
     expect(labels()).toContain(language.retry)
+})
+
+it('asks for input a second after a received plugin change, until the input or a startup wait takes over', async () => {
+    vi.useFakeTimers()
+    await render()
+    const reloadText = () => document.querySelector('[data-plugin-reload] [role="status"]')?.textContent ?? null
+
+    pluginReloadWaiting.set(Date.now())
+    await vi.advanceTimersByTimeAsync(500)
+    // Input within the second releases the reload before the notice shows.
+    pluginReloadWaiting.set(null)
+    await vi.advanceTimersByTimeAsync(2000); await domSettled()
+    expect(document.querySelector('aside')).toBeNull()
+
+    pluginReloadWaiting.set(Date.now())
+    await vi.advanceTimersByTimeAsync(999); await domSettled()
+    expect(reloadText()).toBeNull()
+    await vi.advanceTimersByTimeAsync(1); await domSettled()
+    expect(reloadText()).toBe(language.risuNest.pluginStartup.reloadOnInput)
+    expect(labels()).toEqual([])
+
+    // Plugins that startup holds are not running, so only its notice speaks for them.
+    pluginStartupState.set({ phase: 'waiting', since: Date.now() }); await domSettled()
+    expect(document.querySelector('aside')).toBeNull()
+    await vi.advanceTimersByTimeAsync(1000); await domSettled()
+    expect(reloadText()).toBeNull()
+    expect(document.querySelector('[role="status"]')?.textContent).toBe(language.risuNest.pluginStartup.waiting)
+    pluginStartupState.set({ phase: 'released', since: 0 }); await domSettled()
+    expect(reloadText()).toBe(language.risuNest.pluginStartup.reloadOnInput)
+
+    pluginReloadWaiting.set(null); await domSettled()
+    expect(document.querySelector('aside')).toBeNull()
+})
+
+it('leaves the reload request out of the inline copy and out of a hidden sync UI', async () => {
+    vi.useFakeTimers()
+    pluginReloadWaiting.set(Date.now() - 1000)
+    inlineComponent = mount(PluginStartupNotice, { target: document.body, props: { inline: true } })
+    await vi.advanceTimersByTimeAsync(0); await domSettled()
+    expect(document.querySelector('aside')).toBeNull()
+
+    DBState.db.risunestSyncStatusUi = false
+    await render()
+    await vi.advanceTimersByTimeAsync(1000); await domSettled()
+    expect(document.querySelector('aside')).toBeNull()
+    DBState.db.risunestSyncStatusUi = true; await domSettled()
+    expect(document.querySelectorAll('[data-plugin-reload]')).toHaveLength(1)
 })
 
 it('uses the language loaded after the app mounted', async () => {
@@ -132,7 +181,7 @@ it('leaves the plugin settings page to its inline notice', async () => {
 
 it.each(['waiting', 'failed'] as const)('carries the stopped sync label and shared error while %s', async phase => {
     const source: SyncStatusSource = {
-        target: 'server', syncNow: async () => {}, pendingChanges: async () => 0,
+        target: 'server', syncNow: async () => {}, pauseSync: async () => {}, resumeSync: async () => {}, pendingChanges: async () => 0,
         view: { status: { configured: true, bound: true }, running: false, paused: true, error: 'clock-skew' } as ServerSyncView,
     }
     syncStatus.set(source)
@@ -154,7 +203,7 @@ it('uses shared external unavailable text without printing the internal error', 
 
 it('carries the external stop label and action text while its own notice is hidden', async () => {
     const source: SyncStatusSource = {
-        target: 'external', syncNow: async () => {}, refresh: () => {}, syncStopped: false,
+        target: 'external', syncNow: async () => {}, pauseSync: async () => {}, resumeSync: async () => {}, refresh: () => {}, syncStopped: false,
         connection: {id:'synthetic',status:'reauth-required',lastError:{code:'unauthorized',message:'',retryable:false,action:'reauthenticate'}} as ExternalConnectionSummary,
     }
     syncStatus.set(source)
@@ -169,7 +218,7 @@ it('carries the external stop label and action text while its own notice is hidd
 
 it('signs in again instead of retrying an external startup that failed on its sign-in, and steps aside while the form is open', async () => {
     // Only the gate's error names the sign-in failure here.
-    syncStatus.set({ target: 'external', syncNow: async () => {}, refresh: () => {}, syncStopped: false,
+    syncStatus.set({ target: 'external', syncNow: async () => {}, pauseSync: async () => {}, resumeSync: async () => {}, refresh: () => {}, syncStopped: false,
         connection: { id: 'synthetic', status: 'ready' } as ExternalConnectionSummary })
     pluginStartupState.set({ phase: 'failed', since: Date.now(), target: 'external', error: { kind: 'reauthRequired' } })
     await render()

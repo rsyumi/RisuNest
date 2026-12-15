@@ -87,6 +87,7 @@ import { conversationPatchAccess } from '../conversationPatchHost';
 import { hostToolBridge, registerOwnedPluginMCP } from '../hostToolHost';
 import { additionalMessageButtons, normalizeMessageButtonRoles, type MessageButtonDef, type MessageButtonTarget } from '../messageButtons.svelte';
 import { recordPluginProvider } from '../pluginProviderOwners';
+import { recordUserInput } from '../pluginReloadActivity';
 
 /*
     V3 API for RisuAI Plugins
@@ -1893,6 +1894,11 @@ export function areV3PluginsIdle(): boolean {
         && v3PluginInstances.every(({ host }) => host.isIdle?.() ?? true);
 }
 
+/** Resolves once every running plugin's top level script has settled, so its providers and hooks are registered. */
+export async function waitForV3PluginStartup(): Promise<void> {
+    await Promise.all(v3PluginInstances.map(({ host }) => host.whenScriptSettled?.()));
+}
+
 export function prepareV3PluginsForReload(interrupt = false): boolean {
     if (!(interrupt ? canInterruptV3Plugins() : areV3PluginsIdle())) return false;
     for (const { host } of v3PluginInstances) host.beginUnload?.();
@@ -1975,6 +1981,7 @@ export async function executePluginV3(plugin:RisuPlugin, isCurrent: () => boolea
         reportError: error => alertError(String(error)),
     }) : undefined);
     host.onActivityChanged?.(notifyPluginActivity);
+    host.onUserInput?.(recordUserInput);
     v3PluginInstances.push({
         name: plugin.name,
         host

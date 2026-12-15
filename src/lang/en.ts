@@ -2287,17 +2287,29 @@ export const languageEnglish = {
         },
         pluginStartup: {
             delayLabel: 'Load plugins after sync',
+            idleLabel: 'Pause plugin reloads while idle',
+            idleHelp: 'If sync requires a plugin reload after 10 minutes of inactivity, a screen saver appears and pauses the plugins. This prevents plugins from repeatedly triggering sync when two or more devices are on.',
+            idleTitle: 'Plugin data has changed.',
+            idleBody: 'Sync has updated your plugin data. Click the screen to reload plugins. You can turn this feature off in Sync settings.',
+            reloading: 'Reloading plugins…',
+            unloadFailed: 'Could not pause plugins.',
+            reloadTimedOut: 'Reloading plugins is taking too long. Plugins may not work correctly.',
+            reloadFailed: 'Could not reload plugins.',
             delayHelp: 'Plugins load after synchronization completes when the app starts. If the Sync server is unavailable, plugins load using data on this device. Turning this off may cause plugin data to be overwritten with older values.',
             waiting: 'Plugins will load after synchronization.',
             loadNow: 'Load plugins',
             syncUnfinished: 'Plugins have not loaded because synchronization did not finish.',
             requestRefused: 'Try again after plugins load.',
+            reloadOnInput: 'Click the screen to reload plugins.',
         },
         syncStatus: {
             menuLabel: 'Sync',
             saving: 'Saving',
             saved: 'Saved',
             saveFailed: 'Save failed',
+            pause: 'Pause',
+            resume: 'Resume',
+            pausing: 'Pausing',
         },
 
         backgroundDataFailed: 'Some changes to the data could not be completed.',
@@ -3146,6 +3158,7 @@ export const languageEnglish = {
                 'The synchronization outcome could not be confirmed. Resolve the pending operation before restoring.',
             syncUnavailable:
                 'Sync is not connected, so the backup cannot be restored. Connect sync and try again.',
+            syncPaused: 'Restoring is unavailable while sync is paused. Resume sync and try again.',
             title: 'Backup & restore',
             groupFiles: 'Backup files',
             filesHelp:

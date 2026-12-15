@@ -982,3 +982,137 @@ test.describe('floating plugin window', () => {
         expect(await frameRect(page, 1)).toEqual({ x: 820, y: 420, width: 400, height: 260 })
     })
 })
+
+test.describe('user input that releases a plugin reload', () => {
+    const inputGuest = `
+        document.body.style.cssText = 'margin:0;background:rgb(230,230,230)';
+        const field = document.createElement('input');
+        field.id = 'field';
+        field.style.cssText = 'position:fixed;left:400px;top:300px;width:200px;height:40px';
+        const tall = document.createElement('div');
+        tall.style.height = '4000px';
+        document.body.append(field, tall);
+        window.addEventListener('message', async event => {
+            const command = event.data?.inputFixture;
+            if (command === 'forge') {
+                const channel = new MessageChannel();
+                parent.postMessage({ type: 'RISU_PLUGIN_INPUT_PORT' }, '*', [channel.port2]);
+                for (let i = 0; i < 3; i++) channel.port1.postMessage(0);
+                const types = [['pointerdown', PointerEvent], ['pointermove', PointerEvent], ['keydown', KeyboardEvent], ['wheel', WheelEvent]];
+                if (typeof TouchEvent === 'function') types.push(['touchstart', TouchEvent], ['touchmove', TouchEvent]);
+                for (const [type, Type] of types) {
+                    window.dispatchEvent(new Type(type, { bubbles: true, screenX: 9, screenY: 9 }));
+                    field.dispatchEvent(new Type(type, { bubbles: true, screenX: 19, screenY: 19 }));
+                }
+                field.click();
+                field.focus();
+                field.blur();
+                await risuai.pluginStorage.setItem('input', 'forged');
+            } else if (command === 'scroll') {
+                window.scrollBy(0, 500);
+                await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+                await risuai.pluginStorage.setItem('input', 'scrolled');
+            }
+        });
+        await risuai.showContainer('fullscreen');
+        await risuai.pluginStorage.setItem('input', 'shown');
+    `
+    const guestSteps = (page: Page) => page.evaluate(() => window.boundary.state.writes.filter(write => write.key === 'input').map(write => write.value))
+    const inputCount = (page: Page) => page.evaluate(() => window.boundary.inputCount)
+    async function loadInputGuest(page: Page) {
+        await page.evaluate(script => window.boundary.load(script), inputGuest)
+        await expect.poll(() => guestSteps(page)).toEqual(['shown'])
+    }
+    async function guestCommand(page: Page, command: string, step: string) {
+        await page.evaluate(command => document.querySelector<HTMLIFrameElement>('iframe[data-risu-plugin-frame]')!.contentWindow!.postMessage({ inputFixture: command }, '*'), command)
+        await expect.poll(() => guestSteps(page)).toContain(step)
+    }
+    // A frame reports input at most every 100 ms, so a quiet period keeps one action's reports apart from the next.
+    async function settle(page: Page) {
+        await expect.poll(() => page.evaluate(() => window.boundary.inputQuietFor)).toBeGreaterThan(300)
+    }
+    async function counted(page: Page, action: () => Promise<unknown>, message: string) {
+        await settle(page)
+        const before = await inputCount(page)
+        const activityBefore = await page.evaluate(() => window.boundary.activityAt)
+        await action()
+        await expect.poll(() => inputCount(page), { message }).toBeGreaterThan(before)
+        expect(await page.evaluate(() => window.boundary.activityAt), message).toBeGreaterThan(activityBefore)
+    }
+    async function ignored(page: Page, action: () => Promise<unknown>, message: string) {
+        await settle(page)
+        const before = await inputCount(page)
+        await action()
+        // No event marks the absence of input, so this waits past a frame's report delay.
+        await page.waitForTimeout(400)
+        expect(await inputCount(page), message).toBe(before)
+    }
+
+    test('counts real input in the host and in a plugin frame, and nothing a plugin or the page fakes', async ({ page }) => {
+        await page.goto('/')
+        await page.evaluate(() => {
+            const button = document.createElement('button')
+            button.id = 'host-button'
+            button.textContent = 'Host'
+            button.style.cssText = 'position:fixed;left:20px;top:20px;width:120px;height:40px'
+            button.addEventListener('click', () => { button.dataset.clicked = String(Number(button.dataset.clicked ?? 0) + 1) })
+            const tall = document.createElement('div')
+            tall.style.height = '4000px'
+            document.body.append(button, tall)
+        })
+        await counted(page, () => page.mouse.move(300, 300, { steps: 4 }), 'host mouse move')
+        await counted(page, () => page.mouse.click(80, 40), 'host click')
+        await expect(page.locator('#host-button')).toHaveAttribute('data-clicked', '1')
+        await counted(page, () => page.keyboard.press('Shift'), 'host key')
+        await counted(page, () => page.mouse.wheel(0, 40), 'host wheel')
+        await page.mouse.move(300, 300)
+        await ignored(page, () => page.evaluate(() => {
+            const button = document.querySelector<HTMLButtonElement>('#host-button')!
+            for (const target of [window, button]) {
+                target.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }))
+                target.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, screenX: 7, screenY: 7 }))
+                target.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'a' }))
+                target.dispatchEvent(new WheelEvent('wheel', { bubbles: true, deltaY: 10 }))
+            }
+            button.click()
+            button.focus()
+            window.scrollTo(0, 800)
+        }), 'host synthetic events and scrolling')
+
+        await ignored(page, () => loadInputGuest(page), 'a frame appearing under the pointer')
+        await ignored(page, () => guestCommand(page, 'forge', 'forged'), 'plugin forgeries')
+        await ignored(page, () => guestCommand(page, 'scroll', 'scrolled'), 'plugin scrolling under the pointer')
+        await counted(page, () => page.mouse.move(500, 500, { steps: 4 }), 'frame mouse move')
+        await counted(page, () => page.mouse.click(500, 500), 'frame click')
+        await page.mouse.click(500, 320)
+        await counted(page, () => page.keyboard.press('a'), 'key in the focused frame')
+        await expect(page.frameLocator('[data-risu-plugin-frame]').locator('#field')).toHaveValue('a')
+        await counted(page, () => page.mouse.wheel(0, 40), 'frame wheel')
+        await ignored(page, () => page.evaluate(() => window.boundary.unload()), 'a frame removed under the pointer')
+    })
+
+    test.describe('touch', () => {
+        test.use({ hasTouch: true })
+
+        test('counts taps in the host and in a plugin frame', async ({ page }) => {
+            await page.goto('/')
+            await counted(page, () => page.touchscreen.tap(300, 300), 'host tap')
+            await loadInputGuest(page)
+            await counted(page, () => page.touchscreen.tap(500, 500), 'frame tap')
+        })
+
+        test('counts a pen and a moving touch in a plugin frame', async ({ page, browserName }) => {
+            test.skip(browserName !== 'chromium', 'Only Chromium takes pen and touch movement through CDP')
+            await page.goto('/')
+            await loadInputGuest(page)
+            const cdp = await page.context().newCDPSession(page)
+            const pen = (type: string, x: number, y: number) => cdp.send('Input.dispatchMouseEvent', { type: type as 'mouseMoved', x, y, button: 'left', clickCount: 1, pointerType: 'pen' })
+            await counted(page, () => pen('mousePressed', 500, 500), 'pen press')
+            await pen('mouseReleased', 500, 500)
+            await counted(page, () => pen('mouseMoved', 540, 520), 'pen move')
+            await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: 600, y: 600 }] })
+            await counted(page, () => cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: 620, y: 640 }] }), 'touch move')
+            await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+        })
+    })
+})

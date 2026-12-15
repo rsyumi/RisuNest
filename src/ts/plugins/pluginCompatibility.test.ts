@@ -1,10 +1,11 @@
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
     createPluginLoadOrchestrator,
     createDeferredPluginReload,
     createPluginLoadReentrancyGuard,
     runPluginUnloadCallbacks,
 } from './pluginCompatibility'
+import { recordUserInput, userActivity } from './pluginReloadActivity'
 
 function deferred<T>() {
     let resolve!: (value: T) => void
@@ -16,61 +17,255 @@ function deferred<T>() {
     return { promise, resolve, reject }
 }
 
-describe('plugin load orchestration', () => {
-    it('coalesces remote reloads until work is idle and cancels a pending replacement reload', async () => {
-        let idle = false
-        let changed!: () => void
-        const reload = vi.fn(async () => {})
-        const deferredReload = createDeferredPluginReload({ isIdle: () => idle, canInterrupt: () => true, subscribe: fn => { changed = fn }, reload, onError: vi.fn(), waitLimitMs: 60_000 })
-        deferredReload.request()
-        deferredReload.request()
-        await Promise.resolve()
+const MINUTE = 60_000
+const controllers: ReturnType<typeof createDeferredPluginReload>[] = []
+
+function syncReload(unload = vi.fn(async (_isCurrent: () => boolean, admit: () => boolean) => admit())) {
+    const state = { idle: true, interruptible: true, waitingSince: null as number | null, screen: null as string | null }
+    let changed!: () => void
+    const reload = vi.fn(async (_isCurrent: () => boolean, _interrupt: boolean): Promise<void | 'busy'> => {})
+    const controller = createDeferredPluginReload({
+        isIdle: () => state.idle, canInterrupt: () => state.interruptible,
+        subscribe: (listener) => { changed = listener },
+        reload, unload, onError: vi.fn(), onScreenChanged: phase => { state.screen = phase },
+        onWaitingChanged: (since) => { state.waitingSince = since },
+        activity: userActivity, idleAfterMs: 10 * MINUTE, waitLimitMs: MINUTE,
+    })
+    controllers.push(controller)
+    return { state, controller, reload, unload, changed: () => changed() }
+}
+const flush = () => vi.advanceTimersByTimeAsync(0)
+
+describe('reload after received plugin changes', () => {
+    beforeEach(() => {
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+        vi.setSystemTime(0)
+        recordUserInput()
+    })
+    afterEach(() => {
+        for (const controller of controllers.splice(0)) controller.cancel()
+        vi.useRealTimers()
+    })
+
+    it('keeps plugins running until input, and unloads them only for a change that finds the device idle', async () => {
+        const { state, controller, reload, unload, changed } = syncReload()
+        await vi.advanceTimersByTimeAsync(2 * MINUTE)
+        controller.request()
+        await flush()
+        expect(state.waitingSince).toBe(2 * MINUTE)
+        // Crossing the inactivity threshold, plugin activity and the old wait limit start nothing.
+        await vi.advanceTimersByTimeAsync(8 * MINUTE)
+        changed()
+        await vi.advanceTimersByTimeAsync(5 * MINUTE)
+        expect(unload).not.toHaveBeenCalled()
         expect(reload).not.toHaveBeenCalled()
-        idle = true
-        changed()
-        await vi.waitFor(() => expect(reload).toHaveBeenCalledTimes(1))
-        idle = false
-        deferredReload.request()
-        deferredReload.cancel()
-        idle = true
-        changed()
-        await Promise.resolve()
-        expect(reload).toHaveBeenCalledTimes(1)
+
+        await vi.advanceTimersByTimeAsync(5 * MINUTE)
+        controller.request()
+        await flush()
+        expect(unload).toHaveBeenCalledOnce()
+        controller.request()
+        controller.request()
+        await flush()
+        expect(unload).toHaveBeenCalledOnce()
+        expect(reload).not.toHaveBeenCalled()
+        expect(state.waitingSince).toBeNull()
+        expect(state.screen).toBe('waiting')
+
+        recordUserInput()
+        await flush()
+        expect(reload).toHaveBeenCalledOnce()
+        expect(reload.mock.calls[0][1]).toBe(false)
+        expect(state.waitingSince).toBeNull()
+        recordUserInput()
+        await flush()
+        expect(reload).toHaveBeenCalledOnce()
     })
 
-    it('interrupts plugin work that never settles once the wait limit passes, after chat generation ends', async () => {
-        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
-        try {
-            let interruptible = true
-            let changed!: () => void
-            const reload = vi.fn(async (_isCurrent: () => boolean, _interrupt: boolean) => {})
-            const deferredReload = createDeferredPluginReload({
-                isIdle: () => false, canInterrupt: () => interruptible,
-                subscribe: fn => { changed = fn }, reload, onError: vi.fn(), waitLimitMs: 1_000,
-            })
-            deferredReload.request()
-            await vi.advanceTimersByTimeAsync(999)
-            expect(reload).not.toHaveBeenCalled()
-            interruptible = false
-            await vi.advanceTimersByTimeAsync(1)
-            expect(reload).not.toHaveBeenCalled()
-            interruptible = true
-            changed()
-            await vi.waitFor(() => expect(reload).toHaveBeenCalledOnce())
-            expect(reload.mock.calls[0][1]).toBe(true)
-
-            deferredReload.request()
-            deferredReload.cancel()
-            await vi.advanceTimersByTimeAsync(1_000)
-            expect(reload).toHaveBeenCalledOnce()
-            deferredReload.request()
-            await vi.advanceTimersByTimeAsync(999)
-            expect(reload).toHaveBeenCalledOnce()
-            await vi.advanceTimersByTimeAsync(1)
-            expect(reload).toHaveBeenCalledTimes(2)
-        } finally { vi.useRealTimers() }
+    it('unloads on the first change to reach a device already idle, and does nothing without one', async () => {
+        const { controller, reload, unload } = syncReload()
+        await vi.advanceTimersByTimeAsync(30 * MINUTE)
+        expect(unload).not.toHaveBeenCalled()
+        controller.request()
+        await flush()
+        expect(unload).toHaveBeenCalledOnce()
+        expect(reload).not.toHaveBeenCalled()
     })
 
+    it('ignores a delayed frame report for input before the sync request', async () => {
+        const { controller, reload } = syncReload()
+        await vi.advanceTimersByTimeAsync(50)
+        controller.request()
+        await vi.advanceTimersByTimeAsync(50)
+        recordUserInput(20)
+        await flush()
+        expect(reload).not.toHaveBeenCalled()
+        recordUserInput(100)
+        await flush()
+        expect(reload).toHaveBeenCalledOnce()
+    })
+
+    it('gives a new session the same inactivity period', async () => {
+        vi.setSystemTime(50 * MINUTE)
+        vi.resetModules()
+        const activity = await import('./pluginReloadActivity')
+        const { createDeferredPluginReload: create } = await import('./pluginCompatibility')
+        const unload = vi.fn(async () => true)
+        const controller = create({
+            isIdle: () => true, canInterrupt: () => true, subscribe: () => {}, reload: async () => {}, unload,
+            onError: vi.fn(), onWaitingChanged: () => {}, activity: activity.userActivity, idleAfterMs: 10 * MINUTE, waitLimitMs: MINUTE,
+        })
+        await vi.advanceTimersByTimeAsync(10 * MINUTE - 1)
+        controller.request()
+        await flush()
+        expect(unload).not.toHaveBeenCalled()
+        await vi.advanceTimersByTimeAsync(1)
+        controller.request()
+        await flush()
+        expect(unload).toHaveBeenCalledOnce()
+        controller.cancel()
+    })
+
+    it('never unloads for a change that arrives during plugin work, and finishing that work starts nothing', async () => {
+        const { state, controller, reload, unload, changed } = syncReload()
+        await vi.advanceTimersByTimeAsync(20 * MINUTE)
+        state.idle = false
+        controller.request()
+        await flush()
+        state.idle = true
+        changed()
+        await vi.advanceTimersByTimeAsync(20 * MINUTE)
+        expect(unload).not.toHaveBeenCalled()
+        expect(reload).not.toHaveBeenCalled()
+        controller.request()
+        await flush()
+        expect(unload).toHaveBeenCalledOnce()
+    })
+
+    it('covers the app during interrupted cleanup and until the single wake load finishes', async () => {
+        const cleanup = deferred<void>()
+        const { controller, reload, state } = syncReload(vi.fn(async (_isCurrent, admit) => {
+            if (!admit()) return false
+            await cleanup.promise
+            return true
+        }))
+        await vi.advanceTimersByTimeAsync(20 * MINUTE)
+        controller.request()
+        await flush()
+        recordUserInput()
+        controller.request()
+        await flush()
+        expect(reload).not.toHaveBeenCalled()
+        expect(state.screen).toBe('loading')
+        const load = deferred<void>()
+        reload.mockImplementationOnce(() => load.promise)
+        cleanup.resolve()
+        await flush()
+        expect(reload).toHaveBeenCalledOnce()
+        expect(state.screen).toBe('loading')
+        load.resolve()
+        await flush()
+        expect(state.screen).toBeNull()
+    })
+
+    it('skips an unload that input overtook before it was admitted', async () => {
+        const admission = deferred<void>()
+        let cleanedUp = false
+        const { controller, reload, state } = syncReload(vi.fn(async (_isCurrent, admit) => {
+            await admission.promise
+            cleanedUp = admit()
+            return cleanedUp
+        }))
+        await vi.advanceTimersByTimeAsync(20 * MINUTE)
+        controller.request()
+        await flush()
+        recordUserInput()
+        admission.resolve()
+        await flush()
+        expect(cleanedUp).toBe(false)
+        expect(reload).toHaveBeenCalledOnce()
+        expect(state.screen).toBeNull()
+    })
+
+    it('interrupts plugin work only a minute after the input, keeping that deadline across a busy retry', async () => {
+        const { state, controller, reload, changed } = syncReload()
+        state.idle = false
+        controller.request()
+        await vi.advanceTimersByTimeAsync(5 * MINUTE)
+        expect(reload).not.toHaveBeenCalled()
+        recordUserInput()
+        await vi.advanceTimersByTimeAsync(MINUTE - 1)
+        expect(reload).not.toHaveBeenCalled()
+        // A generation or library replacement at the deadline is never interrupted.
+        state.interruptible = false
+        await vi.advanceTimersByTimeAsync(1)
+        expect(reload).not.toHaveBeenCalled()
+        state.interruptible = true
+        changed()
+        await flush()
+        expect(reload).toHaveBeenCalledOnce()
+        expect(reload.mock.calls[0][1]).toBe(true)
+
+        // Plugin work starts just as the next reload is admitted.
+        state.idle = true
+        reload.mockImplementationOnce(async () => {
+            state.idle = false
+            return 'busy' as const
+        })
+        controller.request()
+        await vi.advanceTimersByTimeAsync(30_000)
+        recordUserInput()
+        await flush()
+        expect(reload).toHaveBeenCalledTimes(2)
+        controller.request()
+        await vi.advanceTimersByTimeAsync(MINUTE - 1)
+        expect(reload).toHaveBeenCalledTimes(2)
+        expect(state.waitingSince).toBeNull()
+        await vi.advanceTimersByTimeAsync(1)
+        expect(reload).toHaveBeenCalledTimes(3)
+        expect(reload.mock.calls[2][1]).toBe(true)
+    })
+
+    it('waits for new input for a change that arrives while the released load runs', async () => {
+        const { state, controller, reload } = syncReload()
+        const load = deferred<void>()
+        reload.mockImplementationOnce(() => load.promise)
+        controller.request()
+        recordUserInput()
+        await flush()
+        expect(reload).toHaveBeenCalledOnce()
+        controller.request()
+        expect(state.waitingSince).toBe(Date.now())
+        load.resolve()
+        await flush()
+        expect(reload).toHaveBeenCalledOnce()
+        recordUserInput()
+        await flush()
+        expect(reload).toHaveBeenCalledTimes(2)
+    })
+
+    it('lets a direct load replace a waiting or unloaded reload', async () => {
+        const { state, controller, reload, unload } = syncReload()
+        await vi.advanceTimersByTimeAsync(20 * MINUTE)
+        controller.request()
+        await flush()
+        expect(unload).toHaveBeenCalledOnce()
+        controller.cancel()
+        expect(state.waitingSince).toBeNull()
+        expect(state.screen).toBeNull()
+        recordUserInput()
+        await flush()
+        expect(reload).not.toHaveBeenCalled()
+
+        // The direct load started the plugins again, so a later idle change unloads them again.
+        await vi.advanceTimersByTimeAsync(20 * MINUTE)
+        controller.request()
+        await flush()
+        expect(unload).toHaveBeenCalledTimes(2)
+    })
+})
+
+describe('plugin load orchestration', () => {
     it('checks idle admission inside the load mutex before clearing providers', async () => {
         const resetRegistry = vi.fn(async () => {})
         const loadV3 = vi.fn(async () => {})

@@ -296,6 +296,14 @@ pub(crate) struct NativeReceiveCompletion {
     pub result: ApplyResult,
     pub received_units: usize,
 }
+// Only sync jobs observe a user pause. Binding changes, media and backup readers have their own lifetimes.
+pub(super) fn check_sync_active(store: &PersistentStore) -> Result<()> {
+    if store.external_selection()?.paused {
+        return Err(SyncError::new("cancelled", 409));
+    }
+    Ok(())
+}
+
 impl LwwClient {
     pub(crate) fn new(root: &Path, config: ServerConfig) -> Result<Self> {
         Self::with_cancellation(root, config, None)
@@ -552,7 +560,7 @@ impl LwwClient {
         publication: &Publication,
         receipt: &OperationReceipt,
     ) -> Result<()> {
-        self.check()?;
+        // Once the receipt is durable, finish the local acknowledgement even if sync just stopped.
         if let OperationReceipt::Accepted { receipt, .. } = receipt {
             if receipt.operation_id != publication.request.operation_id {
                 return Err(SyncError::new("operation-integrity", 409));
@@ -650,6 +658,7 @@ impl LwwClient {
         generating: &[MessageLocator],
         cache_root: &Path,
     ) -> Result<Option<PushReceipt>> {
+        check_sync_active(store)?;
         self.fence(store)?;
         let lane = self.client.lane();
         lane.step(Step::Preparing);
@@ -659,16 +668,20 @@ impl LwwClient {
         if entries.is_empty() {
             return Ok(None);
         }
+        check_sync_active(store)?;
         self.require_library_format(store, false)?;
+        check_sync_active(store)?;
         let mut admitted = self.admission()?;
         if entries
             .iter()
             .any(|entry| entry.stamp.physical_ms > admitted)
         {
+            check_sync_active(store)?;
             self.retry_unpublished(store, header)?;
             entries = store
                 .lww_read_outbox_generating(header.binding_authority, 256, generating)?
                 .entries;
+            check_sync_active(store)?;
             admitted = self.fresh_admission()?;
             if entries
                 .iter()
@@ -692,6 +705,7 @@ impl LwwClient {
             .or(store.server_stored_config()?)
             .ok_or_else(|| SyncError::new("server-unconfigured", 409))?;
         self.upload_page_objects(store, header, &entries, &cache, &config, risunest_sync_wire::descriptor::PAGE_FANOUT)?;
+        check_sync_active(store)?;
         let publication = Publication {
             authority: header.binding_authority,
             request,
@@ -851,7 +865,8 @@ impl LwwClient {
                     }
                 }
                 let changes = merged.into_values().collect::<Vec<_>>();
-                self.prepare_bodies(store, &changes, upper)?;
+                // An explicit binding change may be staging a different target while the old one is paused.
+                self.prepare_bodies_checked(store, &changes, upper, |_| Ok(()))?;
                 Ok((cursor, changes))
             })();
             let release = format!("state/pins/{}", pin.pin_id);
@@ -963,6 +978,7 @@ impl LwwClient {
         header: &Header,
     ) -> Result<ReceivePage> {
         self.check()?;
+        check_sync_active(store)?;
         if store.lww_binding_authority()? != header.binding_authority {
             return Err(SyncError::new("binding-authority-changed", 409));
         }
@@ -985,7 +1001,7 @@ impl LwwClient {
                     // The previous receive's grants cannot establish that remote bodies still exist.
                     self.prepare_bodies(store, &page.page.changes, page.page.admitted_time_upper_ms)?;
                 }
-                ServerReceiveState::Applied => self.prepare_archive_bodies(store, &page.page.changes)?,
+                ServerReceiveState::Applied => self.prepare_archive_bodies(store, &page.page.changes, check_sync_active)?,
                 ServerReceiveState::Finished => {}
             }
             self.check()?;
@@ -993,6 +1009,7 @@ impl LwwClient {
         }
         self.require_library_format(store, false)?;
         self.client.lane().step(Step::Listing);
+        check_sync_active(store)?;
         let upper = self.admission()?;
         let cursor = store
             .lww_receive_progress(header.binding_authority)?
@@ -1010,6 +1027,7 @@ impl LwwClient {
             )
             .optional()?;
         let reply = if existing_pin.is_none() {
+            check_sync_active(store)?;
             Some(self.client.request(
                 reqwest::Method::GET,
                 "changes",
@@ -1032,6 +1050,7 @@ impl LwwClient {
         let more;
         let (cursor, changes): (DecimalU64, Vec<Change>) = if boot {
             if existing_pin.is_none() {
+                check_sync_active(store)?;
                 let (_, pin): (_, StatePin) = self.client.json(
                     reqwest::Method::POST,
                     "state/pins",
@@ -1060,6 +1079,7 @@ impl LwwClient {
             if let Some(after) = &after {
                 query.push(("afterKey", after.clone()));
             }
+            check_sync_active(store)?;
             let reply = self.client.request(
                 reqwest::Method::GET,
                 "state",
@@ -1195,6 +1215,7 @@ impl LwwClient {
         let upper = if changes.iter().any(|change| change.stamp.physical_ms > upper) {
             // A stamp beyond the kept sample is checked against a new one before
             // it is rejected.
+            check_sync_active(store)?;
             self.fresh_admission()?
         } else {
             upper
@@ -1261,6 +1282,7 @@ impl LwwClient {
     }
     pub(crate) fn finish_receive(&self, store: &PersistentStore, header: &Header) -> Result<()> {
         self.check()?;
+        check_sync_active(store)?;
         self.client.lane().step(Step::Confirming);
         if store.lww_binding_authority()? != header.binding_authority {
             return Err(SyncError::new("binding-authority-changed", 409));
@@ -1358,8 +1380,17 @@ impl LwwClient {
         changes: &[Change],
         upper: DecimalU64,
     ) -> Result<()> {
+        self.prepare_bodies_checked(store, changes, upper, check_sync_active)
+    }
+    fn prepare_bodies_checked(
+        &self,
+        store: &mut PersistentStore,
+        changes: &[Change],
+        upper: DecimalU64,
+        check: fn(&PersistentStore) -> Result<()>,
+    ) -> Result<()> {
         let cache = lane_cache(store.repository_root(), "receive");
-        let result = self.prepare_bodies_through(store, changes, upper, &cache);
+        let result = self.prepare_bodies_through(store, changes, upper, &cache, check);
         if result.is_ok() {
             discard_cache(&cache);
         }
@@ -1371,9 +1402,11 @@ impl LwwClient {
         changes: &[Change],
         upper: DecimalU64,
         cache_root: &Path,
+        check: fn(&PersistentStore) -> Result<()>,
     ) -> Result<()> {
         let cache = Cache::open(cache_root)?.with_library(store.repository_root())?;
-        let transfer = Transfer::new(&self.client, &cache)?;
+        let check_transfer = || check(store);
+        let transfer = Transfer::new(&self.client, &cache)?.with_check(&check_transfer);
         let mut controls = BTreeSet::new();
         let mut large = BTreeMap::new();
         let mut remote = super::receive_hashes::ReceiveHashes::new(cache_root);
@@ -1526,16 +1559,17 @@ impl LwwClient {
                     .filter(|config| config.library_id == self.client.config().library_id)
                     .ok_or_else(|| SyncError::new("server-unconfigured", 409))?;
                 let mut residency = super::residency::Residency::open(store.repository_root())?;
+                check(store)?;
                 residency.receive_sizes(&self.client, &config, &mut missing, || self.check(), |page| {
                     let objects = page.into_iter().map(|(object_hash, byte_size)| {
                         crate::persistent_store::asset_object_catalog::AssetObjectRegistration { object_hash, byte_size }
                     }).collect::<Vec<_>>();
                     store.asset_object_catalog().register(&objects, now_ms()? as i64)?;
-                    Ok(())
+                    check(store)
                 })?;
             }
         }
-        self.prepare_archive_bodies(store, changes)?;
+        self.prepare_archive_bodies(store, changes, check)?;
         #[cfg(test)]
         if let Some(counter) = &self.client.test_io {
             let mut traffic = counter.traffic.lock().unwrap();
@@ -1545,14 +1579,14 @@ impl LwwClient {
     }
     /// Brings the bodies the archives and restores in `changes` read on this device from the
     /// storage that holds them, so applying the page never waits on a body held elsewhere.
-    fn prepare_archive_bodies(&self, store: &PersistentStore, changes: &[Change]) -> Result<()> {
+    fn prepare_archive_bodies(&self, store: &PersistentStore, changes: &[Change], check: fn(&PersistentStore) -> Result<()>) -> Result<()> {
         let missing = store.lww_incoming_archive_bodies(changes)?;
         if missing.is_empty() {
             return Ok(());
         }
         let unavailable =
             super::residency::HydrationSession::new(store.repository_root(), self.cancelled.clone())?
-                .hydrate_many(&missing, &|| self.check())?;
+                .hydrate_many(&missing, &|| { self.check()?; check(store) })?;
         if !unavailable.is_empty() {
             return Err(SyncError {
                 cause: Some(format!("{} archive bodies", unavailable.len())),

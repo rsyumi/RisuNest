@@ -8,6 +8,8 @@ import { SafeLocalPluginStorage } from '../../src/ts/plugins/pluginSafeClass'
 import { PluginDeviceKeyspace, type PluginDeviceBackend } from '../../src/ts/plugins/pluginDeviceKeyspace'
 import { createPluginDownloadHandler } from '../../src/ts/plugins/apiV3/pluginDownload'
 import { installWebviewBridge, installMainFrameLinkBridge } from '../../src/ts/webviewDownload'
+import { writable } from 'svelte/store'
+import { installUserActivityTracking, userActivity } from '../../src/ts/plugins/pluginReloadActivity'
 
 mount(Settings, { target: document.querySelector('#settings')! })
 const events: unknown[] = []
@@ -31,8 +33,19 @@ const downloads = {
     opened: [] as string[],
     mode: 'save' as 'save' | 'cancel' | 'fail',
 }
+// Counts what the product records as user input, in the host and in plugin frames.
+const userInput = { count: 0, at: 0 }
+installUserActivityTracking(writable(false))
+userActivity.subscribeInput(() => {
+    userInput.count += 1
+    userInput.at = performance.now()
+})
 const driver = {
     state: fixtureState, events, bridgeMessages,
+    get inputCount() { return userInput.count },
+    get inputQuietFor() { return performance.now() - userInput.at },
+    /** The activity time that decides whether a received change finds the device idle. */
+    get activityAt() { return userActivity.lastActivityAt() },
     get localResult() { return localResult },
     get localRows() { return [...localRows].map(([key, value]) => ({ key, value })) },
     get localInstances() { return (localHost as unknown as { instanceRegistry: Map<string, unknown> } | undefined)?.instanceRegistry.size },

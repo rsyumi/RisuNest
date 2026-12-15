@@ -261,6 +261,9 @@ pub(crate) struct SetPausedRequest {
 pub(crate) fn external_storage_set_sync_paused(app: AppHandle, request: SetPausedRequest) -> Result<Value> {
     logged("external_storage_set_sync_paused", (|| {
         let selected = native_store(&app)?.external_set_paused(&request.expected_selection_epoch, request.paused).map_err(local_error)?;
+        if selected.paused && matches!(selected.target, SyncTarget::Server(_)) {
+            app.state::<crate::server_sync::commands::ServerSyncCommandState>().stop_transports();
+        }
         shown_selection(&app.state::<JobCommandState>(), selected)
     })())
 }

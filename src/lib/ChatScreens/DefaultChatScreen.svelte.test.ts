@@ -1,4 +1,5 @@
 import { configurePluginStartup, pluginStartupState } from 'src/ts/plugins/pluginStartupGate'
+import { trackPluginReload } from 'src/ts/plugins/pluginReloadActivity'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { mount, settled as domSettled, unmount } from 'svelte'
 import { get, writable } from 'svelte/store'
@@ -183,6 +184,69 @@ it('admits only one send while input processing is pending', async () => {
     finishTrigger()
     await vi.waitFor(() => expect(mocks.generate).toHaveBeenCalledTimes(1))
     expect(DBState.db.characters[0].chats[0].message.map(message => message.data)).toEqual(['Submitted'])
+})
+
+it('holds a send until the plugin reload its input started has loaded, then sends it once', async () => {
+    let finishReload!: () => void
+    const reload = new Promise<void>(resolve => { finishReload = resolve })
+    void trackPluginReload(reload)
+    try {
+        type('Submitted')
+        send()
+        send()
+        await domSettled()
+        expect(DBState.db.characters[0].chats[0].message).toEqual([])
+        expect(get(doingChat)).toBe(false)
+        finishReload()
+        await vi.waitFor(() => expect(mocks.trigger).toHaveBeenCalledTimes(1))
+        send()
+        finishTrigger()
+        await vi.waitFor(() => expect(mocks.generate).toHaveBeenCalledTimes(1))
+        expect(DBState.db.characters[0].chats[0].message.map(message => message.data)).toEqual(['Submitted'])
+    } finally { finishReload() }
+})
+
+it('drops a held send when another conversation opens before the plugins reload', async () => {
+    DBState.db.characters[0].chats.push({ id: 'other', message: [] } as any)
+    let finishReload!: () => void
+    const reload = new Promise<void>(resolve => { finishReload = resolve })
+    void trackPluginReload(reload)
+    try {
+        type('Submitted')
+        send()
+        await domSettled()
+        DBState.db.characters[0].chatPage = 1
+        await domSettled()
+        finishReload()
+        await reload
+        await domSettled()
+        expect(mocks.trigger).not.toHaveBeenCalled()
+        // The dropped send released its guard, so the next one goes ahead.
+        DBState.db.characters[0].chatPage = 0
+        await domSettled()
+        type('Again')
+        send()
+        await vi.waitFor(() => expect(mocks.trigger).toHaveBeenCalledTimes(1))
+        finishTrigger()
+        await vi.waitFor(() => expect(mocks.generate).toHaveBeenCalledTimes(1))
+        expect(DBState.db.characters[0].chats.map(chat => chat.message.map(message => message.data))).toEqual([['Again'], []])
+    } finally { finishReload() }
+})
+
+it('holds a reroll until the plugin reload its input started has loaded', async () => {
+    DBState.db.characters[0].chats[0].message = [{ role: 'user', data: 'Question' }, { role: 'char', data: 'Answer' }] as any
+    await domSettled()
+    let finishReload!: () => void
+    const reload = new Promise<void>(resolve => { finishReload = resolve })
+    void trackPluginReload(reload)
+    try {
+        document.querySelector('textarea.input-text')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'm', ctrlKey: true, bubbles: true }))
+        await domSettled()
+        expect(get(doingChat)).toBe(false)
+        expect(mocks.generate).not.toHaveBeenCalled()
+        finishReload()
+        await vi.waitFor(() => expect(mocks.generate).toHaveBeenCalledTimes(1))
+    } finally { finishReload() }
 })
 
 it('sends the submitted text and preserves the next draft typed during input processing', async () => {

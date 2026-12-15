@@ -1,5 +1,5 @@
 import { invoke } from '@tauri-apps/api/core'
-import { writable } from 'svelte/store'
+import { derived, writable } from 'svelte/store'
 import type {
     SyncExitCoordinator,
     SyncExitDecision,
@@ -8,6 +8,8 @@ import type {
 } from './syncExitCoordinator'
 
 export const syncExitDialogState = writable<SyncExitState>({ phase: 'idle' })
+export const syncExitDialogOpen = derived(syncExitDialogState, ({ phase }) =>
+    phase !== 'idle' && phase !== 'complete' && phase !== 'cancelled')
 
 let coordinator: SyncExitCoordinator | undefined
 let unsubscribe: (() => void) | undefined

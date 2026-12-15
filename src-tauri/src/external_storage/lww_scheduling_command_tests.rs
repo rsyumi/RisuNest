@@ -33,6 +33,24 @@ fn removed_connection_invalidates_inflight_cache_and_cancellation() {
 }
 
 #[test]
+fn a_cancel_stops_running_work_and_keeps_stored_pages_for_the_resume() {
+    tauri::async_runtime::block_on(async {
+        let id = format!("synthetic-cancel-{}", uuid::Uuid::new_v4());
+        let context = context(&id).unwrap();
+        let running = context.cancel.lock().unwrap().clone();
+        context.session.lock().await.receive_pages.push_back("stored-page".into());
+        external_lww_cancel(id.clone()).await.unwrap();
+        assert_eq!(running.check().unwrap_err().kind, ErrorKind::Cancelled);
+        assert_eq!(context.session.lock().await.receive_pages, ["stored-page"]);
+        external_lww_resume(id).await.unwrap();
+        assert!(context.cancel.lock().unwrap().check().is_ok());
+        let session = context.session.lock().await;
+        assert_eq!(session.receive_pages, ["stored-page"]);
+        assert!(session.receive_relist);
+    });
+}
+
+#[test]
 fn a_resume_inside_a_batch_applies_its_stored_pages_without_reading_their_segments_again() {
     tauri::async_runtime::block_on(async {
         use crate::external_storage::{lww_engine::Admission, lww_tests::CycleFixture};

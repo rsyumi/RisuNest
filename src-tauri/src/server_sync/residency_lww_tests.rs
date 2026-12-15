@@ -481,6 +481,14 @@ fn hydration_rejects_stale_authority_or_cancellation_before_opening_any_body() {
     let work=take_body_io(); assert!(work.complete()); assert!(work.domains.is_empty());
     let result=super::commands::hydrate_binding_assets(&store,&super::lww_tests::header(&store),Arc::new(AtomicBool::new(true)),None,||panic!("cancelled hydration completed"));
     assert_eq!(result.unwrap_err().code,"cancelled");
+    let selection=store.external_selection().unwrap();
+    let server=crate::persistent_store::sync_selection::SyncTarget::Server("server".into());
+    let selected=store.external_select(&selection.epoch,&server).unwrap();
+    store.external_set_paused(&selected.epoch,true).unwrap();
+    let request=super::lww_tests::header(&store);
+    let result=super::commands::hydrate_binding_assets(&store,&request,Arc::new(AtomicBool::new(false)),None,||panic!("paused hydration completed"));
+    assert_eq!(result.unwrap_err().code,"cancelled");
+    assert_eq!(core.receive_page(&mut store,&request).err().unwrap().code,"cancelled");
     let work=take_body_io(); assert!(work.complete()); assert!(work.domains.is_empty());
 }
 
