@@ -66,9 +66,12 @@ if test "$non_interactive" = false && test -t 0; then
   case "$answer" in 2) policy=notify ;; 3) policy=off ;; *) policy=automatic ;; esac
 fi
 
-mkdir -p "$install_parent" "$bin_dir" "$data_dir/manager-update"
+# The manager follows a link at the data directory only to a usable folder,
+# so nothing is created through a link it refuses.
+storage_dir=$("$source_dir/risunest-sync-manager" --data-dir "$data_dir" installer data-storage)
+mkdir -p "$install_parent" "$bin_dir" "$storage_dir/manager-update"
 if command -v flock >/dev/null 2>&1; then
-  exec 9>"$data_dir/manager-update/instance.lock"
+  exec 9>"$storage_dir/manager-update/instance.lock"
   flock -n 9 || { printf '%s\n' '다른 설치 또는 업데이트가 진행 중입니다.' >&2; exit 5; }
 else
   printf '%s\n' '설치 충돌을 막기 위한 flock 명령이 필요합니다.' >&2

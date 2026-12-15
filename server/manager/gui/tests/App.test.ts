@@ -778,6 +778,25 @@ it("renders registration conflicts and publication failures as actionable messag
   expect(target.textContent).toContain(message("directory-full"));
 });
 
+// A link refused at startup is reported as the registration error; one lost while the app is open only fails status.
+it.each([true, false])("still offers removal when the data directory link cannot be used, explaining a refusal at startup with its own message (refused at startup: %s)", async atStartup => {
+  const codes = ["data-dir-link-target-missing", "data-dir-link-network", "data-dir-link-not-directory"];
+  const messages = [...codes, "unsafe-storage-path", "synthetic-unknown-code"].map(code => message(code));
+  expect(new Set(messages).size).toBe(messages.length);
+  environmentSnapshot.registrationError = atStartup ? codes[0] : null;
+  vi.mocked(backend.status).mockRejectedValue(codes[0]);
+  await open();
+  if (atStartup) expect(target.textContent).toContain(message(codes[0]));
+  pageButton("settings").click();
+  await settle();
+  button("제거").click();
+  await settle();
+  const dialog = target.querySelector("dialog")!;
+  [...dialog.querySelectorAll("button")].find(b => b.textContent?.trim() === "제거")!.click();
+  await settle();
+  expect(backend.uninstall).toHaveBeenCalledWith(false);
+});
+
 it("shows the last successful device sync and refreshes it without inventing a missing history", async () => {
   snapshot.devices = [
     { id: "synthetic-synced", name: "Synced", revoked: false, pending: false, registrationRequest: null, lastAck: 1790771696 },

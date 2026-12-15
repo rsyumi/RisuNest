@@ -40,3 +40,57 @@ fn scheduled_runs_use_a_windowless_build_while_the_manager_keeps_its_console() {
         WINDOWS_CUI
     );
 }
+
+#[cfg(windows)]
+#[test]
+fn installer_data_commands_run_before_any_data_directory_and_only_in_the_console() {
+    let temp = tempfile::tempdir().unwrap();
+    let canonical = temp.path().canonicalize().unwrap();
+    let base = std::path::PathBuf::from(canonical.to_str().unwrap().strip_prefix(r"\\?\").unwrap());
+    std::fs::create_dir(base.join("local")).unwrap();
+    let run = |program: &str, arguments: &[&str]| {
+        let output = Command::new(program)
+            .args(arguments)
+            .env("LOCALAPPDATA", base.join("local"))
+            .env("APPDATA", base.join("roaming"))
+            .env(
+                "RISUNEST_DATA_FOLDER",
+                base.join("local").join("RisuNestSyncData"),
+            )
+            .env(
+                "RISUNEST_DATA_INSTALL_DIR",
+                base.join("Programs").join("RisuNest Sync"),
+            )
+            .output()
+            .unwrap();
+        (
+            output.status.code(),
+            String::from_utf8_lossy(&output.stdout).into_owned(),
+        )
+    };
+    let console = env!("CARGO_BIN_EXE_risunest-sync-manager");
+    assert_eq!(
+        run(console, &["installer", "check-data"]),
+        (Some(10), "data-location-default\n".to_owned())
+    );
+    let other = base.join("other");
+    assert_eq!(
+        run(
+            console,
+            &[
+                "--data-dir",
+                other.to_str().unwrap(),
+                "installer",
+                "link-data"
+            ]
+        ),
+        (Some(2), "data-location-usage\n".to_owned())
+    );
+    assert_eq!(run(BACKGROUND, &["installer", "check-data"]).0, Some(1));
+    assert_eq!(
+        std::fs::read_dir(&base).unwrap().count(),
+        1,
+        "only the synthetic local folder"
+    );
+    assert_eq!(std::fs::read_dir(base.join("local")).unwrap().count(), 0);
+}

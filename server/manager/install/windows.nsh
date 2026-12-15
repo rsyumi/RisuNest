@@ -78,6 +78,10 @@ LangString SyncFiles 1033 "Removing RisuNest Sync program files..."
 LangString SyncFiles 1042 "RisuNest Sync 프로그램 파일을 제거합니다..."
 LangString SyncFilesFailed 1033 "RisuNest Sync removal is incomplete. Program files could not all be removed."
 LangString SyncFilesFailed 1042 "RisuNest Sync 프로그램 파일을 모두 제거하지 못했습니다. 다시 시도해주세요."
+LangString DataLocationSubtitle 1033 "Choose the folder where RisuNest Sync stores its server data."
+LangString DataLocationSubtitle 1042 "RisuNest Sync 서버 데이터를 저장할 폴더를 선택하세요."
+LangString DataLocationText 1033 "RisuNest Sync stores its server data in the following folder. To use a different folder, click Browse and select it."
+LangString DataLocationText 1042 "RisuNest Sync 서버 데이터가 다음 폴더에 저장됩니다. 다른 폴더에 저장할 경우 '찾아보기'를 눌러 폴더를 선택하세요."
 
 !ifndef RISUNEST_SYNC_DEFAULT_INSTALL_DIR
   !define RISUNEST_SYNC_DEFAULT_INSTALL_DIR "$LOCALAPPDATA\RisuNest Sync"
@@ -85,9 +89,46 @@ LangString SyncFilesFailed 1042 "RisuNest Sync 프로그램 파일을 모두 제
 !ifndef RISUNEST_SYNC_INSTALL_DIR
   !define RISUNEST_SYNC_INSTALL_DIR "$LOCALAPPDATA\RisuNestSync"
 !endif
+; The leaf and limit match WINDOWS_DATA_LEAF and the data location limit in the manager.
+!define DATA_LOCATION_LEAF "RisuNestSyncData"
+!define DATA_LOCATION_LIMIT 200
+
+; A new installation uses RISUNEST_SYNC_INSTALL_DIR in place of the default folder; see
+; NSIS_HOOK_PREINSTALL.
+!macro DataLocationInstallDir
+  StrCpy $1 $INSTDIR
+  ${If} $ExistingNsis == ""
+  ${AndIf} $1 == "${RISUNEST_SYNC_DEFAULT_INSTALL_DIR}"
+    StrCpy $1 "${RISUNEST_SYNC_INSTALL_DIR}"
+  ${EndIf}
+!macroend
+
+; installer prepare writes below the current data folder when either file is present.
+!macro DataLocationInstallClean
+  ${If} ${FileExists} "$1\risunest-sync-bundle.json"
+  ${OrIf} ${FileExists} "$1\risunest-sync-manager.exe"
+    StrCpy $2 0
+  ${EndIf}
+!macroend
+
+!ifdef SYNC_INSTALLER_MANAGER
+  !macro DataLocationCheck
+    ${IfNot} ${FileExists} "$PLUGINSDIR\risunest-sync-manager.exe"
+      File /oname=$PLUGINSDIR\risunest-sync-manager.exe "${SYNC_INSTALLER_MANAGER}"
+    ${EndIf}
+    !insertmacro DataLocationExec '"$PLUGINSDIR\risunest-sync-manager.exe" installer check-data'
+  !macroend
+!endif
+
+!macro DataLocationLink
+  !insertmacro DataLocationExec '"$INSTDIR\risunest-sync-manager.exe" installer link-data'
+!macroend
+
 ; installer delete-data removes the GUI profile unless another registered instance shares it.
 !define RISUNEST_HOOK_OWNS_APP_DATA
 !define RISUNEST_DEFER_UNINSTALL_TEARDOWN
+; The steps an installer guard protects run only in the data folder it holds.
+!define SYNC_INSTALLER_GUARD_VARIABLE "RISUNEST_SYNC_INSTALLER_GUARD"
 
 Var SyncFailureMessage
 Var SyncForce
@@ -338,8 +379,13 @@ Var SyncPreviousInstall
 
 !macro NSIS_HOOK_POSTINSTALL
   SetDetailsPrint both
+  !ifdef RISUNEST_DATA_LOCATION
+    ; Registration creates the data folder, so the location is settled first.
+    Call DataLocationApply
+  !endif
   StrCpy $SyncFailureMessage ""
   StrCpy $R6 "0"
+  System::Call 'kernel32::SetEnvironmentVariableW(w "${SYNC_INSTALLER_GUARD_VARIABLE}", w R7)'
   DetailPrint "$(SyncRegister)"
   nsExec::ExecToStack '"$INSTDIR\risunest-sync-manager.exe" installer register'
   Pop $0
@@ -398,6 +444,7 @@ Var SyncPreviousInstall
   IfSilent sync_release_guard 0
   MessageBox MB_OK|MB_ICONEXCLAMATION "$SyncFailureMessage"
   sync_release_guard:
+  System::Call 'kernel32::SetEnvironmentVariableW(w "${SYNC_INSTALLER_GUARD_VARIABLE}", p 0)'
   StrCmp $R7 "" sync_install_done
   StrCmp $R6 "1" sync_cancel_guard
   DetailPrint "$(SyncFinish)"
@@ -411,13 +458,14 @@ Var SyncPreviousInstall
     MessageBox MB_OK|MB_ICONSTOP "$SyncFailureMessage"
   Goto sync_install_done
   sync_cancel_guard:
-  CreateDirectory "$LOCALAPPDATA\RisuNestSyncData\manager-update"
-  ClearErrors
-  FileOpen $0 "$LOCALAPPDATA\RisuNestSyncData\manager-update\installer-$R7.cancel" w
-  IfErrors sync_cancel_guard_failed
-  FileWrite $0 '{"cancel":true}'
-  FileClose $0
-  Goto sync_install_done
+  !ifdef SYNC_INSTALLER_MANAGER
+  nsExec::ExecToStack '"$PLUGINSDIR\risunest-sync-manager.exe" --server "$INSTDIR\risunest-sync-server.exe" installer cancel "$R7"'
+  !else
+  nsExec::ExecToStack '"$INSTDIR\risunest-sync-manager.exe" installer cancel "$R7"'
+  !endif
+  Pop $0
+  Pop $1
+  StrCmp $0 "0" sync_install_done
   sync_cancel_guard_failed:
   DetailPrint "$(SyncRecoveryFailed)"
   sync_install_done:
@@ -563,7 +611,12 @@ Var SyncPreviousInstall
     DetailPrint "$(SyncDataKept)"
   ${EndIf}
   StrCpy $R7 ""
-  IfFileExists "$R9\." 0 sync_uninstall_cleanup
+  nsExec::ExecToStack '"$INSTDIR\risunest-sync-manager.exe" --data-dir "$R9" installer removal-guard'
+  Pop $0
+  Pop $1
+  StrCmp $0 "0" 0 sync_uninstall_failed
+  StrCpy $2 $1 7
+  StrCmp $2 "prepare" 0 sync_uninstall_cleanup
   System::Call 'kernel32::GetCurrentProcessId()i.r0'
   StrCpy $SyncFailureMessage "$(SyncRemoveGuardFailed)"
   DetailPrint "$(SyncRemovePrepare)"
@@ -577,7 +630,9 @@ Var SyncPreviousInstall
   sync_uninstall_cleanup:
   StrCpy $SyncFailureMessage "$(SyncCleanupFailed)"
   DetailPrint "$(SyncCleanup)"
+  System::Call 'kernel32::SetEnvironmentVariableW(w "${SYNC_INSTALLER_GUARD_VARIABLE}", w R7)'
   nsExec::ExecToStack '"$INSTDIR\risunest-sync-manager.exe" --data-dir "$R9" uninstall lock-held $SyncForceOption'
+  System::Call 'kernel32::SetEnvironmentVariableW(w "${SYNC_INSTALLER_GUARD_VARIABLE}", p 0)'
   Pop $0
   Pop $1
   StrCmp $0 "0" 0 sync_uninstall_failed
@@ -608,12 +663,9 @@ Var SyncPreviousInstall
   sync_uninstall_failed:
   Call un.SyncCommandError
   StrCmp $R7 "" sync_uninstall_cancel_done
-  CreateDirectory "$R9\manager-update"
-  ClearErrors
-  FileOpen $0 "$R9\manager-update\installer-$R7.cancel" w
-  IfErrors sync_uninstall_cancel_done
-  FileWrite $0 '{"cancel":true}'
-  FileClose $0
+  nsExec::ExecToStack '"$PLUGINSDIR\risunest-sync-remove.exe" --data-dir "$R9" installer cancel "$R7"'
+  Pop $0
+  Pop $0
   sync_uninstall_cancel_done:
   DetailPrint "$SyncFailureMessage"
   IfSilent sync_uninstall_quiet sync_uninstall_interactive

@@ -130,6 +130,8 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     if !data_dir.is_absolute() {
         return Err("absolute-data-dir-required".into());
     }
+    // A usable link at the data directory leads every file below to its target.
+    let data_dir = risunest_sync_server::data_root::storage(&data_dir)?;
     if command == "network" {
         use risunest_sync_server::config::NetworkSettings;
         match subcommand.as_deref() {

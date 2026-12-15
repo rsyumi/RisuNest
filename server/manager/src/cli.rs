@@ -1,5 +1,13 @@
-use crate::{client::Client, platform, tui, update, Result};
-use std::path::PathBuf;
+use crate::{
+    client::Client,
+    data_dir::{self, DataLocation},
+    platform, tui, update, Result,
+};
+use std::path::{Path, PathBuf};
+
+/// The Windows installer names the guard it prepared in this variable while
+/// it runs the steps that guard protects.
+const INSTALLER_GUARD_VARIABLE: &str = "RISUNEST_SYNC_INSTALLER_GUARD";
 
 /// The executable that received the command line.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -12,6 +20,14 @@ pub enum Entry {
 }
 
 pub async fn main(entry: Entry) {
+    // The installer's data folder commands take no data directory and run
+    // before one is resolved.
+    #[cfg(windows)]
+    if entry == Entry::Console {
+        if let Some(code) = crate::data_location::run_cli(std::env::args_os().skip(1)) {
+            std::process::exit(code);
+        }
+    }
     let mut installer_diagnostics = false;
     if let Err(error) = run(entry, &mut installer_diagnostics).await {
         if installer_diagnostics {
@@ -75,39 +91,53 @@ async fn run(entry: Entry, installer_diagnostics: &mut bool) -> Result<()> {
     if !root.is_absolute() {
         return Err("absolute-data-dir-required".into());
     }
-    root = platform::resolve_manager_root(&root)?;
-    let client = Client::new(root.clone())?;
+    #[cfg(windows)]
+    if let Some(result) = installation_command(&executable, &command_parts) {
+        return result;
+    }
+    let location = data_dir::locate(&root)?;
+    guarded_location(
+        &command_parts,
+        &location,
+        std::env::var(INSTALLER_GUARD_VARIABLE).ok().as_deref(),
+    )?;
+    if let Some(result) = removal_command(&location, &executable, &command).await {
+        return result;
+    }
+    let data = location.into_usable()?;
+    let root = data.storage();
+    let client = Client::new(root.to_owned())?;
     let manager = platform::manager_executable()?;
     match command_parts.as_slice() {
-        [] => tui::run(&root, &executable).await,
+        [] => tui::run(&data, &executable).await,
         ["status"] => {
             println!("{}", client.status().await?);
             Ok(())
         }
-        ["start"] => start_server(&root, &executable, &client).await,
-        ["start", "lock-held"] => start_server(&root, &executable, &client).await,
+        ["start"] => start_server(&data, &executable, &client).await,
+        ["start", "lock-held"] => start_server(&data, &executable, &client).await,
         ["stop"] => {
-            crate::lifecycle::stop(&root, &client).await?;
+            crate::lifecycle::stop(root, &client).await?;
             println!("서버 중지됨");
             Ok(())
         }
         ["prepare-update"] => {
-            let _lock = update::try_lock(&root)?;
+            let _lock = update::try_lock(root)?;
             if root.join("manager-update/transaction.json").exists() {
                 return Err("update-recovery-required".into());
             }
-            crate::lifecycle::stop(&root, &client).await
+            crate::lifecycle::stop(root, &client).await
         }
         ["prepare-update", "lock-held"] => {
             if root.join("manager-update/transaction.json").exists() {
                 return Err("update-recovery-required".into());
             }
-            crate::lifecycle::stop(&root, &client).await
+            crate::lifecycle::stop(root, &client).await
         }
         ["installer", "prepare"] => {
             println!(
                 "{}",
-                update::begin_installer_guard(&root, &executable, None)?
+                update::begin_installer_guard(&data, &executable, None)?
             );
             Ok(())
         }
@@ -115,7 +145,7 @@ async fn run(entry: Entry, installer_diagnostics: &mut bool) -> Result<()> {
             println!(
                 "{}",
                 update::begin_installer_guard(
-                    &root,
+                    &data,
                     &executable,
                     Some(owner.parse().map_err(|_| "invalid-installer-owner")?)
                 )?
@@ -129,7 +159,7 @@ async fn run(entry: Entry, installer_diagnostics: &mut bool) -> Result<()> {
                 _ => return Err("installer-running-intent-invalid".into()),
             };
             update::installer_swap_while_locked(
-                &root,
+                &data,
                 &executable,
                 &PathBuf::from(staged),
                 was_running,
@@ -139,7 +169,7 @@ async fn run(entry: Entry, installer_diagnostics: &mut bool) -> Result<()> {
             update::installer_sync_stage_while_locked(&PathBuf::from(staged))
         }
         ["installer", "commit-swap", "lock-held"] => {
-            update::installer_commit_swap_while_locked(&root, &executable)
+            update::installer_commit_swap_while_locked(root, &executable)
         }
         ["installer", "rollback-swap", "lock-held", was_running] => {
             let was_running = match *was_running {
@@ -147,17 +177,17 @@ async fn run(entry: Entry, installer_diagnostics: &mut bool) -> Result<()> {
                 "false" => false,
                 _ => return Err("installer-running-intent-invalid".into()),
             };
-            update::installer_rollback_swap_while_locked(&root, &executable, was_running).await
+            update::installer_rollback_swap_while_locked(&data, &executable, was_running).await
         }
         ["installer", "start-and-verify", "lock-held"] => {
-            update::installer_start_and_verify_while_locked(&root, &executable).await
+            update::installer_start_and_verify_while_locked(&data, &executable).await
         }
         ["installer", "guard", nonce] => {
-            update::run_installer_guard(&root, &executable, nonce, None).await
+            update::run_installer_guard(&data, &executable, nonce, None).await
         }
         ["installer", "guard", nonce, "--scheduled-task", task] => {
-            let result = update::run_installer_guard(&root, &executable, nonce, None).await;
-            let cleanup = platform::finish_update_helper(&root, task);
+            let result = update::run_installer_guard(&data, &executable, nonce, None).await;
+            let cleanup = platform::finish_update_helper(&data, task);
             result?;
             cleanup
         }
@@ -168,102 +198,28 @@ async fn run(entry: Entry, installer_diagnostics: &mut bool) -> Result<()> {
                 started.parse().map_err(|_| "invalid-installer-owner")?,
             );
             let result =
-                update::run_installer_guard(&root, &executable, nonce, Some(identity)).await;
-            let cleanup = platform::finish_update_helper(&root, task);
+                update::run_installer_guard(&data, &executable, nonce, Some(identity)).await;
+            let cleanup = platform::finish_update_helper(&data, task);
             result?;
             cleanup
         }
-        ["installer", "finish", nonce] => update::finish_installer_guard(&root, nonce),
-        #[cfg(windows)]
-        ["installer", "register"] => crate::removal::register(&root, &executable),
-        #[cfg(windows)]
-        ["installer", "preserve-files"] => {
-            let preserved = crate::removal::preserve_install_baseline(&executable)?;
-            println!("{}", if preserved { "preserved" } else { "skipped" });
-            Ok(())
+        ["installer", "finish", nonce] => update::finish_installer_guard(root, nonce),
+        ["installer", "cancel", nonce] => update::cancel_installer_guard(root, nonce),
+        // The Unix installer takes its lock where the data is stored, after a
+        // link at the data directory has been accepted.
+        #[cfg(unix)]
+        ["installer", "data-storage"] => {
+            use std::{io::Write, os::unix::ffi::OsStrExt};
+            let mut output = std::io::stdout().lock();
+            output
+                .write_all(root.as_os_str().as_bytes())
+                .and_then(|()| output.write_all(b"\n"))
+                .map_err(|_| "output-failed".into())
         }
         #[cfg(windows)]
-        ["installer", "resume-removal", data @ ("delete" | "preserve")] => {
-            let kept = crate::removal::resume_finalization(&executable, *data == "delete")?;
-            println!("{}", if kept { "keep-data" } else { "complete" });
-            Ok(())
-        }
-        #[cfg(windows)]
-        ["installer", "commit-removal"] => crate::removal::commit_finalization(&executable),
-        #[cfg(windows)]
-        ["installer", "obsolete-files", previous] => {
-            let removed =
-                crate::removal::remove_obsolete_owned_files(&executable, &PathBuf::from(previous))?;
-            println!("{}", if removed { "checked" } else { "skipped" });
-            Ok(())
-        }
-        #[cfg(windows)]
-        ["installer", "removal-check", mode, data] => {
-            let force = match *mode {
-                "force" => true,
-                "normal" => false,
-                _ => return Err("invalid-uninstall-option".into()),
-            };
-            let delete = match *data {
-                "delete" => true,
-                "preserve" => false,
-                _ => return Err("invalid-uninstall-option".into()),
-            };
-            let plan = crate::removal::plan_with_force(&root, &executable, delete, force)?;
-            if !plan.blockers.is_empty() {
-                return Err(plan.blockers.join(", "));
-            }
-            println!(
-                "{}",
-                if plan.delete_data {
-                    "delete-data"
-                } else {
-                    "keep-data"
-                }
-            );
-            Ok(())
-        }
-        #[cfg(windows)]
-        ["installer", action @ ("remove-files" | "remove-files-resumable"), mode] => {
-            let force = match *mode {
-                "force" => true,
-                "normal" => false,
-                _ => return Err("invalid-uninstall-option".into()),
-            };
-            if *action == "remove-files" {
-                crate::removal::remove_owned_files(&root, &executable, force)
-            } else {
-                crate::removal::remove_owned_files_resumable(&root, &executable, force)
-            }
-        }
-        #[cfg(not(windows))]
-        ["removal-helper", parent, mode @ ("delete" | "preserve")] => {
-            crate::removal::finish_after_exit(
-                &root,
-                &executable,
-                parent.parse().map_err(|_| "invalid-removal-parent")?,
-                *mode == "delete",
-            )
-            .await
-        }
-        ["uninstall", "lock-held"] => crate::removal::cleanup_services(&root, &executable).await,
-        #[cfg(windows)]
-        ["uninstall", "lock-held", "--force"] => {
-            let plan = crate::removal::plan_with_force(&root, &executable, false, true)?;
-            if !plan.blockers.is_empty() {
-                return Err(plan.blockers.join(", "));
-            }
-            crate::removal::cleanup_services(&root, &executable).await
-        }
-        ["installer", "forget-removal"] => crate::removal::forget_registration(&root, &executable),
-        #[cfg(windows)]
-        ["installer", "forget-removal-resumable"] => {
-            crate::removal::forget_finalization(&root, &executable)
-        }
-        ["installer", "delete-data"] => crate::removal::delete_registered_data(&root, &executable),
-        ["uninstall", ..] => crate::removal::cli(&root, &executable, &command[1..]).await,
+        ["installer", "register"] => crate::removal::register(&data, &executable),
         ["autostart", "status"] => {
-            let status = platform::startup(&root, &executable, "status")?;
+            let status = platform::startup(&data, &executable, "status")?;
             println!(
                 "{}",
                 serde_json::to_string(&status).map_err(|_| "startup-status-unavailable")?
@@ -271,13 +227,13 @@ async fn run(entry: Entry, installer_diagnostics: &mut bool) -> Result<()> {
             Ok(())
         }
         ["autostart", action @ ("install" | "remove")] => {
-            update::set_autostart(&root, &manager, &executable, *action == "install")?;
+            update::set_autostart(&data, &manager, &executable, *action == "install")?;
             println!("자동 실행 설정을 변경했습니다.");
             Ok(())
         }
         ["autostart", action @ ("install" | "remove"), "lock-held"] => {
             update::installer_set_autostart_while_locked(
-                &root,
+                &data,
                 &manager,
                 &executable,
                 *action == "install",
@@ -286,10 +242,10 @@ async fn run(entry: Entry, installer_diagnostics: &mut bool) -> Result<()> {
             Ok(())
         }
         ["update", "status"] => {
-            let settings = update::load_settings(&root)?;
-            let status = update::load_status(&root)?;
+            let settings = update::load_settings(root)?;
+            let status = update::load_status(root)?;
             let schedule =
-                platform::update_schedule(&root, &manager, &executable, settings.policy, "status")?;
+                platform::update_schedule(&data, &manager, &executable, settings.policy, "status")?;
             println!(
                 "{}",
                 serde_json::to_string(&serde_json::json!({
@@ -302,17 +258,17 @@ async fn run(entry: Entry, installer_diagnostics: &mut bool) -> Result<()> {
             Ok(())
         }
         ["update", "schedule", "reconcile"] => {
-            update::reconcile_schedule(&root, &manager, &executable)
+            update::reconcile_schedule(&data, &manager, &executable)
         }
         ["update", "schedule", "reconcile", "lock-held"] => {
-            update::reconcile_schedule_while_locked(&root, &manager, &executable)
+            update::reconcile_schedule_while_locked(&data, &manager, &executable)
         }
         ["update", "schedule", "remove", "lock-held"] => {
-            update::remove_schedule_while_locked(&root, &manager, &executable)
+            update::remove_schedule_while_locked(&data, &manager, &executable)
         }
         ["update", "policy", policy] => {
             let policy = update::UpdatePolicy::parse(policy)?;
-            let value = update::set_policy(&root, &manager, &executable, policy)?;
+            let value = update::set_policy(&data, &manager, &executable, policy)?;
             println!(
                 "{}",
                 serde_json::to_string(&value).map_err(|_| "update-settings-unavailable")?
@@ -322,7 +278,7 @@ async fn run(entry: Entry, installer_diagnostics: &mut bool) -> Result<()> {
         ["update", "policy", policy, "lock-held"] => {
             let policy = update::UpdatePolicy::parse(policy)?;
             let value =
-                update::installer_set_policy_while_locked(&root, &manager, &executable, policy)?;
+                update::installer_set_policy_while_locked(&data, &manager, &executable, policy)?;
             println!(
                 "{}",
                 serde_json::to_string(&value).map_err(|_| "update-settings-unavailable")?
@@ -335,7 +291,7 @@ async fn run(entry: Entry, installer_diagnostics: &mut bool) -> Result<()> {
             } else {
                 update::RunMode::Manual
             };
-            let outcome = update::run(&root, &executable, mode).await?;
+            let outcome = update::run(&data, &executable, mode).await?;
             println!(
                 "{}",
                 serde_json::to_string(&outcome).map_err(|_| "update-status-unavailable")?
@@ -348,7 +304,7 @@ async fn run(entry: Entry, installer_diagnostics: &mut bool) -> Result<()> {
             if !install.is_absolute() {
                 return Err("managed-install-path-invalid".into());
             }
-            let outcome = update::run_helper(&root, &executable, parent, &install).await?;
+            let outcome = update::run_helper(&data, &executable, parent, &install).await?;
             println!(
                 "{}",
                 serde_json::to_string(&outcome).map_err(|_| "update-status-unavailable")?
@@ -361,8 +317,8 @@ async fn run(entry: Entry, installer_diagnostics: &mut bool) -> Result<()> {
             if !install.is_absolute() {
                 return Err("managed-install-path-invalid".into());
             }
-            let result = update::run_helper(&root, &executable, parent, &install).await;
-            let cleanup = platform::finish_update_helper(&root, task);
+            let result = update::run_helper(&data, &executable, parent, &install).await;
+            let cleanup = platform::finish_update_helper(&data, task);
             let outcome = result?;
             cleanup?;
             println!(
@@ -377,7 +333,7 @@ async fn run(entry: Entry, installer_diagnostics: &mut bool) -> Result<()> {
             if !install.is_absolute() {
                 return Err("managed-install-path-invalid".into());
             }
-            let outcome = update::run_recovery_helper(&root, &executable, parent, &install).await?;
+            let outcome = update::run_recovery_helper(&data, &executable, parent, &install).await?;
             println!(
                 "{}",
                 serde_json::to_string(&outcome).map_err(|_| "update-status-unavailable")?
@@ -390,8 +346,8 @@ async fn run(entry: Entry, installer_diagnostics: &mut bool) -> Result<()> {
             if !install.is_absolute() {
                 return Err("managed-install-path-invalid".into());
             }
-            let result = update::run_recovery_helper(&root, &executable, parent, &install).await;
-            let cleanup = platform::finish_update_helper(&root, task);
+            let result = update::run_recovery_helper(&data, &executable, parent, &install).await;
+            let cleanup = platform::finish_update_helper(&data, task);
             let outcome = result?;
             cleanup?;
             println!(
@@ -404,31 +360,169 @@ async fn run(entry: Entry, installer_diagnostics: &mut bool) -> Result<()> {
     }
 }
 
+/// Installer commands that act on the installation only and never read the
+/// data directory.
+#[cfg(windows)]
+fn installation_command(executable: &Path, command: &[&str]) -> Option<Result<()>> {
+    Some(match command {
+        ["installer", "preserve-files"] => crate::removal::preserve_install_baseline(executable)
+            .map(|preserved| {
+                println!("{}", if preserved { "preserved" } else { "skipped" });
+            }),
+        ["installer", "resume-removal", data @ ("delete" | "preserve")] => {
+            crate::removal::resume_finalization(executable, *data == "delete").map(|kept| {
+                println!("{}", if kept { "keep-data" } else { "complete" });
+            })
+        }
+        ["installer", "commit-removal"] => crate::removal::commit_finalization(executable),
+        ["installer", "obsolete-files", previous] => {
+            crate::removal::remove_obsolete_owned_files(executable, &PathBuf::from(previous)).map(
+                |removed| {
+                    println!("{}", if removed { "checked" } else { "skipped" });
+                },
+            )
+        }
+        _ => return None,
+    })
+}
+
+/// Removal commands run before a refused data directory link stops ordinary
+/// commands, so an installation can be removed while its data is unreachable.
+async fn removal_command(
+    location: &DataLocation,
+    executable: &Path,
+    command: &[String],
+) -> Option<Result<()>> {
+    let parts = command.iter().map(String::as_str).collect::<Vec<_>>();
+    Some(match parts.as_slice() {
+        #[cfg(windows)]
+        ["installer", "removal-check", mode, data] => {
+            removal_check(location, executable, mode, data)
+        }
+        #[cfg(windows)]
+        ["installer", "removal-guard"] => {
+            crate::removal::installer_guard_needed(location).map(|prepare| {
+                println!("{}", if prepare { "prepare" } else { "skip" });
+            })
+        }
+        #[cfg(windows)]
+        ["installer", action @ ("remove-files" | "remove-files-resumable"), mode] => {
+            let force = match *mode {
+                "force" => true,
+                "normal" => false,
+                _ => return Some(Err("invalid-uninstall-option".into())),
+            };
+            if *action == "remove-files" {
+                crate::removal::remove_owned_files(location, executable, force)
+            } else {
+                crate::removal::remove_owned_files_resumable(location, executable, force)
+            }
+        }
+        #[cfg(not(windows))]
+        ["removal-helper", parent, mode @ ("delete" | "preserve")] => match parent.parse() {
+            Ok(parent) => {
+                crate::removal::finish_after_exit(location, executable, parent, *mode == "delete")
+                    .await
+            }
+            Err(_) => Err("invalid-removal-parent".into()),
+        },
+        ["uninstall", "lock-held"] => crate::removal::cleanup_services(location, executable).await,
+        #[cfg(windows)]
+        ["uninstall", "lock-held", "--force"] => {
+            match crate::removal::plan_with_force(location, executable, false, true) {
+                Ok(plan) if !plan.blockers.is_empty() => Err(plan.blockers.join(", ")),
+                Ok(_) => crate::removal::cleanup_services(location, executable).await,
+                Err(error) => Err(error),
+            }
+        }
+        ["installer", "forget-removal"] => {
+            crate::removal::forget_registration(location, executable)
+        }
+        #[cfg(windows)]
+        ["installer", "forget-removal-resumable"] => {
+            crate::removal::forget_finalization(location, executable)
+        }
+        ["installer", "delete-data"] => {
+            crate::removal::delete_registered_data(location, executable)
+        }
+        ["uninstall", ..] => crate::removal::cli(location, executable, &command[1..]).await,
+        _ => return None,
+    })
+}
+
+#[cfg(windows)]
+fn removal_check(location: &DataLocation, executable: &Path, mode: &str, data: &str) -> Result<()> {
+    let force = match mode {
+        "force" => true,
+        "normal" => false,
+        _ => return Err("invalid-uninstall-option".into()),
+    };
+    let delete = match data {
+        "delete" => true,
+        "preserve" => false,
+        _ => return Err("invalid-uninstall-option".into()),
+    };
+    let plan = crate::removal::plan_with_force(location, executable, delete, force)?;
+    if !plan.blockers.is_empty() {
+        return Err(plan.blockers.join(", "));
+    }
+    println!(
+        "{}",
+        if plan.delete_data {
+            "delete-data"
+        } else {
+            "keep-data"
+        }
+    );
+    Ok(())
+}
+
 async fn start_server(
-    root: &std::path::Path,
-    executable: &std::path::Path,
+    data: &crate::data_dir::DataDir,
+    executable: &Path,
     client: &Client,
 ) -> Result<()> {
     if client.status().await.is_ok() {
         return Ok(());
     }
-    platform::start(root, executable)?;
+    platform::start(data, executable)?;
     for _ in 0..50 {
         if client.status().await.is_ok() {
             println!("서버 실행 중");
             return Ok(());
         }
-        if let Some(error) = platform::startup_error(&root) {
+        if let Some(error) = platform::startup_error(data.storage()) {
             return Err(error);
         }
         tokio::time::sleep(std::time::Duration::from_millis(200)).await;
     }
-    Err(platform::startup_error(&root).unwrap_or_else(|| "server-not-ready".into()))
+    Err(platform::startup_error(data.storage()).unwrap_or_else(|| "server-not-ready".into()))
+}
+
+/// A step the installer runs under its guard writes only to the data
+/// directory that guard holds, so a link that now leads elsewhere is refused.
+fn guarded_location(command: &[&str], location: &DataLocation, guard: Option<&str>) -> Result<()> {
+    let guarded = matches!(
+        command,
+        ["installer", "register"]
+            | ["update", "schedule", "reconcile", "lock-held"]
+            | ["autostart", "install", "lock-held"]
+            | ["installer", "start-and-verify", "lock-held"]
+            | ["uninstall", "lock-held", ..]
+    );
+    match (guard.filter(|nonce| !nonce.is_empty()), location.usable()) {
+        (Some(nonce), Some(data)) if guarded => {
+            update::installer_guard_ready(data.storage(), nonce)
+        }
+        (Some(_), None) if guarded => Err("installer-guard-not-active".into()),
+        _ => Ok(()),
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::background_command;
+    use super::{background_command, guarded_location};
+    use crate::data_dir::{DataDir, DataLocation};
 
     #[test]
     fn the_windowless_build_accepts_only_task_scheduler_commands() {
@@ -477,5 +571,52 @@ mod tests {
         for command in refused {
             assert!(!background_command(command), "{command:?}");
         }
+    }
+
+    #[test]
+    fn installer_steps_under_a_guard_run_only_where_it_is_ready() {
+        let temp = tempfile::tempdir().unwrap();
+        let held = DataLocation::Usable(DataDir::plain(temp.path()));
+        let nonce = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
+        let guarded: [&[&str]; 5] = [
+            &["installer", "register"],
+            &["update", "schedule", "reconcile", "lock-held"],
+            &["autostart", "install", "lock-held"],
+            &["installer", "start-and-verify", "lock-held"],
+            &["uninstall", "lock-held", "--force"],
+        ];
+        // Without a guard, or for a step it does not cover, nothing is required.
+        assert!(guarded_location(guarded[0], &held, None).is_ok());
+        assert!(guarded_location(&["installer", "finish", nonce], &held, Some(nonce)).is_ok());
+        for command in guarded {
+            assert_eq!(
+                guarded_location(command, &held, Some(nonce)).unwrap_err(),
+                "installer-guard-not-active",
+                "{command:?}"
+            );
+        }
+        let ready = temp
+            .path()
+            .join(format!("manager-update/installer-{nonce}.ready"));
+        std::fs::create_dir(ready.parent().unwrap()).unwrap();
+        std::fs::write(&ready, b"{}").unwrap();
+        for command in guarded {
+            assert!(
+                guarded_location(command, &held, Some(nonce)).is_ok(),
+                "{command:?}"
+            );
+        }
+        // A link that can no longer be followed is not the directory the guard holds.
+        let target = temp.path().join("target");
+        let entry = temp.path().join("entry");
+        std::fs::create_dir(&target).unwrap();
+        crate::data_dir::tests::link(&target, &entry);
+        std::fs::remove_dir(&target).unwrap();
+        let refused = crate::data_dir::locate(&entry).unwrap();
+        assert!(refused.usable().is_none());
+        assert_eq!(
+            guarded_location(guarded[4], &refused, Some(nonce)).unwrap_err(),
+            "installer-guard-not-active"
+        );
     }
 }

@@ -520,11 +520,11 @@ jobs:
         run: |
           set -euo pipefail
           pnpm exec -- tauri bundle --target "$TARGET" --bundles "$BUNDLES" --config "$RUNNER_TEMP/release-tauri.json"
-      - name: Verify app and Sync uninstall cleanup, retry and progress
+      - name: Verify app and Sync data location, uninstall cleanup, retry and progress
         if: matrix.os == 'windows' && needs.prepare-draft.outputs.already_published != 'true'
         env:
           RISUNEST_REQUIRE_NSIS: "1"
-        run: node --test tests/release/app-nsis-uninstall.node-test.mjs tests/release/sync-nsis-uninstall.node-test.mjs tests/release/nsis-progress.node-test.mjs
+        run: node --test tests/release/app-nsis-uninstall.node-test.mjs tests/release/sync-nsis-uninstall.node-test.mjs tests/release/nsis-progress.node-test.mjs tests/release/nsis-data-location.node-test.mjs
       - name: Package app desktop assets
         if: needs.prepare-draft.outputs.already_published != 'true'
         shell: bash

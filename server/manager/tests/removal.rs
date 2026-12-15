@@ -113,11 +113,191 @@ mod linux {
             .join("config/systemd/user")
             .exists());
     }
+
+    #[test]
+    fn data_storage_names_a_link_target_and_creates_nothing_for_a_refused_link() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = temp.path().canonicalize().unwrap();
+        let target = base.join("target");
+        let root = base.join("share").join("risunest-sync");
+        fs::create_dir_all(root.parent().unwrap()).unwrap();
+        fs::create_dir(&target).unwrap();
+        std::os::unix::fs::symlink(&target, &root).unwrap();
+        let storage = |root: &std::path::Path| {
+            Command::new(env!("CARGO_BIN_EXE_risunest-sync-manager"))
+                .arg("--data-dir")
+                .arg(root)
+                .args(["installer", "data-storage"])
+                .env("HOME", temp.path())
+                .env("XDG_DATA_HOME", base.join("share"))
+                .output()
+                .unwrap()
+        };
+        let output = storage(&root);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(
+            output.stdout,
+            format!("{}\n", target.display()).into_bytes()
+        );
+        let plain = base.join("absent").join("risunest-sync");
+        assert_eq!(
+            storage(&plain).stdout,
+            format!("{}\n", plain.display()).into_bytes()
+        );
+        assert!(!base.join("absent").exists());
+
+        fs::remove_dir(&target).unwrap();
+        let output = storage(&root);
+        assert!(!output.status.success());
+        assert!(String::from_utf8_lossy(&output.stderr).contains("data-dir-link-target-missing"));
+        assert!(!target.exists());
+    }
 }
 
 #[cfg(windows)]
 mod windows {
     use std::{fs, path::PathBuf, process::Command};
+
+    /// Creates a directory junction inside the calling test's temporary directory.
+    fn junction(target: &std::path::Path, link: &std::path::Path) {
+        use std::os::windows::process::CommandExt;
+        let result = Command::new("cmd.exe")
+            .creation_flags(0x08000000)
+            .args(["/c", "mklink", "/J"])
+            .arg(link)
+            .arg(target)
+            .output()
+            .unwrap();
+        assert!(result.status.success());
+    }
+
+    #[test]
+    fn installer_commands_keep_a_linked_entry_and_never_write_through_a_refused_link() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = temp.path().canonicalize().unwrap();
+        let local = base.join("local");
+        let root = local.join("RisuNestSyncData");
+        let target = base.join("elsewhere");
+        let install = base.join("installation");
+        for path in [&local, &target, &install] {
+            fs::create_dir_all(path).unwrap();
+        }
+        junction(
+            &temp.path().join("elsewhere"),
+            &temp.path().join("local").join("RisuNestSyncData"),
+        );
+        let manager = install.join("risunest-sync-manager.exe");
+        fs::copy(env!("CARGO_BIN_EXE_risunest-sync-manager"), &manager).unwrap();
+        let server = install.join("risunest-sync-server.exe");
+        fs::write(&server, b"synthetic").unwrap();
+        fs::write(install.join("uninstall.exe"), b"synthetic").unwrap();
+        fs::write(install.join("risunest-sync-bundle.json"), serde_json::json!({
+            "schema":"risunest-sync-bundle/v1", "product":"sync", "variant":"managed", "version":"1.0.4",
+            "protocolId":risunest_sync_server::PROTOCOL_ID, "storeFormatId":risunest_sync_server::STORE_FORMAT_ID,
+            "files":["risunest-sync-manager.exe", "risunest-sync-server.exe"], "vendor":[]
+        }).to_string()).unwrap();
+        let invoke = |args: &[&str]| {
+            Command::new(&manager)
+                .arg("--data-dir")
+                .arg(&root)
+                .arg("--server")
+                .arg(&server)
+                .args(args)
+                .env("LOCALAPPDATA", &local)
+                .env("APPDATA", base.join("roaming"))
+                .output()
+                .unwrap()
+        };
+        let ok = |args: &[&str]| {
+            let output = invoke(args);
+            assert!(
+                output.status.success(),
+                "{args:?}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            String::from_utf8_lossy(&output.stdout).trim().to_owned()
+        };
+        // A step under an installer guard runs only where that guard is ready.
+        let guard = "ffffffff-ffff-4fff-8fff-ffffffffffff";
+        let guarded = |args: &[&str]| {
+            Command::new(&manager)
+                .arg("--data-dir")
+                .arg(&root)
+                .arg("--server")
+                .arg(&server)
+                .args(args)
+                .env("LOCALAPPDATA", &local)
+                .env("APPDATA", base.join("roaming"))
+                .env("RISUNEST_SYNC_INSTALLER_GUARD", guard)
+                .output()
+                .unwrap()
+        };
+        let refused = guarded(&["installer", "register"]);
+        assert!(!refused.status.success());
+        assert!(String::from_utf8_lossy(&refused.stderr).contains("installer-guard-not-active"));
+        assert!(!local.join(".risunest-sync-instances").exists());
+        assert_eq!(fs::read_dir(&target).unwrap().count(), 0);
+        fs::create_dir(target.join("manager-update")).unwrap();
+        fs::write(
+            target.join(format!("manager-update/installer-{guard}.ready")),
+            b"{}",
+        )
+        .unwrap();
+        let accepted = guarded(&["installer", "register"]);
+        assert!(
+            accepted.status.success(),
+            "{}",
+            String::from_utf8_lossy(&accepted.stderr)
+        );
+        fs::remove_dir_all(target.join("manager-update")).unwrap();
+        let instance = risunest_sync_manager::platform::instance_name(&root);
+        let registration = local
+            .join(".risunest-sync-instances")
+            .join(format!("{instance}.json"));
+        let record: serde_json::Value =
+            serde_json::from_slice(&fs::read(&registration).unwrap()).unwrap();
+        assert_eq!(record["data"], root.to_str().unwrap());
+        assert!(target.join("risunest-sync-instance.json").exists());
+        assert_eq!(ok(&["installer", "removal-guard"]), "prepare");
+        assert_eq!(
+            ok(&["installer", "removal-check", "normal", "delete"]),
+            "delete-data"
+        );
+        let nonce = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
+        let cancel = format!("manager-update/installer-{nonce}.cancel");
+        assert!(!invoke(&["installer", "cancel", nonce]).status.success());
+        assert!(!target.join("manager-update").exists());
+        fs::create_dir(target.join("manager-update")).unwrap();
+        fs::write(
+            target.join(format!("manager-update/installer-{nonce}.ready")),
+            b"{}",
+        )
+        .unwrap();
+        ok(&["installer", "cancel", nonce]);
+        assert!(target.join(&cancel).is_file());
+        fs::remove_file(target.join(&cancel)).unwrap();
+
+        let moved = base.join("moved");
+        fs::rename(&target, &moved).unwrap();
+        let refused = invoke(&["status"]);
+        assert!(!refused.status.success());
+        assert!(String::from_utf8_lossy(&refused.stderr).contains("data-dir-link-target-missing"));
+        assert!(!invoke(&["installer", "cancel", nonce]).status.success());
+        assert_eq!(ok(&["installer", "removal-guard"]), "skip");
+        assert_eq!(
+            ok(&["installer", "removal-check", "normal", "delete"]),
+            "delete-data"
+        );
+        ok(&["installer", "forget-removal"]);
+        assert!(!registration.exists());
+        assert!(!target.exists());
+        assert!(!moved.join(&cancel).exists());
+        assert!(moved.join("risunest-sync-instance.json").exists());
+    }
 
     #[test]
     fn released_and_resumed_commands_honor_ownership_and_removal_artifact_contracts() {

@@ -82,7 +82,8 @@ test('NSIS displays the active operation and does not complete failed Sync setup
       .replaceAll('$LOCALAPPDATA', '$INSTDIR\\local')
       .replace(/!include [^\r\n]+windows-common.nsh"/, `!include "${resolve('src-tauri/windows-common.nsh')}"`)
       .replace(/MessageBox MB_OK\|MB_ICON(?:STOP|EXCLAMATION) "\$SyncFailureMessage"/g, 'DetailPrint "$SyncFailureMessage"')
-      .replace(/nsExec::ExecToStack '([^\r\n]+)'/g, (_, command) => `!insertmacro Manager "${commandStage(command)}"`);
+      .replace(/nsExec::ExecToStack '([^\r\n]+)'/g, (_, command) => command.includes('installer removal-guard') ? '!insertmacro Disposition'
+        : command.includes('installer cancel') ? '!insertmacro CancelGuard' : `!insertmacro Manager "${commandStage(command)}"`);
     writeFileSync(join(root, 'sync.nsh'), syncHook);
     const appHook = readFileSync(resolve('src-tauri/windows.nsh'), 'utf8')
       .replace(/!include [^\r\n]+windows-common.nsh"/, `!include "${resolve('src-tauri/windows-common.nsh')}"`)
@@ -143,6 +144,17 @@ Var ProbeHadError
     Push "${nonce}"
     Push 0
   ${'$'}{EndIf}
+!macroend
+; The data directory exists, and a cancelled guard is recorded without a progress stage.
+!macro Disposition
+  Push "prepare"
+  Push 0
+!macroend
+!macro CancelGuard
+  FileOpen $ProbeFile "$INSTDIR\cancelled" w
+  FileClose $ProbeFile
+  Push ""
+  Push 0
 !macroend
 !include "${quote(join(root, `${product}.nsh`))}"
 Page instfiles "" HideFixture
@@ -235,7 +247,7 @@ SectionEnd
       assert.equal(existsSync(join(location, remove ? 'removed' : 'installed')), !fail, `${name}: completion`);
       assert.equal(existsSync(join(location, 'failed')), !!fail, `${name}: failure callback`);
       const progress = existsSync(join(location, 'progress')) ? readFileSync(join(location, 'progress'), 'utf8').trim().split(/\r?\n/).map(line => line.split('|')) : [];
-      return { progress, failure: fail ? readFileSync(join(location, 'failed'), 'utf8') : '' };
+      return { progress, failure: fail ? readFileSync(join(location, 'failed'), 'utf8') : '', cancelled: existsSync(join(location, 'cancelled')) };
     };
     const expectStages = (result, names, overrides = {}) => {
       assert.deepEqual(result.progress, names.map(name => [name, overrides[name] ?? stages[name]]));
@@ -257,11 +269,14 @@ SectionEnd
     ]) {
       const result = run('sync', `install-fail-${stage}`, { fail: stage });
       assert.match(result.failure, message);
+      assert.equal(result.cancelled, ['register', 'obsolete', 'schedule', 'autostart', 'start'].includes(stage), `${stage}: a failure after preparation cancels the guard`);
       assert.match(result.failure, /synthetic-failure:80070005/);
       assert.doesNotMatch(result.failure, /ignored diagnostic text/);
       assert.equal(result.progress.at(-1)[0], stage, 'failed installation stops before the next manager command');
     }
-    assert.match(run('sync', 'fresh-failure', { existing: false, fail: 'autostart' }).failure, /Automatic server startup could not be registered/);
+    const freshFailure = run('sync', 'fresh-failure', { existing: false, fail: 'autostart' });
+    assert.match(freshFailure.failure, /Automatic server startup could not be registered/);
+    assert.equal(freshFailure.cancelled, false);
     for (const [stage, message] of [
       ['files', /removal is incomplete/], ['check', /removal checks did not pass/], ['prepare', /prepared for removal/],
       ['cleanup', /could not stop the server or remove/], ['finish', /preparing to remove server data/],
@@ -269,6 +284,7 @@ SectionEnd
     ]) {
       const result = run('sync', `remove-fail-${stage}`, { remove: true, deleteData: true, update: stage === 'update', fail: stage });
       assert.match(result.failure, message);
+      assert.equal(result.cancelled, ['cleanup', 'finish'].includes(stage), `${stage}: a failure while the guard is held cancels it`);
       assert.match(result.failure, /synthetic-failure:80070005/);
       assert.doesNotMatch(result.failure, /ignored diagnostic text/);
       assert.equal(result.progress.at(-1)[0], stage, 'failed removal stops before the next manager command');

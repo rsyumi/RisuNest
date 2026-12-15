@@ -1,3 +1,4 @@
+use crate::data_dir::DataDir;
 use crate::{
     client::Client,
     platform,
@@ -177,10 +178,15 @@ pub fn bytes(value: &Value) -> String {
 pub fn error_message(code: &str) -> &str {
     match code {
         "update-recovery-schedule-mismatch" => "관리 앱을 다시 실행한 뒤 업데이트를 다시 확인하세요.",
+        "manager-restart-required" => "관리 앱을 다시 실행한 뒤 다시 시도하세요.",
         "removal-unowned-profile-files" => "관리 앱 데이터 폴더에 별도로 저장한 파일이 있습니다. 해당 파일을 다른 폴더로 옮긴 뒤 다시 시도하세요.",
         "data-dir-busy" => "다른 서버가 같은 데이터 폴더를 사용하고 있습니다. 해당 서버를 종료한 뒤 다시 시도하세요.",
         "incompatible-store" => "서버 데이터 형식이 현재 버전과 호환되지 않습니다.",
         "unsafe-storage-path" => "데이터 폴더에 링크가 포함되어 있습니다. 데이터 폴더 경로를 확인하세요.",
+        "data-dir-link-target-missing" => "데이터 폴더 링크가 가리키는 폴더를 찾을 수 없습니다. 해당 폴더가 있는 드라이브를 연결하거나 링크를 다시 만드세요.",
+        "data-dir-link-network" => "데이터 폴더 링크가 네트워크 위치를 가리킵니다. 로컬 드라이브에 있는 폴더를 가리키도록 링크를 다시 만드세요.",
+        "data-dir-link-not-directory" => "데이터 폴더 링크가 폴더가 아닌 항목을 가리킵니다. 폴더를 가리키도록 링크를 다시 만드세요.",
+        "removal-data-dir-changed" => "데이터 폴더가 제거를 시작할 때와 다른 폴더로 바뀌었습니다. 데이터 폴더 링크를 원래 폴더로 되돌리거나 현재 폴더를 다른 위치로 옮긴 뒤 다시 시도하세요.",
         "not-initialized" => "서버 데이터가 초기화되지 않았습니다. 서버 설치 상태를 확인하세요.",
         "managed-registration-needs-directory" => "임시 주소로 기기를 등록하려면 주소 레지스트리를 사용하세요.",
         "directory-unreachable" => "레지스트리 서버에 연결하지 못했습니다. 네트워크와 레지스트리 서버 주소를 확인하세요.",
@@ -471,7 +477,8 @@ fn network_settings(root: &Path, status: Option<&Value>) -> Result<()> {
     pause()
 }
 
-pub async fn run(root: &Path, executable: &Path) -> Result<()> {
+pub async fn run(data: &DataDir, executable: &Path) -> Result<()> {
+    let root = data.storage();
     let _screen = if capable() {
         execute!(io::stdout(), terminal::EnterAlternateScreen)
             .map_err(|_| "terminal-write-failed")?;
@@ -509,7 +516,10 @@ pub async fn run(root: &Path, executable: &Path) -> Result<()> {
         else {
             break;
         };
-        let result = if action == 5 {
+        // A link that went away or changed while the console was open is not used.
+        let result = if let Err(error) = crate::data_dir::unchanged(data) {
+            Err(error)
+        } else if action == 5 {
             let Some(choice) = menu(
                 "RisuNest Sync 제거",
                 &["서버 데이터 보존", "서버 데이터 삭제"],
@@ -521,7 +531,12 @@ pub async fn run(root: &Path, executable: &Path) -> Result<()> {
             if input("제거하려면 '제거' 입력", "")? != "제거" {
                 continue;
             }
-            crate::removal::execute(root, executable, choice == 1).await?;
+            crate::removal::execute(
+                &crate::data_dir::DataLocation::Usable(data.clone()),
+                executable,
+                choice == 1,
+            )
+            .await?;
             return Ok(());
         } else if action == 4 {
             network_settings(root, status.as_ref().ok())
@@ -542,7 +557,7 @@ pub async fn run(root: &Path, executable: &Path) -> Result<()> {
                     if status.is_ok() {
                         Ok(())
                     } else {
-                        platform::start(root, executable)?;
+                        platform::start(data, executable)?;
                         let mut ready = false;
                         for _ in 0..50 {
                             if client.status().await.is_ok() {
@@ -580,21 +595,21 @@ pub async fn run(root: &Path, executable: &Path) -> Result<()> {
                     }
                 }
                 Some(2) => crate::update::set_autostart(
-                    root,
+                    data,
                     &platform::manager_executable()?,
                     executable,
                     true,
                 )
                 .map(|_| ()),
                 Some(3) => crate::update::set_autostart(
-                    root,
+                    data,
                     &platform::manager_executable()?,
                     executable,
                     false,
                 )
                 .map(|_| ()),
                 Some(4) => {
-                    let state = platform::startup(root, executable, "status")?;
+                    let state = platform::startup(data, executable, "status")?;
                     println!(
                         "자동 실행: {}",
                         if state.enabled {
@@ -633,7 +648,7 @@ pub async fn run(root: &Path, executable: &Path) -> Result<()> {
                         crate::update::UpdatePolicy::Off,
                     ][policy];
                     let manager = platform::manager_executable()?;
-                    crate::update::set_policy(root, &manager, executable, policy)?;
+                    crate::update::set_policy(data, &manager, executable, policy)?;
                     println!(
                         "업데이트 정책: {}",
                         match policy {
@@ -676,6 +691,23 @@ pub async fn run(root: &Path, executable: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn each_data_directory_link_refusal_has_its_own_message() {
+        let messages = [
+            "data-dir-link-target-missing",
+            "data-dir-link-network",
+            "data-dir-link-not-directory",
+            "unsafe-storage-path",
+            "synthetic-unknown-code",
+        ]
+        .map(error_message);
+        let distinct = messages
+            .iter()
+            .collect::<std::collections::HashSet<_>>()
+            .len();
+        assert_eq!(distinct, messages.len());
+    }
 
     #[test]
     fn management_input_blocks_updates_only_until_the_action_finishes() {
