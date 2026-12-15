@@ -33,7 +33,7 @@ vi.mock('./apiV3/v3.svelte', () => ({
 
 // The store module has to finish evaluating before the plugin graph pulls it in
 // through the database module, otherwise its startup effect runs mid-cycle.
-import '../stores.svelte'
+import { alertStore } from '../stores.svelte'
 import * as alertModule from '../alert'
 import { customV3ProviderMetaStore, loadV3Plugins } from './apiV3/v3.svelte'
 import {
@@ -41,9 +41,10 @@ import {
     setDatabaseLite,
     type Database,
 } from '../storage/database.svelte'
-import { importPlugin, loadPlugins, loadPluginsAfterAuthoritativeRestore, handlePluginInstallViaPlugin, applyPreparedPluginDatabaseUpdate, allowedDbKeys, cancelPluginReloadAfterSync, PLUGIN_SYNC_RELOAD_WAIT_LIMIT_MS, requestPluginReloadAfterSync, afterPluginsStarted, customProviderStore, type RisuPlugin } from './plugins.svelte'
-import { pluginReloadHoldsGeneration, pluginReloadWaiting, recordUserInput, waitForPluginReloadBeforeGeneration } from './pluginReloadActivity'
+import { importPlugin, loadPlugins, requestDefaultPluginReload, loadPluginsAfterAuthoritativeRestore, handlePluginInstallViaPlugin, applyPreparedPluginDatabaseUpdate, allowedDbKeys, cancelPluginReloadAfterSync, PLUGIN_SYNC_RELOAD_WAIT_LIMIT_MS, requestPluginReloadAfterSync, afterPluginsStarted, customProviderStore, type RisuPlugin } from './plugins.svelte'
+import { pluginIdleScreen, pluginReloadInProgress, pluginReloadWaiting, recordUserInput } from './pluginReloadActivity'
 import { doingChat } from '../process/generationState'
+import { reserveUserGeneration } from '../process/userGeneration'
 import { get } from 'svelte/store'
 
 import { createPluginDatabaseAccess } from './pluginDatabaseAccess'
@@ -485,6 +486,84 @@ describe('remote plugin reload wiring', () => {
         expect(loaded()).toEqual([[1]])
     })
 
+    it('retries default installation after generation without a sync request or input', async () => {
+        activity.idle = false
+        requestDefaultPluginReload(() => true)
+        await ticks()
+        expect(loaded()).toEqual([])
+        expect(get(pluginReloadWaiting)).toBeNull()
+        activity.idle = true
+        activity.changed()
+        await ticks()
+        expect(loaded()).toEqual([[1]])
+    })
+
+    it('holds an active send arriving after frame creation until the guest registers its hooks', async () => {
+        let finish!: () => void
+        activity.startup = new Promise(resolve => { finish = resolve })
+        requestPluginReloadAfterSync()
+        recordUserInput()
+        await ticks()
+        expect(loaded()).toEqual([[1]])
+        expect(pluginReloadInProgress).toBeDefined()
+        finish()
+        await ticks()
+        expect(pluginReloadInProgress).toBeUndefined()
+    })
+
+    it('identifies a failed pause separately from a failed restart', async () => {
+        await vi.advanceTimersByTimeAsync(20 * MINUTE)
+        vi.mocked(loadV3Plugins).mockRejectedValueOnce(new Error('Synthetic unload failure'))
+        requestPluginReloadAfterSync()
+        await ticks()
+        expect(alertError).toHaveBeenCalledWith(language.risuNest.pluginStartup.unloadFailed)
+        vi.mocked(loadV3Plugins).mockRejectedValueOnce(new Error('Synthetic reload failure'))
+        recordUserInput()
+        await ticks()
+        expect(alertError).toHaveBeenLastCalledWith(language.risuNest.pluginStartup.reloadFailed)
+        expect(get(pluginIdleScreen)).toBeNull()
+    })
+
+    it('allows a slow confirmation during startup without dropping the pending send', async () => {
+        let finish!: () => void
+        activity.startup = new Promise(resolve => { finish = resolve })
+        requestPluginReloadAfterSync()
+        recordUserInput()
+        await vi.advanceTimersByTimeAsync(20_000)
+        let sent = false
+        const pending = reserveUserGeneration(() => { sent = true })
+        const answer = alertStore.open({ type: 'ask', msg: 'Synthetic plugin confirmation' })
+        await vi.advanceTimersByTimeAsync(2 * MINUTE)
+        alertStore.set({ type: 'none', msg: 'yes' })
+        await answer
+        expect(sent).toBe(false)
+        finish()
+        await pending
+        expect(sent).toBe(true)
+        expect(alertError).not.toHaveBeenCalled()
+    })
+
+    it('reports stalled startup and releases the idle screen without authorizing a waiting send', async () => {
+        activity.startup = new Promise(() => {})
+        await vi.advanceTimersByTimeAsync(20 * MINUTE)
+        requestPluginReloadAfterSync()
+        await ticks()
+        recordUserInput()
+        await ticks()
+        expect(get(pluginIdleScreen)).toBe('loading')
+        const failure = expect(pluginReloadInProgress).rejects.toThrow()
+        await vi.advanceTimersByTimeAsync(40_000)
+        const answer = alertStore.open({ type: 'ask', msg: 'Synthetic plugin confirmation' })
+        await vi.advanceTimersByTimeAsync(2 * MINUTE)
+        alertStore.set({ type: 'none', msg: '' })
+        await answer
+        expect(get(pluginIdleScreen)).toBe('loading')
+        await vi.advanceTimersByTimeAsync(21_000)
+        await failure
+        expect(get(pluginIdleScreen)).toBeNull()
+        expect(alertError).toHaveBeenCalledWith(language.risuNest.pluginStartup.reloadTimedOut)
+    })
+
     it('drops a waiting reload when a direct reload replaces it', async () => {
         requestPluginReloadAfterSync()
         await loadPlugins()
@@ -513,7 +592,7 @@ describe('remote plugin reload wiring', () => {
         } finally { stop() }
     })
 
-    it('unloads idle plugins once, then loads them for the input and holds a generation until they start', async () => {
+    it('covers unloaded plugins and consumes wake input until the new hooks are ready', async () => {
         await loadPlugins()
         customProviderStore.set(['synthetic provider'])
         const started = vi.fn()
@@ -528,7 +607,7 @@ describe('remote plugin reload wiring', () => {
             expect(loaded()).toEqual([[]])
             expect(started).not.toHaveBeenCalled()
             expect(get(customProviderStore)).toEqual([])
-            expect(pluginReloadHoldsGeneration()).toBe(false)
+            expect(get(pluginIdleScreen)).toBe('waiting')
 
             let finishStartup!: () => void
             activity.startup = new Promise((resolve) => { finishStartup = resolve })
@@ -538,17 +617,31 @@ describe('remote plugin reload wiring', () => {
             })
             getDatabase().plugins[0].realArg.value = 4
             recordUserInput()
-            expect(pluginReloadHoldsGeneration()).toBe(true)
-            let providers: string[] | undefined
-            void waitForPluginReloadBeforeGeneration(() => 'synthetic conversation').then(() => { providers = get(customProviderStore) })
+            expect(get(pluginIdleScreen)).toBe('loading')
             await ticks()
             expect(loaded()).toEqual([[], [4]])
             expect(started).toHaveBeenCalledOnce()
-            expect(providers).toBeUndefined()
+            expect(get(pluginIdleScreen)).toBe('loading')
             finishStartup()
             await ticks()
-            expect(providers).toEqual(['synthetic provider'])
+            expect(get(pluginIdleScreen)).toBeNull()
+            expect(get(customProviderStore)).toEqual(['synthetic provider'])
         } finally { stop() }
+    })
+
+    it('keeps idle plugins running with the screen saver off and still defers sync until input', async () => {
+        const { setPausePluginReloadWhileIdle } = await import('./pluginStartupGate')
+        await setPausePluginReloadWhileIdle(false)
+        try {
+            await vi.advanceTimersByTimeAsync(20 * MINUTE)
+            requestPluginReloadAfterSync()
+            await ticks()
+            expect(get(pluginIdleScreen)).toBeNull()
+            expect(loaded()).toEqual([])
+            recordUserInput()
+            await ticks()
+            expect(loaded()).toEqual([[1]])
+        } finally { await setPausePluginReloadWhileIdle(true) }
     })
 
     it('counts the end of a generation as activity', async () => {

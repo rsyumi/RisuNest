@@ -5,12 +5,15 @@ import { isTauri } from '../platform'
 import { isSyncBindingReplacementPending } from '../storage/sync/bindingRegistry'
 
 export const PLUGIN_SYNC_SETTING = 'risuNestPluginSyncSettings'
-export function delayPluginLoadingUntilSync(): boolean {
+function pluginSyncSettings(): Record<string, unknown> {
     try {
         const value: unknown = JSON.parse(getDeviceMarkers().getItem(PLUGIN_SYNC_SETTING) ?? 'null')
-        return !(typeof value === 'object' && value !== null && 'delayPluginLoadingUntilSync' in value && value.delayPluginLoadingUntilSync === false)
-    } catch { return true }
+        return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {}
+    } catch { return {} }
 }
+
+export const delayPluginLoadingUntilSync = () => pluginSyncSettings().delayPluginLoadingUntilSync !== false
+export const pausePluginReloadWhileIdle = () => pluginSyncSettings().pausePluginReloadWhileIdle !== false
 
 export interface PluginStartupContext {
     identity: string
@@ -183,10 +186,14 @@ export function configurePluginStartup(isEnabled: () => boolean, load: () => Pro
     enabled = isEnabled
     start = load
 }
-export async function setDelayPluginLoadingUntilSync(value: boolean): Promise<void> {
+async function savePluginSyncSetting(key: 'delayPluginLoadingUntilSync' | 'pausePluginReloadWhileIdle', value: boolean) {
     const markers = getDeviceMarkers()
-    markers.setItem(PLUGIN_SYNC_SETTING, JSON.stringify({ delayPluginLoadingUntilSync: value }))
+    markers.setItem(PLUGIN_SYNC_SETTING, JSON.stringify({ ...pluginSyncSettings(), [key]: value }))
     await markers.flush()
+}
+export const setPausePluginReloadWhileIdle = (value: boolean) => savePluginSyncSetting('pausePluginReloadWhileIdle', value)
+export async function setDelayPluginLoadingUntilSync(value: boolean): Promise<void> {
+    await savePluginSyncSetting('delayPluginLoadingUntilSync', value)
     pluginStartupGate.preferenceChanged()
 }
 subscribeSyncBindingChanges(() => {

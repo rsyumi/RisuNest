@@ -75,7 +75,7 @@ vi.mock('src/ts/storage/persistentDataRuntime.svelte', () => ({
 import { postChatFile } from './multisend'
 import { InlayInputTooLargeError } from './inlays'
 import { doingChat, reserveGeneration } from '../generationState'
-import { setPluginReloadGenerationGate } from 'src/ts/plugins/pluginReloadActivity'
+import { trackPluginReload } from 'src/ts/plugins/pluginReloadActivity'
 import { language } from 'src/lang'
 import { selectMultipleFile } from 'src/ts/util'
 
@@ -236,9 +236,8 @@ describe('postChatFile PO append', () => {
     it('waits for the plugin reload its input started before appending and generating', async () => {
         const conversation = mocks.dbState.db!.characters[0].chats[0]
         let finishReload!: () => void
-        let holding = true
-        const reload = new Promise<void>((resolve) => { finishReload = resolve }).then(() => { holding = false })
-        setPluginReloadGenerationGate({ holds: () => holding, wait: () => reload })
+        const reload = new Promise<void>((resolve) => { finishReload = resolve })
+        void trackPluginReload(reload)
         try {
             const posting = postChatFile({ name: 'input.po', data: new TextEncoder().encode('msgid "held"\nmsgstr ""\n\n') })
             await new Promise((resolve) => setTimeout(resolve, 0))
@@ -248,16 +247,15 @@ describe('postChatFile PO append', () => {
             await expect(posting).resolves.toEqual([{ type: 'void' }])
             expect(conversation.message.map((message) => message.data)).toEqual(['before', 'held'])
             expect(mocks.sendChat).toHaveBeenCalledTimes(1)
-        } finally { setPluginReloadGenerationGate({ holds: () => false, wait: async () => {} }) }
+        } finally { finishReload() }
     })
 
     it('drops a PO send held for a plugin reload when another conversation opens', async () => {
         const character = mocks.dbState.db!.characters[0]
         character.chats.push({ ...character.chats[0], id: 'conversation-b', message: [] })
         let finishReload!: () => void
-        let holding = true
-        const reload = new Promise<void>((resolve) => { finishReload = resolve }).then(() => { holding = false })
-        setPluginReloadGenerationGate({ holds: () => holding, wait: () => reload })
+        const reload = new Promise<void>((resolve) => { finishReload = resolve })
+        void trackPluginReload(reload)
         try {
             const posting = postChatFile({ name: 'input.po', data: new TextEncoder().encode('msgid "held"\nmsgstr ""\n\n') })
             await new Promise((resolve) => setTimeout(resolve, 0))
@@ -267,7 +265,7 @@ describe('postChatFile PO append', () => {
             expect(character.chats.map((chat) => chat.message.map((message) => message.data))).toEqual([['before'], []])
             expect(mocks.sendChat).not.toHaveBeenCalled()
             expect(get(doingChat)).toBe(false)
-        } finally { setPluginReloadGenerationGate({ holds: () => false, wait: async () => {} }) }
+        } finally { finishReload() }
     })
 
     it('does not cancel a provider-waiting generation or append when PO overlaps it', async () => {

@@ -1,7 +1,8 @@
 import { describe, expect, it, vi } from 'vitest'
 import { get } from 'svelte/store'
 import { configurePluginStartup, createPluginStartupGate, delayPluginLoadingUntilSync, PLUGIN_SYNC_SETTING,
-    pluginStartupGate, pluginStartupState, retryPluginStartup } from './pluginStartupGate'
+    pluginStartupGate, pluginStartupState, retryPluginStartup, pausePluginReloadWhileIdle,
+    setDelayPluginLoadingUntilSync, setPausePluginReloadWhileIdle } from './pluginStartupGate'
 import { notifySyncBindingChanged, notifySyncReceiveCompleted } from '../storage/sync/bindingChanges'
 import { prepareBoundLibraryReplacement, registerSyncBindingTransport } from '../storage/sync/bindingRegistry'
 import { SyncPausedError, type SyncBindingState } from '../storage/sync/bindingFlow'
@@ -371,6 +372,18 @@ describe('plugin initial receive gate', () => {
         localStorage.removeItem(PLUGIN_SYNC_SETTING)
         if (value !== null) localStorage.setItem(PLUGIN_SYNC_SETTING, value)
         expect(delayPluginLoadingUntilSync()).toBe(true)
+        expect(pausePluginReloadWhileIdle()).toBe(true)
+    })
+    it('persists the two sync options independently on the device', async () => {
+        localStorage.setItem(PLUGIN_SYNC_SETTING, '{"delayPluginLoadingUntilSync":false}')
+        try {
+            expect(pausePluginReloadWhileIdle()).toBe(true)
+            await setPausePluginReloadWhileIdle(false)
+            expect(delayPluginLoadingUntilSync()).toBe(false)
+            await setDelayPluginLoadingUntilSync(true)
+            expect(pausePluginReloadWhileIdle()).toBe(false)
+            expect(delayPluginLoadingUntilSync()).toBe(true)
+        } finally { localStorage.removeItem(PLUGIN_SYNC_SETTING) }
     })
     it('preserves an explicit false without altering existing preferences', () => {
         localStorage.setItem('risuNestDeviceSettings', 'synthetic-existing-preferences')

@@ -685,21 +685,20 @@ function reportPluginFrameInput(listen: typeof listenForUserInput): void {
     const channel = new MessageChannel();
     const post = channel.port1.postMessage.bind(channel.port1);
     const later = setTimeout;
+    const now = Date.now;
     let timer: ReturnType<typeof setTimeout> | 0 = 0;
-    let pending = false;
+    let pending: number | undefined;
     const send = () => {
-        post(0);
+        post(pending);
+        pending = undefined;
         timer = later(() => {
             timer = 0;
-            if (pending) {
-                pending = false;
-                send();
-            }
+            if (pending !== undefined) send();
         }, 100);
     };
     listen(window, () => {
-        if (timer) pending = true;
-        else send();
+        pending = now();
+        if (!timer) send();
     });
     parent.postMessage({ type: 'RISU_PLUGIN_INPUT_PORT' }, '*', [channel.port2]);
 }
@@ -775,7 +774,7 @@ export class SandboxHost {
     private unloading = false;
     private invokingUnload = false;
     private activityListener: (() => void) | null = null;
-    private userInputListener: (() => void) | null = null;
+    private userInputListener: ((at: number) => void) | null = null;
     private frameMessageSeen = false;
     private inputPort: MessagePort | null = null;
 
@@ -784,7 +783,7 @@ export class SandboxHost {
     }
 
     /** Called for trusted user input inside the plugin frame. */
-    public onUserInput(listener: () => void) {
+    public onUserInput(listener: (at: number) => void) {
         this.userInputListener = listener;
     }
 
@@ -1254,7 +1253,9 @@ export class SandboxHost {
                 const port = event.ports[0];
                 if (!firstMessage || !port) return;
                 this.inputPort = port;
-                port.onmessage = () => { if (!this.terminated) this.userInputListener?.(); };
+                port.onmessage = ({ data }) => {
+                    if (!this.terminated && Number.isFinite(data)) this.userInputListener?.(data);
+                };
                 return;
             }
 

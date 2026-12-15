@@ -74,59 +74,48 @@ interface PluginReloadBatch {
     released: boolean
     overdue: boolean
     limit?: ReturnType<typeof setTimeout>
+    current?: () => boolean
 }
 
-/**
- * A plugin reload that received changes ask for. It waits for user input after the request; a request that
- * arrives after `idleAfterMs` without user activity, while no work runs, first unloads the running plugins.
- * After the input it waits for plugin work, but only for `waitLimitMs`: past it the reload interrupts plugin
- * work once `canInterrupt` allows.
- */
+/** Sync waits for input. Automatic installs have already been authorized and only wait for idle. */
 export function createDeferredPluginReload(dependencies: {
     isIdle(): boolean
     canInterrupt(): boolean
     subscribe(changed: () => void): void
-    reload(isCurrent: () => boolean, interrupt: boolean): Promise<void>
-    /** Unloads every running plugin if `admit` still allows it once plugin loads are serialized. Resolves whether it did. */
+    reload(isCurrent: () => boolean, interrupt: boolean): Promise<void | 'busy'>
     unload(isCurrent: () => boolean, admit: () => boolean): Promise<boolean>
-    onError(error: unknown): void
-    /** The time of the first request still waiting for input, or null. */
+    onError(error: unknown, operation: 'reload' | 'unload'): void
     onWaitingChanged(since: number | null): void
-    activity: { lastActivityAt(): number, subscribeInput(listener: () => void): () => void }
+    onScreenChanged?(phase: 'waiting' | 'loading' | null): void
+    activity: { lastActivityAt(): number, subscribeInput(listener: (at: number) => void): () => void }
     idleAfterMs: number
     waitLimitMs: number
     now?: () => number
 }) {
     const now = dependencies.now ?? (() => Date.now())
-    // Changes not yet in a load, and the batch whose load is running.
     let waiting: PluginReloadBatch | undefined
     let loading: PluginReloadBatch | undefined
-    let retried = false
-    let instances: 'running' | 'unloading' | 'unloaded' = 'running'
+    let unloading = false
+    let covered = false
     let scheduled = false
     let epoch = 0
     let stopInput: (() => void) | undefined
-    const readyWaiters = new Set<() => void>()
-    const holdsGeneration = () => loading !== undefined || (waiting?.released === true && instances !== 'running')
-    const disarm = (batch: PluginReloadBatch | undefined) => {
-        clearTimeout(batch?.limit)
-        if (batch) batch.limit = undefined
-    }
-    const publish = () => {
-        const listening = waiting !== undefined && !waiting.released
-        dependencies.onWaitingChanged(listening ? waiting!.since : null)
-        if (listening) stopInput ??= dependencies.activity.subscribeInput(release)
-        else if (stopInput) {
-            stopInput()
+
+    function publish() {
+        const pending = waiting?.released === false ? waiting : undefined
+        dependencies.onWaitingChanged(covered ? null : pending?.since ?? null)
+        const phase = loading || waiting?.released ? 'loading' : 'waiting'
+        dependencies.onScreenChanged?.(covered ? phase : null)
+        if (pending) stopInput ??= dependencies.activity.subscribeInput(release)
+        else {
+            stopInput?.()
             stopInput = undefined
         }
-        if (holdsGeneration()) return
-        for (const resolve of readyWaiters) resolve()
-        readyWaiters.clear()
     }
-    function release() {
+
+    function release(at: number) {
         const batch = waiting
-        if (!batch || batch.released) return
+        if (!batch || batch.released || at < batch.since) return
         batch.released = true
         batch.limit = setTimeout(() => {
             batch.overdue = true
@@ -135,79 +124,94 @@ export function createDeferredPluginReload(dependencies: {
         publish()
         schedule()
     }
+
+    function clearWaitingDeadline() {
+        clearTimeout(waiting?.limit)
+    }
+
     function schedule() {
         if (scheduled) return
         scheduled = true
-        queueMicrotask(() => {
+        queueMicrotask(async () => {
             scheduled = false
             const batch = waiting
-            if (!batch?.released || loading || instances === 'unloading') return
+            if (!batch?.released || loading || unloading) return
             const interrupt = !dependencies.isIdle()
             if (interrupt && !(batch.overdue && dependencies.canInterrupt())) return
             waiting = undefined
             loading = batch
-            retried = false
             const started = epoch
-            void dependencies.reload(() => started === epoch, interrupt).catch(dependencies.onError).finally(() => {
-                if (started !== epoch) return
-                loading = undefined
-                if (retried) {
-                    // Plugin work started first, so the batch keeps its input and deadline and takes in later changes.
-                    disarm(waiting)
-                    waiting = batch
-                } else {
-                    disarm(batch)
-                    instances = 'running'
-                }
-                publish()
-                schedule()
-            })
-        })
-    }
-    function unload() {
-        instances = 'unloading'
-        const started = epoch
-        void dependencies.unload(() => started === epoch, () => started === epoch && waiting?.released === false)
-            .catch((error) => {
-                dependencies.onError(error)
-                return true
-            })
-            .then((unloaded) => {
-                if (started !== epoch) return
-                instances = unloaded ? 'unloaded' : 'running'
-                publish()
-                schedule()
-            })
-    }
-    dependencies.subscribe(schedule)
-    return {
-        /** A received change asks for a reload. */
-        request() {
-            const idle = now() - dependencies.activity.lastActivityAt() >= dependencies.idleAfterMs && dependencies.isIdle()
-            waiting ??= { since: now(), released: false, overdue: false }
-            if (!waiting.released && !loading && instances === 'running' && idle) unload()
+            const current = () => started === epoch && (batch.current?.() ?? true)
+            let busy = false
+            try {
+                if (current()) busy = await dependencies.reload(current, interrupt) === 'busy'
+            } catch (error) {
+                if (current()) dependencies.onError(error, 'reload')
+            }
+            if (started !== epoch) return
+            loading = undefined
+            if (busy && current()) {
+                // Admission raced another operation. Keep the original release and deadline.
+                clearWaitingDeadline()
+                waiting = batch
+            } else {
+                clearTimeout(batch.limit)
+                covered = false
+            }
             publish()
             schedule()
-        },
-        /** The running reload found plugin work busy and waits again with the same input and deadline. */
-        retry() {
-            retried = true
-        },
-        cancel() {
-            epoch++
-            disarm(waiting)
-            disarm(loading)
-            waiting = undefined
-            loading = undefined
-            instances = 'running'
+        })
+    }
+
+    async function unload() {
+        unloading = true
+        const started = epoch
+        const current = () => started === epoch
+        try {
+            const unloaded = await dependencies.unload(current, () => {
+                if (!current() || !waiting || waiting.released || !dependencies.isIdle()) return false
+                covered = true
+                publish()
+                return true
+            })
+            if (current()) covered = unloaded
+        } catch (error) {
+            if (current()) dependencies.onError(error, 'unload')
+        } finally {
+            if (current()) {
+                unloading = false
+                publish()
+                schedule()
+            }
+        }
+    }
+
+    function cancel() {
+        epoch++
+        clearWaitingDeadline()
+        clearTimeout(loading?.limit)
+        waiting = loading = undefined
+        unloading = covered = false
+        publish()
+    }
+
+    dependencies.subscribe(schedule)
+    return {
+        request(allowUnload = true) {
+            const since = now()
+            waiting ??= { since, released: false, overdue: false }
+            if (allowUnload && !waiting.released && !loading && !unloading && !covered &&
+                since - dependencies.activity.lastActivityAt() >= dependencies.idleAfterMs && dependencies.isIdle()) {
+                void unload()
+            }
             publish()
         },
-        /** True while a reload that user input released replaces the plugins, or waits for them to finish unloading. */
-        holdsGeneration,
-        /** Resolves once `holdsGeneration` is false. */
-        whenGenerationMayStart(): Promise<void> {
-            if (!holdsGeneration()) return Promise.resolve()
-            return new Promise((resolve) => readyWaiters.add(resolve))
+        requestWhenIdle(current: () => boolean) {
+            if (!current()) return
+            cancel()
+            waiting = { since: now(), released: true, overdue: false, current }
+            schedule()
         },
+        cancel,
     }
 }

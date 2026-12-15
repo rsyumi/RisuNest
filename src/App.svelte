@@ -56,7 +56,10 @@
     import { getStartupExclusions } from './ts/storage/deviceSettings';
     import LoadingIndicator from './lib/UI/GUI/LoadingIndicator.svelte';
     import SyncExitDialog from './lib/Others/SyncExitDialog.svelte';
+    import { syncExitDialogOpen } from './ts/storage/syncExitProduction'
     import PluginStartupNotice from './lib/Others/PluginStartupNotice.svelte';
+    import PluginIdleScreen from './lib/Others/PluginIdleScreen.svelte'
+    import { pluginIdleScreen } from './ts/plugins/pluginReloadActivity'
     import PersistentLocalSaveFailure from './lib/Others/PersistentLocalSaveFailure.svelte';
     import SyncStoppedNotice from './lib/Others/SyncStoppedNotice.svelte';
     import SyncStatusPanel from './lib/Others/SyncStatusPanel.svelte';
@@ -82,6 +85,9 @@
     const appLockVisible = $derived(isTauri && !bootFailureVisible && ($loadedStore || !!$recoveryStart || showsDialog($alertStore)) && appLock.gated)
 
     const appLockFramesHidden = $derived(isTauri && !bootFailureVisible && appLock.gated)
+    // Plugin startup can itself ask for permission through AlertComp inside main.
+    const showPluginScreen = $derived(isTauri && !!$pluginIdleScreen && !appLockVisible &&
+        !$persistentWorkingSetInputBlocked && !showsDialog($alertStore))
 
     $effect.pre(() => {
         setAppLockInputBlocked(appLockVisible, appLockFramesHidden)
@@ -220,7 +226,7 @@
 <ChatBindingLifecycle />
 
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-<main inert={$persistentWorkingSetInputBlocked || appLockVisible} class="flex bg-bg w-full h-full max-w-100vw text-textcolor" use:keepFocusedInputVisible={isTauriMobile} ondragover={handleAppDragOver} ondragstart={handleAppDragStart} ondrop={handleAppDrop}>
+<main inert={$persistentWorkingSetInputBlocked || appLockVisible || showPluginScreen} class="flex bg-bg w-full h-full max-w-100vw text-textcolor" use:keepFocusedInputVisible={isTauriMobile} ondragover={handleAppDragOver} ondragstart={handleAppDragStart} ondrop={handleAppDrop}>
     {#if !import.meta.env.VITE_RISU_LEGAL_CONFIGURED}
         <Legal />
     {:else if aprilFools}
@@ -490,7 +496,7 @@
 <SyncExitDialog aboveAppLock={appLockVisible} />
 <div class="contents" inert={appLockVisible}><PersistentWorkingSetRecovery /></div>
 <!-- Open settings place their close button at the top right; the notices start below it. The padding keeps card shadows inside the scroll box. -->
-<div inert={appLockVisible} class="pointer-events-none fixed right-0 z-[1000] flex max-h-[calc(100dvh-4rem)] flex-col gap-2 overflow-y-auto px-2 pt-2 pb-4 sm:left-auto sm:w-full sm:max-w-[464px] {$MobileGUI ? 'left-0 top-[64px]' : $settingsOpen ? 'left-0' : 'left-12 top-0'} [&>*]:pointer-events-auto" style:top={$settingsOpen && !$MobileGUI ? `${DBState.db.settingsCloseButtonSize + 8}px` : null}>
+<div inert={appLockVisible || showPluginScreen} class="pointer-events-none fixed right-0 z-[1000] flex max-h-[calc(100dvh-4rem)] flex-col gap-2 overflow-y-auto px-2 pt-2 pb-4 sm:left-auto sm:w-full sm:max-w-[464px] {$MobileGUI ? 'left-0 top-[64px]' : $settingsOpen ? 'left-0' : 'left-12 top-0'} [&>*]:pointer-events-auto" style:top={$settingsOpen && !$MobileGUI ? `${DBState.db.settingsCloseButtonSize + 8}px` : null}>
     <PersistentLocalSaveFailure />
     <!-- Onboarding shows the sync and plugin state itself. -->
     {#if didFirstSetup && !$onboardingHold}
@@ -498,7 +504,10 @@
         <SyncStoppedNotice />
     {/if}
 </div>
-<div class="contents" inert={appLockVisible}><SyncStatusPanel /></div>
+<div class="contents" inert={appLockVisible || showPluginScreen}><SyncStatusPanel /></div>
+{#if showPluginScreen && !$syncExitDialogOpen}
+    <PluginIdleScreen loading={$pluginIdleScreen === 'loading'} />
+{/if}
 {#if appLockVisible}
     <AppLockGate onSurface={registerAppLockSurface} />
 {/if}

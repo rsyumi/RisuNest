@@ -6,17 +6,14 @@
     import SettingButton from 'src/lib/Setting/RisuNest/SettingButton.svelte'
     import {
         decideSyncExit,
+        syncExitDialogOpen,
         syncExitDialogState,
     } from 'src/ts/storage/syncExitProduction'
 
     let { aboveAppLock = false }: { aboveAppLock?: boolean } = $props()
     let panel = $state<HTMLDivElement | undefined>()
     const dialogState = $derived($syncExitDialogState)
-    const open = $derived(![
-        'idle',
-        'complete',
-        'cancelled',
-    ].includes(dialogState.phase))
+    const open = $derived($syncExitDialogOpen)
     const needsChoice = $derived(
         dialogState.phase === 'local-failed'
         || dialogState.phase === 'edit-blocked'
@@ -56,11 +53,11 @@
         if (needsChoice && event.key === 'Escape') {
             event.preventDefault()
             decideSyncExit('cancel-exit')
-        } else if (aboveAppLock && panel) handleAppLockSurfaceNavigation(event, panel)
+        } else if (panel) handleAppLockSurfaceNavigation(event, panel)
     }
 
     $effect(() => {
-        if (!aboveAppLock || !open || !panel) return
+        if (!open || !panel) return
         registerAppLockExitSurface({ element: panel, keydown: handleKeydown })
         return () => registerAppLockExitSurface(null)
     })

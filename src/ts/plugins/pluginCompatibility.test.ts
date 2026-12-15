@@ -21,13 +21,13 @@ const MINUTE = 60_000
 const controllers: ReturnType<typeof createDeferredPluginReload>[] = []
 
 function syncReload(unload = vi.fn(async (_isCurrent: () => boolean, admit: () => boolean) => admit())) {
-    const state = { idle: true, interruptible: true, waitingSince: null as number | null }
+    const state = { idle: true, interruptible: true, waitingSince: null as number | null, screen: null as string | null }
     let changed!: () => void
-    const reload = vi.fn(async (_isCurrent: () => boolean, _interrupt: boolean) => {})
+    const reload = vi.fn(async (_isCurrent: () => boolean, _interrupt: boolean): Promise<void | 'busy'> => {})
     const controller = createDeferredPluginReload({
         isIdle: () => state.idle, canInterrupt: () => state.interruptible,
         subscribe: (listener) => { changed = listener },
-        reload, unload, onError: vi.fn(),
+        reload, unload, onError: vi.fn(), onScreenChanged: phase => { state.screen = phase },
         onWaitingChanged: (since) => { state.waitingSince = since },
         activity: userActivity, idleAfterMs: 10 * MINUTE, waitLimitMs: MINUTE,
     })
@@ -69,7 +69,8 @@ describe('reload after received plugin changes', () => {
         await flush()
         expect(unload).toHaveBeenCalledOnce()
         expect(reload).not.toHaveBeenCalled()
-        expect(state.waitingSince).toBe(2 * MINUTE)
+        expect(state.waitingSince).toBeNull()
+        expect(state.screen).toBe('waiting')
 
         recordUserInput()
         await flush()
@@ -89,6 +90,19 @@ describe('reload after received plugin changes', () => {
         await flush()
         expect(unload).toHaveBeenCalledOnce()
         expect(reload).not.toHaveBeenCalled()
+    })
+
+    it('ignores a delayed frame report for input before the sync request', async () => {
+        const { controller, reload } = syncReload()
+        await vi.advanceTimersByTimeAsync(50)
+        controller.request()
+        await vi.advanceTimersByTimeAsync(50)
+        recordUserInput(20)
+        await flush()
+        expect(reload).not.toHaveBeenCalled()
+        recordUserInput(100)
+        await flush()
+        expect(reload).toHaveBeenCalledOnce()
     })
 
     it('gives a new session the same inactivity period', async () => {
@@ -128,9 +142,9 @@ describe('reload after received plugin changes', () => {
         expect(unload).toHaveBeenCalledOnce()
     })
 
-    it('loads once after an unload that input interrupts, and holds a generation until then', async () => {
+    it('covers the app during interrupted cleanup and until the single wake load finishes', async () => {
         const cleanup = deferred<void>()
-        const { controller, reload } = syncReload(vi.fn(async (_isCurrent, admit) => {
+        const { controller, reload, state } = syncReload(vi.fn(async (_isCurrent, admit) => {
             if (!admit()) return false
             await cleanup.promise
             return true
@@ -142,25 +156,22 @@ describe('reload after received plugin changes', () => {
         controller.request()
         await flush()
         expect(reload).not.toHaveBeenCalled()
-        expect(controller.holdsGeneration()).toBe(true)
-        let generationMayStart = false
-        void controller.whenGenerationMayStart().then(() => { generationMayStart = true })
+        expect(state.screen).toBe('loading')
         const load = deferred<void>()
         reload.mockImplementationOnce(() => load.promise)
         cleanup.resolve()
         await flush()
         expect(reload).toHaveBeenCalledOnce()
-        expect(generationMayStart).toBe(false)
+        expect(state.screen).toBe('loading')
         load.resolve()
         await flush()
-        expect(generationMayStart).toBe(true)
-        expect(controller.holdsGeneration()).toBe(false)
+        expect(state.screen).toBeNull()
     })
 
     it('skips an unload that input overtook before it was admitted', async () => {
         const admission = deferred<void>()
         let cleanedUp = false
-        const { controller, reload } = syncReload(vi.fn(async (_isCurrent, admit) => {
+        const { controller, reload, state } = syncReload(vi.fn(async (_isCurrent, admit) => {
             await admission.promise
             cleanedUp = admit()
             return cleanedUp
@@ -173,7 +184,7 @@ describe('reload after received plugin changes', () => {
         await flush()
         expect(cleanedUp).toBe(false)
         expect(reload).toHaveBeenCalledOnce()
-        expect(controller.holdsGeneration()).toBe(false)
+        expect(state.screen).toBeNull()
     })
 
     it('interrupts plugin work only a minute after the input, keeping that deadline across a busy retry', async () => {
@@ -199,7 +210,7 @@ describe('reload after received plugin changes', () => {
         state.idle = true
         reload.mockImplementationOnce(async () => {
             state.idle = false
-            controller.retry()
+            return 'busy' as const
         })
         controller.request()
         await vi.advanceTimersByTimeAsync(30_000)
@@ -241,7 +252,7 @@ describe('reload after received plugin changes', () => {
         expect(unload).toHaveBeenCalledOnce()
         controller.cancel()
         expect(state.waitingSince).toBeNull()
-        expect(controller.holdsGeneration()).toBe(false)
+        expect(state.screen).toBeNull()
         recordUserInput()
         await flush()
         expect(reload).not.toHaveBeenCalled()

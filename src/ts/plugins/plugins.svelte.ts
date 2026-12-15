@@ -1,9 +1,11 @@
-import { configurePluginStartup, pluginStartupGate } from './pluginStartupGate'
+import { configurePluginStartup, pausePluginReloadWhileIdle, pluginStartupGate } from './pluginStartupGate'
 import { setPluginStorageReloadHandler } from './pluginStorageProtection'
-import { writable } from "svelte/store";
+import { derived, writable } from "svelte/store";
 import { language } from "../../lang";
 import { getDatabase, setDatabase, setDatabaseLite } from "../storage/database.svelte";
 import { alertConfirm, alertError } from "../alert";
+import { alertStore, showsDialog } from '../alertQueue'
+import { syncExitDialogOpen } from '../storage/syncExitProduction'
 import { selectSingleFile } from "../util";
 import { markBootSuspect } from "../storage/bootAttempt";
 import type { BlobReadOptions } from "../storage/blobStore";
@@ -38,8 +40,8 @@ import { doingChat } from '../process/generationState'
 import {
     installUserActivityTracking,
     PLUGIN_RELOAD_IDLE_MS,
-    pluginReloadWaiting,
-    setPluginReloadGenerationGate,
+    pluginReloadWaiting, pluginIdleScreen,
+    trackPluginReload,
     userActivity,
 } from './pluginReloadActivity'
 
@@ -341,10 +343,16 @@ function syncReloadController() {
         isIdle: areV3PluginsIdle,
         canInterrupt: canInterruptV3Plugins,
         subscribe: subscribeV3PluginActivity,
-        reload: (isCurrent, interrupt) => loadPlugins(true, isCurrent, interrupt),
+        reload: (isCurrent, interrupt) => trackPluginReload(loadPluginsNow({ isCurrent, interrupt })),
         unload: unloadPluginsForReload,
-        onError: (error) => console.error(error),
+        onError(error, operation) {
+            console.error(error)
+            const copy = language.risuNest.pluginStartup
+            alertError(operation === 'unload' ? copy.unloadFailed
+                : error instanceof PluginStartupTimeout ? copy.reloadTimedOut : copy.reloadFailed)
+        },
         onWaitingChanged: (since) => pluginReloadWaiting.set(since),
+        onScreenChanged: (phase) => pluginIdleScreen.set(phase),
         activity: userActivity,
         idleAfterMs: PLUGIN_RELOAD_IDLE_MS,
         waitLimitMs: PLUGIN_SYNC_RELOAD_WAIT_LIMIT_MS,
@@ -354,24 +362,41 @@ function syncReloadController() {
 /** A received change needs the plugins restarted; they restart on the next user input. */
 export function requestPluginReloadAfterSync(): void {
     if (pluginsOffForThisStart) return
-    syncReloadController().request()
+    syncReloadController().request(pausePluginReloadWhileIdle())
 }
 
 export function cancelPluginReloadAfterSync(): void {
     syncReload?.cancel()
 }
 
-setPluginReloadGenerationGate({
-    holds: () => syncReload?.holdsGeneration() ?? false,
-    async wait() {
-        if (!syncReload?.holdsGeneration()) return
-        let timer: ReturnType<typeof setTimeout> | undefined
-        const limit = new Promise<void>((resolve) => { timer = setTimeout(resolve, PLUGIN_SYNC_RELOAD_WAIT_LIMIT_MS) })
-        try {
-            await Promise.race([syncReload.whenGenerationMayStart().then(waitForV3PluginStartup), limit])
-        } finally { clearTimeout(timer) }
-    },
-})
+class PluginStartupTimeout extends Error {}
+
+async function waitForReloadedScripts() {
+    // Only charge time while the user has no dialog to answer.
+    const dialogOpen = derived([alertStore, syncExitDialogOpen], ([alert, exiting]) => exiting || showsDialog(alert))
+    let remaining = 60_000
+    let started = 0
+    let timer: ReturnType<typeof setTimeout> | undefined
+    let unsubscribe: (() => void) | undefined
+    const stalled = new Promise<never>((_, reject) => {
+        unsubscribe = dialogOpen.subscribe(open => {
+            if (open) {
+                if (timer === undefined) return
+                clearTimeout(timer)
+                timer = undefined
+                remaining -= Math.max(0, Date.now() - started)
+            } else {
+                started = Date.now()
+                timer = setTimeout(() => reject(new PluginStartupTimeout('Plugin startup timed out')), remaining)
+            }
+        })
+    })
+    try { await Promise.race([waitForV3PluginStartup(), stalled]) }
+    finally {
+        unsubscribe?.()
+        clearTimeout(timer)
+    }
+}
 
 function isSupportedPluginVersion(plugin: RisuPlugin): boolean {
     return plugin.version === '3.0'
@@ -416,20 +441,25 @@ export function afterPluginsStarted(listener: () => void | Promise<void>): () =>
 }
 configurePluginStartup(() => getDatabase().plugins?.some(plugin => plugin.enabled && isSupportedPluginVersion(plugin)) ?? false, () => loadPlugins())
 
-export async function loadPlugins(whenIdle = false, isCurrent: () => boolean = () => true, interrupt = false) {
-    if (whenIdle) return loadPluginsNow(true, isCurrent, interrupt)
+/** An automatic install waits for work to finish without requiring sync or new input. */
+export function requestDefaultPluginReload(isCurrent: () => boolean) {
+    if (!pluginsOffForThisStart) syncReloadController().requestWhenIdle(isCurrent)
+}
+
+export async function loadPlugins() {
+    if (pluginsOffForThisStart) return
     cancelPluginReloadAfterSync()
     directLoads++
-    try { return await loadPluginsNow(false, isCurrent, interrupt) }
+    try { await loadPluginsNow() }
     finally { directLoads-- }
 }
 
-async function loadPluginsNow(whenIdle: boolean, isCurrent: () => boolean, interrupt: boolean) {
+async function loadPluginsNow(deferred?: { isCurrent(): boolean, interrupt: boolean }) {
     if (pluginsOffForThisStart) return
     if (!await pluginStartupGate.ensure()) return
-    if (!isCurrent() || pluginsOffForThisStart) return
+    if (deferred?.isCurrent() === false || pluginsOffForThisStart) return
     const startupVersion = pluginStartupGate.version
-    const allowed = () => isCurrent() && startupVersion === pluginStartupGate.version && !pluginsOffForThisStart
+    const allowed = () => deferred?.isCurrent() !== false && startupVersion === pluginStartupGate.version && !pluginsOffForThisStart
     console.log('Loading plugins...')
     let db = getDatabase()
 
@@ -441,12 +471,14 @@ async function loadPluginsNow(whenIdle: boolean, isCurrent: () => boolean, inter
     try { await dropStaleColdPluginReferences(getPersistentDataStore(), pluginStorageStore) }
     catch (error) { console.warn('Stale cold plugin storage references were not removed', error) }
 
+    let busy = false
     await applyPluginLoad(enabledPlugins.filter(isSupportedPluginVersion), () => {
         if (!allowed()) return false
-        if (!whenIdle || prepareV3PluginsForReload(interrupt)) return true
-        syncReload?.retry()
-        return false
+        busy = !!deferred && !prepareV3PluginsForReload(deferred.interrupt)
+        return !busy
     }, allowed)
+    if (busy) return 'busy' as const
+    if (deferred && allowed()) await waitForReloadedScripts()
 }
 
 export async function loadPluginsAfterAuthoritativeRestore(alreadyRestarted = false) {

@@ -1,4 +1,7 @@
 import { mount } from 'svelte'
+import { writable } from 'svelte/store'
+import { createDeferredPluginReload } from '../../src/ts/plugins/pluginCompatibility'
+import { installUserActivityTracking, pluginIdleScreen, userActivity } from '../../src/ts/plugins/pluginReloadActivity'
 import '../../src/styles.css'
 import App from '../../src/App.svelte'
 import { openRoute, lazyImportBoundary, navigationState, loadedStore, bootFailure, alertStore } from './lazyAppAdapters'
@@ -33,7 +36,19 @@ const lockDriver = {
     loading(value: boolean) { loadedStore.set(!value) },
     loadingAlert() { alertStore.set({ type: 'ask', msg: 'Synthetic startup confirmation' }) },
 }
+installUserActivityTracking(writable(false))
+let finishReload: () => void
+const reload = createDeferredPluginReload({
+    isIdle: () => true, canInterrupt: () => true, subscribe: () => {},
+    unload: async (_, admit) => admit(),
+    reload: () => new Promise<void>(resolve => { finishReload = resolve }),
+    onWaitingChanged: () => {}, onScreenChanged: phase => pluginIdleScreen.set(phase),
+    onError: error => { throw error },
+    activity: userActivity, idleAfterMs: 0, waitLimitMs: 60_000,
+})
 const plugin = {
+    receive: () => reload.request(),
+    finishReload: () => finishReload(),
     async load(script: string) {
         fixtureState.database.plugins = [{ name: 'lock-fixture', script, arguments: {}, realArg: {}, version: '3.0', customLink: [], argMeta: {}, enabled: true }]
         await loadV3Plugins(fixtureState.database.plugins)

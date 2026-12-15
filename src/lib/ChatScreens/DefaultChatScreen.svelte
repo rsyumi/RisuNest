@@ -2,7 +2,7 @@
     import { risuChatParser } from 'src/ts/parser/parser.svelte'
     import { pluginStartupGate } from 'src/ts/plugins/pluginStartupGate'
     import { refuseGenerationWhilePluginsWait } from 'src/ts/plugins/pluginStartupRefusal'
-    import { pluginReloadHoldsGeneration, waitForPluginReloadBeforeGeneration } from 'src/ts/plugins/pluginReloadActivity'
+    import { reserveUserGeneration } from 'src/ts/process/userGeneration'
     import { captureChatParserContextSeed, createChatParserContextSeed } from 'src/ts/chatParserContextSeed.svelte'
     import { ScreenshotPreparationError } from 'src/ts/chatScreenshotErrors'
     import { v4 } from 'uuid'
@@ -393,17 +393,6 @@
         return reservation ? { ...reservation, signal: controller.signal } : null
     }
 
-    // The click or key that sends can be the input that reloads the plugins, so the request waits for their
-    // providers and hooks. It goes ahead only if the same conversation is still open.
-    async function reserveAfterReloadingPlugins(): Promise<ChatGeneration | null> {
-        if (!pluginReloadHoldsGeneration()) return reserveChatGeneration()
-        const selected = () => {
-            const character = DBState.db.characters[$selectedCharID]
-            return `${character?.chaId}\u0000${character?.chats[character.chatPage]?.id}`
-        }
-        return await waitForPluginReloadBeforeGeneration(selected) ? reserveChatGeneration() : null
-    }
-
     async function send(){
         return sendMain(false)
     }
@@ -419,7 +408,8 @@
         }
         sending = true
         const submittedFiles = [...fileInput]
-        const generation = pluginReloadHoldsGeneration() ? await reserveAfterReloadingPlugins() : reserveChatGeneration()
+        const attempt = reserveUserGeneration(reserveChatGeneration)
+        const generation = attempt instanceof Promise ? await attempt : attempt
         if (!generation) {
             sending = false
             return
@@ -674,7 +664,8 @@
         if (refuseGenerationWhilePluginsWait()) return
         if ($doingChat || rerollBusy || sending) return
         rerollBusy = true
-        const generation = pluginReloadHoldsGeneration() ? await reserveAfterReloadingPlugins() : reserveChatGeneration()
+        const attempt = reserveUserGeneration(reserveChatGeneration)
+        const generation = attempt instanceof Promise ? await attempt : attempt
         if (!generation) {
             rerollBusy = false
             return
@@ -868,7 +859,8 @@
 
     async function sendChatMain(continued:boolean = false) {
         if (refuseGenerationWhilePluginsWait()) return
-        const generation = reserveChatGeneration()
+        const attempt = reserveUserGeneration(reserveChatGeneration)
+        const generation = attempt instanceof Promise ? await attempt : attempt
         if (!generation) return
         try {
             if (historyLimitApplies() || getSelectedBoundedGenerationFallbackReason() === null) {

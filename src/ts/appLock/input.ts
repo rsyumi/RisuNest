@@ -15,7 +15,8 @@ let interactionRevision = 0
 const blockedFrames = new Map<HTMLIFrameElement, { inert: string | null; covered: string | null }>()
 let frameObserver: MutationObserver | null = null
 
-const activeSurface = () => exit?.element.isConnected ? exit : gate?.element.isConnected ? gate : null
+export const isExitSurfaceActive = () => !!exit?.element.isConnected
+const activeSurface = () => isExitSurfaceActive() ? exit : gate?.element.isConnected ? gate : null
 
 function restoreFrameFocus(): void {
     const frame = document.activeElement
@@ -138,7 +139,7 @@ export function handleAppLockSurfaceNavigation(event: KeyboardEvent, root: HTMLE
 
 export function installAppLockInput(): () => void {
     const keydown = (event: KeyboardEvent) => {
-        if (!blocked) return
+        if (!blocked && !isExitSurfaceActive()) return
         interactionRevision++
         const surface = activeSurface()
         if (surface) surface.keydown(event)
@@ -146,7 +147,7 @@ export function installAppLockInput(): () => void {
         if (event.key === 'Escape') event.preventDefault()
         event.stopImmediatePropagation()
     }
-    const keyup = (event: KeyboardEvent) => { if (blocked) event.stopImmediatePropagation() }
+    const keyup = (event: KeyboardEvent) => { if (blocked || isExitSurfaceActive()) event.stopImmediatePropagation() }
     const pointerdown = () => { if (blocked) interactionRevision++ }
     const blur = () => { if (framesHidden) queueMicrotask(restoreFrameFocus) }
     const focusin = (event: FocusEvent) => {

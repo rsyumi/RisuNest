@@ -25,7 +25,7 @@ vi.mock('../storage/persistentDataRuntime.svelte', () => ({
     },
     flushPendingDataLocally: state.flush, markPersistentDataDirty: state.markDirty,
 }))
-vi.mock('./plugins.svelte', () => ({ importPlugin: state.importPlugin, loadPlugins: state.loadPlugins }))
+vi.mock('./plugins.svelte', () => ({ importPlugin: state.importPlugin, requestDefaultPluginReload: state.loadPlugins }))
 vi.mock('../ui/yieldToUi', () => ({ yieldToUi: state.yield }))
 vi.mock('../storage/sync/bindingNative', () => ({ createNativeSyncBindingBridge: () => ({
     state: async () => {
