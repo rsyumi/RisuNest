@@ -309,14 +309,11 @@ fn check_store(
     {
         return Err(ProviderError::new(ErrorKind::PreconditionFailed));
     }
-    if selected
-        && store
-            .lww_binding_state()
-            .map_err(runtime::local_error)?
-            .target
-            != SyncTarget::External(request.connection_id.clone())
-    {
-        return Err(ProviderError::new(ErrorKind::Cancelled));
+    if selected {
+        let selection = store.external_selection().map_err(runtime::local_error)?;
+        if selection.paused || selection.target != SyncTarget::External(request.connection_id.clone()) {
+            return Err(ProviderError::new(ErrorKind::Cancelled));
+        }
     }
     Ok(())
 }
@@ -474,10 +471,10 @@ pub(crate) async fn external_lww_publish(
         let context = context(&request.connection_id)?;
         let mut session = context.session.lock().await;
         let _progress = session.progress.begin(progress.map(|channel| channel.channel_on(webview)));
-        open(&app, &request.connection_id, &mut session).await?;
-        require_format(session.engine.as_ref().ok_or_else(lww_segment::corrupt)?)?;
         let mut store = state.open_admitted_native_job_store(&_operation).map_err(runtime::local_error)?;
         check_store(&store, &request, true)?;
+        open(&app, &request.connection_id, &mut session).await?;
+        require_format(session.engine.as_ref().ok_or_else(lww_segment::corrupt)?)?;
         if let Some(target) = &request.exit_target {
             let identity = store.external_identity().map_err(runtime::local_error)?;
             if identity.library_epoch != target.library_epoch
@@ -530,9 +527,9 @@ pub(crate) async fn external_lww_receive(
         let context = context(&request.connection_id)?;
         let mut session = context.session.lock().await;
         let _progress = session.progress.begin(progress.map(|channel| channel.channel_on(webview)));
+        let mut store = check(&app, &request, true)?;
         open(&app, &request.connection_id, &mut session).await?;
         require_format(session.engine.as_ref().ok_or_else(lww_segment::corrupt)?)?;
-        let mut store = check(&app, &request, true)?;
         let (page, _) = receive_page(
             &mut store,
             &mut session,
@@ -636,7 +633,10 @@ async fn publish_round(
         let engine = session.engine.as_mut().ok_or_else(lww_segment::corrupt)?;
         match engine.publish_accumulating(store, authority, generating, turn_limit, &session.cancel, &mut result).await {
             Ok(()) => break,
-            Err(error) => retry_clock_failure(session, error).await?,
+            Err(error) => {
+                super::lww_engine::check_sync_active(store)?;
+                retry_clock_failure(session, error).await?;
+            }
         }
     }
     if result.segments.0 > 0 {
@@ -676,13 +676,17 @@ async fn receive_page(
                 record_sync_round(engine);
             }
             if let Some(page) = &page {
+                super::lww_engine::check_sync_active(store)?;
                 ExternalLwwEngine::prepare_archive_bodies(store, page, cancel).await?;
             }
             Ok((page, recorded))
         }.await;
         match result {
             Ok(value) => return Ok(value),
-            Err(error) => retry_clock_failure(session, error).await?,
+            Err(error) => {
+                super::lww_engine::check_sync_active(store)?;
+                retry_clock_failure(session, error).await?;
+            }
         }
     }
 }
@@ -723,12 +727,13 @@ pub(crate) async fn external_lww_maintenance(app:AppHandle,request:Request)->Res
 /// a changed connection or any failure connects again.
 async fn maintain(app:&AppHandle,request:&Request,context:&Context,session:&mut Session,cancel:&Cancellation)->Result<Option<serde_json::Value>> {
     session.use_cancellation(cancel);
+    check(app,request,true)?;
     open(app,&request.connection_id,session).await?;
     require_format(session.engine.as_ref().ok_or_else(lww_segment::corrupt)?)?;
     loop {
         match maintain_round(app,request,context,session,cancel).await {
             Ok(result)=>return Ok(result),
-            Err(error)=>retry_clock_failure(session,error).await?,
+            Err(error)=>{check(app,request,true)?;retry_clock_failure(session,error).await?;},
         }
     }
 }

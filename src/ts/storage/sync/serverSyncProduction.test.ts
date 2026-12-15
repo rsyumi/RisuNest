@@ -1627,8 +1627,13 @@ describe('server sync pause', () => {
         await startServer({ again: false })
         visible(true); await settle()
         let fail!: (reason: unknown) => void
+        let connected!: () => void
         const base = f.invoke.getMockImplementation()!
-        f.invoke.mockImplementation(async (command, args) => command === 'server_sync_lww_pull' ? new Promise((_resolve, reject) => { fail = reject }) : base(command, args))
+        f.invoke.mockImplementation(async (command, args) => {
+            if (command === 'server_sync_lww_pull') return new Promise((_resolve, reject) => { fail = reject })
+            if (command === 'server_sync_notify_start') return new Promise<void>(resolve => { connected = resolve })
+            return base(command, args)
+        })
         visible(false); await settle(); f.invoke.mockClear(); visible(true); await settle()
         const before = syncCommands()
         let done = false
@@ -1638,8 +1643,11 @@ describe('server sync pause', () => {
         await expect(production.switchServerSyncLibraryFormat()).rejects.toMatchObject({ code: 'sync-paused' })
         await vi.advanceTimersByTimeAsync(4_900)
         expect(cancels()).toBe(0)
+        // A late notification connection must not restart the five-second wait.
+        connected()
         await vi.advanceTimersByTimeAsync(200)
         expect(cancels()).toBe(1)
+        expect(f.invoke).toHaveBeenCalledWith('server_sync_cancel', { transportOnly: true })
         expect(done).toBe(false)
         fail({ code: 'cancelled' }); await paused
         expect(production.getServerSyncController().snapshot()).toMatchObject({ pausing: false, userPaused: true, error: '' })

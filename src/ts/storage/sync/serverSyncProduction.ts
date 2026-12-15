@@ -365,7 +365,11 @@ function continueHydration(continuation = false): void {
     representativesPending = false
     hydrationAgain = false
     const iconPriority = readRepresentativeImagePriority()
-    hydrating = during('assets', async () => { await ensureActivated(captured); return invoke('server_sync_lww_hydrate', { request: header(), selectedCharacterId: selectedCharacterId(), ...(iconPriority ? { iconPriority } : {}), ...(representativesOnly ? { representativesOnly: true } : {}) }) }, !representativesOnly).then(() => {
+    hydrating = during('assets', async () => {
+        await ensureActivated(captured)
+        if (pausedByUser) throw new SyncPausedError()
+        return invoke('server_sync_lww_hydrate', { request: header(), selectedCharacterId: selectedCharacterId(), ...(iconPriority ? { iconPriority } : {}), ...(representativesOnly ? { representativesOnly: true } : {}) })
+    }, !representativesOnly).then(() => {
         if (captured === context && !captured.signal.aborted && hydrationError && error === hydrationError) { error = ''; hydrationError = '' }
     }).catch(value => {
         attemptFailed = true
@@ -400,6 +404,7 @@ async function updateForeground(visible: boolean): Promise<void> {
     continueHydration()
 }
 async function retryNativeClock(automatic = false): Promise<void> {
+    if (pausedByUser) throw new SyncPausedError()
     const captured = context
     if (!captured) throw new Error('Sync binding is unavailable')
     checkContext(captured)
@@ -484,6 +489,7 @@ const scheduler = createServerSyncScheduler({
     }),
     retryClock: () => retryNativeClock(true),
     checkFormat: async () => {
+        if (pausedByUser) throw new SyncPausedError()
         const captured = context
         if (!captured) throw new Error('Sync binding is unavailable')
         await invoke('server_sync_lww_check_format', { request: header() })
@@ -498,7 +504,11 @@ const scheduler = createServerSyncScheduler({
             await pushAvailable(captured, true)
         })
     }),
-    connect: async operationId => { if (context) { await ensureActivated(context); await invoke('server_sync_notify_start', { request: header(), operationId }) } },
+    connect: async operationId => {
+        if (!context || pausedByUser) return
+        await ensureActivated(context)
+        if (!pausedByUser) await invoke('server_sync_notify_start', { request: header(), operationId })
+    },
     disconnect: async () => { await invoke('server_sync_notify_stop'); await invoke('server_sync_cancel') },
     stopNotifications: async () => { await invoke('server_sync_notify_stop') },
     failed(value, retried) { if (retried) outageConfirmed = true; recordFailure(value); changed() },
@@ -537,9 +547,10 @@ const transport: SyncBindingTransport = {
         halt(); if (hydrating) hydrationPending = true
         changed()
         try {
-            await scheduler.pause()
-            // Running sends and receives finish with what they hold; ones still running later are cancelled.
-            await settleOrCancel(Promise.allSettled([scheduler.waitForIdle(), hydrating, activating]), () => invoke('server_sync_cancel'))
+            // A notification connection still opening shares the same grace period as the data transfers.
+            const stopping = scheduler.pause()
+            await settleOrCancel(Promise.allSettled([stopping, scheduler.waitForIdle(), hydrating, activating]), () => invoke('server_sync_cancel', { transportOnly: true }))
+            await stopping
         } finally {
             context = undefined; activationPending = undefined; persistedBinding = c.state; pausing = false
             changed(); settleAttempt()
@@ -681,7 +692,9 @@ async function syncServerNow(): Promise<void> {
         await scheduler.fence()
         await hydrating
         if (context) await ensureActivated(context)
-        await retryNativeClock(); await scheduler.retry()
+        await retryNativeClock()
+        if (pausedByUser) throw new SyncPausedError()
+        await scheduler.retry()
     } catch (value) {
         // A pause that lands meanwhile ends this request as paused rather than failed.
         if (pausedByUser) throw new SyncPausedError()

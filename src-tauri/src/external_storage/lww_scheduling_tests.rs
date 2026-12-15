@@ -52,6 +52,15 @@ fn limited_publish_settles_exact_uncertain_predecessor_and_retains_newer_edit() 
         assert_eq!(f.a.external_lww_next_sequence(&f.sender.target_scope(), &writer).unwrap(), 2);
         assert_eq!(f.a.lww_read_outbox(0.into(), 1).unwrap().entries.len(), 1);
         let first_bytes = result.bytes.0;
+        // The next segment must stay in the outbox even while the transport's cancel token is still live.
+        let epoch = f.a.external_selection().unwrap().epoch;
+        let target = crate::persistent_store::sync_selection::SyncTarget::External(f.sender.connection_id.clone());
+        let selected = f.a.external_select(&epoch, &target).unwrap();
+        f.a.external_set_paused(&selected.epoch, true).unwrap();
+        assert_eq!(f.sender.publish_accumulating(&mut f.a, 0.into(), &[], None, &cancel, &mut result)
+            .await.unwrap_err().kind, ErrorKind::Cancelled);
+        assert_eq!(f.a.lww_read_outbox(0.into(), 1).unwrap().entries.len(), 1);
+        f.a.external_set_paused(&selected.epoch, false).unwrap();
         f.sender.invalidate_clock();
         assert_eq!(f.sender.publish_accumulating(&mut f.a, 0.into(), &[], Some(2), &cancel, &mut result)
             .await.unwrap_err().kind, ErrorKind::ClockSkew);
