@@ -170,26 +170,20 @@ fn safe_data_location(data: &DataLocation) -> Result<()> {
     Ok(())
 }
 
-/// Whether two paths are equal or one contains the other, by the spelling
-/// given or by the canonical one, so a path given as typed still matches a
-/// resolved or `\\?\`-prefixed one.
 fn overlaps(left: &Path, right: &Path) -> bool {
-    let spellings = |path: &Path| [Some(path.to_owned()), fs::canonicalize(path).ok()];
-    let right = spellings(right);
-    spellings(left).iter().flatten().any(|left| {
-        right
-            .iter()
-            .flatten()
-            .any(|right| left.starts_with(right) || right.starts_with(left))
-    })
+    left.starts_with(right) || right.starts_with(left)
 }
 
-/// Whether the entry or the storage of `data` overlaps `path`.
+/// Whether the entry or the storage of `data` overlaps `path`. A link's
+/// storage is canonical (`\\?\`-prefixed on Windows), so it is compared with
+/// the canonical spelling of `path` too.
 fn data_overlaps(data: &DataLocation, path: &Path) -> bool {
     overlaps(data.entry(), path)
-        || data
-            .usable()
-            .is_some_and(|data| overlaps(data.storage(), path))
+        || data.usable().is_some_and(|data| {
+            overlaps(data.storage(), path)
+                || (data.is_linked()
+                    && fs::canonicalize(path).is_ok_and(|path| overlaps(data.storage(), &path)))
+        })
 }
 
 /// Whether another registration's data directory overlaps this one, by entry
@@ -1027,7 +1021,11 @@ fn read_finalization(registry: &Path, server: &Path) -> Result<FinalizationRecei
             .map_err(|_| "removal-finalization-invalid")?;
     let install = install_directory(server)?;
     safe_entry_path(&receipt.data)?;
-    if receipt.schema != 1 || receipt.server != server || overlaps(&receipt.data, &install) {
+    if receipt.schema != 1
+        || receipt.server != server
+        || receipt.data.starts_with(&install)
+        || install.starts_with(&receipt.data)
+    {
         return Err("removal-finalization-invalid".into());
     }
     use std::os::windows::ffi::OsStrExt;
