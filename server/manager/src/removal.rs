@@ -2689,12 +2689,12 @@ mod tests {
                     Duration::ZERO,
                 )
             };
-            let plan = || {
+            let plan = |delete_data| {
                 plan_at(
                     &registry,
                     &data_dir::locate_entry(&root).unwrap(),
                     &server,
-                    true,
+                    delete_data,
                 )
             };
             // An open handle without delete sharing keeps the emptied directory.
@@ -2708,11 +2708,15 @@ mod tests {
             drop(holder);
             assert!(storage.is_dir());
             assert_eq!(fs::read_dir(&storage).unwrap().count(), 0);
+            // The original directory can still be kept after its local record is gone.
+            let keep = plan(false).unwrap();
+            assert!(!keep.delete_data);
+            assert!(keep.blockers.is_empty(), "{:?}", keep.blockers);
             if root != storage {
-                // Nor is a link that now leads to a missing folder elsewhere.
+                // A link to a different missing directory is refused.
                 fs::remove_dir(&root).unwrap();
                 crate::data_dir::tests::link(&storage.with_file_name("gone"), &root);
-                assert_eq!(plan().unwrap_err(), "removal-data-dir-changed");
+                assert_eq!(plan(true).unwrap_err(), "removal-data-dir-changed");
                 assert_eq!(delete().unwrap_err(), "removal-data-dir-changed");
                 assert!(fs::read_link(&root).is_ok());
                 fs::remove_dir(&root).unwrap();
@@ -2722,34 +2726,39 @@ mod tests {
             let original = storage.with_file_name("original");
             fs::rename(&storage, &original).unwrap();
             fs::create_dir(&storage).unwrap();
-            assert_eq!(plan().unwrap_err(), "removal-data-dir-changed");
+            assert_eq!(plan(true).unwrap_err(), "removal-data-dir-changed");
             assert_eq!(delete().unwrap_err(), "removal-data-dir-changed");
             // A restored backup carries the registration but is still another directory.
             fs::write(storage.join(RECORD), &record).unwrap();
             fs::write(storage.join("metadata.sqlite"), b"synthetic").unwrap();
-            assert_eq!(plan().unwrap_err(), "removal-data-dir-changed");
+            assert_eq!(plan(true).unwrap_err(), "removal-data-dir-changed");
             assert_eq!(delete().unwrap_err(), "removal-data-dir-changed");
             assert_eq!(fs::read_dir(&storage).unwrap().count(), 2);
-            let keep = plan_at(
-                &registry,
-                &data_dir::locate_entry(&root).unwrap(),
-                &server,
-                false,
-            )
-            .unwrap();
+            let keep = plan(false).unwrap();
             assert!(keep.blockers.is_empty(), "{:?}", keep.blockers);
             fs::remove_dir_all(&storage).unwrap();
             fs::rename(&original, &storage).unwrap();
-            let plan = plan().unwrap();
-            assert!(
-                plan.delete_data && plan.blockers.is_empty(),
-                "{:?}",
-                plan.blockers
-            );
+            let retry = plan(true).unwrap();
+            assert!(retry.delete_data);
+            assert!(retry.blockers.is_empty(), "{:?}", retry.blockers);
+            let marker = deletion_marker(&registry, &root);
+            if root != storage {
+                // Stop after both the target and its link are gone, with only the marker left.
+                let held = fs::OpenOptions::new()
+                    .read(true)
+                    .share_mode(3)
+                    .open(&marker)
+                    .unwrap();
+                assert!(delete().unwrap_err().starts_with("removal-file-failed:"));
+                drop(held);
+                assert!(marker.exists() && !storage.exists());
+                assert!(fs::symlink_metadata(&root).is_err());
+                assert!(plan(true).unwrap().blockers.is_empty());
+            }
             delete().unwrap();
             assert!(!storage.exists());
             assert!(fs::symlink_metadata(&root).is_err());
-            assert!(!deletion_marker(&registry, &root).exists());
+            assert!(!marker.exists());
             assert!(record_path(&registry, &root).exists());
         }
     }
