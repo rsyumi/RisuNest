@@ -930,15 +930,19 @@ Function .onInstSuccess
   ${If} $PassiveMode = 1
   ${OrIf} ${Silent}
     !ifdef DATA_LOCATION_LEAF
-      StrCpy $R1 $DataLocationCommandLine
+      StrCpy $R1 $DataLocationRestart
+      StrCpy $R0 $DataLocationRestartArgs
     !else
-      StrCpy $R1 $CMDLINE
+      StrCpy $R1 ""
     !endif
-    ${GetOptions} $R1 "/R" $R0
-    ${IfNot} ${Errors}
-      ${GetOptions} $R1 "/ARGS" $R0
-      nsis_tauri_utils::RunAsUser "$INSTDIR\${MAINBINARYNAME}.exe" "$R0"
+    ${If} $R1 == ""
+      ${GetOptions} $CMDLINE "/R" $R0
+      ${IfThen} ${Errors} ${|} Return ${|}
+      ${GetOptions} $CMDLINE "/ARGS" $R0
+    ${ElseIf} $R1 = 0
+      Return
     ${EndIf}
+    nsis_tauri_utils::RunAsUser "$INSTDIR\${MAINBINARYNAME}.exe" "$R0"
   ${EndIf}
 FunctionEnd
 

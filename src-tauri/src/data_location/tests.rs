@@ -69,7 +69,7 @@ fn only_the_bare_command_with_both_variables_runs() {
     let f = Fixture::new(false);
     let input = || Some(OsString::from(f.base.join("Data")));
     let install = || Some(OsString::from(&f.install));
-    let usage = printed(exit::USAGE, "data-location-usage");
+    let usage = printed(location::exit::USAGE, "data-location-usage");
     for arguments in [[CHECK, "--profile=work"], ["--profile=work", LINK], [CHECK, LINK], [LINK, "extra"]] {
         let arguments = arguments.map(OsString::from);
         assert!(names_command(&arguments));

@@ -348,6 +348,15 @@ SectionEnd`));
     assert.deepEqual(kinds(result.calls), ['check', 'mode', 'install', 'link', 'complete']);
     result = run(['/S', '/R', `/DATADIR=${slashed}`, '/ARGS', 'synthetic']);
     assert.deepEqual(result.calls.at(-1), ['run', 'synthetic']);
+    const restart = ['/R', '/ARGS', '--profile', 'two words'];
+    const dataOption = `/DATADIR=${chosen}`;
+    for (const args of [restart, [dataOption, ...restart], [...restart, dataOption]]) {
+      result = run(['/S', ...args]);
+      assert.deepEqual(result.calls.at(-1), ['run', '--profile "two words"']);
+    }
+    result = run(['/S', dataOption, '/REPAIR']);
+    assert.equal(result.status, 0);
+    assert.ok(!kinds(result.calls).includes('run'));
 
     // Quoting keeps spaces and a trailing separator in the value, and the value
     // cannot switch modes.

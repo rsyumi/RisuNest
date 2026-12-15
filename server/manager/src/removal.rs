@@ -329,10 +329,32 @@ fn deletion_marker(registry: &Path, root: &Path) -> PathBuf {
     registry.join(format!("{}.deleting", platform::instance_name(root)))
 }
 
-/// Whether the data directory is what an interrupted deletion of this
-/// registration left: the directory it started on, without its record.
-/// Another directory in its place, even one that carries the record, is
-/// refused.
+impl StartedStorage {
+    fn capture(data: &DataLocation) -> Result<Self> {
+        let directory = data
+            .usable()
+            .map(DataDir::storage)
+            .filter(|path| path.try_exists().unwrap_or(false))
+            .map(risunest_data_location::directory_identity)
+            .transpose()
+            .map_err(|_| "removal-path-unavailable")?
+            .map(|id| id.to_string());
+        Ok(Self {
+            directory,
+            link: fs::read_link(data.entry()).ok(),
+        })
+    }
+
+    /// When no directory is reachable, only the original link may be detached.
+    fn matches(&self, current: &Self) -> bool {
+        match &current.directory {
+            Some(id) => self.directory.as_ref() == Some(id),
+            None => self.link == current.link,
+        }
+    }
+}
+
+/// Only the original directory may finish deletion without its local record.
 fn deletion_remnant(registry: &Path, data: &DataLocation) -> Result<bool> {
     let marker = deletion_marker(registry, data.entry());
     let started: StartedStorage = match fs::read(&marker) {
@@ -340,32 +362,20 @@ fn deletion_remnant(registry: &Path, data: &DataLocation) -> Result<bool> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
         Err(_) => return Err("removal-registry-unavailable".into()),
     };
-    let (Some(storage), Some(now)) = (data.usable().map(DataDir::storage), storage_identity(data)?)
-    else {
-        // Nothing to reach: a link here now is refused unless it is the one it started with.
-        return match fs::read_link(data.entry()) {
-            Ok(now) if started.link.as_ref() != Some(&now) => {
-                Err("removal-data-dir-changed".into())
-            }
-            _ => Ok(false),
-        };
-    };
-    if started.directory.as_ref() != Some(&now) {
+    let current = StartedStorage::capture(data)?;
+    if current.directory.is_none() && current.link.is_none() {
+        return Ok(false);
+    }
+    if !started.matches(&current) {
         return Err("removal-data-dir-changed".into());
     }
+    let (Some(storage), Some(_)) = (data.usable().map(DataDir::storage), current.directory) else {
+        return Ok(false);
+    };
     Ok(!storage
         .join(RECORD)
         .try_exists()
         .map_err(|_| "removal-path-unavailable")?)
-}
-
-/// The data directory `data` leads to now, recorded so that a retry can tell
-/// it from a replacement.
-fn started_storage(data: &DataLocation) -> Result<StartedStorage> {
-    Ok(StartedStorage {
-        directory: storage_identity(data)?,
-        link: fs::read_link(data.entry()).ok(),
-    })
 }
 
 pub fn register(data: &DataDir, server: &Path) -> Result<()> {
@@ -522,14 +532,12 @@ fn plan_at_with_force(
             .try_exists()
             .map_err(|_| "removal-path-unavailable".to_owned())
     })?;
-    if delete_data && !force {
-        deletion_remnant(registry, data)?;
-    }
+    // Check before reading the local record: a restored backup can carry it too.
+    let local = storage.map(|path| path.join(RECORD));
+    let check_marker = delete_data || (data_present && local.as_ref().is_some_and(|p| !p.exists()));
+    let remnant = !force && check_marker && deletion_remnant(registry, data)?;
     let mut records = Vec::new();
-    for path in [
-        Some(record_path(registry, root)),
-        storage.map(|s| s.join(RECORD)),
-    ] {
+    for path in [Some(record_path(registry, root)), local] {
         let Some(path) = path else {
             continue;
         };
@@ -547,12 +555,7 @@ fn plan_at_with_force(
             }
             Err(error)
                 if error == "removal-registration-missing"
-                    && (force
-                        || (!records.is_empty()
-                            && (!data_present || deletion_remnant(registry, data)?))) =>
-            {
-                ()
-            }
+                    && (force || (!records.is_empty() && (!data_present || remnant))) => {}
             Err(error) => return Err(error),
         }
     }
@@ -895,7 +898,7 @@ fn prepare_finalization(
     helper: &Path,
 ) -> Result<()> {
     let root = data.entry();
-    let storage = started_storage(data)?;
+    let storage = StartedStorage::capture(data)?;
     let directory = finalization_directory(server)?;
     if directory.join("receipt.json").exists() || directory.join("complete").exists() {
         return Err("removal-finalization-pending".into());
@@ -935,46 +938,22 @@ fn prepare_finalization(
     )
 }
 
-/// The identity of the data directory `data` leads to now, if there is one.
-fn storage_identity(data: &DataLocation) -> Result<Option<String>> {
-    let Some(storage) = data.usable().map(DataDir::storage) else {
-        return Ok(None);
-    };
-    if !storage.try_exists().unwrap_or(false) {
-        return Ok(None);
-    }
-    risunest_data_location::directory_identity(storage)
-        .map(|identity| Some(identity.to_string()))
-        .map_err(|_| "removal-path-unavailable".into())
-}
-
-/// The location a retry may use. It may write to or delete only the data
-/// directory its removal started with: a link or drive that now leads to
-/// another one is refused, and a directory that was not there when the
-/// removal started, or a link it did not start with that leads nowhere, is
-/// left alone, which gives none.
 #[cfg(windows)]
-fn started_location(
-    receipt: &FinalizationReceipt,
-    data: DataLocation,
-) -> Result<Option<DataLocation>> {
-    let Some(started) = &receipt.storage else {
-        return Ok(Some(data));
-    };
-    match (&started.directory, storage_identity(&data)?) {
-        (Some(started), Some(now)) if *started != now => Err("removal-data-dir-changed".into()),
-        (None, Some(_)) => Ok(None),
-        (_, None) if fs::read_link(data.entry()).ok() != started.link => Ok(None),
-        _ => Ok(Some(data)),
-    }
-}
-
-/// A location that removal finishes without reading or writing below it.
-#[cfg(windows)]
-fn left_alone(entry: &Path) -> DataLocation {
-    DataLocation::Refused {
-        entry: entry.to_owned(),
-        refusal: data_dir::LinkRefusal::TargetMissing,
+impl FinalizationReceipt {
+    /// Leave a newly available directory or an unrelated dangling link alone.
+    /// Refuse a different reachable directory so the original can be reconnected.
+    fn started_location<'a>(&self, data: &'a DataLocation) -> Result<Option<&'a DataLocation>> {
+        let Some(started) = &self.storage else {
+            return Ok(Some(data)); // Receipts from earlier releases.
+        };
+        let current = StartedStorage::capture(data)?;
+        if started.matches(&current) {
+            Ok(Some(data))
+        } else if started.directory.is_some() && current.directory.is_some() {
+            Err("removal-data-dir-changed".into())
+        } else {
+            Ok(None)
+        }
     }
 }
 
@@ -1082,24 +1061,21 @@ fn resume_finalization_at(
     profiles: impl FnOnce() -> Result<Vec<PathBuf>>,
 ) -> Result<bool> {
     let receipt = read_finalization(registry, server)?;
-    let started = started_location(&receipt, data_dir::locate_entry(&receipt.data)?)?;
     let registered = delete_data
         && record_path(registry, &receipt.data)
             .try_exists()
             .map_err(|_| "removal-path-unavailable")?;
-    let data_kept =
-        delete_data && (!registered || started.is_none()) && entry_exists(&receipt.data)?;
-    if delete_data && registered {
-        if let Some(data) = started_location(&receipt, data_dir::locate_entry(&receipt.data)?)? {
-            delete_registered_data_at(registry, &data, server, profiles, TRANSIENT_REMOVAL_BUDGET)?;
-        }
+    let mut current = data_dir::locate_entry(&receipt.data)?;
+    let mut data = receipt.started_location(&current)?;
+    let data_kept = delete_data && (!registered || data.is_none()) && entry_exists(&receipt.data)?;
+    if let (true, Some(target)) = (registered, data) {
+        delete_registered_data_at(registry, target, server, profiles, TRANSIENT_REMOVAL_BUDGET)?;
+        // A successful deletion can remove both the directory and its link.
+        current = data_dir::locate_entry(&receipt.data)?;
+        data = receipt.started_location(&current)?;
     }
-    // Deleting a linked directory removes its target and link, so locate it again.
-    let data = started_location(&receipt, data_dir::locate_entry(&receipt.data)?)?
-        .unwrap_or_else(|| left_alone(&receipt.data));
-    let storage = data.usable().map(DataDir::storage);
-    let _lock = if storage.is_some_and(Path::exists) {
-        let storage = storage.unwrap_or(&receipt.data);
+    let storage = data.and_then(DataLocation::usable).map(DataDir::storage);
+    let _lock = if let Some(storage) = storage.filter(|path| path.exists()) {
         safe_tree(&storage.join("manager-update"))?;
         let started = Instant::now();
         Some(loop {
@@ -1125,7 +1101,7 @@ fn resume_finalization_at(
         safe_path(file)?;
     }
     remove_final_files(&files, TRANSIENT_REMOVAL_BUDGET)?;
-    forget_finalization_at(registry, &data, server)?;
+    forget_finalization_at(registry, &current, server)?;
     commit_finalization_at(registry, server)?;
     Ok(data_kept)
 }
@@ -1383,7 +1359,7 @@ fn delete_registered_data_at(
         None => (),
     }
     let marker = deletion_marker(registry, root);
-    let started = started_storage(data)?;
+    let started = StartedStorage::capture(data)?;
     if started.directory.is_some() {
         let bytes = serde_json::to_vec(&started).map_err(|_| "removal-registry-unavailable")?;
         fs::write(&marker, bytes).map_err(|_| "removal-registry-unavailable")?;
@@ -1457,7 +1433,7 @@ pub fn forget_registration(data: &DataLocation, server: &Path) -> Result<()> {
 }
 
 fn forget_registration_at(registry: &Path, data: &DataLocation, server: &Path) -> Result<()> {
-    forget_records_at(registry, data, server)
+    forget_records_at(registry, data.entry(), data.usable(), server)
 }
 
 #[cfg(windows)]
@@ -1471,19 +1447,24 @@ fn forget_finalization_at(registry: &Path, data: &DataLocation, server: &Path) -
     if receipt.data != data.entry() {
         return Err("removal-registration-conflict".into());
     }
-    let data =
-        started_location(&receipt, data.clone())?.unwrap_or_else(|| left_alone(&receipt.data));
+    let storage = receipt
+        .started_location(data)?
+        .and_then(DataLocation::usable);
     if final_files(&install_directory(server)?)
         .iter()
         .any(|file| file.exists())
     {
         return Err("removal-finalization-pending".into());
     }
-    forget_records_at(registry, &data, server)
+    forget_records_at(registry, &receipt.data, storage, server)
 }
 
-fn forget_records_at(registry: &Path, data: &DataLocation, server: &Path) -> Result<()> {
-    let root = data.entry();
+fn forget_records_at(
+    registry: &Path,
+    root: &Path,
+    storage: Option<&DataDir>,
+    server: &Path,
+) -> Result<()> {
     let path = record_path(registry, root);
     if !path.exists() {
         return Ok(());
@@ -1497,7 +1478,7 @@ fn forget_records_at(registry: &Path, data: &DataLocation, server: &Path) -> Res
     {
         return Err("removal-registration-invalid".into());
     }
-    if let Some(data) = data.usable() {
+    if let Some(data) = storage {
         let local = data.storage().join(RECORD);
         if local.exists() {
             if read_record(&local)? != record {
@@ -2882,7 +2863,7 @@ mod tests {
             assert_eq!(plan.registrations[0], platform::instance_name(&root));
 
             let saved = fs::read(record_path(&registry, &root)).unwrap();
-            forget_records_at(&registry, &location, &server).unwrap();
+            forget_registration_at(&registry, &location, &server).unwrap();
             assert!(!record_path(&registry, &root).exists());
             assert_eq!(
                 plan_at(&registry, &location, &server, true).unwrap_err(),

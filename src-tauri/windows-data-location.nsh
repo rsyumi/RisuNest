@@ -31,7 +31,8 @@ Var DataLocationRegistered
 Var DataLocationField
 Var DataLocationSpace
 Var DataLocationDirectoryText
-Var DataLocationCommandLine
+Var DataLocationRestart
+Var DataLocationRestartArgs
 
 LangString DataLocationTitle 1033 "Choose Data Location"
 LangString DataLocationTitle 1042 "데이터 저장 위치 선택"
@@ -175,7 +176,7 @@ Function DataLocationParseCommandLine
   StrCpy $DataLocationRequested 0
   StrCpy $DataLocationOptionError 0
   StrCpy $DataLocationInput ""
-  StrCpy $DataLocationCommandLine $CMDLINE
+  StrCpy $DataLocationRestart ""
   StrCpy $9 $CMDLINE
   System::Call 'shell32::CommandLineToArgvW(w r9, *i 0 r8) p .r7'
   ${If} $7 P<> 0
@@ -184,6 +185,7 @@ Function DataLocationParseCommandLine
     StrCpy $4 0
     StrCpy $3 0
     StrCpy $2 0
+    StrCpy $DataLocationRestart 0
     ${DoWhile} $6 < $8
       IntOp $1 $6 * ${NSIS_PTR_SIZE}
       IntPtrOp $1 $7 + $1
@@ -200,11 +202,13 @@ Function DataLocationParseCommandLine
         StrCpy $4 1
       ${ElseIf} $0 == "/UPDATE"
         StrCpy $3 1
+      ${ElseIf} $0 == "/R"
+        StrCpy $DataLocationRestart 1
       ${ElseIf} $0 == "/DATADIR"
-        StrCpy $2 1
+        StrCpy $2 $6
         StrCpy $DataLocationOptionError 1
       ${ElseIf} $1 == "/DATADIR="
-        StrCpy $2 1
+        StrCpy $2 $6
         ${IfThen} $DataLocationRequested = 1 ${|} StrCpy $DataLocationOptionError 1 ${|}
         StrCpy $DataLocationRequested 1
         StrCpy $DataLocationInput $0 "" 9
@@ -221,78 +225,54 @@ Function DataLocationParseCommandLine
       IntOp $6 $6 + 1
     ${Loop}
     System::Call 'kernel32::LocalFree(p r7)'
-    ${If} $2 = 1
+    ${If} $2 = 0
+      ; Keep the template's restart handling when /DATADIR was not supplied.
+      StrCpy $DataLocationRestart ""
+    ${Else}
       StrCpy $PassiveMode $5
       StrCpy $NoShortcutMode $4
       StrCpy $UpdateMode $3
-      ; An unterminated quote makes the value swallow the arguments after it.
+      ; Check for an unterminated quote. Keep the raw quoting for /ARGS,
+      ; skipping only the argument number identified by CommandLineToArgvW.
       StrCpy $0 0
-      StrCpy $3 0
+      StrCpy $3 0 ; inside quotes
+      StrCpy $4 -1 ; argument number, including the executable
+      StrCpy $5 0 ; inside an argument
+      StrCpy $6 0 ; odd number of preceding backslashes
+      StrCpy $7 ""
       ${Do}
         StrCpy $1 $9 1 $0
         ${IfThen} $1 == "" ${|} ${Break} ${|}
-        StrCpy $4 $9 4 $0
-        ${IfThen} $4 S== " /D=" ${|} ${Break} ${|}
-        ${IfThen} $1 == '"' ${|} IntOp $3 $3 + 1 ${|}
+        ${If} $3 = 0
+          ${If} $1 == " "
+          ${OrIf} $1 == "$\t"
+            StrCpy $5 0
+          ${ElseIf} $5 = 0
+            StrCpy $8 $9 3 $0
+            ${IfThen} $8 S== "/D=" ${|} ${Break} ${|}
+            IntOp $4 $4 + 1
+            StrCpy $5 1
+          ${EndIf}
+        ${EndIf}
+        ${If} $1 == '"'
+        ${AndIf} $6 = 0
+          IntOp $3 1 - $3
+        ${EndIf}
+        ${If} $1 == "\"
+          IntOp $6 1 - $6
+        ${Else}
+          StrCpy $6 0
+        ${EndIf}
+        ${If} $4 <> $2
+        ${OrIf} $5 = 0
+          StrCpy $7 "$7$1"
+        ${EndIf}
         IntOp $0 $0 + 1
       ${Loop}
-      IntOp $3 $3 % 2
       ${IfThen} $3 = 1 ${|} StrCpy $DataLocationOptionError 1 ${|}
-      ; Options read after installation, such as /R, come from the command
-      ; line without this argument, whose value may contain their names.
-      StrCpy $DataLocationCommandLine ""
-      StrCpy $0 0
-      ${Do}
-        StrCpy $1 $9 1 $0
-        ${IfThen} $1 == "" ${|} ${Break} ${|}
-        ${If} $1 == " "
-        ${OrIf} $1 == "$\t"
-          StrCpy $DataLocationCommandLine "$DataLocationCommandLine$1"
-          IntOp $0 $0 + 1
-          ${Continue}
-        ${EndIf}
-        StrCpy $1 $9 3 $0
-        ${If} $1 S== "/D="
-          StrCpy $1 $9 "" $0
-          StrCpy $DataLocationCommandLine "$DataLocationCommandLine$1"
-          ${Break}
-        ${EndIf}
-        ; One argument, split as CommandLineToArgvW splits it: whitespace in
-        ; quotes belongs to it, and a quote after an odd run of backslashes
-        ; is literal. $5 keeps the start of its unquoted text.
-        StrCpy $2 $0
-        StrCpy $3 0
-        StrCpy $4 0
-        StrCpy $5 ""
-        ${Do}
-          StrCpy $1 $9 1 $0
-          ${IfThen} $1 == "" ${|} ${Break} ${|}
-          ${If} $3 = 0
-            ${IfThen} $1 == " " ${|} ${Break} ${|}
-            ${IfThen} $1 == "$\t" ${|} ${Break} ${|}
-          ${EndIf}
-          ${If} $1 == '"'
-            IntOp $6 $4 % 2
-            ${If} $6 = 0
-              IntOp $3 1 - $3
-              StrCpy $1 ""
-            ${EndIf}
-          ${EndIf}
-          ${If} $1 == "\"
-            IntOp $4 $4 + 1
-          ${Else}
-            StrCpy $4 0
-          ${EndIf}
-          StrLen $6 $5
-          ${IfThen} $6 < 9 ${|} StrCpy $5 "$5$1" ${|}
-          IntOp $0 $0 + 1
-        ${Loop}
-        ${If} $5 != "/DATADIR="
-          IntOp $6 $0 - $2
-          StrCpy $1 $9 $6 $2
-          StrCpy $DataLocationCommandLine "$DataLocationCommandLine$1"
-        ${EndIf}
-      ${Loop}
+      ${If} $DataLocationRestart = 1
+        ${GetOptions} $7 "/ARGS" $DataLocationRestartArgs
+      ${EndIf}
     ${EndIf}
   ${EndIf}
   Pop $9

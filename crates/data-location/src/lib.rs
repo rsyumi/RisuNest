@@ -4,7 +4,7 @@
 //! Callers pass every path. The crate never derives a product root, so the
 //! same code serves RisuNest and RisuNest Sync.
 
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsStr;
 use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -108,6 +108,8 @@ pub mod exit {
     pub const USAGE_CODE: &str = "data-location-usage";
 }
 
+#[cfg(windows)]
+pub mod installer;
 #[cfg(windows)]
 mod windows;
 
@@ -276,77 +278,6 @@ impl FromStr for DirectoryIdentity {
     }
 }
 
-const ANCHOR_FORMAT: &str = "risunest-data-anchor-1";
-const LINE: u16 = b'\n' as u16;
-
-impl Anchor {
-    /// The anchor as UTF-16LE text, one value per line, so that any Windows
-    /// path survives.
-    pub fn to_bytes(&self) -> Vec<u8> {
-        let mut text = OsString::from(ANCHOR_FORMAT);
-        for value in [OsString::from(self.identity.to_string()), self.existing.clone().into(), self.destination.clone().into()] {
-            text.push("\n");
-            text.push(value);
-        }
-        units(&text).into_iter().flat_map(u16::to_le_bytes).collect()
-    }
-
-    pub fn from_bytes(bytes: &[u8]) -> Option<Self> {
-        if !bytes.len().is_multiple_of(2) {
-            return None;
-        }
-        let wide: Vec<u16> = bytes.chunks_exact(2).map(|pair| u16::from_le_bytes([pair[0], pair[1]])).collect();
-        let mut lines = wide.split(|&unit| unit == LINE);
-        if lines.next()? != units(OsStr::new(ANCHOR_FORMAT)).as_slice() {
-            return None;
-        }
-        let identity = String::from_utf16(lines.next()?).ok()?.parse().ok()?;
-        let existing = PathBuf::from(text(lines.next()?));
-        let destination = PathBuf::from(text(lines.next()?));
-        let complete = lines.next().is_none() && existing.is_absolute() && destination.is_absolute();
-        complete.then_some(Self { existing, identity, destination })
-    }
-
-    /// Leaves `anchor` in the file the installer named, or no file when a check
-    /// accepted no new folder, so a later link never reads a stale anchor.
-    pub fn replace_file(path: &Path, anchor: Option<&Self>) -> io::Result<()> {
-        match std::fs::remove_file(path) {
-            Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
-            _ => {}
-        }
-        anchor.map_or(Ok(()), |anchor| std::fs::write(path, anchor.to_bytes()))
-    }
-
-    /// The anchor a check left in the file, if any.
-    pub fn read_file(path: &Path) -> Option<Self> {
-        Self::from_bytes(&std::fs::read(path).ok()?)
-    }
-}
-
-fn units(text: &OsStr) -> Vec<u16> {
-    #[cfg(windows)]
-    {
-        use std::os::windows::ffi::OsStrExt;
-        text.encode_wide().collect()
-    }
-    #[cfg(not(windows))]
-    {
-        text.to_string_lossy().encode_utf16().collect()
-    }
-}
-
-fn text(units: &[u16]) -> OsString {
-    #[cfg(windows)]
-    {
-        use std::os::windows::ffi::OsStringExt;
-        OsString::from_wide(units)
-    }
-    #[cfg(not(windows))]
-    {
-        OsString::from(String::from_utf16_lossy(units))
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -359,24 +290,6 @@ mod tests {
         assert_eq!(check(OsStr::new("/synthetic/data"), &request), Err(Refusal::Unusable));
         assert_eq!(link(OsStr::new("/synthetic/data"), &request, None, &|_| Err(String::new())),
             Err(LinkFailure::Refused(Refusal::Unusable)));
-    }
-
-    #[test]
-    fn an_anchor_and_an_identity_survive_their_text_forms() {
-        let base = std::env::temp_dir().join("데이터 😀");
-        let anchor = Anchor {
-            existing: base.clone(),
-            identity: DirectoryIdentity { volume: 0x0123_4567_89ab_cdef, file: *b"0123456789abcdef" },
-            destination: base.join("Data"),
-        };
-        let bytes = anchor.to_bytes();
-        assert_eq!(Anchor::from_bytes(&bytes), Some(anchor.clone()));
-        assert_eq!(anchor.identity.to_string().parse(), Ok(anchor.identity));
-        assert_eq!(Anchor::from_bytes(&bytes[2..]), None, "another format");
-        assert_eq!(Anchor::from_bytes(&bytes[..bytes.len() - 1]), None, "a torn unit");
-        let extra: Vec<u8> = [LINE, u16::from(b'x')].into_iter().flat_map(u16::to_le_bytes).collect();
-        assert_eq!(Anchor::from_bytes(&[bytes.as_slice(), &extra].concat()), None, "an extra line");
-        assert_eq!("0123-00".parse::<DirectoryIdentity>(), Err(()));
     }
 
     #[test]
