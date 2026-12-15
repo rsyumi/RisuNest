@@ -42,19 +42,13 @@ struct Context {
 }
 
 impl Context {
-    /// Fails when the app cannot use its data directory now.
+    /// Fails when registration failed at startup or the data directory no
+    /// longer leads where it did then, so nothing is written to a link's
+    /// vanished target.
     fn usable(&self) -> Result<()> {
-        usable(&self.data, self.registration_error.as_deref())
+        if let Some(error) = &self.registration_error { return Err(error.clone()); }
+        data_dir::unchanged(&self.data)
     }
-}
-
-/// Fails when registration failed at startup or the data directory no longer
-/// leads where it did then, so nothing is written to a link's vanished target.
-fn usable(data: &DataDir, registration_error: Option<&str>) -> Result<()> {
-    if let Some(error) = registration_error {
-        return Err(error.to_owned());
-    }
-    data_dir::unchanged(data)
 }
 
 struct UpdateCoordination {
@@ -451,16 +445,17 @@ async fn manager_uninstall(app: tauri::AppHandle, ctx: State<'_, Context>, delet
     Ok(())
 }
 
-/// The location an uninstall runs on. A link that could not be followed at
-/// startup is removed without being read, as the uninstallers do; one that
-/// can be followed again is registered by restarting the app first.
+/// The location an uninstall runs on. A link that cannot be followed, at
+/// startup or since, is removed without being read, as the uninstallers do;
+/// one that leads elsewhere than at startup is registered by restarting the
+/// app first.
 fn uninstall_location(data: &DataDir, readable: bool, registration_error: Option<&str>) -> Result<DataLocation> {
-    if readable {
-        usable(data, registration_error)?;
-        return Ok(DataLocation::Usable(data.clone()));
+    if let (true, Some(error)) = (readable, registration_error) {
+        return Err(error.to_owned());
     }
     match data_dir::locate(data.entry())? {
         refused @ DataLocation::Refused { .. } => Ok(refused),
+        DataLocation::Usable(now) if readable && now.storage() == data.storage() => Ok(DataLocation::Usable(data.clone())),
         DataLocation::Usable(_) => Err("manager-restart-required".into()),
     }
 }
@@ -716,13 +711,29 @@ mod tests {
             uninstall_location(&data, readable, Some("removal-registration-conflict")).unwrap_err(),
             "removal-registration-conflict"
         );
-
-        std::fs::rename(&target, temp.path().join("moved")).unwrap();
-        // A link that went away while the app was open is not used as it was.
+        // One that leads to another directory since is registered by restarting first.
+        let unlink = |path: &Path| {
+            #[cfg(windows)]
+            std::fs::remove_dir(path).unwrap();
+            #[cfg(unix)]
+            std::fs::remove_file(path).unwrap();
+        };
+        let other = temp.path().join("other");
+        std::fs::create_dir(&other).unwrap();
+        unlink(&entry);
+        link(&other, &entry);
         assert_eq!(
             uninstall_location(&data, readable, error.as_deref()).unwrap_err(),
-            "data-dir-link-target-missing"
+            "manager-restart-required"
         );
+        unlink(&entry);
+        link(&target, &entry);
+
+        std::fs::rename(&target, temp.path().join("moved")).unwrap();
+        // A link that went away while the app was open is removed without being read too.
+        let lost = uninstall_location(&data, readable, error.as_deref()).unwrap();
+        assert!(lost.usable().is_none());
+        assert_eq!(lost.entry(), data.entry());
         let (data, readable, error) = open_data(&entry, |_| panic!("a refused link is never registered"));
         let refused = uninstall_location(&data, readable, error.as_deref()).unwrap();
         assert!(refused.usable().is_none());
