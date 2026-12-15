@@ -32,7 +32,7 @@ struct FinalizationReceipt {
     storage: Option<StartedStorage>,
 }
 
-#[cfg(windows)]
+/// The data directory a removal or a data deletion started with.
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct StartedStorage {
@@ -341,22 +341,37 @@ fn deletion_marker(registry: &Path, root: &Path) -> PathBuf {
 /// refused.
 fn deletion_remnant(registry: &Path, data: &DataLocation) -> Result<bool> {
     let marker = deletion_marker(registry, data.entry());
-    let started = match fs::read_to_string(&marker) {
-        Ok(started) => started,
+    let started: StartedStorage = match fs::read(&marker) {
+        Ok(bytes) => serde_json::from_slice(&bytes).map_err(|_| "removal-registry-unavailable")?,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
         Err(_) => return Err("removal-registry-unavailable".into()),
     };
     let (Some(storage), Some(now)) = (data.usable().map(DataDir::storage), storage_identity(data)?)
     else {
-        return Ok(false);
+        // Nothing to reach: a link here now is refused unless it is the one it started with.
+        return match fs::read_link(data.entry()) {
+            Ok(now) if started.link.as_ref() != Some(&now) => {
+                Err("removal-data-dir-changed".into())
+            }
+            _ => Ok(false),
+        };
     };
-    if now != started {
+    if started.directory.as_ref() != Some(&now) {
         return Err("removal-data-dir-changed".into());
     }
     Ok(!storage
         .join(RECORD)
         .try_exists()
         .map_err(|_| "removal-path-unavailable")?)
+}
+
+/// The data directory `data` leads to now, recorded so that a retry can tell
+/// it from a replacement.
+fn started_storage(data: &DataLocation) -> Result<StartedStorage> {
+    Ok(StartedStorage {
+        directory: storage_identity(data)?,
+        link: fs::read_link(data.entry()).ok(),
+    })
 }
 
 pub fn register(data: &DataDir, server: &Path) -> Result<()> {
@@ -449,9 +464,7 @@ fn register_at_with(
         .map_err(|error| format!("{error}: {}", local.display()))?;
     let path = record_path(registry, data.entry());
     update::write_json(&path, &record, "removal-registration-write-failed")
-        .map_err(|error| format!("{error}: {}", path.display()))?;
-    // A deletion that stopped earlier ends with this registration.
-    remove_file(&deletion_marker(registry, data.entry()))
+        .map_err(|error| format!("{error}: {}", path.display()))
 }
 
 pub fn plan(data: &DataLocation, server: &Path, delete_data: bool) -> Result<RemovalPlan> {
@@ -888,10 +901,7 @@ fn prepare_finalization(
     helper: &Path,
 ) -> Result<()> {
     let root = data.entry();
-    let storage = StartedStorage {
-        directory: storage_identity(data)?,
-        link: fs::read_link(root).ok(),
-    };
+    let storage = started_storage(data)?;
     let directory = finalization_directory(server)?;
     if directory.join("receipt.json").exists() || directory.join("complete").exists() {
         return Err("removal-finalization-pending".into());
@@ -1375,8 +1385,10 @@ fn delete_registered_data_at(
         None => (),
     }
     let marker = deletion_marker(registry, root);
-    if let Some(identity) = storage_identity(data)? {
-        fs::write(&marker, identity).map_err(|_| "removal-registry-unavailable")?;
+    let started = started_storage(data)?;
+    if started.directory.is_some() {
+        let bytes = serde_json::to_vec(&started).map_err(|_| "removal-registry-unavailable")?;
+        fs::write(&marker, bytes).map_err(|_| "removal-registry-unavailable")?;
     }
     // The installer guard publishes its release before its executable in manager-update exits.
     remove_data(data, budget)?;
@@ -2650,12 +2662,19 @@ mod tests {
         );
     }
     #[test]
-    fn a_reinstall_after_a_stopped_data_deletion_lets_a_later_removal_delete_its_data() {
+    fn a_stopped_data_deletion_still_refuses_a_replacement_after_the_manager_registers_again() {
         let (_temp, root, server, registry) = fixture();
         // A deletion stopped on a directory that was replaced afterwards.
-        fs::write(deletion_marker(&registry, &root), "synthetic").unwrap();
-        let plan = || plan_at(&registry, &located(&root), &server, true);
-        assert_eq!(plan().unwrap_err(), "removal-data-dir-changed");
+        let started = StartedStorage {
+            directory: Some("synthetic".into()),
+            link: None,
+        };
+        fs::write(
+            deletion_marker(&registry, &root),
+            serde_json::to_vec(&started).unwrap(),
+        )
+        .unwrap();
+        // The manager registers its data directory each time it starts.
         register_at(
             &registry,
             &DataDir::plain(&root),
@@ -2663,12 +2682,12 @@ mod tests {
             server.parent().unwrap(),
         )
         .unwrap();
-        let plan = plan().unwrap();
-        assert!(
-            plan.delete_data && plan.blockers.is_empty(),
-            "{:?}",
-            plan.blockers
+        assert_eq!(
+            plan_at(&registry, &located(&root), &server, true).unwrap_err(),
+            "removal-data-dir-changed"
         );
+        let keep = plan_at(&registry, &located(&root), &server, false).unwrap();
+        assert!(keep.blockers.is_empty(), "{:?}", keep.blockers);
     }
     #[cfg(windows)]
     #[test]
@@ -2710,6 +2729,16 @@ mod tests {
             drop(holder);
             assert!(storage.is_dir());
             assert_eq!(fs::read_dir(&storage).unwrap().count(), 0);
+            if root != storage {
+                // Nor is a link that now leads to a missing folder elsewhere.
+                fs::remove_dir(&root).unwrap();
+                crate::data_dir::tests::link(&storage.with_file_name("gone"), &root);
+                assert_eq!(plan().unwrap_err(), "removal-data-dir-changed");
+                assert_eq!(delete().unwrap_err(), "removal-data-dir-changed");
+                assert!(fs::read_link(&root).is_ok());
+                fs::remove_dir(&root).unwrap();
+                crate::data_dir::tests::link(&storage, &root);
+            }
             // Another directory in its place is not the one the deletion started on.
             let original = storage.with_file_name("original");
             fs::rename(&storage, &original).unwrap();
