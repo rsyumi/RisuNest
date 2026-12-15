@@ -647,6 +647,35 @@ describe('public writes to the complete streaming conversation', () => {
         vi.restoreAllMocks()
     })
 
+    it.each(['setDatabase', 'setDatabaseLite'] as const)('keeps persona settings usable when %s clears the list', async setter => {
+        const { mount, tick, unmount } = await import('svelte')
+        const { default: PersonaSettings } = await import('src/lib/Setting/Pages/PersonaSettings.svelte')
+        const fixture = await setup('database')
+        const database = getDatabase()
+        database.personas = [{ id: 'old', name: 'Old', personaPrompt: 'Old prompt', icon: '' }]
+        database.selectedPersona = 0
+        await fixture.runtime.flushPendingDataLocally('seed-persona')
+        const settings = mount(PersonaSettings, { target: document.body })
+        try {
+            await tick()
+            await fixture.access[setter]({ personas: [] }, ['personas'])
+            await tick()
+            const selected = database.personas[database.selectedPersona]
+            expect(selected).toMatchObject({ name: 'New Persona', personaPrompt: '' })
+            expect(selected.id).not.toBe('old')
+            expect(document.querySelector('[data-risu-idx]')?.textContent).toContain(selected.name)
+            const reader = await fixture.connect()
+            await vi.waitFor(async () => {
+                const stored = (await reader.readRoot()).value
+                expect(stored.personas).toEqual([selected])
+                expect(stored.selectedPersona).toBe(selected.id)
+            }, { timeout: 3000 })
+        } finally {
+            await unmount(settings)
+            fixture.access.closeReadBaselines()
+        }
+    })
+
     it.each(setterCases)('keeps a plugin write while more chunks arrive (%s)', async edit => {
         const fixture = await setup(edit)
         try { await checkStreamingWrite(fixture, edit) }

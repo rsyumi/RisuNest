@@ -126,6 +126,7 @@ export interface SaveCoordinatorDependencies {
     capturePresets?(): botPreset[] | null
     captureCharacters?(): readonly CompleteCharacter[]
     beforeCapture?(): void
+    ensureDefaultPersona?(): boolean
     captureSelectedCharacter(): CompleteCharacter | null
     captureSelectedConversationAuthority?(): WindowedConversationPersistenceAuthority | null
     captureCharacter(id: string): CompleteCharacter | null
@@ -1087,6 +1088,14 @@ export class SaveCoordinator {
             this.armOfficialPublishRetry(this.officialPublishDelayMs())
         }
         this.armPublicationCleanupRetryIfNeeded()
+        this.ensureDefaultPersona()
+    }
+
+    // Run after capturing the stored baseline so the next save creates the persona record.
+    ensureDefaultPersona(): void {
+        if (!this.dependencies.ensureDefaultPersona?.()) return
+        if (this.destructiveReplacementFence) this.flushAfterFenceRelease = true
+        else this.markPersistentDataDirty(0)
     }
 
     runStorageOnlyMutation(
@@ -3782,6 +3791,7 @@ export class SaveCoordinator {
             // Projection may select a different character when the old selection is absent.
             // Baseline the committed candidate for that selection, never the mutable live view.
             this.setCharacterBaseline(this.captureDatabase(candidate))
+            this.ensureDefaultPersona()
         } catch (error) {
             this.markCommittedWorkingSetRefreshRequired(replaced.revision, error)
         }
