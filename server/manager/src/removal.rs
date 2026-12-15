@@ -170,8 +170,18 @@ fn safe_data_location(data: &DataLocation) -> Result<()> {
     Ok(())
 }
 
+/// Whether two paths are equal or one contains the other, by the spelling
+/// given or by the canonical one, so a path given as typed still matches a
+/// resolved or `\\?\`-prefixed one.
 fn overlaps(left: &Path, right: &Path) -> bool {
-    left.starts_with(right) || right.starts_with(left)
+    let spellings = |path: &Path| [Some(path.to_owned()), fs::canonicalize(path).ok()];
+    let right = spellings(right);
+    spellings(left).iter().flatten().any(|left| {
+        right
+            .iter()
+            .flatten()
+            .any(|right| left.starts_with(right) || right.starts_with(left))
+    })
 }
 
 /// Whether the entry or the storage of `data` overlaps `path`.
@@ -1007,11 +1017,7 @@ fn read_finalization(registry: &Path, server: &Path) -> Result<FinalizationRecei
             .map_err(|_| "removal-finalization-invalid")?;
     let install = install_directory(server)?;
     safe_entry_path(&receipt.data)?;
-    if receipt.schema != 1
-        || receipt.server != server
-        || receipt.data.starts_with(&install)
-        || install.starts_with(&receipt.data)
-    {
+    if receipt.schema != 1 || receipt.server != server || overlaps(&receipt.data, &install) {
         return Err("removal-finalization-invalid".into());
     }
     use std::os::windows::ffi::OsStrExt;
@@ -2626,6 +2632,22 @@ mod tests {
             assert_eq!(fs::read_link(&root).ok(), replaced.then_some(link));
             assert!(away.join(RECORD).exists());
         }
+    }
+    #[test]
+    fn a_data_link_into_the_installation_is_not_registered() {
+        let temp = tempfile::tempdir().unwrap();
+        // The installer names the installation as given, not canonicalized.
+        let install = temp.path().join("install");
+        fs::create_dir(&install).unwrap();
+        let server = install.join("server");
+        fs::write(&server, "synthetic").unwrap();
+        let root = temp.path().join("data");
+        crate::data_dir::tests::link(&install, &root);
+        let data = crate::data_dir::resolve(&root).unwrap();
+        assert_eq!(
+            register_at(&temp.path().join("registry"), &data, &server, &install).unwrap_err(),
+            "removal-overlapping-roots"
+        );
     }
     #[test]
     fn a_reinstall_after_a_stopped_data_deletion_lets_a_later_removal_delete_its_data() {
