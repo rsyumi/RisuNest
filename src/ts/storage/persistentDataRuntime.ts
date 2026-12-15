@@ -277,6 +277,7 @@ export interface PersistentDataRuntimeStateAdapter {
     captureCharacterIndex?(): ReadonlyMap<string, CompleteCharacter>
     beforeCapture?(): void
     afterRemoteApply?(): void
+    ensureDefaultPersona?(): boolean
     /** Received root fields take the normalized value a load gives them. */
     fillRootFieldDefaults?(fields: readonly string[]): void
     /** Root fields whose working-set value changed when stored units were projected into it. */
@@ -671,6 +672,7 @@ export function createPersistentDataRuntime(
         store: dependencies.store,
         captureCharacters: dependencies.state.captureCharacters,
         beforeCapture: dependencies.state.beforeCapture,
+        ensureDefaultPersona: dependencies.state.ensureDefaultPersona,
         captureRoot: dependencies.state.captureRoot,
         capturePluginStorage: dependencies.state.capturePluginStorage,
         publishPluginStorageWorkingSet: dependencies.state.publishPluginStorageWorkingSet
@@ -1266,6 +1268,7 @@ export function createPersistentDataRuntime(
                 if (mutation.type === 'set') root[mutation.key] = canonicalClone(mutation.value)
                 else delete root[mutation.key]
             }
+            coordinator.ensureDefaultPersona()
             if (projectionObserver) {
                 // Capture ownership in the publication turn, before lease release or cursor I/O can yield.
                 refreshSelectedSession()
