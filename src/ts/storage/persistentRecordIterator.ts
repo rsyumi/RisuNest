@@ -100,7 +100,7 @@ export async function readPinnedCharacterDetail(
     })
 }
 
-async function* iterateCharacterSummaries(
+export async function* iterateCharacterSummaries(
     reader: PersistentRevisionReader,
     trash: boolean,
 ): AsyncGenerator<CharacterSummary> {

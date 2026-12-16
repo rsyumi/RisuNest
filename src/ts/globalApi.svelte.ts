@@ -155,12 +155,7 @@ export async function downloadFile(name: string, dat: Uint8Array | ArrayBuffer |
     return true
 }
 
-let fileCache: {
-    origin: string[], res: (Uint8Array | 'loading' | 'done')[]
-} = {
-    origin: [],
-    res: []
-}
+const serviceWorkerSources = new Map<string, Promise<string>>()
 
 function createBrowserAssetDataUrlCache() {
     return new ByteBudgetLru<string, string>(
@@ -307,54 +302,33 @@ export async function getFileSrc(loc: string) {
     if (route === 'tauri-path') {
         return convertFileSrc(loc)
     }
-    const blobStore = loc.startsWith('assets/') ? await resolveBlobStore() : null
-    const readLocalFile = async () => blobStore
-        ? await blobStore.read(loc)
-        : await forageStorage.getItem(loc) as unknown as Uint8Array
     try {
-        if (usingSw) {
-            const encoded = Buffer.from(loc, 'utf-8').toString('hex')
-            let ind = fileCache.origin.indexOf(loc)
-            if (ind === -1) {
-                ind = fileCache.origin.length
-                fileCache.origin.push(loc)
-                fileCache.res.push('loading')
-                try {
-                    const hasCache: boolean = (await (await fetch("/sw/check/" + encoded)).json()).able
-                    if (hasCache) {
-                        fileCache.res[ind] = 'done'
-                        return "/sw/img/" + encoded
+        if (usingSw && navigator.serviceWorker?.controller) {
+            let pending = serviceWorkerSources.get(loc)
+            if (!pending) {
+                pending = (async () => {
+                    const encoded = Buffer.from(loc, 'utf-8').toString('hex')
+                    const cached = await fetch('/sw/check/' + encoded)
+                    if (!(await cached.json()).able) {
+                        const data = loc.startsWith('assets/')
+                            ? await (await resolveBlobStore()).read(loc)
+                            : await forageStorage.getItem(loc) as Uint8Array
+                        if (!data) throw new Error(`Missing asset: ${loc}`)
+                        const response = await fetch('/sw/register/' + encoded, { method: 'POST', body: data as BodyInit })
+                        if (!response.ok || !(await response.json()).done) throw new Error('Asset cache registration failed')
                     }
-                    else {
-                        const f = await readLocalFile()
-                        if (!f) throw new Error(`Missing asset: ${loc}`)
-                        await fetch("/sw/register/" + encoded, {
-                            method: "POST",
-                            body: f as any
-                        })
-                        fileCache.res[ind] = 'done'
-                        await sleep(10)
-                    }
-                    return "/sw/img/" + encoded
-                } catch (error) {
-
-                }
+                    return '/sw/img/' + encoded
+                })()
+                serviceWorkerSources.set(loc, pending)
             }
-            else {
-                const f = fileCache.res[ind]
-                if (f === 'loading') {
-                    while (fileCache.res[ind] === 'loading') {
-                        await sleep(10)
-                    }
-                }
-                return "/sw/img/" + encoded
+            try { return await pending }
+            catch {
+                if (serviceWorkerSources.get(loc) === pending) serviceWorkerSources.delete(loc)
             }
         }
-        else {
-            const dataUrl = await readBrowserAssetDataUrl(loc)
-            if (dataUrl === null) throw new Error(`Missing asset: ${loc}`)
-            return dataUrl
-        }
+        const dataUrl = await readBrowserAssetDataUrl(loc)
+        if (dataUrl === null) throw new Error(`Missing asset: ${loc}`)
+        return dataUrl
     } catch (error) {
         console.error(error)
         return ''

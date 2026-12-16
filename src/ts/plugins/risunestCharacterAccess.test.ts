@@ -6,6 +6,7 @@ import type { PluginDatabaseAccess } from './pluginDatabaseAccess'
 
 const state = vi.hoisted(() => ({
     store: null as PersistentDataStore | null,
+    readGranted: true,
     writeGranted: true,
     writeAsked: 0,
 }))
@@ -19,6 +20,7 @@ vi.mock('../storage/persistentDataStoreFactory', async (importOriginal) => ({
 }))
 
 afterEach(() => {
+    state.readGranted = true
     state.writeGranted = true
     state.writeAsked = 0
 })
@@ -38,19 +40,22 @@ async function openLibrary(name: string) {
     const { flushPendingData } = await import('../storage/persistentDataRuntime.svelte')
     const { createRisunestCharacterAccess } = await import('./risunestCharacterAccess')
     const live = () => library.database.getDatabase()
-    const access = createRisunestCharacterAccess({
+    const context = {
         pluginName: 'synthetic-plugin',
         databaseAccess: {} as PluginDatabaseAccess,
-        hasDatabasePermission: async () => true,
+        hasDatabasePermission: async () => state.readGranted,
         hasDatabaseWritePermission: async () => {
             state.writeAsked += 1
             return state.writeGranted
         },
         lifetimeSignal: new AbortController().signal,
-    })
+    }
+    const access = createRisunestCharacterAccess(context)
+    const { createRisunestCharacterOrderAccess } = await import('./risunestCharacterOrderAccess')
     return {
         ...library,
         access,
+        order: createRisunestCharacterOrderAccess(context),
         characters,
         doingChat,
         createCatalogCharacterStub,
@@ -76,7 +81,7 @@ describe('plugin character access', { timeout: 30_000 }, () => {
             fields: { name: 'Synthetic', desc: 'Synthetic description', firstMessage: 'Synthetic greeting', lowLevelAccess: true },
         })
 
-        expect(result).toEqual({ status: 'applied', id: expect.any(String) })
+        expect(result).toEqual({ status: 'applied', id: expect.any(String), at: { index: 2 } })
         const id = (result as { id: string }).id
         const blank: Partial<character> = library.characters.createBlankChar()
         delete blank.chaId
@@ -135,7 +140,7 @@ describe('plugin character access', { timeout: 30_000 }, () => {
         const library = await openLibrary('risunest-character-trash-open')
         await library.open('char-b')
 
-        expect(await library.access.trashCharacter({ id: 'char-b' })).toEqual({ status: 'applied' })
+        expect(await library.access.trashCharacter({ id: 'char-b' })).toEqual({ status: 'applied', from: { index: 0 } })
 
         expect(library.openId()).toBeNull()
         expect(library.live().characterOrder).toEqual(['char-a'])
@@ -145,7 +150,7 @@ describe('plugin character access', { timeout: 30_000 }, () => {
         // The trash list shows the characters whose working copy carries a trash time.
         expect(library.resident('char-b')!.trashTime).toBe(trashTime)
 
-        expect(await library.access.restoreCharacter({ id: 'char-b' })).toEqual({ status: 'applied' })
+        expect(await library.access.restoreCharacter({ id: 'char-b' })).toEqual({ status: 'applied', at: { index: 1 } })
 
         expect(library.live().characterOrder).toEqual(['char-a', 'char-b'])
         expect(await library.storedOrder()).toEqual(['char-a', 'char-b'])
@@ -160,8 +165,8 @@ describe('plugin character access', { timeout: 30_000 }, () => {
 
         const trashed = library.access.trashCharacter({ id: 'char-b' })
         const restored = library.access.restoreCharacter({ id: 'char-b' })
-        expect(await trashed).toEqual({ status: 'applied' })
-        expect(await restored).toEqual({ status: 'applied' })
+        expect(await trashed).toEqual({ status: 'applied', from: { index: 0 } })
+        expect(await restored).toEqual({ status: 'applied', at: { index: 1 } })
 
         expect(library.resident('char-b')).not.toHaveProperty('trashTime')
         expect((await library.store.readCharacter('char-b'))!.value).not.toHaveProperty('trashTime')
@@ -172,7 +177,7 @@ describe('plugin character access', { timeout: 30_000 }, () => {
         const library = await openLibrary('risunest-character-trash-other')
         await library.open('char-b')
 
-        expect(await library.access.trashCharacter({ id: 'char-a' })).toEqual({ status: 'applied' })
+        expect(await library.access.trashCharacter({ id: 'char-a' })).toEqual({ status: 'applied', from: { index: 1 } })
 
         expect(library.openId()).toBe('char-b')
         expect(library.live().characterOrder).toEqual(['char-b'])
@@ -194,8 +199,8 @@ describe('plugin character access', { timeout: 30_000 }, () => {
         const trashTime = library.resident('char-c')!.trashTime
         const revision = await library.revision()
 
-        expect(await library.access.trashCharacter({ id: 'char-c' })).toEqual({ status: 'applied' })
-        expect(await library.access.restoreCharacter({ id: 'char-a' })).toEqual({ status: 'applied' })
+        expect(await library.access.trashCharacter({ id: 'char-c' })).toEqual({ status: 'not-found' })
+        expect(await library.access.restoreCharacter({ id: 'char-a' }, { to: { index: 0 } })).toEqual({ status: 'not-found' })
 
         expect(await library.revision()).toBe(revision)
         expect(library.openId()).toBe('char-c')
@@ -230,9 +235,97 @@ describe('plugin character access', { timeout: 30_000 }, () => {
         const revision = await library.revision()
 
         expect(await library.access.trashCharacter({ id: 'char-a' })).toEqual({ status: 'rejected', reason: 'archived' })
-        expect(await library.access.restoreCharacter({ id: 'char-a' })).toEqual({ status: 'applied' })
+        expect(await library.access.restoreCharacter({ id: 'char-a' }, { to: { index: 0 } })).toEqual({ status: 'applied', at: { index: 1 } })
 
         expect(await library.revision()).toBe(revision)
         expect(library.live().characterOrder).toEqual(['char-b', 'char-a'])
+    })
+})
+
+describe('plugin sidebar writes in the production store', { timeout: 30_000 }, () => {
+    it('applies a batch over a pending sidebar drag and publishes the same order to the live app and reader', async () => {
+        const library = await openLibrary('plugin-sidebar-drag')
+        await library.access.restoreCharacter({ id: 'char-c' })
+        const { language } = await import('../../lang')
+        library.live().characterOrder = ['char-c', 'char-b', 'char-a']
+        const result = await library.order.edit([{ type: 'createFolder', characters: ['char-b'], index: 1 }])
+        if (result.status !== 'applied') throw Error(result.status)
+        const [folder] = result.createdFolders
+        expect(state.writeAsked).toBe(2)
+        const revision = await library.revision()
+        expect(await library.order.edit([
+            { type: 'move', id: 'char-a', to: { folder, index: 0 } },
+            { type: 'updateFolder', id: folder, color: { type: 'gradient', colors: ['#0F0', '#123'] } },
+        ])).toEqual({ status: 'applied', createdFolders: [], removedFolders: [] })
+        expect(state.writeAsked).toBe(3)
+        expect(await library.revision()).toBe(revision + 1)
+        const stored = await library.storedOrder()
+        expect(stored).toMatchObject(['char-c', { id: folder, data: ['char-a', 'char-b'], colorStops: ['#00ff00', '#112233'], colorAngle: 135 }])
+        expect(library.live().characterOrder).toEqual(stored)
+        expect(await library.order.read()).toEqual({ total: 2, items: [
+            { type: 'character', id: 'char-c', name: 'Gamma' },
+            { type: 'folder', id: folder, name: language.risuNest.folderManager.defaultName,
+                icon: { type: 'text', text: '' }, color: { type: 'gradient', colors: ['#00ff00', '#112233'], angle: 135 }, textColor: null,
+                characters: [{ type: 'character', id: 'char-a', name: 'Alpha' }, { type: 'character', id: 'char-b', name: 'Beta' }] },
+        ] })
+    })
+
+    it('checks malformed inputs and refused appearance before permission and rolls back an invalid batch', async () => {
+        const library = await openLibrary('plugin-sidebar-rejected')
+        const revision = await library.revision()
+        for (const input of [null, { type: 'unknown' }, { type: 'move', id: 'a', to: { index: -1 } },
+            { type: 'createFolder', characters: [] }, { type: 'createFolder', characters: ['a', 'a'] },
+            { type: 'updateFolder', id: 'a', icon: { type: 'glyph', asset: 'extra' } }]) {
+            await expect(library.order.edit([input])).rejects.toThrow(TypeError)
+        }
+        await expect(library.access.createCharacter({ to: { index: 1.5 } })).rejects.toThrow(TypeError)
+        await expect(library.access.restoreCharacter({ id: 'char-c' }, { to: { id: 'wrong' } })).rejects.toThrow(TypeError)
+        for (const [field, value] of [
+            ['color', { type: 'solid', color: 'red' }], ['color', { type: 'preset', preset: 'orange' }],
+            ['color', { type: 'gradient', colors: ['#abc', '#def'], angle: 1 }], ['textColor', 'red'],
+            ['icon', { type: 'image', asset: '../not-an-asset' }], ['name', ' '],
+        ]) {
+            expect(await library.order.edit([{ type: 'updateFolder', id: 'f', [field as string]: value }]))
+                .toEqual({ status: 'rejected', reason: 'value', field, operation: 0 })
+        }
+        expect(state.writeAsked).toBe(0)
+        state.readGranted = false
+        await expect(library.order.read()).rejects.toThrow('db permission')
+        state.writeGranted = false
+        expect(await library.order.edit([{ type: 'move', id: 'char-a', to: {} }])).toEqual({ status: 'denied' })
+        state.writeGranted = true
+        expect(await library.order.edit([
+            { type: 'createFolder', characters: ['char-a'] }, { type: 'move', id: 'char-b', to: { index: 0 } },
+            { type: 'move', id: 'char-c', to: {} },
+        ])).toEqual({ status: 'not-found', operation: 2 })
+        expect(await library.revision()).toBe(revision)
+        expect(await library.storedOrder()).toEqual(['char-b', 'char-a'])
+    })
+
+    it('creates in a folder, restores a trash slot, and falls back to the end when its folder is gone', async () => {
+        const library = await openLibrary('plugin-character-slot')
+        const result = await library.order.edit([{ type: 'createFolder', characters: ['char-a'] }])
+        if (result.status !== 'applied') throw Error(result.status)
+        const [folder] = result.createdFolders
+        const revision = await library.revision()
+        const created = await library.access.createCharacter({ fields: { name: 'First' }, to: { folder, index: 0 } })
+        if (created.status !== 'applied') throw Error(created.status)
+        expect(created.at).toEqual({ folder, index: 0 })
+        expect(await library.revision()).toBe(revision + 1)
+        expect(await library.storedOrder()).toMatchObject(['char-b', { id: folder, data: [created.id, 'char-a'] }])
+        const beforeTrash = await library.revision()
+        const trash = await library.access.trashCharacter({ id: 'char-a' })
+        if (trash.status !== 'applied') throw Error(trash.status)
+        expect(trash.from).toEqual({ folder, index: 1 })
+        expect(await library.access.restoreCharacter({ id: 'char-a' }, { to: trash.from })).toEqual({ status: 'applied', at: trash.from })
+        expect(await library.revision()).toBe(beforeTrash + 2)
+        expect(await library.storedOrder()).toMatchObject(['char-b', { id: folder, data: [created.id, 'char-a'] }])
+        expect(await library.order.edit([{ type: 'deleteFolder', id: folder }])).toEqual({ status: 'applied', createdFolders: [], removedFolders: [folder] })
+        await library.open('char-a')
+        expect(await library.access.trashCharacter({ id: 'char-a' })).toEqual({ status: 'applied', from: { index: 2 } })
+        expect(library.openId()).toBeNull()
+        expect(await library.access.restoreCharacter({ id: 'char-a' }, { to: { folder, index: 0 } })).toEqual({ status: 'applied', at: { index: 2 } })
+        expect(await library.storedOrder()).toEqual(['char-b', created.id, 'char-a'])
+        expect(library.live().characterOrder).toEqual(await library.storedOrder())
     })
 })

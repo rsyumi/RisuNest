@@ -39,7 +39,7 @@ import {
     readPersistentConversation,
     reconcilePersistentActiveCharacterIds,
 } from "./storage/persistentDataRuntime.svelte";
-import { removeCharacterIdFromOrder } from './storage/characterOrderMutation'
+import { activeCharacterIds, placeCharacter, repairCharacterOrder, trashCharacterFromOrder, removeCharacterIdFromOrder, type OrderPlacement, type OrderSlot } from './storage/characterOrderMutation'
 import { safeStructuredClone } from './polyfill'
 import { isConversationSummaryStub } from './storage/conversationResidency'
 import { isMetadataOnlySelectedConversation } from './storage/selectedConversationLifecycle'
@@ -65,16 +65,41 @@ export async function commitDetachedCharacter(
     character: character,
     reason: string,
 ): Promise<string> {
+    await installDetachedCharacter(character, reason)
+    return character.chaId
+}
+
+/** Adds the character at `to` in the sidebar, committed with the character. */
+export async function commitDetachedCharacterAt(
+    character: character,
+    reason: string,
+    to: OrderPlacement,
+): Promise<OrderSlot> {
+    return (await installDetachedCharacter(character, reason, to))!
+}
+
+async function installDetachedCharacter(
+    character: character,
+    reason: string,
+    to?: OrderPlacement,
+): Promise<OrderSlot | undefined> {
     const characterId = character.chaId
+    let at: OrderSlot | undefined
     await commitCharacterAddition({
         characterId,
         estimatedBytes: estimateCharacterBytes(character),
+        commitSidebarOrder: to !== undefined,
         install() {
-            DBState.db.characters.push(character)
-            checkCharOrder()
+            const db = DBState.db
+            if (to) {
+                db.characterOrder = repairCharacterOrder(db.characterOrder ?? [], activeCharacterIds(db.characters))
+                at = placeCharacter(db.characterOrder, characterId, to)
+            }
+            db.characters.push(character)
+            if (!to) checkCharOrder()
         },
     }, reason)
-    return characterId
+    return at
 }
 
 export async function createNewCharacter(): Promise<string> {
@@ -898,6 +923,7 @@ export async function removeChar(identifier:string|number,name:string, type:'nor
 export async function removeConfirmedCharacter(
     targetId: string,
     type: 'normal'|'permanent'|'permanentForce',
+    onTrash?: (from: OrderSlot) => void,
 ): Promise<'removed' | 'missing' | 'blocked'> {
     const liveDatabase = getDatabase()
     const selected = liveDatabase.characters[get(selectedCharID)]
@@ -957,13 +983,18 @@ export async function removeConfirmedCharacter(
         reconcilePersistentActiveCharacterIds(DBState.db, null)
     }
     let changed = false
+    let from: OrderSlot | undefined
     try {
         if (type === 'normal') {
             changed = await mutatePersistentCharacterDetail(
                 targetId,
                 'character-removal',
                 ({ root, character }) => {
-                    removeCharacterIdFromOrder(root, targetId)
+                    if (onTrash) {
+                        if (character.trashTime !== undefined) return
+                        from = trashCharacterFromOrder(root, targetId, DBState.db.characters)
+                        if (!from) return
+                    } else removeCharacterIdFromOrder(root, targetId)
                     character.trashTime = Date.now()
                 },
             )
@@ -993,7 +1024,7 @@ export async function removeConfirmedCharacter(
         }
         throw error
     }
-    if (!changed) {
+    if (!changed || (onTrash && !from)) {
         await restoreSelectionAfterFailedMutation()
         return 'missing'
     }
@@ -1003,6 +1034,7 @@ export async function removeConfirmedCharacter(
     } else {
         clearSelectionAfterCommittedDetail()
     }
+    if (from) onTrash?.(from)
     return 'removed'
 }
 
