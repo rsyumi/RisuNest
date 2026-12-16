@@ -955,6 +955,15 @@
     let inputTranslateHeight = $state("44px")
     let inputTranslateEle:HTMLTextAreaElement = $state()
 
+    function appendPostedFiles(inputOwner: ChatComposerState, results: Awaited<ReturnType<typeof postChatFile>>) {
+        if (!results) return
+        for (const result of results) {
+            if (result?.type === 'asset') inputOwner.attachments.push(result.data)
+            if (result?.type === 'text') inputOwner.text += `{{file::${result.name}::${result.data}}}`
+        }
+        if (!disposed && composer === inputOwner) updateInputSizeAll()
+    }
+
     function updateInputSizeAll() {
         updateInputSize()
         updateInputTranslateSize()
@@ -1602,16 +1611,7 @@
                                             name: file.name,
                                             data: uint8
                                         })
-                                        if (!results || disposed || composer !== inputOwner) return
-                                        for(const res of results){
-                                            if(res?.type === 'asset'){
-                                                inputOwner.attachments.push(res.data)
-                                            }
-                                            if(res?.type === 'text'){
-                                                composer.text += `{{file::${res.name}::${res.data}}}`
-                                            }
-                                        }
-                                        updateInputSizeAll()
+                                        appendPostedFiles(inputOwner, results)
                                     }
                                     reader.readAsArrayBuffer(file)
                                 }
@@ -1911,16 +1911,7 @@
                     <div class="flex items-center cursor-pointer hover:text-green-500 transition-colors" onclick={async () => {
                         const inputOwner = composer
                         const results = await postChatFile(inputOwner.text)
-                        if (!results || disposed || composer !== inputOwner) return
-                        for(const res of results){
-                            if(res?.type === 'asset'){
-                                inputOwner.attachments.push(res.data)
-                            }
-                            if(res?.type === 'text'){
-                                composer.text += `{{file::${res.name}::${res.data}}}`
-                            }
-                        }
-                        updateInputSizeAll()
+                        appendPostedFiles(inputOwner, results)
                     }}>
 
                         <ImagePlusIcon />

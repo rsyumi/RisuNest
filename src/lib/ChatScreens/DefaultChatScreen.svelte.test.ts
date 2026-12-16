@@ -288,6 +288,38 @@ it('holds the reroll shortcut until the submitted input has finished', async () 
     expect(mocks.error).not.toHaveBeenCalled()
 })
 
+it.each(['picker', 'paste'])('keeps a pending file with its original draft after switching chats (%s)', async (source) => {
+    const character = DBState.db.characters[0]
+    character.chats.push({ id: 'other', message: [] } as any)
+    let finish!: (items: unknown[]) => void
+    mocks.postFile.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    const first = type('First')
+    if (source === 'paste') {
+        const clipboardData = new DataTransfer()
+        clipboardData.items.add(new File(['image'], 'photo.png', { type: 'image/png' }))
+        first.dispatchEvent(new ClipboardEvent('paste', { clipboardData, bubbles: true }))
+    } else {
+        document.querySelector<HTMLButtonElement>('.button-icon-send + button')!.click()
+        await domSettled()
+        const fileItem = [...document.querySelectorAll('span')].find(span => span.textContent === language.postFile)
+        fileItem!.parentElement!.click()
+    }
+    character.chatPage = 1
+    await domSettled()
+    const second = type('Second')
+    await vi.waitFor(() => expect(finish).toBeDefined())
+    const image = { type: 'asset', data: 'image-a' }
+    finish(source === 'paste' ? [image] : [image, { type: 'text', name: 'note.txt', data: 'test' }])
+    await domSettled()
+    expect(second.value).toBe('Second')
+    expect(document.querySelectorAll('button[class*="-right-1"]')).toHaveLength(0)
+    character.chatPage = 0
+    await domSettled()
+    expect(document.querySelector<HTMLTextAreaElement>('textarea.input-text')!.value)
+        .toBe(source === 'paste' ? 'First' : 'First{{file::note.txt::test}}')
+    expect(document.querySelectorAll('button[class*="-right-1"]')).toHaveLength(1)
+})
+
 it('keeps attachments with their draft across chat switches, failed input and the next send', async () => {
     async function attach(id: string) {
         mocks.postFile.mockResolvedValueOnce([{ type: 'asset', data: id }])
