@@ -1,5 +1,6 @@
 <script lang="ts">
     import { MenuIcon } from "@lucide/svelte";
+    import { onDestroy } from "svelte";
     import { popupStore } from "src/ts/stores.svelte";
     import { sleep } from "src/ts/util";
 
@@ -10,6 +11,13 @@
     } = $props();
     
     let buttonId = Math.random()
+
+    onDestroy(() => {
+        if (popupStore.openId === buttonId) {
+            popupStore.children = null
+            popupStore.openId = 0
+        }
+    })
 </script>
 
 <button onclick={async (e:MouseEvent) => {

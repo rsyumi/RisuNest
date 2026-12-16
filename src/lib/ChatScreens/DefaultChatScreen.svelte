@@ -1478,7 +1478,7 @@
             Loading...
         </div>
     {/if}
-    {#if $selectedCharID < 0}
+    {#if $selectedCharID < 0 || !DBState.db.characters[$selectedCharID]}
         {#if $PlaygroundStore === 0}
             <MainMenu />
         {:else}
@@ -1815,7 +1815,7 @@
 
                     
                     <!-- svelte-ignore block_empty -->
-                    {#if DBState.db.characters[$selectedCharID].ttsMode === 'webspeech' || DBState.db.characters[$selectedCharID].ttsMode === 'elevenlab'}
+                    {#if DBState.db.characters[$selectedCharID]?.ttsMode === 'webspeech' || DBState.db.characters[$selectedCharID]?.ttsMode === 'elevenlab'}
                         <div class="flex items-center cursor-pointer hover:text-green-500 transition-colors" onclick={() => {
                             stopTTS()
                         }}>
@@ -1870,7 +1870,10 @@
                         {#if (DBState.db.supaModelType !== 'none' && DBState.db.hypav2) || DBState.db.hypaV3}
                             <div class="flex items-center cursor-pointer hover:text-green-500 transition-colors" onclick={() => {
                                 if (DBState.db.hypav2) {
-                                    DBState.db.characters[$selectedCharID].chats[DBState.db.characters[$selectedCharID].chatPage].hypaV2Data ??= {
+                                    const selectedCharacter = DBState.db.characters[$selectedCharID]
+                                    const selectedChat = selectedCharacter?.chats?.[selectedCharacter.chatPage]
+                                    if (!selectedChat) return
+                                    selectedChat.hypaV2Data ??= {
                                         lastMainChunkID: 0,
                                         mainChunks: [],
                                         chunks: [],

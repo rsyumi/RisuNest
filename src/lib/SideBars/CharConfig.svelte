@@ -16,7 +16,8 @@
     import { addCharEmotion, addingEmotion, getCharImage, rmCharEmotion, selectCharImg, removeChar, changeCharImage } from "../../ts/characters";
     import { archiveCharacterWithConfirmation, archiveIsAvailable } from "../../ts/storage/characterArchive";
     import LoreBook from "./LoreBook/LoreBookSetting.svelte";
-    import { alertNormal, alertRisuServiceTOS, showHypaV2Alert } from "../../ts/alert";
+    import { alertError, alertNormal, alertRisuServiceTOS, showHypaV2Alert } from "../../ts/alert";
+    import { backgroundErrorMessage } from "../../ts/storage/backgroundErrorMessage";
     import BarIcon from "./BarIcon.svelte";
     import { selectMultipleFile, selectSingleFile } from "../../ts/util";
     import Help from "../Others/Help.svelte";
@@ -699,7 +700,11 @@
     {/if}
 
     <Button onclick={async () => {
-        removeChar($selectedCharID, DBState.db.characters[$selectedCharID].name)
+        try {
+            await removeChar($selectedCharID, DBState.db.characters[$selectedCharID].name)
+        } catch (error) {
+            alertError(backgroundErrorMessage(error))
+        }
     }} className="mt-2" size="sm">{ language.removeCharacter}</Button>
     
 {:else if $CharConfigSubMenu === 5}
