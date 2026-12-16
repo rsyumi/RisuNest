@@ -24,6 +24,9 @@
     let openChatList = $state(false)
     let windowLayer = $state<HTMLElement>()
     provideChatWindowLayer(() => windowLayer)
+    $effect(() => {
+        if ($selectedCharID < 0) openChatList = false
+    })
 
     const wallPaper = `background: url(${defaultWallpaper})`
     const externalStyles = 
@@ -50,13 +53,13 @@
         <div class="grow h-full flex justify-center relative" style="{bgImg.length < 4 ? wallPaper : bgImg}">
             <BackgroundDom />
             {#if $selectedCharID >= 0}
-                {#if DBState.db.characters[$selectedCharID].viewScreen !== 'none'}
+                {#if DBState.db.characters[$selectedCharID]?.viewScreen && DBState.db.characters[$selectedCharID]?.viewScreen !== 'none'}
                     <div class="h-full mr-10 flex justify-end halfw" style:width="{42 * (DBState.db.waifuWidth2 / 100)}rem">
                         <TransitionImage classType="waifu" src={getEmotion(DBState.db, $CharEmotion, 'plain')}/>
                     </div>
                 {/if}
             {/if}
-            <div class="h-full w-2xl" style:width="{42 * (DBState.db.waifuWidth / 100)}rem" class:halfwp={$selectedCharID >= 0 && DBState.db.characters[$selectedCharID].viewScreen !== 'none'}>
+            <div class="h-full w-2xl" style:width="{42 * (DBState.db.waifuWidth / 100)}rem" class:halfwp={$selectedCharID >= 0 && !!DBState.db.characters[$selectedCharID]?.viewScreen && DBState.db.characters[$selectedCharID]?.viewScreen !== 'none'}>
                 <DefaultChatScreen customStyle={`${externalStyles}backdrop-filter: blur(4px);`} bind:openChatList/>
             </div>
         </div>
@@ -64,13 +67,13 @@
         <div class="grow h-full relative" style={bgImg.length < 4 ? wallPaper : bgImg}>
             <BackgroundDom />
             <div class="w-full absolute z-10 bottom-0 left-0"
-                class:per33={$selectedCharID >= 0 && DBState.db.characters[$selectedCharID].viewScreen !== 'none'}
-                class:h-full={!($selectedCharID >= 0 && DBState.db.characters[$selectedCharID].viewScreen !== 'none')}
+                class:per33={$selectedCharID >= 0 && !!DBState.db.characters[$selectedCharID]?.viewScreen && DBState.db.characters[$selectedCharID]?.viewScreen !== 'none'}
+                class:h-full={!($selectedCharID >= 0 && !!DBState.db.characters[$selectedCharID]?.viewScreen && DBState.db.characters[$selectedCharID]?.viewScreen !== 'none')}
             >
                 <DefaultChatScreen customStyle={`${externalStyles}backdrop-filter: blur(4px);`} bind:openChatList/>
             </div>
             {#if $selectedCharID >= 0}
-                {#if DBState.db.characters[$selectedCharID].viewScreen !== 'none'}
+                {#if DBState.db.characters[$selectedCharID]?.viewScreen && DBState.db.characters[$selectedCharID]?.viewScreen !== 'none'}
                     <div class="h-full w-full absolute bottom-0 left-0 max-w-full">
                         <TransitionImage classType="mobile" src={getEmotion(DBState.db, $CharEmotion, 'plain')}/>
                     </div>
@@ -82,7 +85,7 @@
             <BackgroundDom />
             <div style={bgImg} class="h-full w-full" class:max-w-6xl={DBState.db.classicMaxWidth}>
                 {#if $selectedCharID >= 0}
-                    {#if DBState.db.characters[$selectedCharID].viewScreen !== 'none' && (!DBState.db.characters[$selectedCharID].inlayViewScreen)}
+                    {#if DBState.db.characters[$selectedCharID]?.viewScreen && DBState.db.characters[$selectedCharID]?.viewScreen !== 'none' && (!DBState.db.characters[$selectedCharID]?.inlayViewScreen)}
                         <ResizeBox />
                     {/if}
                 {/if}
@@ -102,7 +105,7 @@
             <LoadingIndicator label={language.loadingChatData} />
         </div>
     {/if}
-    {#if openChatList}
+    {#if openChatList && $selectedCharID >= 0 && DBState.db.characters[$selectedCharID]}
         <div class="absolute inset-0 z-40" use:backNavigationLayer={{ close: () => { openChatList = false } }}>
             <SelectedConversationEditor
                 close={() => {

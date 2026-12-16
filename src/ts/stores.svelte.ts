@@ -1,4 +1,4 @@
-import { writable } from "svelte/store";
+import { get, writable } from "svelte/store";
 import type { character, Database } from "./storage/database.svelte";
 import { type simpleCharacterArgument } from "./parser/parser.svelte";
 export { alertStore } from "./alertQueue";
@@ -207,6 +207,7 @@ ScriptDisplayRefreshPointer.subscribe(() => {
 $effect.root(() => {
     selectedCharID.subscribe((v) => {
         selIdState.selId = v
+        if (v < 0 && get(MobileSideBar) !== 0) MobileSideBar.set(0)
     })
     $effect(() => {
         $state.snapshot(DBState.db.modules)

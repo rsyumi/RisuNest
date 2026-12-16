@@ -915,7 +915,7 @@
         preserveAnchor?: boolean
         anchor?: ChatViewportAnchor | null
     } = {}): ChatViewportResult | null {
-        if (!chatBody) return null
+        if (destroyed || !chatBody || !currentCharacter) return null
         if (projectionReconcileQueued) {
             projectionReconcileQueued = false
             projectionReconcileGeneration += 1
@@ -1533,7 +1533,7 @@
     }
 
     function settlePreparedRow(key: string, token: object): void {
-        if (activeRowPreparations.get(key) !== token) return
+        if (destroyed || activeRowPreparations.get(key) !== token) return
         const element = mountedElements.get(key)
         if (element?.dataset.chatMountPending === 'true') {
             const anchor = initialLatestFollow || currentPendingJump() ? null : captureDomAnchor()

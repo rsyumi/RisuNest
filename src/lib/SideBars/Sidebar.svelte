@@ -946,7 +946,7 @@
     <!-- <button class="border-none bg-transparent p-0 text-textcolor"><X /></button> -->
   </button>
   {#if sideBarMode === 0}
-    {#if $selectedCharID < 0 || $settingsOpen}
+    {#if $selectedCharID < 0 || $settingsOpen || !DBState.db.characters[$selectedCharID]}
       <div>
         <h1 class="text-xl">Welcome to RisuNest!</h1>
         <span class="text-xs text-textcolor2">Select a bot to start chatting</span>

@@ -8,6 +8,7 @@ const state = vi.hoisted(() => ({
 }))
 
 vi.mock('./parser/parser.svelte', async () => (await import('./parser/parser.testSupport')).parserStubModule())
+vi.mock('./tokenizer', () => ({ tokenizeAccurate: vi.fn(async () => 0) }))
 vi.mock('./gui/receivedDisplaySettings', () => ({ applyReceivedDisplaySettings: vi.fn(async () => undefined) }))
 vi.mock('./storage/persistentDataStoreFactory', async (importOriginal) => ({
     ...await importOriginal<typeof import('./storage/persistentDataStoreFactory')>(),
@@ -110,5 +111,126 @@ describe('leaving a selected character with its character tab open', { timeout: 
         expect(opened.selectedIndex()).toBe(-1)
         expect(opened.target.textContent).toBe('')
         expect((await opened.store.readCharacter(opened.selected.chaId))?.value.trashTime).toBeUndefined()
+    })
+})
+
+describe('leaving a selected character with the real chat view open', { timeout: 120_000 }, () => {
+    async function openSelectedChatScreen(name: string, options: { mobile?: boolean } = {}) {
+        const { initial, store, stores, database } = await openProductionLibrary(name, (value) => {
+            state.store = value
+        }, (initial) => {
+            initial.hideRealm = true
+            initial.characters = initial.characters.slice(0, 2)
+            for (const character of initial.characters) character.image = ''
+            initial.characters[0].chats[0].message = [
+                { role: 'user', data: 'Hello before removal', chatId: 'msg-user-0' },
+                { role: 'char', data: 'Reply before removal', chatId: 'msg-char-1' },
+            ]
+            initial.characterOrder = initial.characters.map((character) => character.chaId)
+        })
+        const previousResizeObserver = globalThis.ResizeObserver
+        globalThis.ResizeObserver = class {
+            observe() {}
+            unobserve() {}
+            disconnect() {}
+        } as unknown as typeof ResizeObserver
+        state.cleanup.push(() => { globalThis.ResizeObserver = previousResizeObserver })
+
+        const { mount, tick, unmount } = await import('svelte')
+        const { get } = await import('svelte/store')
+        const characters = await import('./characters')
+        const navigation = await import('src/lib/workingSetNavigation')
+
+        const [selected, other] = initial.characters
+        expect(await characters.changeChar(0)).toBe(true)
+        expect(get(stores.selectedCharID)).toBe(0)
+
+        state.cleanup.push(stores.alertStore.subscribe((data) => {
+            if (data.type !== 'checkboxConfirm') return
+            data.onCheckboxConfirm?.({ confirmed: true, checked: true })
+            queueMicrotask(() => stores.alertStore.set({ type: 'none', msg: '' }))
+        }))
+
+        const target = document.createElement('div')
+        target.style.height = '800px'
+        document.body.append(target)
+
+        if (options.mobile) {
+            const { default: MobileBody } = await import('src/lib/Mobile/MobileBody.svelte')
+            stores.MobileGUI.set(true)
+            stores.MobileGUIStack.set(1)
+            stores.MobileSideBar.set(2)
+            const body = mount(MobileBody, { target })
+            state.cleanup.push(() => {
+                stores.MobileSideBar.set(0)
+                stores.MobileGUI.set(false)
+                return unmount(body)
+            })
+            await tick()
+            await vi.waitFor(() => expect(target.querySelector('input[placeholder="Character Name"]')).not.toBeNull())
+        } else {
+            const { default: ChatScreen } = await import('src/lib/ChatScreens/ChatScreen.svelte')
+            const screen = mount(ChatScreen, { target })
+            state.cleanup.push(() => unmount(screen))
+            await tick()
+            await vi.waitFor(() => {
+                expect(target.querySelector('.default-chat-screen')).not.toBeNull()
+                expect(target.querySelector('.default-chat-screen .button-icon-remove')).not.toBeNull()
+            }, { timeout: 10_000 })
+        }
+
+        return {
+            store,
+            stores,
+            target,
+            selected,
+            other,
+            tick,
+            removeChar: characters.removeChar,
+            clearCharacterSelection: navigation.clearCharacterSelection,
+            selectedIndex: () => get(stores.selectedCharID),
+            mobileSideBar: () => get(stores.MobileSideBar),
+            live: () => database.getDatabase(),
+        }
+    }
+
+    it.each(['normal', 'permanent'] as const)(
+        'removes the selected character (%s) without crashing mounted chat rows or leaving the chat visible',
+        async (type) => {
+            const opened = await openSelectedChatScreen(`selected-chat-removal-${type}`)
+
+            await opened.removeChar(opened.selected.chaId, opened.selected.name, type)
+            await opened.tick()
+
+            expect(opened.selectedIndex()).toBe(-1)
+            expect(opened.target.querySelector('.default-chat-screen')).toBeNull()
+            if (type === 'normal') {
+                const stored = await opened.store.readCharacter(opened.selected.chaId)
+                expect(stored?.value.trashTime).toEqual(expect.any(Number))
+            } else {
+                expect(await opened.store.readCharacter(opened.selected.chaId)).toBeNull()
+            }
+        },
+    )
+
+    it('leaves the selected character for home without crashing mounted chat rows', async () => {
+        const opened = await openSelectedChatScreen('selected-chat-home')
+
+        await expect(opened.clearCharacterSelection()).resolves.toBe(true)
+        await opened.tick()
+
+        expect(opened.selectedIndex()).toBe(-1)
+        expect(opened.target.querySelector('.default-chat-screen')).toBeNull()
+    })
+
+    it('closes the mobile character editor when removing the selected character', async () => {
+        const opened = await openSelectedChatScreen('selected-mobile-removal', { mobile: true })
+
+        await opened.removeChar(0, opened.selected.name, 'normal')
+        await opened.tick()
+
+        expect(opened.selectedIndex()).toBe(-1)
+        expect(opened.mobileSideBar()).toBe(0)
+        expect(opened.target.querySelector('input[placeholder="Character Name"]')).toBeNull()
     })
 })

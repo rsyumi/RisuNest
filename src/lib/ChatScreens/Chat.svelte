@@ -434,7 +434,7 @@
 
     function currentConversationSession() {
         const currentCharacter = DBState.db.characters[selIdState.selId]
-        const currentChat = currentCharacter?.chats[currentCharacter.chatPage]
+        const currentChat = currentCharacter?.chats?.[currentCharacter.chatPage]
         const session = getActiveConversationSession()
         return currentCharacter && currentChat &&
             session?.matchesConversation(currentCharacter.chaId, currentChat)
@@ -444,7 +444,7 @@
 
     function captureCurrentChat() {
         const character = DBState.db.characters[selIdState.selId]
-        const conversation = character?.chats[character.chatPage]
+        const conversation = character?.chats?.[character.chatPage]
         return character && conversation ? { character, conversation } : null
     }
 
@@ -857,13 +857,13 @@
     let messageButtons = $derived.by(() => {
         if (idx < 0 || blankMessage) return []
         const character = DBState.db.characters[selIdState.selId]
-        if (character?.chats[character.chatPage]?.isStreaming && idx === totalLength - 1) return []
+        if (character?.chats?.[character.chatPage]?.isStreaming && idx === totalLength - 1) return []
         return messageButtonsForRole(presentedRole)
     })
 
     function messageButtonTarget() {
         const character = DBState.db.characters[selIdState.selId]
-        const conversation = character?.chats[character.chatPage]
+        const conversation = character?.chats?.[character.chatPage]
         return createMessageButtonTarget({
             character,
             conversationId: conversation?.id,
@@ -1057,21 +1057,15 @@
         })
     }
 
-    let isBookmarked = $derived(
-        captureContext
-            ? captureChat?.bookmarks?.includes(captureMessage?.chatId ?? '') ?? false
-            : viewportRow
-                ? bookmarked ?? false
-                : bookmarked ?? (
-                    DBState.db.characters[selIdState.selId]
-                        ?.chats[DBState.db.characters[selIdState.selId].chatPage]
-                        ?.bookmarks?.includes(
-                            DBState.db.characters[selIdState.selId]
-                                .chats[DBState.db.characters[selIdState.selId].chatPage]
-                                .message[idx]?.chatId,
-                        ) ?? false
-                ),
-    );
+    let isBookmarked = $derived.by(() => {
+        if (captureContext) return captureChat?.bookmarks?.includes(captureMessage?.chatId ?? '') ?? false
+        if (viewportRow) return bookmarked ?? false
+        if (bookmarked !== undefined) return bookmarked
+        const selectedCharacter = DBState.db.characters[selIdState.selId]
+        const selectedChat = selectedCharacter?.chats?.[selectedCharacter.chatPage]
+        const messageChatId = selectedChat?.message?.[idx]?.chatId
+        return messageChatId !== undefined && (selectedChat?.bookmarks?.includes(messageChatId) ?? false)
+    });
 
     let staticCaptureSettled = false
     $effect(() => {
@@ -1129,14 +1123,15 @@
             <button class="text-sm p-1 text-textcolor2 border-darkborderc float-end mr-2 my-1
                     hover:ring-darkbutton hover:ring-3 rounded-md hover:text-textcolor transition-all flex justify-center items-center" 
                     onclick={() => {
+                        const selectedCharacter = DBState.db.characters[$selectedCharID]
                         const currentMessage = captureContext
                             ? captureMessage
                             : viewportRow
                                 ? viewportRow.message
                                 : idx >= 0
-                                    ? DBState.db.characters[$selectedCharID]
-                                        ?.chats[DBState.db.characters[$selectedCharID].chatPage]
-                                        ?.message[idx]
+                                    ? selectedCharacter
+                                        ?.chats?.[selectedCharacter.chatPage]
+                                        ?.message?.[idx]
                                     : undefined
                         const currentGenerationInfo = currentMessage?.generationInfo
                             ?? messageGenerationInfo
@@ -1448,7 +1443,7 @@
                 let hasValidImage = false
                 
                 try {
-                    const iconImage = (await getFileSrc(DBState.db.characters[selIdState.selId].image ?? '')) ?? ''
+                    const iconImage = (await getFileSrc(DBState.db.characters[selIdState.selId]?.image ?? '')) ?? ''
                     
                     if(iconImage && (iconImage.startsWith('http://asset.localhost') || iconImage.startsWith('https://asset.localhost') || iconImage.startsWith('https://sv.risuai') || iconImage.startsWith('data:') || iconImage.startsWith('http') || iconImage.startsWith('/'))){
                         if(iconImage.startsWith('data:')){
@@ -1587,7 +1582,7 @@
     </button>    
 {/if}
 {#if idx > -1}
-    {#if DBState.db.characters[selIdState.selId].ttsMode !== 'none' && (DBState.db.characters[selIdState.selId].ttsMode)}
+    {#if DBState.db.characters[selIdState.selId]?.ttsMode && DBState.db.characters[selIdState.selId]?.ttsMode !== 'none'}
         <button class="flex items-center hover:text-blue-500 transition-colors button-icon-tts" onclick={()=>{
             return sayTTS(null, isOptimizedStreamingMessage ? rawStreamingText : message)
         }}>
