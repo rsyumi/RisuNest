@@ -62,6 +62,7 @@ import {
     downloadFile,
     forageStorage,
     getFileSrc,
+    setUsingSw,
     getFileImageSource,
     clearNativeAssetSourceCache,
     invalidateAssetSourceCache,
@@ -551,6 +552,30 @@ describe('getFileSrc browser asset route', () => {
         expect(await getFileSrc('assets/web.png')).toBe(expected)
         expect(state.blobStore.read).toHaveBeenCalledTimes(1)
         expect(state.blobStore.stat).toHaveBeenCalledTimes(1)
+    })
+
+    test('resolves concurrent image requests from local storage when service-worker registration fails, then retries', async () => {
+        const key = 'assets/folder-image.png'
+        const data = imageFixture('png')
+        state.blobStore = createFakeBlobStore({ [key]: { data, mime: 'image/png' } })
+        const expected = `data:image/png;base64,${Buffer.from(data).toString('base64')}`
+        const check = deferred<Response>()
+        const fetch = vi.fn().mockReturnValueOnce(check.promise)
+        vi.stubGlobal('fetch', fetch)
+        vi.stubGlobal('navigator', { serviceWorker: { controller: {} } })
+        setUsingSw(true)
+        try {
+            const first = getFileSrc(key)
+            const second = getFileSrc(key)
+            check.resolve(Response.json({ able: false }))
+            fetch.mockResolvedValueOnce(new Response(null, { status: 503 }))
+            await expect(Promise.all([first, second])).resolves.toEqual([expected, expected])
+            fetch.mockResolvedValueOnce(Response.json({ able: true }))
+            await expect(getFileSrc(key)).resolves.toBe('/sw/img/' + Buffer.from(key).toString('hex'))
+        } finally {
+            setUsingSw(false)
+            vi.unstubAllGlobals()
+        }
     })
 
     test('returns an empty string for a missing asset', async () => {
