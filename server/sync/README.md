@@ -15,7 +15,7 @@ The managed distribution is recommended for normal use. Its GUI or TUI configure
 
 These examples connect RisuNest on the same computer as the server. For another device, see [Registration and remote access](#registration-and-remote-access) before issuing a registration link.
 
-Choose a new absolute data directory. The daemon refuses an existing incompatible store. The data directory may be a junction or symbolic link to a local folder, and the daemon then stores its data in that folder. It refuses a link whose target is missing, is not a folder, or is on a network drive, and any link inside the store.
+Choose a new absolute data directory. The daemon refuses an existing incompatible store. The data directory may be a junction or symbolic link to a local folder, and the daemon then stores its data in that folder. It refuses a link whose target is missing, is not a folder, or is on a network location, and any link inside the store.
 
 ### Windows
 
