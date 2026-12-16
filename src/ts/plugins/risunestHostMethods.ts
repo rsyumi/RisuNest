@@ -1,5 +1,6 @@
 import { createFloatingPluginWindow } from './floatingPluginWindow'
 import { createRisunestAppLogReader } from './risunestAppLog'
+import { createRisunestCharacterOrderAccess } from './risunestCharacterOrderAccess'
 import { createRisunestCharacterAccess } from './risunestCharacterAccess'
 import { createRisunestElementInspector } from './risunestElementInspector'
 import { createRisunestGlobalDataAccess } from './risunestGlobalDataAccess'
@@ -16,6 +17,7 @@ export function createRisunestHostMethods(context: RisunestHostContext & Risunes
     const settings = createRisunestSettingsAccess(context)
     const presets = createRisunestPresetAccess(context)
     const characters = createRisunestCharacterAccess(context)
+    const order = createRisunestCharacterOrderAccess(context)
     const globalData = createRisunestGlobalDataAccess(context)
     const floating = createFloatingPluginWindow({ iframe: context.iframe, lifetimeSignal: context.lifetimeSignal })
     const inspector = createRisunestElementInspector(context)
@@ -34,8 +36,10 @@ export function createRisunestHostMethods(context: RisunestHostContext & Risunes
             risunestDeletePreset: (target?: unknown) => presets.deletePreset(target),
             risunestSelectPreset: (target?: unknown) => presets.selectPreset(target),
             risunestCreateCharacter: (input?: unknown) => characters.createCharacter(input),
+            risunestReadCharacterOrder: () => order.read(),
+            risunestEditCharacterOrder: (operations?: unknown) => order.edit(operations),
             risunestTrashCharacter: (target?: unknown) => characters.trashCharacter(target),
-            risunestRestoreCharacter: (target?: unknown) => characters.restoreCharacter(target),
+            risunestRestoreCharacter: (target?: unknown, options?: unknown) => characters.restoreCharacter(target, options),
             risunestReadGlobalVariables: (options?: unknown) => globalData.readGlobalVariables(options),
             risunestWriteGlobalVariables: (set?: unknown) => globalData.writeGlobalVariables(set),
             risunestListLoadouts: () => globalData.listLoadouts(),

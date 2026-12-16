@@ -149,6 +149,7 @@ import {
     createBlankChar,
     createNewCharacter,
     commitDetachedCharacter,
+    commitDetachedCharacterAt,
     duplicateChat,
     editSelectedChatList,
     exportAllChats,
@@ -1139,7 +1140,7 @@ describe('chat list operations', () => {
         }
         const coordinator = new SaveCoordinator({
             store: store as any, canonicalCapture: capture,
-            captureRoot: () => ({}) as any, capturePresets: () => [], capturePluginStorage: () => null,
+            captureRoot: () => ({ characterOrder: (mocks.database as any).characterOrder }) as any, capturePresets: () => [], capturePluginStorage: () => null,
             captureCharacters: () => mocks.database.characters, captureSelectedCharacter: current,
             captureCharacter: (id) => mocks.database.characters.find((value: any) => value.chaId === id) ?? null, replaceDatabase: () => {},
             conversationInsertPageBytes: pageBytes,
@@ -1189,7 +1190,23 @@ describe('chat list operations', () => {
             expect(requests.filter((request) => request.conversations?.some((mutation: any) => mutation.start > 0))).toHaveLength(4)
             expect(largestRequest).toBeLessThan(pageBytes + pageSlack)
             expect(coordinator.hasPendingPersistenceWork).toBe(false)
+            // A creation placed in the sidebar order stores the order with the character and pages its chats the same way.
+            const placedFrom = requests.length
+            largestRequest = 0
+            expect(await commitDetachedCharacterAt({ type: 'character', chaId: 'placed-character', name: 'Placed character',
+                chats: [{ id: 'placed-character-chat', name: 'New chat', note: '', localLore: [], message: messages }] } as any,
+                'large-character-import', { index: 0 })).toEqual({ index: 0 })
+            const order = (mocks.database as any).characterOrder
+            expect(order[0]).toBe('placed-character')
+            expect(requests.slice(placedFrom).find((request) => request.addCharacter)).toMatchObject({
+                addCharacter: { chaId: 'placed-character', chats: [] },
+                rootMutations: [{ key: 'characterOrder', type: 'set', value: order }],
+            })
+            expect((stored.get('placed-character-chat') as any).message.map((message: any) => message.data)).toEqual(messages.map((message) => message.data))
+            expect(largestRequest).toBeLessThan(pageBytes + pageSlack)
+            expect(coordinator.hasPendingPersistenceWork).toBe(false)
         } finally {
+            delete (mocks.database as any).characterOrder
             stringify.mockRestore()
             vi.unstubAllGlobals()
             mocks.commitCharacterAddition.mockImplementation(async (request: any) => request.install())

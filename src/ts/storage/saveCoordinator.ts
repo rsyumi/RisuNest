@@ -273,6 +273,8 @@ interface CapturedState {
 export interface CharacterAdditionRequest {
     characterId: string
     estimatedBytes: number
+    /** Store the installed sidebar position and the new character in one transaction. */
+    commitSidebarOrder?: boolean
     install(): void
 }
 
@@ -283,6 +285,7 @@ interface ReservedCharacterAddition {
 
 interface PendingCharacterAddition {
     characterId: string
+    commitSidebarOrder: boolean
     token: object
     locallyAdded: boolean
     baseline: string | CompleteCharacter | null
@@ -5993,7 +5996,16 @@ export class SaveCoordinator {
         let committed: { revision: DataRevision }
         try {
             addition = this.capturePendingAddition()!
-            committed = await this.commitFlush({ expectedRevision: this.revision, addCharacter: addition.character })
+            const commit = { expectedRevision: this.revision, addCharacter: addition.character }
+            if (pending.commitSidebarOrder) {
+                const characterOrder = canonicalClone(this.dependencies.captureRoot().characterOrder)
+                committed = await this.commitFlush({ ...commit,
+                    rootMutations: [{ key: 'characterOrder', type: 'set', value: characterOrder }],
+                })
+                this.rootBaseline = canonicalJson({ ...this.capturePersistentBaselineRoot(), characterOrder })
+            } else {
+                committed = await this.commitFlush(commit)
+            }
         } catch (error) {
             const refusal = error as { code?: string; name?: string }
             const permanent = refusal?.code === 'validation' || refusal?.code === 'unsaveable-value' || refusal?.code === 'payload-too-large'
@@ -6049,6 +6061,7 @@ export class SaveCoordinator {
         }
         this.pendingCharacterAddition = {
             characterId: request.characterId,
+            commitSidebarOrder: request.commitSidebarOrder === true,
             token: reserved.token,
             locallyAdded: false,
             baseline: null,

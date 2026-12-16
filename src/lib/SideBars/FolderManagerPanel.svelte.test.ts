@@ -64,3 +64,15 @@ it('offers the folder glyph an icon colour of its own and saves it as the folder
     await saveFolderManager()
     expect(DBState.db.characterOrder[0]).toMatchObject({ iconType: 'glyph', textColor: '#111111', colorStops: ['#101010'] })
 })
+
+it('closes when its folder leaves the order while it is open', async () => {
+    DBState.db.characterOrder = [{ name: '판타지', data: ['a'], color: 'blue', id: 'f1' }]
+    openFolderManager('f1', { top: 0, right: 0 })
+    instance = mount(FolderManagerPanel, { target: document.body })
+    await tick()
+    folderManager.draft!.name = '수정 중'
+    DBState.db.characterOrder = ['a']
+    flushSync()
+    expect(folderManager.folderId).toBeNull()
+    expect(DBState.db.characterOrder).toEqual(['a'])
+})

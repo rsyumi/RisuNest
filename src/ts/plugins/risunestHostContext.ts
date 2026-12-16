@@ -22,6 +22,7 @@ export const risunestStorageWriteMethods = [
     'risunestCreatePreset',
     'risunestDeletePreset',
     'risunestSelectPreset',
+    'risunestEditCharacterOrder',
     'risunestCreateCharacter',
     'risunestTrashCharacter',
     'risunestRestoreCharacter',
@@ -67,6 +68,14 @@ export function normalizeTarget(input: unknown): RisunestTarget {
         throw new TypeError('target must be an object with a non-empty string id')
     }
     return { id: input.id }
+}
+
+/** Throws unless the value is a plain object with no key outside `allowed`. */
+export function checkKnownKeys(value: unknown, allowed: readonly string[]): asserts value is Record<string, unknown> {
+    if (!isPlainJsonObject(value)) throw new TypeError('Expected an object')
+    for (const key of Object.keys(value)) {
+        if (!allowed.includes(key)) throw new TypeError(`Unknown key: ${key}`)
+    }
 }
 
 /** Rejects unless the plugin holds the `db` permission. */
