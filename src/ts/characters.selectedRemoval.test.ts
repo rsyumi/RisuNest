@@ -186,6 +186,7 @@ describe('leaving a selected character with the real chat view open', { timeout:
             selected,
             other,
             tick,
+            changeChar: characters.changeChar,
             removeChar: characters.removeChar,
             clearCharacterSelection: navigation.clearCharacterSelection,
             selectedIndex: () => get(stores.selectedCharID),
@@ -213,14 +214,82 @@ describe('leaving a selected character with the real chat view open', { timeout:
         },
     )
 
+    it('closes the input menu when a removed character is replaced by another selection', async () => {
+        const opened = await openSelectedChatScreen('selected-chat-menu')
+        const { language } = await import('src/lang')
+        const menuVisible = () => [...opened.target.querySelectorAll('.default-chat-screen span')]
+            .some((span) => span.textContent === language.postFile)
+        opened.target.querySelector<HTMLButtonElement>('.button-icon-send + button')!.click()
+        await opened.tick()
+        expect(menuVisible()).toBe(true)
+
+        await opened.removeChar(0, opened.selected.name)
+        expect(opened.selectedIndex()).toBe(-1)
+        const next = opened.live().characters.findIndex(character => character.chaId === opened.other.chaId)
+        expect(await opened.changeChar(next)).toBe(true)
+        await opened.tick()
+        expect(opened.target.querySelector('.button-icon-send')).not.toBeNull()
+        expect(menuVisible()).toBe(false)
+    })
+
     it('leaves the selected character for home without crashing mounted chat rows', async () => {
         const opened = await openSelectedChatScreen('selected-chat-home')
+        const { language } = await import('src/lang')
+        const { acquireCompleteConversation } = await import('./storage/persistentDataRuntime.svelte')
+        const unread = () => [...opened.target.querySelectorAll('button')]
+            .some((button) => button.textContent?.trim() === language.newMessage)
+        opened.live().autoScrollToNewMessage = true
+        opened.live().alwaysScrollToNewMessage = false
+        opened.live().newMessageButtonStyle = 'bottom-center'
+        // Place incoming messages below the visible chat while the reader is scrolled up.
+        const rect = HTMLElement.prototype.getBoundingClientRect
+        const layout = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+            if (this.dataset.chatRenderKey) return new DOMRect(0, 1200, 600, 300)
+            if (this.classList.contains('default-chat-screen')) return new DOMRect(0, 0, 600, 800)
+            return rect.call(this)
+        })
+        state.cleanup.push(() => { layout.mockRestore() })
+        const lease = await acquireCompleteConversation('bound-editor')
+        try {
+            await opened.tick()
+            lease.session.append({ role: 'char', chatId: 'msg-unread', data: 'Unread reply' })
+            opened.stores.ReloadChatPointer.set({})
+            await vi.waitFor(() => expect(unread()).toBe(true))
+        } finally {
+            lease.release()
+        }
 
         await expect(opened.clearCharacterSelection()).resolves.toBe(true)
         await opened.tick()
 
         expect(opened.selectedIndex()).toBe(-1)
         expect(opened.target.querySelector('.default-chat-screen')).toBeNull()
+        expect(unread()).toBe(false)
+    })
+
+    it('explains why a confirmed deletion cannot proceed during generation', async () => {
+        const opened = await openSelectedChatScreen('selected-mobile-busy', { mobile: true })
+        const { get } = await import('svelte/store')
+        const { language } = await import('src/lang')
+        const { reserveGeneration } = await import('./process/generationState')
+        opened.stores.CharConfigSubMenu.set(6)
+        await opened.tick()
+        const generation = reserveGeneration()
+        expect(generation).not.toBeNull()
+        try {
+            await opened.tick()
+            const remove = [...opened.target.querySelectorAll('button')]
+                .find((button) => button.textContent?.trim() === language.removeCharacter)
+            remove!.click()
+            await vi.waitFor(() => expect(get(opened.stores.alertStore)).toMatchObject({
+                type: 'toast', msg: language.navigationBlockedWhileGenerating,
+            }))
+            expect(opened.selectedIndex()).toBe(0)
+            expect(opened.mobileSideBar()).toBe(2)
+            expect((await opened.store.readCharacter(opened.selected.chaId))?.value.trashTime).toBeUndefined()
+        } finally {
+            generation?.release()
+        }
     })
 
     it('closes the mobile character editor when removing the selected character', async () => {

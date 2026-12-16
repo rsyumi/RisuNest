@@ -13,6 +13,7 @@ export interface ChatScreenAnchor {
 export class ChatComposerState {
     text = $state('')
     translation = $state('')
+    readonly attachments = $state<string[]>([])
 }
 
 interface ChatScreenEntry {
@@ -66,7 +67,13 @@ export class ChatScreenStateStore {
             snapshot.composer.translation === snapshot.translation
     }
 
-    clearSubmittedComposer(snapshot: SubmittedChatComposer): boolean {
+    clearSubmittedComposer(snapshot: SubmittedChatComposer, submittedFiles: readonly string[] = []): boolean {
+        // A new draft may already be typed while the previous files finish sending.
+        const { attachments } = snapshot.composer
+        for (const file of submittedFiles) {
+            const index = attachments.indexOf(file)
+            if (index >= 0) attachments.splice(index, 1)
+        }
         if (!this.matchesComposer(snapshot)) return false
         snapshot.composer.text = ''
         snapshot.composer.translation = ''

@@ -126,7 +126,6 @@
     let sending = $state(false)
     let doingChatInputTranslate = false
     let toggleStickers: boolean = $state(false)
-    let fileInput: string[] = $state([])
     let showNewMessageButton = $state(false)
     let chatsInstance: ChatViewportHandle | undefined = $state()
     let isScrollingToMessage = $state(false)
@@ -161,6 +160,13 @@
             : null
     })
     const composer = $derived(composerOwner ? chatScreenState.getComposer(composerOwner) : emptyComposer)
+    $effect.pre(() => {
+        // The composer stays the same when a save republishes the current conversation.
+        void composer
+        openMenu = false
+        toggleStickers = false
+        showNewMessageButton = false
+    })
     const displayRecoveryChat = $derived(isDisplayRecoveryMarked(composerOwner) ? composerOwner : null)
     function turnDisplayBackOn(target: DisplayRecoveryTarget) {
         void forgetDisplayRecovery((chat) =>
@@ -407,7 +413,7 @@
             return
         }
         sending = true
-        const submittedFiles = [...fileInput]
+        const submittedFiles = [...submittedComposer.composer.attachments]
         const attempt = reserveUserGeneration(reserveChatGeneration)
         const generation = attempt instanceof Promise ? await attempt : attempt
         if (!generation) {
@@ -548,11 +554,7 @@
         } finally {
             window.release()
         }
-        chatScreenState.clearSubmittedComposer(submittedComposer)
-        for (const file of submittedFiles) {
-            const index = fileInput.indexOf(file)
-            if (index >= 0) fileInput.splice(index, 1)
-        }
+        chatScreenState.clearSubmittedComposer(submittedComposer, submittedFiles)
         await persistentRuntime.flushPendingData('generation-input')
         await sleep(10)
         if (!isSelectedConversationTarget(target)) return
@@ -640,11 +642,7 @@
             if (!appended) return
             mutationTarget = requireConversationMutationTarget(context)
         }
-        chatScreenState.clearSubmittedComposer(submittedComposer)
-        for (const file of submittedFiles) {
-            const index = fileInput.indexOf(file)
-            if (index >= 0) fileInput.splice(index, 1)
-        }
+        chatScreenState.clearSubmittedComposer(submittedComposer, submittedFiles)
         mutationTarget = requireConversationMutationTarget(context)
         await sleep(10)
         context.requireCurrent()
@@ -1607,7 +1605,7 @@
                                         if (!results || disposed || composer !== inputOwner) return
                                         for(const res of results){
                                             if(res?.type === 'asset'){
-                                                fileInput.push(res.data)
+                                                inputOwner.attachments.push(res.data)
                                             }
                                             if(res?.type === 'text'){
                                                 composer.text += `{{file::${res.name}::${res.data}}}`
@@ -1689,13 +1687,13 @@
                 </div>
             {/if}
 
-            {#if fileInput.length > 0}
+            {#if composer.attachments.length > 0}
                 <div class="flex items-center ml-4 flex-wrap p-2 m-2 border-darkborderc border rounded-md">
-                    {#each fileInput as file, i (file)}
+                    {#each composer.attachments as file, i (file)}
                         <div class="relative">
                             <InlayFilePreview id={file} />
                             <button class="absolute -right-1 -top-1 p-1 bg-darkbg text-textcolor rounded-md transition-colors hover:text-draculared focus:text-draculared" onclick={() => {
-                                fileInput.splice(i, 1)
+                                composer.attachments.splice(i, 1)
                                 updateInputSizeAll()
                             }}>
                                 <XIcon size={18} />
@@ -1916,7 +1914,7 @@
                         if (!results || disposed || composer !== inputOwner) return
                         for(const res of results){
                             if(res?.type === 'asset'){
-                                fileInput.push(res.data)
+                                inputOwner.attachments.push(res.data)
                             }
                             if(res?.type === 'text'){
                                 composer.text += `{{file::${res.name}::${res.data}}}`

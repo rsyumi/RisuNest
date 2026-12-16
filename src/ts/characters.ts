@@ -912,7 +912,10 @@ export async function removeChar(identifier:string|number,name:string, type:'nor
             requireChecked: true,
         })).confirmed) return
     }
-    await removeConfirmedCharacter(targetId, type)
+    const outcome = await removeConfirmedCharacter(targetId, type)
+    if (outcome === 'blocked' && get(doingChat)) {
+        alertToast(language.navigationBlockedWhileGenerating)
+    }
 }
 
 /**

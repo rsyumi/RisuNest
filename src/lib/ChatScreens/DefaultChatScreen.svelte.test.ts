@@ -288,19 +288,27 @@ it('holds the reroll shortcut until the submitted input has finished', async () 
     expect(mocks.error).not.toHaveBeenCalled()
 })
 
-it('retains attachments on input failure and preserves files added for the next send', async () => {
+it('keeps attachments with their draft across chat switches, failed input and the next send', async () => {
     async function attach(id: string) {
         mocks.postFile.mockResolvedValueOnce([{ type: 'asset', data: id }])
         const fileItem = () => [...document.querySelectorAll('span')].find(span => span.textContent === language.postFile)
         if (!fileItem()) {
-            const menu = document.querySelector('.button-icon-send')!.nextElementSibling as HTMLButtonElement
-            menu.click()
+            const menu = document.querySelector<HTMLButtonElement>('.button-icon-send + button, button[aria-labelledby="cancel"] + button')
+            menu!.click()
             await domSettled()
         }
         fileItem()!.parentElement!.click()
         await domSettled()
     }
     await attach('file-a')
+    const character = DBState.db.characters[0]
+    character.chats.push({ id: 'other', message: [] } as any)
+    character.chatPage = 1
+    await domSettled()
+    expect(document.querySelectorAll('button[class*="-right-1"]')).toHaveLength(0)
+    character.chatPage = 0
+    await domSettled()
+    expect(document.querySelectorAll('button[class*="-right-1"]')).toHaveLength(1)
     mocks.trigger.mockRejectedValueOnce(new Error('Synthetic input failure'))
     type('Submitted')
     send()
