@@ -89,6 +89,7 @@ vi.mock('./stores.svelte', async () => {
     return {
         DBState: { db: mocks.database },
         MobileGUIStack: writable(0),
+        MobileSideBar: writable(0),
         OpenRealmStore: writable(false),
         selectedCharID: writable(-1),
     }

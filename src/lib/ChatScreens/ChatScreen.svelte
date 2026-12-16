@@ -25,7 +25,7 @@
     let windowLayer = $state<HTMLElement>()
     provideChatWindowLayer(() => windowLayer)
     $effect(() => {
-        if ($selectedCharID < 0) openChatList = false
+        if ($selectedCharID < 0 || !DBState.db.characters[$selectedCharID]) openChatList = false
     })
 
     const wallPaper = `background: url(${defaultWallpaper})`
@@ -106,7 +106,7 @@
         </div>
     {/if}
     {#if openChatList && $selectedCharID >= 0 && DBState.db.characters[$selectedCharID]}
-        <div class="absolute inset-0 z-40" use:backNavigationLayer={{ close: () => { openChatList = false } }}>
+        <div role="dialog" aria-label={language.chatList} class="absolute inset-0 z-40" use:backNavigationLayer={{ close: () => { openChatList = false } }}>
             <SelectedConversationEditor
                 close={() => {
                     openChatList = false;

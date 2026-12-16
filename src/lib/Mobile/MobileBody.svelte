@@ -19,7 +19,8 @@
 
     let settingsPromise: Promise<typeof import('../Setting/Settings.svelte')> | undefined
     let settingsRetry = $state(0)
-    let chatScreenVisible = $derived($MobileSideBar === 0 && $selectedCharID !== -1)
+    const hasSelectedCharacter = $derived($selectedCharID >= 0 && !!DBState.db.characters[$selectedCharID])
+    const chatScreenVisible = $derived($MobileSideBar === 0 && hasSelectedCharacter)
 
     const loadSettings = (_retry: number) => settingsPromise ??= import('../Setting/Settings.svelte')
 
@@ -28,7 +29,7 @@
     })
 </script>
 
-{#if $selectedCharID >= 0 && DBState.db.characters[$selectedCharID] && $MobileSideBar > 0 && !$isLite}
+{#if hasSelectedCharacter && $MobileSideBar > 0 && !$isLite}
 <div class="w-full px-2 py-1 text-textcolor2 border-b border-b-darkborderc bg-darkbg flex justify-start items-center gap-2">
     <button class="flex-1 border-r border-r-darkborderc" class:text-textcolor={$MobileSideBar === 1} onclick={() => {
         $MobileSideBar = 1
@@ -49,7 +50,7 @@
 {/if}
 <div class="w-full flex-1 overflow-y-auto bg-bgcolor relative" aria-busy={$navigationActivity !== null && !chatScreenVisible}>
     <div class="w-full h-full">
-    {#if $selectedCharID >= 0 && DBState.db.characters[$selectedCharID] && $MobileSideBar > 0}
+    {#if hasSelectedCharacter && $MobileSideBar > 0}
         <div class="w-full flex flex-col p-2 mt-2 h-full" use:backNavigationLayer={{ close: () => { $MobileSideBar = 0 } }}>
             {#if $MobileSideBar === 1}
                 <SideChatList bind:chara={DBState.db.characters[$selectedCharID]} />
@@ -61,7 +62,7 @@
                 <DevTool />
             {/if}
         </div>
-    {:else if $selectedCharID >= 0 && DBState.db.characters[$selectedCharID]}
+    {:else if hasSelectedCharacter}
         <ChatScreen />
     {:else if $MobileGUIStack === 0}
         <RealmMain />

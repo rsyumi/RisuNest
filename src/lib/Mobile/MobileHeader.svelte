@@ -7,6 +7,8 @@
     import { clearCharacterSelection } from "../workingSetNavigation";
     import SyncStatusButton from "../SideBars/SyncStatusButton.svelte";
 
+    const selectedCharacter = $derived($selectedCharID >= 0 ? DBState.db.characters[$selectedCharID] : undefined)
+
 </script>
 {#snippet status()}<div class="-mr-2.5 ml-auto flex shrink-0"><SyncStatusButton variant="header" /></div>{/snippet}
 <div class="w-full px-4 h-16 border-b border-b-darkborderc bg-darkbg flex justify-start items-center gap-2" data-mobile-header>
@@ -19,7 +21,7 @@
         </button>
         <span class="font-bold text-lg truncate">{language.settings}</span>
         {@render status()}
-    {:else if $selectedCharID !== -1 && $MobileSideBar > 0}
+    {:else if selectedCharacter && $MobileSideBar > 0}
         <button aria-label={language.goback} onclick={() => {
             MobileSideBar.set(0)
         }}>
@@ -32,13 +34,13 @@
                 <Settings />
             </button>
         </div>
-    {:else if $selectedCharID !== -1}
+    {:else if selectedCharacter}
         <button aria-label={language.goback} onclick={async () => {
             await clearCharacterSelection()
         }}>
             <ArrowLeft />
         </button>
-        <span class="font-bold text-lg w-2/3 truncate">{DBState.db.characters[$selectedCharID]?.name ?? ''}</span>
+        <span class="font-bold text-lg w-2/3 truncate">{selectedCharacter.name}</span>
         <div class="flex-1 flex justify-end items-center gap-2">
             <SyncStatusButton variant="header" />
             <button aria-label={language.menu} onclick={() => {

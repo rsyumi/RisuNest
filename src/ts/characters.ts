@@ -13,7 +13,7 @@ import { fillLorebookText } from "./storage/lorebookText";
 import { restoreArchivedCharacterWithConfirmation } from "./storage/characterArchive";
 import { checkNullish, findCharacterbyId, getUserName, selectMultipleFile, selectSingleFile, mapSelectedFiles, fileAccept } from "./util";
 import { v4 as uuidv4, v4 } from 'uuid';
-import { DBState, MobileGUIStack, OpenRealmStore, selectedCharID } from "./stores.svelte";
+import { DBState, MobileGUIStack, MobileSideBar, OpenRealmStore, selectedCharID } from "./stores.svelte";
 import { AppendableBuffer, changeChatTo, checkCharOrder, createChatCopyName, downloadFile, getFileSrc } from "./globalApi.svelte";
 import { updateInlayScreen } from "./process/inlayScreen";
 import { parseMarkdownSafe } from "./parser/parser.svelte";
@@ -894,12 +894,18 @@ function dataURLtoBuffer(string:string){
     return Buffer.from(data, 'base64');
 }
 
+function blockedByGeneration(): boolean {
+    if (!get(doingChat)) return false
+    alertToast(language.navigationBlockedWhileGenerating)
+    return true
+}
+
 export async function removeChar(identifier:string|number,name:string, type:'normal'|'permanent'|'permanentForce' = 'normal'){
     const liveDatabase = getDatabase()
     const targetId = typeof identifier === 'string'
         ? identifier
         : liveDatabase.characters[identifier]?.chaId
-    if (!targetId) return
+    if (!targetId || blockedByGeneration()) return
     if(type !== 'permanentForce'){
         if (!(await alertCheckboxConfirm({
             title: language.removeConfirm + name,
@@ -913,9 +919,7 @@ export async function removeChar(identifier:string|number,name:string, type:'nor
         })).confirmed) return
     }
     const outcome = await removeConfirmedCharacter(targetId, type)
-    if (outcome === 'blocked' && get(doingChat)) {
-        alertToast(language.navigationBlockedWhileGenerating)
-    }
+    if (outcome === 'blocked') blockedByGeneration()
 }
 
 /**
@@ -934,6 +938,7 @@ export async function removeConfirmedCharacter(
         (character) => character.chaId === targetId,
     )?.trashTime
     const selectedCharacterId = selected?.chaId ?? null
+    const previousPanel = get(MobileSideBar)
     if (!await deactivateActiveWorkingSet()) return 'blocked'
     const deactivatedGeneration = getPersistentNavigationGeneration()
     // Releasing the selected character clears the selection, so an empty
@@ -952,9 +957,14 @@ export async function removeConfirmedCharacter(
         } catch {
             restored = false
         }
-        if (restored) return
-        const afterActivationGeneration = getPersistentNavigationGeneration()
         const selectedAfterFailure = DBState.db.characters[get(selectedCharID)]?.chaId ?? null
+        if (restored) {
+            if (previousPanel > 0 && selectedAfterFailure === selectedCharacterId && get(MobileSideBar) === 0) {
+                MobileSideBar.set(previousPanel)
+            }
+            return
+        }
+        const afterActivationGeneration = getPersistentNavigationGeneration()
         if (
             (selectedAfterFailure === selectedCharacterId || selectedAfterFailure === null) &&
             (
@@ -1110,10 +1120,7 @@ export async function changeChar(index: number, arg:{
         reseter()
         return true
     }
-    if(get(doingChat)){
-      alertToast(language.navigationBlockedWhileGenerating)
-      return false
-    }
+    if (blockedByGeneration()) return false
     if(!chaId) return false
     if(isArchivedCharacter(target)){
         await restoreArchivedCharacterWithConfirmation(chaId)
@@ -1180,11 +1187,6 @@ export async function editSelectedChatList(
     reason: string,
     edit: (character: character) => string | null | false,
 ): Promise<boolean> {
-    const blockedByGeneration = () => {
-        if (!get(doingChat)) return false
-        alertToast(language.navigationBlockedWhileGenerating)
-        return true
-    }
     const resolveCharacter = () => {
         const current = DBState.db.characters[get(selectedCharID)]
         return current?.chaId === characterId ? current : null

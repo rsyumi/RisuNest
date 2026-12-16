@@ -115,7 +115,7 @@ describe('leaving a selected character with its character tab open', { timeout: 
 })
 
 describe('leaving a selected character with the real chat view open', { timeout: 120_000 }, () => {
-    async function openSelectedChatScreen(name: string, options: { mobile?: boolean } = {}) {
+    async function openSelectedChatScreen(name: string, options: { mobile?: boolean; manualConfirm?: boolean } = {}) {
         const { initial, store, stores, database } = await openProductionLibrary(name, (value) => {
             state.store = value
         }, (initial) => {
@@ -146,7 +146,7 @@ describe('leaving a selected character with the real chat view open', { timeout:
         expect(get(stores.selectedCharID)).toBe(0)
 
         state.cleanup.push(stores.alertStore.subscribe((data) => {
-            if (data.type !== 'checkboxConfirm') return
+            if (data.type !== 'checkboxConfirm' || options.manualConfirm) return
             data.onCheckboxConfirm?.({ confirmed: true, checked: true })
             queueMicrotask(() => stores.alertStore.set({ type: 'none', msg: '' }))
         }))
@@ -214,6 +214,79 @@ describe('leaving a selected character with the real chat view open', { timeout:
         },
     )
 
+    it.each(['desktop', 'mobile'])('hides stale %s controls when a replacement library lacks the selected index', async (layout) => {
+        const mobile = layout === 'mobile'
+        const opened = await openSelectedChatScreen('selected-replacement-' + layout, { mobile })
+        const { mount, unmount } = await import('svelte')
+        const { language } = await import('src/lang')
+        const { setDatabaseLite } = await import('./storage/database.svelte')
+        const target = opened.target
+        if (mobile) {
+            const { default: MobileHeader } = await import('src/lib/Mobile/MobileHeader.svelte')
+            const { default: MobileFooter } = await import('src/lib/Mobile/MobileFooter.svelte')
+            const header = mount(MobileHeader, { target })
+            const footer = mount(MobileFooter, { target })
+            state.cleanup.push(() => unmount(header), () => unmount(footer))
+        } else {
+            const { default: Sidebar } = await import('src/lib/SideBars/Sidebar.svelte')
+            opened.stores.botMakerMode.set(true)
+            const sidebar = mount(Sidebar, { target })
+            state.cleanup.push(() => unmount(sidebar))
+        }
+        const editor = () => target.querySelector('input[placeholder="Character Name"]')
+        const hasButton = (label: string) => [...target.querySelectorAll('button')].some(button => button.textContent?.trim() === label)
+        await vi.waitFor(() => expect(editor()).not.toBeNull())
+        expect(hasButton(language.Chat)).toBe(true)
+        if (mobile) expect(hasButton(language.basicInfo)).toBe(true)
+        setDatabaseLite({ ...opened.live(), characters: [], characterOrder: [] })
+        await opened.tick()
+        expect(opened.selectedIndex()).toBe(0)
+        expect(editor()).toBeNull()
+        expect(target.querySelector('.default-chat-screen')).toBeNull()
+        expect(hasButton(language.Chat)).toBe(false)
+        if (mobile) {
+            expect([...target.querySelectorAll('input')].some(input => input.placeholder === language.search + '...')).toBe(true)
+            expect(hasButton(language.basicInfo)).toBe(false)
+            expect(hasButton(language.settings)).toBe(true)
+        }
+    })
+
+    it('dismisses a message popup when its row leaves the screen', async () => {
+        const opened = await openSelectedChatScreen('selected-chat-popup')
+        const { mount, unmount } = await import('svelte')
+        const { default: PopupList } = await import('src/lib/UI/PopupList.svelte')
+        const popup = mount(PopupList, { target: opened.target })
+        state.cleanup.push(() => unmount(popup))
+        opened.target.querySelector<HTMLButtonElement>('.button-icon-menu')!.click()
+        await vi.waitFor(() => expect(opened.target.querySelector('.button-icon-branch')).not.toBeNull())
+
+        expect(await opened.clearCharacterSelection()).toBe(true)
+        await opened.tick()
+        expect(opened.target.querySelector('.button-icon-branch')).toBeNull()
+    })
+
+    it('keeps the conversation list closed when opening a new character after going home', async () => {
+        const opened = await openSelectedChatScreen('selected-chat-list')
+        const { language } = await import('src/lang')
+        opened.live().showMenuChatList = true
+        opened.target.querySelector<HTMLButtonElement>('.button-icon-send + button')!.click()
+        await opened.tick()
+        const list = [...opened.target.querySelectorAll('.default-chat-screen span')]
+            .find(span => span.textContent === language.chatList)
+        list!.parentElement!.click()
+        const listVisible = () => [...opened.target.querySelectorAll('[role="dialog"]')]
+            .some(dialog => dialog.getAttribute('aria-label') === language.chatList)
+        await vi.waitFor(() => expect(listVisible()).toBe(true))
+
+        expect(await opened.clearCharacterSelection()).toBe(true)
+        await opened.tick()
+        expect(listVisible()).toBe(false)
+        expect(await opened.changeChar(1)).toBe(true)
+        await opened.tick()
+        expect(opened.target.querySelector('.button-icon-send')).not.toBeNull()
+        expect(listVisible()).toBe(false)
+    })
+
     it('closes the input menu when a removed character is replaced by another selection', async () => {
         const opened = await openSelectedChatScreen('selected-chat-menu')
         const { language } = await import('src/lang')
@@ -267,20 +340,31 @@ describe('leaving a selected character with the real chat view open', { timeout:
         expect(unread()).toBe(false)
     })
 
-    it('explains why a confirmed deletion cannot proceed during generation', async () => {
-        const opened = await openSelectedChatScreen('selected-mobile-busy', { mobile: true })
+    it.each(['before', 'during'])('refuses deletion when generation starts %s confirmation', async (timing) => {
+        const opened = await openSelectedChatScreen('selected-mobile-busy-' + timing, { mobile: true, manualConfirm: true })
         const { get } = await import('svelte/store')
         const { language } = await import('src/lang')
         const { reserveGeneration } = await import('./process/generationState')
         opened.stores.CharConfigSubMenu.set(6)
         await opened.tick()
+        const remove = [...opened.target.querySelectorAll('button')]
+            .find((button) => button.textContent?.trim() === language.removeCharacter)!
+        const alerts = opened.stores.alertStore
+        if (timing === 'during') {
+            remove.click()
+            expect(get(alerts).type).toBe('checkboxConfirm')
+        }
         const generation = reserveGeneration()
         expect(generation).not.toBeNull()
         try {
             await opened.tick()
-            const remove = [...opened.target.querySelectorAll('button')]
-                .find((button) => button.textContent?.trim() === language.removeCharacter)
-            remove!.click()
+            if (timing === 'before') {
+                remove.click()
+                expect(get(alerts).type).toBe('toast')
+            } else {
+                get(alerts).onCheckboxConfirm?.({ confirmed: true, checked: true })
+                alerts.set({ type: 'none', msg: '' })
+            }
             await vi.waitFor(() => expect(get(opened.stores.alertStore)).toMatchObject({
                 type: 'toast', msg: language.navigationBlockedWhileGenerating,
             }))
@@ -290,6 +374,28 @@ describe('leaving a selected character with the real chat view open', { timeout:
         } finally {
             generation?.release()
         }
+    })
+
+    it.each(['missing', 'error'])('returns to the mobile editor after an unsuccessful removal (%s)', async (outcome) => {
+        const opened = await openSelectedChatScreen('selected-mobile-save-' + outcome, { mobile: true })
+        if (outcome === 'missing') {
+            const { removeConfirmedCharacter } = await import('./characters')
+            expect(await removeConfirmedCharacter('no-longer-stored', 'normal')).toBe('missing')
+        } else {
+            const commit = opened.store.commit.bind(opened.store)
+            const failed = vi.spyOn(opened.store, 'commit').mockImplementation(async input => {
+                if (opened.selectedIndex() < 0) throw new Error('Synthetic storage failure')
+                return commit(input)
+            })
+            state.cleanup.push(() => { failed.mockRestore() })
+            await expect(opened.removeChar(0, opened.selected.name)).rejects.toThrow('Synthetic storage failure')
+        }
+
+        expect((await opened.store.readCharacter(opened.selected.chaId))?.value.trashTime).toBeUndefined()
+        expect(opened.selectedIndex()).toBe(0)
+        expect(opened.mobileSideBar()).toBe(2)
+        await vi.waitFor(() => expect(opened.target.querySelector<HTMLInputElement>('input[placeholder="Character Name"]')?.value)
+            .toBe(opened.selected.name))
     })
 
     it('closes the mobile character editor when removing the selected character', async () => {

@@ -2,10 +2,11 @@
 
   import { SettingsIcon, GlobeIcon, HouseIcon, Volume2Icon, Braces, ActivityIcon, BookIcon, SmileIcon, UserIcon } from "@lucide/svelte";
   import { language } from "src/lang";
-  import { CharConfigSubMenu, MobileGUIStack, MobileSideBar, selectedCharID } from "src/ts/stores.svelte";
+  import { CharConfigSubMenu, DBState, MobileGUIStack, MobileSideBar, selectedCharID } from "src/ts/stores.svelte";
 
+  const hasSelectedCharacter = $derived($selectedCharID >= 0 && !!DBState.db.characters[$selectedCharID])
 </script>
-{#if $selectedCharID === -1}
+{#if !hasSelectedCharacter}
 
     <div class="w-full p-4 text-lg border-t border-t-darkborderc bg-darkbg flex items-center justify-center text-textcolor2">
         <button class="flex justify-center items-center flex-col gap-2 w-20" class:text-textcolor={$MobileGUIStack === 0} onclick={() => {
@@ -30,7 +31,7 @@
 
 {/if}
 
-{#if $selectedCharID !== -1 && $MobileSideBar === 2}
+{#if hasSelectedCharacter && $MobileSideBar === 2}
     <div class="w-full p-4 text-lg border-t border-t-darkborderc bg-darkbg flex items-center justify-center text-textcolor2 truncate">
         <button class="flex justify-center items-center flex-col gap-2 w-16 max-w-16" class:text-textcolor={$CharConfigSubMenu === 0} onclick={() => {
             CharConfigSubMenu.set(0)
