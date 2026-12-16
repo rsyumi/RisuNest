@@ -512,7 +512,13 @@ function Wait-Edit([IntPtr] $main, [string] $what) {
   Wait-Until { $edit = [PageDriver]::DataEdit($main, $DataGroup); if ([PageDriver]::Header($main) -eq $DataTitle -and $edit -ne [IntPtr]::Zero) { $edit } } $what
 }
 function Count-Messages { ([regex]::Matches((Read-Calls), 'message\|')).Count }
-function Read-Calls { $path = Join-Path $Fixture 'calls'; if (Test-Path $path) { [IO.File]::ReadAllText($path, [Text.Encoding]::Unicode) } else { '' } }
+# The installer and its stubs append to calls while the driver polls, so the read shares the file with a writer.
+function Read-Calls {
+  $path = Join-Path $Fixture 'calls'
+  if (-not (Test-Path $path)) { return '' }
+  $stream = [IO.File]::Open($path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite)
+  try { (New-Object IO.StreamReader($stream, [Text.Encoding]::Unicode)).ReadToEnd() } finally { $stream.Dispose() }
+}
 $main = Wait-Until { $hwnd = [PageDriver]::Window($ProcessId); if ($hwnd -ne [IntPtr]::Zero) { $hwnd } } 'the installer window'
 Wait-Until { if ([PageDriver]::Intro($main) -ne '') { $true } } 'the installation folder page' | Out-Null
 $result = [ordered]@{ folderButton = [PageDriver]::Button($main, 1); folderIntro = [PageDriver]::Intro($main) }
