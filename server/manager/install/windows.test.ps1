@@ -639,6 +639,10 @@ FunctionEnd
                     $releasedCommon = Read-FrozenSource 'src-tauri/windows-common.nsh'
                     $releasedCommonPath = Join-Path $project 'released-common.nsh'
                     $releasedCommon | Set-Content -Encoding utf8 $releasedCommonPath
+                    # The common file includes the data location page from its own folder.
+                    if ($releasedCommon.Contains('windows-data-location.nsh')) {
+                        Read-FrozenSource 'src-tauri/windows-data-location.nsh' | Set-Content -Encoding utf8 (Join-Path $project 'windows-data-location.nsh')
+                    }
                     $releasedHook = $releasedHook.Replace('!include "${__FILEDIR__}\..\..\..\src-tauri\windows-common.nsh"', "!include `"$releasedCommonPath`"").Replace('$LOCALAPPDATA', $local)
                     $releasedHook = "!define SYNC_INSTALLER_MANAGER `"$(Join-Path $frozenBundle 'risunest-sync-manager.exe')`"`n!define SYNC_INSTALLER_BACKGROUND `"$(Join-Path $frozenBundle 'risunest-sync-manager-background.exe')`"`n" + $releasedHook
                     $releasedHookPath = Join-Path $project 'released-hooks.nsh'
