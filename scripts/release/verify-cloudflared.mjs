@@ -49,9 +49,9 @@ async function runTunnel(binary, origin, token, options = {}) {
   const fetchUrl = options.fetchUrl ?? fetch;
   const readinessTimeout = options.readinessTimeout ?? 60000;
   const pollInterval = options.pollInterval ?? 250;
-  // Outlasts the 60 s negative-caching TTL of trycloudflare.com, so a lookup made before the new
-  // hostname is published can still succeed within the same tunnel.
-  const proxyReadinessTimeout = options.proxyReadinessTimeout ?? 120000;
+  // A new trycloudflare.com hostname can take up to 2 minutes to resolve, and an NXDOMAIN answer
+  // received before that is cached for up to 60 s, so the wait covers both within the same tunnel.
+  const proxyReadinessTimeout = options.proxyReadinessTimeout ?? 240000;
   const proxyPollInterval = options.proxyPollInterval ?? 500;
   const proxyTimeout = options.proxyTimeout ?? 5000;
   const child = spawnProcess(binary, tunnelArgs(origin), {
