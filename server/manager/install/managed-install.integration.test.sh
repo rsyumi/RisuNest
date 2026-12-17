@@ -60,8 +60,14 @@ active_installer_pid=
 
 cleanup() {
   result=$?
+  stopped_by=$BASH_COMMAND
   trap - EXIT HUP INT TERM
   set +e
+  # A bare check stopped by set -e prints nothing, so name the command that stopped the script.
+  case "$result:$stopped_by" in
+    0:*|*:'exit '*) ;;
+    *) printf 'FAIL: exited %s at: %s\n' "$result" "$stopped_by" >&2 ;;
+  esac
   cleanup_failed=false
   if test -n "$active_installer_pid" && kill -0 "$active_installer_pid" 2>/dev/null; then
     kill -TERM "$active_installer_pid" 2>/dev/null
