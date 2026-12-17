@@ -18,8 +18,9 @@ body > iframe[data-app-lock-covered] {
   overflow-anchor: none;
 }
 
+/* Images keep authored values: image size reservations defer to authored containment. */
 .chat-message-container[data-chat-measuring-content="true"],
-.chat-message-container[data-chat-measuring-content="true"] *:not([hidden]) {
+.chat-message-container[data-chat-measuring-content="true"] *:not([hidden], img) {
   content-visibility: visible !important;
 }
 

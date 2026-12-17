@@ -105,23 +105,26 @@ test('rows measuring their content lay out content-visibility: auto content and 
             hidden: row('near-hidden', `<details><summary>s</summary>${body(10)}</details><div style="display:none">${body(5)}</div><div hidden="until-found">${body(5)}</div><div style="content-visibility:hidden">${body(5)}</div>`),
         }
         const far = {
-            measured: row('far-measured', `<article class="authored-cv">${body(80)}</article>`, true),
+            measured: row('far-measured', `<article class="authored-cv">${body(80)}</article><img style="content-visibility:auto">`, true),
             unmeasured: row('far-unmeasured', `<article class="authored-cv">${body(80)}</article>`),
         }
         scroller.append(near.plain, near.rendered, near.hidden, spacer(12000), far.measured, spacer(6000), far.unmeasured)
         await frames(3)
         const height = (element: HTMLElement) => element.getBoundingClientRect().height
         const measuring = height(far.measured)
+        const authoredImage = getComputedStyle(far.measured.querySelector('img')!).contentVisibility
         delete far.measured.dataset.chatMeasuringContent
         await frames(3)
         return {
             measuring,
+            authoredImage,
             afterWindow: height(far.measured),
             unmeasured: height(far.unmeasured),
             skipped: Object.fromEntries([...Object.entries(near), ...Object.entries(far)].map(([name, element]) => [name, window.chatRendering.hasSkippedAutoContent(element)])),
         }
     })
     expect(result.measuring).toBe(1600)
+    expect(result.authoredImage).toBe('auto')
     expect(result.afterWindow).toBe(1600)
     expect(result.unmeasured).toBe(500)
     expect(result.skipped).toEqual({ plain: false, rendered: false, hidden: false, measured: true, unmeasured: true })
