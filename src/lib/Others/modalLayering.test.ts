@@ -15,6 +15,7 @@ const irisModal = readFileSync('src/lib/Others/IrisModal.svelte', 'utf8')
 const onboardingModal = readFileSync('src/lib/Others/OnboardingModal.svelte', 'utf8')
 const nativeFileJobDialog = readFileSync('src/lib/Others/NativeFileJobDialog.svelte', 'utf8')
 const persistentWorkingSetRecovery = readFileSync('src/lib/Others/PersistentWorkingSetRecovery.svelte', 'utf8')
+const pluginPermissionDialog = readFileSync('src/lib/Others/PluginPermissionDialog.svelte', 'utf8')
 const pluginInstallDialog = readFileSync('src/lib/Others/PluginInstallDialog.svelte', 'utf8')
 const updatePopup = readFileSync('src/lib/Others/UpdatePopup.svelte', 'utf8')
 const contentUpdateDialog = readFileSync('src/lib/Others/ContentUpdateDialog.svelte', 'utf8')
@@ -53,6 +54,7 @@ const observer = readFileSync('src/ts/observer.svelte.ts', 'utf8')
  */
 const modalSources: Record<string, string> = {
     'AlertComp.svelte': alertComp,
+    'PluginPermissionDialog.svelte': pluginPermissionDialog,
     'PopupEditor.svelte': popupEditor,
     'TextEditorPopup.svelte': textEditorPopup,
     'IrisModal.svelte': irisModal,
@@ -119,7 +121,7 @@ describe('modal layering', () => {
         expect(count(alertComp, 'z-modal')).toBe(7)
         const checkboxDialog = alertComp.slice(
             alertComp.indexOf("{#if $alertStore.type === 'checkboxConfirm'"),
-            alertComp.indexOf("{:else if $alertStore.type !== 'none'"),
+            alertComp.indexOf("{:else if $alertStore.type === 'pluginPermissions'"),
         )
         expect(count(checkboxDialog, 'z-modal')).toBe(1)
         expect(checkboxDialog).toContain('role="dialog"')

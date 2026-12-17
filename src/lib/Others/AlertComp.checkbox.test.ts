@@ -46,7 +46,8 @@ vi.mock('src/ts/process/index.svelte', async () => ({
 }))
 vi.mock('src/ts/storage/persistentDataRuntime.svelte', () => ({ deactivateActiveWorkingSet: vi.fn() }))
 
-import { alertActionConfirm, alertCheckboxConfirm } from 'src/ts/alert'
+import { alertActionConfirm, alertCheckboxConfirm, alertPluginPermissions } from 'src/ts/alert'
+import { language } from 'src/lang'
 import { initHotkey } from 'src/ts/hotkey'
 import AlertComp from './AlertComp.svelte'
 
@@ -148,6 +149,51 @@ describe('checkbox confirmations', () => {
             for (const [type, handler] of listening.mock.calls) document.removeEventListener(type, handler as EventListener)
             listening.mockRestore()
         }
+    })
+})
+
+describe('plugin permission prompts', () => {
+    const copy = language.risuNest.pluginPermissions
+    const permission = (label: string) => ({ label, description: `${label} description` })
+    async function ask() {
+        const result = alertPluginPermissions([
+            { pluginName: 'First', permissions: [permission('Read'), permission('Write')] },
+            { pluginName: 'Second', permissions: [permission('Capture')] },
+        ])
+        target = document.createElement('div')
+        document.body.append(target)
+        mounted = mount(AlertComp, { target })
+        await tick()
+        return { result, boxes: [...target.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')] }
+    }
+    it('lists each plugin with its permissions and allows only the checked ones', async () => {
+        const { result, boxes } = await ask()
+        expect([...target.querySelectorAll('fieldset')].map(group => [
+            group.querySelector('legend')!.textContent,
+            ...[...group.querySelectorAll('label')].map(label => label.textContent!.trim().replace(/\s+/g, ' ')),
+        ])).toEqual([['First', 'Read Read description', 'Write Write description'], ['Second', 'Capture Capture description']])
+        expect(boxes.map(box => box.checked)).toEqual([true, true, true])
+        boxes[1].click()
+        await tick()
+        action(copy.allowSelected).click()
+        await expect(result).resolves.toEqual([[true, false], [true]])
+        expect(get(alertStore).type).toBe('none')
+    })
+    it('offers nothing to allow while no permission is checked', async () => {
+        const { result, boxes } = await ask()
+        for (const box of boxes) box.click()
+        await tick()
+        expect(action(copy.allowSelected).disabled).toBe(true)
+        boxes[2].click()
+        await tick()
+        action(copy.allowSelected).click()
+        await expect(result).resolves.toEqual([[false, false], [true]])
+    })
+    it.each(['button', 'close'])('denies everything by %s', async mode => {
+        const { result } = await ask()
+        if (mode === 'button') action(copy.denyAll).click()
+        else alertStore.set({ type: 'none', msg: '' })
+        await expect(result).resolves.toEqual([[false, false], [false]])
     })
 })
 

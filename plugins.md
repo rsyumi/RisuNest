@@ -1325,6 +1325,8 @@ if (granted) {
 
 **Available permissions:** `'fetchLogs'`, `'db'`, `'dbWrite'`, `'mainDom'`, `'replacer'`, `'inlay'`
 
+When a plugin first needs a permission, RisuNest also looks in its code for the other permission-gated APIs it calls and asks about all of them in one dialog. Requests from plugins that start together share the dialog. A use the code does not show, such as a computed method name, is asked about when the plugin reaches it, so keep handling a declined result at every call.
+
 `'dbWrite'` is requested automatically by `setDatabase`, `setDatabaseLite`, `setCharacter`, `setCharacterToIndex` and `setChatToIndex`. If the user declines, the write is skipped.
 
 ### Fetch Logs

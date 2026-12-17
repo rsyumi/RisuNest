@@ -2317,6 +2317,54 @@ export const languageKorean = {
             "hypaClearConfirm": '하이파 임베딩 캐시를 삭제하시겠습니까? 동기화된 기기에서도 캐시가 삭제되며, 필요할 경우 임베딩을 다시 생성합니다.',
             "hypaClearFailed": '하이파 임베딩 캐시를 삭제하지 못했습니다.',
         },
+        pluginPermissions: {
+            title: '플러그인 권한 요청',
+            description: '다음 플러그인에 허용할 권한을 선택하세요. 허용하지 않은 권한은 플러그인이 다시 실행될 때까지 거부됩니다.',
+            denyAll: '모두 거부',
+            allowSelected: '선택한 권한 허용',
+            items: {
+                db: {
+                    label: '전체 데이터베이스 읽기',
+                    description: '캐릭터, 채팅, 설정을 포함한 모든 데이터를 읽습니다. 민감한 정보가 노출될 수 있습니다.',
+                },
+                dbWrite: {
+                    label: '데이터베이스 수정',
+                    description: '캐릭터, 채팅, 모듈, 설정을 포함한 데이터를 수정합니다.',
+                },
+                mainDom: {
+                    label: '앱 화면 접근',
+                    description: '앱 화면의 DOM을 읽고 바꿉니다. 민감한 정보가 노출될 수 있습니다.',
+                },
+                replacer: {
+                    label: '채팅 내용 교체',
+                    description: '채팅과 요청 내용을 바꿉니다. 대화 내용이 조작될 수 있습니다.',
+                },
+                provider: {
+                    label: '모델 사용',
+                    description: '플러그인이 추가한 모델의 요청을 처리합니다. 사용자가 요청하지 않은 API 호출이 일어날 수 있습니다.',
+                },
+                sendChat: {
+                    label: '채팅 메시지 전송',
+                    description: '사용자 대신 메시지를 보냅니다. 보낸 메시지에 AI가 응답합니다.',
+                },
+                inlay: {
+                    label: '인레이 접근',
+                    description: '인레이를 읽고 만들고 수정합니다.',
+                },
+                hostTools: {
+                    label: '도구 호출',
+                    description: 'MCP를 포함한 도구를 호출합니다. 데이터를 읽거나 바꿀 수 있습니다.',
+                },
+                screenCapture: {
+                    label: '앱 화면 캡처',
+                    description: '다른 플러그인 화면과 입력한 글을 포함해 화면에 보이는 내용을 캡처합니다. 민감한 정보가 노출될 수 있습니다.',
+                },
+                fetchLogs: {
+                    label: '로그 읽기',
+                    description: '요청 로그와 앱 로그를 읽습니다. 민감한 정보가 노출될 수 있습니다.',
+                },
+            },
+        },
         plugins: {
             unsupportedApiVersionInstall:
                 '플러그인 API {version} 버전은 지원하지 않습니다. API 3.0으로 업데이트된 버전을 설치하세요.',

@@ -7,6 +7,7 @@ import { Mutex } from "src/ts/mutex";
 import { allowedDbKeys, customProviderStore, getV2PluginAPIs, handlePluginInstallViaPlugin, pluginStorageStore, pluginV2, type PluginV2ProviderArgument, type PluginV2ProviderOptions, type RisuPlugin } from "../plugins.svelte";
 import { SandboxHost } from "./factory";
 import { createPluginDownloadHandler } from './pluginDownload';
+import { findPluginPermissionUses, pluginPermissions, type PluginPermission } from './pluginPermissionUses';
 import versionData from "../../../../version.json";
 import { getDatabase } from "src/ts/storage/database.svelte";
 import { isArchivedCharacter } from "src/ts/storage/workingSetCatalog";
@@ -15,12 +16,13 @@ import { beginPluginClaimSession, type PluginClaimSession } from "../pluginClaim
 import DOMPurify from 'dompurify';
 import { additionalChatMenu, additionalFloatingActionButtons, additionalHamburgerMenu, additionalSettingsMenu, bodyIntercepterStore, chatPanelStore, DBState, selectedCharID, type MenuDef } from "src/ts/stores.svelte";
 import { v4 } from "uuid";
-import { alertConfirm, alertError, alertNormal } from "src/ts/alert";
+import { alertConfirm, alertError, alertNormal, alertPluginPermissions } from "src/ts/alert";
 import { language } from "src/lang";
 import { checkCharOrder, downloadFile, forageStorage, getFetchLogs } from "src/ts/globalApi.svelte";
 import { changeColorScheme, updateColorScheme, updateTextThemeAndCSS, type ColorScheme } from "src/ts/gui/colorscheme";
 import { isThemeExcluded } from "src/ts/gui/receivedDisplaySettings";
 import { isTauri } from "src/ts/platform";
+import { sleep } from "src/ts/util";
 import { get } from "svelte/store";
 import { registerMCPModule, unregisterMCPModule } from "src/ts/process/mcp/pluginmcp";
 import { getInlayAsset } from "src/ts/process/files/inlays";
@@ -688,20 +690,32 @@ const unloadV3Plugin = async (pluginName: string) => {
     }
 }
 
-type PluginPermission = 'fetchLogs' | 'db' | 'dbWrite' | 'mainDom' | 'replacer' | 'provider' | 'sendChat' | 'inlay' | 'hostTools' | 'screenCapture'
-
 const permissionWrites = new Mutex()
 let permissionEpoch = 0
 const periodicPermissions = new Set<PluginPermission>(['db', 'dbWrite', 'replacer', 'provider', 'inlay', 'hostTools', 'screenCapture'])
 const permissionReconfirmInterval = 7 * 24 * 60 * 60 * 1000
+/** Plugins start together, so their first questions wait this long for each other. */
+const permissionPromptCollectMs = 100
 interface PluginPermissionContext {
     name: string
+    script: string
     hash: Promise<string>
     signal: AbortSignal
     epoch: number
     decisions: Map<PluginPermission, { granted: boolean; grantedAt: number }>
     pending: Map<PluginPermission, { periodic: boolean; answer: Promise<boolean> }>
 }
+
+/** One dialog and the plugins it asks about. */
+interface PermissionPrompt {
+    epoch: number
+    requested: Map<PluginPermissionContext, Set<PluginPermission>>
+    /** Every permission the dialog lists for each plugin, known once it stops collecting requests. */
+    listed: Promise<Map<PluginPermissionContext, PluginPermission[]>>
+    granted: Promise<Map<PluginPermissionContext, PluginPermission[]>>
+}
+let collectingPrompt: PermissionPrompt | null = null
+let openPrompt: PermissionPrompt | null = null
 
 export async function resetAllPluginPermissions() {
     permissionEpoch++
@@ -714,7 +728,7 @@ type PluginV3ProviderOptions = PluginV2ProviderOptions & {
 
 export const customV3ProviderMetaStore:LLMModel[] = []
 
-const getPluginPermission = async (context: PluginPermissionContext, permissionDesc: PluginPermission, reconfirm: boolean|'periodically' = false) => {
+const getPluginPermission = async (context: PluginPermissionContext, permissionDesc: PluginPermission, reconfirm: false|'periodically' = false) => {
     if (context.signal.aborted) return false
     if (context.epoch !== permissionEpoch) {
         context.decisions.clear()
@@ -722,15 +736,13 @@ const getPluginPermission = async (context: PluginPermissionContext, permissionD
         context.epoch = permissionEpoch
     }
     const periodic = reconfirm === 'periodically' || periodicPermissions.has(permissionDesc)
-    const cached = context.decisions.get(permissionDesc)
-    if (reconfirm !== true && cached && (!cached.granted || !periodic
-        || Date.now() - cached.grantedAt < permissionReconfirmInterval)) return cached.granted
+    const decided = currentPermissionDecision(context, permissionDesc)
+    if (decided !== undefined) return decided
 
     // Parallel calls from one plugin share the question until the answer is recorded.
     const pending = context.pending.get(permissionDesc)
-    if (reconfirm !== true && pending?.periodic === periodic) return pending.answer
-    const answer = resolvePluginPermission(context, permissionDesc, periodic, reconfirm === true)
-    if (reconfirm === true) return answer
+    if (pending?.periodic === periodic) return pending.answer
+    const answer = resolvePluginPermission(context, permissionDesc)
     context.pending.set(permissionDesc, { periodic, answer })
     try {
         return await answer
@@ -740,48 +752,138 @@ const getPluginPermission = async (context: PluginPermissionContext, permissionD
     }
 }
 
-async function resolvePluginPermission(context: PluginPermissionContext, permissionDesc: PluginPermission, periodic: boolean, force: boolean) {
-    const epoch = permissionEpoch
-    const pluginName = context.name
+/** The answer that still applies in this run, or `undefined` when the stored grant or the user decides. */
+function currentPermissionDecision(context: PluginPermissionContext, permission: PluginPermission): boolean | undefined {
+    const cached = context.decisions.get(permission)
+    if (!cached) return undefined
+    const expired = cached.granted && periodicPermissions.has(permission)
+        && Date.now() - cached.grantedAt >= permissionReconfirmInterval
+    return expired ? undefined : cached.granted
+}
+
+/** When each permission that needs no question was granted; 0 for one that never expires. */
+async function readSavedGrants(context: PluginPermissionContext, requested: PluginPermission[]) {
     const pluginHash = await context.hash
     const permissions = getPluginPermissionStore()
-    const { lastGrantAt, persistedGrant } = await permissionWrites.runExclusive(async () => ({
-        lastGrantAt: periodic ? await permissions.lastGrantAt(pluginName, permissionDesc) : 0,
-        persistedGrant: await permissions.isGranted(pluginHash, permissionDesc),
-    }))
-    const requiresReconfirm = force || (periodic && (!lastGrantAt
-        || Date.now() - lastGrantAt >= permissionReconfirmInterval))
-    if (!requiresReconfirm && persistedGrant) {
-        if (context.signal.aborted || epoch !== permissionEpoch) return false
-        context.decisions.set(permissionDesc, { granted: true, grantedAt: lastGrantAt ?? 0 })
+    return permissionWrites.runExclusive(async () => {
+        const saved = new Map<PluginPermission, number>()
+        for (const permission of requested) {
+            const periodic = periodicPermissions.has(permission)
+            const grantedAt = periodic ? await permissions.lastGrantAt(context.name, permission) : 0
+            if (periodic && (!grantedAt || Date.now() - grantedAt >= permissionReconfirmInterval)) continue
+            if (await permissions.isGranted(pluginHash, permission)) saved.set(permission, grantedAt ?? 0)
+        }
+        return saved
+    })
+}
+
+async function resolvePluginPermission(context: PluginPermissionContext, permissionDesc: PluginPermission) {
+    const epoch = permissionEpoch
+    const isCurrent = () => !context.signal.aborted && epoch === permissionEpoch
+    // `requestPluginPermission` passes on any string the plugin sends.
+    if (!pluginPermissions.includes(permissionDesc)) return false
+    const grantedAt = (await readSavedGrants(context, [permissionDesc])).get(permissionDesc)
+    if (!isCurrent()) return false
+    if (grantedAt !== undefined) {
+        context.decisions.set(permissionDesc, { granted: true, grantedAt })
         return true
     }
-    const alertTitle =
-        permissionDesc === 'fetchLogs' ? language.fetchLogConsent.replace("{}", pluginName)
-        : permissionDesc === 'db' ? language.getFullDatabaseConsent.replace("{}", pluginName)
-        : permissionDesc === 'dbWrite' ? language.dbWriteConsent.replace("{}", pluginName)
-        : permissionDesc === 'mainDom' ? language.mainDomAccessConsent.replace("{}", pluginName)
-        : permissionDesc === 'replacer' ? language.replacerPermissionConsent.replace("{}", pluginName)
-        : permissionDesc === 'provider' ? language.providerPermissionConsent.replace("{}", pluginName)
-        : permissionDesc === 'sendChat' ? language.sendChatConsent.replace("{}", pluginName)
-        : permissionDesc === 'inlay' ? language.inlayPermissionConsent.replace("{}", pluginName)
-        : permissionDesc === 'hostTools' ? language.hostToolPermissionConsent.replace("{}", pluginName)
-        : permissionDesc === 'screenCapture' ? language.screenCaptureConsent.replace("{}", pluginName)
-        : null
-    if (!alertTitle || context.signal.aborted || epoch !== permissionEpoch) return false
-    const granted = await alertConfirm(alertTitle)
-    if (context.signal.aborted || epoch !== permissionEpoch) return false
-    const grantedAt = Date.now()
-    if (granted) {
-        await permissionWrites.runExclusive(async () => {
-            if (context.signal.aborted || epoch !== permissionEpoch) return
-            await permissions.grant(pluginHash, permissionDesc)
-            if (periodic) await permissions.recordGrant(pluginName, permissionDesc, grantedAt)
-        })
+    // A prompt opened for another permission can already list this one, or have answered it during the read.
+    const open = openPrompt?.epoch === epoch ? openPrompt : null
+    if (open && (await open.listed).get(context)?.includes(permissionDesc)) {
+        const granted = (await open.granted).get(context)?.includes(permissionDesc) ?? false
+        return isCurrent() && granted
     }
-    if (context.signal.aborted || epoch !== permissionEpoch) return false
-    context.decisions.set(permissionDesc, { granted, grantedAt })
-    return granted
+    if (!isCurrent()) return false
+    const decided = currentPermissionDecision(context, permissionDesc)
+    if (decided !== undefined) return decided
+
+    const prompt = collectingPrompt?.epoch === epoch ? collectingPrompt : startPermissionPrompt()
+    const requested = prompt.requested.get(context) ?? new Set()
+    prompt.requested.set(context, requested.add(permissionDesc))
+    const granted = (await prompt.granted).get(context)?.includes(permissionDesc) ?? false
+    return isCurrent() && granted
+}
+
+/**
+ * Collects requests for a short time, and for as long as an earlier prompt stays open, so plugins
+ * that ask together share one dialog.
+ */
+function startPermissionPrompt(): PermissionPrompt {
+    const previous = openPrompt?.epoch === permissionEpoch ? openPrompt.granted : undefined
+    const prompt = { epoch: permissionEpoch, requested: new Map() } as PermissionPrompt
+    prompt.listed = listPermissionPrompt(prompt, previous)
+    prompt.granted = prompt.listed.then(plugins => askPluginPermissions(prompt.epoch, plugins)).finally(() => {
+        if (openPrompt === prompt) openPrompt = null
+    })
+    collectingPrompt = prompt
+    return prompt
+}
+
+async function listPermissionPrompt(prompt: PermissionPrompt, previous?: Promise<unknown>): PermissionPrompt['listed'] {
+    await Promise.allSettled([sleep(permissionPromptCollectMs), previous])
+    if (collectingPrompt === prompt) collectingPrompt = null
+    if (prompt.epoch !== permissionEpoch) return new Map()
+    openPrompt = prompt
+    return new Map(await Promise.all([...prompt.requested].map(async ([context, requested]) =>
+        [context, await listPromptPermissions(context, requested)] as const)))
+}
+
+/** The requested permissions and the undecided ones the plugin's code refers to. */
+async function listPromptPermissions(context: PluginPermissionContext, requested: Set<PluginPermission>) {
+    const later = [...findPluginPermissionUses(context.script)].filter(permission =>
+        !requested.has(permission) && currentPermissionDecision(context, permission) === undefined)
+    const saved = await readSavedGrants(context, later)
+    return pluginPermissions.filter(permission =>
+        requested.has(permission) || (later.includes(permission) && !saved.has(permission)))
+}
+
+/** The question for a prompt that asks one thing. */
+const pluginPermissionConsent: Record<PluginPermission, () => string> = {
+    fetchLogs: () => language.fetchLogConsent,
+    db: () => language.getFullDatabaseConsent,
+    dbWrite: () => language.dbWriteConsent,
+    mainDom: () => language.mainDomAccessConsent,
+    replacer: () => language.replacerPermissionConsent,
+    provider: () => language.providerPermissionConsent,
+    sendChat: () => language.sendChatConsent,
+    inlay: () => language.inlayPermissionConsent,
+    hostTools: () => language.hostToolPermissionConsent,
+    screenCapture: () => language.screenCaptureConsent,
+}
+
+/** Asks about every listed permission in one dialog and returns the granted ones once they are stored. */
+async function askPluginPermissions(epoch: number, plugins: Map<PluginPermissionContext, PluginPermission[]>) {
+    const result = new Map<PluginPermissionContext, PluginPermission[]>()
+    const isCurrent = (context: PluginPermissionContext) => !context.signal.aborted && epoch === permissionEpoch
+    const questions = [...plugins].filter(([context]) => isCurrent(context))
+    if (questions.length === 0) return result
+    const [[firstContext, [firstPermission, ...others]]] = questions
+    const answers = questions.length === 1 && others.length === 0
+        ? [[await alertConfirm(pluginPermissionConsent[firstPermission]().replace('{}', firstContext.name))]]
+        : await alertPluginPermissions(questions.map(([context, permissions]) => ({
+            pluginName: context.name,
+            permissions: permissions.map(permission => language.risuNest.pluginPermissions.items[permission]),
+        })))
+    const grantedAt = Date.now()
+    const store = getPluginPermissionStore()
+    for (const [index, [context, permissions]] of questions.entries()) {
+        const granted = permissions.filter((_, position) => answers[index][position])
+        const pluginHash = await context.hash
+        await permissionWrites.runExclusive(async () => {
+            for (const permission of granted) {
+                if (!isCurrent(context)) return
+                await store.grant(pluginHash, permission)
+                if (periodicPermissions.has(permission)) await store.recordGrant(context.name, permission, grantedAt)
+            }
+        })
+        if (!isCurrent(context)) continue
+        for (const permission of permissions) {
+            context.decisions.set(permission, { granted: granted.includes(permission), grantedAt })
+        }
+        result.set(context, granted)
+    }
+    return result
 }
 
 const urlBlacklist = ['risuai.xyz', 'risuai.net', 'sionyw.com']
@@ -828,6 +930,7 @@ const makeRisuaiAPIV3 = (
     const databaseAccess = getPluginDatabaseAccess(plugin.name, ownedPluginStorage)
     const permissionContext: PluginPermissionContext = {
         name: plugin.name,
+        script: plugin.script,
         hash: hasher(new TextEncoder().encode(plugin.script)),
         signal: pluginLifetime.signal,
         epoch: permissionEpoch,

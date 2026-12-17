@@ -10,7 +10,7 @@ export interface alertData{
     type: 'error'|'normal'|'none'|'ask'|'wait'|'selectChar'
             |'input'|'toast'|'wait2'|'markdown'|'select'|'login'
             |'tos'|'risu-tos'|'cardexport'|'requestdata'|'addchar'|'hypaV2'|'selectModule'
-            |'chatOptions'|'pukmakkurit'|'branches'|'progress'|'pluginconfirm'|'requestlogs'|'checkboxConfirm',
+            |'chatOptions'|'pukmakkurit'|'branches'|'progress'|'pluginconfirm'|'requestlogs'|'checkboxConfirm'|'pluginPermissions',
     msg: string,
     submsg?: string
     datalist?: [string, string][],
@@ -19,6 +19,8 @@ export interface alertData{
     defaultValue?: string
     checkboxConfirm?: AlertCheckboxConfirmOptions
     onCheckboxConfirm?: (result: AlertCheckboxConfirmResult) => void
+    pluginPermissions?: AlertPluginPermissions[]
+    onPluginPermissions?: (allowed: boolean[][]) => void
     onSelect?: (index: number) => void
     /** Set on `none` while the next queued dialog waits to show. */
     dialogPending?: boolean
@@ -245,6 +247,23 @@ export async function alertActionConfirm(options: AlertActionConfirmOptions): Pr
         onCheckboxConfirm: (reported) => { confirmed = reported.confirmed },
     })
     return confirmed
+}
+
+/** One plugin's section of the permission dialog. */
+export interface AlertPluginPermissions {
+    pluginName: string
+    permissions: { label: string, description: string }[]
+}
+
+/** Asks about every listed permission at once. The answers follow the order of `plugins` and their permissions. */
+export async function alertPluginPermissions(plugins: AlertPluginPermissions[]): Promise<boolean[][]> {
+    // Escape and Back close the dialog without an answer, which denies everything it lists.
+    let result = plugins.map(({ permissions }) => permissions.map(() => false))
+    await alertStoreImported.open({
+        type: 'pluginPermissions', msg: language.risuNest.pluginPermissions.title,
+        pluginPermissions: plugins, onPluginPermissions: (allowed) => { result = allowed },
+    })
+    return result
 }
 
 export async function alertConfirm(msg:string){
