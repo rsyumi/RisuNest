@@ -3321,7 +3321,7 @@ dependencies = [
 
 [[package]]
 name = "risunest-sync-gui"
-version = "1.1.4"
+version = "1.1.5"
 dependencies = [
  "cc",
  "qrcode",
@@ -3338,7 +3338,7 @@ dependencies = [
 
 [[package]]
 name = "risunest-sync-manager"
-version = "1.1.4"
+version = "1.1.5"
 dependencies = [
  "async-trait",
  "crossterm",
@@ -3366,7 +3366,7 @@ dependencies = [
 
 [[package]]
 name = "risunest-sync-server"
-version = "1.1.4"
+version = "1.1.5"
 dependencies = [
  "async-trait",
  "axum",
