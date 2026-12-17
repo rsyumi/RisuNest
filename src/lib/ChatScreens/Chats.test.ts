@@ -832,7 +832,8 @@ describe('Chats imperative mount lifecycle', () => {
             queuedRows.every(
                 (element) =>
                     element.style.minHeight === '256px' &&
-                    element.style.flexBasis === '256px',
+                    element.style.flexBasis === '256px' &&
+                    element.dataset.chatMeasuringContent === 'true',
             ),
         ).toBe(true)
 
@@ -3881,6 +3882,37 @@ describe('Chats imperative mount lifecycle', () => {
             end: gap.dataset.chatGapEnd,
             height: gap.style.height,
         }))).toEqual([{ start: '0', end: '137', height: `${137 * 256}px` }])
+    })
+
+    test('remembers the height measured with laid-out content, not a skipped-content placeholder', async () => {
+        const messages = Array.from({ length: 200 }, (_, index) => makeMessage(index))
+        mounted = mount(ChatsHarness, {
+            target,
+            props: { initialMessages: messages, initialCharacter: makeCharacter(messages) },
+        })
+        await vi.waitFor(() => expect(probeElements(target)).toHaveLength(64))
+        await (mounted as HarnessInstance).jumpTo(0)
+
+        const content = probeElements(target).find((element) => element.dataset.message === 'message-0')!
+        const row = content.closest<HTMLElement>('[data-chat-render-key]')!
+        const observer = TestResizeObserver.instances[0]
+        expect(row.dataset.chatMeasuringContent).toBe('true')
+        observer.emit(row, 1_000)
+        expect(row.dataset.chatMeasuringContent).toBeUndefined()
+
+        // The browser now skips the row's content and reports its placeholder size.
+        content.checkVisibility = (options?: CheckVisibilityOptions) => !options?.contentVisibilityAuto
+        observer.emit(row, 530)
+
+        const scrollParent = target.querySelector<HTMLElement>('.scroll-parent')!
+        Object.defineProperty(scrollParent, 'clientWidth', { configurable: true, value: 640 })
+        observer.emit(scrollParent, 800)
+        expect(row.dataset.chatMeasuringContent).toBe('true')
+
+        await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()))
+        await (mounted as HarnessInstance).jumpToLatestMessage()
+        expect([...target.querySelectorAll<HTMLElement>('[data-chat-gap]')].map((gap) => gap.style.height))
+            .toEqual([`${137 * 256 + 744}px`])
     })
 
     test('disconnects the shared observer and releases mounted rows on teardown', async () => {

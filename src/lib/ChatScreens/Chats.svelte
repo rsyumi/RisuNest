@@ -68,6 +68,7 @@
     import isEqual from 'lodash/isEqual'
     import { chatViewEvents } from 'src/ts/plugins/chatViewHost.svelte'
     import { reconcileChatViewportChildren } from 'src/ts/chatViewportDom'
+    import { hasSkippedAutoContent } from 'src/ts/chatContentVisibility'
 
     let {
         messages,
@@ -1492,6 +1493,8 @@
         if (!mountInstances.has(key)) {
             const height = measuredHeights.get(key) ?? ESTIMATED_MESSAGE_HEIGHT
             element.dataset.chatHeightPending = 'true'
+            // Lays out content-visibility: auto content until the settled row is measured.
+            element.dataset.chatMeasuringContent = 'true'
             element.style.minHeight = `${height}px`
             element.style.flexBasis = `${height}px`
         }
@@ -1502,6 +1505,11 @@
         element.style.removeProperty('flex-basis')
         delete element.dataset.chatMountPending
         delete element.dataset.chatHeightPending
+        if (element.dataset.chatMeasuringContent) {
+            // Report the settled size even when it equals the reservation.
+            resizeObserver?.unobserve(element)
+            resizeObserver?.observe(element, { box: 'border-box' })
+        }
     }
 
     function nextPendingRowMount(): PendingRowMount | undefined {
@@ -2517,6 +2525,7 @@
                 if (width !== containerWidth) {
                     // Retain old gap estimates while mounted rows report their new flow sizes.
                     for (const row of mountedElements.values()) {
+                        row.dataset.chatMeasuringContent = 'true'
                         resizeObserver?.unobserve(row)
                         resizeObserver?.observe(row, { box: 'border-box' })
                     }
@@ -2534,7 +2543,12 @@
             if (!key || !Number.isFinite(height) || height < 0) continue
             const index = Number(element.dataset.chatViewportIndex)
             if (!Number.isInteger(index) || index < 0) continue
+            const measuringContent = element.dataset.chatMeasuringContent === 'true'
+            if (measuringContent && element.dataset.chatMountPending !== 'true')
+                delete element.dataset.chatMeasuringContent
             if (Math.abs((measuredHeights.get(key) ?? 0) - height) < 0.5) continue
+            // Skipped content has a placeholder size, not the content's height.
+            if (!measuringContent && hasSkippedAutoContent(element)) continue
             const previousIndex = measuredHeightIndexByKey.get(key)
             if (previousIndex !== undefined && previousIndex !== index) {
                 measuredHeightIndices.delete(previousIndex)

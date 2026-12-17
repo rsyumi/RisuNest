@@ -18,6 +18,11 @@ body > iframe[data-app-lock-covered] {
   overflow-anchor: none;
 }
 
+.chat-message-container[data-chat-measuring-content="true"],
+.chat-message-container[data-chat-measuring-content="true"] *:not([hidden]) {
+  content-visibility: visible !important;
+}
+
 @plugin '@tailwindcss/typography';
 
 @theme {
