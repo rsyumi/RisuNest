@@ -11,6 +11,7 @@ for (const [key, value] of Object.entries({
     sessionStorage: window.sessionStorage,
     DOMParser: window.DOMParser,
     HTMLElement: window.HTMLElement,
+    MouseEvent: window.MouseEvent,
 })) {
     Object.defineProperty(globalThis, key, { configurable: true, value })
 }
