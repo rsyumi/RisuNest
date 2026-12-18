@@ -934,14 +934,27 @@ describe('Chats imperative mount lifecycle', () => {
             // A small change is told apart from the animation's own 30 px steps.
             { input: 'wheel', size: 60, shifted: true, corrected: true },
             { input: 'wheel', size: growth, shifted: false, corrected: false },
-            { input: 'touch', size: growth, shifted: true, corrected: false },
-        ])('undoes the step a wheel animation re-applies after a row outside the viewport grows ($input, $size px, shifted: $shifted)', async ({ input, size, shifted, corrected }) => {
+            { input: 'fling', size: growth, shifted: true, corrected: true },
+            // The finger moves the content itself while it is down.
+            { input: 'finger down', size: growth, shifted: true, corrected: false },
+            { input: 'second finger down', size: growth, shifted: true, corrected: false },
+            // A finger that stops the fling takes over from it.
+            { input: 'fling caught', size: growth, shifted: true, corrected: false },
+        ])('undoes the step a wheel animation or fling re-applies after a row outside the viewport grows ($input, $size px, shifted: $shifted)', async ({ input, size, shifted, corrected }) => {
             const { anchor, growing, settleGrowing, scrollParent, scrollBy, scrollTo } = await mountWithPendingRow(size)
             const observer = TestResizeObserver.instances[0]
             observer.emit(growing, 256)
-            scrollParent.dispatchEvent(input === 'wheel' ? new WheelEvent('wheel', { deltaY: -100 }) : new Event('touchmove'))
+            if (input === 'wheel') {
+                scrollParent.dispatchEvent(new WheelEvent('wheel', { deltaY: -100 }))
+            } else {
+                scrollParent.dispatchEvent(new Event('touchstart'))
+                scrollParent.dispatchEvent(new Event('touchmove'))
+                const remaining = input === 'second finger down' ? [{}] : []
+                if (input !== 'finger down') scrollParent.dispatchEvent(Object.assign(new Event('touchend'), { touches: remaining }))
+            }
             scrollTo(-30)
             scrollTo(-60)
+            if (input === 'fling caught') scrollParent.dispatchEvent(new Event('touchstart'))
             const offset = anchor.getBoundingClientRect().top
             settleGrowing()
             expect(growing.dataset.chatHeightPending).toBeUndefined()
@@ -952,6 +965,31 @@ describe('Chats imperative mount lifecycle', () => {
             if (corrected) expect(scrollBy).toHaveBeenCalledExactlyOnceWith({ top: size, behavior: 'instant' })
             else expect(scrollBy).not.toHaveBeenCalled()
             expect(anchor.getBoundingClientRect().top).toBe(offset + 30 + (shifted && !corrected ? size : 0))
+        })
+
+        test('leaves scrolls after a fling has stopped alone', async () => {
+            const { anchor, growing, settleGrowing, scrollParent, scrollBy, scrollTo } = await mountWithPendingRow()
+            const observer = TestResizeObserver.instances[0]
+            observer.emit(growing, 256)
+            scrollParent.dispatchEvent(new Event('touchstart'))
+            scrollParent.dispatchEvent(new Event('touchmove'))
+            scrollParent.dispatchEvent(new Event('touchend'))
+            scrollTo(-30)
+            scrollTo(-60)
+            const now = performance.now()
+            const clock = vi.spyOn(performance, 'now').mockReturnValue(now + 4_000)
+            try {
+                // Any fling ended a while ago; the next scroll comes from somewhere else.
+                scrollTo(-90)
+                const offset = anchor.getBoundingClientRect().top
+                settleGrowing()
+                observer.emit(growing, 256 + growth)
+                scrollTo(-120 - growth)
+                expect(scrollBy).not.toHaveBeenCalled()
+                expect(anchor.getBoundingClientRect().top).toBe(offset + 30 + growth)
+            } finally {
+                clock.mockRestore()
+            }
         })
 
         test('leaves wheel scrolling without animation alone', async () => {
