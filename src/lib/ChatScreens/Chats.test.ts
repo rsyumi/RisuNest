@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 
-import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
+import { readFileSync } from 'node:fs'
+import { afterEach, beforeEach, describe, expect, onTestFinished, test, vi } from 'vitest'
 import { mount, settled as domSettled, unmount } from 'svelte'
 import { alertNormal } from 'src/ts/alert'
 import type { character, Message } from 'src/ts/storage/database.svelte'
@@ -881,6 +882,212 @@ describe('Chats imperative mount lifecycle', () => {
         await new Promise<void>(resolve => requestAnimationFrame(() => resolve()))
         expect(anchor.isConnected).toBe(true)
         expect(anchor.getBoundingClientRect().top).toBe(offset)
+    })
+
+    describe('height changes during browser-driven scrolls', () => {
+        const growth = 3_000
+
+        async function mountWithPendingRow(rowGrowth = growth) {
+            chatMountProbe.holdDisplay = true
+            const messages = Array.from({ length: 3 }, (_, index) => makeMessage(index))
+            mounted = mount(ChatsHarness, { target, props: { initialMessages: messages, initialCharacter: makeCharacter(messages) } })
+            await vi.waitFor(() => expect(chatMountProbe.pendingDisplays.size).toBe(2))
+            const anchor = target.querySelector<HTMLElement>('[data-chat-index="1"]')!
+            chatMountProbe.pendingDisplays.get(chatMountProbe.mounts.find(row => row.index === 1)!.instanceId)!()
+            await vi.waitFor(() => expect(anchor.dataset.chatMountPending).toBeUndefined())
+            const growing = target.querySelector<HTMLElement>('[data-chat-index="2"]')!
+            expect(growing.dataset.chatMountPending).toBe('true')
+            const settleGrowing = () =>
+                chatMountProbe.pendingDisplays.get(chatMountProbe.mounts.find(row => row.index === 2)!.instanceId)!()
+            const scrollParent = target.querySelector<HTMLElement>('.scroll-parent')!
+            scrollParent.getBoundingClientRect = () => ({ top: 0, bottom: 500, height: 500 }) as DOMRect
+            const scrollBy = vi.fn().mockImplementation(({ top = 0 }: ScrollToOptions) => {
+                scrollParent.scrollTop += top
+            })
+            scrollParent.scrollBy = scrollBy
+            const place = (row: HTMLElement, top: () => number, height: () => number) => {
+                row.getBoundingClientRect = () => {
+                    const rowTop = top()
+                    const rowHeight = height()
+                    return { top: rowTop, bottom: rowTop + rowHeight, height: rowHeight } as DOMRect
+                }
+            }
+            for (const row of target.querySelectorAll<HTMLElement>('[data-chat-index]'))
+                place(row, () => -20_000 - scrollParent.scrollTop, () => 400)
+            place(anchor, () => 100 - scrollParent.scrollTop, () => 400)
+            place(
+                growing,
+                () => -20_000 - scrollParent.scrollTop,
+                () => (growing.dataset.chatHeightPending ? 256 : 256 + rowGrowth),
+            )
+            const scrollTo = (top: number) => {
+                scrollParent.scrollTop = top
+                scrollParent.dispatchEvent(new Event('scroll'))
+            }
+            return { anchor, growing, settleGrowing, scrollParent, scrollBy, place, scrollTo }
+        }
+
+        const nextFrame = () => new Promise<void>(resolve => requestAnimationFrame(() => resolve()))
+
+        test.each([
+            { input: 'wheel', size: growth, shifted: true, corrected: true },
+            // A small change is told apart from the animation's own 30 px steps.
+            { input: 'wheel', size: 60, shifted: true, corrected: true },
+            { input: 'wheel', size: growth, shifted: false, corrected: false },
+            { input: 'touch', size: growth, shifted: true, corrected: false },
+        ])('undoes the step a wheel animation re-applies after a row outside the viewport grows ($input, $size px, shifted: $shifted)', async ({ input, size, shifted, corrected }) => {
+            const { anchor, growing, settleGrowing, scrollParent, scrollBy, scrollTo } = await mountWithPendingRow(size)
+            const observer = TestResizeObserver.instances[0]
+            observer.emit(growing, 256)
+            scrollParent.dispatchEvent(input === 'wheel' ? new WheelEvent('wheel', { deltaY: -100 }) : new Event('touchmove'))
+            scrollTo(-30)
+            scrollTo(-60)
+            const offset = anchor.getBoundingClientRect().top
+            settleGrowing()
+            expect(growing.dataset.chatHeightPending).toBeUndefined()
+            // The released row then reports the same growth as its settled size.
+            observer.emit(growing, 256 + size)
+            // The animation's next step: 30 px, plus the growth when it re-applies its own position.
+            scrollTo(-90 - (shifted ? size : 0))
+            if (corrected) expect(scrollBy).toHaveBeenCalledExactlyOnceWith({ top: size, behavior: 'instant' })
+            else expect(scrollBy).not.toHaveBeenCalled()
+            expect(anchor.getBoundingClientRect().top).toBe(offset + 30 + (shifted && !corrected ? size : 0))
+        })
+
+        test('corrects only recent height changes of rows outside the viewport', async () => {
+            const { anchor, growing, settleGrowing, scrollParent, scrollBy, place, scrollTo } = await mountWithPendingRow()
+            settleGrowing()
+            let outsideHeight = 400
+            place(growing, () => -20_000 - scrollParent.scrollTop, () => outsideHeight)
+            const observer = TestResizeObserver.instances[0]
+            observer.emit(anchor, 400)
+            observer.emit(growing, outsideHeight)
+            scrollParent.dispatchEvent(new WheelEvent('wheel', { deltaY: -100 }))
+            scrollTo(-30)
+            scrollTo(-60)
+            outsideHeight += 1_000
+            observer.emit(growing, outsideHeight)
+            for (let frame = 0; frame < 4; frame += 1) await nextFrame()
+            scrollTo(-90)
+            const offset = anchor.getBoundingClientRect().top
+            // A message in view keeps growing while the wheel animation runs.
+            observer.emit(anchor, 500)
+            observer.emit(anchor, 650)
+            outsideHeight += 2_000
+            observer.emit(growing, outsideHeight)
+            scrollTo(-120 - 2_000)
+            expect(scrollBy).toHaveBeenCalledExactlyOnceWith({ top: 2_000, behavior: 'instant' })
+            expect(anchor.getBoundingClientRect().top).toBe(offset + 30)
+        })
+
+        test.each([
+            { keyTarget: 'scroller', end: 'scrollend', held: true },
+            { keyTarget: 'scroller', end: 'quiet', held: true },
+            { keyTarget: 'body after a press in the chat', end: 'scrollend', held: true },
+            { keyTarget: 'body', end: 'scrollend', held: false },
+            { keyTarget: 'textarea', end: 'scrollend', held: false },
+        ])('holds new rows during a key scroll on the $keyTarget until it ends ($end)', async ({ keyTarget, end, held }) => {
+            const { anchor, growing, settleGrowing, scrollParent, scrollBy, place, scrollTo } = await mountWithPendingRow()
+            // Releasing the row moves the reader unless the app corrects it.
+            place(anchor, () => 100 - scrollParent.scrollTop - (growing.dataset.chatHeightPending ? 0 : growth), () => 400)
+            // With scrollend available, a key that does not scroll still ends after the quiet period.
+            Object.defineProperty(scrollParent, 'onscrollend', { value: null, configurable: true })
+            let keySource: EventTarget = scrollParent
+            if (keyTarget === 'body after a press in the chat') {
+                anchor.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }))
+                window.dispatchEvent(new PointerEvent('pointerup'))
+                keySource = document.body
+            } else if (keyTarget === 'body') {
+                keySource = document.body
+            } else if (keyTarget === 'textarea') {
+                const editor = document.createElement('textarea')
+                anchor.appendChild(editor)
+                keySource = editor
+            }
+            keySource.dispatchEvent(new KeyboardEvent('keydown', { key: 'PageUp', bubbles: true }))
+            settleGrowing()
+            if (!held) {
+                expect(growing.dataset.chatHeightPending).toBeUndefined()
+                return
+            }
+            expect(growing.dataset.chatHeightPending).toBe('true')
+            if (end === 'scrollend') {
+                scrollTo(-300)
+                expect(growing.dataset.chatHeightPending).toBe('true')
+                scrollParent.dispatchEvent(new Event('scrollend'))
+                expect(growing.dataset.chatHeightPending).toBeUndefined()
+            } else {
+                await vi.waitFor(() => expect(growing.dataset.chatHeightPending).toBeUndefined(), { timeout: 800 })
+            }
+            expect(scrollBy).toHaveBeenCalledExactlyOnceWith({ top: -growth, behavior: 'instant' })
+        })
+
+        test('ends a key hold once a touch held through it is released', async () => {
+            const { growing, settleGrowing, scrollParent } = await mountWithPendingRow()
+            scrollParent.dispatchEvent(new PointerEvent('pointerdown', { pointerType: 'touch' }))
+            scrollParent.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true }))
+            settleGrowing()
+            await new Promise(resolve => setTimeout(resolve, 300))
+            expect(growing.dataset.chatHeightPending).toBe('true')
+            window.dispatchEvent(new PointerEvent('pointerup'))
+            await vi.waitFor(() => expect(growing.dataset.chatHeightPending).toBeUndefined())
+        })
+
+        test.each([
+            { placement: 'below', end: 'pointerup' },
+            { placement: 'reaches', end: 'pointerup' },
+            { placement: 'above', end: 'pointerup' },
+            { placement: 'above', end: 'move without buttons' },
+            { placement: 'above', end: 'navigation' },
+        ])('holds a new row above the reading point during a scrollbar drag ($placement, $end)', async ({ placement, end }) => {
+            const { anchor, growing, settleGrowing, scrollParent, scrollBy, place, scrollTo } = await mountWithPendingRow()
+            const anchoringRule = readFileSync('src/styles.css', 'utf8').match(/\[data-chat-scroll-anchoring="off"\]\s*\{[^}]*\}/)
+            expect(anchoringRule).not.toBeNull()
+            const style = document.createElement('style')
+            style.textContent = anchoringRule![0]
+            document.head.append(style)
+            onTestFinished(() => style.remove())
+            const anchoring = () => getComputedStyle(scrollParent).getPropertyValue('overflow-anchor')
+            expect(anchoring()).not.toBe('none')
+            let growingTop = placement === 'below' ? 300 : -2_000
+            place(growing, () => growingTop, () => (growing.dataset.chatHeightPending ? 256 : 256 + growth))
+            // Rows below the reading point push it up when they grow.
+            place(
+                anchor,
+                () => 100 - scrollParent.scrollTop - (!growing.dataset.chatHeightPending && growingTop > 0 ? growth : 0),
+                () => 400,
+            )
+            scrollParent.dispatchEvent(new PointerEvent('pointerdown', { pointerType: 'mouse' }))
+            expect(anchoring()).toBe('none')
+            settleGrowing()
+            if (placement === 'below') {
+                expect(growing.dataset.chatHeightPending).toBeUndefined()
+                expect(scrollBy).toHaveBeenCalledExactlyOnceWith({ top: -growth, behavior: 'instant' })
+            } else {
+                expect(growing.dataset.chatHeightPending).toBe('true')
+                scrollTo(-50)
+                expect(growing.dataset.chatHeightPending).toBe('true')
+            }
+            if (placement === 'reaches') {
+                growingTop = 300
+                scrollTo(-60)
+                expect(growing.dataset.chatHeightPending).toBeUndefined()
+                expect(scrollBy).toHaveBeenCalledExactlyOnceWith({ top: -growth, behavior: 'instant' })
+            }
+            if (end === 'navigation') {
+                const jumping = (mounted as HarnessInstance).jumpToLatestMessage()
+                expect(growing.dataset.chatHeightPending).toBeUndefined()
+                expect(anchoring()).not.toBe('none')
+                await jumping
+                return
+            }
+            if (end === 'pointerup') window.dispatchEvent(new PointerEvent('pointerup'))
+            else window.dispatchEvent(new PointerEvent('pointermove', { buttons: 0 }))
+            expect(anchoring()).toBe('none')
+            await vi.waitFor(() => expect(anchoring()).not.toBe('none'), { timeout: 2_000 })
+            expect(growing.dataset.chatHeightPending).toBeUndefined()
+            if (placement === 'above') expect(scrollBy).not.toHaveBeenCalled()
+        })
     })
 
     test('bounds unfinished projections before message bodies mount', async () => {
