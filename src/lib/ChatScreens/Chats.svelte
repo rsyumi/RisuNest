@@ -2835,6 +2835,8 @@
                 return
         }
         userScrollIntentAt = performance.now()
+        // Any other input takes over from a fling.
+        if (event.type !== 'touchmove') touchReleasedAt = Number.NEGATIVE_INFINITY
         if (event.type === 'wheel') {
             lastWheelAt = userScrollIntentAt
             const wheel = event as WheelEvent

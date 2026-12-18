@@ -992,8 +992,10 @@ describe('Chats imperative mount lifecycle', () => {
             }
         })
 
-        test('leaves wheel scrolling without animation alone', async () => {
+        test('leaves wheel scrolling without animation alone, also right after a tap', async () => {
             const { anchor, growing, settleGrowing, scrollParent, scrollBy, scrollTo } = await mountWithPendingRow(100)
+            scrollParent.dispatchEvent(new Event('touchstart'))
+            scrollParent.dispatchEvent(new Event('touchend'))
             scrollParent.dispatchEvent(new WheelEvent('wheel', { deltaY: -100 }))
             scrollTo(-100)
             settleGrowing()
