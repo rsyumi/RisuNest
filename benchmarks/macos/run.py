@@ -130,11 +130,14 @@ def start_appearance_capture(directory, label, platform, capture_input, capture_
     timestamp_options = ['-debug_ts'] if platform == 'linux' and experiment_codec else []
     ffmpeg_version = (subprocess.check_output(['ffmpeg', '-version'], text=True).splitlines()[0]
                       if timestamp_options else None)
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'appLock'))
+    from frames import ffmpeg_passthrough_timing
+    timing = ffmpeg_passthrough_timing()
     log = (directory / f'{label}-capture.log').open('w')
     started = time.monotonic()
     experiment_options = ['-nostdin', '-benchmark', '-t', '6', '-f', 'nut'] if experiment_codec else []
     process = subprocess.Popen(['ffmpeg', '-hide_banner', '-loglevel', 'info' if experiment_codec else 'warning', '-n', *timestamp_options, '-thread_queue_size', '32', *source,
-        '-an', '-c:v', experiment_codec or 'ffv1', '-fps_mode', 'passthrough', '-progress', str(progress),
+        '-an', '-c:v', experiment_codec or 'ffv1', *timing, '-progress', str(progress),
         *experiment_options, str(video)],
         stdin=subprocess.PIPE, stdout=log, stderr=subprocess.STDOUT)
     try:
