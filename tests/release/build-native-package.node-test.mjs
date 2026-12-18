@@ -9,6 +9,7 @@ import test from "node:test";
 import { assertBinaryArchitecture } from "../../scripts/release/platform/native.mjs";
 import { assertPackageFormat, writeZipArchive } from "../../scripts/release/platform/package.mjs";
 import {
+  assertGlibcFloor,
   assertIosBundleMetadata,
   assertIosExtensionMetadata,
   assertMacBundleMetadata,
@@ -175,6 +176,25 @@ test("NSIS inspection excludes only generated installer metadata from the owned 
     () => validateOwnedInventory(root, marker, releaseInput, build, cloudflaredSha256, ["uninstall.exe"]),
     /does not exactly list/,
   );
+});
+
+test("Linux packages require no glibc newer than the committed Debian libc6 minimum", () => {
+  const linuxConfig = JSON.parse(readFileSync(fileURLToPath(new URL("../../src-tauri/tauri.linux.conf.json", import.meta.url)), "utf8"));
+  const depends = ["libwebkit2gtk-4.1-0", "libgtk-3-0", ...linuxConfig.bundle.linux.deb.depends].join(", ");
+  const versionInfo = (...versions) =>
+    versions.map((version, index) => `  0x00${index}0:   Name: GLIBC_${version}  Flags: none  Version: ${index + 2}`).join("\n");
+  assert.equal(
+    assertGlibcFloor(depends, "AppImage", [
+      { path: "usr/bin/RisuNest", versionInfo: versionInfo("2.2.5", "2.34") },
+      { path: "usr/lib/libgtk-3.so.0", versionInfo: versionInfo("2.9", "2.35") },
+    ]),
+    "2.35",
+  );
+  assert.throws(
+    () => assertGlibcFloor(depends, "AppImage", [{ path: "usr/lib/libwebkit2gtk-4.1.so.0", versionInfo: versionInfo("2.38") }]),
+    /AppImage usr\/lib\/libwebkit2gtk-4\.1\.so\.0 requires GLIBC_2\.38/,
+  );
+  assert.throws(() => assertGlibcFloor("libgtk-3-0", "DEB", []), /declares no libc6 minimum/);
 });
 
 test("mounted DMG inspection rejects a mismatched app architecture", () => {

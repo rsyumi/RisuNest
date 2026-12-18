@@ -1,14 +1,18 @@
 import {
+  closeSync,
   copyFileSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
+  openSync,
   readFileSync,
+  readSync,
   readdirSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { basename, join, resolve } from "node:path";
+import { basename, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
 import { isDeepStrictEqual } from "node:util";
@@ -164,6 +168,51 @@ function countBytes(bytes, needle) {
   return count;
 }
 
+function compareVersions(left, right) {
+  const a = left.split(".").map(Number);
+  const b = right.split(".").map(Number);
+  for (let index = 0; index < Math.max(a.length, b.length); index += 1) {
+    const difference = (a[index] ?? 0) - (b[index] ?? 0);
+    if (difference) return Math.sign(difference);
+  }
+  return 0;
+}
+
+// `files` pairs each packaged ELF path with its `readelf --version-info` output.
+export function assertGlibcFloor(depends, label, files) {
+  const minimum = /(?:^|,)\s*libc6 \(>= (\d+(?:\.\d+)+)\)/.exec(depends)?.[1];
+  if (!minimum) throw new Error("Debian package declares no libc6 minimum.");
+  let highest = "0";
+  for (const { path, versionInfo } of files) {
+    for (const [, version] of versionInfo.matchAll(/\bGLIBC_(\d+(?:\.\d+)+)\b/g)) {
+      if (compareVersions(version, minimum) > 0)
+        throw new Error(`${label} ${path} requires GLIBC_${version}, newer than the Debian libc6 minimum ${minimum}.`);
+      if (compareVersions(version, highest) > 0) highest = version;
+    }
+  }
+  return highest;
+}
+
+const ELF_MAGIC = Buffer.from([0x7f, 0x45, 0x4c, 0x46]);
+
+function isElfFile(path) {
+  if (!lstatSync(path).isFile()) return false;
+  const descriptor = openSync(path, "r");
+  try {
+    const magic = Buffer.alloc(ELF_MAGIC.length);
+    return readSync(descriptor, magic, 0, magic.length, 0) === magic.length && magic.equals(ELF_MAGIC);
+  } finally {
+    closeSync(descriptor);
+  }
+}
+
+function glibcRequirements(directory) {
+  return walk(directory).filter(isElfFile).map((path) => ({
+    path: relative(directory, path),
+    versionInfo: run("readelf", ["--version-info", "--wide", path], true),
+  }));
+}
+
 function assertBundleSelection(path, expected) {
   const bytes = readFileSync(path);
   const unknown = countBytes(bytes, Buffer.from("__TAURI_BUNDLE_TYPE_VAR_UNK"));
@@ -246,20 +295,25 @@ function desktopAssets({ os, arch, bundleDirectory, binary, output, releaseInput
   if (os === "linux") {
     const deb = unique(bundleDirectory, (path) => path.endsWith(".deb"), "Debian package");
     const appimage = unique(bundleDirectory, (path) => path.endsWith(".AppImage"), "AppImage");
+    const depends = run("dpkg-deb", ["--field", deb, "Depends"], true);
     const stage = mkdtempSync(join(output, ".deb-proof-"));
     run("dpkg-deb", ["--extract", deb, stage]);
     const installed = unique(stage, (path) => basename(path) === "RisuNest", "installed Debian app executable");
     assertBinaryArchitecture(installed, arch, "elf");
     assertBundleSelection(installed, "DEB");
+    const debGlibc = assertGlibcFloor(depends, "DEB", glibcRequirements(stage));
     const debProof = join(output, "deb-app-proof");
     copyFileSync(installed, debProof);
     rmSync(stage, { recursive: true, force: true });
     assertBinaryArchitecture(appimage, arch, "elf");
     const appImageStage = mkdtempSync(join(output, ".appimage-proof-"));
     run(appimage, ["--appimage-extract"], false, appImageStage);
-    const appImageBinary = unique(join(appImageStage, "squashfs-root"), (path) => basename(path) === "RisuNest", "packaged AppImage executable");
+    const appImageRoot = join(appImageStage, "squashfs-root");
+    const appImageBinary = unique(appImageRoot, (path) => basename(path) === "RisuNest", "packaged AppImage executable");
     assertBinaryArchitecture(appImageBinary, arch, "elf");
     assertBundleSelection(appImageBinary, "APP");
+    const appImageGlibc = assertGlibcFloor(depends, "AppImage", glibcRequirements(appImageRoot));
+    console.log(`Linux ${arch} packages require GLIBC ${debGlibc} (DEB) and ${appImageGlibc} (AppImage).`);
     const appImageProof = join(output, "appimage-app-proof");
     copyFileSync(appImageBinary, appImageProof);
     rmSync(appImageStage, { recursive: true, force: true });
