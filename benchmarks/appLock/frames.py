@@ -17,10 +17,15 @@ def output(command, **kwargs):
     return subprocess.check_output(list(map(str, command)), text=True, **kwargs).strip()
 
 
-def ffmpeg_passthrough_timing():
-    # FFmpeg 5.1 replaced `-vsync` with `-fps_mode`; Ubuntu 22.04 ships FFmpeg 4.4.
+def ffmpeg_release():
     match = re.match(r'ffmpeg version n?(\d+)\.(\d+)', output(['ffmpeg', '-version']))
-    return ['-vsync' if match and (int(match[1]), int(match[2])) < (5, 1) else '-fps_mode', 'passthrough']
+    # Unnumbered git builds are newer than every release.
+    return (int(match[1]), int(match[2])) if match else (float('inf'),)
+
+
+def ffmpeg_passthrough_timing(release):
+    # FFmpeg 5.1 replaced `-vsync` with `-fps_mode`; Ubuntu 22.04 ships FFmpeg 4.4.
+    return ['-vsync' if release < (5, 1) else '-fps_mode', 'passthrough']
 
 
 def metadata(path):
@@ -80,7 +85,7 @@ def frames(path, crop, tail=None, scale=None):
     if scale:
         filters += f',scale={scale[0]}:{scale[1]}:flags=neighbor'
         width, height = scale
-    command += ['-i', str(path), '-vf', filters, *ffmpeg_passthrough_timing(), '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-']
+    command += ['-i', str(path), '-vf', filters, *ffmpeg_passthrough_timing(ffmpeg_release()), '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-']
     process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     size = width * height * 3
     try:
