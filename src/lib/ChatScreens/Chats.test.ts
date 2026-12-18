@@ -954,6 +954,21 @@ describe('Chats imperative mount lifecycle', () => {
             expect(anchor.getBoundingClientRect().top).toBe(offset + 30 + (shifted && !corrected ? size : 0))
         })
 
+        test('leaves wheel scrolling without animation alone', async () => {
+            const { anchor, growing, settleGrowing, scrollParent, scrollBy, scrollTo } = await mountWithPendingRow(100)
+            scrollParent.dispatchEvent(new WheelEvent('wheel', { deltaY: -100 }))
+            scrollTo(-100)
+            settleGrowing()
+            expect(growing.dataset.chatHeightPending).toBeUndefined()
+            TestResizeObserver.instances[0].emit(growing, 356)
+            const offset = anchor.getBoundingClientRect().top
+            // The next notch also scrolls its whole delta at once, as far as the change.
+            scrollParent.dispatchEvent(new WheelEvent('wheel', { deltaY: -100 }))
+            scrollTo(-200)
+            expect(scrollBy).not.toHaveBeenCalled()
+            expect(anchor.getBoundingClientRect().top).toBe(offset + 100)
+        })
+
         test('corrects only recent height changes of rows outside the viewport', async () => {
             const { anchor, growing, settleGrowing, scrollParent, scrollBy, place, scrollTo } = await mountWithPendingRow()
             settleGrowing()

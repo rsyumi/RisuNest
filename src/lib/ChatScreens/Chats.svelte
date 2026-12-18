@@ -248,6 +248,9 @@
     let lastScrollEventTop = 0
     let lastScrollEventStep = 0
     let lastWheelAt = Number.NEGATIVE_INFINITY
+    // Wheel delta since the last scroll event, and whether the engine animates wheel scrolls.
+    let wheelDeltaSinceScroll = 0
+    let wheelAnimated = false
     const heldRowReleases = new Set<string>()
     let scrollShiftWatch: {
         key: string
@@ -1693,7 +1696,8 @@
         if (Math.abs(change) < 0.5 || !scrollContainer || rowReleaseHold) return
         if (initialLatestFollow || currentPendingJump()) return
         const now = performance.now()
-        if (now - lastWheelAt > USER_SCROLL_INTENT_MS || now - lastScrollEventAt > SCROLL_ANIMATION_GAP_MS) return
+        if (!wheelAnimated || now - lastWheelAt > USER_SCROLL_INTENT_MS || now - lastScrollEventAt > SCROLL_ANIMATION_GAP_MS)
+            return
         const anchor = captureDomAnchor()
         const element = anchor ? mountedElements.get(anchor.key) : undefined
         if (!anchor || !element?.isConnected) {
@@ -1748,8 +1752,16 @@
         const now = performance.now()
         // The content's move since the previous scroll event, without the app's own corrections.
         const own = suppressScroll || !!finishViewportLayoutChange
-        lastScrollEventStep =
-            !own && now - lastScrollEventAt <= SCROLL_ANIMATION_GAP_MS ? lastScrollEventTop - scrollContainer.scrollTop : 0
+        const moved = lastScrollEventTop - scrollContainer.scrollTop
+        lastScrollEventStep = !own && now - lastScrollEventAt <= SCROLL_ANIMATION_GAP_MS ? moved : 0
+        if (wheelDeltaSinceScroll !== 0 && !own) {
+            // Without animation the first scroll after a wheel event covers the whole delta at
+            // once, and nothing re-applies an old position.
+            const delta = Math.abs(wheelDeltaSinceScroll)
+            if (!Number.isFinite(delta) || Math.abs(moved) >= delta * 0.8) wheelAnimated = false
+            else if (Math.abs(moved) <= delta * 0.6) wheelAnimated = true
+        }
+        wheelDeltaSinceScroll = 0
         lastScrollEventAt = now
         if (rowReleaseHold) rowReleaseHoldScrolled = true
         restoreScrollShift()
@@ -2812,7 +2824,11 @@
                 return
         }
         userScrollIntentAt = performance.now()
-        if (event.type === 'wheel') lastWheelAt = userScrollIntentAt
+        if (event.type === 'wheel') {
+            lastWheelAt = userScrollIntentAt
+            const wheel = event as WheelEvent
+            wheelDeltaSinceScroll += wheel.deltaMode === 0 ? wheel.deltaY : Number.NaN
+        }
         finishViewportLayoutChange?.()
         if (event.type === 'pointerdown') {
             scrollPointerHeld = true
