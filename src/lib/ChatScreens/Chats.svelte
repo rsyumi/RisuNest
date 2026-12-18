@@ -1408,7 +1408,8 @@
             } else {
                 pendingRowMounts.delete(key)
                 // A held row keeps its reservation until the hold releases it.
-                if (!activeRowPreparations.has(key) && !heldRowReleases.has(key)) clearQueuedRowHeight(element)
+                if (!activeRowPreparations.has(key) && !(rowReleaseHold && heldRowReleases.has(key)))
+                    clearQueuedRowHeight(element)
                 const instance = mountInstances.get(key)
                 let refreshedDisplay = false
                 if ((sourceHandoff || preserveMountedRuntime) && viewportRow && activeViewportSource && sourceSnapshot) {
@@ -1617,8 +1618,11 @@
                 heldRowReleases.delete(key)
                 continue
             }
-            // A row being prepared again is released by its own settle.
-            if (activeRowPreparations.has(key)) continue
+            // A row being prepared again is released, or held again, by its own settle.
+            if (activeRowPreparations.has(key)) {
+                heldRowReleases.delete(key)
+                continue
+            }
             if (fromTop !== undefined && element.getBoundingClientRect().top < fromTop) continue
             heldRowReleases.delete(key)
             elements.push(element)
