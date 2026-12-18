@@ -111,6 +111,11 @@ export class SyncDriver {
       commit: { expectedRevision: opened.revision, rootMutations: [{ type: "set", key: "didFirstSetup", value: true }] },
       assetAliases: [],
     });
+    // Downloaded default plugins would queue their own permission dialogs.
+    await invoke("pds_set_device_setting", {
+      key: "risuNestDefaultPluginsAttempted",
+      value: JSON.stringify(["provider-manager", "yumi-translator"]),
+    });
     const { createNativeDeviceSettings } = await import("../../src/ts/storage/nativeDeviceSettings");
     // A queued terms dialog would hold every later dialog, including the replacement confirmation.
     await createNativeDeviceSettings().set("risunest_tos_v1", "true");
