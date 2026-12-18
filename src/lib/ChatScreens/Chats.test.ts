@@ -934,27 +934,15 @@ describe('Chats imperative mount lifecycle', () => {
             // A small change is told apart from the animation's own 30 px steps.
             { input: 'wheel', size: 60, shifted: true, corrected: true },
             { input: 'wheel', size: growth, shifted: false, corrected: false },
-            { input: 'fling', size: growth, shifted: true, corrected: true },
-            // The finger moves the content itself while it is down.
-            { input: 'finger down', size: growth, shifted: true, corrected: false },
-            { input: 'second finger down', size: growth, shifted: true, corrected: false },
-            // A finger that stops the fling takes over from it.
-            { input: 'fling caught', size: growth, shifted: true, corrected: false },
-        ])('undoes the step a wheel animation or fling re-applies after a row outside the viewport grows ($input, $size px, shifted: $shifted)', async ({ input, size, shifted, corrected }) => {
+            // A finger drag, and the fling after it: Android re-applies its position in both.
+            { input: 'touch', size: growth, shifted: true, corrected: true },
+        ])('undoes the step a wheel animation or touch scroll re-applies after a row outside the viewport grows ($input, $size px, shifted: $shifted)', async ({ input, size, shifted, corrected }) => {
             const { anchor, growing, settleGrowing, scrollParent, scrollBy, scrollTo } = await mountWithPendingRow(size)
             const observer = TestResizeObserver.instances[0]
             observer.emit(growing, 256)
-            if (input === 'wheel') {
-                scrollParent.dispatchEvent(new WheelEvent('wheel', { deltaY: -100 }))
-            } else {
-                scrollParent.dispatchEvent(new Event('touchstart'))
-                scrollParent.dispatchEvent(new Event('touchmove'))
-                const remaining = input === 'second finger down' ? [{}] : []
-                if (input !== 'finger down') scrollParent.dispatchEvent(Object.assign(new Event('touchend'), { touches: remaining }))
-            }
+            scrollParent.dispatchEvent(input === 'wheel' ? new WheelEvent('wheel', { deltaY: -100 }) : new Event('touchmove'))
             scrollTo(-30)
             scrollTo(-60)
-            if (input === 'fling caught') scrollParent.dispatchEvent(new Event('touchstart'))
             const offset = anchor.getBoundingClientRect().top
             settleGrowing()
             expect(growing.dataset.chatHeightPending).toBeUndefined()
@@ -967,7 +955,7 @@ describe('Chats imperative mount lifecycle', () => {
             expect(anchor.getBoundingClientRect().top).toBe(offset + 30 + (shifted && !corrected ? size : 0))
         })
 
-        test('leaves scrolls after a fling has stopped alone', async () => {
+        test('leaves scrolls after a touch scroll has stopped alone', async () => {
             const { anchor, growing, settleGrowing, scrollParent, scrollBy, scrollTo } = await mountWithPendingRow()
             const observer = TestResizeObserver.instances[0]
             observer.emit(growing, 256)
@@ -992,10 +980,9 @@ describe('Chats imperative mount lifecycle', () => {
             }
         })
 
-        test('leaves wheel scrolling without animation alone, also right after a tap', async () => {
+        test('leaves wheel scrolling without animation alone, also right after a touch scroll', async () => {
             const { anchor, growing, settleGrowing, scrollParent, scrollBy, scrollTo } = await mountWithPendingRow(100)
-            scrollParent.dispatchEvent(new Event('touchstart'))
-            scrollParent.dispatchEvent(new Event('touchend'))
+            scrollParent.dispatchEvent(new Event('touchmove'))
             scrollParent.dispatchEvent(new WheelEvent('wheel', { deltaY: -100 }))
             scrollTo(-100)
             settleGrowing()

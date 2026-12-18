@@ -238,7 +238,7 @@
     const SCROLL_SHIFT_MIN_PX = 48
     // Longest gap between the scroll events of one running scroll animation.
     const SCROLL_ANIMATION_GAP_MS = 100
-    // How long a fling may run after the last finger lifts.
+    // How long a fling may run after the last touch move.
     const TOUCH_FLING_MS = 3000
     let rowReleaseHold: 'pointer' | 'key' | null = null
     let rowReleaseHoldInputAt = 0
@@ -253,8 +253,8 @@
     // Wheel delta since the last scroll event, and whether the engine animates wheel scrolls.
     let wheelDeltaSinceScroll = 0
     let wheelAnimated = false
-    // When the last finger left the chat, until a finger touches it again.
-    let touchReleasedAt = Number.NEGATIVE_INFINITY
+    // The last touch move on the chat, until other input takes over.
+    let lastTouchAt = Number.NEGATIVE_INFINITY
     const heldRowReleases = new Set<string>()
     let scrollShiftWatch: {
         key: string
@@ -1700,15 +1700,15 @@
         return element.getBoundingClientRect().top - (scrollContainer?.getBoundingClientRect().top ?? 0)
     }
 
-    /** Watches for a running wheel animation or fling to re-apply its position after rows outside the viewport changed height. */
+    /** Watches for a running wheel animation or touch scroll to re-apply its position after rows outside the viewport changed height. */
     function watchScrollShift(change: number): void {
         if (Math.abs(change) < 0.5 || !scrollContainer || rowReleaseHold) return
         if (initialLatestFollow || currentPendingJump()) return
         const now = performance.now()
         if (now - lastScrollEventAt > SCROLL_ANIMATION_GAP_MS) return
-        // While a finger is down the content follows it, and nothing re-applies an old position.
-        const flinging = now - touchReleasedAt <= TOUCH_FLING_MS
-        if (!flinging && (!wheelAnimated || now - lastWheelAt > USER_SCROLL_INTENT_MS)) return
+        // Android also re-applies its position while a finger drags, not only during the fling after it.
+        const touchScrolling = now - lastTouchAt <= TOUCH_FLING_MS
+        if (!touchScrolling && (!wheelAnimated || now - lastWheelAt > USER_SCROLL_INTENT_MS)) return
         const anchor = captureDomAnchor()
         const element = anchor ? mountedElements.get(anchor.key) : undefined
         if (!anchor || !element?.isConnected) {
@@ -1735,7 +1735,7 @@
         else scrollShiftFrame = scheduleFrame(ageScrollShift)
     }
 
-    /** Undoes the step a wheel animation or fling took past its own motion after a height change. */
+    /** Undoes the step a wheel animation or touch scroll took past its own motion after a height change. */
     function restoreScrollShift(): void {
         const watch = scrollShiftWatch
         if (!watch || !scrollContainer) return
@@ -2835,8 +2835,8 @@
                 return
         }
         userScrollIntentAt = performance.now()
-        // Any other input takes over from a fling.
-        if (event.type !== 'touchmove') touchReleasedAt = Number.NEGATIVE_INFINITY
+        // Any other input takes over from a touch scroll.
+        lastTouchAt = event.type === 'touchmove' ? userScrollIntentAt : Number.NEGATIVE_INFINITY
         if (event.type === 'wheel') {
             lastWheelAt = userScrollIntentAt
             const wheel = event as WheelEvent
@@ -2867,11 +2867,6 @@
         // Wheel and touch input take over from a finished key or drag scroll.
         if ((event.type === 'wheel' || event.type === 'touchmove') && !scrollPointerHeld) endRowReleaseHold()
         viewportAnchor = captureDomAnchor()
-    }
-
-    function handleTouchPresence(event: TouchEvent): void {
-        if (event.type === 'touchstart') touchReleasedAt = Number.NEGATIVE_INFINITY
-        else if ((event.touches?.length ?? 0) === 0) touchReleasedAt = performance.now()
     }
 
     function notePointerTarget(event: PointerEvent): void {
@@ -3344,9 +3339,6 @@
         scrollContainer?.addEventListener('touchmove', handleUserScrollIntent, {
             passive: true,
         })
-        scrollContainer?.addEventListener('touchstart', handleTouchPresence, { passive: true })
-        scrollContainer?.addEventListener('touchend', handleTouchPresence, { passive: true })
-        scrollContainer?.addEventListener('touchcancel', handleTouchPresence, { passive: true })
         scrollContainer?.addEventListener('pointerdown', handleUserScrollIntent)
         scrollContainer?.addEventListener('scrollend', handleScrollEnd)
         window.addEventListener('keydown', handleScrollKey, true)
@@ -3366,9 +3358,6 @@
             scrollContainer?.removeEventListener('scroll', handleScrollEvent)
             scrollContainer?.removeEventListener('wheel', handleUserScrollIntent)
             scrollContainer?.removeEventListener('touchmove', handleUserScrollIntent)
-            scrollContainer?.removeEventListener('touchstart', handleTouchPresence)
-            scrollContainer?.removeEventListener('touchend', handleTouchPresence)
-            scrollContainer?.removeEventListener('touchcancel', handleTouchPresence)
             scrollContainer?.removeEventListener('pointerdown', handleUserScrollIntent)
             scrollContainer?.removeEventListener('scrollend', handleScrollEnd)
             window.removeEventListener('keydown', handleScrollKey, true)
