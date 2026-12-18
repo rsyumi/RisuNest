@@ -1407,7 +1407,8 @@
                 })
             } else {
                 pendingRowMounts.delete(key)
-                if (!activeRowPreparations.has(key)) clearQueuedRowHeight(element)
+                // A held row keeps its reservation until the hold releases it.
+                if (!activeRowPreparations.has(key) && !heldRowReleases.has(key)) clearQueuedRowHeight(element)
                 const instance = mountInstances.get(key)
                 let refreshedDisplay = false
                 if ((sourceHandoff || preserveMountedRuntime) && viewportRow && activeViewportSource && sourceSnapshot) {

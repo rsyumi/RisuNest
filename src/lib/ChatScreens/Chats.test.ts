@@ -1027,6 +1027,10 @@ describe('Chats imperative mount lifecycle', () => {
             }
             expect(growing.dataset.chatHeightPending).toBe('true')
             if (end === 'scrollend') {
+                const reconciled = chatMountProbe.mounts.length
+                ;(mounted as HarnessInstance).updateMessage(0, 'edited during the scroll')
+                await vi.waitFor(() => expect(chatMountProbe.mounts.length).toBeGreaterThan(reconciled))
+                expect(growing.dataset.chatHeightPending).toBe('true')
                 scrollTo(-300)
                 expect(growing.dataset.chatHeightPending).toBe('true')
                 scrollParent.dispatchEvent(new Event('scrollend'))
@@ -1079,6 +1083,11 @@ describe('Chats imperative mount lifecycle', () => {
                 expect(growing.dataset.chatHeightPending).toBeUndefined()
                 expect(scrollBy).toHaveBeenCalledExactlyOnceWith({ top: -growth, behavior: 'instant' })
             } else {
+                expect(growing.dataset.chatHeightPending).toBe('true')
+                // Reconciling the window keeps the held reservation.
+                const reconciled = chatMountProbe.mounts.length
+                ;(mounted as HarnessInstance).updateMessage(0, 'edited during the drag')
+                await vi.waitFor(() => expect(chatMountProbe.mounts.length).toBeGreaterThan(reconciled))
                 expect(growing.dataset.chatHeightPending).toBe('true')
                 scrollTo(-50)
                 expect(growing.dataset.chatHeightPending).toBe('true')
