@@ -420,8 +420,8 @@ jobs:
         include:
           - { runner: windows-2022, target: x86_64-pc-windows-msvc, os: windows, arch: x86_64, bundles: nsis, executable: RisuNest.exe }
           - { runner: windows-11-arm, target: aarch64-pc-windows-msvc, os: windows, arch: aarch64, bundles: nsis, executable: RisuNest.exe }
-          - { runner: ubuntu-24.04, target: x86_64-unknown-linux-gnu, os: linux, arch: x86_64, bundles: "deb,appimage", executable: RisuNest }
-          - { runner: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu, os: linux, arch: aarch64, bundles: "deb,appimage", executable: RisuNest }
+          - { runner: ubuntu-22.04, target: x86_64-unknown-linux-gnu, os: linux, arch: x86_64, bundles: "deb,appimage", executable: RisuNest }
+          - { runner: ubuntu-22.04-arm, target: aarch64-unknown-linux-gnu, os: linux, arch: aarch64, bundles: "deb,appimage", executable: RisuNest }
           - { runner: macos-15-intel, target: x86_64-apple-darwin, os: darwin, arch: x86_64, bundles: "app,dmg", executable: RisuNest }
           - { runner: macos-15, target: aarch64-apple-darwin, os: darwin, arch: aarch64, bundles: "app,dmg", executable: RisuNest }
     runs-on: ${{ matrix.runner }}
@@ -446,7 +446,7 @@ jobs:
         timeout-minutes: 20
         run: |
           mv .workflow-apt/scripts/install-apt-packages.sh "$RUNNER_TEMP/" && rm -rf .workflow-apt
-          bash "$RUNNER_TEMP/install-apt-packages.sh" build-essential pkg-config libwebkit2gtk-4.1-dev libssl-dev libdbus-1-dev libayatana-appindicator3-dev librsvg2-dev patchelf desktop-file-utils shared-mime-info xdg-utils libfuse2t64 gnome-keyring dbus-x11 xvfb
+          bash "$RUNNER_TEMP/install-apt-packages.sh" build-essential pkg-config libwebkit2gtk-4.1-dev libssl-dev libdbus-1-dev libayatana-appindicator3-dev librsvg2-dev patchelf desktop-file-utils shared-mime-info xdg-utils libfuse2 gnome-keyring dbus-x11 xvfb
       - run: pnpm install --frozen-lockfile
       - name: Use a temporary directory without symlinked ancestors
         if: runner.os == 'macOS'
@@ -494,7 +494,7 @@ jobs:
         if: matrix.runner == 'windows-2022' || matrix.runner == 'macos-15'
         run: pnpm desktop:test-boundary:agent
       - name: Linux persistence boundary
-        if: matrix.runner == 'ubuntu-24.04'
+        if: matrix.runner == 'ubuntu-22.04'
         run: xvfb-run -a dbus-run-session -- bash scripts/linux-native-tests.sh --boundary
 
       - name: Compile app desktop binary without signing key
