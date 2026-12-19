@@ -115,7 +115,8 @@ fn backup_rejects_equal_length_inline_corruption_before_completion_marker() {
         store.backup(&backup).err().unwrap().code,
         "corrupt-backup-object"
     );
-    assert!(!backup.join("backup.json").exists());
+    // The failed backup leaves no partial copy behind.
+    assert!(!backup.exists());
 }
 
 #[test]
@@ -131,15 +132,41 @@ fn failed_restore_after_staging_does_not_publish_a_destination() {
     )
     .unwrap();
     let destination = dir.path().join("restored");
+    let stage = dir.path().join(".risunest-restore-restored");
     assert!(Store::restore_backup(&backup, &destination).is_err());
     assert!(!destination.exists());
+    assert!(!stage.exists());
+    // A link at a stage's name is refused and left in place.
+    let outside = dir.path().join("outside");
+    std::fs::create_dir(&outside).unwrap();
+    let linked = dir.path().join(".risunest-restore-linked");
+    common::link_directory(&linked, &outside);
+    let refused = Store::restore_backup(&backup, &dir.path().join("linked"));
+    assert_eq!(
+        refused.err().map(|error| error.code),
+        Some("unsafe-storage-path")
+    );
+    assert!(std::fs::symlink_metadata(&linked).is_ok());
+    // A backup that carries the stage's name is never taken for a stage.
+    let named = dir.path().join(".risunest-restore-named");
+    store.backup(&named).unwrap();
+    let refused = Store::restore_backup(&named, &dir.path().join("named"));
+    assert_eq!(
+        refused.err().map(|error| error.code),
+        Some("invalid-backup-path")
+    );
+    assert!(named.join("backup.json").exists());
     manifest.objects = 0.into();
     std::fs::write(
         backup.join("backup.json"),
         risunest_sync_wire::canonical::encode(&manifest).unwrap(),
     )
     .unwrap();
+    // A stage left by a killed restore into the same destination is replaced.
+    std::fs::create_dir_all(stage.join("objects")).unwrap();
+    std::fs::write(stage.join("metadata.sqlite"), b"partial").unwrap();
     assert!(Store::restore_backup(&backup, &destination).is_ok());
+    assert!(!stage.exists());
 }
 
 #[test]

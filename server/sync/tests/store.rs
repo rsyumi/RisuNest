@@ -150,30 +150,6 @@ fn objects_publish_before_metadata_and_raw_content_is_preserved() {
     }
     assert_eq!(store.head().unwrap(), head);
 }
-fn link_directory(link: &std::path::Path, target: &std::path::Path) {
-    #[cfg(windows)]
-    {
-        // Directory junctions require no symlink privilege. Arguments refer
-        // only to this test's temporary directories; no cleanup shell runs.
-        let plain = |path: &std::path::Path| {
-            let text = path.to_str().unwrap();
-            std::path::PathBuf::from(text.strip_prefix(r"\\?\").unwrap_or(text))
-        };
-        let output = std::process::Command::new("cmd")
-            .args(["/C", "mklink", "/J"])
-            .arg(plain(link))
-            .arg(plain(target))
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "synthetic junction creation failed"
-        );
-    }
-    #[cfg(unix)]
-    std::os::unix::fs::symlink(target, link).unwrap();
-}
-
 /// UTF-16 code units of a resolved path, without the `\\?\` prefix.
 fn units(path: &std::path::Path) -> usize {
     let text = path.to_str().unwrap();
