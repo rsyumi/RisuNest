@@ -651,6 +651,7 @@ describe('SqlitePersistentDataStore', () => {
         await lease.readAssetAlias({ kind: 'asset', key: 'assets/pinned.bin' })
         await lease.listAssetAliases({ kind: 'asset', limit: 2 })
         await lease.readAssetOwnerHead({ kind: 'root-module-assets', moduleId: 'module-0' })
+        await lease.readWorkingSetRootChanges!(3, 256)
         await lease.release()
         await lease.release()
 
@@ -701,6 +702,7 @@ describe('SqlitePersistentDataStore', () => {
                 'pds_read_asset_owner_head',
                 { owner: { kind: 'root-module-assets', moduleId: 'module-0' }, lease: 'lease-7' },
             ],
+            ['pds_working_set_root_changes', { lease: 'lease-7', afterRevision: 3, limit: 256 }],
             ['pds_release_revision', { lease: 'lease-7' }],
         ])
         mocks.invoke.mockClear()

@@ -3,13 +3,24 @@ import type { Chat, Database, character } from './database.svelte'
 import type { ReplacementChangeSet } from './persistentDataRuntime'
 import {
     CONTENT_CHANGE_PAGE_LIMIT,
+    ROOT_MEMBER_IDENTITIES,
     type CharacterDetail,
     type CharacterSummary,
     type ContentChangeKey,
     type PersistentRoot,
     type PersistentRevisionReader,
+    type RootChangeSelector,
+    type RootMemberField,
 } from './persistentDataStore'
 import { assertPinnedRevision } from './persistentRecordIterator'
+import {
+    createRootReadPlan,
+    isRootMemberField,
+    planRootMember,
+    readRootPlan,
+    type RootPlanResult,
+    type RootReadPlan,
+} from './storeSelectors'
 import {
     createCatalogCharacterStub,
     advanceCatalogPresetWorkingSetRevision,
@@ -38,6 +49,8 @@ export interface TargetedWorkingSetInvalidationOptions
     /** The conversation a reply is being generated into, if any. */
     deferredConversation?: DeferredConversationTarget | null
     changeSet?: ReplacementChangeSet
+    /** The root changes of the window; without them a root change reads the whole root. */
+    rootChanges?: readonly RootChangeSelector[] | null
     onPluginStorageChanged?(owner: string, key: string): void
 }
 
@@ -47,10 +60,53 @@ export interface TargetedWorkingSetInvalidationResult {
     deferred: boolean
 }
 
-const ROOT_OWNER_KINDS = new Set(['root-module-assets', 'persona-embedded-module-assets'])
+/**
+ * Root fields whose prepared value reads another root field, and the fields it reads. Preparing one
+ * of them alone gives another value than preparing the whole root, so a change to one reads the
+ * whole root. A default that reads another field adds both fields here.
+ */
+const CROSS_FIELD_ROOT_FIELDS: ReadonlySet<string> = new Set([
+    'loreBook', 'loreBookPage',
+    'personas', 'username', 'userIcon', 'userNote',
+    'colorScheme', 'colorSchemeName', 'customColorScheme',
+    'aiModel', 'subModel', 'ollamaModel', 'ollamaModelName', 'ollamaModelSource', 'ollamaCloudModel', 'ollamaCloudModelName',
+    'antiClaudeOverload', 'antiServerOverloads',
+    'supaMemoryPrompt', 'hypaV3Settings', 'hypaV3Presets',
+    'enableScrollToActiveChar', 'hotkeys',
+    'plugins', 'enableRisuaiProTools',
+    'translatorPresets', 'translatorPresetId', 'translatorPrompt', 'translatorMaxResponse',
+    'formatversion', 'customBackground', 'loreBookToken',
+])
+
+/** Plans the root parts a window's root changes name, or the whole root when they name none. */
+function planRootChanges(plan: RootReadPlan, changes: readonly RootChangeSelector[] | null | undefined): void {
+    if (!changes || changes.length === 0) {
+        plan.complete = true
+        return
+    }
+    for (const change of changes) {
+        if (change[0] === 'field' && change[1] !== 'account' && !CROSS_FIELD_ROOT_FIELDS.has(change[1])) {
+            plan.fields.add(change[1] as keyof PersistentRoot)
+        } else if (change[0] === 'member' && isRootMemberField(change[1])) {
+            planRootMember(plan, change[1], change[2])
+        } else {
+            plan.complete = true
+        }
+    }
+}
+
+/** The persona an embedded module asset owner names, from its `[personaId, moduleId]` locator. */
+function embeddingPersonaId(locator: string): string | null {
+    try {
+        const parsed: unknown = JSON.parse(locator)
+        return Array.isArray(parsed) && typeof parsed[0] === 'string' ? parsed[0] : null
+    } catch {
+        return null
+    }
+}
 
 interface ChangePlan {
-    root: boolean
+    root: RootReadPlan
     presets: boolean
     characterIds: Set<string>
     deferredConversation: boolean
@@ -68,11 +124,13 @@ function planChanges(
         return null
     }
     const plan: ChangePlan = {
-        root: changes?.root ?? false,
+        root: createRootReadPlan(),
         presets: changes?.presets ?? false,
         characterIds: new Set(changes?.characterIds),
         deferredConversation: false,
     }
+    plan.root.complete = changes?.root ?? false
+    let rootChanged = false
     const deferral = options.deferredConversation ?? null
     for (const conversation of changes?.conversations ?? []) {
         plan.characterIds.add(conversation.characterId)
@@ -84,7 +142,7 @@ function planChanges(
     for (const key of keys) {
         switch (key.kind) {
             case 'root':
-                plan.root = true
+                rootChanged = true
                 break
             case 'preset':
                 plan.presets = true
@@ -117,8 +175,15 @@ function planChanges(
                     plan.characterIds.add(key.key2)
                     break
                 }
-                if (ROOT_OWNER_KINDS.has(key.key1)) {
-                    plan.root = true
+                // A module's assets are in its record, so the owner's record is read again.
+                if (key.key1 === 'root-module-assets') {
+                    planRootMember(plan.root, 'modules', key.key2)
+                    break
+                }
+                if (key.key1 === 'persona-embedded-module-assets') {
+                    const personaId = embeddingPersonaId(key.key2)
+                    if (personaId === null) plan.root.complete = true
+                    else planRootMember(plan.root, 'personas', personaId)
                     break
                 }
                 return null
@@ -126,7 +191,72 @@ function planChanges(
                 return null
         }
     }
+    if (rootChanged) planRootChanges(plan.root, options.rootChanges)
     return plan
+}
+
+/** The parts read as the root preparation leaves them, each collection or map holding only the members read. */
+async function prepareRootParts(
+    read: RootPlanResult,
+    prepareRoot: TargetedWorkingSetInvalidationOptions['prepareRoot'],
+): Promise<Record<string, unknown>> {
+    const parts: Record<string, unknown> = { ...read.fields }
+    for (const [field, members] of Object.entries(read.members) as [RootMemberField, Record<string, unknown>][]) {
+        parts[field] = ROOT_MEMBER_IDENTITIES[field] === null ? { ...members } : Object.values(members)
+    }
+    return prepareRoot ? await prepareRoot(parts as PersistentRoot) as unknown as Record<string, unknown> : parts
+}
+
+/**
+ * The previous root with the parts read in their place, or null when a member read alone is held
+ * on only one side. Adding or removing a member changes its field's list, so the window does not
+ * explain that member.
+ */
+function overlayRootParts(
+    previous: Database,
+    plan: RootReadPlan,
+    read: RootPlanResult,
+    prepared: Record<string, unknown>,
+): PersistentRoot | null {
+    const {
+        characters: _characters,
+        botPresets: _botPresets,
+        pluginCustomStorage: _pluginCustomStorage,
+        ...carried
+    } = previous
+    const overlay = carried as Record<string, unknown>
+    for (const field of plan.fields) {
+        if (Object.hasOwn(prepared, field)) overlay[field] = prepared[field]
+        else delete overlay[field]
+    }
+    for (const [field, names] of plan.members) {
+        const identity = ROOT_MEMBER_IDENTITIES[field]
+        const stored: Record<string, unknown> = read.members[field] ?? {}
+        if (identity === null) {
+            const live = (overlay[field] ?? {}) as Record<string, unknown>
+            const preparedMembers = (prepared[field] ?? {}) as Record<string, unknown>
+            const next = { ...live }
+            for (const name of names) {
+                if (Object.hasOwn(stored, name) !== Object.hasOwn(live, name)) return null
+                if (Object.hasOwn(stored, name)) next[name] = preparedMembers[name]
+            }
+            if (overlay[field] !== undefined) overlay[field] = next
+        } else {
+            const live = (overlay[field] ?? []) as Record<string, unknown>[]
+            const preparedMembers = (prepared[field] ?? []) as Record<string, unknown>[]
+            const next = [...live]
+            for (const name of names) {
+                const at = live.flatMap((value, index) => value?.[identity] === name ? [index] : [])
+                if (at.length > 1 || Object.hasOwn(stored, name) !== (at.length === 1)) return null
+                if (at.length === 0) continue
+                const value = preparedMembers.find((member) => member?.[identity] === name)
+                if (!value) return null
+                next[at[0]] = value
+            }
+            if (overlay[field] !== undefined) overlay[field] = next
+        }
+    }
+    return overlay as unknown as PersistentRoot
 }
 
 function characterIsTrashed(value: CompleteCharacter): boolean {
@@ -163,12 +293,24 @@ export async function applyTargetedWorkingSetInvalidation(
     const positions = new Map<string, number>()
     previous.characters.forEach((value, position) => positions.set(value.chaId, position))
 
-    let rootValue: PersistentRoot | null = null
-    // The root names the selected preset by ID, so a preset change that moves it reads the root too.
-    if (plan.root || plan.presets) {
+    // The root names the selected preset by ID, so a preset change that moves it reads the selection too.
+    if (plan.presets) plan.root.fields.add('botPresetsId')
+    let rootValue: Record<string, unknown> | null = null
+    let rootPatch: PersistentRoot | null = null
+    if (plan.root.complete) {
         const root = await reader.readRoot()
         assertPinnedRevision(reader.revision, root.revision, 'Root')
-        rootValue = options.prepareRoot ? await options.prepareRoot(root.value) : root.value
+        rootPatch = options.prepareRoot ? await options.prepareRoot(root.value) : root.value
+        rootValue = rootPatch as unknown as Record<string, unknown>
+    } else {
+        // A member of a field read whole comes with it.
+        for (const field of plan.root.fields) plan.root.members.delete(field as RootMemberField)
+        const read = await readRootPlan(reader, plan.root)
+        if (read) {
+            rootValue = await prepareRootParts(read, options.prepareRoot)
+            rootPatch = overlayRootParts(previous, plan.root, read, rootValue)
+            if (!rootPatch) return null
+        }
     }
 
     const selectedCharacterId = options.selectedCharacterId
@@ -271,7 +413,9 @@ export async function applyTargetedWorkingSetInvalidation(
     }
     characters.sort(compareCatalogPosition)
 
-    const botPresetsId = rootValue?.botPresetsId ?? previous.botPresetsId
+    const botPresetsId = (plan.root.complete || plan.root.fields.has('botPresetsId')
+        ? rootValue?.botPresetsId as Database['botPresetsId'] | undefined
+        : undefined) ?? previous.botPresetsId
     const selectedPresetIndex = typeof botPresetsId === 'string'
         ? previous.botPresets.findIndex((preset) => preset?.['id'] === botPresetsId)
         : botPresetsId
@@ -293,7 +437,7 @@ export async function applyTargetedWorkingSetInvalidation(
         ...carriedRoot
     } = previous
     const projectedRoot = { ...carriedRoot, botPresets } as Database
-    if (rootValue) patchWorkingSetRoot(projectedRoot, rootValue)
+    if (rootPatch) patchWorkingSetRoot(projectedRoot, rootPatch)
     return {
         database: {
             ...projectedRoot,
@@ -305,12 +449,18 @@ export async function applyTargetedWorkingSetInvalidation(
     }
 }
 
+export interface WorkingSetChangeWindow {
+    keys: ContentChangeKey[]
+    /** The root changes when the keys change the root and the store names them, otherwise null. */
+    rootChanges: RootChangeSelector[] | null
+}
+
 /// Reads one bounded window through the lease that projects it. Returns null
 /// when the consumer needs a rebuild or the window is larger than the limit.
 export async function readWorkingSetChangeWindow(
     reader: PersistentRevisionReader,
     limit = TARGETED_INVALIDATION_KEY_LIMIT,
-): Promise<ContentChangeKey[] | null> {
+): Promise<WorkingSetChangeWindow | null> {
     if (!reader.readWorkingSetChangeWindow || !reader.readWorkingSetChangePage) return null
     const window = await reader.readWorkingSetChangeWindow()
     if (window.afterRevision === null) return null
@@ -325,7 +475,11 @@ export async function readWorkingSetChangeWindow(
         )
         keys.push(...page)
         if (keys.length > limit) return null
-        if (page.length === 0) return keys
+        if (page.length === 0) break
         after = page[page.length - 1]
     }
+    const rootChanges = keys.some((key) => key.kind === 'root') && reader.readWorkingSetRootChanges
+        ? await reader.readWorkingSetRootChanges(window.afterRevision, limit)
+        : null
+    return { keys, rootChanges }
 }

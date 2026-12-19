@@ -10,6 +10,7 @@ import type {
     DataRevision,
     PersistentDataStore,
     PersistentRoot,
+    RootChangeSelector,
 } from './persistentDataStore'
 import {
     capturePersistentPluginStorage,
@@ -56,8 +57,9 @@ function makeDatabase(username: string): Database {
 /// The change window every native store exposes, scripted for one refresh.
 function withScriptedChangeWindow(store: IndexedDbPersistentDataStore): {
     store: PersistentDataStore
-    script(window: ContentChangeWindow | null, keys: ContentChangeKey[]): void
+    script(window: ContentChangeWindow | null, keys: ContentChangeKey[], rootChanges?: RootChangeSelector[]): void
     cursors: DataRevision[]
+    readRootCalls(): number
     queryCharacterCalls(): number
     readConversationCalls(): number
     resetCounts(): void
@@ -65,7 +67,9 @@ function withScriptedChangeWindow(store: IndexedDbPersistentDataStore): {
 } {
     let scriptedWindow: ContentChangeWindow | null = null
     let scriptedKeys: ContentChangeKey[] = []
+    let scriptedRootChanges: RootChangeSelector[] | null = null
     const cursors: DataRevision[] = []
+    let readRootCalls = 0
     let queryCharacterCalls = 0
     let readConversationCalls = 0
     let failing = false
@@ -74,10 +78,15 @@ function withScriptedChangeWindow(store: IndexedDbPersistentDataStore): {
     Object.assign(decorated, {
         acquireRevision: async (revision: DataRevision) => {
             const lease = await acquireRevision(revision)
+            const readRoot = lease.readRoot.bind(lease)
             const queryCharacters = lease.queryCharacters.bind(lease)
             const readCharacterSummary = lease.readCharacterSummary.bind(lease)
             const readConversation = lease.readConversation.bind(lease)
             return Object.assign(Object.create(lease), {
+                readRoot: () => {
+                    readRootCalls += 1
+                    return readRoot()
+                },
                 readConversation: (...args: Parameters<typeof readConversation>) => {
                     readConversationCalls += 1
                     return readConversation(...args)
@@ -100,6 +109,7 @@ function withScriptedChangeWindow(store: IndexedDbPersistentDataStore): {
                     _afterRevision: DataRevision,
                     afterKey: ContentChangeKey | null,
                 ) => (afterKey === null ? scriptedKeys : []),
+                readWorkingSetRootChanges: async () => scriptedRootChanges,
             })
         },
         commitWorkingSetChangeCursor: async (revision: DataRevision) => {
@@ -108,14 +118,17 @@ function withScriptedChangeWindow(store: IndexedDbPersistentDataStore): {
     })
     return {
         store: decorated,
-        script(window, keys) {
+        script(window, keys, rootChanges) {
             scriptedWindow = window
             scriptedKeys = keys
+            scriptedRootChanges = rootChanges ?? null
         },
         cursors,
+        readRootCalls: () => readRootCalls,
         queryCharacterCalls: () => queryCharacterCalls,
         readConversationCalls: () => readConversationCalls,
         resetCounts() {
+            readRootCalls = 0
             queryCharacterCalls = 0
             readConversationCalls = 0
         },
@@ -516,7 +529,19 @@ describe('the working-set refresh drives the content change cursor', () => {
         expect(state.current().characterOrder).toEqual([])
         expect(state.current().customSidebarItems).toEqual([])
 
+        // A window that names its root changes reads only those fields.
+        await store.commit({ expectedRevision: 3, root: { ...root.value, username: 'Targeted', theme: 'Typed' } })
+        scripted.script({ revision: 4, afterRevision: 3 }, [{ kind: 'root', key1: '', key2: '' }], [['field', 'theme']])
+        scripted.resetCounts()
+        await refresh(runtime, 4)
+
+        expect(state.current().theme).toBe('Typed')
+        expect(scripted.readRootCalls()).toBe(0)
+        expect(state.current().characterOrder).toEqual([])
+        expect(state.current().customSidebarItems).toEqual([])
+
         expect(await runtime.releaseInactiveWorkingSet()).toBe(true)
+        expect(state.current().theme).toBe('Typed')
         expect(state.current().characterOrder).toEqual([])
         expect(state.current().customSidebarItems).toEqual([])
         expect((await store.readRoot()).value).not.toHaveProperty('characterOrder')

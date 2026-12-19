@@ -101,6 +101,89 @@ export async function readAtCurrentRevision<T>(
     })
 }
 
+/** Whether a root field holds members a read can name. */
+export function isRootMemberField(field: string): field is RootMemberField {
+    return Object.hasOwn(ROOT_MEMBER_IDENTITIES, field)
+}
+
+/**
+ * The root parts one projection reads, from the keys it applies: named fields, member orders and
+ * members, or the complete root when the changes do not name the parts they touched.
+ */
+export interface RootReadPlan {
+    complete: boolean
+    readonly fields: Set<keyof PersistentRoot>
+    readonly orders: Set<RootMemberField>
+    readonly members: Map<RootMemberField, Set<string>>
+}
+
+export function createRootReadPlan(): RootReadPlan {
+    return { complete: false, fields: new Set(), orders: new Set(), members: new Map() }
+}
+
+export function planRootMember(plan: RootReadPlan, field: RootMemberField, name: string): void {
+    const names = plan.members.get(field) ?? new Set<string>()
+    plan.members.set(field, names.add(name))
+}
+
+/** What a plan read on one revision. Fields, orders and members it did not plan are never own keys. */
+export interface RootPlanResult {
+    revision: DataRevision
+    /** The planned fields the root holds. */
+    fields: Partial<PersistentRoot>
+    /** The identity each member of a planned order holds, in stored order, as the stored value holds it. */
+    orders: { [K in RootMemberField]?: unknown[] }
+    /** Planned members the root holds, by name: in a collection the first member with it. */
+    members: { [K in RootMemberField]?: Record<string, RootMember<K>> }
+}
+
+/**
+ * Reads a plan on the reader's revision, or nothing for an empty plan. A complete plan reads the
+ * whole root once; otherwise one selection reads the named parts, and a field whose members have no
+ * distinct names is read whole for its order.
+ */
+export async function readRootPlan(
+    reader: Pick<PersistentRevisionReader, 'revision' | 'readRoot' | 'readRootSelection'>,
+    plan: RootReadPlan,
+): Promise<RootPlanResult | null> {
+    if (!plan.complete && plan.fields.size === 0 && plan.orders.size === 0 && plan.members.size === 0) return null
+    const selection = {
+        fields: [...plan.fields],
+        orders: [...plan.orders],
+        members: Object.fromEntries([...plan.members].map(([field, names]) => [field, [...names]])),
+    } as unknown as RootSelection<keyof PersistentRoot, RootMemberField, RootMemberField>
+    let read: (selection: RootSelection<keyof PersistentRoot, RootMemberField, RootMemberField>) =>
+        Promise<RootSelectionResult<keyof PersistentRoot, RootMemberField, RootMemberField>>
+    if (plan.complete) {
+        const root = await reader.readRoot()
+        if (root.revision !== reader.revision) throw new RevisionConflictError(reader.revision, root.revision)
+        read = async (parts) => projectRootSelection(root.value, root.revision, parts)
+    } else {
+        read = (parts) => readRootSelection(reader, parts)
+    }
+    const result = await read(selection)
+    const orders: RootPlanResult['orders'] = {}
+    const whole: RootMemberField[] = []
+    for (const field of plan.orders) {
+        const names = result.orders[field]
+        if (!names) continue
+        if (names.some((name) => name === null) || new Set(names).size !== names.length) whole.push(field)
+        else orders[field] = names
+    }
+    if (whole.length > 0) {
+        const fields = (await read({ fields: whole })).fields as Record<string, unknown>
+        for (const field of whole) {
+            const identity = ROOT_MEMBER_IDENTITIES[field]
+            const value = fields[field]
+            if (value === undefined || value === null) continue
+            orders[field] = identity === null
+                ? Object.keys(value)
+                : (value as Record<string, unknown>[]).map((member) => member[identity])
+        }
+    }
+    return { revision: result.revision, fields: result.fields, orders, members: result.members }
+}
+
 /** Answers a root selection from a root kept as one value, as a store without root members does. */
 export function projectRootSelection<
     F extends keyof PersistentRoot = never,
