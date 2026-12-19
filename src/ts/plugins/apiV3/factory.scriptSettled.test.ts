@@ -506,9 +506,9 @@ describe('sandbox script completion', () => {
         expect(snapshot.pluginCustomStorage.__proto__).toBe('prototype-value')
     })
 
-    it('assembles a whole-database read with the keys, order and presence of the stored root and guards its writes', async () => {
+    it('assembles a whole-database read with its keys, order and presence and guards its writes', async () => {
         const root = {
-            username: 'Fixture',
+            username: 'Stored user',
             modules: ['m1', 'm2', 'm3'].map(id => ({ id, name: id, lorebook: [{ key: id, content: `${id} body` }] })),
             personas: [{ id: 'p1', name: 'Persona' }],
             customCSS: null,
@@ -537,7 +537,8 @@ describe('sandbox script completion', () => {
                 check?.committed()
             },
             flushPendingData: async () => undefined,
-            getCompatibilityDatabase: () => ({ characters: [], plugins: [] }) as unknown as Database,
+            // Settings come from the working copy; collections stream from the store.
+            getCompatibilityDatabase: () => ({ characters: [], plugins: [], username: 'Fixture', customCSS: null }) as unknown as Database,
             getSelectedCharacterId: () => null,
             captureSelectedConversationTarget: () => null,
             acquireCompleteConversation: unexpected,

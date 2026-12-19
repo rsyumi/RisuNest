@@ -291,27 +291,22 @@ function isRootCollection(key: string): key is RootMemberField {
 }
 
 /**
- * The root keys of a whole-database read: plain fields, and the member order of each collection,
- * whose members are then read a record at a time. A collection without an order, because it is
- * absent, `null` or kept as some other value, comes back as a field, as the complete reader
- * returns it.
+ * The member order of each collection a whole-database read streams; the members are then read in
+ * batches. A collection without an order, because it is absent, `null` or kept as some other value,
+ * comes back as a field, as the complete reader returns it.
  */
-async function readPinnedRootKeys(
+async function readPinnedCollections(
     reader: ScopedRevisionReader,
-    keys: readonly string[],
+    collections: readonly RootMemberField[],
 ): Promise<{ fields: Record<string, unknown>; orders: Record<string, unknown> }> {
-    const collections = keys.filter(isRootCollection)
-    const fields = (names: readonly string[]) => names as (keyof PersistentRoot)[]
-    let parts: { fields: Record<string, unknown>; orders: Record<string, unknown> }
+    let orders: Record<string, unknown>
     try {
-        parts = await readRootSelection(reader, { fields: fields(keys.filter((key) => !isRootCollection(key))), orders: collections })
-    } catch (error) {
-        if (!collections.length) throw error
-        return { fields: (await readRootSelection(reader, { fields: fields(keys) })).fields, orders: {} }
+        orders = (await readRootSelection(reader, { orders: collections })).orders
+    } catch {
+        return { fields: (await readRootSelection(reader, { fields: collections })).fields, orders: {} }
     }
-    const unordered = collections.filter((key) => !Object.hasOwn(parts.orders, key))
-    if (!unordered.length) return parts
-    return { fields: { ...parts.fields, ...(await readRootSelection(reader, { fields: unordered })).fields }, orders: parts.orders }
+    const unordered = collections.filter((key) => !Object.hasOwn(orders, key))
+    return { fields: unordered.length ? (await readRootSelection(reader, { fields: unordered })).fields : {}, orders }
 }
 
 async function* streamPinnedPluginValues(reader: ScopedRevisionReader, owner: string): AsyncGenerator<PluginStorageValue> {
@@ -962,6 +957,13 @@ export function createPluginDatabaseAccess(
         openPromise = undefined
     }))
     const positionProofs = new WeakMap<ScopedRevisionReader, PluginReadPositionProof>()
+    // A setting comes from the working copy in every database read, as a subset read without
+    // characters takes it: the stored root keeps preset and persona mirrors and the selected
+    // persona in their persisted form.
+    const readWorkingCopySettings = (keys: readonly string[]): Map<string, unknown> => {
+        const database = dependencies.getCompatibilityDatabase() as unknown as Record<string, unknown>
+        return new Map(keys.map((key) => [key, dependencies.snapshot(database[key])]))
+    }
     const acquireCurrentRevisionReader = async (): Promise<ScopedRevisionLease> => {
         const reader = await acquireCurrentRevisionWithRetry(
             (revision) => dependencies.store.acquireRevision(revision),
@@ -1442,15 +1444,23 @@ export function createPluginDatabaseAccess(
                     ? [...allowedKeys]
                     : allowedKeys.filter((key) => includeOnly.includes(key))
             const rootKeys = [...new Set(requestedKeys.filter((key) => !RECORD_DATABASE_KEYS.has(key)))]
+            const collectionKeys = rootKeys.filter(isRootCollection)
             await dependencies.flushPendingData('plugin-full-database-snapshot')
             await openStore()
             const reader = await acquireCurrentRevisionReader()
             let releasePromise: Promise<void> | undefined
             const release = () => releasePromise ??= releasePersistentRevisionLease(reader)
+            let settings: Map<string, unknown>
+            try {
+                settings = readWorkingCopySettings(rootKeys.filter((key) => !isRootCollection(key)))
+            } catch (error) {
+                await release().catch(() => undefined)
+                throw error
+            }
             const iterator = (async function* (): AsyncGenerator<PluginDatabaseSnapshotChunk> {
                 let failed = false
                 try {
-                    const root = rootKeys.length ? await readPinnedRootKeys(reader, rootKeys) : { fields: {}, orders: {} }
+                    const root = collectionKeys.length ? await readPinnedCollections(reader, collectionKeys) : { fields: {}, orders: {} }
                     for (const key of requestedKeys) {
                         if (key === 'characters') {
                             yield { type: 'arrayStart', key }
@@ -1491,7 +1501,7 @@ export function createPluginDatabaseAccess(
                             }
                             continue
                         }
-                        yield { type: 'set', key, value: Object.hasOwn(root.fields, key) ? root.fields[key] : undefined }
+                        yield { type: 'set', key, value: settings.has(key) ? settings.get(key) : Object.hasOwn(root.fields, key) ? root.fields[key] : undefined }
                     }
                 } catch (error) {
                     failed = true
@@ -1533,12 +1543,14 @@ export function createPluginDatabaseAccess(
                 return readBaselines.track(result, 'database', 'database', dependencies.getPersistentRevision(), readAuthority)
             }
             const rootKeys = [...new Set(requestedKeys.filter((key) => !RECORD_DATABASE_KEYS.has(key)))]
+            const collectionKeys = rootKeys.filter(isRootCollection)
             await dependencies.flushPendingData('plugin-full-database-snapshot')
             await openStore()
             const reader = await acquireCurrentRevisionReader()
             return withPersistentRevisionLease(reader, async (reader) => {
-                const root: Record<string, unknown> = rootKeys.length
-                    ? (await readRootSelection(reader, { fields: rootKeys as (keyof PersistentRoot)[] })).fields
+                const settings = readWorkingCopySettings(rootKeys.filter((key) => !isRootCollection(key)))
+                const root: Record<string, unknown> = collectionKeys.length
+                    ? (await readRootSelection(reader, { fields: collectionKeys })).fields
                     : {}
                 const result: Record<string, unknown> = {}
                 for (const key of requestedKeys) {
@@ -1591,7 +1603,7 @@ export function createPluginDatabaseAccess(
                         result[key] = storage
                         continue
                     }
-                    result[key] = dependencies.snapshot(Object.hasOwn(root, key) ? root[key] : undefined)
+                    result[key] = settings.has(key) ? settings.get(key) : dependencies.snapshot(Object.hasOwn(root, key) ? root[key] : undefined)
                 }
                 return readBaselines.track(result, 'database', 'database', reader.revision, readAuthority, positionProofs.get(reader))
             })
