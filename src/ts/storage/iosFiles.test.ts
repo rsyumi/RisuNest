@@ -262,9 +262,11 @@ describe('iOS file publication', () => {
         await exportIOSFile({ sourcePath: '/owned/file', suggestedName: 'backup.risunest' })
         expect(invoke).toHaveBeenLastCalledWith('plugin:ios-native|acknowledge_publication', { id: expect.any(String) })
     })
-    it('never treats a pending publication receipt as success', async () => {
+    it('never treats a pending or interrupted publication receipt as success', async () => {
         invoke.mockResolvedValue({ state: 'pending' })
         await expect(getIOSPublication('receipt')).resolves.toBeNull()
+        invoke.mockResolvedValue({ state: 'interrupted', folder: 'synthetic' })
+        await expect(getIOSPublication('receipt')).resolves.toEqual({ interrupted: true })
         invoke.mockResolvedValue({ state: 'succeeded', bytes: 42 })
         await expect(getIOSPublication('receipt')).resolves.toEqual({
             bytes: 42,
