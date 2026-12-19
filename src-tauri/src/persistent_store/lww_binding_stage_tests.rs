@@ -887,10 +887,12 @@ fn observed_binding_reports_stored_work_and_cancellation_retries_without_partial
         store.connection.query_row(&format!("SELECT count(*) FROM {table} WHERE generation=?1"), [&stage.staging_id], |row| row.get::<_,i64>(0)).unwrap() as u64
     }).sum();
     assert!(copied > 0);
+    let source = crate::persistent_store::portable::PortableSource::Generation(&store.connection, &stage.staging_id);
+    let checked: u64 = LOGICAL_V1_TABLES.iter().map(|table| source.visit(table.name, table.columns, "", &mut |_| Ok(true)).unwrap()).sum();
     // Each phase is one bar with a fixed total that fills without restarting.
     let mut phases = observed.iter().map(|progress| (progress.phase, progress.total)).collect::<Vec<_>>();
     phases.dedup();
-    assert_eq!(phases, [("read", None), ("validate", Some(count * 2)), ("project", Some(count * 4)), ("copy", Some(copied)), ("check", Some(copied))]);
+    assert_eq!(phases, [("read", None), ("validate", Some(count * 2)), ("project", Some(count * 4)), ("copy", Some(copied)), ("check", Some(checked))]);
     assert!(observed.windows(2).all(|pair| pair[0].phase != pair[1].phase || pair[0].done <= pair[1].done));
     assert!(observed.iter().any(|progress| progress.phase == "read" && progress.done == count));
     for (phase, total) in &phases[1..] {

@@ -413,7 +413,13 @@ impl PersistentStore {
                     for &(table, _) in copied() {
                         copy_binding_table_observed(&tx, table, &id, &mut || progress.advance())?;
                     }
-                    progress.begin("check", Some(rows))?;
+                    // The proof visits one released row per stored root, record and row.
+                    let mut checked = 0;
+                    for table in LOGICAL_V1_TABLES {
+                        let stored = if table.name == "root" { "library_roots" } else { table.name };
+                        checked += tx.query_row(&format!("SELECT count(*) FROM {stored} WHERE generation=?1"), [&id], |row| row.get::<_,i64>(0))? as u64;
+                    }
+                    progress.begin("check", Some(checked))?;
                     let catalog_digest = catalog_digest_observed(&tx, &id, &mut || progress.advance())?;
                     tx.execute("INSERT INTO lww_binding_sources VALUES(?1,?2,?3,?4,?5,?6,?7,?8)", params![header.request_id,id,header.binding_authority.0.to_string(),inspection_id,digest,admitted_upper_ms.0.to_string(),statuses,catalog_digest])?;
                     tx.execute("INSERT INTO lww_binding_source_units SELECT ?1,key,stamp,value,status FROM binding_incoming.lww_binding_source_units WHERE staging_id='incoming'", [&id])?;
