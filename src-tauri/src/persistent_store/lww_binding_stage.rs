@@ -2,13 +2,16 @@ use super::{
     error, is_device, parent_status, projection, put_unit, validate_header, verify, wire, Change,
     DecimalU64, Header, PersistentStore, StoreResult, UnitKey, UnitValue,
 };
-use crate::persistent_store::{message_pages, query, schema, GenerationRows, GENERATION_STORAGE};
+use crate::persistent_store::{
+    message_pages, portable::PortableSource, query, record_fields, schema, GenerationRows, GENERATION_STORAGE,
+    LOGICAL_V1_TABLES,
+};
 use risunest_sync_wire::{
     canonical,
     descriptor::{ReferencePage, MAX_DESCRIPTOR_REFERENCES, MAX_TREE_DEPTH},
     MAX_METADATA_BYTES,
 };
-use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
+use rusqlite::{params, types::ValueRef, Connection, OptionalExtension, Transaction, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeSet, io::Write, path::Path};
@@ -170,16 +173,30 @@ fn status_digest(statuses: &[(&str, &str)]) -> StoreResult<String> {
     Ok(hex::encode(writer.0.finalize()))
 }
 
-fn catalog_columns(db: &Connection, table: &str) -> StoreResult<Vec<String>> {
-    let mut stmt = db.prepare(&format!("PRAGMA table_info({table})"))?;
-    let names = stmt.query_map([], |row| row.get::<_, String>(1))?.collect::<Result<Vec<_>, _>>()?;
-    Ok(names.into_iter().filter(|name| name != "generation").collect())
-}
-
 pub(in crate::persistent_store) fn catalog_digest(db: &Connection, staging_id: &str) -> StoreResult<String> {
     catalog_digest_observed(db, staging_id, &mut || Ok(()))
 }
 
+/// One stored value in the proof's typed form.
+struct CatalogValue<'a>(ValueRef<'a>);
+
+impl Serialize for CatalogValue<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self.0 {
+            ValueRef::Null => serializer.serialize_unit(),
+            ValueRef::Integer(value) => ("integer", value).serialize(serializer),
+            ValueRef::Real(value) => ("real", value).serialize(serializer),
+            ValueRef::Text(value) => ("text", std::str::from_utf8(value).map_err(serde::ser::Error::custom)?).serialize(serializer),
+            ValueRef::Blob(value) => {
+                use base64::Engine;
+                ("blob", base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(value)).serialize(serializer)
+            }
+        }
+    }
+}
+
+/// The proof of a staged generation: each released table with its columns, then its rows in key
+/// order, each as an array of typed values. Record and root rows carry their logical bodies.
 pub(in crate::persistent_store) fn catalog_digest_observed(db: &Connection, staging_id: &str, observe: &mut dyn FnMut() -> StoreResult<()>) -> StoreResult<String> {
     let mut writer = HashWriter(Sha256::new(), #[cfg(test)] "binding_catalog_proof");
     #[cfg(test)]
@@ -187,39 +204,34 @@ pub(in crate::persistent_store) fn catalog_digest_observed(db: &Connection, stag
     writer.0.update(b"risunest.lww-binding-catalog/v1\0");
     #[cfg(test)]
     crate::persistent_store::hash_work::update("binding_catalog_proof", b"risunest.lww-binding-catalog/v1\0".len());
-    for &(table, _) in GENERATION_STORAGE.iter().filter(|(_, rows)| *rows == GenerationRows::Library) {
-        let columns = catalog_columns(db, table)?;
-        serde_json::to_writer(&mut writer, &(table, &columns))?;
-        let columns_sql = columns.join(",");
-        let order = {
-            let mut stmt = db.prepare(&format!("PRAGMA table_info({table})"))?;
-            let columns = stmt.query_map([], |row| Ok((row.get::<_,String>(1)?,row.get::<_,u32>(5)?)))?.collect::<Result<Vec<_>,_>>()?;
-            let mut keys = columns.into_iter().filter(|(name,position)| name != "generation" && *position > 0).collect::<Vec<_>>();
-            keys.sort_by_key(|(_,position)| *position);
-            if keys.is_empty() { String::new() } else { format!(" ORDER BY {}",keys.into_iter().map(|(name,_)| name).collect::<Vec<_>>().join(",")) }
-        };
-        let mut stmt = db.prepare(&format!("SELECT {columns_sql} FROM {table} WHERE generation=?1{order}"))?;
-        let mut rows = stmt.query([staging_id])?;
-        while let Some(row) = rows.next()? {
-            let mut values = Vec::with_capacity(columns.len());
-            for index in 0..columns.len() {
-                use rusqlite::types::Value;
-                values.push(match row.get::<_, Value>(index)? {
-                    Value::Null => serde_json::Value::Null,
-                    Value::Integer(value) => serde_json::json!(["integer",value]),
-                    Value::Real(value) => serde_json::json!(["real",value]),
-                    Value::Text(value) => serde_json::json!(["text",value]),
-                    Value::Blob(value) => {
-                        use base64::Engine;
-                        serde_json::json!(["blob",base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(value)])
-                    }
-                });
-            }
-            serde_json::to_writer(&mut writer, &values)?;
+    let source = PortableSource::Generation(db, staging_id);
+    for table in LOGICAL_V1_TABLES {
+        serde_json::to_writer(&mut writer, &(table.name, table.columns))?;
+        source.visit(table.name, table.columns, &table.key.join(","), &mut |values| {
+            serde_json::to_writer(&mut writer, &values.iter().map(|value| CatalogValue(*value)).collect::<Vec<_>>())?;
             observe()?;
-        }
+            Ok(true)
+        })?;
     }
     Ok(hex::encode(writer.0.finalize()))
+}
+
+/// Columns of the split layout that hold values large enough to copy through incremental I/O.
+const LARGE_COLUMNS: &[(&str, &str)] = &[
+    ("library_roots", "raw_value"),
+    ("root_fields", "value"),
+    ("root_members", "value"),
+    ("record_fields", "payload"),
+    ("record_entries", "value"),
+];
+
+/// Values above this many bytes are copied through incremental I/O instead of being bound.
+const INLINE_BYTES: i64 = 64 * 1024;
+
+fn catalog_columns(db: &Connection, table: &str) -> StoreResult<Vec<String>> {
+    let mut stmt = db.prepare(&format!("PRAGMA table_info({table})"))?;
+    let names = stmt.query_map([], |row| row.get::<_, String>(1))?.collect::<Result<Vec<_>, _>>()?;
+    Ok(names.into_iter().filter(|name| name != "generation").collect())
 }
 
 fn binding_copy_insert_sql(table: &str, columns: &[String]) -> String {
@@ -227,21 +239,41 @@ fn binding_copy_insert_sql(table: &str, columns: &[String]) -> String {
     format!("INSERT INTO {table}(generation,{}) VALUES ({placeholders})", columns.join(","))
 }
 
-fn copy_binding_table_observed(tx: &Transaction<'_>, table: &str, staging_id: &str, observe: &mut dyn FnMut() -> StoreResult<()>) -> StoreResult<()> {
+fn copy_binding_table_observed(tx: &Transaction<'_>, table: &'static str, staging_id: &str, observe: &mut dyn FnMut() -> StoreResult<()>) -> StoreResult<()> {
     let columns = catalog_columns(tx, table)?;
+    let large = LARGE_COLUMNS.iter().find(|(name, _)| *name == table).map(|(_, column)| *column);
+    let large_index = large.and_then(|large| columns.iter().position(|column| column == large));
+    // A large BLOB is left out of the row and copied after it, so no value is read whole.
+    let selected = columns.iter().map(|column| match large {
+        Some(large) if large == column => format!("CASE WHEN typeof({column})='blob' AND length({column})>{INLINE_BYTES} THEN NULL ELSE {column} END"),
+        _ => column.clone(),
+    }).collect::<Vec<_>>();
+    let large_length = large.map_or("NULL".to_owned(), |column| format!("CASE WHEN typeof({column})='blob' AND length({column})>{INLINE_BYTES} THEN length({column}) END"));
     let mut select = tx.prepare(&format!(
-        "SELECT {} FROM binding_incoming.{table} WHERE generation='incoming'", columns.join(",")
+        "SELECT {}, rowid, {large_length} FROM binding_incoming.{table} WHERE generation='incoming'", selected.join(",")
     ))?;
     let mut insert = tx.prepare(&binding_copy_insert_sql(table, &columns))?;
     let mut rows = select.query([])?;
     // INSERT SELECT on a triggered table buffers every source row in a temporary B-tree.
     // Android forces that B-tree into memory; single-row VALUES retains triggers and rollback.
     while let Some(row) = rows.next()? {
+        let length: Option<i64> = row.get(columns.len() + 1)?;
         insert.raw_bind_parameter(1, staging_id)?;
         for index in 0..columns.len() {
-            insert.raw_bind_parameter(index + 2, rusqlite::types::ToSqlOutput::Borrowed(row.get_ref(index)?))?;
+            match length {
+                Some(length) if Some(index) == large_index => {
+                    let length = i32::try_from(length).map_err(|_| error("binding-value-too-large"))?;
+                    insert.raw_bind_parameter(index + 2, rusqlite::blob::ZeroBlob(length))?
+                }
+                _ => insert.raw_bind_parameter(index + 2, rusqlite::types::ToSqlOutput::Borrowed(row.get_ref(index)?))?,
+            }
         }
         insert.raw_execute()?;
+        if let (Some(length), Some(column)) = (length, large) {
+            let source_row: i64 = row.get(columns.len())?;
+            let mut source = tx.blob_open("binding_incoming", table, column, source_row, true)?;
+            record_fields::fill_blob(tx, table, column, tx.last_insert_rowid(), &mut source, length as u64)?;
+        }
         observe()?;
     }
     Ok(())
