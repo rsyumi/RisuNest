@@ -1284,7 +1284,7 @@ fn received_roots(
 /// One generation, held open for a diagnosis. It outlives the store mutex on purpose: a deep
 /// scan reads every stored object, and the library stays writable while it does.
 pub(crate) struct DataHealthReader {
-    connection: Connection,
+    connection: portable::GenerationReader,
     cas: crate::asset_repository::PayloadCas,
     revision: i64,
     quarantined: Vec<lww::QuarantinedIntent>,

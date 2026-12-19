@@ -504,26 +504,20 @@ fn a_target_binding_names_an_embedded_module_without_an_id_after_its_persona() {
 #[test]
 fn a_portable_restore_names_an_embedded_module_without_an_id_after_its_persona() {
     // A portable backup or snapshot of such a library carries the module as it was saved.
-    let (_source_directory, source, _) = open_fixture();
+    let (_source_directory, mut source, _) = open_fixture();
     let generation = active_generation(&source.connection).unwrap();
     let personas = json!([{ "id": "persona-a", "name": "A", "embeddedModule": idless_module() }]);
-    source
-        .connection
-        .execute(
-            "UPDATE root SET value=json_set(value,'$.personas',json(?2)) WHERE generation=?1",
-            params![generation, personas.to_string()],
-        )
-        .unwrap();
+    put_root_field(&mut source, "personas", &personas);
     let reader = crate::persistent_store::snapshot::open_generation_reader(&source.database_path, &generation).unwrap();
     let (_directory, mut store) = seeded();
-    let stage = store.stage_portable_records(&reader, &crate::local_backup::NeverCancelled).unwrap().staging_id;
+    let stage = store.stage_portable_records(reader.source(), &crate::local_backup::NeverCancelled).unwrap().staging_id;
     let revision = store.revision().unwrap();
     store.replace_commit(&stage, Some(revision)).unwrap();
     assert_root_saves_with_a_named_module(&mut store);
 
     // Staged rows and the source unit carrying the same module name it the same way.
     let (_directory, mut store) = seeded();
-    let stage = store.stage_portable_records(&reader, &crate::local_backup::NeverCancelled).unwrap().staging_id;
+    let stage = store.stage_portable_records(reader.source(), &crate::local_backup::NeverCancelled).unwrap().staging_id;
     let units = BTreeMap::from([
         (unit_key(&["exists", "persona", "persona-a"]).unwrap(), inline(&json!(true)).unwrap()),
         (unit_key(&["persona", "persona-a", "embeddedModule"]).unwrap(), inline(&idless_module()).unwrap()),
@@ -615,7 +609,7 @@ fn staging_pages_every_conversation_it_writes() {
     let (_source_directory, source, _) = open_fixture();
     let generation = active_generation(&source.connection).unwrap();
     let source = crate::persistent_store::snapshot::open_generation_reader(&source.database_path, &generation).unwrap();
-    let portable = store.stage_portable_records(&source, &crate::local_backup::NeverCancelled).unwrap().staging_id;
+    let portable = store.stage_portable_records(source.source(), &crate::local_backup::NeverCancelled).unwrap().staging_id;
     assert_eq!(staged_manifest_gaps(&mut store, &portable), Vec::<String>::new());
 }
 
@@ -776,7 +770,7 @@ fn count_detail_writes(
         .connection
         .execute_batch(
             "CREATE TEMP TABLE detail_writes(character_id TEXT NOT NULL);
-             CREATE TEMP TRIGGER count_detail_writes AFTER UPDATE OF detail ON main.characters
+             CREATE TEMP TRIGGER count_detail_writes AFTER UPDATE OF compact_detail ON main.characters
              BEGIN INSERT INTO detail_writes VALUES(NEW.character_id); END;",
         )
         .unwrap();

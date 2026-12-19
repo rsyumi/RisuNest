@@ -1,7 +1,8 @@
 //! Raw generation projection for portable archives. Never execute source DDL.
-use super::{PersistentStore, StoreError, StoreResult};
+use super::record_fields::{self, RecordFamily, RecordOwner};
+use super::{root_store, PersistentStore, StoreError, StoreResult, LOGICAL_V1_TABLES};
 use crate::local_backup::CancellationProbe;
-use rusqlite::{types::ValueRef, Connection, OptionalExtension};
+use rusqlite::{types::ValueRef, Connection, OptionalExtension, Row};
 use sha2::{Digest, Sha256};
 
 pub(crate) struct PortableTable {
@@ -124,6 +125,10 @@ impl PortableTable {
             .join(", ")
     }
 
+    fn names(&self) -> Vec<&'static str> {
+        self.columns.iter().map(|(name, _)| *name).collect()
+    }
+
     pub(crate) fn create_sql(&self) -> String {
         format!("CREATE TABLE {} ({})", self.name, self.column_list())
     }
@@ -157,18 +162,200 @@ pub(crate) fn create_raw_tables(destination: &Connection) -> StoreResult<()> {
     Ok(())
 }
 
-/// Presents one generation under the raw table names, without copying a row. SQLite resolves an
-/// unqualified name in the temp schema first, so this needs a connection of its own.
+/// The released column of a table that holds its records' bodies, and their family.
+fn record_column(table: &str) -> Option<(&'static str, RecordFamily)> {
+    match table {
+        "bot_presets" => Some(("value", RecordFamily::Preset)),
+        "characters" => Some(("detail", RecordFamily::Character)),
+        "conversations" => Some(("detail", RecordFamily::Conversation)),
+        _ => None,
+    }
+}
+
+/// The released tables a generation keeps under their own names: all but `root`.
+fn generation_tables() -> impl Iterator<Item = &'static str> {
+    LOGICAL_V1_TABLES.iter().map(|table| table.name).filter(|name| *name != "root")
+}
+
+fn quoted(generation: &str) -> String {
+    generation.replace('\'', "''")
+}
+
+/// Where rows of the released shape come from: the raw tables of a portable archive, or one
+/// generation of a library, whose root and record bodies are read through their stores.
+#[derive(Clone, Copy)]
+pub(crate) enum PortableSource<'a> {
+    Raw(&'a Connection),
+    Generation(&'a Connection, &'a str),
+}
+
+impl<'a> PortableSource<'a> {
+    pub(crate) fn connection(&self) -> &'a Connection {
+        match self {
+            Self::Raw(db) | Self::Generation(db, _) => db,
+        }
+    }
+
+    /// `sql` over this source's rows. A generation binds each released table name except
+    /// `root` to its rows, so the SQL leaves the root to `root` and record bodies, named by
+    /// `body_column`, to `body` and `record`.
+    pub(crate) fn sql(&self, sql: &str) -> String {
+        match self {
+            Self::Raw(_) => sql.to_owned(),
+            Self::Generation(_, generation) => {
+                let generation = quoted(generation);
+                let tables = generation_tables()
+                    .map(|table| {
+                        format!("{table} AS NOT MATERIALIZED (SELECT * FROM main.{table} WHERE generation = '{generation}')")
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                format!("WITH {tables} {sql}")
+            }
+        }
+    }
+
+    /// What SQL over this source selects for a table's record bodies: the released column of
+    /// raw tables, and `NULL` for a generation.
+    pub(crate) fn body_column(&self, table: &str) -> &'static str {
+        match (self, record_column(table)) {
+            (Self::Raw(_), Some((column, _))) => column,
+            _ => "NULL",
+        }
+    }
+
+    /// The root text, or `None` without a root. A raw source with several roots gives the first.
+    pub(crate) fn root(&self) -> StoreResult<Option<String>> {
+        match self {
+            Self::Raw(db) => Ok(db.query_row("SELECT value FROM root", [], |row| row.get(0)).optional()?),
+            Self::Generation(db, generation) => super::query::root_text(db, generation),
+        }
+    }
+
+    /// The body of the record in `row` of `table`, with the column `body_column` names at `index`.
+    pub(crate) fn body(&self, row: &Row<'_>, index: usize, table: &str, key1: &str, key2: &str) -> StoreResult<String> {
+        match self {
+            Self::Raw(_) => Ok(row.get(index)?),
+            Self::Generation(db, generation) => super::query::record_body(db, generation, owner(table, key1, key2)?),
+        }
+    }
+
+    /// The body of a record of `table` by its identity, or `None` when it does not exist.
+    pub(crate) fn record(&self, table: &str, key1: &str, key2: &str) -> StoreResult<Option<String>> {
+        match self {
+            Self::Raw(db) => {
+                let sql = match table {
+                    "bot_presets" => "SELECT value FROM bot_presets WHERE preset_id = ?1 AND ?2 = ''",
+                    "characters" => "SELECT detail FROM characters WHERE character_id = ?1 AND ?2 = ''",
+                    "conversations" => "SELECT detail FROM conversations WHERE character_id = ?1 AND conversation_id = ?2",
+                    _ => return Err(invalid("unreviewed portable record table")),
+                };
+                Ok(db.query_row(sql, rusqlite::params![key1, key2], |row| row.get(0)).optional()?)
+            }
+            Self::Generation(db, generation) => super::query::record_text(db, generation, owner(table, key1, key2)?),
+        }
+    }
+
+    /// Visits the rows of `table` with `columns` in that order, sorted by `order`, until `each`
+    /// returns false, and returns how many it visited. A generation's record rows carry their
+    /// logical bodies and its root row the logical root text.
+    pub(crate) fn visit(
+        &self,
+        table: &str,
+        columns: &[&str],
+        order: &str,
+        each: &mut dyn FnMut(&[ValueRef<'_>]) -> StoreResult<bool>,
+    ) -> StoreResult<u64> {
+        let mut body = Vec::new();
+        if let (Self::Generation(db, generation), "root") = (self, table) {
+            if root_store::read_header(db, generation)?.is_none() {
+                return Ok(0);
+            }
+            root_store::stream_root(db, generation, &mut body)?;
+            each(&[ValueRef::Text(&body)])?;
+            return Ok(1);
+        }
+        let record = match self {
+            Self::Generation(..) => record_column(table)
+                .and_then(|(column, family)| Some((columns.iter().position(|name| *name == column)?, family))),
+            Self::Raw(_) => None,
+        };
+        let list = columns
+            .iter()
+            .enumerate()
+            .map(|(index, name)| match record {
+                Some((body, _)) if body == index => "NULL".to_owned(),
+                _ => format!("\"{name}\""),
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        let order = if order.is_empty() { String::new() } else { format!(" ORDER BY {order}") };
+        let mut statement = self.connection().prepare(&self.sql(&format!("SELECT {list} FROM {table}{order}")))?;
+        let mut rows = statement.query([])?;
+        let mut count = 0_u64;
+        while let Some(row) = rows.next()? {
+            let mut values = (0..columns.len()).map(|index| row.get_ref(index)).collect::<rusqlite::Result<Vec<_>>>()?;
+            if let (Self::Generation(db, generation), Some((index, family))) = (self, record) {
+                let key = |index: usize| values[index].as_str().map_err(|_| invalid("portable record identity is not text"));
+                let owner = match family {
+                    RecordFamily::Conversation => RecordOwner { family, key1: key(0)?, key2: key(1)? },
+                    _ => RecordOwner { family, key1: key(0)?, key2: "" },
+                };
+                body.clear();
+                record_fields::stream_record(db, generation, owner, &mut body)?;
+                values[index] = ValueRef::Text(&body);
+            }
+            count = count.checked_add(1).ok_or_else(|| invalid("portable row count overflow"))?;
+            if !each(&values)? {
+                break;
+            }
+        }
+        Ok(count)
+    }
+}
+
+fn owner<'k>(table: &str, key1: &'k str, key2: &'k str) -> StoreResult<RecordOwner<'k>> {
+    let (_, family) = record_column(table).ok_or_else(|| invalid("unreviewed portable record table"))?;
+    Ok(RecordOwner { family, key1, key2 })
+}
+
+/// A read-only connection to one generation, which every released table name but `root`
+/// presents alone.
+pub(crate) struct GenerationReader {
+    connection: Connection,
+    generation: String,
+}
+
+impl GenerationReader {
+    pub(super) fn new(connection: Connection, generation: &str) -> Self {
+        Self { connection, generation: generation.to_owned() }
+    }
+
+    pub(crate) fn source(&self) -> PortableSource<'_> {
+        PortableSource::Generation(&self.connection, &self.generation)
+    }
+}
+
+impl std::ops::Deref for GenerationReader {
+    type Target = Connection;
+
+    fn deref(&self) -> &Connection {
+        &self.connection
+    }
+}
+
+/// Presents one generation's rows under the released table names, with their stored columns,
+/// so SQL on a reader of that generation never reaches another. The views are temp objects and
+/// SQLite resolves an unqualified name in the temp schema first, so this needs a connection of
+/// its own.
 pub(crate) fn install_generation_views(
     destination: &Connection,
     generation: &str,
 ) -> StoreResult<()> {
-    let quoted = generation.replace('\'', "''");
-    for table in TABLES {
+    let generation = quoted(generation);
+    for table in generation_tables() {
         destination.execute_batch(&format!(
-            "CREATE TEMP VIEW {name} AS SELECT {columns} FROM main.{name} WHERE generation='{quoted}'",
-            name = table.name,
-            columns = table.column_list(),
+            "CREATE TEMP VIEW {table} AS SELECT * FROM main.{table} WHERE generation='{generation}'"
         ))?;
     }
     Ok(())
@@ -185,9 +372,9 @@ fn cancelled(probe: &dyn CancellationProbe) -> StoreResult<()> {
     Ok(())
 }
 
-/// Copy one stable read transaction into an already-created, owned archive catalog. Values are
-/// bound straight from SQLite, so invalid JSON, SQL NULL and even invalid TEXT bytes survive.
-/// The transaction rolls back all tables on cancellation/failure. Memory is one SQLite row.
+/// Copy one stable read transaction into an already-created, owned archive catalog. Each row is
+/// read in the released shape and bound as read. The transaction rolls back all tables on
+/// cancellation/failure. Memory is one row with its record body.
 fn copy_generation(
     source: &Connection,
     generation: &str,
@@ -195,15 +382,12 @@ fn copy_generation(
     probe: &dyn CancellationProbe,
 ) -> StoreResult<Vec<RawTableDigest>> {
     validate_live_columns(source)?;
+    let source = PortableSource::Generation(source, generation);
     let transaction = destination.transaction()?;
     let mut result = Vec::with_capacity(TABLES.len());
     for table in TABLES {
         cancelled(probe)?;
         let columns = table.column_list();
-        let mut select = source.prepare(&format!(
-            "SELECT {columns} FROM {} WHERE generation=?1 ORDER BY {}",
-            table.name, table.order
-        ))?;
         let placeholders = (0..table.columns.len())
             .map(|_| "?")
             .collect::<Vec<_>>()
@@ -212,14 +396,12 @@ fn copy_generation(
             "INSERT INTO {} ({columns}) VALUES ({placeholders})",
             table.name
         ))?;
-        let mut rows = select.query([generation])?;
         let mut digest = table_hasher(table);
-        let mut count = 0_u64;
-        while let Some(row) = rows.next()? {
+        let count = source.visit(table.name, &table.names(), table.order, &mut |values| {
             cancelled(probe)?;
             digest.update([0xf0]);
             let sanitized_root = if table.name == "root" {
-                match row.get_ref(0)? {
+                match values[0] {
                     ValueRef::Text(bytes) => serde_json::from_slice::<serde_json::Value>(bytes).ok().and_then(|mut value| {
                         value.as_object_mut()?.remove("account")?;
                         serde_json::to_string(&value).ok()
@@ -227,20 +409,18 @@ fn copy_generation(
                     _ => None,
                 }
             } else { None };
-            for index in 0..table.columns.len() {
+            for (index, value) in values.iter().enumerate() {
                 let value = match sanitized_root.as_ref() {
                     Some(root) if index == 0 => ValueRef::Text(root.as_bytes()),
-                    _ => row.get_ref(index)?,
+                    _ => *value,
                 };
                 hash_value(&mut digest, value);
                 insert
                     .raw_bind_parameter(index + 1, rusqlite::types::ToSqlOutput::Borrowed(value))?;
             }
             insert.raw_execute()?;
-            count = count
-                .checked_add(1)
-                .ok_or_else(|| invalid("portable row count overflow"))?;
-        }
+            Ok(true)
+        })?;
         digest.update(count.to_le_bytes());
         result.push(RawTableDigest {
             table: table.name,
@@ -453,108 +633,130 @@ impl PersistentStore {
     /// obtain the existing replacement fence before using the normal commit API.
     pub(crate) fn stage_portable_records(
         &mut self,
-        source: &Connection,
+        source: PortableSource<'_>,
         probe: &dyn CancellationProbe,
     ) -> StoreResult<super::StagingResult> {
         super::portable_validation::validate_records(source, probe)?;
         let stage = self.replace_begin()?;
         let result = (|| -> StoreResult<()> {
             let transaction = self.connection.transaction()?;
+            let staging = stage.staging_id.as_str();
             let mut expected = Vec::with_capacity(TABLES.len());
             for table in TABLES {
                 cancelled(probe)?;
-                transaction.execute(
-                    &format!("DELETE FROM {} WHERE generation=?1", table.name),
-                    [&stage.staging_id],
-                )?;
-                let columns = table.column_list();
-                let mut select = source.prepare(&format!(
-                    "SELECT {columns} FROM {} ORDER BY {}",
-                    table.name, table.order
-                ))?;
-                let placeholders = (0..=table.columns.len())
+                let record = record_column(table.name);
+                let mut columns = table
+                    .columns
+                    .iter()
+                    .map(|(name, _)| match record {
+                        Some((column, family)) if column == *name => family.parent().1.to_owned(),
+                        _ => format!("\"{name}\""),
+                    })
+                    .collect::<Vec<_>>();
+                if record.is_some() {
+                    columns.push("external_fields".to_owned());
+                }
+                let placeholders = (0..=columns.len())
                     .map(|_| "?")
                     .collect::<Vec<_>>()
                     .join(",");
                 let mut insert = transaction.prepare(&format!(
-                    "INSERT INTO {} (generation,{columns}) VALUES ({placeholders})",
-                    table.name
+                    "INSERT INTO {} (generation,{}) VALUES ({placeholders})",
+                    table.name,
+                    columns.join(",")
                 ))?;
-                let mut rows = select.query([])?;
+                let body_index = record.and_then(|(column, _)| table.columns.iter().position(|(name, _)| *name == column));
                 let mut message_owner: Option<(String, String)> = None;
                 let mut digest = table_hasher(table);
-                let mut count = 0u64;
-                while let Some(row) = rows.next()? {
+                let mut staged = 0u64;
+                let count = source.visit(table.name, &table.names(), table.order, &mut |values| {
                     cancelled(probe)?;
                     digest.update([0xf0]);
-                    insert.raw_bind_parameter(1, &stage.staging_id)?;
-                    for index in 0..table.columns.len() {
-                        let value = row.get_ref(index)?;
-                        hash_value(&mut digest, value);
-                        insert.raw_bind_parameter(
-                            index + 2,
-                            rusqlite::types::ToSqlOutput::Borrowed(value),
-                        )?;
+                    for value in values {
+                        hash_value(&mut digest, *value);
                     }
-                    insert.raw_execute()?;
-                    count = count.checked_add(1).ok_or_else(|| invalid("portable row count overflow"))?;
-                    if count % 128 == 0 { probe.backup_items_examined(128); }
+                    if table.name == "root" {
+                        let root = values[0].as_bytes().map_err(|_| invalid("portable root is not text"))?;
+                        root_store::write_root(&transaction, staging, &mut &root[..], root.len() as u64)?;
+                    } else {
+                        let compact = match (record, body_index) {
+                            (Some((_, family)), Some(index)) => {
+                                let key = |index: usize| values[index].as_str().map_err(|_| invalid("portable record identity is not text"));
+                                let owner = match family {
+                                    RecordFamily::Conversation => RecordOwner { family, key1: key(0)?, key2: key(1)? },
+                                    _ => RecordOwner { family, key1: key(0)?, key2: "" },
+                                };
+                                let body = values[index].as_bytes().map_err(|_| invalid("portable record body is not text"))?;
+                                Some((index, super::commit::write_record_text(&transaction, staging, owner, body)?))
+                            }
+                            _ => None,
+                        };
+                        insert.raw_bind_parameter(1, staging)?;
+                        for (index, value) in values.iter().enumerate() {
+                            let value = match &compact {
+                                Some((body, record)) if *body == index => ValueRef::Text(record.compact.as_bytes()),
+                                _ => *value,
+                            };
+                            insert.raw_bind_parameter(index + 2, rusqlite::types::ToSqlOutput::Borrowed(value))?;
+                        }
+                        if let Some((_, record)) = &compact {
+                            insert.raw_bind_parameter(values.len() + 2, record.external_fields.as_str())?;
+                        }
+                        insert.raw_execute()?;
+                    }
+                    staged += 1;
+                    if staged % 128 == 0 { probe.backup_items_examined(128); }
                     if table.name == "messages" {
-                        let owner = (row.get::<_, String>(0)?, row.get::<_, String>(1)?);
+                        let text = |index: usize| -> StoreResult<String> {
+                            Ok(values[index].as_str().map_err(|_| invalid("portable message owner is not text"))?.to_owned())
+                        };
+                        let owner = (text(0)?, text(1)?);
                         if message_owner.as_ref().is_some_and(|previous| previous != &owner) {
                             let (character, conversation) = message_owner.take().unwrap();
                             super::message_pages::stage_conversation_pages(
-                                &transaction, &stage.staging_id, &character, &conversation, &|| cancelled(probe),
+                                &transaction, staging, &character, &conversation, &|| cancelled(probe),
                             )?;
                         }
-                        let index: i64 = row.get(2)?;
+                        let index = values[2].as_i64().map_err(|_| invalid("portable message index is not an integer"))?;
                         if index % 128 == 127 {
                             super::message_pages::stage_conversation_pages(
-                                &transaction, &stage.staging_id, &owner.0, &owner.1, &|| cancelled(probe),
+                                &transaction, staging, &owner.0, &owner.1, &|| cancelled(probe),
                             )?;
                         }
                         message_owner = Some(owner);
                     }
-                }
+                    Ok(true)
+                })?;
                 if let Some((character, conversation)) = message_owner {
                     super::message_pages::stage_conversation_pages(
-                        &transaction, &stage.staging_id, &character, &conversation, &|| cancelled(probe),
+                        &transaction, staging, &character, &conversation, &|| cancelled(probe),
                     )?;
                 }
                 if count % 128 != 0 { probe.backup_items_examined(count % 128); }
                 digest.update(count.to_le_bytes());
                 expected.push(RawTableDigest { table: table.name, rows: count, sha256: digest.finalize().into() });
             }
-            if digest_tables(&transaction, Some(&stage.staging_id), probe)? != expected {
+            if digest_tables(PortableSource::Generation(&transaction, staging), probe)? != expected {
                 return Err(invalid("portable staging changed raw SQL values"));
             }
             // A library saved before activation gave every embedded module an id may hold one
             // without it, and every later root save names that module's owner by its id.
-            {
-                let mut roots = transaction.prepare(
-                    "SELECT rowid,value FROM root WHERE generation=?1 AND typeof(value)='text' AND json_valid(value)",
-                )?;
-                let roots = roots
-                    .query_map([&stage.staging_id], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)))?
-                    .collect::<Result<Vec<_>, _>>()?;
-                for (rowid, raw) in roots {
-                    let mut value: serde_json::Value = serde_json::from_str(&raw)?;
+            if let Some(root) = super::query::root_text(&transaction, staging)? {
+                if let Ok(mut value) = serde_json::from_str::<serde_json::Value>(&root) {
                     if value.as_object_mut().is_some_and(super::record_projection::assign_embedded_module_ids) {
-                        transaction.execute(
-                            "UPDATE root SET value=?1 WHERE rowid=?2",
-                            rusqlite::params![serde_json::to_string(&value)?, rowid],
-                        )?;
+                        let root = serde_json::to_string(&value)?;
+                        root_store::write_root(&transaction, staging, &mut root.as_bytes(), root.len() as u64)?;
                     }
                 }
             }
             {
                 let mut conversations = transaction
                     .prepare("SELECT character_id,conversation_id FROM conversations WHERE generation=?1 AND message_count=0")?;
-                let conversations = conversations.query_map([&stage.staging_id], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))?;
+                let conversations = conversations.query_map([staging], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))?;
                 for conversation in conversations {
                     let (character, conversation) = conversation?;
                     super::message_pages::stage_conversation_pages(
-                        &transaction, &stage.staging_id, &character, &conversation, &|| cancelled(probe),
+                        &transaction, staging, &character, &conversation, &|| cancelled(probe),
                     )?;
                 }
             }
@@ -575,40 +777,24 @@ pub(crate) fn digest_raw_tables(
     source: &Connection,
     probe: &dyn CancellationProbe,
 ) -> StoreResult<Vec<RawTableDigest>> {
-    digest_tables(source, None, probe)
+    digest_tables(PortableSource::Raw(source), probe)
 }
 
 fn digest_tables(
-    source: &Connection,
-    generation: Option<&str>,
+    source: PortableSource<'_>,
     probe: &dyn CancellationProbe,
 ) -> StoreResult<Vec<RawTableDigest>> {
     let mut result = Vec::with_capacity(TABLES.len());
     for table in TABLES {
-        let mut select = source.prepare(&format!(
-            "SELECT {} FROM {} {} ORDER BY {}",
-            table.column_list(),
-            table.name,
-            if generation.is_some() {
-                "WHERE generation=?1"
-            } else {
-                ""
-            },
-            table.order
-        ))?;
-        let mut rows = select.query(rusqlite::params_from_iter(generation))?;
         let mut digest = table_hasher(table);
-        let mut count = 0_u64;
-        while let Some(row) = rows.next()? {
+        let count = source.visit(table.name, &table.names(), table.order, &mut |values| {
             cancelled(probe)?;
             digest.update([0xf0]);
-            for index in 0..table.columns.len() {
-                hash_value(&mut digest, row.get_ref(index)?);
+            for value in values {
+                hash_value(&mut digest, *value);
             }
-            count = count
-                .checked_add(1)
-                .ok_or_else(|| invalid("portable row count overflow"))?;
-        }
+            Ok(true)
+        })?;
         digest.update(count.to_le_bytes());
         result.push(RawTableDigest {
             table: table.name,
@@ -656,6 +842,12 @@ fn hash_value(hash: &mut Sha256, value: ValueRef<'_>) {
 fn validate_live_columns(source: &Connection) -> StoreResult<()> {
     // Operational generation rows are explicitly excluded, never inherited from the live-store
     // cleanup list. A newly introduced family must be classified before claiming full capture.
+    let captured = |name: &str| {
+        LOGICAL_V1_TABLES
+            .iter()
+            .filter(|table| TABLES.iter().any(|captured| captured.name == table.name))
+            .any(|table| table.sources.contains(&name))
+    };
     let mut tables = source.prepare("SELECT name FROM sqlite_master WHERE type='table'")?;
     let mut names = tables.query([])?;
     while let Some(row) = names.next()? {
@@ -666,7 +858,7 @@ fn validate_live_columns(source: &Connection) -> StoreResult<()> {
             |r| r.get(0),
         )?;
         if generation
-            && !TABLES.iter().any(|t| t.name == name)
+            && !captured(&name)
             && !matches!(
                 name.as_str(),
                 "asset_alias_replacement_candidates"
@@ -679,6 +871,8 @@ fn validate_live_columns(source: &Connection) -> StoreResult<()> {
                     | "message_page_indexes"
                     | "message_page_manifests"
                     | "replacement_source_units"
+                    | "root_changes"
+                    | "record_entry_pages"
             )
         {
             return Err(invalid(&format!(
@@ -686,17 +880,24 @@ fn validate_live_columns(source: &Connection) -> StoreResult<()> {
             )));
         }
     }
-    for table in TABLES {
+    // The root's tables are checked when the library opens.
+    for table in TABLES.iter().filter(|table| table.name != "root") {
         let mut statement = source.prepare(&format!("PRAGMA table_info({})", table.name))?;
         let actual = statement
             .query_map([], |row| {
                 Ok((row.get::<_, String>(1)?, row.get::<_, String>(2)?))
             })?
             .collect::<Result<Vec<_>, _>>()?;
-        let mut expected = std::iter::once(("generation", "TEXT"))
-            .chain(table.columns.iter().copied())
-            .map(|(name, kind)| (name.to_owned(), kind.to_owned()))
+        let record = record_column(table.name);
+        let mut expected = std::iter::once(("generation".to_owned(), "TEXT".to_owned()))
+            .chain(table.columns.iter().map(|(name, kind)| match record {
+                Some((column, family)) if column == *name => (family.parent().1.to_owned(), (*kind).to_owned()),
+                _ => ((*name).to_owned(), (*kind).to_owned()),
+            }))
             .collect::<Vec<_>>();
+        if record.is_some() {
+            expected.push(("external_fields".to_owned(), "TEXT".to_owned()));
+        }
         if table.name=="messages" {
             expected.extend([("canonical_hash".to_owned(),"TEXT".to_owned()),("canonical_size".to_owned(),"INTEGER".to_owned())]);
         }
@@ -726,6 +927,18 @@ mod tests {
         }
     }
 
+    fn library() -> Connection {
+        let mut source = Connection::open_in_memory().unwrap();
+        super::super::schema::initialize(&mut source).unwrap();
+        source
+    }
+
+    fn put_root(source: &mut Connection, generation: &str, root: &str) {
+        let transaction = source.transaction().unwrap();
+        root_store::write_root(&transaction, generation, &mut root.as_bytes(), root.len() as u64).unwrap();
+        transaction.commit().unwrap();
+    }
+
     #[test]
     fn portable_presence_checks_physical_metadata_without_hashing_present_bodies() {
         let directory=tempfile::tempdir().unwrap();
@@ -748,21 +961,15 @@ mod tests {
 
     #[test]
     fn portable_capture_excludes_root_account_but_keeps_other_values() {
-        let source = rusqlite::Connection::open_in_memory().unwrap();
-        source.execute_batch("CREATE TABLE root(generation TEXT,value TEXT)").unwrap();
-        source.execute("INSERT INTO root VALUES('chosen',?1)", [r#"{"account":{"token":"synthetic-secret"},"username":"Synthetic"}"#]).unwrap();
-        for table in TABLES.iter().filter(|table| table.name != "root") {
-            let columns = table.columns.iter().map(|(name, kind)| format!("{name} {kind}")).collect::<Vec<_>>().join(",");
-            source.execute_batch(&format!("CREATE TABLE {} (generation TEXT,{columns})", table.name)).unwrap();
-        }
-        source.execute_batch("ALTER TABLE messages ADD COLUMN canonical_hash TEXT; ALTER TABLE messages ADD COLUMN canonical_size INTEGER").unwrap();
+        let mut source = library();
+        put_root(&mut source, "chosen", r#"{"account":{"token":"synthetic-secret"},"username":"Synthetic"}"#);
         let mut output = rusqlite::Connection::open_in_memory().unwrap();
         create_raw_tables(&output).unwrap();
         copy_generation(&source, "chosen", &mut output, &Never).unwrap();
         let encoded: String = output.query_row("SELECT value FROM root", [], |row| row.get(0)).unwrap();
         let value: serde_json::Value = serde_json::from_str(&encoded).unwrap();
         assert_eq!(value, serde_json::json!({"username":"Synthetic"}));
-        let original: String = source.query_row("SELECT value FROM root", [], |row| row.get(0)).unwrap();
+        let original = super::super::query::root_text(&source, "chosen").unwrap().unwrap();
         assert!(original.contains("synthetic-secret"));
     }
 
@@ -853,10 +1060,10 @@ mod tests {
             assert_eq!(digest_raw_tables(&catalog.db, &Never).unwrap(), expected_records);
             let eliminated_scan = before.load(Ordering::Relaxed);
             let during = sample(&catalog.db);
-            let staged = target.stage_portable_records(&catalog.db, &Never).unwrap();
+            let staged = target.stage_portable_records(PortableSource::Raw(&catalog.db), &Never).unwrap();
             let stage_steps = during.load(Ordering::Relaxed);
             catalog.db.progress_handler(0, None::<fn() -> bool>).unwrap();
-            assert_eq!(digest_tables(&target.connection, Some(&staged.staging_id), &Never).unwrap(), expected_records);
+            assert_eq!(digest_tables(PortableSource::Generation(&target.connection, &staged.staging_id), &Never).unwrap(), expected_records);
             assert!(eliminated_scan > 0);
             eprintln!("{count} presets, {message_bytes} large message bytes, {} units: capture source VM steps {old_steps} -> {new_steps}; staging source VM steps {} -> {stage_steps}",
                 original.len(), stage_steps + eliminated_scan);
@@ -865,23 +1072,19 @@ mod tests {
 
     #[test]
     fn raw_capture_retains_orphans_bad_json_types_and_exact_text() {
-        let mut source = Connection::open_in_memory().unwrap();
-        super::super::schema::initialize(&mut source).unwrap();
-        source
+        let mut source = library();
+        put_root(&mut source, "chosen", "{ \"z\":null, \"a\":{}, \"empty\":\"\" }");
+        put_root(&mut source, "other", "{}");
+        let transaction = source.transaction().unwrap();
+        let owner = RecordOwner { family: RecordFamily::Conversation, key1: "orphan", key2: "chat" };
+        let record = super::super::commit::write_record_text(&transaction, "chosen", owner, b"not JSON").unwrap();
+        transaction
             .execute(
-                "INSERT INTO root VALUES('chosen',?1)",
-                ["{ \"z\":null, \"a\":{}, \"empty\":\"\" }"],
+                "INSERT INTO conversations VALUES('chosen','orphan','chat',7,0,'',1,?1,?2)",
+                [record.compact, record.external_fields],
             )
             .unwrap();
-        source
-            .execute("INSERT INTO root VALUES('other','{}')", [])
-            .unwrap();
-        source
-            .execute(
-                "INSERT INTO conversations VALUES('chosen','orphan','chat',7,0,'',1,?1)",
-                ["not JSON"],
-            )
-            .unwrap();
+        transaction.commit().unwrap();
         source
             .execute(
                 "INSERT INTO messages VALUES('chosen','orphan','chat',9,NULL,?1,'',0)",
@@ -943,7 +1146,7 @@ mod tests {
         );
         assert_eq!(
             source
-                .query_row("SELECT count(*) FROM root", [], |r| r.get::<_, i64>(0))
+                .query_row("SELECT count(*) FROM library_roots", [], |r| r.get::<_, i64>(0))
                 .unwrap(),
             2
         );
@@ -951,10 +1154,9 @@ mod tests {
 
     #[test]
     fn unknown_source_column_is_not_silently_omitted() {
-        let mut source = Connection::open_in_memory().unwrap();
-        super::super::schema::initialize(&mut source).unwrap();
+        let source = library();
         source
-            .execute_batch("ALTER TABLE root ADD COLUMN new_data TEXT")
+            .execute_batch("ALTER TABLE characters ADD COLUMN new_data TEXT")
             .unwrap();
         assert!(validate_live_columns(&source).is_err());
     }
@@ -1017,11 +1219,8 @@ mod tests {
                 self.0.get() > 2
             }
         }
-        let mut source = Connection::open_in_memory().unwrap();
-        super::super::schema::initialize(&mut source).unwrap();
-        source
-            .execute("INSERT INTO root VALUES('chosen','{}')", [])
-            .unwrap();
+        let mut source = library();
+        put_root(&mut source, "chosen", "{}");
         let mut output = Connection::open_in_memory().unwrap();
         create_raw_tables(&output).unwrap();
         assert!(
