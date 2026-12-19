@@ -7,6 +7,7 @@ import {
   encodeNativeCommit,
   type CommitEnvelope,
 } from "../src/ts/storage/nativeCommitTransport";
+import { SqlitePersistentDataStore } from "../src/ts/storage/sqlitePersistentDataStore";
 
 const prefix = "synthetic-unicode-persistence-";
 const nfd = "\u1112\u1161\u11ab\u1100\u1173\u11af-e\u0301-A\u030a";
@@ -19,6 +20,8 @@ const routes = ["json", "raw"] as const;
 type Route = (typeof routes)[number];
 type Command = { command: string; body: "bytes" | "object"; serializedArgumentBytes: number };
 
+const readStoredRoot = async () =>
+  await new SqlitePersistentDataStore().readRoot() as unknown as { revision: number; value: Record<string, unknown> };
 function check(condition: unknown, message: string): asserts condition {
   if (!condition) throw new Error(`Unicode persistence probe: ${message}`);
 }
@@ -87,7 +90,7 @@ export async function runUnicodePersistenceProbe(initialRevision: number) {
     revision = committed.revision;
     check(commands.length === 1 && commands[0].command === (route === "json" ? "pds_commit" : "pds_commit_raw")
       && commands[0].body === (route === "json" ? "object" : "bytes"), "unexpected transport selection");
-    const read = await invoke<{ revision: number; value: Record<string, unknown> }>("pds_read_root");
+    const read = await readStoredRoot();
     check(read.revision === revision, "read revision differs from commit");
     cases.push({ ...observe(read.value, route), transport: { ...commands[0] } });
   }
@@ -104,7 +107,7 @@ export async function verifyUnicodePersistenceProbe() {
   check(serialized, "reload requires the completed synthetic commit phase");
   const checkpoint = JSON.parse(serialized) as { platform: string; revision: number; transports: Command[] };
   check(checkpoint.platform === os && Number.isSafeInteger(checkpoint.revision), "reload checkpoint invalid");
-  const read = await invoke<{ revision: number; value: Record<string, unknown> }>("pds_read_root");
+  const read = await readStoredRoot();
   check(read.revision >= checkpoint.revision, "stored revision predates the Unicode commits");
   const cases = routes.map((route, index) => ({ ...observe(read.value, route), transport: checkpoint.transports[index] }));
   const padding = read.value[paddingKey];

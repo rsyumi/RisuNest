@@ -82,7 +82,7 @@ export async function runLeaseReleaseCheckpointSuite(display: Display) {
           if (saved.revision !== revision + 1) throw new Error("synthetic-commit-revision");
           revision = saved.revision;
         }
-        await measured("pds_read_root", { lease: currentLease }, readMs);
+        await measured("pds_read_root_page", { lease: currentLease }, readMs);
         await measured("pds_release_revision", { lease: currentLease }, releaseMs);
         currentLease = undefined;
       }

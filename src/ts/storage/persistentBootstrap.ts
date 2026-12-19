@@ -1,5 +1,4 @@
 import type { Database, botPreset } from './database.svelte'
-import type { PreparedBootstrapDatabase } from './databasePreparation'
 import {
     readCurrentRevision,
     RevisionConflictError,
@@ -24,7 +23,9 @@ export interface PersistentBootstrapDependencies {
         phase: 'storage' | 'data' | 'compatibility',
         language?: string,
     ): void | Promise<void>
-    prepareDatabase(database: Database): Promise<PreparedBootstrapDatabase>
+    /** Prepares a database read for this bootstrap, which it hands over. */
+    prepareDatabase(database: Database): Promise<Database>
+    /** Prepares the root read for this bootstrap, which it hands over. */
     prepareRoot?(root: PersistentRoot): Promise<PersistentRoot>
     projectScalableWorkingSet?(input: ScalableBootstrapProjection): Database
     now?(): number
@@ -64,7 +65,7 @@ export async function bootstrapPersistentDatabase(
     trace?.phase('preparation', active.revision)
 
     if (active.revision === 0) {
-        const { database } = await dependencies.prepareDatabase({ ...NEW_DATABASE_SEED } as Database)
+        const database = await dependencies.prepareDatabase({ ...NEW_DATABASE_SEED } as Database)
         trace?.phase('write-entry', 0)
         const { revision } = await dependencies.store.replaceFromDatabase(database, 0)
         trace?.phase('write-outcome', revision)
@@ -92,7 +93,7 @@ export async function bootstrapPersistentDatabase(
         await dependencies.onPhase?.('compatibility', active.value.language)
         trace?.phase('projection', active.revision)
         const persistent = await dependencies.store.materializeDatabase(active.revision)
-        const { database } = await dependencies.prepareDatabase(persistent)
+        const database = await dependencies.prepareDatabase(persistent)
         assertRevision(active.revision, await readCurrentRevision(dependencies.store))
         return { database, revision: active.revision }
     }

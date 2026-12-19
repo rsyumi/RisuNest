@@ -106,14 +106,14 @@ async function main() {
             if (!seeded.success) throw new Error('Synthetic Android seed failed')
             await reload() // Separate normalization and initial plugin execution from the sample.
             const before = await client.evaluate(
-                "(async () => (await window.__TAURI_INTERNALS__.invoke('pds_read_root')).revision)()",
+                "window.__TAURI_INTERNALS__.invoke('pds_read_revision')",
             )
             await reload()
             const sample = sanitizeMetrics(
                 await client.evaluate(`(async () => ({
                 ...window.__startupMetrics,
                 interactiveMs: performance.getEntriesByName('boot:interactive')[0].startTime,
-                lastRevision: (await window.__TAURI_INTERNALS__.invoke('pds_read_root')).revision,
+                lastRevision: await window.__TAURI_INTERNALS__.invoke('pds_read_revision'),
                 elapsedVisibleAfterStartup: !!document.querySelector('.loading-progress > [aria-live="off"]'),
                 documentVisible: document.visibilityState === 'visible',
             }))()`),
