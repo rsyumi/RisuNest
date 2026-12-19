@@ -268,7 +268,8 @@ describe('conversation context read', () => {
         expect(context).not.toHaveProperty('persona')
         expect(context).not.toHaveProperty('globals')
         expect(context!.character).toMatchObject({ chaId: 'char-plain' })
-        expect(context!.lore!.modules.map((entry) => entry.id)).toContain('module-embedded')
+        // The active preset's module integration still applies to the lore.
+        expect(context!.lore!.modules.map((entry) => entry.id)).toEqual(expect.arrayContaining(['module-embedded', 'module-int']))
         expect(context!.chatVariables).toEqual({ $present: 'stored' })
     })
 

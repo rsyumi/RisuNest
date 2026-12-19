@@ -50,7 +50,9 @@ const GLOBAL_ROOT_FIELDS = [
     'loreBookDepth',
 ] as const satisfies readonly (keyof PersistentRoot)[]
 
-type ContextRoot = Partial<PersistentRoot>
+type ContextRoot = Partial<Pick<PersistentRoot,
+    | 'authorNotePresets' | 'botPresetsId' | typeof PERSONA_ROOT_FIELDS[number]
+    | typeof LORE_ROOT_FIELDS[number] | typeof GLOBAL_ROOT_FIELDS[number]>>
 
 const CHARACTER_FIELDS = [
     'chaId', 'name', 'nickname', 'type', 'desc', 'personality', 'scenario', 'firstMessage',
