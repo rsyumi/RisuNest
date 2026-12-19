@@ -116,7 +116,7 @@ fn schema_configures_the_documented_sqlite_profile() {
     assert_eq!(integer_pragma("foreign_keys"), 0);
     assert_eq!(
         integer_pragma("user_version"),
-        i64::from(super::schema::SCHEMA_VERSION)
+        i64::from(super::schema::V2_SCHEMA_VERSION)
     );
 }
 
@@ -307,17 +307,13 @@ fn snapshot_restore_rejects_damaged_large_units_and_oversized_reference_pages() 
 #[test]
 fn source_preservation_snapshot_keeps_invalid_json_and_retains_objects() {
     let (_directory, mut store, _) = open_fixture();
-    store
-        .connection
-        .execute("UPDATE root SET value='synthetic invalid JSON'", [])
-        .unwrap();
+    super::asset_catalog_gc_tests::replace_root(&mut store, "synthetic invalid JSON");
     assert!(store.materialize(None).is_err());
     let snapshot = store.snapshot_create("preserve-invalid-json").unwrap();
     let (_capture, connection) = reconstruct_snapshot(&store, &snapshot.id);
-    let value: String = connection
-        .query_row("SELECT value FROM root LIMIT 1", [], |row| row.get(0))
-        .unwrap();
-    assert_eq!(value, "synthetic invalid JSON");
+    let generation = super::active_generation(&connection).unwrap();
+    let value = crate::persistent_store::query::root_text(&connection, &generation).unwrap();
+    assert_eq!(value.as_deref(), Some("synthetic invalid JSON"));
     let metadata = Archive::open(&store.snapshots_dir)
         .unwrap()
         .metadata(&snapshot.id)
@@ -329,17 +325,21 @@ fn source_preservation_snapshot_keeps_invalid_json_and_retains_objects() {
 #[test]
 fn source_preservation_snapshot_survives_damaged_storage_classes() {
     for sql in [
-        "UPDATE root SET value=x'00'",
-        "UPDATE characters SET detail=x'00'",
+        "root",
+        "UPDATE characters SET compact_detail=x'00'",
         "UPDATE characters SET image=x'00' WHERE image IS NOT NULL",
-        "UPDATE conversations SET detail=x'00'",
+        "UPDATE conversations SET compact_detail=x'00'",
         "UPDATE messages SET value=x'00'",
     ] {
         let (_directory, mut store, _) = open_fixture();
-        assert!(
-            store.connection.execute(sql, []).unwrap() > 0,
-            "synthetic damage did not exercise its target: {sql}"
-        );
+        if sql == "root" {
+            super::asset_catalog_gc_tests::replace_root(&mut store, "\0");
+        } else {
+            assert!(
+                store.connection.execute(sql, []).unwrap() > 0,
+                "synthetic damage did not exercise its target: {sql}"
+            );
+        }
         let snapshot = store.snapshot_create("preserve-damaged-column").unwrap();
         let metadata = Archive::open(&store.snapshots_dir)
             .unwrap()
@@ -352,16 +352,15 @@ fn source_preservation_snapshot_survives_damaged_storage_classes() {
         );
     }
     let (_directory, mut store, _) = open_fixture();
-    store
-        .connection
-        .execute("UPDATE root SET value=x'0001'", [])
-        .unwrap();
+    edit_root(&mut store, |transaction, generation| {
+        crate::persistent_store::root_store::write_root(transaction, generation, &mut &[0xff, 1][..], 2).unwrap()
+    });
     let snapshot = store.snapshot_create("preserve-damaged-column").unwrap();
     let (_capture, connection) = reconstruct_snapshot(&store, &snapshot.id);
-    let value: Vec<u8> = connection
-        .query_row("SELECT value FROM root LIMIT 1", [], |row| row.get(0))
-        .unwrap();
-    assert_eq!(value, vec![0, 1]);
+    let generation = super::active_generation(&connection).unwrap();
+    let mut value = Vec::new();
+    crate::persistent_store::root_store::stream_root(&connection, &generation, &mut value).unwrap();
+    assert_eq!(value, vec![0xff, 1]);
 }
 
 #[test]
@@ -421,21 +420,15 @@ fn snapshot_creation_persists_asset_roots_before_returning() {
     let generation = super::active_generation(&store.connection).expect("read active generation");
     let manifest_hash = "a".repeat(64);
     let object_hash = "b".repeat(64);
-    store
-        .connection
-        .execute(
-            "UPDATE root SET value = ?2 WHERE generation = ?1",
-            rusqlite::params![
-                generation,
-                serde_json::to_string(&json!({
-                    "asset": "assets/exact.bin",
-                    "inlay": "{{inlay::kept-inlay}}",
-                    "coldStoragedChats": ["cold-chat"]
-                }))
-                .unwrap()
-            ],
-        )
-        .unwrap();
+    super::asset_catalog_gc_tests::replace_root(
+        &mut store,
+        &serde_json::to_string(&json!({
+            "asset": "assets/exact.bin",
+            "inlay": "{{inlay::kept-inlay}}",
+            "coldStoragedChats": ["cold-chat"]
+        }))
+        .unwrap(),
+    );
     store
         .connection
         .execute(
@@ -787,9 +780,8 @@ fn gallery_file_lease_reads_only_the_selected_alias_and_keeps_its_bytes_until_re
             ..alias.clone()
         };
         let revision = store.commit_asset_alias(&other, first.revision).unwrap().revision;
-        let generation = super::active_generation(&store.connection).unwrap();
         let body = json!({ "unrelated": vec!["synthetic library body"; 4096] }).to_string();
-        store.connection.execute("UPDATE root SET value=?1 WHERE generation=?2", params![body, generation]).unwrap();
+        super::asset_catalog_gc_tests::replace_root(&mut store, &body);
         store.asset_object_catalog().register(&[
             AssetObjectRegistration { object_hash: selected.content_hash.clone(), byte_size: selected.byte_size },
             AssetObjectRegistration { object_hash: unrelated.content_hash.clone(), byte_size: unrelated.byte_size },

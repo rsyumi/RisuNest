@@ -6478,7 +6478,7 @@ pub(super) mod tests {
         restore_risu_save(&source, 1, &job, &sink).unwrap();
         let store = sink.store.lock().unwrap();
         let rows = store.library_rows();
-        let root: String = rows.query_row("SELECT value FROM root WHERE generation=(SELECT json_extract(value,'$') FROM meta WHERE key='activeGeneration')", [], |row| row.get(0)).unwrap();
+        let root = active_rows(&store, |rows| rows.root()).unwrap().unwrap();
         let units: Vec<(String, String)> = rows.prepare("SELECT key,value FROM lww_units ORDER BY key").unwrap()
             .query_map([], |row| Ok((row.get(0)?, row.get(1)?))).unwrap().collect::<Result<_, _>>().unwrap();
         assert!(units.iter().any(|(key, value)| key.contains("module-large") && value.contains("\"object\"")));
@@ -6504,21 +6504,50 @@ pub(super) mod tests {
 
     fn character_rows_digest(store: &PersistentStore) -> (Vec<i64>, String) {
         rows_digest(store, &[
-            "SELECT character_id,configured_index,recent_at,trashed,name,image,conversation_count,type,creator_notes,trash_time,detail FROM characters WHERE generation={active} ORDER BY character_id",
-            "SELECT character_id,conversation_id,configured_index,recent_at,name,message_count,detail FROM conversations WHERE generation={active} ORDER BY character_id,conversation_id",
-            "SELECT character_id,conversation_id,message_index,message_id,value,canonical_hash,canonical_size FROM messages WHERE generation={active} ORDER BY character_id,conversation_id,message_index",
-            "SELECT key,value FROM lww_units ORDER BY key",
+            Rows::Released("characters", &["character_id", "configured_index", "recent_at", "trashed", "name", "image", "conversation_count", "type", "creator_notes", "trash_time", "detail"], "character_id"),
+            Rows::Released("conversations", &["character_id", "conversation_id", "configured_index", "recent_at", "name", "message_count", "detail"], "character_id,conversation_id"),
+            Rows::Sql("SELECT character_id,conversation_id,message_index,message_id,value,canonical_hash,canonical_size FROM messages WHERE generation={active} ORDER BY character_id,conversation_id,message_index"),
+            Rows::Sql("SELECT key,value FROM lww_units ORDER BY key"),
         ])
     }
 
-    /// The row counts and a digest of what `queries` select, with `{active}`
-    /// naming the active generation.
-    fn rows_digest(store: &PersistentStore, queries: &[&str]) -> (Vec<i64>, String) {
+    /// Runs `read` over the active generation in the released table shape.
+    fn active_rows<T>(store: &PersistentStore, read: impl FnOnce(crate::persistent_store::portable::PortableSource<'_>) -> T) -> T {
+        let rows = store.library_rows();
+        let generation: String = rows.query_row("SELECT json_extract(value,'$') FROM meta WHERE key='activeGeneration'", [], |row| row.get(0)).unwrap();
+        read(crate::persistent_store::portable::PortableSource::Generation(rows, &generation))
+    }
+
+    enum Rows<'a> {
+        /// A query, with `{active}` naming the active generation.
+        Sql(&'a str),
+        /// A table with these columns in this order, as the released layout stored it.
+        Released(&'a str, &'a [&'a str], &'a str),
+    }
+
+    /// The row counts and a digest of the rows of each item.
+    fn rows_digest(store: &PersistentStore, queries: &[Rows<'_>]) -> (Vec<i64>, String) {
         let rows = store.library_rows();
         let active = "(SELECT json_extract(value,'$') FROM meta WHERE key='activeGeneration')";
         let mut counts = Vec::new();
         let mut digest = Sha256::new();
-        for sql in queries {
+        for query in queries {
+            let sql = match query {
+                Rows::Sql(sql) => sql,
+                Rows::Released(table, columns, order) => {
+                    let count = active_rows(store, |rows| rows.visit(table, columns, order, &mut |values| {
+                        for value in values {
+                            digest.update(format!("{:?}", <rusqlite::types::Value as rusqlite::types::FromSql>::column_result(*value).unwrap()).as_bytes());
+                            digest.update([0]);
+                        }
+                        digest.update([1]);
+                        Ok(true)
+                    })).unwrap();
+                    digest.update([2]);
+                    counts.push(count as i64);
+                    continue;
+                }
+            };
             let mut statement = rows.prepare(&sql.replace("{active}", active)).unwrap();
             let columns = statement.column_count();
             let mut query = statement.query([]).unwrap();
@@ -6674,11 +6703,7 @@ pub(super) mod tests {
         let job = JobRegistry::default().create(JobKind::RestoreBlockRisuSave).unwrap();
         restore_risu_save(&source, 1, &job, &sink).unwrap();
         let store = sink.store.lock().unwrap();
-        let preset: String = store.library_rows().query_row(
-            "SELECT value FROM bot_presets WHERE preset_id='preset-binary'
-             AND generation=(SELECT json_extract(value,'$') FROM meta WHERE key='activeGeneration')",
-            [], |row| row.get(0),
-        ).unwrap();
+        let preset = active_rows(&store, |rows| rows.record("bot_presets", "preset-binary", "")).unwrap().unwrap();
         let preset: Value = serde_json::from_str(&preset).unwrap();
         let keys: Vec<&str> = preset.as_object().unwrap().keys().map(String::as_str).collect();
         assert_eq!(keys, ["id", "name", "namedMessageRole", "NAISettings", "image", "messageNameTemplate"]);
@@ -6687,10 +6712,10 @@ pub(super) mod tests {
         // were staged as values. A change to them changes stored rows.
         assert_eq!(
             rows_digest(&store, &[
-                "SELECT preset_id,configured_index,name,image,value FROM bot_presets WHERE generation={active} ORDER BY configured_index",
-                "SELECT owner,storage_key,byte_size,ordinal,value,import_batch_id IS NULL FROM plugin_storage WHERE generation={active} ORDER BY owner,storage_key",
-                "SELECT value FROM root WHERE generation={active}",
-                "SELECT key,value FROM lww_units ORDER BY key",
+                Rows::Released("bot_presets", &["preset_id", "configured_index", "name", "image", "value"], "configured_index"),
+                Rows::Sql("SELECT owner,storage_key,byte_size,ordinal,value,import_batch_id IS NULL FROM plugin_storage WHERE generation={active} ORDER BY owner,storage_key"),
+                Rows::Released("root", &["value"], ""),
+                Rows::Sql("SELECT key,value FROM lww_units ORDER BY key"),
             ]),
             (vec![2, 3, 1, 18], "5a98cbd7ba91c885a2020ffb61a2d0bad88c84bb7bedc60760cc704f361b8a04".to_owned())
         );
@@ -6720,13 +6745,15 @@ pub(super) mod tests {
         let store = sink.store.lock().unwrap();
         let rows = store.library_rows();
         let active = "(SELECT json_extract(value,'$') FROM meta WHERE key='activeGeneration')";
-        let (character, detail): (String, String) = rows.query_row(&format!("SELECT character_id,detail FROM characters WHERE generation={active} AND character_id<>'holder'"), [], |row| Ok((row.get(0)?, row.get(1)?))).unwrap();
+        let character: String = rows.query_row(&format!("SELECT character_id FROM characters WHERE generation={active} AND character_id<>'holder'"), [], |row| row.get(0)).unwrap();
+        let detail = active_rows(&store, |rows| rows.record("characters", &character, "")).unwrap().unwrap();
         assert_eq!(detail, format!(concat!(
             r#"{{"0":0,"1":7,"2":14,"3":21,"4":28,"chaId":"{character}","name":"","type":"character","chatPage":0,"#,
             r#""customscript":[],"firstMessage":"","globalLore":[],"viewScreen":"none","emotionImages":[],"bias":[],"#,
             r#""characterVersion":"","creator":"","desc":"","utilityBot":false,"tags":[],"systemPrompt":"","scenario":""}}"#,
         ), character = character));
-        let (chat, detail): (String, String) = rows.query_row(&format!("SELECT conversation_id,detail FROM conversations WHERE generation={active} AND character_id='holder'"), [], |row| Ok((row.get(0)?, row.get(1)?))).unwrap();
+        let chat: String = rows.query_row(&format!("SELECT conversation_id FROM conversations WHERE generation={active} AND character_id='holder'"), [], |row| row.get(0)).unwrap();
+        let detail = active_rows(&store, |rows| rows.record("conversations", "holder", &chat)).unwrap().unwrap();
         assert_eq!(detail, format!(r#"{{"0":0,"1":7,"2":14,"id":"{chat}","name":""}}"#));
     }
 
