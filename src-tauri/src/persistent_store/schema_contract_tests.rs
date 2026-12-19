@@ -1454,6 +1454,13 @@ fn root_store_reads_a_root_in_bounded_pages() {
         assert_eq!(read_root_page(&db, "g", &["account"], *cursor, 1_000).unwrap(), *page, "{cursor}");
     }
 
+    // A root whose first name is the raw value token comes as stored, as JavaScript parses it.
+    let mut db = split_store();
+    write_root(&mut db, r#"{"$serde_json::private::RawValue":"{\"x\":1}"}"#.as_bytes()).unwrap();
+    let page = read_root_page(&db, "g", &[], RootCursor::default(), ROOT_PAGE_BYTES).unwrap();
+    let names: Vec<&str> = page.parts.iter().map(|part| part.name.as_str()).collect();
+    assert_eq!((names, page.body.as_slice()), (vec!["$serde_json::private::RawValue"], br#""{\"x\":1}""#.as_slice()));
+
     // A root kept whole that is not an object is one value, cut on character boundaries.
     let value = serde_json::json!(["한😀".repeat(50), 1, { "a": null }]);
     let mut db = split_store();
