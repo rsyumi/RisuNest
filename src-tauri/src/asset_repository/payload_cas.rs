@@ -274,6 +274,16 @@ impl Drop for StagingFile {
     }
 }
 
+/// Staged bodies are written and published or removed within one call, so at start every
+/// staged file belongs to an ended process. Uploads keep their own sweep.
+pub(crate) fn abandoned_staging(repository_root: &Path) -> io::Result<Vec<crate::trust_boundary::OwnedEntry>> {
+    crate::trust_boundary::list_owned_entries(
+        repository_root,
+        &repository_root.join("assets").join("staging"),
+        |name| crate::trust_boundary::is_uuid_tmp_name(name) || crate::trust_boundary::is_tempfile_name(name, ".tmp"),
+    )
+}
+
 impl PayloadCas {
     pub(crate) fn repository_root(&self) -> &Path {
         &self.repository_root
@@ -374,10 +384,11 @@ impl PayloadCas {
                 Err(_) => continue,
             };
             if fs2::FileExt::try_lock_exclusive(&lock).is_err() { continue; }
-            if let Ok(metadata) = fs::symlink_metadata(&body_path) {
-                if !metadata.is_file() || is_link_like(&metadata) { continue; }
-                fs::remove_file(&body_path)?;
-                removed += 1;
+            if fs::symlink_metadata(&body_path).is_ok_and(|metadata| !metadata.is_file()) { continue; }
+            match crate::trust_boundary::remove_owned_entry(&self.repository_root, &directory, &format!("{id}.tmp"), |name| name.ends_with(".tmp")) {
+                Ok(true) => removed += 1,
+                Ok(false) => {}
+                Err(_) => continue,
             }
             fs::remove_file(&lock_path)?;
         }
@@ -1998,6 +2009,25 @@ mod tests {
         cas.sweep_abandoned_uploads().unwrap();
         assert!(!marker.exists());
         assert!(super::UploadLease::acquire(before_lock, marker).is_err(), "an unlinked lease must never start receiving a body");
+    }
+
+    #[test]
+    fn start_removes_staged_files_of_an_ended_process_only() {
+        let directory = tempfile::tempdir().unwrap();
+        let cas = PayloadCas::new(directory.path()).unwrap();
+        let staging = directory.path().join("assets/staging");
+        let upload = cas.begin_owned_upload().unwrap();
+        let ended = [staging.join(format!("{}.tmp", uuid::Uuid::new_v4())), staging.join(".tmpAb12Cd")];
+        for path in &ended { std::fs::write(path, b"synthetic").unwrap(); }
+        std::fs::write(staging.join("unrelated.tmp"), b"synthetic").unwrap();
+        let listed = super::abandoned_staging(directory.path()).unwrap();
+        // What this run stages after the listing is its own.
+        let live = cas.create_ipc_staging_file().unwrap();
+        for entry in &listed { assert!(entry.remove().unwrap()); }
+        assert!(ended.iter().all(|path| !path.exists()));
+        assert!(live.path().is_file());
+        assert!(upload.path().is_file());
+        assert!(staging.join("unrelated.tmp").is_file());
     }
 
     #[test]

@@ -141,39 +141,53 @@ impl Store {
             .map_err(|_| Error::new("storage-unavailable", 503))?;
         let db = self.db()?;
         fs::create_dir(destination)?;
-        fs::create_dir(destination.join("objects"))?;
-        let metadata = destination.join("metadata.sqlite");
-        db.execute(
-            "VACUUM INTO ?1",
-            [metadata
-                .to_str()
-                .ok_or(Error::new("invalid-backup-path", 400))?],
-        )?;
-        // FlushFileBuffers on Windows requires a writable file handle.
-        OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(&metadata)?
-            .sync_all()
-            .map_err(|_| Error::new("backup-metadata-flush", 503))?;
-        let objects = copy_objects(&db, &self.root, destination)?;
-        let head = Self::read_head(&db)?;
-        drop(db);
-        drop(_gate);
-        let snapshot = Connection::open_with_flags(&metadata, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-        verify_inline(&snapshot)?;
-        let manifest = BackupManifest {
-            schema: "risunest-sync-backup-v1".into(),
-            head,
-            metadata_hash: file_hash(&metadata)?,
-            objects: objects.into(),
+        // Everything below writes only into the directory this call created,
+        // so a failure removes it whole.
+        let written = (move || -> Result<BackupManifest> {
+            fs::create_dir(destination.join("objects"))?;
+            let metadata = destination.join("metadata.sqlite");
+            db.execute(
+                "VACUUM INTO ?1",
+                [metadata
+                    .to_str()
+                    .ok_or(Error::new("invalid-backup-path", 400))?],
+            )?;
+            // FlushFileBuffers on Windows requires a writable file handle.
+            OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(&metadata)?
+                .sync_all()
+                .map_err(|_| Error::new("backup-metadata-flush", 503))?;
+            let objects = copy_objects(&db, &self.root, destination)?;
+            let head = Self::read_head(&db)?;
+            drop(db);
+            drop(_gate);
+            let snapshot =
+                Connection::open_with_flags(&metadata, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+            verify_inline(&snapshot)?;
+            drop(snapshot);
+            let manifest = BackupManifest {
+                schema: "risunest-sync-backup-v1".into(),
+                head,
+                metadata_hash: file_hash(&metadata)?,
+                objects: objects.into(),
+            };
+            let mut marker = OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(destination.join("backup.json"))?;
+            marker.write_all(&canonical::encode(&manifest)?)?;
+            marker.sync_all()?;
+            Ok(manifest)
+        })();
+        let manifest = match written {
+            Ok(manifest) => manifest,
+            Err(error) => {
+                let _ = fs::remove_dir_all(destination);
+                return Err(error);
+            }
         };
-        let mut marker = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(destination.join("backup.json"))?;
-        marker.write_all(&canonical::encode(&manifest)?)?;
-        marker.sync_all()?;
         sync_directory(destination)?;
         if let Some(parent) = destination.parent() {
             sync_directory(parent)?;
@@ -190,6 +204,25 @@ impl Store {
         check_path(destination)?;
         if destination.exists() {
             return Err(Error::new("restore-destination-exists", 409));
+        }
+        let parent = destination
+            .parent()
+            .ok_or(Error::new("invalid-backup-path", 400))?;
+        // The stage is named after the destination, so a restore killed before
+        // publication leaves the next restore into it the one name to remove.
+        let mut name = std::ffi::OsString::from(".risunest-restore-");
+        name.push(
+            destination
+                .file_name()
+                .ok_or(Error::new("invalid-backup-path", 400))?,
+        );
+        let staged = parent.join(name);
+        check_path(&staged)?;
+        if source.starts_with(&staged) {
+            return Err(Error::new("invalid-backup-path", 400));
+        }
+        if fs::symlink_metadata(&staged).is_ok_and(|meta| meta.is_dir()) {
+            fs::remove_dir_all(&staged)?;
         }
         let marker = source.join("backup.json");
         check_path(&marker)?;
@@ -213,35 +246,42 @@ impl Store {
         if integrity != "ok" || Self::read_head(&db)? != manifest.head {
             return Err(Error::new("corrupt-backup-metadata", 409));
         }
-        let parent = destination
-            .parent()
-            .ok_or(Error::new("invalid-backup-path", 400))?;
-        let staged = tempfile::Builder::new()
-            .prefix(".risunest-restore-")
-            .tempdir_in(parent)?;
-        fs::create_dir(staged.path().join("objects"))?;
-        fs::create_dir(staged.path().join("staging"))?;
-        let count = copy_objects(&db, source, staged.path())?;
-        if Sequence::from(count) != manifest.objects {
-            return Err(Error::new("corrupt-backup-metadata", 409));
+        // Owner-only, as the temporary directory this stage replaces.
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut fs::DirBuilder::new(), 0o700)
+            .create(&staged)?;
+        #[cfg(not(unix))]
+        fs::create_dir(&staged)?;
+        let published = (|| -> Result<()> {
+            fs::create_dir(staged.join("objects"))?;
+            fs::create_dir(staged.join("staging"))?;
+            let count = copy_objects(&db, source, &staged)?;
+            if Sequence::from(count) != manifest.objects {
+                return Err(Error::new("corrupt-backup-metadata", 409));
+            }
+            copy_exact(
+                &source_db,
+                &staged.join("metadata.sqlite"),
+                Some(&manifest.metadata_hash),
+            )?;
+            let store = Self::open(&staged)?;
+            store.rotate_restored_epoch()?;
+            let checkpoint = store.checkpoint_wal()?;
+            if checkpoint.incomplete() {
+                return Err(Error::new("restore-checkpoint-incomplete", 503));
+            }
+            drop(store);
+            sync_directory(&staged)?;
+            if destination.exists() {
+                return Err(Error::new("restore-destination-exists", 409));
+            }
+            fs::rename(&staged, destination)?;
+            Ok(())
+        })();
+        if let Err(error) = published {
+            let _ = fs::remove_dir_all(&staged);
+            return Err(error);
         }
-        copy_exact(
-            &source_db,
-            &staged.path().join("metadata.sqlite"),
-            Some(&manifest.metadata_hash),
-        )?;
-        let store = Self::open(staged.path())?;
-        store.rotate_restored_epoch()?;
-        let checkpoint = store.checkpoint_wal()?;
-        if checkpoint.incomplete() {
-            return Err(Error::new("restore-checkpoint-incomplete", 503));
-        }
-        drop(store);
-        sync_directory(staged.path())?;
-        if destination.exists() {
-            return Err(Error::new("restore-destination-exists", 409));
-        }
-        fs::rename(staged.path(), destination)?;
         sync_directory(parent)?;
         Self::open(destination)
     }

@@ -61,28 +61,14 @@ fn logical_root_bytes_reads_the_stored_length_without_the_root() {
     store.replace_put_root(&staging.staging_id, &root).expect("put root");
     store.replace_commit(&staging.staging_id, Some(0)).expect("commit");
     let generation = active_generation(&store.connection).unwrap();
-    let read_value = |store: &PersistentStore| store.connection.query_row(
-        "SELECT length(CAST(value AS BLOB)) FROM root WHERE generation = ?1", [&generation], |row| row.get::<_, i64>(0));
+    let read_value = |store: &PersistentStore| {
+        let mut text = Vec::new();
+        crate::persistent_store::root_store::stream_root(&store.connection, &generation, &mut text).map(|_| text.len() as i64)
+    };
     let stored = read_value(&store).unwrap();
 
-    // Zero the root's overflow pages on disk, so only a read of the value itself fails.
-    let busy: i64 = store.connection.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| row.get(0)).unwrap();
-    assert_eq!(busy, 0);
-    let page_size: i64 = store.connection.query_row("PRAGMA page_size", [], |row| row.get(0)).unwrap();
-    let path: String = store.connection
-        .query_row("SELECT file FROM pragma_database_list WHERE name = 'main'", [], |row| row.get(0)).unwrap();
-    let pages: Vec<i64> = store.connection
-        .prepare("SELECT pageno FROM dbstat('main') WHERE name = 'root' AND pagetype = 'overflow'").unwrap()
-        .query_map([], |row| row.get(0)).unwrap().collect::<Result<_, _>>().unwrap();
-    assert!(pages.len() > 100);
-    let mut file = std::fs::OpenOptions::new().write(true).open(path).unwrap();
-    for page in pages {
-        use std::io::{Seek, Write};
-        file.seek(std::io::SeekFrom::Start(((page - 1) * page_size) as u64)).unwrap();
-        file.write_all(&vec![0; page_size as usize]).unwrap();
-    }
-    drop(file);
-    store.connection.release_memory().expect("release page cache");
+    // Only a read of the value itself fails once its overflow pages are zeroed.
+    assert!(zero_overflow_pages(&store, &["library_roots", "root_fields", "root_members"]) > 100);
     assert!(read_value(&store).is_err());
 
     assert_eq!(store.logical_root_bytes(), Some(stored as u64));

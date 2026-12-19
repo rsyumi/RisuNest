@@ -2,7 +2,7 @@ use super::{
     error, is_device, parent_status, projection, put_unit, validate_header, verify, wire, Change,
     DecimalU64, Header, PersistentStore, StoreResult, UnitKey, UnitValue,
 };
-use crate::persistent_store::{message_pages, schema, GENERATION_TABLES};
+use crate::persistent_store::{message_pages, query, schema, GenerationRows, GENERATION_STORAGE};
 use risunest_sync_wire::{
     canonical,
     descriptor::{ReferencePage, MAX_DESCRIPTOR_REFERENCES, MAX_TREE_DEPTH},
@@ -187,7 +187,7 @@ pub(in crate::persistent_store) fn catalog_digest_observed(db: &Connection, stag
     writer.0.update(b"risunest.lww-binding-catalog/v1\0");
     #[cfg(test)]
     crate::persistent_store::hash_work::update("binding_catalog_proof", b"risunest.lww-binding-catalog/v1\0".len());
-    for &(table, _) in GENERATION_TABLES {
+    for &(table, _) in GENERATION_STORAGE.iter().filter(|(_, rows)| *rows == GenerationRows::Library) {
         let columns = catalog_columns(db, table)?;
         serde_json::to_writer(&mut writer, &(table, &columns))?;
         let columns_sql = columns.join(",");
@@ -346,7 +346,10 @@ impl PersistentStore {
             schema::initialize(&mut isolated)?;
             // A failed stage discards the scratch, so its batch commits need no sync.
             isolated.pragma_update(None, "synchronous", "OFF")?;
-            isolated.execute_batch("INSERT INTO meta VALUES('activeGeneration','\"incoming\"'),('currentRevision','0'); INSERT INTO root VALUES('incoming','{}');")?;
+            isolated.execute_batch("INSERT INTO meta VALUES('activeGeneration','\"incoming\"'),('currentRevision','0');")?;
+            let seed = isolated.transaction()?;
+            crate::persistent_store::root_store::write_root(&seed, "incoming", &mut &b"{}"[..], 2)?;
+            seed.commit()?;
             let mut controls = ScratchBatches::begin(&isolated)?;
             changes.visit(false, |key, stamp, value, _| {
                 let change = Change { key, stamp: stamp.ok_or_else(|| error("request-id-integrity"))?, value };
@@ -370,11 +373,12 @@ impl PersistentStore {
                     let tx = self.connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
                     super::commit::begin_generation(&tx, &id)?;
                     let mut rows = 0;
-                    for &(table, _) in GENERATION_TABLES {
+                    let copied = || GENERATION_STORAGE.iter().filter(|(_, rows)| *rows != GenerationRows::History);
+                    for &(table, _) in copied() {
                         rows += tx.query_row(&format!("SELECT count(*) FROM binding_incoming.{table} WHERE generation='incoming'"), [], |row| row.get::<_,i64>(0))? as u64;
                     }
                     progress.begin("copy", Some(rows))?;
-                    for &(table, _) in GENERATION_TABLES {
+                    for &(table, _) in copied() {
                         copy_binding_table_observed(&tx, table, &id, &mut || progress.advance())?;
                     }
                     progress.begin("check", Some(rows))?;
@@ -427,7 +431,7 @@ fn project_source(db: &Connection, root: &Path, changes: &super::FrozenRows, ver
         if pending_detail.as_ref().map(|(id, _)| id) != character.as_ref() {
             if let Some((_, detail)) = pending_detail.take() {
                 super::commit::put_character_detail(tx, "incoming", &detail)?;
-                let bytes: i64 = tx.query_row("SELECT length(CAST(detail AS BLOB)) FROM characters WHERE generation='incoming' AND character_id=?1", [detail["chaId"].as_str().unwrap()], |row| row.get(0))?;
+                let bytes = query::record_bytes(tx, "incoming", query::character_owner(detail["chaId"].as_str().unwrap()))?;
                 batches.written(bytes)?;
             }
         }
@@ -447,7 +451,7 @@ fn project_source(db: &Connection, root: &Path, changes: &super::FrozenRows, ver
                     projection::apply(tx, "incoming", &key, &value)?;
                     let p = key.components();
                     if p[0] == "exists" && p[1] == "conversation" {
-                        let bytes: i64 = tx.query_row("SELECT COALESCE(length(CAST(detail AS BLOB)),0) FROM characters WHERE generation='incoming' AND character_id=?1", [&p[2]], |row| row.get(0)).optional()?.unwrap_or(0);
+                        let bytes = query::record_bytes(tx, "incoming", query::character_owner(&p[2]))?;
                         batches.written(bytes)?;
                     }
                 }
@@ -458,7 +462,7 @@ fn project_source(db: &Connection, root: &Path, changes: &super::FrozenRows, ver
     }
     if let Some((_, detail)) = pending_detail {
         super::commit::put_character_detail(batches.tx(), "incoming", &detail)?;
-        let bytes: i64 = batches.tx().query_row("SELECT length(CAST(detail AS BLOB)) FROM characters WHERE generation='incoming' AND character_id=?1", [detail["chaId"].as_str().unwrap()], |row| row.get(0))?;
+        let bytes = query::record_bytes(batches.tx(), "incoming", query::character_owner(detail["chaId"].as_str().unwrap()))?;
         batches.written(bytes)?;
     }
     let affected = super::FrozenRows::new(root)?;
@@ -474,10 +478,13 @@ fn project_source(db: &Connection, root: &Path, changes: &super::FrozenRows, ver
     // Order scopes are known only after this pass, so it reports time rather than work.
     affected.visit_order_scopes(&mut |key| {
         if let Some(key) = key {
-            projection::refresh_orders_charged(db, "incoming", &[key], Some(&mut |bytes| {
-                batches.written(bytes)?;
+            // Root writes need the batch transaction, so the scope is charged once it is done.
+            let mut charged = 0;
+            projection::refresh_orders_charged(batches.tx(), "incoming", &[key], Some(&mut |bytes| {
+                charged += bytes;
                 progress.poll()
             }))?;
+            batches.written(charged)?;
         }
         progress.poll()
     })?;

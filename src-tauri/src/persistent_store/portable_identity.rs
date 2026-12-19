@@ -298,7 +298,7 @@ impl PersistentStore {
         for id in &presets {
             candidates.insert(("preset".to_owned(), id.clone()));
         }
-        for root in identity_rows(&tx, "SELECT value FROM root WHERE generation=?1", staging)? {
+        if let Some(root) = super::query::root_text(&tx, staging)? {
             let root = Document::parse(&root, Depth::Limited)?;
             let root = root.value().object()?;
             for (field, kind) in ROOT_RECORDS {

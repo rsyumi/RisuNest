@@ -628,7 +628,7 @@ fn account_credentials_are_rejected_by_commits_and_hidden_from_native_reads() {
         assert!(matches!(store.commit(&commit), Err(StoreError::Validation { .. })));
         assert_eq!(store.revision().unwrap(), revision);
     }
-    store.connection.execute("UPDATE root SET value=json_set(value,'$.account',json('{\"token\":\"synthetic-old\"}'))", []).unwrap();
+    put_root_field(&mut store, "account", &json!({"token":"synthetic-old"}));
     assert!(store.read_root(None).unwrap().value.get("account").is_none());
     assert!(store.materialize(None).unwrap().get("account").is_none());
 }
@@ -720,7 +720,7 @@ fn conversation_catalog_honors_configured_recent_and_cursor() {
 
 #[test]
 fn conversation_catalog_extracts_only_typed_summary_fields_from_large_details() {
-    let (_directory, store, _) = open_fixture();
+    let (_directory, mut store, _) = open_fixture();
     for mut detail in [
         json!({}),
         json!({"folderId": null, "bindedPersona": null, "fmIndex": null}),
@@ -732,10 +732,11 @@ fn conversation_catalog_extracts_only_typed_summary_fields_from_large_details() 
         json!({"fmIndex": u64::MAX}),
     ] {
         detail["scriptState"] = json!({"large": "x".repeat(128 * 1024)});
-        store.connection.execute(
-            "UPDATE conversations SET detail = ?1 WHERE character_id = 'char-a' AND conversation_id = 'conv-short'",
-            [serde_json::to_string(&detail).unwrap()],
-        ).unwrap();
+        put_record_body(
+            &mut store,
+            crate::persistent_store::query::conversation_owner("char-a", "conv-short"),
+            &serde_json::to_string(&detail).unwrap(),
+        );
         let page = store.query_conversations(&ConversationQuery {
             character_id: "char-a".to_owned(), order: QueryOrder::Configured, limit: 10, cursor: None,
         }, None).unwrap();
@@ -1540,10 +1541,10 @@ fn conversation_membership_batch_captures_its_final_explicit_order() {
 #[test]
 fn conversation_field_projection_preserves_recent_time_until_last_date_changes() {
     let (_directory, mut store, _) = open_fixture();
-    store.connection.execute(
-        "UPDATE conversations SET recent_at=123,detail=json_remove(detail,'$.lastDate') WHERE conversation_id='conv-short'",
-        [],
-    ).unwrap();
+    edit_record_body(&mut store, crate::persistent_store::query::conversation_owner("char-a", "conv-short"), |detail| {
+        detail.shift_remove("lastDate");
+    });
+    store.connection.execute("UPDATE conversations SET recent_at=123 WHERE conversation_id='conv-short'", []).unwrap();
     let edit = |field: &str, value: Option<Value>| match value {
         Some(value) => super::super::lww::UnitMutation::Set {
             key: super::super::lww::unit_key(&["conversation","char-a","conv-short",field]).unwrap(), value,
@@ -1977,20 +1978,22 @@ fn ordinary_commit_during_a_lease_does_not_copy_any_generation_family() {
             ..empty_working_set_commit(1)
         })
         .expect("seed counted plugin record");
-    let count_records = |store: &PersistentStore| {
-        super::GENERATION_TABLES
+    let stored_generations = |store: &PersistentStore| {
+        super::GENERATION_STORAGE
             .iter()
-            .map(|(table, _)| {
+            .flat_map(|(table, _)| {
                 store
                     .connection
-                    .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
-                        row.get::<_, i64>(0)
-                    })
-                    .expect("count generation records")
+                    .prepare(&format!("SELECT DISTINCT generation FROM {table}"))
+                    .expect("prepare generation query")
+                    .query_map([], |row| row.get::<_, String>(0))
+                    .expect("list stored generations")
+                    .collect::<Result<Vec<_>, _>>()
+                    .expect("collect stored generations")
             })
-            .collect::<Vec<_>>()
+            .collect::<std::collections::BTreeSet<_>>()
     };
-    let before = count_records(&store);
+    let before = stored_generations(&store);
     let generation_before =
         super::active_generation(&store.connection).expect("read generation before leased commit");
 
@@ -2002,7 +2005,7 @@ fn ordinary_commit_during_a_lease_does_not_copy_any_generation_family() {
         })
         .expect("commit root while lease is active");
 
-    assert_eq!(count_records(&store), before);
+    assert_eq!(stored_generations(&store), before);
     assert_eq!(
         super::active_generation(&store.connection).expect("read generation after leased commit"),
         generation_before
@@ -3155,17 +3158,18 @@ fn reopen_invalidates_runtime_and_legacy_leases_then_reclaims_inactive_generatio
             ..empty_working_set_commit(2)
         })
         .expect("fork active generation");
-    store
-        .connection
-        .execute_batch(
-            "
-            INSERT INTO root (generation, value)
-                VALUES ('revision-legacy', '{\"username\":\"Legacy pinned\"}');
-            INSERT INTO snapshot_leases (lease, generation, revision, created_at)
-                VALUES ('snapshot-legacy', 'revision-legacy', 2, 4102444800000);
-            ",
+    let legacy = store.connection.transaction().expect("begin legacy generation");
+    let legacy_root = br#"{"username":"Legacy pinned"}"#;
+    crate::persistent_store::root_store::write_root(&legacy, "revision-legacy", &mut &legacy_root[..], legacy_root.len() as u64)
+        .expect("seed legacy root");
+    legacy
+        .execute(
+            "INSERT INTO snapshot_leases (lease, generation, revision, created_at)
+                VALUES ('snapshot-legacy', 'revision-legacy', 2, 4102444800000)",
+            [],
         )
         .expect("seed rollback-compatible legacy lease");
+    legacy.commit().expect("commit legacy generation");
     drop(store);
 
     let mut store = PersistentStore::open(directory.path()).expect("reopen after runtime lease drop");
@@ -3186,7 +3190,7 @@ fn reopen_invalidates_runtime_and_legacy_leases_then_reclaims_inactive_generatio
     let expired_generation_rows: i64 = store
         .connection
         .query_row(
-            "SELECT COUNT(*) FROM root WHERE generation = 'revision-legacy'",
+            "SELECT COUNT(*) FROM library_roots WHERE generation = 'revision-legacy'",
             [],
             |row| row.get(0),
         )
@@ -3232,7 +3236,7 @@ fn pilot_mutated_database_supports_generation_cow_compatible_reopen_read_and_com
         compatibility
             .query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))
             .expect("read schema version"),
-        i64::from(super::schema::SCHEMA_VERSION)
+        i64::from(super::schema::V2_SCHEMA_VERSION)
     );
     assert_eq!(
         super::current_revision(&compatibility).expect("read pilot revision through COW path"),
@@ -3240,13 +3244,9 @@ fn pilot_mutated_database_supports_generation_cow_compatible_reopen_read_and_com
     );
     let source =
         super::active_generation(&compatibility).expect("read pilot generation through COW path");
-    let source_root: String = compatibility
-        .query_row(
-            "SELECT value FROM root WHERE generation = ?1",
-            [&source],
-            |row| row.get(0),
-        )
-        .expect("read pilot root through COW path");
+    let source_root = crate::persistent_store::query::root_text(&compatibility, &source)
+        .expect("read pilot root through COW path")
+        .expect("pilot root exists");
     assert_eq!(
         serde_json::from_str::<Value>(&source_root).expect("parse pilot root")["username"],
         "Pilot-mutated root"
@@ -3264,7 +3264,8 @@ fn pilot_mutated_database_supports_generation_cow_compatible_reopen_read_and_com
     let transaction = compatibility
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .expect("begin generation COW commit");
-    for (table, columns) in super::GENERATION_TABLES {
+    for (table, counted, uncounted) in super::GENERATION_BYTE_COLUMNS {
+        let columns = counted.iter().chain(uncounted.iter()).copied().collect::<Vec<_>>().join(", ");
         transaction
             .execute(
                 &format!(
@@ -3290,15 +3291,9 @@ fn pilot_mutated_database_supports_generation_cow_compatible_reopen_read_and_com
             .unwrap_or_else(|error| panic!("count target {table}: {error}"));
         assert_eq!(target_rows, source_rows, "generation COW copied {table}");
     }
-    transaction
-        .execute(
-            "UPDATE root SET value = ?2 WHERE generation = ?1",
-            params![
-                target,
-                serde_json::to_string(&json!({ "username": "Generation COW writer" }))
-                    .expect("serialize COW root")
-            ],
-        )
+    let cow_root = serde_json::to_vec(&json!({ "username": "Generation COW writer" }))
+        .expect("serialize COW root");
+    crate::persistent_store::root_store::write_root(&transaction, target, &mut cow_root.as_slice(), cow_root.len() as u64)
         .expect("write generation COW root");
     transaction
         .execute(
@@ -3321,13 +3316,9 @@ fn pilot_mutated_database_supports_generation_cow_compatible_reopen_read_and_com
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .expect("resolve generation COW lease");
-    let leased_root: String = compatibility
-        .query_row(
-            "SELECT value FROM root WHERE generation = ?1",
-            [&leased_generation],
-            |row| row.get(0),
-        )
-        .expect("read generation COW lease");
+    let leased_root = crate::persistent_store::query::root_text(&compatibility, &leased_generation)
+        .expect("read generation COW lease")
+        .expect("leased root exists");
     assert_eq!(leased_revision, 2);
     assert_eq!(
         serde_json::from_str::<Value>(&leased_root).expect("parse leased COW root")["username"],

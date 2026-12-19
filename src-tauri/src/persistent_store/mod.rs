@@ -97,47 +97,7 @@ pub(crate) enum MessageObjectStore {
     Device,
 }
 
-// Add every generation-scoped record family here so staged moves and cleanup cannot omit it.
-pub(super) const GENERATION_TABLES: &[(&str, &str)] = &[
-    ("root", "value"),
-    (
-        "bot_presets",
-        "preset_id, configured_index, name, image, value",
-    ),
-    (
-        "characters",
-        "character_id, configured_index, recent_at, trashed, name, image, conversation_count, type, creator_notes, trash_time, detail",
-    ),
-    (
-        "conversations",
-        "character_id, conversation_id, configured_index, recent_at, name, message_count, detail",
-    ),
-    (
-        "messages",
-        "character_id, conversation_id, message_index, message_id, value, canonical_hash, canonical_size",
-    ),
-    (
-        "plugin_storage",
-        "owner, storage_key, byte_size, ordinal, value, claimed_from, import_batch_id, assigned_at",
-    ),
-    (
-        "asset_aliases",
-        "logical_key, object_hash, kind, size, mime, name, ext, inlay_type, width, height, metadata",
-    ),
-    (
-        "asset_alias_replacement_candidates",
-        "kind, logical_key, object_hash, byte_size",
-    ),
-    (
-        "asset_owner_heads",
-        "owner_kind, owner_locator, present, manifest_hash, entry_count",
-    ),
-    ("message_page_indexes", "character_id, conversation_id, page_start, message_count, hash, byte_length"),
-    ("message_page_manifests", "character_id, conversation_id, body"),
-];
-
 /// How a generation-scoped table of the split layout follows its generation.
-#[cfg_attr(not(test), allow(dead_code))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum GenerationRows {
     /// Library rows, copied into the destination generation of a replacement or binding.
@@ -150,7 +110,6 @@ pub(super) enum GenerationRows {
 
 // The split layout's generation tables. Copies follow this order; cleanup walks it in reverse,
 // so entries and pages go before their field and members before the root fields and root row.
-#[cfg_attr(not(test), allow(dead_code))]
 pub(super) const GENERATION_STORAGE: &[(&str, GenerationRows)] = &[
     ("library_roots", GenerationRows::Library),
     ("root_fields", GenerationRows::Library),
@@ -273,7 +232,6 @@ pub(super) const LOGICAL_V1_TABLES: &[LogicalTable] = &[
 // Stored columns of each split-layout generation table that count toward active and retired
 // generation bytes, then the stored columns left out. Each stored byte counts once; a length
 // column counts as its stored digits like any other integer.
-#[cfg_attr(not(test), allow(dead_code))]
 pub(super) const GENERATION_BYTE_COLUMNS: &[(&str, &[&str], &[&str])] = &[
     ("library_roots", &["byte_size", "raw_value"], &[]),
     ("root_fields", &["field", "position", "kind", "byte_size", "value"], &[]),
@@ -1973,10 +1931,9 @@ impl PersistentStore {
                 "INSERT INTO generations (id, state) VALUES (?1, 'active')",
                 [&active],
             )?;
-            transaction.execute(
-                "INSERT OR IGNORE INTO root (generation, value) VALUES (?1, ?2)",
-                params![active, "{}"],
-            )?;
+            if root_store::read_header(&transaction, &active)?.is_none() {
+                root_store::write_root(&transaction, &active, &mut &b"{}"[..], 2)?;
+            }
         }
         let active = active_generation(&transaction)?;
         message_pages::forget_orphaned_pages(&transaction, Some(&active))?;
@@ -2019,6 +1976,42 @@ impl PersistentStore {
         Ok(store)
     }
 
+    /// What processes that ended left beside the store: restore candidates, restore sources
+    /// that no stage names, temporary copies among the snapshots and publication files that no
+    /// segment names. The caller lists them before any work of this run can create one.
+    pub(crate) fn start_leftovers(&self) -> Vec<crate::trust_boundary::OwnedEntry> {
+        use crate::trust_boundary::{is_tempfile_name, is_uuid_name, list_owned_entries};
+        fn database_file(name: &str) -> &str {
+            ["-wal", "-shm", "-journal"].iter().find_map(|suffix| name.strip_suffix(suffix)).unwrap_or(name)
+        }
+        fn restore_source_stage(name: &str) -> Option<&str> {
+            database_file(name).strip_prefix("restore-source-")?.strip_suffix(".sqlite")
+                .filter(|stage| stage.strip_prefix("staging-").is_some_and(is_uuid_name))
+        }
+        fn snapshot_leftover(name: &str) -> bool {
+            database_file(name).strip_prefix(DATABASE_FILE).and_then(|rest| rest.strip_prefix(".restore-candidate-")).is_some_and(is_uuid_name)
+                || restore_source_stage(name).is_some()
+                || is_tempfile_name(name, ".tmp")
+        }
+        let mut found = Vec::new();
+        let base = self.repository_root.join("persistent");
+        let stages = self.connection.prepare("SELECT stage_id FROM snapshot_restore_stages").and_then(|mut statement| {
+            statement.query_map([], |row| row.get::<_, String>(0))?.collect::<Result<std::collections::HashSet<_>, _>>()
+        });
+        match stages.map_err(StoreError::from).and_then(|stages| {
+            Ok(list_owned_entries(&base, &self.snapshots_dir, snapshot_leftover)?.into_iter()
+                .filter(move |entry| restore_source_stage(entry.name()).is_none_or(|stage| !stages.contains(stage))))
+        }) {
+            Ok(entries) => found.extend(entries),
+            Err(error) => crate::nlog!("warn", "snapshot leftovers were not listed: {error}"),
+        }
+        match self.external_lww_abandoned_publications() {
+            Ok(entries) => found.extend(entries),
+            Err(error) => crate::nlog!("warn", "publication leftovers were not listed: {error}"),
+        }
+        found
+    }
+
     pub(crate) fn open_native_job_store(&self) -> StoreResult<Self> {
         let mut connection = crate::sqlite_open::open(&self.database_path)?;
         schema::initialize(&mut connection)?;
@@ -2055,14 +2048,11 @@ impl PersistentStore {
         active_generation(&self.connection)
     }
 
-    /// The stored byte length of the active root, for diagnostics. `octet_length`
-    /// reads the length from the record header, so the value itself stays on disk.
+    /// The byte length of the active root's logical text, for diagnostics, read from the root
+    /// row so the value itself stays on disk.
     pub(crate) fn logical_root_bytes(&self) -> Option<u64> {
         let generation = active_generation(&self.connection).ok()?;
-        let bytes: i64 = self.connection
-            .query_row("SELECT octet_length(value) FROM root WHERE generation = ?1", [generation], |row| row.get(0))
-            .ok()?;
-        u64::try_from(bytes).ok()
+        Some(root_store::read_header(&self.connection, &generation).ok()??.byte_size)
     }
 
     pub(crate) fn read_root(&self, lease: Option<&str>) -> StoreResult<Versioned<Value>> {

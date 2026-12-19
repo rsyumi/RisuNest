@@ -26,7 +26,7 @@ fn fresh_schema_adds_only_the_global_empty_asset_object_catalog() {
             .expect("count fresh catalog"),
         0
     );
-    assert!(super::GENERATION_TABLES
+    assert!(super::GENERATION_STORAGE
         .iter()
         .all(|(table, _)| *table != "asset_objects"));
 }
@@ -58,7 +58,7 @@ fn fresh_schema_adds_exact_durable_asset_deletion_tombstones() {
             .expect("count fresh deletion tombstones"),
         0
     );
-    assert!(super::GENERATION_TABLES
+    assert!(super::GENERATION_STORAGE
         .iter()
         .all(|(table, _)| *table != "asset_object_deletions"));
 }
@@ -88,7 +88,7 @@ fn fresh_schema_adds_generation_scoped_exact_replacement_alias_provenance() {
             "byte_size".to_owned(),
         ]
     );
-    assert!(super::GENERATION_TABLES
+    assert!(super::GENERATION_STORAGE
         .iter()
         .any(|(table, _)| *table == "asset_alias_replacement_candidates"));
 }
@@ -123,7 +123,7 @@ fn fresh_schema_adds_one_validated_asset_gc_maintenance_cursor_row() {
             .unwrap(),
         (1, None)
     );
-    assert!(super::GENERATION_TABLES
+    assert!(super::GENERATION_STORAGE
         .iter()
         .all(|(table, _)| *table != "asset_gc_maintenance_state"));
 }

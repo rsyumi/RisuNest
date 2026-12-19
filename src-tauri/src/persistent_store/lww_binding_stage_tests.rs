@@ -548,7 +548,7 @@ fn binding_copy_streams_large_multicolumn_catalog_without_changing_source_types(
     store.connection.execute("ATTACH DATABASE ?1 AS binding_incoming", [path.to_string_lossy().as_ref()]).unwrap();
     {
         let tx = store.connection.transaction_with_behavior(TransactionBehavior::Immediate).unwrap();
-        for &(table, _) in GENERATION_TABLES { copy_binding_table_observed(&tx, table, "copied", &mut || Ok(())).unwrap(); }
+        for &(table, _) in GENERATION_STORAGE.iter().filter(|(_, rows)| *rows != GenerationRows::History) { copy_binding_table_observed(&tx, table, "copied", &mut || Ok(())).unwrap(); }
         assert_eq!(catalog_digest(&tx, "copied").unwrap(), expected);
         tx.commit().unwrap();
     }
@@ -579,7 +579,7 @@ fn late_binding_copy_trigger_failure_rolls_back_every_family_and_retries_exactly
     let wal = std::fs::metadata(format!("{}-wal", store.database_path.display())).map_or(0, |metadata| metadata.len());
     assert!(wal < 64 << 10, "the main WAL must be checkpointed after the scratch is removed: {wal}");
     eprintln!("binding_copy main_wal_after_checkpoint={wal}");
-    for &(table, _) in GENERATION_TABLES {
+    for &(table, _) in GENERATION_STORAGE {
         assert_eq!(store.connection.query_row(&format!("SELECT count(*) FROM {table} WHERE generation LIKE 'staging-%'"), [], |row| row.get::<_,i64>(0)).unwrap(),0,"{table}");
     }
     for table in ["lww_binding_sources","lww_binding_source_units","lww_binding_stages"] {
@@ -784,7 +784,7 @@ fn observed_binding_reports_stored_work_and_cancellation_retries_without_partial
         });
         assert!(failed.unwrap_err().to_string().contains("synthetic-observer-cancelled"));
         assert_eq!(cancelled_at, Some(1), "{phase}");
-        for &(table, _) in GENERATION_TABLES {
+        for &(table, _) in GENERATION_STORAGE {
             assert_eq!(store.connection.query_row(&format!("SELECT count(*) FROM {table} WHERE generation LIKE 'staging-%'"), [], |row| row.get::<_,i64>(0)).unwrap(), 0, "{phase}: {table}");
         }
         for table in ["lww_binding_stages", "lww_binding_sources", "lww_binding_source_units"] {
@@ -800,7 +800,7 @@ fn observed_binding_reports_stored_work_and_cancellation_retries_without_partial
         Ok(())
     }).unwrap();
     let count = incoming.len() as u64;
-    let copied: u64 = GENERATION_TABLES.iter().map(|(table, _)| {
+    let copied: u64 = GENERATION_STORAGE.iter().filter(|(_, rows)| *rows != GenerationRows::History).map(|(table, _)| {
         store.connection.query_row(&format!("SELECT count(*) FROM {table} WHERE generation=?1"), [&stage.staging_id], |row| row.get::<_,i64>(0)).unwrap() as u64
     }).sum();
     assert!(copied > 0);
@@ -872,7 +872,7 @@ fn binding_scratch_commits_bounded_batches_so_its_wal_never_holds_the_whole_stag
     let (failed, _) = staged(&mut store, &header, &inspection, &incoming, Some(incoming.len() as u64 * 3 / 2));
     assert!(failed.unwrap_err().to_string().contains("synthetic-observer-cancelled"));
     assert!(!STAGE_SCRATCH.with(|scratch| scratch.take()).unwrap().exists());
-    for &(table, _) in GENERATION_TABLES {
+    for &(table, _) in GENERATION_STORAGE {
         assert_eq!(store.connection.query_row(&format!("SELECT count(*) FROM {table} WHERE generation LIKE 'staging-%'"), [], |row| row.get::<_,i64>(0)).unwrap(), 0, "{table}");
     }
     for table in ["lww_binding_stages", "lww_binding_sources", "lww_binding_source_units"] {

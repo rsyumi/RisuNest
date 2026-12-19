@@ -1,9 +1,9 @@
 import { getGenerationOutputPhase, recheckGenerationOutputOwners } from '../process/generationOutputPhase'
 import { advancePluginStorageRemoteChanges, fenceUnknownPluginStorageDrain } from '../plugins/pluginStorageProtection'
 import type { PluginStorageWriteCheck } from '../plugins/pluginStorageProtection'
-import { canonicalJson, canonicalClone } from './saveCoordinatorHelpers'
+import { canonicalClone, canonicalValuesEqual } from './saveCoordinatorHelpers'
 import {claimCommittedWorkingSetRecovery, continueCommittedWorkingSetRefresh, hasRetryableCommittedWorkingSetContinuation, rebaseCommittedWorkingSetContinuation, registerCommittedWorkingSetContinuation} from './committedWorkingSetContinuation'
-import { captureRootEntries, diffRootEntries, type RootEntries } from './entryBaselines'
+import { captureEntryValue, captureRootEntries, changedRootKeys, rootDraftMutations, sameEntryValue, type RootEntries } from './entryBaselines'
 import { generatingConversations } from './generatingConversationRegistry'
 import { captureLwwWorkingSetBaseline, applyLwwWorkingSetUnits } from './lwwWorkingSetApply'
 import { translatePersistentRootUnitIntents } from './persistentIdentityHooks'
@@ -943,7 +943,7 @@ export function createPersistentDataRuntime(
     const captureLiveRootEntries = (): RootEntries =>
         dependencies.state.canonicalCapture?.rootEntries() ?? captureRootEntries(dependencies.state.captureRoot())
     const applyInstalledRootChanges = (before: RootEntries): void => {
-        const changedFields = new Set(diffRootEntries(before, captureLiveRootEntries()).map((mutation) => mutation.key))
+        const changedFields = new Set(changedRootKeys(before, captureLiveRootEntries()))
         if (changedFields.size === 0) return
         try { dependencies.state.afterRemoteRootChange?.(changedFields) }
         catch (error) { dependencies.onBackgroundError?.(error) }
@@ -1202,7 +1202,7 @@ export function createPersistentDataRuntime(
         // The pinned handoff can retire an owner or change its metadata before the received units are applied.
         const characters = coordinator.captureMaterializedBaseline()
         const projectionBaseline = baseline ? { ...baseline, characters } : captureLwwWorkingSetBaseline(
-            database, coordinator.capturePersistentBaselineRoot(), dependencies.state.capturePresets?.() ?? null, characters, coordinator.capturePresetRecordBaseline(),
+            database, coordinator.capturePersistentBaselineEntries(), dependencies.state.capturePresets?.() ?? null, characters, coordinator.capturePresetRecordBaseline(),
         )
         const selectedTarget = workingSet.captureSelectedConversationTarget()
         const selectedSession = workingSet.activeConversationSession
@@ -1230,17 +1230,17 @@ export function createPersistentDataRuntime(
             const [kind, field] = JSON.parse(key) as string[]
             return kind === 'root' ? [field] : []
         }))]
-        const rootValue = (field: string) => canonicalJson({ value: (database as unknown as Record<string, unknown>)[field] })
-        let rootBefore: string[] = []
+        const rootValue = (field: string) => captureEntryValue(field, (database as unknown as Record<string, unknown>)[field])
+        let rootBefore: unknown[] = []
         const receivedPlugins = localIntent ? [] : [...new Set(result.affectedKeys.flatMap((key) => {
             const [kind, collection, name] = JSON.parse(key) as string[]
             return kind === 'record' && collection === 'plugins' ? [name] : []
         }))]
-        const pluginLoadInputs = () => canonicalJson(receivedPlugins.map((name) => {
+        const pluginLoadInputs = () => receivedPlugins.map((name) => {
             const plugin = database.plugins?.find((value) => value.name === name)
             return plugin ? [plugin.enabled, plugin.script, plugin.version, plugin.arguments, plugin.realArg] : null
-        }))
-        let pluginsBefore = ''
+        })
+        let pluginsBefore: unknown
         let pluginsChanged = false
         // Membership and order units can move the selected entries away from their indexes.
         const reselect = result.affectedKeys.some((key) => {
@@ -1254,7 +1254,7 @@ export function createPersistentDataRuntime(
             if (dependencies.state.captureWorkingSetDatabase?.() !== database) throw new Error('Persistent working set changed during unit projection')
             dependencies.state.beforeCapture?.()
             rootBefore = rootFields.map(rootValue)
-            if (receivedPlugins.length) pluginsBefore = pluginLoadInputs()
+            if (receivedPlugins.length) pluginsBefore = canonicalClone(pluginLoadInputs())
             if (reselect) pinnedSelection = {
                 characterId: dependencies.state.getSelectedCharacterId() ?? null,
                 conversationId: dependencies.state.getSelectedConversationId?.() ?? null,
@@ -1263,14 +1263,16 @@ export function createPersistentDataRuntime(
         }, () => {
             // Corrected in the same turn as the projection, before any view reads the indexes.
             if (pinnedSelection) reopenConversation = reconcileAppliedSelection(database, pinnedSelection)
-            pluginsChanged = receivedPlugins.length > 0 && pluginLoadInputs() !== pluginsBefore
+            pluginsChanged = receivedPlugins.length > 0 && !canonicalValuesEqual(pluginsBefore, pluginLoadInputs())
             const beforeDerive = captureLiveRootEntries()
             if (rootFields.length > 0) dependencies.state.fillRootFieldDefaults?.(rootFields)
             dependencies.state.afterRemoteApply?.()
-            for (const mutation of diffRootEntries(beforeDerive, captureLiveRootEntries())) {
+            const afterDerive = captureLiveRootEntries()
+            // A field the derive changed holds a stored value, not an edit to save again.
+            for (const key of changedRootKeys(beforeDerive, afterDerive)) {
                 const root = projectionBaseline.root as unknown as Record<string, unknown>
-                if (mutation.type === 'set') root[mutation.key] = mutation.value
-                else delete root[mutation.key]
+                if (afterDerive.has(key)) root[key] = afterDerive.get(key)
+                else delete root[key]
             }
             coordinator.ensureDefaultPersona()
             if (projectionObserver) {
@@ -1287,8 +1289,8 @@ export function createPersistentDataRuntime(
                 })
             }
         })
-        coordinator.adoptAppliedUnitState(lease.revision, applied.root, applied.presets, applied.characters, applied.presetRecords)
-        const changedRootFields = new Set(rootFields.filter((field, index) => rootValue(field) !== rootBefore[index]))
+        coordinator.adoptAppliedUnitState(lease.revision, rootDraftMutations(applied.rootEntries, applied.root), applied.presets, applied.characters, applied.presetRecords)
+        const changedRootFields = new Set(rootFields.filter((field, index) => !sameEntryValue(rootValue(field), rootBefore[index])))
         if (changedRootFields.size > 0) {
             try { dependencies.state.afterRemoteRootChange?.(changedRootFields) }
             catch (error) { dependencies.onBackgroundError?.(error) }
@@ -1318,7 +1320,7 @@ export function createPersistentDataRuntime(
         advancePluginStorageRemoteChanges(keys)
     }
     const captureReceiveBaseline = (database: Database): UnitProjectionBaseline =>
-        captureLwwWorkingSetBaseline(database, dependencies.state.captureRoot(), dependencies.state.capturePresets?.() ?? null, [], coordinator.capturePresetRecordBaseline())
+        captureLwwWorkingSetBaseline(database, captureLiveRootEntries(), dependencies.state.capturePresets?.() ?? null, [], coordinator.capturePresetRecordBaseline())
     const projectReceivedUnits = async (result: LwwApplyResult, baseline?: UnitProjectionBaseline) => {
         const windowed = workingSet.selectedConversationMode === 'windowed'
         try {

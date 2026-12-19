@@ -3,7 +3,9 @@ use std::collections::BTreeSet;
 #[test]
 fn all_live_tables_have_an_explicit_preservation_owner() {
     let portable = [
-        "root",
+        "library_roots",
+        "root_fields",
+        "root_members",
         "bot_presets",
         "characters",
         "conversations",
@@ -11,6 +13,8 @@ fn all_live_tables_have_an_explicit_preservation_owner() {
         "plugin_storage",
         "asset_aliases",
         "asset_owner_heads",
+        "record_fields",
+        "record_entries",
     ];
     let local_operations = [
         "meta",
@@ -27,6 +31,7 @@ fn all_live_tables_have_an_explicit_preservation_owner() {
         "content_changes",
         "content_change_consumers",
         "content_change_floor",
+        "root_changes",
         "library_sync_selection",
         "local_library_identity",
         "external_storage_jobs",
@@ -63,12 +68,13 @@ fn all_live_tables_have_an_explicit_preservation_owner() {
         "message_page_indexes", "message_page_manifests",
         "message_page_proofs", "message_page_verified_objects",
     ];
+    let derived_record_state = ["record_entry_pages"];
     let server_operations = [
         "server_sync_state",
     ];
     let groups = [
         &portable[..], &shared_unit_state[..], &derived_message_state[..],
-        &local_operations[..], &server_operations[..],
+        &derived_record_state[..], &local_operations[..], &server_operations[..],
     ];
     let mut classified = BTreeSet::new();
     for group in groups {
@@ -137,7 +143,7 @@ fn content_change_schema_retains_live_protections_without_write_only_tables() {
     assert!(db.execute("INSERT INTO content_change_consumers VALUES('invalid-rebuild','revision-0',0,2)", []).is_err());
     assert!(db.execute("INSERT INTO content_change_context VALUES(1,'revision-0',0,'unknown')", []).is_err());
     let version: u32 = db.query_row("PRAGMA user_version", [], |row| row.get(0)).unwrap();
-    assert_eq!(version, super::schema::SCHEMA_VERSION);
+    assert_eq!(version, super::schema::V2_SCHEMA_VERSION);
 }
 
 fn table_names(db: &rusqlite::Connection) -> BTreeSet<String> {
@@ -223,7 +229,7 @@ fn fresh_split_layout_validates_and_matches_an_in_place_upgrade() {
 fn split_layout_inventories_classify_every_generation_table_and_column() {
     use super::{GenerationRows, GENERATION_BYTE_COLUMNS, GENERATION_STORAGE, LOGICAL_V1_TABLES};
     let mut released = rusqlite::Connection::open_in_memory().unwrap();
-    super::schema::initialize(&mut released).unwrap();
+    super::schema::create_schema(&mut released).unwrap();
     let mut split = rusqlite::Connection::open_in_memory().unwrap();
     super::schema::create_v2_schema(&mut split).unwrap();
 
@@ -267,8 +273,22 @@ fn split_layout_inventories_classify_every_generation_table_and_column() {
     }
 
     let logical: Vec<&str> = LOGICAL_V1_TABLES.iter().map(|table| table.name).collect();
-    let released_order: Vec<&str> = super::GENERATION_TABLES.iter().map(|(table, _)| *table).collect();
-    assert_eq!(logical, released_order);
+    assert_eq!(
+        logical,
+        [
+            "root",
+            "bot_presets",
+            "characters",
+            "conversations",
+            "messages",
+            "plugin_storage",
+            "asset_aliases",
+            "asset_alias_replacement_candidates",
+            "asset_owner_heads",
+            "message_page_indexes",
+            "message_page_manifests",
+        ]
+    );
     let mut sourced = BTreeSet::new();
     for table in LOGICAL_V1_TABLES {
         let columns = table_columns(&released, table.name);

@@ -966,6 +966,9 @@ pub(crate) fn open_for_renderer<R: tauri::Runtime>(
             }
         }
         crate::external_storage::leftovers::collect_released_content_later(app);
+        crate::external_storage::runtime::abort_left_uploads_later(app);
+        // Jobs whose process ended before their spool was released.
+        crate::external_storage::leftovers::reclaim_terminal_spools_later(app);
     }
     Ok(opened)
 }
@@ -1242,6 +1245,16 @@ fn open_persistent_store(
     let persistent_store = PersistentStore::open(app_data_dir)?;
     let revision = persistent_store.revision()?;
     crate::generation_diagnostics::root_bytes_observed(persistent_store.logical_root_bytes());
+    // The first open of the process lists what ended processes left while it still holds the
+    // store, so no work of this run can have created such a name yet.
+    static START_LEFTOVERS: std::sync::Once = std::sync::Once::new();
+    START_LEFTOVERS.call_once(|| {
+        crate::trust_boundary::remove_owned_entries_later(persistent_store.start_leftovers(), "Persistent store");
+        match crate::server_sync::credentials::unnamed(&persistent_store) {
+            Ok(ids) => crate::server_sync::credentials::remove_unnamed_later(app_data_dir, ids),
+            Err(error) => crate::nlog!("warn", "Server credentials were not examined: {}", error.code),
+        }
+    });
     *store = Some(persistent_store);
 
     Ok(PersistentStoreOpenResult {
@@ -4649,7 +4662,7 @@ mod tests {
         );
         assert_eq!(revision_before_sweep, 1);
         assert_eq!(root_before_sweep.value["username"], "active");
-        for (table, _) in super::super::GENERATION_TABLES {
+        for (table, _) in super::super::GENERATION_STORAGE {
             let remaining: i64 = reopened
                 .connection
                 .query_row(

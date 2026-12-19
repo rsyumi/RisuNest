@@ -2,6 +2,9 @@ use super::classification::*;
 use super::*;
 use serde_json::{json, Map};
 use super::super::stored_json::{self, Depth, Document, Object, Raw};
+use super::super::query::{self, character_owner, conversation_owner, preset_owner};
+use super::super::record_fields::{self, RecordOwner};
+use super::super::root_store;
 use device_store::plugin_values::{self, structure, text_value as plugin_text};
 
 const PERSONA_FIELDS: &[&str] = &[
@@ -72,6 +75,7 @@ pub(super) fn known(key: &UnitKey) -> bool {
         _ => false,
     }
 }
+#[cfg(test)]
 fn text_value(
     db: &Connection,
     sql: &str,
@@ -82,12 +86,15 @@ fn text_value(
         .transpose()
 }
 fn root(db: &Connection, generation: &str) -> StoreResult<Value> {
-    Ok(text_value(
-        db,
-        "SELECT value FROM root WHERE generation=?1",
-        [generation],
-    )?
-    .unwrap_or_else(|| json!({})))
+    Ok(match query::root_text(db, generation)? {
+        Some(text) => serde_json::from_str(&text)?,
+        None => json!({}),
+    })
+}
+fn record_value(db: &Connection, generation: &str, owner: RecordOwner<'_>) -> StoreResult<Option<Value>> {
+    query::record_text(db, generation, owner)?
+        .map(|text| serde_json::from_str(&text).map_err(Into::into))
+        .transpose()
 }
 fn add(
     db: &Connection,
@@ -130,8 +137,7 @@ fn stored_text(
     Ok(db.query_row(sql, parameters, |r| r.get(0)).optional()?)
 }
 fn stored_root(db: &Connection, generation: &str) -> StoreResult<String> {
-    Ok(stored_text(db, "SELECT value FROM root WHERE generation=?1", [generation])?
-        .unwrap_or_else(|| "{}".to_owned()))
+    Ok(query::root_text(db, generation)?.unwrap_or_else(|| "{}".to_owned()))
 }
 /// `add` of a stored value, encoded from its text.
 fn add_stored(
@@ -258,11 +264,7 @@ fn capture_preset(
     id: &str,
     out: &mut BTreeMap<UnitKey, UnitValue>,
 ) -> StoreResult<()> {
-    if let Some(text) = stored_text(
-        db,
-        "SELECT value FROM bot_presets WHERE generation=?1 AND preset_id=?2",
-        params![generation, id],
-    )? {
+    if let Some(text) = query::record_text(db, generation, preset_owner(id))? {
         let document = Document::parse(&text, Depth::Limited)?;
         add(db, out, &["exists", "preset", id], &json!(true))?;
         stored_fields(db, out, &["preset", id], document.value().object()?.as_ref(), PRESET_FIELDS)?;
@@ -295,11 +297,7 @@ fn capture_character(
     before: bool,
     out: &mut BTreeMap<UnitKey, UnitValue>,
 ) -> StoreResult<()> {
-    if let Some(text) = stored_text(
-        db,
-        "SELECT detail FROM characters WHERE generation=?1 AND character_id=?2",
-        params![generation, id],
-    )? {
+    if let Some(text) = query::record_text(db, generation, character_owner(id))? {
         let document = Document::parse(&text, Depth::Limited)?;
         capture_character_detail(db, generation, id, document.value().object()?.as_ref(), full, before, out)?;
     }
@@ -388,9 +386,7 @@ fn capture_character_fields(
     fields: &BTreeSet<String>,
     out: &mut BTreeMap<UnitKey, UnitValue>,
 ) -> StoreResult<()> {
-    if let Some(detail) = text_value(db,
-        "SELECT detail FROM characters WHERE generation=?1 AND character_id=?2", params![generation, id],
-    )? {
+    if let Some(detail) = record_value(db, generation, character_owner(id))? {
         for field in fields {
             if let Some(mut value) = detail.get(field).cloned() {
                 if field == "statics" {
@@ -411,7 +407,7 @@ fn capture_conversation(
     before: bool,
     out: &mut BTreeMap<UnitKey, UnitValue>,
 ) -> StoreResult<()> {
-    if let Some(text)=stored_text(db,"SELECT detail FROM conversations WHERE generation=?1 AND character_id=?2 AND conversation_id=?3",params![generation,char_id,id])? {
+    if let Some(text)=query::record_text(db,generation,conversation_owner(char_id,id))? {
         let document=Document::parse(&text,Depth::Limited)?;
         add(db,out,&["exists","conversation",char_id,id],&json!(true))?;stored_fields(db,out,&["conversation",char_id,id],document.value().object()?.as_ref(),CONVERSATION_FIELDS)?;
         let unchanged=edits.is_some_and(<[_]>::is_empty)||edits.is_none()&&out.contains_key(&unit_key(&["messages",char_id,id])?);
@@ -431,7 +427,7 @@ pub(in crate::persistent_store) fn capture_targets(
     let mut out = BTreeMap::new();
     if input.root.is_some() {
         capture_root(db, generation, &mut out)?;
-    } else if let Some(mutations) = &input.root_mutations {
+    } else if let Some(mutations) = input.root_mutations.as_ref().filter(|mutations| !mutations.is_empty()) {
         let fields = mutations.iter().map(|mutation| match mutation {
             super::super::RootMutation::Set { key, .. } | super::super::RootMutation::Delete { key } => key.clone(),
         }).collect();
@@ -512,11 +508,7 @@ pub(in crate::persistent_store) fn capture_targets(
                 .collect::<Result<_, _>>()?;
             v
         };
-        let folders = text_value(
-            db,
-            "SELECT detail FROM characters WHERE generation=?1 AND character_id=?2",
-            params![generation, character_id],
-        )?
+        let folders = record_value(db, generation, character_owner(character_id))?
         .and_then(|v| v.get("chatFolders").cloned())
         .unwrap_or(json!([]));
         add(
@@ -633,11 +625,7 @@ fn capture_key(
                     .collect::<Result<_, _>>()?;
                 v
             };
-            let folders = text_value(
-                db,
-                "SELECT detail FROM characters WHERE generation=?1 AND character_id=?2",
-                params![generation, p[2]],
-            )?
+            let folders = record_value(db, generation, character_owner(&p[2]))?
             .and_then(|v| v.get("chatFolders").cloned())
             .unwrap_or(json!([]));
             add(
@@ -758,7 +746,7 @@ pub(in crate::persistent_store) fn visit_generation_units(
     let mut rows = characters.query([generation])?;
     while let Some(row) = rows.next()? {
         let id: String = row.get(0)?;
-        let Some(text) = stored_text(tx, "SELECT detail FROM characters WHERE generation=?1 AND character_id=?2", params![generation,id])? else { continue; };
+        let Some(text) = query::record_text(tx, generation, character_owner(&id))? else { continue; };
         let document = Document::parse(&text, Depth::Limited)?;
         let detail = document.value().object()?;
         let mut values = BTreeMap::new();
@@ -882,7 +870,7 @@ pub(in crate::persistent_store) mod value_reference {
     use super::*;
 
     pub(in crate::persistent_store) fn set_character_order(
-        tx: &Connection,
+        tx: &Transaction<'_>,
         generation: &str,
         order: &Value,
     ) -> StoreResult<()> {
@@ -892,7 +880,7 @@ pub(in crate::persistent_store) mod value_reference {
     }
 
     pub(in crate::persistent_store) fn sort_root_records(
-        tx: &Connection,
+        tx: &Transaction<'_>,
         generation: &str,
         collection: &str,
         ids: &[String],
@@ -910,7 +898,7 @@ pub(in crate::persistent_store) mod value_reference {
     }
 
     pub(in crate::persistent_store) fn preserve_local_root(
-        db: &Connection,
+        db: &Transaction<'_>,
         active: &str,
         staged: &str,
     ) -> StoreResult<()> {
@@ -1034,11 +1022,7 @@ pub(in crate::persistent_store) mod value_reference {
         before: bool,
         out: &mut BTreeMap<UnitKey, UnitValue>,
     ) -> StoreResult<()> {
-        if let Some(value) = text_value(
-            db,
-            "SELECT detail FROM characters WHERE generation=?1 AND character_id=?2",
-            params![generation, id],
-        )? {
+        if let Some(value) = record_value(db, generation, character_owner(id))? {
             add(
                 db,
                 out,
@@ -1110,7 +1094,7 @@ pub(in crate::persistent_store) mod value_reference {
             v
         };
         for id in &ids {
-            if let Some(value) = text_value(db, "SELECT value FROM bot_presets WHERE generation=?1 AND preset_id=?2", params![generation, id])? {
+            if let Some(value) = record_value(db, generation, preset_owner(id))? {
                 add(db, out, &["exists", "preset", id], &json!(true))?;
                 fields(db, out, &["preset", id], &value, PRESET_FIELDS)?;
             }
@@ -1141,7 +1125,7 @@ pub(in crate::persistent_store) mod value_reference {
         before: bool,
         out: &mut BTreeMap<UnitKey, UnitValue>,
     ) -> StoreResult<()> {
-        if let Some(value)=text_value(db,"SELECT detail FROM conversations WHERE generation=?1 AND character_id=?2 AND conversation_id=?3",params![generation,char_id,id])? {
+        if let Some(value)=record_value(db,generation,conversation_owner(char_id,id))? {
             add(db,out,&["exists","conversation",char_id,id],&json!(true))?;fields(db,out,&["conversation",char_id,id],&value,CONVERSATION_FIELDS)?;
             let unchanged=edits.is_some_and(<[_]>::is_empty)||edits.is_none()&&out.contains_key(&unit_key(&["messages",char_id,id])?);
             let manifest=if before || unchanged {crate::persistent_store::message_pages::current_manifest(db,generation,char_id,id)?}else{crate::persistent_store::message_pages::capture_manifest(db,generation,char_id,id,edits)?};
@@ -1335,7 +1319,7 @@ fn patch(value: &mut Value, field: &str, next: Option<Value>) -> StoreResult<()>
 /// Writes the stored root as `write_root` writes the value `write` describes:
 /// `write` gets the root's members when it is an object, and the whole root.
 fn rewrite_root(
-    tx: &Connection,
+    tx: &Transaction<'_>,
     generation: &str,
     write: impl FnOnce(Option<&Object<'_>>, Raw<'_>, &mut Vec<u8>) -> StoreResult<()>,
 ) -> StoreResult<()> {
@@ -1343,14 +1327,10 @@ fn rewrite_root(
     let document = Document::parse(&text, Depth::Limited)?;
     let mut out = Vec::new();
     write(document.value().object()?.as_ref(), document.value(), &mut out)?;
-    tx.execute(
-        "UPDATE root SET value=?2 WHERE generation=?1",
-        params![generation, stored_json::text(out)?],
-    )?;
-    Ok(())
+    write_root_text(tx, generation, &out)
 }
 pub(in crate::persistent_store) fn set_character_order(
-    tx: &Connection,
+    tx: &Transaction<'_>,
     generation: &str,
     order: &Value,
 ) -> StoreResult<()> {
@@ -1367,7 +1347,7 @@ pub(in crate::persistent_store) fn set_character_order(
 /// Sorts a root collection's records by the position of their ids in `ids`,
 /// records without one first.
 pub(in crate::persistent_store) fn sort_root_records(
-    tx: &Connection,
+    tx: &Transaction<'_>,
     generation: &str,
     collection: &str,
     ids: &[String],
@@ -1391,12 +1371,11 @@ pub(in crate::persistent_store) fn sort_root_records(
         })
     })
 }
-fn write_root(tx: &Connection, generation: &str, value: &Value) -> StoreResult<()> {
-    tx.execute(
-        "UPDATE root SET value=?2 WHERE generation=?1",
-        params![generation, serde_json::to_string(value)?],
-    )?;
-    Ok(())
+fn write_root(tx: &Transaction<'_>, generation: &str, value: &Value) -> StoreResult<()> {
+    write_root_text(tx, generation, &serde_json::to_vec(value)?)
+}
+fn write_root_text(tx: &Transaction<'_>, generation: &str, text: &[u8]) -> StoreResult<()> {
+    root_store::write_root(tx, generation, &mut &text[..], text.len() as u64)
 }
 fn patch_array(
     root: &mut Value,
@@ -1488,12 +1467,7 @@ pub(in crate::persistent_store) fn character_detail(
     generation: &str,
     id: &str,
 ) -> StoreResult<Value> {
-    text_value(
-        tx,
-        "SELECT detail FROM characters WHERE generation=?1 AND character_id=?2",
-        params![generation, id],
-    )?
-    .ok_or_else(|| error("parent-missing"))
+    record_value(tx, generation, character_owner(id))?.ok_or_else(|| error("parent-missing"))
 }
 /// Patches a held character detail the way `apply` would, for a key that
 /// `character_detail_key` accepts.
@@ -1552,12 +1526,7 @@ fn apply_value(
                 local.archived_at = archived.archived_at;
                 archived = local;
             }
-            let detail = text_value(
-                tx,
-                "SELECT detail FROM characters WHERE generation=?1 AND character_id=?2",
-                params![generation, p[1]],
-            )?
-            .ok_or_else(|| error("parent-missing"))?;
+            let detail = record_value(tx, generation, character_owner(&p[1]))?.ok_or_else(|| error("parent-missing"))?;
             let marker = super::super::archive::marker_detail(
                 &p[1],
                 detail
@@ -1570,7 +1539,8 @@ fn apply_value(
                     .unwrap_or("character"),
             );
             commit::delete_character_contents(tx, generation, &p[1])?;
-            tx.execute("UPDATE characters SET archived_object=?3,detail=?4,conversation_count=0 WHERE generation=?1 AND character_id=?2",params![generation,p[1],serde_json::to_string(&archived)?,serde_json::to_string(&marker)?])?;
+            let record = commit::write_record_text(tx, generation, character_owner(&p[1]), &serde_json::to_vec(&marker)?)?;
+            tx.execute("UPDATE characters SET archived_object=?3,compact_detail=?4,external_fields=?5,conversation_count=0 WHERE generation=?1 AND character_id=?2",params![generation,p[1],serde_json::to_string(&archived)?,record.compact,record.external_fields])?;
         }
         return Ok(());
     }
@@ -1610,19 +1580,18 @@ fn apply_value(
             commit::put_character_detail(tx, generation, &v)?;
         }
         "conversation" => {
-            let mut v=text_value(tx,"SELECT detail FROM conversations WHERE generation=?1 AND character_id=?2 AND conversation_id=?3",params![generation,p[1],p[2]])?.ok_or_else(||error("parent-missing"))?;
+            let owner = conversation_owner(&p[1], &p[2]);
+            let mut v=record_value(tx,generation,owner)?.ok_or_else(||error("parent-missing"))?;
             patch(&mut v, &p[3], next)?;
-            tx.execute("UPDATE conversations SET detail=?4,name=?5,recent_at=CASE WHEN ?7='lastDate' THEN ?6 ELSE recent_at END WHERE generation=?1 AND character_id=?2 AND conversation_id=?3",params![generation,p[1],p[2],serde_json::to_string(&v)?,v.get("name").and_then(Value::as_str).unwrap_or_default(),v.get("lastDate").and_then(Value::as_i64).unwrap_or_default(),p[3]])?;
+            let record = commit::write_record_text(tx, generation, owner, &serde_json::to_vec(&v)?)?;
+            tx.execute("UPDATE conversations SET compact_detail=?4,external_fields=?8,name=?5,recent_at=CASE WHEN ?7='lastDate' THEN ?6 ELSE recent_at END WHERE generation=?1 AND character_id=?2 AND conversation_id=?3",params![generation,p[1],p[2],record.compact,v.get("name").and_then(Value::as_str).unwrap_or_default(),v.get("lastDate").and_then(Value::as_i64).unwrap_or_default(),p[3],record.external_fields])?;
         }
         "preset" => {
-            let mut v = text_value(
-                tx,
-                "SELECT value FROM bot_presets WHERE generation=?1 AND preset_id=?2",
-                params![generation, p[1]],
-            )?
-            .ok_or_else(|| error("parent-missing"))?;
+            let owner = preset_owner(&p[1]);
+            let mut v = record_value(tx, generation, owner)?.ok_or_else(|| error("parent-missing"))?;
             patch(&mut v, &p[2], next)?;
-            tx.execute("UPDATE bot_presets SET value=?3,name=?4,image=?5 WHERE generation=?1 AND preset_id=?2",params![generation,p[1],serde_json::to_string(&v)?,v.get("name").and_then(Value::as_str).unwrap_or_default(),v.get("image").and_then(Value::as_str)])?;
+            let record = commit::write_record_text(tx, generation, owner, &serde_json::to_vec(&v)?)?;
+            tx.execute("UPDATE bot_presets SET compact_value=?3,external_fields=?6,name=?4,image=?5 WHERE generation=?1 AND preset_id=?2",params![generation,p[1],record.compact,v.get("name").and_then(Value::as_str).unwrap_or_default(),v.get("image").and_then(Value::as_str),record.external_fields])?;
         }
         "exists" => {
             if next.is_none() {
@@ -1647,6 +1616,7 @@ fn apply_value(
                         }
                     }
                     "preset" => {
+                        record_fields::delete_record(tx, generation, preset_owner(&p[2]))?;
                         tx.execute(
                             "DELETE FROM bot_presets WHERE generation=?1 AND preset_id=?2",
                             params![generation, p[2]],
@@ -1672,13 +1642,12 @@ fn apply_value(
             } else {
                 match p[1].as_str() {
                     "character" => {
-                        if text_value(
-                            tx,
-                            "SELECT detail FROM characters WHERE generation=?1 AND character_id=?2",
+                        let present: bool = tx.query_row(
+                            "SELECT EXISTS(SELECT 1 FROM characters WHERE generation=?1 AND character_id=?2)",
                             params![generation, p[2]],
-                        )?
-                        .is_none()
-                        {
+                            |r| r.get(0),
+                        )?;
+                        if !present {
                             // `chatPage` never syncs, so a character first seen here
                             // selects its first conversation, as a new upstream one does.
                             commit::put_character_detail(
@@ -1689,30 +1658,40 @@ fn apply_value(
                         }
                     }
                     "conversation" => {
-                        let inserted = tx.execute(
-                            "INSERT OR IGNORE INTO conversations VALUES(?1,?2,?3,0,0,'',0,?4)",
-                            params![
-                                generation,
-                                p[2],
-                                p[3],
-                                serde_json::to_string(&json!({"id":p[3],"name":""}))?
-                            ],
+                        let present: bool = tx.query_row(
+                            "SELECT EXISTS(SELECT 1 FROM conversations WHERE generation=?1 AND character_id=?2 AND conversation_id=?3)",
+                            params![generation, p[2], p[3]],
+                            |r| r.get(0),
                         )?;
                         // A replacement writes characters before their conversations, and
                         // no later unit has to recount them.
-                        if inserted > 0 {
+                        if !present {
+                            let body = serde_json::to_vec(&json!({"id":p[3],"name":""}))?;
+                            let record = commit::write_record_text(tx, generation, conversation_owner(&p[2], &p[3]), &body)?;
+                            tx.execute(
+                                "INSERT INTO conversations (generation,character_id,conversation_id,configured_index,
+                                     recent_at,name,message_count,compact_detail,external_fields)
+                                 VALUES(?1,?2,?3,0,0,'',0,?4,?5)",
+                                params![generation, p[2], p[3], record.compact, record.external_fields],
+                            )?;
                             commit::refresh_character_summary(tx, generation, &p[2])?;
                         }
                     }
                     "preset" => {
-                        tx.execute(
-                            "INSERT OR IGNORE INTO bot_presets VALUES(?1,?2,0,'',NULL,?3)",
-                            params![
-                                generation,
-                                p[2],
-                                serde_json::to_string(&json!({"id":p[2],"name":""}))?
-                            ],
+                        let present: bool = tx.query_row(
+                            "SELECT EXISTS(SELECT 1 FROM bot_presets WHERE generation=?1 AND preset_id=?2)",
+                            params![generation, p[2]],
+                            |r| r.get(0),
                         )?;
+                        if !present {
+                            let body = serde_json::to_vec(&json!({"id":p[2],"name":""}))?;
+                            let record = commit::write_record_text(tx, generation, preset_owner(&p[2]), &body)?;
+                            tx.execute(
+                                "INSERT INTO bot_presets (generation,preset_id,configured_index,name,image,compact_value,external_fields)
+                                 VALUES(?1,?2,0,'',NULL,?3,?4)",
+                                params![generation, p[2], record.compact, record.external_fields],
+                            )?;
+                        }
                     }
                     "persona" => {
                         // Fields can arrive in a later receive than the membership.
@@ -1738,12 +1717,7 @@ fn apply_value(
                 patch(&mut v, "characterOrder", next)?;
                 write_root(tx, generation, &v)?;
             } else if p[1] == "conversations" {
-                let mut v = text_value(
-                    tx,
-                    "SELECT detail FROM characters WHERE generation=?1 AND character_id=?2",
-                    params![generation, p[2]],
-                )?
-                .ok_or_else(|| error("parent-missing"))?;
+                let mut v = record_value(tx, generation, character_owner(&p[2]))?.ok_or_else(|| error("parent-missing"))?;
                 let folders = next.and_then(|v| v.get("folders").cloned());
                 if v.get("chatFolders").is_some()
                     || folders
@@ -2017,7 +1991,7 @@ pub(in crate::persistent_store) fn refresh_orders(
 }
 
 pub(in crate::persistent_store) fn refresh_orders_charged(
-    tx: &Connection, generation: &str, changed: &[UnitKey], mut written: Option<&mut dyn FnMut(i64) -> StoreResult<()>>,
+    tx: &Transaction<'_>, generation: &str, changed: &[UnitKey], mut written: Option<&mut dyn FnMut(i64) -> StoreResult<()>>,
 ) -> StoreResult<()> {
     let mut scopes = BTreeSet::new();
     for key in changed {
@@ -2218,23 +2192,23 @@ pub(in crate::persistent_store) fn refresh_orders_charged(
                 }
             }
             set_character_order(tx, generation, &Value::Array(projected))?;
-            if let Some(written) = written.as_deref_mut() { written(tx.query_row("SELECT length(CAST(value AS BLOB)) FROM root WHERE generation=?1", [generation], |row| row.get(0))?)?; }
+            if let Some(written) = written.as_deref_mut() { written(root_bytes(tx, generation)?)?; }
         }
         for (i, id) in ids.iter().enumerate() {
             match p[1].as_str() {
                 "characters" => {
                     if tx.execute("UPDATE characters SET configured_index=?3 WHERE generation=?1 AND character_id=?2 AND configured_index<>?3",params![generation,id,i as i64])? > 0 {
-                        if let Some(written) = written.as_deref_mut() { written(tx.query_row("SELECT length(CAST(detail AS BLOB)) FROM characters WHERE generation=?1 AND character_id=?2", params![generation,id], |row| row.get(0))?)?; }
+                        if let Some(written) = written.as_deref_mut() { written(query::record_bytes(tx, generation, character_owner(id))?)?; }
                     }
                 }
                 "conversations" => {
                     if tx.execute("UPDATE conversations SET configured_index=?4 WHERE generation=?1 AND character_id=?2 AND conversation_id=?3 AND configured_index<>?4",params![generation,p[2],id,i as i64])? > 0 {
-                        if let Some(written) = written.as_deref_mut() { written(tx.query_row("SELECT length(CAST(detail AS BLOB)) FROM conversations WHERE generation=?1 AND character_id=?2 AND conversation_id=?3", params![generation,p[2],id], |row| row.get(0))?)?; }
+                        if let Some(written) = written.as_deref_mut() { written(query::record_bytes(tx, generation, conversation_owner(&p[2], id))?)?; }
                     }
                 }
                 "presets" => {
                     if tx.execute("UPDATE bot_presets SET configured_index=?3 WHERE generation=?1 AND preset_id=?2 AND configured_index<>?3",params![generation,id,i as i64])? > 0 {
-                        if let Some(written) = written.as_deref_mut() { written(tx.query_row("SELECT length(CAST(value AS BLOB)) FROM bot_presets WHERE generation=?1 AND preset_id=?2", params![generation,id], |row| row.get(0))?)?; }
+                        if let Some(written) = written.as_deref_mut() { written(query::record_bytes(tx, generation, preset_owner(id))?)?; }
                     }
                 }
                 _ => {}
@@ -2245,10 +2219,15 @@ pub(in crate::persistent_store) fn refresh_orders_charged(
             "personas" | "modules" | "loadouts" | "customModels" | "plugins"
         ) {
             sort_root_records(tx, generation, &p[1], &ids)?;
-            if let Some(written) = written.as_deref_mut() { written(tx.query_row("SELECT length(CAST(value AS BLOB)) FROM root WHERE generation=?1", [generation], |row| row.get(0))?)?; }
+            if let Some(written) = written.as_deref_mut() { written(root_bytes(tx, generation)?)?; }
         }
     }
     Ok(())
+}
+
+fn root_bytes(db: &Connection, generation: &str) -> StoreResult<i64> {
+    let header = root_store::read_header(db, generation)?;
+    Ok(header.map_or(0, |header| i64::try_from(header.byte_size).unwrap_or(i64::MAX)))
 }
 
 /// Folds a conversation's ranges into edits against the stored manifest,
@@ -2297,7 +2276,7 @@ fn conversation_edits(
 }
 
 pub(in crate::persistent_store) fn preserve_local_root(
-    db: &Connection,
+    db: &Transaction<'_>,
     active: &str,
     staged: &str,
 ) -> StoreResult<()> {
@@ -2319,11 +2298,7 @@ pub(in crate::persistent_store) fn preserve_local_root(
         None if local.is_empty() => next.value().write_json(&mut out)?,
         None => return Err(error("invalid-unit-record")),
     }
-    db.execute(
-        "UPDATE root SET value=?2 WHERE generation=?1",
-        params![staged, stored_json::text(out)?],
-    )?;
-    Ok(())
+    write_root_text(db, staged, &out)
 }
 /// Root fields that are not units, which a replacement keeps from this device.
 fn is_local_root_field(key: &str) -> bool {

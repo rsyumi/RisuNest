@@ -7,6 +7,8 @@ use serde::Serialize;
 /// How long journal bodies, operation receipts and superseded versions stay
 /// retained after an inactive device or an old write.
 const RETENTION_SECONDS: i64 = 604800;
+/// Free pages one trash pass returns to the file system.
+const VACUUM_PAGES: u32 = 4096;
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -55,6 +57,17 @@ pub(super) struct OrphanScan {
     shard: u8,
     objects: Option<std::fs::ReadDir>,
     staging: Option<std::fs::ReadDir>,
+}
+impl OrphanScan {
+    /// A server that restarts before one round still reaches every shard.
+    pub(super) fn from_random_shard() -> Self {
+        let mut shard = [0u8];
+        let _ = getrandom::getrandom(&mut shard);
+        Self {
+            shard: shard[0],
+            ..Default::default()
+        }
+    }
 }
 impl Store {
     fn reconcile_orphans(&self, db: &Connection) -> Result<()> {
@@ -300,9 +313,11 @@ impl Store {
             [],
             |r| r.get::<_, i64>(0),
         )? as u64;
-        if !removed.is_empty() {
-            db.execute_batch("PRAGMA incremental_vacuum;")?;
-        }
+        // Each step frees one page. Pages left over, also from earlier passes,
+        // are freed by the next pass.
+        let mut vacuum = db.prepare(&format!("PRAGMA incremental_vacuum({VACUUM_PAGES})"))?;
+        let mut steps = vacuum.query([])?;
+        while steps.next()?.is_some() {}
         Ok(pass)
     }
     pub(super) fn lease_object(db: &Connection, device: &Device, digest: &str) -> Result<()> {
@@ -552,6 +567,47 @@ mod recovery_tests {
         assert!(!object.exists());
         assert!(!store.chunk_path(&orphan, 0).unwrap().exists());
         assert!(store.chunk_path(&live, 0).unwrap().exists());
+    }
+
+    #[test]
+    fn each_open_starts_the_orphan_scan_at_a_random_shard() {
+        let dir = tempfile::tempdir().unwrap();
+        drop(Store::init(dir.path()).unwrap());
+        let shards = (0..8)
+            .map(|_| {
+                let store = Store::open(dir.path()).unwrap();
+                let scan = store.orphan_cursor.lock().unwrap();
+                scan.shard
+            })
+            .collect::<std::collections::BTreeSet<_>>();
+        assert!(shards.len() > 1);
+    }
+
+    #[test]
+    fn a_trash_pass_frees_a_bounded_number_of_pages_and_the_next_pass_continues() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::init(dir.path()).unwrap();
+        store
+            .db()
+            .unwrap()
+            .execute_batch(
+                "CREATE TABLE scratch(body BLOB); INSERT INTO scratch VALUES(zeroblob(20971520)); DROP TABLE scratch;",
+            )
+            .unwrap();
+        let free = || {
+            store
+                .db()
+                .unwrap()
+                .query_row("PRAGMA freelist_count", [], |r| r.get::<_, i64>(0))
+                .unwrap()
+        };
+        let before = free();
+        assert!(before > i64::from(VACUUM_PAGES));
+        // No object is removed, so only the free pages call for the vacuum.
+        store.drain_trash().unwrap();
+        assert_eq!(before - free(), i64::from(VACUUM_PAGES));
+        store.drain_trash().unwrap();
+        assert_eq!(free(), 0);
     }
 
     #[test]

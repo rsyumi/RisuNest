@@ -75,6 +75,18 @@ fn durable_file_delta_jobs_pin_bases_survive_restart_and_isolate_devices() {
     assert!(store.run_pending_upload().unwrap());
     assert!(store.upload_progress(&a, &id, None).unwrap().complete);
     assert_eq!(store.get_object(&target_hash).unwrap(), target);
+    // Completion removes the recipe and its bases, and a replayed attach still
+    // succeeds.
+    assert_eq!(
+        db.query_row(
+            "SELECT (SELECT count(*) FROM upload_deltas)+(SELECT count(*) FROM upload_delta_bases)",
+            [],
+            |r| r.get::<_, i64>(0)
+        )
+        .unwrap(),
+        0
+    );
+    store.attach_upload_delta(&a, &id, &body).unwrap();
     let request = TransferRequest {
         target: target_hash.clone(),
         bases: vec![base_hash.clone()],

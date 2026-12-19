@@ -316,20 +316,22 @@ pub(super) fn initialize(connection: &mut Connection) -> StoreResult<()> {
 
     let version: u32 = connection.query_row("PRAGMA user_version", [], |row| row.get(0))?;
     match version {
-        0 => create_schema(connection),
+        0 => create_v2_schema(connection),
         SCHEMA_VERSION => validate_schema(connection),
+        V2_SCHEMA_VERSION => validate_v2_schema(connection),
         _ => Err(StoreError::SchemaMismatch {
             message: format!("unsupported persistent schema version {version}"),
         }),
     }
 }
 
+/// Creates an empty library in the released layout, at `SCHEMA_VERSION`.
+#[cfg(test)]
 pub(super) fn create_schema(connection: &mut Connection) -> StoreResult<()> {
     create_layout(connection, false)
 }
 
 /// Creates an empty library in the split document layout, at `V2_SCHEMA_VERSION`.
-#[cfg_attr(not(test), allow(dead_code))]
 pub(super) fn create_v2_schema(connection: &mut Connection) -> StoreResult<()> {
     create_layout(connection, true)
 }

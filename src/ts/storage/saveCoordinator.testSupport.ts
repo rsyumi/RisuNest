@@ -8,7 +8,7 @@ import type { PersistentDataStore, PersistentRoot, PersistentUnitMutation, RootM
 import { createStoreStub } from './persistentDataStore.testSupport'
 import { canonicalJson } from './saveCoordinatorHelpers'
 import { diffRootMutations } from './rootMutation'
-import { diffFields, diffRecordCollection, recordCollections } from './persistentUnitCapture'
+import { diffFields, recordCollections } from './persistentUnitCapture'
 import { createGenerationDiagnostics } from '../generationDiagnostics'
 
 export function makeDatabase(): Database {
@@ -106,9 +106,21 @@ export function oracleRootChanges(baseline: string | null, root: object): Oracle
     const before = JSON.parse(baseline) as Record<string, unknown>
     let rootMutations = diffRootMutations(before as PersistentRoot, JSON.parse(canonical))
     rootMutations = rootMutations.filter((mutation) => {
-        if (!recordCollections.has(mutation.key)) return true
-        const after = mutation.type === 'set' ? mutation.value : []
-        unitMutations.push(...diffRecordCollection(mutation.key, (before[mutation.key] ?? []) as unknown[], after as unknown[]))
+        const identity = recordCollections.get(mutation.key)
+        if (!identity) return true
+        const records = (values: unknown) => new Map((values as Record<string, unknown>[]).map((value) => [value[identity] as string, value]))
+        const previous = records(before[mutation.key] ?? [])
+        const next = records(mutation.type === 'set' ? mutation.value : [])
+        for (const id of new Set([...previous.keys(), ...next.keys()])) {
+            if (canonicalJson(previous.get(id) ?? null) === canonicalJson(next.get(id) ?? null)) continue
+            if (mutation.key !== 'plugins' && previous.has(id) !== next.has(id)) unitMutations.push(next.has(id)
+                ? { key: JSON.stringify(['exists', mutation.key, id]), type: 'set', value: true }
+                : { key: JSON.stringify(['exists', mutation.key, id]), type: 'delete' })
+            unitMutations.push(next.has(id)
+                ? { key: JSON.stringify(['record', mutation.key, id]), type: 'set', value: next.get(id) }
+                : { key: JSON.stringify(['record', mutation.key, id]), type: 'delete' })
+        }
+        if (canonicalJson([...previous.keys()]) !== canonicalJson([...next.keys()])) unitMutations.push({ key: JSON.stringify(['order', mutation.key]), type: 'set', value: [...next.keys()] })
         return false
     })
     rootMutations = rootMutations.filter((mutation) => {

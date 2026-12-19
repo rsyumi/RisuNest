@@ -10,7 +10,7 @@ fn state(store: &PersistentStore, generation: &str) -> Option<String> {
 }
 
 fn rows(store: &PersistentStore, generation: &str) -> i64 {
-    GENERATION_TABLES
+    GENERATION_STORAGE
         .iter()
         .map(|(table, _)| {
             store
@@ -459,8 +459,8 @@ fn accounting_preserves_snapshot_retention_basis() {
         "SELECT page_count * page_size FROM pragma_page_count(), pragma_page_size()", [], |row| row.get(0),
     ).unwrap()).unwrap();
     let mut retired = 0u64;
-    for (table, columns) in GENERATION_TABLES {
-        let sum = columns.split(',').map(|column| format!("coalesce(octet_length({}),0)", column.trim())).collect::<Vec<_>>().join("+");
+    for (table, columns, _) in GENERATION_BYTE_COLUMNS.iter().filter(|(_, columns, _)| !columns.is_empty()) {
+        let sum = columns.iter().map(|column| format!("coalesce(octet_length({column}),0)")).collect::<Vec<_>>().join("+");
         retired += u64::try_from(store.connection.query_row::<i64, _, _>(
             &format!("SELECT coalesce(sum({sum}),0) FROM {table} WHERE generation=?1"), [&old], |row| row.get(0),
         ).unwrap()).unwrap();
@@ -482,7 +482,8 @@ fn accounting_preserves_snapshot_retention_basis() {
 
 /// Root collection finds generations through the tables that can reference a
 /// CAS object. A new generation table belongs in that list or among the ones
-/// named here, whose objects are not CAS objects.
+/// named here, whose objects are not CAS objects or whose rows exist only
+/// under a listed table's row of the same generation.
 #[test]
 fn root_collection_covers_every_generation_table_that_can_reference_an_object() {
     let without_cas_objects = [
@@ -490,13 +491,49 @@ fn root_collection_covers_every_generation_table_that_can_reference_an_object() 
         "message_page_indexes",
         "message_page_manifests",
     ];
+    let under_listed_rows = [
+        "root_fields",
+        "root_members",
+        "root_changes",
+        "record_fields",
+        "record_entries",
+        "record_entry_pages",
+    ];
     let mut classified = snapshot::ROOT_GENERATION_TABLES
         .iter()
         .chain(without_cas_objects.iter())
+        .chain(under_listed_rows.iter())
         .copied()
         .collect::<Vec<_>>();
     classified.sort_unstable();
-    let mut tables = GENERATION_TABLES.iter().map(|(table, _)| *table).collect::<Vec<_>>();
+    let mut tables = GENERATION_STORAGE.iter().map(|(table, _)| *table).collect::<Vec<_>>();
     tables.sort_unstable();
     assert_eq!(classified, tables);
+}
+
+#[test]
+fn startup_deletes_restore_files_and_snapshot_copies_that_no_stage_names() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut store = PersistentStore::open(directory.path()).unwrap();
+    let snapshot = store.snapshot_create("synthetic-restore-leftovers").unwrap();
+    let stage = store.snapshot_restore_stage(&snapshot.id, "synthetic-restore-leftovers").unwrap().staging_id;
+    let snapshots = directory.path().join("persistent").join("snapshots");
+    let staged = snapshots.join(format!("restore-source-{stage}.sqlite"));
+    assert!(staged.is_file());
+    let candidate = format!("persistent.sqlite.restore-candidate-{}", uuid::Uuid::new_v4());
+    let unstaged = format!("restore-source-staging-{}.sqlite", uuid::Uuid::new_v4());
+    let ended = [candidate.clone(), format!("{candidate}-wal"), unstaged.clone(), format!("{unstaged}-shm")];
+    for name in &ended {
+        std::fs::write(snapshots.join(name), b"synthetic").unwrap();
+    }
+    std::fs::create_dir(snapshots.join(".tmpAb12Cd")).unwrap();
+    std::fs::write(snapshots.join(".tmpAb12Cd").join("certified.sqlite"), b"synthetic").unwrap();
+    std::fs::write(snapshots.join("restore-source-notes.sqlite"), b"synthetic").unwrap();
+    for entry in store.start_leftovers() {
+        assert!(entry.remove().unwrap());
+    }
+    assert!(ended.iter().all(|name| !snapshots.join(name).exists()));
+    assert!(!snapshots.join(".tmpAb12Cd").exists());
+    assert!(staged.is_file());
+    assert!(snapshots.join("restore-source-notes.sqlite").is_file());
 }

@@ -71,7 +71,8 @@ fn repeated_mutations_coalesce_without_pruning_each_write() {
     let tx = store.connection.transaction().unwrap();
     for revision in 2..=10_001 {
         changes::begin_mutation(&tx, &generation, revision, "local").unwrap();
-        tx.execute("UPDATE root SET value=?2 WHERE generation=?1", params![generation, json!({"synthetic": revision}).to_string()]).unwrap();
+        let root = json!({"synthetic": revision}).to_string();
+        crate::persistent_store::root_store::write_root(&tx, &generation, &mut root.as_bytes(), root.len() as u64).unwrap();
         changes::finish_mutation(&tx).unwrap();
     }
     crate::persistent_store::commit::set_active(&tx, 10_001, &generation).unwrap();
