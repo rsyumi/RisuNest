@@ -4,8 +4,50 @@ import type { PersistentRoot, PluginStorageMutation } from './persistentDataStor
 import { defineOwnEnumerableProperty } from './ownEnumerableProperty'
 import { UNOWNED_PLUGIN_OWNER } from '../plugins/pluginOwner'
 
+interface CanonicalTracking {
+    /** A leaf or container whose JSON only the serializer can produce, such as a hook or a BigInt. */
+    serialize: boolean
+    /** A leaf JSON encodes differently: negative zero, a nonfinite number, a symbol, undefined or a hole. */
+    normalize: boolean
+}
+
+let tracking: CanonicalTracking | null = null
+
+function trackLeaf(state: CanonicalTracking, value: unknown): void {
+    switch (typeof value) {
+        case 'string':
+        case 'boolean':
+        case 'object':
+            return
+        case 'number':
+            if (!Number.isFinite(value) || Object.is(value, -0)) state.normalize = true
+            return
+        case 'symbol':
+            state.normalize = true
+            return
+        case 'undefined':
+            if (value === undefined) state.normalize = true
+            else state.serialize = true
+            return
+        default:
+            state.serialize = true
+    }
+}
+
 function canonicalize(value: unknown): unknown {
-    if (Array.isArray(value)) return value.map(canonicalize)
+    if (Array.isArray(value)) {
+        let visited = 0
+        const result = value.map((entry) => {
+            visited++
+            return canonicalize(entry)
+        })
+        if (tracking) {
+            if (!Array.isArray(result) || Object.getPrototypeOf(result) !== Array.prototype) {
+                tracking.serialize = true
+            } else if (visited !== result.length) tracking.normalize = true
+        }
+        return result
+    }
     if (value && typeof value === 'object') {
         const result: Record<string, unknown> = {}
         for (const key of Object.keys(value).sort()) {
@@ -16,19 +58,131 @@ function canonicalize(value: unknown): unknown {
         }
         return result
     }
+    if (tracking) trackLeaf(tracking, value)
     return value
 }
 
-export function canonicalJson(value: unknown): string {
-    const serialized = JSON.stringify(canonicalize(value))
+/**
+ * Runs `canonicalize`, the only reader of the input, once and reports whether
+ * its result can stand for the JSON round trip without the serializer.
+ */
+function trackCanonical(read: () => unknown): CanonicalTracking & { tree: unknown } {
+    const outer = tracking
+    // An inherited hook would run on every copied container.
+    const state: CanonicalTracking = { serialize: 'toJSON' in Array.prototype, normalize: false }
+    tracking = state
+    try {
+        const tree = read()
+        return { tree, serialize: state.serialize, normalize: state.normalize }
+    } finally {
+        tracking = outer
+    }
+}
+
+/** Rewrites a canonical tree in place to what parsing its JSON returns. */
+function normalizeCanonical(value: unknown): unknown {
+    if (typeof value === 'number') return Number.isFinite(value) ? value || 0 : null
+    if (value === null || typeof value !== 'object') return value
+    if (Array.isArray(value)) {
+        for (let index = 0; index < value.length; index++) {
+            const entry = value[index]
+            const next = entry === undefined || typeof entry === 'symbol' ? null : normalizeCanonical(entry)
+            if (!Object.is(next, entry)) value[index] = next
+        }
+        return value
+    }
+    const record = value as Record<string, unknown>
+    for (const key of Object.keys(record)) {
+        const entry = record[key]
+        if (typeof entry === 'symbol') {
+            delete record[key]
+            continue
+        }
+        const next = normalizeCanonical(entry)
+        if (!Object.is(next, entry)) record[key] = next
+    }
+    return record
+}
+
+function serializeCanonical(canonical: unknown): string {
+    const serialized = JSON.stringify(canonical)
     if (serialized === undefined) {
         throw new TypeError('Canonical JSON value is not serializable')
     }
     return serialized
 }
 
+export function canonicalJson(value: unknown): string {
+    return serializeCanonical(canonicalize(value))
+}
+
+/** Equals parsing `canonicalJson(value)`, sharing strings with the input and copying every container. */
 export function canonicalClone<T>(value: T): T {
-    return JSON.parse(canonicalJson(value)) as T
+    const { tree, serialize, normalize } = trackCanonical(() => canonicalize(value))
+    if (serialize || tree === undefined || typeof tree === 'symbol') {
+        return JSON.parse(serializeCanonical(tree)) as T
+    }
+    return (normalize ? normalizeCanonical(tree) : tree) as T
+}
+
+/** Text of the `{ value }` wrapper, for an input the serializer must encode. */
+class CanonicalMemberText {
+    constructor(readonly json: string) {}
+}
+
+const omittedMember = Symbol('omitted member')
+
+function canonicalMemberJson(tree: unknown): string {
+    const wrapper: Record<string, unknown> = {}
+    if (tree !== undefined) defineOwnEnumerableProperty(wrapper, 'value', tree)
+    return serializeCanonical(wrapper)
+}
+
+function canonicalMember(value: unknown): unknown {
+    const { tree, serialize, normalize } = trackCanonical(() => canonicalize(value))
+    // Encode now so the hooks of this side run before the other side is read.
+    if (serialize) return new CanonicalMemberText(canonicalMemberJson(tree))
+    if (tree === undefined || typeof tree === 'symbol') return omittedMember
+    return normalize ? normalizeCanonical(tree) : tree
+}
+
+function canonicalMemberText(member: unknown): string {
+    if (member instanceof CanonicalMemberText) return member.json
+    return canonicalMemberJson(member === omittedMember ? undefined : member)
+}
+
+function equalCanonicalCopies(left: unknown, right: unknown): boolean {
+    if (left === right) return true
+    if (!left || !right || typeof left !== 'object' || typeof right !== 'object') return false
+    if (Array.isArray(left)) {
+        if (!Array.isArray(right) || left.length !== right.length) return false
+        for (let index = 0; index < left.length; index++) {
+            if (!equalCanonicalCopies(left[index], right[index])) return false
+        }
+        return true
+    }
+    if (Array.isArray(right)) return false
+    const leftKeys = Object.keys(left)
+    const rightKeys = Object.keys(right)
+    if (leftKeys.length !== rightKeys.length) return false
+    for (let index = 0; index < leftKeys.length; index++) {
+        const key = leftKeys[index]
+        if (key !== rightKeys[index] || !equalCanonicalCopies(
+            (left as Record<string, unknown>)[key],
+            (right as Record<string, unknown>)[key],
+        )) return false
+    }
+    return true
+}
+
+/** `canonicalJson({ value: left }) === canonicalJson({ value: right })` without building either text. */
+export function canonicalValuesEqual(left: unknown, right: unknown): boolean {
+    const leftMember = canonicalMember(left)
+    const rightMember = canonicalMember(right)
+    if (leftMember instanceof CanonicalMemberText || rightMember instanceof CanonicalMemberText) {
+        return canonicalMemberText(leftMember) === canonicalMemberText(rightMember)
+    }
+    return equalCanonicalCopies(leftMember, rightMember)
 }
 
 export function requiresWholeObjectCapture(value: object, omit: ReadonlySet<string> = new Set()): boolean {
@@ -51,7 +205,8 @@ export function clonePersistentRootFields(root: PersistentRoot): PersistentRoot 
     return result as PersistentRoot
 }
 
-export function pluginStorageJson(storage: Database['pluginCustomStorage']): string {
+/** Keeps the top-level key order and canonicalizes each value. */
+function canonicalPluginStorage(storage: Database['pluginCustomStorage']): Database['pluginCustomStorage'] {
     const normalized: Database['pluginCustomStorage'] = {}
     for (const key of Object.keys(storage)) {
         const value = storage[key]
@@ -59,7 +214,11 @@ export function pluginStorageJson(storage: Database['pluginCustomStorage']): str
             defineOwnEnumerableProperty(normalized, key, canonicalize(value))
         }
     }
-    return JSON.stringify(normalized)
+    return normalized
+}
+
+export function pluginStorageJson(storage: Database['pluginCustomStorage']): string {
+    return JSON.stringify(canonicalPluginStorage(storage))
 }
 
 export interface PluginStorageCapture {
@@ -198,10 +357,13 @@ export class PluginStorageCaptureCache {
     }
 }
 
+/** Equals parsing `pluginStorageJson(storage)`, sharing strings with the input. */
 function pluginStorageClone(
     storage: Database['pluginCustomStorage'],
 ): Database['pluginCustomStorage'] {
-    return JSON.parse(pluginStorageJson(storage)) as Database['pluginCustomStorage']
+    const { tree, serialize, normalize } = trackCanonical(() => canonicalPluginStorage(storage))
+    if (serialize) return JSON.parse(JSON.stringify(tree)) as Database['pluginCustomStorage']
+    return (normalize ? normalizeCanonical(tree) : tree) as Database['pluginCustomStorage']
 }
 
 export function canonicalDatabaseClone(database: Database): Database {
@@ -232,9 +394,7 @@ export function rebaseRootMutation(
     const baseRecord = base as PersistentRoot & Record<string, unknown>
     const mutatedRecord = mutated as PersistentRoot & Record<string, unknown>
     for (const key of new Set([...Object.keys(baseRecord), ...Object.keys(mutatedRecord)])) {
-        if (canonicalJson({ value: baseRecord[key] }) === canonicalJson({ value: mutatedRecord[key] })) {
-            continue
-        }
+        if (canonicalValuesEqual(baseRecord[key], mutatedRecord[key])) continue
         if (!Object.hasOwn(mutatedRecord, key) || mutatedRecord[key] === undefined) {
             delete rebased[key]
         } else {
@@ -242,10 +402,6 @@ export function rebaseRootMutation(
         }
     }
     return rebased
-}
-
-function canonicalValuesEqual(left: unknown, right: unknown): boolean {
-    return canonicalJson({ value: left }) === canonicalJson({ value: right })
 }
 
 /** Captures keep unchanged messages as the same object, so identity settles most comparisons. */
