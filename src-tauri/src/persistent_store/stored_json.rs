@@ -32,7 +32,7 @@ pub(super) enum Depth {
 
 /// With serde_json's `raw_value` feature, a `Value` reads an object whose first
 /// key is this token as the JSON text that the member's string holds.
-const RAW_VALUE_TOKEN: &str = "$serde_json::private::RawValue";
+pub(super) const RAW_VALUE_TOKEN: &str = "$serde_json::private::RawValue";
 
 /// A stored JSON text that decodes as `Value`.
 pub(super) struct Document<'a> {

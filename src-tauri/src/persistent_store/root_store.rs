@@ -7,11 +7,18 @@
 //! member bodies in list order separated by `,`, then `]`. A root whose text this does not
 //! reproduce is kept whole in `library_roots.raw_value` without field rows; a field whose text
 //! it does not reproduce is kept as one JSON value.
-#![allow(dead_code, unused_variables)]
 
+use super::record_fields::fill_blob;
+use super::stored_json::{self, Depth, Document, RAW_VALUE_TOKEN};
 use super::{StoreError, StoreResult};
-use rusqlite::{Connection, Transaction};
-use std::io::{Read, Write};
+use rusqlite::types::ValueRef;
+use rusqlite::{params, Connection, OptionalExtension, Transaction};
+use serde::de::{self, Deserialize, DeserializeSeed, Deserializer, MapAccess, Visitor};
+use serde_json::value::RawValue;
+use std::borrow::Cow;
+use std::collections::{HashMap, HashSet};
+use std::fmt;
+use std::io::{self, BufWriter, Read, Write};
 
 /// Root fields stored as collections, with the property whose string value names a member.
 pub(super) const ROOT_COLLECTIONS: &[(&str, &str)] = &[
@@ -24,6 +31,10 @@ pub(super) const ROOT_COLLECTIONS: &[(&str, &str)] = &[
 
 /// Root fields stored as maps of independent members.
 pub(super) const ROOT_MAPS: &[&str] = &["explicitGlobalChatVariables", "protectedPresetValues"];
+
+/// Values up to this many bytes are bound and read in one step. Larger ones are written as
+/// `zeroblob` and filled, and read, through incremental I/O.
+const INLINE_BYTES: usize = 64 * 1024;
 
 /// Encoded `root_fields.kind`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -116,36 +127,81 @@ pub(super) enum RootSelector {
 
 impl RootSelector {
     pub(super) fn parse(text: &str) -> StoreResult<Self> {
-        unimplemented!()
+        let parts: Vec<String> =
+            serde_json::from_str(text).map_err(|_| invalid("The root change selector is malformed"))?;
+        let mut parts = parts.into_iter();
+        let selector = match (parts.next().as_deref(), parts.next(), parts.next(), parts.next()) {
+            (Some("root"), None, None, None) => Self::Root,
+            (Some("field"), Some(field), None, None) => Self::Field(field),
+            (Some("member"), Some(field), Some(member), None) => Self::Member { field, member },
+            _ => return Err(invalid("The root change selector is malformed")),
+        };
+        Ok(selector)
     }
 }
 
 /// Reads the root row. `None` means the generation has no root yet, as a stage awaiting input.
 pub(super) fn read_header(db: &Connection, generation: &str) -> StoreResult<Option<RootHeader>> {
-    unimplemented!()
+    Ok(db
+        .prepare_cached("SELECT byte_size, raw_value IS NOT NULL FROM library_roots WHERE generation=?1")?
+        .query_row([generation], |row| Ok(RootHeader { byte_size: length(row, 0)?, exceptional: row.get(1)? }))
+        .optional()?)
 }
 
 /// Field rows in position order, without values. Empty for an exceptional root.
+#[allow(dead_code, reason = "unwired")]
 pub(super) fn read_fields(db: &Connection, generation: &str) -> StoreResult<Vec<RootField>> {
-    unimplemented!()
+    field_rows(db, generation)?
+        .into_iter()
+        .map(|(name, row)| {
+            Ok(RootField { name, position: row.position, kind: row.kind, byte_size: row.byte_size })
+        })
+        .collect()
 }
 
 /// Reads one field. On an exceptional root the field is decoded from `raw_value` with the
 /// stored-JSON reader and returned as `Json`. Fails with `Validation` when the generation has
 /// no root row.
+#[allow(dead_code, reason = "unwired")]
 pub(super) fn read_field(db: &Connection, generation: &str, field: &str) -> StoreResult<RootFieldValue> {
-    unimplemented!()
+    let header = read_header(db, generation)?.ok_or_else(no_root)?;
+    if header.exceptional {
+        let raw = read_raw(db, generation, header.byte_size)?;
+        let text = std::str::from_utf8(&raw).map_err(|_| invalid("The stored root is not text"))?;
+        let document = Document::parse(text, Depth::Limited)?;
+        let object = document.value().object()?.ok_or_else(|| invalid("The stored root is not an object"))?;
+        let Some(value) = object.get(field) else {
+            return Ok(RootFieldValue::Absent);
+        };
+        let mut bytes = Vec::new();
+        value.write_json(&mut bytes)?;
+        return Ok(RootFieldValue::Json(bytes));
+    }
+    Ok(match field_row(db, generation, field)? {
+        None => RootFieldValue::Absent,
+        Some(row) if row.kind == RootFieldKind::Json => {
+            RootFieldValue::Json(read_value(db, Stored::Field, row.rowid)?)
+        }
+        Some(row) => RootFieldValue::Members { kind: row.kind, order: read_list(db, row.rowid)? },
+    })
 }
 
 /// Reads member bodies of a map or collection in the requested order; a name that is not a
 /// member is `None`. Fails with `Validation` when the field is not a map or collection.
+#[allow(dead_code, reason = "unwired")]
 pub(super) fn read_members(
     db: &Connection,
     generation: &str,
     field: &str,
     members: &[&str],
 ) -> StoreResult<Vec<Option<Vec<u8>>>> {
-    unimplemented!()
+    list_field(db, generation, field)?;
+    let mut statement =
+        db.prepare_cached("SELECT value FROM root_members WHERE generation=?1 AND field=?2 AND member=?3")?;
+    members
+        .iter()
+        .map(|member| Ok(statement.query_row(params![generation, field, member], |row| row.get(0)).optional()?))
+        .collect()
 }
 
 /// Streams the logical root text, byte-identical to the released `root.value`, and returns its
@@ -153,7 +209,20 @@ pub(super) fn read_members(
 /// header, field positions, member lists or member rows disagree, or the length differs from
 /// the header.
 pub(super) fn stream_root(db: &Connection, generation: &str, out: &mut dyn Write) -> StoreResult<u64> {
-    unimplemented!()
+    // Every row is checked before the first byte goes out.
+    let (header, fields) = inspect(db, generation)?;
+    let mut out = Counted { inner: BufWriter::with_capacity(INLINE_BYTES, out), count: 0 };
+    match fields {
+        None => copy_value(db, Stored::Raw, root_rowid(db, generation)?, header.byte_size, &mut out)?,
+        Some(fields) => emit_object(&mut out, fields.iter().map(|field| (field.name.as_str(), field)), |out, field| {
+            emit_field(db, field, out)
+        })?,
+    }
+    out.flush()?;
+    if out.count != header.byte_size {
+        return Err(invalid("The root length does not match its rows"));
+    }
+    Ok(out.count)
 }
 
 /// Stores a complete root text of `byte_length` bytes. A generation without a root row gets
@@ -167,25 +236,83 @@ pub(super) fn write_root(
     root: &mut dyn Read,
     byte_length: u64,
 ) -> StoreResult<()> {
-    unimplemented!()
+    let source = read_source(root, byte_length)?;
+    atomically(tx, || {
+        match plan_root(&source)? {
+            None => store_exceptional(tx, generation, &source)?,
+            Some(fields) => store_regular(tx, generation, &fields, byte_length)?,
+        }
+        if !reproduces(&source, |out| stream_root(tx, generation, out).map(drop))? {
+            return Err(invalid("The stored root does not match its source"));
+        }
+        Ok(())
+    })
 }
 
 /// Sets one field from its encoded value. A registered map or collection whose value
 /// reproduces is stored as members and compared member by member; anything else is one `Json`
 /// value. A new field takes the position after the last one. Keeps the header byte size exact.
 /// On an exceptional root the whole root is rewritten through `write_root`.
+#[allow(dead_code, reason = "unwired")]
 pub(super) fn set_field(
     tx: &Transaction<'_>,
     generation: &str,
     field: &str,
     value: &[u8],
 ) -> StoreResult<RootWrite> {
-    unimplemented!()
+    let value = one_value(value)?;
+    let header = read_header(tx, generation)?.ok_or_else(no_root)?;
+    if header.exceptional {
+        let (_, changed) = rewrite_exceptional(tx, generation, field, Some(value))?;
+        return Ok(if changed { RootWrite::Changed } else { RootWrite::Unchanged });
+    }
+    atomically(tx, || {
+        let planned = PlannedField { name: Cow::Borrowed(field), value, form: form_of(field, value)? };
+        let changed = match field_layout(tx, generation, field)? {
+            Some(old) => {
+                let changed = update_field(tx, generation, &old, &planned, old.position)?;
+                adjust_length(tx, generation, value.len() as i64 - old.logical_length()? as i64)?;
+                changed
+            }
+            None => {
+                let siblings = has_fields(tx, generation)?;
+                let position: i64 = tx.query_row(
+                    "SELECT coalesce(max(position) + 1, 0) FROM root_fields WHERE generation=?1",
+                    [generation],
+                    |row| row.get(0),
+                )?;
+                insert_field(tx, generation, &planned, position)?;
+                let added = encoded_length(field)? + 1 + value.len() as u64 + u64::from(siblings);
+                adjust_length(tx, generation, added as i64)?;
+                true
+            }
+        };
+        let stored = field_layout(tx, generation, field)?.ok_or_else(|| invalid("The stored root field is missing"))?;
+        if !reproduces(value.as_bytes(), |out| emit_field(tx, &stored, out))? {
+            return Err(invalid("The stored root field does not match its value"));
+        }
+        keep_raw_token_rule(tx, generation, None)?;
+        Ok(if changed { RootWrite::Changed } else { RootWrite::Unchanged })
+    })
 }
 
 /// Removes a field and its members, members first, and returns whether it existed.
+#[allow(dead_code, reason = "unwired")]
 pub(super) fn delete_field(tx: &Transaction<'_>, generation: &str, field: &str) -> StoreResult<bool> {
-    unimplemented!()
+    let header = read_header(tx, generation)?.ok_or_else(no_root)?;
+    if header.exceptional {
+        return Ok(rewrite_exceptional(tx, generation, field, None)?.0);
+    }
+    atomically(tx, || {
+        let Some(old) = field_layout(tx, generation, field)? else {
+            return Ok(false);
+        };
+        delete_field_rows(tx, generation, &old)?;
+        let removed = encoded_length(field)? + 1 + old.logical_length()? + u64::from(has_fields(tx, generation)?);
+        adjust_length(tx, generation, -(removed as i64))?;
+        keep_raw_token_rule(tx, generation, None)?;
+        Ok(true)
+    })
 }
 
 /// Applies a keyed edit to a map or collection in one step. A body-only edit leaves the list
@@ -193,43 +320,1093 @@ pub(super) fn delete_field(tx: &Transaction<'_>, generation: &str, field: &str) 
 /// size exact. Fails with `Validation` when the field is not a map or collection, a name is
 /// both set and deleted, a collection body does not carry its name, or the resulting list and
 /// members disagree.
+#[allow(dead_code, reason = "unwired")]
 pub(super) fn edit_members(
     tx: &Transaction<'_>,
     generation: &str,
     field: &str,
     edit: &MemberEdit<'_>,
 ) -> StoreResult<RootWrite> {
-    unimplemented!()
+    let row = list_field(tx, generation, field)?;
+    let identity = ROOT_COLLECTIONS.iter().find(|(name, _)| *name == field).map(|(_, identity)| *identity);
+    let mut set = HashSet::with_capacity(edit.set.len());
+    let mut bodies = Vec::with_capacity(edit.set.len());
+    for (name, body) in edit.set {
+        if !set.insert(*name) {
+            return Err(invalid("A member is set twice"));
+        }
+        let body = one_value(body)?;
+        if row.kind == RootFieldKind::Collection
+            && identity.map_or(true, |identity| member_identity(body, identity).ok().flatten().as_deref() != Some(*name))
+        {
+            return Err(invalid("A collection body does not carry its name"));
+        }
+        bodies.push((*name, body));
+    }
+    if edit.delete.iter().any(|name| set.contains(name)) {
+        return Err(invalid("A member is both set and deleted"));
+    }
+    let order = read_list(tx, row.rowid)?;
+    check_agreement(&order, &member_names(tx, generation, field)?)?;
+    let deleted: HashSet<&str> = edit.delete.iter().copied().collect();
+    let mut next: Vec<&str> = order.iter().map(String::as_str).filter(|name| !deleted.contains(name)).collect();
+    let kept: HashSet<&str> = next.iter().copied().collect();
+    next.extend(bodies.iter().map(|(name, _)| *name).filter(|name| !kept.contains(name)));
+    if let Some(wanted) = edit.order {
+        let named: HashSet<&str> = wanted.iter().copied().collect();
+        if named.len() != wanted.len() || named != next.iter().copied().collect() {
+            return Err(invalid("The new order does not name every member once"));
+        }
+        next = wanted.to_vec();
+    }
+    atomically(tx, || {
+        let member_length = |name: &str, size: u64| -> StoreResult<i64> {
+            Ok(match row.kind {
+                RootFieldKind::Map => (encoded_length(name)? + 1 + size) as i64,
+                _ => size as i64,
+            })
+        };
+        let mut changed = false;
+        let mut delta = separators(next.len()) - separators(order.len());
+        for name in edit.delete {
+            if let Some((rowid, size)) = member_row(tx, generation, field, name)? {
+                tx.prepare_cached("DELETE FROM root_members WHERE rowid=?1")?.execute([rowid])?;
+                delta -= member_length(*name, size)?;
+                changed = true;
+            }
+        }
+        for (name, body) in &bodies {
+            match member_row(tx, generation, field, name)? {
+                Some((rowid, size)) => {
+                    if !stored_equals(tx, Stored::Member, rowid, size, body.as_bytes())? {
+                        update_member(tx, rowid, body.as_bytes())?;
+                        delta += body.len() as i64 - size as i64;
+                        changed = true;
+                    }
+                }
+                None => {
+                    insert_member(tx, generation, field, name, body.as_bytes())?;
+                    delta += member_length(*name, body.len() as u64)?;
+                    changed = true;
+                }
+            }
+        }
+        if next != order {
+            write_list(tx, row.rowid, row.position, row.kind, &next)?;
+            changed = true;
+        }
+        adjust_length(tx, generation, delta)?;
+        for (name, body) in &bodies {
+            let (rowid, size) = member_row(tx, generation, field, name)?.ok_or_else(|| invalid("A stored member is missing"))?;
+            if !stored_equals(tx, Stored::Member, rowid, size, body.as_bytes())? {
+                return Err(invalid("A stored member does not match its body"));
+            }
+        }
+        if row.kind == RootFieldKind::Map {
+            keep_raw_token_rule(tx, generation, Some(field))?;
+        }
+        Ok(if changed { RootWrite::Changed } else { RootWrite::Unchanged })
+    })
 }
 
 /// Checks that a map or collection list names every member row exactly once and nothing else.
+#[allow(dead_code, reason = "unwired")]
 pub(super) fn check_members(db: &Connection, generation: &str, field: &str) -> StoreResult<()> {
-    unimplemented!()
+    match field_row(db, generation, field)? {
+        Some(row) if row.kind != RootFieldKind::Json => {
+            check_agreement(&read_list(db, row.rowid)?, &member_names(db, generation, field)?)
+        }
+        _ if member_names(db, generation, field)?.is_empty() => Ok(()),
+        _ => Err(invalid("A root member belongs to no map or collection")),
+    }
 }
 
 /// Validates all root rows of a generation: a header, no field rows on an exceptional root,
 /// unique positions, known kinds, member agreement for every map and collection, members only
 /// under maps and collections, and a header byte size equal to the reconstructed length.
+#[allow(dead_code, reason = "unwired")]
 pub(super) fn validate_root(db: &Connection, generation: &str) -> StoreResult<()> {
-    unimplemented!()
+    inspect(db, generation).map(drop)
 }
 
-/// UI changes after `after`, ordered by revision and selector, at most `limit`.
+/// UI changes after `after`, ordered by revision and selector. Returns whole revisions only, at
+/// most `limit` rows unless one revision alone has more, which is then returned whole.
+#[allow(dead_code, reason = "unwired")]
 pub(super) fn read_changes(
     db: &Connection,
     generation: &str,
     after: i64,
     limit: usize,
 ) -> StoreResult<Vec<(RootSelector, i64)>> {
-    unimplemented!()
+    if limit == 0 {
+        return Ok(Vec::new());
+    }
+    let fetch = |sql: &str, bound: i64, limit: i64| -> StoreResult<Vec<(String, i64)>> {
+        let mut statement = db.prepare_cached(sql)?;
+        let rows = statement.query_map(params![generation, bound, limit], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    };
+    let after_sql = "SELECT selector, revision FROM root_changes WHERE generation=?1 AND revision>?2
+        ORDER BY revision, selector LIMIT ?3";
+    let mut rows = fetch(after_sql, after, i64::try_from(limit).unwrap_or(i64::MAX).saturating_add(1))?;
+    if rows.len() > limit {
+        // The page ends inside a revision: stop before it, or return it whole when it is first.
+        let cut = rows[limit].1;
+        rows.retain(|(_, revision)| *revision < cut);
+        if rows.is_empty() {
+            let at_sql = "SELECT selector, revision FROM root_changes WHERE generation=?1 AND revision=?2
+                ORDER BY selector LIMIT ?3";
+            rows = fetch(at_sql, cut, -1)?;
+        }
+    }
+    rows.into_iter().map(|(selector, revision)| Ok((RootSelector::parse(&selector)?, revision))).collect()
 }
 
 /// Drops UI changes at or below `floor`, as the content change floor advances.
+#[allow(dead_code, reason = "unwired")]
 pub(super) fn prune_changes(tx: &Transaction<'_>, generation: &str, floor: i64) -> StoreResult<()> {
-    unimplemented!()
+    tx.execute("DELETE FROM root_changes WHERE generation=?1 AND revision<=?2", params![generation, floor])?;
+    Ok(())
 }
 
 /// Drops every UI change of a generation, as a full replacement does for content changes.
+#[allow(dead_code, reason = "unwired")]
 pub(super) fn clear_changes(tx: &Transaction<'_>, generation: &str) -> StoreResult<()> {
-    unimplemented!()
+    tx.execute("DELETE FROM root_changes WHERE generation=?1", [generation])?;
+    Ok(())
+}
+
+/// A stored byte length, which the schema keeps non-negative.
+fn length(row: &rusqlite::Row<'_>, index: usize) -> rusqlite::Result<u64> {
+    let value: i64 = row.get(index)?;
+    u64::try_from(value).map_err(|_| rusqlite::Error::IntegralValueOutOfRange(index, value))
+}
+
+fn invalid(message: &str) -> StoreError {
+    StoreError::Validation { message: message.to_owned() }
+}
+
+fn no_root() -> StoreError {
+    invalid("The generation has no root")
+}
+
+/// Runs a write so that a failure leaves none of its rows behind.
+fn atomically<T>(tx: &Transaction<'_>, write: impl FnOnce() -> StoreResult<T>) -> StoreResult<T> {
+    tx.execute_batch("SAVEPOINT root_store")?;
+    match write() {
+        Ok(value) => {
+            tx.execute_batch("RELEASE root_store")?;
+            Ok(value)
+        }
+        Err(error) => {
+            tx.execute_batch("ROLLBACK TO root_store; RELEASE root_store")?;
+            Err(error)
+        }
+    }
+}
+
+/// A stored value cell.
+#[derive(Clone, Copy)]
+enum Stored {
+    Raw,
+    Field,
+    Member,
+}
+
+impl Stored {
+    fn table(self) -> &'static str {
+        match self {
+            Self::Raw => "library_roots",
+            Self::Field => "root_fields",
+            Self::Member => "root_members",
+        }
+    }
+
+    fn column(self) -> &'static str {
+        match self {
+            Self::Raw => "raw_value",
+            Self::Field | Self::Member => "value",
+        }
+    }
+
+    fn select(self) -> &'static str {
+        match self {
+            Self::Raw => "SELECT raw_value FROM library_roots WHERE rowid=?1",
+            Self::Field => "SELECT value FROM root_fields WHERE rowid=?1",
+            Self::Member => "SELECT value FROM root_members WHERE rowid=?1",
+        }
+    }
+}
+
+fn read_value(db: &Connection, stored: Stored, rowid: i64) -> StoreResult<Vec<u8>> {
+    Ok(db.prepare_cached(stored.select())?.query_row([rowid], |row| row.get(0))?)
+}
+
+fn read_raw(db: &Connection, generation: &str, byte_size: u64) -> StoreResult<Vec<u8>> {
+    let mut raw = Vec::new();
+    copy_value(db, Stored::Raw, root_rowid(db, generation)?, byte_size, &mut raw)?;
+    Ok(raw)
+}
+
+fn root_rowid(db: &Connection, generation: &str) -> StoreResult<i64> {
+    db.prepare_cached("SELECT rowid FROM library_roots WHERE generation=?1")?
+        .query_row([generation], |row| row.get(0))
+        .optional()?
+        .ok_or_else(no_root)
+}
+
+/// Writes one stored value of `byte_size` bytes, a large one in steps through incremental I/O.
+fn copy_value(db: &Connection, stored: Stored, rowid: i64, byte_size: u64, out: &mut dyn Write) -> StoreResult<()> {
+    let changed = || invalid("A stored root value does not match its recorded length");
+    if byte_size <= INLINE_BYTES as u64 {
+        let mut statement = db.prepare_cached(stored.select())?;
+        let mut rows = statement.query([rowid])?;
+        let row = rows.next()?.ok_or_else(changed)?;
+        match row.get_ref(0)? {
+            ValueRef::Blob(bytes) if bytes.len() as u64 == byte_size => out.write_all(bytes)?,
+            _ => return Err(changed()),
+        }
+        return Ok(());
+    }
+    let mut blob = db.blob_open(rusqlite::MAIN_DB, stored.table(), stored.column(), rowid, true)?;
+    if blob.len() as u64 != byte_size {
+        return Err(changed());
+    }
+    let mut buffer = vec![0u8; INLINE_BYTES];
+    loop {
+        let read = blob.read(&mut buffer)?;
+        if read == 0 {
+            break;
+        }
+        out.write_all(&buffer[..read])?;
+    }
+    blob.close()?;
+    Ok(())
+}
+
+fn stored_equals(db: &Connection, stored: Stored, rowid: i64, byte_size: u64, bytes: &[u8]) -> StoreResult<bool> {
+    if byte_size != bytes.len() as u64 {
+        return Ok(false);
+    }
+    reproduces(bytes, |out| copy_value(db, stored, rowid, byte_size, out))
+}
+
+/// Fills a row inserted or updated with `zeroblob(bytes.len())`.
+fn fill(tx: &Transaction<'_>, stored: Stored, rowid: i64, bytes: &[u8]) -> StoreResult<()> {
+    fill_blob(tx, stored.table(), stored.column(), rowid, &mut &bytes[..], bytes.len() as u64)
+}
+
+fn insert_member(tx: &Transaction<'_>, generation: &str, field: &str, member: &str, body: &[u8]) -> StoreResult<()> {
+    let length = body.len() as i64;
+    if body.len() <= INLINE_BYTES {
+        tx.prepare_cached("INSERT INTO root_members(generation,field,member,byte_size,value) VALUES(?1,?2,?3,?4,?5)")?
+            .execute(params![generation, field, member, length, body])?;
+    } else {
+        tx.prepare_cached(
+            "INSERT INTO root_members(generation,field,member,byte_size,value) VALUES(?1,?2,?3,?4,zeroblob(?4))",
+        )?
+        .execute(params![generation, field, member, length])?;
+        fill(tx, Stored::Member, tx.last_insert_rowid(), body)?;
+    }
+    Ok(())
+}
+
+fn update_member(tx: &Transaction<'_>, rowid: i64, body: &[u8]) -> StoreResult<()> {
+    let length = body.len() as i64;
+    if body.len() <= INLINE_BYTES {
+        tx.prepare_cached("UPDATE root_members SET byte_size=?2, value=?3 WHERE rowid=?1")?
+            .execute(params![rowid, length, body])?;
+    } else {
+        tx.prepare_cached("UPDATE root_members SET byte_size=?2, value=zeroblob(?2) WHERE rowid=?1")?
+            .execute(params![rowid, length])?;
+        fill(tx, Stored::Member, rowid, body)?;
+    }
+    Ok(())
+}
+
+fn insert_field_row(
+    tx: &Transaction<'_>,
+    generation: &str,
+    field: &str,
+    position: i64,
+    kind: RootFieldKind,
+    value: &[u8],
+) -> StoreResult<()> {
+    let length = value.len() as i64;
+    if value.len() <= INLINE_BYTES {
+        tx.prepare_cached(
+            "INSERT INTO root_fields(generation,field,position,kind,byte_size,value) VALUES(?1,?2,?3,?4,?5,?6)",
+        )?
+        .execute(params![generation, field, position, kind.code(), length, value])?;
+    } else {
+        tx.prepare_cached(
+            "INSERT INTO root_fields(generation,field,position,kind,byte_size,value)
+             VALUES(?1,?2,?3,?4,?5,zeroblob(?5))",
+        )?
+        .execute(params![generation, field, position, kind.code(), length])?;
+        fill(tx, Stored::Field, tx.last_insert_rowid(), value)?;
+    }
+    Ok(())
+}
+
+fn update_field_row(tx: &Transaction<'_>, rowid: i64, position: i64, kind: RootFieldKind, value: &[u8]) -> StoreResult<()> {
+    let length = value.len() as i64;
+    if value.len() <= INLINE_BYTES {
+        tx.prepare_cached("UPDATE root_fields SET position=?2, kind=?3, byte_size=?4, value=?5 WHERE rowid=?1")?
+            .execute(params![rowid, position, kind.code(), length, value])?;
+    } else {
+        tx.prepare_cached(
+            "UPDATE root_fields SET position=?2, kind=?3, byte_size=?4, value=zeroblob(?4) WHERE rowid=?1",
+        )?
+        .execute(params![rowid, position, kind.code(), length])?;
+        fill(tx, Stored::Field, rowid, value)?;
+    }
+    Ok(())
+}
+
+fn list_text(names: &[&str]) -> StoreResult<Vec<u8>> {
+    Ok(serde_json::to_vec(names)?)
+}
+
+fn write_list(tx: &Transaction<'_>, rowid: i64, position: i64, kind: RootFieldKind, names: &[&str]) -> StoreResult<()> {
+    update_field_row(tx, rowid, position, kind, &list_text(names)?)
+}
+
+fn adjust_length(tx: &Transaction<'_>, generation: &str, delta: i64) -> StoreResult<()> {
+    if delta != 0 {
+        tx.prepare_cached("UPDATE library_roots SET byte_size=byte_size+?2 WHERE generation=?1")?
+            .execute(params![generation, delta])?;
+    }
+    Ok(())
+}
+
+fn has_fields(db: &Connection, generation: &str) -> StoreResult<bool> {
+    Ok(db.query_row("SELECT EXISTS(SELECT 1 FROM root_fields WHERE generation=?1)", [generation], |row| row.get(0))?)
+}
+
+/// One `root_fields` row without its value.
+struct FieldRow {
+    rowid: i64,
+    position: i64,
+    kind: RootFieldKind,
+    byte_size: u64,
+}
+
+fn field_rows(db: &Connection, generation: &str) -> StoreResult<Vec<(String, FieldRow)>> {
+    let mut statement = db.prepare_cached(
+        "SELECT field, rowid, position, kind, byte_size FROM root_fields WHERE generation=?1 ORDER BY position",
+    )?;
+    let rows = statement.query_map([generation], |row| {
+        Ok((row.get::<_, String>(0)?, row.get(1)?, row.get(2)?, row.get::<_, i64>(3)?, length(row, 4)?))
+    })?;
+    rows.map(|row| {
+        let (name, rowid, position, kind, byte_size) = row?;
+        Ok((name, FieldRow { rowid, position, kind: RootFieldKind::from_code(kind)?, byte_size }))
+    })
+    .collect()
+}
+
+fn field_row(db: &Connection, generation: &str, field: &str) -> StoreResult<Option<FieldRow>> {
+    let row = db
+        .prepare_cached("SELECT rowid, position, kind, byte_size FROM root_fields WHERE generation=?1 AND field=?2")?
+        .query_row([generation, field], |row| Ok((row.get(0)?, row.get(1)?, row.get::<_, i64>(2)?, length(row, 3)?)))
+        .optional()?;
+    row.map(|(rowid, position, kind, byte_size)| {
+        Ok(FieldRow { rowid, position, kind: RootFieldKind::from_code(kind)?, byte_size })
+    })
+    .transpose()
+}
+
+/// The field row of a map or collection.
+fn list_field(db: &Connection, generation: &str, field: &str) -> StoreResult<FieldRow> {
+    field_row(db, generation, field)?
+        .filter(|row| row.kind != RootFieldKind::Json)
+        .ok_or_else(|| invalid("The root field is not a map or collection"))
+}
+
+fn read_list(db: &Connection, rowid: i64) -> StoreResult<Vec<String>> {
+    serde_json::from_slice(&read_value(db, Stored::Field, rowid)?)
+        .map_err(|_| invalid("The member list of a root field is malformed"))
+}
+
+/// Member names of a field, read from the key index without member values.
+fn member_names(db: &Connection, generation: &str, field: &str) -> StoreResult<HashSet<String>> {
+    let mut statement = db.prepare_cached("SELECT member FROM root_members WHERE generation=?1 AND field=?2")?;
+    let names = statement.query_map([generation, field], |row| row.get(0))?;
+    Ok(names.collect::<Result<_, _>>()?)
+}
+
+fn member_row(db: &Connection, generation: &str, field: &str, member: &str) -> StoreResult<Option<(i64, u64)>> {
+    Ok(db
+        .prepare_cached("SELECT rowid, byte_size FROM root_members WHERE generation=?1 AND field=?2 AND member=?3")?
+        .query_row([generation, field, member], |row| Ok((row.get(0)?, length(row, 1)?)))
+        .optional()?)
+}
+
+fn check_agreement(order: &[String], stored: &HashSet<String>) -> StoreResult<()> {
+    let mut seen = HashSet::with_capacity(order.len());
+    if order.len() != stored.len() || !order.iter().all(|name| stored.contains(name) && seen.insert(name.as_str())) {
+        return Err(invalid("The member list of a root field does not name each member row once"));
+    }
+    Ok(())
+}
+
+struct MemberLayout {
+    name: String,
+    rowid: i64,
+    byte_size: u64,
+}
+
+/// A field row with its members in list order, checked against the member rows.
+struct FieldLayout {
+    name: String,
+    rowid: i64,
+    position: i64,
+    kind: RootFieldKind,
+    byte_size: u64,
+    members: Vec<MemberLayout>,
+}
+
+impl FieldLayout {
+    /// Byte length of the field's logical value.
+    fn logical_length(&self) -> StoreResult<u64> {
+        let inner = |member: &MemberLayout| -> StoreResult<u64> {
+            Ok(match self.kind {
+                RootFieldKind::Map => encoded_length(&member.name)? + 1 + member.byte_size,
+                _ => member.byte_size,
+            })
+        };
+        Ok(match self.kind {
+            RootFieldKind::Json => self.byte_size,
+            _ => framed(self.members.iter().map(inner).sum::<StoreResult<u64>>()?, self.members.len()),
+        })
+    }
+}
+
+fn layout_of(db: &Connection, generation: &str, name: String, row: FieldRow) -> StoreResult<FieldLayout> {
+    let mut members = Vec::new();
+    if row.kind != RootFieldKind::Json {
+        let order = read_list(db, row.rowid)?;
+        let mut statement =
+            db.prepare_cached("SELECT member, rowid, byte_size FROM root_members WHERE generation=?1 AND field=?2")?;
+        let mut rows = statement
+            .query_map([generation, name.as_str()], |row| Ok((row.get::<_, String>(0)?, (row.get(1)?, length(row, 2)?))))?
+            .collect::<Result<HashMap<String, (i64, u64)>, _>>()?;
+        members.reserve(order.len());
+        for member in order {
+            let (rowid, byte_size) = rows
+                .remove(&member)
+                .ok_or_else(|| invalid("The member list of a root field names a missing or repeated member"))?;
+            members.push(MemberLayout { name: member, rowid, byte_size });
+        }
+        if !rows.is_empty() {
+            return Err(invalid("A root field has a member row that its list does not name"));
+        }
+    }
+    Ok(FieldLayout { name, rowid: row.rowid, position: row.position, kind: row.kind, byte_size: row.byte_size, members })
+}
+
+fn field_layout(db: &Connection, generation: &str, field: &str) -> StoreResult<Option<FieldLayout>> {
+    field_row(db, generation, field)?.map(|row| layout_of(db, generation, field.to_owned(), row)).transpose()
+}
+
+/// Checks every root row of a generation without reading values and returns the header and,
+/// for a regular root, its fields in position order.
+fn inspect(db: &Connection, generation: &str) -> StoreResult<(RootHeader, Option<Vec<FieldLayout>>)> {
+    let header = read_header(db, generation)?.ok_or_else(no_root)?;
+    let stored_members: i64 =
+        db.query_row("SELECT count(*) FROM root_members WHERE generation=?1", [generation], |row| row.get(0))?;
+    if header.exceptional {
+        if has_fields(db, generation)? || stored_members > 0 {
+            return Err(invalid("An exceptional root has field or member rows"));
+        }
+        return Ok((header, None));
+    }
+    let mut fields = Vec::new();
+    let mut previous = None;
+    for (name, row) in field_rows(db, generation)? {
+        if previous.is_some_and(|previous| previous >= row.position) {
+            return Err(invalid("Two root fields share a position"));
+        }
+        previous = Some(row.position);
+        fields.push(layout_of(db, generation, name, row)?);
+    }
+    if fields.iter().map(|field| field.members.len() as i64).sum::<i64>() != stored_members {
+        return Err(invalid("A root member belongs to no map or collection"));
+    }
+    let mut inner = 0;
+    for field in &fields {
+        inner += encoded_length(&field.name)? + 1 + field.logical_length()?;
+    }
+    if framed(inner, fields.len()) != header.byte_size {
+        return Err(invalid("The root length does not match its rows"));
+    }
+    Ok((header, Some(fields)))
+}
+
+fn emit_field(db: &Connection, field: &FieldLayout, out: &mut dyn Write) -> StoreResult<()> {
+    let copy = |out: &mut dyn Write, member: &MemberLayout| copy_value(db, Stored::Member, member.rowid, member.byte_size, out);
+    match field.kind {
+        RootFieldKind::Json => copy_value(db, Stored::Field, field.rowid, field.byte_size, out),
+        RootFieldKind::Map => emit_object(out, field.members.iter().map(|member| (member.name.as_str(), member)), copy),
+        RootFieldKind::Collection => emit_array(out, field.members.iter(), copy),
+    }
+}
+
+/// Writes `{`, each member's name as serde_json writes it, `:` and its value, separated by
+/// `,`, then `}`.
+fn emit_object<N: AsRef<str>, V>(
+    out: &mut dyn Write,
+    members: impl IntoIterator<Item = (N, V)>,
+    mut value: impl FnMut(&mut dyn Write, V) -> StoreResult<()>,
+) -> StoreResult<()> {
+    out.write_all(b"{")?;
+    for (index, (name, member)) in members.into_iter().enumerate() {
+        if index > 0 {
+            out.write_all(b",")?;
+        }
+        serde_json::to_writer(&mut *out, name.as_ref())?;
+        out.write_all(b":")?;
+        value(&mut *out, member)?;
+    }
+    out.write_all(b"}")?;
+    Ok(())
+}
+
+/// Writes `[`, each item separated by `,`, then `]`.
+fn emit_array<V>(
+    out: &mut dyn Write,
+    items: impl IntoIterator<Item = V>,
+    mut value: impl FnMut(&mut dyn Write, V) -> StoreResult<()>,
+) -> StoreResult<()> {
+    out.write_all(b"[")?;
+    for (index, item) in items.into_iter().enumerate() {
+        if index > 0 {
+            out.write_all(b",")?;
+        }
+        value(&mut *out, item)?;
+    }
+    out.write_all(b"]")?;
+    Ok(())
+}
+
+fn write_text(out: &mut dyn Write, text: &str) -> StoreResult<()> {
+    Ok(out.write_all(text.as_bytes())?)
+}
+
+/// Length of `{...}` or `[...]` around `count` entries whose own lengths sum to `inner`.
+fn framed(inner: u64, count: usize) -> u64 {
+    2 + inner + count.saturating_sub(1) as u64
+}
+
+fn separators(count: usize) -> i64 {
+    count.saturating_sub(1) as i64
+}
+
+fn encoded_length(name: &str) -> StoreResult<u64> {
+    let mut counted = Counted { inner: io::sink(), count: 0 };
+    serde_json::to_writer(&mut counted, name)?;
+    Ok(counted.count)
+}
+
+struct Counted<W> {
+    inner: W,
+    count: u64,
+}
+
+impl<W: Write> Write for Counted<W> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        let written = self.inner.write(bytes)?;
+        self.count += written as u64;
+        Ok(written)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.inner.flush()
+    }
+}
+
+/// A sink that accepts exactly the bytes of `expected`, in order.
+struct Expect<'a> {
+    rest: &'a [u8],
+    mismatch: bool,
+}
+
+impl Write for Expect<'_> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        match self.rest.strip_prefix(bytes) {
+            Some(rest) => {
+                self.rest = rest;
+                Ok(bytes.len())
+            }
+            None => {
+                self.mismatch = true;
+                Err(io::Error::other("the rebuilt bytes differ from the source"))
+            }
+        }
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Whether `emit` writes exactly `expected`. Errors other than a difference are returned.
+fn reproduces(expected: &[u8], emit: impl FnOnce(&mut dyn Write) -> StoreResult<()>) -> StoreResult<bool> {
+    let mut sink = Expect { rest: expected, mismatch: false };
+    match emit(&mut sink) {
+        Ok(()) => Ok(!sink.mismatch && sink.rest.is_empty()),
+        Err(_) if sink.mismatch => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
+fn read_source(root: &mut dyn Read, byte_length: u64) -> StoreResult<Vec<u8>> {
+    let other_length = || invalid("The root source has a different length than declared");
+    let mut source = Vec::new();
+    source
+        .try_reserve_exact(usize::try_from(byte_length).map_err(|_| other_length())?)
+        .map_err(|_| StoreError::Store { message: "The root does not fit in memory".to_owned() })?;
+    Read::take(root, byte_length.saturating_add(1)).read_to_end(&mut source)?;
+    if source.len() as u64 != byte_length {
+        return Err(other_length());
+    }
+    Ok(source)
+}
+
+/// A value checked as one JSON value without surrounding whitespace.
+fn one_value(value: &[u8]) -> StoreResult<&str> {
+    let not_one = || invalid("The value is not one JSON value");
+    let text = std::str::from_utf8(value).map_err(|_| not_one())?;
+    let bare = |byte: Option<&u8>| byte.is_some_and(|byte| !matches!(byte, b' ' | b'\t' | b'\n' | b'\r'));
+    if !bare(value.first()) || !bare(value.last()) || Document::parse(text, Depth::Limited).is_err() {
+        return Err(not_one());
+    }
+    Ok(text)
+}
+
+/// How a planned field is stored.
+enum Form<'a> {
+    Json,
+    Members(RootFieldKind, Vec<(Cow<'a, str>, &'a str)>),
+}
+
+struct PlannedField<'a> {
+    name: Cow<'a, str>,
+    value: &'a str,
+    form: Form<'a>,
+}
+
+/// The fields of a root text when the reconstruction reproduces it and its decoded object is
+/// its own members, or `None` when the root has to stay whole: text that is not one valid
+/// object as the released reader parses it, repeated or differently spelled names, other
+/// whitespace or punctuation, or the raw value token.
+fn plan_root(source: &[u8]) -> StoreResult<Option<Vec<PlannedField<'_>>>> {
+    let Ok(text) = std::str::from_utf8(source) else {
+        return Ok(None);
+    };
+    if !text.starts_with('{') || Document::parse(text, Depth::Limited).is_err() {
+        return Ok(None);
+    }
+    let Some(members) = split_object(text)? else {
+        return Ok(None);
+    };
+    members
+        .into_iter()
+        .map(|(name, value)| Ok(PlannedField { form: form_of(&name, value)?, name, value }))
+        .collect::<StoreResult<_>>()
+        .map(Some)
+}
+
+fn form_of<'a>(field: &str, value: &'a str) -> StoreResult<Form<'a>> {
+    let members = match ROOT_COLLECTIONS.iter().find(|(name, _)| *name == field) {
+        Some((_, identity)) => split_collection(value, identity)?.map(|members| (RootFieldKind::Collection, members)),
+        None if ROOT_MAPS.contains(&field) && value.starts_with('{') => {
+            split_object(value)?.map(|members| (RootFieldKind::Map, members))
+        }
+        None => None,
+    };
+    Ok(members.map_or(Form::Json, |(kind, members)| Form::Members(kind, members)))
+}
+
+/// The members of a valid object text when they rebuild it with distinct names and its first
+/// name is not the raw value token.
+fn split_object(text: &str) -> StoreResult<Option<Vec<(Cow<'_, str>, &str)>>> {
+    let members = occurrences(text)?;
+    let mut names = HashSet::with_capacity(members.len());
+    if members.first().is_some_and(|(name, _)| name == RAW_VALUE_TOKEN)
+        || !members.iter().all(|(name, _)| names.insert(name.as_ref()))
+    {
+        return Ok(None);
+    }
+    drop(names);
+    let rebuilt = reproduces(text.as_bytes(), |out| {
+        emit_object(out, members.iter().map(|(name, value)| (name.as_ref(), *value)), write_text)
+    })?;
+    Ok(rebuilt.then_some(members))
+}
+
+/// The members of a valid array text, named by `identity`, when every element is an object
+/// with one non-empty string under `identity`, the names are distinct and the elements rebuild
+/// the text.
+fn split_collection<'a>(text: &'a str, identity: &str) -> StoreResult<Option<Vec<(Cow<'a, str>, &'a str)>>> {
+    if !text.starts_with('[') {
+        return Ok(None);
+    }
+    let mut decoder = serde_json::Deserializer::from_str(text);
+    decoder.disable_recursion_limit();
+    let elements = Vec::<&RawValue>::deserialize(&mut decoder)?;
+    decoder.end()?;
+    let mut members = Vec::with_capacity(elements.len());
+    let mut names = HashSet::with_capacity(elements.len());
+    for element in &elements {
+        let Some(name) = member_identity(element.get(), identity)? else {
+            return Ok(None);
+        };
+        if !names.insert(name.clone()) {
+            return Ok(None);
+        }
+        members.push((name, element.get()));
+    }
+    let rebuilt = reproduces(text.as_bytes(), |out| emit_array(out, &elements, |out, element| write_text(out, element.get())))?;
+    Ok(rebuilt.then_some(members))
+}
+
+/// The name a valid collection body carries: the one non-empty string under `identity`.
+fn member_identity<'a>(body: &'a str, identity: &str) -> StoreResult<Option<Cow<'a, str>>> {
+    if !body.starts_with('{') {
+        return Ok(None);
+    }
+    let members = occurrences(body)?;
+    if members.first().is_some_and(|(name, _)| name == RAW_VALUE_TOKEN) {
+        return Ok(None);
+    }
+    let mut named = members.into_iter().filter(|(name, _)| name == identity);
+    let (Some((_, value)), None) = (named.next(), named.next()) else {
+        return Ok(None);
+    };
+    if !value.starts_with('"') {
+        return Ok(None);
+    }
+    let mut decoder = serde_json::Deserializer::from_str(value);
+    let name = Name.deserialize(&mut decoder)?;
+    decoder.end()?;
+    Ok((!name.is_empty()).then_some(name))
+}
+
+/// Every member occurrence of a valid object text in order, repeated names included: the
+/// decoded name and the exact value text.
+fn occurrences(text: &str) -> StoreResult<Vec<(Cow<'_, str>, &str)>> {
+    let mut decoder = serde_json::Deserializer::from_str(text);
+    decoder.disable_recursion_limit();
+    let members = (&mut decoder).deserialize_map(Occurrences)?;
+    decoder.end()?;
+    Ok(members)
+}
+
+struct Occurrences;
+
+impl<'de> Visitor<'de> for Occurrences {
+    type Value = Vec<(Cow<'de, str>, &'de str)>;
+    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("an object")
+    }
+    fn visit_map<A: MapAccess<'de>>(self, mut entries: A) -> Result<Self::Value, A::Error> {
+        let mut members = Vec::new();
+        while let Some(name) = entries.next_key_seed(Name)? {
+            let value: &'de RawValue = entries.next_value()?;
+            members.push((name, value.get()));
+        }
+        Ok(members)
+    }
+}
+
+/// A JSON string, borrowed from the text when it has no escapes.
+struct Name;
+
+impl<'de> DeserializeSeed<'de> for Name {
+    type Value = Cow<'de, str>;
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
+        deserializer.deserialize_str(self)
+    }
+}
+
+impl<'de> Visitor<'de> for Name {
+    type Value = Cow<'de, str>;
+    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("a string")
+    }
+    fn visit_borrowed_str<E: de::Error>(self, value: &'de str) -> Result<Self::Value, E> {
+        Ok(Cow::Borrowed(value))
+    }
+    fn visit_str<E: de::Error>(self, value: &str) -> Result<Self::Value, E> {
+        Ok(Cow::Owned(value.to_owned()))
+    }
+}
+
+/// Stores an exceptional root, replacing the field and member rows of a regular one.
+/// Inconsistent existing rows fail instead of being replaced.
+fn store_exceptional(tx: &Transaction<'_>, generation: &str, source: &[u8]) -> StoreResult<()> {
+    let length = source.len() as i64;
+    let inline = source.len() <= INLINE_BYTES;
+    match read_header(tx, generation)? {
+        None => {
+            if inline {
+                tx.execute(
+                    "INSERT INTO library_roots(generation,byte_size,raw_value) VALUES(?1,?2,?3)",
+                    params![generation, length, source],
+                )?;
+            } else {
+                tx.execute(
+                    "INSERT INTO library_roots(generation,byte_size,raw_value) VALUES(?1,?2,zeroblob(?2))",
+                    params![generation, length],
+                )?;
+                fill(tx, Stored::Raw, tx.last_insert_rowid(), source)?;
+            }
+            return Ok(());
+        }
+        Some(header) if header.exceptional => {
+            if stored_equals(tx, Stored::Raw, root_rowid(tx, generation)?, header.byte_size, source)? {
+                return Ok(());
+            }
+        }
+        Some(_) => {
+            inspect(tx, generation)?;
+            tx.execute("DELETE FROM root_members WHERE generation=?1", [generation])?;
+            tx.execute("DELETE FROM root_fields WHERE generation=?1", [generation])?;
+        }
+    }
+    if inline {
+        tx.execute(
+            "UPDATE library_roots SET byte_size=?2, raw_value=?3 WHERE generation=?1",
+            params![generation, length, source],
+        )?;
+    } else {
+        tx.execute(
+            "UPDATE library_roots SET byte_size=?2, raw_value=zeroblob(?2) WHERE generation=?1",
+            params![generation, length],
+        )?;
+        fill(tx, Stored::Raw, root_rowid(tx, generation)?, source)?;
+    }
+    Ok(())
+}
+
+/// Stores a regular root: all rows for a new or exceptional root, only differences otherwise.
+/// Inconsistent existing rows fail instead of being replaced.
+fn store_regular(tx: &Transaction<'_>, generation: &str, fields: &[PlannedField<'_>], byte_length: u64) -> StoreResult<()> {
+    let length = byte_length as i64;
+    let header = match read_header(tx, generation)? {
+        Some(header) if !header.exceptional => header,
+        header => {
+            if header.is_none() {
+                tx.execute(
+                    "INSERT INTO library_roots(generation,byte_size,raw_value) VALUES(?1,?2,NULL)",
+                    params![generation, length],
+                )?;
+            } else {
+                inspect(tx, generation)?;
+                tx.execute(
+                    "UPDATE library_roots SET byte_size=?2, raw_value=NULL WHERE generation=?1",
+                    params![generation, length],
+                )?;
+            }
+            for (position, field) in fields.iter().enumerate() {
+                insert_field(tx, generation, field, position as i64)?;
+            }
+            return Ok(());
+        }
+    };
+    let (_, existing) = inspect(tx, generation)?;
+    let existing = existing.unwrap_or_default();
+    let planned: HashSet<&str> = fields.iter().map(|field| field.name.as_ref()).collect();
+    for old in existing.iter().filter(|old| !planned.contains(old.name.as_str())) {
+        delete_field_rows(tx, generation, old)?;
+    }
+    let by_name: HashMap<&str, &FieldLayout> = existing.iter().map(|old| (old.name.as_str(), old)).collect();
+    // Fields keep their positions while they stay in order; a field out of order, and a new
+    // one, takes the next position after every stored one.
+    let mut next = existing.iter().map(|old| old.position + 1).max().unwrap_or(0);
+    let mut last = None;
+    for field in fields {
+        let old = by_name.get(field.name.as_ref()).copied();
+        let position = match old {
+            Some(old) if last.map_or(true, |last| old.position > last) => old.position,
+            _ => {
+                next += 1;
+                next - 1
+            }
+        };
+        last = Some(position);
+        match old {
+            Some(old) => {
+                update_field(tx, generation, old, field, position)?;
+            }
+            None => insert_field(tx, generation, field, position)?,
+        }
+    }
+    if header.byte_size != byte_length {
+        tx.execute("UPDATE library_roots SET byte_size=?2 WHERE generation=?1", params![generation, length])?;
+    }
+    Ok(())
+}
+
+fn insert_field(tx: &Transaction<'_>, generation: &str, field: &PlannedField<'_>, position: i64) -> StoreResult<()> {
+    match &field.form {
+        Form::Json => insert_field_row(tx, generation, &field.name, position, RootFieldKind::Json, field.value.as_bytes()),
+        Form::Members(kind, members) => {
+            let names: Vec<&str> = members.iter().map(|(name, _)| name.as_ref()).collect();
+            insert_field_row(tx, generation, &field.name, position, *kind, &list_text(&names)?)?;
+            for (name, body) in members {
+                insert_member(tx, generation, &field.name, name, body.as_bytes())?;
+            }
+            Ok(())
+        }
+    }
+}
+
+/// Removes a field's members, then its row.
+fn delete_field_rows(tx: &Transaction<'_>, generation: &str, field: &FieldLayout) -> StoreResult<()> {
+    if field.kind != RootFieldKind::Json {
+        tx.prepare_cached("DELETE FROM root_members WHERE generation=?1 AND field=?2")?
+            .execute([generation, field.name.as_str()])?;
+    }
+    tx.prepare_cached("DELETE FROM root_fields WHERE rowid=?1")?.execute([field.rowid])?;
+    Ok(())
+}
+
+/// Brings a stored field to a planned value and position, writing only rows that differ.
+fn update_field(
+    tx: &Transaction<'_>,
+    generation: &str,
+    old: &FieldLayout,
+    field: &PlannedField<'_>,
+    position: i64,
+) -> StoreResult<bool> {
+    let members = match &field.form {
+        Form::Members(kind, members) if *kind == old.kind => members,
+        Form::Json if old.kind == RootFieldKind::Json => {
+            if stored_equals(tx, Stored::Field, old.rowid, old.byte_size, field.value.as_bytes())? {
+                return set_position(tx, old, position);
+            }
+            update_field_row(tx, old.rowid, position, RootFieldKind::Json, field.value.as_bytes())?;
+            return Ok(true);
+        }
+        _ => {
+            // The field changes between a JSON value and a member list.
+            if old.kind != RootFieldKind::Json {
+                tx.prepare_cached("DELETE FROM root_members WHERE generation=?1 AND field=?2")?
+                    .execute([generation, old.name.as_str()])?;
+            }
+            match &field.form {
+                Form::Json => update_field_row(tx, old.rowid, position, RootFieldKind::Json, field.value.as_bytes())?,
+                Form::Members(kind, members) => {
+                    let names: Vec<&str> = members.iter().map(|(name, _)| name.as_ref()).collect();
+                    update_field_row(tx, old.rowid, position, *kind, &list_text(&names)?)?;
+                    for (name, body) in members {
+                        insert_member(tx, generation, &old.name, name, body.as_bytes())?;
+                    }
+                }
+            }
+            return Ok(true);
+        }
+    };
+    let mut changed = false;
+    let planned: HashSet<&str> = members.iter().map(|(name, _)| name.as_ref()).collect();
+    for stale in old.members.iter().filter(|member| !planned.contains(member.name.as_str())) {
+        tx.prepare_cached("DELETE FROM root_members WHERE rowid=?1")?.execute([stale.rowid])?;
+        changed = true;
+    }
+    let stored: HashMap<&str, &MemberLayout> = old.members.iter().map(|member| (member.name.as_str(), member)).collect();
+    for (name, body) in members {
+        match stored.get(name.as_ref()) {
+            Some(member) => {
+                if !stored_equals(tx, Stored::Member, member.rowid, member.byte_size, body.as_bytes())? {
+                    update_member(tx, member.rowid, body.as_bytes())?;
+                    changed = true;
+                }
+            }
+            None => {
+                insert_member(tx, generation, &old.name, name, body.as_bytes())?;
+                changed = true;
+            }
+        }
+    }
+    let names: Vec<&str> = members.iter().map(|(name, _)| name.as_ref()).collect();
+    if names.iter().copied().ne(old.members.iter().map(|member| member.name.as_str())) {
+        write_list(tx, old.rowid, position, old.kind, &names)?;
+        return Ok(true);
+    }
+    Ok(set_position(tx, old, position)? || changed)
+}
+
+fn set_position(tx: &Transaction<'_>, old: &FieldLayout, position: i64) -> StoreResult<bool> {
+    if position == old.position {
+        return Ok(false);
+    }
+    tx.prepare_cached("UPDATE root_fields SET position=?2 WHERE rowid=?1")?.execute([old.rowid, position])?;
+    Ok(true)
+}
+
+/// Edits one field of an exceptional root the way the released writer did: decodes the root,
+/// replaces, adds or removes the field and writes the object again, which stores it in fields
+/// when the result is regular. Returns whether the field existed and whether anything changed.
+/// Decoding reads an object whose first name is the raw value token as the text of that
+/// value, so a narrow edit that puts the token first stores the root whole, or a map as one
+/// JSON value, as a complete write of the same text does.
+fn keep_raw_token_rule(tx: &Transaction<'_>, generation: &str, map: Option<&str>) -> StoreResult<()> {
+    let Some(field) = map else {
+        let first: Option<String> = tx
+            .query_row(
+                "SELECT field FROM root_fields WHERE generation=?1 ORDER BY position LIMIT 1",
+                [generation],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if first.as_deref() == Some(RAW_VALUE_TOKEN) {
+            let mut text = Vec::new();
+            let length = stream_root(tx, generation, &mut text)?;
+            write_root(tx, generation, &mut text.as_slice(), length)?;
+        }
+        return Ok(());
+    };
+    let stored = field_layout(tx, generation, field)?.ok_or_else(|| invalid("The stored root field is missing"))?;
+    if stored.members.first().is_some_and(|member| member.name == RAW_VALUE_TOKEN) {
+        let mut text = Vec::new();
+        emit_field(tx, &stored, &mut text)?;
+        let value = std::str::from_utf8(&text).map_err(|_| invalid("The stored root field is not text"))?;
+        let planned = PlannedField { name: Cow::Borrowed(field), value, form: Form::Json };
+        update_field(tx, generation, &stored, &planned, stored.position)?;
+    }
+    Ok(())
+}
+
+fn rewrite_exceptional(
+    tx: &Transaction<'_>,
+    generation: &str,
+    field: &str,
+    value: Option<&str>,
+) -> StoreResult<(bool, bool)> {
+    let header = read_header(tx, generation)?.ok_or_else(no_root)?;
+    let raw = read_raw(tx, generation, header.byte_size)?;
+    let text = std::str::from_utf8(&raw).map_err(|_| invalid("The stored root is not text"))?;
+    let document = Document::parse(text, Depth::Limited)?;
+    let object = document.value().object()?.ok_or_else(|| invalid("The stored root is not an object"))?;
+    let replacement = value.map(|value| Document::parse(value, Depth::Limited)).transpose()?;
+    let mut members: Vec<(&str, stored_json::Raw<'_>)> = object.members().collect();
+    let existing = members.iter().position(|(name, _)| *name == field);
+    match (existing, &replacement) {
+        (Some(index), Some(value)) => members[index].1 = value.value(),
+        (None, Some(value)) => members.push((field, value.value())),
+        (Some(index), None) => {
+            members.remove(index);
+        }
+        (None, None) => return Ok((false, false)),
+    }
+    let mut rewritten = Vec::new();
+    stored_json::write_json_object(members, &mut rewritten, |_, value, out| value.write_json(out))?;
+    if rewritten == raw {
+        return Ok((existing.is_some(), false));
+    }
+    write_root(tx, generation, &mut rewritten.as_slice(), rewritten.len() as u64)?;
+    Ok((existing.is_some(), true))
 }
