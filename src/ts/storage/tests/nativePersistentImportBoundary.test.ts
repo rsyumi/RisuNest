@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 
 import type { Database } from '../database.svelte'
 import type { LwwApplyReceive, LwwApplyResult, PersistentRoot } from '../persistentDataStore'
+import { nativeRootPageFrame } from './persistentDataFixtures'
 
 type StagedDatabase = {
     root: PersistentRoot | null
@@ -71,9 +72,13 @@ class InMemoryNativeCommandDouble {
             }
             case 'pds_open':
                 return { revision: this.revision }
-            case 'pds_read_root': {
-                const { characters: _characters, botPresets: _botPresets, ...root } = this.database
-                return { revision: this.revision, value: structuredClone(root) }
+            case 'pds_read_root_page': {
+                const pinned = this.leases.get(args.lease as string)
+                if (!pinned) throw { code: 'snapshot-released' }
+                const { characters: _characters, botPresets: _botPresets, ...root } = pinned.database
+                return nativeRootPageFrame(pinned.revision, null, Object.entries(root)
+                    .filter(([, value]) => value !== undefined)
+                    .map(([name, value]) => [0, name, JSON.stringify(value), true]))
             }
             case 'pds_read_revision':
                 return this.revision

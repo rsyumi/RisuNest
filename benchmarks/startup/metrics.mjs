@@ -21,7 +21,7 @@ const commands = new Set([
     'pds_materialize',
     'pds_commit',
     'pds_replace_commit',
-    'pds_read_root',
+    'pds_read_root_page',
     'pds_read_revision',
     'pds_query_characters',
     'pds_snapshot_create',

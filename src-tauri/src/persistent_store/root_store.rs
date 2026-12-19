@@ -13,7 +13,7 @@ use super::stored_json::{self, Depth, Document, RAW_VALUE_TOKEN};
 use super::{StoreError, StoreResult};
 use rusqlite::types::ValueRef;
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
@@ -218,6 +218,339 @@ pub(super) fn stream_root(db: &Connection, generation: &str, out: &mut dyn Write
         return Err(invalid("The root length does not match its rows"));
     }
     Ok(out.count)
+}
+
+/// The value bytes a root page carries at most, the size a plugin device part read returns.
+pub(super) const ROOT_PAGE_BYTES: usize = 1024 * 1024;
+
+/// What one part costs a page besides its name and value bytes.
+const PART_OVERHEAD: usize = 24;
+
+/// Where a paged root read resumes: the field's index in position order; for a map or
+/// collection, 0 before its start part and then one more than the members already read; and the
+/// byte offset reached in the value being read. Its text is `field.member.offset`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct RootCursor {
+    pub(super) field: u64,
+    pub(super) member: u64,
+    pub(super) offset: u64,
+}
+
+impl RootCursor {
+    pub(super) fn parse(text: &str) -> StoreResult<Self> {
+        let mut parts = text.split('.').map(|part| part.parse::<u64>().map_err(|_| out_of_range()));
+        let cursor = Self {
+            field: parts.next().ok_or_else(out_of_range)??,
+            member: parts.next().ok_or_else(out_of_range)??,
+            offset: parts.next().ok_or_else(out_of_range)??,
+        };
+        if parts.next().is_some() {
+            return Err(out_of_range());
+        }
+        Ok(cursor)
+    }
+}
+
+impl std::fmt::Display for RootCursor {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}.{}.{}", self.field, self.member, self.offset)
+    }
+}
+
+fn out_of_range() -> StoreError {
+    invalid("The root page cursor is out of range")
+}
+
+/// The kind of a root page part.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum RootPartKind {
+    /// A field's encoded JSON value, or a fragment of it.
+    Field = 0,
+    /// The start of a map field; its members follow in list order.
+    Map = 1,
+    /// The start of a collection field; its member bodies follow in list order.
+    Collection = 2,
+    /// A member's encoded value, or a fragment of it, of the field the last start part named.
+    Member = 3,
+}
+
+/// One part of a root page, written as `[kind, name, length, done]`. A collection member has an
+/// empty name, as its body carries its identity. A value larger than the rest of a page comes in
+/// fragments cut on UTF-8 character boundaries, and `done` marks the last one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct RootPart {
+    pub(super) kind: RootPartKind,
+    pub(super) name: String,
+    pub(super) length: u64,
+    pub(super) done: bool,
+}
+
+impl Serialize for RootPart {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        (self.kind as u8, &self.name, self.length, self.done).serialize(serializer)
+    }
+}
+
+/// A bounded run of root parts with their value bytes in order, and the cursor of the next page.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(super) struct RootPage {
+    pub(super) parts: Vec<RootPart>,
+    pub(super) body: Vec<u8>,
+    pub(super) next: Option<RootCursor>,
+}
+
+impl RootPage {
+    /// The page as one binary response: the byte length of a JSON header as a little-endian
+    /// `u32`, the header `{"revision","next","parts"}`, then the value bytes of every part.
+    pub(super) fn into_frame(self, revision: i64) -> StoreResult<Vec<u8>> {
+        #[derive(Serialize)]
+        struct Header<'a> {
+            revision: i64,
+            next: Option<String>,
+            parts: &'a [RootPart],
+        }
+        let header = serde_json::to_vec(&Header {
+            revision,
+            next: self.next.map(|cursor| cursor.to_string()),
+            parts: &self.parts,
+        })?;
+        let length = u32::try_from(header.len()).map_err(|_| invalid("A root page header is too large"))?;
+        let mut frame = Vec::with_capacity(4 + header.len() + self.body.len());
+        frame.extend_from_slice(&length.to_le_bytes());
+        frame.extend_from_slice(&header);
+        frame.extend_from_slice(&self.body);
+        Ok(frame)
+    }
+}
+
+/// Reads the logical root from `cursor` in parts that together carry at most about `budget`
+/// value bytes: each field in position order, a map or collection as its start and then one
+/// part per member in list order, never assembling the root text. Fields named in `skip` are
+/// left out. A page always takes at least one character, so a read ends. The first page checks
+/// every root row as `stream_root` does; later pages rely on the caller reading one snapshot.
+/// A root kept whole is decoded again for every page, as the parse reads it.
+pub(super) fn read_root_page(
+    db: &Connection,
+    generation: &str,
+    skip: &[&str],
+    cursor: RootCursor,
+    budget: usize,
+) -> StoreResult<RootPage> {
+    let Some(header) = read_header(db, generation)? else {
+        // A generation without a root row reads as an empty root, as the whole read does.
+        return if cursor == RootCursor::default() { Ok(RootPage::default()) } else { Err(out_of_range()) };
+    };
+    if cursor == RootCursor::default() {
+        inspect(db, generation)?;
+    }
+    let mut page = PageWriter { page: RootPage::default(), used: 0, budget };
+    let mut at = cursor;
+    if header.exceptional {
+        let raw = read_raw(db, generation, header.byte_size)?;
+        let text = std::str::from_utf8(&raw).map_err(|_| invalid("The stored root is not text"))?;
+        let document = Document::parse(text, Depth::Unlimited)?;
+        let object = document.value().object()?.ok_or_else(|| invalid("The stored root is not an object"))?;
+        let fields: Vec<(&str, &[u8])> = object.members().map(|(name, value)| (name, value.as_text().as_bytes())).collect();
+        if let Some((name, _)) = fields.get(position(at.field)?) {
+            if at.member != 0 || (skip.contains(name) && at.offset != 0) {
+                return Err(out_of_range());
+            }
+        }
+        while let Some(&(name, value)) = fields.get(position(at.field)?) {
+            if !skip.contains(&name) {
+                let source = ValueSource::Text(value);
+                match page.value(db, RootPartKind::Field, name, source, at.offset)? {
+                    Some(offset) if offset < value.len() as u64 => {
+                        at.offset = offset;
+                        break;
+                    }
+                    Some(_) => {}
+                    None => break,
+                }
+            }
+            at = RootCursor { field: at.field + 1, member: 0, offset: 0 };
+        }
+        return page.finish(at, fields.len());
+    }
+    let fields = field_rows(db, generation)?;
+    if let Some((name, row)) = fields.get(position(at.field)?) {
+        let valid = match row.kind {
+            _ if skip.contains(&name.as_str()) => at.member == 0 && at.offset == 0,
+            RootFieldKind::Json => at.member == 0,
+            _ => at.member != 0 || at.offset == 0,
+        };
+        if !valid {
+            return Err(out_of_range());
+        }
+    }
+    'fields: while let Some((name, row)) = fields.get(position(at.field)?) {
+        if !skip.contains(&name.as_str()) {
+            match row.kind {
+                RootFieldKind::Json => {
+                    let source = ValueSource::Row(Stored::Field, row.rowid, row.byte_size);
+                    match page.value(db, RootPartKind::Field, name, source, at.offset)? {
+                        Some(offset) if offset < row.byte_size => {
+                            at.offset = offset;
+                            break;
+                        }
+                        Some(_) => {}
+                        None => break,
+                    }
+                }
+                kind => {
+                    if at.member == 0 {
+                        let start = if kind == RootFieldKind::Map { RootPartKind::Map } else { RootPartKind::Collection };
+                        if !page.start(start, name) {
+                            break;
+                        }
+                        at.member = 1;
+                    }
+                    let order = read_list(db, row.rowid)?;
+                    let listed = order.len() as u64;
+                    if at.member - 1 > listed || (at.member - 1 == listed && at.offset != 0) {
+                        return Err(out_of_range());
+                    }
+                    while let Some(member) = order.get(position(at.member - 1)?) {
+                        let (rowid, byte_size) = member_row(db, generation, name, member)?
+                            .ok_or_else(|| invalid("The member list of a root field names a missing member"))?;
+                        let part_name = if kind == RootFieldKind::Map { member.as_str() } else { "" };
+                        let source = ValueSource::Row(Stored::Member, rowid, byte_size);
+                        match page.value(db, RootPartKind::Member, part_name, source, at.offset)? {
+                            Some(offset) if offset < byte_size => {
+                                at.offset = offset;
+                                break 'fields;
+                            }
+                            Some(_) => at = RootCursor { member: at.member + 1, offset: 0, ..at },
+                            None => break 'fields,
+                        }
+                    }
+                }
+            }
+        }
+        at = RootCursor { field: at.field + 1, member: 0, offset: 0 };
+    }
+    page.finish(at, fields.len())
+}
+
+fn position(index: u64) -> StoreResult<usize> {
+    usize::try_from(index).map_err(|_| out_of_range())
+}
+
+/// Where a value's bytes are read from.
+#[derive(Clone, Copy)]
+enum ValueSource<'a> {
+    Row(Stored, i64, u64),
+    Text(&'a [u8]),
+}
+
+impl ValueSource<'_> {
+    fn length(self) -> u64 {
+        match self {
+            Self::Row(_, _, byte_size) => byte_size,
+            Self::Text(text) => text.len() as u64,
+        }
+    }
+
+    /// `length` bytes from `start`, a large stored value through incremental I/O.
+    fn read(self, db: &Connection, start: u64, length: usize) -> StoreResult<Vec<u8>> {
+        let start = usize::try_from(start).map_err(|_| out_of_range())?;
+        match self {
+            Self::Text(text) => Ok(text[start..start + length].to_vec()),
+            Self::Row(stored, rowid, byte_size) if byte_size <= INLINE_BYTES as u64 => {
+                let value = read_value(db, stored, rowid)?;
+                if value.len() as u64 != byte_size {
+                    return Err(invalid("A stored root value does not match its recorded length"));
+                }
+                Ok(value[start..start + length].to_vec())
+            }
+            Self::Row(stored, rowid, byte_size) => {
+                let blob = db.blob_open(rusqlite::MAIN_DB, stored.table(), stored.column(), rowid, true)?;
+                if blob.len() as u64 != byte_size {
+                    return Err(invalid("A stored root value does not match its recorded length"));
+                }
+                let mut bytes = vec![0; length];
+                blob.read_at_exact(&mut bytes, start)?;
+                blob.close()?;
+                Ok(bytes)
+            }
+        }
+    }
+}
+
+struct PageWriter {
+    page: RootPage,
+    /// Value bytes plus each part's name and overhead.
+    used: usize,
+    budget: usize,
+}
+
+impl PageWriter {
+    fn start(&mut self, kind: RootPartKind, name: &str) -> bool {
+        let cost = PART_OVERHEAD + name.len();
+        if !self.page.parts.is_empty() && self.used + cost > self.budget {
+            return false;
+        }
+        self.page.parts.push(RootPart { kind, name: name.to_owned(), length: 0, done: true });
+        self.used += cost;
+        true
+    }
+
+    /// Adds the value from `offset`: the rest of it when that fits, nothing when it would fit a
+    /// page of its own, and otherwise as much as fits, cut back to a character boundary. Returns
+    /// the offset reached, or `None` when the page takes none of it.
+    fn value(
+        &mut self,
+        db: &Connection,
+        kind: RootPartKind,
+        name: &str,
+        source: ValueSource<'_>,
+        offset: u64,
+    ) -> StoreResult<Option<u64>> {
+        let length = source.length();
+        if offset > length {
+            return Err(out_of_range());
+        }
+        let rest = usize::try_from(length - offset).map_err(|_| invalid("A stored root value is too large"))?;
+        let cost = PART_OVERHEAD + name.len();
+        let free = self.budget.saturating_sub(self.used);
+        let empty = self.page.parts.is_empty();
+        let take = if cost + rest <= free {
+            rest
+        } else if !empty && cost + rest <= self.budget {
+            return Ok(None);
+        } else {
+            // A character is at most four bytes, so an empty page always takes one.
+            let room = free.saturating_sub(cost).max(if empty { 4 } else { 0 });
+            if room < 4 {
+                return Ok(None);
+            }
+            room.min(rest)
+        };
+        let mut bytes = source.read(db, offset, (take + 1).min(rest))?;
+        let mut cut = take;
+        while cut > 0 && cut < bytes.len() && bytes[cut] & 0xC0 == 0x80 {
+            cut -= 1;
+        }
+        if cut == 0 && take > 0 {
+            return if empty { Err(invalid("A stored root value is not text")) } else { Ok(None) };
+        }
+        bytes.truncate(cut);
+        std::str::from_utf8(&bytes).map_err(|_| invalid("A stored root value is not text"))?;
+        let done = cut == rest;
+        self.page.parts.push(RootPart { kind, name: name.to_owned(), length: cut as u64, done });
+        self.page.body.extend_from_slice(&bytes);
+        self.used += cost + cut;
+        Ok(Some(offset + cut as u64))
+    }
+
+    fn finish(self, at: RootCursor, fields: usize) -> StoreResult<RootPage> {
+        let mut page = self.page;
+        if at.field > fields as u64 || (at.field == fields as u64 && (at.member != 0 || at.offset != 0)) {
+            return Err(out_of_range());
+        }
+        page.next = (at.field < fields as u64).then_some(at);
+        Ok(page)
+    }
 }
 
 /// Stores a complete root text of `byte_length` bytes. A generation without a root row gets

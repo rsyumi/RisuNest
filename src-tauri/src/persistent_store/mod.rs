@@ -2055,9 +2055,19 @@ impl PersistentStore {
         Some(root_store::read_header(&self.connection, &generation).ok()??.byte_size)
     }
 
+    #[cfg(test)]
     pub(crate) fn read_root(&self, lease: Option<&str>) -> StoreResult<Versioned<Value>> {
         let (connection, target) = self.read_view(lease)?;
         query::read_root(connection, &target)
+    }
+
+    /// One page of the root that `lease` pins, from the cursor text of the page before, framed
+    /// for the renderer. The `account` field never leaves the store.
+    pub(crate) fn read_root_page(&self, lease: &str, cursor: Option<&str>, budget: usize) -> StoreResult<Vec<u8>> {
+        let (connection, target) = self.read_view(Some(lease))?;
+        let cursor = cursor.map(root_store::RootCursor::parse).transpose()?.unwrap_or_default();
+        root_store::read_root_page(connection, &target.generation, &["account"], cursor, budget)?
+            .into_frame(target.revision)
     }
 
     pub(crate) fn query_presets(&self, lease: Option<&str>) -> StoreResult<PresetCatalog> {

@@ -63,6 +63,15 @@ def native(command, payload=None):
         raise RuntimeError(result['error'])
     return result.get('value')
 
+def read_root():
+    reader = (Path(__file__).resolve().parents[1] / 'benchmarks' / 'support' / 'nativeRoot.mjs').read_text(encoding='utf-8')
+    script = reader.replace('export async function', 'async function', 1) + '''
+const done=arguments[arguments.length-1];readNativeRoot((command,args)=>window.__TAURI_INTERNALS__.invoke(command,args)).then(value=>done({value}),error=>done({error:String(error)}));'''
+    result = call('POST', f'/session/{session}/execute/async', {'script':script, 'args':[]})
+    if 'error' in result:
+        raise RuntimeError(result['error'])
+    return result['value']
+
 def start_time(pid):
     text = Path(f'/proc/{pid}/stat').read_text()
     return int(text[text.rfind(')') + 2:].split()[19])
@@ -135,11 +144,11 @@ try:
         execute('Array.from(document.querySelectorAll("button")).find(x=>x.innerText.trim()==="Create from Scratch").click()')
         wait('return Array.from(document.querySelectorAll("button")).some(x=>x.innerText.trim()==="New Chat")')
         time.sleep(1)
-        root = native('pds_read_root')
+        revision = native('pds_read_revision')
         marker_value = json.dumps({'marker':'synthetic 한글 🐿️','version':1}, ensure_ascii=False, separators=(',', ':'))
         native('pds_commit', {
             'commit': {
-                'expectedRevision': root['revision'],
+                'expectedRevision': revision,
                 'rootMutations': [{'type':'set','key':'username','value':marker_value}],
             },
             'assetAliases': [],
@@ -150,7 +159,7 @@ try:
     catalog = native('pds_query_characters', {'query':{'order':'configured','trash':False,'limit':100}})
     if len(catalog['items']) != 1 or catalog['items'][0]['name'] != '' or catalog['items'][0]['conversationCount'] != 1:
         raise RuntimeError('Created character/conversation was not preserved')
-    sentinel = json.loads(native('pds_read_root')['value']['username'])
+    sentinel = json.loads(read_root()['value']['username'])
     if sentinel != {'marker':'synthetic 한글 🐿️','version':1}:
         raise RuntimeError('Synthetic persistent marker was not preserved')
     digest = hashlib.sha256(json.dumps({'items':catalog['items'],'sentinel':sentinel}, sort_keys=True).encode()).hexdigest()
