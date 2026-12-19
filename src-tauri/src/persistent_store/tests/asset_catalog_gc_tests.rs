@@ -1462,12 +1462,14 @@ fn asset_roots_include_references_only_extracted_fields_and_map_entries_hold() {
     let directory = tempfile::tempdir().unwrap();
     let mut store = PersistentStore::open(directory.path()).unwrap();
     let filler = "f".repeat(crate::persistent_store::record_fields::EXTRACTION_BYTES);
+    // The character document is larger than the scan holds in memory, so its scan reads a spilled file.
+    let spilled = "f".repeat(super::snapshot::SCAN_SPOOL_BYTES);
     replace_root(&mut store, &json!({"large": {"filler": filler, "image": "assets/root-field.bin"}}).to_string());
     store.commit(&WorkingSetCommit {
         add_character: Some(json!({
             "chaId": "owner", "type": "character", "name": "Synthetic", "image": "", "desc": "",
             "lastInteraction": 500,
-            "largeField": {"filler": filler, "image": "assets/character-field.bin"},
+            "largeField": {"filler": spilled, "image": "assets/character-field.bin"},
             "chats": [{"id": "owner-chat", "name": "Chat", "message": []}],
         })),
         ..empty_working_set_commit(store.revision().unwrap())

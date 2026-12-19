@@ -1330,7 +1330,7 @@ fn scan_generation_documents(connection: &Connection, generation: &str, roots: &
 }
 
 /// Bytes of a document a scan holds in memory; a larger one spills to a file beside the database.
-const SCAN_SPOOL_BYTES: usize = 1024 * 1024;
+pub(super) const SCAN_SPOOL_BYTES: usize = 1024 * 1024;
 
 /// Scans one logical document as `write` streams it, without holding a large one in memory. A
 /// document that cannot be read or is not JSON keeps every object.
