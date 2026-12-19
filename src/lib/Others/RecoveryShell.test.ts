@@ -99,6 +99,7 @@ describe('RecoveryShell', () => {
     it.each([
         ['app-data-directories', 'storage'],
         ['persistent-storage', 'storage'],
+        ['store-upgrade', 'upgrade'],
         ['plugin-compatibility-data', 'compatibility'],
         ['persistent-database', 'data'],
         ['format-update', 'data'],
@@ -189,6 +190,29 @@ describe('RecoveryShell', () => {
         expect(maintenance.getNativeDataHealthResult).toHaveBeenCalledOnce()
         expect(find(copy.quickScan).disabled).toBe(false)
         expect(body.textContent).not.toContain(copy.openFailed)
+    })
+
+    it('leaves a library in an earlier format to the start that switches it', async () => {
+        await decideBoot({
+            begin: vi.fn().mockResolvedValue({ consecutiveFailures: 1 }),
+            complete: vi.fn(),
+        })
+        core.invoke.mockRejectedValueOnce({ code: 'upgrade-pending' })
+        const onStart = vi.fn()
+        const body = await setup({ onStart })
+        const copy = languageEnglish.risuNest.dataHealth
+        const labels = [...body.querySelectorAll('button')].map(button => button.textContent?.trim())
+        expect(body.querySelector('[data-data-health]')?.textContent).toContain(copy.upgradePending)
+        expect(body.textContent).not.toContain(copy.openFailed)
+        expect(labels).not.toContain(copy.quickScan)
+        expect(labels).not.toContain(copy.deepScan)
+        expect(labels).not.toContain(languageEnglish.retry)
+        expect(maintenance.getNativeDataHealthResult).not.toHaveBeenCalled()
+        expect(labels).toContain(strings.exportAction)
+        ;[...body.querySelectorAll('button')].find(button => button.textContent?.trim() === strings.startNormally)!.click()
+        await settle()
+        expect(onStart).toHaveBeenCalledOnce()
+        expect(core.invoke.mock.calls.filter(([command]) => command === 'pds_open')).toHaveLength(1)
     })
     it('uses the shared runtime-independent route for original data export', async () => {
         await decideBoot({

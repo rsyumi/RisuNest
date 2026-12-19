@@ -466,16 +466,31 @@ describe('store compaction at start', () => {
     })
 
     it('opens nothing after an upgrade that lacked space and shows the shortfall panel', async () => {
-        vi.mocked(upgradeStoreAtStart).mockRejectedValueOnce(
-            Object.assign(new Error('no space'), { code: 'upgrade-no-space', shortfallBytes: 4096 }),
-        )
+        vi.mocked(upgradeStoreAtStart).mockImplementationOnce(async (show) => {
+            show({ phase: 'preflight', done: 0, total: 0 })
+            throw Object.assign(new Error('no space'), { code: 'upgrade-no-space', shortfallBytes: 4096 })
+        })
         await loadData()
         expect(compactRequestedStoreAtStart).not.toHaveBeenCalled()
         expect(initializePersistentStorage).not.toHaveBeenCalled()
         expect(bootFailure.set).toHaveBeenLastCalledWith({
-            kind: 'upgrade-no-space', message: 'no space', stage: 'persistent-storage', shortfallBytes: 4096,
+            kind: 'upgrade-no-space', message: 'no space', stage: 'store-upgrade', shortfallBytes: 4096,
         })
+        // A start that stops while the format switches names the switch in recovery.
+        expect(startup.stages.mock.calls.flat().at(-1)).toBe('store-upgrade')
         expect(alertError).not.toHaveBeenCalled()
+    })
+
+    it('names opening storage again once the format switch is done', async () => {
+        vi.mocked(upgradeStoreAtStart).mockImplementationOnce(async (show) => {
+            show({ phase: 'converting', done: 1, total: 2 })
+            show({ phase: 'committed', done: 0, total: 0 })
+            return true
+        })
+        vi.mocked(initializePersistentStorage).mockRejectedValueOnce(new Error('synthetic open'))
+        await loadData()
+        expect(startup.stages.mock.calls.flat()).toEqual(['app-data-directories', 'persistent-storage', 'store-upgrade', 'persistent-storage'])
+        expect(bootFailure.set).toHaveBeenLastCalledWith({ kind: 'store-open', message: 'synthetic open', stage: 'persistent-storage' })
     })
 })
 
