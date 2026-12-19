@@ -716,13 +716,19 @@ where
     Ok(hashes)
 }
 
-/// The root fields `preserve_local_view` keeps from this library.
+/// The root fields `preserve_local_view` keeps from this library. An exceptional root, which
+/// may not be an object, is read whole.
 fn local_root(
     connection: &rusqlite::Connection,
     generation: &str,
 ) -> StoreResult<Option<serde_json::Value>> {
-    if super::root_store::read_header(connection, generation)?.is_none() {
+    let Some(header) = super::root_store::read_header(connection, generation)? else {
         return Ok(None);
+    };
+    if header.exceptional {
+        return Ok(super::query::root_text(connection, generation)?
+            .map(|text| serde_json::from_str(&text))
+            .transpose()?);
     }
     let fields = super::query::read_root_fields(connection, generation, &["statics"])?;
     Ok(Some(serde_json::Value::Object(fields)))
