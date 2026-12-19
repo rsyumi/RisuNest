@@ -213,6 +213,7 @@ describe('production persistent working-set publication', () => {
         const initial = normalizeDatabaseDefaults({} as Database)
         initial.botPresets[0].id = 'existing-preset'
         initial.personas[0].id = 'existing-persona'
+        initial.modules = [{id: 'module-a', name: 'Module', description: 'Before'}, {id: 'module-b', name: 'Other', description: ''}] as Database['modules']
         const added = {...structuredClone(initial.botPresets[0]), id: 'added-preset', name: 'Added complete preset'}
         const store = new IndexedDbPersistentDataStore(`complete-added-preset-${catalog}`, new IDBFactory(), IDBKeyRange)
         await store.open()
@@ -221,6 +222,7 @@ describe('production persistent working-set publication', () => {
         selectedCharID.set(-1)
         const runtime = createPersistentDataRuntime({store, state: createProductionStateAdapter(), prepareDatabase: async (value) => value})
         await runtime.initializeActiveWorkingSet(getDatabase())
+        const storeCommit = store.commit.bind(store)
         const commit = vi.spyOn(store, 'commit')
         const projectionReads: string[] = []
         const acquire = store.acquireRevision.bind(store)
@@ -230,18 +232,33 @@ describe('production persistent working-set publication', () => {
             vi.spyOn(lease, 'readPreset').mockImplementation((id: string) => { projectionReads.push(id); return read(id) })
             return lease
         })
-        await runtime.mutatePersistentPresets('add-complete-preset', (state) => { state.presets = [...state.presets, added] })
+        // Module edits overlap the import: one while it reads, one while its commit is written.
+        const module = getDatabase().modules[0]
+        commit.mockImplementationOnce(async (input) => {
+            const result = await storeCommit(input)
+            module.description = 'Edited during the write'
+            return result
+        })
+        await runtime.mutatePersistentPresets('add-complete-preset', (state) => {
+            module.name = 'Edited during the read'
+            state.presets = [...state.presets, added]
+        })
         expect((await store.readPreset('added-preset'))!.value).toEqual(added)
         if (!catalog) expect(getDatabase().botPresets.find((value) => value.id === added.id)).toEqual(added)
+        expect(getDatabase().modules[0]).toBe(module)
+        expect(module).toMatchObject({name: 'Edited during the read', description: 'Edited during the write'})
         await runtime.flushPendingDataLocally('added-preset-no-echo')
-        expect(commit).toHaveBeenCalledOnce()
+        expect(commit).toHaveBeenCalledTimes(2)
+        expect(commit.mock.calls[1][0]).toMatchObject({rootMutations: [], unitMutations: [{key: '["record","modules","module-a"]', type: 'set', value: {...module}}]})
+        expect((await store.readRoot()).value.modules).toEqual([{...module}, initial.modules[1]])
+        commit.mockClear()
         expect(projectionReads).toEqual(catalog ? [] : ['added-preset'])
         expect(isCatalogPresetWorkingSet(getDatabase().botPresets)).toBe(catalog)
         const liveExisting = getDatabase().botPresets.find((value) => value.id === 'existing-preset')!
         liveExisting.mainPrompt = 'Retained loaded preset edit'
         await runtime.flushPendingDataLocally('loaded-preset-after-membership')
-        expect(commit).toHaveBeenCalledTimes(2)
-        expect(commit.mock.calls[1][0].unitMutations).toEqual([{key: '["preset","existing-preset","mainPrompt"]', type: 'set', value: 'Retained loaded preset edit'}])
+        expect(commit).toHaveBeenCalledOnce()
+        expect(commit.mock.calls[0][0].unitMutations).toEqual([{key: '["preset","existing-preset","mainPrompt"]', type: 'set', value: 'Retained loaded preset edit'}])
         expect((await store.readPreset('existing-preset'))!.value.mainPrompt).toBe('Retained loaded preset edit')
     })
 

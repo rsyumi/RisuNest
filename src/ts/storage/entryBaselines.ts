@@ -177,6 +177,38 @@ export function withRootMutations(entries: RootEntries, mutations: readonly Root
     return reuseRootEntries(next, entries)
 }
 
+/**
+ * The baseline with only the given fields advanced to their observed values, so a field that
+ * changed meanwhile, in the baseline or live, keeps its own state.
+ */
+export function acknowledgeRootEntries(baseline: RootEntries, observed: RootEntries, keys: Iterable<string>): RootEntries {
+    const next = new Map(baseline)
+    for (const key of keys) {
+        if (observed.has(key)) next.set(key, observed.get(key))
+        else next.delete(key)
+    }
+    return reuseRootEntries(next, baseline)
+}
+
+/**
+ * The root to publish after a commit stored `mutations`: the live root, with each stored field
+ * applied where live still holds the value observed before sending. A field edited since keeps
+ * its live value and stays dirty against the advanced baseline, and other fields are left as live
+ * has them.
+ */
+export function rootAfterCommit(observed: RootEntries, live: RootEntries, mutations: readonly RootMutation[]): {
+    root: PersistentRoot
+    applied: RootMutation[]
+} {
+    const applied = mutations.filter((mutation) => sameEntryValue(live.get(mutation.key), observed.get(mutation.key)))
+    const root = rootFromEntries(live) as Record<string, unknown>
+    for (const mutation of applied) {
+        if (mutation.type === 'delete') delete root[mutation.key]
+        else defineOwnEnumerableProperty(root, mutation.key, canonicalClone(mutation.value))
+    }
+    return { root: root as PersistentRoot, applied }
+}
+
 /** Fields whose captured values differ, as root mutations in key order with detached values. */
 export function diffRootEntries(before: RootEntries, after: RootEntries): RootMutation[] {
     const mutations: RootMutation[] = []
@@ -194,6 +226,8 @@ function changedRootKeys(before: RootEntries, after: RootEntries): string[] {
 }
 
 export interface RootEntryChanges {
+    /** The fields that differ, which a commit of these mutations acknowledges. */
+    keys: string[]
     rootMutations: RootMutation[]
     unitMutations: PersistentUnitMutation[]
 }
@@ -239,5 +273,5 @@ export function rootEntryChanges(baseline: RootEntries, live: RootEntries): Root
         const value = live.get(key)
         rootMutations.push(value === undefined ? { type: 'delete', key } : { type: 'set', key, value: canonicalClone(value) })
     }
-    return { rootMutations, unitMutations }
+    return { keys: changed, rootMutations, unitMutations }
 }
