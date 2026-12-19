@@ -62,6 +62,14 @@ fn root_patch_keeps_the_intent_and_capture_independent_of_unrelated_payloads() {
     assert_eq!(after.value["plugins"], before["plugins"]);
     assert_eq!(after.value["modules"], before["modules"]);
     assert_eq!(shared(&store, &["root", "language"]), Some(json!("ko")));
+    // An empty mutation list reads and writes no root value, and still takes a revision.
+    assert!(crate::persistent_store::tests::zero_overflow_pages(&store, &["library_roots", "root_fields", "root_members"]) > 0);
+    store.commit(&WorkingSetCommit {
+        expected_revision: 2,
+        root_mutations: Some(Vec::new()),
+        ..Default::default()
+    }).unwrap();
+    assert_eq!(store.revision().unwrap(), 3);
 }
 
 #[test]
@@ -89,9 +97,11 @@ fn patched_collections_capture_deletions_and_keep_unrelated_records_out() {
 #[test]
 fn character_field_batch_preserves_unedited_body_and_filters_local_statics() {
     let (_directory, mut store) = fixture();
-    store.connection.execute_batch("CREATE TEMP TABLE detail_writes (bytes INTEGER);
-        CREATE TEMP TRIGGER count_detail_writes AFTER UPDATE OF detail ON characters
-        BEGIN INSERT INTO detail_writes VALUES (length(CAST(NEW.detail AS BLOB))); END;").unwrap();
+    store.connection.execute_batch("CREATE TEMP TABLE detail_writes (body TEXT);
+        CREATE TEMP TRIGGER count_detail_writes AFTER UPDATE OF compact_detail ON characters
+        BEGIN INSERT INTO detail_writes VALUES ('compact'); END;
+        CREATE TEMP TRIGGER count_field_writes AFTER UPDATE OF payload ON record_fields
+        BEGIN INSERT INTO detail_writes VALUES (NEW.field); END;").unwrap();
     hash_work::reset_hash_work();
     store.commit(&WorkingSetCommit {
         expected_revision: 1,
@@ -113,8 +123,9 @@ fn character_field_batch_preserves_unedited_body_and_filters_local_statics() {
     assert_eq!(shared(&store, &["character", "synthetic-character", "name"]), Some(json!("After")));
     assert_eq!(shared(&store, &["character", "synthetic-character", "creatorNotes"]), None);
     assert_eq!(shared(&store, &["character", "synthetic-character", "statics"]), Some(json!({"tokens":7})));
-    let writes: i64 = store.connection.query_row("SELECT count(*) FROM detail_writes", [], |row| row.get(0)).unwrap();
-    assert_eq!(writes, 1, "one local commit rewrites the large character body once");
+    let writes: Vec<String> = store.connection.prepare("SELECT body FROM detail_writes").unwrap()
+        .query_map([], |row| row.get(0)).unwrap().collect::<Result<_, _>>().unwrap();
+    assert_eq!(writes, ["compact"], "one local commit rewrites the compact body once and leaves the large field alone");
 }
 
 #[test]
@@ -148,9 +159,11 @@ fn compact_root_intent_recovers_before_and_after_library_commit_exactly_once() {
 #[test]
 fn root_patch_and_later_unit_edit_keep_order_and_reject_stale_revisions() {
     let (_directory, mut store) = fixture();
-    store.connection.execute_batch("CREATE TEMP TABLE root_writes (bytes INTEGER);
-        CREATE TEMP TRIGGER count_root_writes AFTER UPDATE OF value ON root
-        BEGIN INSERT INTO root_writes VALUES (length(CAST(NEW.value AS BLOB))); END;").unwrap();
+    store.connection.execute_batch("CREATE TEMP TABLE root_writes (field TEXT);
+        CREATE TEMP TRIGGER count_root_writes AFTER UPDATE ON root_fields
+        BEGIN INSERT INTO root_writes VALUES (NEW.field); END;
+        CREATE TEMP TRIGGER count_root_inserts AFTER INSERT ON root_fields
+        BEGIN INSERT INTO root_writes VALUES (NEW.field); END;").unwrap();
     let input = WorkingSetCommit {
         expected_revision: 1,
         root_mutations: Some(vec![RootMutation::Set { key: "language".into(), value: json!("ko") }]),
@@ -161,8 +174,10 @@ fn root_patch_and_later_unit_edit_keep_order_and_reject_stale_revisions() {
     assert_eq!(store.read_root(None).unwrap().value["language"], "ja");
     assert_eq!(shared(&store, &["root", "language"]), Some(json!("ja")));
     assert_eq!(store.read_root(None).unwrap().value["username"], "synthetic");
-    assert_eq!(store.connection.query_row("SELECT count(*) FROM root_writes", [], |row| row.get::<_,i64>(0)).unwrap(), 2,
-        "the root patch and the following group each write once");
+    let writes: Vec<String> = store.connection.prepare("SELECT field FROM root_writes").unwrap()
+        .query_map([], |row| row.get(0)).unwrap().collect::<Result<_, _>>().unwrap();
+    assert_eq!(writes, ["language", "language", "username"],
+        "the root patch and the following group each write their fields once and leave the rest alone");
     assert!(matches!(store.commit(&input), Err(StoreError::RevisionConflict { expected: 1, actual: 2 })));
     assert_eq!(store.read_root(None).unwrap().value["language"], "ja");
 }

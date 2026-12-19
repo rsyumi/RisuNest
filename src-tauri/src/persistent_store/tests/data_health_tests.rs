@@ -10,11 +10,13 @@ fn healthy_fixture() -> (tempfile::TempDir, PersistentStore) {
 fn repairing_a_missing_or_stale_chat_page_selects_the_first_conversation() {
     for missing in [true, false] {
         let (_directory, mut store) = healthy_fixture();
-        store.connection.execute(if missing {
-            "UPDATE characters SET detail=json_remove(detail,'$.chatPage') WHERE character_id='char-a'"
-        } else {
-            "UPDATE characters SET detail=json_set(detail,'$.chatPage',999) WHERE character_id='char-a'"
-        }, []).unwrap();
+        edit_record_body(&mut store, crate::persistent_store::query::character_owner("char-a"), |detail| {
+            if missing {
+                detail.shift_remove("chatPage");
+            } else {
+                detail.insert("chatPage".into(), json!(999));
+            }
+        });
         let findings = scan(&mut store);
         assert!(findings.items.iter().any(|finding| finding.code == codes::REFERENCE_MISSING
             && finding.locator.as_ref().is_some_and(|locator| locator.source_path == "$.chatPage")));
@@ -267,14 +269,9 @@ fn an_embedded_module_without_an_id_is_given_one_so_the_root_saves_again() {
     use crate::data_health::repair::RepairAction;
     let (_directory, mut store) = selection_fixture(json!("preset-alpha"), json!("persona-a"));
     // A library activated before every embedded module was given an id.
-    let generation = active_generation(&store.connection).unwrap();
-    store
-        .connection
-        .execute(
-            "UPDATE root SET value=json_set(value,'$.personas[1].embeddedModule',json('{\"name\":\"Embedded\"}')) WHERE generation=?1",
-            [&generation],
-        )
-        .unwrap();
+    let mut personas = store.read_root(None).unwrap().value["personas"].clone();
+    personas[1]["embeddedModule"] = json!({ "name": "Embedded" });
+    put_root_field(&mut store, "personas", &personas);
     assert!(save_root(&mut store).is_err(), "the root cannot be saved while the module has no id");
 
     let candidates = crate::data_health::repair::plan(&diagnosis_of(&mut store))

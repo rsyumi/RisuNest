@@ -192,7 +192,6 @@ pub(super) enum FieldWrite {
 /// returns its length. Fails closed with `Validation` on a missing, duplicate, unexpected or
 /// dangling field row, a row of another owner, a non-null placeholder, a listed name without a
 /// placeholder, or a map whose entries, keys, positions, count or byte size disagree.
-#[allow(dead_code)]
 pub(super) fn stream_record(
     db: &Connection,
     generation: &str,
@@ -207,7 +206,6 @@ pub(super) fn stream_record(
 /// Reads top-level fields by name in the requested order, from the compact body or field rows,
 /// checking only those dependencies with the rules of `stream_record`. A field that is not
 /// present is `Absent`, distinct from a stored JSON null.
-#[allow(dead_code)]
 pub(super) fn read_fields(
     db: &Connection,
     generation: &str,
@@ -240,7 +238,6 @@ pub(super) fn read_fields(
 
 /// Streams one field's logical value; a map is rebuilt in entry position order. Writes nothing
 /// and returns `None` when the field is absent.
-#[allow(dead_code)]
 pub(super) fn stream_field(
     db: &Connection,
     generation: &str,
@@ -347,7 +344,6 @@ pub(super) fn entries_after(
 /// split (duplicate names, a form the encoder does not reproduce) stays whole with an empty
 /// listing. Verifies the reconstruction against the source and fails with `Validation` on a
 /// mismatch or a source of a different length.
-#[allow(dead_code)]
 pub(super) fn write_record(
     tx: &Transaction<'_>,
     generation: &str,
@@ -361,7 +357,6 @@ pub(super) fn write_record(
 
 /// Removes every field, entry and page row of a record, entries and pages first. The caller
 /// removes the parent row.
-#[allow(dead_code)]
 pub(super) fn delete_record(tx: &Transaction<'_>, generation: &str, owner: RecordOwner<'_>) -> StoreResult<()> {
     let owned = "SELECT field_id FROM record_fields
                  WHERE generation = ?1 AND family = ?2 AND key1 = ?3 AND key2 = ?4";
@@ -377,7 +372,6 @@ pub(super) fn delete_record(tx: &Transaction<'_>, generation: &str, owner: Recor
 
 /// Removes the field, entry and page rows of every record of `family` whose first key is
 /// `key1`, such as all conversations of a character. The caller removes the parent rows.
-#[allow(dead_code)]
 pub(super) fn delete_records_under(
     tx: &Transaction<'_>,
     generation: &str,
@@ -422,7 +416,6 @@ pub(super) fn rekey_record(
 /// Copies a record's field, entry and page rows from one generation to another under new
 /// field IDs of the destination, as a replacement does when it carries an archived character
 /// over. The caller copies the parent row.
-#[allow(dead_code)]
 pub(super) fn copy_record(
     tx: &Transaction<'_>,
     from_generation: &str,

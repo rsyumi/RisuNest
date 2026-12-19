@@ -12,7 +12,7 @@ fn golden_dump(store: &PersistentStore) -> String {
     let db = &store.connection;
     let generation = active_generation(db).unwrap();
     let mut out = String::new();
-    for &(table, _) in GENERATION_TABLES {
+    for &(table, _) in GENERATION_STORAGE.iter().filter(|(_, rows)| *rows == GenerationRows::Library) {
         let columns = db
             .prepare(&format!("PRAGMA table_info({table})"))
             .unwrap()

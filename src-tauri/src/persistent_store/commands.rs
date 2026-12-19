@@ -4455,7 +4455,7 @@ mod tests {
         );
         assert_eq!(revision_before_sweep, 1);
         assert_eq!(root_before_sweep.value["username"], "active");
-        for (table, _) in super::super::GENERATION_TABLES {
+        for (table, _) in super::super::GENERATION_STORAGE {
             let remaining: i64 = reopened
                 .connection
                 .query_row(

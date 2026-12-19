@@ -162,7 +162,6 @@ pub(super) fn read_fields(db: &Connection, generation: &str) -> StoreResult<Vec<
 /// stored-JSON reader and returned as `Json` in its stored spelling, or as the reader writes it
 /// when the root holds the raw value token. Fails with `Validation` when the generation has no
 /// root row.
-#[allow(dead_code, reason = "unwired")]
 pub(super) fn read_field(db: &Connection, generation: &str, field: &str) -> StoreResult<RootFieldValue> {
     let header = read_header(db, generation)?.ok_or_else(no_root)?;
     if header.exceptional {
@@ -186,7 +185,6 @@ pub(super) fn read_field(db: &Connection, generation: &str, field: &str) -> Stor
 
 /// Reads member bodies of a map or collection in the requested order; a name that is not a
 /// member is `None`. Fails with `Validation` when the field is not a map or collection.
-#[allow(dead_code, reason = "unwired")]
 pub(super) fn read_members(
     db: &Connection,
     generation: &str,
@@ -251,7 +249,6 @@ pub(super) fn write_root(
 /// reproduces is stored as members and compared member by member; anything else is one `Json`
 /// value. A new field takes the position after the last one. Keeps the header byte size exact.
 /// On an exceptional root the whole root is rewritten through `write_root`.
-#[allow(dead_code, reason = "unwired")]
 pub(super) fn set_field(
     tx: &Transaction<'_>,
     generation: &str,
@@ -295,7 +292,6 @@ pub(super) fn set_field(
 }
 
 /// Removes a field and its members, members first, and returns whether it existed.
-#[allow(dead_code, reason = "unwired")]
 pub(super) fn delete_field(tx: &Transaction<'_>, generation: &str, field: &str) -> StoreResult<bool> {
     let header = read_header(tx, generation)?.ok_or_else(no_root)?;
     if header.exceptional {
