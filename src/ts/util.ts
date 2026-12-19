@@ -48,7 +48,6 @@ export function checkNullish(data:any){
     return data === undefined || data === null
 }
 
-const domSelect = true
 export function selectSingleFile(ext:string[], options: { image?: boolean } = {}){
     return withLibraryFileSelection(async () => {
         try {
@@ -69,7 +68,7 @@ async function readSingleFile(ext:string[], options: { image?: boolean }){
         const { selectNativeFileData } = await import('./storage/nativeFileSelection')
         return (await selectNativeFileData({ accept: fileAccept(ext), image: options.image }))[0] ?? null
     }
-    if(domSelect){
+    if(!isTauri){
         const v = await selectFileByDom(ext, 'single', options)
         const file = v[0]
         if (!file) return null
