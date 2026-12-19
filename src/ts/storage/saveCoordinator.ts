@@ -9,8 +9,10 @@ import type { PersistenceCanonicalCapture } from './reactivePersistenceCapture.s
 import {
     acknowledgeRootEntries,
     captureRootEntries,
+    rootAfterCommit,
     rootEntryChanges,
     rootFromEntries,
+    sameEntryValue,
     sameRootEntries,
     shareRootEntries,
     withRootMutations,
@@ -31,6 +33,7 @@ import type {
     PluginStorageValue,
     PluginStorageValueCursor,
     PersistentRoot,
+    RootMutation,
     WorkingSetCommit,
     PersistentUnitMutation,
     WholeMessageIntent,
@@ -1885,7 +1888,7 @@ export class SaveCoordinator {
             liveAfterCommit.presetsCanonical !== livePresetsBefore
         ) {
             this.currentRevision = committed.revision
-            this.rootBaseline = this.rootEntriesOf(committedRoot)
+            this.advanceRootBaseline(presetRootMutations)
             this.presetsBaseline = canonicalJson(committedPresets)
             if (this.windowedCharacterBaseline?.authority.overlay) await this.prepareWindowedRevision(committed.revision)
             this.dependencies.onLocalRevision?.(committed.revision, this.untouchedWindowedTotal())
@@ -1894,20 +1897,25 @@ export class SaveCoordinator {
         }
         this.currentRevision = committed.revision
         this.dirtyGeneration++
-        this.rootBaseline = this.rootEntriesOf(committedRoot)
+        this.advanceRootBaseline(presetRootMutations)
         this.presetsBaseline = null
-        const publishedRoot = rebaseRootMutation(
-            liveBeforeCommit.root,
-            liveAfterCommit.root,
-            committedRoot,
-        )
-        this.dependencies.publishPresetWorkingSet?.({
-            revision: committed.revision,
-            root: publishedRoot,
-            presets: committedPresets,
-        })
+        const publication = rootAfterCommit(liveBeforeCommit.rootEntries, liveAfterCommit.rootEntries, presetRootMutations)
+        if (this.dependencies.publishPresetWorkingSet) {
+            this.dependencies.publishPresetWorkingSet({
+                revision: committed.revision,
+                root: publication.root,
+                presets: committedPresets,
+            })
+        }
         const published = this.capture()
         this.presetsBaseline = published.presetsCanonical
+        // Mirrors the published presets derive are stored values, not edits to save again.
+        if (this.dependencies.publishPresetWorkingSet) {
+            const expected = withRootMutations(liveAfterCommit.rootEntries, publication.applied)
+            const derived = [...new Set([...expected.keys(), ...published.rootEntries.keys()])]
+                .filter((key) => !sameEntryValue(expected.get(key), published.rootEntries.get(key)))
+            if (derived.length) this.rootBaseline = acknowledgeRootEntries(this.rootBaseline!, published.rootEntries, derived)
+        }
         if (this.windowedCharacterBaseline?.authority.overlay) await this.prepareWindowedRevision(committed.revision)
         this.dependencies.onLocalRevision?.(committed.revision, this.untouchedWindowedTotal())
         this.pendingByteCount = 0
@@ -1990,7 +1998,6 @@ export class SaveCoordinator {
                 owner: { kind: 'root-module-assets', moduleId: input.module.id },
                 ...input.ownerHead,
             } as AssetOwnerHead
-            const liveBeforeCommit = this.capture()
             signal?.throwIfAborted()
             commitStarted = true
             let committed: { revision: DataRevision }
@@ -2011,20 +2018,18 @@ export class SaveCoordinator {
                 }
                 throw error
             }
-            const liveAfterCommit = this.capture()
-            const publishedRoot = rebaseRootMutation(
-                liveBeforeCommit.root,
-                liveAfterCommit.root,
-                snapshot.root,
-            )
             this.currentRevision = committed.revision
             this.dirtyGeneration++
             if (this.dependencies.onRoutineUnitsCommitted) {
                 try { await this.dependencies.onRoutineUnitsCommitted(committed.revision, [JSON.stringify(['record', 'modules', input.module.id]), JSON.stringify(['order', 'modules'])]) }
                 catch (error) { this.markCommittedWorkingSetRefreshRequired(committed.revision, error); throw error }
             } else {
-                this.rootBaseline = this.rootEntriesOf(snapshot.root)
-                this.dependencies.publishRootWorkingSet?.(publishedRoot)
+                // The append stores one record and the order, so live keeps its other module edits and its order.
+                const acknowledged = (this.rootBaseline ? this.rootBaseline.get('modules') ?? [] : modules) as RisuModule[]
+                this.advanceRootBaseline([{ type: 'set', key: 'modules', value: [...acknowledged, input.module] }])
+                const published = this.capture().root
+                if (!published.modules?.some((value) => value.id === input.module.id)) published.modules = [...published.modules ?? [], canonicalClone(input.module)]
+                this.dependencies.publishRootWorkingSet?.(published)
             }
             if (this.windowedCharacterBaseline?.authority.overlay) await this.prepareWindowedRevision(committed.revision)
             this.dependencies.onLocalRevision?.(committed.revision, this.untouchedWindowedTotal())
@@ -2347,7 +2352,7 @@ export class SaveCoordinator {
             if (!commit.deleteCharacterIds?.length && !commit.unitMutations?.length && !commit.rootMutations?.length) return true
             const committed = await this.commitRoutine(commit)
             if (!deleting && (this.dependencies.onRoutineUnitsCommitted || !this.residentCharactersMatch(residentBefore, this.captureResidentCharacter(characterId)))) {
-                await this.finishRoutineCharacterIntent(committed.revision, commit, characterId, residentBefore)
+                await this.finishRoutineCharacterIntent(committed.revision, commit, characterId, residentBefore, liveBeforeCommit.rootEntries)
                 return true
             }
             const residentAfterCommit = this.captureResidentCharacter(characterId)
@@ -2366,7 +2371,7 @@ export class SaveCoordinator {
                         kind: deleting ? 'delete' : 'detail',
                         character: committedDetail,
                     },
-                    rebaseRootMutation(rootValue.value, committedRoot, operationStart.root),
+                    commit.rootMutations ?? [],
                     {
                         preservePendingWork: true,
                         publish: false,
@@ -2379,20 +2384,15 @@ export class SaveCoordinator {
                 await this.finishExplicitCommit(committed.revision)
                 return true
             }
-            const liveAfterCommit = this.capture()
             this.finishCharacterMutation(
                 {
                     revision: committed.revision,
-                    root: rebaseRootMutation(
-                        liveBeforeCommit.root,
-                        liveAfterCommit.root,
-                        committedRoot,
-                    ),
+                    root: rootAfterCommit(liveBeforeCommit.rootEntries, this.capture().rootEntries, commit.rootMutations ?? []).root,
                     characterId,
                     kind: deleting ? 'delete' : 'detail',
                     character: committedDetail,
                 },
-                rebaseRootMutation(rootValue.value, committedRoot, operationStart.root),
+                commit.rootMutations ?? [],
             )
             await this.finishExplicitCommit(committed.revision)
             return true
@@ -2511,33 +2511,32 @@ export class SaveCoordinator {
                     }).map((loadout): PersistentUnitMutation => ({type:'set',key:JSON.stringify(['record','loadouts',loadout.id]),value:loadout})),
                 ],
             }
-            const committedBaselineRoot = this.capturePersistentBaselineRoot()
-            if (orderChanged) {
-                if (committedRoot.characterOrder === undefined) delete committedBaselineRoot.characterOrder
-                else committedBaselineRoot.characterOrder = canonicalClone(committedRoot.characterOrder)
-            }
             const committedLoadouts = new Map((commit.unitMutations ?? [])
                 .filter((mutation): mutation is Extract<PersistentUnitMutation, {type:'set'}> => { const key = JSON.parse(mutation.key); return mutation.type === 'set' && key[0] === 'record' && key[1] === 'loadouts' })
                 .map((mutation) => [JSON.parse(mutation.key)[2], mutation.value]))
-            if (committedLoadouts.size) committedBaselineRoot.loadouts = committedBaselineRoot.loadouts!.map((value) =>
-                (committedLoadouts.get(value.id) ?? value) as typeof value)
+            const order: RootMutation[] = !orderChanged ? [] : [committedRoot.characterOrder === undefined
+                ? { type: 'delete', key: 'characterOrder' } : { type: 'set', key: 'characterOrder', value: committedRoot.characterOrder }]
             const committed = await this.commitAtRevision(commit)
+            const acknowledged = [...order]
+            if (committedLoadouts.size) acknowledged.push({ type: 'set', key: 'loadouts', value: ((this.rootBaseline ?? captureRootEntries(this.dependencies.captureRoot()))
+                .get('loadouts') as { id: string }[] ?? []).map((value) => committedLoadouts.get(value.id) ?? value) })
             const changedDuringCommit = this.dirtyGeneration !== mutationGeneration
-            const liveAfterCommit = this.capture()
+            const published = rootAfterCommit(liveBeforeCommit.rootEntries, this.capture().rootEntries, order).root
+            // An order or loadout edited during the write keeps its edit without the deleted characters.
+            if (published.characterOrder) for (const id of deletedIds) removeCharacterIdFromOrder(published, id)
+            for (const loadout of published.loadouts ?? []) {
+                if (Array.isArray(loadout.characterIds)) loadout.characterIds = loadout.characterIds.filter((id) => !deletedIds.has(id))
+            }
             const [characterId, ...additionalDeletedCharacterIds] = deletedIds
             this.finishCharacterMutation(
                 {
                     revision: committed.revision,
-                    root: rebaseRootMutation(
-                        liveBeforeCommit.root,
-                        liveAfterCommit.root,
-                        committedRoot,
-                    ),
+                    root: published,
                     characterId,
                     kind: 'delete',
                     character: null,
                 },
-                committedBaselineRoot,
+                acknowledged,
                 {
                     preservePendingWork: changedDuringCommit,
                     additionalDeletedCharacterIds,
@@ -2611,7 +2610,7 @@ export class SaveCoordinator {
                         kind: 'replace',
                         character: replacement,
                     },
-                    rootValue.value,
+                    [],
                     {
                         preservePendingWork: true,
                         publish: false,
@@ -2629,7 +2628,7 @@ export class SaveCoordinator {
                     kind: 'replace',
                     character: replacement,
                 },
-                rootValue.value,
+                [],
             )
             await this.finishExplicitCommit(committed.revision)
             return true
@@ -2807,6 +2806,7 @@ export class SaveCoordinator {
                 }
                 commit.assetOwnerHeads = assetOwnerHeads
             }
+            const liveBeforeCommit = this.capture()
             let committedRoot = canonicalClone(rootValue.value)
             const mutatedRoot = canonicalClone(rootValue.value)
             if (current) {
@@ -2827,7 +2827,7 @@ export class SaveCoordinator {
                     committedRoot = rebaseRootMutation(
                         rootValue.value,
                         mutatedRoot,
-                        rebaseRootMutation(operationStart.root, this.capture().root, rootValue.value),
+                        rebaseRootMutation(operationStart.root, liveBeforeCommit.root, rootValue.value),
                     )
                     commit.root = committedRoot
                 }
@@ -2849,7 +2849,7 @@ export class SaveCoordinator {
                         kind: current ? 'replace' : 'add',
                         character: replacement,
                     },
-                    committedRoot,
+                    commit.rootMutations ?? [],
                     {
                         preservePendingWork: true,
                         publish: false,
@@ -2859,18 +2859,18 @@ export class SaveCoordinator {
                 await this.finishExplicitCommit(committed.revision)
                 return true
             }
+            const published = rootAfterCommit(liveBeforeCommit.rootEntries, this.capture().rootEntries, commit.rootMutations ?? []).root
+            // An order edited during the write keeps its edit and lists the added character.
+            if (!current && includeInCharacterOrder !== false) appendCharacterIdToOrder(published, characterId)
             this.finishCharacterMutation(
                 {
                     revision: committed.revision,
-                    root:
-                        current || includeInCharacterOrder === false
-                            ? this.capture().root
-                            : rebaseRootMutation(rootValue.value, mutatedRoot, this.capture().root),
+                    root: published,
                     characterId,
                     kind: current ? 'replace' : 'add',
                     character: replacement,
                 },
-                rebaseRootMutation(rootValue.value, committedRoot, operationStart.root),
+                commit.rootMutations ?? [],
             )
             await this.finishExplicitCommit(committed.revision)
             return true
@@ -3963,7 +3963,7 @@ export class SaveCoordinator {
 
     private finishCharacterMutation(
         result: PersistentCharacterMutationResult,
-        committedRoot: RootDatabase,
+        rootMutations: readonly RootMutation[],
         options: {
             preservePendingWork?: boolean
             additionalDeletedCharacterIds?: readonly string[]
@@ -3973,7 +3973,7 @@ export class SaveCoordinator {
     ): void {
         this.currentRevision = result.revision
         this.dirtyGeneration++
-        this.rootBaseline = this.rootEntriesOf(committedRoot)
+        this.advanceRootBaseline(rootMutations)
         const previousMaterialized = this.materializedBaselines.get(result.characterId)
         if (result.kind === 'delete') { this.materializedBaselines.delete(result.characterId); this.materializedCanonicalBaselines.delete(result.characterId) }
         else if (result.character) this.materializedBaselines.set(result.characterId,
@@ -5480,6 +5480,11 @@ export class SaveCoordinator {
         return captureRootEntries(root, this.rootBaseline)
     }
 
+    /** Acknowledges the root fields a commit stored, leaving every other field as it was acknowledged. */
+    private advanceRootBaseline(mutations: readonly RootMutation[]): void {
+        this.rootBaseline = withRootMutations(this.rootBaseline ?? captureRootEntries(this.dependencies.captureRoot()), mutations)
+    }
+
     private rootMatchesBaseline(entries: RootEntries): boolean {
         if (this.rootBaseline === null) return false
         this.rootBaseline = shareRootEntries(this.rootBaseline, entries)
@@ -5487,7 +5492,7 @@ export class SaveCoordinator {
     }
 
     private async finishRoutineCharacterIntent(revision: DataRevision, commit: WorkingSetCommit, characterId: string,
-        before: { character: CompleteCharacter; canonical: string } | null): Promise<void> {
+        before: { character: CompleteCharacter; canonical: string } | null, observedRoot?: RootEntries): Promise<void> {
         this.currentRevision = revision
         const keys = (commit.unitMutations ?? []).map((value) => value.key)
         for (const value of commit.rootMutations ?? []) keys.push(JSON.stringify(['root', value.key]))
@@ -5515,7 +5520,9 @@ export class SaveCoordinator {
                 this.materializedBaselines.set(characterId, baseline)
                 if (this.characterBaselineId === characterId) this.characterBaseline = canonicalJson(baseline)
             }
-            this.rootBaseline = withRootMutations(this.rootBaseline ?? captureRootEntries(this.dependencies.captureRoot()), commit.rootMutations ?? [])
+            this.advanceRootBaseline(commit.rootMutations ?? [])
+            if (observedRoot && commit.rootMutations?.length)
+                this.dependencies.publishRootWorkingSet?.(rootAfterCommit(observedRoot, this.capture().rootEntries, commit.rootMutations).root)
         }
         await this.prepareWindowedRevision(revision)
         this.dependencies.onLocalRevision?.(revision, this.untouchedWindowedTotal(keys))
@@ -5978,8 +5985,7 @@ export class SaveCoordinator {
                 committed = await this.commitFlush({ ...commit,
                     rootMutations: [{ key: 'characterOrder', type: 'set', value: characterOrder }],
                 })
-                this.rootBaseline = withRootMutations(this.rootBaseline ?? captureRootEntries(this.dependencies.captureRoot()),
-                    [{ key: 'characterOrder', type: 'set', value: characterOrder }])
+                this.advanceRootBaseline([{ key: 'characterOrder', type: 'set', value: characterOrder }])
             } else {
                 committed = await this.commitFlush(commit)
             }

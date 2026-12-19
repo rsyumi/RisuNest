@@ -190,6 +190,25 @@ export function acknowledgeRootEntries(baseline: RootEntries, observed: RootEntr
     return reuseRootEntries(next, baseline)
 }
 
+/**
+ * The root to publish after a commit stored `mutations`: the live root, with each stored field
+ * applied where live still holds the value observed before sending. A field edited since keeps
+ * its live value and stays dirty against the advanced baseline, and other fields are left as live
+ * has them.
+ */
+export function rootAfterCommit(observed: RootEntries, live: RootEntries, mutations: readonly RootMutation[]): {
+    root: PersistentRoot
+    applied: RootMutation[]
+} {
+    const applied = mutations.filter((mutation) => sameEntryValue(live.get(mutation.key), observed.get(mutation.key)))
+    const root = rootFromEntries(live) as Record<string, unknown>
+    for (const mutation of applied) {
+        if (mutation.type === 'delete') delete root[mutation.key]
+        else defineOwnEnumerableProperty(root, mutation.key, canonicalClone(mutation.value))
+    }
+    return { root: root as PersistentRoot, applied }
+}
+
 /** Fields whose captured values differ, as root mutations in key order with detached values. */
 export function diffRootEntries(before: RootEntries, after: RootEntries): RootMutation[] {
     const mutations: RootMutation[] = []
