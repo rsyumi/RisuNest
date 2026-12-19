@@ -941,7 +941,7 @@ fn a_replacement_intent_body_carries_row_digests_instead_of_units() {
     assert_eq!(body["changes"]["digest"].as_str().unwrap().len(), 64);
     // Every source unit is staged, the format level among them.
     assert_eq!(body["source_units"]["rows"], 4);
-    assert_eq!(body["device_changes"], json!([]));
+    assert_eq!(body["device_changes"], json!(risunest_sync_wire::hash(b"[]")));
     assert_eq!(intent_rows(&store, &header.request_id), 0);
     assert_eq!(golden(&store, "source-units-rows"), SOURCE_UNITS);
 }

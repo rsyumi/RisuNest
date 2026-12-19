@@ -245,12 +245,11 @@ fn admission_failure_leaves_active_state_and_staging_tables_untouched() {
 }
 
 #[test]
-fn frozen_stage_reopens_retries_exactly_and_rejects_changed_source_or_projection() {
+fn frozen_stage_retries_exactly_and_rejects_changed_source_or_projection() {
     let dir=tempfile::tempdir().unwrap(); let mut store=PersistentStore::open(dir.path()).unwrap();
     let (header,inspection)=context(&store); let incoming=vec![change(&["future","opaque"],json!({"x":1})),change(&["root","language"],json!("remote"))];
     let stage=store.lww_stage_binding_units(&header,&inspection,&incoming,7.into()).unwrap();
     let before=store.connection.query_row("SELECT changes FROM lww_binding_stages WHERE staging_id=?1",[&stage.staging_id],|r|r.get::<_,String>(0)).unwrap();
-    drop(store); let mut store=PersistentStore::open(dir.path()).unwrap();
     let mut reordered=incoming.clone(); reordered.reverse();
     assert_eq!(store.lww_stage_binding_units(&header,&inspection,&reordered,7.into()).unwrap(),stage);
     assert!(store.lww_stage_binding_units(&header,&inspection,&incoming,8.into()).is_err());
@@ -285,7 +284,6 @@ fn crash_after_atomic_copy_retains_exact_receipt_before_caller_registration() {
     assert!(store.lww_stage_binding_units(&header,&inspection,&incoming,7.into()).is_err());
     let frozen:(String,String)=store.connection.query_row("SELECT staging_id,source_digest FROM lww_binding_sources WHERE request_id=?1",[&header.request_id],|r|Ok((r.get(0)?,r.get(1)?))).unwrap();
     assert_eq!(store.connection.query_row("SELECT count(*) FROM lww_binding_stages WHERE staging_id=?1 AND receive_id=?2",params![frozen.0,header.request_id],|r|r.get::<_,i64>(0)).unwrap(),1);
-    drop(store); let mut store=PersistentStore::open(dir.path()).unwrap();
     let stage: super::super::BindingUnitStage =store.lww_stage_binding_units(&header,&inspection,&incoming,7.into()).unwrap();
     assert_eq!((stage.staging_id,stage.source_digest),frozen); assert_eq!(store.revision().unwrap(),0);
 }
@@ -314,7 +312,7 @@ fn cancellation_after_the_stage_commits_returns_the_committed_stage() {
 }
 
 #[test]
-fn startup_sweeps_unattested_and_abandoned_stages_but_retains_frozen_binding_stage() {
+fn startup_retires_stages_no_unfinished_intent_names_and_keeps_the_latest_switch() {
     let dir=tempfile::tempdir().unwrap(); let mut store=PersistentStore::open(dir.path()).unwrap();
     let abandoned=store.replace_begin().unwrap().staging_id;
     let (header,inspection)=context(&store); let incoming=vec![change(&["root","language"],json!("remote"))];
@@ -322,16 +320,46 @@ fn startup_sweeps_unattested_and_abandoned_stages_but_retains_frozen_binding_sta
     let (other_header,other_inspection)=context(&store);
     let unattested=store.lww_stage_binding_units(&other_header,&other_inspection,&[],0.into()).unwrap();
     store.connection.execute("DELETE FROM lww_binding_stages WHERE staging_id=?1",[&unattested.staging_id]).unwrap();
+    let (bound_header,bound_inspection)=context(&store);
+    let bound=store.lww_stage_binding_units(&bound_header,&bound_inspection,&incoming,7.into()).unwrap();
+    activate(&mut store,&bound_header,&bound_inspection,&bound);
+    let state=store.lww_binding_state().unwrap();
+    let unbind=SwitchBindingRequest {
+        initial_publication: false,
+        header: Header { binding_authority: state.target_authority, request_id: uuid::Uuid::new_v4().to_string() },
+        expected_selection_epoch: state.selection_epoch, target: SyncTarget::None, inspection_id: None,
+    };
+    let unbound=store.switch_lww_binding(&unbind).unwrap();
+    let rows=|store:&PersistentStore,sql:&str| store.connection.query_row(sql,[],|r|r.get::<_,i64>(0)).unwrap();
+    assert_eq!(rows(&store,"SELECT count(*) FROM lww_binding_switch_requests"),2);
     drop(store); let mut store=PersistentStore::open(dir.path()).unwrap();
-    for id in [&abandoned,&unattested.staging_id] {
+    for id in [&abandoned,&unattested.staging_id,&stage.staging_id] {
         assert_eq!(commit::generation_state(&store.connection,id).unwrap().as_deref(),Some("retired"));
     }
     while store.purge_retired_batch(256).unwrap() {}
-    for id in [&abandoned,&unattested.staging_id] {
+    for id in [&abandoned,&unattested.staging_id,&stage.staging_id] {
         assert_eq!(store.connection.query_row("SELECT count(*) FROM library_roots WHERE generation=?1",[id],|r|r.get::<_,i64>(0)).unwrap(),0);
     }
+    for table in ["lww_binding_stages","lww_binding_sources","lww_binding_source_units","lww_binding_inspections"] {
+        assert_eq!(rows(&store,&format!("SELECT count(*) FROM {table}")),0,"{table}");
+    }
+    assert_eq!(rows(&store,"SELECT count(*) FROM lww_binding_switch_requests"),1);
+    assert_eq!(store.switch_lww_binding(&unbind).unwrap().selection_epoch,unbound.selection_epoch);
     assert!(store.lww_stage_binding_units(&other_header,&other_inspection,&[],0.into()).is_err());
-    assert_eq!(store.lww_stage_binding_units(&header,&inspection,&incoming,7.into()).unwrap(),stage);
+    assert!(store.lww_stage_binding_units(&header,&inspection,&incoming,7.into()).is_err());
+    // A set-aside intent that cannot be read may own any plain stage or inspection, so those
+    // stay, while binding stages are still tied to intents by their request IDs.
+    let held=store.replace_begin().unwrap().staging_id;
+    let (late_header,late_inspection)=context(&store);
+    let late=store.lww_stage_binding_units(&late_header,&late_inspection,&incoming,7.into()).unwrap();
+    let device=store.device_store().unwrap().connection();
+    device.execute("INSERT INTO lww_intents VALUES('damaged','0','s','not json','d',0)",[]).unwrap();
+    device.execute("INSERT INTO lww_intent_failures VALUES('damaged',3,'synthetic',1)",[]).unwrap();
+    drop(store); let store=PersistentStore::open(dir.path()).unwrap();
+    assert_eq!(commit::generation_state(&store.connection,&held).unwrap().as_deref(),Some("staging"));
+    assert_eq!(commit::generation_state(&store.connection,&late.staging_id).unwrap().as_deref(),Some("retired"));
+    assert_eq!(rows(&store,"SELECT count(*) FROM lww_binding_stages"),0);
+    assert_eq!(rows(&store,"SELECT count(*) FROM lww_binding_inspections"),1);
 }
 
 #[test]
@@ -357,7 +385,8 @@ fn uncertain_target_activation_replays_device_intent_without_replacing_later_edi
     save(&mut store,vec![UnitMutation::Set{key:unit_key(&["root","language"]).unwrap(),value:json!("later")}]);
     assert_eq!(store.lww_replace_target(&activation,&stage.staging_id,&source).unwrap().revision,result.revision);
     assert_eq!(store.read_root(None).unwrap().value["language"],"later");
-    assert_eq!(store.connection.query_row("SELECT source_digest FROM lww_binding_sources WHERE staging_id=?1",[&stage.staging_id],|r|r.get::<_,String>(0)).unwrap(),stage.source_digest);
+    // The activation deleted the stage rows, so the retry was answered from the intent.
+    assert_eq!(store.connection.query_row("SELECT count(*) FROM lww_binding_sources WHERE staging_id=?1",[&stage.staging_id],|r|r.get::<_,i64>(0)).unwrap(),0);
     assert!(store.lww_stage_binding_units(&header,&inspection,&incoming,7.into()).is_err());
 }
 

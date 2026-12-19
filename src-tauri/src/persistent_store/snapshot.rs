@@ -8,7 +8,7 @@ use super::{
 use crate::asset_repository::migration_gc::AssetRootSet;
 use crate::asset_repository::PayloadCas;
 use crate::local_backup::CancellationProbe;
-use rusqlite::{Connection, OpenFlags, OptionalExtension};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, Transaction};
 use std::{
     collections::{BTreeSet, HashMap},
     fs,
@@ -235,9 +235,160 @@ fn convert_released_candidate(candidate: &Path, probe: &dyn CancellationProbe) -
     Ok(())
 }
 
+/// What the device database names among the library's temporary rows: the stages, binding
+/// inspections and request IDs of unfinished intents, the stages and inspections of new-device
+/// authorizations, and the binding authority unless an unfinished intent may be changing it.
+pub(super) struct Named {
+    pub(super) unfinished: BTreeSet<String>,
+    pub(super) authorized: BTreeSet<String>,
+    pub(super) authority: Option<String>,
+    /// An unfinished intent or an authorization that cannot be read. Its request ID still names
+    /// binding and restore stages, but any plain stage or inspection may be its own.
+    pub(super) damaged: bool,
+}
+
+impl Named {
+    pub(super) fn read(device: &Connection) -> StoreResult<Self> {
+        let ids = |sql: &str| -> StoreResult<BTreeSet<String>> {
+            let named = device.prepare(sql)?.query_map([], |row| row.get::<_, Option<String>>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            Ok(named.into_iter().flatten().collect())
+        };
+        let damaged: bool = device.query_row(
+            "SELECT EXISTS(SELECT 1 FROM lww_intents WHERE complete=0 AND NOT json_valid(body))
+             OR EXISTS(SELECT 1 FROM lww_new_device_authorizations WHERE NOT json_valid(selection_change))",
+            [], |row| row.get(0),
+        )?;
+        Ok(Self {
+            unfinished: ids(
+                "SELECT request_id FROM lww_intents WHERE complete=0
+                 UNION SELECT json_extract(body,'$.staging_id') FROM lww_intents WHERE complete=0 AND json_valid(body)
+                 UNION SELECT json_extract(body,'$.change.inspectionId') FROM lww_intents WHERE complete=0 AND json_valid(body)
+                 UNION SELECT json_extract(body,'$.selection_change.inspectionId') FROM lww_intents WHERE complete=0 AND json_valid(body)",
+            )?,
+            authorized: ids(
+                "SELECT staging_id FROM lww_new_device_authorizations
+                 UNION SELECT json_extract(selection_change,'$.inspectionId') FROM lww_new_device_authorizations
+                 WHERE json_valid(selection_change)",
+            )?,
+            authority: ids(
+                "SELECT binding_authority FROM lww_clock WHERE singleton=1 AND NOT EXISTS(SELECT 1 FROM lww_intents
+                 WHERE complete=0 AND (NOT json_valid(body) OR json_extract(body,'$.kind') IN ('switch','newDevice')))",
+            )?.pop_first(),
+            damaged,
+        })
+    }
+
+    pub(super) fn contains(&self, id: &str) -> bool {
+        self.unfinished.contains(id) || self.authorized.contains(id)
+    }
+}
+
+/// Deletes the rows of a snapshot restore stage.
+pub(super) fn forget_restore_stage(db: &Connection, stage_id: &str) -> StoreResult<()> {
+    for table in ["snapshot_restore_payloads", "snapshot_restore_body_jobs", "snapshot_restore_stages"] {
+        db.execute(&format!("DELETE FROM {table} WHERE stage_id=?1"), [stage_id])?;
+    }
+    Ok(())
+}
+
+/// Deletes the rows of a binding stage.
+pub(super) fn forget_binding_stage(db: &Connection, staging_id: &str) -> StoreResult<()> {
+    for table in ["lww_binding_source_units", "lww_binding_sources", "lww_binding_stages"] {
+        db.execute(&format!("DELETE FROM {table} WHERE staging_id=?1"), [staging_id])?;
+    }
+    Ok(())
+}
+
+/// Deletes the binding and snapshot restore rows of stages that no request activated and that
+/// nothing names, and retires their generations; then the binding inspections that no stage,
+/// switch request or name refers to. Both layouts hold these tables.
+pub(super) fn abandon_stages(
+    tx: &Transaction<'_>,
+    active: Option<&str>,
+    retained_stage: Option<&str>,
+    named: &Named,
+) -> StoreResult<()> {
+    let stages = tx
+        .prepare(
+            "SELECT staging_id,receive_id,inspection_id FROM lww_binding_stages
+             UNION SELECT staging_id,request_id,inspection_id FROM lww_binding_sources
+             UNION SELECT stage_id,request_id,'' FROM snapshot_restore_stages WHERE state='staged'",
+        )?
+        .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?)))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for (stage, request, inspection) in stages {
+        let activated: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM lww_requests WHERE request_id=?1)", [&request], |row| row.get(0),
+        )?;
+        if activated || active == Some(stage.as_str()) || retained_stage == Some(stage.as_str())
+            || [&stage, &request, &inspection].into_iter().any(|id| named.contains(id))
+        {
+            continue;
+        }
+        forget_binding_stage(tx, &stage)?;
+        forget_restore_stage(tx, &stage)?;
+        if super::commit::generation_state(tx, &stage)?.as_deref() == Some("staging") {
+            super::commit::retire_generation(tx, &stage)?;
+        }
+    }
+    if named.damaged {
+        return Ok(());
+    }
+    let inspections = tx
+        .prepare(
+            "SELECT inspection_id FROM lww_binding_inspections
+             WHERE inspection_id NOT IN (SELECT inspection_id FROM lww_binding_stages)
+             AND inspection_id NOT IN (SELECT inspection_id FROM lww_binding_sources)
+             AND inspection_id NOT IN (SELECT json_extract(change,'$.inspectionId') FROM lww_binding_switch_requests
+                 WHERE json_extract(change,'$.inspectionId') IS NOT NULL)",
+        )?
+        .query_map([], |row| row.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for inspection in inspections.iter().filter(|inspection| !named.contains(inspection)) {
+        tx.execute("DELETE FROM lww_binding_inspections WHERE inspection_id=?1", [inspection])?;
+    }
+    Ok(())
+}
+
+/// Closes what a process left between an activation and the step after it: a snapshot restore
+/// stage is marked committed and its source units cleared, and the rows of a binding stage are
+/// deleted, unless an unfinished intent still names the stage. Older switch requests go as
+/// well, unless an unfinished intent names them: a retry is answered for the latest one.
+fn close_activated_stages(tx: &Transaction<'_>, named: &Named) -> StoreResult<()> {
+    let restores = tx
+        .prepare(
+            "SELECT s.stage_id,r.revision FROM snapshot_restore_stages s JOIN lww_requests r ON r.request_id=s.request_id
+             WHERE s.state='staged'",
+        )?
+        .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for (stage, revision) in restores.into_iter().filter(|(stage, _)| !named.unfinished.contains(stage)) {
+        tx.execute("UPDATE snapshot_restore_stages SET state='committed',revision=?2 WHERE stage_id=?1", rusqlite::params![stage, revision])?;
+        super::lww::clear_replacement_source(tx, &stage, None)?;
+    }
+    let bindings = tx
+        .prepare("SELECT s.staging_id FROM lww_binding_stages s JOIN lww_requests r ON r.request_id=s.receive_id")?
+        .query_map([], |row| row.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for stage in bindings.iter().filter(|stage| !named.unfinished.contains(*stage)) {
+        forget_binding_stage(tx, stage)?;
+    }
+    let switches = tx
+        .prepare("SELECT request_id FROM lww_binding_switch_requests ORDER BY rowid DESC")?
+        .query_map([], |row| row.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for request in switches.iter().skip(1).filter(|request| !named.unfinished.contains(*request)) {
+        tx.execute("DELETE FROM lww_binding_switch_requests WHERE request_id=?1", [request])?;
+        tx.execute("DELETE FROM lww_binding_switch_retained WHERE request_id=?1", [request])?;
+    }
+    Ok(())
+}
+
 pub(super) fn sweep_temporary_generations(
     connection: &mut Connection,
     retained_stage: Option<&str>,
+    named: &Named,
 ) -> StoreResult<()> {
     let transaction = connection.transaction()?;
     if let Some(retained_stage) = retained_stage {
@@ -261,6 +412,11 @@ pub(super) fn sweep_temporary_generations(
     };
     transaction.execute("DELETE FROM snapshot_leases", [])?;
     let active = active_generation(&transaction)?;
+    close_activated_stages(&transaction, named)?;
+    abandon_stages(&transaction, Some(&active), retained_stage, named)?;
+    if let Some(authority) = &named.authority {
+        super::lww::forget_other_authorities(&transaction, authority)?;
+    }
     let mut statement = transaction.prepare(
         "SELECT id FROM generations WHERE state = 'staging'
          UNION SELECT generation FROM library_roots
@@ -281,7 +437,9 @@ pub(super) fn sweep_temporary_generations(
             [&generation], |row| row.get(0),
         )?;
         let snapshot_stage: bool = transaction.query_row("SELECT EXISTS(SELECT 1 FROM snapshot_restore_stages WHERE stage_id=?1 AND state='staged')",[&generation],|row|row.get(0))?;
-        if generation != active && retained_stage != Some(generation.as_str()) && !binding_stage && !snapshot_stage {
+        if generation != active && retained_stage != Some(generation.as_str()) && !binding_stage && !snapshot_stage
+            && !named.contains(&generation) && !named.damaged
+        {
             super::commit::retire_generation(&transaction, &generation)?;
         }
     }
@@ -1687,8 +1845,23 @@ impl super::PersistentStore {
         })
     }
 
-    pub(crate) fn snapshot_restore_bodies_completed(&self,stage_id:&str)->StoreResult<()> {
-        self.connection.execute("UPDATE snapshot_restore_body_jobs SET complete=1 WHERE stage_id=?1",[stage_id])?;
+    /// Activated restores whose body copy never started, as stage, revision and authority.
+    pub(crate) fn snapshot_restores_without_body_job(&self) -> StoreResult<Vec<(String, i64, String)>> {
+        let mut statement = self.connection.prepare(
+            "SELECT stage_id,revision,authority FROM snapshot_restore_stages s WHERE state='committed' AND revision IS NOT NULL
+             AND EXISTS(SELECT 1 FROM snapshot_restore_payloads p WHERE p.stage_id=s.stage_id)
+             AND NOT EXISTS(SELECT 1 FROM snapshot_restore_body_jobs j WHERE j.stage_id=s.stage_id)",
+        )?;
+        let pending = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?.collect::<Result<Vec<_>, _>>()?;
+        Ok(pending)
+    }
+
+    /// Keeps only the committed stage row, which answers a later status request.
+    pub(crate) fn snapshot_restore_bodies_completed(&mut self,stage_id:&str)->StoreResult<()> {
+        let tx=self.connection.transaction()?;
+        tx.execute("DELETE FROM snapshot_restore_payloads WHERE stage_id=?1",[stage_id])?;
+        tx.execute("DELETE FROM snapshot_restore_body_jobs WHERE stage_id=?1",[stage_id])?;
+        tx.commit()?;
         remove_database_files(&self.snapshot_restore_source_path(stage_id)?)?;
         Ok(())
     }
@@ -1824,7 +1997,9 @@ impl super::PersistentStore {
             let issued:bool = self.device_store()?.connection().query_row("SELECT EXISTS(SELECT 1 FROM lww_intents WHERE request_id=?1)",[request],|r|r.get(0))?;
             if issued { return Err(validation("snapshot activation has already been submitted")); }
             self.replace_abort(stage_id)?;
-            self.connection.execute("DELETE FROM snapshot_restore_stages WHERE stage_id=?1",[stage_id])?;
+            let tx=self.connection.transaction()?;
+            forget_restore_stage(&tx,stage_id)?;
+            tx.commit()?;
             remove_database_files(&self.snapshot_restore_source_path(stage_id)?)?;
         }
         Ok(())

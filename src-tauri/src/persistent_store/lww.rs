@@ -462,6 +462,118 @@ impl Intent<'_> {
     }
 }
 
+/// The receipt that a completed intent with large fields keeps once the library is at schema
+/// v2: its kind, the digest of the whole intent, the small fields verbatim and a digest of each
+/// large field. A released app parses only whole intents, so a library it can open holds none.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+enum Receipt {
+    ReplacementReceipt {
+        digest: String,
+        device_revision: i64,
+        staging_id: String,
+        base_revision: i64,
+        staging_digest: String,
+        changes: intent_rows::IntentRows,
+        source_units: Option<intent_rows::IntentRows>,
+        device_sections: Option<String>,
+        device_settings_digest: Option<String>,
+        device_changes: String,
+    },
+    NewDeviceReceipt {
+        digest: String,
+        device_revision: i64,
+        authorization_id: String,
+        staging_id: String,
+        changes: String,
+        old_writer_id: String,
+        writer_id: String,
+        new_authority: DecimalU64,
+        selection_change: super::sync_selection::BindingSelectionChange,
+    },
+    RepairReceipt {
+        digest: String,
+        keys: Vec<UnitKey>,
+        entries: String,
+    },
+}
+
+fn field_digest<T: Serialize + ?Sized>(field: &T) -> StoreResult<String> {
+    Ok(risunest_sync_wire::hash(serde_json::to_string(field)?.as_bytes()))
+}
+
+/// A stored intent: whole, or the receipt of a completed one.
+enum Stored<'a> {
+    Whole(Intent<'a>),
+    Receipt(Receipt),
+}
+
+const RECEIPT_KINDS: [&str; 3] = ["replacementReceipt", "newDeviceReceipt", "repairReceipt"];
+
+/// Reads the stored body of the intent that `digest`, the digest of its whole body, names.
+fn read_stored(body: &str, digest: &str) -> StoreResult<Stored<'static>> {
+    #[derive(Deserialize)]
+    struct Kind<'a> {
+        #[serde(borrow)]
+        kind: Cow<'a, str>,
+    }
+    if !RECEIPT_KINDS.contains(&serde_json::from_str::<Kind>(body)?.kind.as_ref()) {
+        if risunest_sync_wire::hash(body.as_bytes()) != digest { return Err(error("request-id-integrity")); }
+        return Ok(Stored::Whole(serde_json::from_str(body)?));
+    }
+    let receipt: Receipt = serde_json::from_str(body)?;
+    let (Receipt::ReplacementReceipt { digest: kept, .. }
+    | Receipt::NewDeviceReceipt { digest: kept, .. }
+    | Receipt::RepairReceipt { digest: kept, .. }) = &receipt;
+    if kept != digest { return Err(error("request-id-integrity")); }
+    Ok(Stored::Receipt(receipt))
+}
+
+fn receipt(intent: Intent<'_>, digest: &str) -> StoreResult<Option<Receipt>> {
+    let digest = digest.to_owned();
+    Ok(Some(match intent {
+        Intent::Replacement { device_revision, staging_id, base_revision, staging_digest, changes, source_units, device_sections, device_settings_digest, device_changes } => Receipt::ReplacementReceipt {
+            digest, device_revision, staging_id, base_revision, staging_digest, changes, source_units,
+            device_sections: device_sections.as_deref().map(field_digest).transpose()?,
+            device_settings_digest,
+            device_changes: field_digest(device_changes.as_ref())?,
+        },
+        Intent::NewDevice { device_revision, authorization_id, staging_id, changes, old_writer_id, writer_id, new_authority, selection_change } => Receipt::NewDeviceReceipt {
+            digest, device_revision, authorization_id, staging_id, changes: field_digest(&changes)?, old_writer_id, writer_id, new_authority, selection_change,
+        },
+        Intent::Repair { entries } => Receipt::RepairReceipt {
+            digest, keys: entries.iter().map(|entry| entry.key.clone()).collect(), entries: field_digest(&entries)?,
+        },
+        _ => return Ok(None),
+    }))
+}
+
+/// Whether completed intents keep only their receipt: once the library is at schema v2.
+fn keeps_receipts(library: &Connection) -> StoreResult<bool> {
+    let version: u32 = library.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+    Ok(version == super::schema::V2_SCHEMA_VERSION)
+}
+
+/// Marks an intent complete, keeping only the receipt of a kind that has one when `receipts`.
+fn close_intent(tx: &Connection, request_id: &str, receipts: bool) -> StoreResult<()> {
+    if receipts {
+        let (body, digest): (String, String) = tx.query_row(
+            "SELECT body,digest FROM lww_intents WHERE request_id=?1", [request_id], |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        if let Stored::Whole(intent) = read_stored(&body, &digest)? {
+            if let Some(receipt) = receipt(intent, &digest)? {
+                tx.execute(
+                    "UPDATE lww_intents SET complete=1,body=?2 WHERE request_id=?1",
+                    params![request_id, serde_json::to_string(&receipt)?],
+                )?;
+                return Ok(());
+            }
+        }
+    }
+    tx.execute("UPDATE lww_intents SET complete=1 WHERE request_id=?1", [request_id])?;
+    Ok(())
+}
+
 #[cfg(test)]
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(transparent)]
@@ -998,9 +1110,10 @@ impl PersistentStore {
         let Some((stored_authority, body, digest, complete)) = row else {
             return if activated.is_some() { Err(error("request-receipt-missing")) } else { Ok(None) };
         };
-        let Intent::Replacement { staging_id: stage, base_revision, .. } = serde_json::from_str(&body)?
+        let (Stored::Whole(Intent::Replacement { staging_id: stage, base_revision, .. })
+        | Stored::Receipt(Receipt::ReplacementReceipt { staging_id: stage, base_revision, .. })) = read_stored(&body, &digest)?
             else { return Err(error("request-id-integrity")); };
-        if stored_authority != authority || stage != staging_id || risunest_sync_wire::hash(body.as_bytes()) != digest {
+        if stored_authority != authority || stage != staging_id {
             return Err(error("request-id-integrity"));
         }
         // A complete intent without an activation receipt was closed without changes and is never replayed.
@@ -1308,9 +1421,14 @@ impl PersistentStore {
     }
     fn intent_device_revision(&self, request_id: &str) -> StoreResult<i64> {
         let db = self.device_store()?.connection();
-        let body: Option<String> = db.query_row("SELECT body FROM lww_intents WHERE request_id=?1", [request_id], |row| row.get(0)).optional()?;
-        match body {
-            Some(body) => serde_json::from_str::<Intent>(&body)?.device_revision().ok_or_else(|| error("request-id-integrity")),
+        let row: Option<(String, String)> = db.query_row(
+            "SELECT body,digest FROM lww_intents WHERE request_id=?1", [request_id], |row| Ok((row.get(0)?, row.get(1)?)),
+        ).optional()?;
+        match row {
+            Some((body, digest)) => match read_stored(&body, &digest)? {
+                Stored::Whole(intent) => intent.device_revision().ok_or_else(|| error("request-id-integrity")),
+                Stored::Receipt(_) => Err(error("request-id-integrity")),
+            },
             None => device_revision(db),
         }
     }
@@ -1364,14 +1482,33 @@ impl PersistentStore {
         tx.commit()?;
         Ok((stamp, digest))
     }
+    /// Replaces the whole bodies that completed intents kept before the library reached schema
+    /// v2 with their receipts, up to `limit` of them, each in its own transaction. Returns
+    /// whether any was replaced. A body that does not match its digest stays as it is.
+    pub(crate) fn lww_keep_receipts(&mut self, limit: usize) -> StoreResult<bool> {
+        if !keeps_receipts(&self.connection)? { return Ok(false); }
+        let Ok(device) = self.device_store_mut() else { return Ok(false) };
+        let whole: Vec<String> = device.connection().prepare(
+            "SELECT request_id FROM lww_intents WHERE complete=1
+             AND CASE WHEN json_valid(body) THEN json_extract(body,'$.kind') END IN ('replacement','newDevice','repair')
+             ORDER BY request_id LIMIT ?1",
+        )?.query_map([limit as i64], |row| row.get(0))?.collect::<Result<_, _>>()?;
+        let mut replaced = false;
+        for request_id in whole {
+            let tx = device.transaction()?;
+            match close_intent(&tx, &request_id, true) {
+                Ok(()) => { tx.commit()?; replaced = true; }
+                Err(failure) => crate::nlog!("warn", "A completed intent keeps its whole body: {failure}"),
+            }
+        }
+        Ok(replaced)
+    }
     fn complete_intent(&mut self, header: &Header, keep: bool) -> StoreResult<()> {
+        let receipts = keeps_receipts(&self.connection)?;
         let tx = self.device_store_mut()?.transaction()?;
         verify(&tx, header.binding_authority)?;
         if keep {
-            tx.execute(
-                "UPDATE lww_intents SET complete=1 WHERE request_id=?1",
-                [&header.request_id],
-            )?;
+            close_intent(&tx, &header.request_id, receipts)?;
         } else {
             tx.execute("DELETE FROM lww_intents WHERE request_id=?1", [&header.request_id])?;
         }
@@ -1395,6 +1532,17 @@ impl PersistentStore {
             }
             risunest_sync_wire::hash(hash_input.as_bytes())
         };
+        let base_revision = match intent { Intent::Replacement { base_revision, .. } => Some(*base_revision), _ => None };
+        self.completed_request(header, &digest, base_revision)
+    }
+    /// The result of the completed intent whose whole body has `digest`. A replacement also
+    /// proves that it activated the revision after `base_revision`.
+    fn completed_request(
+        &self,
+        header: &Header,
+        digest: &str,
+        base_revision: Option<i64>,
+    ) -> StoreResult<Option<RevisionResult>> {
         let row: Option<(String, String, bool)> = self
             .device_store()?
             .connection()
@@ -1415,7 +1563,7 @@ impl PersistentStore {
                     |r| Ok((r.get(0)?, r.get(1)?)),
                 ).optional()?.ok_or_else(|| error("request-receipt-missing"))?;
                 if committed_digest != digest
-                    || matches!(intent, Intent::Replacement { base_revision, .. } if base_revision.checked_add(1) != Some(revision))
+                    || base_revision.is_some_and(|base_revision| base_revision.checked_add(1) != Some(revision))
                 {
                     return Err(error("request-id-integrity"));
                 }
@@ -1726,7 +1874,7 @@ impl PersistentStore {
         tx.execute("DELETE FROM lww_intent_failures WHERE request_id=?1", [request_id])?;
         tx.execute("DELETE FROM lww_intent_proofs WHERE request_id=?1", [request_id])?;
         if disposition == QuarantineDisposition::KeepReceipt {
-            tx.execute("UPDATE lww_intents SET complete=1 WHERE request_id=?1", [request_id])?;
+            close_intent(&tx, request_id, keeps_receipts(library)?)?;
         } else {
             tx.execute("DELETE FROM lww_intents WHERE request_id=?1", [request_id])?;
         }
@@ -2026,6 +2174,7 @@ impl PersistentStore {
             // Only edits made after the recorded reset remain in this outbox.
             tx.execute("UPDATE lww_outbox SET authority=?2 WHERE authority=?1", params![header.binding_authority.0.to_string(), new.0.to_string()])?;
         }
+        forget_other_authorities(&tx, &new.0.to_string())?;
         tx.commit()?;
         #[cfg(test)]
         if SWITCH_LIBRARY_COMMITTED.with(|stop| stop.replace(false)) {
@@ -2033,6 +2182,7 @@ impl PersistentStore {
         }
         crate::server_sync::carry_operation_log(&self.repository_root, header.binding_authority, new, retain)
             .map_err(|failure| error(failure.code))?;
+        let receipts = keeps_receipts(&self.connection)?;
         let tx = self.device_store_mut()?.transaction()?;
         let active = authority(&tx)?;
         if active != header.binding_authority && active != new {
@@ -2054,10 +2204,8 @@ impl PersistentStore {
             tx.execute("DELETE FROM lww_progress", [])?;
             tx.execute("DELETE FROM lww_unpublished_proofs", [])?;
         }
-        tx.execute(
-            "UPDATE lww_intents SET complete=1 WHERE request_id=?1",
-            [&header.request_id],
-        )?;
+        forget_other_authorities(&tx, &new.0.to_string())?;
+        close_intent(&tx, &header.request_id, receipts)?;
         tx.execute("DELETE FROM lww_intent_failures WHERE request_id=?1", [&header.request_id])?;
         tx.execute("DELETE FROM lww_intent_proofs WHERE request_id=?1", [&header.request_id])?;
         tx.commit()?;
@@ -2811,28 +2959,46 @@ impl PersistentStore {
         tx.commit()?;
         Ok(())
     }
+    /// Repairs the unpublished versions that `proof_id` proves. The caller records the proof
+    /// before each attempt, so it is deleted whatever the attempt returns.
     pub(crate) fn lww_retry_unpublished(
         &mut self,
         header: &Header,
         proof_id: &str,
         corrected: DecimalU64,
     ) -> StoreResult<ApplyResult> {
-        let existing: Option<(String, String, bool)> = self
+        let result = self.retry_unpublished(header, proof_id, corrected);
+        let forgotten = self.device_store().and_then(|device| {
+            Ok(device.connection().execute("DELETE FROM lww_unpublished_proofs WHERE proof_id=?1", [proof_id])?)
+        });
+        if let Err(error) = forgotten {
+            crate::nlog!("warn", "an unpublished proof stays until the next repair: {error}");
+        }
+        result
+    }
+    fn retry_unpublished(
+        &mut self,
+        header: &Header,
+        proof_id: &str,
+        corrected: DecimalU64,
+    ) -> StoreResult<ApplyResult> {
+        let existing: Option<(String, String, String, bool)> = self
             .device_store()?
             .connection()
             .query_row(
-                "SELECT authority,body,complete FROM lww_intents WHERE request_id=?1",
+                "SELECT authority,body,digest,complete FROM lww_intents WHERE request_id=?1",
                 [&header.request_id],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
             )
             .optional()?;
-        if let Some((authority, body, complete)) = existing {
+        if let Some((authority, body, digest, complete)) = existing {
             if authority != header.binding_authority.0.to_string() {
                 return Err(error("request-id-integrity"));
             }
-            let intent: Intent = serde_json::from_str(&body)?;
-            let Intent::Repair { entries } = intent else {
-                return Err(error("request-id-integrity"));
+            let keys: Vec<UnitKey> = match read_stored(&body, &digest)? {
+                Stored::Whole(Intent::Repair { entries }) => entries.into_iter().map(|e| e.key).collect(),
+                Stored::Receipt(Receipt::RepairReceipt { keys, .. }) => keys,
+                _ => return Err(error("request-id-integrity")),
             };
             if !complete {
                 self.lww_recover_intents()?;
@@ -2847,7 +3013,7 @@ impl PersistentStore {
             }
             return Ok(ApplyResult {
                 revision: self.revision()?,
-                affected_keys: entries.into_iter().map(|e| e.key).collect(),
+                affected_keys: keys,
                 ..Default::default()
             });
         }
@@ -3028,15 +3194,17 @@ impl PersistentStore {
         let Some((authority, body, digest, complete)) = row else {
             return commit::validate_replace_commit(&self.connection, staging_id, expected_revision);
         };
-        let intent: Intent = serde_json::from_str(&body)?;
-        let Intent::Replacement {
-            staging_id: original, base_revision, staging_digest,
-            source_units: None, device_sections: None, ..
-        } = intent else { return Err(error("request-id-integrity")); };
         #[cfg(test)]
         crate::persistent_store::hash_work::observe("native_replacement_receipt", body.len());
-        if authority != current_authority.0.to_string() || original != staging_id
-            || risunest_sync_wire::hash(body.as_bytes()) != digest || base_revision < 0
+        let (Stored::Whole(Intent::Replacement {
+            staging_id: original, base_revision, staging_digest,
+            source_units: None, device_sections: None, ..
+        })
+        | Stored::Receipt(Receipt::ReplacementReceipt {
+            staging_id: original, base_revision, staging_digest,
+            source_units: None, device_sections: None, ..
+        })) = read_stored(&body, &digest)? else { return Err(error("request-id-integrity")); };
+        if authority != current_authority.0.to_string() || original != staging_id || base_revision < 0
         { return Err(error("request-id-integrity")); }
         if let Some(expected) = expected_revision {
             if expected != base_revision {
@@ -3134,29 +3302,32 @@ impl PersistentStore {
             return Err(error("replacement-library-source-contains-device-units"));
         }
         let source = staged_source.then(|| replacement_source::digest(&self.connection, staging_id)).transpose()?;
-        let existing: Option<(String, String, bool)> = self
+        let existing: Option<(String, String, String, bool)> = self
             .device_store()?
             .connection()
             .query_row(
-                "SELECT authority,body,complete FROM lww_intents WHERE request_id=?1",
+                "SELECT authority,body,digest,complete FROM lww_intents WHERE request_id=?1",
                 [&header.request_id],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
             )
             .optional()?;
-        if let Some((authority, body, complete)) = existing {
+        if let Some((authority, body, digest, complete)) = existing {
             if authority != header.binding_authority.0.to_string() {
                 return Err(error("request-id-integrity"));
             }
-            let intent: Intent = serde_json::from_str(&body)?;
-            if !matches!(&intent,Intent::Replacement{staging_id:old,source_units:old_units,device_sections:old_sections,..} if old==staging_id&&*old_units==source&&old_sections.as_deref()==device_sections)
-            {
-                return Err(error("request-id-integrity"));
-            }
+            let base_revision = match read_stored(&body, &digest)? {
+                Stored::Whole(Intent::Replacement { staging_id: old, base_revision, source_units, device_sections: old_sections, .. })
+                    if old == staging_id && source_units == source && old_sections.as_deref() == device_sections => base_revision,
+                Stored::Receipt(Receipt::ReplacementReceipt { staging_id: old, base_revision, source_units, device_sections: old_sections, .. })
+                    if old == staging_id && source_units == source
+                        && old_sections == device_sections.map(field_digest).transpose()? => base_revision,
+                _ => return Err(error("request-id-integrity")),
+            };
             if !complete {
                 self.lww_recover_intents()?;
             }
             return self
-                .completed_intent(header, &intent)?
+                .completed_request(header, &digest, Some(base_revision))?
                 .ok_or_else(|| error("replacement-intent-incomplete"));
         }
         self.lww_recover_intents()?;
@@ -3234,6 +3405,7 @@ impl PersistentStore {
         self.verify_intent_device_revision(&header.request_id)?;
         verify(self.device_store()?.connection(), header.binding_authority)?;
         let result = self.finish_lww_replacement(header, staging_id, changes, stamp, digest, false)?;
+        let receipts = keeps_receipts(&self.connection)?;
         let tx = self.device_store_mut()?.transaction()?;
         verify(&tx, header.binding_authority)?;
         verify_device_intent_revision(&tx, &header.request_id)?;
@@ -3243,7 +3415,7 @@ impl PersistentStore {
             put_unit(&tx, key, stamp, value, &header.request_id, Some(header.binding_authority))?;
         }
         device_store::finish_mutation_remote(&tx)?;
-        tx.execute("UPDATE lww_intents SET complete=1 WHERE request_id=?1", [&header.request_id])?;
+        close_intent(&tx, &header.request_id, receipts)?;
         tx.execute("DELETE FROM lww_intent_rows WHERE request_id=?1", [&header.request_id])?;
         tx.execute("DELETE FROM lww_intent_failures WHERE request_id=?1", [&header.request_id])?;
         tx.execute("DELETE FROM lww_intent_proofs WHERE request_id=?1", [&header.request_id])?;
@@ -3259,6 +3431,23 @@ impl PersistentStore {
         let rows = FrozenRows::new(&self.repository_root)?;
         for change in changes { rows.insert(intent_rows::target_row(change)?)?; }
         self.lww_replace_target_rows(header, staging_id, &rows)
+    }
+    /// The result of the Target intent issued for `staging_id` under the request of `header`,
+    /// recovered first when unfinished, so a retry never reads the stage that activation removes.
+    pub(super) fn lww_target_receipt(&mut self, header: &Header, staging_id: &str) -> StoreResult<Option<RevisionResult>> {
+        let row: Option<(String, String, String, bool)> = self.device_store()?.connection().query_row(
+            "SELECT authority,body,digest,complete FROM lww_intents WHERE request_id=?1", [&header.request_id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        ).optional()?;
+        let Some((authority, body, digest, complete)) = row else { return Ok(None) };
+        let Stored::Whole(Intent::Target { staging_id: stage, .. }) = read_stored(&body, &digest)? else {
+            return Err(error("request-id-integrity"));
+        };
+        if authority != header.binding_authority.0.to_string() || stage != staging_id {
+            return Err(error("request-id-integrity"));
+        }
+        if !complete { self.lww_recover_intents()?; }
+        self.completed_request(header, &digest, None)?.ok_or_else(|| error("intent-quarantined")).map(Some)
     }
     pub(super) fn lww_replace_target_rows(
         &mut self, header: &Header, staging_id: &str, changes: &FrozenRows,
@@ -3348,11 +3537,12 @@ impl PersistentStore {
                 missing.extend(self.copy_device_unit_bodies(std::iter::once(&change))?);
                 Ok(())
             })?;
+            let receipts = keeps_receipts(&self.connection)?;
             let tx = self.device_store_mut()?.transaction()?;
             verify(&tx, header.binding_authority)?;
             verify_device_intent_revision(&tx, &header.request_id)?;
             reset_target_device_rows(&tx, header, changes, header.binding_authority, &missing)?;
-            tx.execute("UPDATE lww_intents SET complete=1 WHERE request_id=?1", [&header.request_id])?;
+            close_intent(&tx, &header.request_id, receipts)?;
             tx.execute("DELETE FROM lww_intent_rows WHERE request_id=?1", [&header.request_id])?;
             tx.execute("DELETE FROM lww_intent_failures WHERE request_id=?1", [&header.request_id])?;
             tx.execute("DELETE FROM lww_intent_proofs WHERE request_id=?1", [&header.request_id])?;
@@ -3520,15 +3710,14 @@ pub(crate) fn completed_device_replacement_receipt(
         |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?)),
     ).optional()?;
     let Some((authority, body, digest, complete)) = row else { return Ok(None); };
-    let intent: Intent = serde_json::from_str(&body)?;
-    let Intent::Replacement { staging_id: stage, base_revision, device_sections: Some(_), .. } = intent
+    #[cfg(test)]
+    crate::persistent_store::hash_work::observe("native_replacement_receipt", body.len());
+    let (Stored::Whole(Intent::Replacement { staging_id: stage, base_revision, device_sections: Some(_), .. })
+    | Stored::Receipt(Receipt::ReplacementReceipt { staging_id: stage, base_revision, device_sections: Some(_), .. })) = read_stored(&body, &digest)?
         else { return Err(error("request-id-integrity")); };
     if authority != header.binding_authority.0.to_string() || stage != staging_id || base_revision < 0 {
         return Err(error("request-id-integrity"));
     }
-    #[cfg(test)]
-    crate::persistent_store::hash_work::observe("native_replacement_receipt", body.len());
-    if risunest_sync_wire::hash(body.as_bytes()) != digest { return Err(error("request-id-integrity")); }
     if !complete { return Ok(None); }
     let committed: Option<(String,i64)> = library.query_row(
         "SELECT digest,revision FROM lww_requests WHERE request_id=?1", [&header.request_id],
@@ -3541,6 +3730,42 @@ pub(crate) fn completed_device_replacement_receipt(
     Ok(Some(RevisionResult { revision }))
 }
 
+/// Deletes the receipts of ordinary commits that no intent, unpublished version, unfinished
+/// receive, external stage or switch request names. Replacement receipts stay, since restores
+/// read them.
+pub(super) fn forget_ordinary_requests(library: &Connection, device: &Connection) -> StoreResult<()> {
+    let named = device
+        .prepare(
+            "SELECT request_id FROM lww_intents UNION SELECT version FROM lww_outbox
+             UNION SELECT request_id FROM lww_receive_rows
+             UNION SELECT substr(hash,7) FROM external_lww_objects WHERE substr(hash,1,6)='stage/'",
+        )?
+        .query_map([], |row| row.get::<_, String>(0))?
+        .collect::<rusqlite::Result<BTreeSet<_>>>()?;
+    let ordinary = library
+        .prepare(
+            "SELECT request_id FROM lww_requests WHERE activated_generation IS NULL
+             AND request_id NOT IN (SELECT version FROM lww_outbox)
+             AND request_id NOT IN (SELECT request_id FROM lww_receive_rows)
+             AND request_id NOT IN (SELECT request_id FROM lww_binding_switch_requests)",
+        )?
+        .query_map([], |row| row.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let tx = library.unchecked_transaction()?;
+    for request in ordinary.iter().filter(|request| !named.contains(*request)) {
+        tx.execute("DELETE FROM lww_requests WHERE request_id=?1", [request])?;
+    }
+    tx.commit()?;
+    Ok(())
+}
+
+/// Publications and initialized scopes are read only for the current authority, so a switch
+/// keeps those of the authority it switched to, carried over or not.
+pub(super) fn forget_other_authorities(db: &Connection, current: &str) -> StoreResult<()> {
+    db.execute("DELETE FROM lww_publications WHERE authority<>?1", [current])?;
+    db.execute("DELETE FROM lww_initialization_scopes WHERE authority<>?1", [current])?;
+    Ok(())
+}
 fn carry_units(db: &Connection, old: DecimalU64, new: DecimalU64) -> StoreResult<()> {
     let (old, new) = (old.0.to_string(), new.0.to_string());
     db.execute("UPDATE lww_outbox SET authority=?2 WHERE authority=?1", params![old, new])?;

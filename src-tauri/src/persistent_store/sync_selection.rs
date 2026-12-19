@@ -436,6 +436,10 @@ mod binding_tests {
         let (staging,receive)=staged(&mut store,&inspection,&[]);let state=switch(&mut store,&inspection,&target);
         let request=replacement(&state,&staging,&receive);
         store.replace_lww_binding(&request).unwrap();
+        for table in ["lww_binding_stages","lww_binding_sources","lww_binding_source_units"] {
+            let rows:i64=store.connection.query_row(&format!("SELECT COUNT(*) FROM {table} WHERE staging_id=?1"),[&staging],|r|r.get(0)).unwrap();
+            assert_eq!(rows,0,"{table}");
+        }
         let content=store.lww_binding_content().unwrap();
         assert_eq!(content.plugin_local_value_count.0,0);
         assert_eq!(content.hypa_value_count.0,0);
@@ -729,13 +733,14 @@ impl super::PersistentStore {
     }
 
     pub(crate) fn replace_lww_binding(&mut self, request: &ReplaceBindingRequest) -> StoreResult<super::RevisionResult> {
+        if request.header.request_id != request.receive_id { return Err(invalid("Binding receive request identity changed")); }
         let state = self.lww_binding_state()?;
         if state.target_authority != request.header.binding_authority || state.selection_epoch != request.expected_selection_epoch || matches!(state.target,SyncTarget::None) { return Err(invalid("Sync binding changed")); }
         let (library,target):(Option<String>,Option<String>) = self.connection.query_row("SELECT library_id,target_id FROM lww_binding_identity WHERE singleton=1", [], |r| Ok((r.get(0)?,r.get(1)?)))?;
         if library.as_deref() != Some(request.library_id.as_str()) || target.as_deref() != Some(request.target_id.as_str()) { return Err(invalid("Wrong replacement target")); }
+        if let Some(result) = self.lww_target_receipt(&request.header, &request.staging_id)? { return Ok(result); }
         let (receive,_encoded,epoch,stage_library,stage_target):(String,String,Option<String>,String,String) = self.connection.query_row("SELECT s.receive_id,s.changes,s.activation_epoch,i.library_id,i.target_id FROM lww_binding_stages s JOIN lww_binding_inspections i USING(inspection_id) WHERE s.staging_id=?1", [&request.staging_id], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?)))?;
         if receive != request.receive_id || epoch.as_deref() != Some(request.expected_selection_epoch.as_str()) || stage_library != request.library_id || stage_target != request.target_id { return Err(invalid("Stale or wrong-target replacement stage")); }
-        if request.header.request_id != request.receive_id { return Err(invalid("Binding receive request identity changed")); }
         let library_committed:bool = self.connection.query_row("SELECT EXISTS(SELECT 1 FROM lww_requests WHERE request_id=?1)", [&request.header.request_id], |r| r.get(0))?;
         let changes = super::lww::binding_source_rows(&self.connection, &self.repository_root, &request.staging_id)?;
         // The stage catalog is proved once, inside the activation transaction.

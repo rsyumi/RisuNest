@@ -1859,6 +1859,8 @@ pub(super) fn replace_commit_lww_rows(
             Ok(())
         })?;
         super::lww::seed_binding_holds(&transaction,staging_id,header)?;
+        // The stage is the library from here on, and a retry is answered from the receipt.
+        super::snapshot::forget_binding_stage(&transaction,staging_id)?;
     } else {
         changes.visit(false, |key, _, value, _| {
             if super::lww::parent_status(&transaction,&key)?=="retired"&&!(key.components()[0]=="exists"&&matches!(value,risunest_sync_wire::unit::UnitValue::Deleted)){return Ok(());}
@@ -1906,6 +1908,7 @@ pub(super) fn replace_abort(connection: &mut Connection, staging_id: &str) -> St
         return Err(validation(STAGE_ACTIVATED));
     }
     delete_generation(&transaction, staging_id)?;
+    super::snapshot::forget_binding_stage(&transaction, staging_id)?;
     transaction.commit()?;
     Ok(())
 }
