@@ -11,6 +11,7 @@
     import { alertConfirm, alertError, alertNormal, alertSelect } from "src/ts/alert";
     import TextInput from "src/lib/UI/GUI/TextInput.svelte";
     import { importMCPModule } from "src/ts/process/mcp/mcp";
+    import { forgetLocalMCPApproval } from "src/ts/process/mcp/stdioApproval";
     import { convertModuleToCharacter } from "src/ts/interchangeability";
     import { commitDetachedCharacter } from "src/ts/characters";
     import { commitModuleCharacterConversion } from "./moduleCharacterConversion";
@@ -139,9 +140,13 @@
                                         DBState.db.enabledModules.splice(DBState.db.enabledModules.indexOf(rmodule.id), 1)
                                         DBState.db.enabledModules = DBState.db.enabledModules
                                     }
-                                    DBState.db.modules.splice(index, 1)
+                                    const [removed] = DBState.db.modules.splice(index, 1)
                                     DBState.db.modules = DBState.db.modules
                                     scheduleDeletedOwnerAssetCleanup(assetKeys, startedAtMs, 'module-delete', assetAliasCleanupTarget)
+                                    if(removed.mcp?.url){
+                                        forgetLocalMCPApproval(removed.mcp.url, DBState.db.modules.flatMap((module) => module.mcp?.url ? [module.mcp.url] : []))
+                                            .catch((error) => console.error('Failed to remove the local MCP approval:', error))
+                                    }
                                 }
                             }}>
                                 <TrashIcon size={18}/>

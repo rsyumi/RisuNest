@@ -10,6 +10,7 @@ import { type character, type MessageGenerationInfo, type Chat, type MessagePres
 import { DBState } from '../stores.svelte';
 import { CharEmotion, selectedCharID } from "../stores.svelte";
 import { ChatTokenizer, encodeWithTokenizer, tokenize, tokenizeNum } from "../tokenizer";
+import { unescapeBiasText } from "../parser/cbsSyntax";
 import { language } from "../../lang";
 import { alertError, alertToast, alertNormal } from "../alert";
 import { parseChatML } from "../parser/chatML";
@@ -2299,7 +2300,7 @@ conversationResources: GenerationConversationResources):Promise<boolean> {
     }
 
     let biases:[string,number][] = DBState.db.bias.concat(currentChar.bias).map((v) => {
-        return [risuChatParser(v[0].replaceAll("\\n","\n").replaceAll("\\r","\r").replaceAll("\\\\","\\"), {chara: currentChar}),v[1]]
+        return [risuChatParser(unescapeBiasText(v[0]), {chara: currentChar}),v[1]]
     })
 
     let memories:OpenAIChat[] = []

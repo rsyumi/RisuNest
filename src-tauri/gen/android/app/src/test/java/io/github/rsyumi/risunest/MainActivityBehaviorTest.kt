@@ -806,6 +806,69 @@ class MainActivityBehaviorTest {
   }
 
   @Test
+  fun `an acknowledged opened file loses its copy before its path is given back`() {
+    val directory = temporaryFolder.newFolder("acknowledged-legacy")
+    val source = java.io.File(directory, "source.risup").apply { writeText("synthetic") }
+    java.io.File(directory, "source.risup.pending").writeText("")
+    java.io.File(directory, "source.risup.delivered").writeText("")
+    val outside = temporaryFolder.newFile("outside.risup")
+    java.io.File("${outside.absolutePath}.pending").writeText("")
+    val released = mutableListOf<Pair<String, List<String>>>()
+
+    for (path in listOf(outside.absolutePath, source.absolutePath, source.absolutePath)) {
+      acknowledgeLegacyOpenedFileCopy(directory, path) { released += it to directory.list().orEmpty().sorted() }
+    }
+
+    assertEquals(listOf(source.absolutePath to emptyList<String>()), released)
+    assertTrue(outside.exists())
+  }
+
+  @Test
+  fun `the start sweep removes file copies an earlier process left and keeps those of this process`() {
+    val selected = temporaryFolder.newFolder("selected_documents")
+    fun document(modifiedMillis: Long) = java.io.File(selected, java.util.UUID.randomUUID().toString()).apply {
+      mkdirs()
+      resolve("source").writeText("synthetic")
+      setLastModified(modifiedMillis)
+    }
+    val spools = temporaryFolder.newFolder("sources")
+    fun spool(name: String, token: String, createdAtMillis: Long) = spools.resolve(name).apply {
+      mkdirs()
+      resolve("ownership.json").writeText(
+        "{\"format\":\"risunest-android-saf-spool\",\"version\":1,\"token\":\"$token\",\"createdAtMillis\":$createdAtMillis}",
+      )
+    }
+    val earlierDocument = document(1_000)
+    val currentDocument = document(3_000)
+    val earlierToken = "11111111-1111-4111-8111-111111111111"
+    val currentToken = "22222222-2222-4222-8222-222222222222"
+    val readyToken = "33333333-3333-4333-8333-333333333333"
+    val earlierStaging = spool(".spooling-$earlierToken", earlierToken, 1_000)
+    val currentStaging = spool(".spooling-$currentToken", currentToken, 3_000)
+    // A ready spool of an earlier process is offered again.
+    val ready = spool(readyToken, readyToken, 1_000)
+    val publisher = SafAtomicPublisher { temporary, target ->
+      java.nio.file.Files.move(temporary.toPath(), target.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+    }
+    val errors = mutableListOf<Exception>()
+
+    sweepEarlierProcessFileCopies(
+      selected,
+      SafSpoolStore(spools, atomicPublisher = publisher),
+      processStartMillis = 2_000,
+      nowMillis = 4_000,
+    ) { errors += it }
+
+    assertFalse(earlierDocument.exists())
+    assertTrue(currentDocument.resolve("source").isFile)
+    assertFalse(earlierStaging.exists())
+    assertTrue(currentStaging.isDirectory)
+    assertTrue(ready.isDirectory)
+    assertEquals(listOf(".spooling-$currentToken", readyToken), spools.list().orEmpty().sorted())
+    assertEquals(emptyList<Exception>(), errors)
+  }
+
+  @Test
   fun `legacy replay removes and reports a file an earlier WebView received`() {
     val directory = temporaryFolder.newFolder("replay-legacy")
     val prefix = "a".repeat(64)

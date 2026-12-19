@@ -86,6 +86,18 @@ describe('desktop MCP stdio framing', () => {
         expect(mocks.spawn).toHaveBeenCalledOnce()
     })
 
+    it('drops the approval of a confirmed local MCP that could not be added', async () => {
+        mocks.input.mockResolvedValue('stdio:{"command":"node","args":["synthetic.js"]}')
+        mocks.confirm.mockResolvedValue(true)
+        mocks.spawn.mockRejectedValue(new Error('Synthetic start failure'))
+        const { importMCPModule, MCPs } = await import('./mcp')
+        MCPs['internal:risuai'] = { checkHandshake: async () => ({}) } as never
+        await importMCPModule()
+        expect(mocks.confirm).toHaveBeenCalledOnce()
+        expect(mocks.database.modules).toEqual([])
+        expect(localStorage.getItem('mcpStdioApprovals')).toBeNull()
+    })
+
     it.each(['https://synthetic.invalid/mcp', 'stdio:{"url":"https://synthetic.invalid/mcp"}'])('registers %s without a local process confirmation', async url => {
         mocks.input.mockResolvedValue(url)
         const { importMCPModule, MCPs } = await import('./mcp')

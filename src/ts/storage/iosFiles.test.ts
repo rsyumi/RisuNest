@@ -257,14 +257,17 @@ describe('iOS file publication', () => {
     it('retains recoverable receipts until the caller has stored its publication result', async () => {
         invoke.mockResolvedValue({ cancelled: false, bytes: 42 })
         await exportIOSFile({ sourcePath: '/owned/file', suggestedName: 'backup.risunest', requestId: 'caller-owned' })
-        expect(invoke).toHaveBeenCalledOnce()
+        expect(invoke).toHaveBeenCalledExactlyOnceWith('plugin:ios-native|export_file', expect.objectContaining({ requestId: 'caller-owned', retained: true }))
         invoke.mockClear()
         await exportIOSFile({ sourcePath: '/owned/file', suggestedName: 'backup.risunest' })
+        expect(invoke).toHaveBeenNthCalledWith(1, 'plugin:ios-native|export_file', expect.objectContaining({ retained: false }))
         expect(invoke).toHaveBeenLastCalledWith('plugin:ios-native|acknowledge_publication', { id: expect.any(String) })
     })
-    it('never treats a pending publication receipt as success', async () => {
+    it('never treats a pending or interrupted publication receipt as success', async () => {
         invoke.mockResolvedValue({ state: 'pending' })
         await expect(getIOSPublication('receipt')).resolves.toBeNull()
+        invoke.mockResolvedValue({ state: 'interrupted', folder: 'synthetic' })
+        await expect(getIOSPublication('receipt')).resolves.toEqual({ interrupted: true })
         invoke.mockResolvedValue({ state: 'succeeded', bytes: 42 })
         await expect(getIOSPublication('receipt')).resolves.toEqual({
             bytes: 42,

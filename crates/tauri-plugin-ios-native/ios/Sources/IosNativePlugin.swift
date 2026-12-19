@@ -20,7 +20,7 @@ private struct BackupSourceCopyArgs: Decodable { let token: String; let onProgre
 private struct PortableSourceFormatArgs: Decodable { let token: String; let format: String }
 private struct PortableSourceProbeArgs: Decodable { let token: String; let probeId: String }
 private struct DataRootArgs: Decodable { let dataRoot: String }
-private struct ExportArgs: Decodable { let sourcePath: String; let suggestedName: String; let requestId: String }
+private struct ExportArgs: Decodable { let sourcePath: String; let suggestedName: String; let requestId: String; let retained: Bool }
 private struct RewritableArgs: Decodable { let suggestedName: String }
 private struct RewriteArgs: Decodable { let text: String }
 private struct NotificationArgs: Decodable { let body: String }
@@ -631,34 +631,7 @@ final class IosNativePlugin: Plugin, UIDocumentPickerDelegate, ASWebAuthenticati
         guard !stagingSweepStarted, let staging = staging else { return }
         stagingSweepStarted = true
         portableSources.sweepCopies(staging: staging)
-        let manager = FileManager.default
-        let receipts = staging.appendingPathComponent("receipts", isDirectory: true)
-        var protected = Set<String>()
-        let receiptFiles: [URL]
-        if manager.fileExists(atPath: receipts.path) {
-            guard let files = try? manager.contentsOfDirectory(at: receipts, includingPropertiesForKeys: nil) else { return }
-            receiptFiles = files
-        } else { receiptFiles = [] }
-        for receipt in receiptFiles {
-            guard let data = try? Data(contentsOf: receipt),
-                  let value = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
-            if value["state"] as? String == "pending" {
-                guard let folder = value["folder"] as? String, UUID(uuidString: folder) != nil else { return }
-                protected.insert(folder)
-            }
-        }
-        let staleBefore = Date().addingTimeInterval(-60)
-        for folder in (try? manager.contentsOfDirectory(
-            at: staging,
-            includingPropertiesForKeys: [.contentModificationDateKey]
-        )) ?? [] {
-            let modified = try? folder.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
-            if UUID(uuidString: folder.lastPathComponent) != nil
-                && !protected.contains(folder.lastPathComponent)
-                && modified.map({ $0 < staleBefore }) == true {
-                try? manager.removeItem(at: folder)
-            }
-        }
+        NativeFileState(staging: staging).sweep(staleBefore: Date().addingTimeInterval(-60))
     }
 
     private func stageFile(_ url: URL) throws -> [String: Any] {
@@ -705,15 +678,13 @@ final class IosNativePlugin: Plugin, UIDocumentPickerDelegate, ASWebAuthenticati
         DispatchQueue.main.async { self.openedFilesStaging += 1 }
         fileQueue.async {
             var entries: [[String: String]] = []
+            let inbox = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first?
+                .appendingPathComponent("Inbox", isDirectory: true)
             for text in args.urls {
-                guard let url = URL(string: text), url.isFileURL,
-                      ["risum", "risup", "charx", "risunest", "risudat"].contains(url.pathExtension.lowercased()) else { continue }
+                guard let url = URL(string: text), url.isFileURL else { continue }
                 do {
-                    let staged = try self.stageFile(url)
+                    guard let staged = try NativeFileState.stageOpenedFile(url, inbox: inbox, stage: self.stageFile) else { continue }
                     entries.append(["path": staged["path"] as! String])
-                    if let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first {
-                        try? NativeFileState.removeStagedInboxSource(url, inbox: documents.appendingPathComponent("Inbox", isDirectory: true))
-                    }
                 } catch { entries.append(["name": url.lastPathComponent, "code": "source-copy-failed"]) }
             }
             DispatchQueue.main.async {
@@ -909,7 +880,7 @@ final class IosNativePlugin: Plugin, UIDocumentPickerDelegate, ASWebAuthenticati
                 guard !FileManager.default.fileExists(atPath: receipt.path) else { invoke.reject("Publication identifier already used"); return }
                 try FileManager.default.createDirectory(at: receipt.deletingLastPathComponent(), withIntermediateDirectories: true)
                 let folder = staging.appendingPathComponent(UUID().uuidString, isDirectory: true)
-                try JSONSerialization.data(withJSONObject: ["state": "pending", "folder": folder.lastPathComponent]).write(to: receipt, options: .atomic)
+                try JSONSerialization.data(withJSONObject: NativeFileState.pendingReceipt(folder: folder.lastPathComponent, retained: args.retained)).write(to: receipt, options: .atomic)
                 self.publicationId = args.requestId
                 // Reserve the picker before copying so overlapping requests cannot race.
                 self.pickerCall = invoke
@@ -996,12 +967,17 @@ final class IosNativePlugin: Plugin, UIDocumentPickerDelegate, ASWebAuthenticati
         let args = try invoke.parseArgs(EndArgs.self)
         guard UUID(uuidString: args.id) != nil else { invoke.reject("Invalid publication identifier"); return }
         guard let staging = staging else { invoke.reject(rootUnavailable().localizedDescription); return }
-        let receipt = staging.appendingPathComponent("receipts/\(args.id).json")
-        guard FileManager.default.fileExists(atPath: receipt.path) else { invoke.resolve(["state": "unknown"]); return }
-        guard let result = try JSONSerialization.jsonObject(with: Data(contentsOf: receipt)) as? [String: Any] else {
-            invoke.reject("Invalid publication receipt"); return
+        // After the start sweep, a receipt an earlier run left reads as interrupted.
+        fileQueue.async {
+            self.sweepStaging()
+            let receipt = staging.appendingPathComponent("receipts/\(args.id).json")
+            guard FileManager.default.fileExists(atPath: receipt.path) else { invoke.resolve(["state": "unknown"]); return }
+            guard let data = try? Data(contentsOf: receipt),
+                  let result = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
+                invoke.reject("Invalid publication receipt"); return
+            }
+            invoke.resolve(result)
         }
-        invoke.resolve(result)
     }
 
     func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
@@ -1068,8 +1044,13 @@ final class IosNativePlugin: Plugin, UIDocumentPickerDelegate, ASWebAuthenticati
         let args = try invoke.parseArgs(EndArgs.self)
         guard UUID(uuidString: args.id) != nil else { invoke.reject("Invalid publication identifier"); return }
         guard let staging = staging else { invoke.reject(rootUnavailable().localizedDescription); return }
-        try NativeFileState(staging: staging).acknowledge(args.id)
-        invoke.resolve()
+        fileQueue.async {
+            self.sweepStaging()
+            do {
+                try NativeFileState(staging: staging).acknowledge(args.id)
+                invoke.resolve()
+            } catch { invoke.reject(error.localizedDescription) }
+        }
     }
 
     private func finishPicker(_ result: [String: Any]) {

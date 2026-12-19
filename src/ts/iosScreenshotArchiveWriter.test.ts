@@ -44,6 +44,7 @@ describe('iOS screenshot archive publication', () => {
             sourcePath,
             suggestedName: 'chat.zip',
             requestId: expect.any(String),
+            retained: false,
         })
         expect(calls('native_file_job_screenshot_output_release')).toHaveLength(1)
         expect(await writer.abort()).toBe(false)

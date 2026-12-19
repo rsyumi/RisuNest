@@ -66,7 +66,7 @@ vi.mock('./plugins/plugins.svelte', () => ({
     pluginV2: { providerOptions: new Map() },
 }))
 
-import { ChatTokenizer, encode, encodeWithTokenizer, strongBan, tokenizeAccurate } from './tokenizer'
+import { ChatTokenizer, encode, encodeWithTokenizer, forgetStrongBan, strongBan, tokenizeAccurate } from './tokenizer'
 import type { Database } from './storage/database.svelte'
 import { pluginV2 } from './plugins/plugins.svelte'
 import type { OpenAIChat } from './process/index.svelte'
@@ -360,6 +360,16 @@ describe('strong ban native batch routing', () => {
         const actual = await strongBan('fallback-target', { 42: -5 })
 
         expect(actual).toEqual(expected)
+    })
+
+    it('forgets the result kept for the bias row that asked for it', async () => {
+        harness.nativeBatch.mockResolvedValueOnce(null)
+        await strongBan('line\nbreak', { 42: -5 })
+        expect(localStorage.getItem('strongBan_line\nbreak')).not.toBeNull()
+
+        forgetStrongBan('line\\nbreak')
+
+        expect(localStorage.getItem('strongBan_line\nbreak')).toBeNull()
     })
 
     it('preserves the JavaScript error and partial bias mutation on native failure', async () => {

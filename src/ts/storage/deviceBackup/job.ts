@@ -230,7 +230,15 @@ export async function resumePendingPortableExport(
         "missing-ios-handoff",
         intent.jobId,
       );
-    const continuing = intent.phase === "publishing";
+    let continuing = intent.phase === "publishing";
+    let publication = continuing
+      ? await getIOSPublication(intent.requestId!)
+      : null;
+    if (publication && "interrupted" in publication) {
+      // The earlier save never finished and its staged copy is gone, so it starts again.
+      await acknowledgeIOSPublication(intent.requestId!);
+      continuing = false;
+    }
     if (!continuing) {
       intent = {
         ...intent,
@@ -238,15 +246,17 @@ export async function resumePendingPortableExport(
         requestId: crypto.randomUUID(),
       };
       dependencies.store.write(intent);
+      publication = await exportIOSFile({
+        sourcePath: result.handoffPath,
+        suggestedName: intent.suggestedName!,
+        requestId: intent.requestId,
+      });
     }
-    const publication = continuing
-      ? await getIOSPublication(intent.requestId!)
-      : await exportIOSFile({
-          sourcePath: result.handoffPath,
-          suggestedName: intent.suggestedName!,
-          requestId: intent.requestId,
-        });
-    if (!publication || publication.bytes !== result.sourceBytes)
+    if (
+      !publication ||
+      "interrupted" in publication ||
+      publication.bytes !== result.sourceBytes
+    )
       throw new PortableExportNeedsAttention(
         "ios-publication-unconfirmed",
         intent.jobId,
