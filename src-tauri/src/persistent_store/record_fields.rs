@@ -564,7 +564,7 @@ pub(super) fn edit_map(
             if let Some(stored) = entry_meta(tx, generation, row.id, key)? {
                 tx.prepare_cached("DELETE FROM record_entries WHERE rowid = ?1")?.execute([stored.rowid])?;
                 members = members.checked_sub(encoded_len(key)? + 1 + stored.byte_size).ok_or_else(damaged)?;
-                count -= 1;
+                count = count.checked_sub(1).ok_or_else(damaged)?;
                 changed = true;
             }
         }
