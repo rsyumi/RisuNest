@@ -4639,7 +4639,7 @@ mod tests {
             Ok(())
         })
         .unwrap();
-        assert!(pds_read_root(app.state(), None).is_err());
+        assert!(with_store(app.state(), |store| store.read_root(None)).is_err());
 
         let selection = root_selection(json!({
             "fields": ["username", "account", "missing"],
