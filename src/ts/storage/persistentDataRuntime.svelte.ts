@@ -7,6 +7,7 @@ import { applyReceivedDisplaySettings } from '../gui/receivedDisplaySettings'
 import { isConversationStreaming } from './streamingConversationRegistry'
 import { createPersistenceCanonicalCapture } from './reactivePersistenceCapture.svelte'
 import { isTauri } from '../platform'
+import { generationDiagnostics } from '../generationDiagnostics'
 import { restoreStreamingConversationState } from './streamingConversationRegistry'
 import { fillLorebookText } from './lorebookText'
 import { derived, get, readonly, writable } from 'svelte/store'
@@ -502,6 +503,7 @@ export function getPersistentDataRuntime(): PersistentDataRuntime {
             onDestructiveReplacementFenceChanged: (active) => destructiveReplacementActive.set(active),
             prepareDatabase: prepareDatabaseForPersistence,
             prepareRoot: (root) => preparePersistentRootForWorkingSet(root),
+            diagnostics: generationDiagnostics,
             deletedCharacterAssets: {
                 collectConversationKeys: collectCharacterConversationAssetKeys,
                 cleanup: (keys, startedAtMs) =>

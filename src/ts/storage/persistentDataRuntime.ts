@@ -359,6 +359,7 @@ export interface PersistentDataRuntimeDependencies {
     /** Gives a stored root read by a refresh the same preparation boot applies. */
     prepareRoot?(root: PersistentRoot): Promise<PersistentRoot>
     deletedCharacterAssets?: SaveCoordinatorDependencies['deletedCharacterAssets']
+    diagnostics?: SaveCoordinatorDependencies['diagnostics']
 }
 
 export interface PersistentActivatedLibraryGuard {
@@ -669,6 +670,7 @@ export function createPersistentDataRuntime(
         } : undefined,
         onLiveUnitsCommitted: notifyDisplayedDataChange,
         canonicalCapture: dependencies.state.canonicalCapture,
+        diagnostics: dependencies.diagnostics,
         store: dependencies.store,
         captureCharacters: dependencies.state.captureCharacters,
         beforeCapture: dependencies.state.beforeCapture,
@@ -961,7 +963,9 @@ export function createPersistentDataRuntime(
         fenceOwner: symbol,
         options?: PersistentCommittedWorkingSetRefreshOptions,
     ): Promise<CommittedApplyOutcome> => {
+        const trace = dependencies.diagnostics?.storeOperation('full-refresh')
         try {
+            trace?.phase('read', revision)
             coordinator.assertDestructiveReplacementFence(fenceOwner)
             const navigationGeneration = workingSet.navigationGenerationToken
             const selectedCharacterId =
@@ -988,6 +992,7 @@ export function createPersistentDataRuntime(
             ) {
                 throw new PersistentMutationFencedError()
             }
+            trace?.phase('projection', revision)
             const rootBefore = canonicalClone(dependencies.state.captureRoot())
             workingSet.invalidateNavigation()
             dependencies.state.replaceDatabase(
@@ -1011,8 +1016,10 @@ export function createPersistentDataRuntime(
                 coordinator.finishActivatedLibraryGuard(activatedLibraryGuard.owner)
                 activatedLibraryGuard = null
             }
+            trace?.phase('settled', revision)
             return { kind: 'committed', revision, projection: 'applied' }
         } catch (error) {
+            trace?.failed(error, revision)
             return requireCommittedRefresh(revision, error)
         }
     }
@@ -1400,24 +1407,33 @@ export function createPersistentDataRuntime(
         },
         async applyLwwReceive(request) {
             const staged = canonicalClone(request)
+            const trace = dependencies.diagnostics?.storeOperation('sync-apply')
             return coordinator.withPausedPersistentWrites('lww-receive', async () => {
                 const store = dependencies.store
                 if (!store.lwwStageReceive || !store.lwwApplyReceive || !store.lwwFinishReceive) throw new Error('LWW receive is unavailable')
+                trace?.phase('preparation')
                 const database = dependencies.state.captureWorkingSetDatabase?.()
                 // An empty pull leaves the library alone; any key it still reports is projected against a lazy baseline.
                 const baseline = database && staged.changes.length > 0 ? captureReceiveBaseline(database) : undefined
                 await store.lwwStageReceive(staged)
                 const header = { bindingAuthority: staged.bindingAuthority, requestId: staged.requestId }
                 let result: LwwApplyResult
+                trace?.phase('write-entry')
                 try { result = await store.lwwApplyReceive({ ...header, generating: generating() }) }
                 catch (error) {
                     fenceReceivedPluginStorage(staged.changes.map(change => change.key))
                     throw error
                 }
+                trace?.phase('write-outcome', result.revision)
                 fenceReceivedPluginStorage(result.pluginStorageChangedKeys ?? result.affectedKeys)
+                trace?.phase('projection', result.revision)
                 try { await projectReceivedUnits(result, baseline) }
                 finally { await store.lwwFinishReceive(header) }
+                trace?.phase('settled', result.revision)
                 return result
+            }).catch((error: unknown) => {
+                trace?.failed(error)
+                throw error
             })
         },
         drainLwwDeferred,

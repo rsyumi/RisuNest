@@ -26,6 +26,7 @@ import type {
     WholeMessageIntent,
 } from './persistentDataStore'
 import type { RisuModule } from '../process/modules'
+import type { GenerationDiagnostics, StoreOperation, StoreOperationTrace } from '../generationDiagnostics'
 import type { CommittedApplyOutcome } from './persistentDataRuntime'
 import { CONTENT_CHANGE_PAGE_LIMIT, RevisionConflictError } from './persistentDataStore'
 import { replaceArrayRange } from '../arrayRange'
@@ -175,6 +176,8 @@ export interface SaveCoordinatorDependencies {
     onWorkingSetRefreshRequired?(revision: DataRevision | null): void
     onDestructiveReplacementFenceChanged?(active: boolean): void
     isConversationOperationActive?(): boolean
+    /** Reports which store operation each commit belongs to and the phase it reached. */
+    diagnostics?: Pick<GenerationDiagnostics, 'storeOperation'>
     deletedCharacterAssets?: {
         /** The asset keys the conversations of characters about to be deleted name; never rejects. */
         collectConversationKeys(characterIds: string[]): Promise<string[]>
@@ -816,6 +819,33 @@ function persistentRootModuleAppendRejected(error: unknown): PersistentRootModul
     )
 }
 
+const presetOperations: Partial<Record<string, StoreOperation>> = {
+    'add-preset': 'preset-add', 'copy-preset': 'preset-add', 'import-preset': 'preset-import',
+    'change-preset': 'preset-activation', 'remove-preset': 'preset-deletion',
+}
+const characterDetailOperations: Partial<Record<string, StoreOperation>> = {
+    'character-removal': 'character-trash', 'character-restore': 'character-restore',
+    'content-update-backup': 'character-update', 'content-update-restore': 'character-update',
+}
+
+type RootSaveUnits = { root?: unknown; rootMutations?: readonly { key: string }[]; unitMutations?: readonly { key: string }[] }
+/** The operation a save no caller named belongs to, from the root-level units it writes. */
+function rootSaveOperation(commit: RootSaveUnits): StoreOperation | null {
+    const scopes = new Set<string>()
+    if (commit.root) scopes.add('settings')
+    for (const { key } of commit.rootMutations ?? []) scopes.add(key === 'selectedPersona' ? 'personas' : 'settings')
+    for (const { key } of commit.unitMutations ?? []) {
+        const [kind, scope] = JSON.parse(key) as string[]
+        if (kind === 'persona' || ((kind === 'exists' || kind === 'order') && (scope === 'persona' || scope === 'personas'))) scopes.add('personas')
+        else if (kind === 'record' || kind === 'exists' || kind === 'order') {
+            if (scope === 'modules' || scope === 'plugins') scopes.add(scope)
+            else if (scope === 'loadouts' || scope === 'customModels') scopes.add('settings')
+        } else if (kind === 'toggle' || kind === 'variable' || kind === 'preset-protected') scopes.add('settings')
+    }
+    return scopes.has('modules') ? 'module-save' : scopes.has('plugins') ? 'plugin-save'
+        : scopes.has('personas') ? 'persona-save' : scopes.has('settings') ? 'settings-save' : null
+}
+
 function defaultClock(): SaveCoordinatorClock {
     return {
         setTimeout: (callback, delay) => globalThis.setTimeout(callback, delay),
@@ -826,6 +856,9 @@ function defaultClock(): SaveCoordinatorClock {
 export class SaveCoordinator {
     private readonly clock: SaveCoordinatorClock
     private currentRevision: DataRevision | null = null
+    // The diagnostic trace of the queued operation; a named operation keeps it across its inner flushes.
+    private operationTrace: StoreOperationTrace | null = null
+    private operationNamed = false
     // A revision-only authority has no overlay to validate a skipped predecessor.
     private lastCommitExpectedRevision: DataRevision = -1
     private authorityEpoch = 0
@@ -1790,6 +1823,7 @@ export class SaveCoordinator {
         const scope = this.dependencies.onRoutineUnitsCommitted ? bodies : undefined
         return this.enqueue(async () => {
             await this.flushIterations(reason, true)
+            this.beginOperation(presetOperations[reason])
             try { await this.runPresetMutation(reason, mutate, scope) }
             catch (error) {
                 if (!scope || !(error instanceof PresetBodyNotLoadedError)) throw error
@@ -1835,6 +1869,7 @@ export class SaveCoordinator {
         const presetRootBaseline = canonicalClone(state.root)
         // Operations edit `state.presets` in place, so the stored list is diffed from a copy.
         const storedPresets = presets.map(clonePresetBody)
+        this.operationTrace?.phase('preparation', revision)
         await mutate(state)
 
         const liveBeforeCommit = this.capture()
@@ -1862,6 +1897,7 @@ export class SaveCoordinator {
         if (presetUnits && this.dependencies.onRoutineUnitsCommitted) {
             this.currentRevision = committed.revision
             const keys = [...presetUnits.map((value) => value.key), ...presetRootMutations.map((value) => JSON.stringify(['root', value.key]))]
+            this.operationTrace?.phase('projection', committed.revision)
             try { await this.dependencies.onRoutineUnitsCommitted(committed.revision, keys) }
             catch (error) { this.markCommittedWorkingSetRefreshRequired(committed.revision, error); throw error }
             if (this.windowedCharacterBaseline?.authority.overlay) await this.prepareWindowedRevision(committed.revision)
@@ -1891,6 +1927,7 @@ export class SaveCoordinator {
             liveAfterCommit.root,
             committedRoot,
         )
+        this.operationTrace?.phase('projection', committed.revision)
         this.dependencies.publishPresetWorkingSet?.({
             revision: committed.revision,
             root: publishedRoot,
@@ -1923,6 +1960,7 @@ export class SaveCoordinator {
             this.cancelDebounce()
             await this.flushIterations(reason, true)
             signal?.throwIfAborted()
+            this.beginOperation('module-save')
             const revision = this.revision
             const lease = await this.dependencies.store.acquireRevision(revision)
             const snapshot = await withPersistentRevisionLease(lease, async (reader) => {
@@ -1974,6 +2012,7 @@ export class SaveCoordinator {
                 return { root, aliases }
             })
             signal?.throwIfAborted()
+            this.operationTrace?.phase('preparation', revision)
             const modules = Array.isArray(snapshot.root.modules) ? snapshot.root.modules : []
             snapshot.root.modules = [...modules, input.module]
             const ownerHead: AssetOwnerHead = {
@@ -2009,6 +2048,7 @@ export class SaveCoordinator {
             )
             this.currentRevision = committed.revision
             this.dirtyGeneration++
+            this.operationTrace?.phase('projection', committed.revision)
             if (this.dependencies.onRoutineUnitsCommitted) {
                 try { await this.dependencies.onRoutineUnitsCommitted(committed.revision, [JSON.stringify(['record', 'modules', input.module.id]), JSON.stringify(['order', 'modules'])]) }
                 catch (error) { this.markCommittedWorkingSetRefreshRequired(committed.revision, error); throw error }
@@ -2233,6 +2273,7 @@ export class SaveCoordinator {
         this.assertPersistentMutationAllowed()
         return this.enqueue(async () => {
             await this.flushIterations(reason, true)
+            this.beginOperation(reason === 'content-update' ? 'character-update' : undefined)
             const residentAtStart = readResident()
             const fieldsAtStart = residentAtStart ? captureCharacterDetailFields(residentAtStart) : null
             const revision = this.revision
@@ -2243,6 +2284,7 @@ export class SaveCoordinator {
                 throw new Error(`Character ${characterId} returned mismatched detail`)
             }
             const character = canonicalClone(stored.value)
+            this.operationTrace?.phase('preparation', revision)
             await mutate({ character })
             // Folders belong to the conversation order unit, which this write does not touch.
             const fixedFields = new Set(['chats', 'chaId', 'chatFolders'])
@@ -2256,6 +2298,7 @@ export class SaveCoordinator {
             if (!changes.length) return true
             const committed = await this.commitRoutine({ expectedRevision: this.revision, unitMutations: changes })
             this.currentRevision = committed.revision
+            this.operationTrace?.phase('projection', committed.revision)
             const clonePatch = (): CharacterDetailPatch => Object.fromEntries(changes.map((change) => [
                 (JSON.parse(change.key) as string[])[2],
                 change.type === 'set' ? canonicalClone(change.value) : undefined,
@@ -2301,6 +2344,7 @@ export class SaveCoordinator {
         this.cancelDebounce()
         return this.enqueue(async () => {
             await this.flushIterations(reason, true)
+            this.beginOperation(characterDetailOperations[reason])
             const operationStart = this.capture()
             const residentBefore = this.captureResidentCharacter(characterId)
             const revision = this.revision
@@ -2319,6 +2363,7 @@ export class SaveCoordinator {
                 root: canonicalClone(rootValue.value),
                 character: canonicalClone(characterValue.value),
             }
+            this.operationTrace?.phase('preparation', revision)
             const outcome = await mutate(state)
             const deleting = typeof outcome === 'object' && outcome?.delete === true
             const liveBeforeCommit = this.capture()
@@ -2336,6 +2381,7 @@ export class SaveCoordinator {
             if (commit.root) { commit.rootMutations = diffRootMutations(rootValue.value, commit.root); delete commit.root }
             if (!commit.deleteCharacterIds?.length && !commit.unitMutations?.length && !commit.rootMutations?.length) return true
             const committed = await this.commitRoutine(commit)
+            this.operationTrace?.phase('projection', committed.revision)
             if (!deleting && (this.dependencies.onRoutineUnitsCommitted || !this.residentCharactersMatch(residentBefore, this.captureResidentCharacter(characterId)))) {
                 await this.finishRoutineCharacterIntent(committed.revision, commit, characterId, residentBefore)
                 return true
@@ -2440,6 +2486,7 @@ export class SaveCoordinator {
         let conversationAssetKeys: string[] = []
         return this.enqueue(async () => {
             await this.flushIterations(reason, true)
+            this.beginOperation('character-deletion')
             const residentsBefore = new Map([...deletedIds].map((id) => [id, this.captureResidentCharacter(id)]))
             const revision = this.revision
             const mutationGeneration = this.dirtyGeneration
@@ -2476,6 +2523,7 @@ export class SaveCoordinator {
             // A detail read leaves out conversations, and the delete removes them.
             conversationAssetKeys = await this.dependencies.deletedCharacterAssets?.collectConversationKeys([...deletedIds]) ?? []
             for (const id of deletedIds) this.assertResidentCharacterUnchanged(id, residentsBefore.get(id) ?? null)
+            this.operationTrace?.phase('preparation', revision)
             const mutatedRoot = canonicalClone(rootValue.value)
             for (const id of deletedIds) removeCharacterIdFromOrder(mutatedRoot, id)
             for (const loadout of mutatedRoot.loadouts ?? []) {
@@ -2512,6 +2560,7 @@ export class SaveCoordinator {
             if (committedLoadouts.size) committedBaselineRoot.loadouts = committedBaselineRoot.loadouts!.map((value) =>
                 (committedLoadouts.get(value.id) ?? value) as typeof value)
             const committed = await this.commitAtRevision(commit)
+            this.operationTrace?.phase('projection', committed.revision)
             const changedDuringCommit = this.dirtyGeneration !== mutationGeneration
             const liveAfterCommit = this.capture()
             const [characterId, ...additionalDeletedCharacterIds] = deletedIds
@@ -3206,6 +3255,7 @@ export class SaveCoordinator {
         }
         this.reservedCharacterAddition = reserved
         const promise = this.enqueue(async () => {
+            this.beginOperation(reason === 'import-character-card' ? 'character-import' : undefined, 'preparation')
             if (this.reservedCharacterAddition === reserved) {
                 this.beginReservedAddition(reserved)
             }
@@ -3242,13 +3292,45 @@ export class SaveCoordinator {
                 if (expectedAuthorityEpoch !== null) {
                     this.assertQueuedMutationAllowed(expectedAuthorityEpoch)
                 }
-                return await operation()
+                const result = await operation()
+                this.settleOperation()
+                return result
+            } catch (error) {
+                this.operationTrace?.failed(error)
+                this.operationTrace = null
+                this.operationNamed = false
+                throw error
             } finally {
                 this.queuedOperationCount -= 1
                 if (storageOnly) this.queuedStorageOnlyOperationCount -= 1
                 this.notifyOperationStateChange()
             }
         })
+    }
+
+    /** Starts the queued operation's trace; `undefined` names an operation diagnostics leave out. */
+    private beginOperation(operation: StoreOperation | undefined, phase: 'read' | 'preparation' = 'read'): void {
+        this.settleOperation()
+        this.operationNamed = true
+        this.operationTrace = operation ? this.dependencies.diagnostics?.storeOperation(operation) ?? null : null
+        this.operationTrace?.phase(phase, this.currentRevision ?? undefined)
+    }
+
+    private settleOperation(revision = this.currentRevision ?? undefined): void {
+        this.operationTrace?.phase('settled', revision)
+        this.operationTrace = null
+        this.operationNamed = false
+    }
+
+    /** Traces one commit no caller named by the root-level units it writes, until `settleRootSave`. */
+    private traceRootSave(commit: RootSaveUnits): void {
+        if (this.operationNamed) return
+        const operation = rootSaveOperation(commit)
+        this.operationTrace = operation ? this.dependencies.diagnostics?.storeOperation(operation) ?? null : null
+    }
+
+    private settleRootSave(revision: DataRevision): void {
+        if (!this.operationNamed) this.settleOperation(revision)
     }
 
     private waitForOperationStateChange(): Promise<void> {
@@ -3524,12 +3606,14 @@ export class SaveCoordinator {
                 }
                 try {
                     let committed: { revision: DataRevision }
+                    this.traceRootSave(commit)
                     try {
                         committed = await this.commitFlush(commit, true)
                     } catch (error) {
                         if (!(error instanceof WindowedFlushReplan) && !(await this.mergeConcurrentRecordChange(error))) throw error
                         continue
                     }
+                    this.settleRootSave(committed.revision)
                     for (const [id, value] of materialized) this.materializedBaselines.set(id, value)
                     if (this.dependencies.captureCharacters && !windowedCapture) this.setCharacterBaseline(captured)
                     this.currentRevision = committed.revision
@@ -5606,7 +5690,9 @@ export class SaveCoordinator {
     }
 
     private async commitAtRevision(input: WorkingSetCommit): Promise<{ revision: DataRevision }> {
+        this.operationTrace?.phase('write-entry', input.expectedRevision)
         const result = await this.dependencies.store.commit(input)
+        this.operationTrace?.phase('write-outcome', result.revision)
         this.lastCommitExpectedRevision = input.expectedRevision
         const authority = this.windowedCharacterBaseline?.authority
         const overlay = authority?.overlay
@@ -5943,12 +6029,14 @@ export class SaveCoordinator {
                 }
                 check?.validate()
                 saving = true
+                this.traceRootSave(prepared)
                 const result = await this.commitAtRevision({ expectedRevision: revision, unitMutations: [...prepared.unitMutations], conversations: [...prepared.conversations] })
                 committedRevision = result.revision
                 this.currentRevision = result.revision
                 check?.committed()
                 const stored = this.storedWindowedRows(prepared.unitMutations.map((value) => value.key), prepared.conversations)
                 let published = false
+                this.operationTrace?.phase('projection', result.revision)
                 await this.projectCommittedUnits(result.revision, async (head) => {
                     if (!published) {
                         const known = head === result.revision ? stored : undefined
@@ -5961,6 +6049,7 @@ export class SaveCoordinator {
                     committed: (revision) => lifecycle.committed(revision),
                     retire: () => { if (!published) lifecycle.retire() },
                 })
+                this.settleRootSave(result.revision)
                 return result.revision
             } catch (error) {
                 if (committedRevision !== undefined || !(error instanceof RevisionConflictError) || error.actualRevision <= revision) {

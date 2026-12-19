@@ -65,7 +65,7 @@ export interface PresetWorkingSetControllerDependencies {
 export interface PresetWorkingSetController {
     saveCurrentPreset(expectedNames?: PresetListExpectation): Promise<void>
     changeToPreset(id?: number, saveCurrent?: boolean, expectedNames?: PresetListExpectation): Promise<void>
-    addPreset(preset: botPreset, activate?: boolean): Promise<number>
+    addPreset(preset: botPreset, activate?: boolean, reason?: 'add-preset' | 'import-preset'): Promise<number>
     copyPreset(id: number, expectedNames?: PresetListExpectation): Promise<number>
     removePreset(id: number, expectedNames?: PresetListExpectation): Promise<void>
     movePreset(fromIndex: number, toIndex: number, expectedNames?: PresetListExpectation): Promise<void>
@@ -213,9 +213,9 @@ export function createPresetWorkingSetController(
             }, activeAnd(at(id)))
             dependencies.clearEffectivePresetOverride?.()
         },
-        async addPreset(preset, activate = false) {
+        async addPreset(preset, activate = false, reason = 'add-preset') {
             let addedIndex = -1
-            await dependencies.mutatePersistentPresets('add-preset', (state) => {
+            await dependencies.mutatePersistentPresets(reason, (state) => {
                 saveActive(state)
                 addedIndex = state.presets.length
                 state.presets.push({ ...clonePreset(preset), id: v4() })

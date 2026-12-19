@@ -11,6 +11,7 @@ import {
     type PresetSummary,
 } from './persistentDataStore'
 import { yieldToMainThread } from '../ui/yieldToUi'
+import type { StoreOperationTrace } from '../generationDiagnostics'
 
 const BOOTSTRAP_CATALOG_PAGE_SIZE = 200
 const NEW_DATABASE_SEED: Partial<Database> = {
@@ -29,6 +30,7 @@ export interface PersistentBootstrapDependencies {
     now?(): number
     /** Characters per catalog page. */
     catalogPageSize?: number
+    trace?: Pick<StoreOperationTrace, 'phase'>
 }
 
 export interface ScalableBootstrapProjection {
@@ -53,14 +55,20 @@ export interface PersistentBootstrapResult {
 export async function bootstrapPersistentDatabase(
     dependencies: PersistentBootstrapDependencies,
 ): Promise<PersistentBootstrapResult> {
+    const trace = dependencies.trace
     await dependencies.onPhase?.('storage')
+    trace?.phase('read')
     await dependencies.store.open()
     const active = await dependencies.store.readRoot()
     await dependencies.onPhase?.('data', active.value.language)
+    trace?.phase('preparation', active.revision)
 
     if (active.revision === 0) {
         const { database } = await dependencies.prepareDatabase({ ...NEW_DATABASE_SEED } as Database)
+        trace?.phase('write-entry', 0)
         const { revision } = await dependencies.store.replaceFromDatabase(database, 0)
+        trace?.phase('write-outcome', revision)
+        trace?.phase('projection', revision)
         if (dependencies.projectScalableWorkingSet) {
             const {
                 characters: _characters,
@@ -82,6 +90,7 @@ export async function bootstrapPersistentDatabase(
 
     if (!dependencies.prepareRoot || !dependencies.projectScalableWorkingSet) {
         await dependencies.onPhase?.('compatibility', active.value.language)
+        trace?.phase('projection', active.revision)
         const persistent = await dependencies.store.materializeDatabase(active.revision)
         const { database } = await dependencies.prepareDatabase(persistent)
         assertRevision(active.revision, await readCurrentRevision(dependencies.store))
@@ -94,6 +103,7 @@ export async function bootstrapPersistentDatabase(
         active.revision,
         preparedRoot,
     )
+    trace?.phase('projection', active.revision)
     return await projectScalableRevision(dependencies, root, active.revision)
 }
 
