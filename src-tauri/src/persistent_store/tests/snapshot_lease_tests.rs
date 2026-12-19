@@ -91,6 +91,7 @@ fn a_start_aborts_a_snapshot_stage_never_activated_and_closes_an_activated_one()
     let committed=store.lww_commit_staged_replacement(&header,&activated.staging_id).unwrap();
     assert!(store.replacement_source_rows(&activated.staging_id).unwrap()>0);
     store.connection.execute("INSERT INTO snapshot_restore_payloads VALUES(?1,?2,1,0,0)",params![activated.staging_id,"b".repeat(64)]).unwrap();
+    std::fs::write(store.snapshot_restore_source_path(&activated.staging_id).unwrap(),b"synthetic source").unwrap();
     drop(store);
     let mut reopened=PersistentStore::open(directory.path()).unwrap();
     let count=|store:&PersistentStore,sql:&str,stage:&str| store.connection.query_row::<i64,_,_>(sql,[stage],|row|row.get(0)).unwrap();
@@ -104,6 +105,8 @@ fn a_start_aborts_a_snapshot_stage_never_activated_and_closes_an_activated_one()
     // The first open starts its body copy from these rows, and keeps the source it reads.
     assert_eq!(reopened.snapshot_restores_without_body_job().unwrap(),vec![(activated.staging_id.clone(),committed.revision,authority.0.to_string())]);
     assert!(!leftovers.contains(&format!("restore-source-{}.sqlite",activated.staging_id)));
+    reopened.snapshot_restore_body_plan(&activated.staging_id,committed.revision,&authority.0.to_string()).unwrap();
+    assert!(reopened.snapshot_restores_without_body_job().unwrap().is_empty());
     assert_eq!(reopened.snapshot_restore_activate(&activated.staging_id,0,authority).unwrap().revision,committed.revision);
     let restaged=reopened.snapshot_restore_stage(&snapshot.id,"staged-reopen").unwrap();
     assert_ne!(restaged.staging_id,stage.staging_id);

@@ -352,14 +352,19 @@ fn startup_retires_stages_no_unfinished_intent_names_and_keeps_the_latest_switch
     let held=store.replace_begin().unwrap().staging_id;
     let (late_header,late_inspection)=context(&store);
     let late=store.lww_stage_binding_units(&late_header,&late_inspection,&incoming,7.into()).unwrap();
+    let (owned_header,owned_inspection)=context(&store);
+    let owned=store.lww_stage_binding_units(&owned_header,&owned_inspection,&incoming,7.into()).unwrap();
+    store.connection.execute("UPDATE lww_binding_stages SET receive_id='damaged' WHERE staging_id=?1",[&owned.staging_id]).unwrap();
+    store.connection.execute("UPDATE lww_binding_sources SET request_id='damaged' WHERE staging_id=?1",[&owned.staging_id]).unwrap();
+    store.connection.execute("INSERT INTO lww_requests VALUES('damaged','d',1,?1)",[&owned.staging_id]).unwrap();
     let device=store.device_store().unwrap().connection();
     device.execute("INSERT INTO lww_intents VALUES('damaged','0','s','not json','d',0)",[]).unwrap();
     device.execute("INSERT INTO lww_intent_failures VALUES('damaged',3,'synthetic',1)",[]).unwrap();
     drop(store); let store=PersistentStore::open(dir.path()).unwrap();
     assert_eq!(commit::generation_state(&store.connection,&held).unwrap().as_deref(),Some("staging"));
     assert_eq!(commit::generation_state(&store.connection,&late.staging_id).unwrap().as_deref(),Some("retired"));
-    assert_eq!(rows(&store,"SELECT count(*) FROM lww_binding_stages"),0);
-    assert_eq!(rows(&store,"SELECT count(*) FROM lww_binding_inspections"),1);
+    assert_eq!(store.connection.query_row("SELECT group_concat(staging_id) FROM lww_binding_stages",[],|r|r.get::<_,String>(0)).unwrap(),owned.staging_id);
+    assert_eq!(rows(&store,"SELECT count(*) FROM lww_binding_inspections"),2);
 }
 
 #[test]

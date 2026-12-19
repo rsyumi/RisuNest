@@ -358,20 +358,21 @@ pub(super) fn abandon_stages(
 fn close_activated_stages(tx: &Transaction<'_>, named: &Named) -> StoreResult<()> {
     let restores = tx
         .prepare(
-            "SELECT s.stage_id,r.revision FROM snapshot_restore_stages s JOIN lww_requests r ON r.request_id=s.request_id
+            "SELECT s.stage_id,s.request_id,r.revision FROM snapshot_restore_stages s JOIN lww_requests r ON r.request_id=s.request_id
              WHERE s.state='staged'",
         )?
-        .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)))?
+        .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, i64>(2)?)))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
-    for (stage, revision) in restores.into_iter().filter(|(stage, _)| !named.unfinished.contains(stage)) {
+    let unnamed = |stage: &str, request: &str| !named.unfinished.contains(stage) && !named.unfinished.contains(request);
+    for (stage, _, revision) in restores.into_iter().filter(|(stage, request, _)| unnamed(stage, request)) {
         tx.execute("UPDATE snapshot_restore_stages SET state='committed',revision=?2 WHERE stage_id=?1", rusqlite::params![stage, revision])?;
         super::lww::clear_replacement_source(tx, &stage, None)?;
     }
     let bindings = tx
-        .prepare("SELECT s.staging_id FROM lww_binding_stages s JOIN lww_requests r ON r.request_id=s.receive_id")?
-        .query_map([], |row| row.get::<_, String>(0))?
+        .prepare("SELECT s.staging_id,s.receive_id FROM lww_binding_stages s JOIN lww_requests r ON r.request_id=s.receive_id")?
+        .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
-    for stage in bindings.iter().filter(|stage| !named.unfinished.contains(*stage)) {
+    for (stage, _) in bindings.iter().filter(|(stage, request)| unnamed(stage, request)) {
         forget_binding_stage(tx, stage)?;
     }
     let switches = tx

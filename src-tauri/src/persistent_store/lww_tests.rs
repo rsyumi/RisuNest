@@ -483,6 +483,7 @@ fn a_start_forgets_ordinary_receipts_and_publications_that_nothing_names() {
     store.connection.execute("INSERT INTO lww_outbox VALUES('[\"k\"]','s','v','outbox','i',?1)", [&current]).unwrap();
     store.connection.execute("INSERT INTO lww_receive_rows VALUES('receive','[\"k\"]','s','v','held')", []).unwrap();
     store.connection.execute("INSERT INTO lww_binding_switch_requests VALUES('switch','{}','{}')", []).unwrap();
+    store.connection.execute("INSERT INTO lww_publications VALUES('k','earlier','v','s','i',NULL)", []).unwrap();
     let device = store.device_store().unwrap().connection();
     device.execute("INSERT INTO lww_intents VALUES('intent',?1,'s','{\"kind\":\"repair\",\"entries\":[]}','d',1)", [&current]).unwrap();
     for receive in ["external-stage", "abandoned-stage"] {
@@ -499,10 +500,19 @@ fn a_start_forgets_ordinary_receipts_and_publications_that_nothing_names() {
     };
     assert_eq!(listed(&store.connection, "SELECT request_id FROM lww_requests ORDER BY request_id"),
         ["external-stage", "intent", "outbox", "receive", "replacement", "switch"]);
+    assert!(listed(&store.connection, "SELECT authority FROM lww_publications").is_empty());
     let device = store.device_store().unwrap().connection();
     assert_eq!(listed(device, "SELECT authority FROM lww_publications UNION ALL SELECT authority FROM lww_initialization_scopes"),
-        [current.clone(), current]);
+        [current.clone(), current.clone()]);
     assert_eq!(listed(device, "SELECT hash FROM external_lww_objects"), ["stage/external-stage"]);
+    // A switch that has not settled may still carry the earlier authority's rows over.
+    device.execute("INSERT INTO lww_publications VALUES('k','earlier','v','s','i',NULL)", []).unwrap();
+    device.execute("INSERT INTO lww_intents VALUES('switching',?1,'s','{\"kind\":\"switch\"}','d',0)", [&current]).unwrap();
+    device.execute("INSERT INTO lww_intent_failures VALUES('switching',3,'synthetic',1)", []).unwrap();
+    drop(store);
+    let store = PersistentStore::open(dir.path()).unwrap();
+    assert_eq!(listed(store.device_store().unwrap().connection(), "SELECT authority FROM lww_publications ORDER BY authority"),
+        [current, "earlier".to_owned()]);
 }
 
 fn full_device_backup(label: Option<&str>) -> Vec<device_store::sections::PreparedSectionRows> {
