@@ -1,11 +1,13 @@
 import { vi } from 'vitest'
 import {
     SaveCoordinator as ProductionSaveCoordinator,
+    type PersistentCharacterMutationResult,
     type SaveCoordinatorDependencies,
 } from './saveCoordinator'
 import type { Database } from './database.svelte'
 import type { PersistentDataStore, PersistentRoot, PersistentUnitMutation, RootMutation, WorkingSetCommit } from './persistentDataStore'
 import { createStoreStub } from './persistentDataStore.testSupport'
+import { projectRootSelection } from './storeSelectors'
 import { canonicalJson } from './saveCoordinatorHelpers'
 import { diffRootMutations } from './rootMutation'
 import { diffFields, recordCollections } from './persistentUnitCapture'
@@ -74,6 +76,20 @@ export function committedChanges(commit: WorkingSetCommit): CommittedChanges {
     for (const mutation of rootMutations ?? [])
         rootChanges[mutation.key] = mutation.type === 'set' ? mutation.value : deletedRootKey
     return { ...rest, rootChanges }
+}
+
+/** A root selection read answered from a test root at the given revision. */
+export function rootSelectionReader(root: () => object, revision: number | (() => number)): PersistentDataStore['readRootSelection'] {
+    return async (selection) => projectRootSelection(root(), typeof revision === 'number' ? revision : revision(), selection)
+}
+
+/** Writes the root fields a character mutation publishes into a test working set. */
+export function publishRootFields(database: Database, result: Pick<PersistentCharacterMutationResult, 'rootMutations'>): void {
+    const fields = database as unknown as Record<string, unknown>
+    for (const mutation of result.rootMutations) {
+        if (mutation.type === 'delete') delete fields[mutation.key]
+        else fields[mutation.key] = structuredClone(mutation.value)
+    }
 }
 
 export function captureRoot(database: Database): PersistentRoot {

@@ -280,6 +280,7 @@
                                             delete character.trashTime
                                             appendCharacterIdToOrder(root, char.chaId)
                                         },
+                                        { characterOrder: true },
                                     )
                                 } catch (error) {
                                     alertError(backgroundErrorMessage(error))

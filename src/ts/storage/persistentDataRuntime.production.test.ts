@@ -391,9 +391,9 @@ describe('production persistent working-set publication', () => {
         }
     })
 
-    it.each([false, true])('retains explicit and concurrent root deltas without copying defaults (failure=%s)', async (fail) => {
+    it.each([false, true])('commits the explicit order and leaves concurrent root deltas to the next flush without copying defaults (failure=%s)', async (fail) => {
         const initial = {username: 'Before', translator: 'Before', botPresets: [{id: 'preset', name: 'Preset'}], botPresetsId: 0, personas: [{id: 'persona', name: 'Persona', prompt: ''}], selectedPersona: 0, plugins: [],
-            opaqueRoot: {before: true}, removedRoot: 'Remove', characters: [{type: 'character', chaId: 'owner', name: 'Owner', chats: []}]} as unknown as Database
+            characterOrder: ['owner'], removedRoot: 'Remove', characters: [{type: 'character', chaId: 'owner', name: 'Owner', chats: []}]} as unknown as Database
         const store = new IndexedDbPersistentDataStore(`sparse-concurrent-root-${fail}`, new IDBFactory(), IDBKeyRange)
         await store.open()
         await store.replaceFromDatabase(initial)
@@ -406,33 +406,33 @@ describe('production persistent working-set publication', () => {
         let attempts = 0
         const mutate = () => runtime.mutatePersistentCharacterDetail('owner', 'explicit-concurrent-root', async ({root, character}) => {
             const concurrent = ++attempts === 1 ? 'Concurrent edit' : 'Concurrent retry edit'
-            root.translator = 'Callback edit'
-            ;(root as unknown as Record<string, unknown>).opaqueRoot = {explicit: true}
-            ;(root as unknown as Record<string, unknown>).nullableRoot = null
+            removeCharacterIdFromOrder(root, 'owner')
             character.desc = 'Explicit detail'
             await Promise.resolve()
             getDatabase().translator = concurrent
             const live = getDatabase() as unknown as Record<string, unknown>
             delete live.removedRoot
             live.addedRoot = {concurrent: true}
-        })
+        }, { characterOrder: true })
         if (fail) {
             await expect(mutate()).rejects.toThrow('Synthetic root commit failure')
-            expect((await store.readRoot()).value).toMatchObject({username: 'Before', translator: 'Before', opaqueRoot: {before: true}, removedRoot: 'Remove'})
+            expect((await store.readRoot()).value).toMatchObject({characterOrder: ['owner'], translator: 'Before', removedRoot: 'Remove'})
             expect((await store.readCharacter('owner'))!.value).not.toHaveProperty('desc')
             await runtime.flushPendingDataLocally('retry-live-root-deltas')
-            expect((await store.readRoot()).value.translator).toBe('Concurrent edit')
+            expect((await store.readRoot()).value).toMatchObject({characterOrder: ['owner'], translator: 'Concurrent edit'})
         }
         await mutate()
         const accepted = (await store.readRoot()).value
-        expect(accepted).toMatchObject({translator: 'Callback edit', opaqueRoot: {explicit: true}, addedRoot: {concurrent: true}, nullableRoot: null})
-        expect(accepted).not.toHaveProperty('removedRoot')
+        expect(accepted).toMatchObject({characterOrder: [], translator: fail ? 'Concurrent edit' : 'Before'})
+        expect(getDatabase().characterOrder).toEqual([])
         expect(accepted).not.toHaveProperty('translatorMaxResponse')
         expect((await store.readCharacter('owner'))!.value).toMatchObject({desc: 'Explicit detail'})
         await runtime.flushPendingDataLocally('remaining-concurrent-view')
-        expect((await store.readRoot()).value.translator).toBe(fail ? 'Concurrent retry edit' : 'Concurrent edit')
+        const flushed = (await store.readRoot()).value
+        expect(flushed).toMatchObject({characterOrder: [], translator: fail ? 'Concurrent retry edit' : 'Concurrent edit', addedRoot: {concurrent: true}})
+        expect(flushed).not.toHaveProperty('removedRoot')
         const roots = commit.mock.calls.flatMap(([input]) => input.rootMutations ?? [])
-        expect(roots.map((value) => value.key).filter((key) => !['translator', 'opaqueRoot', 'removedRoot', 'addedRoot', 'nullableRoot'].includes(key))).toEqual([])
+        expect(roots.map((value) => value.key).filter((key) => !['characterOrder', 'translator', 'removedRoot', 'addedRoot'].includes(key))).toEqual([])
     })
 
     it('observes and persists edits through a retained module after a preset operation', async () => {
@@ -492,7 +492,8 @@ describe('production persistent working-set publication', () => {
             if (kind === 'root') adapter.publishRootWorkingSet!(root)
             if (kind === 'preset') adapter.publishPresetWorkingSet!({ revision: 2, root, presets: [] })
             if (kind === 'character') adapter.publishCharacterMutation!({
-                revision: 2, root, kind: 'detail', characterId: 'absent', character: null,
+                revision: 2, kind: 'detail', characterId: 'absent', character: null,
+                rootMutations: [{ type: 'set', key: 'username', value: root.username }, { type: 'set', key: 'modules', value: root.modules }],
             })
             expect(database.username).toBe('After')
             for (const [index, current] of [database.promptTemplate, database.modules, database.personas, database.globalscript].entries()) {
@@ -1529,7 +1530,7 @@ describe('detail mutations of a catalog character', () => {
             character.image = 'other-image'
             character.creatorNotes = 'Edited notes'
             character.desc = 'Detail only'
-        })
+        }, { characterOrder: true })
 
     async function expectEditedCatalogCharacter(store: PersistentDataStore, runtime: Awaited<ReturnType<typeof catalogRuntime>>['runtime'], saveFailures: unknown[]) {
         const edited = getDatabase().characters.find((value) => value.chaId === 'other')!
@@ -1548,7 +1549,7 @@ describe('detail mutations of a catalog character', () => {
         await runtime.mutatePersistentCharacterDetail('trashed', 'character-restore', ({ root, character }) => {
             delete character.trashTime
             appendCharacterIdToOrder(root, 'trashed')
-        })
+        }, { characterOrder: true })
 
         const restored = getDatabase().characters.find((value) => value.chaId === 'trashed')!
         expect(restored).not.toHaveProperty('trashTime')
@@ -1670,7 +1671,7 @@ describe('detail mutations of a catalog character', () => {
             await runtime.mutatePersistentCharacterDetail('trashed', 'character-restore', ({ root, character }) => {
                 delete character.trashTime
                 appendCharacterIdToOrder(root, 'trashed')
-            })
+            }, { characterOrder: true })
 
             expect(materialized).toHaveBeenCalled()
             const resident = getDatabase().characters.filter((value) => !isCatalogCharacterStub(value)).map((value) => value.chaId)

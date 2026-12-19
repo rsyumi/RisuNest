@@ -39,6 +39,7 @@ import type {
     CharacterAdditionRequest,
     CharacterDetailFieldsMutation,
     PersistentCharacterDetailMutation,
+    PersistentCharacterDetailOptions,
     PersistentCompleteCharacterMutation,
     PersistentCompleteCharacterUpsert,
     PersistentCompleteCharacterUpsertOptions,
@@ -669,14 +670,16 @@ export const appendPersistentRootModule = (
     input,
     signal,
 )
-export const mutatePersistentCharacterDetail = (
+export const mutatePersistentCharacterDetail = <Order extends boolean = false>(
     characterId: string,
     reason: string,
-    mutate: PersistentCharacterDetailMutation,
+    mutate: PersistentCharacterDetailMutation<Order>,
+    options?: PersistentCharacterDetailOptions<Order>,
 ): Promise<boolean> => getPersistentDataRuntime().mutatePersistentCharacterDetail(
     characterId,
     reason,
     mutate,
+    options,
 )
 /**
  * Edits fields of a character's own record (outside its chats) without reading any of its

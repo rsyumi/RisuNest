@@ -1,7 +1,10 @@
 import type { folder } from './database.svelte'
 import type { PersistentRoot } from './persistentDataStore'
 
-function containsCharacterId(root: PersistentRoot, characterId: string): boolean {
+/** The root fields the order helpers read and replace. */
+type OrderHolder = { characterOrder?: PersistentRoot['characterOrder'] }
+
+function containsCharacterId(root: OrderHolder, characterId: string): boolean {
     return (root.characterOrder ?? []).some((entry) =>
         typeof entry === 'string'
             ? entry === characterId
@@ -10,7 +13,7 @@ function containsCharacterId(root: PersistentRoot, characterId: string): boolean
 }
 
 export function removeCharacterIdFromOrder(
-    root: PersistentRoot,
+    root: OrderHolder,
     characterId: string,
 ): void {
     const order: PersistentRoot['characterOrder'] = []
@@ -28,7 +31,7 @@ export function removeCharacterIdFromOrder(
 }
 
 export function appendCharacterIdToOrder(
-    root: PersistentRoot,
+    root: OrderHolder,
     characterId: string,
 ): void {
     if (containsCharacterId(root, characterId)) return
@@ -82,7 +85,7 @@ export function placeCharacter(order: CharacterOrder, id: string, to: OrderPlace
 }
 
 export function trashCharacterFromOrder(
-    root: PersistentRoot, id: string, characters: readonly { chaId: string; trashTime?: number }[],
+    root: OrderHolder, id: string, characters: readonly { chaId: string; trashTime?: number }[],
 ): OrderSlot | undefined {
     const remaining = new Set(activeCharacterIds(characters))
     const order = repairCharacterOrder(root.characterOrder ?? [], remaining)

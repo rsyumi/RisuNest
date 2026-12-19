@@ -1115,7 +1115,8 @@ describe('chat list operations', () => {
         let revision = 1
         const requests: any[] = []
         const capture = createPersistenceCanonicalCapture({
-            root: () => reactive.database, presets: () => [], pluginStorage: () => null,
+            // The product writes the sidebar order on the mocked database, as captureRoot below reads it.
+            root: () => mocks.database as any, presets: () => [], pluginStorage: () => null,
             character: current, characters: () => mocks.database.characters,
         })
         const store = {

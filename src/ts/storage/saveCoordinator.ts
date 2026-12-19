@@ -61,6 +61,7 @@ import {
     type CharacterDetailPatch,
 } from './characterDetailPatch'
 import { withPersistentRevisionLease } from './persistentRecordIterator'
+import { readRootSelection } from './storeSelectors'
 import type {
     ActiveConversationMutationEvent,
     ActiveConversationSession,
@@ -724,14 +725,22 @@ export type PersistentPresetMutation = (
     state: PersistentPresetMutationState,
 ) => void | Promise<void>
 
-export interface PersistentCharacterMutationState {
-    root: RootDatabase
-    character: CharacterDetail
+/** The root fields a character detail mutation reads and edits: only the sidebar order, and only when declared. */
+export type CharacterOrderView = Pick<RootDatabase, 'characterOrder'>
+
+export interface PersistentCharacterDetailOptions<Order extends boolean = false> {
+    /** Reads the stored sidebar order into `state.root` so the mutation can move the character. */
+    characterOrder?: Order
 }
+
+export type PersistentCharacterMutationState<Order extends boolean = false> = {
+    character: CharacterDetail
+} & (Order extends true ? { root: CharacterOrderView } : unknown)
 
 export interface PersistentCharacterMutationResult {
     revision: DataRevision
-    root: RootDatabase
+    /** The root fields the working set takes from this mutation. */
+    rootMutations: readonly RootMutation[]
     characterId: string
     kind: 'detail' | 'replace' | 'add' | 'delete'
     character: CharacterDetail | CompleteCharacter | null
@@ -763,8 +772,8 @@ export interface PersistentSelectedConversation {
     conversation: Chat | null
 }
 
-export type PersistentCharacterDetailMutation = (
-    state: PersistentCharacterMutationState,
+export type PersistentCharacterDetailMutation<Order extends boolean = false> = (
+    state: PersistentCharacterMutationState<Order>,
 ) => void | { delete: true } | Promise<void | { delete: true }>
 
 /** Edits the stored record of a character, which holds no chats. Its chat folders stay as they are. */
@@ -842,6 +851,11 @@ const presetOperations: Partial<Record<string, StoreOperation>> = {
 const characterDetailOperations: Partial<Record<string, StoreOperation>> = {
     'character-removal': 'character-trash', 'character-restore': 'character-restore',
     'content-update-backup': 'character-update', 'content-update-restore': 'character-update',
+}
+
+/** The root mutations whose field still holds the value observed before the write. A field edited meanwhile keeps its edit. */
+function unchangedSince(observed: RootEntries, live: RootEntries, mutations: readonly RootMutation[]): RootMutation[] {
+    return mutations.filter((mutation) => sameEntryValue(live.get(mutation.key), observed.get(mutation.key)))
 }
 
 type RootSaveUnits = { root?: unknown; rootMutations?: readonly { key: string }[]; unitMutations?: readonly { key: string }[] }
@@ -2342,10 +2356,11 @@ export class SaveCoordinator {
         })
     }
 
-    mutatePersistentCharacterDetail(
+    mutatePersistentCharacterDetail<Order extends boolean = false>(
         characterId: string,
         reason: string,
-        mutate: PersistentCharacterDetailMutation,
+        mutate: PersistentCharacterDetailMutation<Order>,
+        options: PersistentCharacterDetailOptions<Order> = {},
     ): Promise<boolean> {
         this.assertInitialized()
         this.assertPersistentMutationAllowed()
@@ -2353,40 +2368,40 @@ export class SaveCoordinator {
         return this.enqueue(async () => {
             await this.flushIterations(reason, true)
             this.beginOperation(characterDetailOperations[reason])
-            const operationStart = this.capture()
             const residentBefore = this.captureResidentCharacter(characterId)
             const revision = this.revision
-            const [rootValue, characterValue] = await Promise.all([
-                this.dependencies.store.readRoot(),
+            const [orderValue, characterValue] = await Promise.all([
+                options.characterOrder ? this.dependencies.store.readRootSelection({ fields: ['characterOrder'] }) : null,
                 this.dependencies.store.readCharacter(characterId),
             ])
-            this.assertReadRevision(revision, rootValue.revision)
+            if (orderValue) this.assertReadRevision(revision, orderValue.revision)
             if (!characterValue) return false
             this.assertReadRevision(revision, characterValue.revision)
             if (characterValue.value.chaId !== characterId) {
                 throw new Error(`Character ${characterId} returned mismatched detail`)
             }
 
-            const state: PersistentCharacterMutationState = {
-                root: canonicalClone(rootValue.value),
+            const storedOrder = orderValue?.fields.characterOrder
+            const view: Partial<CharacterOrderView> = {}
+            if (storedOrder !== undefined) view.characterOrder = canonicalClone(storedOrder)
+            const state = {
                 character: canonicalClone(characterValue.value),
-            }
+                ...(orderValue ? { root: view } : {}),
+            } as PersistentCharacterMutationState<Order>
             this.operationTrace?.phase('preparation', revision)
             const outcome = await mutate(state)
             const deleting = typeof outcome === 'object' && outcome?.delete === true
             const liveBeforeCommit = this.capture()
-            const committedRoot = rebaseRootMutation(
-                rootValue.value,
-                state.root,
-                rebaseRootMutation(operationStart.root, liveBeforeCommit.root, rootValue.value),
-            )
-            const rootChanged = canonicalJson(committedRoot) !== canonicalJson(rootValue.value)
             const committedDetail = deleting ? null : canonicalClone(state.character)
             const commit: WorkingSetCommit = { expectedRevision: revision }
-            if (rootChanged) commit.root = committedRoot
+            // Only an order the mutation changed is written; other root edits stay pending for the next flush.
+            if (orderValue && !canonicalValuesEqual(storedOrder, view.characterOrder)) {
+                commit.rootMutations = [view.characterOrder === undefined
+                    ? { type: 'delete', key: 'characterOrder' }
+                    : { type: 'set', key: 'characterOrder', value: canonicalClone(view.characterOrder) }]
+            }
             if (deleting) commit.deleteCharacterIds = [characterId]
             else commit.unitMutations = diffMaterializedCharacter({ ...characterValue.value, chats:[] } as CompleteCharacter, { ...committedDetail!, chats:[] } as CompleteCharacter).unitMutations
-            if (commit.root) { commit.rootMutations = diffRootMutations(rootValue.value, commit.root); delete commit.root }
             if (!commit.deleteCharacterIds?.length && !commit.unitMutations?.length && !commit.rootMutations?.length) return true
             const committed = await this.commitRoutine(commit)
             this.operationTrace?.phase('projection', committed.revision)
@@ -2405,7 +2420,7 @@ export class SaveCoordinator {
                 this.finishCharacterMutation(
                     {
                         revision: committed.revision,
-                        root: committedRoot,
+                        rootMutations: commit.rootMutations ?? [],
                         characterId,
                         kind: deleting ? 'delete' : 'detail',
                         character: committedDetail,
@@ -2426,7 +2441,7 @@ export class SaveCoordinator {
             this.finishCharacterMutation(
                 {
                     revision: committed.revision,
-                    root: rootAfterCommit(liveBeforeCommit.rootEntries, this.capture().rootEntries, commit.rootMutations ?? []).root,
+                    rootMutations: unchangedSince(liveBeforeCommit.rootEntries, this.capture().rootEntries, commit.rootMutations ?? []),
                     characterId,
                     kind: deleting ? 'delete' : 'detail',
                     character: committedDetail,
@@ -2494,11 +2509,10 @@ export class SaveCoordinator {
             const revision = this.revision
             const mutationGeneration = this.dirtyGeneration
             const lease = await this.dependencies.store.acquireRevision(revision)
-            let rootValue: { revision: DataRevision; value: RootDatabase } | undefined
+            let stored: Pick<RootDatabase, 'characterOrder' | 'loadouts'> | undefined
             const found = await withPersistentRevisionLease(lease, async (reader) => {
                 this.assertReadRevision(revision, reader.revision)
-                rootValue = await reader.readRoot()
-                this.assertReadRevision(revision, rootValue.revision)
+                stored = (await readRootSelection(reader, { fields: ['characterOrder', 'loadouts'] })).fields as typeof stored
                 for (const id of deletedIds) {
                     const summary = isTauri ? await reader.readCharacterSummary(id) : null
                     // The native store keeps an archived character's details in its archive and refuses to read them, so
@@ -2522,58 +2536,56 @@ export class SaveCoordinator {
                 return true
             })
             if (!found) return 0
-            if (!rootValue) return 0
+            if (!stored) return 0
             // A detail read leaves out conversations, and the delete removes them.
             conversationAssetKeys = await this.dependencies.deletedCharacterAssets?.collectConversationKeys([...deletedIds]) ?? []
             for (const id of deletedIds) this.assertResidentCharacterUnchanged(id, residentsBefore.get(id) ?? null)
             this.operationTrace?.phase('preparation', revision)
-            const mutatedRoot = canonicalClone(rootValue.value)
-            for (const id of deletedIds) removeCharacterIdFromOrder(mutatedRoot, id)
-            for (const loadout of mutatedRoot.loadouts ?? []) {
-                if (Array.isArray(loadout.characterIds)) loadout.characterIds = loadout.characterIds.filter((id) => !deletedIds.has(id))
+            const withoutDeleted = (fields: Partial<Pick<RootDatabase, 'characterOrder' | 'loadouts'>>) => {
+                if (fields.characterOrder) for (const id of deletedIds) removeCharacterIdFromOrder(fields, id)
+                for (const loadout of fields.loadouts ?? []) {
+                    if (Array.isArray(loadout.characterIds)) loadout.characterIds = loadout.characterIds.filter((id) => !deletedIds.has(id))
+                }
+                return fields
             }
+            const mutated = withoutDeleted(canonicalClone(stored))
+            // Removal writes an empty order where none was stored.
+            mutated.characterOrder ||= []
             const liveBeforeCommit = this.capture()
-            const committedRoot = rebaseRootMutation(
-                rootValue.value,
-                mutatedRoot,
-                liveBeforeCommit.root,
-            )
-            const previousLoadouts = new Map((rootValue.value.loadouts ?? []).map(value => [value.id, value]))
-            const orderChanged = (committedRoot.characterOrder === undefined ? null : canonicalJson(committedRoot.characterOrder)) !==
-                (rootValue.value.characterOrder === undefined ? null : canonicalJson(rootValue.value.characterOrder))
+            const orderChanged = !canonicalValuesEqual(stored.characterOrder, mutated.characterOrder)
+            const previousLoadouts = new Map((stored.loadouts ?? []).map(value => [value.id, value]))
+            const changedLoadouts = (mutated.loadouts ?? []).filter((loadout) => {
+                const previous = previousLoadouts.get(loadout.id)
+                return previous !== undefined && !canonicalValuesEqual(loadout, previous)
+            })
             const commit: WorkingSetCommit = {
                 expectedRevision: revision,
                 unitMutations: [
                     ...[...deletedIds].map((id): PersistentUnitMutation => ({type:'delete',key:JSON.stringify(['exists','character',id])})),
-                    ...(orderChanged ? [{type:'set' as const,key:JSON.stringify(['order','characters']),value:committedRoot.characterOrder}] : []),
-                    ...(committedRoot.loadouts ?? []).filter(loadout => {
-                        const previous = previousLoadouts.get(loadout.id)
-                        return previous !== undefined && canonicalJson(loadout) !== canonicalJson(previous)
-                    }).map((loadout): PersistentUnitMutation => ({type:'set',key:JSON.stringify(['record','loadouts',loadout.id]),value:loadout})),
+                    ...(orderChanged ? [{type:'set' as const,key:JSON.stringify(['order','characters']),value:mutated.characterOrder}] : []),
+                    ...changedLoadouts.map((loadout): PersistentUnitMutation => ({type:'set',key:JSON.stringify(['record','loadouts',loadout.id]),value:loadout})),
                 ],
             }
-            const committedLoadouts = new Map((commit.unitMutations ?? [])
-                .filter((mutation): mutation is Extract<PersistentUnitMutation, {type:'set'}> => { const key = JSON.parse(mutation.key); return mutation.type === 'set' && key[0] === 'record' && key[1] === 'loadouts' })
-                .map((mutation) => [JSON.parse(mutation.key)[2], mutation.value]))
-            const order: RootMutation[] = !orderChanged ? [] : [committedRoot.characterOrder === undefined
-                ? { type: 'delete', key: 'characterOrder' } : { type: 'set', key: 'characterOrder', value: committedRoot.characterOrder }]
+            const committedLoadouts = new Map(changedLoadouts.map((loadout) => [loadout.id, loadout]))
+            const order: RootMutation[] = !orderChanged ? [] : [{ type: 'set', key: 'characterOrder', value: mutated.characterOrder }]
             const committed = await this.commitAtRevision(commit)
             this.operationTrace?.phase('projection', committed.revision)
             const acknowledged = [...order]
             if (committedLoadouts.size) acknowledged.push({ type: 'set', key: 'loadouts', value: ((this.rootBaseline ?? captureRootEntries(this.dependencies.captureRoot()))
                 .get('loadouts') as { id: string }[] ?? []).map((value) => committedLoadouts.get(value.id) ?? value) })
             const changedDuringCommit = this.dirtyGeneration !== mutationGeneration
-            const published = rootAfterCommit(liveBeforeCommit.rootEntries, this.capture().rootEntries, order).root
             // An order or loadout edited during the write keeps its edit without the deleted characters.
-            if (published.characterOrder) for (const id of deletedIds) removeCharacterIdFromOrder(published, id)
-            for (const loadout of published.loadouts ?? []) {
-                if (Array.isArray(loadout.characterIds)) loadout.characterIds = loadout.characterIds.filter((id) => !deletedIds.has(id))
-            }
+            const live = this.capture().rootEntries
+            const published: RootMutation[] = []
+            const liveOrder = unchangedSince(liveBeforeCommit.rootEntries, live, order).length ? mutated.characterOrder : live.get('characterOrder')
+            if (liveOrder !== undefined) published.push({ type: 'set', key: 'characterOrder', value: withoutDeleted({ characterOrder: canonicalClone(liveOrder as RootDatabase['characterOrder']) }).characterOrder })
+            const liveLoadouts = live.get('loadouts')
+            if (liveLoadouts !== undefined) published.push({ type: 'set', key: 'loadouts', value: withoutDeleted({ loadouts: canonicalClone(liveLoadouts as RootDatabase['loadouts']) }).loadouts })
             const [characterId, ...additionalDeletedCharacterIds] = deletedIds
             this.finishCharacterMutation(
                 {
                     revision: committed.revision,
-                    root: published,
+                    rootMutations: published,
                     characterId,
                     kind: 'delete',
                     character: null,
@@ -2611,11 +2623,7 @@ export class SaveCoordinator {
                 throw new RevisionConflictError(expectedRevision, this.revision)
             const residentBefore = this.captureResidentCharacter(characterId)
             const revision = this.revision
-            const [rootValue, characterValue] = await Promise.all([
-                this.dependencies.store.readRoot(),
-                this.dependencies.store.readCharacter(characterId),
-            ])
-            this.assertReadRevision(revision, rootValue.revision)
+            const characterValue = await this.dependencies.store.readCharacter(characterId)
             if (!characterValue) return false
             this.assertReadRevision(revision, characterValue.revision)
             if (characterValue.value.chaId !== characterId) {
@@ -2647,7 +2655,7 @@ export class SaveCoordinator {
                 this.finishCharacterMutation(
                     {
                         revision: committed.revision,
-                        root: rootValue.value,
+                        rootMutations: [],
                         characterId,
                         kind: 'replace',
                         character: replacement,
@@ -2665,7 +2673,7 @@ export class SaveCoordinator {
             this.finishCharacterMutation(
                 {
                     revision: committed.revision,
-                    root: this.capture().root,
+                    rootMutations: [],
                     characterId,
                     kind: 'replace',
                     character: replacement,
@@ -2803,14 +2811,9 @@ export class SaveCoordinator {
         return this.enqueue(async () => {
             await this.flushIterations(reason, true)
             this.beginOperation(reason === 'native-content-import' ? 'character-import' : undefined)
-            const operationStart = this.capture()
             const residentBefore = this.captureResidentCharacter(characterId)
             const revision = this.revision
-            const [rootValue, characterValue] = await Promise.all([
-                this.dependencies.store.readRoot(),
-                this.dependencies.store.readCharacter(characterId),
-            ])
-            this.assertReadRevision(revision, rootValue.revision)
+            const characterValue = await this.dependencies.store.readCharacter(characterId)
             if (characterValue) {
                 this.assertReadRevision(revision, characterValue.revision)
                 if (characterValue.value.chaId !== characterId) {
@@ -2850,9 +2853,11 @@ export class SaveCoordinator {
                 }
                 commit.assetOwnerHeads = assetOwnerHeads
             }
+            // Only a new listed character reads the order, which the same commit extends.
+            const listed = !current && includeInCharacterOrder !== false
+            const orderValue = listed ? await this.dependencies.store.readRootSelection({ fields: ['characterOrder'] }) : null
+            if (orderValue) this.assertReadRevision(revision, orderValue.revision)
             const liveBeforeCommit = this.capture()
-            let committedRoot = canonicalClone(rootValue.value)
-            const mutatedRoot = canonicalClone(rootValue.value)
             if (current) {
                 const changes = diffMaterializedCharacter(JSON.parse(beforeCanonical!) as CompleteCharacter, replacement)
                 commit.unitMutations = changes.unitMutations
@@ -2866,18 +2871,15 @@ export class SaveCoordinator {
                     }
                 }
             } else {
-                if (includeInCharacterOrder !== false) {
-                    appendCharacterIdToOrder(mutatedRoot, characterId)
-                    committedRoot = rebaseRootMutation(
-                        rootValue.value,
-                        mutatedRoot,
-                        rebaseRootMutation(operationStart.root, liveBeforeCommit.root, rootValue.value),
-                    )
-                    commit.root = committedRoot
+                if (orderValue) {
+                    const order: Partial<CharacterOrderView> = { ...orderValue.fields }
+                    appendCharacterIdToOrder(order, characterId)
+                    if (order.characterOrder !== orderValue.fields.characterOrder) {
+                        commit.rootMutations = [{ type: 'set', key: 'characterOrder', value: order.characterOrder }]
+                    }
                 }
                 commit.addCharacter = replacement
             }
-            if (commit.root) { commit.rootMutations = diffRootMutations(rootValue.value, commit.root); delete commit.root }
             const committed = await this.commitRoutine(commit)
             this.operationTrace?.phase('projection', committed.revision)
             if (current && (this.dependencies.onRoutineUnitsCommitted || !this.residentCharactersMatch(residentBefore, this.captureResidentCharacter(characterId)))) {
@@ -2889,7 +2891,7 @@ export class SaveCoordinator {
                 this.finishCharacterMutation(
                     {
                         revision: committed.revision,
-                        root: committedRoot,
+                        rootMutations: commit.rootMutations ?? [],
                         characterId,
                         kind: current ? 'replace' : 'add',
                         character: replacement,
@@ -2904,13 +2906,21 @@ export class SaveCoordinator {
                 await this.finishExplicitCommit(committed.revision)
                 return true
             }
-            const published = rootAfterCommit(liveBeforeCommit.rootEntries, this.capture().rootEntries, commit.rootMutations ?? []).root
-            // An order edited during the write keeps its edit and lists the added character.
-            if (!current && includeInCharacterOrder !== false) appendCharacterIdToOrder(published, characterId)
+            const published: RootMutation[] = []
+            if (listed) {
+                // An order edited during the write keeps its edit and lists the added character.
+                const live = this.capture().rootEntries
+                const applied = unchangedSince(liveBeforeCommit.rootEntries, live, commit.rootMutations ?? [])
+                const order: Partial<CharacterOrderView> = {}
+                const source = applied[0]?.type === 'set' ? applied[0].value : live.get('characterOrder')
+                if (source !== undefined) order.characterOrder = canonicalClone(source as RootDatabase['characterOrder'])
+                appendCharacterIdToOrder(order, characterId)
+                published.push({ type: 'set', key: 'characterOrder', value: order.characterOrder })
+            }
             this.finishCharacterMutation(
                 {
                     revision: committed.revision,
-                    root: published,
+                    rootMutations: published,
                     characterId,
                     kind: current ? 'replace' : 'add',
                     character: replacement,
@@ -5555,8 +5565,9 @@ export class SaveCoordinator {
                 if (this.characterBaselineId === characterId) this.characterBaseline = canonicalJson(baseline)
             }
             this.advanceRootBaseline(commit.rootMutations ?? [])
-            if (observedRoot && commit.rootMutations?.length)
-                this.dependencies.publishRootWorkingSet?.(rootAfterCommit(observedRoot, this.capture().rootEntries, commit.rootMutations).root)
+            const applied = observedRoot ? unchangedSince(observedRoot, this.capture().rootEntries, commit.rootMutations ?? []) : []
+            // The character itself is already patched above, so the publication carries only the root fields.
+            if (applied.length) this.dependencies.publishCharacterMutation?.({ revision, rootMutations: applied, characterId, kind: 'detail', character: null })
         }
         await this.prepareWindowedRevision(revision)
         this.dependencies.onLocalRevision?.(revision, this.untouchedWindowedTotal(keys))
@@ -6021,7 +6032,8 @@ export class SaveCoordinator {
             addition = this.capturePendingAddition()!
             const commit = { expectedRevision: this.revision, addCharacter: addition.character }
             if (pending.commitSidebarOrder) {
-                const characterOrder = canonicalClone(this.dependencies.captureRoot().characterOrder)
+                // The captured entry is immutable, so the commit and the baseline share it.
+                const characterOrder = this.capture().rootEntries.get('characterOrder')
                 committed = await this.commitFlush({ ...commit,
                     rootMutations: [{ key: 'characterOrder', type: 'set', value: characterOrder }],
                 })
@@ -6041,9 +6053,12 @@ export class SaveCoordinator {
                     this.markCommittedWorkingSetRefreshRequired(stored.revision, error)
                     throw error
                 }
-                const root = canonicalClone(this.dependencies.captureRoot())
-                removeCharacterIdFromOrder(root, pending.characterId)
-                this.dependencies.publishCharacterMutation?.({ revision: this.revision, root,
+                const order: Partial<CharacterOrderView> = {}
+                const live = this.capture().rootEntries.get('characterOrder')
+                if (live !== undefined) order.characterOrder = canonicalClone(live as RootDatabase['characterOrder'])
+                removeCharacterIdFromOrder(order, pending.characterId)
+                this.dependencies.publishCharacterMutation?.({ revision: this.revision,
+                    rootMutations: [{ type: 'set', key: 'characterOrder', value: order.characterOrder }],
                     characterId: pending.characterId, kind: 'delete', character: null })
                 this.pendingCharacterAddition = null
                 this.materializedBaselines.delete(pending.characterId)

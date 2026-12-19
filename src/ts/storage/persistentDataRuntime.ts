@@ -43,6 +43,7 @@ import {
     type PersistentPresetMutation,
     type PersistentPresetMutationResult,
     type PersistentCharacterDetailMutation,
+    type PersistentCharacterDetailOptions,
     type PersistentCharacterMutationResult,
     type PersistentDatabaseMaterializationOptions,
     type PersistentDatabaseSnapshot,
@@ -73,7 +74,6 @@ import {
     isCatalogPresetWorkingSet,
     lacksResidentPresetBody,
     patchWorkingSetCharacterDetail,
-    patchWorkingSetRoot,
     projectPinnedScalableWorkingSet,
     projectScalableWorkingSetAtRevision,
 } from './workingSetCatalog'
@@ -221,7 +221,11 @@ export function publishPersistentCharacterMutationToWorkingSet(
     selectedIndex: number,
     selectCharacterIndex: (index: number) => void,
 ): void {
-    patchWorkingSetRoot(database, state.root)
+    const fields = database as unknown as Record<string, unknown>
+    for (const mutation of state.rootMutations) {
+        if (mutation.type === 'delete') delete fields[mutation.key]
+        else if (!canonicalValuesEqual(fields[mutation.key], mutation.value)) fields[mutation.key] = canonicalClone(mutation.value)
+    }
     const index = database.characters.findIndex(
         (candidate) => candidate.chaId === state.characterId,
     )
@@ -505,10 +509,11 @@ export interface PersistentDataRuntime {
         mutate: import('./saveCoordinator').CharacterDetailFieldsMutation,
         readResident: import('./saveCoordinator').ResidentCharacterRecord,
     ): Promise<boolean>
-    mutatePersistentCharacterDetail(
+    mutatePersistentCharacterDetail<Order extends boolean = false>(
         characterId: string,
         reason: string,
-        mutate: PersistentCharacterDetailMutation,
+        mutate: PersistentCharacterDetailMutation<Order>,
+        options?: PersistentCharacterDetailOptions<Order>,
     ): Promise<boolean>
     deletePersistentCharacter(
         characterId: string,
@@ -1727,11 +1732,12 @@ export function createPersistentDataRuntime(
         // A windowed selection is not promoted: the mutation reads no conversation.
         mutateCharacterDetailFields: (characterId, reason, mutate, readResident) =>
             coordinator.mutateCharacterDetailFields(characterId, reason, mutate, readResident),
-        mutatePersistentCharacterDetail: (characterId, reason, mutate) =>
+        mutatePersistentCharacterDetail: (characterId, reason, mutate, options) =>
             withCompleteCharacter(characterId, () => coordinator.mutatePersistentCharacterDetail(
                 characterId,
                 reason,
                 mutate,
+                options,
             )),
         deletePersistentCharacter: (characterId, reason) =>
             withCompleteCharacter(characterId, () => coordinator.deletePersistentCharacter(
