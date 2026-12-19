@@ -1,4 +1,5 @@
 use super::*;
+use super::super::{query, record_fields, root_store::{self, RootFieldKind, RootFieldValue}};
 use crate::asset_repository::PayloadCas;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -90,10 +91,18 @@ impl PreparedScan {
                 result.keys.insert(key);
             }
         }
-        for (table, kind) in [("root", "settings"), ("bot_presets", "settings"), ("plugin_storage", "plugin")] {
-            let mut statement = db.prepare(&format!("SELECT value FROM {table} WHERE generation=?1"))?;
+        let settings = GalleryLocation { kind: "settings".into(), ..Default::default() };
+        observe_root(db, generation, &settings, &mut result, &self.cancel)?;
+        let presets = db.prepare("SELECT preset_id FROM bot_presets WHERE generation=?1")?
+            .query_map([generation], |row| row.get::<_, String>(0))?.collect::<Result<Vec<_>, _>>()?;
+        for id in presets {
+            self.check()?;
+            observe_record(db, generation, query::preset_owner(&id), &settings, &mut result, &self.cancel)?;
+        }
+        {
+            let mut statement = db.prepare("SELECT value FROM plugin_storage WHERE generation=?1")?;
             let mut rows = statement.query([generation])?;
-            let location = GalleryLocation { kind: kind.into(), ..Default::default() };
+            let location = GalleryLocation { kind: "plugin".into(), ..Default::default() };
             while let Some(row) = rows.next()? { self.check()?; observe_column(row, 0, &location, &mut result, &self.cancel)?; }
         }
         observe_pending(db, &mut result, &self.cancel)?;
@@ -109,7 +118,7 @@ impl PreparedScan {
         let mut completed = 0;
         let mut fetched_archives = 0;
         let mut names = HashMap::new();
-        let mut characters = db.prepare("SELECT character_id,name,trashed,detail,archived_object FROM characters WHERE generation=?1 ORDER BY configured_index,character_id")?;
+        let mut characters = db.prepare("SELECT character_id,name,trashed,archived_object FROM characters WHERE generation=?1 ORDER BY configured_index,character_id")?;
         let mut rows = characters.query([generation])?;
         while let Some(row) = rows.next()? {
             self.check()?;
@@ -117,8 +126,8 @@ impl PreparedScan {
             let name: String = row.get(1)?;
             names.insert(id.clone(), name.clone());
             let mut location = GalleryLocation { kind: "character".into(), character_id: Some(id.clone()), character_name: Some(name), trashed: row.get::<_, i64>(2)? != 0, ..Default::default() };
-            observe_column(row, 3, &location, &mut result, &self.cancel)?;
-            if let Some(raw) = row.get::<_, Option<String>>(4)? {
+            observe_record(db, generation, query::character_owner(&id), &location, &mut result, &self.cancel)?;
+            if let Some(raw) = row.get::<_, Option<String>>(3)? {
                 let archived: super::super::archive::ArchivedObject = serde_json::from_str(&raw)?;
                 location.archived = true;
                 location.kind = "archive".into();
@@ -149,13 +158,13 @@ impl PreparedScan {
                 self.progress(completed, fetched_archives, result.unchecked_archives);
                 continue;
             }
-            let mut conversations = db.prepare("SELECT conversation_id,name,detail FROM conversations WHERE generation=?1 AND character_id=?2 ORDER BY configured_index,conversation_id")?;
+            let mut conversations = db.prepare("SELECT conversation_id,name FROM conversations WHERE generation=?1 AND character_id=?2 ORDER BY configured_index,conversation_id")?;
             let mut chats = conversations.query(params![generation, id])?;
             while let Some(chat) = chats.next()? {
                 self.check()?;
                 let chat_id: String = chat.get(0)?;
                 let chat_location = GalleryLocation { kind: "conversation".into(), conversation_id: Some(chat_id.clone()), conversation_name: Some(chat.get(1)?), ..location.clone() };
-                observe_column(chat, 2, &chat_location, &mut result, &self.cancel)?;
+                observe_record(db, generation, query::conversation_owner(&id, &chat_id), &chat_location, &mut result, &self.cancel)?;
                 let mut messages = db.prepare("SELECT message_index,message_id,value FROM messages WHERE generation=?1 AND character_id=?2 AND conversation_id=?3 ORDER BY message_index")?;
                 let mut values = messages.query(params![generation, id, chat_id])?;
                 while let Some(message) = values.next()? {
@@ -193,19 +202,59 @@ fn add_location(result: &mut UsageResult, key: &str, location: &GalleryLocation)
 /// A record that cannot be decoded may reference any attachment, so it keeps
 /// unlocated attachments out of `unused`, as asset cleanup retains them.
 fn observe_column(row: &rusqlite::Row<'_>, index: usize, location: &GalleryLocation, result: &mut UsageResult, cancel: &AtomicBool) -> StoreResult<()> {
-    let bytes = match row.get_ref(index)? {
-        rusqlite::types::ValueRef::Null => return Ok(()),
-        rusqlite::types::ValueRef::Text(bytes) => bytes,
-        _ => { result.unchecked_records += 1; return Ok(()); }
-    };
+    match row.get_ref(index)? {
+        rusqlite::types::ValueRef::Null => Ok(()),
+        rusqlite::types::ValueRef::Text(bytes) => observe_bytes(None, bytes, location, result, cancel),
+        _ => { result.unchecked_records += 1; Ok(()) }
+    }
+}
+fn observe_record(db: &Connection, generation: &str, owner: record_fields::RecordOwner<'_>, location: &GalleryLocation, result: &mut UsageResult, cancel: &AtomicBool) -> StoreResult<()> {
+    let mut body = Vec::new();
+    match record_fields::stream_record(db, generation, owner, &mut body) {
+        Ok(_) => observe_bytes(None, &body, location, result, cancel),
+        Err(_) => { result.unchecked_records += 1; Ok(()) }
+    }
+}
+/// Reads the root a field or member at a time, so no more than one of them is held; a root
+/// kept whole is read whole.
+fn observe_root(db: &Connection, generation: &str, location: &GalleryLocation, result: &mut UsageResult, cancel: &AtomicBool) -> StoreResult<()> {
+    let Some(header) = root_store::read_header(db, generation)? else { return Ok(()); };
+    let outcome = (|| -> StoreResult<Option<()>> {
+        if header.exceptional {
+            let mut text = Vec::new();
+            root_store::stream_root(db, generation, &mut text)?;
+            return observe_bytes(None, &text, location, result, cancel).map(Some);
+        }
+        for field in root_store::read_fields(db, generation)? {
+            match root_store::read_field(db, generation, &field.name)? {
+                RootFieldValue::Absent => return Ok(None),
+                RootFieldValue::Json(bytes) => observe_bytes(Some(&field.name), &bytes, location, result, cancel)?,
+                RootFieldValue::Members { kind, order } => for member in &order {
+                    let Some(body) = root_store::read_members(db, generation, &field.name, &[member.as_str()])?.pop().flatten() else { return Ok(None); };
+                    let name = (kind == RootFieldKind::Map).then_some(member.as_str());
+                    observe_bytes(name, &body, location, result, cancel)?;
+                },
+            }
+        }
+        Ok(Some(()))
+    })();
+    match outcome {
+        Ok(Some(())) => Ok(()),
+        Err(error) if cancel.load(Ordering::Acquire) => Err(error),
+        Ok(None) | Err(_) => { result.unchecked_records += 1; Ok(()) }
+    }
+}
+/// Observes one stored value, a member of an object when `member` names it.
+fn observe_bytes(member: Option<&str>, bytes: &[u8], location: &GalleryLocation, result: &mut UsageResult, cancel: &AtomicBool) -> StoreResult<()> {
     let Ok(raw) = std::str::from_utf8(bytes) else {
         result.unchecked_records += 1;
         observe_text(&String::from_utf8_lossy(bytes), location, result);
         return Ok(());
     };
-    match serde_json::from_str::<Value>(raw) {
-        Ok(value) => observe_value(&value, location, result, cancel),
-        Err(_) => { result.unchecked_records += 1; observe_text(raw, location, result); Ok(()) }
+    match (serde_json::from_str::<Value>(raw), member) {
+        (Ok(value), Some(member)) => observe_member(member, &value, location, result, cancel),
+        (Ok(value), None) => observe_value(&value, location, result, cancel),
+        (Err(_), _) => { result.unchecked_records += 1; observe_text(raw, location, result); Ok(()) }
     }
 }
 fn observe_text(text: &str, location: &GalleryLocation, result: &mut UsageResult) {
@@ -225,14 +274,15 @@ fn observe_value(value: &Value, location: &GalleryLocation, result: &mut UsageRe
     match value {
         Value::String(text) => observe_text(text, location, result),
         Value::Array(values) => for value in values { observe_value(value, location, result, cancel)?; },
-        Value::Object(values) => for (key, value) in values {
-            if (key == "coldstorage" && value.as_str().is_some_and(|key| !key.is_empty()))
-                || (key == "coldStoragedChats" && value.as_array().is_some_and(|keys| !keys.is_empty())) { result.unchecked_records += 1; }
-            observe_value(value, location, result, cancel)?;
-        },
+        Value::Object(values) => for (key, value) in values { observe_member(key, value, location, result, cancel)?; },
         _ => {}
     }
     Ok(())
+}
+fn observe_member(key: &str, value: &Value, location: &GalleryLocation, result: &mut UsageResult, cancel: &AtomicBool) -> StoreResult<()> {
+    if (key == "coldstorage" && value.as_str().is_some_and(|key| !key.is_empty()))
+        || (key == "coldStoragedChats" && value.as_array().is_some_and(|keys| !keys.is_empty())) { result.unchecked_records += 1; }
+    observe_value(value, location, result, cancel)
 }
 
 // Receiving rows can change without changing the projected library revision.

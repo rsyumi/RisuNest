@@ -1560,9 +1560,8 @@ pub(crate) fn build_native_fixture_configured<F>(store:&mut PersistentStore,plan
         let records:u64=store.connection.query_row(
             "SELECT COALESCE(SUM(length(CAST(value AS BLOB))),0) FROM messages WHERE generation=?1 AND character_id=?2",
             rusqlite::params![generation,character],|row|sql_u64(row,0)).map_err(|e|e.to_string())?;
-        let detail:u64=store.connection.query_row(
-            "SELECT length(CAST(detail AS BLOB)) FROM characters WHERE generation=?1 AND character_id=?2",
-            rusqlite::params![generation,character],|row|sql_u64(row,0)).map_err(|e|e.to_string())?;
+        let detail=u64::try_from(super::query::record_bytes(&store.connection,&generation,super::query::character_owner(character))
+            .map_err(|e|e.to_string())?).map_err(|e|e.to_string())?;
         state.observed_active_record_bytes=state.observed_active_record_bytes.checked_add(records)
             .and_then(|bytes|bytes.checked_add(detail)).ok_or("observed record size overflow")?;
         progress(&state)?;
@@ -1626,6 +1625,8 @@ pub(crate) fn collect_native_scale_certificate(store:&mut PersistentStore, plan:
                 .map_err(|e|e.to_string())?;
             rows.collect::<Result<Vec<_>,_>>().map_err(|e|e.to_string())
         };
+        let (_,character_bytes,largest_character)=super::query::character_bytes(connection,&generation,None).map_err(|e|e.to_string())?;
+        let root_bytes=super::root_store::read_header(connection,&generation).map_err(|e|e.to_string())?.map_or(0,|root|root.byte_size);
         let template_root = tempfile::tempdir().map_err(|e|e.to_string())?;
         let template = PersistentStore::open(template_root.path()).map_err(|e|e.to_string())?;
         let integrity:String = connection.query_row("PRAGMA integrity_check",[],|row|row.get(0)).map_err(|e|e.to_string())?;
@@ -1637,11 +1638,11 @@ pub(crate) fn collect_native_scale_certificate(store:&mut PersistentStore, plan:
             active_conversations:active_scalar("SELECT COUNT(*) FROM conversations WHERE generation=?1")?,
             active_messages:active_scalar("SELECT COUNT(*) FROM messages WHERE generation=?1")?,
             active_record_bytes:active_scalar("SELECT COALESCE(SUM(length(CAST(value AS BLOB))),0) FROM messages WHERE generation=?1")?
-                .checked_add(active_scalar("SELECT COALESCE(SUM(length(CAST(detail AS BLOB))),0) FROM characters WHERE generation=?1")?)
+                .checked_add(u64::try_from(character_bytes).map_err(|e|e.to_string())?)
                 .ok_or("native record byte overflow")?,
             maximum_message_bytes:active_scalar("SELECT COALESCE(MAX(length(CAST(value AS BLOB))),0) FROM messages WHERE generation=?1")?,
-            maximum_character_detail_bytes:active_scalar("SELECT COALESCE(MAX(length(CAST(detail AS BLOB))),0) FROM characters WHERE generation=?1")?,
-            maximum_root_bytes:active_scalar("SELECT COALESCE(MAX(length(CAST(value AS BLOB))),0) FROM root WHERE generation=?1")?};
+            maximum_character_detail_bytes:u64::try_from(largest_character).map_err(|e|e.to_string())?,
+            maximum_root_bytes:root_bytes};
         let aliases = store.list_asset_aliases(None).map_err(|e|e.to_string())?.value;
         if aliases.len() as u64 != plan.assets {return Err("actual fixture alias count differs from shard plan".into());}
         let aliases_by_key = aliases.iter().map(|alias|(alias.key.as_str(),alias)).collect::<std::collections::BTreeMap<_,_>>();

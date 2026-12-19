@@ -81,17 +81,30 @@ fn gallery_pages_are_bounded_and_delete_is_one_revision_gated_commit() {
 #[test]
 fn gallery_scan_covers_roots_and_message_variants_from_one_real_snapshot() {
     let (_directory, mut store) = fixture();
-    for key in ["detail","conversation","message","variant","settings","preset","plugin","unused"] { put(&mut store,&alias(key,"image",json!({}))); }
+    use super::super::{active_generation, query, record_fields::{self, RecordFieldKind}, root_store::{self, RootFieldKind, RootFieldValue}};
+    for key in ["detail","conversation","message","variant","settings","preset","plugin","unused","large","variable","global"] { put(&mut store,&alias(key,"image",json!({}))); }
     character(&mut store);
-    store.commit(&WorkingSetCommit { expected_revision:store.revision().unwrap(), root:Some(json!({"note":"{{inlay::settings}}"})), replace_presets:Some(vec![json!({"id":"preset","name":"Synthetic preset","prompt":"{{inlay::preset}}"})]), plugin_storage:Some(vec![super::super::PluginStorageMutation::Set { owner:"synthetic-owner".into(), key:"synthetic".into(),value:json!("{{inlayed::plugin}}") }]), ..Default::default() }).unwrap();
+    // Attachments that only a field row, a map entry or a root member names.
+    store.commit(&WorkingSetCommit { expected_revision:store.revision().unwrap(), add_character:Some(json!({
+        "chaId":"split", "name":"Split character", "type":"character", "desc":format!("{} {{{{inlay::large}}}}", "x".repeat(record_fields::EXTRACTION_BYTES)),
+        "chats":[{"id":"split-chat", "name":"Split chat", "message":[], "scriptstate":{"$portrait":"{{inlayed::variable}}"}}]
+    })), ..Default::default() }).unwrap();
+    store.commit(&WorkingSetCommit { expected_revision:store.revision().unwrap(), root:Some(json!({"note":"{{inlay::settings}}","explicitGlobalChatVariables":{"portrait":"{{inlay::global}}"}})), replace_presets:Some(vec![json!({"id":"preset","name":"Synthetic preset","prompt":"{{inlay::preset}}"})]), plugin_storage:Some(vec![super::super::PluginStorageMutation::Set { owner:"synthetic-owner".into(), key:"synthetic".into(),value:json!("{{inlayed::plugin}}") }]), ..Default::default() }).unwrap();
+    let generation = active_generation(&store.connection).unwrap();
+    assert!(record_fields::record_fields(&store.connection,&generation,query::character_owner("split")).unwrap().iter().any(|field| field.name=="desc"));
+    assert!(record_fields::record_fields(&store.connection,&generation,query::conversation_owner("split","split-chat")).unwrap().iter().any(|field| field.name=="scriptstate" && field.kind==RecordFieldKind::Map));
+    assert!(matches!(root_store::read_field(&store.connection,&generation,"explicitGlobalChatVariables").unwrap(), RootFieldValue::Members { kind:RootFieldKind::Map, .. }));
     let revision = store.revision().unwrap();
     let (_, prepared) = store.prepare_gallery_scan(revision).unwrap();
     store.commit(&WorkingSetCommit { expected_revision:revision, root:Some(json!({"note":"{{inlay::settings}} {{inlay::unused}}"})), ..Default::default() }).unwrap();
     prepared.run();
     let status=store.gallery_scan_status().unwrap().unwrap();
-    assert_eq!((status.state.as_str(),status.revision,status.counts.used,status.counts.unused),("complete",revision,7,1));
-    assert_eq!((status.completed_conversations,status.total_conversations),(1,1));
+    assert_eq!((status.state.as_str(),status.revision,status.counts.used,status.counts.unused),("complete",revision,10,1));
+    assert_eq!((status.completed_conversations,status.total_conversations),(2,2));
     assert_eq!(store.gallery_locations("unused").unwrap().state.as_deref(),Some("unused"));
+    for (key,kind) in [("large","character"),("variable","conversation"),("global","settings")] {
+        assert_eq!(store.gallery_locations(key).unwrap().locations.iter().map(|location| location.kind.as_str()).collect::<Vec<_>>(),[kind],"{key}");
+    }
     let locations=store.gallery_locations("variant").unwrap().locations;
     assert_eq!(locations.len(),1);assert_eq!(locations[0].kind,"message");assert_eq!(locations[0].message_id.as_deref(),Some("message"));assert_eq!(locations[0].message_index,Some(0));
     assert_eq!(store.gallery_keys(&GalleryQuery {character_id:Some("character".into()),..query()}).unwrap().keys.len(),4);
