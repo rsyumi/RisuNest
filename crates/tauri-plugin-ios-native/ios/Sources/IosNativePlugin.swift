@@ -20,7 +20,7 @@ private struct BackupSourceCopyArgs: Decodable { let token: String; let onProgre
 private struct PortableSourceFormatArgs: Decodable { let token: String; let format: String }
 private struct PortableSourceProbeArgs: Decodable { let token: String; let probeId: String }
 private struct DataRootArgs: Decodable { let dataRoot: String }
-private struct ExportArgs: Decodable { let sourcePath: String; let suggestedName: String; let requestId: String }
+private struct ExportArgs: Decodable { let sourcePath: String; let suggestedName: String; let requestId: String; let retained: Bool }
 private struct RewritableArgs: Decodable { let suggestedName: String }
 private struct RewriteArgs: Decodable { let text: String }
 private struct NotificationArgs: Decodable { let body: String }
@@ -880,7 +880,7 @@ final class IosNativePlugin: Plugin, UIDocumentPickerDelegate, ASWebAuthenticati
                 guard !FileManager.default.fileExists(atPath: receipt.path) else { invoke.reject("Publication identifier already used"); return }
                 try FileManager.default.createDirectory(at: receipt.deletingLastPathComponent(), withIntermediateDirectories: true)
                 let folder = staging.appendingPathComponent(UUID().uuidString, isDirectory: true)
-                try JSONSerialization.data(withJSONObject: NativeFileState.pendingReceipt(folder: folder.lastPathComponent)).write(to: receipt, options: .atomic)
+                try JSONSerialization.data(withJSONObject: NativeFileState.pendingReceipt(folder: folder.lastPathComponent, retained: args.retained)).write(to: receipt, options: .atomic)
                 self.publicationId = args.requestId
                 // Reserve the picker before copying so overlapping requests cannot race.
                 self.pickerCall = invoke

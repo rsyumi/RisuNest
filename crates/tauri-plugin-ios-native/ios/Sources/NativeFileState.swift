@@ -11,8 +11,9 @@ struct NativeFileState {
     static let openedFileExtensions: Set<String> = ["risum", "risup", "charx", "risunest", "risudat"]
     let staging: URL
 
-    static func pendingReceipt(folder: String) -> [String: Any] {
-        ["state": "pending", "folder": folder, "launch": launch]
+    /// `retained` says whether the caller keeps the request ID beyond this run to read and acknowledge the receipt.
+    static func pendingReceipt(folder: String, retained: Bool) -> [String: Any] {
+        ["state": "pending", "folder": folder, "launch": launch, "retained": retained]
     }
 
     static func discardStagedFile(_ file: URL, staging: URL) throws {
@@ -40,8 +41,9 @@ struct NativeFileState {
         try FileManager.default.removeItem(at: receipt)
     }
 
-    /// Removes the staged folders that nothing of this run still needs. A pending export of an earlier run is
-    /// marked interrupted and loses its folder. A receipt that cannot be read keeps only itself.
+    /// Removes the staged folders that nothing of this run still needs. A pending export of an earlier run loses
+    /// its folder, and its receipt is marked interrupted, or removed when no caller kept its ID. A receipt that
+    /// cannot be read keeps only itself.
     func sweep(staleBefore: Date, launch: String = NativeFileState.launch) {
         let manager = FileManager.default
         let receipts = staging.appendingPathComponent("receipts", isDirectory: true)
@@ -57,8 +59,13 @@ struct NativeFileState {
                     protected.insert(folder)
                     continue
                 }
-                value["state"] = "interrupted"
-                try? JSONSerialization.data(withJSONObject: value).write(to: receipt, options: .atomic)
+                // A receipt without the field may still be named by an intent the released app stored.
+                if value["retained"] as? Bool == false {
+                    try? manager.removeItem(at: receipt)
+                } else {
+                    value["state"] = "interrupted"
+                    try? JSONSerialization.data(withJSONObject: value).write(to: receipt, options: .atomic)
+                }
                 try? manager.removeItem(at: staging.appendingPathComponent(folder, isDirectory: true))
             }
         }

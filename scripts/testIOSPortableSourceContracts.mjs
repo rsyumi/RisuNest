@@ -169,7 +169,10 @@ try {
     finally { writeFileSync(fileState, originalFileState) }
     for (const [before, after, test] of [
         ['if value["launch"] as? String == launch {', 'if true {', 'testSweepInterruptsExportsOfEarlierLaunchesAndPassesOverAnUnreadableReceipt'],
-        ['"folder": folder, "launch": launch]', '"folder": folder]', 'testSweepInterruptsExportsOfEarlierLaunchesAndPassesOverAnUnreadableReceipt'],
+        ['"folder": folder, "launch": launch, ', '"folder": folder, ', 'testSweepInterruptsExportsOfEarlierLaunchesAndPassesOverAnUnreadableReceipt'],
+        [', "retained": retained]', ']', 'testSweepInterruptsExportsOfEarlierLaunchesAndPassesOverAnUnreadableReceipt'],
+        ['if value["retained"] as? Bool == false {', 'if false {', 'testSweepInterruptsExportsOfEarlierLaunchesAndPassesOverAnUnreadableReceipt'],
+        ['as? Bool == false {', 'as? Bool != true {', 'testSweepInterruptsExportsOfEarlierLaunchesAndPassesOverAnUnreadableReceipt'],
         ['UUID(uuidString: folder) != nil else { continue }', 'UUID(uuidString: folder) != nil else { return }', 'testSweepInterruptsExportsOfEarlierLaunchesAndPassesOverAnUnreadableReceipt'],
         ['"cancelled", "interrupted"]', '"cancelled"]', 'testSweepInterruptsExportsOfEarlierLaunchesAndPassesOverAnUnreadableReceipt'],
         ['defer { if let inbox = inbox { try? removeStagedInboxSource(source, inbox: inbox) } }', '', 'testAnOpenedFileLeavesTheInboxWhenStagedRefusedOrFailed'],

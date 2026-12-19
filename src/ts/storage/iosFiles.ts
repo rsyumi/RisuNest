@@ -175,6 +175,7 @@ export async function exportIOSFile(request: {
                 sourcePath: request.sourcePath,
                 suggestedName: request.suggestedName,
                 requestId,
+                retained: Boolean(request.requestId),
             },
         )
         let cleanupFailed = false

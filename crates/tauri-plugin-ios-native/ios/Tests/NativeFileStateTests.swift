@@ -59,8 +59,8 @@ final class NativeFileStateTests: XCTestCase {
         // Old enough to go, and named by no receipt.
         _ = try folder(old: true)
         let recent = try folder(old: false)
-        _ = try receipt(NativeFileState.pendingReceipt(folder: current))
-        let earlierId = try receipt(["state": "pending", "folder": earlier, "launch": "earlier"])
+        let currentId = try receipt(NativeFileState.pendingReceipt(folder: current, retained: false))
+        let earlierId = try receipt(["state": "pending", "folder": earlier, "launch": "earlier", "retained": true])
         // A receipt the released app wrote has no launch.
         let legacyId = try receipt(["state": "pending", "folder": legacy])
         // Sorted before the others, so an unreadable receipt that stopped the sweep would leave them all.
@@ -78,6 +78,11 @@ final class NativeFileStateTests: XCTestCase {
             try state.acknowledge(id)
             XCTAssertFalse(manager.fileExists(atPath: try state.receiptURL(id).path))
         }
+
+        // At the next launch, the export of a caller that kept no ID leaves with its receipt.
+        state.sweep(staleBefore: Date().addingTimeInterval(-60), launch: "next")
+        XCTAssertFalse(manager.fileExists(atPath: try state.receiptURL(currentId).path))
+        XCTAssertEqual(Set(try manager.contentsOfDirectory(atPath: root.path)), [recent, "receipts"])
     }
     func testAnOpenedFileLeavesTheInboxWhenStagedRefusedOrFailed() throws {
         let inbox = root.appendingPathComponent("Inbox", isDirectory: true)
