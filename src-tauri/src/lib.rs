@@ -1175,6 +1175,7 @@ pub fn invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Sen
         persistent_store::commands::pds_read_character_summary,
         persistent_store::commands::pds_working_set_change_window,
         persistent_store::commands::pds_working_set_change_page,
+        persistent_store::commands::pds_working_set_root_changes,
         persistent_store::commands::pds_commit_working_set_change_cursor,
     ]);
     move |invoke: tauri::ipc::Invoke<tauri::Wry>| {

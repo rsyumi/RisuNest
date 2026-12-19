@@ -251,10 +251,46 @@ fn a_pinned_index_and_body_survive_pruning_but_the_old_cursor_is_rejected() {
     let window = store.working_set_change_window(&lease).unwrap();
     assert_eq!(window.after_revision, Some(1));
     assert_eq!(store.working_set_change_page(&lease, 1, None, 128).unwrap().len(), 1);
+    assert_eq!(
+        store.working_set_root_changes(&lease, 1, 128).unwrap(),
+        Some(vec![vec![String::from("field"), String::from("synthetic")]]),
+    );
     assert_eq!(store.read_root(Some(&lease)).unwrap().value["synthetic"], json!(2));
     assert_eq!(store.commit_working_set_change_cursor(2).unwrap_err().to_string(), "Content index rebuild required");
     assert_eq!(floor(&store), 3);
     assert_eq!(consumers(&store), vec![(changes::WORKING_SET_CONSUMER.into(), 3, false)]);
+    let current = store.acquire_revision(3).unwrap().lease;
+    assert_eq!(
+        store.working_set_root_changes(&current, 1, 128).unwrap_err().to_string(),
+        "Content index rebuild required",
+        "root changes below the floor are gone, so the old cursor reads none of them",
+    );
+    store.release_revision(&current).unwrap();
+    store.release_revision(&lease).unwrap();
+}
+
+#[test]
+fn a_window_names_its_root_changes_by_whole_revision_or_none_past_the_limit() {
+    let (_directory, mut store, _) = open_fixture();
+    store.commit_working_set_change_cursor(1).unwrap();
+    edit_root(&mut store, 2);
+    store.commit(&WorkingSetCommit {
+        root_mutations: Some(["gamma", "alpha", "delta", "beta"].map(|key| RootMutation::Set {
+            key: key.into(),
+            value: json!(3),
+        }).to_vec()),
+        ..empty_working_set_commit(2)
+    }).unwrap();
+    let lease = store.acquire_revision(3).unwrap().lease;
+    let field = |name: &str| vec![String::from("field"), String::from(name)];
+    assert_eq!(
+        store.working_set_root_changes(&lease, 1, 5).unwrap(),
+        Some(vec![field("synthetic"), field("alpha"), field("beta"), field("delta"), field("gamma")]),
+    );
+    // The second revision does not fit after the first, so the window gives up instead of ending early.
+    assert_eq!(store.working_set_root_changes(&lease, 1, 3).unwrap(), None);
+    assert_eq!(store.working_set_root_changes(&lease, 2, 4).unwrap().map(|changes| changes.len()), Some(4));
+    assert_eq!(store.working_set_root_changes(&lease, 3, 4).unwrap(), Some(Vec::new()));
     store.release_revision(&lease).unwrap();
 }
 

@@ -1419,6 +1419,18 @@ pub(crate) fn pds_working_set_change_page(
 }
 
 #[tauri::command(async)]
+pub(crate) fn pds_working_set_root_changes(
+    state: State<'_, PersistentStoreState>,
+    lease: String,
+    after_revision: i64,
+    limit: usize,
+) -> Result<Option<Vec<Vec<String>>>, StoreError> {
+    logged("pds_working_set_root_changes", with_store(state, |store| {
+        store.working_set_root_changes(&lease, after_revision, limit)
+    }))
+}
+
+#[tauri::command(async)]
 pub(crate) fn pds_commit_working_set_change_cursor(
     state: State<'_, PersistentStoreState>,
     revision: i64,

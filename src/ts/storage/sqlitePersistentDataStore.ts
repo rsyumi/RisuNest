@@ -44,6 +44,7 @@ import {
     type PersistentConversationMetadata,
     type PersistentRevisionLease,
     type PersistentRoot,
+    type RootChangeSelector,
     type RootMemberField,
     type RootSelection,
     type RootSelectionResult,
@@ -705,6 +706,14 @@ export class SqlitePersistentDataStore implements PersistentDataStore {
                     lease,
                     afterRevision,
                     afterKey,
+                    limit,
+                })
+            },
+            readWorkingSetRootChanges: async (afterRevision, limit) => {
+                assertActive()
+                return invokeStore<RootChangeSelector[] | null>('pds_working_set_root_changes', {
+                    lease,
+                    afterRevision,
                     limit,
                 })
             },
