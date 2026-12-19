@@ -86,7 +86,8 @@ export interface RemovedAttachmentPorts {
     revision(): Promise<number>
     /** Runs a usage scan, or waits for the one already running, and returns it only when it completed. */
     scan(): Promise<{ id: string; revision: number } | null>
-    unused(keys: string[]): Promise<string[]>
+    /** The usage state of each key in the last scan, in the order of `keys`. */
+    usage(keys: string[]): Promise<(string | null)[]>
     remove(keys: string[], revision: number, scanId: string): Promise<void>
     isConflict(error: unknown): boolean
     failed(error: unknown): void
@@ -108,7 +109,11 @@ export function removedAttachmentQueue(ports: RemovedAttachmentPorts): (files: r
                 scan = await ports.scan()
                 return scan !== null
             },
-            unusedKeys: () => ports.unused([...keys]),
+            async unusedKeys() {
+                const targets = [...keys]
+                const usage = await ports.usage(targets)
+                return targets.filter((_, index) => usage[index] === 'unused')
+            },
             confirm: async () => true,
             remove: (targets, revision) => ports.remove(targets, revision, scan!.id),
             selection() {}, allDropped() {}, isConflict: ports.isConflict,

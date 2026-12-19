@@ -135,10 +135,10 @@ const removedAttachmentQueuePorts = (): RemovedAttachmentPorts => ({
         const running = await readGalleryScan()
         return completedGalleryScan(running?.state === 'running' ? running : await startGalleryScan(await galleryRevision()))
     },
-    async unused(keys) {
-        const unused: string[] = []
-        for (const key of keys) if ((await readGalleryLocations(key)).state === 'unused') unused.push(key)
-        return unused
+    async usage(keys) {
+        const usage: (string | null)[] = []
+        for (const key of keys) usage.push((await readGalleryLocations(key)).state)
+        return usage
     },
     remove: deleteGalleryKeys,
     isConflict: isGalleryRevisionConflict,

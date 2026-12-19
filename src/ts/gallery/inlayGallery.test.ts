@@ -167,7 +167,7 @@ describe('unused attachment deletion across store changes', () => {
                 onScan(library.scans)
                 return scan
             },
-            async unused(keys) { return keys.filter(key => library.snapshot[key] === 'unused') },
+            async usage(keys) { return keys.map(key => library.snapshot[key] ?? null) },
             async remove(keys, revision, scanId) {
                 if (revision !== library.revision || scanId !== `scan-${library.scans}`) throw new Error('conflict')
                 for (const key of keys) delete library.usage[key]
