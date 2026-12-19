@@ -4,14 +4,14 @@
     import Button from '../UI/GUI/Button.svelte';
 
     interface Props {
-        plugins: AlertPluginPermissions[];
-        onanswer: (allowed: boolean[][]) => void;
+        request: AlertPluginPermissions;
+        onanswer: (allowed: boolean[]) => void;
     }
 
-    const { plugins, onanswer }: Props = $props();
+    const { request, onanswer }: Props = $props();
     const copy = language.risuNest.pluginPermissions;
 
-    const answerAll = (allowed: boolean) => plugins.map(({ permissions }) => permissions.map(() => allowed));
+    const answerAll = (allowed: boolean) => request.permissions.map(() => allowed);
     // One dialog keeps its list, so the choices only need its first value.
     // svelte-ignore state_referenced_locally
     let selected = $state(answerAll(true));
@@ -23,26 +23,25 @@
             <h2 id="plugin-permission-title" class="text-xl font-bold">{copy.title}</h2>
             <p id="plugin-permission-description" class="text-sm text-subtext">{copy.description}</p>
         </div>
-        <div class="flex flex-col gap-3 min-h-0 overflow-y-auto">
-            {#each plugins as plugin, pluginIndex (pluginIndex)}
-                <fieldset class="min-w-0 rounded-md border border-darkborderc bg-bgcolor px-3 py-3">
-                    <legend class="sr-only">{plugin.pluginName}</legend>
-                    <div aria-hidden="true" class="font-bold break-words">{plugin.pluginName}</div>
-                    {#each plugin.permissions as permission, index (index)}
-                        <label class="mt-3 flex items-start gap-2 cursor-pointer">
-                            <input type="checkbox" bind:checked={selected[pluginIndex][index]} class="mt-1 shrink-0 accent-selected" />
-                            <span class="flex min-w-0 flex-col">
-                                <span>{permission.label}</span>
-                                <span class="text-sm text-subtext">{permission.description}</span>
-                            </span>
-                        </label>
-                    {/each}
-                </fieldset>
-            {/each}
+        <!-- A fieldset does not shrink to scroll, so a wrapper holds the scrolling. -->
+        <div class="min-h-0 overflow-y-auto rounded-md border border-darkborderc bg-bgcolor">
+            <fieldset class="min-w-0 px-3 py-3">
+                <legend class="sr-only">{request.pluginName}</legend>
+                <div aria-hidden="true" class="font-bold break-words">{request.pluginName}</div>
+                {#each request.permissions as permission, index (index)}
+                    <label class="mt-3 flex items-start gap-2 cursor-pointer">
+                        <input type="checkbox" bind:checked={selected[index]} class="mt-1 shrink-0 accent-selected" />
+                        <span class="flex min-w-0 flex-col">
+                            <span>{permission.label}</span>
+                            <span class="text-sm text-subtext">{permission.description}</span>
+                        </span>
+                    </label>
+                {/each}
+            </fieldset>
         </div>
         <div class="flex flex-wrap gap-2">
             <Button className="grow" styled="outlined" onclick={() => onanswer(answerAll(false))}>{copy.denyAll}</Button>
-            <Button className="grow" disabled={!selected.flat().includes(true)} onclick={() => onanswer($state.snapshot(selected))}>{copy.allowSelected}</Button>
+            <Button className="grow" disabled={!selected.includes(true)} onclick={() => onanswer($state.snapshot(selected))}>{copy.allowSelected}</Button>
         </div>
     </div>
 </div>

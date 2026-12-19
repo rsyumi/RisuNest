@@ -87,8 +87,7 @@ vi.mock('src/ts/stores.svelte', async () => (await import('./v3Host.testSupport'
     selectedIndex: () => fixture.selectedIndex,
 }))
 vi.mock('src/ts/alert', async () => (await import('./v3Host.testSupport')).alertModule())
-// The wait that gathers permission requests must outlast their storage reads, as it does in the app.
-vi.mock('src/ts/util', async () => (await import('./v3Host.testSupport')).utilModule({ sleep: () => new Promise<void>((resolve) => setTimeout(resolve, 0)) }))
+vi.mock('src/ts/util', async () => (await import('./v3Host.testSupport')).utilModule())
 vi.mock('src/ts/globalApi.svelte', () => ({ checkCharOrder: vi.fn(), forageStorage: {}, getFetchLogs: vi.fn() }))
 vi.mock('src/ts/gui/colorscheme', async () => (await import('./v3Host.testSupport')).colorschemeModule())
 vi.mock('src/ts/platform', async () => (await import('src/ts/platform.testSupport')).platformModule({ runtime: 'web', os: 'windows' }))
@@ -309,13 +308,13 @@ describe('Plugin v3 runtime consent and ownership', () => {
     afterEach(async () => { await loadV3Plugins([]); vi.restoreAllMocks() })
     const permissionItems = Object.entries(language.risuNest.pluginPermissions.items) as [PluginPermission, { label: string }][]
     const permissionOf = (label: string) => permissionItems.find(([, item]) => item.label === label)![0]
-    function answerPrompts(allows: (plugin: string, permission: PluginPermission) => boolean) {
-        vi.mocked(alertPluginPermissions).mockImplementationOnce(async plugins => plugins.map(({ pluginName, permissions }) =>
-            permissions.map(({ label }) => allows(pluginName, permissionOf(label)))))
+    function answerPrompts(allows: (permission: PluginPermission) => boolean) {
+        vi.mocked(alertPluginPermissions).mockImplementationOnce(async ({ permissions }) =>
+            permissions.map(({ label }) => allows(permissionOf(label))))
     }
-    /** The permissions each combined prompt listed, by plugin. */
-    const prompts = () => vi.mocked(alertPluginPermissions).mock.calls.map(([plugins]) => Object.fromEntries(
-        plugins.map(({ pluginName, permissions }) => [pluginName, permissions.map(({ label }) => permissionOf(label))])))
+    /** The plugin and the permissions each combined prompt listed. */
+    const prompts = () => vi.mocked(alertPluginPermissions).mock.calls.map(([{ pluginName, permissions }]) =>
+        ({ [pluginName]: permissions.map(({ label }) => permissionOf(label)) }))
     async function start(name = 'owner', script = 'original') {
         await executePluginV3({ name, script } as any)
         return fixture.api!
@@ -372,17 +371,16 @@ describe('Plugin v3 runtime consent and ownership', () => {
     it('keeps concurrent answers separate by plugin and permission', async () => {
         const owner = await start()
         const other = await start('other', 'other-code')
-        answerPrompts((plugin, permission) => plugin === 'owner' && permission === 'dbWrite')
+        vi.mocked(alertConfirm).mockImplementation(async message => message === language.dbWriteConsent.replace('{}', 'owner'))
         expect(await Promise.all([
             owner.requestPluginPermission('db'),
             owner.requestPluginPermission('dbWrite'),
             other.requestPluginPermission('dbWrite'),
         ])).toEqual([false, true, false])
-        expect(prompts()).toEqual([{ owner: ['db', 'dbWrite'], other: ['dbWrite'] }])
     })
 
     it('asks once for everything the code uses and keeps each answer', async () => {
-        answerPrompts((_, permission) => permission !== 'mainDom')
+        answerPrompts(permission => permission !== 'mainDom')
         const script = 'await risuai.getDatabase(); await risuai.getRootDocument(); await risuai.readInlay(id)'
         const first = await start('owner', script)
         expect(await first.requestPluginPermission('db')).toBe(true)
@@ -401,32 +399,25 @@ describe('Plugin v3 runtime consent and ownership', () => {
 
     it('answers a call made while the prompt that lists its permission is open', async () => {
         const api = await start('owner', 'risuai.getDatabase(); risuai.getRootDocument()')
-        let answer!: (allowed: boolean[][]) => void
+        let answer!: (allowed: boolean[]) => void
         vi.mocked(alertPluginPermissions).mockImplementationOnce(() => new Promise(resolve => { answer = resolve }))
         const database = api.requestPluginPermission('db')
         await vi.waitFor(() => expect(answer).toBeTypeOf('function'))
         const document = api.requestPluginPermission('mainDom')
-        answer([[true, false]])
+        answer([true, false])
         expect(await Promise.all([database, document])).toEqual([true, false])
         expect(prompts()).toHaveLength(1)
         expect(alertConfirm).not.toHaveBeenCalled()
     })
 
-    it('gathers the plugins that ask while a prompt is open into the next one', async () => {
+    it('asks each plugin in a dialog of its own', async () => {
         const owner = await start()
-        const second = await start('second', 'second-code')
-        const third = await start('third', 'third-code')
-        let answer!: (allowed: boolean) => void
-        vi.mocked(alertConfirm).mockImplementationOnce(() => new Promise(resolve => { answer = resolve }))
-        const asked = [owner.requestPluginPermission('db')]
-        await vi.waitFor(() => expect(answer).toBeTypeOf('function'))
-        asked.push(second.requestPluginPermission('db'))
-        // Long enough for a prompt of its own, which would leave the third plugin for another one.
-        for (let turn = 0; turn < 5; turn++) await new Promise((resolve) => setTimeout(resolve, 0))
-        asked.push(third.requestPluginPermission('inlay'))
-        answer(false)
-        expect(await Promise.all(asked)).toEqual([false, true, true])
-        expect(prompts()).toEqual([{ second: ['db'], third: ['inlay'] }])
+        const other = await start('other', 'other-code')
+        vi.mocked(alertConfirm).mockImplementationOnce(() => new Promise(() => {}))
+        void owner.requestPluginPermission('db')
+        await vi.waitFor(() => expect(alertConfirm).toHaveBeenCalledOnce())
+        expect(await other.requestPluginPermission('db')).toBe(true)
+        expect(alertConfirm).toHaveBeenLastCalledWith(language.getFullDatabaseConsent.replace('{}', 'other'))
     })
 
     it('names only methods the host offers', async () => {
@@ -515,8 +506,8 @@ describe('Plugin v3 runtime consent and ownership', () => {
     it('ends the writes waiting on a permission question when the plugin unloads', async () => {
         const api = await start()
         vi.mocked(createInlayFromData).mockClear()
-        let answer!: (allowed: boolean[][]) => void
-        vi.mocked(alertPluginPermissions).mockImplementationOnce(() => new Promise(resolve => { answer = resolve }))
+        let answer!: (allowed: boolean) => void
+        vi.mocked(alertConfirm).mockImplementationOnce(() => new Promise(resolve => { answer = resolve }))
         vi.mocked(linkPluginQueryAbortSignals).mockImplementation(() => ({ signal: new AbortController().signal, dispose() {} }))
         const write = api.setDatabaseLite({ username: 'synthetic' })
         const patch = api.risunestPatchConversation({
@@ -526,14 +517,14 @@ describe('Plugin v3 runtime consent and ownership', () => {
             messages: [{ index: 0, messageId: 'm0', set: { __tr: 'text' } }],
         })
         const inlay = api.createInlay(Uint8Array.of(1, 2, 3))
-        await vi.waitFor(() => expect(prompts()).toEqual([{ owner: ['dbWrite', 'inlay'] }]))
+        await vi.waitFor(() => expect(alertConfirm).toHaveBeenCalledWith(language.dbWriteConsent.replace('{}', 'owner')))
 
         await loadV3Plugins([])
 
         await expect(write).resolves.toBeUndefined()
         await expect(patch).rejects.toThrow()
         await expect(inlay).resolves.toBeNull()
-        answer([[true, true]])
+        answer(true)
         await new Promise((resolve) => setTimeout(resolve, 0))
         expect(fixture.permissionValues.size).toBe(0)
         expect(fixture.scopedAccess.setDatabaseLite).not.toHaveBeenCalled()

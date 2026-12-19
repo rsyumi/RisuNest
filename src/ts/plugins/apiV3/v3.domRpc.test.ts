@@ -380,8 +380,8 @@ function __postToParent(message) {
     })
 
     it('does not reuse a provider permission decision for mainDom', async () => {
-        vi.mocked(alertPluginPermissions).mockImplementationOnce(async ([{ permissions }]) =>
-            [permissions.map(({ label }) => label === language.risuNest.pluginPermissions.items.provider.label)])
+        vi.mocked(alertPluginPermissions).mockImplementationOnce(async ({ permissions }) =>
+            permissions.map(({ label }) => label === language.risuNest.pluginPermissions.items.provider.label))
 
         await expect(startFixture()).rejects.toThrow('mainDom permission was unexpectedly denied')
         expect(alertPluginPermissions).toHaveBeenCalledOnce()

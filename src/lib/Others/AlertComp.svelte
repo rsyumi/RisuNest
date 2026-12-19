@@ -226,7 +226,7 @@
 {:else if $alertStore.type === 'pluginPermissions' && $alertStore.pluginPermissions}
     {@const dialog = $alertStore}
     {#key dialog}
-        <PluginPermissionDialog plugins={dialog.pluginPermissions} onanswer={(allowed) => {
+        <PluginPermissionDialog request={dialog.pluginPermissions} onanswer={(allowed) => {
             dialog.onPluginPermissions?.(allowed);
             alertStore.set({ type: 'none', msg: '' });
         }} />

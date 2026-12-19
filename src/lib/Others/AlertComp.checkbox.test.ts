@@ -156,27 +156,24 @@ describe('plugin permission prompts', () => {
     const copy = language.risuNest.pluginPermissions
     const permission = (label: string) => ({ label, description: `${label} description` })
     async function ask() {
-        const result = alertPluginPermissions([
-            { pluginName: 'First', permissions: [permission('Read'), permission('Write')] },
-            { pluginName: 'Second', permissions: [permission('Capture')] },
-        ])
+        const result = alertPluginPermissions({ pluginName: 'First', permissions: [permission('Read'), permission('Write'), permission('Capture')] })
         target = document.createElement('div')
         document.body.append(target)
         mounted = mount(AlertComp, { target })
         await tick()
         return { result, boxes: [...target.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')] }
     }
-    it('lists each plugin with its permissions and allows only the checked ones', async () => {
+    it('lists the plugin with its permissions and allows only the checked ones', async () => {
         const { result, boxes } = await ask()
         expect([...target.querySelectorAll('fieldset')].map(group => [
             group.querySelector('legend')!.textContent,
             ...[...group.querySelectorAll('label')].map(label => label.textContent!.trim().replace(/\s+/g, ' ')),
-        ])).toEqual([['First', 'Read Read description', 'Write Write description'], ['Second', 'Capture Capture description']])
+        ])).toEqual([['First', 'Read Read description', 'Write Write description', 'Capture Capture description']])
         expect(boxes.map(box => box.checked)).toEqual([true, true, true])
         boxes[1].click()
         await tick()
         action(copy.allowSelected).click()
-        await expect(result).resolves.toEqual([[true, false], [true]])
+        await expect(result).resolves.toEqual([true, false, true])
         expect(get(alertStore).type).toBe('none')
     })
     it('offers nothing to allow while no permission is checked', async () => {
@@ -187,13 +184,13 @@ describe('plugin permission prompts', () => {
         boxes[2].click()
         await tick()
         action(copy.allowSelected).click()
-        await expect(result).resolves.toEqual([[false, false], [true]])
+        await expect(result).resolves.toEqual([false, false, true])
     })
     it.each(['button', 'close'])('denies everything by %s', async mode => {
         const { result } = await ask()
         if (mode === 'button') action(copy.denyAll).click()
         else alertStore.set({ type: 'none', msg: '' })
-        await expect(result).resolves.toEqual([[false, false], [false]])
+        await expect(result).resolves.toEqual([false, false, false])
     })
 })
 

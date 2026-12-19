@@ -2498,7 +2498,7 @@ export const languageEnglish = {
         },
         pluginPermissions: {
             title: 'Plugin Permissions',
-            description: 'Choose what these plugins may do. Permissions you do not allow stay denied until the plugin runs again.',
+            description: 'Choose what this plugin may do. Permissions you do not allow stay denied until the plugin runs again.',
             denyAll: 'Deny All',
             allowSelected: 'Allow Selected',
             items: {

@@ -19,8 +19,8 @@ export interface alertData{
     defaultValue?: string
     checkboxConfirm?: AlertCheckboxConfirmOptions
     onCheckboxConfirm?: (result: AlertCheckboxConfirmResult) => void
-    pluginPermissions?: AlertPluginPermissions[]
-    onPluginPermissions?: (allowed: boolean[][]) => void
+    pluginPermissions?: AlertPluginPermissions
+    onPluginPermissions?: (allowed: boolean[]) => void
     onSelect?: (index: number) => void
     /** Set on `none` while the next queued dialog waits to show. */
     dialogPending?: boolean
@@ -249,19 +249,19 @@ export async function alertActionConfirm(options: AlertActionConfirmOptions): Pr
     return confirmed
 }
 
-/** One plugin's section of the permission dialog. */
+/** The permissions one plugin asks for. */
 export interface AlertPluginPermissions {
     pluginName: string
     permissions: { label: string, description: string }[]
 }
 
-/** Asks about every listed permission at once. The answers follow the order of `plugins` and their permissions. */
-export async function alertPluginPermissions(plugins: AlertPluginPermissions[]): Promise<boolean[][]> {
+/** Asks about every listed permission at once. The answers follow the order of `permissions`. */
+export async function alertPluginPermissions(request: AlertPluginPermissions): Promise<boolean[]> {
     // Escape and Back close the dialog without an answer, which denies everything it lists.
-    let result = plugins.map(({ permissions }) => permissions.map(() => false))
+    let result = request.permissions.map(() => false)
     await alertStoreImported.open({
         type: 'pluginPermissions', msg: language.risuNest.pluginPermissions.title,
-        pluginPermissions: plugins, onPluginPermissions: (allowed) => { result = allowed },
+        pluginPermissions: request, onPluginPermissions: (allowed) => { result = allowed },
     })
     return result
 }
