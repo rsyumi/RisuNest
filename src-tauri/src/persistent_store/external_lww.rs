@@ -616,6 +616,7 @@ impl PersistentStore {
             )?;
         }
         tx.execute("DELETE FROM external_lww_receives WHERE target=?1", [target])?;
+        tx.execute("DELETE FROM external_lww_objects WHERE target=?1", [target])?;
         tx.commit()?;
         // A kept segment was sent whole, so none of these files is read again.
         for job in jobs {

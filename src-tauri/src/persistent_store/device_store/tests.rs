@@ -392,10 +392,8 @@ fn only_mutations_inside_a_context_reach_the_change_index() {
     assert_eq!(begin_mutation(&tx).unwrap(), 1);
     insert_embedding(&tx, "cache-one", "2");
     insert_plugin_value(&tx, "owner", "string", "alpha", "2");
-    finish_mutation(&tx).unwrap();
-    tx.commit().unwrap();
     assert_eq!(
-        changes(store.connection()),
+        changes(&tx),
         vec![
             (
                 "hypa".to_owned(),
@@ -413,6 +411,8 @@ fn only_mutations_inside_a_context_reach_the_change_index() {
             ),
         ]
     );
+    finish_mutation(&tx).unwrap();
+    tx.commit().unwrap();
 
     let tx = store.transaction().unwrap();
     assert_eq!(begin_mutation(&tx).unwrap(), 2);
@@ -426,10 +426,8 @@ fn only_mutations_inside_a_context_reach_the_change_index() {
         [],
     )
     .unwrap();
-    finish_mutation(&tx).unwrap();
-    tx.commit().unwrap();
     assert_eq!(
-        changes(store.connection()),
+        changes(&tx),
         vec![
             (
                 "hypa".to_owned(),
@@ -445,15 +443,12 @@ fn only_mutations_inside_a_context_reach_the_change_index() {
                 "outside".to_owned(),
                 2
             ),
-            (
-                "local-plugins".to_owned(),
-                "owner".to_owned(),
-                "string".to_owned(),
-                "alpha".to_owned(),
-                1
-            ),
         ]
     );
+    finish_mutation(&tx).unwrap();
+    tx.commit().unwrap();
+    // The mutation that wrote the change rows is their only reader.
+    assert!(changes(store.connection()).is_empty());
 }
 
 fn vector_bytes(values: &[f32]) -> Vec<u8> {
@@ -483,7 +478,7 @@ fn clock(db: &Connection, section: &str) -> String {
 }
 
 #[test]
-fn an_embedding_batch_commits_one_write_clock_and_one_change_row_per_key() {
+fn an_embedding_batch_commits_one_write_clock_and_one_stamped_unit_per_key() {
     let (_directory, mut store) = open();
     store
         .write_hypa_embeddings(&[
@@ -520,14 +515,7 @@ fn an_embedding_batch_commits_one_write_clock_and_one_change_row_per_key() {
             ("key-c".to_owned(), "1".to_owned(), writer_id, None),
         ]
     );
-    assert_eq!(
-        changes(store.connection()),
-        vec![
-            ("hypa".to_owned(), "key-a".to_owned(), String::new(), String::new(), 1),
-            ("hypa".to_owned(), "key-b".to_owned(), String::new(), String::new(), 1),
-            ("hypa".to_owned(), "key-c".to_owned(), String::new(), String::new(), 1),
-        ]
-    );
+    assert!(changes(store.connection()).is_empty());
     let stamps = store.connection().prepare("SELECT key,stamp FROM lww_units ORDER BY key").unwrap()
         .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))).unwrap()
         .collect::<Result<Vec<_>, _>>().unwrap();
@@ -781,10 +769,10 @@ fn device_settings_are_not_tracked_as_section_changes() {
         [],
     )
     .unwrap();
+    assert!(changes(&tx).is_empty());
     finish_mutation(&tx).unwrap();
     tx.commit().unwrap();
     assert_eq!(revision, 1);
-    assert!(changes(store.connection()).is_empty());
 }
 
 #[test]

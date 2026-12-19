@@ -2467,7 +2467,11 @@ fn removing_a_connection_drops_its_settled_and_unsent_segments_and_keeps_a_sent_
         let sent_job = sent.asset_job.clone().expect("the sent segment holds its asset");
         let scope = f.sender.target_scope();
         let writer = f.a.lww_clock_state().unwrap().writer_id;
+        let objects = |store: &crate::persistent_store::PersistentStore| -> i64 { store.device_store().unwrap().connection()
+            .query_row("SELECT count(*) FROM external_lww_objects WHERE target=?1", [&scope], |r| r.get(0)).unwrap() };
+        f.a.device_store().unwrap().connection().execute("INSERT INTO external_lww_objects VALUES(?1,'synthetic',x'00')", [&scope]).unwrap();
         f.a.external_lww_forget_target(&scope).unwrap();
+        assert_eq!(objects(&f.a), 0);
         let (kept, _) = f.a.external_lww_pending(&scope, &writer).unwrap().unwrap();
         assert_eq!(kept.seq, sent.seq);
         assert!(kept.dispatched && !kept.complete);

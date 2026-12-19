@@ -1313,6 +1313,10 @@ pub(super) fn replace_preserve_repositories(
         [staging_id],
     )?;
     prune_proven_unreachable_forwarded_aliases(&transaction, staging_id, &staged_root)?;
+    transaction.execute(
+        "DELETE FROM asset_alias_replacement_candidates WHERE generation = ?1",
+        [staging_id],
+    )?;
 
     transaction.execute(
         "DELETE FROM asset_owner_heads WHERE generation = ?1",

@@ -609,6 +609,7 @@ fn database_only_replacement_drops_forwarded_aliases_that_no_staged_value_names(
         character["additionalAssets"] = additional_assets;
         store.replace_add_characters(&stage, &[character]).unwrap();
         store.replace_preserve_repositories(&stage, Some(revision)).unwrap();
+        assert_eq!(store.connection.query_row("SELECT count(*) FROM asset_alias_replacement_candidates", [], |row| row.get::<_, i64>(0)).unwrap(), 0);
         store.replace_commit(&stage, Some(revision)).unwrap();
         let surviving = aliases
             .iter()

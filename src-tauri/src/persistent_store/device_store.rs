@@ -587,6 +587,8 @@ pub(crate) fn finish_mutation(tx: &Transaction<'_>) -> StoreResult<()> {
 
 pub(crate) fn finish_mutation_remote(tx: &Transaction<'_>) -> StoreResult<()> {
     tx.execute("DELETE FROM device_change_context", [])?;
+    // Only the mutation that wrote the change rows reads them.
+    tx.execute("DELETE FROM device_changes", [])?;
     Ok(())
 }
 
