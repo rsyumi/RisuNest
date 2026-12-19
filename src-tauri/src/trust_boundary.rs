@@ -339,8 +339,10 @@ mod tests {
 
         // A link at the entry or on the way to it stops the removal.
         link_directory(outside.path(), &directory.join("scratch-L1nked"));
-        assert!(remove_owned_entry(&base, &directory, "scratch-L1nked", scratch).is_err());
+        let refused = remove_owned_entry(&base, &directory, "scratch-L1nked", scratch).unwrap_err();
+        assert_eq!(refused.kind(), io::ErrorKind::InvalidData);
         assert!(list_owned_entries(&base, &directory, scratch).unwrap()[0].remove().is_err());
+        assert!(std::fs::symlink_metadata(directory.join("scratch-L1nked")).is_ok());
         let linked_area = base.join("linked-area");
         link_directory(outside.path(), &linked_area);
         assert!(remove_owned_entry(&base, &linked_area, "kept", |_| true).is_err());

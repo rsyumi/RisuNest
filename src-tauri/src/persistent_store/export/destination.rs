@@ -547,6 +547,7 @@ impl Drop for RecordedTemporary {
 /// Records later desktop exports in `records` and deletes, beside startup, the temporaries a
 /// killed process left: exactly the recorded files, each a regular file in a real directory.
 /// A record whose folder cannot be reached stays for a later start.
+#[cfg_attr(not(desktop), allow(dead_code))]
 pub(crate) fn remove_abandoned_temporaries(records: PathBuf) {
     let listed = crate::trust_boundary::list_owned_entries(&records, &records, crate::trust_boundary::is_uuid_name);
     let _ = TEMPORARY_RECORDS.set(records.clone());
@@ -570,6 +571,7 @@ pub(crate) fn remove_abandoned_temporaries(records: PathBuf) {
     }
 }
 
+#[cfg_attr(not(desktop), allow(dead_code))]
 fn remove_recorded(record: &crate::trust_boundary::OwnedEntry) -> io::Result<()> {
     let metadata = fs::symlink_metadata(record.path())?;
     if !metadata.is_file() || crate::trust_boundary::is_link_like(&metadata) {

@@ -1131,13 +1131,13 @@ fn cleanup_stale_handoffs_at(
         {
             continue;
         }
-        match fs::remove_file(&path) {
-            Ok(()) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => record_cleanup_error(
-                &mut errors,
-                format!("native handoff cannot be removed: {error}"),
-            ),
+        let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+            continue;
+        };
+        if let Err(error) = crate::trust_boundary::remove_owned_entry(&canonical_root, &canonical_root, name, |name| {
+            crate::trust_boundary::is_uuid_tmp_name(name) || is_owned_handoff_name(Path::new(name))
+        }) {
+            record_cleanup_error(&mut errors, format!("native handoff cannot be removed: {error}"));
         }
     }
     cleanup_errors_result(errors)
