@@ -208,6 +208,11 @@ pub(crate) fn reclaim_terminal_spools_later(app: &AppHandle) {
                 .admission.clone();
             for (_, job) in &page {
                 let Ok((cancel, _claim)) = app.state::<JobCommandState>().claim(job) else { continue; };
+                if let Err(error) = tauri::async_runtime::block_on(
+                    super::runtime::abort_left_uploads(&app, job, &cancel),
+                ) {
+                    crate::nlog!("warn", "External uploads of an ended job were not aborted: {error}");
+                }
                 let result = (|| -> Result<()> {
                     let _permit = admission.file(false).map_err(local_error)?;
                     cancel.check()?;
@@ -247,10 +252,15 @@ fn reclaim_terminal_spool(
         // when no journal or registered capture owner exists.
         None => String::new(),
     };
+    let directory = job_directory(root, &job.request.connection_id, id);
     let cleanup = super::journal::TransferJournal::cleanup_terminal_spools_at(
-        &job_directory(root, &job.request.connection_id, id), id, pds, &repository,
+        &directory, id, pds, &repository,
     )?;
-    if matches!(cleanup, super::journal::SpoolCleanup::Removed { .. }) {
+    // A job keeps its spool unreleased while it holds an upload to abort, so
+    // the next start tries that again.
+    if matches!(cleanup, super::journal::SpoolCleanup::Removed { .. })
+        && super::journal::TransferJournal::left_uploads(&directory, id)?.is_empty()
+    {
         jobs.release_spool(id)?;
     }
     Ok(())

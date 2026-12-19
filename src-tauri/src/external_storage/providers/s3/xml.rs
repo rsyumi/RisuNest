@@ -23,6 +23,19 @@ pub(crate) struct ListedPart {
     pub etag: String,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct ListedUpload {
+    pub key: String,
+    pub upload_id: String,
+    pub initiated: String,
+}
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct ListUploadsPage {
+    pub uploads: Vec<ListedUpload>,
+    /// The key and upload ID markers of the next page.
+    pub next: Option<(String, String)>,
+}
+
 fn corrupt() -> ProviderError {
     ProviderError::new(ErrorKind::Corrupt)
 }
@@ -249,6 +262,44 @@ pub(crate) fn parse_list_parts(xml: &[u8]) -> Result<Vec<ListedPart>> {
             })
         })
         .collect()
+}
+
+pub(crate) fn parse_list_multipart_uploads(xml: &[u8]) -> Result<ListUploadsPage> {
+    const ROOT: &str = "ListMultipartUploadsResult";
+    let leaves = scan(xml)?;
+    require_root(&leaves, ROOT)?;
+    let uploads = entries(&leaves, ROOT, "Upload")
+        .iter()
+        .map(|group| {
+            let text = |name| {
+                child(group, name)
+                    .filter(|value| !value.is_empty())
+                    .map(str::to_owned)
+                    .ok_or_else(corrupt)
+            };
+            Ok(ListedUpload {
+                key: text("Key")?,
+                upload_id: text("UploadId")?,
+                initiated: text("Initiated")?,
+            })
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let next = if field(&leaves, &[ROOT, "IsTruncated"]) == Some("true") {
+        let marker = |name| {
+            field(&leaves, &[ROOT, name])
+                .filter(|value| value.len() <= 4096)
+                .unwrap_or_default()
+                .to_owned()
+        };
+        let next = (marker("NextKeyMarker"), marker("NextUploadIdMarker"));
+        if next.0.is_empty() {
+            return Err(corrupt());
+        }
+        Some(next)
+    } else {
+        None
+    };
+    Ok(ListUploadsPage { uploads, next })
 }
 
 pub(crate) fn complete_multipart_body(parts: &[(u32, String)]) -> String {

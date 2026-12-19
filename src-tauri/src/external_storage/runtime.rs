@@ -406,6 +406,14 @@ pub(crate) async fn external_storage_cancel_job(app: AppHandle, job_id: String, 
             }
             settle_cancelled(&mut job, stopped_by_app == Some(true));
             store.put(&job)?;
+            let worker = state.track_worker();
+            let (handle, cancelled) = (app.clone(), job.clone());
+            tauri::async_runtime::spawn(async move {
+                let _worker = worker;
+                if let Err(error) = abort_left_uploads(&handle, &cancelled, &Cancellation::default()).await {
+                    crate::nlog!("warn", "External uploads of a cancelled job were not aborted: {error}");
+                }
+            });
         }
         super::runtime_restore::discard_finished_staging(&root(&app)?, &job);
         Ok(job.summary)
@@ -989,6 +997,13 @@ pub(crate) fn wake_job(app: AppHandle, id: String) -> Result<()> {
         }
         drop(claim);
         if outcome_persisted {
+            if let Ok(settled) = root(&app).and_then(|root| JobStore::open(&root)?.read(&job.id)) {
+                if settled.terminal() {
+                    if let Err(error) = abort_left_uploads(&app, &settled, &Cancellation::default()).await {
+                        crate::nlog!("warn", "External uploads of an ended job were not aborted: {error}");
+                    }
+                }
+            }
             let cleaned = (|| -> Result<()> {
                 let root = root(&app)?;
                 if !JobStore::open(&root)?.read(&job.id)?.terminal() { return Ok(()); }
@@ -1001,7 +1016,11 @@ pub(crate) fn wake_job(app: AppHandle, id: String) -> Result<()> {
                     &mut pds,
                     &connection.descriptor.repository_id,
                 )?;
-                if matches!(cleanup, super::journal::SpoolCleanup::Removed { .. }) {
+                // A job keeps its spool unreleased while it holds an upload
+                // to abort, so the start pass tries that again.
+                if matches!(cleanup, super::journal::SpoolCleanup::Removed { .. })
+                    && super::journal::TransferJournal::left_uploads(&directory, &job.id)?.is_empty()
+                {
                     let jobs = JobStore::open(&root)?;
                     jobs.release_spool(&job.id)?;
                     jobs.prune_released()?;
@@ -1111,6 +1130,27 @@ pub(crate) fn job_directory(root: &std::path::Path, connection: &str, job: &str)
         .join(hex::encode(
             &risunest_external_storage_format::content_identity::hash(job.as_bytes())[..8],
         ))
+}
+/// Aborts the multipart uploads a terminal job left, which the provider keeps
+/// until then. The connection is opened only when there is one to abort.
+pub(crate) async fn abort_left_uploads<R: Runtime>(
+    app: &AppHandle<R>,
+    job: &DurableJob,
+    cancel: &Cancellation,
+) -> Result<()> {
+    let directory = job_directory(&root(app)?, &job.request.connection_id, &job.id);
+    let uploads = super::journal::TransferJournal::left_uploads(&directory, &job.id)?;
+    if uploads.is_empty() {
+        return Ok(());
+    }
+    let connected = super::connection_commands::open_connected_with_cancel(
+        app, &job.request.connection_id, cancel,
+    ).await?;
+    for (object, resume) in uploads {
+        connected.provider.abort_upload(&connected.handle, &resume, cancel).await?;
+        super::journal::TransferJournal::forget_upload(&directory, &job.id, &object)?;
+    }
+    Ok(())
 }
 fn retaining_spool_directories(root: &std::path::Path, store: &JobStore) -> Result<Vec<(String, PathBuf)>> {
     let mut directories = store.list_retaining()?.into_iter().map(|job| {
@@ -2495,4 +2535,52 @@ mod tests {
         assert_eq!(job_summary(root.path(), job)["completedBytes"], "123");
     }
 
+    /// A multipart upload a terminal job left is aborted through the
+    /// connection's provider and forgotten in the journal on disk, so a later
+    /// pass, such as the one after a restart, sends nothing again.
+    #[test]
+    fn a_terminal_job_aborts_the_uploads_it_left_once() {
+        use crate::external_storage::{fake, journal::{JobIdentity, TransferJournal}};
+        tokio::runtime::Runtime::new().unwrap().block_on(async {
+            let directory = tempfile::tempdir().unwrap();
+            let root = directory.path();
+            let provider = std::sync::Arc::new(fake::FakeProvider::new(false));
+            let repository = fake::repository();
+            let cancel = Cancellation::default();
+            let descriptor = risunest_external_storage_format::format::Descriptor::new("library".into(), None).unwrap();
+            let locator = super::super::descriptor::upload(root, provider.as_ref(), &repository, &descriptor, &[7; 32], &cancel).await.unwrap();
+            let stored = super::super::transfer_factory_tests::save(root, "x", descriptor, locator);
+            let _installed = super::super::transfer_factory_tests::install(root, &stored.id, provider.clone());
+            let app = crate::test_app::mock_app();
+            let jobs = JobCommandState::default();
+            jobs.root.set(root.to_owned()).unwrap();
+            app.manage(jobs);
+            let mut job = automatic_job();
+            job.summary["state"] = json!("cancelled");
+            let journal_directory = job_directory(root, "x", &job.id);
+            let mut journal = TransferJournal::open(&journal_directory, JobIdentity {
+                job_id: job.id.clone(), connection_id: "x".into(), repository_id: repository.repository_id.clone(),
+                capture_id: "capture".into(), capture: job.admission_identity.clone(),
+            }).unwrap();
+            let bytes = b"synthetic sealed ciphertext";
+            for object in ["pack-a", "pack-b"] {
+                std::fs::write(journal.spool_path(object), bytes).unwrap();
+                journal.register(&ObjectIntent {
+                    repository_id: repository.repository_id.clone(), job_id: job.id.clone(), object_id: object.into(),
+                    role: ObjectRole::Pack, byte_length: bytes.len() as u64, sha256: risunest_sync_wire::hash(bytes),
+                }).unwrap();
+            }
+            let session = r#"{"uploadId":"synthetic","key":"packs/pack-a","partSize":1024,"parts":[]}"#;
+            let data = ResumeData::S3Multipart(session.into());
+            journal.attempted("pack-a", Some(&ResumeState { data: data.clone(), confirmed_offset: 0, expires_at_ms: None })).unwrap();
+            journal.attempted("pack-b", None).unwrap();
+            drop(journal);
+
+            abort_left_uploads(app.handle(), &job, &cancel).await.unwrap();
+            assert_eq!(provider.aborted_uploads(), [serde_json::to_string(&data).unwrap()]);
+            assert!(TransferJournal::left_uploads(&journal_directory, &job.id).unwrap().is_empty());
+            abort_left_uploads(app.handle(), &job, &cancel).await.unwrap();
+            assert_eq!(provider.aborted_uploads().len(), 1);
+        });
+    }
 }

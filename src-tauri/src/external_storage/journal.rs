@@ -604,33 +604,40 @@ impl TransferJournal {
         store: &mut crate::persistent_store::PersistentStore,
         format_repository_id: &str,
     ) -> Result<SpoolCleanup> {
+        let Some(journal) = Self::open_ended(directory, job_id)? else {
+            let released = match store.external_job(job_id).map_err(storage)? {
+                Some(job) => {
+                    if job.id != job_id || job.repository_id != format_repository_id {
+                        return Err(corrupt());
+                    }
+                    if !matches!(job.phase.as_str(), "complete" | "cancelled") {
+                        return Ok(SpoolCleanup::Retained);
+                    }
+                    let released = store
+                        .release_external_capture(&job.capture_id, &job.id)
+                        .map_err(storage)?;
+                    if released {
+                        collect_released(store, &job);
+                    }
+                    released
+                }
+                None => store.external_job_has_no_capture_owner(job_id).map_err(storage)?,
+            };
+            return Ok(if released {
+                SpoolCleanup::Removed { objects: 0, bytes: 0 }
+            } else {
+                SpoolCleanup::Retained
+            });
+        };
+        journal.cleanup_terminal_spools(store, format_repository_id)
+    }
+
+    /// Reopens the journal a job left after its worker has exited, or `None`
+    /// when the job has none.
+    fn open_ended(directory: &Path, job_id: &str) -> Result<Option<Self>> {
         let path = directory.join("transfers.sqlite");
         match std::fs::symlink_metadata(&path) {
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                let released = match store.external_job(job_id).map_err(storage)? {
-                    Some(job) => {
-                        if job.id != job_id || job.repository_id != format_repository_id {
-                            return Err(corrupt());
-                        }
-                        if !matches!(job.phase.as_str(), "complete" | "cancelled") {
-                            return Ok(SpoolCleanup::Retained);
-                        }
-                        let released = store
-                            .release_external_capture(&job.capture_id, &job.id)
-                            .map_err(storage)?;
-                        if released {
-                            collect_released(store, &job);
-                        }
-                        released
-                    }
-                    None => store.external_job_has_no_capture_owner(job_id).map_err(storage)?,
-                };
-                return Ok(if released {
-                    SpoolCleanup::Removed { objects: 0, bytes: 0 }
-                } else {
-                    SpoolCleanup::Retained
-                });
-            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(storage(error)),
             Ok(_) => {}
         }
@@ -656,8 +663,37 @@ impl TransferJournal {
         if identity.job_id != job_id {
             return Err(corrupt());
         }
-        Self { db, directory: directory.into(), identity, verification: Default::default(), spool_budget: None, families: PackFamilies::new(ACTIVE_PACK_FAMILIES) }
-            .cleanup_terminal_spools(store, format_repository_id)
+        Ok(Some(Self { db, directory: directory.into(), identity, verification: Default::default(), spool_budget: None, families: PackFamilies::new(ACTIVE_PACK_FAMILIES) }))
+    }
+
+    /// Multipart uploads an ended job left without a receipt. The provider
+    /// keeps their parts until each is aborted.
+    pub(crate) fn left_uploads(directory: &Path, job_id: &str) -> Result<Vec<(String, ResumeState)>> {
+        let Some(journal) = Self::open_ended(directory, job_id)? else { return Ok(Vec::new()); };
+        let mut query = journal.db
+            .prepare("SELECT id,resume FROM objects WHERE resume IS NOT NULL AND receipt IS NULL ORDER BY id")
+            .map_err(storage)?;
+        let rows = query
+            .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))
+            .map_err(storage)?;
+        let mut uploads = Vec::new();
+        for row in rows {
+            let (id, encoded) = row.map_err(storage)?;
+            let resume: StoredResume = serde_json::from_str(&encoded).map_err(|_| corrupt())?;
+            if matches!(resume.data, super::contract::ResumeData::S3Multipart(_)) {
+                uploads.push((id, resume.into_state()));
+            }
+        }
+        Ok(uploads)
+    }
+
+    /// Forgets an upload of an ended job once the provider has aborted it.
+    pub(crate) fn forget_upload(directory: &Path, job_id: &str, object: &str) -> Result<()> {
+        let journal = Self::open_ended(directory, job_id)?.ok_or_else(corrupt)?;
+        journal.db
+            .execute("UPDATE objects SET resume=NULL WHERE id=?1 AND receipt IS NULL", [object])
+            .map_err(storage)?;
+        Ok(())
     }
 
     pub(crate) fn progress(directory: &Path, job_id: &str) -> Result<(u64, u64, u64, u64)> {
