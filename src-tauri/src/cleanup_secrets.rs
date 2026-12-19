@@ -154,6 +154,27 @@ pub(crate) fn backend(root: &Path, purpose: Purpose, id: &str) -> Result<Option<
     Ok(existing(root, &entry_path(root, purpose, id)?)?.map(|entry| entry.backend))
 }
 
+/// The IDs of the index entries for `purpose`. An entry that cannot be read is left out, so
+/// nothing decides about it.
+pub(crate) fn ids(root: &Path, purpose: Purpose) -> Result<Vec<String>, String> {
+    let _lock = INDEX_LOCK.lock().map_err(|_| "secret-index-unavailable")?;
+    let directory = root.join(DIRECTORY);
+    match fs::symlink_metadata(&directory) {
+        Ok(metadata) if !metadata.is_dir() || crate::trust_boundary::is_link_like(&metadata) => return Err("secret-index-corrupt".into()),
+        Ok(_) => (),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(_) => return Err("secret-index-unavailable".into()),
+    }
+    let mut ids = Vec::new();
+    for file in fs::read_dir(&directory).map_err(|_| "secret-index-unavailable")? {
+        let path = file.map_err(|_| "secret-index-unavailable")?.path();
+        if let Ok(entry) = read_inventory_entry(root, &path, true) {
+            if entry.purpose == purpose { ids.push(entry.id); }
+        }
+    }
+    Ok(ids)
+}
+
 pub(crate) fn remove_one(root: &Path, purpose: Purpose, id: &str, remove: impl FnOnce(Backend) -> Result<(), String>) -> Result<(), String> {
     let _lock = INDEX_LOCK.lock().map_err(|_| "secret-index-unavailable")?;
     let path = entry_path(root, purpose, id)?;

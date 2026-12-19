@@ -1150,6 +1150,10 @@ fn open_persistent_store(
     static START_LEFTOVERS: std::sync::Once = std::sync::Once::new();
     START_LEFTOVERS.call_once(|| {
         crate::trust_boundary::remove_owned_entries_later(persistent_store.start_leftovers(), "Persistent store");
+        match crate::server_sync::credentials::unnamed(&persistent_store) {
+            Ok(ids) => crate::server_sync::credentials::remove_unnamed_later(app_data_dir, ids),
+            Err(error) => crate::nlog!("warn", "Server credentials were not examined: {}", error.code),
+        }
     });
     *store = Some(persistent_store);
 

@@ -64,6 +64,14 @@ fn server_root(root: &Path) -> Result<Option<PathBuf>> {
 }
 
 
+/// Removes the working copies the send and receive lanes keep for a retry. The library holds
+/// every body in them, so a later operation copies again what it needs.
+pub(crate) fn remove_working_copies(root: &Path) -> std::io::Result<()> {
+    let name = super::lww_client::LWW_CACHE;
+    crate::trust_boundary::remove_owned_entry(root, &root.join("server-sync"), name, |entry| entry == super::lww_client::LWW_CACHE)
+        .map(drop)
+}
+
 fn require_unblocked(blocked: Option<&str>) -> Result<()> {
     if let Some(code) = blocked {
         return Err(SyncError::new(code, 409));
@@ -122,7 +130,7 @@ pub(crate) fn cache_usage(
             // its retry, so a cleanup removes all of them.
             let reclaimable = blocked.is_none();
             if reclaimable && clean {
-                fs::remove_dir_all(&cache)?;
+                remove_working_copies(root)?;
                 continue;
             }
             visit_files(&cache, &mut |file, bytes| {
