@@ -362,21 +362,24 @@ fn the_library_format_rises_by_level_and_stops_clients_behind_it_in_store_operat
 
 #[test]
 fn an_empty_library_switches_only_while_it_holds_no_other_unit() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = Store::init(dir.path()).unwrap();
-    let mut a = device(&store);
-    let mut b = device(&store);
-    (a.format_level, b.format_level) = (Some(3), Some(3));
-    let first = request(&store, WRITER_A, "a", vec![level(WRITER_A, 1, 3)]);
-    store.push_to_empty_library(&a, &first).unwrap();
-    // A second client racing on the same empty library ends at the same level.
-    let second = request(&store, WRITER_B, "b", vec![level(WRITER_B, 1, 3)]);
-    assert!(store
-        .push_to_empty_library(&b, &second)
-        .unwrap()
-        .accepted_keys
-        .is_empty());
-    assert_eq!(store.library_format(), 3);
+    // A client starts an empty library at its own level, 2 or 3.
+    for target in [2, 3] {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::init(dir.path()).unwrap();
+        let mut a = device(&store);
+        let mut b = device(&store);
+        (a.format_level, b.format_level) = (Some(target), Some(target));
+        let first = request(&store, WRITER_A, "a", vec![level(WRITER_A, 1, target)]);
+        store.push_to_empty_library(&a, &first).unwrap();
+        // A second client racing on the same empty library ends at the same level.
+        let second = request(&store, WRITER_B, "b", vec![level(WRITER_B, 1, target)]);
+        assert!(store
+            .push_to_empty_library(&b, &second)
+            .unwrap()
+            .accepted_keys
+            .is_empty());
+        assert_eq!(store.library_format(), target);
+    }
 
     let dir = tempfile::tempdir().unwrap();
     let store = Store::init(dir.path()).unwrap();
