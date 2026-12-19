@@ -749,9 +749,9 @@ describe('production persistent working-set publication', () => {
                     return value
                 })
             } else {
-                const read = lease.readRoot.bind(lease)
-                vi.spyOn(lease, 'readRoot').mockImplementationOnce(async () => {
-                    const value = await read()
+                const read = lease.readRootSelection.bind(lease)
+                vi.spyOn(lease, 'readRootSelection').mockImplementationOnce(async (selection) => {
+                    const value = await read(selection)
                     entered()
                     await blocked
                     return value

@@ -357,13 +357,78 @@ describe('LWW renderer save path', () => {
         const baseline = captureLwwWorkingSetBaseline(database, captureRootEntries(capturePersistentRoot(database)), database.botPresets)
         const root = { ...capturePersistentRoot(database), personas: [...database.personas].reverse() }
         const presets = [...database.botPresets].reverse()
-        const reader = createLeaseStub({ readRoot: async () => ({ revision: 2, value: root }),
+        const reader = createLeaseStub({ revision: 2, readRootSelection: async (selection) => projectRootSelection(root, 2, selection),
             queryPresets: async () => ({ revision: 2, items: presets.map((preset, configuredIndex) => ({ id: preset['id'], name: preset.name, configuredIndex })) }),
         })
         await applyLwwWorkingSetUnits(database, baseline, reader, ['["order","presets"]', '["order","personas"]'])
         expect(database.botPresets[database.botPresetsId]['id']).toBe(selectedPreset)
         expect(database.personas[database.selectedPersona].id).toBe('two')
         expect(baseline.root.selectedPersona).toBe('two')
+    })
+
+    describe('a received unit reads only the root parts its key names', () => {
+        const seed = {
+            theme: 'acknowledged', characterOrder: ['char-b', 'char-a'],
+            explicitGlobalChatVariables: { alpha: 'acknowledged', toggle_mode: '0' }, protectedPresetValues: { mainPrompt: 'acknowledged' },
+            personas: [{ id: 'persona-one', name: 'Acknowledged' }],
+            modules: [{ id: 'module-one', name: 'Acknowledged' }, { id: 'module-two', name: 'Sibling' }],
+            loadouts: [{ id: 'loadout-one', name: 'Acknowledged' }],
+        }
+        const stored = {
+            theme: 'stored', characterOrder: ['char-a', 'char-b'],
+            explicitGlobalChatVariables: { alpha: 'stored', toggle_mode: '1' }, protectedPresetValues: { mainPrompt: 'stored' },
+            personas: [{ id: 'persona-one', name: 'Stored' }],
+            modules: [{ id: 'module-two', name: 'Sibling' }, { id: 'module-one', name: 'Stored' }],
+            loadouts: [{ id: 'loadout-one', name: 'Acknowledged' }, { id: 'loadout-two', name: 'Added' }],
+        }
+        const none = { fields: [], orders: [], members: {} }
+        it.each([
+            ['["root","theme"]', { ...none, fields: ['theme'] }, (db: Database) => expect(db.theme).toBe('stored')],
+            ['["variable","alpha"]', { ...none, members: { explicitGlobalChatVariables: ['alpha'] } }, (db: Database) => expect(db.explicitGlobalChatVariables).toEqual({ alpha: 'stored', toggle_mode: '0' })],
+            ['["toggle","toggle_mode"]', { ...none, members: { explicitGlobalChatVariables: ['toggle_mode'] } }, (db: Database) => expect(db.explicitGlobalChatVariables).toEqual({ alpha: 'acknowledged', toggle_mode: '1' })],
+            ['["preset-protected","mainPrompt"]', { ...none, members: { protectedPresetValues: ['mainPrompt'] } }, (db: Database) => expect(db.protectedPresetValues).toEqual({ mainPrompt: 'stored' })],
+            ['["persona","persona-one","name"]', { ...none, members: { personas: ['persona-one'] } }, (db: Database) => expect(db.personas).toEqual([{ id: 'persona-one', name: 'Stored' }])],
+            ['["record","modules","module-one"]', { ...none, members: { modules: ['module-one'] } }, (db: Database) => expect(db.modules).toEqual([{ id: 'module-one', name: 'Stored' }, { id: 'module-two', name: 'Sibling' }])],
+            ['["exists","loadouts","loadout-two"]', { ...none, members: { loadouts: ['loadout-two'] } }, (db: Database) => expect(db.loadouts).toEqual(stored.loadouts)],
+            ['["order","modules"]', { ...none, orders: ['modules'] }, (db: Database) => expect(db.modules.map((value) => value.id)).toEqual(['module-two', 'module-one'])],
+            ['["order","characters"]', { ...none, fields: ['characterOrder'] }, (db: Database) => expect(db.characterOrder).toEqual(['char-a', 'char-b'])],
+            ['["order","presets"]', null, (db: Database) => expect(db.botPresets.map((value) => value['id'])).toEqual(['preset-alpha', 'preset-beta'])],
+            ['["exists","character","char-new"]', null, (db: Database) => expect(db.characters.map((value) => value.chaId)).toEqual(['char-b', 'char-a', 'char-c'])],
+            ['["order","conversations","char-a"]', null, (db: Database) => expect(db.characters[1].chats.map((value) => value.id)).toEqual(['conv-short', 'conv-long'])],
+            ['["preset","preset-alpha","name"]', null, (db: Database) => expect(db.botPresets[1].name).toBe('Stored alpha')],
+        ] as const)('%s', async (key, selection, check) => {
+            const { database } = await harness()
+            Object.assign(database, structuredClone(seed))
+            const baseline = captureLwwWorkingSetBaseline(database, captureRootEntries(capturePersistentRoot(database)), database.botPresets)
+            const root = { ...capturePersistentRoot(database), ...structuredClone(stored) } as unknown as PersistentRoot
+            const presets = [{ ...database.botPresets[1], name: 'Stored alpha' }, database.botPresets[0]]
+            const { chats: _chats, ...detail } = database.characters[1]
+            const selections: unknown[] = []
+            const reader = createLeaseStub({ revision: 2,
+                readRootSelection: async (parts) => { selections.push(parts); return projectRootSelection(root, 2, parts) },
+                queryPresets: async () => ({ revision: 2, items: presets.map((preset, configuredIndex) => ({ id: preset['id'] as string, name: preset.name, configuredIndex })) }),
+                readPreset: async (id) => ({ revision: 2, value: structuredClone(presets.find((preset) => preset['id'] === id)!) }),
+                readCharacterSummary: async () => null,
+                readCharacter: async () => ({ revision: 2, value: structuredClone(detail) }),
+                queryConversations: async (input) => ({ revision: 2, items: ['conv-short', 'conv-long'].map((id, configuredIndex) => ({ id, characterId: input.characterId, name: id, configuredIndex, recentAt: 0, messageCount: 0 })) }),
+            })
+            await applyLwwWorkingSetUnits(database, baseline, reader, [key])
+            expect(selections).toEqual(selection ? [selection] : [])
+            check(database)
+        })
+
+        it('and orders a collection whose members share a name as its whole value does', async () => {
+            const { database } = await harness()
+            database.modules = [{ id: 'module-two', name: 'Second' }, { id: 'module-one', name: 'First' }] as unknown as Database['modules']
+            const baseline = captureLwwWorkingSetBaseline(database, captureRootEntries(capturePersistentRoot(database)), database.botPresets)
+            const root = { ...capturePersistentRoot(database), modules: [{ id: 'module-two' }, { id: 'module-one' }, { id: 'module-two', name: 'Shared' }] } as unknown as PersistentRoot
+            const selections: unknown[] = []
+            const reader = createLeaseStub({ revision: 2, readRootSelection: async (parts) => { selections.push(parts); return projectRootSelection(root, 2, parts) } })
+            await applyLwwWorkingSetUnits(database, baseline, reader, ['["order","modules"]'])
+            expect(selections).toEqual([{ fields: [], orders: ['modules'], members: {} }, { fields: ['modules'] }])
+            // The last member with a name places it.
+            expect(database.modules.map((value) => value.id)).toEqual(['module-one', 'module-two'])
+        })
     })
 
     describe('a received unit leaves a live value edited since the acknowledged one', () => {
@@ -456,7 +521,8 @@ describe('LWW renderer save path', () => {
         const colorScheme = {...database.colorScheme,bgcolor:'#101010'}
         const blockedRealmCreators = [{id:'synthetic-creator',name:'Synthetic creator'}]
         const loadoutApplyOptions = {modules:false,globalVariables:true,preset:false,persona:true}
-        const reader = createLeaseStub({readRoot:async()=>({revision:2,value:{...capturePersistentRoot(database),risunestChatEditPopup:false,colorScheme,blockedRealmCreators,loadoutApplyOptions}})})
+        const root = {...capturePersistentRoot(database),risunestChatEditPopup:false,colorScheme,blockedRealmCreators,loadoutApplyOptions}
+        const reader = createLeaseStub({revision:2,readRootSelection:async(selection)=>projectRootSelection(root,2,selection)})
         await applyLwwWorkingSetUnits(database,baseline,reader,['["root","risunestChatEditPopup"]','["root","colorScheme"]','["root","blockedRealmCreators"]','["root","loadoutApplyOptions"]'])
         expect(database.risunestChatEditPopup).toBe(false)
         expect(database.colorScheme).toEqual(colorScheme)
