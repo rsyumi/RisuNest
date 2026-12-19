@@ -17,7 +17,7 @@ import {
     deferred,
     makeDatabase,
     makeStore,
-    publishRootFields,
+    publishRootMutations,
     recordedDiagnostics,
     SaveCoordinator,
 } from './saveCoordinator.testSupport'
@@ -1978,7 +1978,7 @@ describe('SaveCoordinator', () => {
             replaceDatabase: replacement => Object.assign(database, replacement),
             publishCharacterMutation: state => {
                 database.characters = database.characters.filter(character => character.chaId !== state.characterId)
-                publishRootFields(database, state)
+                publishRootMutations(database, state.rootMutations)
             },
         })
         coordinator.initialize(storage.revision)

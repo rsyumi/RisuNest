@@ -229,16 +229,22 @@ export function acknowledgeRootEntries(baseline: RootEntries, observed: RootEntr
 }
 
 /**
- * The root to publish after a commit stored `mutations`: the live root, with each stored field
- * applied where live still holds the value observed before sending. A field edited since keeps
- * its live value and stays dirty against the advanced baseline, and other fields are left as live
- * has them.
+ * The stored `mutations` whose fields live still holds as observed before sending. A field edited
+ * since keeps its live value and stays dirty against the advanced baseline.
+ */
+export function liveHeldRootMutations(observed: RootEntries, live: RootEntries, mutations: readonly RootMutation[]): RootMutation[] {
+    return mutations.filter((mutation) => sameEntryValue(live.get(mutation.key), observed.get(mutation.key)))
+}
+
+/**
+ * The root to publish after a commit stored `mutations`: the live root, with the mutations
+ * `liveHeldRootMutations` keeps applied and other fields left as live has them.
  */
 export function rootAfterCommit(observed: RootEntries, live: RootEntries, mutations: readonly RootMutation[]): {
     root: PersistentRoot
     applied: RootMutation[]
 } {
-    const applied = mutations.filter((mutation) => sameEntryValue(live.get(mutation.key), observed.get(mutation.key)))
+    const applied = liveHeldRootMutations(observed, live, mutations)
     const root = rootFromEntries(live) as Record<string, unknown>
     for (const mutation of applied) {
         if (mutation.type === 'delete') delete root[mutation.key]

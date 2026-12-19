@@ -1,7 +1,6 @@
 import { vi } from 'vitest'
 import {
     SaveCoordinator as ProductionSaveCoordinator,
-    type PersistentCharacterMutationResult,
     type SaveCoordinatorDependencies,
 } from './saveCoordinator'
 import type { Database } from './database.svelte'
@@ -83,12 +82,12 @@ export function rootSelectionReader(root: () => object, revision: number | (() =
     return async (selection) => projectRootSelection(root(), typeof revision === 'number' ? revision : revision(), selection)
 }
 
-/** Writes the root fields a character mutation publishes into a test working set. */
-export function publishRootFields(database: Database, result: Pick<PersistentCharacterMutationResult, 'rootMutations'>): void {
-    const fields = database as unknown as Record<string, unknown>
-    for (const mutation of result.rootMutations) {
-        if (mutation.type === 'delete') delete fields[mutation.key]
-        else fields[mutation.key] = structuredClone(mutation.value)
+/** Writes the root edits a preset or character publication carries into a test working set, field by field. */
+export function publishRootMutations(database: Database, mutations: readonly RootMutation[]): void {
+    const record = database as unknown as Record<string, unknown>
+    for (const mutation of mutations) {
+        if (mutation.type === 'delete') delete record[mutation.key]
+        else record[mutation.key] = structuredClone(mutation.value)
     }
 }
 

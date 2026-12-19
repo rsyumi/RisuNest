@@ -57,7 +57,7 @@ describe('store-backed preset operations', () => {
                 mainPrompt: database.mainPrompt,
             }),
             applyPreset: (root, selected) => {
-                root.mainPrompt = selected.mainPrompt
+                (root as unknown as Database).mainPrompt = selected.mainPrompt
             },
             mutatePersistentPresets: vi.fn(async (_reason, mutate) => {
                 const { characters: _characters, botPresets: _botPresets, ...root } = structuredClone(live)

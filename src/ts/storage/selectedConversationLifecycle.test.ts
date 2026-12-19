@@ -1483,6 +1483,7 @@ describe('selected conversation lifecycle', () => {
         await store.open()
         const initial = await store.replaceFromDatabase(database)
         const state: PersistentDataRuntimeStateAdapter = {
+            captureWorkingSetDatabase: () => workingCopy,
             captureRoot: () => capturePersistentRoot(workingCopy),
             captureSelectedCharacter: () => workingCopy.characters[0] ?? null,
             captureCharacter: (id) =>
@@ -1491,9 +1492,6 @@ describe('selected conversation lifecycle', () => {
             getSelectedConversationId: () => workingCopy.characters[0]?.chats[0]?.id,
             replaceDatabase: (next) => {
                 workingCopy = next
-            },
-            publishRootWorkingSet: (root) => {
-                Object.assign(workingCopy, root)
             },
             publishCharacter: (next) => {
                 workingCopy.characters[0] = next

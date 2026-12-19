@@ -5,7 +5,7 @@ vi.mock('@tauri-apps/api/core', async (importOriginal) => ({...await importOrigi
 import {SaveCoordinator} from './saveCoordinator'
 import {createLeaseStub,createStoreStub} from './persistentDataStore.testSupport'
 import {RevisionConflictError} from './persistentDataStore'
-import {makeDatabase,publishRootFields} from './saveCoordinator.testSupport'
+import {makeDatabase,publishRootMutations} from './saveCoordinator.testSupport'
 import {capturePersistentRoot} from './persistentDataRuntime'
 import {projectRootSelection} from './storeSelectors'
 import {scheduleDeletedOwnerAssetCleanup} from './deletedOwnerAssetCleanup'
@@ -38,7 +38,7 @@ function fixture(stamp: string | undefined, recheck=stamp, archived=false) {
     })
     const store=createStoreStub({queryCharacters:async()=>({revision:native.revision,items:[summary]}),acquireRevision:async(revision)=>lease(revision),commit})
     const coordinator:SaveCoordinator=new SaveCoordinator({store,captureRoot:()=>capturePersistentRoot(database),captureCharacter:()=>null,captureSelectedCharacter:()=>null,replaceDatabase:()=>{},
-        publishCharacterMutation:(result)=>publishRootFields(database,result),forgetStrongBans,
+        publishCharacterMutation:(result)=>publishRootMutations(database,result.rootMutations),forgetStrongBans,
         deletedCharacterAssets:{collectConversationKeys:async()=>['assets/chat.png'],cleanup:(keys,startedAtMs)=>scheduleDeletedOwnerAssetCleanup(keys,startedAtMs,'deleted-owner-assets',()=>({
             runtime:{getStorageAuthorityEpoch:()=>coordinator.storageAuthorityEpoch,flushPendingData:(reason)=>coordinator.flushPendingData(reason),
                 runStorageOnlyMutation:(operation)=>coordinator.runStorageOnlyMutation(operation)},

@@ -282,14 +282,14 @@ describe('production persistent working-set publication', () => {
         await runtime.flushPendingDataLocally('sparse-activated-no-op')
         expect(commit).not.toHaveBeenCalled()
         if (scope === 'metadata') await runtime.mutatePersistentCharacterDetail('sparse-owner', 'first-targeted-edit', ({character}) => { character.desc = 'Real targeted edit' })
-        if (scope === 'presets') await runtime.mutatePersistentPresets('first-targeted-preset', (state) => { state.root.username = 'Explicit root edit' })
+        if (scope === 'presets') await runtime.mutatePersistentPresets('first-targeted-preset', (state) => { state.root.currentPluginProvider = 'Explicit root edit' })
         if (scope === 'delete') await runtime.deletePersistentCharacter('sparse-owner', 'first-targeted-delete')
         if (scope === 'upsert') await runtime.upsertPersistentCompleteCharacter('new-owner', 'first-targeted-upsert', () => ({type: 'character', chaId: 'new-owner', name: 'New', chatPage: 0, chatFolders: [], chats: []}) as Database['characters'][number])
         if (scope === 'module') await runtime.appendPersistentRootModule('first-targeted-module', {module: {id: 'new-module', name: 'New module', description: ''}, assetAliases: [], ownerHead: {present: false, manifestHash: null, entryCount: 0}})
         await runtime.flushPendingDataLocally('after-targeted-edit')
         expect(commit).toHaveBeenCalledOnce()
         if (scope === 'metadata') expect(commit.mock.calls[0][0]).toMatchObject({unitMutations: [{key: '["character","sparse-owner","desc"]', type: 'set', value: 'Real targeted edit'}]})
-        expect(commit.mock.calls.flatMap(([input]) => input.rootMutations ?? []).filter((value) => value.key !== 'characterOrder')).toEqual(scope === 'presets' ? [{type: 'set', key: 'username', value: 'Explicit root edit'}] : [])
+        expect(commit.mock.calls.flatMap(([input]) => input.rootMutations ?? []).filter((value) => value.key !== 'characterOrder')).toEqual(scope === 'presets' ? [{type: 'set', key: 'currentPluginProvider', value: 'Explicit root edit'}] : [])
         expect((await store.readRoot()).value).not.toHaveProperty('translatorMaxResponse')
     })
 
@@ -435,7 +435,7 @@ describe('production persistent working-set publication', () => {
         expect(roots.map((value) => value.key).filter((key) => !['characterOrder', 'translator', 'removedRoot', 'addedRoot'].includes(key))).toEqual([])
     })
 
-    it('observes and persists edits through a retained module after a preset operation', async () => {
+    it('observes and persists edits through a retained module during and after a preset import', async () => {
         const initial = {
             username: 'Before', botPresets: [], botPresetsId: 0, characters: [], plugins: [],
             modules: [{ id: 'module', name: 'Synthetic module', description: '' }],
@@ -443,33 +443,41 @@ describe('production persistent working-set publication', () => {
         const indexedDB = new IDBFactory()
         const store = new IndexedDbPersistentDataStore('root-publication-edit', indexedDB, IDBKeyRange)
         await store.open()
-        const { revision } = await store.replaceFromDatabase(initial)
+        await store.replaceFromDatabase(initial)
         setDatabaseLite(initial)
         selectedCharID.set(-1)
-        const adapter = createProductionStateAdapter()
-        const coordinator = new SaveCoordinator({ store, ...adapter })
-        coordinator.initialize(revision)
-        const markDirty = vi.fn((bytes: number) => coordinator.markPersistentDataDirty(bytes))
+        const runtime = createPersistentDataRuntime({ store, state: createProductionStateAdapter(), prepareDatabase: async (value) => value })
+        await runtime.initializeActiveWorkingSet(getDatabase())
+        const markDirty = vi.fn((bytes: number) => runtime.markPersistentDataDirty(bytes))
         const dispose = observePersistentSaveChanges({
             readDatabase: getDatabase, readSelectedCharacter: () => null, markDirty,
         })
+        const commit = vi.spyOn(store, 'commit')
         try {
             flushSync()
             const module = getDatabase().modules[0]
-            await coordinator.mutatePersistentPresets('synthetic-preset-operation', ({ root }) => {
-                root.username = 'After'
+            await runtime.mutatePersistentPresets('import-preset', ({ root, presets }) => {
+                module.name = 'Edited during the import'
+                presets.push({ id: 'imported', name: 'Imported' } as Database['botPresets'][number])
+                root.currentPluginProvider = 'After'
             })
+            // The import stores the preset alone; the module edit stays pending.
+            expect(commit).toHaveBeenCalledOnce()
+            expect(JSON.stringify(commit.mock.calls[0][0])).not.toContain('Edited during the import')
             flushSync()
+            expect(getDatabase().modules[0]).toBe(module)
+            expect(module.name).toBe('Edited during the import')
             markDirty.mockClear()
             module.description = 'Edited after publication'
             flushSync()
             expect(markDirty).toHaveBeenCalled()
-            await coordinator.flushPendingDataLocally('synthetic-retained-editor')
+            await runtime.flushPendingDataLocally('synthetic-retained-editor')
             const reopened = new IndexedDbPersistentDataStore('root-publication-edit', indexedDB, IDBKeyRange)
             await reopened.open()
             expect((await reopened.readRoot()).value).toMatchObject({
-                username: 'After', modules: [{ description: 'Edited after publication' }],
+                currentPluginProvider: 'After', modules: [{ name: 'Edited during the import', description: 'Edited after publication' }],
             })
+            expect((await reopened.queryPresets()).items.map((item) => item.id)).toEqual(['imported'])
         } finally {
             dispose()
         }
@@ -490,7 +498,7 @@ describe('production persistent working-set publication', () => {
             root.username = 'After'
             const adapter = createProductionStateAdapter()
             if (kind === 'root') adapter.publishRootWorkingSet!(root)
-            if (kind === 'preset') adapter.publishPresetWorkingSet!({ revision: 2, root, presets: [] })
+            if (kind === 'preset') adapter.publishPresetWorkingSet!({ revision: 2, rootMutations: [{ type: 'set', key: 'username', value: 'After' }], presets: [] })
             if (kind === 'character') adapter.publishCharacterMutation!({
                 revision: 2, kind: 'detail', characterId: 'absent', character: null,
                 rootMutations: [{ type: 'set', key: 'username', value: root.username }, { type: 'set', key: 'modules', value: root.modules }],
