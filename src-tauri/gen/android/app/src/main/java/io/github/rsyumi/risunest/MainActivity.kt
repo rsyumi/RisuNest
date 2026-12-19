@@ -546,6 +546,40 @@ internal fun cleanupLegacyOpenedFiles(
     .sorted()
 }
 
+/**
+ * Removes the opened file's copy once the page reports that its import finished or was refused.
+ * [released] runs after the copy is gone, so no later opening can take the path while it is being deleted.
+ */
+internal fun acknowledgeLegacyOpenedFileCopy(directory: File, path: String, released: (String) -> Unit) {
+  val root = directory.canonicalFile
+  val source = File(path)
+  if (source.parentFile?.canonicalFile != root || source.canonicalFile.parentFile != root) return
+  if (File("${source.absolutePath}.pending").delete()) {
+    File("${source.absolutePath}.delivered").delete()
+    source.delete()
+    released(source.absolutePath)
+  }
+}
+
+/**
+ * Removes the file copies an earlier process left: selected documents and unpublished spools.
+ * Ready spools stay, since they are offered again.
+ */
+internal fun sweepEarlierProcessFileCopies(
+  selectedDocuments: File,
+  spools: SafSpoolStore,
+  processStartMillis: Long,
+  nowMillis: Long = System.currentTimeMillis(),
+  onError: (Exception) -> Unit,
+) {
+  cleanupStaleSelectedDocuments(selectedDocuments, processStartMillis, { discardSelectedDocument(selectedDocuments, it) }, onError)
+  try {
+    spools.cleanupStale(nowMillis = nowMillis, abandonedStagingBeforeMillis = processStartMillis)
+  } catch (error: Exception) {
+    onError(error)
+  }
+}
+
 internal class LegacyOpenedFileReplay(val deliver: List<String>, val interrupted: List<String>)
 
 /**
@@ -910,6 +944,11 @@ class MainActivity : TauriActivity(), RendererRecoveryHost {
     super.onCreate(savedInstanceState)
     safScope.launch(Dispatchers.IO) {
       cleanupLegacyOpenedFiles(File(cacheDir, "opened_files"))
+      val processStartMillis = System.currentTimeMillis() -
+        (SystemClock.elapsedRealtime() - android.os.Process.getStartElapsedRealtime())
+      sweepEarlierProcessFileCopies(File(cacheDir, "selected_documents"), safSpoolStore(), processStartMillis) { error ->
+        Log.e(TAG, "Could not remove a file copy of an earlier process", error)
+      }
     }
     DeviceSecrets.initialize()
     ExternalStorageAuthorization.onOAuthRedirectIntent(intent)
@@ -2790,12 +2829,8 @@ class MainActivity : TauriActivity(), RendererRecoveryHost {
   }
 
   private fun acknowledgeLegacyOpenedFile(path: String) {
-    val directory = File(cacheDir, "opened_files").canonicalFile
-    val source = File(path)
-    if (source.parentFile?.canonicalFile != directory || source.canonicalFile.parentFile != directory) return
-    if (File("${source.absolutePath}.pending").delete()) {
-      File("${source.absolutePath}.delivered").delete()
-      mainHandler.post { deliveredLegacyPaths.remove(source.absolutePath) }
+    acknowledgeLegacyOpenedFileCopy(File(cacheDir, "opened_files"), path) { released ->
+      mainHandler.post { deliveredLegacyPaths.remove(released) }
     }
   }
 
