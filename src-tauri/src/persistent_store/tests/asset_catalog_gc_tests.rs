@@ -1821,7 +1821,6 @@ fn unused_file_cleanup_keeps_aliases_referenced_in_any_stored_form_or_held_by_an
     };
 
     // An asset key nothing resolves blocks the cleanup, so no alias counts as unused.
-    let generation = super::active_generation(&store.connection).unwrap();
     replace_root(&mut store, r#"{"image":"assets/unknown.bin"}"#);
     assert!(store.delete_orphaned_asset_aliases(&OrphanAliasScope::Cleanup { now_ms: now }).unwrap().is_empty());
     kept(&store, &[]);
