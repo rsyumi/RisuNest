@@ -1,5 +1,13 @@
 export const languageChineseTraditional = {
     risuNest: {
+        storage: {
+            downloadedModels: '已下載的模型',
+            translationModels: '翻譯模型',
+            preservedSources: '來源檔案保留區',
+            deleteDownloadedModelsConfirm: '要刪除已下載的模型嗎？需要時會重新下載模型。',
+            deleteTranslationModelsConfirm: '要刪除翻譯模型嗎？翻譯時會重新下載模型。',
+            deletePreservedSourcesConfirm: '要刪除來源檔案保留區中的檔案嗎？刪除的檔案無法復原。',
+        },
         importDialog: {
             warningUpstreamRestoreLosses: '部分冷儲存或嵌入資料無法復原。請檢查復原的資料。',
         },

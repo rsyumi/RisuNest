@@ -98,6 +98,26 @@ fn preservation_keeps_distinct_source_paths_even_when_bytes_are_live() {
         .unwrap(),
         b"synthetic file bytes"
     );
+    drop(index);
+
+    // The storage settings delete the whole area. A delete interrupted after the move is still
+    // counted, and neither the file cleanup nor a backup refuses what it left.
+    let preserved = preserved_source_bytes(directory.path()).unwrap();
+    assert!(preserved > 20, "{preserved}");
+    set_aside_preserved_sources(directory.path()).unwrap();
+    assert_eq!(preserved_source_bytes(directory.path()).unwrap(), preserved);
+    let gc = store.asset_gc_dry_run(10, None, 100, 0).unwrap();
+    assert!(!gc.report.blockers.iter().any(|blocker| blocker == "source-preservation-unscannable"), "{:?}", gc.report.blockers);
+    Catalog::create(directory.path(), "synthetic-after-delete", 0).unwrap()
+        .capture_preserved_sources(directory.path(), &Never).unwrap();
+    remove_set_aside_preserved_sources(directory.path()).unwrap();
+    assert_eq!(preserved_source_bytes(directory.path()).unwrap(), 0);
+    assert!(!directory.path().join("source-preservation").exists());
+    // A later restore preserves its sources again.
+    let again = RestoreInventory::build(&archive, directory.path(), &Never).unwrap();
+    let report = again.preserve(&archive, &store, &mut pins, &Never).unwrap().unwrap();
+    assert_eq!(report.bytes, "20");
+    assert!(preserved_source_bytes(directory.path()).unwrap() > 20);
 }
 
 #[test]

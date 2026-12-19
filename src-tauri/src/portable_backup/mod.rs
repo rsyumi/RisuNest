@@ -18,7 +18,10 @@ pub(crate) use validation::{
     registered_object_totals, scan_live_library, scan_registered_objects, validate_live_library,
     ObjectPage, ObjectTotals,
 };
-pub(crate) use restore_inventory::{PreservationReport, RestoreInventory};
+pub(crate) use restore_inventory::{
+    preserved_source_bytes, remove_set_aside_preserved_sources, set_aside_preserved_sources,
+    PreservationReport, RestoreInventory,
+};
 
 use crate::local_backup::CancellationProbe;
 use crate::persistent_store::StoreError;

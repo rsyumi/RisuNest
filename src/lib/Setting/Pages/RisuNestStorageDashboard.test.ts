@@ -2,6 +2,7 @@
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { mount, tick, unmount } from 'svelte'
+import { IDBFactory } from 'fake-indexeddb'
 
 const maintenance = vi.hoisted(() => ({
     getNativePersistentStorageStats: vi.fn(),
@@ -11,6 +12,8 @@ const maintenance = vi.hoisted(() => ({
     deleteNativePersistentSnapshot: vi.fn(),
     createNativePersistentSnapshot: vi.fn(),
     restoreNativePersistentSnapshot: vi.fn(),
+    getNativePreservedSourceBytes: vi.fn(async () => 0),
+    deleteNativePreservedSources: vi.fn(async () => {}),
     restartNativeApp: vi.fn(async () => {}),
 }))
 const server = vi.hoisted(() => ({
@@ -41,6 +44,8 @@ const core = vi.hoisted(() => ({ invoke: vi.fn(async (_command: string, _args?: 
 vi.mock('@tauri-apps/api/core', async (importOriginal) => ({ ...await importOriginal<typeof import('@tauri-apps/api/core')>(), invoke: core.invoke }))
 vi.mock('src/ts/storage/sync/syncConflictBackup', () => ({ getSyncConflictBackupStore: () => backups }))
 vi.mock('src/ts/alert', () => alerts)
+// The translation model cache is real; the stub keeps util's import graph out.
+vi.mock('src/ts/util', () => ({ asBuffer: <T,>(value: T) => value }) satisfies Partial<Record<keyof typeof import('src/ts/util'), unknown>>)
 vi.mock('src/ts/platform', async () => (await import('src/ts/platform.testSupport')).platformModule({ runtime: 'tauri', os: 'windows' }))
 
 import RisuNestStorageDashboard from './RisuNestStorageDashboard.svelte'
@@ -66,6 +71,7 @@ describe('RisuNestStorageDashboard', () => {
         mounted = undefined
         document.body.replaceChildren()
         vi.clearAllMocks()
+        vi.unstubAllGlobals()
     })
 
     const button = (target: HTMLElement, text: string) =>
@@ -611,5 +617,71 @@ describe('RisuNestStorageDashboard', () => {
         expect(create.textContent).not.toContain('Loading...')
         finish?.({ id: 'new.db', revision: 1, bytes: 1, durationMs: 1 })
         await vi.waitFor(() => expect(create.getAttribute('aria-busy')).toBeNull())
+    })
+
+    it('offers a delete for each kept kind that holds data and empties only that kind', async () => {
+        const strings = languageEnglish.risuNest.storage
+        // Stored response sizes by cache name and URL, behind a CacheStorage that creates a cache on open.
+        const cached: Record<string, Record<string, number>> = {
+            'webllm/model': { 'https://models.invalid/params_shard_0.bin': 2048 },
+            tfCache: { 'https://models.invalid/onnx/model.onnx': 1024 },
+            'unrelated-cache': { 'https://models.invalid/other.bin': 512 },
+        }
+        vi.stubGlobal('caches', {
+            keys: async () => Object.keys(cached),
+            open: async (name: string) => {
+                const entries = (cached[name] ??= {})
+                return {
+                    keys: async () => Object.keys(entries).map((url) => new Request(url)),
+                    match: async (request: Request) => request.url in entries ? new Response(new Uint8Array(entries[request.url])) : undefined,
+                    delete: async (request: Request) => delete entries[request.url],
+                }
+            },
+        })
+        vi.stubGlobal('indexedDB', new IDBFactory())
+        await new Promise<void>((resolve, reject) => {
+            const request = indexedDB.open('firefox-translations-models', 1)
+            request.onupgradeneeded = () => request.result.createObjectStore('cache', { keyPath: 'url' })
+            request.onerror = () => reject(request.error)
+            request.onsuccess = () => {
+                const transaction = request.result.transaction('cache', 'readwrite')
+                transaction.objectStore('cache').put({ url: 'https://models.invalid/model.enko.bin', checksum: 'synthetic', buffer: new ArrayBuffer(4096) })
+                transaction.oncomplete = () => { request.result.close(); resolve() }
+            }
+        })
+        alerts.alertConfirm.mockResolvedValue(true)
+        const target = setup()
+        const row = (kind: string) => target.querySelector<HTMLElement>(`[data-storage-kept="${kind}"]`)
+
+        await vi.waitFor(() => expect(row('translationModels')?.textContent).toContain('4.0 KiB'))
+        await vi.waitFor(() => expect(row('models')?.textContent).toContain('3.0 KiB'))
+        expect(row('models')?.textContent).toContain(strings.downloadedModels)
+        expect(row('translationModels')?.textContent).toContain(strings.translationModels)
+        expect(row('preservedSources')).toBeNull()
+
+        row('models')!.querySelector('button')!.click()
+
+        await vi.waitFor(() => expect(row('models')).toBeNull())
+        expect(alerts.alertConfirm).toHaveBeenCalledExactlyOnceWith(strings.deleteDownloadedModelsConfirm)
+        expect(cached).toEqual({ 'webllm/model': {}, tfCache: {}, 'unrelated-cache': { 'https://models.invalid/other.bin': 512 } })
+        expect(row('translationModels')).not.toBeNull()
+
+        row('translationModels')!.querySelector('button')!.click()
+
+        await vi.waitFor(() => expect(row('translationModels')).toBeNull())
+        expect(alerts.alertConfirm).toHaveBeenLastCalledWith(strings.deleteTranslationModelsConfirm)
+
+        maintenance.getNativePreservedSourceBytes.mockResolvedValueOnce(5 * 1024)
+        exact(target, strings.refresh)!.click()
+        await vi.waitFor(() => expect(row('preservedSources')?.textContent).toContain('5.0 KiB'))
+        expect(row('preservedSources')?.textContent).toContain(strings.preservedSources)
+        expect(row('models')).toBeNull()
+        expect(row('translationModels')).toBeNull()
+
+        row('preservedSources')!.querySelector('button')!.click()
+
+        await vi.waitFor(() => expect(row('preservedSources')).toBeNull())
+        expect(alerts.alertConfirm).toHaveBeenLastCalledWith(strings.deletePreservedSourcesConfirm)
+        expect(maintenance.deleteNativePreservedSources).toHaveBeenCalledOnce()
     })
 })

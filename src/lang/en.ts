@@ -3011,6 +3011,15 @@ export const languageEnglish = {
                 "Delete this snapshot? You won't be able to restore to this point.",
             deleteConflictBackupConfirm:
                 'Delete this conflict backup? This conflict backup cannot be recovered after deletion.',
+            downloadedModels: 'Downloaded models',
+            translationModels: 'Translation models',
+            preservedSources: 'Source preservation area',
+            deleteDownloadedModelsConfirm:
+                'Delete the downloaded models? Models are downloaded again when needed.',
+            deleteTranslationModelsConfirm:
+                'Delete the translation models? Models are downloaded again when you translate.',
+            deletePreservedSourcesConfirm:
+                'Delete the files in the source preservation area? Deleted files cannot be recovered.',
             trashedCount: '({0} in trash)',
             loadFailed: "Couldn't load storage information.",
             staleTotals:

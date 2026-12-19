@@ -2832,6 +2832,15 @@ export const languageKorean = {
                 '이 스냅샷을 삭제하시겠습니까? 삭제하면 이 시점으로 되돌릴 수 없습니다.',
             deleteConflictBackupConfirm:
                 '이 충돌 백업을 삭제하시겠습니까? 삭제한 충돌 백업은 복구할 수 없습니다.',
+            downloadedModels: '다운로드한 모델',
+            translationModels: '번역 모델',
+            preservedSources: '원본 보존 영역',
+            deleteDownloadedModelsConfirm:
+                '다운로드한 모델을 삭제하시겠습니까? 모델이 필요할 경우 다시 다운로드합니다.',
+            deleteTranslationModelsConfirm:
+                '번역 모델을 삭제하시겠습니까? 번역할 경우 모델을 다시 다운로드합니다.',
+            deletePreservedSourcesConfirm:
+                '원본 보존 영역의 파일을 삭제하시겠습니까? 삭제한 파일은 복구할 수 없습니다.',
             trashedCount: '(휴지통 {0}개)',
             loadFailed: '저장 공간 정보를 불러오지 못했습니다.',
             staleTotals:

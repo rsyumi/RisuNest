@@ -2108,6 +2108,29 @@ pub(crate) fn pds_storage_stats(
     )
 }
 
+#[tauri::command(async)]
+pub(crate) fn pds_preserved_sources_usage(state: State<'_, PersistentStoreState>) -> StoreResult<u64> {
+    logged(
+        "pds_preserved_sources_usage",
+        with_store(state, |store| Ok(crate::portable_backup::preserved_source_bytes(store.repository_root())?)),
+    )
+}
+
+#[tauri::command(async)]
+pub(crate) fn pds_preserved_sources_delete(app: AppHandle, state: State<'_, PersistentStoreState>) -> StoreResult<()> {
+    logged("pds_preserved_sources_delete", crate::async_worker::blocking(|| {
+        // Backups read the preserved sources and restores write them while they hold the library.
+        let _permit = file_admission(&app)
+            .map(|admission| admission.file(true).map_err(|_| StoreError::AssetInventoryBusy))
+            .transpose()?;
+        let repository = with_store_mutex(&state, |store| Ok(store.repository_root().to_path_buf()))?;
+        crate::portable_backup::remove_set_aside_preserved_sources(&repository)?;
+        // The file cleanup reads them under the store lock.
+        with_store_mutex(&state, |store| Ok(crate::portable_backup::set_aside_preserved_sources(store.repository_root())?))?;
+        Ok(crate::portable_backup::remove_set_aside_preserved_sources(&repository)?)
+    }))
+}
+
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct AssetGcMaintenanceResult {

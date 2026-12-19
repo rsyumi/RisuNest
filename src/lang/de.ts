@@ -1,5 +1,13 @@
 export const languageGerman = {
     risuNest: {
+        storage: {
+            downloadedModels: 'Heruntergeladene Modelle',
+            translationModels: 'Übersetzungsmodelle',
+            preservedSources: 'Bereich für aufbewahrte Quelldateien',
+            deleteDownloadedModelsConfirm: 'Heruntergeladene Modelle löschen? Modelle werden bei Bedarf erneut heruntergeladen.',
+            deleteTranslationModelsConfirm: 'Übersetzungsmodelle löschen? Modelle werden beim Übersetzen erneut heruntergeladen.',
+            deletePreservedSourcesConfirm: 'Dateien im Bereich für aufbewahrte Quelldateien löschen? Gelöschte Dateien können nicht wiederhergestellt werden.',
+        },
         importDialog: {
             warningUpstreamRestoreLosses: 'Einige Kaltlager- oder Inlay-Daten konnten nicht wiederhergestellt werden. Prüfen Sie die wiederhergestellten Daten.',
         },

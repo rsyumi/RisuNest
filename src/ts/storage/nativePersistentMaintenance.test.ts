@@ -29,6 +29,8 @@ import {
     deleteNativePersistentSnapshot,
     executeNativePersistentAssetGc,
     getNativePersistentStorageStats,
+    getNativePreservedSourceBytes,
+    deleteNativePreservedSources,
     previewNativePersistentAssetGc,
     checkpointNativePersistentStore,
     createNativePersistentSnapshot,
@@ -135,6 +137,8 @@ describe('native persistent maintenance', () => {
             await getNativePersistentStorageStats()
             await deleteNativePersistentSnapshot('ab18b8a5-f45c-46ba-bbf9-74b2cae87717')
             await previewNativePersistentAssetGc()
+            await getNativePreservedSourceBytes()
+            await deleteNativePreservedSources()
             await createPeriodicNativeSnapshotIfDue()
             expect(held).toEqual([])
             await executeNativePersistentAssetGc()
@@ -157,6 +161,8 @@ describe('native persistent maintenance', () => {
             ['pds_storage_stats'],
             ['pds_snapshot_delete', { id: 'ab18b8a5-f45c-46ba-bbf9-74b2cae87717' }],
             ['pds_asset_gc_preview'],
+            ['pds_preserved_sources_usage'],
+            ['pds_preserved_sources_delete'],
             ['pds_snapshot_list'],
             ['pds_snapshot_create', { reason: 'periodic', keepCount: 3 }],
             ['pds_asset_gc_execute'],
