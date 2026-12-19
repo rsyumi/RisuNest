@@ -179,6 +179,13 @@ try {
         const recovered = events.findLast(event => event.kind === 'document-start' && event.documentSequence === current.documentSequence)
         assert.equal(recovered?.rendererRecovery, true)
         assert.ok(events.some(event => event.kind === 'renderer-reload' && event.documentSequence === before.documentSequence && event.outcome === 'requested'))
+        assert.ok(Number.isSafeInteger(lost.rootBytes) && lost.rootBytes > 0, 'Native root byte count')
+        if (before.operation) {
+            assert.equal(lost.operation?.operation, before.operation.operation)
+            assert.equal(lost.operation?.phase, before.operation.phase)
+            assert.equal(lost.operation?.documentSequence, before.documentSequence)
+            assert.ok(Number.isSafeInteger(lost.operationAgeMs) && lost.operationAgeMs >= 0)
+        } else assert.equal(lost.operation, null)
         if (scenario === 'document-reset') {
             assert.equal(lost.phase, null, 'New document clears previous phase')
             assert.equal(lost.commit, null, 'Old document commit is not assigned to a new document')

@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { createGenerationDiagnostics, type GenerationDiagnosticAdmission, type GenerationListenerPayloadDiagnostic, type SyncRunDiagnostic } from './generationDiagnostics'
+import { PersistentStorageQuotaError, RevisionConflictError, SnapshotReleasedError } from './storage/persistentDataStore'
 
 describe('generation diagnostic boundary', () => {
     it('drops early events and correlates later events with the native document and generation', async () => {
@@ -73,6 +74,53 @@ describe('generation diagnostic boundary', () => {
             kind: 'sync-run', documentSequence: 3, eventSequence: 4, target: 'external',
             operation: 'receive', count: 2, more: true, outcome: 'complete', durationMs: 1235,
         })
+    })
+
+    it('holds store operations until the native document is known and sends only their codes', async () => {
+        const events: Record<string, unknown>[] = []
+        let ready!: (value: number) => void
+        let time = 100
+        const diagnostics = createGenerationDiagnostics({
+            enabled: true,
+            now: () => time,
+            invoke: (_command, args) => {
+                const event = args.event as Record<string, unknown>
+                events.push(event)
+                if (event.kind === 'document-start') return new Promise<number>((resolve) => { ready = resolve })
+                return Promise.resolve(4)
+            },
+        })
+        diagnostics.startDocument()
+        const startup = diagnostics.storeOperation('startup')
+        startup.phase('read')
+        time = 130.4
+        startup.phase('preparation', 0)
+        diagnostics.generation().phase('send-admitted', 'enter')
+        expect(events).toEqual([{ kind: 'document-start' }])
+        ready(4)
+        await Promise.resolve()
+        await Promise.resolve()
+        const save = diagnostics.storeOperation('character-import')
+        time = 200
+        save.phase('write-entry', 3)
+        const canary = 'PRIVATE_CONTENT_CANARY at C:/private/path'
+        for (const error of [
+            Object.assign(new Error(canary), { code: 'store-error' }), new RevisionConflictError(3, 5),
+            new SnapshotReleasedError(), new PersistentStorageQuotaError(), new DOMException(canary, 'AbortError'),
+            Object.assign(new Error(canary), { code: 'commit-busy' }), Object.assign(new Error(canary), { name: canary }), canary,
+        ]) save.failed(error, 3.5)
+        expect(JSON.stringify(events)).not.toContain('PRIVATE')
+        const operation = { kind: 'operation', documentSequence: 4 }
+        // The native parser rejects unknown fields, so the emitted names are exact.
+        expect(events.slice(1)).toEqual([
+            { ...operation, eventSequence: 1, operationSequence: 1, operation: 'startup', phase: 'read', elapsedMs: 0 },
+            { ...operation, eventSequence: 2, operationSequence: 1, operation: 'startup', phase: 'preparation', elapsedMs: 30, revision: 0 },
+            { ...operation, eventSequence: 3, operationSequence: 2, operation: 'character-import', phase: 'write-entry', elapsedMs: 70, revision: 3 },
+            ...['store', 'revision-conflict', 'snapshot-released', 'quota', 'cancelled', 'busy', 'error', 'error'].map((error, index) => ({
+                ...operation, eventSequence: 4 + index, operationSequence: 2, operation: 'character-import',
+                phase: 'write-entry', elapsedMs: 70, error,
+            })),
+        ])
     })
 
     it('recovers when startup readiness precedes the first native document', async () => {

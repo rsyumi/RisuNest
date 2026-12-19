@@ -17,6 +17,7 @@ import {
     deferred,
     makeDatabase,
     makeStore,
+    recordedDiagnostics,
     SaveCoordinator,
 } from './saveCoordinator.testSupport'
 
@@ -410,11 +411,13 @@ describe('SaveCoordinator', () => {
         ]
         const commit = vi.fn(async ({ expectedRevision }) => ({ revision: expectedRevision + 1 }))
         const store = makeStore(commit)
+        const { diagnostics, phases } = recordedDiagnostics()
         const coordinator = new SaveCoordinator({
             store,
             captureRoot: () => captureRoot(database),
             captureSelectedCharacter: () => database.characters[0],
             replaceDatabase: () => undefined,
+            diagnostics,
         })
         coordinator.initialize(2)
 
@@ -451,6 +454,20 @@ describe('SaveCoordinator', () => {
         const combined = committedChanges(commit.mock.calls[2][0])
         expect(combined).toMatchObject({ expectedRevision: 4, replaceCharacter: { name: 'Combined character' } })
         expect(combined.rootChanges).toEqual({ username: 'Combined root' })
+
+        database.username = 'With module'
+        database.modules = [{ id: 'module-a', name: 'Module', description: '' }] as Database['modules']
+        coordinator.markPersistentDataDirty(1)
+        await coordinator.flushPendingData('module')
+        database.personas = [{ id: 'persona-a', name: 'Persona' }] as Database['personas']
+        coordinator.markPersistentDataDirty(1)
+        await coordinator.flushPendingData('persona')
+        // Background saves report by the root-level units they write; a character-only save reports none.
+        const save = (operation: string, expected: number) => ['write-entry', 'write-outcome', 'settled']
+            .map((phase, index) => ({ operation, phase, revision: index ? expected + 1 : expected }))
+        await vi.waitFor(() => expect(phases()).toEqual([
+            ...save('settings-save', 2), ...save('settings-save', 4), ...save('module-save', 5), ...save('persona-save', 6),
+        ]))
     })
 
     function makeChattyDatabase() {

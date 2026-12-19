@@ -53,6 +53,11 @@ struct BackgroundWork {
     outcome: Option<BackgroundOutcome>,
 }
 codes!(FailureReason { ConversationChanged, TriggerStop, MemoryFailed, TokenLimit, Fenced, Error, StreamError });
+codes!(StoreOperation { PresetAdd, PresetImport, PresetActivation, PresetDeletion,
+    CharacterImport, CharacterUpdate, CharacterTrash, CharacterRestore, CharacterDeletion,
+    ModuleSave, PluginSave, PersonaSave, SettingsSave, Startup, FullRefresh, SyncApply });
+codes!(OperationPhase { Read, Preparation, WriteEntry, WriteOutcome, Projection, Settled });
+codes!(OperationError { RevisionConflict, SnapshotReleased, Quota, Fenced, Cancelled, Busy, Validation, Store, Error });
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "kebab-case", rename_all_fields = "camelCase", deny_unknown_fields)]
@@ -89,6 +94,11 @@ pub(crate) enum Event {
         listeners: u32, full_history_listeners: u32,
         conversations: Option<u32>, messages: Option<u32>, message_characters: Option<u64>,
     },
+    /// A store operation reached `phase`, `elapsed_ms` after it began.
+    Operation {
+        document_sequence: u64, event_sequence: u64, operation_sequence: u64, operation: StoreOperation,
+        phase: OperationPhase, elapsed_ms: u64, revision: Option<i64>, error: Option<OperationError>,
+    },
 }
 
 #[derive(Clone, Serialize)]
@@ -119,16 +129,36 @@ struct CommitSlot {
     document_sequence: u64, expected_revision: i64, revision: Option<i64>,
     outcome: &'static str, error_code: Option<&'static str>, time_ms: u64,
 }
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct OperationSlot {
+    document_sequence: u64, operation_sequence: u64, operation: StoreOperation, phase: OperationPhase,
+    elapsed_ms: u64, revision: Option<i64>, error: Option<OperationError>,
+    #[serde(skip)]
+    event_sequence: u64,
+    #[serde(skip)]
+    time_ms: u64,
+}
 #[derive(Default)]
 struct Slots {
     phase: Option<PhaseSlot>, commit: Option<CommitSlot>,
     admission: Option<Event>, persistence: Option<Event>,
+    operation: Option<OperationSlot>,
+    /// The store's logical root length when it last opened or wrote; `None` is unknown.
+    root_bytes: Option<u64>,
 }
 #[derive(Serialize)]
 struct FailureEvent<'a> {
     #[serde(flatten)]
     event: &'a Event,
     admission: Option<Event>, persistence: Option<Event>, commit: Option<CommitSlot>,
+}
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct OperationFailure<'a> {
+    #[serde(flatten)]
+    event: &'a Event,
+    root_bytes: Option<u64>, commit: Option<CommitSlot>,
 }
 #[derive(Default)]
 struct Diagnostics {
@@ -200,6 +230,7 @@ impl Diagnostics {
             slots.phase = None;
             slots.admission = None;
             slots.persistence = None;
+            slots.operation = None;
             document
         };
         let recovered = self.recovery.swap(false, Ordering::SeqCst);
@@ -229,16 +260,18 @@ impl Diagnostics {
             }
             Event::Phase { document_sequence, .. } | Event::Persistence { document_sequence, .. }
             | Event::Lifecycle { document_sequence, .. } | Event::ListenerPayload { document_sequence, .. }
-            | Event::SyncRun { document_sequence, .. } => *document_sequence,
+            | Event::SyncRun { document_sequence, .. } | Event::Operation { document_sequence, .. } => *document_sequence,
         };
         if current == 0 || document != current { return Err("stale-diagnostic-document"); }
         let event_sequence = match &event {
             Event::Admission { event_sequence, .. } | Event::Phase { event_sequence, .. }
             | Event::Persistence { event_sequence, .. } | Event::Lifecycle { event_sequence, .. }
-            | Event::ListenerPayload { event_sequence, .. } | Event::SyncRun { event_sequence, .. } => *event_sequence,
+            | Event::ListenerPayload { event_sequence, .. } | Event::SyncRun { event_sequence, .. }
+            | Event::Operation { event_sequence, .. } => *event_sequence,
             Event::DocumentStart {} => unreachable!(),
         };
         if event_sequence == 0 { return Err("invalid-diagnostic-number"); }
+        if matches!(event, Event::Operation { operation_sequence: 0, .. }) { return Err("invalid-diagnostic-number"); }
         match &event {
             Event::Admission { event_sequence, .. } => {
                 let mut slots = self.slots.lock().unwrap_or_else(|error| error.into_inner());
@@ -302,6 +335,15 @@ impl Diagnostics {
                     }
                 }
             }
+            Event::Operation { event_sequence, operation_sequence, operation, phase, elapsed_ms, revision, error, .. } => {
+                let mut slots = self.slots.lock().unwrap_or_else(|error| error.into_inner());
+                if document != self.document.load(Ordering::SeqCst) { return Err("stale-diagnostic-document"); }
+                if slots.operation.as_ref().is_none_or(|previous| previous.event_sequence < *event_sequence) {
+                    slots.operation = Some(OperationSlot { document_sequence: document, operation_sequence: *operation_sequence,
+                        operation: *operation, phase: *phase, elapsed_ms: *elapsed_ms, revision: *revision, error: *error,
+                        event_sequence: *event_sequence, time_ms: now_ms() });
+                }
+            }
             _ => {}
         }
         // Successful high-frequency events only update the crash context. Keep
@@ -317,6 +359,14 @@ impl Diagnostics {
                         persistence: slots.persistence.as_ref().filter(|value| matches!(value,
                             Event::Persistence { document_sequence: owner, generation_sequence: generation, .. }
                                 if *owner == document && generation == generation_sequence)).cloned(),
+                        commit: slots.commit.as_ref().filter(|slot| slot.document_sequence == document).cloned() }
+                };
+                emit(sink, "error", context);
+            }
+            Event::Operation { error: Some(_), .. } => {
+                let context = {
+                    let slots = self.slots.lock().unwrap_or_else(|error| error.into_inner());
+                    OperationFailure { event: &event, root_bytes: slots.root_bytes,
                         commit: slots.commit.as_ref().filter(|slot| slot.document_sequence == document).cloned() }
                 };
                 emit(sink, "error", context);
@@ -365,6 +415,9 @@ impl Diagnostics {
         self.slots.lock().unwrap_or_else(|error| error.into_inner()).commit = Some(slot.clone());
         if result.is_err() { emit(sink, "error", serde_json::json!({"kind":"native-commit", "commit":slot})); }
     }
+    fn root_bytes_observed(&self, bytes: Option<u64>) {
+        self.slots.lock().unwrap_or_else(|error| error.into_inner()).root_bytes = bytes;
+    }
     fn reload_result(&self, outcome: &'static str, sink: &impl DiagnosticSink) {
         match outcome {
             "requested" => self.reload_pending.store(true, Ordering::SeqCst),
@@ -403,18 +456,22 @@ impl Diagnostics {
     fn renderer_exit(&self, reason: RendererExit, sink: &impl DiagnosticSink) {
         self.recovery.store(true, Ordering::SeqCst);
         let now = now_ms();
-        let (current, phase, commit, admission, persistence) = {
+        let (current, phase, commit, admission, persistence, operation, root_bytes) = {
             let slots = self.slots.lock().unwrap_or_else(|error| error.into_inner());
             let current = self.document.load(Ordering::SeqCst);
             (current,
                 slots.phase.as_ref().filter(|slot| current != 0 && slot.document_sequence == current).cloned(),
                 slots.commit.as_ref().filter(|slot| current != 0 && slot.document_sequence == current).cloned(),
-                slots.admission.clone(), slots.persistence.clone())
+                slots.admission.clone(), slots.persistence.clone(),
+                slots.operation.as_ref().filter(|slot| current != 0 && slot.document_sequence == current).cloned(),
+                slots.root_bytes)
         };
         emit(sink, "error", serde_json::json!({"kind":"renderer-exit", "documentSequence":current,
             "reason":reason, "phaseAgeMs":phase.as_ref().map(|value| now.saturating_sub(value.time_ms)),
             "commitAgeMs":commit.as_ref().map(|value| now.saturating_sub(value.time_ms)),
-            "phase":phase, "commit":commit, "admission":admission, "persistence":persistence}));
+            "operationAgeMs":operation.as_ref().map(|value| now.saturating_sub(value.time_ms)),
+            "phase":phase, "commit":commit, "admission":admission, "persistence":persistence,
+            "operation":operation, "rootBytes":root_bytes}));
     }
 }
 
@@ -451,6 +508,8 @@ pub(crate) fn commit_document() -> u64 { with_context(|state, _| state.document.
 pub(crate) fn commit_finished(document: u64, expected: i64, result: &Result<RevisionResult, StoreError>, committed_revision: Option<i64>) {
     with_context(|state, sink| state.commit(document, expected, result, committed_revision, sink));
 }
+/// Keeps the logical root length the store just read, for the exit and failure reports.
+pub(crate) fn root_bytes_observed(bytes: Option<u64>) { with_context(|state, _| state.root_bytes_observed(bytes)); }
 pub(crate) fn renderer_exit(reason: RendererExit) { with_context(|state, sink| state.renderer_exit(reason, sink)); }
 pub(crate) fn reload_result(outcome: &'static str) { with_context(|state, sink| state.reload_result(outcome, sink)); }
 #[cfg(target_os = "android")]
@@ -586,13 +645,38 @@ mod tests {
         store.replace_commit(&staging.staging_id, Some(0)).unwrap();
         document_started();
         let document = commit_document();
+        // The page reports a preset deletion that reached its write.
+        with_context(|state, sink| for (sequence, phase) in [(1, "preparation"), (2, "write-entry")] {
+            state.record(serde_json::from_value(serde_json::json!({"kind":"operation", "documentSequence":document,
+                "eventSequence":sequence, "operationSequence":1, "operation":"preset-deletion", "phase":phase,
+                "elapsedMs":sequence * 10, "revision":1})).unwrap(), sink).unwrap();
+        });
         let input = crate::persistent_store::WorkingSetCommit { expected_revision:1,
             root:Some(serde_json::json!({"username":"synthetic-next"})), ..Default::default() };
-        let revision = store.commit(&input).unwrap().revision;
+        use tauri::Manager;
+        let app = crate::test_app::mock_app();
+        app.manage(crate::persistent_store::commands::PersistentStoreState::with_test_store(store));
+        let state = || app.state::<crate::persistent_store::commands::PersistentStoreState>();
+        // The renderer stops while the native commit runs.
+        let revision = crate::persistent_store::commands::with_store_mut(state(), |store| store.commit_holding(&input, |_| {
+            renderer_exit(RendererExit::Apple { reason:"unknown" });
+            Ok(())
+        })).unwrap().revision;
+        let value = with_context(|_, sink| tail(sink));
+        assert_eq!(value["operation"], serde_json::json!({"documentSequence":document, "operationSequence":1,
+            "operation":"preset-deletion", "phase":"write-entry", "elapsedMs":20, "revision":1, "error":null}));
+        assert!(value["operationAgeMs"].is_number());
+        assert!(value["commit"].is_null());
+        assert!(value["rootBytes"].is_null());
         renderer_exit(RendererExit::Apple { reason:"unknown" });
         let value = with_context(|_, sink| tail(sink));
         assert_eq!(value["commit"]["revision"], revision);
         assert_eq!(value["commit"]["documentSequence"], document);
+        assert_eq!(value["operation"]["phase"], "write-entry");
+        let root_bytes = crate::persistent_store::commands::with_store_mut(state(), |store| Ok(store.logical_root_bytes())).unwrap();
+        assert!(root_bytes.is_some_and(|bytes| bytes > 0));
+        assert_eq!(value["rootBytes"], serde_json::json!(root_bytes));
+        let mut store = state().take_test_store();
         assert!(matches!(store.commit(&input), Err(StoreError::RevisionConflict { .. })));
         let value = with_context(|_, sink| tail(sink));
         assert_eq!(value["commit"]["errorCode"], "revision-conflict");
@@ -698,17 +782,42 @@ mod tests {
             let mut event = phase(1);
             if let Event::Phase { event_sequence, .. } = &mut event { *event_sequence = sequence as u64; }
             state.record(event, &sink).unwrap();
+            state.record(serde_json::from_value(serde_json::json!({"kind":"operation", "documentSequence":1,
+                "eventSequence":sequence, "operationSequence":sequence, "operation":"settings-save", "phase":"settled",
+                "elapsedMs":3, "revision":sequence})).unwrap(), &sink).unwrap();
         }
         assert_eq!(sink.tail(None).len(), before);
         assert_eq!(sink.tail(Some(1))[0].message, "earlier failure");
         state.record(serde_json::from_value(serde_json::json!({
             "kind":"admission", "documentSequence":1, "eventSequence":2000, "generationSequence":1,
-            "intent":"normal", "displayMode":"normal", "profile":"normal",
-            "historyLimitEnabled":true, "route":"history-window", "admittedMessages":12
+            "intent":"normal", "displayMode":"normal", "profile":"low-spec", "historyLimitEnabled":true,
+            "historyLimitMultiplier":1.25, "route":"history-window", "fallback":"selected-conversation-not-windowed",
+            "admittedMessages":12, "totalMessages":4_000_000_000u32
         })).unwrap(), &sink).unwrap();
-        state.renderer_exit(RendererExit::Linux { reason:"crashed" }, &sink);
-        assert_eq!(tail(&sink)["phase"]["phaseEventSequence"], crate::native_log::RING_CAPACITY + 2);
-        assert_eq!(tail(&sink)["admission"]["admittedMessages"], 12);
+        // Every slot at its widest still fits in the one exit line.
+        state.record(serde_json::from_value(serde_json::json!({"kind":"persistence", "documentSequence":1,
+            "eventSequence":2000, "generationSequence":1, "boundary":"checkpoint", "savePath":"fallback",
+            "pendingEvents":4_000_000_000u32, "dirtyRecords":4_000_000_000u32, "unacknowledgedMs":u64::MAX,
+            "expectedRevision":i64::MAX, "acknowledgedRevision":i64::MAX})).unwrap(), &sink).unwrap();
+        state.record(serde_json::from_value(serde_json::json!({"kind":"listener-payload", "documentSequence":1,
+            "eventSequence":2000, "generationSequence":1, "listeners":4_000_000_000u32,
+            "fullHistoryListeners":4_000_000_000u32, "conversations":4_000_000_000u32,
+            "messages":4_000_000_000u32, "messageCharacters":u64::MAX})).unwrap(), &sink).unwrap();
+        state.commit(1, i64::MAX - 1, &Err(StoreError::Committed { revision:i64::MAX, message:"synthetic".into() }), None, &sink);
+        state.root_bytes_observed(Some(u64::MAX));
+        state.record(serde_json::from_value(serde_json::json!({"kind":"operation", "documentSequence":1,
+            "eventSequence":u64::MAX, "operationSequence":u64::MAX, "operation":"character-deletion",
+            "phase":"write-outcome", "elapsedMs":u64::MAX, "revision":i64::MAX, "error":"snapshot-released"})).unwrap(), &sink).unwrap();
+        state.renderer_exit(RendererExit::Windows { kind:i32::MIN, reason:Some(i32::MIN), exit_code:Some(i32::MIN) }, &sink);
+        let exit = tail(&sink);
+        assert_eq!(exit["kind"], "renderer-exit");
+        assert_eq!(exit["phase"]["phaseEventSequence"], crate::native_log::RING_CAPACITY + 2);
+        assert_eq!(exit["phase"]["listenerPayload"]["messageCharacters"], u64::MAX);
+        assert_eq!(exit["admission"]["admittedMessages"], 12);
+        assert_eq!(exit["persistence"]["acknowledgedRevision"], i64::MAX);
+        assert_eq!(exit["commit"]["revision"], i64::MAX);
+        assert_eq!(exit["operation"]["operation"], "character-deletion");
+        assert_eq!(exit["rootBytes"], u64::MAX);
         let mut failure = phase(1);
         if let Event::Phase { outcome, event_sequence, reason, .. } = &mut failure {
             *outcome = Some(Outcome::Failed);
@@ -764,8 +873,39 @@ mod tests {
         let entry = sink.tail(Some(1)).pop().unwrap();
         assert_eq!(entry.target, "generation-diagnostic");
         assert!(serde_json::from_str::<serde_json::Value>(&entry.message).is_ok());
+        // A failed store operation writes only its codes, counts and the native commit's code.
+        let before = sink.tail(None).len();
+        state.record(serde_json::from_value(serde_json::json!({"kind":"operation", "documentSequence":1, "eventSequence":3,
+            "operationSequence":1, "operation":"character-import", "phase":"write-entry", "elapsedMs":5})).unwrap(), &sink).unwrap();
+        assert_eq!(sink.tail(None).len(), before);
+        state.commit(1, 4, &Err(StoreError::Store { message:"synthetic-private-canary at C:/private/path".into() }), None, &sink);
+        state.root_bytes_observed(None);
+        state.record(serde_json::from_value(serde_json::json!({"kind":"operation", "documentSequence":1, "eventSequence":4,
+            "operationSequence":1, "operation":"character-import", "phase":"write-outcome", "elapsedMs":9, "revision":4,
+            "error":"store"})).unwrap(), &sink).unwrap();
+        let failure = tail(&sink);
+        assert_eq!(failure, serde_json::json!({"kind":"operation", "documentSequence":1, "eventSequence":4,
+            "operationSequence":1, "operation":"character-import", "phase":"write-outcome", "elapsedMs":9, "revision":4,
+            "error":"store", "rootBytes":null, "commit":{"revisionCorrelation":"store-unknown", "documentSequence":1,
+            "expectedRevision":4, "revision":null, "outcome":"failed", "errorCode":"store-error",
+            "timeMs":failure["commit"]["timeMs"].clone()}}));
+        state.renderer_exit(RendererExit::Linux { reason:"crashed" }, &sink);
+        assert_eq!(tail(&sink)["operation"]["error"], "store");
+        assert!(sink.tail(None).iter().all(|entry| !entry.message.contains("private")));
         for value in [
             serde_json::json!({"kind":"document-start", "text":"private"}),
+            serde_json::json!({"kind":"operation", "documentSequence":1, "eventSequence":1, "operationSequence":1,
+                "operation":"private", "phase":"read", "elapsedMs":0}),
+            serde_json::json!({"kind":"operation", "documentSequence":1, "eventSequence":1, "operationSequence":1,
+                "operation":"startup", "phase":"private", "elapsedMs":0}),
+            serde_json::json!({"kind":"operation", "documentSequence":1, "eventSequence":1, "operationSequence":1,
+                "operation":"startup", "phase":"read", "elapsedMs":0, "error":"private"}),
+            serde_json::json!({"kind":"operation", "documentSequence":1, "eventSequence":1, "operationSequence":1,
+                "operation":"startup", "phase":"read", "elapsedMs":0, "reason":"private"}),
+            serde_json::json!({"kind":"operation", "documentSequence":1, "eventSequence":1, "operationSequence":1,
+                "operation":"startup", "phase":"read", "elapsedMs":0, "revision":"private"}),
+            serde_json::json!({"kind":"operation", "documentSequence":1, "eventSequence":1, "operationSequence":1,
+                "operation":"startup", "phase":"read", "elapsedMs":-1}),
             serde_json::json!({"kind":"phase", "documentSequence":1, "eventSequence":1,"generationSequence":1,"phase":"private", "edge":"enter"}),
             serde_json::json!({"kind":"lifecycle", "documentSequence":1, "eventSequence":1,"event":"background", "message":"private"}),
             serde_json::json!({"kind":"sync-run", "documentSequence":1, "eventSequence":1, "target":"private",

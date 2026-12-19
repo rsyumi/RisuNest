@@ -85,12 +85,61 @@ export interface GenerationDiagnosticTrace {
     listenerPayload(value: GenerationListenerPayloadDiagnostic): void
 }
 
+/** The store operations whose commit position is kept for exit and failure reports. */
+export type StoreOperation =
+    | 'preset-add' | 'preset-import' | 'preset-activation' | 'preset-deletion'
+    | 'character-import' | 'character-update' | 'character-trash' | 'character-restore' | 'character-deletion'
+    | 'module-save' | 'plugin-save' | 'persona-save' | 'settings-save'
+    | 'startup' | 'full-refresh' | 'sync-apply'
+export type StoreOperationPhase = 'read' | 'preparation' | 'write-entry' | 'write-outcome' | 'projection' | 'settled'
+export type StoreOperationError =
+    | 'revision-conflict' | 'snapshot-released' | 'quota' | 'fenced' | 'cancelled'
+    | 'busy' | 'validation' | 'store' | 'error'
+
+export interface StoreOperationTrace {
+    phase(phase: StoreOperationPhase, revision?: number): void
+    /** Reports the error's category at the last phase reached. */
+    failed(error: unknown, revision?: number): void
+}
+
+const errorNames: Record<string, StoreOperationError> = {
+    RevisionConflictError: 'revision-conflict', SnapshotReleasedError: 'snapshot-released',
+    QuotaExceededError: 'quota', PersistentMutationFencedError: 'fenced', AbortError: 'cancelled',
+}
+const errorCodes: Record<string, StoreOperationError> = {
+    'revision-conflict': 'revision-conflict', 'snapshot-released': 'snapshot-released',
+    'commit-busy': 'busy', 'library-operation-busy': 'busy', 'library-file-operation-busy': 'busy',
+    validation: 'validation', 'store-error': 'store', 'commit-decode': 'store', 'schema-mismatch': 'store',
+}
+
+/** Classifies a store error by its name or native code only; its message never leaves the page. */
+function storeOperationError(error: unknown): StoreOperationError {
+    if (!error || typeof error !== 'object') return 'error'
+    const { name, code } = error as { name?: unknown; code?: unknown }
+    return (typeof code === 'string' ? errorCodes[code] : undefined)
+        ?? (typeof name === 'string' ? errorNames[name] : undefined)
+        ?? 'error'
+}
+
+const PENDING_OPERATION_EVENTS = 32
+
 type DiagnosticInvoke = (command: string, args: Record<string, unknown>) => Promise<unknown>
 
-export function createGenerationDiagnostics(options: { enabled: boolean; invoke: DiagnosticInvoke; signal?: AbortSignal }) {
+export type GenerationDiagnostics = ReturnType<typeof createGenerationDiagnostics>
+
+export function createGenerationDiagnostics(options: {
+    enabled: boolean
+    invoke: DiagnosticInvoke
+    signal?: AbortSignal
+    now?: () => number
+}) {
+    const now = options.now ?? (() => performance.now())
     let documentSequence: number | null = null
     let generationSequence = 0
+    let operationSequence = 0
     let eventSequence = 0
+    // Startup runs before the native handshake returns, so its operation events wait for it.
+    let pendingOperations: Record<string, unknown>[] = []
     let started = false
     let pendingHandshake: Promise<void> | null = null
     let handshakeUnavailable = false
@@ -105,19 +154,25 @@ export function createGenerationDiagnostics(options: { enabled: boolean; invoke:
                     if (!active()) return
                     if (typeof value === 'number' && Number.isSafeInteger(value) && value > 0) {
                         documentSequence = value
+                        const pending = pendingOperations
+                        pendingOperations = []
+                        for (const event of pending) send(event)
                     } else {
                         documentSequence = null
                         handshakeUnavailable = value !== 0
+                        if (handshakeUnavailable) pendingOperations = []
                     }
                 }, () => {
                     pendingHandshake = null
                     documentSequence = null
                     handshakeUnavailable = true
+                    pendingOperations = []
                 })
             return pendingHandshake
         } catch {
             documentSequence = null
             handshakeUnavailable = true
+            pendingOperations = []
             return Promise.resolve()
         }
     }
@@ -134,6 +189,9 @@ export function createGenerationDiagnostics(options: { enabled: boolean; invoke:
     const send = (event: Record<string, unknown>) => {
         if (!active()) return
         if (documentSequence === null) {
+            if (event.kind === 'operation' && !handshakeUnavailable && pendingOperations.length < PENDING_OPERATION_EVENTS) {
+                pendingOperations.push(event)
+            }
             if (started) void handshake()
             return
         }
@@ -185,6 +243,24 @@ export function createGenerationDiagnostics(options: { enabled: boolean; invoke:
         lifecycle(event: GenerationLifecycleEvent, trimLevel?: number): void {
             send({ kind: 'lifecycle', event, ...(trimLevel === undefined ? {} : { trimLevel }) })
         },
+        /** Native code keeps the latest phase for exit reports and writes failures to the log. */
+        storeOperation(operation: StoreOperation): StoreOperationTrace {
+            const sequence = ++operationSequence
+            const startedAt = now()
+            let reached: StoreOperationPhase = 'read'
+            const emit = (phase: StoreOperationPhase, revision: number | undefined, error?: StoreOperationError) => {
+                reached = phase
+                send({
+                    kind: 'operation', operationSequence: sequence, operation, phase,
+                    elapsedMs: Math.max(0, Math.round(now() - startedAt)),
+                    revision: Number.isSafeInteger(revision) ? revision : undefined, error,
+                })
+            }
+            return {
+                phase: (phase, revision) => emit(phase, revision),
+                failed: (error, revision) => emit(reached, revision, storeOperationError(error)),
+            }
+        },
         /** Native code keeps only the runs made while the app is off screen. */
         syncRun(value: SyncRunDiagnostic): void {
             send({ kind: 'sync-run', target: 'external', operation: value.operation, count: value.count, more: value.more, outcome: value.outcome, durationMs: Math.max(0, Math.round(value.durationMs)) })
@@ -196,4 +272,6 @@ const documentLifetime = new AbortController()
 if (isTauri && typeof window !== 'undefined') {
     window.addEventListener('pagehide', () => documentLifetime.abort(), { once: true })
 }
-export const generationDiagnostics = createGenerationDiagnostics({ enabled: isTauri, invoke, signal: documentLifetime.signal })
+export const generationDiagnostics = createGenerationDiagnostics({
+    enabled: isTauri, invoke: (command, args) => invoke(command, args), signal: documentLifetime.signal,
+})

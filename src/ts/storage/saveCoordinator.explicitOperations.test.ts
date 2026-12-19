@@ -18,6 +18,7 @@ import {
     deferred,
     makeDatabase,
     makeStore,
+    recordedDiagnostics,
     SaveCoordinator,
 } from './saveCoordinator.testSupport'
 
@@ -1858,6 +1859,7 @@ describe('SaveCoordinator', () => {
             })),
         })
         const publishPresetWorkingSet = vi.fn()
+        const { diagnostics, phases } = recordedDiagnostics()
         const coordinator = new SaveCoordinator({
             store,
             captureRoot: () => captureRoot(database),
@@ -1865,14 +1867,17 @@ describe('SaveCoordinator', () => {
             captureSelectedCharacter: () => database.characters[0],
             replaceDatabase: () => undefined,
             publishPresetWorkingSet,
+            diagnostics,
         })
         coordinator.initialize(3)
 
-        const mutation = coordinator.mutatePersistentPresets('rename', ({ root, presets }) => {
+        const mutation = coordinator.mutatePersistentPresets('change-preset', ({ root, presets }) => {
             root.botPresetsId = 1
             presets[1].name = 'Renamed'
         })
         await vi.waitFor(() => expect(store.commit).toHaveBeenCalledTimes(1))
+        // A renderer lost now leaves the write entry as the native report's last phase.
+        await vi.waitFor(() => expect(phases().at(-1)).toEqual({ operation: 'preset-activation', phase: 'write-entry', revision: 3 }))
 
         expect(store.commit).toHaveBeenCalledWith({
             expectedRevision: 3,
@@ -1896,6 +1901,8 @@ describe('SaveCoordinator', () => {
             ],
         })
         expect(coordinator.revision).toBe(4)
+        expect(phases()).toEqual(['read', 'preparation', 'write-entry', 'write-outcome', 'projection', 'settled']
+            .map((phase, index) => ({ operation: 'preset-activation', phase, revision: index < 3 ? 3 : 4 })))
     })
 
     it('does not publish an explicit preset mutation when the atomic commit fails', async () => {
@@ -1913,6 +1920,7 @@ describe('SaveCoordinator', () => {
             })),
         })
         const publishPresetWorkingSet = vi.fn()
+        const { diagnostics, events, phases } = recordedDiagnostics()
         const coordinator = new SaveCoordinator({
             store,
             captureRoot: () => captureRoot(database),
@@ -1920,15 +1928,18 @@ describe('SaveCoordinator', () => {
             captureSelectedCharacter: () => database.characters[0],
             replaceDatabase: () => undefined,
             publishPresetWorkingSet,
+            diagnostics,
         })
         coordinator.initialize(8)
 
-        await expect(coordinator.mutatePersistentPresets('rename', ({ presets }) => {
+        await expect(coordinator.mutatePersistentPresets('remove-preset', ({ presets }) => {
             presets[0].name = 'Never published'
         })).rejects.toThrow('preset commit failed')
 
         expect(publishPresetWorkingSet).not.toHaveBeenCalled()
         expect(coordinator.revision).toBe(8)
+        await vi.waitFor(() => expect(phases().at(-1)).toEqual({ operation: 'preset-deletion', phase: 'write-entry', error: 'error' }))
+        expect(JSON.stringify(events)).not.toMatch(/Never published|preset commit failed/)
     })
 
     it('preserves and flushes a maximum preset edit made while explicit commit is pending', async () => {
@@ -3700,6 +3711,7 @@ describe('SaveCoordinator', () => {
             entryCount: 1,
         }]
         const events: string[] = []
+        const { diagnostics, phases } = recordedDiagnostics()
         const store = createStoreStub({
             readRoot: vi.fn(async () => ({ revision: 23, value: captureRoot(database) })),
             readCharacter: vi.fn(async () => null),
@@ -3721,12 +3733,13 @@ describe('SaveCoordinator', () => {
             captureCharacter: (id) => database.characters.find((item) => item.chaId === id) ?? null,
             replaceDatabase: vi.fn(),
             publishCharacterMutation,
+            diagnostics,
         })
         coordinator.initialize(23)
 
         await coordinator.upsertPersistentCompleteCharacter(
             'prepared-char',
-            'prepared-native-character',
+            'native-content-import',
             () => added,
             { assetAliases, assetOwnerHeads },
         )
@@ -3743,6 +3756,9 @@ describe('SaveCoordinator', () => {
             'char-a',
             'prepared-char',
         ])
+        expect(phases()).toEqual([
+            ['read', 23], ['preparation', 23], ['write-entry', 23], ['write-outcome', 24], ['projection', 24], ['settled', 24],
+        ].map(([phase, revision]) => ({ operation: 'character-import', phase, revision, error: undefined })))
     })
 
     it('uses replacement instead of adding a duplicate complete character ID', async () => {

@@ -15,7 +15,7 @@ import { get } from "svelte/store";
 import { setDatabase, getDatabase, type Database } from "./storage/database.svelte";
 import { getStartupExclusions, loadDeviceSettings } from "./storage/deviceSettings";
 import { recordNativeLogError, setNativeLogFileEnabled } from "./nativeLog";
-import { generationDiagnostics } from './generationDiagnostics'
+import { generationDiagnostics, type StoreOperationTrace } from './generationDiagnostics'
 import { registerRuntimeErrorHandlers } from "./runtimeErrors";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { MobileGUI, botMakerMode, selectedCharID, loadedStore, LoadingStatusState, bootFailure } from "./stores.svelte";
@@ -297,8 +297,9 @@ export async function loadData() {
             releaseIdleTransformerModels,
             suspendDisplayWork,
         })
-        const resolvePersistentWorkingSet = () => bootstrapPersistentDatabase({
+        const resolvePersistentWorkingSet = (trace?: StoreOperationTrace) => bootstrapPersistentDatabase({
             store: runtime.store,
+            trace,
             onPhase: async (phase, locale) => {
                 if (locale) changeLanguage(locale)
                 await transition(
@@ -316,7 +317,11 @@ export async function loadData() {
             ),
         })
         stage = 'persistent-database'
-        const local = await resolvePersistentWorkingSet()
+        const startup = generationDiagnostics.storeOperation('startup')
+        const local = await resolvePersistentWorkingSet(startup).catch((error: unknown) => {
+            startup.failed(error)
+            throw error
+        })
         // The web build has no OS vault, so it keeps the account token in
         // localStorage. A native install holds it in the vault alone.
         const nativeCredentialVault = isTauri ? createNativeAccountCredentialVault() : null
@@ -366,6 +371,7 @@ export async function loadData() {
             },
         })
         installPersistentWorkingSet(local.database)
+        startup.phase('settled', local.revision)
         performance.mark('boot:local-data-ready')
         const uncachedNativeAccountStorage: AccountStorageCache = {
             getItem: async () => null,

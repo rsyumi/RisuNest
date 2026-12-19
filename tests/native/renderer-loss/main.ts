@@ -69,6 +69,11 @@ const harness = {
         await flush()
         const revisionBefore = await store.readRevision()
         const committed = scenario === 'after-commit-before-js-ack' || scenario === 'settled'
+        // A save reaches its write before the renderer is lost; only the settled case hears the outcome.
+        const save = ['before-commit', 'after-commit-before-js-ack', 'settled'].includes(scenario)
+            ? diagnostics.storeOperation('settings-save') : null
+        save?.phase('write-entry', revisionBefore)
+        await flush()
         const commit = {
             expectedRevision: revisionBefore,
             rootMutations: [{ type: 'set' as const, key: 'syntheticRendererLoss', value: canary }],
@@ -101,6 +106,8 @@ const harness = {
             await store.commit(commit)
         }
         if (scenario === 'settled') {
+            save?.phase('write-outcome', await store.readRevision())
+            save?.phase('settled', await store.readRevision())
             trace.phase('final-acknowledgement', 'exit', { savePath, outcome: 'ok' })
             trace.phase('settled', 'exit', { savePath, outcome: 'ok' })
             await flush()
@@ -118,6 +125,7 @@ const harness = {
         return {
             documentSequence, phase, savePath, edge: scenario === 'settled' ? 'exit' : 'enter',
             committed, revisionBefore, revisionAfter: await store.readRevision(),
+            operation: save && { operation: 'settings-save', phase: scenario === 'settled' ? 'settled' : 'write-entry' },
             acknowledgement: scenario === 'after-commit-before-js-ack' ? {
                 boundary: 'store caller promise held after underlying native transport reply',
                 callerObserved: commitCallerAcknowledged, nativeRevision: heldNativeRevision,

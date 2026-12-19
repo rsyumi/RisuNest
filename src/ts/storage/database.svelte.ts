@@ -2352,8 +2352,8 @@ export function changeToPreset(id = 0, savecurrent = true, expectedNames?: Prese
     return presetWorkingSetController.changeToPreset(id, savecurrent, expectedNames)
 }
 
-export function addPreset(preset: botPreset, activate = false): Promise<number> {
-    return presetWorkingSetController.addPreset(preset, activate)
+export function addPreset(preset: botPreset, activate = false, reason?: 'add-preset' | 'import-preset'): Promise<number> {
+    return presetWorkingSetController.addPreset(preset, activate, reason)
 }
 
 export function removePreset(id: number, expectedNames?: PresetListExpectation): Promise<void> {
@@ -2644,7 +2644,7 @@ export async function importPreset(f:{
         pr.NAISettings.mirostat_lr = pre.parameters.mirostat_lr
         pr.NAISettings.mirostat_tau = pre.parameters.mirostat_tau
         pr.name = pre.name ?? "Imported"
-        return await addPreset(pr)
+        return await addPreset(pr, false, 'import-preset')
     }
 
     if(Array.isArray(pre?.prompt_order?.[0]?.order) && Array.isArray(pre?.prompts)){
@@ -2749,11 +2749,11 @@ export async function importPreset(f:{
         }
         pr.promptTemplate = normalizePromptTemplate(pr.promptTemplate)
         pr.name = "Imported ST Preset"
-        return await addPreset(pr)
+        return await addPreset(pr, false, 'import-preset')
     }
     importMessageNameSettings(pre)
     pre.name ??= "Imported"
-    return await addPreset(pre)
+    return await addPreset(pre, false, 'import-preset')
 }
 
 function normalizePromptRole(role: unknown): 'user'|'bot'|'system'|null {

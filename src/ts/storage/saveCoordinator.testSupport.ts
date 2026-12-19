@@ -9,6 +9,7 @@ import { createStoreStub } from './persistentDataStore.testSupport'
 import { canonicalJson } from './saveCoordinatorHelpers'
 import { diffRootMutations } from './rootMutation'
 import { diffFields, diffRecordCollection, recordCollections } from './persistentUnitCapture'
+import { createGenerationDiagnostics } from '../generationDiagnostics'
 
 export function makeDatabase(): Database {
     return {
@@ -23,6 +24,22 @@ export function makeDatabase(): Database {
             },
         ],
     } as unknown as Database
+}
+
+/** Diagnostics whose native boundary records each store operation event. */
+export function recordedDiagnostics() {
+    const events: Record<string, unknown>[] = []
+    const diagnostics = createGenerationDiagnostics({
+        enabled: true,
+        invoke: async (_command, args) => {
+            const event = args.event as Record<string, unknown>
+            if (event.kind !== 'document-start') events.push(event)
+            return 1
+        },
+    })
+    diagnostics.startDocument()
+    const phases = () => events.map(({ operation, phase, revision, error }) => ({ operation, phase, revision, error }))
+    return { diagnostics, events, phases }
 }
 
 export function deferred<T>() {
