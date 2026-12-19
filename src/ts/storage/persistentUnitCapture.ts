@@ -1,6 +1,6 @@
 import type { Chat, character } from './database.svelte'
 import type { ConversationMutation, PersistentUnitMutation } from './persistentDataStore'
-import { canonicalJson, canonicalClone, canonicalValuesEqual, messageReplaceRange, requiresWholeObjectCapture } from './saveCoordinatorHelpers'
+import { canonicalClone, canonicalValuesEqual, messageReplaceRange, requiresWholeObjectCapture } from './saveCoordinatorHelpers'
 import { isConversationSummaryStub } from './conversationResidency'
 import { captureEntryValue } from './entryBaselines'
 
@@ -68,7 +68,7 @@ export function diffMaterializedCharacter(before: CompleteCharacter, after: Comp
         conversations.push({ type: 'delete', characterId: after.chaId, conversationId: old.id })
     }
     const orderValue = (value: CompleteCharacter) => ({ ids: value.chats.map((chat) => chat.id), folders: value.chatFolders ?? [] })
-    if (canonicalJson(orderValue(before)) !== canonicalJson(orderValue(after))) {
+    if (!canonicalValuesEqual(orderValue(before), orderValue(after))) {
         unitMutations.push({ key: JSON.stringify(['order', 'conversations', after.chaId]), type: 'set', value: orderValue(after) })
     }
     return { unitMutations, conversations }
