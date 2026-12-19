@@ -5,32 +5,26 @@ use crate::persistent_store::{hash_work, message_pages};
 use risunest_sync_wire::{stamp::Stamp, unit::UnitValue};
 use std::collections::BTreeMap;
 
-// Library rows of the active generation (without the generation column), the
-// shared unit state and the device unit state, in a fixed order. Stamps,
-// versions and request identities differ per run and are left out.
+// Library rows of the active generation in the released shape (without the
+// generation column), the shared unit state and the device unit state, in a fixed
+// order. Stamps, versions and request identities differ per run and are left out.
 fn golden_dump(store: &PersistentStore) -> String {
+    use crate::persistent_store::{portable::PortableSource, LOGICAL_V1_TABLES};
     let db = &store.connection;
     let generation = active_generation(db).unwrap();
     let mut out = String::new();
-    for &(table, _) in GENERATION_STORAGE.iter().filter(|(_, rows)| *rows == GenerationRows::Library) {
-        let columns = db
-            .prepare(&format!("PRAGMA table_info({table})"))
-            .unwrap()
-            .query_map([], |row| row.get::<_, String>(1))
-            .unwrap()
-            .collect::<Result<Vec<_>, _>>()
-            .unwrap()
-            .into_iter()
-            .filter(|name| name != "generation")
-            .collect::<Vec<_>>();
-        let list = columns.join(",");
-        dump_rows(
-            db,
-            &mut out,
-            table,
-            &format!("SELECT {list} FROM {table} WHERE generation=?1 ORDER BY {list}"),
-            &[&generation],
-        );
+    for table in LOGICAL_V1_TABLES {
+        out.push_str(table.name);
+        out.push('\n');
+        // A key that leads the columns orders rows as the whole column list did, and a
+        // record body is not a column the split tables can order by.
+        let order = if table.columns.starts_with(table.key) { table.key } else { table.columns };
+        PortableSource::Generation(db, &generation)
+            .visit(table.name, table.columns, &order.join(","), &mut |row| {
+                push_row(&mut out, row);
+                Ok(true)
+            })
+            .unwrap();
     }
     for (label, sql) in [
         ("lww_units", "SELECT key,value,identity FROM lww_units ORDER BY key"),
@@ -51,26 +45,31 @@ fn golden_dump(store: &PersistentStore) -> String {
 }
 
 fn dump_rows(db: &Connection, out: &mut String, label: &str, sql: &str, params: &[&dyn rusqlite::ToSql]) {
-    use rusqlite::types::ValueRef;
     out.push_str(label);
     out.push('\n');
     let mut statement = db.prepare(sql).unwrap();
     let count = statement.column_count();
     let mut rows = statement.query(params).unwrap();
     while let Some(row) = rows.next().unwrap() {
-        let mut fields = Vec::with_capacity(count);
-        for index in 0..count {
-            fields.push(match row.get_ref(index).unwrap() {
-                ValueRef::Null => "null".to_owned(),
-                ValueRef::Integer(value) => format!("i{value}"),
-                ValueRef::Real(value) => format!("r{value}"),
-                ValueRef::Text(value) => serde_json::to_string(&String::from_utf8_lossy(value)).unwrap(),
-                ValueRef::Blob(value) => format!("b{}", hex::encode(value)),
-            });
-        }
-        out.push_str(&fields.join("|"));
-        out.push('\n');
+        let row = (0..count).map(|index| row.get_ref(index).unwrap()).collect::<Vec<_>>();
+        push_row(out, &row);
     }
+}
+
+fn push_row(out: &mut String, row: &[rusqlite::types::ValueRef<'_>]) {
+    use rusqlite::types::ValueRef;
+    let fields = row
+        .iter()
+        .map(|value| match *value {
+            ValueRef::Null => "null".to_owned(),
+            ValueRef::Integer(value) => format!("i{value}"),
+            ValueRef::Real(value) => format!("r{value}"),
+            ValueRef::Text(value) => serde_json::to_string(&String::from_utf8_lossy(value)).unwrap(),
+            ValueRef::Blob(value) => format!("b{}", hex::encode(value)),
+        })
+        .collect::<Vec<_>>();
+    out.push_str(&fields.join("|"));
+    out.push('\n');
 }
 
 // Readers find the active library through the meta value while the purge goes
