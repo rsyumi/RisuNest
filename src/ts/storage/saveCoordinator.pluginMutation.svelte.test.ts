@@ -28,6 +28,7 @@ import {
     PluginStorageBaseline,
     PluginStorageCaptureCache,
     pluginStorageJson,
+    rebaseConcurrentLiveDelta,
     rebaseConcurrentPluginStorage,
 } from './saveCoordinatorHelpers'
 import {
@@ -1019,6 +1020,16 @@ describe('canonical clone and equality', () => {
         }
         expectSameOutcome(outcomes[0], outcomes[1], 'inherited hook clone')
         expectSameOutcome(outcomes[2], outcomes[3], 'inherited hook equality')
+    })
+
+    it('rebases an edit onto a reorder of entries without identities, matching copies by canonical value', () => {
+        const base = [{ text: 'a', nested: { x: 1, y: [2] } }, { text: 'b' }, { text: 'c' }, 'd', 1]
+        // A reorder whose copies list their keys in another order.
+        const live = [{ text: 'c' }, { nested: { y: [2], x: 1 }, text: 'a' }, { text: 'b' }, 'd', 1]
+        const candidate = [{ text: 'a', nested: { x: 1, y: [2] } }, { text: 'b edited' }, { text: 'c' }, 'd', 1]
+        expect(rebaseConcurrentLiveDelta(base, live, candidate)).toEqual([
+            { text: 'c' }, { nested: { y: [2], x: 1 }, text: 'a' }, { text: 'b edited' }, 'd', 1,
+        ])
     })
 
     it('copies and compares plain and $state values without encoding them', () => {
