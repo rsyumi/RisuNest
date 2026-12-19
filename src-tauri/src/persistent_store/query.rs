@@ -16,14 +16,29 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{value::RawValue, Map, Value};
 use std::collections::HashSet;
 
+/// Runs a read of several statements against one state of the database. A connection outside
+/// a transaction, such as a native job's own store, would otherwise see a commit land between
+/// two of them; a connection inside one keeps its own.
+fn one_snapshot<T>(connection: &Connection, read: impl FnOnce() -> StoreResult<T>) -> StoreResult<T> {
+    if !connection.is_autocommit() {
+        return read();
+    }
+    let snapshot = connection.unchecked_transaction()?;
+    let value = read()?;
+    snapshot.commit()?;
+    Ok(value)
+}
+
 /// The logical root text of a generation, or `None` when it has no root.
 pub(super) fn root_text(connection: &Connection, generation: &str) -> StoreResult<Option<String>> {
-    let Some(header) = root_store::read_header(connection, generation)? else {
-        return Ok(None);
-    };
-    let mut text = Vec::with_capacity(usize::try_from(header.byte_size).unwrap_or_default());
-    root_store::stream_root(connection, generation, &mut text)?;
-    Ok(Some(String::from_utf8(text).map_err(|_| stored_text_error())?))
+    one_snapshot(connection, || {
+        let Some(header) = root_store::read_header(connection, generation)? else {
+            return Ok(None);
+        };
+        let mut text = Vec::with_capacity(usize::try_from(header.byte_size).unwrap_or_default());
+        root_store::stream_root(connection, generation, &mut text)?;
+        Ok(Some(String::from_utf8(text).map_err(|_| stored_text_error())?))
+    })
 }
 
 /// The named root fields as a partial root, in the order named. A field the root lacks is left
@@ -33,6 +48,10 @@ pub(super) fn read_root_fields(
     generation: &str,
     names: &[&str],
 ) -> StoreResult<Map<String, Value>> {
+    one_snapshot(connection, || root_fields(connection, generation, names))
+}
+
+fn root_fields(connection: &Connection, generation: &str, names: &[&str]) -> StoreResult<Map<String, Value>> {
     let mut fields = Map::new();
     for name in names {
         let value = match root_store::read_field(connection, generation, name)? {
@@ -70,10 +89,12 @@ pub(super) fn preset_owner(id: &str) -> RecordOwner<'_> {
 
 /// The logical body of a record, or `None` when the record does not exist.
 pub(super) fn record_text(connection: &Connection, generation: &str, owner: RecordOwner<'_>) -> StoreResult<Option<String>> {
-    if !record_exists(connection, generation, owner)? {
-        return Ok(None);
-    }
-    record_body(connection, generation, owner).map(Some)
+    one_snapshot(connection, || {
+        if !record_exists(connection, generation, owner)? {
+            return Ok(None);
+        }
+        record_body(connection, generation, owner).map(Some)
+    })
 }
 
 pub(super) fn record_exists(connection: &Connection, generation: &str, owner: RecordOwner<'_>) -> StoreResult<bool> {
@@ -1369,7 +1390,7 @@ fn bot_presets(connection: &Connection, generation: &str) -> StoreResult<Vec<Val
 /// The logical body of a record whose parent row exists.
 pub(super) fn record_body(connection: &Connection, generation: &str, owner: RecordOwner<'_>) -> StoreResult<String> {
     let mut text = Vec::new();
-    record_fields::stream_record(connection, generation, owner, &mut text)?;
+    one_snapshot(connection, || record_fields::stream_record(connection, generation, owner, &mut text))?;
     String::from_utf8(text).map_err(|_| stored_text_error())
 }
 
