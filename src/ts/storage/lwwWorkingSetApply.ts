@@ -21,9 +21,10 @@ export interface LwwWorkingSetBaseline {
     characters: CompleteCharacter[]
 }
 
+/** `presetRecords` are copies the baseline keeps, as the coordinator's record baseline hands them out. */
 export function captureLwwWorkingSetBaseline(database: Database, rootEntries: RootEntries, presets: botPreset[] | null, materialized?: CompleteCharacter[], presetRecords: readonly botPreset[] = []): LwwWorkingSetBaseline {
     return { root: rootDraft(rootEntries), rootEntries, presets: presets && canonicalClone(presets),
-        presetRecords: canonicalClone([...presetRecords]),
+        presetRecords: [...presetRecords],
         characters: materialized ?? database.characters.filter((value) => !isWorkingSetCharacterStub(value)).map(captureMaterializedCharacter) }
 }
 
