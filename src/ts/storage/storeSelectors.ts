@@ -129,7 +129,7 @@ export function planRootMember(plan: RootReadPlan, field: RootMemberField, name:
 /** What a plan read on one revision. Fields, orders and members it did not plan are never own keys. */
 export interface RootPlanResult {
     revision: DataRevision
-    /** The planned fields the root holds. */
+    /** The planned fields the root holds, and each planned order's field read whole for its order. */
     fields: Partial<PersistentRoot>
     /** The identity each member of a planned order holds, in stored order, as the stored value holds it. */
     orders: { [K in RootMemberField]?: unknown[] }
@@ -170,18 +170,20 @@ export async function readRootPlan(
         if (names.some((name) => name === null) || new Set(names).size !== names.length) whole.push(field)
         else orders[field] = names
     }
+    const fields = result.fields as Record<string, unknown>
     if (whole.length > 0) {
-        const fields = (await read({ fields: whole })).fields as Record<string, unknown>
+        const wholeFields = (await read({ fields: whole })).fields as Record<string, unknown>
         for (const field of whole) {
             const identity = ROOT_MEMBER_IDENTITIES[field]
-            const value = fields[field]
+            const value = wholeFields[field]
+            if (Object.hasOwn(wholeFields, field)) fields[field] = value
             if (value === undefined || value === null) continue
             orders[field] = identity === null
                 ? Object.keys(value)
                 : (value as Record<string, unknown>[]).map((member) => member[identity])
         }
     }
-    return { revision: result.revision, fields: result.fields, orders, members: result.members }
+    return { revision: result.revision, fields: fields as Partial<PersistentRoot>, orders, members: result.members }
 }
 
 /** Answers a root selection from a root kept as one value, as a store without root members does. */

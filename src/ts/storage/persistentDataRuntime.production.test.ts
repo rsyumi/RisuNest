@@ -2527,13 +2527,13 @@ describe('a targeted root refresh through the root preparation', () => {
             colorScheme: { ...normalizeDatabaseDefaults({} as Database).colorScheme, bgcolor: '#102030' }, colorSchemeName: 'custom',
             aiModel: 'ollama-cloud', ollamaModel: 'stored-model', ollamaModelName: 'Stored model',
             loreBook: [0, 1, 2].map((index) => ({ name: `Book ${index}`, data: [] })), loreBookPage: 2,
-            plugins: [{ name: 'stored-plugin', script: '', arguments: {}, realArg: {}, version: '3.0', customLink: [] }],
+            plugins: ['stored-plugin', 'second-plugin'].map((name) => ({ name, script: '', arguments: {}, realArg: {}, version: '3.0', customLink: [] })),
             enableScrollToActiveChar: false, supaMemoryPrompt: 'Stored summary prompt', hypaV3Settings: { memoryTokensRatio: 0.3 },
             antiClaudeOverload: true, translatorPrompt: 'Stored translator prompt', translatorMaxResponse: 900, translatorPresetId: 1,
             translatorPresets: [{ name: 'First', prompt: 'First prompt', maxResponse: 500 }, { name: 'Second', prompt: 'Second prompt', maxResponse: 700 }],
             // Members whose preparation reads only the member itself.
             modules: [{ id: 'module-one', name: 'Module', description: '', lorebook: [{ key: 'key', comment: 'Lore', content: 'Lore content', mode: 'normal',
-                insertorder: 100, alwaysActive: false, secondkey: '', selective: false, activationPercent: 50 }] }],
+                insertorder: 100, alwaysActive: false, secondkey: '', selective: false, activationPercent: 50 }] }, { id: 'module-two', name: 'Second', description: '' }],
             explicitGlobalChatVariables: { alpha: 'one' },
         }
     }
@@ -2565,23 +2565,25 @@ describe('a targeted root refresh through the root preparation', () => {
         })
     }
 
-    it.each([
+    const fixtures = [
         ['a root holding only the rule inputs', ruleInputs],
         ['a root naming the cloud model as its auxiliary model', auxiliaryModelInputs],
         ['a prepared root', preparedRoot],
-    ])('gives each field or member changed in %s the value the whole root prepares', async (_name, storedRoot) => {
+    ] as const
+    // A default persona gets a new random ID each time a root is prepared.
+    const comparable = (value: unknown) => canonicalJson(value ?? null).replace(/[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}/g, 'uuid')
+
+    it.each(fixtures)('gives each field or member changed in %s the value the whole root prepares', async (_name, storedRoot) => {
         const options = {
             selectedCharacterId: null, selectedConversationId: null, activeCharacterIds: new Set<string>(),
             prepareRoot: (root: PersistentRoot) => preparePersistentRootForWorkingSet(root, { now: 1_700_000_000_000 }),
         }
-        // A default persona gets a new random ID each time a root is prepared.
-        const comparable = (value: unknown) => canonicalJson(value ?? null).replace(/[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}/g, 'uuid')
         const stored = storedRoot()
         const differences: string[] = []
-        const compare = async (name: string, before: Record<string, unknown>, after: Record<string, unknown>, change: RootChangeSelector) => {
+        const compare = async (name: string, before: Record<string, unknown>, after: Record<string, unknown>, ...changes: RootChangeSelector[]) => {
             const previous = await projectPinnedScalableWorkingSet(reader(before, 1), options)
             const targeted = await applyTargetedWorkingSetInvalidation(previous, [{ kind: 'root', key1: '', key2: '' }], reader(after, 2),
-                { ...options, rootChanges: [change] })
+                { ...options, rootChanges: changes })
             const full = await projectPinnedScalableWorkingSet(reader(after, 2), options)
             if (comparable(targeted?.database) !== comparable(full)) differences.push(name)
         }
@@ -2602,6 +2604,18 @@ describe('a targeted root refresh through the root preparation', () => {
                 await compare(`${field} ${member} kept`, stored, stored, ['member', field, member])
                 await compare(`${field} ${member} changed`, stored, changed, ['member', field, member])
             }
+        }
+        // A list change names the collection, and the member it adds or removes.
+        for (const [field, identity] of Object.entries(ROOT_MEMBER_IDENTITIES)) {
+            const list = stored[field]
+            if (identity === null || !Array.isArray(list) || list.length === 0) continue
+            const first = list[0][identity] as string
+            const listed = (value: unknown[]) => ({ ...structuredClone(stored), [field]: value })
+            const added = [...list, { ...structuredClone(list[0]), [identity]: 'added' }]
+            await compare(`${field} moved`, stored, listed([...list].reverse()), ['field', field])
+            await compare(`${field} added with its name`, stored, listed(added), ['field', field], ['member', field, 'added'])
+            await compare(`${field} added without its name`, stored, listed(added), ['field', field])
+            await compare(`${field} removed with its name`, stored, listed(list.slice(1)), ['field', field], ['member', field, first])
         }
         expect(differences).toEqual([])
     })
