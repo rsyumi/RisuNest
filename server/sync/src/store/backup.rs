@@ -168,35 +168,47 @@ impl StageLock {
             _file: file,
         })
     }
-    /// Removes the stages that ended runs left. A link, a folder holding a
-    /// finished backup and a folder holding `keep` are not stages. A stage
-    /// that cannot be removed now is tried again by the next run.
-    fn discard_stages(&self, keep: &Path) {
-        let prefix = format!(".risunest-{}-", self.kind);
-        let Some(Ok(entries)) = self.path.parent().map(fs::read_dir) else {
+    /// Removes the stages that ended runs left. A folder holding `keep` is
+    /// not a stage, and neither is one holding a finished backup unless it is
+    /// `own`, the stage of this run. A stage that cannot be removed now is
+    /// tried again by the next run.
+    fn discard_stages(&self, keep: &Path, own: Option<&Path>) {
+        let Some(parent) = self.path.parent() else {
             return;
         };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if entry.file_name().to_string_lossy().starts_with(&prefix)
-                && entry.file_type().is_ok_and(|kind| kind.is_dir())
-                && !keep.starts_with(&path)
-                && !path.join("backup.json").exists()
+        for path in stage_folders(parent, self.kind) {
+            if !keep.starts_with(&path)
+                && (own == Some(path.as_path()) || !path.join("backup.json").exists())
             {
                 let _ = fs::remove_dir_all(&path);
             }
         }
     }
 }
+/// The folders in `parent` named as stages of `kind`. A link is not a folder.
+fn stage_folders(parent: &Path, kind: &str) -> Vec<PathBuf> {
+    let prefix = format!(".risunest-{kind}-");
+    let Ok(entries) = fs::read_dir(parent) else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .filter(|entry| {
+            entry.file_name().to_string_lossy().starts_with(&prefix)
+                && entry.file_type().is_ok_and(|kind| kind.is_dir())
+        })
+        .map(|entry| entry.path())
+        .collect()
+}
 /// Removes, as a store at `destination` opens, the stages that killed
-/// restores left in its folder once one of them is its own.
+/// restores left in its folder.
 pub(super) fn discard_restore_stages(destination: &Path) {
-    let Ok((parent, staged)) = stage_beside(destination, "restore") else {
+    let Ok((parent, _)) = stage_beside(destination, "restore") else {
         return;
     };
-    if fs::symlink_metadata(&staged).is_ok_and(|meta| meta.is_dir()) {
+    if !stage_folders(parent, "restore").is_empty() {
         if let Ok(stages) = StageLock::take(parent, "restore", "restore-in-progress") {
-            stages.discard_stages(destination);
+            stages.discard_stages(destination, None);
         }
     }
 }
@@ -220,7 +232,7 @@ impl Store {
         }
         let (parent, staged) = stage_beside(destination, "backup")?;
         let stages = StageLock::take(parent, "backup", "backup-in-progress")?;
-        stages.discard_stages(&self.root);
+        stages.discard_stages(&self.root, Some(&staged));
         let _gate = self
             .objects_gate
             .lock()
@@ -300,7 +312,7 @@ impl Store {
             return Err(Error::new("invalid-backup-path", 400));
         }
         let stages = StageLock::take(parent, "restore", "restore-in-progress")?;
-        stages.discard_stages(source);
+        stages.discard_stages(source, None);
         let marker = source.join("backup.json");
         check_path(&marker)?;
         if fs::metadata(&marker)?.len() > risunest_sync_wire::MAX_METADATA_BYTES as u64 {

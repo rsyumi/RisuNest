@@ -31,17 +31,22 @@ fn cold_backup_restores_exact_objects_under_a_new_epoch_and_rejects_corruption()
     store.push(&device, &request).unwrap();
     let original_head = store.head().unwrap();
     // A stage that a killed backup left in the folder goes with the next
-    // backup there, and a finished backup under a stage's name stays.
+    // backup there, and a finished backup under a stage's name stays unless
+    // it is the stage of this destination, left by a backup killed before it
+    // took the name.
     let killed = directory.path().join(".risunest-backup-killed");
     std::fs::create_dir_all(killed.join("objects")).unwrap();
     std::fs::write(killed.join("metadata.sqlite"), b"partial").unwrap();
     let finished = directory.path().join(".risunest-backup-finished");
     std::fs::create_dir(&finished).unwrap();
     std::fs::write(finished.join("backup.json"), b"{}").unwrap();
+    let own = directory.path().join(".risunest-backup-backup");
+    std::fs::create_dir(&own).unwrap();
+    std::fs::write(own.join("backup.json"), b"{}").unwrap();
     let manifest = store.backup(&backup).unwrap();
     assert_eq!(manifest.head, original_head);
     assert!(!killed.exists() && finished.join("backup.json").exists());
-    assert!(!directory.path().join(".risunest-backup-backup").exists());
+    assert!(!own.exists());
     assert!(!directory.path().join(".risunest-backup.lock").exists());
     assert!(store.backup(&backup).is_err());
     // One backup at a time builds in a folder, and a stage's name is never a
@@ -227,11 +232,14 @@ fn failed_restore_after_staging_does_not_publish_a_destination() {
     std::fs::write(source.join("notes"), b"kept").unwrap();
     assert!(Store::restore_backup(&source, &dir.path().join("other")).is_err());
     assert!(source.join("notes").exists());
-    // A restore killed before it published leaves its stage to the next start
-    // of the store at its destination.
+    // The stages that killed restores left beside a store go at its next
+    // start, also the randomly named ones of released servers.
     std::fs::create_dir_all(stage.join("objects")).unwrap();
     drop(Store::open(&destination).unwrap());
     assert!(!stage.exists() && !lock.exists());
+    std::fs::create_dir_all(released.join("objects")).unwrap();
+    drop(Store::open(&destination).unwrap());
+    assert!(!released.exists() && !lock.exists());
 }
 
 #[test]
