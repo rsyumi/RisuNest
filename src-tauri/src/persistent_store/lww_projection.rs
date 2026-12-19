@@ -774,6 +774,9 @@ pub(in crate::persistent_store) fn capture_targets(
         )?;
     }
     let mut character_fields: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    // An order a mutation sets is what the edit publishes, so no capture of the same order,
+    // before or after it in the list, replaces it.
+    let mut set_orders = BTreeMap::new();
     for mutation in input.unit_mutations.iter().flatten() {
         let key = mutation.key();
         if known(key) {
@@ -783,7 +786,7 @@ pub(in crate::persistent_store) fn capture_targets(
                 continue;
             }
             if !before && key.components()[0] == "order" {
-                out.insert(
+                set_orders.insert(
                     key.clone(),
                     match mutation {
                         UnitMutation::Set { value, .. } => unit_value(db, value)?,
@@ -792,24 +795,6 @@ pub(in crate::persistent_store) fn capture_targets(
                 );
             } else {
                 capture_key(db, generation, key, &mut out)?;
-                if !before && parts[0] == "exists" && !matches!(parts[1].as_str(), "character" | "conversation" | "preset") {
-                    // The released capture read the whole root for a root record's presence, so an
-                    // order an earlier mutation set reads as the stored order again.
-                    let orders: Vec<UnitKey> = out
-                        .keys()
-                        .filter(|key| {
-                            let p = key.components();
-                            p[0] == "order"
-                                && matches!(p[1].as_str(), "characters" | "personas" | "modules" | "plugins" | "loadouts" | "customModels")
-                        })
-                        .cloned()
-                        .collect();
-                    for order in orders {
-                        let mut stored = BTreeMap::new();
-                        capture_key(db, generation, &order, &mut stored)?;
-                        out.extend(stored);
-                    }
-                }
             }
         }
     }
@@ -867,6 +852,7 @@ pub(in crate::persistent_store) fn capture_targets(
             &mut out,
         )?;
     }
+    out.extend(set_orders);
     Ok(out)
 }
 fn capture_key(
@@ -1812,7 +1798,7 @@ fn patch_character_fields(
     if edits.is_empty() {
         return Ok(());
     }
-    if edits.iter().any(|(p, _)| query::compact_only(RecordFamily::Character, &p[2])) {
+    if edits.iter().any(|(p, _)| record_fields::compact_only(RecordFamily::Character, &p[2])) {
         let mut detail = character_detail(tx, generation, id)?;
         for (p, next) in edits {
             patch_character(&mut detail, &p, next, local)?;
@@ -1946,7 +1932,7 @@ fn apply_value(
         "character" => patch_character_fields(tx, generation, &p[1], vec![(p.clone(), next)], local)?,
         "conversation" => {
             let owner = conversation_owner(&p[1], &p[2]);
-            if query::compact_only(RecordFamily::Conversation, &p[3]) {
+            if record_fields::compact_only(RecordFamily::Conversation, &p[3]) {
                 let mut v=record_value(tx,generation,owner)?.ok_or_else(||error("parent-missing"))?;
                 patch(&mut v, &p[3], next)?;
                 let record = commit::write_record_text(tx, generation, owner, &serde_json::to_vec(&v)?)?;
@@ -1960,7 +1946,7 @@ fn apply_value(
         }
         "preset" => {
             let owner = preset_owner(&p[1]);
-            if query::compact_only(RecordFamily::Preset, &p[2]) {
+            if record_fields::compact_only(RecordFamily::Preset, &p[2]) {
                 let mut v = record_value(tx, generation, owner)?.ok_or_else(|| error("parent-missing"))?;
                 patch(&mut v, &p[2], next)?;
                 let record = commit::write_record_text(tx, generation, owner, &serde_json::to_vec(&v)?)?;

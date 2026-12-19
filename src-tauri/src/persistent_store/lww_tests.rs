@@ -1637,6 +1637,42 @@ fn order_preserves_folders_filters_retired_ids_and_appends_concurrent_additions(
     );
 }
 
+/// A local order of a root collection or of the characters applies and is published whether
+/// it comes before or after a root record's presence in the same save.
+#[test]
+fn local_orders_apply_and_publish_on_either_side_of_a_root_record_presence() {
+    for order_first in [true, false] {
+        let (_, mut store) = store();
+        save(&mut store, vec![
+            mutation(&["exists", "character", "a"], serde_json::json!({"type":"character"})),
+            mutation(&["exists", "character", "b"], serde_json::json!({"type":"character"})),
+            mutation(&["exists", "modules", "m1"], serde_json::json!(true)),
+            mutation(&["record", "modules", "m1"], serde_json::json!({"id":"m1"})),
+            mutation(&["exists", "modules", "m2"], serde_json::json!(true)),
+            mutation(&["record", "modules", "m2"], serde_json::json!({"id":"m2"})),
+            mutation(&["order", "characters"], serde_json::json!(["a", "b"])),
+            mutation(&["order", "modules"], serde_json::json!(["m1", "m2"])),
+        ]);
+        let orders = vec![
+            mutation(&["order", "characters"], serde_json::json!(["b", "a"])),
+            mutation(&["order", "modules"], serde_json::json!(["m2", "m1", "m3"])),
+        ];
+        let presence = vec![
+            mutation(&["exists", "modules", "m3"], serde_json::json!(true)),
+            mutation(&["record", "modules", "m3"], serde_json::json!({"id":"m3"})),
+        ];
+        save(&mut store, if order_first { [orders, presence].concat() } else { [presence, orders].concat() });
+        let outbox = store.lww_read_outbox(0.into(), 100).unwrap().entries;
+        for (collection, order) in [("characters", serde_json::json!(["b", "a"])), ("modules", serde_json::json!(["m2", "m1", "m3"]))] {
+            let entry = outbox.iter().find(|entry| entry.key == unit_key(&["order", collection]).unwrap()).unwrap();
+            assert_eq!(entry.value, inline(&order).unwrap(), "{collection}, order first: {order_first}");
+        }
+        let root = store.read_root(None).unwrap().value;
+        assert_eq!(root["characterOrder"], serde_json::json!(["b", "a"]), "order first: {order_first}");
+        assert_eq!(root["modules"], serde_json::json!([{"id":"m2"}, {"id":"m1"}, {"id":"m3"}]), "order first: {order_first}");
+    }
+}
+
 fn character_order(store: &PersistentStore) -> Value {
     store.read_root(None).unwrap().value["characterOrder"].clone()
 }

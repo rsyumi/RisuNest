@@ -3547,9 +3547,9 @@ fn step_dumps_digest(steps: &[Value]) -> String {
 }
 
 // The released writer's state after each step, captured at 1cc2b4728 by running the same steps,
-// with the root change an empty mutation list no longer records. Set RISUNEST_V1_GOLDEN_STEPS to
-// that capture to compare step by step.
-const RELEASED_STEP_DUMPS: &str = "54fc9e2655a8b702a7fe47d76dc4fabca4570766e5470aad2d79e60096a9cb1f";
+// with the order it dropped applied and the root change an empty mutation list no longer
+// records. Set RISUNEST_V1_GOLDEN_STEPS to that capture to compare step by step.
+const RELEASED_STEP_DUMPS: &str = "efb12f2fc3c9e17fb91b2ae05ba5aaf9c8cf58ec3de6697345ede2419a29b0a1";
 
 #[test]
 fn seeded_edits_leave_the_state_the_released_writer_left() {
@@ -3666,10 +3666,25 @@ fn seeded_edits_leave_the_state_the_released_writer_left() {
     step(&mut store, "empty", json!({"rootMutations": []}));
     if let Some(path) = std::env::var_os("RISUNEST_V1_GOLDEN_STEPS") {
         let mut released: Vec<Value> = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
-        // An empty root mutation list does no root work, where the released writer rewrote the
-        // root and recorded a root change.
         let root_change = |dump: &Value| dump["content_changes"].as_array().unwrap().iter()
             .position(|change| change[0] == "root").unwrap();
+        // An order set before a root record's presence in one commit applies and is published,
+        // where the released writer dropped it until the next step set it again. From then on
+        // the root last changed with that commit.
+        let order = released.iter().position(|dump| dump["step"] == "unit-order").unwrap();
+        for key in ["root", "units"] {
+            released[order][key] = released[order + 1][key].clone();
+        }
+        let ordered = released[order]["content_changes"][root_change(&released[order])][3].clone();
+        let reapplied = released[order + 1]["content_changes"][root_change(&released[order + 1])][3].clone();
+        for dump in &mut released[order + 1..] {
+            let at = root_change(dump);
+            if dump["content_changes"][at][3] == reapplied {
+                dump["content_changes"][at][3] = ordered.clone();
+            }
+        }
+        // An empty root mutation list does no root work, where the released writer rewrote the
+        // root and recorded a root change.
         let empty = released.iter().position(|dump| dump["step"] == "empty").unwrap();
         let before = released[empty - 1]["content_changes"][root_change(&released[empty - 1])][3].clone();
         let at = root_change(&released[empty]);

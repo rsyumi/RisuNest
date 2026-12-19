@@ -97,11 +97,6 @@ pub(super) fn root_is_object(connection: &Connection, generation: &str) -> Store
     Ok(super::stored_json::Document::parse(&text, super::stored_json::Depth::Limited)?.value().object()?.is_some())
 }
 
-/// Whether a record field stays in the compact body, so it is written with its whole record.
-pub(super) fn compact_only(family: RecordFamily, field: &str) -> bool {
-    record_fields::COMPACT_ONLY.iter().any(|(owner, name)| *owner == family && *name == field)
-}
-
 /// The logical body of a record, or `None` when the record does not exist.
 pub(super) fn record_text(connection: &Connection, generation: &str, owner: RecordOwner<'_>) -> StoreResult<Option<String>> {
     one_snapshot(connection, || {
