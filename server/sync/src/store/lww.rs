@@ -177,6 +177,11 @@ fn needs_level_two(change: &UnitChange) -> bool {
         if change.key.components()[0] == "plugin-local"
             && (!descriptor.dependencies.is_empty() || descriptor.dependency_root.is_some()))
 }
+/// Content a library below level 3 cannot hold: a value in parts, which its
+/// descriptor marks with a scope. Released clients send no scopes.
+fn needs_level_three(change: &UnitChange) -> bool {
+    matches!(&change.value, UnitValue::Object { descriptor, .. } if !descriptor.scopes.is_empty())
+}
 
 impl Store {
     pub fn time_sample(&self) -> Result<TimeSample> {
@@ -317,7 +322,9 @@ impl Store {
                     }
                     continue;
                 }
-                if level == 1 && needs_level_two(change) {
+                if (level == 1 && needs_level_two(change))
+                    || (level < 3 && needs_level_three(change))
+                {
                     return Err(Error::new("library-format-switch-required", 409)
                         .for_key(change.key.as_str()));
                 }

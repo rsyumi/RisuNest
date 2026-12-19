@@ -1491,7 +1491,7 @@ async fn the_format_gate_admits_clients_by_the_level_they_declare() {
             None => request,
         }
     };
-    let at = |level: &str| (Some(level.to_owned()), Some("2".to_owned()));
+    let at = |level: &str| (Some(level.to_owned()), Some("3".to_owned()));
     let (status, _, levels) = send(server.client.get(format!("{}/session", server.base))).await;
     assert_eq!((status, levels), (StatusCode::UNAUTHORIZED, (None, None)));
     assert_eq!(
