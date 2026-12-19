@@ -727,7 +727,7 @@ fn reclaim_free_pages(connection: &Connection) -> Result<()> {
         if before == 0 {
             return Ok(());
         }
-        connection.execute_batch("PRAGMA incremental_vacuum(4096)")?;
+        crate::sqlite_open::free_pages(connection, crate::sqlite_open::FREE_PAGES_PER_PASS)?;
         let after: i64 = connection.query_row("PRAGMA freelist_count", [], |row| row.get(0))?;
         require(
             after < before,

@@ -12,6 +12,19 @@ pub(crate) fn open_with_flags(path: impl AsRef<Path>, flags: OpenFlags) -> Resul
     Connection::open_with_flags(sqlite_path(path.as_ref()), flags)
 }
 
+/// Free pages one pass of `free_pages` returns to the file system.
+pub(crate) const FREE_PAGES_PER_PASS: u32 = 4096;
+
+/// Returns up to `limit` free pages of an incrementally vacuumed database to
+/// the file system. The pragma frees one page per step, so it runs until it
+/// ends.
+pub(crate) fn free_pages(connection: &Connection, limit: u32) -> Result<()> {
+    let mut vacuum = connection.prepare(&format!("PRAGMA incremental_vacuum({limit})"))?;
+    let mut steps = vacuum.query([])?;
+    while steps.next()?.is_some() {}
+    Ok(())
+}
+
 /// SQLite's Windows VFS treats a path starting with `\\` as a network share and
 /// takes the shared-memory locks of every connection in the process through one
 /// handle. Two connections reading at once there can leave a read lock behind
