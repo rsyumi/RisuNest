@@ -1,7 +1,8 @@
+import type { botPreset } from './database.svelte'
 import type { PersistentRoot, PersistentUnitMutation, RootMutation } from './persistentDataStore'
 import { defineOwnEnumerableProperty } from './ownEnumerableProperty'
 import { diffFields, diffRecordCollection, recordCollections } from './persistentUnitCapture'
-import { canonicalClone, canonicalJson, requiresWholeObjectCapture } from './saveCoordinatorHelpers'
+import { canonicalClone, canonicalJson, canonicalValuesEqual, requiresWholeObjectCapture } from './saveCoordinatorHelpers'
 
 /**
  * Captured root fields by key. Each value is an owned JSON value that is never mutated, so an
@@ -129,22 +130,7 @@ export function reuseRootEntries(next: Map<string, unknown>, previous?: RootEntr
 function shareEntryValue(key: string, before: unknown, after: unknown): unknown {
     if (sameEntryValue(before, after)) return before
     if (!isMemberRootField(key) || !before || !after || typeof before !== 'object' || typeof after !== 'object') return after
-    if (Array.isArray(before) && Array.isArray(after)) {
-        const identity = recordCollections.get(key) ?? 'id'
-        const members = new Map<unknown, unknown>()
-        for (const member of before) {
-            if (member && typeof member === 'object') members.set((member as Record<string, unknown>)[identity], member)
-        }
-        let replaced = false
-        const shared = after.map((member) => {
-            const id = member && typeof member === 'object' ? (member as Record<string, unknown>)[identity] : undefined
-            const previous = typeof id === 'string' ? members.get(id) : undefined
-            if (previous === undefined || previous === member || !sameEntryValue(previous, member)) return member
-            replaced = true
-            return previous
-        })
-        return replaced ? shared : after
-    }
+    if (Array.isArray(before) && Array.isArray(after)) return shareMembers(before, after, recordCollections.get(key) ?? 'id')
     if (Array.isArray(before) || Array.isArray(after)) return after
     let replaced = false
     const shared: Record<string, unknown> = {}
@@ -156,6 +142,58 @@ function shareEntryValue(key: string, before: unknown, after: unknown): unknown 
         defineOwnEnumerableProperty(shared, member, keep ? previous : value)
     }
     return replaced ? shared : after
+}
+
+/** `after` with each member equal to the member of `before` with the same identity replaced by that member. */
+function shareMembers(before: readonly unknown[], after: unknown[], identity: string): unknown[] {
+    const members = new Map<unknown, unknown>()
+    for (const member of before) {
+        if (member && typeof member === 'object') members.set((member as Record<string, unknown>)[identity], member)
+    }
+    let replaced = false
+    const shared = after.map((member) => {
+        const id = member && typeof member === 'object' ? (member as Record<string, unknown>)[identity] : undefined
+        const previous = typeof id === 'string' ? members.get(id) : undefined
+        if (previous === undefined || previous === member || !sameEntryValue(previous, member)) return member
+        replaced = true
+        return previous
+    })
+    return replaced ? shared : after
+}
+
+/**
+ * The captured preset list, or null when there is none, sharing `previous` when it is equal and
+ * otherwise each preset equal to the one in `previous` with the same ID.
+ */
+export function capturePresetEntries(presets: unknown, previous?: readonly botPreset[] | null): readonly botPreset[] | null {
+    // Serialized alone, a hook on the list receives the empty key.
+    const value = captureEntryValue('', presets)
+    if (value === undefined || value === null) return null
+    if (!previous || !Array.isArray(value)) return value as botPreset[]
+    if (sameEntryValue(previous, value)) return previous
+    return shareMembers(previous, value, 'id') as botPreset[]
+}
+
+/**
+ * A root holding the values of `entries` themselves. A projection may replace or delete its fields
+ * but must copy a value before editing it in place, since the values belong to the entries.
+ */
+export function rootDraft(entries: RootEntries): PersistentRoot {
+    const root: Record<string, unknown> = {}
+    for (const [key, value] of entries) defineOwnEnumerableProperty(root, key, value)
+    return root as PersistentRoot
+}
+
+/** The fields a projection replaced or deleted in a draft of `source`, as mutations holding the draft's values. */
+export function rootDraftMutations(source: RootEntries, draft: PersistentRoot): RootMutation[] {
+    const values = draft as unknown as Record<string, unknown>
+    const mutations: RootMutation[] = []
+    for (const key of [...new Set([...source.keys(), ...Object.keys(values)])].sort()) {
+        const present = Object.hasOwn(values, key) && values[key] !== undefined
+        if (present ? source.get(key) === values[key] : !source.has(key)) continue
+        mutations.push(present ? { type: 'set', key, value: values[key] } : { type: 'delete', key })
+    }
+    return mutations
 }
 
 /** A detached root that callers may mutate. */
@@ -209,17 +247,8 @@ export function rootAfterCommit(observed: RootEntries, live: RootEntries, mutati
     return { root: root as PersistentRoot, applied }
 }
 
-/** Fields whose captured values differ, as root mutations in key order with detached values. */
-export function diffRootEntries(before: RootEntries, after: RootEntries): RootMutation[] {
-    const mutations: RootMutation[] = []
-    for (const key of changedRootKeys(before, after)) {
-        const value = after.get(key)
-        mutations.push(value === undefined ? { type: 'delete', key } : { type: 'set', key, value: canonicalClone(value) })
-    }
-    return mutations
-}
-
-function changedRootKeys(before: RootEntries, after: RootEntries): string[] {
+/** The fields whose captured values differ, in key order. */
+export function changedRootKeys(before: RootEntries, after: RootEntries): string[] {
     if (before === after) return []
     return [...new Set([...before.keys(), ...after.keys()])].sort()
         .filter((key) => !sameEntryValue(before.get(key), after.get(key)))
@@ -257,7 +286,7 @@ export function rootEntryChanges(baseline: RootEntries, live: RootEntries): Root
             }
             const next = new Set((after as { id: string }[]).map((value) => value.id))
             for (const id of previous.keys()) if (!next.has(id)) units().push({ key: JSON.stringify(['exists', 'persona', id]), type: 'delete' })
-            if (canonicalJson([...previous.keys()]) !== canonicalJson([...next])) units().push({ key: JSON.stringify(['order', 'personas']), type: 'set', value: [...next] })
+            if (!canonicalValuesEqual([...previous.keys()], [...next])) units().push({ key: JSON.stringify(['order', 'personas']), type: 'set', value: [...next] })
         } else {
             const fields = diffFields(key === 'protectedPresetValues' ? ['preset-protected'] : [], (baseline.get(key) ?? {}) as object, after as object)
             if (key === 'explicitGlobalChatVariables') for (const value of fields) {
