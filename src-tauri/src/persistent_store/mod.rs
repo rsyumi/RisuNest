@@ -41,8 +41,10 @@ pub(crate) mod portable_validation;
 mod preservation;
 mod query;
 mod record_apply;
+mod record_fields;
 mod record_projection;
 mod replacement_scan;
+mod root_store;
 mod stored_json;
 mod schema;
 #[cfg(test)]
@@ -131,6 +133,211 @@ pub(super) const GENERATION_TABLES: &[(&str, &str)] = &[
     ),
     ("message_page_indexes", "character_id, conversation_id, page_start, message_count, hash, byte_length"),
     ("message_page_manifests", "character_id, conversation_id, body"),
+];
+
+/// How a generation-scoped table of the split layout follows its generation.
+#[cfg_attr(not(test), allow(dead_code))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum GenerationRows {
+    /// Library rows, copied into the destination generation of a replacement or binding.
+    Library,
+    /// A local index, copied with the same field IDs or rebuilt from the entries.
+    Derived,
+    /// Change history, purged with its generation and never copied.
+    History,
+}
+
+// The split layout's generation tables. Copies follow this order; cleanup walks it in reverse,
+// so entries and pages go before their field and members before the root fields and root row.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(super) const GENERATION_STORAGE: &[(&str, GenerationRows)] = &[
+    ("library_roots", GenerationRows::Library),
+    ("root_fields", GenerationRows::Library),
+    ("root_members", GenerationRows::Library),
+    ("root_changes", GenerationRows::History),
+    ("bot_presets", GenerationRows::Library),
+    ("characters", GenerationRows::Library),
+    ("conversations", GenerationRows::Library),
+    ("record_fields", GenerationRows::Library),
+    ("record_entries", GenerationRows::Library),
+    ("record_entry_pages", GenerationRows::Derived),
+    ("messages", GenerationRows::Library),
+    ("plugin_storage", GenerationRows::Library),
+    ("asset_aliases", GenerationRows::Library),
+    ("asset_alias_replacement_candidates", GenerationRows::Library),
+    ("asset_owner_heads", GenerationRows::Library),
+    ("message_page_indexes", GenerationRows::Library),
+    ("message_page_manifests", GenerationRows::Library),
+];
+
+/// A table of the released layout as logical consumers see it: its columns in physical order
+/// and its key columns in key order, both without `generation`, and the tables of the split
+/// layout that supply its rows. Binding catalog proofs, portable rows and exports keep this
+/// shape and this table order.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(super) struct LogicalTable {
+    pub(super) name: &'static str,
+    pub(super) columns: &'static [&'static str],
+    pub(super) key: &'static [&'static str],
+    pub(super) sources: &'static [&'static str],
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+pub(super) const LOGICAL_V1_TABLES: &[LogicalTable] = &[
+    LogicalTable {
+        name: "root",
+        columns: &["value"],
+        key: &[],
+        sources: &["library_roots", "root_fields", "root_members"],
+    },
+    LogicalTable {
+        name: "bot_presets",
+        columns: &["preset_id", "configured_index", "name", "image", "value"],
+        key: &["preset_id"],
+        sources: &["bot_presets", "record_fields", "record_entries"],
+    },
+    LogicalTable {
+        name: "characters",
+        columns: &[
+            "character_id", "configured_index", "recent_at", "trashed", "name", "image",
+            "conversation_count", "type", "creator_notes", "trash_time", "detail", "archived_object",
+        ],
+        key: &["character_id"],
+        sources: &["characters", "record_fields", "record_entries"],
+    },
+    LogicalTable {
+        name: "conversations",
+        columns: &[
+            "character_id", "conversation_id", "configured_index", "recent_at", "name",
+            "message_count", "detail",
+        ],
+        key: &["character_id", "conversation_id"],
+        sources: &["conversations", "record_fields", "record_entries"],
+    },
+    LogicalTable {
+        name: "messages",
+        columns: &[
+            "character_id", "conversation_id", "message_index", "message_id", "value",
+            "canonical_hash", "canonical_size",
+        ],
+        key: &["character_id", "conversation_id", "message_index"],
+        sources: &["messages"],
+    },
+    LogicalTable {
+        name: "plugin_storage",
+        columns: &[
+            "owner", "storage_key", "byte_size", "ordinal", "value", "claimed_from",
+            "import_batch_id", "assigned_at",
+        ],
+        key: &["owner", "storage_key"],
+        sources: &["plugin_storage"],
+    },
+    LogicalTable {
+        name: "asset_aliases",
+        columns: &[
+            "logical_key", "object_hash", "kind", "size", "mime", "name", "ext", "inlay_type",
+            "width", "height", "metadata",
+        ],
+        key: &["kind", "logical_key"],
+        sources: &["asset_aliases"],
+    },
+    LogicalTable {
+        name: "asset_alias_replacement_candidates",
+        columns: &["kind", "logical_key", "object_hash", "byte_size"],
+        key: &["kind", "logical_key", "object_hash"],
+        sources: &["asset_alias_replacement_candidates"],
+    },
+    LogicalTable {
+        name: "asset_owner_heads",
+        columns: &["owner_kind", "owner_locator", "present", "manifest_hash", "entry_count"],
+        key: &["owner_kind", "owner_locator"],
+        sources: &["asset_owner_heads"],
+    },
+    LogicalTable {
+        name: "message_page_indexes",
+        columns: &[
+            "character_id", "conversation_id", "page_start", "message_count", "hash", "byte_length",
+        ],
+        key: &["character_id", "conversation_id", "page_start"],
+        sources: &["message_page_indexes"],
+    },
+    LogicalTable {
+        name: "message_page_manifests",
+        columns: &["character_id", "conversation_id", "body"],
+        key: &["character_id", "conversation_id"],
+        sources: &["message_page_manifests"],
+    },
+];
+
+// Stored columns of each split-layout generation table that count toward active and retired
+// generation bytes, then the stored columns left out. Each stored byte counts once; a length
+// column counts as its stored digits like any other integer.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(super) const GENERATION_BYTE_COLUMNS: &[(&str, &[&str], &[&str])] = &[
+    ("library_roots", &["byte_size", "raw_value"], &[]),
+    ("root_fields", &["field", "position", "kind", "byte_size", "value"], &[]),
+    ("root_members", &["field", "member", "byte_size", "value"], &[]),
+    ("root_changes", &[], &["selector", "revision"]),
+    ("bot_presets", &["preset_id", "configured_index", "name", "image", "compact_value", "external_fields"], &[]),
+    (
+        "characters",
+        &[
+            "character_id", "configured_index", "recent_at", "trashed", "name", "image",
+            "conversation_count", "type", "creator_notes", "trash_time", "compact_detail",
+            "external_fields",
+        ],
+        &["archived_object"],
+    ),
+    (
+        "conversations",
+        &[
+            "character_id", "conversation_id", "configured_index", "recent_at", "name",
+            "message_count", "compact_detail", "external_fields",
+        ],
+        &[],
+    ),
+    (
+        "record_fields",
+        &[
+            "field_id", "family", "key1", "key2", "field", "kind", "byte_size", "payload",
+            "entry_count", "next_position",
+        ],
+        &[],
+    ),
+    ("record_entries", &["field_id", "entry_key", "position", "byte_size", "value"], &[]),
+    ("record_entry_pages", &["field_id", "first_key", "entry_count", "byte_length", "parts"], &[]),
+    (
+        "messages",
+        &[
+            "character_id", "conversation_id", "message_index", "message_id", "value",
+            "canonical_hash", "canonical_size",
+        ],
+        &[],
+    ),
+    (
+        "plugin_storage",
+        &[
+            "owner", "storage_key", "byte_size", "ordinal", "value", "claimed_from",
+            "import_batch_id", "assigned_at",
+        ],
+        &[],
+    ),
+    (
+        "asset_aliases",
+        &[
+            "logical_key", "object_hash", "kind", "size", "mime", "name", "ext", "inlay_type",
+            "width", "height", "metadata",
+        ],
+        &[],
+    ),
+    ("asset_alias_replacement_candidates", &["kind", "logical_key", "object_hash", "byte_size"], &[]),
+    ("asset_owner_heads", &["owner_kind", "owner_locator", "present", "manifest_hash", "entry_count"], &[]),
+    (
+        "message_page_indexes",
+        &["character_id", "conversation_id", "page_start", "message_count", "hash", "byte_length"],
+        &[],
+    ),
+    ("message_page_manifests", &["character_id", "conversation_id", "body"], &[]),
 ];
 
 #[derive(Debug, Serialize, PartialEq, Eq)]

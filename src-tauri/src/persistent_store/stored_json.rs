@@ -132,6 +132,23 @@ impl<'a> Object<'a> {
     }
 }
 
+/// One top-level member occurrence of an object text: its decoded name and the byte range of
+/// its value token in that text.
+#[allow(dead_code)]
+pub(super) struct MemberSpan<'a> {
+    pub(super) name: Cow<'a, str>,
+    pub(super) value: std::ops::Range<usize>,
+}
+
+/// Every top-level member occurrence of an object text in physical order, repeated names
+/// included, so a writer can replace value tokens and keep all other bytes. The text is
+/// checked as `Document::parse` checks it. `None` when the text is not an object or holds the
+/// raw value token, whose decoded value differs from its spelling.
+#[allow(dead_code, unused_variables)]
+pub(super) fn member_spans(text: &str, depth: Depth) -> StoreResult<Option<Vec<MemberSpan<'_>>>> {
+    unimplemented!()
+}
+
 /// Appends what `payload_value::encode` writes for an object of `members`,
 /// whose keys must be distinct.
 pub(super) fn write_canonical_object<'k, 'r>(members: impl IntoIterator<Item = (&'k str, Raw<'r>)>, out: &mut Vec<u8>) -> StoreResult<()> {
