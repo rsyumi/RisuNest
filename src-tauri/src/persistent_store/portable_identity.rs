@@ -760,6 +760,12 @@ mod tests {
         assert_eq!(chat["bookmarks"], json!(["message"]));
         assert_eq!(chat["bookmarkNames"], json!({"message":"kept"}));
         assert_eq!(chat["hypaV3Data"], json!({"memos":["message"]}));
+        // The extracted memory field moves with its conversation instead of staying under the old identity.
+        let generation = super::super::active_generation(&store.connection).unwrap();
+        let left: i64 = store.connection.query_row("SELECT count(*) FROM record_fields WHERE generation = ?1 AND key1 = 'char'", [&generation], |row| row.get(0)).unwrap();
+        assert_eq!(left, 0);
+        let owner = super::super::query::conversation_owner(id, chat["id"].as_str().unwrap());
+        assert_eq!(super::super::record_fields::record_fields(&store.connection, &generation, owner).unwrap().len(), 1);
     }
     #[test]
     fn remapping_stage_and_source_units_is_idempotent_before_intent_reservation() {
