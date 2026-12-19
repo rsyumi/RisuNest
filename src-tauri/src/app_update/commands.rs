@@ -51,6 +51,112 @@ impl AppUpdateState {
     }
 }
 
+#[cfg(desktop)]
+impl AppUpdateState {
+    /// Lists, before an update of this run can start, what earlier updates of this app left:
+    /// the installer folder in the temporary directory on Windows, the staged and preserved
+    /// bundles beside the app on macOS and the replacement beside an AppImage. A build that
+    /// does not update lists nothing.
+    pub(crate) fn leftovers(&self, app: &AppHandle) -> Vec<crate::trust_boundary::OwnedEntry> {
+        if self.disabled_reason.is_some() {
+            return Vec::new();
+        }
+        let listed = platform_leftovers(app);
+        listed.unwrap_or_else(|error| {
+            crate::nlog!("warn", "Update leftovers were not listed: {error}");
+            Vec::new()
+        })
+    }
+}
+
+#[cfg(windows)]
+fn platform_leftovers(app: &AppHandle) -> std::io::Result<Vec<crate::trust_boundary::OwnedEntry>> {
+    windows_installer_folders(&std::env::temp_dir(), &app.package_info().name)
+}
+
+#[cfg(target_os = "macos")]
+fn platform_leftovers(_app: &AppHandle) -> std::io::Result<Vec<crate::trust_boundary::OwnedEntry>> {
+    let executable = std::env::current_exe()?;
+    let bundle = tauri_plugin_updater::extract_path_from_executable(&executable).map_err(std::io::Error::other)?;
+    match (bundle.parent(), executable.file_name().and_then(|name| name.to_str())) {
+        (Some(parent), Some(name)) => macos_bundle_copies(parent, name),
+        _ => Ok(Vec::new()),
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn platform_leftovers(_app: &AppHandle) -> std::io::Result<Vec<crate::trust_boundary::OwnedEntry>> {
+    let Some(image) = std::env::var_os("APPIMAGE").map(std::path::PathBuf::from) else {
+        return Ok(Vec::new());
+    };
+    match image.parent() {
+        Some(parent) => crate::trust_boundary::list_owned_entries(parent, parent, is_appimage_replacement),
+        None => Ok(Vec::new()),
+    }
+}
+
+#[cfg(desktop)]
+/// `<app>-<version>-updater-XXXXXX`, the folder the Windows updater writes its installer to.
+fn is_installer_folder(name: &str) -> bool {
+    name.rsplit_once("-updater-").is_some_and(|(head, random)| {
+        crate::trust_boundary::is_tempfile_name(random, "")
+            && head.split_once('-').is_some_and(|(app, version)| !app.is_empty() && !version.is_empty())
+    })
+}
+
+#[cfg(desktop)]
+/// The installer folders this app's updates left in `temporary`. One whose installer still
+/// runs, and so holds the installer open, is kept.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn windows_installer_folders(temporary: &std::path::Path, app_name: &str) -> std::io::Result<Vec<crate::trust_boundary::OwnedEntry>> {
+    let prefix = format!("{app_name}-");
+    let mut listed = crate::trust_boundary::list_owned_entries(temporary, temporary, is_installer_folder)?;
+    listed.retain(|entry| entry.name().strip_prefix(&prefix).is_some_and(|rest| !rest.starts_with("-")) && {
+        std::fs::read_dir(entry.path()).is_ok_and(|files| files.flatten().all(|file| {
+            let path = file.path();
+            !path.extension().is_some_and(|extension| extension == "exe" || extension == "msi") || unused(&path)
+        }))
+    });
+    Ok(listed)
+}
+
+#[cfg(windows)]
+fn unused(path: &std::path::Path) -> bool {
+    use std::os::windows::fs::OpenOptionsExt;
+    std::fs::OpenOptions::new().read(true).share_mode(0).open(path).is_ok()
+}
+
+#[cfg(all(desktop, not(windows)))]
+fn unused(_path: &std::path::Path) -> bool {
+    true
+}
+
+#[cfg(desktop)]
+fn is_bundle_copy(name: &str) -> bool {
+    crate::trust_boundary::is_tempfile_name(name, ".tauri_updated_app")
+        || crate::trust_boundary::is_tempfile_name(name, ".tauri_current_app")
+}
+
+#[cfg(desktop)]
+/// The staged and preserved bundles a macOS update left beside the app. Only one that holds
+/// this app's executable is this app's.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn macos_bundle_copies(parent: &std::path::Path, executable: &str) -> std::io::Result<Vec<crate::trust_boundary::OwnedEntry>> {
+    let mut listed = crate::trust_boundary::list_owned_entries(parent, parent, is_bundle_copy)?;
+    listed.retain(|entry| {
+        let bundle = if entry.name().starts_with(".tauri_current_app") { entry.path().join("current_app") } else { entry.path() };
+        bundle.join("Contents").join("MacOS").join(executable).is_file()
+    });
+    Ok(listed)
+}
+
+#[cfg(desktop)]
+/// `.risunest-update-XXXXXX.AppImage`, the replacement an AppImage update writes beside it.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn is_appimage_replacement(name: &str) -> bool {
+    name.strip_suffix(".AppImage").is_some_and(|name| crate::trust_boundary::is_tempfile_name(name, ".risunest-update-"))
+}
+
 #[derive(Clone)]
 struct UpdateHandle {
     product: VerifiedProduct,
@@ -510,6 +616,46 @@ impl Drop for HandleOperation {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(desktop)]
+    #[test]
+    fn a_start_lists_only_what_updates_of_this_app_left() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let folder = |name: &str, installer: &str| {
+            std::fs::create_dir(root.join(name)).unwrap();
+            std::fs::write(root.join(name).join(installer), b"synthetic").unwrap();
+            root.join(name).join(installer)
+        };
+        folder("RisuNest-1.2.3-updater-Ab12Cd", "RisuNest-1.2.3-installer.exe");
+        let running = folder("RisuNest-1.2.4-updater-Ef34Gh", "RisuNest-1.2.4-installer.msi");
+        folder("Other-1.2.3-updater-Ab12Cd", "Other-1.2.3-installer.exe");
+        folder("RisuNest-1.2.3-updater-Ab12Cd7", "RisuNest-1.2.3-installer.exe");
+        let held = std::fs::File::open(&running).unwrap();
+        let names = |listed: Vec<crate::trust_boundary::OwnedEntry>| {
+            let mut names = listed.iter().map(|entry| entry.name().to_owned()).collect::<Vec<_>>();
+            names.sort();
+            names
+        };
+        let expected: &[&str] = if cfg!(windows) { &["RisuNest-1.2.3-updater-Ab12Cd"] } else { &["RisuNest-1.2.3-updater-Ab12Cd", "RisuNest-1.2.4-updater-Ef34Gh"] };
+        assert_eq!(names(windows_installer_folders(root, "RisuNest").unwrap()), expected);
+        drop(held);
+
+        for (name, inside) in [
+            (".tauri_updated_appAb12Cd", "Contents/MacOS/risunest"),
+            (".tauri_current_appEf34Gh", "current_app/Contents/MacOS/risunest"),
+            (".tauri_updated_appIj56Kl", "Contents/MacOS/other"),
+            (".tauri_current_appMn78Op", "Contents/MacOS/risunest"),
+        ] {
+            let path = root.join(name).join(inside);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, b"synthetic").unwrap();
+        }
+        assert_eq!(names(macos_bundle_copies(root, "risunest").unwrap()), [".tauri_current_appEf34Gh", ".tauri_updated_appAb12Cd"]);
+
+        assert!(is_appimage_replacement(".risunest-update-Ab12Cd.AppImage"));
+        assert!(!is_appimage_replacement(".risunest-update-Ab12Cd7.AppImage") && !is_appimage_replacement("RisuNest.AppImage"));
+    }
 
     #[test]
     fn update_commands_log_their_own_failures() {

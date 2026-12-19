@@ -660,6 +660,11 @@ fn builder_with_main_window(
                 app.manage(app_update::AppUpdateState::initialize(agent_build));
                 // Listed before any command of this run can update or export.
                 #[cfg(desktop)]
+                trust_boundary::remove_owned_entries_later(
+                    app.state::<app_update::AppUpdateState>().leftovers(app.handle()),
+                    "Update",
+                );
+                #[cfg(desktop)]
                 persistent_store::export::destination::remove_abandoned_temporaries(
                     app_data_dir.join("native-file-jobs").join("destination-temporaries"),
                 );
