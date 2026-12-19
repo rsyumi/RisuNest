@@ -2401,7 +2401,7 @@ describe('SaveCoordinator', () => {
         }
     })
 
-    it('publishes the frozen character detail and order, and leaves a live root edit to the next flush', async () => {
+    it.each([false, true])('publishes the frozen character detail and order, and leaves a live root edit to the next flush (order edited during the write=%s)', async (orderEditedDuringWrite) => {
         const database = makeDatabase()
         database.characterOrder = ['char-a', 'unrelated']
         const commitStarted = deferred<void>()
@@ -2445,6 +2445,7 @@ describe('SaveCoordinator', () => {
         await commitStarted.promise
         retained!.character.name = 'Uncommitted callback edit'
         retained!.root.characterOrder.push('uncommitted')
+        if (orderEditedDuringWrite) database.characterOrder = ['unrelated']
         expect(store.commit).toHaveBeenCalledWith({
             expectedRevision: 4,
             rootMutations: [{key: 'characterOrder', type: 'set', value: ['unrelated', 'char-a']}],
@@ -2453,21 +2454,29 @@ describe('SaveCoordinator', () => {
         commitFinished.resolve({ revision: 5 })
         await expect(mutating).resolves.toBe(true)
 
+        // An order edited during the write keeps its edit, which the next flush sends.
+        const liveOrder = orderEditedDuringWrite ? ['unrelated'] : ['unrelated', 'char-a']
         expect(publishCharacterMutation).toHaveBeenCalledWith(expect.objectContaining({
             revision: 5,
-            rootMutations: [{key: 'characterOrder', type: 'set', value: ['unrelated', 'char-a']}],
+            rootMutations: orderEditedDuringWrite ? [] : [{key: 'characterOrder', type: 'set', value: ['unrelated', 'char-a']}],
             character: expect.objectContaining({ name: 'Committed name' }),
         }))
         expect(database.characters[0].name).toBe('Committed name')
-        expect(database).toMatchObject({ characterOrder: ['unrelated', 'char-a'], username: 'Live edit' })
+        expect(database).toMatchObject({ characterOrder: liveOrder, username: 'Live edit' })
         await coordinator.flushPendingDataLocally('after-frozen-character-detail')
         expect(vi.mocked(store.commit).mock.calls.slice(1).flatMap(([input]) => input.rootMutations ?? []))
-            .toEqual([{key: 'username', type: 'set', value: 'Live edit'}])
+            .toEqual(expect.arrayContaining([
+                {key: 'username', type: 'set', value: 'Live edit'},
+                ...(orderEditedDuringWrite ? [{key: 'characterOrder', type: 'set', value: ['unrelated']}] : []),
+            ]))
+        expect(vi.mocked(store.commit).mock.calls.slice(1).flatMap(([input]) => input.rootMutations ?? [])).toHaveLength(orderEditedDuringWrite ? 2 : 1)
         expect(selections.mock.calls).toEqual([[{ fields: ['characterOrder'] }]])
         expect(store.readConversation).not.toHaveBeenCalled()
     })
 
-    it.each([false, true])('commits a stable-ID character detail mutation without replacing its conversations (character edited during the write=%s)', async (editedDuringWrite) => {
+    it.each(['nothing', 'the character', 'the character and order'])('commits a stable-ID character detail mutation without replacing its conversations (%s edited during the write)', async (edited) => {
+        const editedDuringWrite = edited !== 'nothing'
+        const liveOrder = edited === 'the character and order' ? ['live', 'char-a', 'unrelated'] : null
         const database = makeDatabase()
         database.characterOrder = ['char-a', 'unrelated']
         // A default this device filled in, which the stored root does not hold.
@@ -2515,6 +2524,7 @@ describe('SaveCoordinator', () => {
         expect(publishCharacterMutation).not.toHaveBeenCalled()
 
         if (editedDuringWrite) database.characters[0].desc = 'Edited during the write'
+        if (liveOrder) database.characterOrder = [...liveOrder]
         committed.resolve({ revision: 5 })
         await expect(mutation).resolves.toBe(true)
 
@@ -2524,9 +2534,11 @@ describe('SaveCoordinator', () => {
             kind: 'detail',
             character: expect.objectContaining({ trashTime: 123 }),
         }))
-        expect(database).toMatchObject({ characterOrder: ['unrelated'], deviceDefault: 'Filled locally' })
+        // An order edited during the write keeps its edit, which the next flush sends.
+        expect(database).toMatchObject({ characterOrder: liveOrder ?? ['unrelated'], deviceDefault: 'Filled locally' })
         await coordinator.flushPendingDataLocally('after-detail-mutation')
-        expect(vi.mocked(store.commit).mock.calls.slice(1).flatMap(([input]) => input.rootMutations ?? [])).toEqual([])
+        expect(vi.mocked(store.commit).mock.calls.slice(1).flatMap(([input]) => input.rootMutations ?? []))
+            .toEqual(liveOrder ? [{ key: 'characterOrder', type: 'set', value: liveOrder }] : [])
         // An order the callback reads but leaves as stored is not written.
         await coordinator.mutatePersistentCharacterDetail('char-a', 'rename-character', ({ character }) => {
             character.name = 'Renamed'
