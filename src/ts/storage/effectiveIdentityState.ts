@@ -1,7 +1,7 @@
 import type { Database, botPreset } from './database.svelte'
 import { safeStructuredClone } from '../safeStructuredClone'
 import { v4 } from 'uuid'
-import { canonicalClone, canonicalJson, canonicalValuesEqual } from './saveCoordinatorHelpers'
+import { canonicalClone, canonicalValuesEqual } from './saveCoordinatorHelpers'
 import { defineOwnEnumerableProperty } from './ownEnumerableProperty'
 import { isConversationSummaryStub } from './conversationResidency'
 import { isCatalogPresetLoaded } from './workingSetCatalog'
@@ -211,17 +211,18 @@ export function adoptEffectivePresetSelection(db: Database, apply: ApplyPreset):
 export interface PresetMirrorView {
     presetId: string
     values: Snapshot
-    /** Each field as the record last had it: the value itself, or the canonical JSON of an object. */
+    /** Each field as the record last had it: the value itself, or a canonical copy of an object. */
     saved: Snapshot
     /** Copies a field out of `values`; a reactive view supplies its own copy. */
     copy?: (value: unknown) => unknown
 }
 
+// An object is copied, since the value it came from can be edited in place afterwards.
 const fingerprint = (value: unknown): unknown =>
-    value !== null && typeof value === 'object' ? { json: canonicalJson(value) } : value
+    value !== null && typeof value === 'object' ? { copy: canonicalClone(value) } : value
 const sameFingerprint = (left: unknown, right: unknown): boolean =>
     left !== null && typeof left === 'object'
-        ? right !== null && typeof right === 'object' && (left as { json: string }).json === (right as { json: string }).json
+        ? right !== null && typeof right === 'object' && canonicalValuesEqual((left as { copy: unknown }).copy, (right as { copy: unknown }).copy)
         : left === right || Object.is(left, right)
 
 function presetMirrorSource(db: Database, presetId: string, apply: ApplyPreset): Snapshot | undefined {
