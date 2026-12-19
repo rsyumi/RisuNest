@@ -89,6 +89,8 @@ export function diffRecordCollection(collection: string, before: unknown[], afte
     if (previous.size !== before.length || next.size !== after.length) throw new TypeError('Duplicate record ID')
     const mutations: PersistentUnitMutation[] = []
     for (const id of new Set([...previous.keys(), ...next.keys()])) {
+        // Captured records keep unchanged members as the same object.
+        if (previous.get(id) === next.get(id)) continue
         if (canonicalJson(previous.get(id) ?? null) === canonicalJson(next.get(id) ?? null)) continue
         if (collection !== 'plugins' && previous.has(id) !== next.has(id)) mutations.push(next.has(id)
             ? { key: JSON.stringify(['exists', collection, id]), type: 'set', value: true }

@@ -3,7 +3,7 @@ import { advancePluginStorageRemoteChanges, fenceUnknownPluginStorageDrain } fro
 import type { PluginStorageWriteCheck } from '../plugins/pluginStorageProtection'
 import { canonicalJson, canonicalClone } from './saveCoordinatorHelpers'
 import {claimCommittedWorkingSetRecovery, continueCommittedWorkingSetRefresh, hasRetryableCommittedWorkingSetContinuation, rebaseCommittedWorkingSetContinuation, registerCommittedWorkingSetContinuation} from './committedWorkingSetContinuation'
-import { diffRootMutations } from './rootMutation'
+import { captureRootEntries, diffRootEntries, type RootEntries } from './entryBaselines'
 import { generatingConversations } from './generatingConversationRegistry'
 import { captureLwwWorkingSetBaseline, applyLwwWorkingSetUnits } from './lwwWorkingSetApply'
 import { translatePersistentRootUnitIntents } from './persistentIdentityHooks'
@@ -938,8 +938,10 @@ export function createPersistentDataRuntime(
             }
         }
     }
-    const applyInstalledRootChanges = (before: RootDatabase): void => {
-        const changedFields = new Set(diffRootMutations(before, dependencies.state.captureRoot()).map((mutation) => mutation.key))
+    const captureLiveRootEntries = (): RootEntries =>
+        dependencies.state.canonicalCapture?.rootEntries() ?? captureRootEntries(dependencies.state.captureRoot())
+    const applyInstalledRootChanges = (before: RootEntries): void => {
+        const changedFields = new Set(diffRootEntries(before, captureLiveRootEntries()).map((mutation) => mutation.key))
         if (changedFields.size === 0) return
         try { dependencies.state.afterRemoteRootChange?.(changedFields) }
         catch (error) { dependencies.onBackgroundError?.(error) }
@@ -988,7 +990,7 @@ export function createPersistentDataRuntime(
             ) {
                 throw new PersistentMutationFencedError()
             }
-            const rootBefore = canonicalClone(dependencies.state.captureRoot())
+            const rootBefore = captureLiveRootEntries()
             workingSet.invalidateNavigation()
             dependencies.state.replaceDatabase(
                 projected.database,
@@ -1255,17 +1257,12 @@ export function createPersistentDataRuntime(
             // Corrected in the same turn as the projection, before any view reads the indexes.
             if (pinnedSelection) reopenConversation = reconcileAppliedSelection(database, pinnedSelection)
             pluginsChanged = receivedPlugins.length > 0 && pluginLoadInputs() !== pluginsBefore
-            const canonicalCapture = dependencies.state.canonicalCapture
-            const beforeDerive = canonicalCapture?.root() ?? canonicalJson(dependencies.state.captureRoot())
+            const beforeDerive = captureLiveRootEntries()
             if (rootFields.length > 0) dependencies.state.fillRootFieldDefaults?.(rootFields)
             dependencies.state.afterRemoteApply?.()
-            const afterDerive = canonicalCapture?.root() ?? canonicalJson(dependencies.state.captureRoot())
-            const derivedMutations = beforeDerive === afterDerive ? [] : canonicalCapture
-                ? canonicalCapture.diffRoot(beforeDerive, afterDerive)
-                : diffRootMutations(JSON.parse(beforeDerive), JSON.parse(afterDerive))
-            for (const mutation of derivedMutations) {
+            for (const mutation of diffRootEntries(beforeDerive, captureLiveRootEntries())) {
                 const root = projectionBaseline.root as unknown as Record<string, unknown>
-                if (mutation.type === 'set') root[mutation.key] = canonicalClone(mutation.value)
+                if (mutation.type === 'set') root[mutation.key] = mutation.value
                 else delete root[mutation.key]
             }
             coordinator.ensureDefaultPersona()
@@ -1387,7 +1384,7 @@ export function createPersistentDataRuntime(
             const projected = await projectRefreshedWorkingSet(latestRevision, {selectedCharacterId:null, selectedConversationId:null, activeCharacterIds:new Set()}, {wholeLibrary:true, root:true, presets:true, pluginStorage:true, characterIds:[], conversations:[]})
             if (projected.deferred) throw new Error('Activated library projection is incomplete')
             coordinator.assertActivatedLibraryGuard(guard.owner, token)
-            const rootBefore = canonicalClone(dependencies.state.captureRoot())
+            const rootBefore = captureLiveRootEntries()
             workingSet.invalidateNavigation()
             dependencies.state.replaceDatabase(projected.database, new Set(), true)
             dependencies.state.restoreSelection?.(null, null)
