@@ -11,6 +11,7 @@ import { capturePersistentRoot, createPersistentDataRuntime, type PersistentData
 import { applyLwwWorkingSetUnits, captureLwwWorkingSetBaseline } from './lwwWorkingSetApply'
 import { createGeneratingConversationRegistry } from './generatingConversationRegistry'
 import { diffRecordCollection } from './persistentUnitCapture'
+import { captureRootEntries } from './entryBaselines'
 import { createConversationSummaryStubFromChat } from './conversationResidency'
 import { createCatalogCharacterStub, isCatalogCharacterStub } from './workingSetCatalog'
 import { createMetadataOnlySelectedConversation, isMetadataOnlySelectedConversation } from './selectedConversationLifecycle'
@@ -352,7 +353,7 @@ describe('LWW renderer save path', () => {
         database.personas = [{ id: 'one', name: 'One' }, { id: 'two', name: 'Two' }] as Database['personas']
         database.selectedPersona = 1
         const selectedPreset = database.botPresets[0]['id']
-        const baseline = captureLwwWorkingSetBaseline(database, capturePersistentRoot(database), database.botPresets)
+        const baseline = captureLwwWorkingSetBaseline(database, captureRootEntries(capturePersistentRoot(database)), database.botPresets)
         const root = { ...capturePersistentRoot(database), personas: [...database.personas].reverse() }
         const presets = [...database.botPresets].reverse()
         const reader = createLeaseStub({ readRoot: async () => ({ revision: 2, value: root }),
@@ -379,7 +380,7 @@ describe('LWW renderer save path', () => {
         const {database,runtime,store} = await runtimeHarness()
         await runtime.commitPersistentUnitIntent('opaque-local',[{key:'["root","opaqueFutureField"]',type:'set',value:{local:true}}])
         expect((database as unknown as Record<string,unknown>).opaqueFutureField).toEqual({local:true})
-        const baseline = captureLwwWorkingSetBaseline(database,capturePersistentRoot(database),database.botPresets)
+        const baseline = captureLwwWorkingSetBaseline(database,captureRootEntries(capturePersistentRoot(database)),database.botPresets)
         const reader = createLeaseStub({readRoot:async()=>({revision:runtime.revision,value:{...capturePersistentRoot(database),unknownReceived:'opaque',vertexAccessToken:'remote token',loreBookPage:99}})})
         await applyLwwWorkingSetUnits(database,baseline,reader,['["root","unknownReceived"]','["root","vertexAccessToken"]','["root","loreBookPage"]'])
         expect(database).not.toHaveProperty('unknownReceived')
@@ -391,7 +392,7 @@ describe('LWW renderer save path', () => {
     it('applies received chat edit popup, color scheme, Realm creator block and loadout apply root settings', async () => {
         const {database} = await harness()
         database.risunestChatEditPopup = true
-        const baseline = captureLwwWorkingSetBaseline(database,capturePersistentRoot(database),database.botPresets)
+        const baseline = captureLwwWorkingSetBaseline(database,captureRootEntries(capturePersistentRoot(database)),database.botPresets)
         const colorScheme = {...database.colorScheme,bgcolor:'#101010'}
         const blockedRealmCreators = [{id:'synthetic-creator',name:'Synthetic creator'}]
         const loadoutApplyOptions = {modules:false,globalVariables:true,preset:false,persona:true}
@@ -486,7 +487,7 @@ describe('LWW renderer save path', () => {
         const live = database.characters[1] as character
         Object.assign(live,{opaqueOwn:'local',lastInteraction:7,statics:{messages:4}})
         Object.assign(live.chats[0],{opaqueOwn:'local-chat',isStreaming:true})
-        const baseline = captureLwwWorkingSetBaseline(database,capturePersistentRoot(database),database.botPresets)
+        const baseline = captureLwwWorkingSetBaseline(database,captureRootEntries(capturePersistentRoot(database)),database.botPresets)
         live['statics'].messages = 5
         const onboarding = {enabled:true,mode:'form' as const,questions:[{id:'q1',title:'Synthetic question',type:'text' as const,varName:'answer',options:[]}]}
         const reader = createLeaseStub({
@@ -505,7 +506,7 @@ describe('LWW renderer save path', () => {
         const stub = createCatalogCharacterStub({id: full.chaId, name: full.name, image: full.image, configuredIndex: 2, recentAt: full.lastInteraction ?? 0,
             trashed: true, conversationCount: full.chats.length, type: full.type, trashTime: full.trashTime})
         if (!keptBaseline) database.characters[2] = stub
-        const baseline = captureLwwWorkingSetBaseline(database, capturePersistentRoot(database), database.botPresets)
+        const baseline = captureLwwWorkingSetBaseline(database, captureRootEntries(capturePersistentRoot(database)), database.botPresets)
         database.characters[2] = stub
         const {trashTime: _trashTime, ...restored} = structuredClone(full)
         const reader = createLeaseStub({
@@ -523,7 +524,7 @@ describe('LWW renderer save path', () => {
         const {database} = await harness()
         const full = database.characters[2] as character
         delete (full as unknown as Record<string, unknown>).chatFolders
-        const baseline = captureLwwWorkingSetBaseline(database, capturePersistentRoot(database), database.botPresets)
+        const baseline = captureLwwWorkingSetBaseline(database, captureRootEntries(capturePersistentRoot(database)), database.botPresets)
         const summary = {id: full.chaId, name: full.name, image: full.image, configuredIndex: 2, recentAt: full.lastInteraction ?? 0,
             trashed: true, conversationCount: full.chats.length, type: full.type, trashTime: full.trashTime}
         const stub = createCatalogCharacterStub(summary)
@@ -552,7 +553,7 @@ describe('LWW renderer save path', () => {
             readConversationMetadata: async () => ({revision: 2, value: {characterId: live.chaId, conversationId: chat.id, conversation: {...structuredClone(metadata), note: 'shared note'}, totalMessages: remoteMessages.length}}),
             readConversation: async () => ({revision: 2, value: {...structuredClone(metadata), message: remoteMessages}}),
         })
-        const baseline = captureLwwWorkingSetBaseline(database, capturePersistentRoot(database), database.botPresets)
+        const baseline = captureLwwWorkingSetBaseline(database, captureRootEntries(capturePersistentRoot(database)), database.botPresets)
         await applyLwwWorkingSetUnits(database, baseline, reader, ['["conversation","char-a","conv-long","note"]', '["messages","char-a","conv-long"]'])
         expect(live.chats.find((value) => value.id === 'conv-long')).toBe(chat)
         expect(chat).toMatchObject({note: 'shared note'})
@@ -569,7 +570,7 @@ describe('LWW renderer save path', () => {
         const reader = createLeaseStub({
             readConversationMetadata: async () => ({revision: 2, value: {characterId: live.chaId, conversationId: metadata.id, conversation: {...metadata, note: 'shared note'}, totalMessages: message.length}}),
         })
-        const baseline = captureLwwWorkingSetBaseline(database, capturePersistentRoot(database), database.botPresets)
+        const baseline = captureLwwWorkingSetBaseline(database, captureRootEntries(capturePersistentRoot(database)), database.botPresets)
         await applyLwwWorkingSetUnits(database, baseline, reader, ['["conversation","char-a","conv-long","note"]'])
         // Comparing by identity keeps the failure report from reading the shell's message accessor.
         expect(live.chats[index] === shell).toBe(true)

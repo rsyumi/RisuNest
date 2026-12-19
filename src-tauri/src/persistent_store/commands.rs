@@ -966,6 +966,7 @@ pub(crate) fn open_for_renderer<R: tauri::Runtime>(
             }
         }
         crate::external_storage::leftovers::collect_released_content_later(app);
+        crate::external_storage::runtime::abort_left_uploads_later(app);
         // Jobs whose process ended before their spool was released.
         crate::external_storage::leftovers::reclaim_terminal_spools_later(app);
     }

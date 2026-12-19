@@ -1,8 +1,9 @@
 use super::{
     extract_package, finish_rollback_recovery, has_active_activity, helper_active, load_settings,
-    load_status, now, recover_transaction, save_status, try_helper_lock, try_lock,
-    try_lock_for_helper, validate_installed_marker, InstallTransaction, RecoveryOutcome,
-    TransactionKind, TransactionPhase, UpdateLock, UpdatePhase, UpdatePolicy, UpdateStatus,
+    load_status, now, recover_transaction, save_status, transaction::is_reparse_or_symlink,
+    try_helper_lock, try_lock, try_lock_for_helper, validate_installed_marker, InstallTransaction,
+    RecoveryOutcome, TransactionKind, TransactionPhase, UpdateLock, UpdatePhase, UpdatePolicy,
+    UpdateStatus,
 };
 use crate::{client::Client, data_dir::DataDir, lifecycle, platform, Result};
 use async_trait::async_trait;
@@ -271,6 +272,28 @@ fn stage_paths(install: &Path, data: &DataDir) -> Result<(PathBuf, PathBuf, Path
         parent.join(format!(".risunest-sync-update-stage-{suffix}")),
         parent.join(format!(".risunest-sync-update-backup-{suffix}")),
     ))
+}
+
+/// Removes what an ended update run leaves, by exact name and never through a
+/// link: the download, and the unpacked package and stage once no journal names
+/// them. What cannot be removed waits for the next run.
+fn discard_ended_update_files(data: &DataDir, install: &Path) {
+    let root = data.storage();
+    let mut ended = vec![root.join("manager-update/download/package.download")];
+    if matches!(InstallTransaction::load(root, install), Ok(None)) {
+        if let Ok((unpack, staged, _)) = stage_paths(install, data) {
+            ended.extend([unpack, staged]);
+        }
+    }
+    for path in ended {
+        if fs::symlink_metadata(&path).is_ok() && is_reparse_or_symlink(&path) == Ok(false) {
+            let _ = if path.is_dir() {
+                fs::remove_dir_all(&path)
+            } else {
+                fs::remove_file(&path)
+            };
+        }
+    }
 }
 
 fn prepare_stage(path: &Path, required: u64) -> Result<()> {
@@ -649,7 +672,11 @@ pub async fn run_while_locked(
     _lock: &super::UpdateLock,
 ) -> Result<RunOutcome> {
     let root = data.storage();
-    match run_inner_locked(data, server, mode).await {
+    let result = run_inner_locked(data, server, mode).await;
+    if let Ok(install) = install_path(server) {
+        discard_ended_update_files(data, &install);
+    }
+    match result {
         Ok(outcome) => Ok(outcome),
         Err(error) if error == "update-already-running" => Err(error),
         Err(error) => {
@@ -907,12 +934,13 @@ async fn run_inner_locked(data: &DataDir, server: &Path, mode: RunMode) -> Resul
         .map_err(release_error)?
         .clone();
     let (unpack, staged, backup) = stage_paths(&install, data)?;
-    prepare_stage(&unpack, download.size)?;
+    // A stage left by a killed run must not count against the space check.
     for path in [&unpack, &staged] {
         if path.exists() {
             fs::remove_dir_all(path).map_err(|_| "update-staging-cleanup-failed".to_owned())?;
         }
     }
+    prepare_stage(&unpack, download.size)?;
     if backup.exists() {
         return Err("update-recovery-required".into());
     }
@@ -1963,6 +1991,73 @@ mod tests {
             "update-already-running"
         );
         assert_eq!(load_status(temp.path()).unwrap(), status);
+    }
+
+    #[tokio::test]
+    async fn an_ended_run_removes_its_download_and_the_stages_no_journal_names() {
+        let temp = tempfile::tempdir().unwrap();
+        let data = crate::data_dir::DataDir::plain(temp.path());
+        let server = temp.path().join("managed-install/server");
+        let install = temp.path().join("managed-install");
+        let (unpack, staged, backup) = stage_paths(&install, &data).unwrap();
+        let package = temp.path().join("manager-update/download/package.download");
+        let leave = || {
+            for path in [&unpack, &staged] {
+                fs::create_dir_all(path.join("nested")).unwrap();
+                fs::write(path.join("nested/file"), b"synthetic").unwrap();
+            }
+            fs::create_dir_all(package.parent().unwrap()).unwrap();
+            fs::write(&package, b"synthetic package").unwrap();
+        };
+        leave();
+        if cfg!(target_os = "macos") {
+            // There the install is the app bundle running the manager, which a
+            // test binary is not.
+            discard_ended_update_files(&data, &install);
+        } else {
+            // A run that ends before it looks for a release still removes them.
+            save_status(
+                temp.path(),
+                &UpdateStatus {
+                    deferred_until: Some(u64::MAX),
+                    ..UpdateStatus::default()
+                },
+            )
+            .unwrap();
+            let lock = try_lock(temp.path()).unwrap();
+            assert_eq!(
+                run_while_locked(&data, &server, RunMode::Scheduled, &lock)
+                    .await
+                    .unwrap(),
+                RunOutcome::Skipped
+            );
+        }
+        assert!(!unpack.exists() && !staged.exists() && !package.exists());
+        // While a journal names the stage, the stages stay for its recovery.
+        leave();
+        InstallTransaction::new(
+            "1.0.0".into(),
+            "2.0.0".into(),
+            TransactionKind::Directory,
+            install.clone(),
+            staged.clone(),
+            backup,
+            Vec::new(),
+            false,
+        )
+        .unwrap()
+        .save(temp.path())
+        .unwrap();
+        discard_ended_update_files(&data, &install);
+        assert!(unpack.exists() && staged.exists() && !package.exists());
+        // A link at a stage's name is left in place.
+        fs::remove_file(temp.path().join("manager-update/transaction.json")).unwrap();
+        fs::remove_dir_all(&unpack).unwrap();
+        let outside = temp.path().join("outside");
+        fs::create_dir(&outside).unwrap();
+        crate::data_dir::tests::link(&outside, &unpack);
+        discard_ended_update_files(&data, &install);
+        assert!(fs::symlink_metadata(&unpack).is_ok() && !staged.exists());
     }
 
     fn helper_fixture() -> (tempfile::TempDir, PathBuf, PathBuf, PathBuf) {

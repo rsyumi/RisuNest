@@ -72,6 +72,12 @@ fn cache_cleanup_keeps_referenced_objects_metadata_and_local_cas() {
     assert_eq!(cache.read(&protected, 1 << 20).unwrap(), small(1));
     assert_eq!(cache.read(&protected_file, 1 << 20).unwrap(), large(2));
     assert!(cleaned.database_bytes < usage.database_bytes);
+    // One cleanup returns every page it freed, not one.
+    let free: i64 = crate::sqlite_open::open(directory.join("objects.sqlite"))
+        .unwrap()
+        .query_row("PRAGMA freelist_count", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(free, 0);
     assert!(live.open_object(&local.content_hash).unwrap().is_some());
     assert!(directory.join("transfers.sqlite").exists());
 }

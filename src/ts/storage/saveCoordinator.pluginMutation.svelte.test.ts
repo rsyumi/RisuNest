@@ -26,6 +26,7 @@ import {
     canonicalValuesEqual,
     orderPluginStorageKeys,
     PluginStorageBaseline,
+    PluginStorageCaptureCache,
     pluginStorageJson,
     rebaseConcurrentPluginStorage,
 } from './saveCoordinatorHelpers'
@@ -330,7 +331,7 @@ describe('key-scoped plugin storage publication', () => {
             first: { z: 1, a: 2 },
             second: false,
         }
-        const baseline = new PluginStorageBaseline(JSON.stringify(storage))
+        const baseline = new PluginStorageBaseline(new PluginStorageCaptureCache().capture(storage))
         for (const mutations of [
             [
                 { type: 'delete', owner: UNOWNED_PLUGIN_OWNER, key: 'first' },
@@ -344,7 +345,9 @@ describe('key-scoped plugin storage publication', () => {
         ] as PluginStorageMutation[][]) {
             baseline.apply(mutations)
             storage = applyPluginStorageMutations(storage, mutations)
-            expect(baseline.json).toBe(JSON.stringify(storage))
+            const capture = new PluginStorageCaptureCache().capture(storage)
+            expect(baseline.diff(capture)).toEqual([])
+            expect(baseline.matches(capture)).toBe(true)
         }
     })
     it.each(['insert', 'reinsert'] as const)(

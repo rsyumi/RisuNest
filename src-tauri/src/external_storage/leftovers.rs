@@ -245,10 +245,15 @@ fn reclaim_terminal_spool(
         // when no journal or registered capture owner exists.
         None => String::new(),
     };
+    let directory = job_directory(root, &job.request.connection_id, id);
     let cleanup = super::journal::TransferJournal::cleanup_terminal_spools_at(
-        &job_directory(root, &job.request.connection_id, id), id, pds, &repository,
+        &directory, id, pds, &repository,
     )?;
-    if matches!(cleanup, super::journal::SpoolCleanup::Removed { .. }) {
+    // A job keeps its spool unreleased while it holds an upload to abort, so
+    // the next start tries that again.
+    if matches!(cleanup, super::journal::SpoolCleanup::Removed { .. })
+        && super::journal::TransferJournal::left_uploads(&directory, id)?.is_empty()
+    {
         jobs.release_spool(id)?;
         if let Err(error) = remove_job_directory(root, &job.request.connection_id, id) {
             crate::nlog!("warn", "External job directory was not removed: {error}");

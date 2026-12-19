@@ -32,7 +32,7 @@ pub(super) enum Depth {
 
 /// With serde_json's `raw_value` feature, a `Value` reads an object whose first
 /// key is this token as the JSON text that the member's string holds.
-const RAW_VALUE_TOKEN: &str = "$serde_json::private::RawValue";
+pub(super) const RAW_VALUE_TOKEN: &str = "$serde_json::private::RawValue";
 
 /// A stored JSON text that decodes as `Value`.
 pub(super) struct Document<'a> {
@@ -152,8 +152,15 @@ pub(super) fn member_spans(text: &str, depth: Depth) -> StoreResult<Option<Vec<M
     if holds_raw_value_token(text, depth)? {
         return Ok(None);
     }
+    checked_member_spans(text)
+}
+
+/// The member occurrences `member_spans` gives, for a text already checked as
+/// `Document::parse` checks it, with the raw value token left for the caller to judge. `None`
+/// when the text is not an object.
+pub(super) fn checked_member_spans(text: &str) -> StoreResult<Option<Vec<MemberSpan<'_>>>> {
     let value = trim(text);
-    if value.as_bytes()[0] != b'{' {
+    if value.as_bytes().first() != Some(&b'{') {
         return Ok(None);
     }
     let start = text.as_ptr() as usize;

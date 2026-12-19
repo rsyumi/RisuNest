@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { UNOWNED_PLUGIN_OWNER } from '../plugins/pluginOwner'
 import {
     PluginStorageBaseline,
     PluginStorageCaptureCache,
@@ -19,9 +20,6 @@ describe('PluginStorageCaptureCache', () => {
             get json(): never {
                 throw new Error('Whole JSON must stay lazy')
             },
-            get value(): never {
-                throw new Error('Decoded value must stay lazy')
-            },
         })
         const matches = baseline.matches(capture)
         const parseCalls = parse.mock.calls.length
@@ -34,7 +32,6 @@ describe('PluginStorageCaptureCache', () => {
         expect(baseline.matches(capture)).toBe(true)
         baseline.apply([{ type: 'set', owner: 'test-plugin', key: 'nested', value: { count: 2 } }])
         expect(baseline.matches(cache.capture(storage))).toBe(true)
-        expect(baseline.json).toBe(pluginStorageJson(storage))
     })
 
     it('accepts serialized callable captures with unchanged whole-object semantics', () => {
@@ -45,11 +42,12 @@ describe('PluginStorageCaptureCache', () => {
         })
         const baseline = new PluginStorageBaseline(capture)
         expect(capture.entries).toBeNull()
-        expect(baseline.json).toBe(capture.json)
         expect(baseline.matches(capture)).toBe(true)
+        expect(baseline.matches(new PluginStorageCaptureCache().capture({ z: 2, a: 1 }))).toBe(true)
+        expect(baseline.matches(new PluginStorageCaptureCache().capture({ a: 1, z: 2 }))).toBe(false)
     })
 
-    it('does not re-encode large unchanged primitive entries or parse until requested', () => {
+    it('does not re-encode large unchanged primitive entries or parse them', () => {
         const storage = { payload: 'x'.repeat(1024 * 1024), count: 1 }
         const cache = new PluginStorageCaptureCache()
         const stringify = vi.spyOn(JSON, 'stringify')
@@ -69,10 +67,7 @@ describe('PluginStorageCaptureCache', () => {
         expect(stringify.mock.calls.filter(([value]) => value === storage.payload)).toHaveLength(1)
         storage.count = 1
         expect(initial.json).toBe(pluginStorageJson(storage))
-        expect(parse.mock.calls.length).toBe(0)
-        const detached = initial.value
-        expect(parse.mock.calls.length).toBe(1)
-        expect(detached).toEqual(storage)
+        expect(parse).not.toHaveBeenCalled()
     })
 
     it('observes same-reference plain nested mutations and owns the captured bytes', () => {
@@ -85,18 +80,8 @@ describe('PluginStorageCaptureCache', () => {
         const changed = cache.capture(storage)
         expect(changed).not.toBe(initial)
         expect(changed.json).toBe(pluginStorageJson(storage))
-        expect(initial.value).toEqual({ raw: { nested: { count: 1 }, items: [1, 2] } })
+        expect(initial.json).toBe('{"raw":{"items":[1,2],"nested":{"count":1}}}')
         expect(cache.capture(storage)).toBe(changed)
-    })
-
-    it('never exposes a mutable cached snapshot to later callers', () => {
-        const cache = new PluginStorageCaptureCache()
-        const storage = { nested: { count: 1 } }
-        const initial = cache.capture(storage)
-        initial.value.nested.count = 99
-        expect(cache.capture(storage)).toBe(initial)
-        expect(initial.value).toEqual(storage)
-        expect(initial.json).toBe('{"nested":{"count":1}}')
     })
 
     it('preserves own dangerous keys, numeric and insertion order, nested sorting and undefined', () => {
@@ -110,7 +95,10 @@ describe('PluginStorageCaptureCache', () => {
         expect(initial.json).toBe(
             '{"2":"two","10":"ten","z":{"a":1,"z":2},"__proto__":{"value":1},"a":3}',
         )
-        expect(Object.hasOwn(initial.value, '__proto__')).toBe(true)
+        const added = new PluginStorageBaseline().diff(initial)
+        expect(added.map((mutation) => mutation.type === 'set' && mutation.key)).toEqual(['2', '10', 'z', '__proto__', 'a'])
+        const ownKey = added.find((mutation) => mutation.type === 'set' && mutation.key === '__proto__')
+        expect(ownKey).toEqual({ type: 'set', owner: UNOWNED_PLUGIN_OWNER, key: '__proto__', value: { value: 1 } })
         delete storage.absent
         expect(cache.capture(storage)).toBe(initial)
         delete storage.z
@@ -231,41 +219,39 @@ describe('PluginStorageCaptureCache', () => {
     it('matches ten small mutations without full JSON assembly or parsing', () => {
         const cache = new PluginStorageCaptureCache()
         const storage = { payload: 'x'.repeat(1024 * 1024), count: 0 }
-        const baseline = new PluginStorageBaseline(pluginStorageJson(storage))
-        expect(baseline.matches(cache.capture(storage))).toBe(true)
-        const baselineJson = vi.spyOn(PluginStorageBaseline.prototype, 'json', 'get')
+        const baseline = new PluginStorageBaseline(cache.capture(storage))
         const parse = vi.spyOn(JSON, 'parse')
         const join = vi.spyOn(Array.prototype, 'join')
+        const lazy = (capture: ReturnType<PluginStorageCaptureCache['capture']>) => ({
+            entries: capture.entries,
+            get json(): string {
+                throw new Error('Full JSON must stay lazy')
+            },
+        })
         const matches: boolean[] = []
+        const diffs: unknown[] = []
         for (let count = 1; count <= 10; count++) {
             storage.count = count
+            diffs.push(baseline.diff(lazy(cache.capture(storage))))
             baseline.apply([{ type: 'set', owner: 'test-plugin', key: 'count', value: count }])
-            const capture = cache.capture(storage)
-            matches.push(
-                baseline.matches({
-                    entries: capture.entries,
-                    get json(): string {
-                        throw new Error('Full JSON must stay lazy')
-                    },
-                    get value(): never {
-                        throw new Error('Parsing must stay lazy')
-                    },
-                }),
-            )
+            matches.push(baseline.matches(lazy(cache.capture(storage))))
         }
         // Collect counts before matchers themselves have a chance to use JSON.
         const parseCalls = parse.mock.calls.length
         const joinCalls = join.mock.calls.length
         expect(matches).toEqual(Array(10).fill(true))
-        expect(parseCalls).toBe(0)
+        expect(diffs).toEqual(Array.from({ length: 10 }, (_, index) => [
+            { type: 'set', owner: UNOWNED_PLUGIN_OWNER, key: 'count', value: index + 1 },
+        ]))
+        // Only the changed value is decoded.
+        expect(parseCalls).toBe(10)
         expect(joinCalls).toBe(0)
-        expect(baselineJson).not.toHaveBeenCalled()
     })
 
     it('rejects raw nested edits and order changes while matching numeric-key order', () => {
         const cache = new PluginStorageCaptureCache()
         const storage: Record<string, any> = { z: { count: 1 }, a: 2, 10: 'ten', 2: 'two' }
-        const baseline = new PluginStorageBaseline(pluginStorageJson(storage))
+        const baseline = new PluginStorageBaseline(cache.capture(storage))
         expect(baseline.matches(cache.capture(storage))).toBe(true)
         storage.z.count = 2
         expect(baseline.matches(cache.capture(storage))).toBe(false)
@@ -288,7 +274,7 @@ describe('PluginStorageCaptureCache', () => {
         const cache = new PluginStorageCaptureCache()
         const storage = { count: 1 }
         const original = cache.capture(storage)
-        const baseline = new PluginStorageBaseline(original.json)
+        const baseline = new PluginStorageBaseline(original)
         expect(baseline.matches(original)).toBe(true)
         baseline.apply([{ type: 'set', owner: 'test-plugin', key: 'count', value: 2 }])
         expect(baseline.matches(original)).toBe(false)
@@ -298,7 +284,6 @@ describe('PluginStorageCaptureCache', () => {
         baseline.apply([{ type: 'set', owner: 'test-plugin', key: 'count', value: 1 }])
         expect(baseline.matches(changed)).toBe(false)
         expect(baseline.matches(original)).toBe(true)
-        expect(baseline.json).toBe(original.json)
     })
 
     it('uses conservative whole-object equality for callable captures', () => {
@@ -310,11 +295,14 @@ describe('PluginStorageCaptureCache', () => {
             },
         }
         const capture = cache.capture(storage)
-        const baseline = new PluginStorageBaseline(capture.json)
+        const baseline = new PluginStorageBaseline(capture)
         expect(capture.entries).toBe(null)
         expect(baseline.matches(capture)).toBe(true)
         count = 2
         expect(baseline.matches(cache.capture(storage))).toBe(false)
+        expect(baseline.diff(cache.capture(storage))).toEqual([
+            { type: 'set', owner: UNOWNED_PLUGIN_OWNER, key: 'count', value: 2 },
+        ])
         const data = cache.capture({ count })
         expect(data.entries).toEqual([['count', '2']])
         expect(cache.capture(storage).entries).toBe(null)

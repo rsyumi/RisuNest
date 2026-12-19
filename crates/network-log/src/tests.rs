@@ -289,7 +289,15 @@ fn completed_recent_records_rotate_but_retained_and_active_records_survive() {
     let active_id = f.detail(&active).id;
     let mut first = String::new();
     for index in 0..101 {
-        let c = f.begin();
+        // The first record spans many pages, so rotating it out frees them.
+        let c = if index == 0 {
+            let url = format!("https://synthetic.example/{}", "a".repeat(40_000));
+            f.recorder
+                .begin("synthetic", "GET", &url, &http::HeaderMap::new())
+                .guard()
+        } else {
+            f.begin()
+        };
         c.finish("complete");
         let id = f.detail(&c).id;
         if index == 0 {
@@ -299,6 +307,11 @@ fn completed_recent_records_rotate_but_retained_and_active_records_survive() {
     assert!(f.recorder.record(first).is_err());
     assert!(f.recorder.record(active_id).is_ok());
     assert!(f.recorder.record(kept_id).unwrap().retained);
+    let free: i64 = rusqlite::Connection::open(f.root.path().join("recent/index.sqlite"))
+        .unwrap()
+        .query_row("PRAGMA freelist_count", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(free, 0);
 }
 #[test]
 fn disabled_binary_capture_keeps_metadata_and_text_but_no_binary_payload() {

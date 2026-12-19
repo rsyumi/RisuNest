@@ -913,10 +913,8 @@ describe('SaveCoordinator', () => {
         database.username = 'Concurrent username'
         database.modules[0].name = 'Edited during the write'
         // A receive adopted while the append waits stores a field this device did not edit.
-        const received = coordinator.capturePersistentBaselineRoot()
-        received.mainPrompt = 'Received during the write'
         database.mainPrompt = 'Received during the write'
-        coordinator.adoptAppliedUnitState(7, received, null, [])
+        coordinator.adoptAppliedUnitState(7, [{ type: 'set', key: 'mainPrompt', value: 'Received during the write' }], null, [])
         resolveCommit({ revision: 8 })
         await append
 

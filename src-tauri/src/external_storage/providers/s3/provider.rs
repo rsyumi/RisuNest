@@ -20,6 +20,12 @@ use tokio::io::AsyncRead;
 /// enough to reach the edge it names.
 const MAX_REDIRECTS: usize = 2;
 const MAX_LIST_KEYS: u16 = 1000;
+/// Age at which an unfinished multipart upload under the repository is taken
+/// to be abandoned. A device that is still uploading restarts the object.
+const ABANDONED_UPLOAD_MS: u64 = 7 * 24 * 60 * 60 * 1_000;
+/// Answers of a service that does not offer, or does not permit, listing or
+/// aborting multipart uploads.
+const REFUSED: [u16; 5] = [400, 403, 404, 405, 501];
 
 pub(crate) struct S3Provider {
     dependencies: Dependencies,
@@ -515,6 +521,26 @@ impl S3Provider {
         let data = ResumeData::S3Multipart(serde_json::to_string(state).map_err(|_| corrupt())?);
         if !data.valid() { return Err(corrupt()); }
         Ok(data)
+    }
+
+    /// Aborts one multipart upload. `false` means the service refused, so
+    /// nothing more can be done for it.
+    async fn abort_multipart(
+        &self,
+        context: &RepositoryContext,
+        credentials: &Credentials,
+        key: &str,
+        upload_id: &str,
+        cancel: &Cancellation,
+    ) -> Result<bool> {
+        let call = Call::object(reqwest::Method::DELETE, key, ProviderOperation::Delete)
+            .query("uploadId", upload_id.to_owned());
+        let response = self.dispatch(context, credentials, call, cancel).await?;
+        if response.status != 404 && REFUSED.contains(&response.status) {
+            return Ok(false);
+        }
+        self.require(context.profile, &response, &[200, 204, 404])?;
+        Ok(true)
     }
 
     /// An object that is already in place converges only when the remote
@@ -1203,6 +1229,125 @@ impl Provider for S3Provider {
                 confirmed_offset,
                 expires_at_ms: resume.expires_at_ms,
             }))
+        })
+    }
+
+    fn abort_upload<'a>(
+        &'a self,
+        repository: &'a RepositoryHandle,
+        resume: &'a ResumeState,
+        cancel: &'a Cancellation,
+    ) -> ProviderFuture<'a, ()> {
+        Box::pin(async move {
+            cancel.check()?;
+            let context = context_of(repository)?;
+            let state = self.session(resume).await?;
+            if !config::REMOVABLE_ROLES
+                .iter()
+                .any(|role| context.object_of(role_folder(*role), &state.key).is_some())
+            {
+                return Err(corrupt());
+            }
+            let credentials = self.credentials(context).await?;
+            self.abort_multipart(context, &credentials, &state.key, &state.upload_id, cancel)
+                .await?;
+            Ok(())
+        })
+    }
+
+    fn supports_incomplete_cleanup(&self) -> bool {
+        true
+    }
+
+    /// Aborts the multipart uploads under this repository's folders that
+    /// started more than seven days ago. The cursor names a folder and the
+    /// listing markers within it.
+    fn cleanup_incomplete_objects<'a>(
+        &'a self,
+        repository: &'a RepositoryHandle,
+        _protected_jobs: &'a [String],
+        cursor: Option<&'a str>,
+        limit: usize,
+        deleting: &'a (dyn Fn(bool) + Send + Sync),
+        cancel: &'a Cancellation,
+    ) -> ProviderFuture<'a, IncompleteCleanupPage> {
+        Box::pin(async move {
+            cancel.check()?;
+            if limit == 0 {
+                return Err(ProviderError::new(ErrorKind::Unsupported));
+            }
+            let context = context_of(repository)?;
+            let position = match cursor {
+                None => (0, String::new(), String::new()),
+                Some(cursor) => serde_json::from_str::<(usize, String, String)>(cursor)
+                    .ok()
+                    .filter(|(folder, _, _)| *folder < config::REMOVABLE_ROLES.len())
+                    .ok_or_else(corrupt)?,
+            };
+            let encode = |position: &(usize, String, String)| {
+                serde_json::to_string(position).map_err(|_| corrupt())
+            };
+            let folder = role_folder(config::REMOVABLE_ROLES[position.0]);
+            let credentials = self.credentials(context).await?;
+            let mut call = Call::bucket(reqwest::Method::GET, ProviderOperation::List)
+                .query("uploads", String::new())
+                .query("prefix", context.folder_prefix(folder))
+                .query("max-uploads", MAX_LIST_KEYS.to_string());
+            if !position.1.is_empty() {
+                call = call.query("key-marker", position.1.clone());
+                if !position.2.is_empty() {
+                    call = call.query("upload-id-marker", position.2.clone());
+                }
+            }
+            let mut response = self.dispatch(context, &credentials, call, cancel).await?;
+            if REFUSED.contains(&response.status) {
+                return Ok(IncompleteCleanupPage::default());
+            }
+            self.require(context.profile, &response, &[200])?;
+            let body =
+                common::read_bounded(&mut response.body, common::MAX_CONTROL_BODY, cancel).await?;
+            let page = xml::parse_list_multipart_uploads(&body)?;
+            let next_cursor = match page.next {
+                Some((key, upload)) if (key.as_str(), upload.as_str()) != (&*position.1, &*position.2) => {
+                    Some(encode(&(position.0, key, upload))?)
+                }
+                Some(_) => return Err(corrupt()),
+                None if position.0 + 1 < config::REMOVABLE_ROLES.len() => {
+                    Some(encode(&(position.0 + 1, String::new(), String::new()))?)
+                }
+                None => None,
+            };
+            let cutoff = self.now_ms().saturating_sub(ABANDONED_UPLOAD_MS);
+            let mut removed = 0u64;
+            for upload in &page.uploads {
+                let abandoned = time::OffsetDateTime::parse(
+                    &upload.initiated,
+                    &time::format_description::well_known::Rfc3339,
+                )
+                .ok()
+                .and_then(|at| u64::try_from(at.unix_timestamp_nanos() / 1_000_000).ok())
+                .is_some_and(|at| at < cutoff);
+                if !abandoned || context.object_of(folder, &upload.key).is_none() {
+                    continue;
+                }
+                if removed >= limit as u64 {
+                    // The rest of this page is listed again by the next pass.
+                    return Ok(IncompleteCleanupPage {
+                        removed,
+                        next_cursor: Some(encode(&position)?),
+                    });
+                }
+                deleting(true);
+                let ended = self
+                    .abort_multipart(context, &credentials, &upload.key, &upload.upload_id, cancel)
+                    .await?;
+                deleting(false);
+                if !ended {
+                    return Ok(IncompleteCleanupPage { removed, next_cursor: None });
+                }
+                removed += 1;
+            }
+            Ok(IncompleteCleanupPage { removed, next_cursor })
         })
     }
 
