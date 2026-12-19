@@ -1832,6 +1832,16 @@ impl PersistentStore {
         active_generation(&self.connection)
     }
 
+    /// The stored byte length of the active root, for diagnostics. `octet_length`
+    /// reads the length from the record header, so the value itself stays on disk.
+    pub(crate) fn logical_root_bytes(&self) -> Option<u64> {
+        let generation = active_generation(&self.connection).ok()?;
+        let bytes: i64 = self.connection
+            .query_row("SELECT octet_length(value) FROM root WHERE generation = ?1", [generation], |row| row.get(0))
+            .ok()?;
+        u64::try_from(bytes).ok()
+    }
+
     pub(crate) fn read_root(&self, lease: Option<&str>) -> StoreResult<Versioned<Value>> {
         let (connection, target) = self.read_view(lease)?;
         query::read_root(connection, &target)

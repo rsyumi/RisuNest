@@ -746,6 +746,10 @@ impl PersistentStoreState {
         Self { store: Mutex::new(Some(store)), ..Self::default() }
     }
 
+    pub(crate) fn take_test_store(&self) -> PersistentStore {
+        lock_store(&self.store).unwrap().take().unwrap()
+    }
+
     /// Closes both stores, as device maintenance does, without its admission
     /// drain, for a test whose mock app never drops its managed state.
     pub(crate) fn close_for_test(&self) {
@@ -902,8 +906,13 @@ fn with_store_mutex_mut_admitted<T>(
     let store = store.as_mut().ok_or_else(|| StoreError::Validation {
         message: "persistent store has not been opened".to_owned(),
     })?;
+    let changes = store.connection.total_changes();
     store.lww_recover_intents()?;
-    operation(store)
+    let result = operation(store);
+    if store.connection.total_changes() != changes {
+        crate::generation_diagnostics::root_bytes_observed(store.logical_root_bytes());
+    }
+    result
 }
 
 #[track_caller]
@@ -1133,6 +1142,7 @@ fn open_persistent_store(
 
     let persistent_store = PersistentStore::open(app_data_dir)?;
     let revision = persistent_store.revision()?;
+    crate::generation_diagnostics::root_bytes_observed(persistent_store.logical_root_bytes());
     *store = Some(persistent_store);
 
     Ok(PersistentStoreOpenResult {
