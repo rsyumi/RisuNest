@@ -139,3 +139,44 @@ fn content_change_schema_retains_live_protections_without_write_only_tables() {
     let version: u32 = db.query_row("PRAGMA user_version", [], |row| row.get(0)).unwrap();
     assert_eq!(version, super::schema::SCHEMA_VERSION);
 }
+
+#[test]
+fn fresh_split_layout_validates_and_matches_an_in_place_upgrade() {
+    let mut fresh = rusqlite::Connection::open_in_memory().unwrap();
+    super::schema::create_v2_schema(&mut fresh).unwrap();
+    super::schema::validate_v2_schema(&fresh).unwrap();
+    let version: u32 = fresh.query_row("PRAGMA user_version", [], |row| row.get(0)).unwrap();
+    assert_eq!(version, super::schema::V2_SCHEMA_VERSION);
+
+    let mut upgraded = rusqlite::Connection::open_in_memory().unwrap();
+    super::schema::initialize(&mut upgraded).unwrap();
+    upgraded.execute_batch(
+        "ALTER TABLE bot_presets RENAME COLUMN value TO compact_value;
+         ALTER TABLE bot_presets ADD COLUMN external_fields TEXT NOT NULL DEFAULT '[]';
+         ALTER TABLE characters RENAME COLUMN detail TO compact_detail;
+         ALTER TABLE characters ADD COLUMN external_fields TEXT NOT NULL DEFAULT '[]';
+         ALTER TABLE conversations RENAME COLUMN detail TO compact_detail;
+         ALTER TABLE conversations ADD COLUMN external_fields TEXT NOT NULL DEFAULT '[]';",
+    ).unwrap();
+    for table in ["bot_presets", "characters", "conversations"] {
+        let definition = |db: &rusqlite::Connection| -> String {
+            let sql: String = db.query_row(
+                "SELECT sql FROM sqlite_master WHERE type='table' AND name=?1", [table], |row| row.get(0),
+            ).unwrap();
+            super::schema::normalize_schema_sql(&sql)
+        };
+        assert_eq!(definition(&upgraded), definition(&fresh), "{table}");
+    }
+    // The indexes and change triggers of those tables survive the upgrade unchanged.
+    let attached = |db: &rusqlite::Connection| -> BTreeSet<(String, String, String)> {
+        db.prepare(
+            "SELECT type, name, sql FROM sqlite_master WHERE type IN ('index', 'trigger') AND sql IS NOT NULL
+             AND tbl_name IN ('bot_presets', 'characters', 'conversations')",
+        ).unwrap().query_map([], |row| {
+            let (kind, name, sql): (String, String, String) = (row.get(0)?, row.get(1)?, row.get(2)?);
+            let sql = if kind == "index" { super::schema::normalize_schema_sql(&sql) } else { sql };
+            Ok((kind, name, sql))
+        }).unwrap().collect::<Result<_, _>>().unwrap()
+    };
+    assert_eq!(attached(&upgraded), attached(&fresh));
+}
