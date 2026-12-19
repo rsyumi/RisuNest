@@ -137,7 +137,6 @@ export function deviceSettingsModule(startup: BootstrapTestState) {
 export function storeCompactionModule() {
     return {
         compactRequestedStoreAtStart: vi.fn(async () => null), showStoreCompactionNotice: vi.fn(async () => {}),
-        upgradeStoreAtStart: vi.fn(async () => {}),
     } satisfies Partial<typeof import('./storage/storeCompaction')>
 }
 
