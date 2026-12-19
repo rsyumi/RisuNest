@@ -1,6 +1,6 @@
 import type { PersistentRoot, RootMutation } from './persistentDataStore'
 import { defineOwnEnumerableProperty } from './ownEnumerableProperty'
-import { canonicalClone, canonicalJson } from './saveCoordinatorHelpers'
+import { canonicalClone, canonicalValuesEqual } from './saveCoordinatorHelpers'
 
 const separateAreas = new Set([
     'characters',
@@ -15,7 +15,7 @@ export function diffRootMutations(before: PersistentRoot, after: PersistentRoot)
         const previous = Object.hasOwn(before, key) ? before[key] : undefined
         const current = Object.hasOwn(after, key) ? after[key] : undefined
         if (Object.is(previous, current)) continue
-        if (canonicalJson({ value: previous }) === canonicalJson({ value: current })) continue
+        if (canonicalValuesEqual(previous, current)) continue
         mutations.push(
             current === undefined
                 ? { type: 'delete', key }
