@@ -193,18 +193,6 @@ export function requiresWholeObjectCapture(value: object, omit: ReadonlySet<stri
     })
 }
 
-export function clonePersistentRootFields(root: PersistentRoot): PersistentRoot {
-    const result: Record<string, unknown> = {}
-    for (const key of Object.keys(root)) {
-        const value = (root as unknown as Record<string, unknown>)[key]
-        if (value === undefined || typeof value === 'function' || typeof value === 'symbol') continue
-        defineOwnEnumerableProperty(result, key, value !== null && typeof value === 'object'
-            ? canonicalClone(value)
-            : typeof value === 'number' && !Number.isFinite(value) ? null : value)
-    }
-    return result as PersistentRoot
-}
-
 /** Keeps the top-level key order and canonicalizes each value. */
 function canonicalPluginStorage(storage: Database['pluginCustomStorage']): Database['pluginCustomStorage'] {
     const normalized: Database['pluginCustomStorage'] = {}

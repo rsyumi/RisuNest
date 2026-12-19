@@ -158,6 +158,28 @@ function shareEntryValue(key: string, before: unknown, after: unknown): unknown 
     return replaced ? shared : after
 }
 
+/**
+ * A root holding the values of `entries` themselves. A projection may replace or delete its fields
+ * but must copy a value before editing it in place, since the values belong to the entries.
+ */
+export function rootDraft(entries: RootEntries): PersistentRoot {
+    const root: Record<string, unknown> = {}
+    for (const [key, value] of entries) defineOwnEnumerableProperty(root, key, value)
+    return root as PersistentRoot
+}
+
+/** The fields a projection replaced or deleted in a draft of `source`, as mutations holding the draft's values. */
+export function rootDraftMutations(source: RootEntries, draft: PersistentRoot): RootMutation[] {
+    const values = draft as unknown as Record<string, unknown>
+    const mutations: RootMutation[] = []
+    for (const key of [...new Set([...source.keys(), ...Object.keys(values)])].sort()) {
+        const present = Object.hasOwn(values, key) && values[key] !== undefined
+        if (present ? source.get(key) === values[key] : !source.has(key)) continue
+        mutations.push(present ? { type: 'set', key, value: values[key] } : { type: 'delete', key })
+    }
+    return mutations
+}
+
 /** A detached root that callers may mutate. */
 export function rootFromEntries(entries: RootEntries): PersistentRoot {
     const root: Record<string, unknown> = {}
@@ -209,17 +231,8 @@ export function rootAfterCommit(observed: RootEntries, live: RootEntries, mutati
     return { root: root as PersistentRoot, applied }
 }
 
-/** Fields whose captured values differ, as root mutations in key order with detached values. */
-export function diffRootEntries(before: RootEntries, after: RootEntries): RootMutation[] {
-    const mutations: RootMutation[] = []
-    for (const key of changedRootKeys(before, after)) {
-        const value = after.get(key)
-        mutations.push(value === undefined ? { type: 'delete', key } : { type: 'set', key, value: canonicalClone(value) })
-    }
-    return mutations
-}
-
-function changedRootKeys(before: RootEntries, after: RootEntries): string[] {
+/** The fields whose captured values differ, in key order. */
+export function changedRootKeys(before: RootEntries, after: RootEntries): string[] {
     if (before === after) return []
     return [...new Set([...before.keys(), ...after.keys()])].sort()
         .filter((key) => !sameEntryValue(before.get(key), after.get(key)))

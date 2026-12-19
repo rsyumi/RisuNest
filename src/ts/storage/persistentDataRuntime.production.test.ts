@@ -539,9 +539,7 @@ describe('production persistent working-set publication', () => {
             const commit = vi.fn(async ({expectedRevision}) => ({revision: expectedRevision + 1}))
             const coordinator = new SaveCoordinator({store: createStoreStub({commit}), ...adapter})
             coordinator.initialize(1)
-            const accepted = adapter.captureRoot()
-            delete accepted[field]
-            coordinator.adoptAppliedUnitState(1, accepted, null, [])
+            coordinator.adoptAppliedUnitState(1, [{type: 'delete', key: field}], null, [])
             const current = getDatabase() as unknown as Record<string, unknown>
             current[field] = field.endsWith('Values') || field === 'explicitGlobalChatVariables' ? {} : []
             const capture = adapter.canonicalCapture!
@@ -574,9 +572,7 @@ describe('production persistent working-set publication', () => {
             const commit = vi.fn(async ({expectedRevision}) => ({revision: expectedRevision + 1}))
             const coordinator = new SaveCoordinator({store: createStoreStub({commit}), ...adapter})
             coordinator.initialize(1)
-            const accepted = adapter.captureRoot()
-            delete accepted[field]
-            coordinator.adoptAppliedUnitState(1, accepted, null, [])
+            coordinator.adoptAppliedUnitState(1, [{type: 'delete', key: field}], null, [])
             coordinator.markPersistentDataDirty(1)
             await coordinator.flushPendingDataLocally('empty-map-projection')
             expect(commit).not.toHaveBeenCalled()
@@ -611,9 +607,7 @@ describe('production persistent working-set publication', () => {
             .mockImplementation(async ({expectedRevision}) => ({revision: expectedRevision + 1}))
         const coordinator = new SaveCoordinator({store: createStoreStub({commit}), ...adapter})
         coordinator.initialize(1)
-        const accepted = adapter.captureRoot()
-        delete accepted.explicitGlobalChatVariables
-        coordinator.adoptAppliedUnitState(1, accepted, null, [])
+        coordinator.adoptAppliedUnitState(1, [{type: 'delete', key: 'explicitGlobalChatVariables'}], null, [])
         getDatabase().modules[0].description = 'Real record edit'
         coordinator.markPersistentDataDirty(1)
         await expect(coordinator.flushPendingDataLocally('mixed-empty-real-unit')).rejects.toThrow('Synthetic failure')
@@ -707,9 +701,6 @@ describe('production persistent working-set publication', () => {
             finally { inBackendCommit = false }
         })
         try {
-            const baseline = coordinator.capturePersistentBaselineRoot()
-            baseline.modules[0].name = 'Detached baseline only'
-            expect(coordinator.capturePersistentBaselineRoot().modules[0].name).toBe('Before')
             getDatabase().modules[0].name = 'After'
             runtime.markPersistentDataDirty(1)
             await runtime.flushPendingData('cached-root-adoption')

@@ -5558,8 +5558,9 @@ export class SaveCoordinator {
             canonicalJson(captureMaterializedCharacter(value)) === canonicalJson(this.materializedBaselines.get(value.chaId) ?? null))
     }
 
-    capturePersistentBaselineRoot(): RootDatabase {
-        return this.rootBaseline ? rootFromEntries(this.rootBaseline) : canonicalClone(this.dependencies.captureRoot())
+    /** The acknowledged root fields. A projection drafts over them and passes the fields it replaced to `adoptAppliedUnitState`. */
+    capturePersistentBaselineEntries(): RootEntries {
+        return this.rootBaseline ?? captureRootEntries(this.dependencies.captureRoot())
     }
 
     /** The entries of a detached persistent root, sharing values equal to the acknowledged baseline. */
@@ -5910,11 +5911,12 @@ export class SaveCoordinator {
         })
     }
 
-    adoptAppliedUnitState(revision: DataRevision, root: RootDatabase | null, presets: botPreset[] | null, characters: readonly CompleteCharacter[], presetRecords: readonly botPreset[] = presets ?? [],
+    /** Acknowledges a projected revision: only the root fields in `rootMutations` advance. */
+    adoptAppliedUnitState(revision: DataRevision, rootMutations: readonly RootMutation[] | null, presets: botPreset[] | null, characters: readonly CompleteCharacter[], presetRecords: readonly botPreset[] = presets ?? [],
         windowedConversation?: { characterId: string; conversationId: string; totalMessages: number }, preserveSelectedRows = false,
         selectedMessagesUntouched = false): void {
         this.currentRevision = revision
-        if (root) this.rootBaseline = this.rootEntriesOf(root)
+        if (rootMutations?.length) this.advanceRootBaseline(rootMutations)
         if (presets) this.presetsBaseline = canonicalJson(presets)
         for (const preset of presetRecords) {
             if (preset['id']) this.presetRecordBaselines.set(preset['id'] as string, canonicalClone(preset))
