@@ -10,6 +10,7 @@ import {
 import corpus from "../tokenizer/native-tokenizer-corpus.json";
 import { createNativeTokenizerBenchmarkSeam } from "../tokenizer/nativeTokenizerBenchmark";
 import { persistence, reload, regex, guard, check, pause } from "./contracts";
+import { SqlitePersistentDataStore } from "../../src/ts/storage/sqlitePersistentDataStore";
 import { showNativeHarness } from "../nativeAppLock";
 import { failureRecord } from "../failureRecord";
 import { SyncStepError, syncFailureRecord } from "../sync-ui/driver";
@@ -259,9 +260,9 @@ async function startupAppearance(seed: boolean, theme: "light" | "dark") {
     };
     try {
       const opened = await invoke<{ revision: number }>("pds_open");
-      const root = await invoke<{ revision: number; value: {
+      const root = await new SqlitePersistentDataStore().readRoot() as unknown as { revision: number; value: {
         colorScheme?: { type?: unknown }; didFirstSetup?: unknown;
-      } }>("pds_read_root");
+      } };
       const schemeType = root.value.colorScheme?.type;
       return {
         ...metadata, readSucceeded: true,
@@ -657,7 +658,7 @@ async function main() {
     const expected = stored ? JSON.parse(stored) as { marker?: string } : null;
     check(expected?.marker, "sidebar exit marker was handed over", { stored });
     await invoke("pds_open");
-    const root = await invoke<{ revision: number; value: { webUiUrl?: string } }>("pds_read_root", {});
+    const root = await new SqlitePersistentDataStore().readRoot();
     check(root.value.webUiUrl === expected!.marker, "sidebar exit saved the edit before the app ended",
       { expected: expected!.marker, actual: root.value.webUiUrl });
     await report("app-button-restart", { passed: true, revision: root.revision });

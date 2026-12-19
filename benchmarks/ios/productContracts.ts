@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { check, initialize, pause } from "./contracts";
+import { SqlitePersistentDataStore } from "../../src/ts/storage/sqlitePersistentDataStore";
 
 const expectedKey = "ios-synthetic-product-edit";
 const sidebarExitKey = "ios-synthetic-sidebar-exit";
@@ -220,7 +221,7 @@ export async function productSidebarExitRestart() {
   const marker = localStorage.getItem(sidebarExitKey);
   check(marker, "sidebar exit marker was handed over");
   await invoke("pds_open");
-  const root = await invoke<{ revision: number; value: { webUiUrl?: string } }>("pds_read_root", {});
+  const root = await new SqlitePersistentDataStore().readRoot();
   check(root.value.webUiUrl === marker, "sidebar exit saved the edit before the app ended", {
     expected: marker,
     actual: root.value.webUiUrl,

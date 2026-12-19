@@ -1,8 +1,8 @@
 import { describe, expect, it, vi } from 'vitest'
 
-vi.mock('../saveCoordinator', async (importOriginal) => {
-    const actual = await importOriginal<typeof import('../saveCoordinator')>()
-    return { ...actual, canonicalJson: vi.fn(actual.canonicalJson) }
+vi.mock('../saveCoordinatorHelpers', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('../saveCoordinatorHelpers')>()
+    return { ...actual, canonicalJson: vi.fn(actual.canonicalJson), canonicalClone: vi.fn(actual.canonicalClone) }
 })
 
 vi.mock('../../util', () => ({
@@ -62,7 +62,7 @@ import {
 } from '../databasePreparation'
 import type { PersistentRoot } from '../persistentDataStore'
 import { fixtureDatabase } from './persistentDataFixtures'
-import { canonicalJson } from '../saveCoordinator'
+import { canonicalClone, canonicalJson } from '../saveCoordinatorHelpers'
 
 function deterministicIds(...ids: string[]): () => string {
     let index = 0
@@ -70,7 +70,7 @@ function deterministicIds(...ids: string[]): () => string {
 }
 
 describe('prepareDatabaseForPersistence', () => {
-    it('detaches nested replacement input synchronously with one existing canonical capture', async () => {
+    it('detaches nested replacement input synchronously without an encoded copy', async () => {
         const options = { now: 1_700_000_000_000 }
         const input = await prepareDatabaseForPersistence(fixtureDatabase, options)
         const expected = structuredClone(input)
@@ -81,19 +81,18 @@ describe('prepareDatabaseForPersistence', () => {
         const prepared = await preparing
 
         expect(prepared).toEqual(expected)
-        expect(canonicalJson).toHaveBeenCalledOnce()
+        expect(canonicalJson).not.toHaveBeenCalled()
         expect(prepared).not.toBe(input)
         expect(prepared.characters[0]).not.toBe(input.characters[0])
     })
 
-    it('reports real normalization changes and becomes unchanged after preparation', async () => {
+    it('prepares a database handed over at startup in place, as a kept one is prepared', async () => {
         const input = await prepareDatabaseForPersistence(fixtureDatabase, {
             now: 1_700_000_000_000,
         })
         input.formatversion = 4
         input.loreBookToken = 400
         input.characters[0].chaId = ''
-        const original = structuredClone(input)
         const options = {
             now: 1_700_000_000_000,
             createId: () => 'synthetic-prepared-id',
@@ -101,35 +100,12 @@ describe('prepareDatabaseForPersistence', () => {
 
         const expected = await prepareDatabaseForPersistence(input, options)
         vi.mocked(canonicalJson).mockClear()
+        vi.mocked(canonicalClone).mockClear()
         const prepared = await prepareDatabaseForBootstrap(input, options)
         expect(canonicalJson).not.toHaveBeenCalled()
-        expect(prepared.database).toEqual(expected)
-        expect(prepared.changed).toBe(true)
-        expect(input).toEqual(original)
-        expect(prepared.database).not.toBe(input)
-
-        const stable = await prepareDatabaseForBootstrap(prepared.database, options)
-        expect(stable.changed).toBe(false)
-        expect(stable.database).toEqual(prepared.database)
-        expect(stable.database).not.toBe(prepared.database)
-        vi.mocked(canonicalJson).mockClear()
-        await prepareDatabaseForPersistence(stable.database, options)
-        expect(canonicalJson).toHaveBeenCalledTimes(1)
-    })
-
-    it('keeps the bootstrap input intact when detached normalization fails', async () => {
-        const input = structuredClone(fixtureDatabase)
-        input.characters[0].chaId = ''
-        const original = structuredClone(input)
-        await expect(
-            prepareDatabaseForBootstrap(input, {
-                createId: () => {
-                    throw new Error('Synthetic preparation failed')
-                },
-                now: 0,
-            }),
-        ).rejects.toThrow('Synthetic preparation failed')
-        expect(input).toEqual(original)
+        expect(canonicalClone).not.toHaveBeenCalled()
+        expect(prepared).toBe(input)
+        expect(prepared).toEqual(expected)
     })
 
     it('normalizes root data without treating the catalog order as missing characters', async () => {
@@ -151,12 +127,15 @@ describe('prepareDatabaseForPersistence', () => {
         }
         delete (root as Partial<PersistentRoot>).language
         const original = structuredClone(root)
+        vi.mocked(canonicalJson).mockClear()
+        vi.mocked(canonicalClone).mockClear()
 
         const prepared = await preparePersistentRootForWorkingSet(root, {
             now: 1_700_000_000_000,
         })
 
-        expect(root).toEqual(original)
+        expect(canonicalJson).not.toHaveBeenCalled()
+        expect(canonicalClone).not.toHaveBeenCalled()
         expect(prepared).not.toHaveProperty('characters')
         expect(prepared).not.toHaveProperty('botPresets')
         expect(prepared).not.toHaveProperty('pluginStorageMeta')

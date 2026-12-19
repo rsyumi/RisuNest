@@ -1311,12 +1311,19 @@ fn file_admission(app: &AppHandle) -> Option<Arc<crate::native_file_jobs::admiss
         .map(|jobs| Arc::clone(&jobs.admission))
 }
 
+/// One page of the root a revision lease pins, as a binary frame; see `RootPage::into_frame`.
+/// Pass back the `next` cursor of a page to read the one after it.
 #[tauri::command(async)]
-pub(crate) fn pds_read_root(
+pub(crate) fn pds_read_root_page(
     state: State<'_, PersistentStoreState>,
-    lease: Option<String>,
-) -> Result<Versioned<Value>, StoreError> {
-    logged("pds_read_root", with_store(state, |store| store.read_root(lease.as_deref())))
+    lease: String,
+    cursor: Option<String>,
+) -> Result<tauri::ipc::Response, StoreError> {
+    logged(
+        "pds_read_root_page",
+        with_store(state, |store| store.read_root_page(&lease, cursor.as_deref(), super::root_store::ROOT_PAGE_BYTES)),
+    )
+    .map(tauri::ipc::Response::new)
 }
 
 /// Named root fields, member orders and members from one revision, without the rest of the root.
@@ -4554,17 +4561,37 @@ mod tests {
     #[test]
     fn reads_the_root_revision_without_the_root() {
         let directory = tempdir().expect("create temporary directory");
-        let mut store = PersistentStore::open(directory.path()).expect("open persistent store");
-        let staging = store.replace_begin().expect("begin staging");
-        store
-            .replace_put_root(&staging.staging_id, &json!({ "username": "synthetic" }))
-            .expect("stage root");
-        store.replace_commit(&staging.staging_id, Some(0)).expect("commit root");
+        let store = PersistentStore::open(directory.path()).expect("open persistent store");
         let app = crate::test_app::mock_app();
         app.manage(PersistentStoreState::with_test_store(store));
-        let root = pds_read_root(app.state(), None).expect("read root");
-        assert_eq!(root.revision, 1);
-        assert_eq!(pds_read_revision(app.state()).expect("read revision"), root.revision);
+        // The root comes in pages under a lease, as a length-prefixed header and the value bytes.
+        let read_page = |revision| {
+            let lease = pds_acquire_revision(app.state(), revision, None).unwrap().lease;
+            let page = pds_read_root_page(app.state(), lease.clone(), None).unwrap();
+            let tauri::ipc::InvokeResponseBody::Raw(frame) = tauri::ipc::IpcResponse::body(page).unwrap() else {
+                panic!("a root page is binary");
+            };
+            let header_end = 4 + u32::from_le_bytes(frame[..4].try_into().unwrap()) as usize;
+            let header: Value = serde_json::from_slice(&frame[4..header_end]).unwrap();
+            (lease, header, frame[header_end..].to_vec())
+        };
+        // A new library starts from an empty root.
+        assert_eq!(pds_read_revision(app.state()).expect("read revision"), 0);
+        let (lease, header, body) = read_page(0);
+        assert_eq!(header, json!({ "revision": 0, "next": null, "parts": [] }));
+        assert!(body.is_empty());
+        pds_release_revision(app.state(), lease).unwrap();
+        with_store_mut(app.state(), |store| {
+            let stage = store.replace_begin()?;
+            store.replace_put_root(&stage.staging_id, &json!({ "username": "synthetic", "account": { "token": "synthetic" } }))?;
+            store.replace_commit(&stage.staging_id, Some(0))
+        }).unwrap();
+        assert_eq!(pds_read_revision(app.state()).expect("read revision"), 1);
+        let (lease, header, body) = read_page(1);
+        assert_eq!(header, json!({ "revision": 1, "next": null, "parts": [[0, "username", 11, true]] }));
+        assert_eq!(body, br#""synthetic""#);
+        pds_release_revision(app.state(), lease.clone()).unwrap();
+        assert!(matches!(pds_read_root_page(app.state(), lease, None), Err(StoreError::SnapshotReleased)));
         let library = pds_read_library_identity(app.state()).unwrap();
         let alias: AssetAlias = serde_json::from_value(json!({ "kind": "asset", "key": "assets/synthetic", "objectHash": null,
             "size": 0, "mime": "", "name": "synthetic", "ext": "bin" })).unwrap();
@@ -4730,13 +4757,13 @@ mod tests {
             .build(tauri::test::mock_context(tauri::test::noop_assets()))
             .unwrap();
         app.manage(PersistentStoreState::default());
-        assert!(pds_read_root(app.state(), None).is_err());
+        assert!(pds_read_root_page(app.state(), "synthetic".into(), None).is_err());
         assert!(tauri::async_runtime::block_on(archive_character(app.handle().clone(), "synthetic".into(), 0, String::new())).is_err());
         assert!(data_health::pds_data_health_repair_plan(app.state()).is_err());
         assert!(hypa::pds_hypa_embedding_usage(app.state()).is_err());
         assert!(super::super::sync_selection::pds_lww_binding_content(app.state()).is_err());
         for (command, file) in [
-            ("pds_read_root", "commands.rs:"),
+            ("pds_read_root_page", "commands.rs:"),
             ("pds_archive_character", "commands.rs:"),
             ("pds_data_health_repair_plan", "data_health.rs:"),
             ("pds_hypa_embedding_usage", "hypa.rs:"),

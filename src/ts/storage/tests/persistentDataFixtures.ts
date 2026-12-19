@@ -98,3 +98,27 @@ export const fixtureDatabase = {
         }),
     ],
 } as unknown as Database
+
+/** A native `pds_read_root_page` frame holding `parts`, each `[kind, name, value text, done]`. */
+export function nativeRootPageFrame(
+    revision: number,
+    next: string | null,
+    parts: Array<[kind: number, name: string, text: string, done: boolean]>,
+): ArrayBuffer {
+    const encoder = new TextEncoder()
+    const bodies = parts.map(([, , text]) => encoder.encode(text))
+    const header = encoder.encode(JSON.stringify({
+        revision,
+        next,
+        parts: parts.map(([kind, name, , done], index) => [kind, name, bodies[index].byteLength, done]),
+    }))
+    const frame = new Uint8Array(4 + header.byteLength + bodies.reduce((sum, body) => sum + body.byteLength, 0))
+    new DataView(frame.buffer).setUint32(0, header.byteLength, true)
+    frame.set(header, 4)
+    let offset = 4 + header.byteLength
+    for (const body of bodies) {
+        frame.set(body, offset)
+        offset += body.byteLength
+    }
+    return frame.buffer
+}

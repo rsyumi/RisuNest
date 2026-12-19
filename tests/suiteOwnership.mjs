@@ -182,7 +182,6 @@ export const nodeAppTests = [
   'src/ts/storage/assetSourceRoute.test.ts',
   'src/ts/storage/backgroundErrorMessage.test.ts',
   'src/ts/storage/blobStore.test.ts',
-  'src/ts/storage/bootstrapJsonSnapshot.test.ts',
   'src/ts/storage/characterArchive.test.ts',
   'src/ts/storage/characterArchiveView.test.ts',
   'src/ts/storage/characterImageFileRoute.test.ts',
