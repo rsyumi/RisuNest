@@ -58,6 +58,42 @@ fn save_index(
         size: size.into(),
     })
 }
+/// Content-defined cuts from a rolling hash over the last 64 bytes. A chunk
+/// ends at `max` bytes, or from `min` bytes on where the masked hash matches.
+pub(crate) struct Chunker {
+    window: [u8; 64],
+    offset: usize,
+    rolling: u64,
+    len: usize,
+    min: usize,
+    max: usize,
+    mask: u64,
+}
+impl Chunker {
+    pub(crate) fn new(min: usize, max: usize, mask: u64) -> Self {
+        Self { window: [0; 64], offset: 0, rolling: 0, len: 0, min, max, mask }
+    }
+    /// Adds one byte and says whether the current chunk ends after it.
+    #[inline]
+    pub(crate) fn push(&mut self, byte: u8) -> bool {
+        const FACTOR: u64 = 257u64.wrapping_pow(63);
+        let old = self.window[self.offset];
+        self.window[self.offset] = byte;
+        self.offset = (self.offset + 1) % 64;
+        self.rolling = self
+            .rolling
+            .wrapping_sub((old as u64).wrapping_mul(FACTOR))
+            .wrapping_mul(257)
+            .wrapping_add(byte as u64);
+        self.len += 1;
+        let cut = self.len == self.max
+            || (self.len >= self.min && self.rolling & self.mask == 0x12_3456 & self.mask);
+        if cut {
+            self.len = 0;
+        }
+        cut
+    }
+}
 fn index_boundary(hash: &str) -> bool {
     u8::from_str_radix(&hash[..2], 16).is_ok_and(|b| b & 31 == 0)
 }
@@ -68,10 +104,7 @@ pub fn build(reader: &mut impl Read, mut save: impl FnMut(&[u8]) -> Result<()>) 
     let mut buffer = [0u8; 64 * 1024];
     let mut whole = Sha256::new();
     let mut total = 0u64;
-    let mut rolling = 0u64;
-    let mut window = [0u8; 64];
-    let mut offset = 0usize;
-    let factor = 257u64.wrapping_pow(63);
+    let mut cuts = Chunker::new(MIN_CHUNK, MAX_CHUNK, 0x1f_ffff);
     loop {
         let n = reader
             .read(&mut buffer)
@@ -84,17 +117,8 @@ pub fn build(reader: &mut impl Read, mut save: impl FnMut(&[u8]) -> Result<()>) 
             .checked_add(n as u64)
             .ok_or(WireError("payload-too-large"))?;
         for &byte in &buffer[..n] {
-            let old = window[offset];
-            window[offset] = byte;
-            offset = (offset + 1) % 64;
-            rolling = rolling
-                .wrapping_sub((old as u64).wrapping_mul(factor))
-                .wrapping_mul(257)
-                .wrapping_add(byte as u64);
             bytes.push(byte);
-            if bytes.len() == MAX_CHUNK
-                || (bytes.len() >= MIN_CHUNK && rolling & 0x1f_ffff == 0x12_3456)
-            {
+            if cuts.push(byte) {
                 save(&bytes)?;
                 chunks.push(Part {
                     hash: hash(&bytes),
