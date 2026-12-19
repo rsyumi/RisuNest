@@ -64,20 +64,19 @@ impl Projected {
 
 /// Whether the document a field unit patches exists and lacks that field.
 fn lacks_field(tx: &Transaction<'_>, generation: &str, key: &UnitKey) -> StoreResult<bool> {
+    use super::super::{query, record_fields, root_store};
     let p = key.components();
-    let path = format!("$.{}", serde_json::to_string(p.last().unwrap())?);
-    let field_type: Option<Option<String>> = match p[0].as_str() {
-        "root" => tx
-            .query_row("SELECT json_type(value,?2) FROM root WHERE generation=?1", params![generation, path], |r| r.get(0))
-            .optional()?,
-        "character" => tx
-            .query_row("SELECT json_type(detail,?3) FROM characters WHERE generation=?1 AND character_id=?2", params![generation, p[1], path], |r| r.get(0))
-            .optional()?,
-        _ => tx
-            .query_row("SELECT json_type(detail,?4) FROM conversations WHERE generation=?1 AND character_id=?2 AND conversation_id=?3", params![generation, p[1], p[2], path], |r| r.get(0))
-            .optional()?,
-    };
-    Ok(matches!(field_type, Some(None)))
+    let field = p.last().unwrap().as_str();
+    if p[0] == "root" {
+        return Ok(root_store::read_header(tx, generation)?.is_some()
+            && matches!(root_store::read_field(tx, generation, field)?, root_store::RootFieldValue::Absent));
+    }
+    let owner = if p[0] == "character" { query::character_owner(&p[1]) } else { query::conversation_owner(&p[1], &p[2]) };
+    Ok(query::record_exists(tx, generation, owner)?
+        && matches!(
+            record_fields::read_fields(tx, generation, owner, &[field])?.as_slice(),
+            [record_fields::FieldValue::Absent]
+        ))
 }
 
 /// Whether a large unit's body is stored. A build that did not share a field kept no body for

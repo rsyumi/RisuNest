@@ -138,10 +138,9 @@ fn foreground_commit_completes_while_snapshot_archive_is_blocked_and_capture_sta
     let restored = rusqlite::Connection::open(&restored_path).unwrap();
     assert_eq!(crate::persistent_store::current_revision(&restored).unwrap(), 1);
     assert_eq!(crate::persistent_store::snapshot::collect_asset_roots(&restored).unwrap().object_hashes, [hash].into());
-    let root: String = restored.query_row(
-        "SELECT value FROM root WHERE generation = ?1",
-        [active_generation(&restored).unwrap()], |row| row.get(0),
-    ).unwrap();
+    let root = crate::persistent_store::query::root_text(&restored, &active_generation(&restored).unwrap())
+        .unwrap()
+        .unwrap();
     assert_eq!(serde_json::from_str::<Value>(&root).unwrap()["username"], "captured");
     drop(restored);
     drop(archive);

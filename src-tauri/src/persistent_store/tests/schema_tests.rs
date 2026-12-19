@@ -163,7 +163,7 @@ fn empty_database_creates_the_whole_current_schema() {
             .connection
             .query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))
             .expect("read fresh schema version"),
-        1
+        i64::from(super::schema::V2_SCHEMA_VERSION)
     );
     assert_payload_alias_schema(&store.connection);
     assert_asset_object_schema(&store.connection);
@@ -182,7 +182,7 @@ fn existing_current_database_revalidates_on_reopen() {
             .connection
             .query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))
             .expect("read reopened schema version"),
-        1
+        i64::from(super::schema::V2_SCHEMA_VERSION)
     );
     assert_payload_alias_schema(&store.connection);
     assert_asset_object_schema(&store.connection);
@@ -244,7 +244,7 @@ fn a_broken_device_store_is_reported_without_blocking_the_library() {
         }
     );
     assert_eq!(store.connection.query_row(
-        "SELECT count(*) FROM root WHERE generation=?1", [&stage], |row| row.get::<_, i64>(0),
+        "SELECT count(*) FROM library_roots WHERE generation=?1", [&stage], |row| row.get::<_, i64>(0),
     ).unwrap(), 1);
     assert!(store.commit(&WorkingSetCommit {
         root: Some(json!({"username":"must not commit"})),
@@ -290,7 +290,7 @@ fn a_store_written_by_another_build_reports_the_schema_mismatch_code() {
 
 #[test]
 fn unknown_schema_version_is_rejected() {
-    for version in [2_i64, 3, 4, 5, 17] {
+    for version in [3_i64, 4, 5, 17] {
         let directory = tempfile::tempdir().expect("create unknown version directory");
         let store = PersistentStore::open(directory.path()).expect("create current store");
         drop(store);

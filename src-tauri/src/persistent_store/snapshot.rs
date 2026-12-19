@@ -220,7 +220,7 @@ pub(super) fn sweep_temporary_generations(
     let transaction = connection.transaction()?;
     if let Some(retained_stage) = retained_stage {
         let exists: bool = transaction.query_row(
-            "SELECT EXISTS(SELECT 1 FROM root WHERE generation=?1)",
+            "SELECT EXISTS(SELECT 1 FROM library_roots WHERE generation=?1)",
             [retained_stage],
             |row| row.get(0),
         )?;
@@ -241,7 +241,7 @@ pub(super) fn sweep_temporary_generations(
     let active = active_generation(&transaction)?;
     let mut statement = transaction.prepare(
         "SELECT id FROM generations WHERE state = 'staging'
-         UNION SELECT generation FROM root
+         UNION SELECT generation FROM library_roots
          WHERE generation NOT IN (SELECT id FROM generations)",
     )?;
     let mut stale = statement
@@ -287,7 +287,7 @@ pub(super) fn acquire_revision(
         let generation = active_generation(&connection)?;
         let root_exists = connection
             .query_row(
-                "SELECT 1 FROM root WHERE generation = ?1",
+                "SELECT 1 FROM library_roots WHERE generation = ?1",
                 [&generation],
                 |_| Ok(()),
             )
@@ -622,10 +622,13 @@ pub(super) fn allocated_database_bytes(database_path: &Path) -> StoreResult<u64>
 pub(super) fn active_database_bytes(connection: &Connection) -> StoreResult<u64> {
     let active = active_generation(connection)?;
     let mut bytes = 0u64;
-    for (table, columns) in super::GENERATION_TABLES {
+    for (table, columns, _) in super::GENERATION_BYTE_COLUMNS {
+        if columns.is_empty() {
+            continue;
+        }
         let values = columns
-            .split(',')
-            .map(|column| format!("coalesce(octet_length({}),0)", column.trim()))
+            .iter()
+            .map(|column| format!("coalesce(octet_length({column}),0)"))
             .collect::<Vec<_>>()
             .join("+");
         let stored: i64 = connection.query_row(
@@ -654,10 +657,13 @@ pub(super) fn snapshot_retention_basis_bytes(connection: &Connection) -> StoreRe
         return Ok(pages);
     }
     let mut held = 0u64;
-    for (table, columns) in super::GENERATION_TABLES {
+    for (table, columns, _) in super::GENERATION_BYTE_COLUMNS {
+        if columns.is_empty() {
+            continue;
+        }
         let values = columns
-            .split(',')
-            .map(|column| format!("coalesce(octet_length({}),0)", column.trim()))
+            .iter()
+            .map(|column| format!("coalesce(octet_length({column}),0)"))
             .collect::<Vec<_>>()
             .join("+");
         let bytes: i64 = connection.query_row(
@@ -805,7 +811,7 @@ fn collect_asset_roots_for_generation(
 /// generation tables hold prune candidates copied from `asset_aliases` and the
 /// message page structure, whose objects live outside the CAS.
 pub(super) const ROOT_GENERATION_TABLES: [&str; 8] = [
-    "root",
+    "library_roots",
     "bot_presets",
     "characters",
     "conversations",

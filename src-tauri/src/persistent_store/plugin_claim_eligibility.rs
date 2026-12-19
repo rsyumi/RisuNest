@@ -18,12 +18,7 @@ pub(super) fn capture(transaction: &Transaction<'_>, staging_id: &str) -> StoreR
     if !waiting {
         return Ok(());
     }
-    let root: String = transaction.query_row(
-        "SELECT value FROM root WHERE generation=?1",
-        [staging_id],
-        |row| row.get(0),
-    )?;
-    let root: Value = serde_json::from_str(&root)?;
+    let root = super::query::read_root_fields(transaction, staging_id, &["plugins"])?;
     let Some(plugins) = root.get("plugins").and_then(Value::as_array) else {
         return Ok(());
     };
