@@ -1,5 +1,13 @@
 use super::*;
 
+/// Replaces the stored root of the active generation, below the commit checks.
+pub(super) fn replace_root(store: &mut PersistentStore, root: &str) {
+    edit_root(store, |transaction, generation| {
+        crate::persistent_store::root_store::write_root(transaction, generation, &mut root.as_bytes(), root.len() as u64)
+            .expect("replace root")
+    });
+}
+
 #[test]
 fn fresh_schema_adds_only_the_global_empty_asset_object_catalog() {
     let directory = tempfile::tempdir().expect("create asset catalog schema directory");
@@ -9,7 +17,7 @@ fn fresh_schema_adds_only_the_global_empty_asset_object_catalog() {
             .connection
             .query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))
             .expect("read current version"),
-        i64::from(super::schema::SCHEMA_VERSION)
+        i64::from(super::schema::V2_SCHEMA_VERSION)
     );
     assert_eq!(
         table_columns(&store.connection, "asset_objects")
@@ -73,7 +81,7 @@ fn fresh_schema_adds_generation_scoped_exact_replacement_alias_provenance() {
             .connection
             .query_row("PRAGMA user_version", [], |row| row.get::<_, u32>(0))
             .unwrap(),
-        super::schema::SCHEMA_VERSION
+        super::schema::V2_SCHEMA_VERSION
     );
     assert_eq!(
         table_columns(&store.connection, "asset_alias_replacement_candidates")
@@ -103,7 +111,7 @@ fn fresh_schema_adds_one_validated_asset_gc_maintenance_cursor_row() {
             .connection
             .query_row("PRAGMA user_version", [], |row| row.get::<_, u32>(0))
             .unwrap(),
-        super::schema::SCHEMA_VERSION
+        super::schema::V2_SCHEMA_VERSION
     );
     assert_eq!(
         table_columns(&store.connection, "asset_gc_maintenance_state")
@@ -1397,8 +1405,7 @@ fn resolved_aliases_allow_gc_but_unknown_references_and_plugins_report_blocked()
             NULL, NULL, NULL, '{}')",
         rusqlite::params![generation, portrait.content_hash, portrait.byte_size as i64],
     ).unwrap();
-    store.connection.execute("UPDATE root SET value = ?1 WHERE generation = ?2",
-        rusqlite::params![r#"{"image":"assets/portrait.bin"}"#, generation]).unwrap();
+    replace_root(&mut store, r#"{"image":"assets/portrait.bin"}"#);
     let roots = super::snapshot::collect_asset_roots(&store.connection).unwrap();
     assert!(roots.legacy_asset_keys.is_empty());
     assert!(roots.object_hashes.contains(&portrait.content_hash));
@@ -1410,15 +1417,14 @@ fn resolved_aliases_allow_gc_but_unknown_references_and_plugins_report_blocked()
         let held = cas.prepare_bytes(if plugin { b"plugin held" } else { b"unknown held" }).unwrap();
         register_gc_candidate(&mut store, &held);
         if plugin {
-            store.connection.execute("UPDATE root SET value = '{}'", []).unwrap();
+            replace_root(&mut store, "{}");
             let unresolved = json!({"image":"assets/plugin-unknown.bin"}).to_string();
             store.connection.execute(
                 "INSERT INTO plugin_storage (generation, owner, storage_key, byte_size, ordinal, value)
                  VALUES (?1, 'synthetic-plugin', 'opaque', ?2, 0, ?3)",
                 rusqlite::params![generation, unresolved.len() as i64, unresolved]).unwrap();
         } else {
-            store.connection.execute("UPDATE root SET value = ?1 WHERE generation = ?2",
-                rusqlite::params![r#"{"image":"assets/unknown.bin"}"#, generation]).unwrap();
+            replace_root(&mut store, r#"{"image":"assets/unknown.bin"}"#);
         }
         let preview = store.prepare_asset_gc_preview(100).unwrap();
         let (page, details) = store.asset_gc_preview_page_detail(&preview, 16, None, 100, 10).unwrap();
@@ -1435,12 +1441,10 @@ fn resolved_aliases_allow_gc_but_unknown_references_and_plugins_report_blocked()
 #[test]
 fn resolved_alias_in_another_generation_does_not_unblock_a_reference() {
     let directory = tempfile::tempdir().unwrap();
-    let store = PersistentStore::open(directory.path()).unwrap();
+    let mut store = PersistentStore::open(directory.path()).unwrap();
     let cas = crate::asset_repository::PayloadCas::new(directory.path()).unwrap();
     let object = cas.prepare_bytes(b"other generation asset").unwrap();
-    let generation = super::active_generation(&store.connection).unwrap();
-    store.connection.execute("UPDATE root SET value = ?1 WHERE generation = ?2",
-        rusqlite::params![r#"{"image":"assets/other.bin"}"#, generation]).unwrap();
+    replace_root(&mut store, r#"{"image":"assets/other.bin"}"#);
     store.connection.execute(
         "INSERT INTO asset_aliases (generation, logical_key, object_hash, kind, size, mime, name, ext,
             inlay_type, width, height, metadata)
@@ -1450,6 +1454,41 @@ fn resolved_alias_in_another_generation_does_not_unblock_a_reference() {
     let roots = super::snapshot::collect_asset_roots(&store.connection).unwrap();
     assert!(roots.legacy_asset_keys.contains("assets/other.bin"));
     assert!(roots.object_hashes.contains(&object.content_hash));
+}
+
+#[test]
+fn asset_roots_include_references_only_extracted_fields_and_map_entries_hold() {
+    use crate::persistent_store::record_fields::{record_fields, RecordFieldKind};
+    let directory = tempfile::tempdir().unwrap();
+    let mut store = PersistentStore::open(directory.path()).unwrap();
+    let filler = "f".repeat(crate::persistent_store::record_fields::EXTRACTION_BYTES);
+    // The character document is larger than the scan holds in memory, so its scan reads a spilled file.
+    let spilled = "f".repeat(super::snapshot::SCAN_SPOOL_BYTES);
+    replace_root(&mut store, &json!({"large": {"filler": filler, "image": "assets/root-field.bin"}}).to_string());
+    store.commit(&WorkingSetCommit {
+        add_character: Some(json!({
+            "chaId": "owner", "type": "character", "name": "Synthetic", "image": "", "desc": "",
+            "lastInteraction": 500,
+            "largeField": {"filler": spilled, "image": "assets/character-field.bin"},
+            "chats": [{"id": "owner-chat", "name": "Chat", "message": []}],
+        })),
+        ..empty_working_set_commit(store.revision().unwrap())
+    }).unwrap();
+    edit_record_body(&mut store, crate::persistent_store::query::conversation_owner("owner", "owner-chat"), |chat| {
+        chat.insert("hypaV3Data".into(), json!({"summaries": [{"text": "assets/hypa.bin"}]}));
+        chat.insert("scriptstate".into(), json!({"$portrait": "assets/state-entry.bin"}));
+    });
+    let generation = super::active_generation(&store.connection).unwrap();
+    let extracted = |owner| {
+        record_fields(&store.connection, &generation, owner).unwrap().into_iter().map(|field| (field.name, field.kind)).collect::<Vec<_>>()
+    };
+    assert!(extracted(crate::persistent_store::query::character_owner("owner")).contains(&("largeField".into(), RecordFieldKind::Json)));
+    let chat = extracted(crate::persistent_store::query::conversation_owner("owner", "owner-chat"));
+    assert!(chat.contains(&("hypaV3Data".into(), RecordFieldKind::Json)) && chat.contains(&("scriptstate".into(), RecordFieldKind::Map)));
+    let roots = super::snapshot::collect_asset_roots(&store.connection).unwrap();
+    for key in ["assets/root-field.bin", "assets/character-field.bin", "assets/hypa.bin", "assets/state-entry.bin"] {
+        assert!(roots.legacy_asset_keys.contains(key), "{key}");
+    }
 }
 
 #[test]
@@ -1735,9 +1774,9 @@ fn unused_file_cleanup_keeps_aliases_referenced_in_any_stored_form_or_held_by_an
     data_health_tests::add_character_with_owner_manifest(
         &mut store, "manifest-owner", "assets/manifest.png", "portrait.png");
     // Only the owner manifest still names this key.
-    store.connection.execute(
-        "UPDATE characters SET detail = json_remove(detail, '$.additionalAssets') WHERE character_id = 'manifest-owner'",
-        []).unwrap();
+    edit_record_body(&mut store, crate::persistent_store::query::character_owner("manifest-owner"), |detail| {
+        detail.remove("additionalAssets");
+    });
     store.connection.execute("DELETE FROM lww_units WHERE key = ?1",
         [super::super::lww::unit_key(&["character", "manifest-owner", "additionalAssets"]).unwrap().as_str()]).unwrap();
     // A newer body, so the manifest holds a different object than the alias names.
@@ -1784,12 +1823,10 @@ fn unused_file_cleanup_keeps_aliases_referenced_in_any_stored_form_or_held_by_an
     };
 
     // An asset key nothing resolves blocks the cleanup, so no alias counts as unused.
-    let generation = super::active_generation(&store.connection).unwrap();
-    store.connection.execute("UPDATE root SET value = ?1 WHERE generation = ?2",
-        rusqlite::params![r#"{"image":"assets/unknown.bin"}"#, generation]).unwrap();
+    replace_root(&mut store, r#"{"image":"assets/unknown.bin"}"#);
     assert!(store.delete_orphaned_asset_aliases(&OrphanAliasScope::Cleanup { now_ms: now }).unwrap().is_empty());
     kept(&store, &[]);
-    store.connection.execute("UPDATE root SET value = '{}' WHERE generation = ?1", [&generation]).unwrap();
+    replace_root(&mut store, "{}");
 
     let deleted = store.delete_orphaned_asset_aliases(&OrphanAliasScope::Cleanup { now_ms: now }).unwrap();
     assert_eq!(deleted.iter().map(|alias| alias.key.as_str()).collect::<Vec<_>>(), ["assets/ledger.png"]);

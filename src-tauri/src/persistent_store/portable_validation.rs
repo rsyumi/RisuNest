@@ -1,15 +1,12 @@
 //! Row integrity checks for portable raw records. Payload/owner/reference validation is a
 //! separate prerequisite; passing this module alone never authorizes activation.
 use super::{
-    portable::{PortableTable, TABLES},
+    portable::{PortableSource, PortableTable, TABLES},
     StoreError, StoreResult,
 };
 use crate::data_health::{codes, Finding, FindingSink, FirstFinding};
 use crate::local_backup::CancellationProbe;
-use rusqlite::{
-    types::{Type, ValueRef},
-    Connection, Row,
-};
+use rusqlite::types::{FromSql, Type, ValueRef};
 use serde_json::Value;
 
 fn invalid(message: impl Into<String>) -> StoreError {
@@ -25,9 +22,24 @@ fn require(condition: bool, message: impl Into<String>) -> StoreResult<()> {
     }
 }
 
-pub(crate) fn validate_records(db: &Connection, probe: &dyn CancellationProbe) -> StoreResult<()> {
+/// One row in the released shape, as a source visits it.
+#[derive(Clone, Copy)]
+struct Row<'a, 'v>(&'a [ValueRef<'v>]);
+
+impl<'v> Row<'_, 'v> {
+    fn get_ref(&self, index: usize) -> StoreResult<ValueRef<'v>> {
+        Ok(self.0[index])
+    }
+    fn get<T: FromSql>(&self, index: usize) -> StoreResult<T> {
+        T::column_result(self.0[index]).map_err(|error| StoreError::Store {
+            message: format!("portable column {index} cannot be read: {error}"),
+        })
+    }
+}
+
+pub(crate) fn validate_records(source: PortableSource<'_>, probe: &dyn CancellationProbe) -> StoreResult<()> {
     let mut first = FirstFinding::default();
-    validate_records_into(db, probe, &mut first)?;
+    validate_records_into(source, probe, &mut first)?;
     match first.into_inner() {
         Some(finding) => Err(StoreError::Validation {
             message: finding.detail,
@@ -39,19 +51,24 @@ pub(crate) fn validate_records(db: &Connection, probe: &dyn CancellationProbe) -
 /// The collecting counterpart. Both modes run the same rules over the same rows, so a diagnosis
 /// can never disagree with the gate that refuses a backup or an activation.
 pub(crate) fn validate_records_into(
-    db: &Connection,
+    source: PortableSource<'_>,
     probe: &dyn CancellationProbe,
     sink: &mut dyn FindingSink,
 ) -> StoreResult<()> {
+    let mut roots = 0;
     for table in TABLES {
-        let duplicate: bool = db.query_row(
-            &format!(
-                "SELECT EXISTS(SELECT 1 FROM {} GROUP BY {} HAVING count(*)>1)",
-                table.name, table.order
-            ),
-            [],
-            |r| r.get(0),
-        )?;
+        // A generation keeps one root by its key.
+        let duplicate: bool = match (source, table.name) {
+            (PortableSource::Generation(..), "root") => false,
+            _ => source.connection().query_row(
+                &source.sql(&format!(
+                    "SELECT EXISTS(SELECT 1 FROM {} GROUP BY {} HAVING count(*)>1)",
+                    table.name, table.order
+                )),
+                [],
+                |r| r.get(0),
+            )?,
+        };
         if duplicate
             && !sink.record(Finding::new(
                 codes::RECORD_INVALID,
@@ -62,14 +79,10 @@ pub(crate) fn validate_records_into(
         {
             return Ok(());
         }
-        let mut statement = db.prepare(&format!(
-            "SELECT {} FROM {} ORDER BY {}",
-            table.column_list(),
-            table.name,
-            table.order
-        ))?;
-        let mut rows = statement.query([])?;
-        while let Some(row) = rows.next()? {
+        let names = table.columns.iter().map(|(name, _)| *name).collect::<Vec<_>>();
+        let mut running = true;
+        let rows = source.visit(table.name, &names, table.order, &mut |values| {
+            let row = Row(values);
             require(
                 !probe.is_cancelled(),
                 "portable record validation cancelled",
@@ -84,17 +97,38 @@ pub(crate) fn validate_records_into(
                     row_identity(table, row)?,
                     message,
                 )) {
-                    return Ok(());
+                    running = false;
                 }
             }
+            Ok(running)
+        })?;
+        if !running {
+            return Ok(());
         }
+        if table.name == "root" {
+            roots = rows;
+        }
+    }
+    require(
+        !probe.is_cancelled(),
+        "portable record validation cancelled",
+    )?;
+    if roots != 1
+        && !sink.record(Finding::new(
+            codes::RECORD_INVALID,
+            "root",
+            "",
+            "portable root record count is not one",
+        ))
+    {
+        return Ok(());
     }
     for (sql, code, owner, message) in RELATIONSHIPS {
         require(
             !probe.is_cancelled(),
             "portable record validation cancelled",
         )?;
-        let bad: bool = db.query_row(sql, [], |r| r.get(0))?;
+        let bad: bool = source.connection().query_row(&source.sql(sql), [], |r| r.get(0))?;
         if bad && !sink.record(Finding::new(code, *owner, "", *message)) {
             return Ok(());
         }
@@ -102,7 +136,7 @@ pub(crate) fn validate_records_into(
     Ok(())
 }
 
-fn validate_row(table: &PortableTable, row: &Row<'_>) -> StoreResult<()> {
+fn validate_row(table: &PortableTable, row: Row<'_, '_>) -> StoreResult<()> {
     for (index, (column, declaration)) in table.columns.iter().enumerate() {
         let actual = row.get_ref(index)?.data_type();
         let nullable = matches!(
@@ -165,7 +199,7 @@ fn validate_row(table: &PortableTable, row: &Row<'_>) -> StoreResult<()> {
         }
         "characters" => {
             let value = json(row, 10)?;
-            if row.get::<_, Option<String>>(11)?.is_some() {
+            if row.get::<Option<String>>(11)?.is_some() {
                 // An archived row keeps its summary columns, and its detail is in the archive. What
                 // stays is the marker that names the row.
                 let id: String = row.get(0)?;
@@ -175,7 +209,7 @@ fn validate_row(table: &PortableTable, row: &Row<'_>) -> StoreResult<()> {
                     value == super::archive::marker_detail(&id, &name, &character_type),
                     "portable archived character marker differs",
                 )?;
-                return require(row.get::<_, i64>(1)? >= 0, "portable character order is negative");
+                return require(row.get::<i64>(1)? >= 0, "portable character order is negative");
             }
             require(
                 value.is_object() && value.get("chats").is_none(),
@@ -192,8 +226,8 @@ fn validate_row(table: &PortableTable, row: &Row<'_>) -> StoreResult<()> {
             )?;
             optional_text_equal(row, 5, value.get("image").and_then(Value::as_str))?;
             require(
-                row.get::<_, i64>(1)? >= 0
-                    && row.get::<_, i64>(2)?
+                row.get::<i64>(1)? >= 0
+                    && row.get::<i64>(2)?
                         == value
                             .get("lastInteraction")
                             .and_then(Value::as_i64)
@@ -201,7 +235,7 @@ fn validate_row(table: &PortableTable, row: &Row<'_>) -> StoreResult<()> {
                 "portable character summary differs from detail",
             )?;
             require(
-                row.get::<_, i64>(3)? == i64::from(value.get("trashTime").is_some()),
+                row.get::<i64>(3)? == i64::from(value.get("trashTime").is_some()),
                 "portable character trash presence differs",
             )?;
             text_equal(
@@ -214,7 +248,7 @@ fn validate_row(table: &PortableTable, row: &Row<'_>) -> StoreResult<()> {
             )?;
             optional_text_equal(row, 8, value.get("creatorNotes").and_then(Value::as_str))?;
             require(
-                row.get::<_, Option<i64>>(9)?
+                row.get::<Option<i64>>(9)?
                     == value.get("trashTime").and_then(Value::as_i64),
                 "portable character trash time differs",
             )?;
@@ -234,12 +268,12 @@ fn validate_row(table: &PortableTable, row: &Row<'_>) -> StoreResult<()> {
                     .and_then(Value::as_str)
                     .ok_or_else(|| invalid("portable conversation name is invalid"))?,
             )?;
-            require(row.get::<_, i64>(2)? >= 0, "negative conversation order")?;
+            require(row.get::<i64>(2)? >= 0, "negative conversation order")?;
             // recent_at is independently maintained when lastDate is absent. A range
             // edit can legitimately retain its previous value after the last message changes.
             if let Some(last) = value.get("lastDate").and_then(Value::as_i64) {
                 require(
-                    row.get::<_, i64>(3)? == last,
+                    row.get::<i64>(3)? == last,
                     "portable conversation date differs",
                 )?;
             }
@@ -258,8 +292,8 @@ fn validate_row(table: &PortableTable, row: &Row<'_>) -> StoreResult<()> {
                 "portable plugin owner is invalid",
             )?;
             require(
-                row.get::<_, i64>(2)? == serialized.len() as i64
-                    && row.get::<_, i64>(3)? >= 0,
+                row.get::<i64>(2)? == serialized.len() as i64
+                    && row.get::<i64>(3)? >= 0,
                 "portable plugin size or ordinal mismatch",
             )?;
         }
@@ -310,13 +344,14 @@ fn product_kind(table: &str) -> &str {
     match table { "characters" => "character", "conversations" => "conversation", "messages" => "message", "bot_presets" => "preset", "plugin_storage" => "plugin", other => other }
 }
 
-fn row_identity(table: &PortableTable, row: &Row<'_>) -> StoreResult<String> {
+fn row_identity(table: &PortableTable, row: Row<'_, '_>) -> StoreResult<String> {
     if table.order == "value" {
         return Ok(String::new());
     }
     let mut parts = Vec::new();
     for column in table.order.split(',').map(str::trim) {
-        parts.push(match row.get_ref(column)? {
+        let index = table.columns.iter().position(|(name, _)| *name == column).ok_or_else(|| invalid("portable order column is unknown"))?;
+        parts.push(match row.get_ref(index)? {
             ValueRef::Text(bytes) => String::from_utf8_lossy(bytes).into_owned(),
             ValueRef::Integer(value) => value.to_string(),
             _ => String::new(),
@@ -331,12 +366,6 @@ fn row_identity(table: &PortableTable, row: &Row<'_>) -> StoreResult<String> {
 /// Cross-record rules, each reported on its own so one damaged relationship cannot hide the
 /// others. Orphans are reported as orphans: nothing points at them and nothing breaks.
 const RELATIONSHIPS: &[(&str, &str, &str, &str)] = &[
-    (
-        "SELECT (SELECT count(*) FROM root)!=1",
-        codes::RECORD_INVALID,
-        "root",
-        "portable root record count is not one",
-    ),
     (
         "SELECT EXISTS(SELECT 1 FROM conversations c WHERE NOT EXISTS(SELECT 1 FROM characters p WHERE p.character_id=c.character_id))",
         codes::RECORD_ORPHAN,
@@ -393,25 +422,25 @@ const RELATIONSHIPS: &[(&str, &str, &str, &str)] = &[
     ),
 ];
 
-fn json(row: &Row<'_>, index: usize) -> StoreResult<Value> {
-    parse_json(&row.get::<_, String>(index)?)
+fn json(row: Row<'_, '_>, index: usize) -> StoreResult<Value> {
+    parse_json(&row.get::<String>(index)?)
 }
 fn parse_json<T: serde::de::DeserializeOwned>(text: &str) -> StoreResult<T> {
     serde_json::from_str(text).map_err(|_| invalid("portable JSON is invalid"))
 }
-fn text_equal(row: &Row<'_>, index: usize, value: &str) -> StoreResult<()> {
+fn text_equal(row: Row<'_, '_>, index: usize, value: &str) -> StoreResult<()> {
     require(
-        row.get::<_, String>(index)? == value,
+        row.get::<String>(index)? == value,
         "portable derived text differs from JSON",
     )
 }
-fn optional_text_equal(row: &Row<'_>, index: usize, value: Option<&str>) -> StoreResult<()> {
+fn optional_text_equal(row: Row<'_, '_>, index: usize, value: Option<&str>) -> StoreResult<()> {
     require(
-        row.get::<_, Option<String>>(index)?.as_deref() == value,
+        row.get::<Option<String>>(index)?.as_deref() == value,
         "portable optional text differs from JSON",
     )
 }
-fn required_id(row: &Row<'_>, index: usize, value: &Value, key: &str) -> StoreResult<()> {
+fn required_id(row: Row<'_, '_>, index: usize, value: &Value, key: &str) -> StoreResult<()> {
     let id = value
         .get(key)
         .and_then(Value::as_str)
@@ -427,6 +456,7 @@ mod tests {
         portable::{create_raw_tables, digest_raw_tables},
         PersistentStore,
     };
+    use rusqlite::Connection;
     struct Never;
     impl CancellationProbe for Never {
         fn is_cancelled(&self) -> bool {
@@ -442,7 +472,7 @@ mod tests {
 
     fn collect(db: &Connection, limit: usize) -> Findings {
         let mut findings = Findings::new(limit);
-        validate_records_into(db, &Never, &mut findings).expect("collect record findings");
+        validate_records_into(PortableSource::Raw(db), &Never, &mut findings).expect("collect record findings");
         findings
     }
 
@@ -487,7 +517,7 @@ mod tests {
     fn validates_native_fixture_without_changing_any_sql_value() {
         let (_directory, db) = fixture();
         let before = digest_raw_tables(&db, &Never).unwrap();
-        validate_records(&db, &Never).unwrap();
+        validate_records(PortableSource::Raw(&db), &Never).unwrap();
         assert_eq!(before, digest_raw_tables(&db, &Never).unwrap());
     }
 
@@ -519,7 +549,7 @@ mod tests {
                 "synthetic mutation did not exercise its target: {sql}"
             );
             assert!(
-                validate_records(&db, &Never).is_err(),
+                validate_records(PortableSource::Raw(&db), &Never).is_err(),
                 "damaged rows accepted: {sql}"
             );
         }
@@ -535,24 +565,24 @@ mod tests {
         .unwrap();
         db.execute("UPDATE plugin_storage SET ordinal=ordinal*3+7", [])
             .unwrap();
-        validate_records(&db, &Never).unwrap();
+        validate_records(PortableSource::Raw(&db), &Never).unwrap();
         db.execute(
             "UPDATE messages SET message_id='same',value=json_set(value,'$.chatId','same')",
             [],
         )
         .unwrap();
-        validate_records(&db, &Never).unwrap();
+        validate_records(PortableSource::Raw(&db), &Never).unwrap();
     }
 
     #[test]
     fn collecting_mode_reports_every_damaged_row_where_fail_fast_reports_one() {
         let (_directory, db) = fixture();
         assert!(collect(&db, 64).items.is_empty());
-        validate_records(&db, &Never).expect("healthy fixture passes both modes");
+        validate_records(PortableSource::Raw(&db), &Never).expect("healthy fixture passes both modes");
 
         let damaged = db.execute("UPDATE characters SET name='wrong'", []).unwrap();
         assert!(damaged > 1, "fixture needs several characters");
-        assert!(validate_records(&db, &Never).is_err());
+        assert!(validate_records(PortableSource::Raw(&db), &Never).is_err());
         let findings = collect(&db, 64);
         assert_eq!(findings.items.len(), damaged);
         assert_eq!(findings.omitted, 0);
@@ -601,14 +631,14 @@ mod tests {
         // An orphan still refuses activation, so the diagnosis must not call it harmless.
         assert_eq!(orphan.severity, Severity::Blocking);
         assert_eq!(orphan.owner.kind, "conversations");
-        assert!(validate_records(&db, &Never).is_err());
+        assert!(validate_records(PortableSource::Raw(&db), &Never).is_err());
     }
 
     #[test]
     fn collecting_mode_still_stops_on_cancellation() {
         let (_directory, db) = fixture();
         let mut findings = Findings::new(64);
-        assert!(validate_records_into(&db, &Always, &mut findings).is_err());
+        assert!(validate_records_into(PortableSource::Raw(&db), &Always, &mut findings).is_err());
     }
 
     #[test]
@@ -625,7 +655,7 @@ mod tests {
             )
             .unwrap();
         store.replace_commit(&old.staging_id, Some(0)).unwrap();
-        let stage = store.stage_portable_records(&db, &Never).unwrap();
+        let stage = store.stage_portable_records(PortableSource::Raw(&db), &Never).unwrap();
         assert_eq!(store.revision().unwrap(), 1);
         assert_eq!(
             store.read_root(None).unwrap().value,
@@ -651,12 +681,12 @@ mod tests {
             .unwrap();
         let destination = tempfile::tempdir().unwrap();
         let mut store = PersistentStore::open(destination.path()).unwrap();
-        assert!(store.stage_portable_records(&db, &Never).is_err());
+        assert!(store.stage_portable_records(PortableSource::Raw(&db), &Never).is_err());
         assert_eq!(store.revision().unwrap(), 0);
         let staged: i64 = store
             .connection
             .query_row(
-                "SELECT count(*) FROM root WHERE generation LIKE 'staging-%'",
+                "SELECT count(*) FROM library_roots WHERE generation LIKE 'staging-%'",
                 [],
                 |r| r.get(0),
             )
