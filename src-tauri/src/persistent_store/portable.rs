@@ -660,11 +660,16 @@ impl PersistentStore {
                     .map(|_| "?")
                     .collect::<Vec<_>>()
                     .join(",");
-                let mut insert = transaction.prepare(&format!(
-                    "INSERT INTO {} (generation,{}) VALUES ({placeholders})",
-                    table.name,
-                    columns.join(",")
-                ))?;
+                // The root is written by the root store, so only the other tables take rows here.
+                let mut insert = (table.name != "root")
+                    .then(|| {
+                        transaction.prepare(&format!(
+                            "INSERT INTO {} (generation,{}) VALUES ({placeholders})",
+                            table.name,
+                            columns.join(",")
+                        ))
+                    })
+                    .transpose()?;
                 let body_index = record.and_then(|(column, _)| table.columns.iter().position(|(name, _)| *name == column));
                 let mut message_owner: Option<(String, String)> = None;
                 let mut digest = table_hasher(table);
@@ -675,10 +680,7 @@ impl PersistentStore {
                     for value in values {
                         hash_value(&mut digest, *value);
                     }
-                    if table.name == "root" {
-                        let root = values[0].as_bytes().map_err(|_| invalid("portable root is not text"))?;
-                        root_store::write_root(&transaction, staging, &mut &root[..], root.len() as u64)?;
-                    } else {
+                    if let Some(insert) = insert.as_mut() {
                         let compact = match (record, body_index) {
                             (Some((_, family)), Some(index)) => {
                                 let key = |index: usize| values[index].as_str().map_err(|_| invalid("portable record identity is not text"));
@@ -703,6 +705,9 @@ impl PersistentStore {
                             insert.raw_bind_parameter(values.len() + 2, record.external_fields.as_str())?;
                         }
                         insert.raw_execute()?;
+                    } else {
+                        let root = values[0].as_bytes().map_err(|_| invalid("portable root is not text"))?;
+                        root_store::write_root(&transaction, staging, &mut &root[..], root.len() as u64)?;
                     }
                     staged += 1;
                     if staged % 128 == 0 { probe.backup_items_examined(128); }
