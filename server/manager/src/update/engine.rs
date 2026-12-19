@@ -304,11 +304,20 @@ fn discard_ended(data: &DataDir, install: Option<&Path>, _lock: &UpdateLock) {
             if let Ok((unpack, staged, _)) = stage_paths(install, data) {
                 ended.extend([unpack, staged]);
             }
-            if let Some(home) = linux_installer_home(data, install) {
-                ended.extend(installer_leftovers(
-                    &home.join(".local/lib"),
-                    &home.join(".local/bin"),
-                ));
+            let home = std::env::var_os("HOME")
+                .map(PathBuf::from)
+                .filter(|home| home.is_absolute());
+            if let (true, Some(home), Ok(default)) = (
+                cfg!(target_os = "linux"),
+                home,
+                platform::default_data_dir(),
+            ) {
+                if installer_owns(&home, &default, data.entry(), install) {
+                    ended.extend(installer_leftovers(
+                        &home.join(".local/lib"),
+                        &home.join(".local/bin"),
+                    ));
+                }
             }
         }
     }
@@ -349,17 +358,11 @@ fn registered(helper: &Path) -> bool {
     })
 }
 
-/// The home whose Linux installer owns this install. It stages beside the
-/// install and its launcher under the update lock of the default data folder,
-/// so those stages have an owner only while that lock is held.
-fn linux_installer_home(data: &DataDir, install: &Path) -> Option<PathBuf> {
-    let home = std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .filter(|home| home.is_absolute())?;
-    (cfg!(target_os = "linux")
-        && install == home.join(".local/lib/risunest-sync")
-        && platform::default_data_dir().is_ok_and(|default| default == data.entry()))
-    .then_some(home)
+/// Whether the Linux installer of `home` owns this install. It stages beside
+/// the install and its launcher under the update lock of the default data
+/// folder, so while that lock is free those stages have no owner.
+fn installer_owns(home: &Path, default_data: &Path, data: &Path, install: &Path) -> bool {
+    install == home.join(".local/lib/risunest-sync") && data == default_data
 }
 
 /// The stage and backup folders that ended Linux installers left beside the
@@ -2269,6 +2272,24 @@ mod tests {
         let mut expected = ended.to_vec();
         expected.sort();
         assert_eq!(found, expected);
+        // They are this manager's only when it runs on the installer's data
+        // folder and install.
+        let home = temp.path().join("home");
+        let data = home.join(".local/share/risunest-sync");
+        let install = home.join(".local/lib/risunest-sync");
+        assert!(installer_owns(&home, &data, &data, &install));
+        assert!(!installer_owns(
+            &home,
+            &data,
+            &temp.path().join("data"),
+            &install
+        ));
+        assert!(!installer_owns(
+            &home,
+            &data,
+            &data,
+            &temp.path().join("install")
+        ));
     }
 
     fn helper_fixture() -> (tempfile::TempDir, PathBuf, PathBuf, PathBuf) {
