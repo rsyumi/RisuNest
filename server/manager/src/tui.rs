@@ -478,6 +478,7 @@ fn network_settings(root: &Path, status: Option<&Value>) -> Result<()> {
 }
 
 pub async fn run(data: &DataDir, executable: &Path) -> Result<()> {
+    crate::update::discard_ended_files(data, executable);
     let root = data.storage();
     let _screen = if capable() {
         execute!(io::stdout(), terminal::EnterAlternateScreen)

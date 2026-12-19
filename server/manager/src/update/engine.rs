@@ -30,6 +30,11 @@ const DRAIN_BUDGET: Duration = Duration::from_secs(60);
 const LEASE_RENEWAL: Duration = Duration::from_secs(15);
 const HELPER_READY_BUDGET: Duration = Duration::from_secs(5);
 const HELPER_LOCK_BUDGET: Duration = Duration::from_secs(30);
+const HELPER: &str = if cfg!(windows) {
+    "risunest-sync-update-helper.exe"
+} else {
+    "risunest-sync-update-helper"
+};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RunMode {
@@ -274,17 +279,54 @@ fn stage_paths(install: &Path, data: &DataDir) -> Result<(PathBuf, PathBuf, Path
     ))
 }
 
-/// Removes what an ended update run leaves, by exact name and never through a
-/// link: the download, and the unpacked package and stage once no journal names
-/// them. What cannot be removed waits for the next run.
-fn discard_ended_update_files(data: &DataDir, install: &Path) {
+/// Removes what ended update runs, helpers and installers left. At a manager
+/// start nothing is removed while an update, helper or installer holds the
+/// instance.
+pub fn discard_ended_files(data: &DataDir, server: &Path) {
+    if !data.storage().join("manager-update").is_dir() {
+        return;
+    }
+    if let Ok(lock) = try_lock(data.storage()) {
+        discard_ended(data, install_path(server).ok().as_deref(), &lock);
+    }
+}
+
+/// Removes, by exact name and never through a link, the download, the
+/// unpacked package and stage and the Linux installer's stages once no journal
+/// names them, the helper once it neither runs nor is registered, and the
+/// files of ended installer guards. What cannot be removed waits for the next
+/// start or run.
+fn discard_ended(data: &DataDir, install: Option<&Path>, _lock: &UpdateLock) {
     let root = data.storage();
     let mut ended = vec![root.join("manager-update/download/package.download")];
-    if matches!(InstallTransaction::load(root, install), Ok(None)) {
-        if let Ok((unpack, staged, _)) = stage_paths(install, data) {
-            ended.extend([unpack, staged]);
+    if let Some(install) = install {
+        if matches!(InstallTransaction::load(root, install), Ok(None)) {
+            if let Ok((unpack, staged, _)) = stage_paths(install, data) {
+                ended.extend([unpack, staged]);
+            }
+            if let Some(home) = linux_installer_home(data, install) {
+                ended.extend(installer_leftovers(
+                    &home.join(".local/lib"),
+                    &home.join(".local/bin"),
+                ));
+            }
         }
     }
+    // A running helper holds its lock and launchd starts a registered one from
+    // this file. Windows also refuses to remove a running executable.
+    let helper = root.join("manager-update/helper");
+    ended.push(helper.join(format!("{HELPER}.new")));
+    if helper_active(root) == Ok(false) {
+        // Under this lock no helper is starting, so a registration is one that
+        // a killed helper left.
+        if cfg!(target_os = "macos") && registered(&helper) {
+            let _ = platform::cleanup_update_helpers(data);
+        }
+        if !registered(&helper) {
+            ended.push(helper.join(HELPER));
+        }
+    }
+    super::discard_ended_guard_files(root);
     for path in ended {
         if fs::symlink_metadata(&path).is_ok() && is_reparse_or_symlink(&path) == Ok(false) {
             let _ = if path.is_dir() {
@@ -294,6 +336,68 @@ fn discard_ended_update_files(data: &DataDir, install: &Path) {
             };
         }
     }
+}
+
+fn registered(helper: &Path) -> bool {
+    fs::read_dir(helper).is_ok_and(|entries| {
+        entries.flatten().any(|entry| {
+            entry
+                .path()
+                .extension()
+                .is_some_and(|value| value == "plist")
+        })
+    })
+}
+
+/// The home whose Linux installer owns this install. It stages beside the
+/// install and its launcher under the update lock of the default data folder,
+/// so those stages have an owner only while that lock is held.
+fn linux_installer_home(data: &DataDir, install: &Path) -> Option<PathBuf> {
+    let home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .filter(|home| home.is_absolute())?;
+    (cfg!(target_os = "linux")
+        && install == home.join(".local/lib/risunest-sync")
+        && platform::default_data_dir().is_ok_and(|default| default == data.entry()))
+    .then_some(home)
+}
+
+/// The stage and backup folders that ended Linux installers left beside the
+/// install, and the launcher copies they left beside the launcher.
+fn installer_leftovers(install_parent: &Path, launchers: &Path) -> Vec<PathBuf> {
+    let named = |directory: &Path, prefixes: &[&str]| -> Vec<PathBuf> {
+        let Ok(entries) = fs::read_dir(directory) else {
+            return Vec::new();
+        };
+        entries
+            .flatten()
+            .filter(|entry| {
+                let name = entry.file_name();
+                let name = name.to_string_lossy();
+                prefixes.iter().any(|prefix| {
+                    name.strip_prefix(prefix).is_some_and(|process| {
+                        !process.is_empty() && process.bytes().all(|byte| byte.is_ascii_digit())
+                    })
+                })
+            })
+            .map(|entry| entry.path())
+            .collect()
+    };
+    let mut leftovers = named(
+        install_parent,
+        &[
+            ".risunest-sync-update-installer-stage.",
+            ".risunest-sync-update-installer-backup-",
+        ],
+    );
+    leftovers.extend(named(
+        launchers,
+        &[
+            ".risunest-sync-manager-stage.",
+            ".risunest-sync-manager-backup.",
+        ],
+    ));
+    leftovers
 }
 
 fn prepare_stage(path: &Path, required: u64) -> Result<()> {
@@ -551,13 +655,8 @@ pub(super) fn copy_helper(root: &Path) -> Result<PathBuf> {
     }
     let directory = root.join("manager-update/helper");
     fs::create_dir_all(&directory).map_err(|_| "update-helper-write-failed".to_owned())?;
-    let name = if cfg!(windows) {
-        "risunest-sync-update-helper.exe"
-    } else {
-        "risunest-sync-update-helper"
-    };
-    let target = directory.join(name);
-    let temporary = directory.join(format!("{name}.new"));
+    let target = directory.join(HELPER);
+    let temporary = directory.join(format!("{HELPER}.new"));
     fs::copy(current, &temporary).map_err(|_| "update-helper-write-failed".to_owned())?;
     if target.exists() {
         remove_previous_helper(&target)?;
@@ -669,13 +768,11 @@ pub async fn run_while_locked(
     data: &DataDir,
     server: &Path,
     mode: RunMode,
-    _lock: &super::UpdateLock,
+    lock: &super::UpdateLock,
 ) -> Result<RunOutcome> {
     let root = data.storage();
     let result = run_inner_locked(data, server, mode).await;
-    if let Ok(install) = install_path(server) {
-        discard_ended_update_files(data, &install);
-    }
+    discard_ended(data, install_path(server).ok().as_deref(), lock);
     match result {
         Ok(outcome) => Ok(outcome),
         Err(error) if error == "update-already-running" => Err(error),
@@ -2010,10 +2107,11 @@ mod tests {
             fs::write(&package, b"synthetic package").unwrap();
         };
         leave();
+        let lock = try_lock(temp.path()).unwrap();
         if cfg!(target_os = "macos") {
             // There the install is the app bundle running the manager, which a
             // test binary is not.
-            discard_ended_update_files(&data, &install);
+            discard_ended(&data, Some(&install), &lock);
         } else {
             // A run that ends before it looks for a release still removes them.
             save_status(
@@ -2024,7 +2122,6 @@ mod tests {
                 },
             )
             .unwrap();
-            let lock = try_lock(temp.path()).unwrap();
             assert_eq!(
                 run_while_locked(&data, &server, RunMode::Scheduled, &lock)
                     .await
@@ -2048,7 +2145,7 @@ mod tests {
         .unwrap()
         .save(temp.path())
         .unwrap();
-        discard_ended_update_files(&data, &install);
+        discard_ended(&data, Some(&install), &lock);
         assert!(unpack.exists() && staged.exists() && !package.exists());
         // A link at a stage's name is left in place.
         fs::remove_file(temp.path().join("manager-update/transaction.json")).unwrap();
@@ -2056,8 +2153,122 @@ mod tests {
         let outside = temp.path().join("outside");
         fs::create_dir(&outside).unwrap();
         crate::data_dir::tests::link(&outside, &unpack);
-        discard_ended_update_files(&data, &install);
+        discard_ended(&data, Some(&install), &lock);
         assert!(fs::symlink_metadata(&unpack).is_ok() && !staged.exists());
+    }
+
+    #[test]
+    fn a_start_removes_what_ended_runs_left_while_nothing_holds_the_instance() {
+        let temp = tempfile::tempdir().unwrap();
+        let data = crate::data_dir::DataDir::plain(temp.path());
+        let server = temp.path().join("managed-install/server");
+        let update = temp.path().join("manager-update");
+        let package = update.join("download/package.download");
+        let helper = update.join("helper");
+        let copy = helper.join(format!("{HELPER}.new"));
+        let ended_guard = update.join("installer-7f0e2a4c-3b1d-4e5f-9a6b-8c7d6e5f4a3b.error");
+        let fresh_guard = update.join("installer-1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d.error");
+        let other = update.join("installer-guard.error");
+        let leave = || {
+            fs::create_dir_all(package.parent().unwrap()).unwrap();
+            fs::create_dir_all(&helper).unwrap();
+            for path in [
+                &package,
+                &helper.join(HELPER),
+                &copy,
+                &ended_guard,
+                &fresh_guard,
+                &other,
+            ] {
+                fs::write(path, b"synthetic").unwrap();
+            }
+            let past = std::time::SystemTime::now() - Duration::from_secs(3600);
+            for path in [&ended_guard, &other] {
+                File::options()
+                    .write(true)
+                    .open(path)
+                    .unwrap()
+                    .set_modified(past)
+                    .unwrap();
+            }
+        };
+        let left = || {
+            [
+                &package,
+                &helper.join(HELPER),
+                &copy,
+                &ended_guard,
+                &fresh_guard,
+                &other,
+            ]
+            .map(|path| path.exists())
+        };
+        leave();
+        // An update, an installer guard or an update helper holds the instance.
+        let held = try_lock(temp.path()).unwrap();
+        discard_ended_files(&data, &server);
+        assert_eq!(left(), [true; 6]);
+        drop(held);
+        let held = try_helper_lock(temp.path()).unwrap();
+        discard_ended_files(&data, &server);
+        assert_eq!(left(), [true; 6]);
+        // A run that started its helper still holds the update lock as it
+        // ends, and leaves the helper the copy it runs.
+        let run = try_lock_for_helper(temp.path()).unwrap();
+        discard_ended(&data, None, &run);
+        assert_eq!(left(), [false, true, false, false, true, true]);
+        drop((run, held));
+        leave();
+        // launchd starts a registered helper from its copy, so the copy stays
+        // while a registration that is not this instance's is there.
+        let registration = helper.join("instance-update-helper.plist");
+        fs::write(&registration, b"synthetic").unwrap();
+        discard_ended_files(&data, &server);
+        assert_eq!(left(), [false, true, false, false, true, true]);
+        fs::remove_file(&registration).unwrap();
+        // On macOS this instance's registration that no helper holds goes
+        // first, as one a killed helper left.
+        let left_by_killed = helper.join(format!(
+            "io.github.rsyumi.{}-update-helper-{}.plist",
+            platform::instance_name(temp.path()),
+            risunest_sync_server::management::discovery::request_id().unwrap()
+        ));
+        if cfg!(target_os = "macos") {
+            fs::write(&left_by_killed, b"synthetic").unwrap();
+        }
+        discard_ended_files(&data, &server);
+        assert!(!left_by_killed.exists());
+        assert_eq!(left(), [false, false, false, false, true, true]);
+    }
+
+    #[test]
+    fn ended_linux_installers_leave_only_their_numbered_stages() {
+        let temp = tempfile::tempdir().unwrap();
+        let lib = temp.path().join("lib");
+        let bin = temp.path().join("bin");
+        let ended = [
+            lib.join(".risunest-sync-update-installer-stage.4121"),
+            lib.join(".risunest-sync-update-installer-backup-4120"),
+            bin.join(".risunest-sync-manager-stage.4121"),
+            bin.join(".risunest-sync-manager-backup.4121"),
+        ];
+        for path in &ended {
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, b"synthetic").unwrap();
+        }
+        for kept in [
+            lib.join("risunest-sync"),
+            lib.join(".risunest-sync-update-installer-stage."),
+            lib.join(".risunest-sync-update-installer-stage.41x"),
+            bin.join("risunest-sync-manager"),
+        ] {
+            fs::write(kept, b"synthetic").unwrap();
+        }
+        let mut found = installer_leftovers(&lib, &bin);
+        found.sort();
+        let mut expected = ended.to_vec();
+        expected.sort();
+        assert_eq!(found, expected);
     }
 
     fn helper_fixture() -> (tempfile::TempDir, PathBuf, PathBuf, PathBuf) {
