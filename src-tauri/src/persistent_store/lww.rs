@@ -3737,7 +3737,7 @@ pub(super) fn forget_ordinary_requests(library: &Connection, device: &Connection
     let named = device
         .prepare(
             "SELECT request_id FROM lww_intents UNION SELECT version FROM lww_outbox
-             UNION SELECT request_id FROM lww_receive_rows
+             UNION SELECT request_id FROM lww_receive_rows UNION SELECT request_id FROM lww_receive WHERE finished=0
              UNION SELECT substr(hash,7) FROM external_lww_objects WHERE substr(hash,1,6)='stage/'",
         )?
         .query_map([], |row| row.get::<_, String>(0))?

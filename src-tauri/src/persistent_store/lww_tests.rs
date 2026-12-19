@@ -477,7 +477,7 @@ fn a_start_forgets_ordinary_receipts_and_publications_that_nothing_names() {
     let (dir, store) = store();
     let current = store.lww_binding_authority().unwrap().0.to_string();
     for (request, generation) in [("ordinary", None), ("outbox", None), ("receive", None), ("intent", None),
-        ("external-stage", None), ("switch", None), ("replacement", Some("staging-synthetic"))] {
+        ("external-stage", None), ("switch", None), ("replacement", Some("staging-synthetic")), ("unfinished-receive", None)] {
         store.connection.execute("INSERT INTO lww_requests VALUES(?1,'d',1,?2)", params![request, generation]).unwrap();
     }
     store.connection.execute("INSERT INTO lww_outbox VALUES('[\"k\"]','s','v','outbox','i',?1)", [&current]).unwrap();
@@ -486,6 +486,7 @@ fn a_start_forgets_ordinary_receipts_and_publications_that_nothing_names() {
     store.connection.execute("INSERT INTO lww_publications VALUES('k','earlier','v','s','i',NULL)", []).unwrap();
     let device = store.device_store().unwrap().connection();
     device.execute("INSERT INTO lww_intents VALUES('intent',?1,'s','{\"kind\":\"repair\",\"entries\":[]}','d',1)", [&current]).unwrap();
+    device.execute("INSERT INTO lww_receive VALUES('unfinished-receive',?1,'d','{}',1,0,'server','w','c')", [&current]).unwrap();
     for receive in ["external-stage", "abandoned-stage"] {
         device.execute("INSERT INTO external_lww_objects VALUES('target',?1,x'00')", [format!("stage/{receive}")]).unwrap();
     }
@@ -499,7 +500,7 @@ fn a_start_forgets_ordinary_receipts_and_publications_that_nothing_names() {
         db.prepare(sql).unwrap().query_map([], |row| row.get(0)).unwrap().collect::<rusqlite::Result<_>>().unwrap()
     };
     assert_eq!(listed(&store.connection, "SELECT request_id FROM lww_requests ORDER BY request_id"),
-        ["external-stage", "intent", "outbox", "receive", "replacement", "switch"]);
+        ["external-stage", "intent", "outbox", "receive", "replacement", "switch", "unfinished-receive"]);
     assert!(listed(&store.connection, "SELECT authority FROM lww_publications").is_empty());
     let device = store.device_store().unwrap().connection();
     assert_eq!(listed(device, "SELECT authority FROM lww_publications UNION ALL SELECT authority FROM lww_initialization_scopes"),
