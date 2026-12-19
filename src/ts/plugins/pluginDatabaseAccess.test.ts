@@ -251,6 +251,7 @@ function createHarness(options: { unitIntent?: boolean; revisionAdmission?: bool
         readConversationWindow: vi.fn(async () => ({ revision: 4, value: conversationWindow })),
         materializeDatabase: vi.fn(async () => materializedDatabases.shift()!),
         readRoot,
+        readRevision: vi.fn(async () => 4),
         readCharacter: vi.fn(),
         readConversation: vi.fn(),
         commit: vi.fn(),
@@ -1995,9 +1996,9 @@ describe('plugin database access', () => {
             characters: [{ type: 'character', chaId: 'current', name: 'Current', chats: [] }],
         } as unknown as Database
         harness.pinnedDatabases.push(stale, current)
-        vi.mocked(harness.store.readRoot)
-            .mockResolvedValueOnce({ revision: 4, value: { username: 'Stale' } as never })
-            .mockResolvedValueOnce({ revision: 5, value: { username: 'Current' } as never })
+        vi.mocked(harness.store.readRevision)
+            .mockResolvedValueOnce(4)
+            .mockResolvedValueOnce(5)
         const acquireRevision = vi.mocked(harness.store.acquireRevision)
         const acquirePinnedReader = acquireRevision.getMockImplementation()!
         acquireRevision
@@ -2020,10 +2021,7 @@ describe('plugin database access', () => {
 
     it('bounds scalable character snapshot revision acquisition retries', async () => {
         const harness = createHarness()
-        vi.mocked(harness.store.readRoot).mockResolvedValue({
-            revision: 4,
-            value: { username: 'Racing' } as never,
-        })
+        vi.mocked(harness.store.readRevision).mockResolvedValue(4)
         vi.mocked(harness.store.acquireRevision).mockRejectedValue(
             new RevisionConflictError(4, 5),
         )

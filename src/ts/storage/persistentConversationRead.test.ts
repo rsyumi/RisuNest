@@ -1,5 +1,5 @@
 import { expect, it, vi } from 'vitest'
-import type { CharacterDetail, PersistentRoot } from './persistentDataStore'
+import type { CharacterDetail } from './persistentDataStore'
 import { createLeaseStub, createStoreStub } from './persistentDataStore.testSupport'
 import {
     PersistentConversationReadCancelledError,
@@ -67,7 +67,7 @@ function createHarness(messages: Message[]) {
     })
     const store = createStoreStub({
         open: vi.fn(async () => undefined),
-        readRoot: vi.fn(async () => ({ revision, value: {} as PersistentRoot })),
+        readRevision: vi.fn(async () => revision),
         acquireRevision: vi.fn(async () => lease),
         readConversation: vi.fn(),
         materializeDatabase: vi.fn(),

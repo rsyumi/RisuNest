@@ -4,6 +4,7 @@ import type { Database } from './database.svelte'
 import { createMutationGatedPersistentDataStore } from './mutationGatedPersistentDataStore'
 import type { PersistentDataStore, WorkingSetCommit } from './persistentDataStore'
 import { createStoreStub } from './persistentDataStore.testSupport'
+import { fixtureDatabase } from './tests/persistentDataFixtures'
 import {
     createInRealmStorageLockManager,
     createStorageMutationGate,
@@ -45,6 +46,18 @@ describe('createMutationGatedPersistentDataStore', () => {
         await gated.replaceFromDatabase({characters:[]} as unknown as Database,1)
         expect(gate.runTransition).toHaveBeenCalledTimes(2)
         expect(replace).not.toHaveBeenCalled()
+    })
+
+    it('forwards root selections and the revision without taking a mutation gate', async () => {
+        const harness = await createPersistentStoreHarness(structuredClone(fixtureDatabase))
+        const gate = { runWrite: vi.fn(), runKeyedWrite: vi.fn(), runTransition: vi.fn() } as unknown as StorageMutationGate
+        const gated = createMutationGatedPersistentDataStore(harness.store, gate)
+        expect(await gated.readRootSelection({ fields: ['username'] }))
+            .toEqual({ revision: harness.revision, fields: { username: 'Fixture User' }, orders: {}, members: {} })
+        expect(await gated.readRevision()).toBe(harness.revision)
+        expect(gate.runWrite).not.toHaveBeenCalled()
+        expect(gate.runKeyedWrite).not.toHaveBeenCalled()
+        expect(gate.runTransition).not.toHaveBeenCalled()
     })
 
     it('forwards optional metadata reads with the original receiver without taking a mutation gate', async () => {

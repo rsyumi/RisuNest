@@ -15,6 +15,7 @@ import {
     SnapshotReleasedError,
     validateConversationWindowQuery,
     validatePluginStorageValueQuery,
+    validateRootSelection,
     type PluginStorageValueQuery,
     type PluginStorageValuePage,
     type ArchivePreview,
@@ -42,6 +43,9 @@ import {
     type PersistentConversationMetadata,
     type PersistentRevisionLease,
     type PersistentRoot,
+    type RootMemberField,
+    type RootSelection,
+    type RootSelectionResult,
     type PluginStorageCatalog,
     type PluginStorageListItem,
     type PluginStorageValue,
@@ -274,6 +278,13 @@ export class SqlitePersistentDataStore implements PersistentDataStore {
 
     readRoot(): Promise<Versioned<PersistentRoot>> {
         return invokeStore('pds_read_root', {})
+    }
+
+    readRootSelection<F extends keyof PersistentRoot = never, O extends RootMemberField = never, M extends RootMemberField = never>(
+        selection: RootSelection<F, O, M>,
+    ): Promise<RootSelectionResult<F, O, M>> {
+        validateRootSelection(selection)
+        return invokeStore('pds_read_root_selection', { selection })
     }
 
     readRevision(): Promise<DataRevision> {
@@ -545,6 +556,11 @@ export class SqlitePersistentDataStore implements PersistentDataStore {
             readRoot: async () => {
                 assertActive()
                 return invokeStore('pds_read_root', { lease })
+            },
+            readRootSelection: async (selection) => {
+                assertActive()
+                validateRootSelection(selection)
+                return invokeStore('pds_read_root_selection', { selection, lease })
             },
             queryPresets: async () => {
                 assertActive()
