@@ -2496,6 +2496,54 @@ export const languageEnglish = {
             "hypaClearConfirm": 'Delete the Hypa embedding cache? Synced devices will also delete these cached embeddings. Embeddings are computed again when needed.',
             "hypaClearFailed": 'Could not delete the Hypa embedding cache.',
         },
+        pluginPermissions: {
+            title: 'Plugin Permissions',
+            description: 'Choose what this plugin may do. Permissions you do not allow stay denied until the plugin runs again.',
+            denyAll: 'Deny All',
+            allowSelected: 'Allow Selected',
+            items: {
+                db: {
+                    label: 'Read the database',
+                    description: 'Reads all your data, including characters, chats and settings. This may expose sensitive information.',
+                },
+                dbWrite: {
+                    label: 'Modify the database',
+                    description: 'Changes your data, including characters, chats, modules and settings.',
+                },
+                mainDom: {
+                    label: 'Access the app screen',
+                    description: 'Reads and changes the main Document. This may expose sensitive information.',
+                },
+                replacer: {
+                    label: 'Replace chat content',
+                    description: 'Changes the content of chats and requests, which may be used to manipulate the conversation.',
+                },
+                provider: {
+                    label: 'Provide models',
+                    description: 'Handles requests to the models it adds, which may make API calls you did not ask for.',
+                },
+                sendChat: {
+                    label: 'Send chat messages',
+                    description: 'Sends messages on your behalf, which trigger AI responses.',
+                },
+                inlay: {
+                    label: 'Access inlays',
+                    description: 'Reads, creates and edits inlay content.',
+                },
+                hostTools: {
+                    label: 'Call tools',
+                    description: 'Calls tools, including MCPs, which may read or change your data.',
+                },
+                screenCapture: {
+                    label: 'Capture the app screen',
+                    description: 'Captures everything on the screen, including other plugins\' windows and typed text. This may expose sensitive information.',
+                },
+                fetchLogs: {
+                    label: 'Read logs',
+                    description: 'Reads request and app logs. This may expose sensitive information.',
+                },
+            },
+        },
         plugins: {
             unsupportedApiVersionInstall:
                 'Plugin API {version} is not supported. Install a version updated to API 3.0.',
