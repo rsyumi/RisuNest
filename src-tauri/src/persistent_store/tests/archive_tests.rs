@@ -40,6 +40,7 @@ fn archive_store() -> (tempfile::TempDir, PersistentStore, PayloadCas) {
                     "name": "Middle Archived",
                     "image": "middle-asset-key",
                     "lastInteraction": 42,
+                    "desc": "d".repeat(crate::persistent_store::record_fields::EXTRACTION_BYTES),
                     "chats": [
                         {
                             "id": "middle-chat",
