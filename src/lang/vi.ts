@@ -1,5 +1,13 @@
 export const languageVietnamese = {
     risuNest: {
+        storage: {
+            downloadedModels: 'Mô hình đã tải xuống',
+            translationModels: 'Mô hình dịch',
+            preservedSources: 'Vùng lưu giữ tệp nguồn',
+            deleteDownloadedModelsConfirm: 'Xóa các mô hình đã tải xuống? Mô hình sẽ được tải xuống lại khi cần.',
+            deleteTranslationModelsConfirm: 'Xóa các mô hình dịch? Mô hình sẽ được tải xuống lại khi dịch.',
+            deletePreservedSourcesConfirm: 'Xóa các tệp trong vùng lưu giữ tệp nguồn? Không thể khôi phục các tệp đã xóa.',
+        },
         importDialog: {
             warningUpstreamRestoreLosses: 'Không thể khôi phục một phần dữ liệu bộ nhớ lạnh hoặc Inlay. Vui lòng kiểm tra dữ liệu đã khôi phục.',
         },

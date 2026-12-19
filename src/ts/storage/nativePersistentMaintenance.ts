@@ -133,6 +133,15 @@ export function getNativePersistentStorageStats(): Promise<NativePersistentStora
     return invoke('pds_storage_stats')
 }
 
+/** Bytes of the source files that earlier restores kept in the source preservation area. */
+export function getNativePreservedSourceBytes(): Promise<number> {
+    return invoke('pds_preserved_sources_usage')
+}
+
+export function deleteNativePreservedSources(): Promise<void> {
+    return invoke('pds_preserved_sources_delete')
+}
+
 export function deleteNativePersistentSnapshot(id: string): Promise<void> {
     return invoke('pds_snapshot_delete', { id })
 }

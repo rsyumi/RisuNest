@@ -1,5 +1,13 @@
 export const languageChinese = {
     risuNest: {
+        storage: {
+            downloadedModels: '已下载的模型',
+            translationModels: '翻译模型',
+            preservedSources: '源文件保留区',
+            deleteDownloadedModelsConfirm: '要删除已下载的模型吗？需要时会重新下载模型。',
+            deleteTranslationModelsConfirm: '要删除翻译模型吗？翻译时会重新下载模型。',
+            deletePreservedSourcesConfirm: '要删除源文件保留区中的文件吗？删除的文件无法恢复。',
+        },
         importDialog: {
             warningUpstreamRestoreLosses: '部分冷存储或内嵌数据无法恢复。请检查恢复的数据。',
         },

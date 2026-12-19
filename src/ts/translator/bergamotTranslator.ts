@@ -70,6 +70,23 @@ class CacheDB {
             request.onerror = () => reject(request.error);
         });
     }
+
+    async size(): Promise<number> {
+        const db = await this.getDB();
+        return new Promise((resolve, reject) => {
+            const transaction = db.transaction(this.storeName, "readonly");
+            const request = transaction.objectStore(this.storeName).openCursor();
+            let bytes = 0;
+            transaction.oncomplete = () => db.close();
+            request.onsuccess = () => {
+                const cursor = request.result;
+                if (!cursor) return resolve(bytes);
+                bytes += cursor.value.buffer?.byteLength ?? 0;
+                cursor.continue();
+            };
+            request.onerror = () => reject(request.error);
+        });
+    }
 }
 
 // Mozilla Firefox Translations Models
@@ -139,6 +156,13 @@ export async function bergamotTranslate(text:string, from:string, to:string, htm
             text: text, html: html,
         });
     }
+}
+
+// Cache Size, without creating the database before a model was downloaded
+export async function cacheSize(): Promise<number> {
+    const databases = await indexedDB.databases?.();
+    if (databases && !databases.some((database) => database.name === "firefox-translations-models")) return 0;
+    return new CacheDB("firefox-translations-models").size();
 }
 
 // Clear Cache

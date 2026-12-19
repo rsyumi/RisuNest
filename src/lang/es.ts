@@ -1,5 +1,13 @@
 export const languageSpanish = {
     risuNest: {
+        storage: {
+            downloadedModels: 'Modelos descargados',
+            translationModels: 'Modelos de traducción',
+            preservedSources: 'Área de conservación de origen',
+            deleteDownloadedModelsConfirm: '¿Eliminar los modelos descargados? Los modelos se descargarán de nuevo cuando se necesiten.',
+            deleteTranslationModelsConfirm: '¿Eliminar los modelos de traducción? Los modelos se descargarán de nuevo al traducir.',
+            deletePreservedSourcesConfirm: '¿Eliminar los archivos del área de conservación de origen? Los archivos eliminados no se pueden recuperar.',
+        },
         importDialog: {
             warningUpstreamRestoreLosses: 'No se pudieron restaurar algunos datos del almacenamiento frío o de los inlays. Revise los datos restaurados.',
         },

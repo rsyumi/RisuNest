@@ -372,6 +372,59 @@ fn ensure_directory(path: &Path) -> Result<()> {
     }
 }
 
+/// Where a delete moves the preserved sources before removing them. Nothing reads this name, and
+/// its `.tmp` prefix keeps it among the data root entries the app owns.
+const PRESERVATION_DELETING: &str = ".tmp-source-preservation-deleting";
+
+/// The bytes of the preserved sources, including what an interrupted delete left.
+pub(crate) fn preserved_source_bytes(repository: &Path) -> io::Result<u64> {
+    Ok(tree_bytes(&repository.join("source-preservation"))? + tree_bytes(&repository.join(PRESERVATION_DELETING))?)
+}
+
+fn tree_bytes(path: &Path) -> io::Result<u64> {
+    let metadata = match fs::symlink_metadata(path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(0),
+        result => result?,
+    };
+    if crate::trust_boundary::is_link_like(&metadata) { return Ok(0); }
+    if !metadata.is_dir() { return Ok(metadata.len()); }
+    let entries = match fs::read_dir(path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(0),
+        result => result?,
+    };
+    let mut bytes = 0_u64;
+    for entry in entries { bytes = bytes.saturating_add(tree_bytes(&entry?.path())?); }
+    Ok(bytes)
+}
+
+/// Moves every preserved source out of the directory that backups and the file cleanup read, in
+/// one rename, so an interrupted delete never leaves them a partly removed entry.
+pub(crate) fn set_aside_preserved_sources(repository: &Path) -> io::Result<()> {
+    let root = repository.join("source-preservation");
+    match fs::symlink_metadata(&root) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Ok(metadata) if !metadata.is_dir() || crate::trust_boundary::is_link_like(&metadata) => {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "invalid preservation directory"));
+        }
+        result => { result?; }
+    }
+    fs::rename(&root, repository.join(PRESERVATION_DELETING))?;
+    crate::trust_boundary::sync_directory(repository)?;
+    Ok(())
+}
+
+/// Removes what a delete set aside, also when an earlier delete was interrupted.
+pub(crate) fn remove_set_aside_preserved_sources(repository: &Path) -> io::Result<()> {
+    let path = repository.join(PRESERVATION_DELETING);
+    match fs::symlink_metadata(&path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        // remove_dir_all removes nested links without following them.
+        Ok(metadata) if metadata.is_dir() && !crate::trust_boundary::is_link_like(&metadata) => fs::remove_dir_all(path),
+        Ok(_) => Err(io::Error::new(io::ErrorKind::InvalidData, "invalid preservation directory")),
+        Err(error) => Err(error),
+    }
+}
+
 impl Catalog {
     pub(super) fn capture_preserved_sources(
         &self,

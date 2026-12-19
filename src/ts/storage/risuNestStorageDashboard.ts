@@ -56,6 +56,38 @@ export function formatRisuNestStorageBytes(bytes: number): string {
     return formatBytes(Math.max(0, bytes))
 }
 
+/** Cache API stores of downloaded models: every WebLLM scope and the transformers.js model cache. */
+const isModelCache = (name: string): boolean => name.startsWith('webllm/') || name === 'tfCache'
+
+// Only caches that exist are opened, so measuring never creates one.
+async function modelCaches(): Promise<Cache[]> {
+    if (typeof caches === 'undefined') return []
+    return Promise.all((await caches.keys()).filter(isModelCache).map((name) => caches.open(name)))
+}
+
+/** The bytes of the downloaded models, read one stored file at a time. */
+export async function downloadedModelBytes(): Promise<number> {
+    let bytes = 0
+    for (const cache of await modelCaches()) {
+        for (const request of await cache.keys()) {
+            const response = await cache.match(request)
+            if (response) bytes += (await response.blob()).size
+        }
+    }
+    return bytes
+}
+
+/**
+ * Removes every downloaded model entry by entry. Deleting a cache by name would
+ * leave a loaded model writing its next download where the next start no longer
+ * looks.
+ */
+export async function deleteDownloadedModels(): Promise<void> {
+    for (const cache of await modelCaches()) {
+        for (const request of await cache.keys()) await cache.delete(request)
+    }
+}
+
 export type StorageOffDevicePart = 'server' | 'external' | 'unavailable'
 
 /**
