@@ -1,5 +1,6 @@
 import { importMessageNameSettings, exportMessageNameSettings } from './upstreamImport'
 import { get } from 'svelte/store';
+import isEqual from 'lodash/isEqual';
 import { checkNullish, decryptBuffer, encryptBuffer, selectSingleFile } from '../util';
 import { changeLanguage, language } from '../../lang';
 import type { RisuPlugin } from '../plugins/plugins.svelte';
@@ -779,7 +780,8 @@ export function fillRootFieldDefaults(data: Database, fields: readonly string[])
     const { characters: _characters, botPresets: _botPresets, pluginCustomStorage: _pluginCustomStorage, ...root } = data
     const loaded = normalizeDatabaseDefaults({ ...$state.snapshot(root), characters: [], botPresets: [] } as unknown as Database) as unknown as Record<string, unknown>
     for (const field of received) {
-        if (!checkNullish(loaded[field])) target[field] = loaded[field]
+        // An unchanged field keeps its live objects, which open editors still hold.
+        if (!checkNullish(loaded[field]) && !isEqual(target[field], loaded[field])) target[field] = loaded[field]
     }
 }
 
