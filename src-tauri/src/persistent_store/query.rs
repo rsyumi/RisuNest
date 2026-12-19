@@ -135,6 +135,24 @@ pub(super) fn record_bytes(connection: &Connection, generation: &str, owner: Rec
     Ok(bytes.unwrap_or(0))
 }
 
+/// The count, total and largest logical body length of a generation's characters, measured as
+/// `record_bytes` measures one, optionally only those in or out of the trash. No value is read.
+pub(super) fn character_bytes(
+    connection: &Connection,
+    generation: &str,
+    trashed: Option<bool>,
+) -> StoreResult<(i64, i64, i64)> {
+    Ok(connection
+        .prepare_cached(
+            "SELECT COUNT(*), COALESCE(SUM(bytes), 0), COALESCE(MAX(bytes), 0) FROM (
+                 SELECT octet_length(p.compact_detail) + COALESCE((SELECT SUM(f.byte_size - 4) FROM record_fields f
+                     WHERE f.generation = p.generation AND f.family = 'character'
+                     AND f.key1 = p.character_id AND f.key2 = ''), 0) AS bytes
+                 FROM characters p WHERE p.generation = ?1 AND (?2 IS NULL OR p.trashed = ?2))",
+        )?
+        .query_row(params![generation, trashed.map(i64::from)], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?)
+}
+
 fn stored_text_error() -> StoreError {
     StoreError::Store { message: "A stored document is not text".to_owned() }
 }

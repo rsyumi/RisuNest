@@ -148,7 +148,6 @@ pub(super) fn read_header(db: &Connection, generation: &str) -> StoreResult<Opti
 }
 
 /// Field rows in position order, without values. Empty for an exceptional root.
-#[allow(dead_code, reason = "unwired")]
 pub(super) fn read_fields(db: &Connection, generation: &str) -> StoreResult<Vec<RootField>> {
     field_rows(db, generation)?
         .into_iter()
