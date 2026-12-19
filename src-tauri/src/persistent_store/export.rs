@@ -5,7 +5,7 @@ use super::{
 };
 use crate::asset_repository::owner_manifest_codec::OwnerManifestEntry;
 use flate2::{Compression, GzBuilder};
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::HashMap;
@@ -214,28 +214,27 @@ pub(crate) fn derive_identity_root(
     generation: &str,
     root: &mut Map<String, Value>,
 ) -> StoreResult<()> {
-    let presets: Vec<Value> = {
+    let preset_ids: Vec<String> = {
         let mut q = connection.prepare(
-            "SELECT value FROM bot_presets WHERE generation=?1 ORDER BY configured_index,preset_id",
+            "SELECT preset_id FROM bot_presets WHERE generation=?1 ORDER BY configured_index,preset_id",
         )?;
-        let records = q
+        let ids = q
             .query_map([generation], |r| r.get::<_, String>(0))?
             .collect::<Result<Vec<_>, _>>()?;
-        records
-            .into_iter()
-            .map(|record| serde_json::from_str(&record).map_err(Into::into))
-            .collect::<StoreResult<_>>()?
+        ids
     };
     // A selection that names no preset is RisuAI's no-preset selection: the root keeps its own values.
     let selected = match root.get("botPresetsId") {
-        Some(Value::String(id)) => presets
-            .iter()
-            .position(|p| p.get("id").and_then(Value::as_str) == Some(id.as_str())),
+        Some(Value::String(id)) => preset_ids.iter().position(|preset_id| preset_id == id),
         Some(value) => value.as_u64().map(|index| index as usize),
         None => Some(0),
     };
     if root.contains_key("botPresetsId"){root.insert("botPresetsId".into(), selected.map_or(Value::from(-1), Value::from));}
-    if let Some(preset) = selected.and_then(|index| presets.get(index)) {
+    let preset: Option<Value> = selected
+        .and_then(|index| preset_ids.get(index))
+        .map(|id| preset_text(connection, generation, id).and_then(|text| Ok(serde_json::from_str(&text)?)))
+        .transpose()?;
+    if let Some(preset) = &preset {
         for &(key, field) in PRESET_MIRRORS {
             let flag = match key {
                 "seperateModelsForAxModels" | "seperateModels" => Some("doNotChangeSeperateModels"),
@@ -470,16 +469,7 @@ fn create_controlled_inner(
         },
     )?;
 
-    let root: String = connection
-        .query_row(
-            "SELECT value FROM root WHERE generation = ?1",
-            [&target.generation],
-            |row| row.get(0),
-        )
-        .optional()?
-        .ok_or_else(|| StoreError::Validation {
-            message: "Pinned generation has no persistent root".to_owned(),
-        })?;
+    let root = root_text(connection, &target.generation)?;
     let mut root = into_object(
         serde_json::from_str(&root)?,
         "Persistent root must be an object",
@@ -1201,6 +1191,37 @@ impl<F: Fn() -> bool> Write for CancellationAwareWriter<'_, F> {
     }
 }
 
+/// The logical root text of a pinned generation.
+pub(crate) fn root_text(connection: &Connection, generation: &str) -> StoreResult<String> {
+    super::query::root_text(connection, generation)?.ok_or_else(|| StoreError::Validation {
+        message: "Pinned generation has no persistent root".to_owned(),
+    })
+}
+
+/// The logical body of a stored preset.
+pub(crate) fn preset_text(connection: &Connection, generation: &str, preset_id: &str) -> StoreResult<String> {
+    super::query::record_body(connection, generation, super::query::preset_owner(preset_id))
+}
+
+/// The logical body of a stored character, without its conversations.
+pub(crate) fn character_text(connection: &Connection, generation: &str, character_id: &str) -> StoreResult<String> {
+    super::query::record_body(connection, generation, super::query::character_owner(character_id))
+}
+
+/// The logical body of a stored conversation, without its messages.
+pub(crate) fn conversation_text(
+    connection: &Connection,
+    generation: &str,
+    character_id: &str,
+    conversation_id: &str,
+) -> StoreResult<String> {
+    super::query::record_body(
+        connection,
+        generation,
+        super::query::conversation_owner(character_id, conversation_id),
+    )
+}
+
 // One enumerator serves the RisuSave export and the official account projection,
 // so an archived character cannot reach either as a marker-only shell.
 pub(crate) fn character_ids(connection: &Connection, generation: &str) -> StoreResult<Vec<String>> {
@@ -1224,7 +1245,7 @@ fn write_preset_array(
 ) -> StoreResult<()> {
     writer.write_all(b"[")?;
     let mut statement = connection.prepare(
-        "SELECT value FROM bot_presets
+        "SELECT preset_id FROM bot_presets
          WHERE generation = ?1 ORDER BY configured_index ASC",
     )?;
     let mut rows = statement.query([generation])?;
@@ -1235,8 +1256,8 @@ fn write_preset_array(
             writer.write_all(b",")?;
         }
         first = false;
-        let serialized: String = row.get(0)?;
-        let value: Value = serde_json::from_str(&serialized)?;
+        let preset_id: String = row.get(0)?;
+        let value: Value = serde_json::from_str(&preset_text(connection, generation, &preset_id)?)?;
         serde_json::to_writer(&mut *writer, &value)?;
     }
     writer.write_all(b"]")?;
@@ -1252,18 +1273,13 @@ fn write_character(
     writer: &mut dyn Write,
     is_cancelled: &impl Fn() -> bool,
 ) -> StoreResult<()> {
-    let detail: String = connection
-        .query_row(
-            "SELECT detail FROM characters WHERE generation = ?1 AND character_id = ?2",
-            params![generation, character_id],
-            |row| row.get(0),
-        )
-        .optional()?
-        .ok_or_else(|| StoreError::Validation {
+    if !super::query::record_exists(connection, generation, super::query::character_owner(character_id))? {
+        return Err(StoreError::Validation {
             message: format!("Pinned character {character_id} is missing"),
-        })?;
+        });
+    }
     let mut character = into_object(
-        serde_json::from_str(&detail)?,
+        serde_json::from_str(&character_text(connection, generation, character_id)?)?,
         "Character detail must be an object",
     )?;
     owner_projector.project_character(character_id, &mut character)?;
@@ -1284,7 +1300,7 @@ fn write_conversations(
     is_cancelled: &impl Fn() -> bool,
 ) -> StoreResult<()> {
     let mut statement = connection.prepare(
-        "SELECT conversation_id, detail FROM conversations
+        "SELECT conversation_id FROM conversations
          WHERE generation = ?1 AND character_id = ?2 ORDER BY configured_index ASC",
     )?;
     let mut rows = statement.query(params![generation, character_id])?;
@@ -1296,7 +1312,7 @@ fn write_conversations(
         }
         first = false;
         let conversation_id: String = row.get(0)?;
-        let serialized: String = row.get(1)?;
+        let serialized = conversation_text(connection, generation, character_id, &conversation_id)?;
         let mut conversation = into_object(
             serde_json::from_str(&serialized)?,
             "Conversation detail must be an object",
@@ -2509,19 +2525,10 @@ mod tests {
 
     #[test]
     fn local_exports_replace_inert_stored_accounts_only_with_explicit_vault_data() {
-        let (_directory, store, _revision, lease) = fixture();
-        let (connection, target) = store.read_view(Some(&lease)).unwrap();
-        let stored: String = connection.query_row(
-            "SELECT value FROM root WHERE generation = ?1", [&target.generation], |row| row.get(0),
-        ).unwrap();
-        let mut root: Value = serde_json::from_str(&stored).unwrap();
-        root["account"] = json!({"id":"foreign-account", "token":"inert-stored-token"});
-        store.connection.execute(
-            "UPDATE root SET value = ?1 WHERE generation = ?2",
-            rusqlite::params![serde_json::to_string(&root).unwrap(), target.generation],
-        ).unwrap();
+        let (_directory, mut store, _revision, lease) = fixture();
+        let stored_account = json!({"id":"foreign-account", "token":"inert-stored-token"});
+        super::super::tests::put_root_field(&mut store, "account", &stored_account);
         // Use a fresh lease to observe the synthetic pre-existing stored account.
-        let mut store = store;
         store.release_revision(&lease).unwrap();
         let lease = store.acquire_revision(store.revision().unwrap()).unwrap().lease;
         let (connection, target) = store.read_view(Some(&lease)).unwrap();
@@ -2532,10 +2539,8 @@ mod tests {
             assert_eq!(blocks[0].value.get("account"), if omit { None } else { account });
             assert!(!blocks[0].value.to_string().contains("inert-stored-token"));
         }
-        let persisted: String = store.connection.query_row(
-            "SELECT value FROM root WHERE generation = ?1", [&target.generation], |row| row.get(0),
-        ).unwrap();
-        assert_eq!(serde_json::from_str::<Value>(&persisted).unwrap()["account"], root["account"]);
+        let persisted = super::super::query::read_root_fields(connection, &target.generation, &["account"]).unwrap();
+        assert_eq!(persisted["account"], stored_account);
     }
 
     #[test]
@@ -2966,7 +2971,7 @@ mod tests {
         store
             .connection
             .execute(
-                "UPDATE root SET value = '{' WHERE generation = ?1",
+                "UPDATE library_roots SET byte_size = byte_size + 1 WHERE generation = ?1",
                 [&generation],
             )
             .unwrap();

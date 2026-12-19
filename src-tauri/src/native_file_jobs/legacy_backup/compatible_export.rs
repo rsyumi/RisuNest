@@ -109,25 +109,21 @@ fn export_compatible_local_backup_with_limit(
         .map_err(store_job_error)?;
         let mut projector = Projector::new(target)?;
         let reference_root = parse(
-            reader
-                .connection
-                .query_row(
-                    "SELECT value FROM root WHERE generation=?1",
-                    [&reader.target.generation],
-                    |row| row.get(0),
-                )
-                .map_err(sql)?,
+            export::root_text(&reader.connection, &reader.target.generation).map_err(store_job_error)?,
         )?;
         projector.set_personas(&reference_root)?;
         if target == CompatibilityTarget::PocketRisu {
             let mut statement = reader
                 .connection
-                .prepare("SELECT value FROM bot_presets WHERE generation=?1")
+                .prepare("SELECT preset_id FROM bot_presets WHERE generation=?1")
                 .map_err(sql)?;
             let mut rows = statement.query([&reader.target.generation]).map_err(sql)?;
             let mut names = HashSet::new();
             while let Some(row) = rows.next().map_err(sql)? {
-                if let Some(name) = parse(row.get(0).map_err(sql)?)?
+                let preset_id: String = row.get(0).map_err(sql)?;
+                let text = export::preset_text(&reader.connection, &reader.target.generation, &preset_id)
+                    .map_err(store_job_error)?;
+                if let Some(name) = parse(text)?
                     .get("name")
                     .and_then(Value::as_str)
                 {
@@ -418,7 +414,7 @@ fn write_database(
         "SELECT count(*) FROM characters WHERE generation=?1 AND archived_object IS NOT NULL",
         &[generation])?;
     projector.losses.add("archived-characters", archived);
-    let mut statement=connection.prepare("SELECT character_id,detail FROM characters WHERE generation=?1 AND archived_object IS NULL ORDER BY configured_index ASC").map_err(sql)?;
+    let mut statement=connection.prepare("SELECT character_id FROM characters WHERE generation=?1 AND archived_object IS NULL ORDER BY configured_index ASC").map_err(sql)?;
     let mut rows = statement.query([generation]).map_err(sql)?;
     while let Some(row) = rows.next().map_err(sql)? {
         check_cancelled(cancel).map_err(local_backup_error)?;
@@ -433,15 +429,7 @@ fn write_database(
         "SELECT count(*) FROM bot_presets WHERE generation=?1",
         &[generation],
     )?;
-    let mut root = parse(
-        connection
-            .query_row(
-                "SELECT value FROM root WHERE generation=?1",
-                [generation],
-                |r| r.get(0),
-            )
-            .map_err(sql)?,
-    )?;
+    let mut root = parse(export::root_text(connection, generation).map_err(store_job_error)?)?;
     let author_notes = author_note::preset_texts(&root);
     export::derive_identity_root(connection, generation, object(&mut root)?)
         .map_err(store_job_error)?;
@@ -471,15 +459,7 @@ fn write_database(
     let mut conversations = 0;
     for id in &ids {
         check_cancelled(cancel).map_err(local_backup_error)?;
-        let mut character = parse(
-            connection
-                .query_row(
-                    "SELECT detail FROM characters WHERE generation=?1 AND character_id=?2",
-                    params![generation, id],
-                    |r| r.get(0),
-                )
-                .map_err(sql)?,
-        )?;
+        let mut character = parse(export::character_text(connection, generation, id).map_err(store_job_error)?)?;
         owner
             .project_character(id, object(&mut character)?)
             .map_err(store_job_error)?;
@@ -499,14 +479,14 @@ fn write_database(
         write_pairs(&mut writer, &character)?;
         string(&mut writer, "chats")?;
         array_header(&mut writer, chats)?;
-        let mut statement=connection.prepare("SELECT conversation_id,detail FROM conversations WHERE generation=?1 AND character_id=?2 ORDER BY configured_index ASC").map_err(sql)?;
+        let mut statement=connection.prepare("SELECT conversation_id FROM conversations WHERE generation=?1 AND character_id=?2 ORDER BY configured_index ASC").map_err(sql)?;
         let mut rows = statement.query(params![generation, id]).map_err(sql)?;
         let mut actual = 0;
         while let Some(row) = rows.next().map_err(sql)? {
             check_cancelled(cancel).map_err(local_backup_error)?;
             let before = projector.losses.0.clone();
             let chat_id: String = row.get(0).map_err(sql)?;
-            let mut chat = parse(row.get(1).map_err(sql)?)?;
+            let mut chat = parse(export::conversation_text(connection, generation, id, &chat_id).map_err(store_job_error)?)?;
             author_note::materialize(&mut chat, &author_notes);
             let recovery = object(&mut chat)?.remove("rerollRecovery");
             object(&mut chat)?.remove("message");
@@ -546,13 +526,14 @@ fn write_database(
     string(&mut writer, "botPresets")?;
     array_header(&mut writer, preset_count)?;
     let mut statement = connection
-        .prepare("SELECT value FROM bot_presets WHERE generation=?1 ORDER BY configured_index ASC")
+        .prepare("SELECT preset_id FROM bot_presets WHERE generation=?1 ORDER BY configured_index ASC")
         .map_err(sql)?;
     let mut rows = statement.query([generation]).map_err(sql)?;
     let mut actual = 0;
     while let Some(row) = rows.next().map_err(sql)? {
         check_cancelled(cancel).map_err(local_backup_error)?;
-        let mut value = parse(row.get(0).map_err(sql)?)?;
+        let preset_id: String = row.get(0).map_err(sql)?;
+        let mut value = parse(export::preset_text(connection, generation, &preset_id).map_err(store_job_error)?)?;
         rewrite_assets(&mut value, assets);
         let preset_owner = FailureOwner { kind: "preset", name: name_of(&value), character: None };
         let value = projector.project("botPreset", &value).map_err(|error| error.owned_by(&preset_owner))?;

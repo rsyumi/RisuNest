@@ -9,7 +9,7 @@ use crate::native_file_jobs::{
 use futures::future::{select, Either};
 use reqwest::header::{CONTENT_LENGTH, CONTENT_TYPE};
 use reqwest::{Body, Url};
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection};
 use serde::Serialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -858,16 +858,7 @@ fn write_database(
     account: &Value,
     writer: &mut impl Write,
 ) -> StoreResult<()> {
-    let root_json: String = connection
-        .query_row(
-            "SELECT value FROM root WHERE generation = ?1",
-            [generation],
-            |row| row.get(0),
-        )
-        .optional()?
-        .ok_or_else(|| StoreError::Validation {
-            message: "Pinned generation has no persistent root".to_owned(),
-        })?;
+    let root_json = super::export::root_text(connection, generation)?;
     let mut root: Value = serde_json::from_str(&root_json)?;
     drop(root_json);
     let root_object = root.as_object_mut().ok_or_else(|| StoreError::Validation {
@@ -920,7 +911,7 @@ fn write_presets(
     writer: &mut impl Write,
 ) -> StoreResult<()> {
     let mut statement = connection.prepare(
-        "SELECT value FROM bot_presets WHERE generation = ?1 ORDER BY configured_index ASC",
+        "SELECT preset_id FROM bot_presets WHERE generation = ?1 ORDER BY configured_index ASC",
     )?;
     let mut rows = statement.query([generation])?;
     writer.write_all(b"[")?;
@@ -930,7 +921,8 @@ fn write_presets(
             writer.write_all(b",")?;
         }
         first = false;
-        write_stored_value(writer, &row.get::<_, String>(0)?)?;
+        let preset_id = row.get::<_, String>(0)?;
+        write_stored_value(writer, &super::export::preset_text(connection, generation, &preset_id)?)?;
     }
     writer.write_all(b"]")?;
     Ok(())
@@ -942,7 +934,7 @@ fn write_characters(
     writer: &mut impl Write,
 ) -> StoreResult<()> {
     let mut statement = connection.prepare(
-        "SELECT character_id, detail FROM characters
+        "SELECT character_id FROM characters
          WHERE generation = ?1 AND archived_object IS NULL ORDER BY configured_index ASC",
     )?;
     let mut rows = statement.query([generation])?;
@@ -954,7 +946,7 @@ fn write_characters(
         }
         first = false;
         let character_id = row.get::<_, String>(0)?;
-        let detail = row.get::<_, String>(1)?;
+        let detail = super::export::character_text(connection, generation, &character_id)?;
         write_character(connection, generation, &character_id, &detail, writer)?;
     }
     writer.write_all(b"]")?;
@@ -984,7 +976,7 @@ fn write_conversations(
     writer: &mut impl Write,
 ) -> StoreResult<()> {
     let mut statement = connection.prepare(
-        "SELECT conversation_id, detail FROM conversations
+        "SELECT conversation_id FROM conversations
          WHERE generation = ?1 AND character_id = ?2 ORDER BY configured_index ASC",
     )?;
     let mut rows = statement.query(params![generation, character_id])?;
@@ -996,7 +988,7 @@ fn write_conversations(
         }
         first = false;
         let conversation_id = row.get::<_, String>(0)?;
-        let detail = row.get::<_, String>(1)?;
+        let detail = super::export::conversation_text(connection, generation, character_id, &conversation_id)?;
         write_conversation(
             connection,
             generation,
@@ -1630,17 +1622,10 @@ mod tests {
 
     #[test]
     fn kei_payload_uses_only_the_explicit_vault_account_and_leaves_stored_accounts_inert() {
-        let (_directory, store, _source_lease) = open_store_with_fixture();
+        let (_directory, mut store, _source_lease) = open_store_with_fixture();
         let generation = store.read_view(None).unwrap().1.generation;
-        let serialized: String = store.connection.query_row(
-            "SELECT value FROM root WHERE generation = ?1", [&generation], |row| row.get(0),
-        ).unwrap();
-        let mut root: Value = serde_json::from_str(&serialized).unwrap();
-        root["account"] = json!({"id":"foreign-account", "token":"inert-stored-token"});
-        let serialized = serde_json::to_string(&root).unwrap();
-        store.connection.execute(
-            "UPDATE root SET value = ?1 WHERE generation = ?2", params![serialized, generation],
-        ).unwrap();
+        super::super::tests::put_root_field(&mut store, "account", &json!({"id":"foreign-account", "token":"inert-stored-token"}));
+        let stored = super::super::query::root_text(&store.connection, &generation).unwrap().unwrap();
 
         let mut payload = Vec::new();
         super::write_payload(&store.connection, &generation, "secret-token", &synthetic_account(), &mut payload).unwrap();
@@ -1648,10 +1633,7 @@ mod tests {
         assert_eq!(payload["database"]["account"], synthetic_account());
         assert_eq!(payload["token"], "secret-token");
         assert!(!payload.to_string().contains("inert-stored-token"));
-        let persisted: String = store.connection.query_row(
-            "SELECT value FROM root WHERE generation = ?1", [&generation], |row| row.get(0),
-        ).unwrap();
-        assert_eq!(persisted, serialized);
+        assert_eq!(super::super::query::root_text(&store.connection, &generation).unwrap().unwrap(), stored);
     }
 
     #[test]
