@@ -792,6 +792,24 @@ pub(in crate::persistent_store) fn capture_targets(
                 );
             } else {
                 capture_key(db, generation, key, &mut out)?;
+                if !before && parts[0] == "exists" && !matches!(parts[1].as_str(), "character" | "conversation" | "preset") {
+                    // The released capture read the whole root for a root record's presence, so an
+                    // order an earlier mutation set reads as the stored order again.
+                    let orders: Vec<UnitKey> = out
+                        .keys()
+                        .filter(|key| {
+                            let p = key.components();
+                            p[0] == "order"
+                                && matches!(p[1].as_str(), "characters" | "personas" | "modules" | "plugins" | "loadouts" | "customModels")
+                        })
+                        .cloned()
+                        .collect();
+                    for order in orders {
+                        let mut stored = BTreeMap::new();
+                        capture_key(db, generation, &order, &mut stored)?;
+                        out.extend(stored);
+                    }
+                }
             }
         }
     }

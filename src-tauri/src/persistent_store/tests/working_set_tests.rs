@@ -3549,7 +3549,7 @@ fn step_dumps_digest(steps: &[Value]) -> String {
 // The released writer's state after each step, captured at 1cc2b4728 by running the same steps,
 // with the root change an empty mutation list no longer records. Set RISUNEST_V1_GOLDEN_STEPS to
 // that capture to compare step by step.
-const RELEASED_STEP_DUMPS: &str = "5a0e192f1194b2c72a589b70e46ae70ac6591afe9ff0842398f611f1497de712";
+const RELEASED_STEP_DUMPS: &str = "54fc9e2655a8b702a7fe47d76dc4fabca4570766e5470aad2d79e60096a9cb1f";
 
 #[test]
 fn seeded_edits_leave_the_state_the_released_writer_left() {
@@ -3635,6 +3635,34 @@ fn seeded_edits_leave_the_state_the_released_writer_left() {
     added["name"] = json!("Delta");
     added["chats"][0]["id"] = json!("conv-delta");
     step(&mut store, "add-character", json!({"addCharacter": added}));
+    step(&mut store, "unit-root", json!({"unitMutations": [
+        {"type": "set", "key": "[\"root\",\"username\"]", "value": "Unit"},
+        {"type": "set", "key": "[\"variable\",\"v\"]", "value": "9"},
+        {"type": "delete", "key": "[\"variable\",\"w\"]"},
+        {"type": "set", "key": "[\"record\",\"modules\",\"m2\"]", "value": {"id": "m2", "name": "Two unit", "description": "d"}},
+        {"type": "set", "key": "[\"exists\",\"modules\",\"m4\"]", "value": true},
+        {"type": "set", "key": "[\"record\",\"modules\",\"m4\"]", "value": {"id": "m4", "name": "Four"}},
+        {"type": "set", "key": "[\"persona\",\"p2\",\"name\"]", "value": "P2 unit"}
+    ]}));
+    step(&mut store, "unit-order", json!({"unitMutations": [
+        {"type": "set", "key": "[\"order\",\"modules\"]", "value": ["m4", "m2", "m3"]},
+        {"type": "delete", "key": "[\"exists\",\"persona\",\"p3\"]"}
+    ]}));
+    step(&mut store, "unit-order-applied", json!({"unitMutations": [
+        {"type": "set", "key": "[\"order\",\"modules\"]", "value": ["m4", "m2", "m3"]}
+    ]}));
+    step(&mut store, "unit-records", json!({"unitMutations": [
+        {"type": "set", "key": "[\"character\",\"char-a\",\"desc\"]", "value": "Unit description"},
+        {"type": "set", "key": "[\"character\",\"char-a\",\"lastInteraction\"]", "value": 77},
+        {"type": "set", "key": "[\"conversation\",\"char-a\",\"conv-short\",\"scriptstate\"]", "value": {"z": 3}},
+        {"type": "set", "key": "[\"preset\",\"preset-gamma\",\"mainPrompt\"]", "value": "g2"}
+    ]}));
+    step(&mut store, "unit-compact", json!({"unitMutations": [
+        {"type": "set", "key": "[\"character\",\"char-a\",\"name\"]", "value": "Alpha unit"},
+        {"type": "set", "key": "[\"character\",\"char-a\",\"creatorNotes\"]", "value": "Unit notes"},
+        {"type": "set", "key": "[\"conversation\",\"char-a\",\"conv-short\",\"note\"]", "value": "Unit note"},
+        {"type": "set", "key": "[\"preset\",\"preset-gamma\",\"name\"]", "value": "Gamma unit"}
+    ]}));
     step(&mut store, "empty", json!({"rootMutations": []}));
     if let Some(path) = std::env::var_os("RISUNEST_V1_GOLDEN_STEPS") {
         let mut released: Vec<Value> = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
