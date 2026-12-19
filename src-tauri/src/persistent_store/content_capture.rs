@@ -326,7 +326,7 @@ const FAMILIES: &[(&str, &str, &str, &str, &str)] = &[
     ),
     ("plugin", "plugin_storage", "owner", "storage_key", ""),
     ("preset", "bot_presets", "preset_id", "''", ""),
-    ("root", "root", "''", "''", ""),
+    ("root", "library_roots", "''", "''", ""),
 ];
 
 fn all_keys(
