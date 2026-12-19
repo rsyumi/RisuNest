@@ -363,6 +363,7 @@ export interface PersistentDataRuntimeDependencies {
     /** Gives a stored root read by a refresh the same preparation boot applies. */
     prepareRoot?(root: PersistentRoot): Promise<PersistentRoot>
     deletedCharacterAssets?: SaveCoordinatorDependencies['deletedCharacterAssets']
+    forgetStrongBans?: SaveCoordinatorDependencies['forgetStrongBans']
     diagnostics?: SaveCoordinatorDependencies['diagnostics']
 }
 
@@ -771,6 +772,7 @@ export function createPersistentDataRuntime(
         onFlushPromise: dependencies.onFlushPromise,
         onBackgroundError: dependencies.onBackgroundError,
         deletedCharacterAssets: dependencies.deletedCharacterAssets,
+        forgetStrongBans: dependencies.forgetStrongBans,
         onLocalSaveFailure: dependencies.onLocalSaveFailure,
         onWorkingSetRefreshRequired: (revision) => {
             if (revision === null) pendingRefreshChangeSet = null

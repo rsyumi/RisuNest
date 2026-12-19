@@ -510,6 +510,10 @@ export function getPersistentDataRuntime(): PersistentDataRuntime {
                 cleanup: (keys, startedAtMs) =>
                     scheduleDeletedOwnerAssetCleanup(keys, startedAtMs, 'deleted-owner-assets', assetAliasCleanupTarget),
             },
+            // The tokenizer imports the request and plugin modules, which import this one.
+            forgetStrongBans: (texts) => void import('../tokenizer')
+                .then(({ forgetStrongBan }) => { for (const text of texts) forgetStrongBan(text) })
+                .catch((error) => console.error('Strong ban cleanup failed', error)),
         })
     }
     return productionRuntime

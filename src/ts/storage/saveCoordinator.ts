@@ -199,6 +199,8 @@ export interface SaveCoordinatorDependencies {
         /** Deletes, in the background, the assets only permanently deleted characters used. */
         cleanup(keys: string[], startedAtMs: number): void
     }
+    /** Forgets the strong ban results kept for the -101 bias rows of permanently deleted characters. */
+    forgetStrongBans?(texts: string[]): void
 }
 
 export interface PersistedConversationMutationEvent {
@@ -2501,6 +2503,7 @@ export class SaveCoordinator {
         // The native store compares this against its own wall clock, so no injected time.
         const startedAtMs = Date.now()
         const ownedAssetKeys = new Map<string, string[]>()
+        const strongBanTexts = new Map<string, string[]>()
         let conversationAssetKeys: string[] = []
         return this.enqueue(async () => {
             await this.flushIterations(reason, true)
@@ -2530,6 +2533,7 @@ export class SaveCoordinator {
                     this.assertReadRevision(revision, targetValue.revision)
                     if (targetValue.value.chaId !== id) throw new Error(`Character ${id} returned mismatched detail`)
                     ownedAssetKeys.set(id, collectOwnedAssetKeys(targetValue.value))
+                    strongBanTexts.set(id, (targetValue.value.bias ?? []).filter((row) => row?.[1] === -101).map((row) => row[0]))
                 }
                 if (deletedIds.size === 0) return false
 
@@ -2602,6 +2606,8 @@ export class SaveCoordinator {
             if (count > 0) {
                 const keys = new Set([...deletedIds].flatMap((id) => ownedAssetKeys.get(id) ?? []).concat(conversationAssetKeys))
                 this.dependencies.deletedCharacterAssets?.cleanup([...keys], startedAtMs)
+                const texts = [...deletedIds].flatMap((id) => strongBanTexts.get(id) ?? [])
+                if (texts.length) this.dependencies.forgetStrongBans?.(texts)
             }
             return count
         })
