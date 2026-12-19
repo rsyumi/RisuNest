@@ -481,6 +481,42 @@ pub(crate) async fn app_update_stage_deb(
 
 #[cfg(desktop)]
 fn stage_verified_deb(directory: &std::path::Path, file_name: &str, bytes: &[u8]) -> Result<StagedDeb, String> {
+    let (mut temporary, recorded) = reserve_staged_deb(directory, file_name)?;
+    let written = std::io::Write::write_all(&mut temporary, bytes).and_then(|()| temporary.as_file().sync_all());
+    if let Err(error) = written {
+        // The partial package goes first, so its record goes with it.
+        drop(temporary);
+        drop(recorded);
+        return Err(error.to_string());
+    }
+    let (_file, destination) = match temporary.keep() {
+        Ok(kept) => kept,
+        Err(error) => {
+            let message = error.error.to_string();
+            drop(error);
+            drop(recorded);
+            return Err(message);
+        }
+    };
+    // The package is complete and the user's to install, so a later start keeps it.
+    if let Some(recorded) = recorded {
+        recorded.discard();
+    }
+    let path = destination.to_string_lossy().into_owned();
+    let quoted = format!("'{}'", path.replace('\'', "'\\''"));
+    Ok(StagedDeb {
+        path,
+        install_command: format!("sudo apt install {quoted}"),
+    })
+}
+
+/// Creates the package file in `directory`, its path recorded first so a start after a killed
+/// staging deletes the partial package.
+#[cfg(desktop)]
+fn reserve_staged_deb(
+    directory: &std::path::Path,
+    file_name: &str,
+) -> Result<(tempfile::NamedTempFile, Option<crate::persistent_store::export::destination::RecordedTemporary>), String> {
     let stem = file_name.strip_suffix(".deb")
         .filter(|name| !name.is_empty() && !name.contains('/') && !name.contains('\\'))
         .ok_or("signed DEB filename is invalid")?;
@@ -488,20 +524,25 @@ fn stage_verified_deb(directory: &std::path::Path, file_name: &str, bytes: &[u8]
         return Err("Downloads directory must be absolute".to_owned());
     }
     std::fs::create_dir_all(directory).map_err(|error| error.to_string())?;
-    let mut temporary = tempfile::Builder::new()
+    let mut recorded = None;
+    let temporary = tempfile::Builder::new()
         .prefix(&format!("{stem}-"))
         .suffix(".deb")
-        .tempfile_in(directory)
+        .make_in(directory, |path| {
+            let record = crate::persistent_store::export::destination::RecordedTemporary::staged_package(path.to_owned())?;
+            match std::fs::OpenOptions::new().read(true).write(true).create_new(true).open(path) {
+                Ok(file) => {
+                    recorded = Some(record);
+                    Ok(file)
+                }
+                Err(error) => {
+                    record.discard();
+                    Err(error)
+                }
+            }
+        })
         .map_err(|error| error.to_string())?;
-    std::io::Write::write_all(&mut temporary, bytes).map_err(|error| error.to_string())?;
-    temporary.as_file().sync_all().map_err(|error| error.to_string())?;
-    let (_file, destination) = temporary.keep().map_err(|error| error.error.to_string())?;
-    let path = destination.to_string_lossy().into_owned();
-    let quoted = format!("'{}'", path.replace('\'', "'\\''"));
-    Ok(StagedDeb {
-        path,
-        install_command: format!("sudo apt install {quoted}"),
-    })
+    Ok((temporary, recorded))
 }
 
 #[cfg(desktop)]
@@ -691,6 +732,29 @@ mod tests {
         assert_eq!(std::fs::read(&second.path).unwrap(), b"second verified package");
         assert_eq!(std::fs::read(unrelated).unwrap(), b"user file");
         assert!(first.install_command.contains("User'\\''s Downloads"));
+    }
+
+    #[cfg(desktop)]
+    #[test]
+    fn a_start_deletes_a_deb_package_only_when_its_staging_was_killed() {
+        use crate::persistent_store::export::destination;
+        let root = tempfile::tempdir().unwrap();
+        let records = root.path().join("records");
+        destination::record_temporaries_for_test(records.clone());
+        let directory = root.path().join("Downloads");
+        let staged = stage_verified_deb(&directory, "RisuNest_2.0.0.deb", b"verified package").unwrap();
+        // A killed staging leaves its partial package and the record that names it.
+        let (mut partial, recorded) = reserve_staged_deb(&directory, "RisuNest_2.0.0.deb").unwrap();
+        std::io::Write::write_all(&mut partial, b"partial").unwrap();
+        let (_file, partial) = partial.keep().unwrap();
+        std::mem::forget(recorded);
+        let unrecorded = directory.join("RisuNest_2.0.0-Ab12Cd.deb");
+        std::fs::write(&unrecorded, b"user file").unwrap();
+        destination::remove_recorded_temporaries_for_test(&records);
+        assert!(!partial.exists());
+        assert_eq!(std::fs::read(&staged.path).unwrap(), b"verified package");
+        assert_eq!(std::fs::read(&unrecorded).unwrap(), b"user file");
+        assert_eq!(std::fs::read_dir(&records).unwrap().count(), 0);
     }
 
     #[cfg(desktop)]

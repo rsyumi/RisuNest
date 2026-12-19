@@ -500,6 +500,7 @@ pub fn run() {
                 }
             }
         }
+        update::discard_ended_files(&data, &executable);
     }
     let client = Client::new(data.storage().to_owned()).expect("management client unavailable");
     let updates = if registration_error.is_some() {

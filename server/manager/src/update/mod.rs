@@ -17,7 +17,10 @@ pub use archive::{
     validate_removal_inventory, ExtractedBundle,
 };
 mod engine;
-pub use engine::{run, run_helper, run_recovery_helper, run_while_locked, RunMode, RunOutcome};
+pub use engine::{
+    discard_ended_files, run, run_helper, run_recovery_helper, run_while_locked, RunMode,
+    RunOutcome,
+};
 pub use transaction::{
     finish_rollback_recovery, recover_transaction, InstallTransaction, RecoveryOutcome,
     TransactionKind, TransactionPhase,
@@ -677,6 +680,39 @@ fn installer_guard_path(root: &Path, nonce: &str, suffix: &str) -> Result<PathBu
     Ok(directory(root).join(format!("installer-{nonce}.{suffix}")))
 }
 
+/// Removes the files of installer guards that ended. A guard holds the update
+/// lock while its files are in use, and the preparing installer reads a
+/// failure within its preparation time.
+pub(super) fn discard_ended_guard_files(root: &Path) {
+    let Ok(entries) = fs::read_dir(directory(root)) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let ended = name
+            .to_str()
+            .and_then(|name| name.strip_prefix("installer-"))
+            .and_then(|name| name.rsplit_once('.'))
+            .is_some_and(|(nonce, suffix)| {
+                risunest_sync_server::identity::is_uuid_v4(nonce)
+                    && ["ready", "error", "release", "cancel"].contains(&suffix)
+            });
+        if ended
+            && entry.file_type().is_ok_and(|kind| kind.is_file())
+            && entry
+                .metadata()
+                .and_then(|meta| meta.modified())
+                .is_ok_and(|modified| {
+                    modified
+                        .elapsed()
+                        .is_ok_and(|age| age >= INSTALLER_GUARD_PREPARE_TIMEOUT)
+                })
+        {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
+}
+
 fn installer_guard_failure<F>(
     ready: &Path,
     error_path: &Path,
@@ -740,6 +776,9 @@ pub fn begin_installer_guard(data: &DataDir, server: &Path, owner: Option<u32>) 
             return Err("installer-guard-unavailable".into());
         }
     }
+    // Held until the guard holds the helper lock, so no update or manager
+    // start replaces or removes the helper between its copy and its start.
+    let mut lock = Some(try_lock(root)?);
     let helper = engine::copy_helper(root)?;
     let mut command = Command::new(helper);
     command
@@ -758,22 +797,14 @@ pub fn begin_installer_guard(data: &DataDir, server: &Path, owner: Option<u32>) 
     platform::spawn_installer_guard(data, &mut command)?;
     let deadline = std::time::Instant::now() + INSTALLER_GUARD_PREPARE_TIMEOUT;
     while std::time::Instant::now() < deadline {
+        if lock.is_some() && matches!(helper_active(root), Ok(true)) {
+            lock = None;
+        }
         if ready.is_file() {
             return Ok(nonce);
         }
         if error.is_file() {
-            if let Ok(value) =
-                read_json::<serde_json::Value>(&error, "installer-guard-prepare-failed")
-            {
-                let cause = value["error"]
-                    .as_str()
-                    .unwrap_or("installer-guard-prepare-failed");
-                if value["restartFailed"].as_bool() == Some(true) {
-                    return Err(format!("installer-guard-restart-failed: {cause}"));
-                }
-                return Err(cause.to_owned());
-            }
-            return Err("installer-guard-prepare-failed".into());
+            return Err(take_installer_guard_error(&error));
         }
         thread::sleep(INSTALLER_GUARD_POLL);
     }
@@ -783,6 +814,23 @@ pub fn begin_installer_guard(data: &DataDir, server: &Path, owner: Option<u32>) 
         "installer-guard-release-failed",
     );
     Err("installer-guard-timeout".into())
+}
+
+/// The failure a guard recorded while it prepared. The preparing installer is
+/// its only reader, so the record goes once it is read.
+fn take_installer_guard_error(path: &Path) -> String {
+    let value = read_json::<serde_json::Value>(path, "installer-guard-prepare-failed");
+    let _ = fs::remove_file(path);
+    let Ok(value) = value else {
+        return "installer-guard-prepare-failed".into();
+    };
+    let cause = value["error"]
+        .as_str()
+        .unwrap_or("installer-guard-prepare-failed");
+    if value["restartFailed"].as_bool() == Some(true) {
+        return format!("installer-guard-restart-failed: {cause}");
+    }
+    cause.to_owned()
 }
 
 pub async fn run_installer_guard(
@@ -809,7 +857,10 @@ pub async fn run_installer_guard(
     let release = installer_guard_path(root, nonce, "release")?;
     let cancel = installer_guard_path(root, nonce, "cancel")?;
     let result = async {
-        let _lock = try_lock(root)?;
+        // The preparing installer holds the update lock until this guard
+        // holds the helper lock, and then gives it up for this guard.
+        let _helper_lock = try_helper_lock(root)?;
+        let _lock = engine::acquire_helper_update_lock(root).await?;
         let mut was_running =
             crate::lifecycle::owner_active(root)? || crate::lifecycle::locator_exists(root)?;
         let mut prior_startup_enabled = installer_startup_snapshot(data, server)?;
@@ -1406,8 +1457,14 @@ mod tests {
             });
         assert_eq!(result, "installer-guard-restart-failed");
         let recorded: serde_json::Value =
-            serde_json::from_slice(&fs::read(error).unwrap()).unwrap();
+            serde_json::from_slice(&fs::read(&error).unwrap()).unwrap();
         assert_eq!(recorded["restartFailed"], true);
+        // The preparing installer reports the record and nothing reads it after.
+        assert_eq!(
+            take_installer_guard_error(&error),
+            "installer-guard-restart-failed: installer-guard-timeout"
+        );
+        assert!(!error.exists());
     }
 
     #[tokio::test]
@@ -1421,17 +1478,21 @@ mod tests {
             "test-write-failed",
         )
         .unwrap();
-        assert_eq!(
-            run_installer_guard(
-                &crate::data_dir::DataDir::plain(root.path()),
-                &root.path().join("server"),
-                &nonce,
-                None
-            )
-            .await
-            .unwrap_err(),
-            "installer-guard-cancelled"
-        );
+        // The preparing installer still holds the update lock as the guard
+        // starts; the guard takes the helper lock and waits for it.
+        let preparer = try_lock(root.path()).unwrap();
+        let data = crate::data_dir::DataDir::plain(root.path());
+        let server = root.path().join("server");
+        let guard = run_installer_guard(&data, &server, &nonce, None);
+        let release = async {
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+            while !helper_active(root.path()).unwrap() && tokio::time::Instant::now() < deadline {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            drop(preparer);
+        };
+        let (result, ()) = tokio::join!(guard, release);
+        assert_eq!(result.unwrap_err(), "installer-guard-cancelled");
         assert!(!cancel.exists());
         assert!(!installer_guard_path(root.path(), &nonce, "ready")
             .unwrap()
