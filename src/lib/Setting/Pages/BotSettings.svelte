@@ -12,7 +12,7 @@
     import { customProviderStore } from "src/ts/plugins/plugins.svelte";
     import { downloadFile } from "src/ts/globalApi.svelte";
     import { isTauri } from "src/ts/platform"
-    import { tokenizeAccurate, tokenizerList } from "src/ts/tokenizer";
+    import { forgetStrongBan, tokenizeAccurate, tokenizerList } from "src/ts/tokenizer";
     import ModelList from "src/lib/UI/ModelList.svelte";
     import DropList from "src/lib/SideBars/DropList.svelte";
     import { PlusIcon, TrashIcon, HardDriveUploadIcon, DownloadIcon, UploadIcon } from "@lucide/svelte";
@@ -651,14 +651,21 @@
             {#each DBState.db.bias as bias, i}
                 <tr>
                     <td class="font-medium truncate">
-                        <TextInput bind:value={DBState.db.bias[i][0]} size="lg" fullwidth/>
+                        <TextInput bind:value={() => DBState.db.bias[i][0], (text) => {
+                            if(DBState.db.bias[i][1] === -101) forgetStrongBan(DBState.db.bias[i][0])
+                            DBState.db.bias[i][0] = text
+                        }} size="lg" fullwidth/>
                     </td>
                     <td class="font-medium truncate">
-                        <NumberInput bind:value={DBState.db.bias[i][1]} max={100} min={-101} size="lg" fullwidth/>
+                        <NumberInput bind:value={() => DBState.db.bias[i][1], (value) => {
+                            if(DBState.db.bias[i][1] === -101 && value !== -101) forgetStrongBan(DBState.db.bias[i][0])
+                            DBState.db.bias[i][1] = value
+                        }} max={100} min={-101} size="lg" fullwidth/>
                     </td>
                     <td>
                         <button class="font-medium flex justify-center items-center h-full cursor-pointer hover:text-green-500 w-full" onclick={() => {
                             let bia = DBState.db.bias
+                            if(bia[i][1] === -101) forgetStrongBan(bia[i][0])
                             bia.splice(i, 1)
                             DBState.db.bias = bia
                         }}><TrashIcon /></button>
@@ -676,6 +683,9 @@
                 const sel = await selectSingleFile(['json'])
                 const utf8 = new TextDecoder().decode(sel.data)
                 if(Array.isArray(JSON.parse(utf8))){
+                    for(const [text, value] of DBState.db.bias){
+                        if(value === -101) forgetStrongBan(text)
+                    }
                     DBState.db.bias = JSON.parse(utf8)
                 }
             }}><HardDriveUploadIcon /></button>
