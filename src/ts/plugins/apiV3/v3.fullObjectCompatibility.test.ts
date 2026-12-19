@@ -29,6 +29,8 @@ const fixture = vi.hoisted(() => ({
         setChatToIndex: vi.fn(),
         setDatabase: vi.fn(),
         setDatabaseLite: vi.fn(),
+        getDatabaseSnapshot: vi.fn(),
+        getDatabaseSnapshotStream: vi.fn(),
     },
     database: {
         characters: [
@@ -287,6 +289,16 @@ describe('Plugin v3 full-object access routing', () => {
 
         expect(alertConfirm).toHaveBeenCalledOnce()
         expect(alertConfirm).toHaveBeenCalledWith(language.dbWriteConsent.replace('{}', pluginName))
+    })
+
+    it.each([['all'], [['characters']], [['maxContext']]] as const)('answers getDatabase(%j) with null and reads nothing when db is declined', async (includeOnly) => {
+        vi.mocked(alertConfirm).mockResolvedValue(false)
+
+        await expect(fixture.api!.getDatabase(includeOnly as any)).resolves.toBeNull()
+
+        expect(alertConfirm).toHaveBeenCalledWith(language.getFullDatabaseConsent.replace('{}', pluginName))
+        expect(fixture.scopedAccess.getDatabaseSnapshot).not.toHaveBeenCalled()
+        expect(fixture.scopedAccess.getDatabaseSnapshotStream).not.toHaveBeenCalled()
     })
 })
 
