@@ -231,7 +231,7 @@ impl PartList {
     /// The descriptor of the value and the reference pages it needs. `extra`
     /// names other objects the value depends on, such as the binary parts of
     /// a `plugin-local` value.
-    pub fn descriptor(&self, extra: &[String]) -> Result<(RecordDescriptor, Vec<(String, Vec<u8>)>)> {
+    pub fn descriptor(&self, extra: &[String]) -> Result<(RecordDescriptor, Pages)> {
         let mut descriptor = RecordDescriptor::content(self.hash()?);
         descriptor.scopes = vec![SCOPE.into()];
         let mut hashes: Vec<String> =
@@ -289,6 +289,9 @@ impl Run {
 /// encoded value and the value. Returns whether the source should go on.
 pub type Visit<'a, E> = dyn FnMut(&str, u64, &mut dyn Read) -> std::result::Result<bool, E> + 'a;
 type Save<'a, E> = dyn FnMut(&str, &[u8]) -> std::result::Result<(), E> + 'a;
+type Source<'a, E> = dyn FnMut(&str, &mut Visit<'_, E>) -> std::result::Result<(), E> + 'a;
+/// Reference pages as hash and body.
+pub type Pages = Vec<(String, Vec<u8>)>;
 
 /// The bytes an entry takes in a part: separator, key, colon and value.
 pub fn entry_len(key: &str, value_len: u64) -> u64 {
@@ -481,7 +484,7 @@ fn reencode_map_with<E: From<WireError>>(
     sizes: Sizes,
     old: &[Run],
     changed: &[&str],
-    entries_from: &mut dyn FnMut(&str, &mut Visit<'_, E>) -> std::result::Result<(), E>,
+    entries_from: &mut Source<'_, E>,
     save: &mut Save<'_, E>,
 ) -> std::result::Result<MapUpdate, E> {
     let mut changed = changed.to_vec();
@@ -865,6 +868,10 @@ mod tests {
             let text: String = (0..len).map(|_| char::from(b'a' + self.below(26) as u8)).collect();
             payload_value::encode(&serde_json::Value::String(text)).unwrap()
         }
+        fn hangul(&mut self, len: usize) -> Vec<u8> {
+            let text: String = (0..len).map(|_| char::from_u32(0xac00 + self.below(11_172) as u32).unwrap()).collect();
+            payload_value::encode(&serde_json::Value::String(text)).unwrap()
+        }
     }
     fn build(sizes: Sizes, map: &Map, save: &mut Save<'_, WireError>) -> Vec<Run> {
         build_map_with(
@@ -919,12 +926,20 @@ mod tests {
                 let mut changed = Vec::new();
                 for _ in 0..1 + random.below(6) {
                     let existing = map.keys().nth(random.below(map.len() as u64) as usize).unwrap().clone();
-                    let key = match random.below(5) {
+                    let first = map.keys().next().unwrap().clone();
+                    let key = match random.below(7) {
                         0 | 1 => existing,
                         2 | 3 => key(&mut random),
-                        _ => {
-                            map.remove(&existing);
-                            changed.push(existing);
+                        // A first entry above the part limit is a run of its own.
+                        4 => {
+                            map.insert(first.clone(), random.text(2000));
+                            changed.push(first);
+                            continue;
+                        }
+                        kind => {
+                            let deleted = if kind == 5 { first } else { existing };
+                            map.remove(&deleted);
+                            changed.push(deleted);
                             continue;
                         }
                     };
@@ -967,7 +982,9 @@ mod tests {
         }
     }
 
-    /// Part 3 section 9: what one changed value writes at three size settings.
+    /// What one changed value writes at three size settings: new parts, the
+    /// part list, the descriptor and new reference pages, as the mean of
+    /// random edits.
     #[test]
     #[ignore = "measurement, run with --release --ignored --nocapture"]
     fn part_size_comparison() {
@@ -1046,62 +1063,70 @@ mod tests {
                 );
             }
         }
-        for size in [2 * MIB, 12 * MIB, 38 * MIB] {
-            for (name, sizes) in settings {
-                let mut random = Random(0x2545_f491_4f6c_dd1d);
-                let mut text = random.text(size - 2);
-                let mut known = HashSet::new();
-                let cut = |text: &[u8], known: &mut HashSet<String>| {
-                    let mut saved = Vec::new();
-                    let mut save = |hash: &str, bytes: &[u8]| -> std::result::Result<(), WireError> {
-                        saved.push((hash.to_owned(), bytes.len()));
-                        Ok(())
+        for (kind, hangul) in [("a-z", false), ("Hangul", true)] {
+            for size in [2 * MIB, 12 * MIB, 38 * MIB] {
+                for (name, sizes) in settings {
+                    let mut random = Random(0x2545_f491_4f6c_dd1d);
+                    let mut text = if hangul { random.hangul(size / 3) } else { random.text(size - 2) };
+                    let mut known = HashSet::new();
+                    let cut = |text: &[u8], known: &mut HashSet<String>| {
+                        let mut saved = Vec::new();
+                        let mut save = |hash: &str, bytes: &[u8]| -> std::result::Result<(), WireError> {
+                            saved.push((hash.to_owned(), bytes.len()));
+                            Ok(())
+                        };
+                        let mut parts = BytesParts::with(sizes);
+                        parts.write(text, &mut save).unwrap();
+                        let list = parts.finish(&mut save).unwrap();
+                        let (descriptor, pages) = list.descriptor(&[]).unwrap();
+                        let list_len = list.encode().unwrap().len();
+                        let mut bytes = list_len + descriptor.bytes().unwrap().len();
+                        let (mut new, mut pages_new) = (0, 0);
+                        for (hash, len) in saved {
+                            if known.insert(hash) {
+                                bytes += len;
+                                new += 1;
+                            }
+                        }
+                        for (hash, body) in pages {
+                            if known.insert(hash) {
+                                bytes += body.len();
+                                pages_new += 1;
+                            }
+                        }
+                        (list.parts.len(), list_len, bytes, new, pages_new)
                     };
-                    let mut parts = BytesParts::with(sizes);
-                    parts.write(text, &mut save).unwrap();
-                    let list = parts.finish(&mut save).unwrap();
-                    let (descriptor, pages) = list.descriptor(&[]).unwrap();
-                    let list_len = list.encode().unwrap().len();
-                    let mut bytes = list_len + descriptor.bytes().unwrap().len();
-                    let (mut new, mut pages_new) = (0, 0);
-                    for (hash, len) in saved {
-                        if known.insert(hash) {
-                            bytes += len;
-                            new += 1;
+                    let (parts, list_len, _, _, _) = cut(&text, &mut known);
+                    let edits = 30;
+                    let (mut written, mut most, mut rewritten, mut pages_rewritten) = (0, 0, 0, 0);
+                    for _ in 0..edits {
+                        if hangul {
+                            let at = 1 + 3 * random.below(text.len() as u64 / 3 - 10) as usize;
+                            let edit = random.hangul(5);
+                            text[at..at + 15].copy_from_slice(&edit[1..16]);
+                        } else {
+                            let at = 1 + random.below(text.len() as u64 - 40) as usize;
+                            for byte in &mut text[at..at + 16] {
+                                *byte = b'a' + random.below(26) as u8;
+                            }
                         }
+                        let (_, _, bytes, new, pages_new) = cut(&text, &mut known);
+                        written += bytes;
+                        most = most.max(bytes);
+                        rewritten += new;
+                        pages_rewritten += pages_new;
                     }
-                    for (hash, body) in pages {
-                        if known.insert(hash) {
-                            bytes += body.len();
-                            pages_new += 1;
-                        }
-                    }
-                    (list.parts.len(), list_len, bytes, new, pages_new)
-                };
-                let (parts, list_len, _, _, _) = cut(&text, &mut known);
-                let edits = 30;
-                let (mut written, mut most, mut rewritten, mut pages_rewritten) = (0, 0, 0, 0);
-                for _ in 0..edits {
-                    let at = 1 + random.below(text.len() as u64 - 40) as usize;
-                    for byte in &mut text[at..at + 16] {
-                        *byte = b'a' + random.below(26) as u8;
-                    }
-                    let (_, _, bytes, new, pages_new) = cut(&text, &mut known);
-                    written += bytes;
-                    most = most.max(bytes);
-                    rewritten += new;
-                    pages_rewritten += pages_new;
+                    println!(
+                        "bytes ({kind}), one edit inside | {} MiB | {name} | {parts} | {:.1} | {} | {} | {} | {:.1} | {:.1} | -",
+                        size / MIB,
+                        list_len as f64 / KIB as f64,
+                        written / edits / KIB,
+                        most / KIB,
+                        text.len() / KIB,
+                        rewritten as f64 / edits as f64,
+                        pages_rewritten as f64 / edits as f64
+                    );
                 }
-                println!(
-                    "bytes, one edit inside | {} MiB | {name} | {parts} | {:.1} | {} | {} | {} | {:.1} | {:.1} | -",
-                    size / MIB,
-                    list_len as f64 / KIB as f64,
-                    written / edits / KIB,
-                    most / KIB,
-                    text.len() / KIB,
-                    rewritten as f64 / edits as f64,
-                    pages_rewritten as f64 / edits as f64
-                );
             }
         }
     }

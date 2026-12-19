@@ -502,19 +502,29 @@ fn value_parts_readers_refuse_forms_that_do_not_add_up() {
     assert_eq!(list.check_descriptor(&with_binary, &[]), Err(WireError("value-parts-dependency-mismatch")));
     // Joining refuses a missing part, a wrong hash, a wrong order, counts or
     // lengths that do not match the bytes, and cuts the rules do not make.
-    let cut = |bounds: &[(usize, u64)], store: &mut Store| {
-        let mut parts = Vec::new();
-        let mut start = 0;
-        for &(end, entries) in bounds {
-            store.insert(hash(&text[start..end]), text[start..end].to_vec());
-            parts.push(value_parts::ListPart {
-                hash: hash(&text[start..end]),
-                byte_length: DecimalU64((end - start) as u64),
+    let pieces = |pieces: &[(&[u8], u64)], store: &mut Store| {
+        let parts = pieces.iter().map(|&(bytes, entries)| {
+            store.insert(hash(bytes), bytes.to_vec());
+            value_parts::ListPart {
+                hash: hash(bytes),
+                byte_length: DecimalU64(bytes.len() as u64),
                 entry_count: Some(DecimalU64(entries)),
-            });
-            start = end;
+            }
+        });
+        PartList {
+            byte_length: DecimalU64(pieces.iter().map(|(bytes, _)| bytes.len() as u64).sum()),
+            entry_count: Some(DecimalU64(pieces.iter().map(|(_, entries)| entries).sum())),
+            parts: parts.collect(),
+            ..list.clone()
         }
-        PartList { parts, ..list.clone() }
+    };
+    let cut = |text: &[u8], bounds: &[(usize, u64)], store: &mut Store| {
+        let mut start = 0;
+        let bounds: Vec<(&[u8], u64)> = bounds
+            .iter()
+            .map(|&(end, entries)| (&text[std::mem::replace(&mut start, end)..end], entries))
+            .collect();
+        pieces(&bounds, store)
     };
     let mut missing = store.clone();
     missing.remove(&list.parts[1].hash);
@@ -531,10 +541,32 @@ fn value_parts_readers_refuse_forms_that_do_not_add_up() {
         (&[(103_069, 5)][..], "value-parts-invalid-cut"),
     ] {
         let mut store = store.clone();
-        let recut = cut(bounds, &mut store);
+        let recut = cut(&text, bounds, &mut store);
         recut.validate(true).unwrap();
         assert_eq!(join_value(&recut, true, &store), Err(WireError(error)), "{bounds:?}");
     }
+    // Keys out of order across parts, or not in canonical form.
+    let tail = String::from_utf8(text[103_038..].to_vec()).unwrap();
+    assert!(tail.starts_with(",\"f\":"));
+    for (key, error) in [("\"0\"", "value-parts-unordered-entries"), ("\"\\u0066\"", "invalid-value-parts-json")] {
+        let changed = tail.replacen("\"f\"", key, 1);
+        let mut store = store.clone();
+        let list = pieces(&[(&text[..103_038], 4), (changed.as_bytes(), 1)], &mut store);
+        assert_eq!(join_value(&list, true, &store), Err(WireError(error)), "{key}");
+    }
+    // An entry above the part limit is cut by the byte rule.
+    let huge = map(&[("a", 300_000)], &mut entries, &mut store);
+    assert!(huge.parts.len() > 1);
+    let huge_text = join_value(&huge, true, &store).unwrap();
+    let mut end = 0;
+    let mut bounds: Vec<(usize, u64)> = huge.parts.iter().map(|part| {
+        end += part.byte_length.0 as usize;
+        (end, 0)
+    }).collect();
+    bounds[0] = (bounds[0].0 + 1, 1);
+    let moved = cut(&huge_text, &bounds, &mut store);
+    moved.validate(true).unwrap();
+    assert_eq!(join_value(&moved, true, &store), Err(WireError("value-parts-invalid-cut")));
     let lying = altered(&|l| {
         l.parts[0].byte_length = DecimalU64(103_037);
         l.parts[1].byte_length = DecimalU64(32);
