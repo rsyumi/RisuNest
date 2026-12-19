@@ -7,6 +7,7 @@ import { Mutex } from '../mutex'
 import { diffRootMutations } from './rootMutation'
 import type { PersistenceCanonicalCapture } from './reactivePersistenceCapture.svelte'
 import {
+    acknowledgeRootEntries,
     captureRootEntries,
     rootEntryChanges,
     rootFromEntries,
@@ -3362,6 +3363,8 @@ export class SaveCoordinator {
                 commit.unitMutations = [...(commit.unitMutations ?? []), ...diffFields(['preset', id], previous, next, new Set(['id']))]
                 presetRecords.set(id, next)
             }
+            // The root fields this commit stores, which alone advance when it succeeds.
+            let rootKeys: readonly string[] = []
             if (this.rootBaseline === null) commit.root = captured.root
             else {
                 this.rootBaseline = shareRootEntries(this.rootBaseline, captured.rootEntries)
@@ -3370,7 +3373,9 @@ export class SaveCoordinator {
                     commit.rootMutations = changes.rootMutations
                     if (changes.unitMutations.length) commit.unitMutations = [...(commit.unitMutations ?? []), ...changes.unitMutations]
                     // Empty split collections have no durable units, but their captured projection must converge.
-                    if (!changes.rootMutations.length && !changes.unitMutations.length) this.rootBaseline = captured.rootEntries
+                    if (!changes.rootMutations.length && !changes.unitMutations.length) {
+                        this.rootBaseline = acknowledgeRootEntries(this.rootBaseline, captured.rootEntries, changes.keys)
+                    } else rootKeys = changes.keys
                 }
             }
             if (!this.pluginStorageMatchesBaseline(captured)) {
@@ -3502,11 +3507,8 @@ export class SaveCoordinator {
                     if (this.dependencies.captureCharacters && !windowedCapture) this.setCharacterBaseline(captured)
                     this.currentRevision = committed.revision
                     this.dependencies.onLiveUnitsCommitted?.(committedUnitKeys(commit))
-                    if (commit.root || commit.rootMutations || commit.unitMutations?.some((value) => {
-                        const kind = JSON.parse(value.key)[0]
-                        return ['record', 'order', 'persona', 'toggle', 'variable', 'preset-protected'].includes(kind)
-                    }))
-                        this.rootBaseline = captured.rootEntries
+                    if (commit.root) this.rootBaseline = captured.rootEntries
+                    else if (rootKeys.length) this.rootBaseline = acknowledgeRootEntries(this.rootBaseline!, captured.rootEntries, rootKeys)
                     if (commit.pluginStorage) {
                         this.pluginStorageBaseline = captured.pluginStorageCanonical
                     }

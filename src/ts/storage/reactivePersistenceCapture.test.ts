@@ -9,7 +9,7 @@ import {
 import type { Database } from './database.svelte'
 import { captureMaterializedCharacter, diffMaterializedCharacter } from './persistentUnitCapture'
 import { cloneConversationByMessage } from './conversationInsertPages'
-import type { WorkingSetCommit } from './persistentDataStore'
+import { RevisionConflictError, type WorkingSetCommit } from './persistentDataStore'
 import { createStoreStub } from './persistentDataStore.testSupport'
 import { oracleRootChanges, SaveCoordinator } from './saveCoordinator.testSupport'
 import { diffRootEntries, rootFromEntries } from './entryBaselines'
@@ -442,6 +442,25 @@ function effectiveRootChanges(commit: { rootMutations?: unknown[]; unitMutations
     return JSON.parse(JSON.stringify({ rootMutations: commit.rootMutations ?? [], unitMutations: commit.unitMutations ?? [] }))
 }
 
+/** The root fields whose canonical values differ between two canonical roots. */
+function differingRootFields(left: string, right: string): string[] {
+    const before = JSON.parse(left) as Record<string, unknown>
+    const after = JSON.parse(right) as Record<string, unknown>
+    return [...new Set([...Object.keys(before), ...Object.keys(after)])]
+        .filter((key) => canonicalJson({ value: before[key] }) !== canonicalJson({ value: after[key] }))
+}
+
+/** The oracle with only `fields` advanced to the observed root. */
+function acknowledgeOracle(oracle: string, observed: string, fields: readonly string[]): string {
+    const next = JSON.parse(oracle) as Record<string, unknown>
+    const source = JSON.parse(observed) as Record<string, unknown>
+    for (const key of fields) {
+        if (Object.hasOwn(source, key)) Object.defineProperty(next, key, { value: source[key], enumerable: true, writable: true, configurable: true })
+        else delete next[key]
+    }
+    return canonicalJson(next)
+}
+
 async function runEntryBaselineDifferential(seed: number, mode: DifferentialMode, steps = 80) {
     const random = seededRandom(seed)
     const pick = <T,>(values: readonly T[]): T => values[Math.floor(random() * values.length)]
@@ -458,11 +477,17 @@ async function runEntryBaselineDifferential(seed: number, mode: DifferentialMode
     })
     let revision = 1
     let oracle: string | null = null
+    // The live root each capture observed, which the commit it builds must store.
+    let observed: string | null = null
     const failures: number[] = []
-    const interleaved: (() => void)[] = []
+    const conflicts: number[] = []
+    const beforeSend: (() => void)[] = []
+    const interleaved: ((participating: readonly string[]) => void)[] = []
+    const betweenRetries: (() => void)[] = []
+    const afterCompletion: (() => void)[] = []
     const mismatches: unknown[] = []
     const commit = vi.fn(async (request: WorkingSetCommit) => {
-        const expected = oracleRootChanges(oracle, differentialRoot(state.database))
+        const expected = oracleRootChanges(oracle, JSON.parse(observed!))
         const actual = effectiveRootChanges(request)
         const predicted = effectiveRootChanges(expected)
         if (canonicalJson(actual) !== canonicalJson(predicted)) mismatches.push({ actual, predicted })
@@ -470,14 +495,25 @@ async function runEntryBaselineDifferential(seed: number, mode: DifferentialMode
             failures.shift()
             throw new Error('synthetic commit failure')
         }
-        oracle = expected.canonical
-        interleaved.shift()?.()
+        if (conflicts.length && conflicts[0] === commit.mock.calls.length) {
+            conflicts.shift()
+            betweenRetries.shift()?.()
+            // Another writer moved the head; the same request is sent again at the new revision.
+            throw new RevisionConflictError(request.expectedRevision, request.expectedRevision + 1)
+        }
+        const participating = differingRootFields(oracle!, observed!)
+        interleaved.shift()?.(participating)
+        oracle = acknowledgeOracle(oracle!, observed!, participating)
         return { revision: request.expectedRevision + 1 }
     })
     const coordinator = new SaveCoordinator({
         store: createStoreStub({ commit, replaceFromDatabase: vi.fn() }),
         canonicalCapture,
         captureRoot: () => differentialRoot(state.database) as never,
+        beforeCapture: () => { observed = canonicalJson(differentialRoot(state.database)) },
+        // Read after the capture and before the commit is sent.
+        capturePresetRecords: () => { beforeSend.shift()?.(); return [] },
+        onLocalRevision: () => afterCompletion.shift()?.(),
         captureSelectedCharacter: () => null,
         replaceDatabase: () => undefined,
         clock: { setTimeout: () => ({}), clearTimeout: () => undefined },
@@ -565,39 +601,67 @@ async function runEntryBaselineDifferential(seed: number, mode: DifferentialMode
         }
         assertState(step)
     }
+    // A received change projected into the working set where live still holds the acknowledged
+    // value, and adopted as the acknowledged root.
+    const receive = (excluded: readonly string[] = []) => {
+        const accepted = JSON.parse(oracle!) as Record<string, unknown>
+        const candidates = ['username', 'setting', 'modules', 'explicitGlobalChatVariables', 'personas'].filter((key) => !excluded.includes(key))
+        if (!candidates.length) return
+        const key = pick(candidates)
+        const unchanged = canonicalJson({ value: differentialRoot(state.database)[key] }) === canonicalJson({ value: accepted[key] })
+        const value = key === 'username' ? `remote ${fresh()}` : key === 'setting' ? { nested: { count: 5 }, remote: fresh() }
+            : key === 'modules' ? [...((accepted.modules as unknown[]) ?? []), { id: fresh(), name: 'Remote', lorebook: [] }]
+            : key === 'personas' ? [...((accepted.personas as unknown[]) ?? [])].reverse()
+            : { ...(accepted.explicitGlobalChatVariables as object), remote: fresh() }
+        if (unchanged) db()[key] = structuredClone(value)
+        accepted[key] = value
+        revision = coordinator.revision + 1
+        coordinator.adoptAppliedUnitState(revision, accepted as never, null, [])
+        oracle = canonicalJson(accepted)
+    }
     for (let step = 0; step < steps; step++) {
         const label = `seed ${seed} ${mode} step ${step}`
         const action = random()
-        if (action < 0.55) edit()
-        else if (action < 0.68) await settle(`${label} flush`, coordinator.flushPendingDataLocally('differential'))
-        else if (action < 0.74) {
+        if (action < 0.5) edit()
+        else if (action < 0.6) await settle(`${label} flush`, coordinator.flushPendingDataLocally('differential'))
+        else if (action < 0.65) {
             failures.push(commit.mock.calls.length + 1)
             await settle(`${label} failed flush`, coordinator.flushPendingDataLocally('differential-failure'))
             failures.length = 0
-        } else if (action < 0.82) {
+        } else if (action < 0.71) {
             interleaved.push(edit)
             await settle(`${label} interleaved flush`, coordinator.flushPendingDataLocally('differential-interleaved'))
             interleaved.length = 0
-        } else if (action < 0.88) {
+        } else if (action < 0.75) {
+            beforeSend.push(edit)
+            await settle(`${label} edit before send`, coordinator.flushPendingDataLocally('differential-before-send'))
+            beforeSend.length = 0
+        } else if (action < 0.79) {
+            afterCompletion.push(edit)
+            await settle(`${label} edit after completion`, coordinator.flushPendingDataLocally('differential-after-completion'))
+            afterCompletion.length = 0
+        } else if (action < 0.83) {
+            // A receive adopted while the write is pending changes only fields the write leaves alone.
+            interleaved.push((participating) => receive(participating))
+            await settle(`${label} receive during write`, coordinator.flushPendingDataLocally('differential-receive-during-write'))
+            interleaved.length = 0
+        } else if (action < 0.87) {
+            const retries = random() < 0.5 ? 1 : 2
+            for (let index = 1; index <= retries; index++) {
+                conflicts.push(commit.mock.calls.length + index)
+                betweenRetries.push(edit)
+            }
+            await settle(`${label} revision conflict retries`, coordinator.flushPendingDataLocally('differential-conflict'))
+            conflicts.length = 0
+            betweenRetries.length = 0
+        } else if (action < 0.91) {
             const first = coordinator.flushPendingDataLocally('differential-queued')
             edit()
             const second = coordinator.flushPendingData('differential-queued-official')
             edit()
             await settle(`${label} queued flushes`, Promise.all([first, second]).then(() => undefined))
-        } else if (action < 0.94) {
-            // A received change projected into the working set and adopted as the acknowledged root.
-            const accepted = JSON.parse(oracle!) as Record<string, unknown>
-            const key = pick(['username', 'setting', 'modules', 'explicitGlobalChatVariables', 'personas'])
-            const unchanged = canonicalJson({ value: differentialRoot(state.database)[key] }) === canonicalJson({ value: accepted[key] })
-            const value = key === 'username' ? `remote ${fresh()}` : key === 'setting' ? { nested: { count: 5 }, remote: fresh() }
-                : key === 'modules' ? [...((accepted.modules as unknown[]) ?? []), { id: fresh(), name: 'Remote', lorebook: [] }]
-                : key === 'personas' ? [...((accepted.personas as unknown[]) ?? [])].reverse()
-                : { ...(accepted.explicitGlobalChatVariables as object), remote: fresh() }
-            if (unchanged) db()[key] = structuredClone(value)
-            accepted[key] = value
-            revision = coordinator.revision + 1
-            coordinator.adoptAppliedUnitState(revision, accepted as never, null, [])
-            oracle = canonicalJson(accepted)
+        } else if (action < 0.95) {
+            receive()
             assertState(`${label} adopted receive`)
         } else {
             // Overlapping captures beyond the two the old cache kept.
