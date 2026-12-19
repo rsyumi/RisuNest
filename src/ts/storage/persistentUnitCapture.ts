@@ -2,6 +2,7 @@ import type { Chat, character } from './database.svelte'
 import type { ConversationMutation, PersistentUnitMutation } from './persistentDataStore'
 import { canonicalJson, canonicalClone, canonicalValuesEqual, messageReplaceRange, requiresWholeObjectCapture } from './saveCoordinatorHelpers'
 import { isConversationSummaryStub } from './conversationResidency'
+import { captureEntryValue } from './entryBaselines'
 
 type CompleteCharacter = character
 
@@ -31,7 +32,7 @@ export function captureMaterializedCharacter(value: CompleteCharacter): Complete
         .filter((key) => chat[key] !== undefined && (key !== 'message' || (!isConversationSummaryStub(chat)
             && Object.prototype.propertyIsEnumerable.call(chat, 'message'))))
         .map((key) => [key, key === 'message'
-            ? chat.message.map((message, index) => JSON.parse(canonicalJson({ [index]: message }))[index])
+            ? chat.message.map((message, index) => captureEntryValue(String(index), message))
             : canonicalClone(chat[key])])) as Chat)
     return result
 }
@@ -91,14 +92,14 @@ export function diffRecordCollection(collection: string, before: unknown[], afte
     for (const id of new Set([...previous.keys(), ...next.keys()])) {
         // Captured records keep unchanged members as the same object.
         if (previous.get(id) === next.get(id)) continue
-        if (canonicalJson(previous.get(id) ?? null) === canonicalJson(next.get(id) ?? null)) continue
+        if (canonicalValuesEqual(previous.get(id) ?? null, next.get(id) ?? null)) continue
         if (collection !== 'plugins' && previous.has(id) !== next.has(id)) mutations.push(next.has(id)
             ? { key: JSON.stringify(['exists', collection, id]), type: 'set', value: true }
             : { key: JSON.stringify(['exists', collection, id]), type: 'delete' })
         mutations.push(next.has(id) ? { key: JSON.stringify(['record', collection, id]), type: 'set', value: next.get(id) }
             : { key: JSON.stringify(['record', collection, id]), type: 'delete' })
     }
-    if (canonicalJson([...previous.keys()]) !== canonicalJson([...next.keys()])) {
+    if (!canonicalValuesEqual([...previous.keys()], [...next.keys()])) {
         mutations.push({ key: JSON.stringify(['order', collection]), type: 'set', value: [...next.keys()] })
     }
     return mutations

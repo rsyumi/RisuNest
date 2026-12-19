@@ -178,6 +178,9 @@ describe('production reactive persistence captures', () => {
         expect(cached.materializedCharacters!().get('synthetic')).toBe(first)
         outside = 'after'
         expect(cached.materializedCharacters!().get('synthetic')!.chats[0].message.map((message) => message.data)).toEqual(['0:after', '1:after'])
+        const chat = state.database.characters[0].chats[0]
+        expect(cloneConversationByMessage(chat).message.map((message) => message.data)).toEqual(['0:after', '1:after'])
+        expect(captureMaterializedCharacter(state.database.characters[0]).chats[0].message.map((message) => message.data)).toEqual(['0:after', '1:after'])
     })
 
     it('reuses unchanged message encoding and decoded values when resident chat metadata changes', () => {
