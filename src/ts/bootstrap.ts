@@ -152,7 +152,7 @@ import {
     createNativeOfficialPublicationRecovery,
     type NativeOfficialPublicationRecovery,
 } from "./storage/sync/nativeOfficialPublicationRecovery";
-import { checkNativeStartupStatus } from './nativeStartup'
+import { checkNativeStartupStatus, storeUpgradeText, upgradeStoreAtStart } from './nativeStartup'
 import {
     createSyncExitCoordinator,
     type SyncExitDrainAdapter,
@@ -238,6 +238,9 @@ export async function loadData() {
         }
 
         await transition('persistent-storage', language.risuNest.startup.storage)
+        if (isTauri) await upgradeStoreAtStart((progress) => {
+            LoadingStatusState.text = storeUpgradeText(language.risuNest.startup, progress)
+        })
         const storeCompaction = isTauri
             ? await compactRequestedStoreAtStart((text) => { LoadingStatusState.text = text })
             : null

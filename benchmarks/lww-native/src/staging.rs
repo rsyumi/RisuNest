@@ -109,7 +109,8 @@ fn measure_staging() {
         assert_eq!(rows("conversations"), (characters * conversations) as i64);
         assert_eq!(rows("messages"), (characters * conversations * messages_per_chat) as i64);
         if characters > 0 {
-            let detail: String = store.connection.query_row("SELECT detail FROM characters WHERE generation=?1 AND character_id='synthetic-character-00000000'", [&staged.staging_id], |row| row.get(0)).unwrap();
+            let owner = crate::persistent_store::query::character_owner("synthetic-character-00000000");
+            let detail = crate::persistent_store::query::record_body(&store.connection, &staged.staging_id, owner).unwrap();
             assert_eq!(serde_json::from_str::<Value>(&detail).unwrap()["desc"], format!("0:{}", "x".repeat(description_bytes)));
         }
         assert_eq!(store.connection.query_row("SELECT count(*) FROM lww_binding_source_units WHERE staging_id=?1", [&staged.staging_id], |row| row.get::<_,i64>(0)).unwrap(), incoming.len() as i64);

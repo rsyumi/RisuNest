@@ -164,12 +164,15 @@ impl PersistentStore {
         commit::require_staging(&self.connection, staging_id)?;
         let mut root = normalize_root(root.clone())?;
         let mut presets: Vec<Value> = {
-            let mut q=self.connection.prepare("SELECT value FROM bot_presets WHERE generation=?1 ORDER BY configured_index,preset_id")?;
-            let rows = q
+            let mut q=self.connection.prepare("SELECT preset_id FROM bot_presets WHERE generation=?1 ORDER BY configured_index,preset_id")?;
+            let ids = q
                 .query_map([staging_id], |r| r.get::<_, String>(0))?
                 .collect::<Result<Vec<_>, _>>()?;
-            rows.into_iter()
-                .map(|r| serde_json::from_str(&r).map_err(Into::into))
+            ids.iter()
+                .map(|id| {
+                    let text = super::query::record_body(&self.connection, staging_id, super::query::preset_owner(id))?;
+                    serde_json::from_str(&text).map_err(Into::into)
+                })
                 .collect::<StoreResult<_>>()?
         };
         if !presets.is_empty() {
@@ -186,11 +189,9 @@ impl PersistentStore {
         commit::require_staging(&self.connection, staging_id)?;
         let mut presets = presets.to_vec();
         assign_ids(&mut presets)?;
-        let raw: String = self.connection.query_row(
-            "SELECT value FROM root WHERE generation=?1",
-            [staging_id],
-            |r| r.get(0),
-        )?;
+        let raw = super::query::root_text(&self.connection, staging_id)?.ok_or_else(|| StoreError::Validation {
+            message: "Staging generation does not exist".into(),
+        })?;
         let mut root: Value = serde_json::from_str(&raw)?;
         preserve_preset_mirrors(&mut root, &mut presets);
         self.replace_put_presets(staging_id, &presets)?;
@@ -219,23 +220,11 @@ mod tests {
                 ],
             )
             .unwrap();
-        let raw: String = store
-            .connection
-            .query_row(
-                "SELECT value FROM root WHERE generation=?1",
-                [&stage],
-                |r| r.get(0),
-            )
-            .unwrap();
+        let raw = super::super::query::root_text(&store.connection, &stage).unwrap().unwrap();
         let root: Value = serde_json::from_str(&raw).unwrap();
         let selected = root["botPresetsId"].as_str().unwrap();
-        let raw: String = store
-            .connection
-            .query_row(
-                "SELECT value FROM bot_presets WHERE generation=?1 AND preset_id=?2",
-                params![stage, selected],
-                |r| r.get(0),
-            )
+        let raw = super::super::query::record_text(&store.connection, &stage, super::super::query::preset_owner(selected))
+            .unwrap()
             .unwrap();
         let preset: Value = serde_json::from_str(&raw).unwrap();
         assert_eq!(preset["temperature"], 0.8);

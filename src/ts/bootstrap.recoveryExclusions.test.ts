@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { BootstrapTestState } from './bootstrap.testSupport'
 
-const startupMocks = vi.hoisted(() => ({ checkNativeStartupStatus: vi.fn() }))
+const startupMocks = vi.hoisted(() => ({
+    checkNativeStartupStatus: vi.fn(), storeUpgradeText: vi.fn(), upgradeStoreAtStart: vi.fn(async () => false),
+}))
 const defaultPlugins = vi.hoisted(() => ({ startDefaultPluginBootstrap: vi.fn() }))
 vi.mock('./plugins/defaultPluginBootstrap.svelte', () => defaultPlugins)
 const startup = vi.hoisted((): BootstrapTestState => ({
@@ -114,6 +116,7 @@ import { alertError, alertNormal, alertToast, alertTOS, waitAlert } from './aler
 import { invoke } from '@tauri-apps/api/core'
 import { initializePersistentStorage } from './storage/persistentStorageRuntime'
 import { compactRequestedStoreAtStart, showStoreCompactionNotice } from './storage/storeCompaction'
+import { upgradeStoreAtStart } from './nativeStartup'
 import { bootFailure, LoadingStatusState } from './stores.svelte'
 import { loadRisuAccountData } from './drive/accounter'
 import { initializeOfficialAccountBootstrap } from './storage/sync/officialAccountBootstrap'
@@ -453,11 +456,26 @@ describe('store compaction at start', () => {
         let answerTerms!: (accepted: boolean) => void
         vi.mocked(alertTOS).mockReturnValueOnce(new Promise((resolve) => { answerTerms = resolve }))
         await loadData()
+        expect(vi.mocked(upgradeStoreAtStart).mock.invocationCallOrder[0])
+            .toBeLessThan(vi.mocked(compactRequestedStoreAtStart).mock.invocationCallOrder[0])
         expect(vi.mocked(compactRequestedStoreAtStart).mock.invocationCallOrder[0])
             .toBeLessThan(vi.mocked(initializePersistentStorage).mock.invocationCallOrder[0])
         expect(showStoreCompactionNotice).not.toHaveBeenCalled()
         answerTerms(true)
         await vi.waitFor(() => expect(showStoreCompactionNotice).toHaveBeenCalledExactlyOnceWith(result))
+    })
+
+    it('opens nothing after an upgrade that lacked space and shows the shortfall panel', async () => {
+        vi.mocked(upgradeStoreAtStart).mockRejectedValueOnce(
+            Object.assign(new Error('no space'), { code: 'upgrade-no-space', shortfallBytes: 4096 }),
+        )
+        await loadData()
+        expect(compactRequestedStoreAtStart).not.toHaveBeenCalled()
+        expect(initializePersistentStorage).not.toHaveBeenCalled()
+        expect(bootFailure.set).toHaveBeenLastCalledWith({
+            kind: 'upgrade-no-space', message: 'no space', stage: 'persistent-storage', shortfallBytes: 4096,
+        })
+        expect(alertError).not.toHaveBeenCalled()
     })
 })
 

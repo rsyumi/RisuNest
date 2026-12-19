@@ -5,7 +5,7 @@ use super::{
 };
 use crate::asset_repository::owner_manifest_codec::OwnerManifestEntry;
 use flate2::{Compression, GzBuilder};
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::HashMap;
@@ -214,28 +214,27 @@ pub(crate) fn derive_identity_root(
     generation: &str,
     root: &mut Map<String, Value>,
 ) -> StoreResult<()> {
-    let presets: Vec<Value> = {
+    let preset_ids: Vec<String> = {
         let mut q = connection.prepare(
-            "SELECT value FROM bot_presets WHERE generation=?1 ORDER BY configured_index,preset_id",
+            "SELECT preset_id FROM bot_presets WHERE generation=?1 ORDER BY configured_index,preset_id",
         )?;
-        let records = q
+        let ids = q
             .query_map([generation], |r| r.get::<_, String>(0))?
             .collect::<Result<Vec<_>, _>>()?;
-        records
-            .into_iter()
-            .map(|record| serde_json::from_str(&record).map_err(Into::into))
-            .collect::<StoreResult<_>>()?
+        ids
     };
     // A selection that names no preset is RisuAI's no-preset selection: the root keeps its own values.
     let selected = match root.get("botPresetsId") {
-        Some(Value::String(id)) => presets
-            .iter()
-            .position(|p| p.get("id").and_then(Value::as_str) == Some(id.as_str())),
+        Some(Value::String(id)) => preset_ids.iter().position(|preset_id| preset_id == id),
         Some(value) => value.as_u64().map(|index| index as usize),
         None => Some(0),
     };
     if root.contains_key("botPresetsId"){root.insert("botPresetsId".into(), selected.map_or(Value::from(-1), Value::from));}
-    if let Some(preset) = selected.and_then(|index| presets.get(index)) {
+    let preset: Option<Value> = selected
+        .and_then(|index| preset_ids.get(index))
+        .map(|id| preset_text(connection, generation, id).and_then(|text| Ok(serde_json::from_str(&text)?)))
+        .transpose()?;
+    if let Some(preset) = &preset {
         for &(key, field) in PRESET_MIRRORS {
             let flag = match key {
                 "seperateModelsForAxModels" | "seperateModels" => Some("doNotChangeSeperateModels"),
@@ -470,16 +469,7 @@ fn create_controlled_inner(
         },
     )?;
 
-    let root: String = connection
-        .query_row(
-            "SELECT value FROM root WHERE generation = ?1",
-            [&target.generation],
-            |row| row.get(0),
-        )
-        .optional()?
-        .ok_or_else(|| StoreError::Validation {
-            message: "Pinned generation has no persistent root".to_owned(),
-        })?;
+    let root = root_text(connection, &target.generation)?;
     let mut root = into_object(
         serde_json::from_str(&root)?,
         "Persistent root must be an object",
@@ -1201,6 +1191,37 @@ impl<F: Fn() -> bool> Write for CancellationAwareWriter<'_, F> {
     }
 }
 
+/// The logical root text of a pinned generation.
+pub(crate) fn root_text(connection: &Connection, generation: &str) -> StoreResult<String> {
+    super::query::root_text(connection, generation)?.ok_or_else(|| StoreError::Validation {
+        message: "Pinned generation has no persistent root".to_owned(),
+    })
+}
+
+/// The logical body of a stored preset.
+pub(crate) fn preset_text(connection: &Connection, generation: &str, preset_id: &str) -> StoreResult<String> {
+    super::query::record_body(connection, generation, super::query::preset_owner(preset_id))
+}
+
+/// The logical body of a stored character, without its conversations.
+pub(crate) fn character_text(connection: &Connection, generation: &str, character_id: &str) -> StoreResult<String> {
+    super::query::record_body(connection, generation, super::query::character_owner(character_id))
+}
+
+/// The logical body of a stored conversation, without its messages.
+pub(crate) fn conversation_text(
+    connection: &Connection,
+    generation: &str,
+    character_id: &str,
+    conversation_id: &str,
+) -> StoreResult<String> {
+    super::query::record_body(
+        connection,
+        generation,
+        super::query::conversation_owner(character_id, conversation_id),
+    )
+}
+
 // One enumerator serves the RisuSave export and the official account projection,
 // so an archived character cannot reach either as a marker-only shell.
 pub(crate) fn character_ids(connection: &Connection, generation: &str) -> StoreResult<Vec<String>> {
@@ -1224,7 +1245,7 @@ fn write_preset_array(
 ) -> StoreResult<()> {
     writer.write_all(b"[")?;
     let mut statement = connection.prepare(
-        "SELECT value FROM bot_presets
+        "SELECT preset_id FROM bot_presets
          WHERE generation = ?1 ORDER BY configured_index ASC",
     )?;
     let mut rows = statement.query([generation])?;
@@ -1235,8 +1256,8 @@ fn write_preset_array(
             writer.write_all(b",")?;
         }
         first = false;
-        let serialized: String = row.get(0)?;
-        let value: Value = serde_json::from_str(&serialized)?;
+        let preset_id: String = row.get(0)?;
+        let value: Value = serde_json::from_str(&preset_text(connection, generation, &preset_id)?)?;
         serde_json::to_writer(&mut *writer, &value)?;
     }
     writer.write_all(b"]")?;
@@ -1252,18 +1273,13 @@ fn write_character(
     writer: &mut dyn Write,
     is_cancelled: &impl Fn() -> bool,
 ) -> StoreResult<()> {
-    let detail: String = connection
-        .query_row(
-            "SELECT detail FROM characters WHERE generation = ?1 AND character_id = ?2",
-            params![generation, character_id],
-            |row| row.get(0),
-        )
-        .optional()?
-        .ok_or_else(|| StoreError::Validation {
+    if !super::query::record_exists(connection, generation, super::query::character_owner(character_id))? {
+        return Err(StoreError::Validation {
             message: format!("Pinned character {character_id} is missing"),
-        })?;
+        });
+    }
     let mut character = into_object(
-        serde_json::from_str(&detail)?,
+        serde_json::from_str(&character_text(connection, generation, character_id)?)?,
         "Character detail must be an object",
     )?;
     owner_projector.project_character(character_id, &mut character)?;
@@ -1284,7 +1300,7 @@ fn write_conversations(
     is_cancelled: &impl Fn() -> bool,
 ) -> StoreResult<()> {
     let mut statement = connection.prepare(
-        "SELECT conversation_id, detail FROM conversations
+        "SELECT conversation_id FROM conversations
          WHERE generation = ?1 AND character_id = ?2 ORDER BY configured_index ASC",
     )?;
     let mut rows = statement.query(params![generation, character_id])?;
@@ -1296,7 +1312,7 @@ fn write_conversations(
         }
         first = false;
         let conversation_id: String = row.get(0)?;
-        let serialized: String = row.get(1)?;
+        let serialized = conversation_text(connection, generation, character_id, &conversation_id)?;
         let mut conversation = into_object(
             serde_json::from_str(&serialized)?,
             "Conversation detail must be an object",
@@ -1517,8 +1533,167 @@ fn take_root_block_value(root: &mut Map<String, Value>, key: &str) -> Option<Val
     root.shift_remove(key)
 }
 
+/// A library that reaches every split form of the stored root and records, for comparing export
+/// bytes with what the released code wrote for the same library.
+#[cfg(test)]
+pub(crate) fn export_identity_library(directory: &Path) -> (super::PersistentStore, i64) {
+    use serde_json::json;
+    let mut store = super::PersistentStore::open(directory).unwrap();
+    let staging = store.replace_begin().unwrap().staging_id;
+    let cas = crate::asset_repository::PayloadCas::new(directory).unwrap();
+    let png = hex::decode("89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000b49444154789c636000020000050001a5f645400000000049454e44ae426082").unwrap();
+    let payload = cas.prepare_bytes(&png).unwrap();
+    let alias = |key: &str, kind: &str, name: &str, metadata: Value| AssetAlias {
+        key: key.into(),
+        object_hash: Some(payload.content_hash.clone()),
+        kind: kind.into(),
+        size: payload.byte_size as i64,
+        mime: "image/png".into(),
+        name: name.into(),
+        ext: "png".into(),
+        inlay_type: (kind == "inlay").then(|| "image".into()),
+        width: (kind == "inlay").then_some(1),
+        height: (kind == "inlay").then_some(1),
+        metadata,
+    };
+    store
+        .replace_put_asset_aliases(
+            &staging,
+            &[
+                alias("inlay-a", "inlay", "inlay-a.png", json!({"createdAt":123,"charId":"char-a","chatId":"chat-a"})),
+                alias("assets/icon.png", "asset", "icon.png", json!({})),
+            ],
+        )
+        .unwrap();
+    let long = |seed: &str| seed.repeat(20 * 1024 / seed.len() + 1);
+    store
+        .replace_put_root(
+            &staging,
+            &json!({
+                "username": "Export \"identity\" \\ 한국어 😀",
+                "characterOrder": [{"id":"folder-a","name":"Folder","data":["char-b"],"color":"red","img":"assets/icon.png"},"char-a"],
+                "botPresetsId": "preset-b",
+                "selectedPersona": "persona-b",
+                "personas": [{"id":"persona-a","name":"First","icon":"assets/icon.png"},{"id":"persona-b","name":"Second","note":long("persona ")}],
+                "modules": [{"id":"module-a","name":"Module","lorebook":[{"key":"k","content":long("lore ")}],"assets":[["Icon","assets/icon.png","png"]]}],
+                "plugins": [{"name":"plugin-a","script":long("let x = 1; "),"version":"3.0"}],
+                "loadouts": [{"id":"loadout-a","name":"Loadout"}],
+                "customModels": [{"id":"model-a","name":"Model","url":"http://127.0.0.1:9/v1"}],
+                "explicitGlobalChatVariables": {"zeta":"1","alpha":long("v")},
+                "protectedPresetValues": {"fallbackModels":["model-a"]},
+                "customCSS": "c".repeat(70 * 1024),
+                "temperature": 0.7,
+                "maxContext": 16384,
+                "largeNumber": 12345678901234567890u64,
+                "negative": -1.5e-7,
+                "nothing": null,
+                "pluginCustomStorage": {"2":true,"10":null,"plugin-key":{"nested":[1,"two",{"three":3}]}},
+                "account": {"id":"stored-account","token":"stored-token"},
+                "unknownRoot": {"kept":true}
+            }),
+        )
+        .unwrap();
+    store
+        .replace_put_presets(
+            &staging,
+            &[
+                json!({"id":"preset-a","name":"Preset A","image":"assets/icon.png","mainPrompt":long("prompt "),"temperature":0.8}),
+                json!({"id":"preset-b","name":"Preset B","mainPrompt":"short","promptTemplate":[{"type":"plain","text":long("template ")}]}),
+            ],
+        )
+        .unwrap();
+    let message = |role: &str, data: &str, id: &str| json!({"role":role,"data":data,"chatId":id,"time":1700000000000u64});
+    store
+        .replace_add_characters(
+            &staging,
+            &[
+                json!({"chaId":"char-a","type":"character","name":"Alpha","image":"assets/icon.png","desc":long("desc "),"firstMessage":"Hello {{user}}","creatorNotes":"notes","additionalAssets":[["Icon","assets/icon.png","png"]],"globalLore":[{"key":"k","content":"lore"}],"chatPage":1,"chats":[
+                    {"id":"chat-a","name":"Chat A","message":[message("user","hi {{inlay::inlay-a}}","m-1"),message("char",&long("reply "),"m-2")],"note":"","scriptstate":{"$turn":3,"$name":"Alpha","$big":long("s")},"hypaV3Data":{"summaries":[{"text":"summary","chatMemos":["m-1"],"isImportant":false}]},"localLore":[],"bigField":long("field "),"folderId":"chat-folder"},
+                    {"id":"chat-b","name":"Chat B","message":[],"scriptstate":{},"hypaV3Data":{"summaries":[]}}
+                ]}),
+                json!({"chaId":"char-b","type":"character","name":"Beta","desc":"short","chats":[{"id":"chat-c","name":"Chat C","message":[message("user","second","m-3")]}],"chatPage":0}),
+            ],
+        )
+        .unwrap();
+    let revision = store.replace_commit(&staging, Some(0)).unwrap().revision;
+    (store, revision)
+}
+
 #[cfg(test)]
 mod tests {
+    /// What the v1 store wrote for `export_identity_library`, one `<export> <length> <sha-256>`
+    /// line per export.
+    #[cfg(feature = "native-kei-upload-pilot")]
+    const V1_STORE_EXPORTS: &str = "\
+risu-save omit-account=false 2590 5d27b66113e6f8832a4f1bd598f5aa32526118ca899977ea9d15855bbb060413\n\
+risu-save omit-account=true 2590 5d27b66113e6f8832a4f1bd598f5aa32526118ca899977ea9d15855bbb060413\n\
+risu-save vault-account 2620 3ab34ee8175d7651585151b667e43f45fc181a06e5de48d9bef5f528b5f80493\n\
+kei 340284 e2c2feadea8e5ff05309bed9cda9fe8793dec2fba56d4ac6866dbe16dd8e0dc0\n\
+record r1:asset:WyJhc3NldHMvaWNvbi5wbmciXQ 264 90336426457e20e0d163e6fa1395fb7032b73f0af37ccfc43560466c3fb77969\n\
+object e938c101e9b2aec72dd24b48a0d265a486925aec1cc36eb2f96e2cd83eb09472 76 e938c101e9b2aec72dd24b48a0d265a486925aec1cc36eb2f96e2cd83eb09472\n\
+record r1:character:WyJjaGFyLWEiXQ 20994 7f2184c85500dbce9d74e20e703e55210afe1facbf2aca0ffec1e22689024e21\n\
+record r1:character:WyJjaGFyLWIiXQ 307 f3a46971aa6663b51acc0f77e2f4c03006e258b8f3d8f4cbe78e25f148263f7a\n\
+object 3dfbd81212622fd0ecbc37a170e6512842a0624a9d5f4a60e51c68fd9d02142d 20687 3dfbd81212622fd0ecbc37a170e6512842a0624a9d5f4a60e51c68fd9d02142d\n\
+record r1:conversation:WyJjaGFyLWEiLCJjaGF0LWEiXQ 41405 2efcf300298383c2251c967eed5a28348dd1db4d296949c530eb23c81b96dc81\n\
+record r1:conversation:WyJjaGFyLWEiLCJjaGF0LWIiXQ 205 559ab6d5156a0dceaa6858b6e2f9024acf24e075832d776e1085940623c9a38d\n\
+object 8543f8328174b89ec12c2f42a272f291a6beede1c7818bf0e99e0566bc88aaed 126 8543f8328174b89ec12c2f42a272f291a6beede1c7818bf0e99e0566bc88aaed\n\
+record r1:conversation:WyJjaGFyLWIiLCJjaGF0LWMiXQ 236 7e7b7c0b8149605774ea1cc8768283cb6be4044c674c07cc0ea147a2a8c6f5af\n\
+record r1:inlay:WyJpbmxheS1hIl0 315 8cde65e1836b754a1186a4dd16b96e955ebd914e3fba556a548aad18a8b87ef7\n\
+record r1:plugin:WyJcdTAwMDB1bm93bmVkIiwiMTAiXQ 104 3004ccea14b1c6e4817e6f05b1526aca9b9b45b425c1fa137b9947e39b1aa91b\n\
+record r1:plugin:WyJcdTAwMDB1bm93bmVkIiwiMiJd 104 0a28bbbafc8d1fddf87c5dbe9d06e5831e179358613601d388c5f5e4423903b3\n\
+record r1:plugin:WyJcdTAwMDB1bm93bmVkIiwicGx1Z2luLWtleSJd 132 c32bb50c41669e8fc486d7ab88d103e72b0e3e21eea466980a9ae67e91b806fd\n\
+record r1:preset:WyJwcmVzZXQtYSJd 20661 1bf4e40eaf36c41a947696139ae53992007d33bde09d475c1c18e53d13bb7f64\n\
+record r1:preset:WyJwcmVzZXQtYiJd 20670 d56472c5a4945882740bd7f42c031350f42f9bae99e81edb246e8aa1f9d0aa64\n\
+object e938c101e9b2aec72dd24b48a0d265a486925aec1cc36eb2f96e2cd83eb09472 76 e938c101e9b2aec72dd24b48a0d265a486925aec1cc36eb2f96e2cd83eb09472\n\
+record r1:root 154762 733e407c5b7e74945a1c99d6a244c015ec92d00179c0deed282dccdf6c23cd38";
+
+    #[cfg(feature = "native-kei-upload-pilot")]
+    #[test]
+    fn risu_save_kei_and_capture_bytes_match_the_v1_store() {
+        use sha2::Digest;
+        #[derive(Default)]
+        struct Records(Vec<(String, Vec<u8>)>);
+        impl super::super::content_capture::ContentCaptureSink for Records {
+            fn begin(&mut self, _: &super::super::sync_selection::CaptureIdentity, _: Option<i64>) -> StoreResult<()> { Ok(()) }
+            fn remove_record(&mut self, _: &str) -> StoreResult<()> { Ok(()) }
+            fn record(&mut self, key: &str, bytes: &[u8]) -> StoreResult<()> { self.0.push((format!("record {key}"), bytes.to_vec())); Ok(()) }
+            fn object(&mut self, hash: &str, bytes: &[u8]) -> StoreResult<()> { self.0.push((format!("object {hash}"), bytes.to_vec())); Ok(()) }
+            fn reference(&mut self, _: &str, _: &str, _: u64) -> StoreResult<()> { Ok(()) }
+            fn finish(&mut self) -> StoreResult<()> { Ok(()) }
+        }
+        struct Never;
+        impl crate::local_backup::CancellationProbe for Never {
+            fn is_cancelled(&self) -> bool { false }
+        }
+        let directory = TempDir::new().unwrap();
+        let (mut store, revision) = super::export_identity_library(directory.path());
+        let mut exports = Vec::new();
+        let lease = store.acquire_revision(revision).unwrap().lease;
+        for omit in [false, true] {
+            let exported = store.export_risu_save(&lease, omit).unwrap();
+            exports.push((format!("risu-save omit-account={omit}"), fs::read(&exported.path).unwrap()));
+        }
+        {
+            let (connection, target) = store.read_view(Some(&lease)).unwrap();
+            let vault = json!({"id":"vault-account","token":"vault-token"});
+            let exported = create(connection, &store.snapshots_dir, &target, &lease, false, Some(&vault)).unwrap();
+            exports.push(("risu-save vault-account".to_owned(), fs::read(&exported.path).unwrap()));
+            let mut payload = Vec::new();
+            super::super::kei::write_payload(connection, &target.generation, "kei-token", &vault, &mut payload).unwrap();
+            exports.push(("kei".to_owned(), payload));
+        }
+        store.release_revision(&lease).unwrap();
+        let mut records = Records::default();
+        store.prepare_content_capture("identity", "backup", revision).unwrap().project(&mut records, &Never).unwrap();
+        exports.extend(records.0);
+        let digests = exports
+            .iter()
+            .map(|(name, bytes)| format!("{name} {} {}", bytes.len(), hex::encode(sha2::Sha256::digest(bytes))))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert_eq!(digests, V1_STORE_EXPORTS);
+    }
+
     #[test]
     fn plugin_export_selects_metadata_before_reading_values_and_preserves_legacy_order() {
         let connection = rusqlite::Connection::open_in_memory().unwrap();
@@ -2509,19 +2684,10 @@ mod tests {
 
     #[test]
     fn local_exports_replace_inert_stored_accounts_only_with_explicit_vault_data() {
-        let (_directory, store, _revision, lease) = fixture();
-        let (connection, target) = store.read_view(Some(&lease)).unwrap();
-        let stored: String = connection.query_row(
-            "SELECT value FROM root WHERE generation = ?1", [&target.generation], |row| row.get(0),
-        ).unwrap();
-        let mut root: Value = serde_json::from_str(&stored).unwrap();
-        root["account"] = json!({"id":"foreign-account", "token":"inert-stored-token"});
-        store.connection.execute(
-            "UPDATE root SET value = ?1 WHERE generation = ?2",
-            rusqlite::params![serde_json::to_string(&root).unwrap(), target.generation],
-        ).unwrap();
+        let (_directory, mut store, _revision, lease) = fixture();
+        let stored_account = json!({"id":"foreign-account", "token":"inert-stored-token"});
+        super::super::tests::put_root_field(&mut store, "account", &stored_account);
         // Use a fresh lease to observe the synthetic pre-existing stored account.
-        let mut store = store;
         store.release_revision(&lease).unwrap();
         let lease = store.acquire_revision(store.revision().unwrap()).unwrap().lease;
         let (connection, target) = store.read_view(Some(&lease)).unwrap();
@@ -2532,10 +2698,8 @@ mod tests {
             assert_eq!(blocks[0].value.get("account"), if omit { None } else { account });
             assert!(!blocks[0].value.to_string().contains("inert-stored-token"));
         }
-        let persisted: String = store.connection.query_row(
-            "SELECT value FROM root WHERE generation = ?1", [&target.generation], |row| row.get(0),
-        ).unwrap();
-        assert_eq!(serde_json::from_str::<Value>(&persisted).unwrap()["account"], root["account"]);
+        let persisted = super::super::query::read_root_fields(connection, &target.generation, &["account"]).unwrap();
+        assert_eq!(persisted["account"], stored_account);
     }
 
     #[test]
@@ -2966,7 +3130,7 @@ mod tests {
         store
             .connection
             .execute(
-                "UPDATE root SET value = '{' WHERE generation = ?1",
+                "UPDATE library_roots SET byte_size = byte_size + 1 WHERE generation = ?1",
                 [&generation],
             )
             .unwrap();

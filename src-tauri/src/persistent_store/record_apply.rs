@@ -444,16 +444,8 @@ pub(super) fn apply_record_rows(
 ) -> Result<(), StoreError> {
     match (locator, envelope) {
         (LogicalRecordLocator::Root, LogicalRecordEnvelope::Root { value, owner_heads }) => {
-            transaction
-                .execute(
-                    "INSERT INTO root (generation, value) VALUES (?1, ?2)
-                     ON CONFLICT(generation) DO UPDATE SET value = excluded.value",
-                    params![
-                        generation,
-                        serde_json::to_string(value).map_err(json_error)?
-                    ],
-                )
-                .map_err(sql_error)?;
+            let text = serde_json::to_vec(value).map_err(json_error)?;
+            super::root_store::write_root(transaction, generation, &mut &text[..], text.len() as u64)?;
             transaction
                 .execute(
                     "DELETE FROM asset_owner_heads
@@ -478,23 +470,31 @@ pub(super) fn apply_record_rows(
                 .and_then(Value::as_str)
                 .unwrap_or_default();
             let image = value.get("image").and_then(Value::as_str);
+            let record = super::commit::write_record_text(
+                transaction,
+                generation,
+                super::query::preset_owner(preset_id),
+                &serde_json::to_vec(value).map_err(json_error)?,
+            )?;
             transaction
                 .execute(
                     "INSERT INTO bot_presets (
-                        generation, preset_id, configured_index, name, image, value
-                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                        generation, preset_id, configured_index, name, image, compact_value, external_fields
+                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
                      ON CONFLICT(generation, preset_id) DO UPDATE SET
                         configured_index = excluded.configured_index,
                         name = excluded.name,
                         image = excluded.image,
-                        value = excluded.value",
+                        compact_value = excluded.compact_value,
+                        external_fields = excluded.external_fields",
                     params![
                         generation,
                         preset_id,
                         sqlite_i64(*configured_index, "preset configured index")?,
                         name,
                         image,
-                        serde_json::to_string(value).map_err(json_error)?,
+                        record.compact,
+                        record.external_fields,
                     ],
                 )
                 .map_err(sql_error)?;
@@ -556,12 +556,19 @@ pub(super) fn apply_record_rows(
                 .and_then(Value::as_i64)
                 .unwrap_or_default();
             let trash_time = object.get("trashTime").and_then(Value::as_i64);
+            let record = super::commit::write_record_text(
+                transaction,
+                generation,
+                super::query::character_owner(character_id),
+                &serde_json::to_vec(detail).map_err(json_error)?,
+            )?;
             transaction
                 .execute(
                     "INSERT INTO characters (
                         generation, character_id, configured_index, recent_at, trashed,
-                        name, image, conversation_count, type, creator_notes, trash_time, detail
-                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+                        name, image, conversation_count, type, creator_notes, trash_time,
+                        compact_detail, external_fields
+                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
                      ON CONFLICT(generation, character_id) DO UPDATE SET
                         configured_index = excluded.configured_index,
                         recent_at = excluded.recent_at,
@@ -572,7 +579,8 @@ pub(super) fn apply_record_rows(
                         type = excluded.type,
                         creator_notes = excluded.creator_notes,
                         trash_time = excluded.trash_time,
-                        detail = excluded.detail,
+                        compact_detail = excluded.compact_detail,
+                        external_fields = excluded.external_fields,
                         archived_object = NULL",
                     params![
                         generation,
@@ -589,7 +597,8 @@ pub(super) fn apply_record_rows(
                             .unwrap_or("character"),
                         object.get("creatorNotes").and_then(Value::as_str),
                         trash_time,
-                        serde_json::to_string(detail).map_err(json_error)?,
+                        record.compact,
+                        record.external_fields,
                     ],
                 )
                 .map_err(sql_error)?;
@@ -640,13 +649,19 @@ pub(super) fn apply_record_rows(
                 identity_remap: if let LogicalRecordEnvelope::ArchivedCharacter { identity_remap, .. } = envelope { identity_remap.iter().cloned().map(serde_json::from_value).collect::<Result<_,_>>()? } else { unreachable!() },
             };
             let marker = super::archive::marker_detail(character_id, name, character_type);
+            let record = super::commit::write_record_text(
+                transaction,
+                generation,
+                super::query::character_owner(character_id),
+                &serde_json::to_vec(&marker).map_err(json_error)?,
+            )?;
             transaction
                 .execute(
                     "INSERT INTO characters (
                         generation, character_id, configured_index, recent_at, trashed,
                         name, image, conversation_count, type, creator_notes, trash_time,
-                        detail, archived_object
-                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 0, ?8, ?9, ?10, ?11, ?12)
+                        compact_detail, external_fields, archived_object
+                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 0, ?8, ?9, ?10, ?11, ?12, ?13)
                      ON CONFLICT(generation, character_id) DO UPDATE SET
                         configured_index = excluded.configured_index,
                         recent_at = excluded.recent_at,
@@ -657,7 +672,8 @@ pub(super) fn apply_record_rows(
                         type = excluded.type,
                         creator_notes = excluded.creator_notes,
                         trash_time = excluded.trash_time,
-                        detail = excluded.detail,
+                        compact_detail = excluded.compact_detail,
+                        external_fields = excluded.external_fields,
                         archived_object = excluded.archived_object",
                     params![
                         generation,
@@ -670,7 +686,8 @@ pub(super) fn apply_record_rows(
                         character_type,
                         creator_notes,
                         trash_time,
-                        serde_json::to_string(&marker).map_err(json_error)?,
+                        record.compact,
+                        record.external_fields,
                         serde_json::to_string(&archived).map_err(json_error)?,
                     ],
                 )
@@ -720,18 +737,25 @@ pub(super) fn apply_record_rows(
                     params![generation, character_id, conversation_id],
                 )
                 .map_err(sql_error)?;
+            let record = super::commit::write_record_text(
+                transaction,
+                generation,
+                super::query::conversation_owner(character_id, conversation_id),
+                &serde_json::to_vec(detail).map_err(json_error)?,
+            )?;
             transaction
                 .execute(
                     "INSERT INTO conversations (
                         generation, character_id, conversation_id, configured_index,
-                        recent_at, name, message_count, detail
-                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                        recent_at, name, message_count, compact_detail, external_fields
+                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
                      ON CONFLICT(generation, character_id, conversation_id) DO UPDATE SET
                         configured_index = excluded.configured_index,
                         recent_at = excluded.recent_at,
                         name = excluded.name,
                         message_count = excluded.message_count,
-                        detail = excluded.detail",
+                        compact_detail = excluded.compact_detail,
+                        external_fields = excluded.external_fields",
                     params![
                         generation,
                         character_id,
@@ -740,7 +764,8 @@ pub(super) fn apply_record_rows(
                         recent_at,
                         name,
                         sqlite_i64(message_count, "conversation message count")?,
-                        serde_json::to_string(detail).map_err(json_error)?,
+                        record.compact,
+                        record.external_fields,
                     ],
                 )
                 .map_err(sql_error)?;

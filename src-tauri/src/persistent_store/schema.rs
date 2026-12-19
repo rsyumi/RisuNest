@@ -478,7 +478,7 @@ fn create_layout(connection: &mut Connection, split: bool) -> StoreResult<()> {
     Ok(())
 }
 
-fn validate_schema(connection: &Connection) -> StoreResult<()> {
+pub(super) fn validate_schema(connection: &Connection) -> StoreResult<()> {
     validate_common_schema(connection)?;
     super::content_change_index::validate_schema(connection)
 }

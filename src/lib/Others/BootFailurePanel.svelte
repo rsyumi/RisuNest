@@ -5,6 +5,7 @@
     import { isTauri, isTauriAndroid, isTauriIOS } from 'src/ts/platform'
     import { nativeRoots } from 'src/ts/storage/nativePaths'
     import { exportOriginalData } from 'src/ts/storage/rawRecoveryExport'
+    import { formatRisuNestStorageBytes } from 'src/ts/storage/risuNestStorageDashboard'
     import type { BootFailure } from 'src/ts/stores.svelte'
 
     let { failure }: { failure: BootFailure } = $props()
@@ -17,6 +18,9 @@
         switch (value.kind) {
             case 'schema-unsupported': return copy.schemaUnsupported
             case 'store-open': return copy.storeOpen
+            case 'upgrade-no-space': return typeof value.shortfallBytes === 'number'
+                ? copy.upgradeNoSpace.replace('{0}', formatRisuNestStorageBytes(value.shortfallBytes))
+                : copy.upgradeNoSpaceUnknown
             default: return copy.unknown
         }
     }

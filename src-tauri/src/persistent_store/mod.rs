@@ -56,6 +56,7 @@ mod snapshot;
 mod snapshot_archive;
 mod storage_breakdown;
 pub(crate) mod sync_selection;
+mod upgrade_v2;
 
 pub(crate) use asset_object_catalog::{AssetObjectCatalog, AssetObjectCatalogPage};
 pub(crate) use commands::PersistentStoreState;
@@ -1890,6 +1891,21 @@ impl PersistentStore {
         std::fs::create_dir_all(&snapshots_dir)?;
 
         let database_path = persistent_dir.join(DATABASE_FILE);
+        // A released library is converted before anything else opens it. The renderer runs the
+        // upgrade with progress first, so this covers the openers that come before it.
+        let upgrade = upgrade_v2::upgrade_library(
+            &database_path,
+            &upgrade_v2::UpgradeContext {
+                retained_stage: retained_stage.as_deref(),
+                available_space: &|path| fs2::available_space(path),
+            },
+            &mut |_| Ok(()),
+        )?;
+        if let upgrade_v2::Upgrade::NoSpace { .. } = upgrade {
+            return Err(StoreError::Store {
+                message: "There is not enough free space to update the library".to_owned(),
+            });
+        }
         let mut connection = crate::sqlite_open::open(&database_path)?;
         schema::initialize(&mut connection)?;
         plugin_claim_eligibility::close(&connection)?;
@@ -3186,12 +3202,8 @@ impl PersistentStore {
             "SELECT COUNT(*), COALESCE(SUM(byte_size), 0) FROM plugin_storage WHERE generation = ?1",
             [&active],
         )?;
-        let active_characters = query_count_bytes(
-            &transaction,
-            // octet_length reads each value's stored length instead of the value itself.
-            "SELECT COUNT(*), COALESCE(SUM(octet_length(detail)), 0) FROM characters WHERE generation = ?1 AND trashed = 0",
-            [&active],
-        )?;
+        let (count, bytes, _) = query::character_bytes(&transaction, &active, Some(false))?;
+        let active_characters = StorageCountBytes { count: nonnegative_u64(count)?, bytes: nonnegative_u64(bytes)? };
         let trashed_count: i64 = transaction.query_row(
             "SELECT COUNT(*) FROM characters WHERE generation = ?1 AND trashed = 1",
             [&active],

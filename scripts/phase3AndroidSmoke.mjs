@@ -338,8 +338,8 @@ async function inspectDatabase(databasePath) {
             database.prepare('SELECT key, value FROM meta ORDER BY key').all().map((row) => [row.key, JSON.parse(row.value)]),
         )
         const generation = meta.activeGeneration
-        const rootRow = database.prepare('SELECT value FROM root WHERE generation = ?').get(generation)
-        const root = rootRow ? JSON.parse(rootRow.value) : null
+        const userVersion = database.prepare('PRAGMA user_version').get().user_version
+        const username = userVersion === 2 ? readRootField(database, generation, 'username') : undefined
         const characters = database
             .prepare('SELECT character_id, name, conversation_count FROM characters WHERE generation = ? ORDER BY configured_index')
             .all(generation)
@@ -361,10 +361,10 @@ async function inspectDatabase(databasePath) {
         return {
             databasePath,
             sha256: sha256(await readFile(databasePath)),
-            userVersion: database.prepare('PRAGMA user_version').get().user_version,
+            userVersion,
             revision: meta.currentRevision,
             generation,
-            username: root?.username ?? null,
+            username: username ?? null,
             characters,
             conversations,
             markers,
@@ -372,6 +372,21 @@ async function inspectDatabase(databasePath) {
     } finally {
         database.close()
     }
+}
+
+// One top-level root value of a library at user_version 2: a field row, or the root text the
+// library keeps whole when it has no field rows. Values are stored as bytes.
+function readRootField(database, generation, name) {
+    const decode = (bytes) => JSON.parse(new TextDecoder().decode(bytes))
+    const header = database.prepare('SELECT raw_value FROM library_roots WHERE generation = ?').get(generation)
+    if (!header) return undefined
+    if (header.raw_value !== null) return decode(header.raw_value)[name]
+    const field = database
+        .prepare('SELECT kind, value FROM root_fields WHERE generation = ? AND field = ?')
+        .get(generation, name)
+    if (!field) return undefined
+    if (field.kind !== 0) throw new Error(`Root field ${name} is not stored as one value`)
+    return decode(field.value)
 }
 
 function safeLabel(value) {
