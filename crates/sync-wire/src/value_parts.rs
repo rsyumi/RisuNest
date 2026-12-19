@@ -850,10 +850,7 @@ fn join_with<E: From<WireError>>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{
-        collections::{BTreeMap, HashSet},
-        ops::Bound,
-    };
+    use std::{collections::BTreeMap, ops::Bound};
 
     type Map = BTreeMap<String, Vec<u8>>;
     struct Random(u64);
@@ -866,10 +863,6 @@ mod tests {
         }
         fn text(&mut self, len: usize) -> Vec<u8> {
             let text: String = (0..len).map(|_| char::from(b'a' + self.below(26) as u8)).collect();
-            payload_value::encode(&serde_json::Value::String(text)).unwrap()
-        }
-        fn hangul(&mut self, len: usize) -> Vec<u8> {
-            let text: String = (0..len).map(|_| char::from_u32(0xac00 + self.below(11_172) as u32).unwrap()).collect();
             payload_value::encode(&serde_json::Value::String(text)).unwrap()
         }
     }
@@ -979,155 +972,6 @@ mod tests {
             let mut text = Vec::new();
             join_with(SMALL, &list, false, |hash| Ok::<_, WireError>(store.borrow()[hash].clone()), &mut text).unwrap();
             assert!(text == bytes);
-        }
-    }
-
-    /// What one changed value writes at three size settings: new parts, the
-    /// part list, the descriptor and new reference pages, as the mean of
-    /// random edits.
-    #[test]
-    #[ignore = "measurement, run with --release --ignored --nocapture"]
-    fn part_size_comparison() {
-        const KIB: usize = 1024;
-        const MIB: usize = 1024 * KIB;
-        let settings = [
-            ("16/16/64", Sizes { min: 16 * KIB, expected: 16 * KIB, max: 64 * KIB }),
-            ("32/32/128", SIZES),
-            ("64/64/256", Sizes { min: 64 * KIB, expected: 64 * KIB, max: 256 * KIB }),
-        ];
-        println!("value | size | setting | parts | list KiB | written KiB mean | max | re-encoded KiB mean | parts rewritten | tree pages rewritten | entries read");
-        let cases: [(&str, usize, usize); 5] = [
-            ("map, 39,000 small keys", MIB, 39_000),
-            ("map, about 10 KiB per key", MIB, MIB / 10_250),
-            ("map, about 10 KiB per key", 12 * MIB, 12 * MIB / 10_250),
-            ("map, about 10 KiB per key", 33 * MIB, 33 * MIB / 10_250),
-            ("map, about 10 KiB per key", 58 * MIB, 58 * MIB / 10_250),
-        ];
-        for (label, size, count) in cases {
-            let value_len = size / count - 12;
-            for (name, sizes) in settings {
-                let mut random = Random(0x2545_f491_4f6c_dd1d);
-                let mut map = Map::new();
-                for index in 0..count {
-                    map.insert(format!("v{index:06}"), random.text(value_len - 2));
-                }
-                let mut known = HashSet::new();
-                let saved = std::cell::RefCell::new(Vec::new());
-                let mut save = |hash: &str, bytes: &[u8]| -> std::result::Result<(), WireError> {
-                    saved.borrow_mut().push((hash.to_owned(), bytes.len()));
-                    Ok(())
-                };
-                let mut runs = build(sizes, &map, &mut save);
-                let parts = runs.iter().map(|r| r.parts.len()).sum::<usize>();
-                let (_, pages) = PartList::map(&runs).descriptor(&[]).unwrap();
-                known.extend(saved.borrow_mut().drain(..).map(|(hash, _)| hash).chain(pages.into_iter().map(|(hash, _)| hash)));
-                let edits = if size > 20 * MIB { 50 } else { 100 };
-                let (mut written, mut most, mut encoded, mut rewritten, mut pages_new, mut read, mut list_len) = (0, 0, 0, 0, 0, 0, 0);
-                for _ in 0..edits {
-                    let key = format!("v{:06}", random.below(count as u64));
-                    let len = (value_len as u64 * 8 / 10 + random.below(value_len as u64 * 4 / 10)) as usize;
-                    map.insert(key.clone(), random.text(len.max(2) - 2));
-                    let update = reencode(sizes, &runs, &[&key], &map, &mut save);
-                    let list = PartList::map(&update.runs);
-                    let (descriptor, pages) = list.descriptor(&[]).unwrap();
-                    list_len = list.encode().unwrap().len();
-                    let mut bytes = list_len + descriptor.bytes().unwrap().len();
-                    for (hash, len) in saved.borrow_mut().drain(..) {
-                        if known.insert(hash) {
-                            bytes += len;
-                            rewritten += 1;
-                        }
-                    }
-                    for (hash, body) in pages {
-                        if known.insert(hash) {
-                            bytes += body.len();
-                            pages_new += 1;
-                        }
-                    }
-                    written += bytes;
-                    most = most.max(bytes);
-                    encoded += update.bytes_encoded as usize;
-                    read += update.entries_read as usize;
-                    runs = update.runs;
-                }
-                println!(
-                    "{label} | {} MiB | {name} | {parts} | {:.1} | {} | {} | {} | {:.1} | {:.1} | {:.0}",
-                    size / MIB,
-                    list_len as f64 / KIB as f64,
-                    written / edits / KIB,
-                    most / KIB,
-                    encoded / edits / KIB,
-                    rewritten as f64 / edits as f64,
-                    pages_new as f64 / edits as f64,
-                    read as f64 / edits as f64
-                );
-            }
-        }
-        for (kind, hangul) in [("a-z", false), ("Hangul", true)] {
-            for size in [2 * MIB, 12 * MIB, 38 * MIB] {
-                for (name, sizes) in settings {
-                    let mut random = Random(0x2545_f491_4f6c_dd1d);
-                    let mut text = if hangul { random.hangul(size / 3) } else { random.text(size - 2) };
-                    let mut known = HashSet::new();
-                    let cut = |text: &[u8], known: &mut HashSet<String>| {
-                        let mut saved = Vec::new();
-                        let mut save = |hash: &str, bytes: &[u8]| -> std::result::Result<(), WireError> {
-                            saved.push((hash.to_owned(), bytes.len()));
-                            Ok(())
-                        };
-                        let mut parts = BytesParts::with(sizes);
-                        parts.write(text, &mut save).unwrap();
-                        let list = parts.finish(&mut save).unwrap();
-                        let (descriptor, pages) = list.descriptor(&[]).unwrap();
-                        let list_len = list.encode().unwrap().len();
-                        let mut bytes = list_len + descriptor.bytes().unwrap().len();
-                        let (mut new, mut pages_new) = (0, 0);
-                        for (hash, len) in saved {
-                            if known.insert(hash) {
-                                bytes += len;
-                                new += 1;
-                            }
-                        }
-                        for (hash, body) in pages {
-                            if known.insert(hash) {
-                                bytes += body.len();
-                                pages_new += 1;
-                            }
-                        }
-                        (list.parts.len(), list_len, bytes, new, pages_new)
-                    };
-                    let (parts, list_len, _, _, _) = cut(&text, &mut known);
-                    let edits = 30;
-                    let (mut written, mut most, mut rewritten, mut pages_rewritten) = (0, 0, 0, 0);
-                    for _ in 0..edits {
-                        if hangul {
-                            let at = 1 + 3 * random.below(text.len() as u64 / 3 - 10) as usize;
-                            let edit = random.hangul(5);
-                            text[at..at + 15].copy_from_slice(&edit[1..16]);
-                        } else {
-                            let at = 1 + random.below(text.len() as u64 - 40) as usize;
-                            for byte in &mut text[at..at + 16] {
-                                *byte = b'a' + random.below(26) as u8;
-                            }
-                        }
-                        let (_, _, bytes, new, pages_new) = cut(&text, &mut known);
-                        written += bytes;
-                        most = most.max(bytes);
-                        rewritten += new;
-                        pages_rewritten += pages_new;
-                    }
-                    println!(
-                        "bytes ({kind}), one edit inside | {} MiB | {name} | {parts} | {:.1} | {} | {} | {} | {:.1} | {:.1} | -",
-                        size / MIB,
-                        list_len as f64 / KIB as f64,
-                        written / edits / KIB,
-                        most / KIB,
-                        text.len() / KIB,
-                        rewritten as f64 / edits as f64,
-                        pages_rewritten as f64 / edits as f64
-                    );
-                }
-            }
         }
     }
 }
