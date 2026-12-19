@@ -14,6 +14,7 @@ import { createLeaseStub, createStoreStub } from './persistentDataStore.testSupp
 import { createPluginStorageStore } from '../plugins/pluginStorageStore'
 import { createConversationSummaryStubFromChat } from './conversationResidency'
 import { patchWorkingSetRoot } from './workingSetCatalog'
+import { projectRootSelection } from './storeSelectors'
 import {
     captureRoot,
     deferred,
@@ -708,11 +709,12 @@ describe('SaveCoordinator', () => {
         const readStarted = deferred<void>()
         const readFinished = deferred<void>()
         const release = vi.fn(async () => undefined)
+        const projected = vi.fn(async () => undefined)
         const store = createStoreStub({
             commit: vi.fn(async (_input: WorkingSetCommit) => ({ revision: 8 })),
             acquireRevision: vi.fn(async () => createLeaseStub({
                 revision: 7,
-                readRoot: vi.fn(async () => ({ revision: 7, value: captureRoot(database) })),
+                readRootSelection: async (selection) => projectRootSelection(captureRoot(database), 7, selection),
                 readAssetAliasesByKeys: vi.fn(async () => {
                     readStarted.resolve()
                     await readFinished.promise
@@ -726,7 +728,7 @@ describe('SaveCoordinator', () => {
             captureRoot: () => captureRoot(database),
             captureSelectedCharacter: () => database.characters[0],
             replaceDatabase: vi.fn(),
-            publishRootWorkingSet: (root) => Object.assign(database, root),
+            onRoutineUnitsCommitted: projected,
         })
         coordinator.initialize(7)
         const input: PersistentRootModuleAppend = {
@@ -759,10 +761,11 @@ describe('SaveCoordinator', () => {
             ],
             assetAliases: captured.assetAliases,
             assetOwnerHeads: [{
-                owner: { kind: 'root-module-assets', moduleId: database.modules?.[0]?.id ?? 'new-id' }, ...captured.ownerHead,
+                owner: { kind: 'root-module-assets', moduleId: captured.module.id }, ...captured.ownerHead,
             }],
         })
-        expect(database.modules).toEqual([captured.module])
+        // The working set receives the stored record and order, read by key.
+        expect(projected).toHaveBeenCalledExactlyOnceWith(8, ['["record","modules","captured-module"]', '["order","modules"]'])
         expect(release).toHaveBeenCalledOnce()
         await coordinator.flushPendingDataLocally('clean-captured-module')
         expect(store.commit).toHaveBeenCalledOnce()
@@ -804,12 +807,12 @@ describe('SaveCoordinator', () => {
         })
         const release = vi.fn(async () => undefined)
         const commit = vi.fn(async (_input: WorkingSetCommit) => ({ revision: 8 }))
-        const publishRootWorkingSet = vi.fn((root) => Object.assign(database, root))
+        const projected = vi.fn(async () => undefined)
         const store = createStoreStub({
             commit,
             acquireRevision: vi.fn(async () => createLeaseStub({
                 revision: 7,
-                readRoot: vi.fn(async () => ({ revision: 7, value: captureRoot(database) })),
+                readRootSelection: async (selection) => projectRootSelection(captureRoot(database), 7, selection),
                 readAssetOwnerHead,
                 readAssetAliasesByKeys: vi.fn(async () => ({ revision: 7, value: [] })),
                 release,
@@ -820,7 +823,7 @@ describe('SaveCoordinator', () => {
             captureRoot: () => captureRoot(database),
             captureSelectedCharacter: () => database.characters[0],
             replaceDatabase: () => undefined,
-            publishRootWorkingSet,
+            onRoutineUnitsCommitted: projected,
         })
         coordinator.initialize(7, database)
         const alias = {
@@ -860,13 +863,7 @@ describe('SaveCoordinator', () => {
             assetOwnerHeads: [{owner:{kind:'root-module-assets',moduleId:'new-id'},present:true,manifestHash:'3'.repeat(64),entryCount:1}],
         })
         expect(release).toHaveBeenCalledOnce()
-        expect(publishRootWorkingSet).toHaveBeenCalledOnce()
-        expect(database.modules.at(-1)).toEqual({
-            id: 'new-id',
-            name: 'Imported',
-            description: '',
-            assets: [['same', alias.key, 'PNG']],
-        })
+        expect(projected).toHaveBeenCalledExactlyOnceWith(8, ['["record","modules","new-id"]', '["order","modules"]'])
         expect(coordinator.revision).toBe(8)
     })
 
@@ -880,16 +877,16 @@ describe('SaveCoordinator', () => {
             : new Promise<{ revision: number }>((resolve) => {
                 resolveCommit = resolve
             }))
-        const publishRootWorkingSet = vi.fn((root) => patchWorkingSetRoot(database, root))
+        const projected = vi.fn(async () => undefined)
         const store = createStoreStub({
             commit,
             acquireRevision: vi.fn(async () => createLeaseStub({
                 revision: 7,
-                readRoot: vi.fn(async () => {
+                readRootSelection: async (selection) => {
                     const root = structuredClone(captureRoot(database))
                     delete root.modules![1].lorebook
-                    return { revision: 7, value: root }
-                }),
+                    return projectRootSelection(root, 7, selection)
+                },
                 readAssetOwnerHead: vi.fn(async () => null),
                 readAssetAlias: vi.fn(async () => null),
                 release: vi.fn(async () => undefined),
@@ -900,7 +897,7 @@ describe('SaveCoordinator', () => {
             captureRoot: () => captureRoot(database),
             captureSelectedCharacter: () => database.characters[0],
             replaceDatabase: () => undefined,
-            publishRootWorkingSet,
+            onRoutineUnitsCommitted: projected,
         })
         coordinator.initialize(7, database)
 
@@ -918,9 +915,10 @@ describe('SaveCoordinator', () => {
         resolveCommit({ revision: 8 })
         await append
 
+        expect(projected).toHaveBeenCalledExactlyOnceWith(8, ['["record","modules","new-id"]', '["order","modules"]'])
         expect(database.username).toBe('Concurrent username')
         expect(database.mainPrompt).toBe('Received during the write')
-        expect(database.modules.map((value) => [value.id, value.name])).toEqual([['edited', 'Edited during the write'], ['filled', 'Filled'], ['new-id', 'Imported']])
+        expect(database.modules[0].name).toBe('Edited during the write')
 
         await coordinator.flushPendingDataLocally('after-module-append')
         expect(commit).toHaveBeenCalledTimes(2)
@@ -943,11 +941,12 @@ describe('SaveCoordinator', () => {
             clearTimeout: vi.fn(),
         }
         const pin = vi.fn(async () => { throw new Error('offline') })
+        const projected = vi.fn(async () => undefined)
         const store = createStoreStub({
             commit: vi.fn(async () => ({ revision: 8 })),
             acquireRevision: vi.fn(async () => createLeaseStub({
                 revision: 7,
-                readRoot: vi.fn(async () => ({ revision: 7, value: captureRoot(database) })),
+                readRootSelection: async (selection) => projectRootSelection(captureRoot(database), 7, selection),
                 readAssetOwnerHead: vi.fn(async () => null),
                 readAssetAlias: vi.fn(async () => null),
                 release: vi.fn(async () => undefined),
@@ -958,7 +957,7 @@ describe('SaveCoordinator', () => {
             captureRoot: () => captureRoot(database),
             captureSelectedCharacter: () => database.characters[0],
             replaceDatabase: () => undefined,
-            publishRootWorkingSet: (root) => Object.assign(database, root),
+            onRoutineUnitsCommitted: projected,
             officialPublisher: { pin },
             clock,
         })
@@ -971,7 +970,7 @@ describe('SaveCoordinator', () => {
         })).resolves.toBeUndefined()
 
         expect(coordinator.revision).toBe(8)
-        expect(database.modules.at(-1)?.id).toBe('new-id')
+        expect(projected).toHaveBeenCalledOnce()
         expect(pin).not.toHaveBeenCalled()
         expect(scheduled).toHaveLength(1)
     })
@@ -985,7 +984,7 @@ describe('SaveCoordinator', () => {
             name: 'root read',
             acquireRevision: async () => createLeaseStub({
                 revision: 7,
-                readRoot: vi.fn(async () => { throw new Error('root unavailable') }),
+                readRootSelection: vi.fn(async () => { throw new Error('root unavailable') }),
                 readAssetOwnerHead: vi.fn(async () => null),
                 readAssetAlias: vi.fn(async () => null),
                 release: vi.fn(async () => undefined),
@@ -995,7 +994,7 @@ describe('SaveCoordinator', () => {
             name: 'revision release',
             acquireRevision: async () => createLeaseStub({
                 revision: 7,
-                readRoot: vi.fn(async () => ({ revision: 7, value: captureRoot(makeDatabase()) })),
+                readRootSelection: async (selection) => projectRootSelection(captureRoot(makeDatabase()), 7, selection),
                 readAssetOwnerHead: vi.fn(async () => null),
                 readAssetAlias: vi.fn(async () => null),
                 release: vi.fn(async () => { throw new Error('release unavailable') }),
@@ -1050,7 +1049,7 @@ describe('SaveCoordinator', () => {
             commit: vi.fn(async () => { throw commitError }),
             acquireRevision: vi.fn(async () => createLeaseStub({
                 revision: 7,
-                readRoot: vi.fn(async () => ({ revision: 7, value: captureRoot(database) })),
+                readRootSelection: async (selection) => projectRootSelection(captureRoot(database), 7, selection),
                 readAssetOwnerHead: vi.fn(async () => null),
                 readAssetAlias: vi.fn(async () => null),
                 release: vi.fn(async () => undefined),
@@ -1086,7 +1085,7 @@ describe('SaveCoordinator', () => {
             commit: vi.fn(async () => ({ revision: 8 })),
             acquireRevision: vi.fn(async () => createLeaseStub({
                 revision: 7,
-                readRoot: vi.fn(async () => ({ revision: 7, value: captureRoot(database) })),
+                readRootSelection: async (selection) => projectRootSelection(captureRoot(database), 7, selection),
                 readAssetOwnerHead: vi.fn(async () => null),
                 readAssetAlias: vi.fn(async () => null),
                 release: vi.fn(async () => undefined),
@@ -1097,7 +1096,7 @@ describe('SaveCoordinator', () => {
             captureRoot: () => captureRoot(database),
             captureSelectedCharacter: () => database.characters[0],
             replaceDatabase: () => undefined,
-            publishRootWorkingSet: () => { throw callbackError },
+            onRoutineUnitsCommitted: async () => { throw callbackError },
         })
         coordinator.initialize(7, database)
 
@@ -1119,7 +1118,7 @@ describe('SaveCoordinator', () => {
             commit: vi.fn(async () => { throw commitError }),
             acquireRevision: vi.fn(async () => createLeaseStub({
                 revision: 7,
-                readRoot: vi.fn(async () => ({ revision: 7, value: captureRoot(database) })),
+                readRootSelection: async (selection) => projectRootSelection(captureRoot(database), 7, selection),
                 readAssetOwnerHead: vi.fn(async () => null),
                 readAssetAlias: vi.fn(async () => null),
                 release: vi.fn(async () => undefined),
@@ -1154,7 +1153,7 @@ describe('SaveCoordinator', () => {
             commit,
             acquireRevision: vi.fn(async () => createLeaseStub({
                 revision: 7,
-                readRoot: vi.fn(async () => ({ revision: 7, value: captureRoot(database) })),
+                readRootSelection: async (selection) => projectRootSelection(captureRoot(database), 7, selection),
                 readAssetOwnerHead: vi.fn(async () => null),
                 readAssetAliasesByKeys,
                 release,
@@ -1252,7 +1251,7 @@ describe('SaveCoordinator', () => {
             commit,
             acquireRevision: vi.fn(async () => createLeaseStub({
                 revision: 7,
-                readRoot: vi.fn(async () => ({ revision: 7, value: captureRoot(database) })),
+                readRootSelection: async (selection) => projectRootSelection(captureRoot(database), 7, selection),
                 readAssetOwnerHead: vi.fn(async () => null),
                 readAssetAliasesByKeys,
                 release: vi.fn(async () => undefined),
@@ -1285,7 +1284,7 @@ describe('SaveCoordinator', () => {
                 commit,
                 acquireRevision: vi.fn(async () => createLeaseStub({
                     revision: 7,
-                    readRoot: vi.fn(async () => ({ revision: 7, value: captureRoot(database) })),
+                    readRootSelection: async (selection) => projectRootSelection(captureRoot(database), 7, selection),
                     readAssetOwnerHead: vi.fn(async () => null),
                     readAssetAliasesByKeys: conflictingReadAssetAliasesByKeys,
                     release: vi.fn(async () => undefined),
@@ -1339,7 +1338,7 @@ describe('SaveCoordinator', () => {
             commit,
             acquireRevision: vi.fn(async () => createLeaseStub({
                 revision: 7,
-                readRoot: vi.fn(async () => ({ revision: 7, value: captureRoot(database) })),
+                readRootSelection: async (selection) => projectRootSelection(captureRoot(database), 7, selection),
                 readAssetOwnerHead: vi.fn(async () => null),
                 readAssetAliasesByKeys,
                 release: vi.fn(async () => undefined),

@@ -1977,10 +1977,10 @@ export class SaveCoordinator {
             const snapshot = await withPersistentRevisionLease(lease, async (reader) => {
                 signal?.throwIfAborted()
                 this.assertReadRevision(revision, reader.revision)
-                const rootValue = await reader.readRoot()
+                const selection = await reader.readRootSelection({ orders: ['modules'] })
                 signal?.throwIfAborted()
-                this.assertReadRevision(revision, rootValue.revision)
-                const root = canonicalClone(rootValue.value)
+                this.assertReadRevision(revision, selection.revision)
+                const order = selection.orders.modules ?? []
                 const aliases: Extract<AssetAlias, { kind: 'asset' }>[] = []
                 const uniqueAliases = new Map<string, Extract<AssetAlias, { kind: 'asset' }>>()
                 for (const alias of input.assetAliases) {
@@ -2019,13 +2019,11 @@ export class SaveCoordinator {
                         }
                     }
                 }
-                if (!input.module.id || root.modules?.some((value) => value.id === input.module.id)) throw new PersistentRootModuleAppendRejectedError('Imported module requires a new stable ID')
-                return { root, aliases }
+                if (!input.module.id || order.includes(input.module.id)) throw new PersistentRootModuleAppendRejectedError('Imported module requires a new stable ID')
+                return { order, aliases }
             })
             signal?.throwIfAborted()
             this.operationTrace?.phase('preparation', revision)
-            const modules = Array.isArray(snapshot.root.modules) ? snapshot.root.modules : []
-            snapshot.root.modules = [...modules, input.module]
             const ownerHead: AssetOwnerHead = {
                 owner: { kind: 'root-module-assets', moduleId: input.module.id },
                 ...input.ownerHead,
@@ -2039,7 +2037,7 @@ export class SaveCoordinator {
                     unitMutations: [
                         {key: JSON.stringify(['exists', 'modules', input.module.id]), type: 'set', value: true},
                         {key: JSON.stringify(['record', 'modules', input.module.id]), type: 'set', value: input.module},
-                        {key: JSON.stringify(['order', 'modules']), type: 'set', value: snapshot.root.modules!.map((value) => value.id)},
+                        {key: JSON.stringify(['order', 'modules']), type: 'set', value: [...snapshot.order, input.module.id]},
                     ],
                     assetAliases: snapshot.aliases,
                     assetOwnerHeads: [ownerHead],
@@ -2053,17 +2051,9 @@ export class SaveCoordinator {
             this.currentRevision = committed.revision
             this.dirtyGeneration++
             this.operationTrace?.phase('projection', committed.revision)
-            if (this.dependencies.onRoutineUnitsCommitted) {
-                try { await this.dependencies.onRoutineUnitsCommitted(committed.revision, [JSON.stringify(['record', 'modules', input.module.id]), JSON.stringify(['order', 'modules'])]) }
-                catch (error) { this.markCommittedWorkingSetRefreshRequired(committed.revision, error); throw error }
-            } else {
-                // The append stores one record and the order, so live keeps its other module edits and its order.
-                const acknowledged = (this.rootBaseline ? this.rootBaseline.get('modules') ?? [] : modules) as RisuModule[]
-                this.advanceRootBaseline([{ type: 'set', key: 'modules', value: [...acknowledged, input.module] }])
-                const published = this.capture().root
-                if (!published.modules?.some((value) => value.id === input.module.id)) published.modules = [...published.modules ?? [], canonicalClone(input.module)]
-                this.dependencies.publishRootWorkingSet?.(published)
-            }
+            // The projection reads the stored record and order, so live keeps its other module edits and its order.
+            try { await this.dependencies.onRoutineUnitsCommitted?.(committed.revision, [JSON.stringify(['record', 'modules', input.module.id]), JSON.stringify(['order', 'modules'])]) }
+            catch (error) { this.markCommittedWorkingSetRefreshRequired(committed.revision, error); throw error }
             if (this.windowedCharacterBaseline?.authority.overlay) await this.prepareWindowedRevision(committed.revision)
             this.dependencies.onLocalRevision?.(committed.revision, this.untouchedWindowedTotal())
             this.pendingByteCount = 0
