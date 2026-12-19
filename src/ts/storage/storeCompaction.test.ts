@@ -17,8 +17,9 @@ vi.mock('../alert', () => ({
 }) satisfies Partial<typeof import('../alert')>)
 
 import { language } from 'src/lang'
-import { compactRequestedStoreAtStart, requestStoreCompaction, showStoreCompactionNotice } from './storeCompaction'
+import { compactRequestedStoreAtStart, requestStoreCompaction, showStoreCompactionNotice, upgradeStoreAtStart } from './storeCompaction'
 import { formatRisuNestStorageBytes } from './risuNestStorageDashboard'
+import { classifyBootFailure } from '../bootFailureClassification'
 
 const strings = language.risuNest.storage
 const GiB = 1024 ** 3
@@ -59,6 +60,41 @@ describe('store compaction at start', () => {
     it('opens the store as usual when the compaction command fails', async () => {
         answer({ pds_store_compaction_at_start: () => { throw new Error('synthetic') } })
         expect(await compactRequestedStoreAtStart(() => {})).toBeNull()
+    })
+})
+
+describe('store upgrade at start', () => {
+    it('names each phase and shows the share of a phase below 100 percent', async () => {
+        answer({
+            pds_store_upgrade_at_start: (args) => {
+                const progress = args?.progress as { onmessage(value: unknown): void }
+                for (const [phase, done, total] of [
+                    ['cleanup', 3, 9], ['preflight', 0, 0], ['prepare', 0, 200], ['converting', 50, 200],
+                    ['converting', 200, 200], ['verifying', 100, 200], ['committing', 0, 200], ['committed', 0, 200],
+                ] as const) progress.onmessage({ phase, done, total })
+                return { kind: 'upgraded' }
+            },
+        })
+        const shown: string[] = []
+        await upgradeStoreAtStart((text) => shown.push(text))
+        const startup = language.risuNest.startup
+        expect(shown).toEqual([
+            startup.upgradePreparing, startup.upgradePreparing, startup.upgradePreparing,
+            startup.upgrading.replace('{0}', '25'), startup.upgrading.replace('{0}', '99'),
+            startup.upgradeVerifying.replace('{0}', '50'), startup.upgradeSaving, startup.upgradeSaving,
+        ])
+    })
+
+    it('stops the start when the volume lacks space or the upgrade fails', async () => {
+        answer({ pds_store_upgrade_at_start: () => ({ kind: 'no-space', shortfallBytes: 2 * GiB }) })
+        const failure = await upgradeStoreAtStart(() => {}).then(() => null, (error: unknown) => error)
+        expect(classifyBootFailure(failure, 'persistent-storage')).toMatchObject({
+            kind: 'upgrade-no-space', stage: 'persistent-storage', shortfallBytes: 2 * GiB,
+        })
+        answer({ pds_store_upgrade_at_start: () => { throw new Error('synthetic') } })
+        await expect(upgradeStoreAtStart(() => {})).rejects.toThrow('synthetic')
+        answer({ pds_store_upgrade_at_start: () => null })
+        await expect(upgradeStoreAtStart(() => {})).resolves.toBeUndefined()
     })
 })
 

@@ -49,6 +49,15 @@ describe('classifyBootFailure', () => {
         },
     )
 
+    it('names a start that lacked space to switch the database format, with the shortfall when known', () => {
+        const failure = (shortfallBytes: unknown) => ({ code: 'upgrade-no-space', message: 'no space', shortfallBytes })
+        expect(classifyBootFailure(failure(4096), 'persistent-storage')).toEqual({
+            kind: 'upgrade-no-space', message: 'no space', stage: 'persistent-storage', shortfallBytes: 4096,
+        })
+        expect(classifyBootFailure(failure(null), 'persistent-storage').shortfallBytes).toBeNull()
+        expect(classifyBootFailure(failure('4096'), 'persistent-storage').shortfallBytes).toBeNull()
+    })
+
     it('reads a message out of a raw string and a native rejection object', () => {
         expect(classifyBootFailure('disk I/O error')).toEqual({
             kind: 'unknown',
