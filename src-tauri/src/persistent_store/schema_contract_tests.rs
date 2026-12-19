@@ -413,7 +413,7 @@ mod record_store {
     #[test]
     fn record_bodies_stream_their_exact_bytes() {
         let large = big("lore ", 20_000);
-        let korean = big("한국어 문장과 English가 섞인 설명. ", 20_000);
+        let korean = big("한국어 문장과 English가 섞인 설명. ", 100_000);
         let escaped = big(r#"line\nbreak \"quoted\" \\ \/ \u00e9 \ud83d\ude00 "#, 20_000);
         let long_key = "k".repeat(5_000);
         let deep = format!("{}0{}", "[".repeat(200), "]".repeat(200));
@@ -637,6 +637,16 @@ mod record_store {
             assert_eq!(dump(&db), before, "{injection}");
         }
 
+        // A keyed edit against a map header that disagrees with its entries is refused.
+        let (mut db, _, _) = injection_store();
+        db.execute("UPDATE record_fields SET entry_count = 0 WHERE field = 'scriptstate'", []).unwrap();
+        let before = dump(&db);
+        let tx = db.transaction().unwrap();
+        let edit = record_fields::edit_map(&tx, G, owner, "scriptstate", &MapEdit { set: &[], delete: &["a"] });
+        assert!(is_validation(edit));
+        tx.commit().unwrap();
+        assert_eq!(dump(&db), before);
+
         // The field listing names each field row once.
         for injection in
             [&injections[0], &injections[5], &injections[7], &injections[9], &injections[16], &injections[26]]
@@ -678,6 +688,21 @@ mod record_store {
         tx.commit().unwrap();
         assert_eq!(dump(&db), before);
         record_fields::validate_generation(&db, G).unwrap();
+
+        // A write whose stored rows would not reproduce its source is refused.
+        db.execute_batch(
+            "DROP TRIGGER interrupt;
+             CREATE TEMP TRIGGER tamper AFTER INSERT ON main.record_entries WHEN NEW.entry_key = 'd'
+             BEGIN UPDATE main.record_entries SET value = x'223522' WHERE rowid = NEW.rowid; END",
+        )
+        .unwrap();
+        let tx = db.transaction().unwrap();
+        let tampered =
+            record_fields::write_record(&tx, G, owner, &mut replacement.as_bytes(), replacement.len() as u64);
+        assert!(is_validation(tampered));
+        assert_eq!(stream(&tx, G, owner).unwrap(), body);
+        tx.commit().unwrap();
+        assert_eq!(dump(&db), before);
 
         // A source of another length is refused before anything is written.
         let tx = db.transaction().unwrap();
@@ -887,7 +912,9 @@ mod record_store {
     fn field_ids_stay_scoped_to_their_generation() {
         let mut db = split_store();
         let owner = conversation("c", "x");
-        let body = r#"{"scriptstate":{"a":1,"b":2},"hypaV3Data":{"s":1}}"#;
+        let large = format!("\"{}\"", big("x", 100_000));
+        let body = format!(r#"{{"scriptstate":{{"a":1,"b":2,"big":{large}}},"hypaV3Data":{{"s":1}},"summary":{large}}}"#);
+        let body = body.as_str();
         put(&mut db, G, owner, body);
         page(&db, "scriptstate");
         // The same owner in another generation gets the same field IDs.
@@ -911,7 +938,10 @@ mod record_store {
         .unwrap();
         tx.commit().unwrap();
         assert_eq!(stream(&db, G, owner).unwrap(), body);
-        assert_eq!(stream(&db, "generation-b", owner).unwrap(), r#"{"scriptstate":{"a":9},"hypaV3Data":{"s":1}}"#);
+        assert_eq!(
+            stream(&db, "generation-b", owner).unwrap(),
+            format!(r#"{{"scriptstate":{{"a":9,"big":{large}}},"hypaV3Data":{{"s":1}},"summary":{large}}}"#)
+        );
         assert_eq!(pages(&db), 1);
 
         // A copy takes new IDs of its destination; entries and the index follow.
@@ -919,8 +949,8 @@ mod record_store {
         let tx = db.transaction().unwrap();
         record_fields::copy_record(&tx, G, "generation-c", owner).unwrap();
         let record = CompactRecord {
-            compact: r#"{"scriptstate":null,"hypaV3Data":null}"#.to_owned(),
-            external_fields: r#"["scriptstate","hypaV3Data"]"#.to_owned(),
+            compact: r#"{"scriptstate":null,"hypaV3Data":null,"summary":null}"#.to_owned(),
+            external_fields: r#"["scriptstate","hypaV3Data","summary"]"#.to_owned(),
         };
         put_parent(&tx, "generation-c", owner, &record);
         assert!(is_validation(record_fields::copy_record(&tx, G, "generation-c", owner)));
@@ -934,7 +964,7 @@ mod record_store {
             .unwrap()
             .collect::<Result<_, _>>()
             .unwrap();
-        assert_eq!(copied, [3, 4]);
+        assert_eq!(copied, [4, 5, 6]);
         assert_eq!(stream(&db, "generation-c", owner).unwrap(), body);
         let copied_pages: i64 = db
             .query_row(
@@ -987,7 +1017,7 @@ mod record_store {
             .unwrap()
             .collect::<Result<_, _>>()
             .unwrap();
-        assert_eq!(left, [(G.to_owned(), 1), ("generation-b".to_owned(), 3)]);
+        assert_eq!(left, [(G.to_owned(), 1), ("generation-b".to_owned(), 5)]);
         for generation in [G, "generation-b", "generation-c"] {
             record_fields::validate_generation(&db, generation).unwrap();
         }
@@ -1049,6 +1079,12 @@ mod record_store {
         assert_eq!(write(&mut db, owner, "absent", None).unwrap(), FieldWrite::Unchanged);
         let rows: i64 = db.query_row("SELECT count(*) FROM record_fields", [], |row| row.get(0)).unwrap();
         assert_eq!(rows, 0);
+        let spaced = character("spaced");
+        put(&mut db, G, spaced, r#"{ "a" : 1 , "b" : 2 , "c" : 3 }"#);
+        for (name, left) in [("c", r#"{ "a" : 1 , "b" : 2 }"#), ("a", r#"{ "b" : 2 }"#), ("b", "{  }")] {
+            write(&mut db, spaced, name, None).unwrap();
+            assert_eq!(compact(&db, spaced), (left.to_owned(), "[]".to_owned()));
+        }
         assert!(is_validation(write(&mut db, owner, "name", Some(r#""x""#))));
         assert!(is_validation(write(&mut db, character("missing"), "desc", Some("1"))));
         assert!(is_validation(write(&mut db, owner, "desc", Some("{"))));
