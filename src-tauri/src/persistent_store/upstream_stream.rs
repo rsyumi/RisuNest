@@ -1,6 +1,6 @@
 use super::stored_json::{self, Depth, Document, Object, Raw};
 use super::{commit, replacement_scan, PersistentStore, StoreError, StoreResult};
-use rusqlite::{params, Connection, OptionalExtension, MAIN_DB};
+use rusqlite::{params, Connection, OptionalExtension};
 use serde::de::{self, DeserializeSeed, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer};
 use serde_json::value::RawValue;
@@ -768,10 +768,10 @@ impl PersistentStore {
         }
         let mut length=Length(0);
         root.write_root(&mut length,true)?;
-        let length=i32::try_from(length.0).map_err(|_|invalid("legacy root exceeds SQLite value limit"))?;
+        let length=i32::try_from(length.0).map_err(|_|invalid("legacy root exceeds SQLite value limit"))? as u64;
         let tx=self.connection.transaction()?;
         commit::require_staging(&tx,staging_id)?;
-        tx.execute("DELETE FROM bot_presets WHERE generation=?1",[staging_id])?;
+        commit::replace_presets(&tx,staging_id,&[])?;
         // Presets and plugin values are written from their text, which may
         // hold a converted binary.
         let mut preset_index=0;
@@ -792,17 +792,14 @@ impl PersistentStore {
             ordinal+=1;
             Ok(())
         })?;
-        // TEXT is kept throughout: SQLite's incremental writer accepts both TEXT
-        // and BLOB cells, and readers continue to receive the existing root type.
-        tx.execute("UPDATE root SET value=CAST(zeroblob(?2) AS TEXT) WHERE generation=?1",params![staging_id,length])?;
-        let rowid=tx.query_row("SELECT rowid FROM root WHERE generation=?1",[staging_id],|r|r.get(0))?;
-        let mut blob=tx.blob_open(MAIN_DB,"root","value",rowid,false)?;
+        // The root store reads the whole text once; its chunks are dropped as it reads them.
+        let mut chunks=Vec::new();
         {
-            let mut writer=BufWriter::with_capacity(64*1024,&mut blob);
+            let mut writer=BufWriter::with_capacity(64*1024,ChunkWriter { send: |chunk| { chunks.push(chunk); true }, closed: false });
             root.write_root(&mut writer,true)?;
             writer.flush()?;
         }
-        blob.close()?;
+        super::root_store::write_root(&tx,staging_id,&mut ChunkReader::new(chunks.into_iter()),length)?;
         root.check_cancelled()?;
         tx.commit()?;
         Ok(())
@@ -858,17 +855,21 @@ mod tests {
             json!([["short","assets/m.png",""],["tail","assets/n.png","","extra"],["kept","assets/o.png","png"],["odd",5]]));
         assert_eq!(streamed.materialize_staging(&b).unwrap()["personas"][1]["embeddedModule"]["assets"],
             json!([["short","assets/e.png",""],["null","assets/f.png",""]]));
-        for sql in [
-            "SELECT preset_id,configured_index,name,image,value FROM bot_presets WHERE generation=?1 ORDER BY configured_index",
-            "SELECT owner,storage_key,byte_size,ordinal,value,import_batch_id=?1 FROM plugin_storage WHERE generation=?1 ORDER BY owner,storage_key",
-        ] {
-            let rows=|store:&PersistentStore,stage:&str| store.connection.prepare(sql).unwrap()
-                .query_map([stage],|row| (0..row.as_ref().column_count()).map(|index| row.get::<_,rusqlite::types::Value>(index)).collect::<Result<Vec<_>,_>>())
-                .unwrap().collect::<Result<Vec<_>,_>>().unwrap();
-            assert_eq!(rows(&streamed,&b),rows(&old,&a),"{sql}");
-        }
-        let (kind,valid):(String,bool)=streamed.connection.query_row("SELECT typeof(value),json_valid(value) FROM root WHERE generation=?1",[&b],|r|Ok((r.get(0)?,r.get(1)?))).unwrap();
-        assert_eq!(kind,"text"); assert!(valid);
+        let presets=|store:&PersistentStore,stage:&str| store.connection
+            .prepare("SELECT preset_id,configured_index,name,image FROM bot_presets WHERE generation=?1 ORDER BY configured_index").unwrap()
+            .query_map([stage],|row| Ok((row.get::<_,String>(0)?,row.get::<_,i64>(1)?,row.get::<_,String>(2)?,row.get::<_,Option<String>>(3)?))).unwrap()
+            .map(|row| {
+                let row=row.unwrap();
+                let body=super::super::query::record_text(&store.connection,stage,super::super::query::preset_owner(&row.0)).unwrap();
+                (row,body)
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(presets(&streamed,&b),presets(&old,&a));
+        let sql="SELECT owner,storage_key,byte_size,ordinal,value,import_batch_id=?1 FROM plugin_storage WHERE generation=?1 ORDER BY owner,storage_key";
+        let rows=|store:&PersistentStore,stage:&str| store.connection.prepare(sql).unwrap()
+            .query_map([stage],|row| (0..row.as_ref().column_count()).map(|index| row.get::<_,rusqlite::types::Value>(index)).collect::<Result<Vec<_>,_>>())
+            .unwrap().collect::<Result<Vec<_>,_>>().unwrap();
+        assert_eq!(rows(&streamed,&b),rows(&old,&a));
         assert_eq!(streamed.read_root(None).unwrap().value,before);
         assert_eq!(streamed.revision().unwrap(),0);
         let replay=RootSpool::from_stored(&streamed.connection,second.path(),&b).unwrap();
@@ -989,14 +990,13 @@ mod tests {
         let before=store.read_root(None).unwrap().value;
         let stage=store.replace_begin().unwrap().staging_id;
         let root=spool(&json!({"modules":[],"botPresets":[{"id":"preset"}],"pluginCustomStorage":{"key":"synthetic"}}));
-        store.connection.execute_batch("CREATE TEMP TRIGGER fail_streamed_root BEFORE UPDATE ON root BEGIN SELECT RAISE(ABORT,'synthetic root failure'); END;").unwrap();
+        store.connection.execute_batch("CREATE TEMP TRIGGER fail_streamed_root BEFORE INSERT ON root_fields BEGIN SELECT RAISE(ABORT,'synthetic root failure'); END;").unwrap();
         assert!(store.replace_put_upstream_stream(&stage,&root).is_err());
         for table in ["bot_presets","plugin_storage"] {
             let count:i64=store.connection.query_row(&format!("SELECT COUNT(*) FROM {table} WHERE generation=?1"),[&stage],|r|r.get(0)).unwrap();
             assert_eq!(count,0);
         }
-        let staged:String=store.connection.query_row("SELECT value FROM root WHERE generation=?1",[&stage],|r|r.get(0)).unwrap();
-        assert_eq!(staged,"{}");
+        assert_eq!(super::super::query::root_text(&store.connection,&stage).unwrap().as_deref(),Some("{}"));
         assert_eq!(store.read_root(None).unwrap().value,before);
         assert_eq!(store.revision().unwrap(),0);
         store.replace_abort(&stage).unwrap();
@@ -1028,7 +1028,7 @@ mod tests {
         assert_eq!(std::fs::read_dir(&scratch).unwrap().count(),0);
         assert_eq!(preview.plugin_names,(0..128).map(|index|format!("plugin-{index}")).collect::<Vec<_>>());
         assert!(preview.values.is_empty());
-        let root_bytes:i64=store.connection.query_row("SELECT length(CAST(value AS BLOB)) FROM root WHERE generation=?1",[&stage],|r|r.get(0)).unwrap();
+        let root_bytes=super::super::root_store::read_header(&store.connection,&stage).unwrap().unwrap().byte_size;
         assert!(root_bytes>4*1024*1024);
         assert!(root.member_storage_shape().unwrap().1<64*1024);
         assert_eq!(store.revision().unwrap(),0);
@@ -1055,8 +1055,10 @@ mod tests {
         store.replace_put_root(&stage,&json!({"plugins":[{"name":"A"},{"name":""},"B",{"name":7},null,{"nested":{"name":"C"}}]})).unwrap();
         assert_eq!(commit::staged_plugin_preview(&store.connection,directory.path(),&stage).unwrap().plugin_names,["A"]);
         // A parse keeps the last of repeated keys.
-        store.connection.execute("UPDATE root SET value=?2 WHERE generation=?1",
-            params![stage,r#"{"plugins":[{"name":"stale","name":"D"},{"name":"E","name":7}]}"#]).unwrap();
+        let repeated=r#"{"plugins":[{"name":"stale","name":"D"},{"name":"E","name":7}]}"#;
+        let transaction=store.connection.unchecked_transaction().unwrap();
+        super::super::root_store::write_root(&transaction,&stage,&mut repeated.as_bytes(),repeated.len() as u64).unwrap();
+        transaction.commit().unwrap();
         assert_eq!(commit::staged_plugin_preview(&store.connection,directory.path(),&stage).unwrap().plugin_names,["D"]);
     }
 
