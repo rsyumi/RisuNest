@@ -6,7 +6,14 @@ enum NativeFileStateError: LocalizedError {
 }
 
 struct NativeFileState {
+    /// Marks the export receipts of this run, so a later run can tell the exports a killed run left.
+    static let launch = UUID().uuidString
+    static let openedFileExtensions: Set<String> = ["risum", "risup", "charx", "risunest", "risudat"]
     let staging: URL
+
+    static func pendingReceipt(folder: String) -> [String: Any] {
+        ["state": "pending", "folder": folder, "launch": launch]
+    }
 
     static func discardStagedFile(_ file: URL, staging: URL) throws {
         let folder = file.resolvingSymlinksInPath().deletingLastPathComponent()
@@ -27,10 +34,45 @@ struct NativeFileState {
         let receipt = try receiptURL(id)
         guard FileManager.default.fileExists(atPath: receipt.path) else { return }
         let value = try JSONSerialization.jsonObject(with: Data(contentsOf: receipt)) as? [String: Any]
-        guard ["succeeded", "cancelled"].contains(value?["state"] as? String ?? "") else {
+        guard ["succeeded", "cancelled", "interrupted"].contains(value?["state"] as? String ?? "") else {
             throw NativeFileStateError.publicationPending
         }
         try FileManager.default.removeItem(at: receipt)
+    }
+
+    /// Removes the staged folders that nothing of this run still needs. A pending export of an earlier run is
+    /// marked interrupted and loses its folder. A receipt that cannot be read keeps only itself.
+    func sweep(staleBefore: Date, launch: String = NativeFileState.launch) {
+        let manager = FileManager.default
+        let receipts = staging.appendingPathComponent("receipts", isDirectory: true)
+        var protected = Set<String>()
+        if manager.fileExists(atPath: receipts.path) {
+            guard let files = try? manager.contentsOfDirectory(at: receipts, includingPropertiesForKeys: nil) else { return }
+            for receipt in files.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
+                guard let data = try? Data(contentsOf: receipt),
+                      var value = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                      value["state"] as? String == "pending",
+                      let folder = value["folder"] as? String, UUID(uuidString: folder) != nil else { continue }
+                if value["launch"] as? String == launch {
+                    protected.insert(folder)
+                    continue
+                }
+                value["state"] = "interrupted"
+                try? JSONSerialization.data(withJSONObject: value).write(to: receipt, options: .atomic)
+                try? manager.removeItem(at: staging.appendingPathComponent(folder, isDirectory: true))
+            }
+        }
+        for folder in (try? manager.contentsOfDirectory(
+            at: staging,
+            includingPropertiesForKeys: [.contentModificationDateKey]
+        )) ?? [] {
+            let modified = try? folder.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
+            if UUID(uuidString: folder.lastPathComponent) != nil
+                && !protected.contains(folder.lastPathComponent)
+                && modified.map({ $0 < staleBefore }) == true {
+                try? manager.removeItem(at: folder)
+            }
+        }
     }
 
     func complete(_ id: String, result: [String: Any]) throws {
@@ -44,6 +86,14 @@ struct NativeFileState {
         guard let data = try? JSONSerialization.data(withJSONObject: ["event": event, "id": id]),
               let detail = String(data: data, encoding: .utf8) else { return nil }
         return "window.dispatchEvent(new CustomEvent('risunest-ios-lifecycle',{detail:\(detail)}))"
+    }
+
+    /// Stages a file another app opened in RisuNest, or returns nil for a type RisuNest does not open.
+    /// Its Inbox copy is removed in every case, also when staging fails.
+    static func stageOpenedFile<T>(_ source: URL, inbox: URL?, stage: (URL) throws -> T) throws -> T? {
+        defer { if let inbox = inbox { try? removeStagedInboxSource(source, inbox: inbox) } }
+        guard openedFileExtensions.contains(source.pathExtension.lowercased()) else { return nil }
+        return try stage(source)
     }
 
     static func removeStagedInboxSource(_ source: URL, inbox: URL) throws {

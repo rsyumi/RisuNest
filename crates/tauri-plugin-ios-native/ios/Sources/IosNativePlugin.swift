@@ -631,34 +631,7 @@ final class IosNativePlugin: Plugin, UIDocumentPickerDelegate, ASWebAuthenticati
         guard !stagingSweepStarted, let staging = staging else { return }
         stagingSweepStarted = true
         portableSources.sweepCopies(staging: staging)
-        let manager = FileManager.default
-        let receipts = staging.appendingPathComponent("receipts", isDirectory: true)
-        var protected = Set<String>()
-        let receiptFiles: [URL]
-        if manager.fileExists(atPath: receipts.path) {
-            guard let files = try? manager.contentsOfDirectory(at: receipts, includingPropertiesForKeys: nil) else { return }
-            receiptFiles = files
-        } else { receiptFiles = [] }
-        for receipt in receiptFiles {
-            guard let data = try? Data(contentsOf: receipt),
-                  let value = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
-            if value["state"] as? String == "pending" {
-                guard let folder = value["folder"] as? String, UUID(uuidString: folder) != nil else { return }
-                protected.insert(folder)
-            }
-        }
-        let staleBefore = Date().addingTimeInterval(-60)
-        for folder in (try? manager.contentsOfDirectory(
-            at: staging,
-            includingPropertiesForKeys: [.contentModificationDateKey]
-        )) ?? [] {
-            let modified = try? folder.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
-            if UUID(uuidString: folder.lastPathComponent) != nil
-                && !protected.contains(folder.lastPathComponent)
-                && modified.map({ $0 < staleBefore }) == true {
-                try? manager.removeItem(at: folder)
-            }
-        }
+        NativeFileState(staging: staging).sweep(staleBefore: Date().addingTimeInterval(-60))
     }
 
     private func stageFile(_ url: URL) throws -> [String: Any] {
@@ -705,15 +678,13 @@ final class IosNativePlugin: Plugin, UIDocumentPickerDelegate, ASWebAuthenticati
         DispatchQueue.main.async { self.openedFilesStaging += 1 }
         fileQueue.async {
             var entries: [[String: String]] = []
+            let inbox = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first?
+                .appendingPathComponent("Inbox", isDirectory: true)
             for text in args.urls {
-                guard let url = URL(string: text), url.isFileURL,
-                      ["risum", "risup", "charx", "risunest", "risudat"].contains(url.pathExtension.lowercased()) else { continue }
+                guard let url = URL(string: text), url.isFileURL else { continue }
                 do {
-                    let staged = try self.stageFile(url)
+                    guard let staged = try NativeFileState.stageOpenedFile(url, inbox: inbox, stage: self.stageFile) else { continue }
                     entries.append(["path": staged["path"] as! String])
-                    if let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first {
-                        try? NativeFileState.removeStagedInboxSource(url, inbox: documents.appendingPathComponent("Inbox", isDirectory: true))
-                    }
                 } catch { entries.append(["name": url.lastPathComponent, "code": "source-copy-failed"]) }
             }
             DispatchQueue.main.async {
@@ -909,7 +880,7 @@ final class IosNativePlugin: Plugin, UIDocumentPickerDelegate, ASWebAuthenticati
                 guard !FileManager.default.fileExists(atPath: receipt.path) else { invoke.reject("Publication identifier already used"); return }
                 try FileManager.default.createDirectory(at: receipt.deletingLastPathComponent(), withIntermediateDirectories: true)
                 let folder = staging.appendingPathComponent(UUID().uuidString, isDirectory: true)
-                try JSONSerialization.data(withJSONObject: ["state": "pending", "folder": folder.lastPathComponent]).write(to: receipt, options: .atomic)
+                try JSONSerialization.data(withJSONObject: NativeFileState.pendingReceipt(folder: folder.lastPathComponent)).write(to: receipt, options: .atomic)
                 self.publicationId = args.requestId
                 // Reserve the picker before copying so overlapping requests cannot race.
                 self.pickerCall = invoke
