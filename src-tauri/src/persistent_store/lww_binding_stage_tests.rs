@@ -171,7 +171,7 @@ fn archive_alias_and_reference_controls_stage_without_reading_any_large_dependen
     let incoming = vec![change(&["exists","character","archived"],json!(true)),change(&["character","archived","name"],json!("archive-name")),change(&["exists","conversation","archived","hidden"],json!(true)),archive,change(&["asset","assets/synthetic.bin"],json!({"key":"assets/synthetic.bin","objectHash":asset_hash,"kind":"asset","size":1024,"mime":"application/octet-stream","name":"synthetic","ext":"bin","metadata":{}})),opaque];
     let (header,inspection)=context(&store); let stage=store.lww_stage_binding_units(&header,&inspection,&incoming,7.into()).unwrap();
     let value=catalog(&store,&stage.staging_id); assert!(value["characters"].as_array().unwrap().is_empty());
-    let marker:String=store.connection.query_row("SELECT detail FROM characters WHERE generation=?1 AND character_id='archived'",[&stage.staging_id],|r|r.get(0)).unwrap();
+    let marker=query::record_text(&store.connection,&stage.staging_id,query::character_owner("archived")).unwrap().unwrap();
     assert_eq!(serde_json::from_str::<Value>(&marker).unwrap()["chaId"],"archived");
     assert_eq!(store.connection.query_row("SELECT count(*) FROM characters WHERE generation=?1 AND archived_object IS NOT NULL",[&stage.staging_id],|r|r.get::<_,i64>(0)).unwrap(),1);
     assert_eq!(store.connection.query_row("SELECT count(*) FROM asset_aliases WHERE generation=?1",[&stage.staging_id],|r|r.get::<_,i64>(0)).unwrap(),1);
@@ -241,7 +241,7 @@ fn admission_failure_leaves_active_state_and_staging_tables_untouched() {
     assert!(store.lww_stage_binding_units(&header,&inspection,&[incoming[0].clone(),incoming[0].clone()],7.into()).is_err());
     assert!(store.lww_stage_binding_units(&Header{binding_authority:1.into(),..header.clone()},&inspection,&incoming,7.into()).is_err());
     assert_eq!(store.revision().unwrap(),0); assert_eq!(store.connection.query_row("SELECT count(*) FROM lww_binding_sources",[],|r|r.get::<_,i64>(0)).unwrap(),0);
-    assert_eq!(store.connection.query_row("SELECT count(*) FROM root WHERE generation LIKE 'staging-%'",[],|r|r.get::<_,i64>(0)).unwrap(),0);
+    assert_eq!(store.connection.query_row("SELECT count(*) FROM library_roots WHERE generation LIKE 'staging-%'",[],|r|r.get::<_,i64>(0)).unwrap(),0);
 }
 
 #[test]
@@ -328,7 +328,7 @@ fn startup_sweeps_unattested_and_abandoned_stages_but_retains_frozen_binding_sta
     }
     while store.purge_retired_batch(256).unwrap() {}
     for id in [&abandoned,&unattested.staging_id] {
-        assert_eq!(store.connection.query_row("SELECT count(*) FROM root WHERE generation=?1",[id],|r|r.get::<_,i64>(0)).unwrap(),0);
+        assert_eq!(store.connection.query_row("SELECT count(*) FROM library_roots WHERE generation=?1",[id],|r|r.get::<_,i64>(0)).unwrap(),0);
     }
     assert!(store.lww_stage_binding_units(&other_header,&other_inspection,&[],0.into()).is_err());
     assert_eq!(store.lww_stage_binding_units(&header,&inspection,&incoming,7.into()).unwrap(),stage);
@@ -486,13 +486,18 @@ fn binding_stage_digest_covers_raw_root_plugin_owners_and_asset_metadata() {
     let mut store = PersistentStore::open(dir.path()).unwrap();
     let staging = store.replace_begin().unwrap().staging_id;
     let root = json!({"futureRoot":{"nested":true},"hypaV3":{"memos":[{"chatId":"synthetic"}]},"plugins":[{"name":"synthetic"}]}).to_string();
-    store.connection.execute("UPDATE root SET value=?2 WHERE generation=?1",params![staging,root]).unwrap();
+    let tx = store.connection.transaction().unwrap();
+    crate::persistent_store::root_store::write_root(&tx, &staging, &mut root.as_bytes(), root.len() as u64).unwrap();
+    tx.commit().unwrap();
     store.connection.execute("INSERT INTO plugin_storage(generation,owner,storage_key,byte_size,ordinal,value) VALUES(?1,'orphan','key',2,0,'{}')",[&staging]).unwrap();
     store.connection.execute("INSERT INTO asset_aliases(generation,logical_key,kind,size,mime,name,ext,metadata) VALUES(?1,'assets/synthetic','asset',0,'application/octet-stream','synthetic','bin','{}')",[&staging]).unwrap();
     store.connection.execute("INSERT INTO asset_owner_heads(generation,owner_kind,owner_locator,present,manifest_hash,entry_count) VALUES(?1,'root-module-assets','synthetic',1,?2,0)",params![staging,"ab".repeat(32)]).unwrap();
     let expected = binding_stage_digest(&store.connection, &staging).unwrap();
+    let tx = store.connection.transaction().unwrap();
+    crate::persistent_store::root_store::write_root(&tx, &staging, &mut &b"{}"[..], 2).unwrap();
+    assert_ne!(binding_stage_digest(&tx, &staging).unwrap(), expected);
+    tx.rollback().unwrap();
     for sql in [
-        "UPDATE root SET value='{}' WHERE generation=?1",
         "UPDATE plugin_storage SET owner='different' WHERE generation=?1",
         "UPDATE plugin_storage SET value='null' WHERE generation=?1",
         "UPDATE plugin_storage SET ordinal=1 WHERE generation=?1",
@@ -506,6 +511,82 @@ fn binding_stage_digest_covers_raw_root_plugin_owners_and_asset_metadata() {
         assert_ne!(binding_stage_digest(&tx, &staging).unwrap(), expected, "{sql}");
         tx.rollback().unwrap();
         assert_eq!(binding_stage_digest(&store.connection, &staging).unwrap(), expected);
+    }
+}
+
+/// The proof as the released layout computed it from its stored rows.
+fn released_catalog_digest(db: &Connection, generation: &str) -> String {
+    use base64::Engine;
+    use rusqlite::types::Value as Sql;
+    let mut digest = Sha256::new();
+    digest.update(b"risunest.lww-binding-catalog/v1\0");
+    for table in LOGICAL_V1_TABLES {
+        let columns: Vec<(String, u32)> = db.prepare(&format!("PRAGMA table_info({})", table.name)).unwrap()
+            .query_map([], |row| Ok((row.get(1)?, row.get(5)?))).unwrap().collect::<Result<_, _>>().unwrap();
+        let names = columns.iter().map(|(name, _)| name.clone()).filter(|name| name != "generation").collect::<Vec<_>>();
+        digest.update(serde_json::to_vec(&(table.name, &names)).unwrap());
+        let mut keys = columns.into_iter().filter(|(name, position)| name != "generation" && *position > 0).collect::<Vec<_>>();
+        keys.sort_by_key(|(_, position)| *position);
+        let order = if keys.is_empty() { String::new() } else { format!(" ORDER BY {}", keys.into_iter().map(|(name, _)| name).collect::<Vec<_>>().join(",")) };
+        let mut statement = db.prepare(&format!("SELECT {} FROM {} WHERE generation=?1{order}", names.join(","), table.name)).unwrap();
+        let mut rows = statement.query([generation]).unwrap();
+        while let Some(row) = rows.next().unwrap() {
+            let values = (0..names.len()).map(|index| match row.get::<_, Sql>(index).unwrap() {
+                Sql::Null => Value::Null,
+                Sql::Integer(value) => json!(["integer", value]),
+                Sql::Real(value) => json!(["real", value]),
+                Sql::Text(value) => json!(["text", value]),
+                Sql::Blob(value) => json!(["blob", base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(value)]),
+            }).collect::<Vec<_>>();
+            digest.update(serde_json::to_vec(&values).unwrap());
+        }
+    }
+    hex::encode(digest.finalize())
+}
+
+/// The same library in the released layout or the split one. Bodies keep their spacing,
+/// escapes, repeated names and large or always-separated fields, and a second generation
+/// holds different rows.
+fn proof_library(released: bool, root: &str) -> Connection {
+    let mut db = Connection::open_in_memory().unwrap();
+    if released { schema::create_schema(&mut db).unwrap() } else { schema::initialize(&mut db).unwrap() }
+    let large = |name: &str, fill: &str| format!("\"{name}\" : \"{}\"", fill.repeat(20 * 1024));
+    let preset = format!("{{\n  \"id\": \"preset\",\n  \"name\" : \"Preset \\u00e9\", {}\n}}", large("big", "p"));
+    let character = format!("{{ \"chaId\":\"character\", \"name\":\"Synthetic\", \"type\":\"character\", \"note\":\"a\\nb\\u0041é\", {} }}", large("desc", "d"));
+    let archived = r#"{"chaId":"archived","name":"Archived","type":"character"}"#;
+    let chat = r#"{ "id":"chat", "name":"Chat", "scriptstate": {"a" : 1, "b":[2]}, "hypaV3Data":{"summaries":[]} }"#;
+    let tx = db.transaction().unwrap();
+    for (generation, root, preset, chat) in [("chosen", root, preset.as_str(), chat), ("other", r#"{"other":true}"#, r#"{"id":"preset"}"#, "not JSON")] {
+        use record_fields::{RecordFamily, RecordOwner};
+        let records: [(&str, RecordFamily, &str, &str, &str); 4] = [
+            ("INSERT INTO bot_presets VALUES(?1,'preset',0,'Preset',NULL,?2{})", RecordFamily::Preset, "preset", "", preset),
+            ("INSERT INTO characters VALUES(?1,'character',0,5,0,'Synthetic',NULL,1,'character',NULL,NULL,?2,NULL{})", RecordFamily::Character, "character", "", &character),
+            ("INSERT INTO characters VALUES(?1,'archived',1,6,0,'Archived',NULL,0,'character',NULL,NULL,?2,'synthetic-archive'{})", RecordFamily::Character, "archived", "", archived),
+            ("INSERT INTO conversations VALUES(?1,'character','chat',0,7,'Chat',1,?2{})", RecordFamily::Conversation, "character", "chat", chat),
+        ];
+        if released {
+            tx.execute("INSERT INTO root VALUES(?1,?2)", params![generation, root]).unwrap();
+            for (sql, _, _, _, body) in records { tx.execute(&sql.replace("{}", ""), params![generation, body]).unwrap(); }
+        } else {
+            crate::persistent_store::root_store::write_root(&tx, generation, &mut root.as_bytes(), root.len() as u64).unwrap();
+            for (sql, family, key1, key2, body) in records {
+                let record = commit::write_record_text(&tx, generation, RecordOwner { family, key1, key2 }, body.as_bytes()).unwrap();
+                tx.execute(&sql.replace("{}", ",?3"), params![generation, record.compact, record.external_fields]).unwrap();
+            }
+        }
+        tx.execute("INSERT INTO messages(generation,character_id,conversation_id,message_index,message_id,value,canonical_hash,canonical_size) VALUES(?1,'character','chat',0,'m',?2,'',0)", params![generation, format!("{{\"data\":\"{generation} 합성\"}}")]).unwrap();
+        tx.execute("INSERT INTO plugin_storage(generation,owner,storage_key,byte_size,ordinal,value,assigned_at) VALUES(?1,'plugin','raw',3,0,?2,1.5)", params![generation, vec![0u8, 1, 255]]).unwrap();
+    }
+    tx.commit().unwrap();
+    db
+}
+
+#[test]
+fn the_catalog_proof_of_a_split_library_is_the_proof_of_its_released_layout() {
+    let regular = format!(r#"{{ "username" : "Synthetic \u00e9", "modules":[{{"id":"module","name":"M"}}], "plugins" : [], "large":"{}" }}"#, "r".repeat(20 * 1024));
+    for root in [regular.as_str(), r#"{"dup":1,"dup":2}"#] {
+        let released = released_catalog_digest(&proof_library(true, root), "chosen");
+        assert_eq!(catalog_digest(&proof_library(false, root), "chosen").unwrap(), released, "{root:.40}");
     }
 }
 
@@ -532,10 +613,12 @@ fn binding_copy_streams_large_multicolumn_catalog_without_changing_source_types(
     let path = dir.path().join("incoming.sqlite");
     let mut source = Connection::open(&path).unwrap();
     schema::initialize(&mut source).unwrap();
-    source.execute("INSERT INTO root VALUES('incoming','{}')", []).unwrap();
     let body = json!({"role":"char","data":"x".repeat(4096)}).to_string();
     {
         let tx = source.transaction().unwrap();
+        // A root field above the inline copy size takes the incremental path.
+        let root = json!({"large":"r".repeat(256 * 1024)}).to_string();
+        crate::persistent_store::root_store::write_root(&tx, "incoming", &mut root.as_bytes(), root.len() as u64).unwrap();
         let mut insert = tx.prepare("INSERT INTO messages(generation,character_id,conversation_id,message_index,message_id,value,canonical_hash,canonical_size) VALUES('incoming','character','conversation',?1,NULL,?2,'synthetic-hash',?3)").unwrap();
         for index in 0..8192 { insert.execute(params![index,body,body.len() as i64]).unwrap(); }
         drop(insert);
@@ -804,10 +887,12 @@ fn observed_binding_reports_stored_work_and_cancellation_retries_without_partial
         store.connection.query_row(&format!("SELECT count(*) FROM {table} WHERE generation=?1"), [&stage.staging_id], |row| row.get::<_,i64>(0)).unwrap() as u64
     }).sum();
     assert!(copied > 0);
+    let source = crate::persistent_store::portable::PortableSource::Generation(&store.connection, &stage.staging_id);
+    let checked: u64 = LOGICAL_V1_TABLES.iter().map(|table| source.visit(table.name, table.columns, "", &mut |_| Ok(true)).unwrap()).sum();
     // Each phase is one bar with a fixed total that fills without restarting.
     let mut phases = observed.iter().map(|progress| (progress.phase, progress.total)).collect::<Vec<_>>();
     phases.dedup();
-    assert_eq!(phases, [("read", None), ("validate", Some(count * 2)), ("project", Some(count * 4)), ("copy", Some(copied)), ("check", Some(copied))]);
+    assert_eq!(phases, [("read", None), ("validate", Some(count * 2)), ("project", Some(count * 4)), ("copy", Some(copied)), ("check", Some(checked))]);
     assert!(observed.windows(2).all(|pair| pair[0].phase != pair[1].phase || pair[0].done <= pair[1].done));
     assert!(observed.iter().any(|progress| progress.phase == "read" && progress.done == count));
     for (phase, total) in &phases[1..] {
@@ -986,15 +1071,13 @@ fn conversation_counts(store: &PersistentStore, generation: &str) -> Vec<(String
     rows
 }
 fn chat_page(store: &PersistentStore, character_id: &str) -> Value {
-    let detail: String = store.connection.query_row("SELECT detail FROM characters WHERE generation=?1 AND character_id=?2", params![active_generation(&store.connection).unwrap(), character_id], |r| r.get(0)).unwrap();
+    let detail = query::record_text(&store.connection, &active_generation(&store.connection).unwrap(), query::character_owner(character_id)).unwrap().unwrap();
     serde_json::from_str::<Value>(&detail).unwrap()["chatPage"].clone()
 }
-fn select_chat_page(store: &PersistentStore, character_id: &str, index: u64) {
-    let generation = active_generation(&store.connection).unwrap();
-    let detail: String = store.connection.query_row("SELECT detail FROM characters WHERE generation=?1 AND character_id=?2", params![generation, character_id], |r| r.get(0)).unwrap();
-    let mut detail: Value = serde_json::from_str(&detail).unwrap();
-    detail["chatPage"] = json!(index);
-    store.connection.execute("UPDATE characters SET detail=?3 WHERE generation=?1 AND character_id=?2", params![generation, character_id, detail.to_string()]).unwrap();
+fn select_chat_page(store: &mut PersistentStore, character_id: &str, index: u64) {
+    crate::persistent_store::tests::edit_record_body(store, query::character_owner(character_id), |detail| {
+        detail.insert("chatPage".into(), json!(index));
+    });
 }
 /// The fail-fast library gate an export capture runs, and what a data health scan reports.
 fn export_gate(store: &mut PersistentStore) -> (Result<(), String>, Vec<crate::data_health::Finding>) {
@@ -1092,8 +1175,8 @@ fn a_received_deletion_selects_the_first_conversation_when_the_selected_one_is_g
     let (header, inspection) = context(&store);
     let stage = store.lww_stage_binding_units(&header, &inspection, &incoming, 7.into()).unwrap();
     activate(&mut store, &header, &inspection, &stage);
-    select_chat_page(&store, "last", 2);
-    select_chat_page(&store, "kept", 1);
+    select_chat_page(&mut store, "last", 2);
+    select_chat_page(&mut store, "kept", 1);
     let mut deletions = Vec::new();
     for character in ["last", "kept"] {
         deletions.push(deleted_at(&["exists","conversation",character,"chat-3"], 8));

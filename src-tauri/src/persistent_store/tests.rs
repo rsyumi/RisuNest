@@ -6,7 +6,7 @@ use super::{
     ConversationPage, ConversationQuery, ConversationWindowQuery, PersistentStore,
     PluginStorageMutation, QueryOrder,
     StoreError, Versioned, WorkingSetCommit, ASSET_GC_PRODUCT_MINIMUM_GRACE_MS,
-    ASSET_GC_PRODUCT_PAGE_LIMIT, GENERATION_BYTE_COLUMNS, GENERATION_STORAGE, GenerationRows,
+    ASSET_GC_PRODUCT_PAGE_LIMIT, GENERATION_BYTE_COLUMNS, GENERATION_STORAGE,
     JAVASCRIPT_MAX_SAFE_INTEGER,
 };
 #[cfg(feature = "native-official-publication")]

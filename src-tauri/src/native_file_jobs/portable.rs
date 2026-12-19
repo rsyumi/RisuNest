@@ -698,7 +698,7 @@ fn restore_portable_inner(
         job.set_phase(JobPhase::StagingDatabase).map_err(error)?;
         probe.stage(super::JobStage::FinalizingStaging, super::StageUnit::Items, None)?;
         let stage = store
-            .stage_portable_records(&archive.db, &probe)
+            .stage_portable_records(crate::persistent_store::portable::PortableSource::Raw(&archive.db), &probe)
             .map_err(error)?;
         let mut committed = false;
         let mut restore_inventory = None;
@@ -2016,7 +2016,7 @@ mod tests {
         let before = target_store.read_root(None).unwrap().value;
         let before_roots = rusqlite::Connection::open(target.join("persistent/persistent.sqlite"))
             .unwrap()
-            .query_row::<i64, _, _>("SELECT count(*) FROM root", [], |r| r.get(0))
+            .query_row::<i64, _, _>("SELECT count(*) FROM library_roots", [], |r| r.get(0))
             .unwrap();
         let restore = registry
             .create_internal(
@@ -2043,7 +2043,7 @@ mod tests {
         assert_eq!(failure.code, "revision-conflict");
         let db = rusqlite::Connection::open(target.join("persistent/persistent.sqlite")).unwrap();
         assert_eq!(
-            db.query_row::<i64, _, _>("SELECT count(*) FROM root", [], |r| r.get(0))
+            db.query_row::<i64, _, _>("SELECT count(*) FROM library_roots", [], |r| r.get(0))
                 .unwrap(),
             before_roots
         );
