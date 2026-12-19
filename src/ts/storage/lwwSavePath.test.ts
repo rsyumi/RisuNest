@@ -374,11 +374,12 @@ describe('LWW renderer save path', () => {
             modules: [{ id: 'module-one', name: 'Acknowledged' }, { id: 'module-two', name: 'Sibling' }],
             loadouts: [{ id: 'loadout-one', name: 'Acknowledged' }],
         }
+        const large = 'x'.repeat(64 * 1024)
         const stored = {
             theme: 'stored', characterOrder: ['char-a', 'char-b'],
             explicitGlobalChatVariables: { alpha: 'stored', toggle_mode: '1' }, protectedPresetValues: { mainPrompt: 'stored' },
             personas: [{ id: 'persona-one', name: 'Stored' }],
-            modules: [{ id: 'module-two', name: 'Sibling' }, { id: 'module-one', name: 'Stored' }],
+            modules: [{ id: 'module-two', name: 'Sibling', description: large }, { id: 'module-one', name: 'Stored' }],
             loadouts: [{ id: 'loadout-one', name: 'Acknowledged' }, { id: 'loadout-two', name: 'Added' }],
         }
         const none = { fields: [], orders: [], members: {} }
@@ -400,12 +401,18 @@ describe('LWW renderer save path', () => {
             const { database } = await harness()
             Object.assign(database, structuredClone(seed))
             const baseline = captureLwwWorkingSetBaseline(database, captureRootEntries(capturePersistentRoot(database)), database.botPresets)
-            const root = { ...capturePersistentRoot(database), ...structuredClone(stored) } as unknown as PersistentRoot
+            const root = { ...capturePersistentRoot(database), ...structuredClone(stored), customCSS: large } as unknown as PersistentRoot
             const presets = [{ ...database.botPresets[1], name: 'Stored alpha' }, database.botPresets[0]]
             const { chats: _chats, ...detail } = database.characters[1]
             const selections: unknown[] = []
+            const read: unknown[] = []
             const reader = createLeaseStub({ revision: 2,
-                readRootSelection: async (parts) => { selections.push(parts); return projectRootSelection(root, 2, parts) },
+                readRootSelection: async (parts) => {
+                    selections.push(parts)
+                    const result = projectRootSelection(root, 2, parts)
+                    read.push(result)
+                    return result
+                },
                 queryPresets: async () => ({ revision: 2, items: presets.map((preset, configuredIndex) => ({ id: preset['id'] as string, name: preset.name, configuredIndex })) }),
                 readPreset: async (id) => ({ revision: 2, value: structuredClone(presets.find((preset) => preset['id'] === id)!) }),
                 readCharacterSummary: async () => null,
@@ -414,20 +421,26 @@ describe('LWW renderer save path', () => {
             })
             await applyLwwWorkingSetUnits(database, baseline, reader, [key])
             expect(selections).toEqual(selection ? [selection] : [])
+            expect(JSON.stringify(read).length).toBeLessThan(large.length)
             check(database)
         })
 
-        it('and orders a collection whose members share a name as its whole value does', async () => {
+        it.each([
+            // The last member with a name places it.
+            ['whose members share a name', [{ id: 'module-two', name: 'Second' }, { id: 'module-one', name: 'First' }],
+                [{ id: 'module-two' }, { id: 'module-one' }, { id: 'module-two', name: 'Shared' }], ['module-one', 'module-two']],
+            ['holding a member without a name', [{ name: 'Unnamed' }, { id: 'module-one' }, { id: 'module-two' }],
+                [{ id: 'module-two' }, { name: 'Unnamed' }, { id: 'module-one' }], ['module-two', 'Unnamed', 'module-one']],
+        ])('and orders a collection %s as its whole value does', async (_name, live, stored, expected) => {
             const { database } = await harness()
-            database.modules = [{ id: 'module-two', name: 'Second' }, { id: 'module-one', name: 'First' }] as unknown as Database['modules']
+            database.modules = live as unknown as Database['modules']
             const baseline = captureLwwWorkingSetBaseline(database, captureRootEntries(capturePersistentRoot(database)), database.botPresets)
-            const root = { ...capturePersistentRoot(database), modules: [{ id: 'module-two' }, { id: 'module-one' }, { id: 'module-two', name: 'Shared' }] } as unknown as PersistentRoot
+            const root = { ...capturePersistentRoot(database), modules: stored } as unknown as PersistentRoot
             const selections: unknown[] = []
             const reader = createLeaseStub({ revision: 2, readRootSelection: async (parts) => { selections.push(parts); return projectRootSelection(root, 2, parts) } })
             await applyLwwWorkingSetUnits(database, baseline, reader, ['["order","modules"]'])
             expect(selections).toEqual([{ fields: [], orders: ['modules'], members: {} }, { fields: ['modules'] }])
-            // The last member with a name places it.
-            expect(database.modules.map((value) => value.id)).toEqual(['module-one', 'module-two'])
+            expect(database.modules.map((value) => value.id ?? value.name)).toEqual(expected)
         })
     })
 

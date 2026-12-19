@@ -22,8 +22,10 @@ import {
 } from '../plugins/pluginStorageStore'
 import { getV2PluginAPIs } from '../plugins/plugins.svelte'
 import type { Chat, Database, PresetSource } from './database.svelte'
-import type { PersistentDataStore, PersistentUnitMutation, WorkingSetCommit } from './persistentDataStore'
-import { createStoreStub } from './persistentDataStore.testSupport'
+import type { PersistentDataStore, PersistentRoot, PersistentUnitMutation, WorkingSetCommit } from './persistentDataStore'
+import { createLeaseStub, createStoreStub } from './persistentDataStore.testSupport'
+import { projectRootSelection } from './storeSelectors'
+import { applyTargetedWorkingSetInvalidation } from './targetedWorkingSetInvalidation'
 import { applyConversationPresetBinding, captureCurrentPreset, carryPresetBinding, carryPresetOverride, fillRootFieldDefaults, getDatabase, getEffectivePresetId, normalizeDatabaseDefaults, setDatabase, setDatabaseLite, setEffectivePresetOverride, setPreset } from './database.svelte'
 import { createPresetWorkingSetController } from './presetWorkingSetOperations'
 import { presetEditorDBState } from './presetEditor.svelte'
@@ -2514,5 +2516,74 @@ describe('received plugin records', () => {
         await vi.dynamicImportSettled()
 
         expect(pluginRuntime.load).not.toHaveBeenCalled()
+    })
+})
+
+describe('a targeted root refresh through the root preparation', () => {
+    // Inputs of the rules where one field's prepared value reads another, each away from its default.
+    function ruleInputs(): Record<string, unknown> {
+        return {
+            username: 'Stored user', userIcon: 'stored-icon', userNote: 'Stored note',
+            colorScheme: { ...normalizeDatabaseDefaults({} as Database).colorScheme, bgcolor: '#102030' }, colorSchemeName: 'custom',
+            aiModel: 'ollama-cloud', ollamaModel: 'stored-model', ollamaModelName: 'Stored model',
+            loreBook: [0, 1, 2].map((index) => ({ name: `Book ${index}`, data: [] })), loreBookPage: 2,
+            plugins: [{ name: 'stored-plugin', script: '', arguments: {}, realArg: {}, version: '3.0', customLink: [] }],
+            enableScrollToActiveChar: false, supaMemoryPrompt: 'Stored summary prompt', hypaV3Settings: { memoryTokensRatio: 0.3 },
+            antiClaudeOverload: true, translatorPrompt: 'Stored translator prompt', translatorMaxResponse: 900, translatorPresetId: 1,
+            translatorPresets: [{ name: 'First', prompt: 'First prompt', maxResponse: 500 }, { name: 'Second', prompt: 'Second prompt', maxResponse: 700 }],
+        }
+    }
+
+    function auxiliaryModelInputs(): Record<string, unknown> {
+        const { aiModel: _aiModel, ...inputs } = ruleInputs()
+        return { ...inputs, subModel: 'ollama-cloud' }
+    }
+
+    // A stored root of the current format, with values that only an older format or another field would change.
+    function preparedRoot(): Record<string, unknown> {
+        const { characters: _characters, botPresets: _botPresets, pluginCustomStorage: _storage, ...root } =
+            normalizeDatabaseDefaults(ruleInputs() as unknown as Database)
+        return {
+            ...structuredClone(root), formatversion: 5,
+            customBackground: 'legacy/assets/background.png', userIcon: 'legacy/assets/icon.png', loreBookToken: 4000,
+            antiClaudeOverload: true, antiServerOverloads: false, ollamaCloudModel: '', ollamaCloudModelName: 'Stale name',
+        }
+    }
+
+    function reader(root: Record<string, unknown>, revision: number) {
+        return createLeaseStub({
+            revision,
+            readRoot: async () => ({ revision, value: structuredClone(root) as PersistentRoot }),
+            readRootSelection: async (selection) => projectRootSelection(structuredClone(root) as PersistentRoot, revision, selection),
+            queryPresets: async () => ({ revision, items: [{ id: 'preset-a', configuredIndex: 0, name: 'A' }] }),
+            readPreset: async () => ({ revision, value: { id: 'preset-a', name: 'A' } as unknown as Database['botPresets'][number] }),
+            queryCharacters: async () => ({ revision, items: [] }),
+        })
+    }
+
+    it.each([
+        ['a root holding only the rule inputs', ruleInputs],
+        ['a root naming the cloud model as its auxiliary model', auxiliaryModelInputs],
+        ['a prepared root', preparedRoot],
+    ])('gives each field changed in %s the value the whole root prepares', async (_name, storedRoot) => {
+        const options = {
+            selectedCharacterId: null, selectedConversationId: null, activeCharacterIds: new Set<string>(),
+            prepareRoot: (root: PersistentRoot) => preparePersistentRootForWorkingSet(root, { now: 1_700_000_000_000 }),
+        }
+        // A default persona gets a new random ID each time a root is prepared.
+        const comparable = (value: unknown) => canonicalJson(value ?? null).replace(/[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}/g, 'uuid')
+        const stored = storedRoot()
+        const differences: string[] = []
+        for (const field of Object.keys(stored)) {
+            const { [field]: _removed, ...removed } = stored
+            for (const [change, before, after] of [['kept', stored, stored], ['removed', stored, removed], ['added', removed, stored]] as const) {
+                const previous = await projectPinnedScalableWorkingSet(reader(before, 1), options)
+                const targeted = await applyTargetedWorkingSetInvalidation(previous, [{ kind: 'root', key1: '', key2: '' }], reader(after, 2),
+                    { ...options, rootChanges: [['field', field]] })
+                const full = await projectPinnedScalableWorkingSet(reader(after, 2), options)
+                if (comparable(targeted?.database) !== comparable(full)) differences.push(`${field} ${change}`)
+            }
+        }
+        expect(differences).toEqual([])
     })
 })

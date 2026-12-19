@@ -807,12 +807,17 @@ describe('targeted invalidation equals a full reprojection', () => {
             ['the persona an embedded module asset owner names', [{ kind: 'owner', key1: 'persona-embedded-module-assets', key2: '["persona-one","module-x"]' }], undefined,
                 { ...none, members: { personas: ['persona-one'] } }],
         ])('%s', async (_name, keys, rootChanges, selection) => {
+            const large = 'x'.repeat(64 * 1024)
             const { result, root, selections } = await apply(keys, rootChanges, (value) => {
                 value.theme = 'dark'
                 value.modules = [{ id: 'module-one', assets: [['a', 'assets/a', 'bin']] }]
+                value.customCSS = large
+                value.personas = [...value.personas as unknown[], { id: 'persona-two', note: large }]
             })
             expect(root).not.toHaveBeenCalled()
             expect(selections.mock.calls).toEqual([[selection]])
+            const read = await Promise.all(selections.mock.results.map((call) => call.value))
+            expect(JSON.stringify(read).length).toBeLessThan(large.length)
             expect(result).not.toBeNull()
         })
 
@@ -822,6 +827,7 @@ describe('targeted invalidation equals a full reprojection', () => {
             ['keeps the root as one value', [['root']]],
             ['changes a field another field\'s default reads', [['field', 'loreBook']]],
             ['changes the account', [['field', 'account']]],
+            ['names a member of a field without members', [['member', 'theme', 'dark']]],
         ])('and the whole root when the window %s', async (_name, rootChanges) => {
             const { model, result, root, selections } = await apply([rootKey], rootChanges, (value) => { value.username = 'Changed' })
             expect(root).toHaveBeenCalledOnce()
@@ -829,10 +835,13 @@ describe('targeted invalidation equals a full reprojection', () => {
             expect(result!.database.username).toBe(model.root.username)
         })
 
-        it('reprojects when a member read alone is stored but not in the working set', async () => {
-            const { result } = await apply([rootKey], [['member', 'modules', 'module-two']], (value) => {
-                value.modules = [...value.modules as unknown[], { id: 'module-two' }]
-            })
+        it.each<[string, RootChangeSelector, (root: Record<string, unknown>) => void]>([
+            ['a module', ['member', 'modules', 'module-two'], (value) => { value.modules = [...value.modules as unknown[], { id: 'module-two' }] }],
+            ['a global variable', ['member', 'explicitGlobalChatVariables', 'beta'], (value) => {
+                value.explicitGlobalChatVariables = { ...value.explicitGlobalChatVariables as object, beta: 'two' }
+            }],
+        ])('reprojects when %s read alone is stored but not in the working set', async (_name, change, edit) => {
+            const { result } = await apply([rootKey], [change], edit)
             expect(result).toBeNull()
         })
     })
