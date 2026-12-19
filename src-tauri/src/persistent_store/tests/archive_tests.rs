@@ -184,14 +184,13 @@ fn reading_an_archived_character_fails_instead_of_returning_the_marker() {
     assert!(matches!(error, StoreError::Validation { .. }));
 
     let generation = active_generation(&store.connection).expect("read active generation");
-    let stored: String = store
-        .connection
-        .query_row(
-            "SELECT detail FROM characters WHERE generation = ?1 AND character_id = ?2",
-            params![generation, "middle-archived"],
-            |row| row.get(0),
-        )
-        .expect("read stored detail");
+    let stored = super::super::query::record_text(
+        &store.connection,
+        &generation,
+        super::super::query::character_owner("middle-archived"),
+    )
+    .expect("read stored detail")
+    .expect("the archived character keeps its marker");
     let stored: Value = serde_json::from_str(&stored).expect("parse stored detail");
     assert!(archive::is_marker_detail(&stored));
     assert!(store
