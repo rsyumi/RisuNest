@@ -13,9 +13,10 @@ use rusqlite::{Connection, OpenFlags};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
+    ffi::OsString,
     fs::{self, File, OpenOptions},
     io::{Read, Write},
-    path::Path,
+    path::{Path, PathBuf},
 };
 
 #[derive(Serialize, Deserialize)]
@@ -124,6 +125,88 @@ fn verify_inline(db: &Connection) -> Result<()> {
     }
     Ok(())
 }
+/// The folder of `destination` and the stage that `kind` builds there before
+/// it renames the stage to `destination`.
+fn stage_beside<'a>(destination: &'a Path, kind: &str) -> Result<(&'a Path, PathBuf)> {
+    let invalid = || Error::new("invalid-backup-path", 400);
+    let parent = destination.parent().ok_or_else(invalid)?;
+    let name = destination.file_name().ok_or_else(invalid)?;
+    // A stage name is never a destination, so a sweep cannot take one for a stage.
+    if [".risunest-backup-", ".risunest-restore-"]
+        .iter()
+        .any(|prefix| name.to_string_lossy().starts_with(prefix))
+    {
+        return Err(invalid());
+    }
+    let mut stage = OsString::from(format!(".risunest-{kind}-"));
+    stage.push(name);
+    let stage = parent.join(stage);
+    check_path(&stage)?;
+    Ok((parent, stage))
+}
+/// The right to build stages of one kind in a folder. Its holder owns every
+/// stage of that kind there, so a stage it finds was left by a run that ended.
+struct StageLock {
+    path: PathBuf,
+    kind: &'static str,
+    _file: File,
+}
+impl StageLock {
+    fn take(parent: &Path, kind: &'static str, busy: &'static str) -> Result<Self> {
+        let path = parent.join(format!(".risunest-{kind}.lock"));
+        check_path(&path)?;
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&path)?;
+        file.try_lock().map_err(|_| Error::new(busy, 409))?;
+        Ok(Self {
+            path,
+            kind,
+            _file: file,
+        })
+    }
+    /// Removes the stages that ended runs left. A link, a folder holding a
+    /// finished backup and a folder holding `keep` are not stages. A stage
+    /// that cannot be removed now is tried again by the next run.
+    fn discard_stages(&self, keep: &Path) {
+        let prefix = format!(".risunest-{}-", self.kind);
+        let Some(Ok(entries)) = self.path.parent().map(fs::read_dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if entry.file_name().to_string_lossy().starts_with(&prefix)
+                && entry.file_type().is_ok_and(|kind| kind.is_dir())
+                && !keep.starts_with(&path)
+                && !path.join("backup.json").exists()
+            {
+                let _ = fs::remove_dir_all(&path);
+            }
+        }
+    }
+}
+/// Removes, as a store at `destination` opens, the stages that killed
+/// restores left in its folder once one of them is its own.
+pub(super) fn discard_restore_stages(destination: &Path) {
+    let Ok((parent, staged)) = stage_beside(destination, "restore") else {
+        return;
+    };
+    if fs::symlink_metadata(&staged).is_ok_and(|meta| meta.is_dir()) {
+        if let Ok(stages) = StageLock::take(parent, "restore", "restore-in-progress") {
+            stages.discard_stages(destination);
+        }
+    }
+}
+impl Drop for StageLock {
+    // Removed while still locked, so no later run locks a file this one is
+    // about to remove.
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.path);
+    }
+}
 impl Store {
     pub fn backup(&self, destination: &Path) -> Result<BackupManifest> {
         #[cfg(all(test, feature = "source-observer"))]
@@ -135,17 +218,21 @@ impl Store {
         if destination.exists() {
             return Err(Error::new("backup-destination-exists", 409));
         }
+        let (parent, staged) = stage_beside(destination, "backup")?;
+        let stages = StageLock::take(parent, "backup", "backup-in-progress")?;
+        stages.discard_stages(&self.root);
         let _gate = self
             .objects_gate
             .lock()
             .map_err(|_| Error::new("storage-unavailable", 503))?;
         let db = self.db()?;
-        fs::create_dir(destination)?;
-        // Everything below writes only into the directory this call created,
-        // so a failure removes it whole.
+        fs::create_dir(&staged)?;
+        let stage = staged.as_path();
+        // Everything below writes only into the stage this call created, so a
+        // failure removes it whole and only a finished copy takes the name.
         let written = (move || -> Result<BackupManifest> {
-            fs::create_dir(destination.join("objects"))?;
-            let metadata = destination.join("metadata.sqlite");
+            fs::create_dir(stage.join("objects"))?;
+            let metadata = stage.join("metadata.sqlite");
             db.execute(
                 "VACUUM INTO ?1",
                 [metadata
@@ -159,7 +246,7 @@ impl Store {
                 .open(&metadata)?
                 .sync_all()
                 .map_err(|_| Error::new("backup-metadata-flush", 503))?;
-            let objects = copy_objects(&db, &self.root, destination)?;
+            let objects = copy_objects(&db, &self.root, stage)?;
             let head = Self::read_head(&db)?;
             drop(db);
             drop(_gate);
@@ -176,22 +263,25 @@ impl Store {
             let mut marker = OpenOptions::new()
                 .write(true)
                 .create_new(true)
-                .open(destination.join("backup.json"))?;
+                .open(stage.join("backup.json"))?;
             marker.write_all(&canonical::encode(&manifest)?)?;
             marker.sync_all()?;
+            drop(marker);
+            sync_directory(stage)?;
+            if destination.exists() {
+                return Err(Error::new("backup-destination-exists", 409));
+            }
+            fs::rename(stage, destination)?;
             Ok(manifest)
         })();
         let manifest = match written {
             Ok(manifest) => manifest,
             Err(error) => {
-                let _ = fs::remove_dir_all(destination);
+                let _ = fs::remove_dir_all(&staged);
                 return Err(error);
             }
         };
-        sync_directory(destination)?;
-        if let Some(parent) = destination.parent() {
-            sync_directory(parent)?;
-        }
+        sync_directory(parent)?;
         Ok(manifest)
     }
     pub fn restore_backup(source: &Path, destination: &Path) -> Result<Self> {
@@ -205,25 +295,12 @@ impl Store {
         if destination.exists() {
             return Err(Error::new("restore-destination-exists", 409));
         }
-        let parent = destination
-            .parent()
-            .ok_or(Error::new("invalid-backup-path", 400))?;
-        // The stage is named after the destination, so a restore killed before
-        // publication leaves the next restore into it the one name to remove.
-        let mut name = std::ffi::OsString::from(".risunest-restore-");
-        name.push(
-            destination
-                .file_name()
-                .ok_or(Error::new("invalid-backup-path", 400))?,
-        );
-        let staged = parent.join(name);
-        check_path(&staged)?;
+        let (parent, staged) = stage_beside(destination, "restore")?;
         if source.starts_with(&staged) {
             return Err(Error::new("invalid-backup-path", 400));
         }
-        if fs::symlink_metadata(&staged).is_ok_and(|meta| meta.is_dir()) {
-            fs::remove_dir_all(&staged)?;
-        }
+        let stages = StageLock::take(parent, "restore", "restore-in-progress")?;
+        stages.discard_stages(source);
         let marker = source.join("backup.json");
         check_path(&marker)?;
         if fs::metadata(&marker)?.len() > risunest_sync_wire::MAX_METADATA_BYTES as u64 {
