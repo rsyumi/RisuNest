@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { BootstrapTestState } from './bootstrap.testSupport'
 
-const startupMocks = vi.hoisted(() => ({ checkNativeStartupStatus: vi.fn() }))
+const startupMocks = vi.hoisted(() => ({
+    checkNativeStartupStatus: vi.fn(), storeUpgradeText: vi.fn(), upgradeStoreAtStart: vi.fn(async () => false),
+}))
 const defaultPlugins = vi.hoisted(() => ({ startDefaultPluginBootstrap: vi.fn() }))
 vi.mock('./plugins/defaultPluginBootstrap.svelte', () => defaultPlugins)
 const startup = vi.hoisted((): BootstrapTestState => ({
@@ -113,7 +115,8 @@ import { shouldReconcileNativeFileJobs, reconcileNativeFileJobsBeforeBootstrap }
 import { alertError, alertNormal, alertToast, alertTOS, waitAlert } from './alert'
 import { invoke } from '@tauri-apps/api/core'
 import { initializePersistentStorage } from './storage/persistentStorageRuntime'
-import { compactRequestedStoreAtStart, showStoreCompactionNotice, upgradeStoreAtStart } from './storage/storeCompaction'
+import { compactRequestedStoreAtStart, showStoreCompactionNotice } from './storage/storeCompaction'
+import { upgradeStoreAtStart } from './nativeStartup'
 import { bootFailure, LoadingStatusState } from './stores.svelte'
 import { loadRisuAccountData } from './drive/accounter'
 import { initializeOfficialAccountBootstrap } from './storage/sync/officialAccountBootstrap'

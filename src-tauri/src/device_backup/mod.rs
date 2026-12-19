@@ -135,6 +135,15 @@ pub(crate) struct Session {
     pub(crate) failure_code: Option<String>,
 }
 
+impl Session {
+    /// Whether entry resumes this restore on the library, which opens the library before the
+    /// app starts.
+    pub(crate) fn resumes_library(&self) -> bool {
+        self.profile == "native-portable"
+            && matches!(self.phase.as_str(), "prepared" | "applying-device" | "committing-library")
+    }
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct BootstrapDecision {
@@ -351,6 +360,11 @@ impl DeviceBackupState {
 
     pub(crate) fn is_blocking(&self) -> Result<bool> {
         Ok(active_session(self.lock()?.connection.as_ref().unwrap())?.is_some())
+    }
+
+    pub(crate) fn resumes_library(&self) -> Result<bool> {
+        Ok(active_session(self.lock()?.connection.as_ref().unwrap())?
+            .is_some_and(|session| session.resumes_library()))
     }
 
     pub(crate) fn owns_native_restore_job(&self, job_id: &str) -> Result<bool> {

@@ -920,6 +920,8 @@ fn native_library_stage_survives_reopen_and_marker_prevents_second_activation() 
     coordinator.source_ready(&id).unwrap();
     journal_prepared_native_sections(&coordinator, &id, Spool::Rollback, &rollback).unwrap();
     coordinator.prepared(&id).unwrap();
+    // Entry resumes a prepared restore on the library, so it converts the library first.
+    assert!(coordinator.resumes_library().unwrap());
     drop(store);
 
     let mut reopened = crate::persistent_store::PersistentStore::open(root.path()).unwrap();
@@ -938,6 +940,7 @@ fn native_library_stage_survives_reopen_and_marker_prevents_second_activation() 
     let session = decision.session.unwrap();
     assert_eq!(session.phase, "committed");
     assert_eq!(session.action, "native-complete");
+    assert!(!recovered.resumes_library().unwrap());
     let mut reopened = crate::persistent_store::PersistentStore::open(root.path()).unwrap();
     assert_eq!(
         resume_journaled_native_restore(&recovered, &id, &mut reopened).unwrap(),
