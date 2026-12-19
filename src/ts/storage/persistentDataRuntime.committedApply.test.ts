@@ -38,6 +38,7 @@ async function createHarness(officialPublisher?: OfficialRevisionPublisher, capt
     const store = createStoreStub({
         open: vi.fn(async () => undefined),
         readRoot: vi.fn(async () => ({ revision, value: capturePersistentRoot(durable) })),
+        readRevision: vi.fn(async () => revision),
         commit: vi.fn(async () => { throw new Error('Unexpected content commit') }),
         replaceFromDatabase: vi.fn(async (replacement: Database, expected: number) => {
             expect(expected).toBe(revision)

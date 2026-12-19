@@ -181,6 +181,7 @@ describe('SqlitePersistentDataStore', () => {
 
         await store.open()
         await store.readRoot()
+        await store.readRootSelection({ fields: ['username'], orders: ['modules'], members: { personas: ['persona'] } })
         await store.readRevision()
         await store.queryPresets()
         await store.readPreset('1')
@@ -205,6 +206,7 @@ describe('SqlitePersistentDataStore', () => {
         expect(mocks.invoke.mock.calls).toEqual([
             ['pds_open', { document: rendererDocument() }],
             ['pds_read_root', {}],
+            ['pds_read_root_selection', { selection: { fields: ['username'], orders: ['modules'], members: { personas: ['persona'] } } }],
             ['pds_read_revision', {}],
             ['pds_query_presets', {}],
             ['pds_read_preset', { id: '1' }],
@@ -633,6 +635,7 @@ describe('SqlitePersistentDataStore', () => {
         expect(lease[nativePersistentRevisionLease]).toBe('lease-7')
 
         await lease.readRoot()
+        await lease.readRootSelection({ fields: ['username'] })
         await lease.queryPresets()
         await lease.readPreset('0')
         await lease.queryCharacters({ order: 'configured', trash: false, limit: 10 })
@@ -657,6 +660,7 @@ describe('SqlitePersistentDataStore', () => {
         expect(mocks.invoke.mock.calls).toEqual([
             ['pds_acquire_revision', { revision: 7, document: rendererDocument() }],
             ['pds_read_root', { lease: 'lease-7' }],
+            ['pds_read_root_selection', { selection: { fields: ['username'] }, lease: 'lease-7' }],
             ['pds_query_presets', { lease: 'lease-7' }],
             ['pds_read_preset', { id: '0', lease: 'lease-7' }],
             [
@@ -705,6 +709,7 @@ describe('SqlitePersistentDataStore', () => {
         ])
         mocks.invoke.mockClear()
         await expect(lease.readRoot()).rejects.toBeInstanceOf(SnapshotReleasedError)
+        await expect(lease.readRootSelection({ fields: ['username'] })).rejects.toBeInstanceOf(SnapshotReleasedError)
         await expect(lease.readConversationMetadata('char-a', 'conv-long')).rejects.toBeInstanceOf(
             SnapshotReleasedError,
         )

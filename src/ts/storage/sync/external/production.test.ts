@@ -206,6 +206,7 @@ async function installActualRestorePause() {
             const store = createStoreStub({
                 open: async () => undefined,
                 readRoot: async () => ({ revision: mocks.revision, value: capturePersistentRoot(database) }),
+                readRevision: async () => mocks.revision,
                 acquireRevision: async (revision: number) => createLeaseStub({
                     revision, readRoot: async () => ({ revision, value: capturePersistentRoot(database) }),
                     queryPresets: async () => ({ revision, items: [] }),

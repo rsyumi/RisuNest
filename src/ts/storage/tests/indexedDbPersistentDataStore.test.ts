@@ -1687,6 +1687,7 @@ describe('IndexedDbPersistentDataStore I/O shape', () => {
         )
 
         await expect(lease.readRoot()).rejects.toBeInstanceOf(SnapshotReleasedError)
+        await expect(lease.readRootSelection({ fields: ['username'] })).rejects.toBeInstanceOf(SnapshotReleasedError)
         await expect(lease.queryPresets()).rejects.toBeInstanceOf(SnapshotReleasedError)
         await expect(lease.readPreset('0')).rejects.toBeInstanceOf(SnapshotReleasedError)
         await expect(

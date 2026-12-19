@@ -49,7 +49,7 @@ function createCas(overrides: Partial<ImmutablePayloadCas> = {}): ImmutablePaylo
 
 function createStore(overrides: Partial<CompleteAssetAliasStore> = {}): CompleteAssetAliasStore {
     return {
-        readRoot: vi.fn(async () => ({ revision: 10, value: {} as never })),
+        readRevision: vi.fn(async () => 10),
         readAssetAlias: vi.fn(async () => null),
         commitAssetAlias: vi.fn(async () => ({ revision: 11 })),
         listAssetAliases: vi.fn(async () => ({ revision: 10, items: [] })),
@@ -505,11 +505,11 @@ describe('complete AssetRepository BlobStore facade', () => {
         expect(sealedRelease).toHaveBeenCalledExactlyOnceWith('aborted')
     })
 
-    it.each(['seal', 'root', 'commit', 'conflict'] as const)('settles failed %s activation and prevents reactivation', async (point) => {
+    it.each(['seal', 'revision', 'commit', 'conflict'] as const)('settles failed %s activation and prevents reactivation', async (point) => {
         const failure = point === 'conflict' ? new RevisionConflictError(10, 11) : new Error(point)
         const release = vi.fn(async () => undefined)
         const store = createStore({
-            ...(point === 'root' ? { readRoot: vi.fn(async () => { throw failure }) } : {}),
+            ...(point === 'revision' ? { readRevision: vi.fn(async () => { throw failure }) } : {}),
             ...(['commit', 'conflict'].includes(point) ? { commitAssetAlias: vi.fn(async () => { throw failure }) } : {}),
         })
         const { facade } = createFacade({ store, writeSessions: { begin: async () => ({
@@ -757,7 +757,7 @@ describe('complete AssetRepository BlobStore facade', () => {
         let revision = 1
         let alias: AssetAlias = { ...original, key: 'inlay-origin', size: 1, objectHash: '4bf5122f344554c53bde2ebb8cd2b7e3d1600ad631c385a5d7cce23c7785459a', metadata: provenance }
         const store = createStore({
-            readRoot: async () => ({ revision, value: {} as never }),
+            readRevision: async () => revision,
             readAssetAlias: async () => ({ revision, value: structuredClone(alias) }),
             commitAssetAlias: async value => { alias = structuredClone(value); return { revision: ++revision } },
         })

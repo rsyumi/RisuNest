@@ -6,9 +6,9 @@ import type {
     DataRevision,
     PersistentDataStore,
     PersistentRevisionLease,
-    PersistentRevisionReader,
 } from './persistentDataStore'
 import { RevisionConflictError } from './persistentDataStore'
+import type { ScopedRevisionReader } from './storeSelectors'
 
 const PINNED_RECORD_PAGE_SIZE = 128
 
@@ -47,16 +47,16 @@ export async function retryPersistentRevisionRelease(
 }
 
 export function releasePersistentRevisionLease(
-    lease: PersistentRevisionLease,
+    lease: Pick<PersistentRevisionLease, 'release'>,
 ): Promise<void> {
     return retryPersistentRevisionRelease(() => lease.release())
 }
 
-export async function acquireCurrentRevisionWithRetry(
-    acquireRevision: (revision: DataRevision) => Promise<PersistentRevisionLease>,
+export async function acquireCurrentRevisionWithRetry<Lease>(
+    acquireRevision: (revision: DataRevision) => Promise<Lease>,
     readCurrentRevision: () => Promise<DataRevision>,
     attempts = 3,
-): Promise<PersistentRevisionLease> {
+): Promise<Lease> {
     for (let attempt = 0; ; attempt++) {
         const revision = await readCurrentRevision()
         try {
@@ -67,9 +67,9 @@ export async function acquireCurrentRevisionWithRetry(
     }
 }
 
-export async function withPersistentRevisionLease<T>(
-    lease: PersistentRevisionLease,
-    operation: (reader: PersistentRevisionLease) => Promise<T>,
+export async function withPersistentRevisionLease<T, Lease extends Pick<PersistentRevisionLease, 'release'> = PersistentRevisionLease>(
+    lease: Lease,
+    operation: (reader: NoInfer<Lease>) => Promise<T>,
 ): Promise<T> {
     let operationFailed = false
     try {
@@ -101,7 +101,7 @@ export async function readPinnedCharacterDetail(
 }
 
 export async function* iterateCharacterSummaries(
-    reader: PersistentRevisionReader,
+    reader: ScopedRevisionReader,
     trash: boolean,
 ): AsyncGenerator<CharacterSummary> {
     let cursor: string | undefined
@@ -119,7 +119,7 @@ export async function* iterateCharacterSummaries(
 }
 
 export async function* iteratePinnedCharacterSummaries(
-    reader: PersistentRevisionReader,
+    reader: ScopedRevisionReader,
 ): AsyncGenerator<CharacterSummary> {
     const active = iterateCharacterSummaries(reader, false)[Symbol.asyncIterator]()
     const trash = iterateCharacterSummaries(reader, true)[Symbol.asyncIterator]()
@@ -143,7 +143,7 @@ export async function* iteratePinnedCharacterSummaries(
 /// The one ordered sequence every whole-library read walks. An archived
 /// character has no detail to read, so it is never part of it.
 export async function* iterateUnarchivedPinnedCharacterSummaries(
-    reader: PersistentRevisionReader,
+    reader: ScopedRevisionReader,
 ): AsyncGenerator<CharacterSummary> {
     for await (const summary of iteratePinnedCharacterSummaries(reader)) {
         if (summary.archived) continue
@@ -152,7 +152,7 @@ export async function* iterateUnarchivedPinnedCharacterSummaries(
 }
 
 export async function collectPinnedCharacterIds(
-    reader: PersistentRevisionReader,
+    reader: ScopedRevisionReader,
 ): Promise<string[]> {
     const ids: string[] = []
     for await (const summary of iterateUnarchivedPinnedCharacterSummaries(reader)) {
@@ -162,7 +162,7 @@ export async function collectPinnedCharacterIds(
 }
 
 export async function countPinnedCharacters(
-    reader: PersistentRevisionReader,
+    reader: ScopedRevisionReader,
 ): Promise<number> {
     let count = 0
     for await (const _summary of iterateUnarchivedPinnedCharacterSummaries(reader)) count += 1
@@ -170,7 +170,7 @@ export async function countPinnedCharacters(
 }
 
 export async function* iteratePinnedCharacters(
-    reader: PersistentRevisionReader,
+    reader: ScopedRevisionReader,
 ): AsyncGenerator<PinnedCharacterRecord> {
     for await (const summary of iterateUnarchivedPinnedCharacterSummaries(reader)) {
         const detail = await reader.readCharacter(summary.id)
@@ -181,7 +181,7 @@ export async function* iteratePinnedCharacters(
 }
 
 export async function* iteratePinnedConversations(
-    reader: PersistentRevisionReader,
+    reader: ScopedRevisionReader,
     characterId: string,
 ): AsyncGenerator<PinnedConversationRecord> {
     let cursor: string | undefined

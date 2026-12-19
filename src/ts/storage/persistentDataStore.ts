@@ -21,6 +21,70 @@ export type PersistentRoot = Omit<
     'characters' | 'botPresets' | 'pluginCustomStorage' | 'pluginStorageMeta' | 'botPresetsId' | 'selectedPersona'
 > & { botPresetsId: string | number; selectedPersona: string | number }
 
+/** Root fields whose members a read can name: a collection by each member's identity, a map by key. */
+export const ROOT_MEMBER_IDENTITIES = {
+    modules: 'id',
+    plugins: 'name',
+    loadouts: 'id',
+    customModels: 'id',
+    personas: 'id',
+    explicitGlobalChatVariables: null,
+    protectedPresetValues: null,
+} as const satisfies Partial<Record<keyof PersistentRoot, string | null>>
+
+export type RootMemberField = keyof typeof ROOT_MEMBER_IDENTITIES
+type RootMemberContainer<F extends RootMemberField> = NonNullable<PersistentRoot[F]>
+export type RootMember<F extends RootMemberField> = RootMemberContainer<F> extends readonly (infer T)[]
+    ? T : RootMemberContainer<F>[keyof RootMemberContainer<F>]
+
+/** Named parts of the root, read together from one revision. */
+export interface RootSelection<
+    F extends keyof PersistentRoot = never,
+    O extends RootMemberField = never,
+    M extends RootMemberField = never,
+> {
+    /** Whole fields. */
+    readonly fields?: readonly F[]
+    /** The member names of each field, in stored order. */
+    readonly orders?: readonly O[]
+    /** Members of each field by name. */
+    readonly members?: { readonly [K in M]: readonly string[] }
+}
+
+/**
+ * A field, order or member the root lacks is not an own key, and an unrequested part is never one;
+ * read members with `Object.hasOwn`. An order holds `null` for a member without a string identity.
+ */
+export interface RootSelectionResult<
+    F extends keyof PersistentRoot = never,
+    O extends RootMemberField = never,
+    M extends RootMemberField = never,
+> {
+    revision: DataRevision
+    fields: { [K in F]?: PersistentRoot[K] }
+    orders: { [K in O]?: (string | null)[] }
+    members: { [K in M]: Record<string, RootMember<K>> }
+}
+
+export function validateRootSelection(selection: {
+    readonly fields?: readonly string[]
+    readonly orders?: readonly string[]
+    readonly members?: { readonly [field: string]: readonly string[] }
+}): void {
+    const distinct = (names: readonly unknown[] | undefined) =>
+        names === undefined || (Array.isArray(names) && names.every((name) => typeof name === 'string') && new Set(names).size === names.length)
+    const memberFields = Object.keys(selection.members ?? {})
+    if (!distinct(selection.fields) || !distinct(selection.orders)
+        || !Object.values(selection.members ?? {}).every((names) => distinct(names))) {
+        throw new TypeError('A root selection names an entry twice')
+    }
+    for (const field of [...selection.orders ?? [], ...memberFields]) {
+        if (!Object.hasOwn(ROOT_MEMBER_IDENTITIES, field)) {
+            throw new TypeError('A root selection names members of a field that has none')
+        }
+    }
+}
+
 export interface PluginStorageSummary {
     owner: string
     key: string
@@ -590,6 +654,9 @@ export interface PersistentRevisionReader {
     readonly messageMetadataReadMode?: 'projected' | 'materialized'
     readonly revision: DataRevision
     readRoot(): Promise<Versioned<PersistentRoot>>
+    readRootSelection<F extends keyof PersistentRoot = never, O extends RootMemberField = never, M extends RootMemberField = never>(
+        selection: RootSelection<F, O, M>,
+    ): Promise<RootSelectionResult<F, O, M>>
     queryPresets(): Promise<PresetCatalog>
     readPreset(id: string): Promise<Versioned<botPreset> | null>
     queryCharacters(input: CharacterQuery): Promise<CharacterPage>
@@ -644,8 +711,11 @@ export interface PersistentDataStore {
     lwwDrainDeferred?(request: LwwApplyReceive): Promise<LwwApplyResult>
     open(): Promise<void>
     readRoot(): Promise<Versioned<PersistentRoot>>
-    /** The current revision alone; read it through `readCurrentRevision`. */
-    readRevision?(): Promise<DataRevision>
+    readRootSelection<F extends keyof PersistentRoot = never, O extends RootMemberField = never, M extends RootMemberField = never>(
+        selection: RootSelection<F, O, M>,
+    ): Promise<RootSelectionResult<F, O, M>>
+    /** The current revision alone. */
+    readRevision(): Promise<DataRevision>
     /** Stable across ordinary writes, changed by a full library replacement. */
     readLibraryIdentity?(): Promise<string>
     queryPresets(): Promise<PresetCatalog>
@@ -713,9 +783,7 @@ export interface PersistentDataStore {
     acquireRevision(revision: DataRevision): Promise<PersistentRevisionLease>
 }
 
-/** The store's current revision, without reading the root where the store can answer alone. */
-export function readCurrentRevision(
-    store: Pick<PersistentDataStore, 'readRoot' | 'readRevision'>,
-): Promise<DataRevision> {
-    return store.readRevision ? store.readRevision() : store.readRoot().then((root) => root.revision)
+/** The store's current revision. */
+export function readCurrentRevision(store: Pick<PersistentDataStore, 'readRevision'>): Promise<DataRevision> {
+    return store.readRevision()
 }

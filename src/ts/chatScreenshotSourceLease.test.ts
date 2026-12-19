@@ -1,7 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { Chat, Database, Message, character } from './storage/database.svelte'
 import { ActiveConversationSession } from './storage/activeConversationSession'
-import type { PersistentRoot } from './storage/persistentDataStore'
 import { createLeaseStub, createStoreStub } from './storage/persistentDataStore.testSupport'
 import { openChatScreenshotSourceLease } from './chatScreenshotSourceLease'
 import type { ChatScreenshotRenderContext } from './chatScreenshotRange'
@@ -108,7 +107,7 @@ function harness(messages: Message[]) {
     })
     const store = createStoreStub({
         open: vi.fn(async () => undefined),
-        readRoot: vi.fn(async () => ({ revision: 7, value: {} as PersistentRoot })),
+        readRevision: vi.fn(async () => 7),
         acquireRevision: vi.fn(async () => lease),
     })
     let activeSession: ActiveConversationSession | null = session
@@ -279,9 +278,6 @@ describe('chat screenshot source lease', () => {
             { role: 'user', data: 'same conversation', chatId: 'one' },
         ])
         const originalRead = source.lease.readConversationWindow.bind(source.lease)
-        const originalReadRoot = source.dependencies.store.readRoot.bind(
-            source.dependencies.store,
-        )
         const revisionEightLease = createLeaseStub({
             revision: 8,
             readConversationWindow: vi.fn(async (input) => {
@@ -291,10 +287,7 @@ describe('chat screenshot source lease', () => {
             release: source.release,
         })
         source.dependencies.flushPendingData.mockImplementation(async () => {
-            source.dependencies.store.readRoot = vi.fn(async () => ({
-                ...await originalReadRoot(),
-                revision: 8,
-            }))
+            source.dependencies.store.readRevision = vi.fn(async () => 8)
             source.dependencies.store.acquireRevision = vi.fn(
                 async (revision) => {
                     expect(revision).toBe(8)
@@ -345,9 +338,6 @@ describe('chat screenshot source lease', () => {
             }),
             release: source.release,
         })
-        const originalReadRoot = source.dependencies.store.readRoot.bind(
-            source.dependencies.store,
-        )
         source.dependencies.flushPendingData.mockImplementation(async () => {
             source.session.updateChatVariables(new Map([['scratch', 'display']]), { origin: 'display' })
             source.session.acknowledgePersisted(
@@ -355,10 +345,7 @@ describe('chat screenshot source lease', () => {
                 source.session.version,
                 8,
             )
-            source.dependencies.store.readRoot = vi.fn(async () => ({
-                ...await originalReadRoot(),
-                revision: 8,
-            }))
+            source.dependencies.store.readRevision = vi.fn(async () => 8)
             source.dependencies.store.acquireRevision = vi.fn(async () => revisionEightLease)
         })
 

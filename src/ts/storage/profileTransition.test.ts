@@ -18,6 +18,7 @@ import type {
     PresetCatalog,
 } from './persistentDataStore'
 import { createStoreStub } from './persistentDataStore.testSupport'
+import { projectRootSelection } from './storeSelectors'
 import {
     getCatalogCharacterMetadata,
     isCatalogCharacterStub,
@@ -145,6 +146,7 @@ function createReader(
     const reader: PersistentRevisionLease = {
         revision,
         readRoot: async () => ({ revision, value: clone(root) as PersistentRoot }),
+        readRootSelection: async (selection) => projectRootSelection(clone(root), revision, selection),
         queryPresets: async () => clone(presetCatalog),
         readPreset: vi.fn(async (id) => {
             const preset = botPresets.find((value) => value['id'] === id)
@@ -357,6 +359,7 @@ function createRuntimeStore(
             revision,
             value: capturePersistentRoot(authoritative),
         })),
+        readRevision: vi.fn(async () => revision),
         acquireRevision: vi.fn(async () => lease),
         commit: vi.fn(async () => ({ revision: revision + 1 })),
         materializeDatabase: vi.fn(async () => {

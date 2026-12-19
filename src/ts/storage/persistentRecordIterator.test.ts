@@ -6,12 +6,17 @@ import type {
     ConversationPage,
     ConversationQuery,
 } from './persistentDataStore'
-import { createLeaseStub } from './persistentDataStore.testSupport'
+import { createLeaseStub, createStoreStub } from './persistentDataStore.testSupport'
+import type { Database } from './database.svelte'
+import { RevisionConflictError } from './persistentDataStore'
 import {
     iteratePinnedCharacters,
     iteratePinnedConversations,
     withPersistentRevisionLease,
 } from './persistentRecordIterator'
+import { iterateRootMembers, readAtCurrentRevision, readRootSelection } from './storeSelectors'
+import { createPersistentStoreHarness } from '../../../tests/support/persistentStoreHarness'
+import { fixtureDatabase } from './tests/persistentDataFixtures'
 
 function characterPage(
     revision: number,
@@ -198,5 +203,61 @@ describe('persistent record iterators', () => {
 
         await expect(iterator.next()).rejects.toThrow('Missing conversation missing')
         expect(readConversation.mock.calls.map(([, id]) => id)).toEqual(['missing'])
+    })
+})
+
+describe('store selectors', () => {
+    it('reads one operation on a lease at the current head and releases it on every exit', async () => {
+        const releases: number[] = []
+        let head = 4
+        const store = createStoreStub({
+            readRevision: async () => head,
+            acquireRevision: async (revision) => {
+                // The head moves once between reading it and taking the lease.
+                if (revision === 4) { head = 5; throw new RevisionConflictError(4, 5) }
+                return createLeaseStub({ revision, release: async () => { releases.push(revision) } })
+            },
+        })
+        await expect(readAtCurrentRevision(store, async (reader) => reader.revision)).resolves.toBe(5)
+        await expect(readAtCurrentRevision(store, async () => { throw new Error('read failed') })).rejects.toThrow('read failed')
+        const controller = new AbortController()
+        await expect(readAtCurrentRevision(store, async () => { controller.abort(); return 'late' }, controller.signal))
+            .rejects.toThrow()
+        expect(releases).toEqual([5, 5, 5])
+        await expect(readAtCurrentRevision(store, async () => 'never', controller.signal)).rejects.toThrow()
+        expect(releases).toEqual([5, 5, 5])
+    })
+
+    it('rejects a selection answered from another revision', async () => {
+        const reader = createLeaseStub({
+            revision: 3,
+            readRootSelection: async () => ({ revision: 4, fields: {}, orders: {}, members: {} }) as never,
+        })
+        await expect(readRootSelection(reader, { fields: ['username'] })).rejects.toBeInstanceOf(RevisionConflictError)
+    })
+
+    it('reads members a batch at a time and a field with unnamed members whole', async () => {
+        const database = structuredClone(fixtureDatabase)
+        database.modules = ['a', 'b', 'c'].map((id) => ({ id, name: id, description: '', lorebook: [] })) as Database['modules']
+        database.loadouts = [{ id: 'same', n: 1 }, { id: 'same', n: 2 }] as unknown as Database['loadouts']
+        const harness = await createPersistentStoreHarness(database)
+        const lease = await harness.store.acquireRevision(harness.revision)
+        const read = vi.spyOn(lease, 'readRootSelection')
+        const collect = async (field: 'modules' | 'loadouts' | 'personas') => {
+            const values: unknown[] = []
+            for await (const member of iterateRootMembers(lease, field, 2)) values.push(member)
+            return values
+        }
+        expect(await collect('modules')).toEqual(database.modules)
+        expect(read.mock.calls.map(([selection]) => selection)).toEqual([
+            { orders: ['modules'] },
+            { members: { modules: ['a', 'b'] } },
+            { members: { modules: ['c'] } },
+        ])
+        read.mockClear()
+        expect(await collect('loadouts')).toEqual(database.loadouts)
+        expect(read.mock.calls.map(([selection]) => selection)).toEqual([{ orders: ['loadouts'] }, { fields: ['loadouts'] }])
+        expect(await collect('personas')).toEqual([])
+        await lease.release()
     })
 })

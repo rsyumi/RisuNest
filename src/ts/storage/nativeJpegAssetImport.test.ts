@@ -243,7 +243,7 @@ describe('native JPEG asset import', () => {
                 }
                 if (command === 'native_file_job_status') {
                     statusReads++
-                    if (outcome === 'revision-read-failed') vi.spyOn(store, 'readRoot').mockRejectedValue(new Error('revision unavailable'))
+                    if (outcome === 'revision-read-failed') vi.spyOn(store, 'readRevision').mockRejectedValue(new Error('revision unavailable'))
                     if (outcome === 'late-commit' && statusReads > 1) await nativeCommit()
                     if (outcome !== 'success' && !(outcome === 'late-commit' && statusReads > 1) && !allowCompletion) throw new Error('status unavailable')
                     return {
