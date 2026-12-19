@@ -1305,23 +1305,52 @@ fn scan_archived_object_roots<P: rusqlite::Params>(
     Ok(())
 }
 
-/// Scans the logical bodies of a generation's root and records. A body that cannot be read or
-/// decoded keeps every object, since the snapshot holds that exact record.
+/// Scans the logical bodies of a generation's root and records, all from one state of the
+/// database. A body that cannot be read or decoded keeps every object, since the snapshot holds
+/// that exact record.
 fn scan_generation_documents(connection: &Connection, generation: &str, roots: &mut AssetRootSet) -> StoreResult<()> {
-    match super::query::root_text(connection, generation) {
-        Ok(Some(text)) => scan_json_text(&text, roots),
+    let snapshot = connection.is_autocommit().then(|| connection.unchecked_transaction()).transpose()?;
+    match super::root_store::read_header(connection, generation) {
+        Ok(Some(_)) => scan_streamed_document(connection, roots, |out| {
+            super::root_store::stream_root(connection, generation, out)
+        }),
         Ok(None) => {}
         Err(_) => retain_unscannable_record(roots),
     }
     for family in [RecordFamily::Preset, RecordFamily::Character, RecordFamily::Conversation] {
         for (key1, key2) in record_keys(connection, generation, family, None, roots)? {
-            match super::query::record_body(connection, generation, RecordOwner { family, key1: &key1, key2: &key2 }) {
-                Ok(text) => scan_json_text(&text, roots),
-                Err(_) => retain_unscannable_record(roots),
-            }
+            let owner = RecordOwner { family, key1: &key1, key2: &key2 };
+            scan_streamed_document(connection, roots, |out| {
+                super::record_fields::stream_record(connection, generation, owner, out)
+            });
         }
     }
+    drop(snapshot);
     Ok(())
+}
+
+/// Bytes of a document a scan holds in memory; a larger one spills to a file beside the database.
+const SCAN_SPOOL_BYTES: usize = 1024 * 1024;
+
+/// Scans one logical document as `write` streams it, without holding a large one in memory. A
+/// document that cannot be read or is not JSON keeps every object.
+fn scan_streamed_document(
+    connection: &Connection,
+    roots: &mut AssetRootSet,
+    write: impl FnOnce(&mut dyn std::io::Write) -> StoreResult<u64>,
+) {
+    use std::io::{Seek, SeekFrom};
+    let directory = connection.path().and_then(|path| Path::new(path).parent()).filter(|path| !path.as_os_str().is_empty());
+    let mut spool = match directory {
+        Some(directory) => tempfile::SpooledTempFile::new_in(SCAN_SPOOL_BYTES, directory),
+        None => tempfile::SpooledTempFile::new(SCAN_SPOOL_BYTES),
+    };
+    let scanned = write(&mut spool).is_ok()
+        && spool.seek(SeekFrom::Start(0)).is_ok()
+        && plugin_text::scan_json_document(&mut spool, roots).unwrap_or(false);
+    if !scanned {
+        retain_unscannable_record(roots);
+    }
 }
 
 /// The keys of a family's records in a generation, optionally of one character. A key that is

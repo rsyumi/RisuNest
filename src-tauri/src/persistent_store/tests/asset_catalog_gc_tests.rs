@@ -1457,6 +1457,39 @@ fn resolved_alias_in_another_generation_does_not_unblock_a_reference() {
 }
 
 #[test]
+fn asset_roots_include_references_only_extracted_fields_and_map_entries_hold() {
+    use crate::persistent_store::record_fields::{record_fields, RecordFieldKind};
+    let directory = tempfile::tempdir().unwrap();
+    let mut store = PersistentStore::open(directory.path()).unwrap();
+    let filler = "f".repeat(crate::persistent_store::record_fields::EXTRACTION_BYTES);
+    replace_root(&mut store, &json!({"large": {"filler": filler, "image": "assets/root-field.bin"}}).to_string());
+    store.commit(&WorkingSetCommit {
+        add_character: Some(json!({
+            "chaId": "owner", "type": "character", "name": "Synthetic", "image": "", "desc": "",
+            "lastInteraction": 500,
+            "largeField": {"filler": filler, "image": "assets/character-field.bin"},
+            "chats": [{"id": "owner-chat", "name": "Chat", "message": []}],
+        })),
+        ..empty_working_set_commit(store.revision().unwrap())
+    }).unwrap();
+    edit_record_body(&mut store, crate::persistent_store::query::conversation_owner("owner", "owner-chat"), |chat| {
+        chat.insert("hypaV3Data".into(), json!({"summaries": [{"text": "assets/hypa.bin"}]}));
+        chat.insert("scriptstate".into(), json!({"$portrait": "assets/state-entry.bin"}));
+    });
+    let generation = super::active_generation(&store.connection).unwrap();
+    let extracted = |owner| {
+        record_fields(&store.connection, &generation, owner).unwrap().into_iter().map(|field| (field.name, field.kind)).collect::<Vec<_>>()
+    };
+    assert!(extracted(crate::persistent_store::query::character_owner("owner")).contains(&("largeField".into(), RecordFieldKind::Json)));
+    let chat = extracted(crate::persistent_store::query::conversation_owner("owner", "owner-chat"));
+    assert!(chat.contains(&("hypaV3Data".into(), RecordFieldKind::Json)) && chat.contains(&("scriptstate".into(), RecordFieldKind::Map)));
+    let roots = super::snapshot::collect_asset_roots(&store.connection).unwrap();
+    for key in ["assets/root-field.bin", "assets/character-field.bin", "assets/hypa.bin", "assets/state-entry.bin"] {
+        assert!(roots.legacy_asset_keys.contains(key), "{key}");
+    }
+}
+
+#[test]
 fn command_marks_recheck_new_roots_between_gc_pages() {
     let directory = tempfile::tempdir().unwrap();
     let mut store = PersistentStore::open(directory.path()).unwrap();
