@@ -4,11 +4,11 @@ import { safeStructuredClone } from '../safeStructuredClone'
 import { cloneConversationMetadata, replaceConversationMetadata, type ActiveConversationOperationRange } from '../storage/activeConversationSession'
 import type { SelectedConversationTarget, WindowedConversationRowEdit } from '../storage/activeWorkingSet.svelte'
 import type { Chat, Message } from '../storage/database.svelte'
-import type { PersistentDataStore } from '../storage/persistentDataStore'
+import type { ScopedPersistentDataStore } from '../storage/storeSelectors'
 import type { PersistentDataRuntime } from '../storage/persistentDataRuntime'
 
 /** Freeze the shell and the sparse row projection together at admission, then load its base in bounded pages. */
-export async function readGenerationConversation(target: SelectedConversationTarget, shell: Chat, store: PersistentDataStore, runtime: PersistentDataRuntime): Promise<Chat> {
+export async function readGenerationConversation(target: SelectedConversationTarget, shell: Chat, store: Pick<ScopedPersistentDataStore, 'acquireRevision'>, runtime: PersistentDataRuntime): Promise<Chat> {
     const session = runtime.getActiveConversationSession()
     if (session?.matchesConversation(target.characterId, shell)) return safeStructuredClone(shell)
     const source = runtime.getActiveConversationViewportSource()

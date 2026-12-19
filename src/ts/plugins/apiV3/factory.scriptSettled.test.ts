@@ -9,7 +9,12 @@ vi.mock('../../platform', async () => (await import('../../platform.testSupport'
 vi.mock('@tauri-apps/api/core', async importOriginal => ({
     ...await importOriginal<typeof import('@tauri-apps/api/core')>(), invoke: vi.fn(async () => {}),
 }))
-import { collectPluginReadProvenance, PluginReadBaselines } from '../pluginReadBaselines'
+import { attachPluginReadProvenance, collectPluginReadProvenance, PluginReadBaselines } from '../pluginReadBaselines'
+import { createPluginDatabaseAccess } from '../pluginDatabaseAccess'
+import type { PluginUnitMutation } from '../pluginUnitIntents'
+import type { Database } from '../../storage/database.svelte'
+import { createLeaseStub, createStoreStub } from '../../storage/persistentDataStore.testSupport'
+import { projectRootSelection } from '../../storage/storeSelectors'
 import type { fetchNative, GlobalFetchArgs } from '../../globalApi.svelte'
 
 /**
@@ -499,6 +504,83 @@ describe('sandbox script completion', () => {
         expect(snapshot.pluginCustomStorage.constructor).toBe('constructor-value')
         expect(Object.hasOwn(snapshot.pluginCustomStorage, '__proto__')).toBe(true)
         expect(snapshot.pluginCustomStorage.__proto__).toBe('prototype-value')
+    })
+
+    it('assembles a whole-database read with the keys, order and presence of the stored root and guards its writes', async () => {
+        const root = {
+            username: 'Fixture',
+            modules: ['m1', 'm2', 'm3'].map(id => ({ id, name: id, lorebook: [{ key: id, content: `${id} body` }] })),
+            personas: [{ id: 'p1', name: 'Persona' }],
+            customCSS: null,
+            unrequested: 'unrelated root body',
+        }
+        const keys = ['characters', 'modules', 'username', 'customCSS', 'personas', 'absent']
+        let authority = 0
+        const commits: PluginUnitMutation[][] = []
+        const unexpected = () => { throw new Error('unexpected dependency call') }
+        const access = createPluginDatabaseAccess({
+            owner: 'synthetic-plugin',
+            store: createStoreStub({
+                open: async () => undefined,
+                readRevision: async () => 4,
+                acquireRevision: async revision => createLeaseStub({
+                    revision,
+                    readRootSelection: async selection => projectRootSelection(root, revision, selection),
+                    queryCharacters: async () => ({ revision, items: [] }),
+                    release: async () => undefined,
+                }),
+            }),
+            getPersistentRevision: () => 4,
+            commitPersistentUnitIntent: async (_reason, units, _conversations, _messages, _observer, check) => {
+                check?.validate()
+                commits.push([...units])
+                check?.committed()
+            },
+            flushPendingData: async () => undefined,
+            getCompatibilityDatabase: () => ({ characters: [], plugins: [] }) as unknown as Database,
+            getSelectedCharacterId: () => null,
+            captureSelectedConversationTarget: () => null,
+            acquireCompleteConversation: unexpected,
+            refreshSelectedConversationAfterReplacement: unexpected,
+            reportIdentityReplacementRejected: unexpected,
+            getNavigationGeneration: () => 0,
+            getStorageAuthorityEpoch: () => authority,
+            assertPersistentMutationAllowed: () => undefined,
+            readPluginStorageSnapshot: async () => ({}),
+            snapshot: value => structuredClone(value),
+        })
+        const host = new SandboxHost({
+            ...bridgeStubs(),
+            getDatabase: async () => ({ __type: 'IFRAME_OBJECT_STREAM', value: await access.getDatabaseSnapshotStream('all', keys) }),
+            // happy-dom's postMessage shim does not clone into the receiving realm; the host's read tokens ride along.
+            setDatabase: (database: Record<string, unknown>) => {
+                const received = structuredClone(database)
+                attachPluginReadProvenance(received, collectPluginReadProvenance(database))
+                return access.setDatabase(received, keys)
+            },
+            replaceSyntheticLibrary: () => { authority++ },
+        })
+        const child = await runGuest(host, `
+            const database = await risuai.getDatabase();
+            window.keys = Object.keys(database);
+            window.absent = Object.hasOwn(database, 'absent') && database.absent === undefined;
+            window.read = JSON.parse(JSON.stringify(database));
+            database.modules[1].name = 'Edited';
+            await risuai.setDatabase(database);
+            await risuai.replaceSyntheticLibrary();
+            database.modules[0].name = 'Late edit';
+            try { await risuai.setDatabase(database) } catch (error) { window.lateWrite = String(error) }
+        `)
+        await vi.waitFor(() => expect((child as any).lateWrite).toBeDefined())
+        expect((child as any).keys).toEqual(keys)
+        expect((child as any).absent).toBe(true)
+        expect((child as any).read).toEqual({ characters: [], modules: root.modules, username: 'Fixture', customCSS: null, personas: root.personas })
+        expect(commits).toEqual([[
+            { key: '["exists","modules","m2"]', type: 'set', value: true },
+            { key: '["record","modules","m2"]', type: 'set', value: { ...root.modules[1], name: 'Edited' } },
+        ]])
+        expect((child as any).lateWrite).toContain('stale read baseline')
+        host.terminate()
     })
 
     it('transports nested read tokens separately from product values in both directions', async () => {
