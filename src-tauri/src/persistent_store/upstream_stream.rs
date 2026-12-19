@@ -7,9 +7,9 @@ use serde_json::value::RawValue;
 use serde_json::{Map, Value};
 use std::borrow::Cow;
 use std::fmt;
-use std::io::{self, BufReader, BufWriter, Write};
+use std::io::{self, BufWriter, Write};
 use std::path::Path;
-use std::sync::{atomic::{AtomicBool, Ordering}, Arc};
+use std::sync::{atomic::{AtomicBool, Ordering}, mpsc, Arc};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum FieldKind { Undefined, Value, Array, Object }
@@ -37,6 +37,54 @@ fn invalid(message: &str) -> StoreError {
 fn array_index(key: &str) -> Option<i64> {
     let index = key.parse::<u32>().ok()?;
     (index != u32::MAX && index.to_string() == key).then_some(i64::from(index))
+}
+
+/// Chunks of a stored root in flight between its writer and its parser.
+const ROOT_PIPE_CHUNKS: usize = 4;
+
+/// Hands each write to `send` as one chunk. `send` returns false when the reader is gone.
+struct ChunkWriter<F> {
+    send: F,
+    /// The reader is gone, so the writer stopped.
+    closed: bool,
+}
+
+impl<F: FnMut(Vec<u8>) -> bool> Write for ChunkWriter<F> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if self.closed || !(self.send)(bytes.to_vec()) {
+            self.closed=true;
+            return Err(io::Error::new(io::ErrorKind::BrokenPipe,"the root reader stopped"));
+        }
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> { Ok(()) }
+}
+
+/// Reads chunks in order and drops each one when it has been read; the end of the chunks is
+/// the end of the text.
+struct ChunkReader<I> {
+    chunks: I,
+    chunk: Vec<u8>,
+    offset: usize,
+}
+
+impl<I: Iterator<Item = Vec<u8>>> ChunkReader<I> {
+    fn new(chunks: I) -> Self { Self { chunks, chunk: Vec::new(), offset: 0 } }
+}
+
+impl<I: Iterator<Item = Vec<u8>>> io::Read for ChunkReader<I> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        while self.offset == self.chunk.len() {
+            let Some(chunk)=self.chunks.next() else { return Ok(0); };
+            self.chunk=chunk;
+            self.offset=0;
+        }
+        let length=buffer.len().min(self.chunk.len()-self.offset);
+        buffer[..length].copy_from_slice(&self.chunk[self.offset..self.offset+length]);
+        self.offset+=length;
+        Ok(length)
+    }
 }
 
 fn decode(raw: &str) -> StoreResult<Value> {
@@ -70,15 +118,36 @@ impl RootSpool {
         Ok(())
     }
 
+    /// Spools the stored root of `generation`. The logical root text is parsed on a second
+    /// thread while it is written, through a few chunks at a time, so no copy of the whole
+    /// text is held.
     pub(super) fn from_stored(connection: &Connection, repository_root: &Path, generation: &str) -> StoreResult<Self> {
         let scratch=crate::external_storage::leftovers::scratch_directory(repository_root)?;
         let root=Self::new_in(Some(&scratch),Arc::new(AtomicBool::new(false)))?;
-        let rowid=connection.query_row("SELECT rowid FROM root WHERE generation=?1",[generation],|r|r.get(0))?;
-        let blob=connection.blob_open(MAIN_DB,"root","value",rowid,true)?;
-        let mut decoder=serde_json::Deserializer::from_reader(BufReader::with_capacity(64*1024,blob));
-        decoder.disable_recursion_limit();
-        StoredRootSeed(&root).deserialize(&mut decoder)?;
-        decoder.end()?;
+        // The root is read from one state of the database, as the single blob read was.
+        let snapshot=connection.is_autocommit().then(|| connection.unchecked_transaction()).transpose()?;
+        let (sender,receiver)=mpsc::sync_channel(ROOT_PIPE_CHUNKS);
+        let root=std::thread::scope(|scope| {
+            let parsed=scope.spawn(move || -> StoreResult<Self> {
+                let mut decoder=serde_json::Deserializer::from_reader(ChunkReader::new(receiver.into_iter()));
+                decoder.disable_recursion_limit();
+                StoredRootSeed(&root).deserialize(&mut decoder)?;
+                decoder.end()?;
+                Ok(root)
+            });
+            let mut pipe=ChunkWriter { send: move |chunk| sender.send(chunk).is_ok(), closed: false };
+            let streamed=super::root_store::stream_root(connection,generation,&mut pipe);
+            let closed=pipe.closed;
+            drop(pipe);
+            let parsed=parsed.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+            match (streamed,parsed) {
+                (Ok(_),parsed) => parsed,
+                // The parser stopped reading first, so its error is the cause.
+                (Err(_),Err(error)) if closed => Err(error),
+                (Err(error),_) => Err(error),
+            }
+        })?;
+        if let Some(snapshot)=snapshot { snapshot.commit()?; }
         Ok(root)
     }
 
@@ -844,7 +913,9 @@ mod tests {
         let mut store=PersistentStore::open(directory.path()).unwrap();
         let stage=store.replace_begin().unwrap().staging_id;
         let read=|stored: &str| {
-            store.connection.execute("UPDATE root SET value=?2 WHERE generation=?1",params![stage,stored]).unwrap();
+            let transaction=store.connection.unchecked_transaction().unwrap();
+            super::super::root_store::write_root(&transaction,&stage,&mut stored.as_bytes(),stored.len() as u64).unwrap();
+            transaction.commit().unwrap();
             RootSpool::from_stored(&store.connection,directory.path(),&stage)
         };
         let deep=format!("{}\"assets/deep.png\"{}","[".repeat(200),"]".repeat(200));
