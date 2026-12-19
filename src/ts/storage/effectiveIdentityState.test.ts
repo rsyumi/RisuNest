@@ -137,6 +137,11 @@ describe('authoritative identity records and mirrors', () => {
         })
         expect(db.botPresets[0].mainPrompt).toBe('A')
         expect(db.mainPrompt).toBe('A')
+        // An edit inside an object the view already wrote still reaches the record.
+        const regex = values.presetRegex as { comment: string }[]
+        regex[0].comment = 'edited in place'
+        flushPresetMirrorView(db, view, ['presetRegex'], true)
+        expect(db.botPresets[1].regex).toEqual([{ comment: 'edited in place' }])
         // A received change reaches the view without discarding its pending edit.
         values.jailbreak = 'pending'
         db.botPresets[1].autoSuggestPrefix = 'received'

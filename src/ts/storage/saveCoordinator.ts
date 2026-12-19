@@ -10,6 +10,7 @@ import {
     acknowledgeRootEntries,
     capturePresetEntries,
     captureRootEntries,
+    liveHeldRootMutations,
     rootAfterCommit,
     rootEntryChanges,
     rootFromEntries,
@@ -95,7 +96,8 @@ import { jsonByteLength } from './nativePersistenceValue'
 import { collectOwnedAssetKeys } from './deletedOwnerAssetCleanup'
 import { captureMessagePages, cloneConversationByMessage, createsConversation, planConversationInsertPages, type ConversationInsertPlan } from './conversationInsertPages'
 import { committedUnitKeys } from './displayedDataChanges'
-import { PresetBodyNotLoadedError, createPresetSummaryStandIn, isPresetSummaryStandIn, type PresetBodyScope } from './presetMutationScope'
+import { PresetBodyNotLoadedError, createPresetRootView, createPresetSummaryStandIn, isPresetSummaryStandIn, type PresetBodyScope, type PresetRootView } from './presetMutationScope'
+import { presetRootFields } from './effectiveIdentityState'
 
 export { canonicalJson }
 
@@ -710,12 +712,13 @@ export interface PersistentReplacementOptions {
 }
 
 export interface PersistentPresetMutationState {
-    root: Omit<RootDatabase, 'botPresetsId' | 'selectedPersona'> & Pick<Database, 'botPresetsId' | 'selectedPersona'>
+    root: PresetRootView
     presets: botPreset[]
 }
 
 export interface PersistentPresetMutationResult {
-    root: RootDatabase
+    /** The stored root edits the working set still holds as the mutation observed them. */
+    rootMutations: RootMutation[]
     presets: botPreset[]
     revision: DataRevision
 }
@@ -1841,18 +1844,19 @@ export class SaveCoordinator {
     private async runPresetMutation(reason: string, mutate: PersistentPresetMutation, scope: PresetBodyScope | undefined): Promise<void> {
         const operationStart = this.capture()
         const livePresetsBefore = operationStart.presets
-        const { revision, rootValue, presets } = await this.readAtCurrentHead(async (revision) => {
-            const [rootValue, catalog] = await Promise.all([
-                this.dependencies.store.readRoot(),
+        const fields = presetRootFields as (keyof RootDatabase)[]
+        const { revision, stored, presets } = await this.readAtCurrentHead(async (revision) => {
+            const [selection, catalog] = await Promise.all([
+                this.dependencies.store.readRootSelection({ fields }),
                 this.dependencies.store.queryPresets(),
             ])
-            this.assertReadRevision(revision, rootValue.revision)
+            this.assertReadRevision(revision, selection.revision)
             this.assertReadRevision(revision, catalog.revision)
 
             const ordered = [...catalog.items].sort(
                 (left, right) => left.configuredIndex - right.configuredIndex,
             )
-            const selected = rootValue.value.botPresetsId
+            const selected = selection.fields.botPresetsId
             const wanted = scope && new Set(scope(ordered, typeof selected === 'string'
                 ? Math.max(0, ordered.findIndex((summary) => summary.id === selected)) : selected))
             const presets = await Promise.all(
@@ -1864,28 +1868,33 @@ export class SaveCoordinator {
                     return canonicalClone(value.value)
                 }),
             )
-            return { revision, rootValue, presets }
+            return { revision, stored: selection.fields as Record<string, unknown>, presets }
         })
-        const state: PersistentPresetMutationState = {
-            root: { ...canonicalClone(rootValue.value),
-                botPresetsId: typeof rootValue.value.botPresetsId === 'string' ? Math.max(0, presets.findIndex((value) => value['id'] === rootValue.value.botPresetsId)) : rootValue.value.botPresetsId,
-                selectedPersona: typeof rootValue.value.selectedPersona === 'string' ? Math.max(0, rootValue.value.personas?.findIndex((value) => value.id === rootValue.value.selectedPersona)) : rootValue.value.selectedPersona },
-            presets,
-        }
-        const presetRootBaseline = canonicalClone(state.root)
+        const values = canonicalClone(stored)
+        if (typeof stored.botPresetsId === 'string') values.botPresetsId = Math.max(0, presets.findIndex((value) => value['id'] === stored.botPresetsId))
+        const state: PersistentPresetMutationState = { root: createPresetRootView(fields, values), presets }
         // Operations edit `state.presets` in place, so the stored list is diffed from a copy.
         const storedPresets = presets.map(clonePresetBody)
         this.operationTrace?.phase('preparation', revision)
         await mutate(state)
 
         const liveBeforeCommit = this.capture()
-        const persistedMutation = { ...state.root,
-            botPresetsId: typeof state.presets[state.root.botPresetsId]?.['id'] === 'string' ? state.presets[state.root.botPresetsId]['id'] as string : state.root.botPresetsId,
-            selectedPersona: typeof state.root.personas?.[state.root.selectedPersona]?.id === 'string' ? state.root.personas![state.root.selectedPersona].id : state.root.selectedPersona }
-        const mutatedRoot = rebaseRootMutation({ ...presetRootBaseline, botPresetsId: rootValue.value.botPresetsId, selectedPersona: rootValue.value.selectedPersona }, persistedMutation, rootValue.value)
+        // The declared fields as the mutation left them, the selection by ID; an undefined field is removed.
+        const mutatedRoot: Record<string, unknown> = {}
+        for (const key of fields) {
+            const value = key === 'botPresetsId' && typeof state.presets[values.botPresetsId as number]?.['id'] === 'string'
+                ? state.presets[values.botPresetsId as number]['id'] : Object.hasOwn(values, key) ? values[key] : undefined
+            if (value !== undefined) defineOwnEnumerableProperty(mutatedRoot, key, value)
+        }
+        // A declared field edited live while the presets were read keeps that edit; other live edits stay pending.
+        const declared = (entries: RootEntries) => {
+            const result: Record<string, unknown> = {}
+            for (const key of fields) if (entries.has(key)) defineOwnEnumerableProperty(result, key, entries.get(key))
+            return result
+        }
         const committedRoot = rebaseConcurrentLiveDelta(
-            operationStart.root,
-            liveBeforeCommit.root,
+            declared(operationStart.rootEntries),
+            declared(liveBeforeCommit.rootEntries),
             mutatedRoot,
         )
         const committedPresets = state.presets.map(clonePresetBody)
@@ -1893,7 +1902,7 @@ export class SaveCoordinator {
             ? this.diffPresets(storedPresets, committedPresets) : null
         const unread = presetUnits ? undefined : committedPresets.find(isPresetSummaryStandIn)
         if (unread) throw new PresetBodyNotLoadedError(unread['id'] as string)
-        const presetRootMutations = diffRootMutations(rootValue.value, committedRoot)
+        const presetRootMutations = diffRootMutations(stored as RootDatabase, committedRoot as RootDatabase)
         if (!presetRootMutations.length && presetUnits?.length === 0) return
         const committed = await this.commitRoutine({
             expectedRevision: revision,
@@ -1929,11 +1938,11 @@ export class SaveCoordinator {
         this.advanceRootBaseline(presetRootMutations)
         this.presetsBaseline = null
         this.operationTrace?.phase('projection', committed.revision)
-        const publication = rootAfterCommit(liveBeforeCommit.rootEntries, liveAfterCommit.rootEntries, presetRootMutations)
+        const applied = liveHeldRootMutations(liveBeforeCommit.rootEntries, liveAfterCommit.rootEntries, presetRootMutations)
         if (this.dependencies.publishPresetWorkingSet) {
             this.dependencies.publishPresetWorkingSet({
                 revision: committed.revision,
-                root: publication.root,
+                rootMutations: canonicalClone(applied),
                 presets: committedPresets,
             })
         }
@@ -1941,7 +1950,7 @@ export class SaveCoordinator {
         this.presetsBaseline = published.presets
         // Mirrors the published presets derive are stored values, not edits to save again.
         if (this.dependencies.publishPresetWorkingSet) {
-            const expected = withRootMutations(liveAfterCommit.rootEntries, publication.applied)
+            const expected = withRootMutations(liveAfterCommit.rootEntries, applied)
             const derived = [...new Set([...expected.keys(), ...published.rootEntries.keys()])]
                 .filter((key) => !sameEntryValue(expected.get(key), published.rootEntries.get(key)))
             if (derived.length) this.rootBaseline = acknowledgeRootEntries(this.rootBaseline!, published.rootEntries, derived)
@@ -1977,10 +1986,10 @@ export class SaveCoordinator {
             const snapshot = await withPersistentRevisionLease(lease, async (reader) => {
                 signal?.throwIfAborted()
                 this.assertReadRevision(revision, reader.revision)
-                const rootValue = await reader.readRoot()
+                const selection = await reader.readRootSelection({ orders: ['modules'] })
                 signal?.throwIfAborted()
-                this.assertReadRevision(revision, rootValue.revision)
-                const root = canonicalClone(rootValue.value)
+                this.assertReadRevision(revision, selection.revision)
+                const order = selection.orders.modules ?? []
                 const aliases: Extract<AssetAlias, { kind: 'asset' }>[] = []
                 const uniqueAliases = new Map<string, Extract<AssetAlias, { kind: 'asset' }>>()
                 for (const alias of input.assetAliases) {
@@ -2019,13 +2028,11 @@ export class SaveCoordinator {
                         }
                     }
                 }
-                if (!input.module.id || root.modules?.some((value) => value.id === input.module.id)) throw new PersistentRootModuleAppendRejectedError('Imported module requires a new stable ID')
-                return { root, aliases }
+                if (!input.module.id || order.includes(input.module.id)) throw new PersistentRootModuleAppendRejectedError('Imported module requires a new stable ID')
+                return { order, aliases }
             })
             signal?.throwIfAborted()
             this.operationTrace?.phase('preparation', revision)
-            const modules = Array.isArray(snapshot.root.modules) ? snapshot.root.modules : []
-            snapshot.root.modules = [...modules, input.module]
             const ownerHead: AssetOwnerHead = {
                 owner: { kind: 'root-module-assets', moduleId: input.module.id },
                 ...input.ownerHead,
@@ -2039,7 +2046,7 @@ export class SaveCoordinator {
                     unitMutations: [
                         {key: JSON.stringify(['exists', 'modules', input.module.id]), type: 'set', value: true},
                         {key: JSON.stringify(['record', 'modules', input.module.id]), type: 'set', value: input.module},
-                        {key: JSON.stringify(['order', 'modules']), type: 'set', value: snapshot.root.modules!.map((value) => value.id)},
+                        {key: JSON.stringify(['order', 'modules']), type: 'set', value: [...snapshot.order, input.module.id]},
                     ],
                     assetAliases: snapshot.aliases,
                     assetOwnerHeads: [ownerHead],
@@ -2053,17 +2060,9 @@ export class SaveCoordinator {
             this.currentRevision = committed.revision
             this.dirtyGeneration++
             this.operationTrace?.phase('projection', committed.revision)
-            if (this.dependencies.onRoutineUnitsCommitted) {
-                try { await this.dependencies.onRoutineUnitsCommitted(committed.revision, [JSON.stringify(['record', 'modules', input.module.id]), JSON.stringify(['order', 'modules'])]) }
-                catch (error) { this.markCommittedWorkingSetRefreshRequired(committed.revision, error); throw error }
-            } else {
-                // The append stores one record and the order, so live keeps its other module edits and its order.
-                const acknowledged = (this.rootBaseline ? this.rootBaseline.get('modules') ?? [] : modules) as RisuModule[]
-                this.advanceRootBaseline([{ type: 'set', key: 'modules', value: [...acknowledged, input.module] }])
-                const published = this.capture().root
-                if (!published.modules?.some((value) => value.id === input.module.id)) published.modules = [...published.modules ?? [], canonicalClone(input.module)]
-                this.dependencies.publishRootWorkingSet?.(published)
-            }
+            // The projection reads the stored record and order, so live keeps its other module edits and its order.
+            try { await this.dependencies.onRoutineUnitsCommitted?.(committed.revision, [JSON.stringify(['record', 'modules', input.module.id]), JSON.stringify(['order', 'modules'])]) }
+            catch (error) { this.markCommittedWorkingSetRefreshRequired(committed.revision, error); throw error }
             if (this.windowedCharacterBaseline?.authority.overlay) await this.prepareWindowedRevision(committed.revision)
             this.dependencies.onLocalRevision?.(committed.revision, this.untouchedWindowedTotal())
             this.pendingByteCount = 0

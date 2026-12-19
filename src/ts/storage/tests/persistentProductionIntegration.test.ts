@@ -77,9 +77,15 @@ function makeAdapter(database: Database): PersistentDataRuntimeStateAdapter & {
         replaceDatabase: (replacement) => {
             workingCopy = structuredClone(replacement)
         },
-        publishPresetWorkingSet: ({ revision, root, presets }) => {
-            Object.assign(workingCopy, root)
-            if (typeof root.botPresetsId === "string") workingCopy.botPresetsId = Math.max(0, presets.findIndex((value) => value["id"] === root.botPresetsId))
+        publishPresetWorkingSet: ({ revision, rootMutations, presets }) => {
+            const record = workingCopy as unknown as Record<string, unknown>
+            let selection: unknown = workingCopy.botPresets?.[workingCopy.botPresetsId]?.['id'] ?? workingCopy.botPresetsId
+            for (const mutation of rootMutations) {
+                if (mutation.key === 'botPresetsId') selection = mutation.type === 'set' ? mutation.value : undefined
+                else if (mutation.type === 'delete') delete record[mutation.key]
+                else record[mutation.key] = structuredClone(mutation.value)
+            }
+            workingCopy.botPresetsId = typeof selection === 'string' ? Math.max(0, presets.findIndex((value) => value['id'] === selection)) : selection as number
             const catalog = {
                 revision,
                 items: presets.map((preset, configuredIndex) => ({
@@ -89,7 +95,7 @@ function makeAdapter(database: Database): PersistentDataRuntimeStateAdapter & {
                     image: preset.image,
                 })),
             }
-            const active = catalog.items.find((item) => typeof root.botPresetsId === 'string' ? item.id === root.botPresetsId : item.configuredIndex === root.botPresetsId)
+            const active = catalog.items.find((item) => item.configuredIndex === workingCopy.botPresetsId)
             workingCopy.botPresets = createCatalogPresetWorkingSet(catalog, active ? {
                 summary: active,
                 value: presets[active.configuredIndex],

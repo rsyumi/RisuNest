@@ -720,3 +720,51 @@ describe('entry baselines against the whole-root oracle', () => {
         },
     )
 })
+
+describe('module saves at the store boundary', () => {
+    it('sends an edited module without its siblings, a move as the order alone and a variable without modules', async () => {
+        const database = differentialDatabase() as unknown as Record<string, any>
+        const lorebook = (id: string) => Array.from({ length: 200 }, (_, index) => ({ key: `${id}-${index}`, content: `${id} body ${'x'.repeat(200)}` }))
+        database.modules = ['m1', 'm2', 'm3'].map((id) => ({ id, name: `Module ${id}`, lorebook: lorebook(id) }))
+        const state = createPersistentSaveObserverHarness(database as unknown as Database)
+        const db = state.database as unknown as Record<string, any>
+        const canonicalCapture = createPersistenceCanonicalCapture({
+            root: () => state.database, pluginStorage: () => null, presets: () => null, character: () => null,
+        })
+        const commit = vi.fn(async (request: WorkingSetCommit) => ({ revision: request.expectedRevision + 1 }))
+        // The store offers only a commit, so any read across the boundary fails the save.
+        const coordinator = new SaveCoordinator({
+            store: createStoreStub({ commit }),
+            canonicalCapture,
+            captureRoot: () => differentialRoot(state.database) as never,
+            captureSelectedCharacter: () => null,
+            replaceDatabase: () => undefined,
+            clock: { setTimeout: () => ({}), clearTimeout: () => undefined },
+        })
+        coordinator.initialize(1)
+        const before = canonicalCapture.rootEntries().get('modules') as unknown[]
+
+        db.modules[1].lorebook[0].content = 'Edited lore'
+        coordinator.markPersistentDataDirty(1)
+        await coordinator.flushPendingDataLocally('module-lore-edit')
+        const edited = commit.mock.calls[0][0]
+        expect(edited.rootMutations ?? []).toEqual([])
+        expect(edited.unitMutations).toEqual([{ type: 'set', key: '["record","modules","m2"]', value: JSON.parse(JSON.stringify(db.modules[1])) }])
+        expect(JSON.stringify(edited)).not.toMatch(/m1 body|m3 body/)
+        // The siblings keep the copies captured before the edit.
+        const after = canonicalCapture.rootEntries().get('modules') as unknown[]
+        expect(after[0]).toBe(before[0])
+        expect(after[2]).toBe(before[2])
+
+        db.modules.push(db.modules.shift())
+        coordinator.markPersistentDataDirty(1)
+        await coordinator.flushPendingDataLocally('module-move')
+        expect(commit.mock.calls[1][0]).toEqual({ expectedRevision: 2, rootMutations: [], unitMutations: [{ type: 'set', key: '["order","modules"]', value: ['m2', 'm3', 'm1'] }] })
+
+        // A script that sets a global variable leaves the modules alone.
+        db.explicitGlobalChatVariables.hp = '2'
+        coordinator.markPersistentDataDirty(1)
+        await coordinator.flushPendingDataLocally('script-variable')
+        expect(commit.mock.calls[2][0]).toEqual({ expectedRevision: 3, rootMutations: [], unitMutations: [{ type: 'set', key: '["variable","hp"]', value: '2' }] })
+    })
+})
