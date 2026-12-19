@@ -291,6 +291,7 @@ pub(super) fn set_field(
         if !reproduces(value.as_bytes(), |out| emit_field(tx, &stored, out))? {
             return Err(invalid("The stored root field does not match its value"));
         }
+        keep_raw_token_rule(tx, generation, None)?;
         Ok(if changed { RootWrite::Changed } else { RootWrite::Unchanged })
     })
 }
@@ -309,6 +310,7 @@ pub(super) fn delete_field(tx: &Transaction<'_>, generation: &str, field: &str) 
         delete_field_rows(tx, generation, &old)?;
         let removed = encoded_length(field)? + 1 + old.logical_length()? + u64::from(has_fields(tx, generation)?);
         adjust_length(tx, generation, -(removed as i64))?;
+        keep_raw_token_rule(tx, generation, None)?;
         Ok(true)
     })
 }
@@ -399,6 +401,9 @@ pub(super) fn edit_members(
             if !stored_equals(tx, Stored::Member, rowid, size, body.as_bytes())? {
                 return Err(invalid("A stored member does not match its body"));
             }
+        }
+        if row.kind == RootFieldKind::Map {
+            keep_raw_token_rule(tx, generation, Some(field))?;
         }
         Ok(if changed { RootWrite::Changed } else { RootWrite::Unchanged })
     })
@@ -1139,8 +1144,8 @@ impl<'de> Visitor<'de> for Name {
     }
 }
 
-/// Stores an exceptional root, replacing the field and member rows of a regular one. An
-/// existing root is checked first, so inconsistent rows fail instead of being replaced.
+/// Stores an exceptional root, replacing the field and member rows of a regular one.
+/// Inconsistent existing rows fail instead of being replaced.
 fn store_exceptional(tx: &Transaction<'_>, generation: &str, source: &[u8]) -> StoreResult<()> {
     let length = source.len() as i64;
     let inline = source.len() <= INLINE_BYTES;
@@ -1161,7 +1166,6 @@ fn store_exceptional(tx: &Transaction<'_>, generation: &str, source: &[u8]) -> S
             return Ok(());
         }
         Some(header) if header.exceptional => {
-            inspect(tx, generation)?;
             if stored_equals(tx, Stored::Raw, root_rowid(tx, generation)?, header.byte_size, source)? {
                 return Ok(());
             }
@@ -1188,7 +1192,7 @@ fn store_exceptional(tx: &Transaction<'_>, generation: &str, source: &[u8]) -> S
 }
 
 /// Stores a regular root: all rows for a new or exceptional root, only differences otherwise.
-/// An existing root is checked first, so inconsistent rows fail instead of being replaced.
+/// Inconsistent existing rows fail instead of being replaced.
 fn store_regular(tx: &Transaction<'_>, generation: &str, fields: &[PlannedField<'_>], byte_length: u64) -> StoreResult<()> {
     let length = byte_length as i64;
     let header = match read_header(tx, generation)? {
@@ -1346,6 +1350,36 @@ fn set_position(tx: &Transaction<'_>, old: &FieldLayout, position: i64) -> Store
 /// Edits one field of an exceptional root the way the released writer did: decodes the root,
 /// replaces, adds or removes the field and writes the object again, which stores it in fields
 /// when the result is regular. Returns whether the field existed and whether anything changed.
+/// Decoding reads an object whose first name is the raw value token as the text of that
+/// value, so a narrow edit that puts the token first stores the root whole, or a map as one
+/// JSON value, as a complete write of the same text does.
+fn keep_raw_token_rule(tx: &Transaction<'_>, generation: &str, map: Option<&str>) -> StoreResult<()> {
+    let Some(field) = map else {
+        let first: Option<String> = tx
+            .query_row(
+                "SELECT field FROM root_fields WHERE generation=?1 ORDER BY position LIMIT 1",
+                [generation],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if first.as_deref() == Some(RAW_VALUE_TOKEN) {
+            let mut text = Vec::new();
+            let length = stream_root(tx, generation, &mut text)?;
+            write_root(tx, generation, &mut text.as_slice(), length)?;
+        }
+        return Ok(());
+    };
+    let stored = field_layout(tx, generation, field)?.ok_or_else(|| invalid("The stored root field is missing"))?;
+    if stored.members.first().is_some_and(|member| member.name == RAW_VALUE_TOKEN) {
+        let mut text = Vec::new();
+        emit_field(tx, &stored, &mut text)?;
+        let value = std::str::from_utf8(&text).map_err(|_| invalid("The stored root field is not text"))?;
+        let planned = PlannedField { name: Cow::Borrowed(field), value, form: Form::Json };
+        update_field(tx, generation, &stored, &planned, stored.position)?;
+    }
+    Ok(())
+}
+
 fn rewrite_exceptional(
     tx: &Transaction<'_>,
     generation: &str,

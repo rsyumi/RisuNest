@@ -313,8 +313,8 @@ fn is_validation<T: std::fmt::Debug>(result: super::StoreResult<T>) -> bool {
 
 #[test]
 fn root_store_keeps_the_exact_bytes_of_every_root_form() {
-    use super::root_store::{read_field, read_fields, read_header, read_members, validate_root};
-    use super::root_store::{RootFieldKind::*, RootFieldValue};
+    use super::root_store::{delete_field, edit_members, read_field, read_fields, read_header, read_members, set_field};
+    use super::root_store::{validate_root, MemberEdit, RootFieldKind::*, RootFieldValue};
     let long_key = "k".repeat(10_000);
     let korean = "{\"이름\":\"한국어 text 123\",\"modules\":[{\"id\":\"모듈-1\",\"name\":\"이름 A\"},{\"id\":\"m2\",\"lore\":[{\"key\":\"한\"}]}],\"explicitGlobalChatVariables\":{\"변수\":\"값\",\"x\":null}}";
     // Each text with its field kinds, or `None` for a root kept whole.
@@ -355,6 +355,8 @@ fn root_store_keeps_the_exact_bytes_of_every_root_form() {
         let expected: Vec<_> = forms.iter().flatten().map(|(name, kind)| (name.to_string(), *kind)).collect();
         assert_eq!(stored, expected, "{label}");
         assert!(published_root_changes(&mut db, 1, |tx| store_root(tx, text).unwrap()).is_empty(), "{label}");
+        let content_changes: i64 = db.query_row("SELECT count(*) FROM content_changes", [], |row| row.get(0)).unwrap();
+        assert_eq!(content_changes, 0, "{label}");
     }
 
     let read = |text: &[u8], field: &str| {
@@ -383,11 +385,31 @@ fn root_store_keeps_the_exact_bytes_of_every_root_form() {
     let mut db = split_store();
     write_root(&mut db, br#"{"a" : 1,"a":2,"b":[ 3 ]}"#).unwrap();
     let tx = db.transaction().unwrap();
-    super::root_store::set_field(&tx, "g", "c", b"true").unwrap();
-    assert!(super::root_store::delete_field(&tx, "g", "b").unwrap());
+    set_field(&tx, "g", "c", b"true").unwrap();
+    assert!(delete_field(&tx, "g", "b").unwrap());
     tx.commit().unwrap();
     assert_eq!(streamed_root(&db).unwrap(), br#"{"a":2,"c":true}"#);
     assert!(!read_header(&db, "g").unwrap().unwrap().exceptional);
+
+    // A narrow edit that puts the raw value token first stores the form a complete write would.
+    let token = "$serde_json::private::RawValue";
+    let mut db = split_store();
+    write_root(&mut db, format!(r#"{{"a":1,"{token}":"{{}}","explicitGlobalChatVariables":{{"b":"1","{token}":"2"}}}}"#).as_bytes()).unwrap();
+    let tx = db.transaction().unwrap();
+    edit_members(&tx, "g", "explicitGlobalChatVariables", &MemberEdit { set: &[], delete: &["b"], order: None }).unwrap();
+    let map = format!(r#"{{"{token}":"2"}}"#);
+    assert_eq!(read_field(&tx, "g", "explicitGlobalChatVariables").unwrap(), RootFieldValue::Json(map.clone().into_bytes()));
+    assert!(delete_field(&tx, "g", "a").unwrap());
+    tx.commit().unwrap();
+    assert!(read_header(&db, "g").unwrap().unwrap().exceptional);
+    assert_eq!(streamed_root(&db).unwrap(), format!(r#"{{"{token}":"{{}}","explicitGlobalChatVariables":{map}}}"#).as_bytes());
+    let mut db = split_store();
+    write_root(&mut db, b"{}").unwrap();
+    let tx = db.transaction().unwrap();
+    set_field(&tx, "g", token, br#""{\"x\":1}""#).unwrap();
+    tx.commit().unwrap();
+    assert!(read_header(&db, "g").unwrap().unwrap().exceptional);
+    assert_eq!(read_field(&db, "g", "x").unwrap(), RootFieldValue::Json(b"1".to_vec()));
 }
 
 fn root_rows(db: &rusqlite::Connection) -> Vec<String> {
@@ -406,7 +428,7 @@ fn root_rows(db: &rusqlite::Connection) -> Vec<String> {
 
 #[test]
 fn root_store_fails_closed_on_inconsistent_rows() {
-    use super::root_store::{edit_members, stream_root, validate_root, MemberEdit};
+    use super::root_store::{edit_members, set_field, stream_root, validate_root, MemberEdit};
     let text = br#"{"theme":"dark","modules":[{"id":"m1","v":1},{"id":"m2","v":2}],"explicitGlobalChatVariables":{"a":"1"}}"#;
     // Each injection, and whether it breaks the modules field that a narrow edit reads.
     let injections = [
@@ -430,15 +452,17 @@ fn root_store_fails_closed_on_inconsistent_rows() {
         assert!(is_validation(stream_root(&db, "g", &mut out)), "{name}");
         assert!(out.is_empty(), "{name}");
         assert!(is_validation(validate_root(&db, "g")), "{name}");
+        // Refused writes are committed, so an unchanged dump shows the store wrote nothing.
+        let tx = db.transaction().unwrap();
         for replacement in [&br#"{"theme":"light"}"#[..], br#"{"theme" :"light"}"#] {
-            assert!(is_validation(write_root(&mut db, replacement)), "{name}");
+            assert!(is_validation(store_root(&tx, replacement)), "{name}");
         }
         if narrow {
-            let tx = db.transaction().unwrap();
             let edit = MemberEdit { set: &[("m1", &br#"{"id":"m1","v":3}"#[..])], delete: &[], order: None };
             assert!(is_validation(edit_members(&tx, "g", "modules", &edit)), "{name}");
-            tx.commit().unwrap();
+            assert!(is_validation(set_field(&tx, "g", "modules", br#"[{"id":"m1","v":3}]"#)), "{name}");
         }
+        tx.commit().unwrap();
         assert_eq!(root_rows(&db), before, "{name}");
     }
 }
