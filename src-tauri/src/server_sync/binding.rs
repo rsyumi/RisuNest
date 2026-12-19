@@ -1985,13 +1985,23 @@ mod tests {
         }).unwrap();
         let (registered, candidate, selected, located, inspected, unnamed) =
             (persist("registered"), persist("candidate"), persist("selected"), persist("located"), persist("inspected"), persist("unnamed"));
+        let (claimed, published, segmented) = (persist("claimed"), persist("published"), persist("segmented"));
         a.server_save_config(&registered).unwrap();
         let log = OperationLog::open(root.path()).unwrap();
         log.save_config("candidate", &candidate).unwrap();
         for (id, config) in [("selected", &selected), (uuid::Uuid::new_v4().to_string().as_str(), &inspected)] {
             log.0.execute("INSERT INTO bindings VALUES(?1,?2)", rusqlite::params![id, serde_json::json!({"config": config}).to_string()]).unwrap();
         }
+        // A new-device claim, an unsent publication and a published segment's server body each
+        // carry the configuration they need.
+        log.0.execute("INSERT INTO claims VALUES(?1,?2)", rusqlite::params![
+            uuid::Uuid::new_v4().to_string(), serde_json::json!({"stage": {"target": {"config": claimed}}}).to_string()]).unwrap();
+        log.0.execute("INSERT INTO publications(id,digest,body,intent) VALUES(?1,'synthetic',x'7b7d',?2)", rusqlite::params![
+            uuid::Uuid::new_v4().to_string(), serde_json::json!({"config": published}).to_string()]).unwrap();
         drop(log);
+        a.device_store().unwrap().connection().execute(
+            "INSERT INTO external_lww_segments VALUES('synthetic','synthetic','1','1',?1,X'',0)",
+            [serde_json::json!({"assets": [{"serverSource": {"config": segmented}}]}).to_string()]).unwrap();
         drop(super::super::residency::Residency::open(root.path()).unwrap());
         rusqlite::Connection::open(super::super::residency::Residency::path(root.path())).unwrap().execute(
             "INSERT INTO contexts VALUES('synthetic','fixture','located','1',?1)", [serde_json::to_string(&located).unwrap()]).unwrap();
@@ -2000,7 +2010,7 @@ mod tests {
         for id in ids {
             crate::device_secrets::remove(root.path(), crate::device_secrets::Purpose::ServerSync, &id).unwrap();
         }
-        for kept in [&registered, &candidate, &selected, &located] {
+        for kept in [&registered, &candidate, &selected, &located, &claimed, &published, &segmented] {
             assert!(kept.resolve(root.path()).is_ok());
         }
         assert!(inspected.resolve(root.path()).is_err() && unnamed.resolve(root.path()).is_err());
