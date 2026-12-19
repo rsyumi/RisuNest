@@ -578,7 +578,6 @@ function validWindowedAuthority(
  */
 function replacedRecordChange(commit: WorkingSetCommit): ((key: ContentChangeKey) => boolean) | null {
     const checks: ((key: ContentChangeKey) => boolean)[] = []
-    if (commit.root) checks.push((key) => key.kind === 'root')
     if (commit.replacePresets) checks.push((key) => key.kind === 'preset')
     const characters = new Set([commit.replaceCharacter, commit.addCharacter].flatMap((value) => value ? [value.chaId] : []))
     if (characters.size) checks.push((key) => (key.kind === 'character' || key.kind === 'conversation') && characters.has(key.key1))
@@ -856,11 +855,10 @@ const characterDetailOperations: Partial<Record<string, StoreOperation>> = {
     'content-update-backup': 'character-update', 'content-update-restore': 'character-update',
 }
 
-type RootSaveUnits = { root?: unknown; rootMutations?: readonly { key: string }[]; unitMutations?: readonly { key: string }[] }
+type RootSaveUnits = { rootMutations?: readonly { key: string }[]; unitMutations?: readonly { key: string }[] }
 /** The operation a save no caller named belongs to, from the root-level units it writes. */
 function rootSaveOperation(commit: RootSaveUnits): StoreOperation | null {
     const scopes = new Set<string>()
-    if (commit.root) scopes.add('settings')
     for (const { key } of commit.rootMutations ?? []) scopes.add(key === 'selectedPersona' ? 'personas' : 'settings')
     for (const { key } of commit.unitMutations ?? []) {
         const [kind, scope] = JSON.parse(key) as string[]
