@@ -163,3 +163,33 @@ it('deletes the assets of a removed module once the removal is saved', async () 
     expect(runtime.flushPendingData.mock.invocationCallOrder[0]).toBeLessThan(core.invoke.mock.invocationCallOrder[0])
     expect(DBState.db.modules.map(module => module.id)).toEqual(['Second'])
 })
+
+it('drops the approval of a local MCP command once no remaining module runs it', async () => {
+    const { approveLocalMCP } = await import('src/ts/process/mcp/stdioApproval')
+    const { getDeviceMarkers } = await import('src/ts/storage/deviceMarkers')
+    const shared = { command: 'node', args: ['shared.js'] }
+    const single = { command: 'node', args: ['single.js'] }
+    await approveLocalMCP(shared)
+    await approveLocalMCP(single)
+    const approvals = () => JSON.parse(getDeviceMarkers().getItem('mcpStdioApprovals') ?? '[]') as string[]
+    const [sharedKey, singleKey] = approvals()
+    DBState.db.modules = [
+        { id: 'A', name: 'Shared A', description: '', mcp: { url: `stdio:${JSON.stringify(shared)}` } },
+        { id: 'B', name: 'Shared B', description: '', mcp: { url: `stdio:${JSON.stringify(shared)}` } },
+        { id: 'C', name: 'Single', description: '', mcp: { url: `stdio:${JSON.stringify(single)}` } },
+    ] as any
+    instance = mount(ModuleSettings, { target: document.body })
+    await tick()
+    const remove = async (name: string) => {
+        const row = [...document.querySelectorAll('span')].find(span => span.textContent === name)!.parentElement!
+        ;[...row.querySelectorAll<HTMLButtonElement>('button')].at(-1)!.click()
+        await vi.waitFor(() => expect(DBState.db.modules.some(module => module.name === name)).toBe(false))
+    }
+    // Removed first, so its approval check has settled once the later removal shows.
+    await remove('Shared A')
+    await remove('Single')
+    await vi.waitFor(() => expect(approvals()).toEqual([sharedKey]))
+    expect(singleKey).not.toBe(sharedKey)
+    await remove('Shared B')
+    await vi.waitFor(() => expect(getDeviceMarkers().getItem('mcpStdioApprovals')).toBeNull())
+})
