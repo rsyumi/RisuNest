@@ -53,10 +53,8 @@ function planUnitRootReads(keys: readonly string[][], allowLocalFields: boolean)
         else if (kind === 'preset-protected') planRootMember(plan, 'protectedPresetValues', id)
         else if (kind === 'persona') planRootMember(plan, 'personas', id)
         else if (kind === 'exists' && id === 'persona') planRootMember(plan, 'personas', field)
-        else if (kind === 'record' || kind === 'exists' && ROOT_RECORD_EXISTENCE.includes(id)) {
-            if (!isRootMemberField(id)) throw new TypeError('Unknown record collection')
-            planRootMember(plan, id, field)
-        } else if (kind === 'order' && (ROOT_ORDERS as readonly string[]).includes(id)) plan.orders.add(id as typeof ROOT_ORDERS[number])
+        else if ((kind === 'record' || kind === 'exists' && ROOT_RECORD_EXISTENCE.includes(id)) && isRootMemberField(id)) planRootMember(plan, id, field)
+        else if (kind === 'order' && (ROOT_ORDERS as readonly string[]).includes(id)) plan.orders.add(id as typeof ROOT_ORDERS[number])
         else if (kind === 'order' && id === 'characters') plan.fields.add('characterOrder')
     }
     // A selection leaves the account out, so only the complete root holds it.
@@ -281,7 +279,7 @@ export async function applyLwwWorkingSetUnits(
                 baseline.root.personas = personas
                 patchField(live, before, remote, field)
             }
-        } else if (root && (kind === 'record' || kind === 'exists' && ['modules', 'loadouts', 'customModels'].includes(id))) {
+        } else if (root && (kind === 'record' || kind === 'exists' && ROOT_RECORD_EXISTENCE.includes(id)) && isRootMemberField(id)) {
             const identity = id === 'plugins' ? 'name' : 'id'
             const live = database as unknown as Record<string, unknown[]>, before = baseline.root as unknown as Record<string, unknown[]>
             const itemId = (value: unknown) => (value as Record<string, unknown>)[identity]
