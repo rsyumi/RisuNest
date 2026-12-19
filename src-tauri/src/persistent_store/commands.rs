@@ -3479,6 +3479,101 @@ mod tests {
     }
 
     #[test]
+    fn a_start_upgrades_a_released_library_once_and_reports_to_the_latest_renderer() {
+        use super::super::upgrade_v2::{UpgradePhase, UpgradeProgress};
+        use crate::native_file_jobs::admission::Admission;
+        let directory = tempdir().unwrap();
+        let persistent = directory.path().join("persistent");
+        std::fs::create_dir_all(&persistent).unwrap();
+        let database = persistent.join(super::super::DATABASE_FILE);
+        let mut released = rusqlite::Connection::open(&database).unwrap();
+        released.query_row("PRAGMA journal_mode = WAL", [], |_| Ok(())).unwrap();
+        super::super::schema::create_schema(&mut released).unwrap();
+        released.execute_batch(&format!(
+            "INSERT INTO meta VALUES ('currentRevision', '0'), ('activeGeneration', '\"revision-0\"');
+             INSERT INTO generations VALUES ('revision-0', 'active');
+             INSERT INTO root VALUES ('revision-0', '{{\"notes\":\"{}\"}}');",
+            "synthetic ".repeat(64 * 1024)
+        )).unwrap();
+        drop(released);
+        let version = || rusqlite::Connection::open(&database).unwrap()
+            .query_row("PRAGMA user_version", [], |row| row.get::<_, u32>(0)).unwrap();
+        let admission = Arc::new(Admission::default());
+        let upgrade = |state: &PersistentStoreState, available_space: &(dyn Fn(&Path) -> std::io::Result<u64> + Sync),
+                       progress_interval: std::time::Duration, sink: &Arc<Mutex<Vec<UpgradeProgress>>>| {
+            let operation = state.admit_renderer_operation().unwrap();
+            let sink = Arc::clone(sink);
+            upgrade_store_at_start(state, &operation, directory.path(), StoreUpgrade {
+                admission: &admission,
+                repository_lock: crate::asset_repository::coordinator::try_lock_repository_mutation,
+                available_space,
+                progress_interval,
+            }, move |value| sink.lock().unwrap().push(value)).unwrap()
+        };
+        let hour = std::time::Duration::from_secs(3600);
+        let room = |_: &Path| -> std::io::Result<u64> { Ok(u64::MAX) };
+        let state = PersistentStoreState::default();
+        let ignored = Arc::new(Mutex::new(Vec::new()));
+
+        // A reload within the process finds the store open and leaves the file alone.
+        let other = tempdir().unwrap();
+        let open = PersistentStoreState::with_test_store(PersistentStore::open(other.path()).unwrap());
+        assert_eq!(upgrade(&open, &room, hour, &ignored), None);
+        assert_eq!(version(), super::super::schema::SCHEMA_VERSION);
+        assert!(matches!(upgrade(&state, &|_| Ok(0), hour, &ignored), Some(StartUpgrade::NoSpace { shortfall_bytes: Some(bytes) }) if bytes > 0));
+        assert_eq!(version(), super::super::schema::SCHEMA_VERSION);
+
+        // A second renderer asks while the first one's upgrade runs: it shows the rest of that
+        // upgrade's progress, one report per phase at this interval, and then finds nothing to do.
+        let (first, second) = (Arc::new(Mutex::new(Vec::new())), Arc::new(Mutex::new(Vec::new())));
+        let (reached, at_preflight) = std::sync::mpsc::channel::<()>();
+        let (resume, resumed) = std::sync::mpsc::channel::<()>();
+        let (reached, resumed) = (Mutex::new(reached), Mutex::new(resumed));
+        let first_look = std::sync::atomic::AtomicBool::new(true);
+        // The upgrade waits at its first look at the free space, after the preflight report.
+        let paused = |_: &Path| -> std::io::Result<u64> {
+            if first_look.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                reached.lock().unwrap().send(()).unwrap();
+                resumed.lock().unwrap().recv().unwrap();
+            }
+            Ok(u64::MAX)
+        };
+        let marker = UpgradeProgress { phase: UpgradePhase::Cleanup, done: u64::MAX, total: 0 };
+        let (upgraded, replaced) = std::thread::scope(|scope| {
+            let running = scope.spawn(|| upgrade(&state, &paused, hour, &first));
+            at_preflight.recv().unwrap();
+            let admitted = admission.file(false).is_ok();
+            let replacing = scope.spawn(|| upgrade(&state, &room, hour, &second));
+            // The paused upgrade holds the upgrade lock, so it resumes before anything is asserted.
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+            let mut took_over = true;
+            while !second.lock().unwrap().contains(&marker) {
+                if std::time::Instant::now() >= deadline {
+                    took_over = false;
+                    break;
+                }
+                if let Some(listener) = UPGRADE_LISTENER.lock().unwrap().as_ref() {
+                    listener(marker);
+                }
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            resume.send(()).unwrap();
+            assert!(!admitted, "native file jobs ran during the upgrade");
+            assert!(took_over, "the second renderer never took over the progress");
+            (running.join().unwrap(), replacing.join().unwrap())
+        });
+        assert_eq!((upgraded, replaced), (Some(StartUpgrade::Upgraded), None));
+        assert_eq!(version(), super::super::schema::V2_SCHEMA_VERSION);
+        let phases = |sink: &Arc<Mutex<Vec<UpgradeProgress>>>| -> Vec<UpgradePhase> {
+            sink.lock().unwrap().iter().filter(|value| **value != marker).map(|value| value.phase).collect()
+        };
+        use UpgradePhase::*;
+        assert_eq!(phases(&first), [Cleanup, Preflight]);
+        assert_eq!(phases(&second), [Prepare, Converting, Verifying, Committing, Committed]);
+        assert_eq!(upgrade(&state, &room, hour, &ignored), None, "the next start upgraded again");
+    }
+
+    #[test]
     fn a_sweep_pass_reads_message_object_roots_once_until_a_reference_changes() {
         use super::super::MessageObjectStore::{Device, Library};
         let directory = tempdir().unwrap();

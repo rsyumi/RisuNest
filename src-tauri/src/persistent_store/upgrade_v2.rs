@@ -18,6 +18,12 @@ use std::sync::Mutex;
 static UPGRADE: Mutex<()> = Mutex::new(());
 
 const BUSY_TIMEOUT_MS: u32 = 5_000;
+/// Page cache of the upgrade connection in KiB. Tests keep a small one, so that a small library
+/// spills uncommitted pages to the log during the conversion as a large one does.
+#[cfg(not(test))]
+const CACHE_KIB: u32 = 16_000;
+#[cfg(test)]
+const CACHE_KIB: u32 = 64;
 /// Rows the start cleanup deletes per transaction.
 const CLEANUP_ROWS: usize = 2_000;
 /// Rows read per conversion group, and body bytes converted between two looks at free space.
@@ -107,6 +113,13 @@ pub(crate) fn upgrade_library(
         return Ok(Upgrade::NotNeeded);
     }
     schema::validate_schema(&connection)?;
+    let changing: bool =
+        connection.query_row("SELECT EXISTS(SELECT 1 FROM content_change_context)", [], |row| row.get(0))?;
+    if changing {
+        return Err(StoreError::Validation {
+            message: "An unfinished change is recorded in the library, so it was not updated".to_owned(),
+        });
+    }
     let directory = database_path.parent().unwrap_or(Path::new("."));
     cleanup(&mut connection, directory, context.retained_stage, report)?;
     report(UpgradeProgress { phase: UpgradePhase::Preflight, done: 0, total: 0 })?;
@@ -153,7 +166,7 @@ fn open_exclusive(database_path: &Path) -> StoreResult<(Connection, u32)> {
     owned(connection.execute_batch(&format!(
         "PRAGMA locking_mode = EXCLUSIVE;
          PRAGMA busy_timeout = {BUSY_TIMEOUT_MS};
-         PRAGMA cache_size = -16000;
+         PRAGMA cache_size = -{CACHE_KIB};
          PRAGMA temp_store = MEMORY;
          PRAGMA foreign_keys = OFF;
          PRAGMA journal_size_limit = 67108864;"
@@ -406,13 +419,6 @@ struct Inventory {
 
 impl Inventory {
     fn take(connection: &Connection) -> StoreResult<Self> {
-        let changing: bool =
-            connection.query_row("SELECT EXISTS(SELECT 1 FROM content_change_context)", [], |row| row.get(0))?;
-        if changing {
-            return Err(StoreError::Validation {
-                message: "An unfinished change is recorded in the library, so it was not updated".to_owned(),
-            });
-        }
         let mut converted = BTreeMap::new();
         let bodies = std::iter::once(("root", "value")).chain(record_tables().map(|table| (table.table(), table.body)));
         for (table, column) in bodies {
@@ -941,16 +947,23 @@ mod tests {
     const NAMED_STAGE: &str = "stage-named";
     const PORTABLE_STAGE: &str = "stage-portable";
     const ABANDONED_STAGE: &str = "stage-abandoned";
+    const BINDING_STAGE: &str = "stage-binding";
+    const RESTORE_STAGE: &str = "stage-restore";
+    const AUTHORIZED_STAGE: &str = "stage-authorized";
     const RETIRED: &str = "revision-3";
+    /// Rows of a generation that the generation table does not name.
+    const ORPHAN: &str = "revision-orphan";
+    /// The generations the cleanup keeps.
+    const KEPT: [&str; 6] = [ACTIVE, AUTHORIZED_STAGE, BINDING_STAGE, NAMED_STAGE, PORTABLE_STAGE, RESTORE_STAGE];
 
     fn filler(bytes: usize) -> String {
         "abcdefghij".repeat(bytes / 10)
     }
 
-    fn root_text(label: &str) -> String {
+    fn root_text(label: &str, large: usize) -> String {
         format!(
             r#"{{"label":"{label}","modules":[{{"id":"m1","text":"{}"}},{{"id":"m2","text":"short"}}],"explicitGlobalChatVariables":{{"a":"1","b":[1,2]}},"notes":"{}","flag":null}}"#,
-            filler(80 * 1024),
+            filler(large),
             filler(1024)
         )
     }
@@ -967,8 +980,10 @@ mod tests {
     }
 
     /// A library as the released schema code creates it, filled through raw SQL with synthetic
-    /// rows in the active generation, two stages that must stay, an abandoned stage and a retired
-    /// generation. Returns the database path.
+    /// rows in the active generation, stages that must stay (named by an unfinished intent or a
+    /// new-device authorization, retained by a portable restore, bound to a receive, or staged
+    /// for a snapshot restore), an abandoned stage, a leased one, rows of an unknown generation
+    /// and a retired generation. Returns the database path.
     fn released_library(root: &Path) -> PathBuf {
         let persistent = root.join("persistent");
         std::fs::create_dir_all(&persistent).unwrap();
@@ -980,15 +995,23 @@ mod tests {
             "INSERT INTO meta VALUES ('currentRevision', '7'), ('activeGeneration', '\"{ACTIVE}\"');
              INSERT INTO app_kv VALUES ('synthetic', '{{\"kept\":true}}');
              INSERT INTO generations VALUES ('{ACTIVE}', 'active'), ('{NAMED_STAGE}', 'staging'),
-                 ('{PORTABLE_STAGE}', 'staging'), ('{ABANDONED_STAGE}', 'staging'), ('{RETIRED}', 'retired');
+                 ('{PORTABLE_STAGE}', 'staging'), ('{ABANDONED_STAGE}', 'staging'), ('{RETIRED}', 'retired'),
+                 ('{BINDING_STAGE}', 'staging'), ('{RESTORE_STAGE}', 'staging'), ('{AUTHORIZED_STAGE}', 'staging');
+             INSERT INTO lww_binding_sources VALUES ('receive', '{BINDING_STAGE}', '1', 'inspection', 'd', '0', 'd', 'd');
+             INSERT INTO lww_binding_stages VALUES ('{BINDING_STAGE}', 'inspection', 'receive', '[]', NULL, 'd');
+             INSERT INTO snapshot_restore_stages VALUES ('{RESTORE_STAGE}', 'restore', 'snapshot', '1', 'staged', NULL);
+             INSERT INTO snapshot_leases VALUES ('lease-active', '{ACTIVE}', 7, 0), ('lease-abandoned', '{ABANDONED_STAGE}', 0, 0);
              INSERT INTO content_change_consumers VALUES ('ui-working-set', '{ACTIVE}', 7, 0);"
         ))
         .unwrap();
-        for generation in [ACTIVE, NAMED_STAGE, PORTABLE_STAGE, ABANDONED_STAGE, RETIRED] {
-            db.execute("INSERT INTO root VALUES (?1, ?2)", params![generation, root_text(generation)]).unwrap();
+        for generation in KEPT.into_iter().chain([ABANDONED_STAGE, RETIRED, ORPHAN]) {
+            // Values past the inline and extraction sizes in the active generation only keep the
+            // number of progress steps small.
+            let large = |bytes: usize| if generation == ACTIVE { bytes } else { 100 };
+            db.execute("INSERT INTO root VALUES (?1, ?2)", params![generation, root_text(generation, large(80 * 1024))]).unwrap();
             db.execute(
                 "INSERT INTO characters VALUES (?1, 'c1', 0, 10, 0, 'One', NULL, 1, 'character', NULL, NULL, ?2, NULL)",
-                params![generation, character_detail("One", 40 * 1024)],
+                params![generation, character_detail("One", large(40 * 1024))],
             )
             .unwrap();
             db.execute(
@@ -999,7 +1022,7 @@ mod tests {
             // Repeated names keep the body whole.
             db.execute(
                 "INSERT INTO characters VALUES (?1, 'c3', 2, 12, 0, 'Three', NULL, 0, 'character', NULL, NULL, ?2, NULL)",
-                params![generation, format!(r#"{{"a":"{}","a":1}}"#, filler(20 * 1024))],
+                params![generation, format!(r#"{{"a":"{}","a":1}}"#, filler(large(20 * 1024)))],
             )
             .unwrap();
             db.execute(
@@ -1014,7 +1037,7 @@ mod tests {
             .unwrap();
             db.execute(
                 "INSERT INTO bot_presets VALUES (?1, 'p1', 0, 'Preset', NULL, ?2)",
-                params![generation, format!(r#"{{"name":"Preset","mainPrompt":"{}"}}"#, filler(30 * 1024))],
+                params![generation, format!(r#"{{"name":"Preset","mainPrompt":"{}"}}"#, filler(large(30 * 1024)))],
             )
             .unwrap();
             db.execute(
@@ -1035,6 +1058,12 @@ mod tests {
             .execute(
                 "INSERT INTO lww_intents VALUES ('request', '1', '\"0\"', ?1, 'digest', 0)",
                 [format!(r#"{{"kind":"target","device_revision":1,"staging_id":"{NAMED_STAGE}","changes":[]}}"#)],
+            )
+            .unwrap();
+        device
+            .execute(
+                "INSERT INTO lww_new_device_authorizations VALUES ('authorization', 'authorize', '1', ?1, 'old', 'new', '{}', 0)",
+                [AUTHORIZED_STAGE],
             )
             .unwrap();
         path
@@ -1180,8 +1209,7 @@ mod tests {
     fn upgrade_converts_a_released_library_and_keeps_every_logical_row() {
         let directory = tempfile::tempdir().unwrap();
         let path = released_library(directory.path());
-        let kept = [ACTIVE, NAMED_STAGE, PORTABLE_STAGE];
-        let original = released_projection(&path, &kept);
+        let original = released_projection(&path, &KEPT);
         // Released tables the conversion does not write keep their bytes; the cleanup before it
         // already ran.
         let released_tables: Vec<String> = dump(&path)
@@ -1222,36 +1250,34 @@ mod tests {
         let db = Connection::open(&path).unwrap();
         assert_eq!(stored_version(&db).unwrap(), schema::V2_SCHEMA_VERSION);
         schema::validate_v2_schema(&db).unwrap();
-        for generation in kept {
+        for generation in KEPT {
             root_store::validate_root(&db, generation).unwrap();
             record_fields::validate_generation(&db, generation).unwrap();
         }
         assert_eq!(split_projection(&path), original);
         // Large fields and the conversation fields that are always extracted became field rows;
         // the map is kept by key, and bodies that do not split stay whole.
-        let listing = |sql: &str| -> String { db.query_row(sql, [ACTIVE], |row| row.get(0)).unwrap() };
-        assert_eq!(listing("SELECT external_fields FROM characters WHERE generation = ?1 AND character_id = 'c1'"), r#"["description"]"#);
-        assert_eq!(listing("SELECT external_fields FROM characters WHERE generation = ?1 AND character_id = 'c3'"), "[]");
+        let body = |sql: &str| -> String { db.query_row(sql, [ACTIVE], |row| row.get(0)).unwrap() };
+        assert_eq!(body("SELECT external_fields FROM characters WHERE generation = ?1 AND character_id = 'c1'"), r#"["description"]"#);
+        assert_eq!(body("SELECT external_fields FROM characters WHERE generation = ?1 AND character_id = 'c3'"), "[]");
         assert_eq!(
-            listing("SELECT external_fields FROM conversations WHERE generation = ?1 AND conversation_id = 'chat1'"),
+            body("SELECT external_fields FROM conversations WHERE generation = ?1 AND conversation_id = 'chat1'"),
             r#"["hypaV3Data","scriptstate"]"#
         );
         let entries: i64 =
             db.query_row("SELECT COUNT(*) FROM record_entries WHERE generation = ?1", [ACTIVE], |row| row.get(0)).unwrap();
         assert_eq!(entries, 2);
-        // The cleanup purged the retired generation and the stage nothing named.
-        let generations: Vec<(String, String)> = db
-            .prepare("SELECT id, state FROM generations ORDER BY id")
-            .unwrap()
-            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
-            .unwrap()
-            .collect::<rusqlite::Result<_>>()
-            .unwrap();
-        assert_eq!(
-            generations,
-            [(ACTIVE, "active"), (NAMED_STAGE, "staging"), (PORTABLE_STAGE, "staging")]
-                .map(|(id, state)| (id.to_owned(), state.to_owned()))
-        );
+        // The cleanup purged the retired generation, the stages nothing keeps and the rows of the
+        // unknown generation, and ended every lease.
+        let listing = |sql: &str| -> Vec<String> {
+            db.prepare(sql).unwrap().query_map([], |row| row.get(0)).unwrap().collect::<rusqlite::Result<_>>().unwrap()
+        };
+        assert_eq!(listing("SELECT id || ' ' || state FROM generations ORDER BY id"), KEPT.map(|id| {
+            format!("{id} {}", if id == ACTIVE { "active" } else { "staging" })
+        }));
+        assert_eq!(listing("SELECT generation FROM library_roots ORDER BY generation"), KEPT);
+        assert_eq!(listing("SELECT DISTINCT generation FROM messages ORDER BY generation"), KEPT);
+        assert!(listing("SELECT lease FROM snapshot_leases").is_empty());
         let rebuild: bool = db
             .query_row("SELECT rebuild_required FROM content_change_consumers WHERE id = 'ui-working-set'", [], |row| row.get(0))
             .unwrap();
@@ -1308,6 +1334,7 @@ mod tests {
             assert_eq!(upgrade(path, &mut |_| Ok(())).unwrap(), Upgrade::Upgraded);
             finished(path);
         };
+        let mut spilled = 0;
         for step in 1..=steps {
             let failed = copy_library(&reference, &directory.path().join(format!("failed-{step}")).join("persistent"));
             let crashed = directory.path().join(format!("crashed-{step}")).join("persistent");
@@ -1324,6 +1351,8 @@ mod tests {
             assert!(result.is_err(), "step {step}");
             let crashed = crashed.join(super::super::DATABASE_FILE);
             if step < committed_at {
+                let log = crashed.with_file_name(format!("{}-wal", super::super::DATABASE_FILE));
+                spilled = spilled.max(std::fs::metadata(log).map(|metadata| metadata.len()).unwrap_or(0));
                 assert_eq!(dump(&failed), released, "rolled back at step {step}");
                 assert_eq!(dump(&crashed), released, "killed at step {step}");
                 reopen(&failed);
@@ -1333,6 +1362,8 @@ mod tests {
                 finished(&crashed);
             }
         }
+        // Some images hold uncommitted pages in the log, which the next open must ignore.
+        assert!(spilled > 0, "no image held uncommitted pages");
     }
 
     #[test]
@@ -1376,6 +1407,7 @@ mod tests {
             ("UPDATE root SET value = CAST(value AS BLOB) WHERE generation = ?1", "root value that is not text"),
             ("UPDATE characters SET detail = CAST(detail AS BLOB) WHERE generation = ?1 AND character_id = 'c2'", "characters value that is not text"),
             ("UPDATE conversations SET detail = CAST(x'7b2261223a2280227d' AS TEXT) WHERE generation = ?1 AND conversation_id = 'chat2'", "not UTF-8"),
+            ("INSERT INTO content_change_context VALUES (1, ?1, 7, 'local')", "unfinished change"),
         ] {
             let directory = tempfile::tempdir().unwrap();
             let path = released_library(directory.path());
@@ -1429,7 +1461,7 @@ mod tests {
             .unwrap()
             .collect::<rusqlite::Result<_>>()
             .unwrap();
-        assert_eq!(stages, [ACTIVE, ABANDONED_STAGE, NAMED_STAGE, PORTABLE_STAGE]);
+        assert_eq!(stages, [ACTIVE, ORPHAN, ABANDONED_STAGE, AUTHORIZED_STAGE, BINDING_STAGE, NAMED_STAGE, PORTABLE_STAGE, RESTORE_STAGE]);
         record_fields::validate_generation(&db, ABANDONED_STAGE).unwrap();
     }
 
@@ -1483,32 +1515,34 @@ mod tests {
             transaction.commit().unwrap();
             db.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(())).unwrap();
         }
-        let files = |path: &Path| -> u64 {
-            let wal = path.with_file_name(format!("{}-wal", super::super::DATABASE_FILE));
-            std::fs::metadata(path).unwrap().len() + std::fs::metadata(wal).map(|metadata| metadata.len()).unwrap_or(0)
-        };
-        let before = files(&path);
+        let log = path.with_file_name(format!("{}-wal", super::super::DATABASE_FILE));
+        let length = |path: &Path| std::fs::metadata(path).map(|metadata| metadata.len()).unwrap_or(0);
+        let before = length(&path) + length(&log);
         let estimate = {
             let db = Connection::open(&path).unwrap();
             Inventory::take(&db).unwrap().required_space(&db).unwrap()
         };
-        let mut largest_files = before;
+        // The log is largest at the commit. The checkpoint after it grows the main file to its
+        // final length before it truncates the log.
+        let mut largest_log = 0;
         let measurement = crate::test_memory::measure_working_set(|| {
             upgrade(&path, &mut |_| {
-                largest_files = largest_files.max(files(&path));
+                largest_log = largest_log.max(length(&log));
                 Ok(())
             })
             .unwrap()
         });
         assert_eq!(measurement.value, Upgrade::Upgraded);
-        let after = files(&path);
+        let after = length(&path) + length(&log);
+        let peak = length(&path) + largest_log;
         println!(
-            "UPGRADE_PEAK {{\"largestValueBytes\":{LARGE},\"smallRows\":{},\"filesBeforeBytes\":{before},\"filesPeakBytes\":{largest_files},\"filesAfterBytes\":{after},\"estimateBytes\":{estimate},\"baselineWorkingSetBytes\":{:?},\"peakWorkingSetBytes\":{:?},\"retainedWorkingSetBytes\":{:?}}}",
+            "UPGRADE_PEAK {{\"cacheKib\":{CACHE_KIB},\"largestValueBytes\":{},\"smallRows\":{},\"filesBeforeBytes\":{before},\"filesPeakBytes\":{peak},\"filesAfterBytes\":{after},\"estimateBytes\":{estimate},\"baselineWorkingSetBytes\":{:?},\"peakWorkingSetBytes\":{:?},\"retainedWorkingSetBytes\":{:?}}}",
+            2 * LARGE,
             SMALL_ROWS * 2,
             measurement.baseline_working_set_bytes,
             measurement.peak_working_set_bytes,
             measurement.retained_working_set_bytes
         );
-        assert!(largest_files - before <= estimate, "the estimate is below the disk the upgrade used");
+        assert!(peak - before <= estimate, "the estimate is below the disk the upgrade used");
     }
 }
