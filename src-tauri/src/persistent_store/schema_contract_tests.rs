@@ -1306,6 +1306,173 @@ fn root_store_keeps_the_exact_bytes_of_every_root_form() {
     assert_eq!(read_field(&db, "g", "x").unwrap(), RootFieldValue::Json(b"1".to_vec()));
 }
 
+/// The root a renderer builds from the pages read at `budget`, and the value bytes of each page.
+fn paged_root(db: &rusqlite::Connection, budget: usize) -> (serde_json::Value, Vec<usize>) {
+    use super::root_store::{read_root_page, RootCursor, RootPartKind};
+    use serde_json::Value;
+    let mut root = serde_json::Map::new();
+    let mut whole = None;
+    let mut container: Option<String> = None;
+    let mut pending = Vec::new();
+    let mut sizes = Vec::new();
+    let mut cursor = RootCursor::default();
+    loop {
+        let page = read_root_page(db, "g", &["account"], cursor, budget).unwrap();
+        sizes.push(page.body.len());
+        let mut offset = 0;
+        for part in &page.parts {
+            let bytes = &page.body[offset..offset + part.length as usize];
+            offset += bytes.len();
+            std::str::from_utf8(bytes).expect("a part holds whole characters");
+            match part.kind {
+                RootPartKind::Map | RootPartKind::Collection => {
+                    let empty = if part.kind == RootPartKind::Map { Value::Object(Default::default()) } else { Value::Array(Vec::new()) };
+                    root.insert(part.name.clone(), empty);
+                    container = Some(part.name.clone());
+                }
+                kind => {
+                    pending.extend_from_slice(bytes);
+                    if !part.done {
+                        continue;
+                    }
+                    let value: Value = serde_json::from_slice(&std::mem::take(&mut pending)).unwrap();
+                    if kind == RootPartKind::Value {
+                        whole = Some(value);
+                    } else if kind == RootPartKind::Field {
+                        container = None;
+                        root.insert(part.name.clone(), value);
+                    } else {
+                        match root.get_mut(container.as_ref().unwrap()).unwrap() {
+                            Value::Object(map) => drop(map.insert(part.name.clone(), value)),
+                            Value::Array(items) => items.push(value),
+                            _ => unreachable!(),
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(offset, page.body.len());
+        match page.next {
+            Some(next) => cursor = RootCursor::parse(&next.to_string()).unwrap(),
+            None => break,
+        }
+    }
+    assert!(pending.is_empty());
+    (whole.unwrap_or(Value::Object(root)), sizes)
+}
+
+#[test]
+fn root_store_reads_a_root_in_bounded_pages() {
+    use super::root_store::{read_root_page, RootCursor, ROOT_PAGE_BYTES};
+    // Korean and four-byte characters, so most cuts fall inside a character; the member is
+    // larger than an inline value and is read through incremental I/O.
+    let long = "한국어 텍스트 😀 ".repeat(2_700);
+    let member = serde_json::json!({ "id": "모듈-큰", "lore": long }).to_string();
+    let text = [
+        r#"{"":"","a\"b\\c":1,"\u0001":2,"__proto__":{"x":1},"n":null,"e":[],"o":{},"account":{"token":"synthetic"},"#,
+        format!(r#""이름":{},"modules":[{{"id":"m1"}},{member},{{"id":"m3"}}],"#, serde_json::to_string(&long).unwrap()).as_str(),
+        r#""explicitGlobalChatVariables":{"변수":"값","2":null,"1":"one"},"personas":[],"protectedPresetValues":{},"last":true}"#,
+    ]
+    .concat();
+    let mut db = split_store();
+    assert_eq!(paged_root(&db, 64).0, serde_json::json!({}));
+    write_root(&mut db, text.as_bytes()).unwrap();
+    assert!(!super::root_store::read_header(&db, "g").unwrap().unwrap().exceptional);
+    let mut expected: serde_json::Map<String, serde_json::Value> = serde_json::from_str(&text).unwrap();
+    expected.shift_remove("account");
+    let expected = serde_json::to_string(&expected).unwrap();
+    for budget in [1, 64, 1_000, 70_000, ROOT_PAGE_BYTES] {
+        let (root, sizes) = paged_root(&db, budget);
+        // The same fields, members and order, without the account.
+        assert_eq!(serde_json::to_string(&root).unwrap(), expected, "{budget}");
+        assert!(sizes.iter().all(|size| *size <= budget.max(4)), "{budget}: {sizes:?}");
+        assert!(sizes.iter().sum::<usize>() < text.len(), "{budget}");
+    }
+    assert_eq!(paged_root(&db, ROOT_PAGE_BYTES).1.len(), 1);
+    assert!(paged_root(&db, 70_000).1.len() > text.len() / 70_000);
+
+    // A cursor names a place a page can end; anything else is refused.
+    let page = |cursor: &str| read_root_page(&db, "g", &["account"], RootCursor::parse(cursor)?, 64);
+    for cursor in ["1.0", "1.0.0.0", "x.0.0", "1.1.0", "7.0.1", "8.0.2", "10.0.1", "10.4.1", "10.5.0", "13.0.4", "14.0.1", "15.0.0"] {
+        assert!(is_validation(page(cursor)), "{cursor}");
+    }
+    for cursor in ["8.0.1", "10.4.0", "14.0.0"] {
+        assert!(page(cursor).is_ok(), "{cursor}");
+    }
+
+    // A root kept whole is read from its text, its last duplicate winning in the first place.
+    let fields: Vec<String> = (0..30).map(|index| format!(r#""k{index}" : "{}""#, "가".repeat(40 + index))).collect();
+    let big = serde_json::to_string(&"한😀 ".repeat(400)).unwrap();
+    let text = format!(
+        r#"{{"a" : 1,"account":{{"x":1}},"b":[ 3 ],{} ,"big":{big},"a":"한😀","tail" : {{ "c" : [ true , null ] }} }} "#,
+        fields.join(" ,"),
+    );
+    let mut db = split_store();
+    write_root(&mut db, text.as_bytes()).unwrap();
+    assert!(super::root_store::read_header(&db, "g").unwrap().unwrap().exceptional);
+    let mut expected: serde_json::Map<String, serde_json::Value> = serde_json::from_str(&text).unwrap();
+    expected.shift_remove("account");
+    let expected = serde_json::to_string(&expected).unwrap();
+    for budget in [1, 64, 1_000, ROOT_PAGE_BYTES] {
+        let (root, sizes) = paged_root(&db, budget);
+        assert_eq!(serde_json::to_string(&root).unwrap(), expected, "{budget}");
+        assert!(sizes.iter().all(|size| *size <= budget.max(4)), "{budget}: {sizes:?}");
+    }
+    let mut pages = vec![(RootCursor::default(), read_root_page(&db, "g", &["account"], RootCursor::default(), 1_000).unwrap())];
+    while let Some(next) = pages.last().unwrap().1.next {
+        pages.push((next, read_root_page(&db, "g", &["account"], next, 1_000).unwrap()));
+    }
+    assert!(pages.len() > 5);
+    assert!(pages.iter().filter(|(cursor, _)| cursor.offset > 0).count() > 2);
+    // Its cursor names places in the text and is refused past them or past the stored length.
+    let next = pages[0].1.next.unwrap();
+    let past = |cursor: RootCursor| read_root_page(&db, "g", &["account"], cursor, 1_000);
+    assert_eq!(past(next).unwrap(), pages[1].1);
+    for cursor in [
+        RootCursor { field: 0, ..next },
+        RootCursor { member: next.field, ..next },
+        RootCursor { member: text.len() as u64 + 1, ..next },
+        RootCursor { offset: next.member - next.field, ..next },
+    ] {
+        assert!(is_validation(past(cursor)), "{cursor}");
+    }
+    // No page reads the text beyond the members it reaches, or again the part of a value that
+    // earlier pages sent: each reads the same with the rest of the text overwritten by bytes that
+    // are neither JSON nor UTF-8.
+    for (cursor, page) in &pages {
+        let mut bytes = text.clone().into_bytes();
+        bytes[1..(cursor.field as usize).max(1)].fill(0xFF);
+        if cursor.offset > 0 {
+            let colon = cursor.field as usize + text[cursor.field as usize..].find(':').unwrap() + 1;
+            let value = colon + text[colon..].len() - text[colon..].trim_start().len();
+            bytes[value..value + cursor.offset as usize].fill(0xFF);
+        }
+        if let Some(next) = page.next {
+            bytes[next.member as usize + 1..].fill(0xFF);
+        }
+        db.execute("UPDATE library_roots SET raw_value=?1", [&bytes]).unwrap();
+        assert_eq!(read_root_page(&db, "g", &["account"], *cursor, 1_000).unwrap(), *page, "{cursor}");
+    }
+
+    // A root whose first name is the raw value token comes as stored, as JavaScript parses it.
+    let mut db = split_store();
+    write_root(&mut db, r#"{"$serde_json::private::RawValue":"{\"x\":1}"}"#.as_bytes()).unwrap();
+    let page = read_root_page(&db, "g", &[], RootCursor::default(), ROOT_PAGE_BYTES).unwrap();
+    let names: Vec<&str> = page.parts.iter().map(|part| part.name.as_str()).collect();
+    assert_eq!((names, page.body.as_slice()), (vec!["$serde_json::private::RawValue"], br#""{\"x\":1}""#.as_slice()));
+
+    // A root kept whole that is not an object is one value, cut on character boundaries.
+    let value = serde_json::json!(["한😀".repeat(50), 1, { "a": null }]);
+    let mut db = split_store();
+    write_root(&mut db, format!(" {value} \n").as_bytes()).unwrap();
+    for budget in [1, 64, ROOT_PAGE_BYTES] {
+        let (root, sizes) = paged_root(&db, budget);
+        assert_eq!(root, value, "{budget}");
+        assert!(sizes.iter().all(|size| *size <= budget.max(4)), "{budget}: {sizes:?}");
+    }
+    assert!(is_validation(read_root_page(&db, "g", &[], RootCursor { field: 2, member: 5, offset: 0 }, 64)));
+}
+
 fn root_rows(db: &rusqlite::Connection) -> Vec<String> {
     let mut rows = Vec::new();
     for sql in [
@@ -1322,7 +1489,8 @@ fn root_rows(db: &rusqlite::Connection) -> Vec<String> {
 
 #[test]
 fn root_store_fails_closed_on_inconsistent_rows() {
-    use super::root_store::{edit_members, set_field, stream_root, validate_root, MemberEdit};
+    use super::root_store::{edit_members, read_root_page, set_field, stream_root, validate_root, MemberEdit, RootCursor};
+    use super::root_store::ROOT_PAGE_BYTES;
     let text = br#"{"theme":"dark","modules":[{"id":"m1","v":1},{"id":"m2","v":2}],"explicitGlobalChatVariables":{"a":"1"}}"#;
     // Each injection, and whether it breaks the modules field that a narrow edit reads.
     let injections = [
@@ -1345,6 +1513,7 @@ fn root_store_fails_closed_on_inconsistent_rows() {
         let mut out = Vec::new();
         assert!(is_validation(stream_root(&db, "g", &mut out)), "{name}");
         assert!(out.is_empty(), "{name}");
+        assert!(is_validation(read_root_page(&db, "g", &[], RootCursor::default(), ROOT_PAGE_BYTES)), "{name}");
         assert!(is_validation(validate_root(&db, "g")), "{name}");
         // Refused writes are committed, so an unchanged dump shows the store wrote nothing.
         let tx = db.transaction().unwrap();

@@ -6,6 +6,7 @@ import { pathToFileURL } from 'node:url'
 import ts from 'typescript'
 import { androidTarget, runnerOptions } from '../support/androidTarget.mjs'
 import { connectSyntheticAndroid, delay } from '../startup/cdp.mjs'
+import { readNativeRoot } from '../support/nativeRoot.mjs'
 
 const options = runnerOptions(process.argv.slice(2))
 const android = androidTarget(options)
@@ -115,7 +116,7 @@ async function seedAliases(fixture, count, assets, character, manifest) {
         await invoke('asset_cas_job_upload_chunk', { uploadId, offset, data: manifest.slice(offset, offset + 65536) })
     const preparedManifest = await invoke('asset_cas_job_upload_finish', { uploadId })
     await invoke('asset_cas_job_seal', { sessionId: manifestSession })
-    const read = await invoke('pds_read_root')
+    const read = await window.__readNativeRoot(invoke)
     const root = read.value
     root.language = 'ko'
     root.didFirstSetup = true
@@ -349,6 +350,7 @@ try {
             tuple: ['Synthetic ' + index, 'assets/gallery-scale-' + index + '.png', 'png'],
             payloadHash: new Uint8Array(Buffer.from(fixture.objects[index % fixture.objects.length].hash, 'hex')),
         })))
+        await client.evaluate('window.__readNativeRoot=' + readNativeRoot + ';true')
         const result = await evaluateLong(seedAliases, [fixture, Number(options.count ?? 100000), assets, source.characters[0], Array.from(manifest)])
         await save('fixture-' + result.count, result)
         console.log(JSON.stringify(result))

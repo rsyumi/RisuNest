@@ -12,7 +12,7 @@ import {
     isCatalogCharacterStub,
     projectCatalogWorkingSet,
 } from '../workingSetCatalog'
-import { canonicalJson, SaveCoordinator } from '../saveCoordinator'
+import { SaveCoordinator } from '../saveCoordinator'
 import { capturePersistentRoot } from '../persistentDataRuntime'
 import { fixtureDatabase } from './persistentDataFixtures'
 
@@ -23,13 +23,6 @@ const scheduling = vi.hoisted(() => ({
 vi.mock('../../ui/yieldToUi', () => ({
     yieldToMainThread: scheduling.yieldToMainThread,
 }))
-
-function preparedResult(input: Database, output: Database) {
-    return {
-        database: structuredClone(output),
-        changed: canonicalJson(input) !== canonicalJson(output),
-    }
-}
 
 function plugin(version: '2.1', enabled: boolean): Database['plugins'][number] {
     return { enabled, version } as Database['plugins'][number]
@@ -46,7 +39,7 @@ describe('bootstrapPersistentDatabase', () => {
         const materialize = harness.spy('materializeDatabase')
         const prepared = structuredClone(fixtureDatabase)
         const prepareDatabase = vi.fn(async (input) =>
-            preparedResult(input, prepared),
+            structuredClone(prepared),
         )
 
         const result = await bootstrapPersistentDatabase({ store: harness.store, prepareDatabase })
@@ -72,7 +65,7 @@ describe('bootstrapPersistentDatabase', () => {
         const result = await bootstrapPersistentDatabase({
             store: Object.assign(harness.store, { readRevision }),
             prepareDatabase: async (database) =>
-                preparedResult(database, database),
+                structuredClone(database),
         })
 
         expect(result).toEqual({
@@ -101,7 +94,7 @@ describe('bootstrapPersistentDatabase', () => {
                 events.push(phase)
             },
             prepareDatabase: async (database) =>
-                preparedResult(database, database),
+                structuredClone(database),
         })
         expect(events).toEqual([
             'storage',
@@ -121,7 +114,7 @@ describe('bootstrapPersistentDatabase', () => {
         const commit = vi.spyOn(store,'commit')
         const replace = vi.spyOn(store,'replaceFromDatabase')
         const result = await bootstrapPersistentDatabase({store,
-            prepareDatabase:async(value)=>preparedResult(value,value),
+            prepareDatabase:async(value)=>structuredClone(value),
             prepareRoot:async(root)=>({...root,askRemoval:true}),
             projectScalableWorkingSet:(input)=>projectCatalogWorkingSet(input.root,input.characters,createCatalogPresetWorkingSet(input.presetCatalog,input.activePreset)),
         })
@@ -150,7 +143,7 @@ describe('bootstrapPersistentDatabase', () => {
         const result = await bootstrapPersistentDatabase({
             store: harness.store,
             prepareDatabase: async (database) =>
-                preparedResult(database, changed),
+                structuredClone(changed),
         })
 
         expect(result).toEqual({
@@ -264,7 +257,7 @@ describe('bootstrapPersistentDatabase', () => {
                 migrated.characters[0].emotionImages = [
                     ['happy', 'assets/happy.png'],
                 ]
-                return preparedResult(database, migrated)
+                return structuredClone(migrated)
             },
             prepareRoot: async (root) => structuredClone(root),
             projectScalableWorkingSet: (input) => projectCatalogWorkingSet(
@@ -303,7 +296,7 @@ describe('bootstrapPersistentDatabase', () => {
             store: harness.store,
             catalogPageSize: 2,
             prepareDatabase: async (database) =>
-                preparedResult(database, database),
+                structuredClone(database),
             prepareRoot: async (root) => structuredClone(root),
             projectScalableWorkingSet: (input) => projectCatalogWorkingSet(
                 input.root,
@@ -336,7 +329,7 @@ describe('bootstrapPersistentDatabase', () => {
             bootstrapPersistentDatabase({
                 store: harness.store,
                 prepareDatabase: async (database) =>
-                    preparedResult(database, database),
+                    structuredClone(database),
                 prepareRoot: async (root) => structuredClone(root),
                 projectScalableWorkingSet: () =>
                     structuredClone(fixtureDatabase),
@@ -388,7 +381,7 @@ describe('bootstrapPersistentDatabase', () => {
         const database = structuredClone(fixtureDatabase)
         const harness = await createPersistentStoreHarness(database)
         const {revision} = await harness.store.commit({expectedRevision:harness.revision,root:{...capturePersistentRoot(database),botPresetsId:selection}})
-        const result = await bootstrapPersistentDatabase({store:harness.store,prepareDatabase:async(value)=>preparedResult(value,value),prepareRoot:async(root)=>root,
+        const result = await bootstrapPersistentDatabase({store:harness.store,prepareDatabase:async(value)=>structuredClone(value),prepareRoot:async(root)=>root,
             projectScalableWorkingSet:(input)=>projectCatalogWorkingSet(input.root,input.characters,createCatalogPresetWorkingSet(input.presetCatalog,input.activePreset)),
         })
         expect(result.database.botPresetsId).toBe(1)
@@ -413,7 +406,7 @@ describe('bootstrapPersistentDatabase', () => {
             store,
             now: () => 500,
             prepareDatabase: async (database) =>
-                preparedResult(database, prepared),
+                structuredClone(prepared),
             projectScalableWorkingSet: (input) => projectCatalogWorkingSet(
                 input.root,
                 input.characters,
@@ -504,7 +497,7 @@ describe('bootstrapPersistentDatabase', () => {
                 store,
                 prepareDatabase: async (database) => {
                     await rival.replaceFromDatabase(structuredClone(fixtureDatabase))
-                    return preparedResult(database, fixtureDatabase)
+                    return structuredClone(fixtureDatabase)
                 },
             }),
         ).rejects.toBeInstanceOf(RevisionConflictError)
@@ -528,7 +521,7 @@ describe('bootstrapPersistentDatabase', () => {
                     const normalized = structuredClone(database)
                     normalized.username = 'Normalized user'
                     await rival.replaceFromDatabase(structuredClone(persistent))
-                    return preparedResult(database, normalized)
+                    return structuredClone(normalized)
                 },
             }),
         ).rejects.toBeInstanceOf(RevisionConflictError)
