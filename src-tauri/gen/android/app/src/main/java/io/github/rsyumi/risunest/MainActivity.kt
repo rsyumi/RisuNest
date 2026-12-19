@@ -580,6 +580,11 @@ internal fun sweepEarlierProcessFileCopies(
   }
 }
 
+// Read once, so a clock change before a later Activity of this process cannot make its own copies look older.
+private val processStartWallMillis: Long by lazy {
+  System.currentTimeMillis() - (SystemClock.elapsedRealtime() - android.os.Process.getStartElapsedRealtime())
+}
+
 internal class LegacyOpenedFileReplay(val deliver: List<String>, val interrupted: List<String>)
 
 /**
@@ -944,9 +949,7 @@ class MainActivity : TauriActivity(), RendererRecoveryHost {
     super.onCreate(savedInstanceState)
     safScope.launch(Dispatchers.IO) {
       cleanupLegacyOpenedFiles(File(cacheDir, "opened_files"))
-      val processStartMillis = System.currentTimeMillis() -
-        (SystemClock.elapsedRealtime() - android.os.Process.getStartElapsedRealtime())
-      sweepEarlierProcessFileCopies(File(cacheDir, "selected_documents"), safSpoolStore(), processStartMillis) { error ->
+      sweepEarlierProcessFileCopies(File(cacheDir, "selected_documents"), safSpoolStore(), processStartWallMillis) { error ->
         Log.e(TAG, "Could not remove a file copy of an earlier process", error)
       }
     }
