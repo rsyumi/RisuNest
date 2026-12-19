@@ -658,6 +658,11 @@ fn builder_with_main_window(
                     .and_then(serde_json::Value::as_bool)
                     .unwrap_or(false);
                 app.manage(app_update::AppUpdateState::initialize(agent_build));
+                // Listed before any command of this run can update or export.
+                #[cfg(desktop)]
+                persistent_store::export::destination::remove_abandoned_temporaries(
+                    app_data_dir.join("native-file-jobs").join("destination-temporaries"),
+                );
                 let device_backup = device_backup::DeviceBackupState::initialize(
                     app_data_dir.join("device-backup"),
                 );

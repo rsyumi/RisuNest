@@ -143,16 +143,30 @@ pub(crate) fn write_destination(
     {
         return Err(invalid.to_owned());
     }
-    let mut temporary = tempfile::NamedTempFile::new_in(&parent).map_err(|_| failed.to_owned())?;
-    {
-        let mut writer = std::io::BufWriter::new(temporary.as_file_mut());
-        write(&mut writer)?;
-        writer.flush().map_err(|_| failed.to_owned())?;
+    let destination = parent.join(destination.file_name().ok_or_else(|| invalid.to_owned())?);
+    let temporary = crate::persistent_store::export::destination::RecordedTemporary::new(&destination)
+        .map_err(|_| failed.to_owned())?;
+    let Ok(mut file) = OpenOptions::new().write(true).create_new(true).open(&temporary.path) else {
+        temporary.discard();
+        return Err(failed.to_owned());
+    };
+    let written = (|| {
+        {
+            let mut writer = std::io::BufWriter::new(&mut file);
+            write(&mut writer)?;
+            writer.flush().map_err(|_| failed.to_owned())?;
+        }
+        file.sync_all().map_err(|_| failed.to_owned())?;
+        let bytes = file.metadata().map_err(|_| failed.to_owned())?.len();
+        drop(file);
+        crate::persistent_store::export::destination::atomic_replace(&temporary.path, &destination)
+            .map_err(|_| failed.to_owned())?;
+        Ok(bytes)
+    })();
+    if written.is_err() {
+        let _ = fs::remove_file(&temporary.path);
     }
-    temporary.as_file().sync_all().map_err(|_| failed.to_owned())?;
-    let bytes = temporary.as_file().metadata().map_err(|_| failed.to_owned())?.len();
-    temporary.persist(destination).map_err(|_| failed.to_owned())?;
-    Ok(bytes)
+    written
 }
 
 #[cfg(test)]

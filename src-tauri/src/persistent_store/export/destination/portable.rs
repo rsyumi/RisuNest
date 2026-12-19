@@ -1,5 +1,5 @@
 use super::{
-    atomic_replace, io_error, unique_temporary_path, validated_destination, DestinationWriteError,
+    atomic_replace, io_error, validated_destination, DestinationWriteError, RecordedTemporary,
 };
 use crate::asset_repository::{exact_file_identity, ExactFileIdentity};
 #[cfg(not(windows))]
@@ -271,7 +271,10 @@ impl PortableCandidate {
             .map_err(|e| io_error("open portable destination directory", e))?;
         let mut scratch = None;
         #[cfg(not(unix))]
-        let atomic = CandidateFile::create(unique_temporary_path(&destination), true).and_then(
+        let recorded = RecordedTemporary::new(&destination)
+            .map_err(|e| io_error("record portable destination file", e))?;
+        #[cfg(not(unix))]
+        let atomic = CandidateFile::create(recorded.path.clone(), true).and_then(
             |mut sibling| {
                 #[cfg(windows)]
                 let (access, owner) = {
@@ -328,7 +331,8 @@ impl PortableCandidate {
                 unix::require_private(temp.held.as_ref().unwrap(), external)?;
                 // A reader may retain the public probe across rename. The writable archive
                 // is a separate inode created only after the private directory is ready.
-                let mut probe = CandidateFile::create(unique_temporary_path(&destination), false)?;
+                let recorded = RecordedTemporary::new(&destination)?;
+                let mut probe = CandidateFile::create(recorded.path.clone(), false)?;
                 relocate(&mut probe, &temp.path.join("permissions"))?;
                 let mut output =
                     CandidateFile::create(temp.path.join("archive.risunest.part"), true)?;

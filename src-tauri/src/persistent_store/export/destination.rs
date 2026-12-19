@@ -303,10 +303,19 @@ fn write_desktop_destination_with_commit_kind<F: DestinationFileSystem>(
     let mut source_file = file_system
         .open_source(&source)
         .map_err(|source| io_error("open source", source))?;
-    let temporary = unique_temporary_path(&destination);
+    let recorded = match RecordedTemporary::new(&destination) {
+        Ok(recorded) => recorded,
+        Err(source) => {
+            let _ = file_system.close_source(source_file);
+            return Err(io_error("record destination temporary file", source));
+        }
+    };
+    let temporary = recorded.path.clone();
     let mut destination_file = match file_system.create_temporary(&temporary) {
         Ok(file) => file,
         Err(source) => {
+            // A file already at the name is not this export's.
+            recorded.discard();
             let _ = file_system.close_source(source_file);
             return Err(io_error("create destination temporary file", source));
         }
@@ -472,8 +481,126 @@ fn validated_destination(
     Ok(destination)
 }
 
-fn unique_temporary_path(destination: &Path) -> PathBuf {
-    destination.with_file_name(format!("{}.tmp", Uuid::new_v4()))
+static TEMPORARY_RECORDS: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+#[cfg(test)]
+thread_local! {
+    static TEST_TEMPORARY_RECORDS: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+}
+
+fn temporary_records() -> Option<PathBuf> {
+    #[cfg(test)]
+    if let Some(records) = TEST_TEMPORARY_RECORDS.with(|records| records.borrow().clone()) {
+        return Some(records);
+    }
+    TEMPORARY_RECORDS.get().cloned()
+}
+
+/// `<uuid>.tmp` beside a destination. Its path is recorded before the file exists, so a start
+/// after a killed process deletes exactly that file and never scans the user's folder. The
+/// record goes once the file is renamed or removed.
+pub(crate) struct RecordedTemporary {
+    pub(crate) path: PathBuf,
+    record: Option<PathBuf>,
+}
+
+impl RecordedTemporary {
+    pub(crate) fn new(destination: &Path) -> io::Result<Self> {
+        let id = Uuid::new_v4().to_string();
+        let path = destination.with_file_name(format!("{id}.tmp"));
+        let Some(records) = temporary_records() else {
+            return Ok(Self { path, record: None });
+        };
+        // A path the record cannot hold is written without one.
+        let Some(text) = path.to_str() else {
+            return Ok(Self { path, record: None });
+        };
+        fs::create_dir_all(&records)?;
+        let record = records.join(&id);
+        let mut file = OpenOptions::new().write(true).create_new(true).open(&record)?;
+        let written = file.write_all(text.as_bytes()).and_then(|()| file.sync_all());
+        if let Err(error) = written {
+            let _ = fs::remove_file(&record);
+            return Err(error);
+        }
+        let _ = crate::trust_boundary::sync_directory(&records);
+        Ok(Self { path, record: Some(record) })
+    }
+
+    /// Drops the record when the file at the path was never created by this writer.
+    pub(crate) fn discard(mut self) {
+        if let Some(record) = self.record.take() {
+            let _ = fs::remove_file(record);
+        }
+    }
+}
+
+impl Drop for RecordedTemporary {
+    fn drop(&mut self) {
+        if let Some(record) = &self.record {
+            if fs::symlink_metadata(&self.path).is_err_and(|error| error.kind() == io::ErrorKind::NotFound) {
+                let _ = fs::remove_file(record);
+            }
+        }
+    }
+}
+
+/// Records later desktop exports in `records` and deletes, beside startup, the temporaries a
+/// killed process left: exactly the recorded files, each a regular file in a real directory.
+/// A record whose folder cannot be reached stays for a later start.
+pub(crate) fn remove_abandoned_temporaries(records: PathBuf) {
+    let listed = crate::trust_boundary::list_owned_entries(&records, &records, crate::trust_boundary::is_uuid_name);
+    let _ = TEMPORARY_RECORDS.set(records.clone());
+    let listed = match listed {
+        Ok(listed) if !listed.is_empty() => listed,
+        Ok(_) => return,
+        Err(error) => {
+            crate::nlog!("warn", "Export temporaries were not examined: {error}");
+            return;
+        }
+    };
+    let spawned = std::thread::Builder::new().name("start-cleanup".into()).spawn(move || {
+        for record in listed {
+            if let Err(error) = remove_recorded(&record) {
+                crate::nlog!("warn", "An export temporary was not removed: {error}");
+            }
+        }
+    });
+    if let Err(error) = spawned {
+        crate::nlog!("warn", "Export temporaries were not removed: {error}");
+    }
+}
+
+fn remove_recorded(record: &crate::trust_boundary::OwnedEntry) -> io::Result<()> {
+    let metadata = fs::symlink_metadata(record.path())?;
+    if !metadata.is_file() || crate::trust_boundary::is_link_like(&metadata) {
+        return record.remove().map(drop);
+    }
+    let text = match fs::read_to_string(record.path()) {
+        Ok(text) => text,
+        Err(error) if error.kind() == io::ErrorKind::InvalidData => return record.remove().map(drop),
+        Err(error) => return Err(error),
+    };
+    let temporary = Path::new(&text);
+    let (Some(parent), Some(name)) = (temporary.parent(), temporary.file_name().and_then(|name| name.to_str())) else {
+        return record.remove().map(drop);
+    };
+    if !temporary.is_absolute() || name.strip_suffix(".tmp") != Some(record.name()) {
+        return record.remove().map(drop);
+    }
+    match fs::symlink_metadata(parent) {
+        Ok(_) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+    }
+    match fs::symlink_metadata(temporary) {
+        Ok(metadata) if metadata.is_file() && !crate::trust_boundary::is_link_like(&metadata) => {
+            crate::trust_boundary::remove_owned_entry(parent, parent, name, crate::trust_boundary::is_uuid_tmp_name)?;
+        }
+        Ok(_) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+    record.remove().map(drop)
 }
 
 fn io_error(operation: &'static str, source: io::Error) -> DestinationWriteError {
@@ -1227,5 +1354,57 @@ mod tests {
         assert!(matches!(error, DestinationWriteError::InvalidDestination));
         assert_eq!(fs::read(source).unwrap(), b"managed export");
         assert!(sibling_temporary_files(&source_root).is_empty());
+    }
+    #[test]
+    fn a_start_deletes_exactly_the_temporaries_a_killed_export_recorded() {
+        let directory = TempDir::new().unwrap();
+        let records = directory.path().join("records");
+        TEST_TEMPORARY_RECORDS.with(|current| *current.borrow_mut() = Some(records.clone()));
+        let source_root = directory.path().join("exports");
+        let chosen = directory.path().join("chosen");
+        fs::create_dir_all(&source_root).unwrap();
+        fs::create_dir_all(&chosen).unwrap();
+        let source = source_path(&source_root);
+        fs::write(&source, b"managed export").unwrap();
+        let destination = chosen.join("backup.risudat");
+        write_desktop_destination_controlled(&source_root, &source, &chosen, &destination, || false, |_| {}, || {
+            // The record names the file before it holds the export.
+            let recorded = fs::read_dir(&records).unwrap().map(|entry| fs::read_to_string(entry.unwrap().path()).unwrap()).collect::<Vec<_>>();
+            assert_eq!(recorded.len(), 1);
+            assert_eq!(fs::read(&recorded[0]).unwrap(), b"managed export");
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(fs::read_dir(&records).unwrap().count(), 0);
+
+        // A killed process leaves its temporaries and their records.
+        let killed = |destination: &Path| {
+            let temporary = RecordedTemporary::new(destination).unwrap();
+            fs::write(&temporary.path, b"partial").unwrap();
+            let path = temporary.path.clone();
+            std::mem::forget(temporary);
+            path
+        };
+        let abandoned = killed(&destination);
+        let replaced = killed(&destination);
+        fs::remove_file(&replaced).unwrap();
+        fs::create_dir(&replaced).unwrap();
+        let unrecorded = chosen.join(format!("{}.tmp", Uuid::new_v4()));
+        fs::write(&unrecorded, b"unrecorded").unwrap();
+        let removable = directory.path().join("removable");
+        fs::create_dir(&removable).unwrap();
+        let unreachable = killed(&removable.join("backup.risudat"));
+        fs::remove_file(&unreachable).unwrap();
+        fs::remove_dir(&removable).unwrap();
+        assert_eq!(fs::read_dir(&records).unwrap().count(), 3);
+        for record in crate::trust_boundary::list_owned_entries(&records, &records, crate::trust_boundary::is_uuid_name).unwrap() {
+            remove_recorded(&record).unwrap();
+        }
+        assert!(!abandoned.exists());
+        assert!(replaced.is_dir());
+        assert_eq!(fs::read(&unrecorded).unwrap(), b"unrecorded");
+        assert_eq!(fs::read(&destination).unwrap(), b"managed export");
+        // Only the record whose folder is missing waits for a later start.
+        assert_eq!(fs::read_dir(&records).unwrap().count(), 1);
     }
 }
