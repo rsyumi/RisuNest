@@ -174,7 +174,7 @@ fn prepare_restore_candidate(
         .map_err(|error| path_error("copy restore candidate", &candidate, error))?;
 
     let result = (|| -> StoreResult<()> {
-        convert_released_candidate(&candidate)?;
+        convert_released_candidate(&candidate, probe)?;
         let mut connection = crate::sqlite_open::open(&candidate)?;
         super::schema::initialize(&mut connection)?;
         // A snapshot can hold a partly purged retired library, which restore never reads.
@@ -218,10 +218,19 @@ fn prepare_restore_candidate(
 
 /// Brings a snapshot of the released layout to the split layout on its private copy, before
 /// anything reads it as a library.
-fn convert_released_candidate(candidate: &Path) -> StoreResult<()> {
-    let version: i64 = crate::sqlite_open::open(candidate)?.query_row("PRAGMA user_version", [], |row| row.get(0))?;
-    if version == i64::from(super::schema::SCHEMA_VERSION) {
-        return Err(validation("snapshot of the released layout cannot be restored yet"));
+fn convert_released_candidate(candidate: &Path, probe: &dyn CancellationProbe) -> StoreResult<()> {
+    let upgrade = super::upgrade_v2::upgrade_library(
+        candidate,
+        &super::upgrade_v2::UpgradeContext {
+            retained_stage: None,
+            available_space: &|path| fs2::available_space(path),
+        },
+        &mut |_| cancelled(probe),
+    )?;
+    if let super::upgrade_v2::Upgrade::NoSpace { .. } = upgrade {
+        return Err(StoreError::Store {
+            message: "There is not enough free space to restore the snapshot".to_owned(),
+        });
     }
     Ok(())
 }

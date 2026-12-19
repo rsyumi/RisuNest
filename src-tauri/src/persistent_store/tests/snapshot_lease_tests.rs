@@ -196,6 +196,97 @@ fn snapshot_restore_recovers_large_units_without_cached_bodies() {
     assert_eq!(reopened.materialize(None).unwrap(),expected);
 }
 
+/// Writes the snapshot library at `split` in the released layout at `released`, as a released
+/// build captured it: the same rows, with documents in the released tables.
+fn released_snapshot(split: &std::path::Path, released: &std::path::Path) {
+    use crate::persistent_store::portable::PortableSource;
+    let mut db = Connection::open(released).unwrap();
+    super::super::schema::create_schema(&mut db).unwrap();
+    db.execute("ATTACH DATABASE ?1 AS split", [split.to_str().unwrap()]).unwrap();
+    let documents = ["root", "bot_presets", "characters", "conversations"];
+    let tables: Vec<String> = db
+        .prepare("SELECT name FROM main.sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+    for table in tables.iter().filter(|table| !documents.contains(&table.as_str())) {
+        let columns: Vec<String> = db
+            .prepare("SELECT name FROM pragma_table_info(?1, 'main') WHERE name IN (SELECT name FROM pragma_table_info(?1, 'split'))")
+            .unwrap()
+            .query_map([table], |row| row.get::<_, String>(0).map(|name| format!("\"{name}\"")))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        if !columns.is_empty() {
+            let columns = columns.join(", ");
+            db.execute(&format!("INSERT OR REPLACE INTO main.\"{table}\" ({columns}) SELECT {columns} FROM split.\"{table}\""), []).unwrap();
+        }
+    }
+    db.execute_batch("DETACH DATABASE split").unwrap();
+    let source = Connection::open(split).unwrap();
+    let generations: Vec<String> = source
+        .prepare("SELECT id FROM generations")
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+    for generation in &generations {
+        let rows = PortableSource::Generation(&source, generation);
+        for table in super::super::LOGICAL_V1_TABLES.iter().filter(|table| documents.contains(&table.name)) {
+            let values = (2..table.columns.len() + 2).map(|index| format!("?{index}")).collect::<Vec<_>>().join(", ");
+            let insert = format!("INSERT INTO \"{}\" (generation, {}) VALUES (?1, {values})", table.name, table.columns.join(", "));
+            rows.visit(table.name, table.columns, &table.key.join(","), &mut |row| {
+                use rusqlite::types::{ToSqlOutput, ValueRef};
+                let generation = ToSqlOutput::Borrowed(ValueRef::Text(generation.as_bytes()));
+                db.execute(&insert, rusqlite::params_from_iter(std::iter::once(generation).chain(row.iter().map(|value| ToSqlOutput::Borrowed(*value)))))?;
+                Ok(true)
+            })
+            .unwrap();
+        }
+    }
+}
+
+#[test]
+fn snapshots_of_the_released_and_the_split_layout_restore_the_same_library() {
+    for released in [false, true] {
+        let (directory, mut store, database) = open_fixture();
+        let mut archive = Archive::open(&store.snapshots_dir).unwrap();
+        let (scratch, _) =
+            super::super::snapshot::capture_scratch(&mut store, &archive, super::super::snapshot::KeepCount::MAX).unwrap();
+        let path = if released {
+            let path = directory.path().join("released-snapshot.db");
+            released_snapshot(&scratch.path, &path);
+            let db = Connection::open(&path).unwrap();
+            let version: i64 = db.query_row("PRAGMA user_version", [], |row| row.get(0)).unwrap();
+            assert_eq!(version, i64::from(super::super::schema::SCHEMA_VERSION));
+            assert!(db.query_row("SELECT count(*) FROM root", [], |row| row.get::<_, i64>(0)).unwrap() > 0);
+            path
+        } else {
+            scratch.path.clone()
+        };
+        let snapshot = archive.insert(&path, store.revision().unwrap(), "layout", Default::default()).unwrap();
+        drop(archive);
+        store
+            .commit(&WorkingSetCommit {
+                root: Some(json!({"username":"Changed after snapshot"})),
+                ..empty_working_set_commit(store.revision().unwrap())
+            })
+            .unwrap();
+        let revision = store.revision().unwrap();
+        let stage = store
+            .snapshot_restore_stage(&snapshot.id, "layout")
+            .unwrap_or_else(|error| panic!("released={released}: {error}"));
+        let authority = store.lww_binding_authority().unwrap();
+        store.snapshot_restore_activate(&stage.staging_id, revision, authority).unwrap();
+        assert!(store.materialize(None).unwrap() == database, "released={released}");
+        drop(store);
+        assert!(PersistentStore::open(directory.path()).unwrap().materialize(None).unwrap() == database);
+    }
+}
+
 #[test]
 fn snapshot_restore_stages_large_message_manifests_and_archive_metadata() {
     use risunest_external_storage_format::message_pages::{MessageManifest,ManifestPage,MANIFEST_SCHEMA,MAX_PAGE_BYTES};
