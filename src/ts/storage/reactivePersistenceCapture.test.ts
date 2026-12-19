@@ -307,7 +307,7 @@ describe('production reactive persistence captures', () => {
         raw.character.name = 'second'
         expect(rootJson(cached)).toBe(canonicalJson(raw.root))
         expect(cached.pluginStorage()!.json).toBe(pluginStorageJson(raw.storage))
-        expect(cached.presets()).toBe(canonicalJson(raw.presets))
+        expect(canonicalJson(cached.presets())).toBe(canonicalJson(raw.presets))
         expect(cached.character()).toBe(canonicalJson(raw.character))
     })
 
@@ -368,7 +368,7 @@ describe('production reactive persistence captures', () => {
         detached.nested.count = 999
         expect(cached.pluginStorage()!.value.nested.count).toBe(1)
         delete state.database.botPresets[0]
-        expect(cached.presets()).toBe(canonicalJson(state.database.botPresets))
+        expect(canonicalJson(cached.presets())).toBe(canonicalJson(state.database.botPresets))
         state.database.characters[0].chats[0].message[0].data += '!'
         expect(cached.character()).toBe(canonicalJson(state.database.characters[0]))
         state.selectedIndex = 1
