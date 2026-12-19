@@ -519,6 +519,30 @@ pub(crate) struct PluginStorageValuePage {
     pub(crate) revision: i64,
 }
 
+/// Parts of the root one read names: whole fields, the member names of a collection or map,
+/// and members by name.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct RootSelection {
+    #[serde(default)]
+    pub(crate) fields: Vec<String>,
+    #[serde(default)]
+    pub(crate) orders: Vec<String>,
+    #[serde(default)]
+    pub(crate) members: std::collections::BTreeMap<String, Vec<String>>,
+}
+
+/// A root selection read from one revision. A field, order or member the root lacks is not a
+/// key; every requested member field is a key.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct RootSelectionResult {
+    pub(crate) revision: i64,
+    pub(crate) fields: serde_json::Map<String, Value>,
+    pub(crate) orders: serde_json::Map<String, Value>,
+    pub(crate) members: serde_json::Map<String, Value>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct PluginStorageValue {
@@ -2072,9 +2096,28 @@ impl PersistentStore {
         Some(root_store::read_header(&self.connection, &generation).ok()??.byte_size)
     }
 
+    #[cfg(test)]
     pub(crate) fn read_root(&self, lease: Option<&str>) -> StoreResult<Versioned<Value>> {
         let (connection, target) = self.read_view(lease)?;
         query::read_root(connection, &target)
+    }
+
+    pub(crate) fn read_root_selection(
+        &self,
+        selection: &RootSelection,
+        lease: Option<&str>,
+    ) -> StoreResult<RootSelectionResult> {
+        let (connection, target) = self.read_view(lease)?;
+        query::read_root_selection(connection, &target, selection)
+    }
+
+    /// One page of the root that `lease` pins, from the cursor text of the page before, framed
+    /// for the renderer. The `account` field never leaves the store.
+    pub(crate) fn read_root_page(&self, lease: &str, cursor: Option<&str>, budget: usize) -> StoreResult<Vec<u8>> {
+        let (connection, target) = self.read_view(Some(lease))?;
+        let cursor = cursor.map(root_store::RootCursor::parse).transpose()?.unwrap_or_default();
+        root_store::read_root_page(connection, &target.generation, &["account"], cursor, budget)?
+            .into_frame(target.revision)
     }
 
     pub(crate) fn query_presets(&self, lease: Option<&str>) -> StoreResult<PresetCatalog> {

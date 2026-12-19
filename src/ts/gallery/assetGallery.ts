@@ -1,4 +1,5 @@
-import { RevisionConflictError, type PersistentRevisionReader } from '../storage/persistentDataStore'
+import { RevisionConflictError } from '../storage/persistentDataStore'
+import { readRootSelection, selectedMember, type ScopedRevisionReader } from '../storage/storeSelectors'
 import type { PreparedUnitIntent } from '../storage/saveCoordinator'
 import type { GalleryItem } from './types'
 import { archiveCurrentCharacterImage } from '../storage/characterImageFileRoute'
@@ -192,22 +193,21 @@ export function setGalleryPromptExcluded(owner: AssetOwner, data: AssetOwnerData
     data.prebuiltAssetExclude = [...keys]
 }
 
-export async function readPinnedAssetOwner(reader: PersistentRevisionReader, owner: AssetOwner): Promise<AssetOwnerData> {
+export async function readPinnedAssetOwner(reader: ScopedRevisionReader, owner: AssetOwner): Promise<AssetOwnerData> {
     if (owner.kind === 'character') {
         const record = await reader.readCharacter(owner.id)
         if (!record) throw new StaleAssetSelectionError()
         if (record.revision !== reader.revision) throw new RevisionConflictError(reader.revision, record.revision)
         return record.value
     }
-    const record = await reader.readRoot()
-    if (record.revision !== reader.revision) throw new RevisionConflictError(reader.revision, record.revision)
-    const module = record.value.modules?.find(value => value.id === owner.id)
+    const selection = await readRootSelection(reader, { members: { modules: [owner.id] } })
+    const module = selectedMember(selection, 'modules', owner.id)
     if (!module) throw new StaleAssetSelectionError()
     return module
 }
 
 export async function prepareGalleryModuleMutation(
-    reader: PersistentRevisionReader,
+    reader: ScopedRevisionReader,
     moduleId: string,
     mutate: (data: AssetOwnerData) => void,
 ): Promise<PreparedUnitIntent> {

@@ -20,7 +20,8 @@ use super::{
     CharacterSummary, CheckpointMode, ClaimedPluginValue, ConversationPage, ConversationQuery,
     ConversationWindow, ConversationWindowQuery, LeaseResult, PersistentStorageStats,
     PersistentStore, PluginStorageCatalog, PluginStorageListItem, PresetCatalog, RevisionResult,
-    SnapshotCreated, SnapshotInfo, StagingResult, StoreError, StoreResult, Versioned, WorkingSetCommit,
+    RootSelection, RootSelectionResult, SnapshotCreated, SnapshotInfo, StagingResult, StoreError, StoreResult,
+    Versioned, WorkingSetCommit,
 };
 use serde_json::Value;
 use std::collections::{HashMap, VecDeque};
@@ -1315,12 +1316,29 @@ fn file_admission(app: &AppHandle) -> Option<Arc<crate::native_file_jobs::admiss
         .map(|jobs| Arc::clone(&jobs.admission))
 }
 
+/// One page of the root a revision lease pins, as a binary frame; see `RootPage::into_frame`.
+/// Pass back the `next` cursor of a page to read the one after it.
 #[tauri::command(async)]
-pub(crate) fn pds_read_root(
+pub(crate) fn pds_read_root_page(
     state: State<'_, PersistentStoreState>,
+    lease: String,
+    cursor: Option<String>,
+) -> Result<tauri::ipc::Response, StoreError> {
+    logged(
+        "pds_read_root_page",
+        with_store(state, |store| store.read_root_page(&lease, cursor.as_deref(), super::root_store::ROOT_PAGE_BYTES)),
+    )
+    .map(tauri::ipc::Response::new)
+}
+
+/// Named root fields, member orders and members from one revision, without the rest of the root.
+#[tauri::command(async)]
+pub(crate) fn pds_read_root_selection(
+    state: State<'_, PersistentStoreState>,
+    selection: RootSelection,
     lease: Option<String>,
-) -> Result<Versioned<Value>, StoreError> {
-    logged("pds_read_root", with_store(state, |store| store.read_root(lease.as_deref())))
+) -> Result<RootSelectionResult, StoreError> {
+    logged("pds_read_root_selection", with_store(state, |store| store.read_root_selection(&selection, lease.as_deref())))
 }
 
 /// The current revision, for callers that would otherwise read the whole root for it.
@@ -1402,6 +1420,18 @@ pub(crate) fn pds_working_set_change_page(
 ) -> Result<Vec<ContentKey>, StoreError> {
     logged("pds_working_set_change_page", with_store(state, |store| {
         store.working_set_change_page(&lease, after_revision, after_key, limit)
+    }))
+}
+
+#[tauri::command(async)]
+pub(crate) fn pds_working_set_root_changes(
+    state: State<'_, PersistentStoreState>,
+    lease: String,
+    after_revision: i64,
+    limit: usize,
+) -> Result<Option<Vec<Vec<String>>>, StoreError> {
+    logged("pds_working_set_root_changes", with_store(state, |store| {
+        store.working_set_root_changes(&lease, after_revision, limit)
     }))
 }
 
@@ -4548,17 +4578,37 @@ mod tests {
     #[test]
     fn reads_the_root_revision_without_the_root() {
         let directory = tempdir().expect("create temporary directory");
-        let mut store = PersistentStore::open(directory.path()).expect("open persistent store");
-        let staging = store.replace_begin().expect("begin staging");
-        store
-            .replace_put_root(&staging.staging_id, &json!({ "username": "synthetic" }))
-            .expect("stage root");
-        store.replace_commit(&staging.staging_id, Some(0)).expect("commit root");
+        let store = PersistentStore::open(directory.path()).expect("open persistent store");
         let app = crate::test_app::mock_app();
         app.manage(PersistentStoreState::with_test_store(store));
-        let root = pds_read_root(app.state(), None).expect("read root");
-        assert_eq!(root.revision, 1);
-        assert_eq!(pds_read_revision(app.state()).expect("read revision"), root.revision);
+        // The root comes in pages under a lease, as a length-prefixed header and the value bytes.
+        let read_page = |revision| {
+            let lease = pds_acquire_revision(app.state(), revision, None).unwrap().lease;
+            let page = pds_read_root_page(app.state(), lease.clone(), None).unwrap();
+            let tauri::ipc::InvokeResponseBody::Raw(frame) = tauri::ipc::IpcResponse::body(page).unwrap() else {
+                panic!("a root page is binary");
+            };
+            let header_end = 4 + u32::from_le_bytes(frame[..4].try_into().unwrap()) as usize;
+            let header: Value = serde_json::from_slice(&frame[4..header_end]).unwrap();
+            (lease, header, frame[header_end..].to_vec())
+        };
+        // A new library starts from an empty root.
+        assert_eq!(pds_read_revision(app.state()).expect("read revision"), 0);
+        let (lease, header, body) = read_page(0);
+        assert_eq!(header, json!({ "revision": 0, "next": null, "parts": [] }));
+        assert!(body.is_empty());
+        pds_release_revision(app.state(), lease).unwrap();
+        with_store_mut(app.state(), |store| {
+            let stage = store.replace_begin()?;
+            store.replace_put_root(&stage.staging_id, &json!({ "username": "synthetic", "account": { "token": "synthetic" } }))?;
+            store.replace_commit(&stage.staging_id, Some(0))
+        }).unwrap();
+        assert_eq!(pds_read_revision(app.state()).expect("read revision"), 1);
+        let (lease, header, body) = read_page(1);
+        assert_eq!(header, json!({ "revision": 1, "next": null, "parts": [[0, "username", 11, true]] }));
+        assert_eq!(body, br#""synthetic""#);
+        pds_release_revision(app.state(), lease.clone()).unwrap();
+        assert!(matches!(pds_read_root_page(app.state(), lease, None), Err(StoreError::SnapshotReleased)));
         let library = pds_read_library_identity(app.state()).unwrap();
         let alias: AssetAlias = serde_json::from_value(json!({ "kind": "asset", "key": "assets/synthetic", "objectHash": null,
             "size": 0, "mime": "", "name": "synthetic", "ext": "bin" })).unwrap();
@@ -4572,6 +4622,121 @@ mod tests {
         assert_ne!(pds_read_library_identity(app.state()).unwrap(), library);
         assert!(pds_commit_asset_alias(app.state(), alias, 3, Some(library)).is_err());
         assert_eq!(pds_read_revision(app.state()).unwrap(), 3);
+    }
+
+    fn root_selection(value: serde_json::Value) -> RootSelection {
+        serde_json::from_value(value).expect("parse root selection")
+    }
+
+    #[test]
+    fn root_selections_read_only_the_named_rows() {
+        let directory = tempdir().expect("create temporary directory");
+        let mut store = PersistentStore::open(directory.path()).expect("open persistent store");
+        let staging = store.replace_begin().expect("begin staging");
+        let root = json!({
+            "username": "synthetic",
+            "account": { "id": "account-1" },
+            "unrelated": "unrelated value",
+            "modules": [{ "id": "m1", "name": "first" }, { "id": "m2", "name": "second" }],
+            "explicitGlobalChatVariables": { "a": "1", "b": "2" },
+        });
+        store.replace_put_root(&staging.staging_id, &root).expect("stage root");
+        store.replace_commit(&staging.staging_id, Some(0)).expect("commit root");
+        // Two members share a name, so the field is kept as one value.
+        crate::persistent_store::tests::put_root_field(&mut store, "loadouts", &json!([{ "id": "l1", "n": 1 }, { "id": "l1", "n": 2 }]));
+        let app = crate::test_app::mock_app();
+        app.manage(PersistentStoreState::with_test_store(store));
+        // Damage rows no selection below names, so a read that touches them fails.
+        with_store_mut(app.state(), |store| {
+            store.connection.execute("DELETE FROM root_members WHERE field = 'modules' AND member = 'm2'", [])?;
+            store.connection.execute(
+                "UPDATE root_fields SET value = CAST('{' AS BLOB), byte_size = 1 WHERE field = 'unrelated'",
+                [],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+        assert!(with_store(app.state(), |store| store.read_root(None)).is_err());
+
+        let selection = root_selection(json!({
+            "fields": ["username", "account", "missing"],
+            "orders": ["modules", "loadouts", "personas"],
+            "members": {
+                "modules": ["m1", "absent"],
+                "explicitGlobalChatVariables": ["b"],
+                "loadouts": ["l1"],
+                "personas": ["p1"],
+            },
+        }));
+        let result = pds_read_root_selection(app.state(), selection, None).expect("read root selection");
+        assert_eq!(
+            serde_json::to_value(result).unwrap(),
+            json!({
+                "revision": 1,
+                "fields": { "username": "synthetic" },
+                "orders": { "modules": ["m1", "m2"], "loadouts": ["l1", "l1"] },
+                "members": {
+                    "modules": { "m1": { "id": "m1", "name": "first" } },
+                    "explicitGlobalChatVariables": { "b": "2" },
+                    "loadouts": { "l1": { "id": "l1", "n": 1 } },
+                    "personas": {},
+                },
+            }),
+        );
+
+        for invalid in [
+            json!({ "fields": ["username", "username"] }),
+            json!({ "orders": ["username"] }),
+            json!({ "members": { "modules": ["m1", "m1"] } }),
+            json!({ "members": { "username": ["x"] } }),
+        ] {
+            let result = pds_read_root_selection(app.state(), root_selection(invalid.clone()), None);
+            assert!(matches!(result, Err(StoreError::Validation { .. })), "{invalid}");
+        }
+    }
+
+    #[test]
+    fn root_selections_read_their_lease_and_a_root_kept_whole() {
+        fn replace_root(store: &mut PersistentStore, username: &str, expected: i64) {
+            let staging = store.replace_begin().expect("begin staging");
+            store.replace_put_root(&staging.staging_id, &json!({ "username": username })).expect("stage root");
+            store.replace_commit(&staging.staging_id, Some(expected)).expect("commit root");
+        }
+        let directory = tempdir().expect("create temporary directory");
+        let mut store = PersistentStore::open(directory.path()).expect("open persistent store");
+        replace_root(&mut store, "first", 0);
+        let lease = store.acquire_revision(1).expect("acquire revision").lease;
+        replace_root(&mut store, "second", 1);
+        // A text the split form does not reproduce is kept whole.
+        let text = br#"{ "username":"spaced","account":{"id":"a"},"modules":[{"id":"m1","n":1},{"id":"m1","n":2}],"explicitGlobalChatVariables":{"k":"v"},"personas":"text"}"#;
+        crate::persistent_store::tests::edit_root(&mut store, |transaction, generation| {
+            super::super::root_store::write_root(transaction, generation, &mut &text[..], text.len() as u64)
+                .expect("write a root kept whole");
+        });
+        let app = crate::test_app::mock_app();
+        app.manage(PersistentStoreState::with_test_store(store));
+
+        let pinned = root_selection(json!({ "fields": ["username"] }));
+        assert_eq!(
+            serde_json::to_value(pds_read_root_selection(app.state(), pinned, Some(lease)).unwrap()).unwrap(),
+            json!({ "revision": 1, "fields": { "username": "first" }, "orders": {}, "members": {} }),
+        );
+        let selection = root_selection(json!({
+            "fields": ["username", "account"],
+            "orders": ["modules", "explicitGlobalChatVariables"],
+            "members": { "modules": ["m1"], "explicitGlobalChatVariables": ["k", "absent"] },
+        }));
+        assert_eq!(
+            serde_json::to_value(pds_read_root_selection(app.state(), selection, None).unwrap()).unwrap(),
+            json!({
+                "revision": 2,
+                "fields": { "username": "spaced" },
+                "orders": { "modules": ["m1", "m1"], "explicitGlobalChatVariables": ["k"] },
+                "members": { "modules": { "m1": { "id": "m1", "n": 1 } }, "explicitGlobalChatVariables": { "k": "v" } },
+            }),
+        );
+        let personas = root_selection(json!({ "orders": ["personas"] }));
+        assert!(matches!(pds_read_root_selection(app.state(), personas, None), Err(StoreError::Validation { .. })));
     }
 
     #[test]
@@ -4609,13 +4774,13 @@ mod tests {
             .build(tauri::test::mock_context(tauri::test::noop_assets()))
             .unwrap();
         app.manage(PersistentStoreState::default());
-        assert!(pds_read_root(app.state(), None).is_err());
+        assert!(pds_read_root_page(app.state(), "synthetic".into(), None).is_err());
         assert!(tauri::async_runtime::block_on(archive_character(app.handle().clone(), "synthetic".into(), 0, String::new())).is_err());
         assert!(data_health::pds_data_health_repair_plan(app.state()).is_err());
         assert!(hypa::pds_hypa_embedding_usage(app.state()).is_err());
         assert!(super::super::sync_selection::pds_lww_binding_content(app.state()).is_err());
         for (command, file) in [
-            ("pds_read_root", "commands.rs:"),
+            ("pds_read_root_page", "commands.rs:"),
             ("pds_archive_character", "commands.rs:"),
             ("pds_data_health_repair_plan", "data_health.rs:"),
             ("pds_hypa_embedding_usage", "hypa.rs:"),

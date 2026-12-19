@@ -32,6 +32,9 @@ import type {
     PluginStorageCatalog,
     PluginStorageListItem,
     PluginStorageMutation,
+    RootMemberField,
+    RootSelection,
+    RootSelectionResult,
     PluginStorageValue,
     PresetCatalog,
     PresetSummary,
@@ -57,6 +60,7 @@ import type { PluginStorageMeta } from '../plugins/pluginOwner'
 import { readPluginStorageMetaOwner } from '../plugins/pluginOwner'
 import { replaceArrayRange } from '../arrayRange'
 import { matchingAuthorNotePresetId } from '../authorNotePresets'
+import { projectRootSelection } from './storeSelectors'
 
 const DATABASE_VERSION = 1
 const DATABASE_SCHEMA_ID = 'risunest-persistent-data-v1'
@@ -559,6 +563,22 @@ export class IndexedDbPersistentDataStore implements PersistentDataStore {
         const { revision, generation } = await this.readActive(transaction)
         const record = await this.readRootRecordFromTransaction(transaction, generation)
         return { revision, value: record?.value ?? ({} as PersistentRoot) }
+    }
+
+    async readRootSelection<F extends keyof PersistentRoot = never, O extends RootMemberField = never, M extends RootMemberField = never>(
+        selection: RootSelection<F, O, M>,
+    ): Promise<RootSelectionResult<F, O, M>> {
+        const transaction = this.requireDatabase().transaction(['meta', 'root'], 'readonly')
+        const { revision, generation } = await this.readActive(transaction)
+        const record = await this.readRootRecordFromTransaction(transaction, generation)
+        return projectRootSelection(record?.value, revision, selection)
+    }
+
+    async readRevision(): Promise<DataRevision> {
+        const transaction = this.requireDatabase().transaction('meta', 'readonly')
+        const record = await requestResult(transaction.objectStore('meta').get('currentRevision'))
+        await transactionDone(transaction)
+        return (record as { value: DataRevision }).value
     }
 
     async queryPresets(): Promise<PresetCatalog> {
@@ -1216,6 +1236,20 @@ export class IndexedDbPersistentDataStore implements PersistentDataStore {
                 )
                 if (!record) throw new Error('Persistent snapshot root is missing')
                 return { revision, value: record.value }
+            },
+            readRootSelection: async (selection) => {
+                assertActive()
+                const transaction = this.requireDatabase().transaction(
+                    ['meta', 'root'],
+                    'readonly',
+                )
+                await this.validateSnapshotLease(transaction, lease, generation, revision)
+                const record = await this.readRootRecordFromTransaction(
+                    transaction,
+                    generation,
+                )
+                if (!record) throw new Error('Persistent snapshot root is missing')
+                return projectRootSelection(record.value, revision, selection)
             },
             queryPresets: async () => {
                 assertActive()

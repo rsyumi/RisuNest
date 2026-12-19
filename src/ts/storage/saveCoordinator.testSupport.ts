@@ -76,6 +76,15 @@ export function committedChanges(commit: WorkingSetCommit): CommittedChanges {
     return { ...rest, rootChanges }
 }
 
+/** Writes the root edits a preset publication carries into a test working set, field by field. */
+export function publishRootMutations(database: Database, mutations: readonly RootMutation[]): void {
+    const record = database as unknown as Record<string, unknown>
+    for (const mutation of mutations) {
+        if (mutation.type === 'delete') delete record[mutation.key]
+        else record[mutation.key] = structuredClone(mutation.value)
+    }
+}
+
 export function captureRoot(database: Database): PersistentRoot {
     const {
         characters: _characters,

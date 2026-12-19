@@ -405,6 +405,7 @@ test('every measured source boundary exists in the current checkout', async () =
     for (const file of [
         'storage/databasePreparation.ts',
         'storage/saveCoordinatorHelpers.ts',
+        'storage/entryBaselines.ts',
         'storage/saveCoordinator.ts',
         'bootstrap.ts',
         'globalApi.svelte.ts',

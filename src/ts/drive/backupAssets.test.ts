@@ -1,5 +1,8 @@
 import { beforeEach, describe, expect, test, vi } from 'vitest'
+import { createPersistentStoreHarness } from '../../../tests/support/persistentStoreHarness'
 import type { BlobStore } from '../storage/blobStore'
+import type { Database } from '../storage/database.svelte'
+import { fixtureDatabase } from '../storage/tests/persistentDataFixtures'
 import { configureOfficialAccountAssetReader } from '../storage/accountAssetAccess'
 import {
     collectBackupAssetKeys,
@@ -14,6 +17,7 @@ import {
     readBackupAsset,
     readLocalBackupAsset,
     replaceExactPluginStorageAssetReferences,
+    scanPinnedBackupRecords,
     selectLegacyBackupAssetKeys,
     writeBackupAsset,
 } from './backupAssets'
@@ -290,6 +294,28 @@ describe('pinned backup reference accumulator', () => {
         ])
         expect(result.inlayKeys).toEqual([])
         expect(result.assetLabels.get('assets/profile.png')?.assetName).toBe('Profile Image')
+    })
+
+    test('scans a partial backup from the profile fields of the pinned root', async () => {
+        const database: Database = {
+            ...structuredClone(fixtureDatabase),
+            userIcon: 'assets/user.png',
+            customBackground: 'assets/background.png',
+            personas: [{ id: 'persona', name: 'Persona', icon: 'assets/persona.png', personaPrompt: '' }],
+            modules: [{ id: 'module', name: 'Module', description: '', lorebook: [], assets: [['bulk', 'assets/module.png', 'png']] }],
+        } as Database
+        database.characterOrder = [...database.characterOrder ?? [], { id: 'folder', name: 'Folder', data: [], color: '', imgFile: 'assets/folder.png' }] as Database['characterOrder']
+        const harness = await createPersistentStoreHarness(database)
+        const lease = await harness.store.acquireRevision(harness.revision)
+        const readRoot = vi.spyOn(lease, 'readRoot')
+        try {
+            const assets = (await scanPinnedBackupRecords(lease, 'partial')).accumulator.finish().assetKeys
+            expect(assets).toEqual(expect.arrayContaining(['assets/user.png', 'assets/persona.png', 'assets/background.png', 'assets/folder.png']))
+            expect(assets).not.toContain('assets/module.png')
+            expect(readRoot).not.toHaveBeenCalled()
+        } finally {
+            await lease.release()
+        }
     })
 
     test('retains no character entry for records without assets', () => {

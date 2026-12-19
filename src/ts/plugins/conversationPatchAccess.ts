@@ -3,7 +3,8 @@ import { getGenerationOutputPhase, type GenerationOutputWrite } from '../process
 import { prepareGenerationMetadataPatch } from '../process/generationRequestPhase'
 import type { ActiveConversationSession } from '../storage/activeConversationSession'
 import type { CompleteConversationLease, SelectedConversationTarget } from '../storage/activeWorkingSet.svelte'
-import type { DataRevision, GeneratingConversation, PersistentRevisionReader } from '../storage/persistentDataStore'
+import type { DataRevision, GeneratingConversation } from '../storage/persistentDataStore'
+import type { ScopedRevisionReader } from '../storage/storeSelectors'
 import type { PreparedUnitIntent, WindowedConversationPersistenceAuthority } from '../storage/saveCoordinator'
 import { cloneConversationMetadata } from '../storage/selectedConversationLifecycle'
 import {
@@ -34,7 +35,7 @@ export interface ConversationPatchAccessDependencies {
     trackConversationPatch(target: GeneratingConversation): () => void
     commitPreparedUnitIntent(
         reason: string,
-        prepare: (reader: PersistentRevisionReader) => Promise<PreparedUnitIntent | null>,
+        prepare: (reader: ScopedRevisionReader) => Promise<PreparedUnitIntent | null>,
     ): Promise<DataRevision | null>
 }
 

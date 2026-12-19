@@ -24,12 +24,20 @@ import type {
     ConversationPage,
     ConversationWindow,
     DataRevision,
-    PersistentDataStore,
     PersistentRevisionLease,
+    PersistentRoot,
     PluginStorageValue,
     ConversationMutation,
+    RootMemberField,
 } from '../storage/persistentDataStore'
-import { readCurrentRevision, RevisionConflictError } from '../storage/persistentDataStore'
+import { readCurrentRevision, RevisionConflictError, ROOT_MEMBER_IDENTITIES } from '../storage/persistentDataStore'
+import {
+    iterateRootMembers,
+    readRootSelection,
+    type ScopedPersistentDataStore,
+    type ScopedRevisionLease,
+    type ScopedRevisionReader,
+} from '../storage/storeSelectors'
 import {
     acquireCurrentRevisionWithRetry,
     assertPinnedRevision,
@@ -167,7 +175,7 @@ export class PluginFullObjectTargetStaleError extends Error {
 export interface PluginDatabaseAccessDependencies {
     /** The plugin every call in this instance is confined to. */
     owner: string
-    store: PersistentDataStore
+    store: ScopedPersistentDataStore
     getPersistentRevision(): DataRevision
     commitPersistentUnitIntent(
         reason: string,
@@ -275,7 +283,38 @@ export interface PluginIframeSnapshot {
 
 export type PluginDatabaseSnapshotChunk = PluginSnapshotChunk
 
-async function* streamPinnedPluginValues(reader: PersistentRevisionLease, owner: string): AsyncGenerator<PluginStorageValue> {
+// A whole-database read takes these keys from their own records, never from the root.
+const RECORD_DATABASE_KEYS = new Set(['characters', 'botPresets', 'pluginCustomStorage'])
+
+function isRootCollection(key: string): key is RootMemberField {
+    return Object.hasOwn(ROOT_MEMBER_IDENTITIES, key) && ROOT_MEMBER_IDENTITIES[key as RootMemberField] !== null
+}
+
+/**
+ * The root keys of a whole-database read: plain fields, and the member order of each collection,
+ * whose members are then read a record at a time. A collection without an order, because it is
+ * absent, `null` or kept as some other value, comes back as a field, as the complete reader
+ * returns it.
+ */
+async function readPinnedRootKeys(
+    reader: ScopedRevisionReader,
+    keys: readonly string[],
+): Promise<{ fields: Record<string, unknown>; orders: Record<string, unknown> }> {
+    const collections = keys.filter(isRootCollection)
+    const fields = (names: readonly string[]) => names as (keyof PersistentRoot)[]
+    let parts: { fields: Record<string, unknown>; orders: Record<string, unknown> }
+    try {
+        parts = await readRootSelection(reader, { fields: fields(keys.filter((key) => !isRootCollection(key))), orders: collections })
+    } catch (error) {
+        if (!collections.length) throw error
+        return { fields: (await readRootSelection(reader, { fields: fields(keys) })).fields, orders: {} }
+    }
+    const unordered = collections.filter((key) => !Object.hasOwn(parts.orders, key))
+    if (!unordered.length) return parts
+    return { fields: { ...parts.fields, ...(await readRootSelection(reader, { fields: unordered })).fields }, orders: parts.orders }
+}
+
+async function* streamPinnedPluginValues(reader: ScopedRevisionReader, owner: string): AsyncGenerator<PluginStorageValue> {
     let afterKey: PluginStorageValueCursor | undefined
     do {
         const page = await reader.readPluginStorageValues({ owner, afterKey })
@@ -289,7 +328,7 @@ async function* streamPinnedPluginValues(reader: PersistentRevisionLease, owner:
 }
 
 async function* streamPinnedConversation(
-    reader: PersistentRevisionLease,
+    reader: ScopedRevisionReader,
     characterId: string,
     conversationId: string,
 ): AsyncGenerator<PluginDatabaseSnapshotChunk> {
@@ -314,7 +353,7 @@ async function* streamPinnedConversation(
 }
 
 async function* streamPinnedCharacter(
-    reader: PersistentRevisionLease,
+    reader: ScopedRevisionReader,
     characterId: string,
     detail: unknown,
 ): AsyncGenerator<PluginDatabaseSnapshotChunk> {
@@ -379,7 +418,7 @@ function throwIfFullObjectCallAborted(signal: AbortSignal): void {
 }
 
 async function resolvePinnedCharacterTarget(
-    reader: PersistentRevisionLease,
+    reader: ScopedRevisionReader,
     index: number,
 ): Promise<PluginResolvedCharacterTarget | null> {
     if (!Number.isSafeInteger(index) || index < 0) return null
@@ -395,7 +434,7 @@ async function resolvePinnedCharacterTarget(
 }
 
 async function resolvePinnedConversationTarget(
-    reader: PersistentRevisionLease,
+    reader: ScopedRevisionReader,
     characterIndex: number,
     chatIndex: number,
 ): Promise<PluginResolvedConversationTarget | null> {
@@ -427,7 +466,7 @@ async function resolvePinnedConversationTarget(
 }
 
 async function readPinnedCompleteCharacter(
-    reader: PersistentRevisionLease,
+    reader: ScopedRevisionReader,
     characterId: string,
     live?: { target: SelectedConversationTarget; chat: Promise<Chat> } | null,
 ): Promise<PluginCompleteCharacter | null> {
@@ -644,7 +683,13 @@ export function createPluginDatabaseAccess(
         return [unit.type === 'set' ? { type: 'set' as const, owner, key, value: unit.value } : { type: 'delete' as const, owner, key }]
     }))
     const readBaselines = new PluginReadBaselines(dependencies.owner, dependencies.getStorageAuthorityEpoch)
-    const admissionDatabase = () => dependencies.snapshot(dependencies.getCompatibilityDatabase())
+    // A database diff never looks past the submitted keys, so admission copies only those from the working copy.
+    const admissionDatabase = (submitted: Record<string, unknown>) => {
+        const live = dependencies.getCompatibilityDatabase() as unknown as Record<string, unknown>
+        const picked: Record<string, unknown> = {}
+        for (const key of Object.keys(submitted)) if (Object.hasOwn(live, key)) defineOwnEnumerableProperty(picked, key, live[key])
+        return dependencies.snapshot(picked)
+    }
     const snapshotWithProvenance = <T>(value: T): T => {
         const detached = dependencies.snapshot(value)
         attachPluginReadProvenance(detached, collectPluginReadProvenance(value))
@@ -856,9 +901,10 @@ export function createPluginDatabaseAccess(
         })
     }
     const captureDatabaseAdmission = (submitted: Record<string, unknown>): Promise<Record<string, unknown>> => {
-        const liveAdmission = Object.hasOwn(submitted, 'characters') ? captureLiveAdmission() : null
-        const liveHydration = new Map(dependencies.getCompatibilityDatabase().characters?.map(character => [character.chaId, { detail: !isWorkingSetCharacterStub(character), chats: new Set(character.chats.filter(chat => !isConversationSummaryStub(chat)).map(chat => chat.id)) }]))
-        const captured = admissionDatabase() as unknown as Record<string, any>
+        const submitsCharacters = Object.hasOwn(submitted, 'characters')
+        const liveAdmission = submitsCharacters ? captureLiveAdmission() : null
+        const liveHydration = new Map(submitsCharacters ? dependencies.getCompatibilityDatabase().characters?.map(character => [character.chaId, { detail: !isWorkingSetCharacterStub(character), chats: new Set(character.chats.filter(chat => !isConversationSummaryStub(chat)).map(chat => chat.id)) }]) : [])
+        const captured = admissionDatabase(submitted) as unknown as Record<string, any>
         const needsPinned = ['characters', 'botPresets', 'pluginCustomStorage'].some(key => Object.hasOwn(submitted, key))
         if (!needsPinned) return Promise.resolve(captured)
         const revision = dependencies.getPersistentRevision()
@@ -915,8 +961,8 @@ export function createPluginDatabaseAccess(
     const openStore = () => (openPromise ??= dependencies.store.open().finally(() => {
         openPromise = undefined
     }))
-    const positionProofs = new WeakMap<PersistentRevisionLease, PluginReadPositionProof>()
-    const acquireCurrentRevisionReader = async (): Promise<PersistentRevisionLease> => {
+    const positionProofs = new WeakMap<ScopedRevisionReader, PluginReadPositionProof>()
+    const acquireCurrentRevisionReader = async (): Promise<ScopedRevisionLease> => {
         const reader = await acquireCurrentRevisionWithRetry(
             (revision) => dependencies.store.acquireRevision(revision),
             () => readCurrentRevision(dependencies.store),
@@ -1395,6 +1441,7 @@ export function createPluginDatabaseAccess(
                 includeOnly === 'all'
                     ? [...allowedKeys]
                     : allowedKeys.filter((key) => includeOnly.includes(key))
+            const rootKeys = [...new Set(requestedKeys.filter((key) => !RECORD_DATABASE_KEYS.has(key)))]
             await dependencies.flushPendingData('plugin-full-database-snapshot')
             await openStore()
             const reader = await acquireCurrentRevisionReader()
@@ -1403,8 +1450,7 @@ export function createPluginDatabaseAccess(
             const iterator = (async function* (): AsyncGenerator<PluginDatabaseSnapshotChunk> {
                 let failed = false
                 try {
-                    const pinnedRoot = await reader.readRoot()
-                    assertPinnedRevision(reader.revision, pinnedRoot.revision, 'Root')
+                    const root = rootKeys.length ? await readPinnedRootKeys(reader, rootKeys) : { fields: {}, orders: {} }
                     for (const key of requestedKeys) {
                         if (key === 'characters') {
                             yield { type: 'arrayStart', key }
@@ -1438,11 +1484,14 @@ export function createPluginDatabaseAccess(
                             }
                             continue
                         }
-                        yield {
-                            type: 'set',
-                            key,
-                            value: (pinnedRoot.value as unknown as Record<string, unknown>)[key],
+                        if (Object.hasOwn(root.orders, key)) {
+                            yield { type: 'arrayStart', key }
+                            for await (const member of iterateRootMembers(reader, key as RootMemberField, 1)) {
+                                yield { type: 'arrayPush', key, value: member }
+                            }
+                            continue
                         }
+                        yield { type: 'set', key, value: Object.hasOwn(root.fields, key) ? root.fields[key] : undefined }
                     }
                 } catch (error) {
                     failed = true
@@ -1483,12 +1532,14 @@ export function createPluginDatabaseAccess(
                 }
                 return readBaselines.track(result, 'database', 'database', dependencies.getPersistentRevision(), readAuthority)
             }
+            const rootKeys = [...new Set(requestedKeys.filter((key) => !RECORD_DATABASE_KEYS.has(key)))]
             await dependencies.flushPendingData('plugin-full-database-snapshot')
             await openStore()
             const reader = await acquireCurrentRevisionReader()
             return withPersistentRevisionLease(reader, async (reader) => {
-                const pinnedRoot = await reader.readRoot()
-                assertPinnedRevision(reader.revision, pinnedRoot.revision, 'Root')
+                const root: Record<string, unknown> = rootKeys.length
+                    ? (await readRootSelection(reader, { fields: rootKeys as (keyof PersistentRoot)[] })).fields
+                    : {}
                 const result: Record<string, unknown> = {}
                 for (const key of requestedKeys) {
                     if (key === 'characters') {
@@ -1540,9 +1591,7 @@ export function createPluginDatabaseAccess(
                         result[key] = storage
                         continue
                     }
-                    result[key] = dependencies.snapshot(
-                        (pinnedRoot.value as unknown as Record<string, unknown>)[key],
-                    )
+                    result[key] = dependencies.snapshot(Object.hasOwn(root, key) ? root[key] : undefined)
                 }
                 return readBaselines.track(result, 'database', 'database', reader.revision, readAuthority, positionProofs.get(reader))
             })
@@ -1592,7 +1641,7 @@ export function createPluginDatabaseAccess(
                 })()
             }
             if (Object.hasOwn(submitted, 'pluginCustomStorage') && !readBaselines.hasRead('database', 'database')) return captureDatabaseAdmission(submitted).then(commit)
-            return commit(admissionDatabase())
+            return commit(admissionDatabase(submitted))
         },
 
         async setDatabase(database, allowedKeys) {

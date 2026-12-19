@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { open, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { pack } from 'msgpackr';
+import { readNativeRoot } from '../support/nativeRoot.mjs';
 
 const nameLength = 384;
 const bodyLength = 32;
@@ -110,7 +111,8 @@ export async function measureEntryCount({ count, directory, evaluate, memory, sa
   } while (cursor);
   assert.equal(verified, count);
   await invoke('native_file_job_forget', { jobId: job.jobId });
-  const rootBefore = await invoke('pds_read_root');
+  const readRoot = () => evaluate(`(${readNativeRoot})((command, args) => globalThis.__TAURI_INTERNALS__.invoke(command, args))`);
+  const rootBefore = await readRoot();
   const damaged = path.join(directory, 'truncated.bin');
   await writeFile(damaged, Buffer.concat([frame('database.risudat', database), frame('truncated', Buffer.alloc(32)).subarray(0, 20)]));
   const nativeDamaged = await prepareSource(damaged);
@@ -122,7 +124,7 @@ export async function measureEntryCount({ count, directory, evaluate, memory, sa
     if (!['succeeded', 'failed', 'cancelled'].includes(status.state)) await pause(100);
   } while (!['succeeded', 'failed', 'cancelled'].includes(status.state));
   assert.equal(status.state, 'failed');
-  assert.deepEqual(await invoke('pds_read_root'), rootBefore);
+  assert.deepEqual(await readRoot(), rootBefore);
   await invoke('native_file_job_forget', { jobId: failed.jobId });
   result.rollbackVerified = true;
   result.phase = 'verified';

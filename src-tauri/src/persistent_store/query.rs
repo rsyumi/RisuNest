@@ -6,7 +6,7 @@ use super::{
     ConversationMessageMetadata, ConversationMessageMetadataWindow, ConversationWindow,
     ConversationWindowQuery, PluginStorageCatalog, PluginStorageListItem, PluginStorageSummary,
     PluginStorageValue, PluginStorageValueCursor, PluginStorageValueQuery, PluginStorageValuePage,
-    PresetCatalog, PresetSummary, QueryOrder, ReadTarget, StoreError, StoreResult,
+    PresetCatalog, PresetSummary, QueryOrder, ReadTarget, RootSelection, RootSelectionResult, StoreError, StoreResult,
     StoredConversation, StoredJson, Versioned, CONVERSATION_RANGE_MAX_LIMIT,
     JAVASCRIPT_MAX_SAFE_INTEGER,
 };
@@ -73,6 +73,109 @@ fn root_fields(connection: &Connection, generation: &str, names: &[&str]) -> Sto
         fields.insert((*name).to_owned(), value);
     }
     Ok(fields)
+}
+
+/// The fields, member orders and members a selection names, from one state of the target
+/// generation. Reads only the named rows: no other field, no other member, and never the whole
+/// root. `account` is left out as `read_root` leaves it out.
+pub(super) fn read_root_selection(
+    connection: &Connection,
+    target: &ReadTarget,
+    selection: &RootSelection,
+) -> StoreResult<RootSelectionResult> {
+    let identities = selection_identities(selection)?;
+    one_snapshot(connection, || {
+        let generation = target.generation.as_str();
+        let mut result = RootSelectionResult {
+            revision: target.revision,
+            fields: Map::new(),
+            orders: Map::new(),
+            members: selection.members.keys().map(|field| (field.clone(), Value::Object(Map::new()))).collect(),
+        };
+        if root_store::read_header(connection, generation)?.is_none() {
+            return Ok(result);
+        }
+        let names: Vec<&str> = selection.fields.iter().map(String::as_str).filter(|name| *name != "account").collect();
+        result.fields = root_fields(connection, generation, &names)?;
+        for field in &selection.orders {
+            let identity = identities[field.as_str()];
+            let order = match root_store::read_field(connection, generation, field)? {
+                RootFieldValue::Absent => continue,
+                RootFieldValue::Members { order, .. } => order.into_iter().map(Value::String).collect(),
+                RootFieldValue::Json(bytes) => match whole_members(&bytes, identity)? {
+                    None => continue,
+                    Some(members) => members.into_iter().map(|(name, _)| name.map_or(Value::Null, Value::String)).collect(),
+                },
+            };
+            result.orders.insert(field.clone(), Value::Array(order));
+        }
+        for (field, names) in &selection.members {
+            let identity = identities[field.as_str()];
+            let mut found = Map::new();
+            match root_store::read_field(connection, generation, field)? {
+                RootFieldValue::Absent => {}
+                RootFieldValue::Members { .. } => {
+                    let wanted: Vec<&str> = names.iter().map(String::as_str).collect();
+                    let bodies = root_store::read_members(connection, generation, field, &wanted)?;
+                    for (name, body) in names.iter().zip(bodies) {
+                        if let Some(body) = body {
+                            found.insert(name.clone(), serde_json::from_slice(&body)?);
+                        }
+                    }
+                }
+                RootFieldValue::Json(bytes) => {
+                    let members = whole_members(&bytes, identity)?.unwrap_or_default();
+                    for name in names {
+                        // The first member with the name, as a search of the stored list finds it.
+                        if let Some((_, value)) = members.iter().find(|(member, _)| member.as_deref() == Some(name.as_str())) {
+                            found.insert(name.clone(), value.clone());
+                        }
+                    }
+                }
+            }
+            result.members.insert(field.clone(), Value::Object(found));
+        }
+        Ok(result)
+    })
+}
+
+/// The identity property of each collection or map a selection names (`None` for a map),
+/// after checking that nothing is named twice.
+fn selection_identities(selection: &RootSelection) -> StoreResult<std::collections::HashMap<&str, Option<&'static str>>> {
+    let invalid = |message: &str| StoreError::Validation { message: message.to_owned() };
+    let distinct = |names: &[String]| names.iter().collect::<HashSet<_>>().len() == names.len();
+    if !distinct(&selection.fields) || !distinct(&selection.orders) || selection.members.values().any(|names| !distinct(names)) {
+        return Err(invalid("A root selection names an entry twice"));
+    }
+    let mut identities = std::collections::HashMap::new();
+    for field in selection.orders.iter().chain(selection.members.keys()) {
+        let identity = if let Some((_, identity)) = root_store::ROOT_COLLECTIONS.iter().find(|(name, _)| name == field) {
+            Some(*identity)
+        } else if root_store::ROOT_MAPS.contains(&field.as_str()) {
+            None
+        } else {
+            return Err(invalid("A root selection names members of a field that has none"));
+        };
+        identities.insert(field.as_str(), identity);
+    }
+    Ok(identities)
+}
+
+/// The members of a collection or map kept as one value, each with its name: a collection
+/// member's string identity, or `None` when it has none. `None` for a `null` field.
+fn whole_members(bytes: &[u8], identity: Option<&str>) -> StoreResult<Option<Vec<(Option<String>, Value)>>> {
+    let invalid = || StoreError::Validation { message: "A root field does not hold members".to_owned() };
+    Ok(match (serde_json::from_slice::<Value>(bytes)?, identity) {
+        (Value::Null, _) => None,
+        (Value::Array(members), Some(identity)) => Some(
+            members
+                .into_iter()
+                .map(|member| (member.get(identity).and_then(Value::as_str).map(str::to_owned), member))
+                .collect(),
+        ),
+        (Value::Object(members), None) => Some(members.into_iter().map(|(name, value)| (Some(name), value)).collect()),
+        _ => return Err(invalid()),
+    })
 }
 
 pub(super) fn character_owner(id: &str) -> RecordOwner<'_> {

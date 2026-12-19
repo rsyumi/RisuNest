@@ -2,14 +2,14 @@ import { v4 } from 'uuid'
 import isEqual from 'lodash/isEqual'
 import { language } from '../../lang'
 import { repairCharacterOrder } from '../storage/characterOrderMutation'
-import { readCurrentRevision, type PersistentRevisionReader } from '../storage/persistentDataStore'
-import { acquireCurrentRevisionWithRetry, iterateCharacterSummaries, withPersistentRevisionLease } from '../storage/persistentRecordIterator'
+import { iterateCharacterSummaries } from '../storage/persistentRecordIterator'
+import { readAtCurrentRevision, readRootSelection, type ScopedRevisionReader } from '../storage/storeSelectors'
 import { requireDatabaseRead, runDatabaseWrite, type RisunestHostContext } from './risunestHostContext'
 import { parseOrderOperations } from './risunestOrderArguments'
 import { applyOrderOperations, describeCharacterOrder, type EditFailure } from './risunestOrderOperations'
 
-async function readOrder(reader: PersistentRevisionReader) {
-    const stored = (await reader.readRoot()).value.characterOrder ?? []
+async function readOrder(reader: ScopedRevisionReader) {
+    const stored = (await readRootSelection(reader, { fields: ['characterOrder'] })).fields.characterOrder ?? []
     const names = new Map<string, string>()
     for await (const summary of iterateCharacterSummaries(reader, false)) names.set(summary.id, summary.name)
     return { stored, order: repairCharacterOrder(stored, names.keys()), names }
@@ -22,9 +22,7 @@ const host = {
     },
     async read() {
         const { getPersistentDataStore } = await import('../storage/persistentDataStoreFactory')
-        const store = getPersistentDataStore()
-        const lease = await acquireCurrentRevisionWithRetry(rev => store.acquireRevision(rev), () => readCurrentRevision(store))
-        return withPersistentRevisionLease(lease, readOrder)
+        return readAtCurrentRevision(getPersistentDataStore(), readOrder)
     },
     async commit(prepare: Parameters<typeof import('../storage/persistentDataRuntime.svelte').commitPreparedUnitIntent>[1]) {
         const { commitPreparedUnitIntent } = await import('../storage/persistentDataRuntime.svelte')

@@ -23,20 +23,34 @@ import type { Chat, Database, botPreset, character } from './database.svelte'
 import {
     activatePresetOverride,
     activateRequestPresetBinding,
+    addPreset,
+    addPresetFrom,
     applyConversationPresetBinding,
     captureCurrentPreset,
     carryPresetBinding,
+    changeToPreset,
+    changeToPresetById,
+    clearPresetPluginProvider,
+    copyPreset,
     getDatabase,
     getEffectivePresetId,
     importPreset,
+    movePreset,
     normalizeDatabaseDefaults,
+    removePreset,
+    removePresetById,
+    renamePreset,
+    saveCurrentPreset,
     setDatabase,
     setEffectivePresetOverride,
+    updateActivePresetImage,
+    updatePresetById,
     type PresetSource,
 } from './database.svelte'
 import { derivePersistentIdentityMirrors } from './persistentIdentityHooks'
 import { getPersistentDataRuntime } from './persistentDataRuntime.svelte'
-import { getEffectivePresetOverride, isLoadedPreset } from './effectiveIdentityState'
+import { getEffectivePresetOverride, isLoadedPreset, presetRootFields } from './effectiveIdentityState'
+import { createPresetRootView } from './presetMutationScope'
 import { createPresetCatalogWorkingSetFromValues } from './workingSetCatalog'
 import { activatePresetChainForRequest } from '../process/presetChain'
 
@@ -351,5 +365,102 @@ describe('preset file import', () => {
         const data = new TextEncoder().encode(JSON.stringify({ name: 'Imported C', mainPrompt: 'Prompt C' }))
         await expect(importPreset({ name: 'synthetic.json', data })).resolves.toBe(2)
         expect(getDatabase().botPresets[2]).toMatchObject({ name: 'Imported C', mainPrompt: 'Prompt C' })
+    })
+})
+
+describe('preset operations on the declared root fields', () => {
+    /** Presets whose mirrors, newer upstream fields included, differ from the defaults, under a root that protects fallback models. */
+    function variedPresetDatabase(): Database {
+        const database = presetDatabase()
+        const presetB = database.botPresets[1]
+        Object.assign(presetB, {
+            temperature: 33, maxContext: 9000, currentPluginProvider: 'provider-b', verbosity: 2, modelTools: ['tool-b'],
+            thinkingType: 'adaptive', adaptiveThinkingEffort: 'xhigh', deepseekThinkingType: 'enabled', deepseekReasoningEffort: 'max',
+            outputImageModal: true, systemRoleReplacement: 'assistant', fallbackWhenBlankResponse: true,
+            fallbackModels: { memory: [], emotion: [], translate: [], otherAx: [], model: ['fallback-b'] },
+            seperateModelsForAxModels: true, seperateModels: { memory: 'memory-b', emotion: '', translate: '', otherAx: '' },
+            dynamicOutput: { autoAdjustSchema: true, dynamicMessages: true, dynamicMemory: false, dynamicResponseTiming: true,
+                dynamicOutputPrompt: false, showTypingEffect: true, dynamicRequest: false },
+        } satisfies Partial<botPreset>)
+        // A field the preset lacks keeps the root value.
+        delete presetB.maxResponse
+        database.botPresets[0].currentPluginProvider = 'provider-a'
+        database.currentPluginProvider = 'provider-a'
+        database.doNotChangeFallbackModels = true
+        return database
+    }
+
+    /** Stores and publishes preset mutations as the runtime does, handing each the whole root or only the declared fields. */
+    function presetStore(scoped: boolean, initial: Database) {
+        const { characters: _characters, botPresets, ...initialRoot } = structuredClone(initial)
+        let root = initialRoot as Record<string, unknown>
+        let presets = botPresets
+        runtime.mutatePresets.mockImplementation(async (_reason: string, mutate: (state: unknown) => void | Promise<void>) => {
+            const next = structuredClone(root)
+            const nextPresets = structuredClone(presets)
+            const values = Object.fromEntries(presetRootFields.filter((field) => Object.hasOwn(next, field)).map((field) => [field, next[field]]))
+            await mutate({ root: scoped ? createPresetRootView(presetRootFields, values) : next, presets: nextPresets })
+            if (scoped) for (const field of presetRootFields) {
+                if (Object.hasOwn(values, field)) next[field] = values[field]
+                else delete next[field]
+            }
+            root = next
+            presets = nextPresets
+            const live = getDatabase() as unknown as Record<string, unknown>
+            for (const field of presetRootFields) {
+                if (Object.hasOwn(next, field)) live[field] = structuredClone(next[field])
+                else delete live[field]
+            }
+            getDatabase().botPresets = structuredClone(nextPresets)
+            derivePersistentIdentityMirrors()
+        })
+        return () => ({ root, presets })
+    }
+
+    const operations: [string, () => Promise<unknown>, (() => Promise<unknown> | void)?][] = [
+        ['save the applied preset', () => saveCurrentPreset(), () => { getDatabase().mainPrompt = 'Edited live' }],
+        ['select', () => changeToPreset(1)],
+        ['select a preset without the newer fields', () => changeToPreset(0), () => changeToPreset(1)],
+        ['select by ID', () => changeToPresetById('preset-b')],
+        ['select while a chain pick applies another preset', () => changeToPreset(0), () => setEffectivePresetOverride('preset-b')],
+        ['add', () => addPreset({ ...variedPresetDatabase().botPresets[1], name: 'Added' })],
+        ['import and activate', () => addPreset({ ...variedPresetDatabase().botPresets[1], name: 'Imported' }, true, 'import-preset')],
+        ['copy', () => copyPreset(1)],
+        ['add from a stored preset', () => addPresetFrom('preset-b', (preset) => { preset.name = 'From B' })],
+        ['rename', () => renamePreset(1, 'Renamed')],
+        ['update by ID', () => updatePresetById('preset-b', (preset) => { preset.mainPrompt = 'Updated B' })],
+        ['move', () => movePreset(0, 2)],
+        ['change the image', () => updateActivePresetImage('synthetic-image')],
+        ['remove an inactive preset', () => removePreset(1)],
+        ['remove the selected preset', () => removePreset(0)],
+        ['remove by ID', () => removePresetById('preset-a')],
+        ['remove the last preset', () => removePreset(0), () => removePreset(1)],
+        ['clear a removed plugin provider', () => clearPresetPluginProvider(['provider-a', 'provider-b'])],
+    ]
+
+    it.each(operations)('gives the same stored and live result to %s', async (_name, operation, prepare) => {
+        const initial = variedPresetDatabase()
+        const run = async (scoped: boolean) => {
+            setDatabase(structuredClone(initial))
+            const stored = presetStore(scoped, initial)
+            await prepare?.()
+            const error = await operation().then(() => null, (failure: Error) => `${failure.name}: ${failure.message}`)
+            return JSON.stringify({ error, ...stored(), live: getDatabase(), effective: getEffectivePresetId() })
+                .replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g, 'generated-id')
+        }
+        const scoped = await run(true)
+        expect(scoped).toBe(await run(false))
+        setDatabase(structuredClone(initial))
+        expect(scoped).not.toBe(JSON.stringify({ error: null, ...presetStore(false, initial)(), live: getDatabase(), effective: getEffectivePresetId() }))
+    })
+
+    it('fails on a root field outside the declared ones', () => {
+        const root = createPresetRootView(presetRootFields, { botPresetsId: 1 }) as unknown as Record<string, unknown>
+        expect(root.botPresetsId).toBe(1)
+        expect(() => root.username).toThrow('undeclared root field username')
+        expect(() => 'username' in root).toThrow('undeclared root field username')
+        expect(() => { root.username = 'Edited' }).toThrow('undeclared root field username')
+        expect(() => { delete root.username }).toThrow('undeclared root field username')
+        expect(() => Object.keys(root)).toThrow('listed its root fields')
     })
 })

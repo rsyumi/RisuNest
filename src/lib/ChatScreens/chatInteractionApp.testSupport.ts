@@ -46,7 +46,7 @@ export async function bootChatInteractionApp() {
     const prepared = await preparation.prepareDatabaseForBootstrap({
         characters: [owner], characterOrder: [interactionCharacterId], streamingDisplayOptimizationMode: 'balanced',
     } as unknown as Database)
-    await raw.replaceFromDatabase(prepared.database, 0)
+    await raw.replaceFromDatabase(prepared, 0)
     const runtime = runtimeModule.getPersistentDataRuntime()
     const local = await bootstrapPersistentDatabase({
         store: runtime.store, prepareDatabase: preparation.prepareDatabaseForBootstrap,
