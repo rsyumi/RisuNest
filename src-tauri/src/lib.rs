@@ -1010,6 +1010,7 @@ pub fn invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Sen
         persistent_store::commands::pds_asset_gc_maintenance,
         persistent_store::commands::pds_message_object_sweep,
         persistent_store::commands::pds_read_root,
+        persistent_store::commands::pds_read_root_selection,
         persistent_store::commands::pds_read_revision,
             persistent_store::commands::pds_read_library_identity,
         persistent_store::commands::pds_query_presets,

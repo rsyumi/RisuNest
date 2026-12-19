@@ -519,6 +519,30 @@ pub(crate) struct PluginStorageValuePage {
     pub(crate) revision: i64,
 }
 
+/// Parts of the root one read names: whole fields, the member names of a collection or map,
+/// and members by name.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct RootSelection {
+    #[serde(default)]
+    pub(crate) fields: Vec<String>,
+    #[serde(default)]
+    pub(crate) orders: Vec<String>,
+    #[serde(default)]
+    pub(crate) members: std::collections::BTreeMap<String, Vec<String>>,
+}
+
+/// A root selection read from one revision. A field, order or member the root lacks is not a
+/// key; every requested member field is a key.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct RootSelectionResult {
+    pub(crate) revision: i64,
+    pub(crate) fields: serde_json::Map<String, Value>,
+    pub(crate) orders: serde_json::Map<String, Value>,
+    pub(crate) members: serde_json::Map<String, Value>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct PluginStorageValue {
@@ -2058,6 +2082,15 @@ impl PersistentStore {
     pub(crate) fn read_root(&self, lease: Option<&str>) -> StoreResult<Versioned<Value>> {
         let (connection, target) = self.read_view(lease)?;
         query::read_root(connection, &target)
+    }
+
+    pub(crate) fn read_root_selection(
+        &self,
+        selection: &RootSelection,
+        lease: Option<&str>,
+    ) -> StoreResult<RootSelectionResult> {
+        let (connection, target) = self.read_view(lease)?;
+        query::read_root_selection(connection, &target, selection)
     }
 
     pub(crate) fn query_presets(&self, lease: Option<&str>) -> StoreResult<PresetCatalog> {
