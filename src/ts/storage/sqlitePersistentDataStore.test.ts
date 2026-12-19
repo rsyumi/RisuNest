@@ -709,7 +709,7 @@ describe('SqlitePersistentDataStore', () => {
 
 
     it('reads the root in pages under a lease of its own and builds it as the stored text parses', async () => {
-        const [field, map, collection, member] = [0, 1, 2, 3]
+        const [field, map, collection, member, value] = [0, 1, 2, 3, 4]
         const pages: Record<string, ArrayBuffer> = {
             first: nativeRootPageFrame(7, 'c1', [
                 [field, '', '""', true],
@@ -759,6 +759,10 @@ describe('SqlitePersistentDataStore', () => {
             ['pds_read_root_page', { lease: 'lease-7', cursor: 'c2' }],
             ['pds_release_revision', { lease: 'lease-7' }],
         ])
+
+        pages.first = nativeRootPageFrame(7, 'v1', [[value, '', '[1,"한', false]])
+        pages.v1 = nativeRootPageFrame(7, null, [[value, '', '😀"]', true]])
+        await expect(new SqlitePersistentDataStore().readRoot()).resolves.toEqual({ revision: 7, value: [1, '한😀'] })
     })
 
     it('drops a root read when its revision moves or its lease is released', async () => {

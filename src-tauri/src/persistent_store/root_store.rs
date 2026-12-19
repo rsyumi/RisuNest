@@ -228,7 +228,9 @@ const PART_OVERHEAD: usize = 24;
 
 /// Where a paged root read resumes: the field's index in position order; for a map or
 /// collection, 0 before its start part and then one more than the members already read; and the
-/// byte offset reached in the value being read. Its text is `field.member.offset`.
+/// byte offset reached in the value being read. On a root kept whole, the byte positions in its
+/// text of the member's name and of the end of its value, or of the value and its end when the
+/// root is not an object, and the offset reached in that value. Its text is `field.member.offset`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct RootCursor {
     pub(super) field: u64,
@@ -272,6 +274,8 @@ pub(super) enum RootPartKind {
     Collection = 2,
     /// A member's encoded value, or a fragment of it, of the field the last start part named.
     Member = 3,
+    /// A root kept whole that is not an object, or a fragment of it.
+    Value = 4,
 }
 
 /// One part of a root page, written as `[kind, name, length, done]`. A collection member has an
@@ -328,7 +332,6 @@ impl RootPage {
 /// part per member in list order, never assembling the root text. Fields named in `skip` are
 /// left out. A page always takes at least one character, so a read ends. The first page checks
 /// every root row as `stream_root` does; later pages rely on the caller reading one snapshot.
-/// A root kept whole is decoded again for every page, as the parse reads it.
 pub(super) fn read_root_page(
     db: &Connection,
     generation: &str,
@@ -344,34 +347,10 @@ pub(super) fn read_root_page(
         inspect(db, generation)?;
     }
     let mut page = PageWriter { page: RootPage::default(), used: 0, budget };
-    let mut at = cursor;
     if header.exceptional {
-        let raw = read_raw(db, generation, header.byte_size)?;
-        let text = std::str::from_utf8(&raw).map_err(|_| invalid("The stored root is not text"))?;
-        let document = Document::parse(text, Depth::Unlimited)?;
-        let object = document.value().object()?.ok_or_else(|| invalid("The stored root is not an object"))?;
-        let fields: Vec<(&str, &[u8])> = object.members().map(|(name, value)| (name, value.as_text().as_bytes())).collect();
-        if let Some((name, _)) = fields.get(position(at.field)?) {
-            if at.member != 0 || (skip.contains(name) && at.offset != 0) {
-                return Err(out_of_range());
-            }
-        }
-        while let Some(&(name, value)) = fields.get(position(at.field)?) {
-            if !skip.contains(&name) {
-                let source = ValueSource::Text(value);
-                match page.value(db, RootPartKind::Field, name, source, at.offset)? {
-                    Some(offset) if offset < value.len() as u64 => {
-                        at.offset = offset;
-                        break;
-                    }
-                    Some(_) => {}
-                    None => break,
-                }
-            }
-            at = RootCursor { field: at.field + 1, member: 0, offset: 0 };
-        }
-        return page.finish(at, fields.len());
+        return read_raw_page(db, generation, header.byte_size, skip, cursor, page);
     }
+    let mut at = cursor;
     let fields = field_rows(db, generation)?;
     if let Some((name, row)) = fields.get(position(at.field)?) {
         let valid = match row.kind {
@@ -432,35 +411,173 @@ pub(super) fn read_root_page(
     page.finish(at, fields.len())
 }
 
+/// Reads a page of a root kept whole from its text in bounded slices, so no page reads or
+/// decodes the whole text. Each top-level member, a repeated name included, is a field part in
+/// text order, and a root that is not an object is one value part. A value is stepped over once,
+/// where the read first reaches it, and the cursor carries where it ends.
+fn read_raw_page(
+    db: &Connection,
+    generation: &str,
+    byte_size: u64,
+    skip: &[&str],
+    cursor: RootCursor,
+    mut page: PageWriter,
+) -> StoreResult<RootPage> {
+    let mut text = RawText::open(db, generation, byte_size)?;
+    let first = cursor == RootCursor::default();
+    let (lead, start) = text.next_byte(0)?.ok_or_else(malformed_root)?;
+    if lead != b'{' {
+        let end = if first {
+            let end = text.step_over(start)?;
+            text.end(end)?;
+            end
+        } else if cursor.field == start && cursor.member > start && cursor.member <= byte_size {
+            cursor.member
+        } else {
+            return Err(out_of_range());
+        };
+        let length = end - start;
+        let source = ValueSource::Raw(&text, start, length);
+        let offset = page.value(db, RootPartKind::Value, "", source, cursor.offset)?.ok_or_else(out_of_range)?;
+        return Ok(page.close((offset < length).then_some(RootCursor { field: start, member: end, offset })));
+    }
+    let mut at = if first {
+        match text.next_byte(start + 1)?.ok_or_else(malformed_root)? {
+            (b'}', close) => return text.end(close + 1).map(|()| page.close(None)),
+            (b'"', name) => RootCursor { field: name, member: 0, offset: 0 },
+            _ => return Err(malformed_root()),
+        }
+    } else if cursor.field > start && cursor.member > cursor.field && cursor.member <= byte_size {
+        cursor
+    } else {
+        return Err(out_of_range());
+    };
+    loop {
+        let (name, after) = text.token::<String>(at.field)?;
+        let value_start = match text.next_byte(after)?.ok_or_else(malformed_root)? {
+            (b':', colon) => text.next_byte(colon + 1)?.ok_or_else(malformed_root)?.1,
+            _ => return Err(malformed_root()),
+        };
+        let end = if at.member == 0 { text.step_over(value_start)? } else { at.member };
+        if end <= value_start {
+            return Err(out_of_range());
+        }
+        let length = end - value_start;
+        if !skip.contains(&name.as_str()) {
+            let source = ValueSource::Raw(&text, value_start, length);
+            match page.value(db, RootPartKind::Field, &name, source, at.offset)? {
+                Some(offset) if offset == length => {}
+                reached => {
+                    let offset = reached.unwrap_or(at.offset);
+                    return Ok(page.close(Some(RootCursor { member: end, offset, ..at })));
+                }
+            }
+        } else if at.offset != 0 {
+            return Err(out_of_range());
+        }
+        at = match text.next_byte(end)?.ok_or_else(malformed_root)? {
+            (b',', comma) => match text.next_byte(comma + 1)?.ok_or_else(malformed_root)? {
+                (b'"', name) => RootCursor { field: name, member: 0, offset: 0 },
+                _ => return Err(malformed_root()),
+            },
+            (b'}', close) => return text.end(close + 1).map(|()| page.close(None)),
+            _ => return Err(malformed_root()),
+        };
+    }
+}
+
+fn malformed_root() -> StoreError {
+    invalid("The stored root is not valid JSON")
+}
+
+/// What one step through the text of a root kept whole reads at a time.
+const SCAN_BYTES: usize = 1024;
+
+/// The text of a root kept whole, read through incremental I/O.
+struct RawText<'c> {
+    blob: rusqlite::blob::Blob<'c>,
+    length: u64,
+}
+
+impl<'c> RawText<'c> {
+    fn open(db: &'c Connection, generation: &str, byte_size: u64) -> StoreResult<Self> {
+        let rowid = root_rowid(db, generation)?;
+        let blob = db.blob_open(rusqlite::MAIN_DB, Stored::Raw.table(), Stored::Raw.column(), rowid, true)?;
+        if blob.len() as u64 != byte_size {
+            return Err(invalid("A stored root value does not match its recorded length"));
+        }
+        Ok(Self { blob, length: byte_size })
+    }
+
+    fn slice(&self, start: u64, length: usize) -> StoreResult<Vec<u8>> {
+        let mut bytes = vec![0; length];
+        self.blob.read_at_exact(&mut bytes, position(start)?)?;
+        Ok(bytes)
+    }
+
+    /// The first byte from `at` on that is not JSON whitespace, and its position.
+    fn next_byte(&self, mut at: u64) -> StoreResult<Option<(u8, u64)>> {
+        while at < self.length {
+            let chunk = self.slice(at, (self.length - at).min(64) as usize)?;
+            if let Some(index) = chunk.iter().position(|byte| !matches!(byte, b' ' | b'\t' | b'\n' | b'\r')) {
+                return Ok(Some((chunk[index], at + index as u64)));
+            }
+            at += chunk.len() as u64;
+        }
+        Ok(None)
+    }
+
+    /// Fails unless only whitespace follows `at`.
+    fn end(&self, at: u64) -> StoreResult<()> {
+        self.next_byte(at)?.map_or(Ok(()), |_| Err(malformed_root()))
+    }
+
+    /// Decodes the JSON value at `at` and returns it with the position after it.
+    fn token<T: serde::de::DeserializeOwned>(&mut self, at: u64) -> StoreResult<(T, u64)> {
+        use std::io::{Seek, SeekFrom};
+        self.blob.seek(SeekFrom::Start(at))?;
+        let reader = io::BufReader::with_capacity(SCAN_BYTES, &mut self.blob);
+        let mut values = serde_json::Deserializer::from_reader(reader).into_iter::<T>();
+        let value = values.next().ok_or_else(malformed_root)?.map_err(|_| malformed_root())?;
+        Ok((value, at + values.byte_offset() as u64))
+    }
+
+    /// Steps over the value at `at` without keeping it, and returns the position after it.
+    fn step_over(&mut self, at: u64) -> StoreResult<u64> {
+        Ok(self.token::<serde::de::IgnoredAny>(at)?.1)
+    }
+}
+
 fn position(index: u64) -> StoreResult<usize> {
     usize::try_from(index).map_err(|_| out_of_range())
 }
 
-/// Where a value's bytes are read from.
+/// Where a value's bytes are read from: a stored row, or `length` bytes of a root kept whole
+/// from `start`.
 #[derive(Clone, Copy)]
 enum ValueSource<'a> {
     Row(Stored, i64, u64),
-    Text(&'a [u8]),
+    Raw(&'a RawText<'a>, u64, u64),
 }
 
 impl ValueSource<'_> {
     fn length(self) -> u64 {
         match self {
             Self::Row(_, _, byte_size) => byte_size,
-            Self::Text(text) => text.len() as u64,
+            Self::Raw(_, _, length) => length,
         }
     }
 
     /// `length` bytes from `start`, a large stored value through incremental I/O.
     fn read(self, db: &Connection, start: u64, length: usize) -> StoreResult<Vec<u8>> {
-        let start = usize::try_from(start).map_err(|_| out_of_range())?;
         match self {
-            Self::Text(text) => Ok(text[start..start + length].to_vec()),
+            Self::Raw(text, at, _) => text.slice(at + start, length),
             Self::Row(stored, rowid, byte_size) if byte_size <= INLINE_BYTES as u64 => {
                 let value = read_value(db, stored, rowid)?;
                 if value.len() as u64 != byte_size {
                     return Err(invalid("A stored root value does not match its recorded length"));
                 }
+                let start = position(start)?;
                 Ok(value[start..start + length].to_vec())
             }
             Self::Row(stored, rowid, byte_size) => {
@@ -469,7 +586,7 @@ impl ValueSource<'_> {
                     return Err(invalid("A stored root value does not match its recorded length"));
                 }
                 let mut bytes = vec![0; length];
-                blob.read_at_exact(&mut bytes, start)?;
+                blob.read_at_exact(&mut bytes, position(start)?)?;
                 blob.close()?;
                 Ok(bytes)
             }
@@ -507,7 +624,7 @@ impl PageWriter {
         offset: u64,
     ) -> StoreResult<Option<u64>> {
         let length = source.length();
-        if offset > length {
+        if offset >= length {
             return Err(out_of_range());
         }
         let rest = usize::try_from(length - offset).map_err(|_| invalid("A stored root value is too large"))?;
@@ -541,6 +658,10 @@ impl PageWriter {
         self.page.body.extend_from_slice(&bytes);
         self.used += cost + cut;
         Ok(Some(offset + cut as u64))
+    }
+
+    fn close(self, next: Option<RootCursor>) -> RootPage {
+        RootPage { next, ..self.page }
     }
 
     fn finish(self, at: RootCursor, fields: usize) -> StoreResult<RootPage> {

@@ -7,6 +7,7 @@ export async function readNativeRoot(invoke) {
     try {
         const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
         const root = {}
+        let result = root
         const put = (target, name, value) => Object.defineProperty(target, name, { configurable: true, enumerable: true, writable: true, value })
         let container = null
         let fragments = []
@@ -31,7 +32,8 @@ export async function readNativeRoot(invoke) {
                 if (!done) continue
                 const value = JSON.parse(fragments.join(''))
                 fragments = []
-                if (kind === 0) {
+                if (kind === 4) result = value
+                else if (kind === 0) {
                     container = null
                     put(root, name, value)
                 } else if (Array.isArray(container)) container.push(value)
@@ -39,7 +41,7 @@ export async function readNativeRoot(invoke) {
             }
             cursor = header.next
         } while (cursor !== null)
-        return { revision, value: root }
+        return { revision, value: result }
     } finally {
         await invoke('pds_release_revision', { lease })
     }

@@ -135,6 +135,7 @@ const ROOT_PART_FIELD = 0
 const ROOT_PART_MAP = 1
 const ROOT_PART_COLLECTION = 2
 const ROOT_PART_MEMBER = 3
+const ROOT_PART_VALUE = 4
 
 type RootPagePart = [kind: number, name: string, length: number, done: boolean]
 
@@ -167,6 +168,8 @@ async function readRootPages(
     // A value may begin with U+FEFF after a fragment cut, so the decoder keeps it.
     const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
     const root: Record<string, unknown> = {}
+    // A root that is not an object arrives as one value.
+    let result: unknown = root
     let container: Record<string, unknown> | unknown[] | null = null
     let fragments: string[] = []
     let cursor: string | null = null
@@ -189,12 +192,14 @@ async function readRootPages(
                 if (fragments.length > 0) throw invalidRootPage()
                 container = kind === ROOT_PART_MAP ? {} : []
                 defineOwnEnumerableProperty(root, name, container)
-            } else if (kind === ROOT_PART_FIELD || kind === ROOT_PART_MEMBER) {
+            } else if (kind === ROOT_PART_FIELD || kind === ROOT_PART_MEMBER || kind === ROOT_PART_VALUE) {
                 fragments.push(decoder.decode(bytes.subarray(offset, end)))
                 if (done) {
                     const value: unknown = JSON.parse(fragments.length === 1 ? fragments[0] : fragments.join(''))
                     fragments = []
-                    if (kind === ROOT_PART_FIELD) {
+                    if (kind === ROOT_PART_VALUE) {
+                        result = value
+                    } else if (kind === ROOT_PART_FIELD) {
                         container = null
                         defineOwnEnumerableProperty(root, name, value)
                     } else if (Array.isArray(container)) {
@@ -214,7 +219,7 @@ async function readRootPages(
         cursor = header.next
     } while (cursor !== null)
     if (fragments.length > 0) throw invalidRootPage()
-    return { revision, value: root as unknown as PersistentRoot }
+    return { revision, value: result as PersistentRoot }
 }
 
 type StageRequest = (command: string, kind: PayloadTooLargeKind, args: Record<string, unknown>) => Promise<void>
