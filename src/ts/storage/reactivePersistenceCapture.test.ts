@@ -9,6 +9,9 @@ import {
 import type { Database } from './database.svelte'
 import { captureMaterializedCharacter, diffMaterializedCharacter } from './persistentUnitCapture'
 import { cloneConversationByMessage } from './conversationInsertPages'
+import type { WorkingSetCommit } from './persistentDataStore'
+import { createStoreStub } from './persistentDataStore.testSupport'
+import { oracleRootChanges, SaveCoordinator } from './saveCoordinator.testSupport'
 
 function fixture() {
     return createPersistentSaveObserverHarness({
@@ -388,4 +391,224 @@ describe('production reactive persistence captures', () => {
             pluginStorageJson(state.database.pluginCustomStorage),
         )
     })
+})
+
+type DifferentialMode = 'reactive' | 'plain' | 'fallback'
+
+function seededRandom(seed: number) {
+    let state = seed >>> 0
+    return () => {
+        state = (state + 0x6d2b79f5) >>> 0
+        let value = state
+        value = Math.imul(value ^ (value >>> 15), value | 1)
+        value ^= value + Math.imul(value ^ (value >>> 7), value | 61)
+        return ((value ^ (value >>> 14)) >>> 0) / 4294967296
+    }
+}
+
+function differentialDatabase(): Database {
+    const module = (id: string) => ({ id, name: `Module ${id}`, lorebook: [{ key: id, content: `${id} lore 한글`, nested: { depth: [1, { id }] } }] })
+    return {
+        username: 'Synthetic', setting: { nested: { count: 0 }, list: [1, 2] },
+        botPresets: [{ id: 'preset-a', name: 'A' }, { id: 'preset-b', name: 'B' }], botPresetsId: 0, selectedPersona: 0,
+        modules: ['m1', 'm2', 'm3'].map(module),
+        plugins: [{ name: 'p1', script: 'first', enabled: true }, { name: 'p2', script: 'second', enabled: false }],
+        loadouts: [{ id: 'l1', name: 'Loadout', modules: ['m1'] }], customModels: [{ id: 'c1', name: 'Model' }],
+        personas: [{ id: 'u1', name: 'First', icon: '', note: '' }, { id: 'u2', name: 'Second', icon: '', note: 'n' }],
+        explicitGlobalChatVariables: { hp: '1', toggle_dark: '1' }, protectedPresetValues: { temperature: 1 },
+        characters: [], pluginCustomStorage: {},
+    } as unknown as Database
+}
+
+/** The root the old capture serialized: separate areas removed and selections stored by ID. */
+function differentialRoot(database: Database): Record<string, unknown> {
+    const { characters: _characters, botPresets: _botPresets, pluginCustomStorage: _storage, pluginStorageMeta: _meta, ...root } = database
+    const value = root as Record<string, unknown>
+    if (Object.hasOwn(value, 'botPresetsId')) value.botPresetsId = database.botPresets?.[database.botPresetsId]?.['id'] ?? database.botPresetsId
+    if (Object.hasOwn(value, 'selectedPersona')) value.selectedPersona = database.personas?.[database.selectedPersona]?.id ?? database.selectedPersona
+    return value
+}
+
+function effectiveRootChanges(commit: { rootMutations?: unknown[]; unitMutations?: unknown[] }) {
+    return JSON.parse(JSON.stringify({ rootMutations: commit.rootMutations ?? [], unitMutations: commit.unitMutations ?? [] }))
+}
+
+async function runEntryBaselineDifferential(seed: number, mode: DifferentialMode, steps = 80) {
+    const random = seededRandom(seed)
+    const pick = <T,>(values: readonly T[]): T => values[Math.floor(random() * values.length)]
+    const state = mode === 'reactive' ? createPersistentSaveObserverHarness(differentialDatabase()) : { database: differentialDatabase() }
+    const db = () => state.database as unknown as Record<string, any>
+    const rootField = (key: string, value: unknown) => {
+        const database = state.database
+        if (key === 'botPresetsId') return database.botPresets?.[database.botPresetsId]?.['id'] ?? value
+        if (key === 'selectedPersona') return database.personas?.[database.selectedPersona]?.id ?? value
+        return value
+    }
+    const canonicalCapture = mode === 'fallback' ? undefined : createPersistenceCanonicalCapture({
+        root: () => state.database, rootField, pluginStorage: () => null, presets: () => null, character: () => null,
+    })
+    let revision = 1
+    let oracle: string | null = null
+    const failures: number[] = []
+    const interleaved: (() => void)[] = []
+    const mismatches: unknown[] = []
+    const commit = vi.fn(async (request: WorkingSetCommit) => {
+        const expected = oracleRootChanges(oracle, differentialRoot(state.database))
+        const actual = effectiveRootChanges(request)
+        const predicted = effectiveRootChanges(expected)
+        if (canonicalJson(actual) !== canonicalJson(predicted)) mismatches.push({ actual, predicted })
+        if (failures.length && failures[0] === commit.mock.calls.length) {
+            failures.shift()
+            throw new Error('synthetic commit failure')
+        }
+        oracle = expected.canonical
+        interleaved.shift()?.()
+        return { revision: request.expectedRevision + 1 }
+    })
+    const coordinator = new SaveCoordinator({
+        store: createStoreStub({ commit, replaceFromDatabase: vi.fn() }),
+        canonicalCapture,
+        captureRoot: () => differentialRoot(state.database) as never,
+        captureSelectedCharacter: () => null,
+        replaceDatabase: () => undefined,
+        clock: { setTimeout: () => ({}), clearTimeout: () => undefined },
+        onBackgroundError: () => undefined,
+    })
+    coordinator.initialize(revision)
+    oracle = canonicalJson(differentialRoot(state.database))
+    const retained: Record<string, any[]> = { modules: [], plugins: [], personas: [] }
+    let counter = 0
+    const fresh = () => `n${seed}-${++counter}`
+    const word = () => pick(['', 'After', '수정 🙂', 'x'.repeat(1 + Math.floor(random() * 40)), '__proto__'])
+    const list = (key: string) => (db()[key] ??= [])
+    const remove = (key: string) => {
+        const values = list(key)
+        if (!values.length) return
+        const [removed] = values.splice(Math.floor(random() * values.length), 1)
+        retained[key]?.push(removed)
+    }
+    const reorder = (key: string) => {
+        const values = list(key)
+        if (values.length < 2) return
+        const [moved] = values.splice(Math.floor(random() * values.length), 1)
+        values.splice(Math.floor(random() * (values.length + 1)), 0, moved)
+    }
+    const readd = (key: string, identity: string) => {
+        const candidate = retained[key]?.pop()
+        if (candidate && !list(key).some((value: any) => value[identity] === candidate[identity])) list(key).push(candidate)
+    }
+    const edits: Record<string, () => void> = {
+        username: () => { db().username = word() },
+        nested: () => { (db().setting ??= { nested: { count: 0 } }).nested ??= { count: 0 }; db().setting.nested.count = Math.floor(random() * 4) },
+        numbers: () => { (db().setting ??= {}).value = pick([Number.NaN, -0, Number.POSITIVE_INFINITY, 1.5, null, 0]) },
+        optional: () => { db().optional = pick([undefined, 'present', { inner: undefined, kept: [undefined, 1] }]) },
+        deleteField: () => { if (random() < 0.5) delete db().setting; else db().setting = { nested: { count: 9 } } },
+        moduleEdit: () => { const module = pick(list('modules')); if (!module) return; const lore = (module.lorebook ??= []); if (!lore.length) lore.push({}); lore[0].content = word() },
+        retainedEdit: () => { const module = pick([...retained.modules, ...list('modules')]); if (module) module.name = word() },
+        moduleReorder: () => reorder('modules'),
+        moduleDelete: () => remove('modules'),
+        moduleReadd: () => readd('modules', 'id'),
+        moduleAdd: () => { list('modules').push({ id: fresh(), name: word(), lorebook: [] }) },
+        moduleArray: () => { db().modules = [...list('modules')] },
+        moduleEmpty: () => { if (random() < 0.5) db().modules = []; else delete db().modules },
+        pluginEdit: () => { const plugin = pick(list('plugins')); if (plugin) plugin.script = word() },
+        pluginAdd: () => { list('plugins').push({ name: fresh(), script: word(), enabled: random() < 0.5 }) },
+        pluginDelete: () => remove('plugins'),
+        pluginReorder: () => reorder('plugins'),
+        pluginReadd: () => readd('plugins', 'name'),
+        personaEdit: () => { const persona = pick(list('personas')); if (persona) persona[pick(['name', 'note', 'icon'])] = word() },
+        personaAdd: () => { list('personas').push({ id: fresh(), name: word(), icon: '', note: '' }) },
+        personaDelete: () => remove('personas'),
+        personaReorder: () => reorder('personas'),
+        personaSelect: () => { db().selectedPersona = Math.floor(random() * 3) },
+        variableSet: () => { (db().explicitGlobalChatVariables ??= {})[pick(['hp', 'mp', 'toggle_dark', 'toggle_new'])] = word() },
+        variableDelete: () => { const values = db().explicitGlobalChatVariables; if (values) delete values[pick(Object.keys(values).concat('hp'))] },
+        protectedSet: () => { (db().protectedPresetValues ??= {})[pick(['temperature', 'topP'])] = pick([0.5, 1, 'x', { nested: true }]) },
+        protectedDelete: () => { const values = db().protectedPresetValues; if (values) delete values[pick(['temperature', 'topP'])] },
+        loadoutEdit: () => { const loadout = pick(list('loadouts')); if (loadout) loadout.modules = [...(loadout.modules ?? []), pick(['m1', 'm2'])] },
+        customModelAdd: () => { list('customModels').push({ id: fresh(), name: word() }) },
+        presetSelect: () => { db().botPresetsId = Math.floor(random() * 2) },
+        presetReorder: () => { db().botPresets.reverse() },
+        specialKeys: () => {
+            const setting = (db().setting ??= {})
+            // A state proxy reports a new key to cached captures only on assignment, which `__proto__` cannot use.
+            if (mode === 'reactive') setting[pick(['10', 'constructor'])] = word()
+            else Object.defineProperty(setting, pick(['__proto__', '10', 'constructor']), { value: word(), enumerable: true, writable: true, configurable: true })
+        },
+    }
+    const edit = () => {
+        pick(Object.values(edits))()
+        coordinator.markPersistentDataDirty(1)
+    }
+    const assertState = (step: string) => {
+        expect(mismatches, `${step}: committed root changes`).toEqual([])
+        expect(coordinator.capturePersistentBaselineRoot(), `${step}: acknowledged baseline`).toEqual(JSON.parse(oracle!))
+        if (canonicalCapture) expect(canonicalCapture.root(), `${step}: captured root`).toBe(canonicalJson(differentialRoot(state.database)))
+    }
+    const settle = async (step: string, flush: Promise<void>) => {
+        let failed = false
+        await flush.catch(() => { failed = true })
+        if (!failed) {
+            // A settled flush also adopts a difference that only empty split collections make.
+            const converged = oracleRootChanges(oracle, differentialRoot(state.database))
+            expect(effectiveRootChanges(converged), `${step}: settled without root changes`).toEqual({ rootMutations: [], unitMutations: [] })
+            oracle = converged.canonical
+        }
+        assertState(step)
+    }
+    for (let step = 0; step < steps; step++) {
+        const label = `seed ${seed} ${mode} step ${step}`
+        const action = random()
+        if (action < 0.55) edit()
+        else if (action < 0.68) await settle(`${label} flush`, coordinator.flushPendingDataLocally('differential'))
+        else if (action < 0.74) {
+            failures.push(commit.mock.calls.length + 1)
+            await settle(`${label} failed flush`, coordinator.flushPendingDataLocally('differential-failure'))
+            failures.length = 0
+        } else if (action < 0.82) {
+            interleaved.push(edit)
+            await settle(`${label} interleaved flush`, coordinator.flushPendingDataLocally('differential-interleaved'))
+            interleaved.length = 0
+        } else if (action < 0.88) {
+            const first = coordinator.flushPendingDataLocally('differential-queued')
+            edit()
+            const second = coordinator.flushPendingData('differential-queued-official')
+            edit()
+            await settle(`${label} queued flushes`, Promise.all([first, second]).then(() => undefined))
+        } else if (action < 0.94) {
+            // A received change projected into the working set and adopted as the acknowledged root.
+            const accepted = JSON.parse(oracle!) as Record<string, unknown>
+            const key = pick(['username', 'setting', 'modules', 'explicitGlobalChatVariables', 'personas'])
+            const unchanged = canonicalJson({ value: differentialRoot(state.database)[key] }) === canonicalJson({ value: accepted[key] })
+            const value = key === 'username' ? `remote ${fresh()}` : key === 'setting' ? { nested: { count: 5 }, remote: fresh() }
+                : key === 'modules' ? [...((accepted.modules as unknown[]) ?? []), { id: fresh(), name: 'Remote', lorebook: [] }]
+                : key === 'personas' ? [...((accepted.personas as unknown[]) ?? [])].reverse()
+                : { ...(accepted.explicitGlobalChatVariables as object), remote: fresh() }
+            if (unchanged) db()[key] = structuredClone(value)
+            accepted[key] = value
+            revision = coordinator.revision + 1
+            coordinator.adoptAppliedUnitState(revision, accepted as never, null, [])
+            oracle = canonicalJson(accepted)
+            assertState(`${label} adopted receive`)
+        } else {
+            // Overlapping captures beyond the two the old cache kept.
+            for (let index = 0; index < 3; index++) {
+                canonicalCapture?.root()
+                edit()
+            }
+            assertState(`${label} overlapping captures`)
+        }
+    }
+    await settle(`seed ${seed} ${mode} final flush`, coordinator.flushPendingDataLocally('differential-final'))
+}
+
+describe('entry baselines against the whole-root oracle', () => {
+    // Seeds that failed during development stay here as fixed cases.
+    const fixedSeeds: number[] = []
+    const seeds = [...fixedSeeds, ...Array.from({ length: 16 }, (_, index) => 1000 + index)]
+    it.each((['reactive', 'plain', 'fallback'] as const).flatMap((mode) => seeds.map((seed) => [mode, seed] as const)))(
+        'matches committed changes, acknowledged baseline and captured root for %s seed %i', async (mode, seed) => {
+            await runEntryBaselineDifferential(seed, mode)
+        },
+    )
 })
