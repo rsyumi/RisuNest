@@ -967,12 +967,17 @@ final class IosNativePlugin: Plugin, UIDocumentPickerDelegate, ASWebAuthenticati
         let args = try invoke.parseArgs(EndArgs.self)
         guard UUID(uuidString: args.id) != nil else { invoke.reject("Invalid publication identifier"); return }
         guard let staging = staging else { invoke.reject(rootUnavailable().localizedDescription); return }
-        let receipt = staging.appendingPathComponent("receipts/\(args.id).json")
-        guard FileManager.default.fileExists(atPath: receipt.path) else { invoke.resolve(["state": "unknown"]); return }
-        guard let result = try JSONSerialization.jsonObject(with: Data(contentsOf: receipt)) as? [String: Any] else {
-            invoke.reject("Invalid publication receipt"); return
+        // After the start sweep, a receipt an earlier run left reads as interrupted.
+        fileQueue.async {
+            self.sweepStaging()
+            let receipt = staging.appendingPathComponent("receipts/\(args.id).json")
+            guard FileManager.default.fileExists(atPath: receipt.path) else { invoke.resolve(["state": "unknown"]); return }
+            guard let data = try? Data(contentsOf: receipt),
+                  let result = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
+                invoke.reject("Invalid publication receipt"); return
+            }
+            invoke.resolve(result)
         }
-        invoke.resolve(result)
     }
 
     func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
@@ -1039,8 +1044,13 @@ final class IosNativePlugin: Plugin, UIDocumentPickerDelegate, ASWebAuthenticati
         let args = try invoke.parseArgs(EndArgs.self)
         guard UUID(uuidString: args.id) != nil else { invoke.reject("Invalid publication identifier"); return }
         guard let staging = staging else { invoke.reject(rootUnavailable().localizedDescription); return }
-        try NativeFileState(staging: staging).acknowledge(args.id)
-        invoke.resolve()
+        fileQueue.async {
+            self.sweepStaging()
+            do {
+                try NativeFileState(staging: staging).acknowledge(args.id)
+                invoke.resolve()
+            } catch { invoke.reject(error.localizedDescription) }
+        }
     }
 
     private func finishPicker(_ result: [String: Any]) {
