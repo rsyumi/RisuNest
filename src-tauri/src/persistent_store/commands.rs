@@ -2110,25 +2110,36 @@ pub(crate) fn pds_storage_stats(
 
 #[tauri::command(async)]
 pub(crate) fn pds_preserved_sources_usage(state: State<'_, PersistentStoreState>) -> StoreResult<u64> {
-    logged(
-        "pds_preserved_sources_usage",
-        with_store(state, |store| Ok(crate::portable_backup::preserved_source_bytes(store.repository_root())?)),
-    )
+    logged("pds_preserved_sources_usage", crate::async_worker::blocking(|| preserved_sources_usage(&state)))
+}
+
+// The walk runs outside the store lock, so a large area does not hold up saves.
+fn preserved_sources_usage(state: &PersistentStoreState) -> StoreResult<u64> {
+    let repository = with_store_mutex(state, |store| Ok(store.repository_root().to_path_buf()))?;
+    Ok(crate::portable_backup::preserved_source_bytes(&repository)?)
 }
 
 #[tauri::command(async)]
 pub(crate) fn pds_preserved_sources_delete(app: AppHandle, state: State<'_, PersistentStoreState>) -> StoreResult<()> {
-    logged("pds_preserved_sources_delete", crate::async_worker::blocking(|| {
-        // Backups read the preserved sources and restores write them while they hold the library.
-        let _permit = file_admission(&app)
-            .map(|admission| admission.file(true).map_err(|_| StoreError::AssetInventoryBusy))
-            .transpose()?;
-        let repository = with_store_mutex(&state, |store| Ok(store.repository_root().to_path_buf()))?;
-        crate::portable_backup::remove_set_aside_preserved_sources(&repository)?;
-        // The file cleanup reads them under the store lock.
-        with_store_mutex(&state, |store| Ok(crate::portable_backup::set_aside_preserved_sources(store.repository_root())?))?;
-        Ok(crate::portable_backup::remove_set_aside_preserved_sources(&repository)?)
-    }))
+    logged(
+        "pds_preserved_sources_delete",
+        crate::async_worker::blocking(|| delete_preserved_sources(file_admission(&app).as_ref(), &state)),
+    )
+}
+
+fn delete_preserved_sources(
+    admission: Option<&Arc<crate::native_file_jobs::admission::Admission>>,
+    state: &PersistentStoreState,
+) -> StoreResult<()> {
+    // Backups read the preserved sources and restores write them while they hold the library.
+    let _permit = admission
+        .map(|admission| admission.file(true).map_err(|_| StoreError::AssetInventoryBusy))
+        .transpose()?;
+    let repository = with_store_mutex(state, |store| Ok(store.repository_root().to_path_buf()))?;
+    crate::portable_backup::remove_set_aside_preserved_sources(&repository)?;
+    // The file cleanup reads them under the store lock.
+    with_store_mutex(state, |store| Ok(crate::portable_backup::set_aside_preserved_sources(store.repository_root())?))?;
+    Ok(crate::portable_backup::remove_set_aside_preserved_sources(&repository)?)
 }
 
 #[derive(serde::Serialize)]
@@ -4320,6 +4331,35 @@ mod tests {
         assert_ne!(pds_read_library_identity(app.state()).unwrap(), library);
         assert!(pds_commit_asset_alias(app.state(), alias, 3, Some(library)).is_err());
         assert_eq!(pds_read_revision(app.state()).unwrap(), 3);
+    }
+
+    #[test]
+    fn preserved_sources_delete_waits_for_the_library_and_empties_the_area() {
+        let directory = tempdir().unwrap();
+        let state = PersistentStoreState {
+            store: Mutex::new(Some(PersistentStore::open(directory.path()).unwrap())),
+            ..PersistentStoreState::default()
+        };
+        let admission = Arc::new(crate::native_file_jobs::admission::Admission::default());
+        let entry = directory.path().join("source-preservation").join("synthetic");
+        fs::create_dir_all(entry.join("objects")).unwrap();
+        fs::write(entry.join("index.sqlite"), [0_u8; 512]).unwrap();
+        fs::write(entry.join("objects").join("synthetic"), [0_u8; 1024]).unwrap();
+        // What an interrupted delete left is counted and removed with the rest.
+        let leftover = directory.path().join(".tmp-source-preservation-deleting");
+        fs::create_dir_all(&leftover).unwrap();
+        fs::write(leftover.join("index.sqlite"), [0_u8; 256]).unwrap();
+        assert_eq!(preserved_sources_usage(&state).unwrap(), 1792);
+
+        // A backup or restore holds the library.
+        let job = admission.file(false).unwrap();
+        assert_eq!(delete_preserved_sources(Some(&admission), &state), Err(StoreError::AssetInventoryBusy));
+        assert_eq!(preserved_sources_usage(&state).unwrap(), 1792);
+        drop(job);
+        delete_preserved_sources(Some(&admission), &state).unwrap();
+        assert_eq!(preserved_sources_usage(&state).unwrap(), 0);
+        assert!(!directory.path().join("source-preservation").exists());
+        assert!(!leftover.exists());
     }
 
     #[test]

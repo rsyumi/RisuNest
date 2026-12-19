@@ -56,14 +56,13 @@ export function formatRisuNestStorageBytes(bytes: number): string {
     return formatBytes(Math.max(0, bytes))
 }
 
-/** Cache API stores of downloaded models: WebLLM and the transformers.js model cache. */
-const MODEL_CACHE_NAMES = ['webllm/config', 'webllm/wasm', 'webllm/model', 'tfCache']
+/** Cache API stores of downloaded models: every WebLLM scope and the transformers.js model cache. */
+const isModelCache = (name: string): boolean => name.startsWith('webllm/') || name === 'tfCache'
 
 // Only caches that exist are opened, so measuring never creates one.
 async function modelCaches(): Promise<Cache[]> {
     if (typeof caches === 'undefined') return []
-    const present = new Set(await caches.keys())
-    return Promise.all(MODEL_CACHE_NAMES.filter((name) => present.has(name)).map((name) => caches.open(name)))
+    return Promise.all((await caches.keys()).filter(isModelCache).map((name) => caches.open(name)))
 }
 
 /** The bytes of the downloaded models, read one stored file at a time. */
