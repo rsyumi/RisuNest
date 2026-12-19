@@ -650,14 +650,22 @@ describe('SaveCoordinator', () => {
 
     it('fences complete character replacement with an expected revision', async () => {
         const database = makeDatabase()
+        // A default this device filled in, which the stored root does not hold.
+        ;(database as unknown as Record<string, unknown>).deviceDefault = 'Filled locally'
         const store = createStoreStub({
-            readRoot: vi.fn(async () => ({ revision: 7, value: captureRoot(database) })),
+            readRoot: vi.fn(async () => {
+                const { deviceDefault: _deviceDefault, ...root } = captureRoot(database) as Record<string, unknown>
+                return { revision: 7, value: root as PersistentRoot }
+            }),
             readCharacter: vi.fn(async () => ({
                 revision: 7,
                 value: { type: 'character', chaId: 'char-a', name: 'Alpha' } as CharacterDetail,
             })),
             queryConversations: vi.fn(async () => ({ revision: 7, items: [] })),
-            commit: vi.fn(async () => ({ revision: 8 })),
+            commit: vi.fn(async ({ expectedRevision }) => {
+                if (expectedRevision === 7) (database.characters[0] as character).desc = 'Edited during the write'
+                return { revision: expectedRevision + 1 }
+            }),
         })
         const coordinator = new SaveCoordinator({
             store,
@@ -687,6 +695,10 @@ describe('SaveCoordinator', () => {
             expectedRevision: 7,
             replaceCharacter: expect.objectContaining({chaId:'char-a',name:'Updated'}),
         })
+
+        await coordinator.flushPendingDataLocally('after-fenced-replacement')
+        expect(store.commit).toHaveBeenCalledTimes(2)
+        expect(vi.mocked(store.commit).mock.calls[1][0].rootMutations ?? []).toEqual([])
     })
 
     it('captures a root module and its asset identities before queueing and alias reads', async () => {
@@ -857,7 +869,7 @@ describe('SaveCoordinator', () => {
         expect(coordinator.revision).toBe(8)
     })
 
-    it('retains a concurrent live root mutation while the module commit awaits', async () => {
+    it('retains concurrent live and received root changes while the module commit awaits', async () => {
         const database = makeDatabase()
         // The stored module lacks a default this device filled in.
         database.modules = [{ id: 'edited', name: 'Edited', description: '' }, { id: 'filled', name: 'Filled', description: '', lorebook: [] }]
@@ -899,10 +911,16 @@ describe('SaveCoordinator', () => {
         await vi.waitFor(() => expect(commit).toHaveBeenCalledOnce())
         database.username = 'Concurrent username'
         database.modules[0].name = 'Edited during the write'
+        // A receive adopted while the append waits stores a field this device did not edit.
+        const received = coordinator.capturePersistentBaselineRoot()
+        received.mainPrompt = 'Received during the write'
+        database.mainPrompt = 'Received during the write'
+        coordinator.adoptAppliedUnitState(7, received, null, [])
         resolveCommit({ revision: 8 })
         await append
 
         expect(database.username).toBe('Concurrent username')
+        expect(database.mainPrompt).toBe('Received during the write')
         expect(database.modules.map((value) => [value.id, value.name])).toEqual([['edited', 'Edited during the write'], ['filled', 'Filled'], ['new-id', 'Imported']])
 
         await coordinator.flushPendingDataLocally('after-module-append')
