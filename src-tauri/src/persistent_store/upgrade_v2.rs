@@ -100,7 +100,7 @@ pub(crate) fn upgrade_library(
     context: &UpgradeContext<'_>,
     report: &mut Report<'_>,
 ) -> StoreResult<Upgrade> {
-    if !database_path.try_exists()? {
+    if !database_path.try_exists()? || header_version(database_path) == Some(schema::V2_SCHEMA_VERSION) {
         return Ok(Upgrade::NotNeeded);
     }
     let _upgrade = UPGRADE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -142,6 +142,15 @@ pub(crate) fn upgrade_library(
         crate::nlog!("warn", "checkpoint after the library upgrade failed: {error}");
     }
     Ok(Upgrade::Upgraded)
+}
+
+/// The schema version in the file header, read without a connection. It trails the log until a
+/// checkpoint, and the version only moves from the released one to the split one, so only the
+/// split version answers without asking SQLite.
+fn header_version(database_path: &Path) -> Option<u32> {
+    let mut header = [0u8; 64];
+    std::fs::File::open(database_path).ok()?.read_exact(&mut header).ok()?;
+    header.starts_with(b"SQLite format 3\0").then(|| u32::from_be_bytes([header[60], header[61], header[62], header[63]]))
 }
 
 fn stored_version(connection: &Connection) -> StoreResult<u32> {
@@ -1284,7 +1293,11 @@ mod tests {
         assert!(rebuild);
         drop(db);
         assert_eq!(untouched(&path), before);
-        // A second start finds the split library and converts nothing.
+        // A second start finds the split library from the file header alone, so it needs no
+        // connection, even while another one holds the file.
+        let holder = Connection::open(&path).unwrap();
+        holder.execute_batch("PRAGMA locking_mode = EXCLUSIVE").unwrap();
+        holder.query_row("SELECT COUNT(*) FROM meta", [], |_| Ok(())).unwrap();
         assert_eq!(upgrade(&path, &mut |_| panic!("no progress")).unwrap(), Upgrade::NotNeeded);
     }
 
