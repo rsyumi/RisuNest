@@ -1812,7 +1812,7 @@ fn patch_character_fields(
     if edits.is_empty() {
         return Ok(());
     }
-    if edits.iter().any(|(p, _)| query::compact_only(RecordFamily::Character, &p[2])) {
+    if edits.iter().any(|(p, _)| record_fields::compact_only(RecordFamily::Character, &p[2])) {
         let mut detail = character_detail(tx, generation, id)?;
         for (p, next) in edits {
             patch_character(&mut detail, &p, next, local)?;
@@ -1946,7 +1946,7 @@ fn apply_value(
         "character" => patch_character_fields(tx, generation, &p[1], vec![(p.clone(), next)], local)?,
         "conversation" => {
             let owner = conversation_owner(&p[1], &p[2]);
-            if query::compact_only(RecordFamily::Conversation, &p[3]) {
+            if record_fields::compact_only(RecordFamily::Conversation, &p[3]) {
                 let mut v=record_value(tx,generation,owner)?.ok_or_else(||error("parent-missing"))?;
                 patch(&mut v, &p[3], next)?;
                 let record = commit::write_record_text(tx, generation, owner, &serde_json::to_vec(&v)?)?;
@@ -1960,7 +1960,7 @@ fn apply_value(
         }
         "preset" => {
             let owner = preset_owner(&p[1]);
-            if query::compact_only(RecordFamily::Preset, &p[2]) {
+            if record_fields::compact_only(RecordFamily::Preset, &p[2]) {
                 let mut v = record_value(tx, generation, owner)?.ok_or_else(|| error("parent-missing"))?;
                 patch(&mut v, &p[2], next)?;
                 let record = commit::write_record_text(tx, generation, owner, &serde_json::to_vec(&v)?)?;

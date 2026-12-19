@@ -373,7 +373,7 @@ fn drop_record_references(
         return Ok(());
     }
     let fields = first_keys(&edits);
-    if fields.iter().any(|field| query::compact_only(owner.family, field)) {
+    if fields.iter().any(|field| record_fields::compact_only(owner.family, field)) {
         let Ok(mut value) = serde_json::from_str::<Value>(&query::record_body(transaction, staging, owner)?) else {
             return Ok(());
         };

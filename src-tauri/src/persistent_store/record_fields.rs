@@ -712,7 +712,8 @@ fn json_value(value: &[u8]) -> StoreResult<&str> {
     std::str::from_utf8(value).map_err(|_| not_json())
 }
 
-fn compact_only(family: RecordFamily, field: &str) -> bool {
+/// Whether a record field stays in the compact body, so it is written with its whole record.
+pub(crate) fn compact_only(family: RecordFamily, field: &str) -> bool {
     COMPACT_ONLY.iter().any(|(listed, name)| *listed == family && *name == field)
 }
 
