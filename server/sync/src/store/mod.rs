@@ -251,6 +251,7 @@ impl Store {
         if create {
             fs::create_dir_all(root.parent().ok_or(Error::new("invalid-data-dir", 400))?)?;
         }
+        backup::discard_restore_stages(root);
         let root = crate::resolve_data_root(root)?;
         if create {
             fs::create_dir_all(&root)?;
