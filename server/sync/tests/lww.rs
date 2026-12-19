@@ -802,9 +802,40 @@ fn retirement_is_permanent_suppresses_children_and_survives_pruning() {
         .unwrap()
         .accepted_keys
         .is_empty());
+    // The removed child's parent rows go with the retirement, including the
+    // one through its conversation.
+    let db = Connection::open(root.path().join("metadata.sqlite")).unwrap();
+    let parent_rows = || {
+        db.query_row("SELECT count(*) FROM unit_parents", [], |r| {
+            r.get::<_, i64>(0)
+        })
+        .unwrap()
+    };
+    assert_eq!(parent_rows(), 0);
+    // A retirement under the retired parent is still recorded, without a row
+    // for that parent, and a retirement stores only its key.
+    let chat_deletion = unit(
+        &["exists", "conversation", "c", "chat"],
+        WRITER_A,
+        202,
+        UnitValue::Deleted,
+    );
+    store
+        .push(
+            &a,
+            &request(&store, WRITER_A, "chat-delete", vec![chat_deletion.clone()]),
+        )
+        .unwrap();
+    assert_eq!(parent_rows(), 0);
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM retired WHERE body=''", [], |r| r
+            .get::<_, i64>(0))
+            .unwrap(),
+        2
+    );
     expire_journal(root.path());
     store.maintain().unwrap();
-    assert_eq!(state(&store, &a), vec![deletion]);
+    assert_eq!(state(&store, &a), vec![deletion, chat_deletion]);
 }
 
 #[test]
