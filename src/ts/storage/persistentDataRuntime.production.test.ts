@@ -22,8 +22,10 @@ import {
 } from '../plugins/pluginStorageStore'
 import { getV2PluginAPIs } from '../plugins/plugins.svelte'
 import type { Chat, Database, PresetSource } from './database.svelte'
-import type { PersistentDataStore, PersistentUnitMutation, WorkingSetCommit } from './persistentDataStore'
-import { createStoreStub } from './persistentDataStore.testSupport'
+import { ROOT_MEMBER_IDENTITIES, type PersistentDataStore, type PersistentRoot, type PersistentUnitMutation, type RootChangeSelector, type WorkingSetCommit } from './persistentDataStore'
+import { createLeaseStub, createStoreStub } from './persistentDataStore.testSupport'
+import { projectRootSelection } from './storeSelectors'
+import { applyTargetedWorkingSetInvalidation } from './targetedWorkingSetInvalidation'
 import { applyConversationPresetBinding, captureCurrentPreset, carryPresetBinding, carryPresetOverride, fillRootFieldDefaults, getDatabase, getEffectivePresetId, normalizeDatabaseDefaults, setDatabase, setDatabaseLite, setEffectivePresetOverride, setPreset } from './database.svelte'
 import { createPresetWorkingSetController } from './presetWorkingSetOperations'
 import { presetEditorDBState } from './presetEditor.svelte'
@@ -758,9 +760,9 @@ describe('production persistent working-set publication', () => {
                     return value
                 })
             } else {
-                const read = lease.readRoot.bind(lease)
-                vi.spyOn(lease, 'readRoot').mockImplementationOnce(async () => {
-                    const value = await read()
+                const read = lease.readRootSelection.bind(lease)
+                vi.spyOn(lease, 'readRootSelection').mockImplementationOnce(async (selection) => {
+                    const value = await read(selection)
                     entered()
                     await blocked
                     return value
@@ -2515,5 +2517,93 @@ describe('received plugin records', () => {
         await vi.dynamicImportSettled()
 
         expect(pluginRuntime.load).not.toHaveBeenCalled()
+    })
+})
+
+describe('a targeted root refresh through the root preparation', () => {
+    // Inputs of the rules where one field's prepared value reads another, each away from its default.
+    function ruleInputs(): Record<string, unknown> {
+        return {
+            username: 'Stored user', userIcon: 'stored-icon', userNote: 'Stored note',
+            colorScheme: { ...normalizeDatabaseDefaults({} as Database).colorScheme, bgcolor: '#102030' }, colorSchemeName: 'custom',
+            aiModel: 'ollama-cloud', ollamaModel: 'stored-model', ollamaModelName: 'Stored model',
+            loreBook: [0, 1, 2].map((index) => ({ name: `Book ${index}`, data: [] })), loreBookPage: 2,
+            plugins: [{ name: 'stored-plugin', script: '', arguments: {}, realArg: {}, version: '3.0', customLink: [] }],
+            enableScrollToActiveChar: false, supaMemoryPrompt: 'Stored summary prompt', hypaV3Settings: { memoryTokensRatio: 0.3 },
+            antiClaudeOverload: true, translatorPrompt: 'Stored translator prompt', translatorMaxResponse: 900, translatorPresetId: 1,
+            translatorPresets: [{ name: 'First', prompt: 'First prompt', maxResponse: 500 }, { name: 'Second', prompt: 'Second prompt', maxResponse: 700 }],
+            // Members whose preparation reads only the member itself.
+            modules: [{ id: 'module-one', name: 'Module', description: '', lorebook: [{ key: 'key', comment: 'Lore', content: 'Lore content', mode: 'normal',
+                insertorder: 100, alwaysActive: false, secondkey: '', selective: false, activationPercent: 50 }] }],
+            explicitGlobalChatVariables: { alpha: 'one' },
+        }
+    }
+
+    function auxiliaryModelInputs(): Record<string, unknown> {
+        const { aiModel: _aiModel, ...inputs } = ruleInputs()
+        return { ...inputs, subModel: 'ollama-cloud' }
+    }
+
+    // A stored root of the current format, with values that only an older format or another field would change.
+    function preparedRoot(): Record<string, unknown> {
+        const { characters: _characters, botPresets: _botPresets, pluginCustomStorage: _storage, ...root } =
+            normalizeDatabaseDefaults(ruleInputs() as unknown as Database)
+        return {
+            ...structuredClone(root), formatversion: 5,
+            customBackground: 'legacy/assets/background.png', userIcon: 'legacy/assets/icon.png', loreBookToken: 4000,
+            antiClaudeOverload: true, antiServerOverloads: false, ollamaCloudModel: '', ollamaCloudModelName: 'Stale name',
+        }
+    }
+
+    function reader(root: Record<string, unknown>, revision: number) {
+        return createLeaseStub({
+            revision,
+            readRoot: async () => ({ revision, value: structuredClone(root) as PersistentRoot }),
+            readRootSelection: async (selection) => projectRootSelection(structuredClone(root) as PersistentRoot, revision, selection),
+            queryPresets: async () => ({ revision, items: [{ id: 'preset-a', configuredIndex: 0, name: 'A' }] }),
+            readPreset: async () => ({ revision, value: { id: 'preset-a', name: 'A' } as unknown as Database['botPresets'][number] }),
+            queryCharacters: async () => ({ revision, items: [] }),
+        })
+    }
+
+    it.each([
+        ['a root holding only the rule inputs', ruleInputs],
+        ['a root naming the cloud model as its auxiliary model', auxiliaryModelInputs],
+        ['a prepared root', preparedRoot],
+    ])('gives each field or member changed in %s the value the whole root prepares', async (_name, storedRoot) => {
+        const options = {
+            selectedCharacterId: null, selectedConversationId: null, activeCharacterIds: new Set<string>(),
+            prepareRoot: (root: PersistentRoot) => preparePersistentRootForWorkingSet(root, { now: 1_700_000_000_000 }),
+        }
+        // A default persona gets a new random ID each time a root is prepared.
+        const comparable = (value: unknown) => canonicalJson(value ?? null).replace(/[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}/g, 'uuid')
+        const stored = storedRoot()
+        const differences: string[] = []
+        const compare = async (name: string, before: Record<string, unknown>, after: Record<string, unknown>, change: RootChangeSelector) => {
+            const previous = await projectPinnedScalableWorkingSet(reader(before, 1), options)
+            const targeted = await applyTargetedWorkingSetInvalidation(previous, [{ kind: 'root', key1: '', key2: '' }], reader(after, 2),
+                { ...options, rootChanges: [change] })
+            const full = await projectPinnedScalableWorkingSet(reader(after, 2), options)
+            if (comparable(targeted?.database) !== comparable(full)) differences.push(name)
+        }
+        for (const field of Object.keys(stored)) {
+            const { [field]: _removed, ...removed } = stored
+            await compare(`${field} kept`, stored, stored, ['field', field])
+            await compare(`${field} removed`, stored, removed, ['field', field])
+            await compare(`${field} added`, removed, stored, ['field', field])
+        }
+        for (const [field, identity] of Object.entries(ROOT_MEMBER_IDENTITIES)) {
+            const value = stored[field]
+            if (!value || typeof value !== 'object') continue
+            const members = identity === null ? Object.keys(value) : (value as Record<string, unknown>[]).map((member) => member[identity] as string)
+            for (const member of members) {
+                const changed = structuredClone(stored)
+                if (identity === null) (changed[field] as Record<string, unknown>)[member] = 'Changed'
+                else (changed[field] as Record<string, unknown>[]).find((entry) => entry[identity] === member)!.note = 'Changed'
+                await compare(`${field} ${member} kept`, stored, stored, ['member', field, member])
+                await compare(`${field} ${member} changed`, stored, changed, ['member', field, member])
+            }
+        }
+        expect(differences).toEqual([])
     })
 })

@@ -383,6 +383,9 @@ export interface ContentChangeWindow {
     afterRevision: DataRevision | null
 }
 
+/** A root change in a window: the root as one value, one field, or one member of a field. */
+export type RootChangeSelector = readonly ['root'] | readonly ['field', string] | readonly ['member', string, string]
+
 export const CONTENT_CHANGE_PAGE_LIMIT = 1_024
 
 export interface PresetSummary {
@@ -689,6 +692,8 @@ export interface PersistentRevisionReader {
         afterKey: ContentChangeKey | null,
         limit: number,
     ): Promise<ContentChangeKey[]>
+    /** The root changes of the same window, or null when more than `limit` changed. */
+    readWorkingSetRootChanges?(afterRevision: DataRevision, limit: number): Promise<RootChangeSelector[] | null>
 }
 
 export interface PersistentRevisionLease extends PersistentRevisionReader {

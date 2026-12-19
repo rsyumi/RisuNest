@@ -877,7 +877,6 @@ pub(super) fn validate_root(db: &Connection, generation: &str) -> StoreResult<()
 
 /// UI changes after `after`, ordered by revision and selector. Returns whole revisions only, at
 /// most `limit` rows unless one revision alone has more, which is then returned whole.
-#[allow(dead_code, reason = "unwired")]
 pub(super) fn read_changes(
     db: &Connection,
     generation: &str,

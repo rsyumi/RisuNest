@@ -14,6 +14,7 @@ import { createLeaseStub, createStoreStub } from './persistentDataStore.testSupp
 import { oracleRootChanges, SaveCoordinator } from './saveCoordinator.testSupport'
 import { changedRootKeys, rootDraftMutations, rootFromEntries } from './entryBaselines'
 import { applyLwwWorkingSetUnits, captureLwwWorkingSetBaseline } from './lwwWorkingSetApply'
+import { projectRootSelection } from './storeSelectors'
 
 function fixture() {
     return createPersistentSaveObserverHarness({
@@ -639,7 +640,8 @@ async function runEntryBaselineDifferential(seed: number, mode: DifferentialMode
             unit = ['order', 'characters']
         }
         const baseline = captureLwwWorkingSetBaseline(state.database, coordinator.capturePersistentBaselineEntries(), null, [])
-        const reader = createLeaseStub({ readRoot: async () => ({ revision: coordinator.revision + 1, value: accepted as never }) })
+        const readRevision = coordinator.revision + 1
+        const reader = createLeaseStub({ revision: readRevision, readRootSelection: async (selection) => projectRootSelection(accepted, readRevision, selection) })
         await applyLwwWorkingSetUnits(state.database, baseline, reader, [JSON.stringify(unit)], undefined, true)
         // The projection edits a draft, so the acknowledged fields change only when it is adopted.
         expect(rootFromEntries(coordinator.capturePersistentBaselineEntries())).toEqual(JSON.parse(oracle!))

@@ -32,6 +32,7 @@ const leaseMembers = {
     readAssetOwnerHead: 'method',
     readWorkingSetChangeWindow: 'optional',
     readWorkingSetChangePage: 'optional',
+    readWorkingSetRootChanges: 'optional',
     release: 'method',
 } satisfies MemberKind<PersistentRevisionLease>
 
