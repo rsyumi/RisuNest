@@ -344,6 +344,29 @@ pub(crate) fn release_cas_job(
     }
 }
 impl PersistentStore {
+    /// Publication directories that no segment names, and the temporary spools that ended
+    /// processes left in the ones a segment names. Any segment that cannot be read keeps every
+    /// directory, because it may name any of them.
+    pub(super) fn external_lww_abandoned_publications(&self) -> StoreResult<Vec<crate::trust_boundary::OwnedEntry>> {
+        use crate::trust_boundary::{is_tempfile_name, is_uuid_name, list_owned_entries};
+        let mut statement = self.device_store()?.connection().prepare(
+            "SELECT CASE WHEN json_valid(metadata) THEN json_extract(metadata,'$.assetJob.jobId') ELSE '' END FROM external_lww_segments")?;
+        let named = statement.query_map([], |row| row.get::<_, Option<String>>(0))?
+            .collect::<Result<std::collections::BTreeSet<_>, _>>()?;
+        if named.contains(&Some(String::new())) {
+            return Ok(Vec::new());
+        }
+        let base = self.repository_root.join("external-storage");
+        let mut found = Vec::new();
+        for entry in list_owned_entries(&base, &base.join("lww-publications"), is_uuid_name)? {
+            if named.contains(&Some(entry.name().to_owned())) {
+                found.extend(list_owned_entries(&base, &entry.path(), |name| is_tempfile_name(name, ".tmp"))?);
+            } else {
+                found.push(entry);
+            }
+        }
+        Ok(found)
+    }
     pub(super) fn external_lww_active_asset_roots(&self) -> StoreResult<crate::asset_repository::migration_gc::AssetRootSet> {
         let device = self.device_store()?;
         let db = device.connection();

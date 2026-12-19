@@ -1297,3 +1297,38 @@ fn cancelling_recovery_validation_stops_at_the_next_object_or_chunk() {
     crate::external_storage::capture::validate_recovery_sources([&reference], root, &never)
         .unwrap();
 }
+
+#[test]
+fn startup_deletes_publication_files_that_no_segment_names() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = PersistentStore::open(directory.path()).unwrap();
+    let publications = directory.path().join("external-storage").join("lww-publications");
+    let (named, unnamed) = (uuid::Uuid::new_v4().to_string(), uuid::Uuid::new_v4().to_string());
+    let segment = |seq: &str, metadata: String| {
+        store.device_store().unwrap().connection().execute(
+            "INSERT INTO external_lww_segments VALUES('synthetic','synthetic',?1,'1',?2,X'',0)",
+            rusqlite::params![seq, metadata],
+        ).unwrap();
+    };
+    segment("1", json!({"assetJob": {"jobId": named}}).to_string());
+    for path in [
+        publications.join(&named).join("bodies").join("object"),
+        publications.join(&named).join(".tmpAb12Cd"),
+        publications.join(&unnamed).join("controls").join("control"),
+        publications.join("unrelated").join("kept"),
+    ] {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, b"synthetic").unwrap();
+    }
+    // A segment that cannot be read may name any directory.
+    segment("2", "{".into());
+    assert!(store.start_leftovers().is_empty());
+    store.device_store().unwrap().connection().execute("DELETE FROM external_lww_segments WHERE seq='2'", []).unwrap();
+    for entry in store.start_leftovers() {
+        assert!(entry.remove().unwrap());
+    }
+    assert!(publications.join(&named).join("bodies").join("object").is_file());
+    assert!(!publications.join(&named).join(".tmpAb12Cd").exists());
+    assert!(!publications.join(&unnamed).exists());
+    assert!(publications.join("unrelated").join("kept").is_file());
+}

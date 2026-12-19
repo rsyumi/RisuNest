@@ -1145,6 +1145,12 @@ fn open_persistent_store(
     let persistent_store = PersistentStore::open(app_data_dir)?;
     let revision = persistent_store.revision()?;
     crate::generation_diagnostics::root_bytes_observed(persistent_store.logical_root_bytes());
+    // The first open of the process lists what ended processes left while it still holds the
+    // store, so no work of this run can have created such a name yet.
+    static START_LEFTOVERS: std::sync::Once = std::sync::Once::new();
+    START_LEFTOVERS.call_once(|| {
+        crate::trust_boundary::remove_owned_entries_later(persistent_store.start_leftovers(), "Persistent store");
+    });
     *store = Some(persistent_store);
 
     Ok(PersistentStoreOpenResult {
