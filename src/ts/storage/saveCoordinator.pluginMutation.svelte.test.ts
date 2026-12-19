@@ -700,6 +700,11 @@ describe('V3 plugin storage values', () => {
     })
 })
 
+// Mapping keeps the subclass, whose hook the serializer calls.
+class Tagged extends Array<unknown> {
+    toJSON() { return 'tagged' }
+}
+
 describe('canonical clone and equality', () => {
     type InputForm = 'plain' | 'proxy' | 'state'
     type Outcome = { value: unknown } | { error: unknown }
@@ -972,10 +977,6 @@ describe('canonical clone and equality', () => {
         cyclic.self = cyclic
         const revoked = Proxy.revocable<unknown[]>([], {})
         revoked.revoke()
-        // Mapping keeps the subclass, whose hook the serializer calls.
-        class Tagged extends Array<unknown> {
-            toJSON() { return 'tagged' }
-        }
         const values: unknown[] = [
             undefined, Symbol('top'), () => 1, BigInt(1), { nested: [BigInt(2)] }, cyclic, revoked.proxy,
             { get value() { throw new SyntaxError('synthetic getter failure') } },
