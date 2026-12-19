@@ -2,15 +2,14 @@ import { NativeFileJobError, type NativeFileJobOptions } from './nativeFileJobs'
 import { language } from 'src/lang'
 import { join } from "@tauri-apps/api/path";
 import { nativeDataPath } from "./nativePaths";
-import { mkdir, open, readDir, remove, stat } from "@tauri-apps/plugin-fs";
+import { mkdir, open, remove } from "@tauri-apps/plugin-fs";
 import { runContentImport } from "./contentImportOperation";
 import { syntheticNativeFileJobStatus } from "./nativeFileJobs";
 
-/** The private inbox for dropped files. Stale copies an interrupted process left behind are removed first. */
+/** The private inbox for dropped files. The app removes copies an interrupted process left when it starts. */
 export async function openContentInbox(): Promise<string> {
   const directory = await nativeDataPath("content-import-inbox");
   await mkdir(directory, { recursive: true });
-  await cleanupContentInbox(directory);
   return directory;
 }
 
@@ -126,28 +125,4 @@ export async function importNativeContentFile(
       );
     }
   });
-}
-
-/** Recover only this adapter's stale, private source files after an interrupted process. */
-async function cleanupContentInbox(directory: string): Promise<void> {
-  const staleBefore = Date.now() - 24 * 60 * 60 * 1000;
-  const entries = await readDir(directory);
-  for (const entry of entries) {
-    if (
-      !entry.isFile ||
-      entry.isSymlink ||
-      !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.[a-z0-9]+$/.test(
-        entry.name,
-      )
-    )
-      continue;
-    const path = await join(directory, entry.name);
-    try {
-      const metadata = await stat(path);
-      if (metadata.mtime && metadata.mtime.getTime() < staleBefore)
-        await remove(path);
-    } catch {
-      /* A concurrent cleanup may already have removed the stale source. */
-    }
-  }
 }

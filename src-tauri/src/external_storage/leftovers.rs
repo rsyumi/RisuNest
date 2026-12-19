@@ -8,7 +8,10 @@ use super::{
     runtime::{connection_directory, job_directory, local_error},
     runtime_restore::discard_finished_staging,
 };
-use crate::trust_boundary::is_link_like;
+use crate::trust_boundary::{
+    is_link_like, is_tempfile_name, is_uuid_name, list_owned_entries, remove_owned_entries_later, remove_owned_entry,
+    OwnedEntry,
+};
 use tauri::{AppHandle, Manager, Runtime};
 use std::{
     collections::BTreeSet,
@@ -62,32 +65,12 @@ pub(super) fn managed_directory(root: &Path, directory: &Path) -> io::Result<boo
     Ok(true)
 }
 
-/// Deletes without ever following a link; a link stops the removal instead.
-pub(super) fn remove_tree(path: &Path) -> io::Result<()> {
-    let metadata = match fs::symlink_metadata(path) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
-        other => other?,
-    };
-    if is_link_like(&metadata) {
-        return Err(linked());
-    }
-    let removed = if metadata.is_dir() {
-        for entry in fs::read_dir(path)? {
-            remove_tree(&entry?.path())?;
-        }
-        fs::remove_dir(path)
-    } else {
-        fs::remove_file(path)
-    };
-    match removed {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-        other => other,
-    }
-}
-
 fn remove_managed(root: &Path, directory: &Path) -> io::Result<()> {
     if managed_directory(root, directory)? {
-        remove_tree(directory)?;
+        let (Some(parent), Some(name)) = (directory.parent(), directory.file_name().and_then(|name| name.to_str())) else {
+            return Err(linked());
+        };
+        remove_owned_entry(&root.join("external-storage"), parent, name, |_| true)?;
     }
     Ok(())
 }
@@ -111,16 +94,26 @@ pub(crate) fn managed_scratch(root: &Path, prefix: &str) -> Result<tempfile::Tem
     local_scratch(root, prefix).map_err(local_error)
 }
 
+/// Deletes what a connection kept on this device, at its removal.
 pub(crate) fn remove_connection_directory(root: &Path, connection_id: &str) -> io::Result<()> {
-    remove_managed(root, &connection_directory(root, connection_id))
+    remove_managed(root, &connection_directory(root, connection_id))?;
+    let base = root.join("external-storage");
+    remove_owned_entry(&base, &base.join("package-cache"), connection_id, is_uuid_name).map(drop)
+}
+
+/// Deletes a job's directory once its spool is released. Nothing reads it again, because a
+/// settled job is never resumed.
+pub(super) fn remove_job_directory(root: &Path, connection_id: &str, job_id: &str) -> io::Result<()> {
+    remove_managed(root, &job_directory(root, connection_id, job_id))
 }
 
 pub(crate) fn remove_at_startup(root: &Path) {
     if !root.join("external-storage").is_dir() {
         return;
     }
-    if let Err(error) = remove_unowned(root) {
-        crate::nlog!("warn", "External storage leftovers were not removed: {error}");
+    match remove_unowned(root) {
+        Ok(later) => remove_owned_entries_later(later, "External storage"),
+        Err(error) => crate::nlog!("warn", "External storage leftovers were not removed: {error}"),
     }
 }
 
@@ -194,7 +187,12 @@ pub(crate) fn collect_released_content_later<R: Runtime>(app: &AppHandle<R>) {
 
 /// Runs only after the normal PDS open has passed startup recovery admission.
 /// Each pass visits one page, including owners that were retained last time.
-pub(crate) fn reclaim_terminal_spools_later(app: &AppHandle) {
+pub(crate) fn reclaim_terminal_spools_later<R: Runtime>(app: &AppHandle<R>) {
+    if app.try_state::<JobCommandState>().is_none()
+        || app.try_state::<crate::native_file_jobs::NativeFileJobState>().is_none()
+    {
+        return;
+    }
     let Ok(root) = super::runtime::root(app) else { return; };
     if !root.join("external-jobs.sqlite").is_file() { return; }
     let worker = app.state::<JobCommandState>().track_worker();
@@ -257,21 +255,66 @@ fn reclaim_terminal_spool(
         && super::journal::TransferJournal::left_uploads(&directory, id)?.is_empty()
     {
         jobs.release_spool(id)?;
+        if let Err(error) = remove_job_directory(root, &job.request.connection_id, id) {
+            crate::nlog!("warn", "External job directory was not removed: {error}");
+        }
     }
     Ok(())
 }
 
-fn remove_unowned(root: &Path) -> Result<()> {
+fn is_job_directory_name(name: &str) -> bool {
+    name.len() == 16 && name.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+fn is_cache_scratch_name(name: &str) -> bool {
+    is_tempfile_name(name, ".tmp")
+}
+
+fn is_package_cache_name(name: &str) -> bool {
+    is_uuid_name(name) || is_cache_scratch_name(name)
+}
+
+fn listed(found: &mut Vec<OwnedEntry>, listing: io::Result<Vec<OwnedEntry>>) {
+    match listing {
+        Ok(entries) => found.extend(entries),
+        Err(error) => crate::nlog!("warn", "External storage leftovers were not listed: {error}"),
+    }
+}
+
+/// Removes what nothing can own again and returns the larger leftovers, which are deleted
+/// beside startup. Every name is listed before a command of this run can create one.
+fn remove_unowned(root: &Path) -> Result<Vec<OwnedEntry>> {
     remove_managed(root, &root.join("external-storage").join("scratch")).map_err(local_error)?;
+    let base = root.join("external-storage");
     let directories = connection_directories(root).map_err(local_error)?;
-    let live: BTreeSet<String> = ConnectionStore::open(root)?
-        .ids()?
+    let ids = ConnectionStore::open(root)?.ids()?;
+    let live: BTreeSet<String> = ids
         .iter()
         .map(|id| connection_directory(root, id))
         .filter_map(|path| path.file_name()?.to_str().map(str::to_owned))
         .collect();
+    // A job's directory stays while its spool is unreleased, also when its row cannot be read.
+    // When the jobs cannot be read at all, every job directory stays.
+    let owned_jobs: Option<BTreeSet<PathBuf>> = if root.join("external-jobs.sqlite").is_file() {
+        match JobStore::open(root).and_then(|jobs| jobs.spool_owners()) {
+            Ok(owners) => Some(owners.iter().map(|(connection, id)| job_directory(root, connection, id)).collect()),
+            Err(error) => {
+                crate::nlog!("warn", "External job directories were not examined: {error}");
+                None
+            }
+        }
+    } else {
+        Some(BTreeSet::new())
+    };
+    let mut later = Vec::new();
     for (name, directory) in directories {
         let removed = if live.contains(&name) {
+            listed(&mut later, list_owned_entries(&base, &directory.join("package-cache"), is_cache_scratch_name));
+            if let Some(owned) = &owned_jobs {
+                listed(&mut later, list_owned_entries(&base, &directory.join("jobs"), is_job_directory_name).map(|entries| {
+                    entries.into_iter().filter(|entry| !owned.contains(&entry.path())).collect()
+                }));
+            }
             remove_managed(root, &directory.join("package-cache").join("build"))
         } else {
             remove_managed(root, &directory)
@@ -279,6 +322,14 @@ fn remove_unowned(root: &Path) -> Result<()> {
         if let Err(error) = removed {
             crate::nlog!("warn", "External storage leftover was not removed: {error}");
         }
+    }
+    let caches = base.join("package-cache");
+    listed(&mut later, list_owned_entries(&base, &caches, is_package_cache_name).map(|entries| {
+        entries.into_iter().filter(|entry| !ids.iter().any(|id| entry.path() == caches.join(id))).collect()
+    }));
+    for id in ids.iter().filter(|id| is_uuid_name(id)) {
+        let cache = caches.join(id);
+        listed(&mut later, list_owned_entries(&base, &cache, |name| name == "build" || is_cache_scratch_name(name)));
     }
     if root.join("external-jobs.sqlite").is_file() {
         let jobs = JobStore::open(root)?;
@@ -293,7 +344,7 @@ fn remove_unowned(root: &Path) -> Result<()> {
         }
         jobs.prune_released()?;
     }
-    Ok(())
+    Ok(later)
 }
 
 #[cfg(test)]
@@ -324,7 +375,7 @@ mod tests {
         write(&unrelated);
         reclaim_terminal_spool(root.path(), &jobs, &mut pds, &terminal.id).unwrap();
         assert!(jobs.read(&terminal.id).unwrap().spool_released);
-        assert!(unrelated.is_file());
+        assert!(!job_directory(root.path(), "removed-connection", &terminal.id).exists());
         reclaim_terminal_spool(root.path(), &jobs, &mut pds, &terminal.id).unwrap();
 
         let mut held = terminal.clone();
@@ -338,8 +389,11 @@ mod tests {
         ).unwrap();
         tx.commit().unwrap();
         pds.retain_external_capture("capture", &held.id).unwrap();
+        let held_file = job_directory(root.path(), "removed-connection", &held.id).join("transfers.partial");
+        write(&held_file);
         reclaim_terminal_spool(root.path(), &jobs, &mut pds, &held.id).unwrap();
         assert!(!jobs.read(&held.id).unwrap().spool_released);
+        assert!(held_file.is_file());
 
         let mut live = held.clone();
         live.id = uuid::Uuid::new_v4().to_string();
@@ -347,6 +401,48 @@ mod tests {
         jobs.put(&live).unwrap();
         reclaim_terminal_spool(root.path(), &jobs, &mut pds, &live.id).unwrap();
         assert!(!jobs.read(&live.id).unwrap().spool_released);
+    }
+
+    /// The first store open for the screen reclaims the spools of jobs an earlier run ended.
+    #[test]
+    fn the_first_store_open_reclaims_what_ended_jobs_left() {
+        use tauri::Manager;
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let identity = crate::persistent_store::PersistentStore::open(root).unwrap().external_identity().unwrap();
+        let jobs = JobStore::open(root).unwrap();
+        let request = serde_json::from_value(serde_json::json!({
+            "connectionId":"removed-connection", "kind":"backup"
+        })).unwrap();
+        let mut ended = DurableJob::new(request, 1, identity);
+        ended.summary["state"] = serde_json::json!("cancelled");
+        jobs.put(&ended).unwrap();
+        let spool = job_directory(root, "removed-connection", &ended.id);
+        write(&spool.join("unregistered.partial"));
+
+        let app = crate::test_app::mock_app();
+        app.manage(crate::app_paths::AppPaths {
+            data: root.to_owned(),
+            data_entry: root.to_owned(),
+            webview: None,
+            logs: root.join("logs"),
+            cache: root.join("cache"),
+            cleanup_control: root.join("cleanup"),
+            tauri_derived: Vec::new(),
+            install: None,
+            integration: None,
+        });
+        app.manage(crate::persistent_store::commands::PersistentStoreState::default());
+        let state = JobCommandState::default();
+        state.root.set(root.to_owned()).unwrap();
+        app.manage(state);
+        app.manage(crate::native_file_jobs::NativeFileJobState::initialize(root.join("native-file-jobs")));
+        crate::persistent_store::commands::open_for_renderer(app.handle(), &app.state(), None).unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while spool.exists() {
+            assert!(std::time::Instant::now() < deadline, "the ended job kept its spool");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
     }
 
     #[test]
@@ -381,26 +477,35 @@ mod tests {
             .unwrap();
     }
 
+    fn identity() -> crate::persistent_store::sync_selection::CaptureIdentity {
+        crate::persistent_store::sync_selection::CaptureIdentity {
+            store_id: "store".into(),
+            library_epoch: "library".into(),
+            generation: "generation".into(),
+            selection_epoch: "selection".into(),
+            revision: 1,
+        }
+    }
+
     fn restore(root: &Path, connection: &str, state: &str) -> PathBuf {
         let request = serde_json::from_value(serde_json::json!({
             "connectionId": connection, "kind": "restore",
             "snapshotId": "snapshot", "targetRevision": "1"
         }))
         .unwrap();
-        let identity = crate::persistent_store::sync_selection::CaptureIdentity {
-            store_id: "store".into(),
-            library_epoch: "library".into(),
-            generation: "generation".into(),
-            selection_epoch: "selection".into(),
-            revision: 1,
-        };
-        let mut job = DurableJob::new(request, 1, identity);
+        let mut job = DurableJob::new(request, 1, identity());
         assert_eq!(job.request.kind, JobKind::Restore);
         job.summary["state"] = serde_json::json!(state);
         JobStore::open(root).unwrap().put(&job).unwrap();
         let staging = job_directory(root, connection, &job.id).join("restore-snapshot");
         write(&staging.join("plaintext").join("record"));
         staging
+    }
+
+    fn remove_at_startup_now(root: &Path) {
+        for entry in remove_unowned(root).unwrap() {
+            entry.remove().unwrap();
+        }
     }
 
     #[test]
@@ -411,19 +516,47 @@ mod tests {
         store_connection(root, "pending_connections", "pending");
         let live = connection_directory(root, "live");
         write(&live.join("package-cache").join("build").join("stale-pack"));
+        write(&live.join("package-cache").join(".tmpAb12Cd").join("staged"));
         write(&live.join("package-cache").join("snapshot-cache.sqlite"));
         let pending = connection_directory(root, "pending");
         write(&pending.join("jobs").join("job").join("transfers.sqlite"));
+        // A released job's directory, and one no job names, are read by nothing.
+        let request = serde_json::from_value(serde_json::json!({"connectionId": "live", "kind": "backup"})).unwrap();
+        let mut released = DurableJob::new(request, 1, identity());
+        released.summary["state"] = serde_json::json!("succeeded");
+        released.spool_released = true;
+        JobStore::open(root).unwrap().put(&released).unwrap();
+        let released = job_directory(root, "live", &released.id);
+        write(&released.join("transfers.sqlite"));
         let failed = restore(root, "live", "failed");
         let cancelled = restore(root, "live", "cancelled");
         let paused = restore(root, "live", "waiting");
-        remove_at_startup(root);
+        let unnamed = live.join("jobs").join("0123456789abcdef");
+        write(&unnamed.join("transfers.sqlite"));
+        // A cache of a removed connection goes; a stored connection's cache keeps its objects.
+        let caches = root.join("external-storage").join("package-cache");
+        let stored = uuid::Uuid::new_v4().to_string();
+        store_connection(root, "connections", &stored);
+        write(&caches.join(&stored).join("objects.sqlite"));
+        write(&caches.join(&stored).join("build").join("stale-pack"));
+        write(&caches.join(&stored).join(".tmpEf34Gh").join("staged"));
+        let removed = caches.join(uuid::Uuid::new_v4().to_string());
+        write(&removed.join("objects.sqlite"));
+        write(&caches.join(".tmpIj56Kl").join("staged"));
+        write(&caches.join("unrelated").join("kept"));
+        remove_at_startup_now(root);
         assert!(!live.join("package-cache").join("build").exists());
+        assert!(!live.join("package-cache").join(".tmpAb12Cd").exists());
         assert!(live.join("package-cache").join("snapshot-cache.sqlite").is_file());
         assert!(pending.join("jobs").join("job").join("transfers.sqlite").is_file());
         assert!(!failed.exists());
         assert!(!cancelled.exists());
         assert!(paused.join("plaintext").join("record").is_file());
+        assert!(!released.exists() && !unnamed.exists());
+        assert!(caches.join(&stored).join("objects.sqlite").is_file());
+        assert!(!caches.join(&stored).join("build").exists() && !caches.join(&stored).join(".tmpEf34Gh").exists());
+        assert!(!removed.exists() && !caches.join(".tmpIj56Kl").exists());
+        assert!(caches.join("unrelated").join("kept").is_file());
     }
 
     #[test]
@@ -455,15 +588,19 @@ mod tests {
     fn a_removed_connection_directory_is_deleted_but_never_through_a_link() {
         let root = tempfile::tempdir().unwrap();
         let root = root.path();
-        let directory = connection_directory(root, "connection");
+        let connection = uuid::Uuid::new_v4().to_string();
+        let directory = connection_directory(root, &connection);
         write(&directory.join("package-cache").join("build").join("pack"));
-        remove_connection_directory(root, "connection").unwrap();
+        let cache = root.join("external-storage").join("package-cache").join(&connection);
+        write(&cache.join("objects.sqlite"));
+        remove_connection_directory(root, &connection).unwrap();
         assert!(!directory.exists());
-        remove_connection_directory(root, "connection").unwrap();
+        assert!(!cache.exists());
+        remove_connection_directory(root, &connection).unwrap();
         let outside = tempfile::tempdir().unwrap();
         write(&outside.path().join("kept"));
         link_directory(outside.path(), &directory);
-        assert!(remove_connection_directory(root, "connection").is_err());
+        assert!(remove_connection_directory(root, &connection).is_err());
         assert!(outside.path().join("kept").is_file());
     }
     #[test]

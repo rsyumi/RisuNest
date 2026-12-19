@@ -415,14 +415,8 @@ pub(crate) fn set_aside_preserved_sources(repository: &Path) -> io::Result<()> {
 
 /// Removes what a delete set aside, also when an earlier delete was interrupted.
 pub(crate) fn remove_set_aside_preserved_sources(repository: &Path) -> io::Result<()> {
-    let path = repository.join(PRESERVATION_DELETING);
-    match fs::symlink_metadata(&path) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-        // remove_dir_all removes nested links without following them.
-        Ok(metadata) if metadata.is_dir() && !crate::trust_boundary::is_link_like(&metadata) => fs::remove_dir_all(path),
-        Ok(_) => Err(io::Error::new(io::ErrorKind::InvalidData, "invalid preservation directory")),
-        Err(error) => Err(error),
-    }
+    crate::trust_boundary::remove_owned_entry(repository, repository, PRESERVATION_DELETING, |name| name == PRESERVATION_DELETING)
+        .map(|_| ())
 }
 
 impl Catalog {

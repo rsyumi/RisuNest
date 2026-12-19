@@ -69,6 +69,63 @@ impl StoredConfig {
     }
 }
 
+/// The stored credentials that nothing read after a restart names: the registration, a saved
+/// code, the selected or active target and its stage, a claim, a publication, a body location
+/// or a published segment. An earlier inspection or stage is read only by the run that made it.
+/// When any of them cannot be read, no credential is unnamed.
+pub(crate) fn unnamed(store: &crate::persistent_store::PersistentStore) -> Result<Vec<String>> {
+    let root = store.repository_root();
+    let ids = crate::cleanup_secrets::ids(root, Purpose::ServerSync).map_err(|_| unavailable())?;
+    if ids.is_empty() {
+        return Ok(ids);
+    }
+    let registered = store.server_stored_config()?.map(|config| config.credential_id);
+    let log = super::lww_client::OperationLog::path(root);
+    let operations = if log.exists() { Some(super::lww_client::OperationLog::open(root)?) } else { None };
+    let residency = super::residency::Residency::path(root);
+    let residency = if residency.exists() {
+        Some(crate::sqlite_open::open_with_flags(&residency, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?)
+    } else {
+        None
+    };
+    let named = |db: &rusqlite::Connection, sql: &str, id: &str| -> Result<bool> {
+        Ok(db.query_row(sql, [id], |row| row.get::<_, bool>(0))?)
+    };
+    let mut unnamed = Vec::new();
+    for id in ids {
+        if registered.as_deref() == Some(id.as_str())
+            || named(store.device_store()?.connection(), "SELECT EXISTS(SELECT 1 FROM external_lww_segments WHERE instr(metadata,?1))", &id)?
+            || operations.as_ref().map(|log| named(&log.0, "SELECT EXISTS(SELECT 1 FROM configurations WHERE instr(config,?1))
+                OR EXISTS(SELECT 1 FROM bindings WHERE id IN ('active','selected','selected-stage') AND instr(body,?1))
+                OR EXISTS(SELECT 1 FROM claims WHERE instr(body,?1)) OR EXISTS(SELECT 1 FROM publications WHERE instr(intent,?1))", &id)).transpose()?.unwrap_or(false)
+            || residency.as_ref().map(|db| named(db, "SELECT EXISTS(SELECT 1 FROM contexts WHERE instr(config,?1))", &id)).transpose()?.unwrap_or(false)
+        {
+            continue;
+        }
+        unnamed.push(id);
+    }
+    Ok(unnamed)
+}
+
+/// Deletes credentials `unnamed` returned, beside startup. A failure is logged and the
+/// credential is found again at the next start.
+pub(crate) fn remove_unnamed_later(root: &Path, ids: Vec<String>) {
+    if ids.is_empty() {
+        return;
+    }
+    let root = root.to_owned();
+    let spawned = std::thread::Builder::new().name("credential-cleanup".into()).spawn(move || {
+        for id in ids {
+            if device::remove(&root, Purpose::ServerSync, &id).is_err() {
+                crate::nlog!("warn", "An unused server credential was not removed");
+            }
+        }
+    });
+    if spawned.is_err() {
+        crate::nlog!("warn", "Unused server credentials were not removed");
+    }
+}
+
 #[cfg(all(test, target_os = "macos"))]
 mod macos_tests {
     use super::*;

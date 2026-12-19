@@ -1021,6 +1021,9 @@ pub(crate) fn wake_job(app: AppHandle, id: String) -> Result<()> {
                 {
                     let jobs = JobStore::open(&root)?;
                     jobs.release_spool(&job.id)?;
+                    if let Err(error) = super::leftovers::remove_job_directory(&root, &job.request.connection_id, &job.id) {
+                        crate::nlog!("warn", "External job directory was not removed: {error}");
+                    }
                     jobs.prune_released()?;
                 }
                 Ok(())
