@@ -41,8 +41,10 @@ pub(crate) mod portable_validation;
 mod preservation;
 mod query;
 mod record_apply;
+mod record_fields;
 mod record_projection;
 mod replacement_scan;
+mod root_store;
 mod stored_json;
 mod schema;
 #[cfg(test)]
