@@ -1101,6 +1101,105 @@ fn compact_requested_store<S: Fn(&Path) -> std::io::Result<u64>>(
     Ok(Some(compacted))
 }
 
+/// Converts a released library before the renderer opens the store, reporting through
+/// `progress`. Returns `None` when the library needs no upgrade. A renderer that replaces one
+/// whose upgrade still runs shows that upgrade's progress and then finds the library converted.
+#[tauri::command(async)]
+pub(crate) fn pds_store_upgrade_at_start(
+    app: AppHandle,
+    state: State<'_, PersistentStoreState>,
+    progress: tauri::ipc::Channel<super::upgrade_v2::UpgradeProgress>,
+) -> Result<Option<StartUpgrade>, StoreError> {
+    logged("pds_store_upgrade_at_start", (|| {
+        let operation_guard = state.admit_renderer_operation()?;
+        let app_data_dir = crate::app_paths::data_root(&app).map_err(|message| StoreError::Store { message })?;
+        let admission = app.try_state::<crate::native_file_jobs::NativeFileJobState>()
+            .map(|jobs| Arc::clone(&jobs.admission))
+            .ok_or_else(|| StoreError::Store { message: "native file admission is unavailable".to_owned() })?;
+        upgrade_store_at_start(&state, &operation_guard, &app_data_dir, StoreUpgrade {
+            admission: &admission,
+            repository_lock: crate::asset_repository::coordinator::try_lock_repository_mutation,
+            available_space: |path: &Path| fs2::available_space(path),
+            progress_interval: super::compaction::PROGRESS_INTERVAL,
+        }, move |value| { let _ = progress.send(value); })
+    })())
+}
+
+/// How an upgrading start ended.
+#[derive(Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(tag = "kind", rename_all = "kebab-case", rename_all_fields = "camelCase")]
+pub(crate) enum StartUpgrade {
+    Upgraded,
+    /// The library stays in the released layout. The shortfall is known only when the
+    /// estimate before the conversion found it.
+    NoSpace { shortfall_bytes: Option<u64> },
+}
+
+struct StoreUpgrade<'a, S> {
+    admission: &'a Arc<crate::native_file_jobs::admission::Admission>,
+    /// Returns `None` when the repository mutation lock is busy.
+    repository_lock: fn() -> std::io::Result<Option<std::sync::MutexGuard<'static, ()>>>,
+    available_space: S,
+    progress_interval: std::time::Duration,
+}
+
+type UpgradeListener = Box<dyn Fn(super::upgrade_v2::UpgradeProgress) + Send>;
+
+/// The progress channel of the renderer that asked for the upgrade last.
+static UPGRADE_LISTENER: Mutex<Option<UpgradeListener>> = Mutex::new(None);
+
+/// Runs the upgrade while the store is not open, holding the file admission and the repository
+/// lock when they are free so native jobs, server sync and asset job releases wait. The upgrade
+/// itself takes the database file exclusively and refuses while anything has it open.
+fn upgrade_store_at_start<S: Fn(&Path) -> std::io::Result<u64>>(
+    state: &PersistentStoreState,
+    operation_guard: &RendererOperationGuard,
+    app_data_dir: &Path,
+    upgrade: StoreUpgrade<'_, S>,
+    report: impl Fn(super::upgrade_v2::UpgradeProgress) + Send + 'static,
+) -> StoreResult<Option<StartUpgrade>> {
+    use super::upgrade_v2::{upgrade_library, Upgrade, UpgradeContext, UpgradePhase};
+    if !operation_guard.belongs_to(state) {
+        return Err(StoreError::Validation {
+            message: "renderer operation permit belongs to another persistent store".to_owned(),
+        });
+    }
+    *UPGRADE_LISTENER.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(Box::new(report));
+    let store = lock_store(&state.store).map_err(|error| StoreError::Store {
+        message: format!("persistent store mutex poisoned: {error}"),
+    })?;
+    if store.is_some() {
+        return Ok(None);
+    }
+    let retained_stage = crate::device_backup::active_native_portable_stage(app_data_dir)
+        .map_err(|failure| StoreError::Validation { message: failure.to_string() })?;
+    let permit = upgrade.admission.file(true).ok();
+    let repository = (upgrade.repository_lock)().ok().flatten();
+    // A phase change goes out at once, progress within a phase at the interval.
+    let mut sent: Option<(UpgradePhase, std::time::Instant)> = None;
+    let upgraded = upgrade_library(
+        &app_data_dir.join("persistent").join(super::DATABASE_FILE),
+        &UpgradeContext { retained_stage: retained_stage.as_deref(), available_space: &upgrade.available_space },
+        &mut |value| {
+            let now = std::time::Instant::now();
+            if sent.is_some_and(|(phase, at)| phase == value.phase && now.duration_since(at) < upgrade.progress_interval) {
+                return Ok(());
+            }
+            sent = Some((value.phase, now));
+            if let Some(listener) = UPGRADE_LISTENER.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).as_ref() {
+                listener(value);
+            }
+            Ok(())
+        },
+    );
+    drop((permit, repository, store));
+    Ok(match upgraded? {
+        Upgrade::NotNeeded => None,
+        Upgrade::Upgraded => Some(StartUpgrade::Upgraded),
+        Upgrade::NoSpace { shortfall_bytes } => Some(StartUpgrade::NoSpace { shortfall_bytes }),
+    })
+}
+
 #[tauri::command(async)]
 pub(crate) fn pds_store_compaction_request(
     state: State<'_, PersistentStoreState>,
