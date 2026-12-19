@@ -819,7 +819,7 @@ impl Drop for PayloadOutputGuard {
     }
 }
 
-fn write_payload(
+pub(super) fn write_payload(
     connection: &Connection,
     generation: &str,
     token: &str,

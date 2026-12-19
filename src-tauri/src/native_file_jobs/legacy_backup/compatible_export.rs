@@ -923,6 +923,48 @@ mod tests {
     use crate::native_file_jobs::{JobKind, JobRegistry};
     use serde_json::json;
 
+    /// What the v1 store wrote for `export_identity_library`, one `<export> <length> <sha-256>`
+    /// line per export.
+    const V1_STORE_EXPORTS: &str = "\
+compatible risuai 2191 7e211e09db61a7622a8d67a7c1787b1c98ce1b7bbfc73f20c4dc4fa12a7404cf\n\
+compatible pocket-risu 2452 0cf25f5d182e6ef1615a307507f78fd491d9ba2fece1790fba8313a0981727a4\n\
+dataset 62484 5a030a52a6ba412ff9d06630733170d0c512f45e4111f9803cafabe7da115e97";
+
+    #[test]
+    fn compatible_and_dataset_bytes_match_the_v1_store() {
+        use sha2::Digest;
+        let directory = tempfile::tempdir().unwrap();
+        let (store, revision) = crate::persistent_store::export::export_identity_library(directory.path());
+        drop(store);
+        let mut exports = Vec::new();
+        for (name, target) in [("risuai", CompatibilityTarget::RisuAi), ("pocket-risu", CompatibilityTarget::PocketRisu)] {
+            let owned = directory.path().join(format!("owned-{name}"));
+            let handoff = directory.path().join(format!("handoff-{name}"));
+            std::fs::create_dir(&owned).unwrap();
+            std::fs::create_dir(&handoff).unwrap();
+            let output = directory.path().join(format!("{name}.bin"));
+            let job = JobRegistry::default().create(JobKind::ExportCompatibleLocalBackup).unwrap();
+            let store = PersistentStore::open(directory.path()).unwrap();
+            export_compatible_local_backup(target, Some(&output), revision, &owned, &handoff, store, &job).unwrap();
+            exports.push((format!("compatible {name}"), std::fs::read(&output).unwrap()));
+        }
+        let mut store = PersistentStore::open(directory.path()).unwrap();
+        let prepared = store.prepare_risu_save_export(revision).unwrap();
+        let owned = directory.path().join("owned-dataset");
+        std::fs::create_dir(&owned).unwrap();
+        let output = directory.path().join("dataset.json");
+        let job = JobRegistry::default().create(JobKind::ExportDataset).unwrap();
+        let handoff = directory.path().join("handoff-dataset");
+        crate::native_file_jobs::dataset_export::export_dataset(prepared, &owned, &handoff, Some(&output), &job).unwrap();
+        exports.push(("dataset".to_owned(), std::fs::read(&output).unwrap()));
+        let digests = exports
+            .iter()
+            .map(|(name, bytes)| format!("{name} {} {}", bytes.len(), hex::encode(sha2::Sha256::digest(bytes))))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert_eq!(digests, V1_STORE_EXPORTS);
+    }
+
     fn decode(path: &Path) -> Value {
         let bytes = std::fs::read(path).unwrap();
         let mut offset = 0;
