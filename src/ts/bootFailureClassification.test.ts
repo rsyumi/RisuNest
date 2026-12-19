@@ -27,7 +27,7 @@ describe('classifyBootFailure', () => {
         expect(classifyBootFailure(new Error('invalid-lww-schema'), 'plugins').kind).toBe('unknown')
     })
 
-    it.each(['persistent-storage', 'device-settings', 'persistent-database'] as const)(
+    it.each(['persistent-storage', 'store-upgrade', 'device-settings', 'persistent-database'] as const)(
         'treats a failure in the %s stage as a store that could not be opened',
         (stage) => {
             expect(classifyBootFailure(new Error('disk I/O error'), stage)).toEqual({

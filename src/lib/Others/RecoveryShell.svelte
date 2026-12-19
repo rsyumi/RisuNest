@@ -51,7 +51,8 @@
     }
 
     // Nothing has opened the store, because opening it is part of the start this shell replaced.
-    // The data check needs it and nothing else here does, so it opens it and stops there.
+    // The data check needs it and nothing else here does, so it opens it and stops there. A library
+    // in an earlier format refuses: only the start switches it, where the progress shows.
     let opened: Promise<void> | null = null
     const openStore = (): Promise<void> => {
         opened ??= invoke<unknown>('pds_open', { document: rendererDocument() }).then(() => undefined).catch(error => { opened = null; throw error })
@@ -75,6 +76,7 @@
     const stageLabels: Partial<Record<BootStage, string>> = {
         'app-data-directories': startup.storage,
         'persistent-storage': startup.storage,
+        'store-upgrade': startup.upgrade,
         'plugin-compatibility-data': startup.compatibility,
         'persistent-database': startup.data,
         'format-update': startup.data,

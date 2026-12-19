@@ -6,6 +6,7 @@ export type BootStage =
     | 'app-data-directories'
     | 'browser-storage'
     | 'persistent-storage'
+    | 'store-upgrade'
     | 'device-settings'
     | 'native-log'
     | 'native-file-jobs'
@@ -25,12 +26,16 @@ export type BootStage =
  */
 const persistentStoreOpenStages = new Set<BootStage>([
     'persistent-storage',
+    'store-upgrade',
     'device-settings',
     'persistent-database',
 ])
 
 /** The code of the error a start throws when the volume lacks space to switch the database format. */
 export const storeUpgradeNoSpaceCode = 'upgrade-no-space'
+
+/** The code of the error an open returns while the library waits for the start to switch its format. */
+export const storeUpgradePendingCode = 'upgrade-pending'
 
 function describeBootFailureError(error: unknown): string {
     if (error instanceof Error) return error.message

@@ -238,9 +238,22 @@ export async function loadData() {
         }
 
         await transition('persistent-storage', language.risuNest.startup.storage)
-        if (isTauri) await upgradeStoreAtStart((progress) => {
-            LoadingStatusState.text = storeUpgradeText(language.risuNest.startup, progress)
-        })
+        if (isTauri) {
+            let upgrading = false
+            await upgradeStoreAtStart((progress) => {
+                // A start that stops while the format switches names the switch.
+                if (!upgrading) {
+                    upgrading = true
+                    stage = 'store-upgrade'
+                    markBootStage(stage)
+                }
+                LoadingStatusState.text = storeUpgradeText(language.risuNest.startup, progress)
+            })
+            if (upgrading) {
+                stage = 'persistent-storage'
+                markBootStage(stage)
+            }
+        }
         const storeCompaction = isTauri
             ? await compactRequestedStoreAtStart((text) => { LoadingStatusState.text = text })
             : null

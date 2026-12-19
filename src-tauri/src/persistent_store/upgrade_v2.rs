@@ -31,6 +31,8 @@ const GROUP_ROWS: usize = 256;
 const GROUP_BYTES: u64 = 32 * 1024 * 1024;
 /// Free space kept for finishing, rolling back and reopening.
 const SPACE_MARGIN: u64 = 32 * 1024 * 1024;
+/// Body bytes read per step, so that progress moves while one large body is read.
+const READ_STEP: usize = 1024 * 1024;
 
 /// The renames and appended columns that turn the released record tables into the split ones.
 const RECORD_COLUMNS_SQL: &str = "
@@ -100,14 +102,10 @@ pub(crate) fn upgrade_library(
     context: &UpgradeContext<'_>,
     report: &mut Report<'_>,
 ) -> StoreResult<Upgrade> {
-    if !database_path.try_exists()? || header_version(database_path) == Some(schema::V2_SCHEMA_VERSION) {
-        return Ok(Upgrade::NotNeeded);
-    }
-    let _upgrade = UPGRADE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     // Only a released library takes the file exclusively.
-    if stored_version(&crate::sqlite_open::open(database_path)?)? != schema::SCHEMA_VERSION {
+    let Some(_upgrade) = released(database_path)? else {
         return Ok(Upgrade::NotNeeded);
-    }
+    };
     let (mut connection, version) = open_exclusive(database_path)?;
     if version != schema::SCHEMA_VERSION {
         return Ok(Upgrade::NotNeeded);
@@ -142,6 +140,23 @@ pub(crate) fn upgrade_library(
         crate::nlog!("warn", "checkpoint after the library upgrade failed: {error}");
     }
     Ok(Upgrade::Upgraded)
+}
+
+/// Whether the library at `database_path` is in the released layout, so that only the start may
+/// open it, which converts it with progress. Waits for an upgrade that runs in this process and
+/// changes nothing in the library.
+pub(crate) fn pending(database_path: &Path) -> StoreResult<bool> {
+    Ok(released(database_path)?.is_some())
+}
+
+/// Holds the upgrade lock when the library at `database_path` is in the released layout.
+fn released(database_path: &Path) -> StoreResult<Option<std::sync::MutexGuard<'static, ()>>> {
+    if !database_path.try_exists()? || header_version(database_path) == Some(schema::V2_SCHEMA_VERSION) {
+        return Ok(None);
+    }
+    let upgrade = UPGRADE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let version = stored_version(&crate::sqlite_open::open(database_path)?)?;
+    Ok((version == schema::SCHEMA_VERSION).then_some(upgrade))
 }
 
 /// The schema version in the file header, read without a connection. It trails the log until a
@@ -593,7 +608,8 @@ struct BodyReader<'c, 'p, 'r, 'a> {
 impl Read for BodyReader<'_, '_, '_, '_> {
     fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
         let Some(blob) = self.blob.as_mut() else { return Ok(0) };
-        let read = blob.read(buffer)?;
+        let step = buffer.len().min(READ_STEP);
+        let read = blob.read(&mut buffer[..step])?;
         if read == 0 {
             if let Some(blob) = self.blob.take() {
                 blob.close().map_err(std::io::Error::other)?;
@@ -606,12 +622,16 @@ impl Read for BodyReader<'_, '_, '_, '_> {
     }
 }
 
-/// Hashes what the split readers stream.
-struct BodyWriter(Sha256);
+/// Hashes what the split readers stream, reporting progress as it goes.
+struct BodyWriter<'p, 'r, 'a> {
+    hasher: Sha256,
+    progress: &'p mut Progress<'r, 'a>,
+}
 
-impl Write for BodyWriter {
+impl Write for BodyWriter<'_, '_, '_> {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        self.0.update(bytes);
+        self.hasher.update(bytes);
+        self.progress.advance(bytes.len() as u64).map_err(std::io::Error::other)?;
         Ok(bytes.len())
     }
 
@@ -859,13 +879,12 @@ fn prove(
     converted.extend(digests.keys().map(|(generation, _)| generation.clone()));
     for generation in converted {
         if let Some(expected) = digests.get(&(generation.clone(), "root")) {
-            let mut out = BodyWriter(Sha256::new());
+            let mut out = BodyWriter { hasher: Sha256::new(), progress: &mut *progress };
             let length = root_store::stream_root(tx, &generation, &mut out)?;
-            let BodyWriter(mut hasher) = out;
+            let mut hasher = out.hasher;
             absorb_body_end(&mut hasher, length);
             let mut family = FamilyHasher::default();
             family.add(hasher, length);
-            progress.advance(length)?;
             if family.finish() != *expected {
                 return Err(mismatch("root"));
             }
@@ -873,10 +892,9 @@ fn prove(
         }
         for table in record_tables() {
             let digest = walk_records(tx, &generation, &table, |row| {
-                let mut out = BodyWriter(row.hasher);
+                let mut out = BodyWriter { hasher: row.hasher, progress: &mut *progress };
                 let length = record_fields::stream_record(tx, &generation, table.owner(&row.keys), &mut out)?;
-                progress.advance(length)?;
-                Ok((out.0, length))
+                Ok((out.hasher, length))
             });
             let digest = match digest {
                 Ok(digest) => digest,
@@ -1379,21 +1397,27 @@ mod tests {
         assert!(spilled > 0, "no image held uncommitted pages");
     }
 
-    /// An open that the renderer did not precede converts the library first.
+    /// Only the start converts a released library. An open before it, such as the recovery
+    /// screen's, refuses and leaves the library as it is; after the start converted it, the store
+    /// opens.
     #[test]
-    fn opening_a_released_library_converts_it_first() {
+    fn opening_a_released_library_waits_for_the_start_to_convert_it() {
         let directory = tempfile::tempdir().unwrap();
         let path = released_library(directory.path());
         // The released device database of a real library holds more than this fixture's tables.
         std::fs::remove_file(path.with_file_name(super::super::device_store::DEVICE_DATABASE_FILE)).unwrap();
         let original = released_projection(&path, &[ACTIVE]);
+        let (released, bytes) = (dump(&path), std::fs::read(&path).unwrap());
+        let refused = super::super::PersistentStore::open(directory.path()).map(drop);
+        assert_eq!(refused, Err(StoreError::UpgradePending));
+        assert_eq!((dump(&path), std::fs::read(&path).unwrap()), (released, bytes));
+        assert_eq!(upgrade(&path, &mut |_| Ok(())).unwrap(), Upgrade::Upgraded);
         let store = super::super::PersistentStore::open(directory.path()).unwrap();
         assert_eq!(stored_version(&store.connection).unwrap(), schema::V2_SCHEMA_VERSION);
         assert_eq!(store.revision().unwrap(), 7);
         drop(store);
         let converted = split_projection(&path);
         assert!(original.iter().all(|row| converted.contains(row)));
-        assert_eq!(upgrade(&path, &mut |_| panic!("no progress")).unwrap(), Upgrade::NotNeeded);
     }
 
     #[test]
