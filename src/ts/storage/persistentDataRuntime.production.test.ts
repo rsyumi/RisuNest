@@ -2343,6 +2343,19 @@ describe('received root fields without a value', () => {
         expect(saveFailures).toEqual([])
     })
 
+    it.each([
+        ['theme', () => normalizeDatabaseDefaults({} as Database).theme],
+        ['username', () => normalizeDatabaseDefaults({} as Database).username],
+        ['enableRisuaiProTools', () => true],
+    ] as const)('gives a removed %s its default without reading a member body', (field, expected) => {
+        const database = normalizeDatabaseDefaults({} as Database)
+        const unread = (value: object) => Object.defineProperty(value, 'body', { enumerable: true, get() { throw new Error('A member body was read') } })
+        Object.assign(database, { modules: [unread({ id: 'module-one' })], personas: [unread({ id: 'persona-one' })], plugins: [unread({ name: 'plugin-one' })] })
+        delete (database as unknown as Record<string, unknown>)[field]
+        fillRootFieldDefaults(database, [field])
+        expect(database[field]).toEqual(expected())
+    })
+
     it('normalizes an older string-shaped root provider while leaving unrelated fields unchanged', () => {
         const database = normalizeDatabaseDefaults({} as Database)
         Object.assign(database, {openrouterProvider: 'synthetic-provider', chatLoadInitialPages: -10, pluginCustomStorage: {synthetic: 'kept'}})
@@ -2616,6 +2629,29 @@ describe('a targeted root refresh through the root preparation', () => {
             await compare(`${field} added with its name`, stored, listed(added), ['field', field], ['member', field, 'added'])
             await compare(`${field} added without its name`, stored, listed(added), ['field', field])
             await compare(`${field} removed with its name`, stored, listed(list.slice(1)), ['field', field], ['member', field, first])
+        }
+        expect(differences).toEqual([])
+    })
+
+    it.each(fixtures)('fills each field received in %s as a fill over the whole root does', (_name, storedRoot) => {
+        const stored = storedRoot()
+        // Every field takes the value a load of the whole root gives it.
+        const wholeFill = (data: Record<string, unknown>, fields: string[]) => {
+            const loaded = normalizeDatabaseDefaults({ ...structuredClone(data), characters: [], botPresets: [] } as unknown as Database) as unknown as Record<string, unknown>
+            for (const field of fields) if (loaded[field] !== undefined && loaded[field] !== null) data[field] = loaded[field]
+        }
+        const differences: string[] = []
+        const cases: [string, string[], Record<string, unknown>][] = [['every field', Object.keys(stored), stored]]
+        for (const field of Object.keys(stored)) {
+            const { [field]: _removed, ...removed } = stored
+            cases.push([`${field} kept`, [field], stored], [`${field} removed`, [field], removed])
+        }
+        for (const [name, fields, data] of cases) {
+            const expected = structuredClone(data)
+            wholeFill(expected, fields)
+            const actual = structuredClone(data)
+            fillRootFieldDefaults(actual as unknown as Database, fields)
+            if (comparable(actual) !== comparable(expected)) differences.push(name)
         }
         expect(differences).toEqual([])
     })
