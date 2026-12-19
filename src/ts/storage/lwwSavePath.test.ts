@@ -15,9 +15,10 @@ import { captureRootEntries } from './entryBaselines'
 import { createConversationSummaryStubFromChat } from './conversationResidency'
 import { createCatalogCharacterStub, isCatalogCharacterStub } from './workingSetCatalog'
 import { createMetadataOnlySelectedConversation, isMetadataOnlySelectedConversation } from './selectedConversationLifecycle'
-import type { Database, Message, character } from './database.svelte'
-import type { ConversationSummary, LwwStageReceive, PersistentDataStore, WorkingSetCommit } from './persistentDataStore'
+import type { Chat, Database, Message, character } from './database.svelte'
+import type { ConversationSummary, LwwStageReceive, PersistentDataStore, PersistentRevisionLease, PersistentRoot, WorkingSetCommit } from './persistentDataStore'
 import { createLeaseStub } from './persistentDataStore.testSupport'
+import { projectRootSelection } from './storeSelectors'
 import { planConversationInsertPages } from './conversationInsertPages'
 import { PluginDeviceKeyspace } from '../plugins/pluginDeviceKeyspace'
 
@@ -363,6 +364,65 @@ describe('LWW renderer save path', () => {
         expect(database.botPresets[database.botPresetsId]['id']).toBe(selectedPreset)
         expect(database.personas[database.selectedPersona].id).toBe('two')
         expect(baseline.root.selectedPersona).toBe('two')
+    })
+
+    describe('a received unit leaves a live value edited since the acknowledged one', () => {
+        const storedReader = (root: PersistentRoot, members: Partial<PersistentRevisionLease> = {}) => createLeaseStub({ revision: 2,
+            readRoot: async () => ({ revision: 2, value: root }),
+            readRootSelection: async (selection) => projectRootSelection(root, 2, selection),
+            ...members })
+        const acknowledge = (database: Database) => captureLwwWorkingSetBaseline(database, captureRootEntries(capturePersistentRoot(database)), database.botPresets)
+
+        it('as a persona whose ID both sides still hold', async () => {
+            const { database } = await harness()
+            database.personas = [{ id: 'persona-one', name: 'Acknowledged' }] as Database['personas']
+            const baseline = acknowledge(database)
+            database.personas = [{ id: 'persona-one', name: 'Local edit' }] as Database['personas']
+            const root = { ...capturePersistentRoot(database), personas: [{ id: 'persona-one', name: 'Received' }] } as PersistentRoot
+            await applyLwwWorkingSetUnits(database, baseline, storedReader(root), ['["exists","persona","persona-one"]'])
+            expect(database.personas).toEqual([{ id: 'persona-one', name: 'Local edit' }])
+            expect(baseline.root.personas).toEqual([{ id: 'persona-one', name: 'Received' }])
+        })
+
+        it('as a module record', async () => {
+            const { database } = await harness()
+            database.modules = [{ id: 'module-one', name: 'Acknowledged' }] as unknown as Database['modules']
+            const baseline = acknowledge(database)
+            database.modules = [{ id: 'module-one', name: 'Local edit' }] as unknown as Database['modules']
+            const root = { ...capturePersistentRoot(database), modules: [{ id: 'module-one', name: 'Received' }] } as unknown as PersistentRoot
+            await applyLwwWorkingSetUnits(database, baseline, storedReader(root), ['["record","modules","module-one"]'])
+            expect(database.modules).toEqual([{ id: 'module-one', name: 'Local edit' }])
+            expect(baseline.root.modules).toEqual([{ id: 'module-one', name: 'Received' }])
+        })
+
+        it('as a conversation order', async () => {
+            const { database } = await harness()
+            const character = database.characters.find((value) => value.chaId === 'char-a')!
+            character.chats.push({ id: 'conv-third', name: 'Third chat', note: '', localLore: [], message: [], lastDate: 1 } as unknown as Chat)
+            const baseline = acknowledge(database)
+            character.chats = [character.chats[1], character.chats[0], character.chats[2]]
+            const stored = ['conv-third', 'conv-long', 'conv-short']
+            const { chats: _chats, ...detail } = character
+            const reader = storedReader(capturePersistentRoot(database), {
+                readCharacter: async () => ({ revision: 2, value: structuredClone(detail) }),
+                queryConversations: async (input) => ({ revision: 2, items: stored.map((id, configuredIndex) => ({ id, characterId: input.characterId, name: id, configuredIndex, recentAt: 0, messageCount: 0 })) }),
+            })
+            await applyLwwWorkingSetUnits(database, baseline, reader, ['["order","conversations","char-a"]'])
+            expect(character.chats.map((value) => value.id)).toEqual(['conv-short', 'conv-long', 'conv-third'])
+            expect(baseline.characters.find((value) => value.chaId === 'char-a')!.chats.map((value) => value.id)).toEqual(stored)
+        })
+
+        it('as a module order', async () => {
+            const { database } = await harness()
+            const [a, b, c] = ['module-a', 'module-b', 'module-c'].map((id) => ({ id, name: id }))
+            database.modules = [a, b, c] as unknown as Database['modules']
+            const baseline = acknowledge(database)
+            database.modules = [b, a, c] as unknown as Database['modules']
+            const root = { ...capturePersistentRoot(database), modules: structuredClone([c, a, b]) } as unknown as PersistentRoot
+            await applyLwwWorkingSetUnits(database, baseline, storedReader(root), ['["order","modules"]'])
+            expect(database.modules.map((value) => value.id)).toEqual(['module-b', 'module-a', 'module-c'])
+            expect(baseline.root.modules!.map((value) => value.id)).toEqual(['module-c', 'module-a', 'module-b'])
+        })
     })
 
     it('finishes durable receive progress when renderer projection fails and requires refresh', async () => {
