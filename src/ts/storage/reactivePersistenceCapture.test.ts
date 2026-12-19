@@ -12,6 +12,7 @@ import { cloneConversationByMessage } from './conversationInsertPages'
 import type { WorkingSetCommit } from './persistentDataStore'
 import { createStoreStub } from './persistentDataStore.testSupport'
 import { oracleRootChanges, SaveCoordinator } from './saveCoordinator.testSupport'
+import { diffRootEntries, rootFromEntries } from './entryBaselines'
 
 function fixture() {
     return createPersistentSaveObserverHarness({
@@ -40,6 +41,9 @@ function root(state: ReturnType<typeof fixture>) {
         ...value
     } = state.database
     return value
+}
+function rootJson(cached: ReturnType<typeof createPersistenceCanonicalCapture>) {
+    return canonicalJson(rootFromEntries(cached.rootEntries()))
 }
 
 describe('production reactive persistence captures', () => {
@@ -233,7 +237,7 @@ describe('production reactive persistence captures', () => {
             nested: { plugin: 'plugin-a', updatedAt: 1 },
         }
         const cached = capture(state)
-        expect(JSON.parse(cached.root())).not.toHaveProperty('pluginStorageMeta')
+        expect(rootFromEntries(cached.rootEntries())).not.toHaveProperty('pluginStorageMeta')
     })
 
     it('reuses initialized strings on first reactive capture and defers whole-object encoding', () => {
@@ -292,7 +296,7 @@ describe('production reactive persistence captures', () => {
             presets: () => raw.presets,
             character: () => raw.character,
         })
-        cached.root()
+        cached.rootEntries()
         cached.pluginStorage()
         cached.presets()
         cached.character()
@@ -300,7 +304,7 @@ describe('production reactive persistence captures', () => {
         raw.storage.a.count++
         raw.presets.push(2)
         raw.character.name = 'second'
-        expect(cached.root()).toBe(canonicalJson(raw.root))
+        expect(rootJson(cached)).toBe(canonicalJson(raw.root))
         expect(cached.pluginStorage()!.json).toBe(pluginStorageJson(raw.storage))
         expect(cached.presets()).toBe(canonicalJson(raw.presets))
         expect(cached.character()).toBe(canonicalJson(raw.character))
@@ -308,17 +312,22 @@ describe('production reactive persistence captures', () => {
 
     it('observes immediate nested edits without waiting for effects and creates only changed root fields', () => {
         const state = fixture()
+        const database = state.database as unknown as Record<string, any>
+        database.modules = [{ id: 'edited', lorebook: [{ content: 'before' }] }, { id: 'kept', lorebook: [{ content: 'same' }] }]
         const cached = capture(state)
-        const before = cached.root()
-        ;(state.database as unknown as Record<string, any>).setting.nested.count++
-        const after = cached.root()
-        expect(after).toBe(canonicalJson(root(state)))
-        expect(cached.diffRoot(before, after)).toEqual([
+        const before = cached.rootEntries()
+        database.setting.nested.count++
+        database.modules[0].lorebook[0].content = 'after'
+        const after = cached.rootEntries()
+        expect(canonicalJson(rootFromEntries(after))).toBe(canonicalJson(root(state)))
+        expect(diffRootEntries(before, after)).toEqual([
+            { type: 'set', key: 'modules', value: [{ id: 'edited', lorebook: [{ content: 'after' }] }, { id: 'kept', lorebook: [{ content: 'same' }] }] },
             { type: 'set', key: 'setting', value: { nested: { count: 1 } } },
         ])
-        expect(JSON.stringify(cached.diffRoot(before, after)).length).toBeLessThan(256)
-        delete (state.database as unknown as Record<string, any>).setting
-        expect(cached.diffRoot(after, cached.root())).toEqual([{ type: 'delete', key: 'setting' }])
+        expect(after.get('large')).toBe(before.get('large'))
+        expect((after.get('modules') as unknown[])[1]).toBe((before.get('modules') as unknown[])[1])
+        delete database.setting
+        expect(diffRootEntries(after, cached.rootEntries())).toEqual([{ type: 'delete', key: 'setting' }])
     })
 
     it('does not visit unchanged fields during a setting save', () => {
@@ -334,10 +343,10 @@ describe('production reactive persistence captures', () => {
                     },
                 }),
         )
-        cached.root()
+        cached.rootEntries()
         reads.mockClear()
         state.database.username = 'After'
-        cached.root()
+        cached.rootEntries()
         expect(reads.mock.calls.map(([key]) => key)).not.toContain('large')
         expect(reads.mock.calls.map(([key]) => key)).not.toContain('setting')
     })
@@ -384,9 +393,9 @@ describe('production reactive persistence captures', () => {
             },
         }
         const cached = capture(state)
-        expect(cached.root()).toBe(canonicalJson(root(state)))
+        expect(rootJson(cached)).toBe(canonicalJson(root(state)))
         outside++
-        expect(cached.root()).toBe(canonicalJson(root(state)))
+        expect(rootJson(cached)).toBe(canonicalJson(root(state)))
         expect(cached.pluginStorage()!.json).toBe(
             pluginStorageJson(state.database.pluginCustomStorage),
         )
@@ -480,7 +489,7 @@ async function runEntryBaselineDifferential(seed: number, mode: DifferentialMode
     let counter = 0
     const fresh = () => `n${seed}-${++counter}`
     const word = () => pick(['', 'After', '수정 🙂', 'x'.repeat(1 + Math.floor(random() * 40)), '__proto__'])
-    const list = (key: string) => (db()[key] ??= [])
+    const list = (key: string): any[] => (db()[key] ??= [])
     const remove = (key: string) => {
         const values = list(key)
         if (!values.length) return
@@ -543,7 +552,7 @@ async function runEntryBaselineDifferential(seed: number, mode: DifferentialMode
     const assertState = (step: string) => {
         expect(mismatches, `${step}: committed root changes`).toEqual([])
         expect(coordinator.capturePersistentBaselineRoot(), `${step}: acknowledged baseline`).toEqual(JSON.parse(oracle!))
-        if (canonicalCapture) expect(canonicalCapture.root(), `${step}: captured root`).toBe(canonicalJson(differentialRoot(state.database)))
+        if (canonicalCapture) expect(canonicalJson(rootFromEntries(canonicalCapture.rootEntries())), `${step}: captured root`).toBe(canonicalJson(differentialRoot(state.database)))
     }
     const settle = async (step: string, flush: Promise<void>) => {
         let failed = false
@@ -593,7 +602,7 @@ async function runEntryBaselineDifferential(seed: number, mode: DifferentialMode
         } else {
             // Overlapping captures beyond the two the old cache kept.
             for (let index = 0; index < 3; index++) {
-                canonicalCapture?.root()
+                canonicalCapture?.rootEntries()
                 edit()
             }
             assertState(`${label} overlapping captures`)

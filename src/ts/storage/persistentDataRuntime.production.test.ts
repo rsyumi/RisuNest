@@ -528,11 +528,11 @@ describe('production persistent working-set publication', () => {
             const current = getDatabase() as unknown as Record<string, unknown>
             current[field] = field.endsWith('Values') || field === 'explicitGlobalChatVariables' ? {} : []
             const capture = adapter.canonicalCapture!
-            const root = capture.root.bind(capture)
+            const rootEntries = capture.rootEntries.bind(capture)
             let captures = 0
-            vi.spyOn(capture, 'root').mockImplementation(() => {
+            vi.spyOn(capture, 'rootEntries').mockImplementation(() => {
                 if (++captures > 12) throw new Error('Non-converging empty split-root projection')
-                return root()
+                return rootEntries()
             })
             coordinator.markPersistentDataDirty(1)
             await coordinator.flushPendingDataLocally('empty-split-root-projection')
