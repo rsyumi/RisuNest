@@ -392,7 +392,6 @@ pub(super) fn delete_records_under(
 /// Moves a record's field rows to a new identity of the same family; entries and pages follow
 /// through their field IDs. The caller renames the parent row in the same transaction. Fails
 /// with `Validation` when the families differ or the new identity already has field rows.
-#[allow(dead_code)]
 pub(super) fn rekey_record(
     tx: &Transaction<'_>,
     generation: &str,

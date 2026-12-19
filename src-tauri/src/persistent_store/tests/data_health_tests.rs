@@ -533,23 +533,40 @@ fn a_library_with_archived_characters_scans_clean() {
 
 #[test]
 fn a_damaged_archived_character_marker_is_still_refused() {
-    for sql in [
-        "UPDATE characters SET detail=json_set(detail,'$.name','Other') WHERE character_id='char-a'",
-        "UPDATE characters SET detail=json_set(detail,'$.chaId','char-b') WHERE character_id='char-a'",
-        "UPDATE characters SET detail=json_set(detail,'$.chats',json('[]')) WHERE character_id='char-a'",
-        "UPDATE characters SET detail=json_remove(detail,'$.risuNestArchived') WHERE character_id='char-a'",
-        "UPDATE characters SET name='Other' WHERE character_id='char-a'",
-    ] {
+    fn edit_marker(store: &mut PersistentStore, edit: impl FnOnce(&mut serde_json::Map<String, Value>)) {
+        edit_record_body(store, crate::persistent_store::query::character_owner("char-a"), edit);
+    }
+    let damages: [(&str, fn(&mut PersistentStore)); 5] = [
+        ("marker name", |store| edit_marker(store, |marker| {
+            marker.insert("name".into(), json!("Other"));
+        })),
+        ("marker id", |store| edit_marker(store, |marker| {
+            marker.insert("chaId".into(), json!("char-b"));
+        })),
+        ("marker conversations", |store| edit_marker(store, |marker| {
+            marker.insert("chats".into(), json!([]));
+        })),
+        ("marker flag", |store| edit_marker(store, |marker| {
+            marker.shift_remove("risuNestArchived");
+        })),
+        ("summary name", |store| {
+            let changed = store.connection
+                .execute("UPDATE characters SET name = 'Other' WHERE character_id = 'char-a'", [])
+                .expect("damage the archived row");
+            assert!(changed > 0);
+        }),
+    ];
+    for (damage, apply) in damages {
         let (_directory, mut store) = healthy_fixture();
         let revision = store.revision().expect("read revision");
         store.archive_character("char-a", revision, 10).expect("archive a character");
-        assert!(store.connection.execute(sql, []).expect("damage the archived row") > 0, "{sql}");
+        apply(&mut store);
         let findings = scan(&mut store);
         assert!(
             blocking(&findings)
                 .iter()
                 .any(|finding| finding.code == codes::RECORD_INVALID && finding.owner.id == "char-a"),
-            "{sql}: {:?}",
+            "{damage}: {:?}",
             findings.items
         );
     }
