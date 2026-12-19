@@ -1250,6 +1250,17 @@ mod tests {
         let db = Connection::open(&path).unwrap();
         assert_eq!(stored_version(&db).unwrap(), schema::V2_SCHEMA_VERSION);
         schema::validate_v2_schema(&db).unwrap();
+        // The cleanup purged the retired generation, the stages nothing keeps and the rows of the
+        // unknown generation, and ended every lease.
+        let listing = |sql: &str| -> Vec<String> {
+            db.prepare(sql).unwrap().query_map([], |row| row.get(0)).unwrap().collect::<rusqlite::Result<_>>().unwrap()
+        };
+        assert_eq!(listing("SELECT id || ' ' || state FROM generations ORDER BY id"), KEPT.map(|id| {
+            format!("{id} {}", if id == ACTIVE { "active" } else { "staging" })
+        }));
+        assert_eq!(listing("SELECT generation FROM library_roots ORDER BY generation"), KEPT);
+        assert_eq!(listing("SELECT DISTINCT generation FROM messages ORDER BY generation"), KEPT);
+        assert!(listing("SELECT lease FROM snapshot_leases").is_empty());
         for generation in KEPT {
             root_store::validate_root(&db, generation).unwrap();
             record_fields::validate_generation(&db, generation).unwrap();
@@ -1267,17 +1278,6 @@ mod tests {
         let entries: i64 =
             db.query_row("SELECT COUNT(*) FROM record_entries WHERE generation = ?1", [ACTIVE], |row| row.get(0)).unwrap();
         assert_eq!(entries, 2);
-        // The cleanup purged the retired generation, the stages nothing keeps and the rows of the
-        // unknown generation, and ended every lease.
-        let listing = |sql: &str| -> Vec<String> {
-            db.prepare(sql).unwrap().query_map([], |row| row.get(0)).unwrap().collect::<rusqlite::Result<_>>().unwrap()
-        };
-        assert_eq!(listing("SELECT id || ' ' || state FROM generations ORDER BY id"), KEPT.map(|id| {
-            format!("{id} {}", if id == ACTIVE { "active" } else { "staging" })
-        }));
-        assert_eq!(listing("SELECT generation FROM library_roots ORDER BY generation"), KEPT);
-        assert_eq!(listing("SELECT DISTINCT generation FROM messages ORDER BY generation"), KEPT);
-        assert!(listing("SELECT lease FROM snapshot_leases").is_empty());
         let rebuild: bool = db
             .query_row("SELECT rebuild_required FROM content_change_consumers WHERE id = 'ui-working-set'", [], |row| row.get(0))
             .unwrap();
@@ -1364,6 +1364,23 @@ mod tests {
         }
         // Some images hold uncommitted pages in the log, which the next open must ignore.
         assert!(spilled > 0, "no image held uncommitted pages");
+    }
+
+    /// An open that the renderer did not precede converts the library first.
+    #[test]
+    fn opening_a_released_library_converts_it_first() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = released_library(directory.path());
+        // The released device database of a real library holds more than this fixture's tables.
+        std::fs::remove_file(path.with_file_name(super::super::device_store::DEVICE_DATABASE_FILE)).unwrap();
+        let original = released_projection(&path, &[ACTIVE]);
+        let store = super::super::PersistentStore::open(directory.path()).unwrap();
+        assert_eq!(stored_version(&store.connection).unwrap(), schema::V2_SCHEMA_VERSION);
+        assert_eq!(store.revision().unwrap(), 7);
+        drop(store);
+        let converted = split_projection(&path);
+        assert!(original.iter().all(|row| converted.contains(row)));
+        assert_eq!(upgrade(&path, &mut |_| panic!("no progress")).unwrap(), Upgrade::NotNeeded);
     }
 
     #[test]
