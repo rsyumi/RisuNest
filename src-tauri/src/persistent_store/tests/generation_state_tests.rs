@@ -510,3 +510,30 @@ fn root_collection_covers_every_generation_table_that_can_reference_an_object() 
     tables.sort_unstable();
     assert_eq!(classified, tables);
 }
+
+#[test]
+fn startup_deletes_restore_files_and_snapshot_copies_that_no_stage_names() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut store = PersistentStore::open(directory.path()).unwrap();
+    let snapshot = store.snapshot_create("synthetic-restore-leftovers").unwrap();
+    let stage = store.snapshot_restore_stage(&snapshot.id, "synthetic-restore-leftovers").unwrap().staging_id;
+    let snapshots = directory.path().join("persistent").join("snapshots");
+    let staged = snapshots.join(format!("restore-source-{stage}.sqlite"));
+    assert!(staged.is_file());
+    let candidate = format!("persistent.sqlite.restore-candidate-{}", uuid::Uuid::new_v4());
+    let unstaged = format!("restore-source-staging-{}.sqlite", uuid::Uuid::new_v4());
+    let ended = [candidate.clone(), format!("{candidate}-wal"), unstaged.clone(), format!("{unstaged}-shm")];
+    for name in &ended {
+        std::fs::write(snapshots.join(name), b"synthetic").unwrap();
+    }
+    std::fs::create_dir(snapshots.join(".tmpAb12Cd")).unwrap();
+    std::fs::write(snapshots.join(".tmpAb12Cd").join("certified.sqlite"), b"synthetic").unwrap();
+    std::fs::write(snapshots.join("restore-source-notes.sqlite"), b"synthetic").unwrap();
+    for entry in store.start_leftovers() {
+        assert!(entry.remove().unwrap());
+    }
+    assert!(ended.iter().all(|name| !snapshots.join(name).exists()));
+    assert!(!snapshots.join(".tmpAb12Cd").exists());
+    assert!(staged.is_file());
+    assert!(snapshots.join("restore-source-notes.sqlite").is_file());
+}

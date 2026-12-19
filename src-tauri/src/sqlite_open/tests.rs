@@ -46,3 +46,21 @@ fn only_a_short_drive_path_loses_its_prefix() {
         assert_eq!(sqlite_path(Path::new(kept)), Path::new(kept));
     }
 }
+
+#[test]
+fn one_pass_frees_the_configured_number_of_pages() {
+    let connection = Connection::open_in_memory().unwrap();
+    connection
+        .execute_batch(
+            "PRAGMA auto_vacuum=INCREMENTAL; CREATE TABLE filler(body BLOB);
+             INSERT INTO filler VALUES(zeroblob(262144)); DELETE FROM filler;",
+        )
+        .unwrap();
+    let free = || -> i64 { connection.query_row("PRAGMA freelist_count", [], |r| r.get(0)).unwrap() };
+    let before = free();
+    assert!(before > 3);
+    free_pages(&connection, 3).unwrap();
+    assert_eq!(free(), before - 3);
+    free_pages(&connection, FREE_PAGES_PER_PASS).unwrap();
+    assert_eq!(free(), 0);
+}

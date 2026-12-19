@@ -45,8 +45,6 @@ vi.mock('@tauri-apps/api/core', () => ({
 vi.mock('@tauri-apps/api/path', () => ({ join: async (...parts: string[]) => parts.join('/') }))
 vi.mock('@tauri-apps/plugin-fs', () => ({
     mkdir: vi.fn(async () => {}),
-    readDir: vi.fn(async () => []),
-    stat: vi.fn(),
     open: vi.fn(async (path: string) => {
         mocks.files.set(path, new Uint8Array())
         return {

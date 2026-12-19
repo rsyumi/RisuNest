@@ -99,18 +99,18 @@ pub(crate) fn role_folder(role: ObjectRole) -> &'static str {
 /// Role folders a cleanup may remove from. Descriptors identify the repository
 /// and the head is not a member of any folder, so neither is a target.
 pub(crate) fn removable_folder(folder: &str) -> bool {
-    [
-        ObjectRole::Segment,
-        ObjectRole::Pack,
-        ObjectRole::Catalog,
-        ObjectRole::SyncState,
-        ObjectRole::BackupPoint,
-        ObjectRole::InventoryPage,
-        ObjectRole::Lease,
-    ]
-    .iter()
-    .any(|role| role_folder(*role) == folder)
+    REMOVABLE_ROLES.iter().any(|role| role_folder(*role) == folder)
 }
+
+pub(crate) const REMOVABLE_ROLES: [ObjectRole; 7] = [
+    ObjectRole::Segment,
+    ObjectRole::Pack,
+    ObjectRole::Catalog,
+    ObjectRole::SyncState,
+    ObjectRole::BackupPoint,
+    ObjectRole::InventoryPage,
+    ObjectRole::Lease,
+];
 
 pub(crate) fn collection_folder(collection: Collection) -> &'static str {
     match collection {

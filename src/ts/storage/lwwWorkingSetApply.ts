@@ -3,22 +3,25 @@ import { createCatalogCharacterStub, createCatalogPresetWorkingSet, isCatalogPre
 import { createConversationSummaryStub, createConversationSummaryFromMetadata } from './conversationResidency'
 import type { Chat, Database, botPreset, character } from './database.svelte'
 import type { PersistentRevisionReader, PersistentRoot } from './persistentDataStore'
-import { canonicalClone, canonicalJson, canonicalValuesEqual, clonePersistentRootFields } from './saveCoordinatorHelpers'
+import { canonicalClone, canonicalJson, canonicalValuesEqual } from './saveCoordinatorHelpers'
 import { captureMaterializedCharacter, CHARACTER_SHARED_FIELDS, CONVERSATION_SHARED_FIELDS } from './persistentUnitCapture'
 import { getCatalogCountMetadata, isWorkingSetCharacterStub, patchCatalogCharacterField } from './workingSetCatalog'
 import { defineOwnEnumerableProperty } from './ownEnumerableProperty'
+import { rootDraft, type RootEntries } from './entryBaselines'
 
 type CompleteCharacter = character
 
 export interface LwwWorkingSetBaseline {
+    /** A draft of `rootEntries`: the projection replaces its fields and copies a value before editing it in place. */
     root: PersistentRoot
+    rootEntries: RootEntries
     presets: botPreset[] | null
     presetRecords: botPreset[]
     characters: CompleteCharacter[]
 }
 
-export function captureLwwWorkingSetBaseline(database: Database, root: PersistentRoot, presets: botPreset[] | null, materialized?: CompleteCharacter[], presetRecords: readonly botPreset[] = []): LwwWorkingSetBaseline {
-    return { root: clonePersistentRootFields(root), presets: presets && canonicalClone(presets),
+export function captureLwwWorkingSetBaseline(database: Database, rootEntries: RootEntries, presets: botPreset[] | null, materialized?: CompleteCharacter[], presetRecords: readonly botPreset[] = []): LwwWorkingSetBaseline {
+    return { root: rootDraft(rootEntries), rootEntries, presets: presets && canonicalClone(presets),
         presetRecords: canonicalClone([...presetRecords]),
         characters: materialized ?? database.characters.filter((value) => !isWorkingSetCharacterStub(value)).map(captureMaterializedCharacter) }
 }
@@ -240,9 +243,14 @@ export async function applyLwwWorkingSetUnits(
             baseline.root.personas = replace(before)
         } else if (root && kind === 'persona') {
             const live = database.personas?.find((value) => value.id === id)
-            const before = baseline.root.personas?.find((value) => value.id === id)
+            const index = baseline.root.personas?.findIndex((value) => value.id === id) ?? -1
             const remote = root.personas?.find((value) => value.id === id)
-            if (live && before && remote) patchField(live, before, remote, field)
+            if (live && index >= 0 && remote) {
+                const personas = [...baseline.root.personas!]
+                const before = personas[index] = { ...personas[index] }
+                baseline.root.personas = personas
+                patchField(live, before, remote, field)
+            }
         } else if (root && (kind === 'record' || kind === 'exists' && ['modules', 'loadouts', 'customModels'].includes(id))) {
             const identity = id === 'plugins' ? 'name' : 'id'
             const live = database as unknown as Record<string, unknown[]>, before = baseline.root as unknown as Record<string, unknown[]>, remote = root as unknown as Record<string, unknown[]>
@@ -259,11 +267,11 @@ export async function applyLwwWorkingSetUnits(
             }
             // A deleted ID is retired, so a local edit under it could never be saved.
             if ((kind === 'exists' && next === undefined) || canonicalJson(current ?? null) === canonicalJson(original ?? null)) live[id] = replace(live[id])
-            before[id] = replace(before[id])
+            before[id] = replace(before[id] && [...before[id]])
         } else if (root && ['variable', 'toggle', 'preset-protected'].includes(kind)) {
             const rootField = kind === 'preset-protected' ? 'protectedPresetValues' : 'explicitGlobalChatVariables'
             const live = database as unknown as Record<string, Record<string, unknown>>, before = baseline.root as unknown as Record<string, Record<string, unknown>>, remote = root as unknown as Record<string, Record<string, unknown>>
-            patchField(live[rootField] ??= {}, before[rootField] ??= {}, remote[rootField] ?? {}, id)
+            patchField(live[rootField] ??= {}, before[rootField] = { ...before[rootField] }, remote[rootField] ?? {}, id)
             live[rootField] = { ...live[rootField] }
         } else if (kind === 'order' && id === 'conversations') {
             const live = charactersById.get(field)

@@ -378,7 +378,7 @@ impl Store {
             download_job_gate: Mutex::new(()),
             connection_gate: Mutex::new(()),
             trash_cursors: Mutex::new((0, 0)),
-            orphan_cursor: Mutex::new(maintenance::OrphanScan::default()),
+            orphan_cursor: Mutex::new(maintenance::OrphanScan::from_random_shard()),
             temporary_paths: Mutex::new(BTreeSet::new()),
             media_signer,
             heads: tokio::sync::watch::Sender::new(0),

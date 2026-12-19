@@ -115,6 +115,7 @@ pub(super) struct FakeState {
     received_body_bytes: u64,
     read_barrier: Option<(String,Arc<FakeReadBarrier>)>,
     requests: usize,
+    aborted_uploads: Vec<String>,
 }
 /// One actual exact-object read is held once its real sink is open, before any
 /// byte reaches it, until it is released or cancelled.
@@ -302,6 +303,10 @@ impl FakeProvider {
     }
     pub(crate) fn deletion_order(&self) -> Vec<String> {
         self.state.lock().unwrap().delete_attempts.clone()
+    }
+    /// The sessions `abort_upload` ended, as their stored JSON.
+    pub(crate) fn aborted_uploads(&self) -> Vec<String> {
+        self.state.lock().unwrap().aborted_uploads.clone()
     }
     pub(crate) fn reconcile_attempts(&self, object: &str) -> usize {
         self.state.lock().unwrap().reconcile_attempts.iter().filter(|id| id.as_str() == object).count()
@@ -774,6 +779,20 @@ impl Provider for FakeProvider {
                 objects,
                 next_cursor,
             })
+        })
+    }
+    fn abort_upload<'a>(
+        &'a self,
+        _repository: &'a RepositoryHandle,
+        resume: &'a ResumeState,
+        cancel: &'a Cancellation,
+    ) -> ProviderFuture<'a, ()> {
+        Box::pin(async move {
+            self.requested();
+            cancel.check()?;
+            let session = serde_json::to_string(&resume.data).unwrap();
+            self.state.lock().unwrap().aborted_uploads.push(session);
+            Ok(())
         })
     }
     fn reconcile_upload<'a>(

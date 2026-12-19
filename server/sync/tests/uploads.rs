@@ -54,6 +54,24 @@ fn large_finalization_reservation_survives_restart_and_completes_exactly_once() 
     assert!(store.run_pending_upload().unwrap());
     assert!(!store.run_pending_upload().unwrap());
     assert!(store.upload_progress(&a, &id, None).unwrap().complete);
+    // Completion itself removes the chunks, without waiting for maintenance.
+    assert_eq!(
+        std::fs::read_dir(dir.path().join("staging"))
+            .unwrap()
+            .count(),
+        0
+    );
+    assert_eq!(
+        rusqlite::Connection::open(dir.path().join("metadata.sqlite"))
+            .unwrap()
+            .query_row(
+                "SELECT (SELECT count(*) FROM upload_chunks)+(SELECT count(*) FROM staging_trash)",
+                [],
+                |r| r.get::<_, i64>(0)
+            )
+            .unwrap(),
+        0
+    );
     assert_eq!(store.submit_upload(&a, &id).unwrap(), Some(digest.clone()));
     assert_eq!(
         store.object_size(&digest).unwrap(),

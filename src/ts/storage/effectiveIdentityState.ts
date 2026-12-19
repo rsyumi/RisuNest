@@ -1,7 +1,7 @@
 import type { Database, botPreset } from './database.svelte'
 import { safeStructuredClone } from '../safeStructuredClone'
 import { v4 } from 'uuid'
-import { canonicalJson } from './saveCoordinatorHelpers'
+import { canonicalClone, canonicalJson, canonicalValuesEqual } from './saveCoordinatorHelpers'
 import { defineOwnEnumerableProperty } from './ownEnumerableProperty'
 import { isConversationSummaryStub } from './conversationResidency'
 import { isCatalogPresetLoaded } from './workingSetCatalog'
@@ -32,7 +32,8 @@ interface IdentityState {
     preset: Snapshot
     persona: Snapshot
     flags: Snapshot
-    applied: string | undefined
+    /** A copy of the inputs the preset mirrors were last derived from. */
+    applied: unknown
     variables: Record<string, string>
     binding: ToggleBinding | undefined
 }
@@ -43,7 +44,7 @@ const root = (db: Database): Snapshot => db as unknown as Snapshot
 const snapshot = (db: Database, map: Record<string, string>): Snapshot =>
     Object.fromEntries(Object.keys(map).map(key => [key, clone(root(db)[key])]))
 const equal = (left: unknown, right: unknown): boolean => left === undefined || right === undefined
-    ? left === right : canonicalJson(left) === canonicalJson(right)
+    ? left === right : canonicalValuesEqual(left, right)
 
 function state(db: Database): IdentityState {
     let current = states.get(db)
@@ -150,9 +151,9 @@ function derivePresetMirrors(db: Database, apply: ApplyPreset): void {
     const id = getEffectivePresetId(db)
     const preset = id ? db.botPresets?.find(preset => preset.id === id) : undefined
     const flags = Object.fromEntries(Object.values(protectedPresetGroups).map(key => [key, root(db)[key]]))
-    const applied = canonicalJson({ id: id ?? null, preset: preset ?? null, flags, protected: db.protectedPresetValues ?? null })
+    const applied = { id: id ?? null, preset: preset ?? null, flags, protected: db.protectedPresetValues ?? null }
     // The same inputs over unedited mirrors would rewrite every field with equal copies.
-    if (applied === current.applied && Object.keys(presetMirrorMap).every(key => equal(root(db)[key], current.preset[key]))) {
+    if (equal(applied, current.applied) && Object.keys(presetMirrorMap).every(key => equal(root(db)[key], current.preset[key]))) {
         current.presetId = id
         current.flags = flags
         return
@@ -165,7 +166,7 @@ function derivePresetMirrors(db: Database, apply: ApplyPreset): void {
         }
     }
     current.presetId = id
-    current.applied = applied
+    current.applied = canonicalClone(applied)
     current.preset = snapshot(db, presetMirrorMap)
     current.flags = flags
 }

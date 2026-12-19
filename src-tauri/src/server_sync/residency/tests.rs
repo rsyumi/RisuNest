@@ -435,3 +435,22 @@ fn active_sizes_are_what_object_finds_for_each_digest() {
         assert_eq!(store.active_objects(&digests.iter().map(String::as_str).collect::<Vec<_>>()).err().unwrap().code, "invalid-retention-config");
     }
 }
+
+#[test]
+fn startup_removes_the_spools_of_ended_transfers_only() {
+    let root = tempfile::tempdir().unwrap();
+    let spools = ["asset-hydration-", "asset-transient-", "asset-offload-"].map(|prefix| {
+        let spool = tempfile::Builder::new().prefix(prefix).tempdir_in(root.path()).unwrap().keep();
+        std::fs::write(spool.join("body"), b"synthetic").unwrap();
+        spool
+    });
+    let kept = ["asset-hydration-notes", "asset-offload", "assets"].map(|name| root.path().join(name));
+    for path in &kept {
+        std::fs::create_dir(path).unwrap();
+    }
+    for entry in abandoned_spools(root.path()).unwrap() {
+        entry.remove().unwrap();
+    }
+    assert!(spools.iter().all(|spool| !spool.exists()));
+    assert!(kept.iter().all(|path| path.is_dir()));
+}

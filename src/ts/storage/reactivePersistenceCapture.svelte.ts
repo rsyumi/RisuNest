@@ -1,7 +1,7 @@
 import { isConversationSummaryStub } from './conversationResidency'
 import { isTauri } from '../platform'
 import { untrack } from 'svelte'
-import type { Chat, character } from './database.svelte'
+import type { Chat, botPreset, character } from './database.svelte'
 import {
     canonicalJson,
     requiresWholeObjectCapture,
@@ -25,7 +25,8 @@ export interface PersistenceCanonicalCapture {
     materializedCharacters?(): ReadonlyMap<string, character>
     characters?(): ReadonlyMap<string, string>
     rootEntries(): RootEntries
-    presets(): string | null
+    /** The captured preset list, which callers must not mutate. */
+    presets(): readonly botPreset[] | null
     character(): string | null
     pluginStorage(): PluginStorageCapture | null
     seedPluginStorage?(capture: PluginStorageCapture): void
@@ -493,6 +494,7 @@ export function createPersistenceCanonicalCapture(read: {
     const storageStringSeeds = new Map<string, readonly [string, string]>()
     const captureStorage = objectCapture(read.pluginStorage, new Set(), true, storageStringSeeds)
     const presets = fieldCapture(read.presets)
+    const stablePresets = stableValue()
     const character = fieldCapture(read.character)
     return {
         characterShell: captureShell,
@@ -507,8 +509,9 @@ export function createPersistenceCanonicalCapture(read: {
         rootEntries: captureRoot,
         presets: () => {
             const result = presets()
-            const json = result.volatile ? canonicalJson(read.presets()) : result.json
-            return json === 'null' || json === undefined ? null : json
+            // Serialized alone, a hook on the list receives the empty key.
+            const value = result.volatile ? captureEntryValue('', read.presets()) : result.value
+            return (stablePresets(value) ?? null) as readonly botPreset[] | null
         },
         character: () => {
             const selected = read.character() as character | null
@@ -525,9 +528,6 @@ export function createPersistenceCanonicalCapture(read: {
                     return captured.json
                 },
                 entries: captured.entries,
-                get value() {
-                    return JSON.parse(captured.json)
-                },
             }
         },
     }

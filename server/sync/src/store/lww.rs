@@ -410,9 +410,16 @@ impl Store {
                 .ok_or(Error::new("sequence-overflow", 503))?;
             let body = json(&change)?;
             if is_retirement(&change) {
-                tx.execute("INSERT INTO retired VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET body=excluded.body", params![change.key.as_str(),body])?;
+                // Only the presence of a key is read; the tombstone stays in `units`.
+                tx.execute(
+                    "INSERT OR IGNORE INTO retired VALUES(?1,'')",
+                    [change.key.as_str()],
+                )?;
                 tx.execute("DELETE FROM journal WHERE key IN (SELECT child FROM unit_parents WHERE parent=?1) AND key NOT IN (SELECT key FROM retired)", [change.key.as_str()])?;
                 tx.execute("DELETE FROM units WHERE key IN (SELECT child FROM unit_parents WHERE parent=?1) AND key NOT IN (SELECT key FROM retired)", [change.key.as_str()])?;
+                // A child of a retired parent is deleted or retired and never
+                // written again, so none of its parent rows is read again.
+                tx.execute("DELETE FROM unit_parents WHERE child IN (SELECT child FROM unit_parents WHERE parent=?1)", [change.key.as_str()])?;
             }
             tx.execute(
                 "INSERT INTO units VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET body=excluded.body",
@@ -424,7 +431,7 @@ impl Store {
             )?;
             for parent in parents(&change.key)? {
                 tx.execute(
-                    "INSERT INTO unit_parents VALUES(?1,?2)",
+                    "INSERT INTO unit_parents SELECT ?1,?2 WHERE NOT EXISTS(SELECT 1 FROM retired WHERE key=?1)",
                     params![parent.as_str(), change.key.as_str()],
                 )?;
             }

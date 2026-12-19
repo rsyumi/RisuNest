@@ -402,21 +402,30 @@ fn readable(stored: &StoredConfig, root: &std::path::Path) -> Result<Option<supe
     }
 }
 /// Settles the stored registration's pending publications before a binding change. Without a
-/// readable credential nothing can be asked, and the change goes ahead.
+/// readable credential nothing can be asked, and the change goes ahead. The change ends every
+/// operation of the old binding, so the working copies a failed one kept for its retry go too.
 pub(crate) fn fence_stored(store: &mut PersistentStore, new_device: bool) -> Result<()> {
-    let Some(stored) = store.server_stored_config()? else {
-        return Ok(());
-    };
-    let Some(config) = readable(&stored, store.repository_root())? else {
-        return Ok(());
-    };
-    let mut core = LwwClient::new(store.repository_root(), config)?;
-    core.access = Some(stored);
-    if new_device {
-        core.fence_new_device(store)
-    } else {
-        fence_for_binding_change(&core, store)
+    let fenced = (|| {
+        let Some(stored) = store.server_stored_config()? else {
+            return Ok(());
+        };
+        let Some(config) = readable(&stored, store.repository_root())? else {
+            return Ok(());
+        };
+        let mut core = LwwClient::new(store.repository_root(), config)?;
+        core.access = Some(stored);
+        if new_device {
+            core.fence_new_device(store)
+        } else {
+            fence_for_binding_change(&core, store)
+        }
+    })();
+    if fenced.is_ok() {
+        if let Err(error) = super::management::remove_working_copies(store.repository_root()) {
+            crate::nlog!("warn", "Server sync working copies were not removed: {error}");
+        }
     }
+    fenced
 }
 /// Settles pending publications before a binding change. When a publication's server does not
 /// answer, the switch proceeds and carries or detaches that publication instead of waiting.
@@ -1964,6 +1973,43 @@ mod tests {
         assert_eq!(server_unit(&server, &fresh, &retained[0].0).unwrap().stamp, retained[0].1);
         assert!(server.server.authenticate(&old.library_id, &old.token).is_err());
     }
+    #[test]
+    fn startup_deletes_credentials_that_only_an_earlier_inspection_or_nothing_names() {
+        let (root, a) = local();
+        let persist = |device: &str| StoredConfig::persist(root.path(), &super::super::client::ServerConfig {
+            directory: None,
+            endpoint: "http://127.0.0.1:1".into(),
+            library_id: "fixture".into(),
+            device_id: device.into(),
+            token: "ab".repeat(32),
+        }).unwrap();
+        let (registered, candidate, selected, located, inspected, unnamed) =
+            (persist("registered"), persist("candidate"), persist("selected"), persist("located"), persist("inspected"), persist("unnamed"));
+        a.server_save_config(&registered).unwrap();
+        let log = OperationLog::open(root.path()).unwrap();
+        log.save_config("candidate", &candidate).unwrap();
+        for (id, config) in [("selected", &selected), (uuid::Uuid::new_v4().to_string().as_str(), &inspected)] {
+            log.0.execute("INSERT INTO bindings VALUES(?1,?2)", rusqlite::params![id, serde_json::json!({"config": config}).to_string()]).unwrap();
+        }
+        drop(log);
+        drop(super::super::residency::Residency::open(root.path()).unwrap());
+        rusqlite::Connection::open(super::super::residency::Residency::path(root.path())).unwrap().execute(
+            "INSERT INTO contexts VALUES('synthetic','fixture','located','1',?1)", [serde_json::to_string(&located).unwrap()]).unwrap();
+        let ids = super::super::credentials::unnamed(&a).unwrap();
+        assert_eq!(ids.len(), 2);
+        for id in ids {
+            crate::device_secrets::remove(root.path(), crate::device_secrets::Purpose::ServerSync, &id).unwrap();
+        }
+        for kept in [&registered, &candidate, &selected, &located] {
+            assert!(kept.resolve(root.path()).is_ok());
+        }
+        assert!(inspected.resolve(root.path()).is_err() && unnamed.resolve(root.path()).is_err());
+        // A store that cannot be read may name any credential.
+        let orphan = persist("orphan");
+        std::fs::write(OperationLog::path(root.path()), b"synthetic damage").unwrap();
+        assert!(super::super::credentials::unnamed(&a).is_err());
+        assert!(orphan.resolve(root.path()).is_ok());
+    }
     /// Saves `config` as the candidate under another spelling of its endpoint.
     fn configure_endpoint(
         store: &PersistentStore,
@@ -2314,7 +2360,12 @@ mod tests {
         drop(core);
         let retained = outbox(&a);
         a.server_stored_config().unwrap().unwrap().remove(root.path()).unwrap();
+        // What a failed operation kept for its retry goes with the old binding.
+        let copies = root.path().join("server-sync").join(super::super::lww_client::LWW_CACHE).join("send");
+        std::fs::create_dir_all(&copies).unwrap();
+        std::fs::write(copies.join("object"), b"synthetic").unwrap();
         fence_stored(&mut a, false).unwrap();
+        assert!(!copies.parent().unwrap().exists());
         fence_stored(&mut a, true).unwrap();
         let fresh = configure(&server, &a);
         let inspected = fresh_inspection(&a);
