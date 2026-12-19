@@ -296,7 +296,8 @@ describe("device maintenance bootstrap ordering", () => {
     );
   });
 
-  it("shows the switch of a library in an earlier format before resuming a journaled restore", async () => {
+  // The second result is what a page gets that took over the progress of another page's switch.
+  it.each([[{ kind: "upgraded" }], [null]])("shows the switch of a library in an earlier format before resuming a journaled restore (%j)", async (result) => {
     vi.spyOn(navigator, "language", "get").mockReturnValue("ko-KR");
     const reload = vi.fn();
     const onPanelShown = vi.fn();
@@ -317,7 +318,7 @@ describe("device maintenance bootstrap ordering", () => {
     const text = languageKorean.risuNest.startup.upgrading.replace("{0}", "25");
     await vi.waitFor(() => expect(document.querySelector("main[role=\"status\"] p")?.textContent).toBe(text));
     expect(onPanelShown).toHaveBeenCalledOnce();
-    finish({ kind: "upgraded" });
+    finish(result);
     // The switched library resumes its restore from a fresh start.
     await vi.waitFor(() => expect(reload).toHaveBeenCalledOnce());
     expect(state.invoke.mock.calls.map(([command]) => command)).toEqual([

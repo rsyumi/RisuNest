@@ -105,8 +105,11 @@ export async function deviceMaintenanceBeforeBootstrap(
   };
   try {
     // Resuming a journaled restore opens the library before the app starts, so a library
-    // saved in an earlier format switches here first, where its progress shows.
-    if (await upgradeStoreAtStart(showUpgrade, true)) {
+    // saved in an earlier format switches here first, where its progress shows. A page that
+    // took over another page's switch shows its progress too and then finds nothing to switch;
+    // either way the restore resumes from a fresh start, which this panel does not cover.
+    const switched = await upgradeStoreAtStart(showUpgrade, true);
+    if (switched || shown) {
       reload();
       await new Promise<never>(() => {});
     }
