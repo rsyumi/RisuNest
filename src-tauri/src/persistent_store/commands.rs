@@ -1107,19 +1107,33 @@ fn compact_requested_store<S: Fn(&Path) -> std::io::Result<u64>>(
 /// Converts a released library before the renderer opens the store, reporting through
 /// `progress`. Returns `None` when the library needs no upgrade. A renderer that replaces one
 /// whose upgrade still runs shows that upgrade's progress and then finds the library converted.
+/// With `device_recovery` it converts only when device recovery is about to resume a restore on
+/// the library; that recovery's maintenance keeps renderer operations out instead of a permit.
 #[tauri::command(async)]
 pub(crate) fn pds_store_upgrade_at_start(
     app: AppHandle,
     state: State<'_, PersistentStoreState>,
     progress: tauri::ipc::Channel<super::upgrade_v2::UpgradeProgress>,
+    device_recovery: Option<bool>,
 ) -> Result<Option<StartUpgrade>, StoreError> {
     logged("pds_store_upgrade_at_start", (|| {
-        let operation_guard = state.admit_renderer_operation()?;
+        let operation_guard = if device_recovery == Some(true) {
+            let resumes = app.try_state::<crate::device_backup::DeviceBackupState>()
+                .map(|device| device.resumes_library())
+                .transpose()
+                .map_err(|failure| StoreError::Store { message: failure.to_string() })?;
+            if resumes != Some(true) {
+                return Ok(None);
+            }
+            None
+        } else {
+            Some(state.admit_renderer_operation()?)
+        };
         let app_data_dir = crate::app_paths::data_root(&app).map_err(|message| StoreError::Store { message })?;
         let admission = app.try_state::<crate::native_file_jobs::NativeFileJobState>()
             .map(|jobs| Arc::clone(&jobs.admission))
             .ok_or_else(|| StoreError::Store { message: "native file admission is unavailable".to_owned() })?;
-        upgrade_store_at_start(&state, &operation_guard, &app_data_dir, StoreUpgrade {
+        upgrade_store_at_start(&state, operation_guard.as_ref(), &app_data_dir, StoreUpgrade {
             admission: &admission,
             repository_lock: crate::asset_repository::coordinator::try_lock_repository_mutation,
             available_space: |path: &Path| fs2::available_space(path),
@@ -1153,16 +1167,17 @@ static UPGRADE_LISTENER: Mutex<Option<UpgradeListener>> = Mutex::new(None);
 
 /// Runs the upgrade while the store is not open, holding the file admission and the repository
 /// lock when they are free so native jobs, server sync and asset job releases wait. The upgrade
-/// itself takes the database file exclusively and refuses while anything has it open.
+/// itself takes the database file exclusively and refuses while anything has it open. Without
+/// `operation_guard`, device maintenance holds the renderer gate.
 fn upgrade_store_at_start<S: Fn(&Path) -> std::io::Result<u64>>(
     state: &PersistentStoreState,
-    operation_guard: &RendererOperationGuard,
+    operation_guard: Option<&RendererOperationGuard>,
     app_data_dir: &Path,
     upgrade: StoreUpgrade<'_, S>,
     report: impl Fn(super::upgrade_v2::UpgradeProgress) + Send + 'static,
 ) -> StoreResult<Option<StartUpgrade>> {
     use super::upgrade_v2::{upgrade_library, Upgrade, UpgradeContext, UpgradePhase};
-    if !operation_guard.belongs_to(state) {
+    if operation_guard.is_some_and(|guard| !guard.belongs_to(state)) {
         return Err(StoreError::Validation {
             message: "renderer operation permit belongs to another persistent store".to_owned(),
         });
@@ -3514,9 +3529,10 @@ mod tests {
         let admission = Arc::new(Admission::default());
         let upgrade = |state: &PersistentStoreState, available_space: &(dyn Fn(&Path) -> std::io::Result<u64> + Sync),
                        progress_interval: std::time::Duration, sink: &Arc<Mutex<Vec<UpgradeProgress>>>| {
-            let operation = state.admit_renderer_operation().unwrap();
+            // Device maintenance refuses the permit and keeps renderer operations out itself.
+            let operation = state.admit_renderer_operation().ok();
             let sink = Arc::clone(sink);
-            upgrade_store_at_start(state, &operation, directory.path(), StoreUpgrade {
+            upgrade_store_at_start(state, operation.as_ref(), directory.path(), StoreUpgrade {
                 admission: &admission,
                 repository_lock: crate::asset_repository::coordinator::try_lock_repository_mutation,
                 available_space,
@@ -3533,7 +3549,10 @@ mod tests {
         let open = PersistentStoreState::with_test_store(PersistentStore::open(other.path()).unwrap());
         assert_eq!(upgrade(&open, &room, hour, &ignored), None);
         assert_eq!(version(), super::super::schema::SCHEMA_VERSION);
+        // Device recovery runs it while its maintenance holds the renderer gate.
+        let maintenance = state.acquire_device_maintenance().unwrap();
         assert!(matches!(upgrade(&state, &|_| Ok(0), hour, &ignored), Some(StartUpgrade::NoSpace { shortfall_bytes: Some(bytes) }) if bytes > 0));
+        drop(maintenance);
         assert_eq!(version(), super::super::schema::SCHEMA_VERSION);
 
         // A second renderer asks while the first one's upgrade runs: it shows the rest of that

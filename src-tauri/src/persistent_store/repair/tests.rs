@@ -1,4 +1,5 @@
 use super::*;
+use super::super::tests::put_root_field;
 use super::super::{lww, message_pages};
 use crate::data_health::repair::RepairCandidate;
 use crate::persistent_store::active_generation;
@@ -40,6 +41,26 @@ fn fixture() -> (tempfile::TempDir, PersistentStore) {
 
 fn root_of(store: &PersistentStore) -> Value {
     store.read_root(None).unwrap().value
+}
+
+/// Removes a record and its parent row without the store noticing, as a lost row would.
+fn lose_record(store: &mut PersistentStore, owner: RecordOwner<'_>) {
+    let generation = active_generation(&store.connection).unwrap();
+    let transaction = store.connection.transaction().unwrap();
+    record_fields::delete_record(&transaction, &generation, owner).unwrap();
+    let (table, _) = owner.family.parent();
+    let key = match owner.family {
+        RecordFamily::Conversation => "character_id=?2 AND conversation_id=?3",
+        RecordFamily::Character => "character_id=?2 AND ?3=''",
+        RecordFamily::Preset => "preset_id=?2 AND ?3=''",
+    };
+    transaction
+        .execute(
+            &format!("DELETE FROM {table} WHERE generation=?1 AND {key}"),
+            rusqlite::params![generation, owner.key1, owner.key2],
+        )
+        .unwrap();
+    transaction.commit().unwrap();
 }
 
 fn bind_server_capture(store: &PersistentStore) {
@@ -92,6 +113,9 @@ fn check_repair_and_undo_sync_identity(external: bool) {
 #[test]
 fn a_reference_removal_rewrites_only_the_field_it_names() {
     let (_directory, mut store) = fixture();
+    super::super::tests::edit_root(&mut store, |transaction, generation| {
+        root_store::set_field(transaction, generation, "spelled", b"1E5").unwrap();
+    });
     let (committed, journal) = store
         .apply_repair(
             1,
@@ -119,19 +143,15 @@ fn a_reference_removal_rewrites_only_the_field_it_names() {
     assert_eq!(journal.to_revision, 2);
     assert_eq!(journal.records.len(), 1);
     assert_eq!(journal.records[0].table, "root");
+    let generation = active_generation(&store.connection).unwrap();
+    let text = query::root_text(&store.connection, &generation).unwrap().unwrap();
+    assert!(text.contains(r#""spelled":1E5"#), "a field the repair leaves alone keeps its spelling: {text}");
 }
 
 #[test]
 fn root_normalization_removes_only_separately_stored_fields() {
     let (_directory, mut store) = fixture();
-    let generation = active_generation(&store.connection).unwrap();
-    store
-        .connection
-        .execute(
-            "UPDATE root SET value=json_set(value, '$.pluginStorageMeta', json('{\"owned\":true}')) WHERE generation=?1",
-            [&generation],
-        )
-        .unwrap();
+    put_root_field(&mut store, "pluginStorageMeta", &json!({ "owned": true }));
     store
         .apply_repair(
             1,
@@ -930,15 +950,20 @@ fn a_removed_alias_and_an_adopted_payload_reach_the_outbox() {
 #[test]
 fn normalizing_derived_columns_queues_nothing_and_keeps_pages() {
     for (table, damage) in [
-        ("root", "UPDATE root SET value=json_set(value,'$.pluginStorageMeta',json('{\"owned\":true}')) WHERE generation=?1"),
-        ("characters", "UPDATE characters SET conversation_count=9 WHERE generation=?1 AND character_id='char-a'"),
-        ("conversations", "UPDATE conversations SET configured_index=0 WHERE generation=?1"),
-        ("bot_presets", "UPDATE bot_presets SET configured_index=7 WHERE generation=?1 AND preset_id='preset-b'"),
-        ("plugin_storage", "UPDATE plugin_storage SET byte_size=1 WHERE generation=?1"),
+        ("root", None),
+        ("characters", Some("UPDATE characters SET conversation_count=9 WHERE generation=?1 AND character_id='char-a'")),
+        ("conversations", Some("UPDATE conversations SET configured_index=0 WHERE generation=?1")),
+        ("bot_presets", Some("UPDATE bot_presets SET configured_index=7 WHERE generation=?1 AND preset_id='preset-b'")),
+        ("plugin_storage", Some("UPDATE plugin_storage SET byte_size=1 WHERE generation=?1")),
     ] {
         let (_directory, mut store) = library();
         let generation = active_generation(&store.connection).unwrap();
-        store.connection.execute(damage, [&generation]).unwrap();
+        match damage {
+            Some(damage) => {
+                store.connection.execute(damage, [&generation]).unwrap();
+            }
+            None => put_root_field(&mut store, "pluginStorageMeta", &json!({ "owned": true })),
+        }
         assert_eq!(
             check_repair_and_undo(&mut store, &[normalize(table)], &[]),
             (0, 0),
@@ -1055,14 +1080,14 @@ fn json_record(store: &PersistentStore, table: &str, identity: &[&str]) -> Value
 
 #[test]
 fn diagnosed_orphan_recovery_preserves_payloads_and_survives_restart() {
-    for (table, damage) in [
-        ("conversations", "DELETE FROM characters WHERE generation=?1 AND character_id='char-b'"),
-        ("messages", "DELETE FROM conversations WHERE generation=?1 AND character_id='char-b' AND conversation_id='conv-c'"),
+    for (table, lost) in [
+        ("conversations", character_owner("char-b")),
+        ("messages", conversation_owner("char-b", "conv-c")),
     ] {
         let (directory, mut store) = library();
         let generation = active_generation(&store.connection).unwrap();
         let payload: String = store.connection.query_row("SELECT value FROM messages WHERE generation=?1 AND character_id='char-b' AND conversation_id='conv-c'", [&generation], |row| row.get(0)).unwrap();
-        store.connection.execute(damage, [&generation]).unwrap();
+        lose_record(&mut store, lost);
         let selected = diagnosed_candidates(&mut store, |action| matches!(action, RepairAction::RecoverOrphans { table: subject } if subject == table));
         let revision = store.revision().unwrap();
         assert!(matches!(store.apply_repair(revision - 1, &selected, 10), Err(StoreError::RevisionConflict { .. })));
@@ -1090,7 +1115,7 @@ fn diagnosed_orphan_recovery_preserves_payloads_and_survives_restart() {
 fn orphan_recovery_keeps_the_validation_gate_for_invalid_payloads() {
     let (_directory, mut store) = library();
     let generation = active_generation(&store.connection).unwrap();
-    store.connection.execute("DELETE FROM conversations WHERE generation=?1 AND character_id='char-b' AND conversation_id='conv-c'", [&generation]).unwrap();
+    lose_record(&mut store, conversation_owner("char-b", "conv-c"));
     store.connection.execute("UPDATE messages SET value='[]' WHERE generation=?1 AND character_id='char-b'", [&generation]).unwrap();
     let selected = diagnosed_candidates(&mut store, |action| matches!(action, RepairAction::RecoverOrphans { .. }));
     let revision = store.revision().unwrap();
@@ -1127,11 +1152,12 @@ fn an_undo_that_removes_and_restores_records_publishes_both() {
     // them is the only change the shared state has not seen.
     store
         .connection
-        .execute_batch(&format!(
-            "DELETE FROM messages WHERE generation='{generation}' AND character_id='char-a' AND conversation_id='conv-b';
-             DELETE FROM conversations WHERE generation='{generation}' AND character_id='char-a' AND conversation_id='conv-b';"
-        ))
+        .execute(
+            "DELETE FROM messages WHERE generation=?1 AND character_id='char-a' AND conversation_id='conv-b'",
+            [&generation],
+        )
         .unwrap();
+    lose_record(&mut store, conversation_owner("char-a", "conv-b"));
     let revision = store.revision().unwrap();
     let mut records = vec![
         RecordChange {
@@ -1275,26 +1301,20 @@ fn a_repair_finds_its_entry_in_the_root_again_when_applied() {
     assert_eq!(selected.len(), 2, "{selected:?}");
     let revision = store.revision().unwrap();
     // The lists change under the diagnosis without a save moving the revision.
-    let generation = active_generation(&store.connection).unwrap();
-    let rewrite = |store: &PersistentStore, personas: Value, loadouts: Value| {
-        store
-            .connection
-            .execute(
-                "UPDATE root SET value=json_set(value, '$.personas', json(?2), '$.loadouts', json(?3)) WHERE generation=?1",
-                rusqlite::params![generation, personas.to_string(), loadouts.to_string()],
-            )
-            .unwrap();
+    let rewrite = |store: &mut PersistentStore, personas: Value, loadouts: Value| {
+        put_root_field(store, "personas", &personas);
+        put_root_field(store, "loadouts", &loadouts);
     };
 
     let other = json!({ "id": "loadout-b", "name": "Loadout", "characterIds": ["char-gone"] });
-    rewrite(&store, json!([a, b]), json!([loadout, other]));
+    rewrite(&mut store, json!([a, b]), json!([loadout, other]));
     let before = root_of(&store);
     let error = store.apply_repair(revision, &selected, 10).unwrap_err();
     assert!(matches!(error, StoreError::Validation { .. }), "{error:?}");
     assert_eq!(store.revision().unwrap(), revision);
     assert_eq!(root_of(&store), before, "neither loadout carrying the name is edited");
 
-    rewrite(&store, json!([b, a]), json!([loadout]));
+    rewrite(&mut store, json!([b, a]), json!([loadout]));
     store.apply_repair(revision, &selected, 10).unwrap();
     let root = root_of(&store);
     assert_eq!(root["personas"], json!([b, { "id": "persona-a", "name": "A" }]));

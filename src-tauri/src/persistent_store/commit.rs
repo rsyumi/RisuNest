@@ -216,10 +216,10 @@ fn commit_inner(
                 super::lww::validate_local_targets(transaction, &collections)?;
             }
             reject_archived_targets(transaction, active, input)?;
-            let (owner_input, previous_root) = owner_validation_commit(transaction, active, input)?;
+            let (owner_input, previous_root, scope) = owner_validation_commit(transaction, active, input)?;
             validate_changed_owner_shapes(transaction, active, &owner_input, previous_root.as_ref())?;
             validate_owner_heads_for_commit(&owner_input)?;
-            let retained = retained_commit_owner_heads(transaction, active, &owner_input, previous_root.as_ref())?;
+            let retained = retained_commit_owner_heads(transaction, active, &owner_input, previous_root.as_ref(), scope.as_ref())?;
             let mut conversation_orders = BTreeSet::new();
             for mutation in input.conversations.iter().flatten() {
                 match mutation {
@@ -337,20 +337,80 @@ fn reject_archived_targets(
 /// The root fields that hold asset owners.
 const OWNER_ROOT_FIELDS: [&str; 2] = ["modules", "personas"];
 
-/// The commit as owner validation sees it, and the stored owner fields of the root when the
-/// commit changes them. Only the owner fields of the root are read, and only when the commit
-/// names a whole root, an owner field, a root owner head or an owner unit.
+/// The root owners that owner units name: for each owner field, the identities they name, or
+/// `None` when a unit names the whole field.
+type OwnerScope = HashMap<&'static str, Option<BTreeSet<String>>>;
+
+/// The owner field, identity and record field an owner unit names.
+fn owner_unit(parts: &[String]) -> Option<(&'static str, Option<&String>, Option<&String>)> {
+    let collection = |name: &str| if name == "modules" { "modules" } else { "personas" };
+    match parts {
+        [kind, field] if kind == "root" && matches!(field.as_str(), "modules" | "personas") => Some((collection(field.as_str()), None, None)),
+        [kind, field, id] if kind == "record" && matches!(field.as_str(), "modules" | "personas") => Some((collection(field.as_str()), Some(id), None)),
+        [kind, id, field] if kind == "persona" && field == "embeddedModule" => Some(("personas", Some(id), Some(field))),
+        [kind, scope, id] if kind == "exists" && matches!(scope.as_str(), "modules" | "persona") => Some((collection(scope.as_str()), Some(id), None)),
+        _ => None,
+    }
+}
+
+/// Whether a root owner belongs to the records `scope` names.
+fn owner_in_scope(scope: &OwnerScope, owner: &AssetOwnerLocator) -> bool {
+    let (field, id) = match owner {
+        AssetOwnerLocator::RootModuleAssets { module_id } => ("modules", module_id),
+        AssetOwnerLocator::PersonaEmbeddedModuleAssets { persona_id, .. } => ("personas", persona_id),
+        AssetOwnerLocator::CharacterAdditionalAssets { .. } => return false,
+    };
+    scope.get(field).is_some_and(|ids| ids.as_ref().is_none_or(|ids| ids.contains(id)))
+}
+
+/// The stored records of the owner fields `scope` names, as a partial root. A field kept as
+/// members has only the named records read.
+fn stored_owner_records(connection: &Connection, generation: &str, scope: &OwnerScope) -> StoreResult<Value> {
+    let mut root = Map::new();
+    if root_store::read_header(connection, generation)?.is_none() {
+        return Ok(Value::Object(root));
+    }
+    for (&field, ids) in scope {
+        let value = match (ids, root_store::read_field(connection, generation, field)?) {
+            (_, root_store::RootFieldValue::Absent) => continue,
+            (Some(ids), root_store::RootFieldValue::Members { kind: root_store::RootFieldKind::Collection, .. }) => {
+                let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
+                let records = root_store::read_members(connection, generation, field, &ids)?
+                    .into_iter()
+                    .flatten()
+                    .map(|body| serde_json::from_slice(&body))
+                    .collect::<Result<Vec<Value>, _>>()?;
+                Value::Array(records)
+            }
+            _ => {
+                let Some(mut value) = super::query::read_root_fields(connection, generation, &[field])?.remove(field) else { continue };
+                if let (Some(ids), Some(records)) = (ids, value.as_array_mut()) {
+                    records.retain(|record| record.get("id").and_then(Value::as_str).is_some_and(|id| ids.contains(id)));
+                }
+                value
+            }
+        };
+        root.insert(field.to_owned(), value);
+    }
+    Ok(Value::Object(root))
+}
+
+/// The commit as owner validation sees it, the stored owner fields of the root when the commit
+/// changes them, and the owners an owner unit names. Only the owner fields of the root are read,
+/// and only when the commit names a whole root, an owner field, a root owner head or an owner
+/// unit; owner units and the root heads beside them read only the records they name.
 fn owner_validation_commit<'a>(
     connection: &Connection,
     generation: &str,
     input: &'a WorkingSetCommit,
-) -> StoreResult<(Cow<'a, WorkingSetCommit>, Option<Value>)> {
+) -> StoreResult<(Cow<'a, WorkingSetCommit>, Option<Value>, Option<OwnerScope>)> {
     use super::lww::UnitMutation;
     let stored_owner_root = || -> StoreResult<Value> {
         Ok(Value::Object(super::query::read_root_fields(connection, generation, &OWNER_ROOT_FIELDS)?))
     };
     let mut projected = Cow::Borrowed(input);
     let mut previous_root = None;
+    let mut scope = None;
     if input.root.is_some() {
         previous_root = Some(stored_owner_root()?);
     } else if let Some(mutations) = &input.root_mutations {
@@ -373,6 +433,34 @@ fn owner_validation_commit<'a>(
             }
             projected.to_mut().root = Some(next);
             previous_root = Some(previous);
+        }
+    }
+    if projected.root.is_none() {
+        let mut named = OwnerScope::new();
+        for mutation in input.unit_mutations.iter().flatten() {
+            if let Some((field, id, _)) = owner_unit(&mutation.key().components()) {
+                let ids = named.entry(field).or_insert_with(|| Some(BTreeSet::new()));
+                match (ids, id) {
+                    (Some(ids), Some(id)) => { ids.insert(id.clone()); }
+                    (ids, _) => *ids = None,
+                }
+            }
+        }
+        if !named.is_empty() {
+            for head in input.asset_owner_heads.iter().flatten() {
+                let (field, id) = match &head.owner {
+                    AssetOwnerLocator::RootModuleAssets { module_id } => ("modules", module_id),
+                    AssetOwnerLocator::PersonaEmbeddedModuleAssets { persona_id, .. } => ("personas", persona_id),
+                    AssetOwnerLocator::CharacterAdditionalAssets { .. } => continue,
+                };
+                if let Some(ids) = named.entry(field).or_insert_with(|| Some(BTreeSet::new())) {
+                    ids.insert(id.clone());
+                }
+            }
+            let previous = stored_owner_records(connection, generation, &named)?;
+            projected.to_mut().root = Some(previous.clone());
+            previous_root = Some(previous);
+            scope = Some(named);
         }
     }
     let mut characters = HashMap::<String, Value>::new();
@@ -411,20 +499,9 @@ fn owner_validation_commit<'a>(
             }
             continue;
         }
-        let (collection, id, field) = match parts.as_slice() {
-            [kind, collection] if kind == "root" && matches!(collection.as_str(), "modules" | "personas") => (collection.as_str(), None, None),
-            [kind, collection, id] if kind == "record" && matches!(collection.as_str(), "modules" | "personas") => (collection.as_str(), Some(id), None),
-            [kind, id, field] if kind == "persona" && field == "embeddedModule" => ("personas", Some(id), Some(field)),
-            [kind, scope, id] if kind == "exists" && matches!(scope.as_str(), "modules" | "persona") => (if scope == "persona" { "personas" } else { "modules" }, Some(id), None),
-            _ => continue,
-        };
-        if projected.root.is_none() {
-            let previous = stored_owner_root()?;
-            projected.to_mut().root = Some(previous.clone());
-            previous_root = Some(previous);
-        }
+        let Some((collection, id, field)) = owner_unit(&parts) else { continue };
         let projected = projected.to_mut();
-        let root = projected.root.as_mut().unwrap().as_object_mut().ok_or_else(|| validation("Root must be an object"))?;
+        let root = projected.root.as_mut().and_then(Value::as_object_mut).ok_or_else(|| validation("Root must be an object"))?;
         let Some(id) = id else {
             if let Some(next) = next { root.insert(collection.into(), next.clone()); }
             else { root.shift_remove(collection); }
@@ -463,7 +540,7 @@ fn owner_validation_commit<'a>(
         projected.character_details = Some(parents.into_values().collect());
     }
     // This view is only for owner validation and retention; persistence still applies the original units.
-    Ok((projected, previous_root))
+    Ok((projected, previous_root, scope))
 }
 
 /// What owner checks read of a stored character: its id and `additionalAssets`, or `None`
@@ -621,11 +698,14 @@ fn root_owner_parents(root: Option<&Value>) -> StoreResult<HashMap<String, &Valu
     Ok(parents)
 }
 
+/// The stored heads a commit keeps. With `scope`, the root holds only the owners it names, and
+/// the heads of every other root owner are kept as they are.
 fn retained_commit_owner_heads(
     connection: &Connection,
     generation: &str,
     input: &WorkingSetCommit,
     previous_root: Option<&Value>,
+    scope: Option<&OwnerScope>,
 ) -> StoreResult<Vec<AssetOwnerHead>> {
     if input.root.is_none()
         && input.character.is_none()
@@ -659,6 +739,10 @@ fn retained_commit_owner_heads(
                 }
             }
             AssetOwnerLocator::RootModuleAssets { .. } | AssetOwnerLocator::PersonaEmbeddedModuleAssets { .. } => {
+                if scope.is_some_and(|scope| !owner_in_scope(scope, &head.owner)) {
+                    retained.push(head);
+                    continue;
+                }
                 let identity = serde_json::to_string(&head.owner.logical())?;
                 if let (Some(old), Some(new)) = (old_parents.get(&identity), new_parents.get(&identity)) {
                     let old = old.get("assets");

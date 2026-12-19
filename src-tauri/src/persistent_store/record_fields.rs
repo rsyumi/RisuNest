@@ -482,7 +482,6 @@ pub(super) fn copy_record(
 /// a first extraction, a removal or a change between JSON and map. A map value is compared
 /// entry by entry. Fails with `Validation` when the parent row is missing or the field must
 /// stay in the compact body and the caller has to write the whole record.
-#[allow(dead_code)]
 pub(super) fn write_field(
     tx: &Transaction<'_>,
     generation: &str,

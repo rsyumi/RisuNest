@@ -145,10 +145,7 @@ pub(crate) fn native_device_backup_bootstrap(
             sweep_settled_cas_jobs(&app);
             return state.bootstrap_for_entry();
         }
-        if matches!(
-            session.phase.as_str(),
-            "prepared" | "applying-device" | "committing-library"
-        ) {
+        if session.resumes_library() {
             let mut store = crate::persistent_store::PersistentStore::open(state.repository_root())
                 .map_err(|_| {
                     error(

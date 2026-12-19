@@ -2759,7 +2759,7 @@ fn replace_range_updates_conversation_detail_and_preserves_recent_at_without_it(
             messages: vec![message("appended")],
             conversation: Some(json!({
                 "id": "conv-short", "name": "Renamed chat", "note": "updated",
-                "localLore": [], "lastDate": 999
+                "localLore": [], "lastDate": 999, "hypaV3Data": { "summary": "h".repeat(64 * 1024) }
             })),
             configured_index: None,
         },
@@ -2796,6 +2796,17 @@ fn replace_range_updates_conversation_detail_and_preserves_recent_at_without_it(
         "updated"
     );
 
+    // An append without a record reads none: the record's extracted field is unreadable now. It
+    // changes only the count, so the listed name and recency stay as stored.
+    store
+        .connection
+        .execute(
+            "UPDATE conversations SET name='Listed', recent_at=5
+             WHERE generation=?1 AND character_id='char-a' AND conversation_id='conv-short'",
+            [active_generation(&store.connection).expect("read active generation")],
+        )
+        .expect("plant listed columns");
+    assert!(crate::persistent_store::tests::zero_overflow_pages(&store, &["record_fields"]) > 0);
     commit(
         &mut store,
         revision,
@@ -2814,7 +2825,8 @@ fn replace_range_updates_conversation_detail_and_preserves_recent_at_without_it(
         .iter()
         .find(|item| item.id == "conv-short")
         .expect("short summary after append");
-    assert_eq!(short.recent_at, 999);
+    assert_eq!(short.name, "Listed");
+    assert_eq!(short.recent_at, 5);
     assert_eq!(short.message_count, 4);
 }
 
@@ -3440,4 +3452,235 @@ fn app_kv_accepts_only_the_two_job_marker_prefixes() {
             .expect("count app kv rows"),
         0
     );
+}
+
+/// The library and unit state after each seeded step, in the shape the released writer left
+/// it: the released rows with their logical bodies, message counts and sizes, content changes
+/// and shared units. Stamps and request identities are left out.
+fn released_step_dump(store: &PersistentStore, step: &str) -> Value {
+    use crate::persistent_store::query::{self, character_owner, conversation_owner, preset_owner};
+    let db = &store.connection;
+    let generation = active_generation(db).unwrap();
+    let rows = |sql: &str, body: &dyn Fn(&[Value]) -> Option<String>, at: Option<usize>| -> Vec<Value> {
+        let mut statement = db.prepare(sql).unwrap();
+        let count = statement.column_count();
+        let rows = statement
+            .query_map([&generation], |row| {
+                (0..count)
+                    .map(|index| {
+                        Ok(match row.get_ref(index)? {
+                            rusqlite::types::ValueRef::Null => Value::Null,
+                            rusqlite::types::ValueRef::Integer(value) => json!(value),
+                            rusqlite::types::ValueRef::Real(value) => json!(value),
+                            rusqlite::types::ValueRef::Text(text) => json!(String::from_utf8(text.to_vec()).unwrap()),
+                            rusqlite::types::ValueRef::Blob(bytes) => json!(format!("blob:{}", bytes.len())),
+                        })
+                    })
+                    .collect::<Result<Vec<_>, _>>()
+            })
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        rows.into_iter()
+            .map(|mut row| {
+                if let Some(at) = at {
+                    row[at] = body(&row).map_or(Value::Null, Value::String);
+                }
+                Value::Array(row)
+            })
+            .collect()
+    };
+    let text = |value: &Value| value.as_str().unwrap().to_owned();
+    let units = db
+        .prepare("SELECT key, value FROM lww_units ORDER BY key")
+        .unwrap()
+        .query_map([], |row| Ok(json!([row.get::<_, String>(0)?, row.get::<_, String>(1)?])))
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    json!({
+        "step": step,
+        "revision": store.revision().unwrap(),
+        "root": query::root_text(db, &generation).unwrap().map(|root| json!([root])).into_iter().collect::<Vec<_>>(),
+        "characters": rows(
+            "SELECT character_id, configured_index, recent_at, trashed, name, image, conversation_count, type,
+                creator_notes, trash_time, NULL, archived_object FROM characters WHERE generation=?1 ORDER BY character_id",
+            &|row| query::record_text(db, &generation, character_owner(&text(&row[0]))).unwrap(),
+            Some(10),
+        ),
+        "conversations": rows(
+            "SELECT character_id, conversation_id, configured_index, recent_at, name, message_count, NULL
+             FROM conversations WHERE generation=?1 ORDER BY character_id, conversation_id",
+            &|row| query::record_text(db, &generation, conversation_owner(&text(&row[0]), &text(&row[1]))).unwrap(),
+            Some(6),
+        ),
+        "presets": rows(
+            "SELECT preset_id, configured_index, name, image, NULL FROM bot_presets WHERE generation=?1 ORDER BY preset_id",
+            &|row| query::record_text(db, &generation, preset_owner(&text(&row[0]))).unwrap(),
+            Some(4),
+        ),
+        "messages": rows(
+            "SELECT character_id, conversation_id, count(*), sum(length(value)) FROM messages WHERE generation=?1
+             GROUP BY character_id, conversation_id ORDER BY 1, 2",
+            &|_| None,
+            None,
+        ),
+        "content_changes": rows(
+            "SELECT kind, key1, key2, revision FROM content_changes WHERE generation=?1 ORDER BY kind, key1, key2",
+            &|_| None,
+            None,
+        ),
+        "units": units,
+    })
+}
+
+/// One digest over the step dumps, independent of how their objects order their keys.
+fn step_dumps_digest(steps: &[Value]) -> String {
+    let mut digest = Sha256::new();
+    for step in steps {
+        for key in ["step", "revision", "root", "characters", "conversations", "presets", "messages", "content_changes", "units"] {
+            digest.update(key.as_bytes());
+            digest.update(serde_json::to_string(&step[key]).unwrap().as_bytes());
+        }
+    }
+    hex::encode(digest.finalize())
+}
+
+// The released writer's state after each step, captured at 1cc2b4728 by running the same steps,
+// with the root change an empty mutation list no longer records. Set RISUNEST_V1_GOLDEN_STEPS to
+// that capture to compare step by step.
+const RELEASED_STEP_DUMPS: &str = "54fc9e2655a8b702a7fe47d76dc4fabca4570766e5470aad2d79e60096a9cb1f";
+
+#[test]
+fn seeded_edits_leave_the_state_the_released_writer_left() {
+    let (_directory, mut store, database) = open_fixture();
+    let mut dumps = vec![released_step_dump(&store, "fixture")];
+    let mut step = |store: &mut PersistentStore, name: &str, input: Value| {
+        let mut input = input;
+        input["expectedRevision"] = json!(store.revision().unwrap());
+        let input: WorkingSetCommit = serde_json::from_value(input).unwrap();
+        store.commit(&input).unwrap_or_else(|error| panic!("{name}: {error:?}"));
+        dumps.push(released_step_dump(store, name));
+    };
+    step(&mut store, "root-mutations", json!({"rootMutations": [
+        {"type": "set", "key": "username", "value": "Changed"},
+        {"type": "set", "key": "zzNew", "value": {"b": 1, "a": [1, 2]}},
+        {"type": "delete", "key": "apiType"},
+        {"type": "set", "key": "formatversion", "value": 9}
+    ]}));
+    step(&mut store, "modules-whole", json!({"rootMutations": [
+        {"type": "set", "key": "modules", "value": [
+            {"id": "m1", "name": "One", "assets": [], "lorebook": []},
+            {"id": "m2", "name": "Two", "description": "d"}
+        ]}
+    ]}));
+    step(&mut store, "modules-edit", json!({"rootMutations": [
+        {"type": "set", "key": "modules", "value": [
+            {"id": "m3", "name": "Three"},
+            {"id": "m2", "name": "Two!", "description": "d"}
+        ]}
+    ]}));
+    step(&mut store, "personas-variables", json!({"rootMutations": [
+        {"type": "set", "key": "personas", "value": [
+            {"id": "p1", "name": "P1", "personaPrompt": "x", "icon": "", "note": "n"},
+            {"id": "p2", "name": "P2", "personaPrompt": "y", "icon": ""}
+        ]},
+        {"type": "set", "key": "explicitGlobalChatVariables", "value": {"toggle_a": "1", "v": "2"}},
+        {"type": "set", "key": "protectedPresetValues", "value": {"seperateModels": {"a": 1}}}
+    ]}));
+    step(&mut store, "personas-edit", json!({"rootMutations": [
+        {"type": "set", "key": "personas", "value": [
+            {"id": "p2", "name": "P2", "personaPrompt": "y2", "icon": ""},
+            {"id": "p3", "name": "P3", "personaPrompt": "z", "icon": ""}
+        ]},
+        {"type": "set", "key": "explicitGlobalChatVariables", "value": {"v": "3", "w": "4"}},
+        {"type": "delete", "key": "protectedPresetValues"}
+    ]}));
+    let mut detail = store.read_character("char-a", None).unwrap().unwrap().value;
+    detail["name"] = json!("Alpha Renamed");
+    detail["zzField"] = json!({"k": [1, 2, 3]});
+    step(&mut store, "character-detail", json!({"character": detail}));
+    let mut conversation = store.read_conversation_metadata("char-a", "conv-short", None).unwrap().unwrap().value.conversation;
+    conversation["name"] = json!("Short renamed");
+    conversation["scriptstate"] = json!({"x": 1, "y": "two"});
+    step(&mut store, "conversation-with-detail", json!({"conversations": [
+        {"type": "replace-range", "characterId": "char-a", "conversationId": "conv-short", "start": 2, "deleteCount": 0,
+         "messages": [{"role": "user", "data": "hello", "time": 5}], "conversation": conversation}
+    ]}));
+    step(&mut store, "conversation-count-only", json!({"conversations": [
+        {"type": "replace-range", "characterId": "char-a", "conversationId": "conv-long", "start": 130, "deleteCount": 0,
+         "messages": [{"role": "char", "data": "appended", "time": 6}]}
+    ]}));
+    step(&mut store, "conversation-count-only-delete", json!({"conversations": [
+        {"type": "replace-range", "characterId": "char-a", "conversationId": "conv-long", "start": 0, "deleteCount": 2,
+         "messages": []}
+    ]}));
+    let mut presets = database["botPresets"].as_array().unwrap().clone();
+    presets[1]["name"] = json!("Preset Alpha Renamed");
+    presets.remove(0);
+    presets.push(json!({"id": "preset-gamma", "name": "Preset Gamma", "mainPrompt": "g"}));
+    step(&mut store, "presets", json!({"replacePresets": presets}));
+    let current = store.read_root(None).unwrap().value;
+    let mut reordered = serde_json::Map::new();
+    for key in current.as_object().unwrap().keys().rev() {
+        reordered.insert(key.clone(), current[key].clone());
+    }
+    reordered.insert("username".to_owned(), json!("Whole"));
+    reordered.shift_remove("zzNew");
+    reordered.insert("zzWhole".to_owned(), json!([true]));
+    step(&mut store, "whole-root", json!({"root": Value::Object(reordered)}));
+    step(&mut store, "delete-character", json!({"deleteCharacterIds": ["char-c"]}));
+    let mut added = database["characters"][0].clone();
+    added["chaId"] = json!("char-d");
+    added["name"] = json!("Delta");
+    added["chats"][0]["id"] = json!("conv-delta");
+    step(&mut store, "add-character", json!({"addCharacter": added}));
+    step(&mut store, "unit-root", json!({"unitMutations": [
+        {"type": "set", "key": "[\"root\",\"username\"]", "value": "Unit"},
+        {"type": "set", "key": "[\"variable\",\"v\"]", "value": "9"},
+        {"type": "delete", "key": "[\"variable\",\"w\"]"},
+        {"type": "set", "key": "[\"record\",\"modules\",\"m2\"]", "value": {"id": "m2", "name": "Two unit", "description": "d"}},
+        {"type": "set", "key": "[\"exists\",\"modules\",\"m4\"]", "value": true},
+        {"type": "set", "key": "[\"record\",\"modules\",\"m4\"]", "value": {"id": "m4", "name": "Four"}},
+        {"type": "set", "key": "[\"persona\",\"p2\",\"name\"]", "value": "P2 unit"}
+    ]}));
+    step(&mut store, "unit-order", json!({"unitMutations": [
+        {"type": "set", "key": "[\"order\",\"modules\"]", "value": ["m4", "m2", "m3"]},
+        {"type": "delete", "key": "[\"exists\",\"persona\",\"p3\"]"}
+    ]}));
+    step(&mut store, "unit-order-applied", json!({"unitMutations": [
+        {"type": "set", "key": "[\"order\",\"modules\"]", "value": ["m4", "m2", "m3"]}
+    ]}));
+    step(&mut store, "unit-records", json!({"unitMutations": [
+        {"type": "set", "key": "[\"character\",\"char-a\",\"desc\"]", "value": "Unit description"},
+        {"type": "set", "key": "[\"character\",\"char-a\",\"lastInteraction\"]", "value": 77},
+        {"type": "set", "key": "[\"conversation\",\"char-a\",\"conv-short\",\"scriptstate\"]", "value": {"z": 3}},
+        {"type": "set", "key": "[\"preset\",\"preset-gamma\",\"mainPrompt\"]", "value": "g2"}
+    ]}));
+    step(&mut store, "unit-compact", json!({"unitMutations": [
+        {"type": "set", "key": "[\"character\",\"char-a\",\"name\"]", "value": "Alpha unit"},
+        {"type": "set", "key": "[\"character\",\"char-a\",\"creatorNotes\"]", "value": "Unit notes"},
+        {"type": "set", "key": "[\"conversation\",\"char-a\",\"conv-short\",\"note\"]", "value": "Unit note"},
+        {"type": "set", "key": "[\"preset\",\"preset-gamma\",\"name\"]", "value": "Gamma unit"}
+    ]}));
+    step(&mut store, "empty", json!({"rootMutations": []}));
+    if let Some(path) = std::env::var_os("RISUNEST_V1_GOLDEN_STEPS") {
+        let mut released: Vec<Value> = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+        // An empty root mutation list does no root work, where the released writer rewrote the
+        // root and recorded a root change.
+        let root_change = |dump: &Value| dump["content_changes"].as_array().unwrap().iter()
+            .position(|change| change[0] == "root").unwrap();
+        let empty = released.iter().position(|dump| dump["step"] == "empty").unwrap();
+        let before = released[empty - 1]["content_changes"][root_change(&released[empty - 1])][3].clone();
+        let at = root_change(&released[empty]);
+        released[empty]["content_changes"][at][3] = before;
+        eprintln!("released digest {}", step_dumps_digest(&released));
+        assert_eq!(released.len(), dumps.len());
+        for (released, live) in released.iter().zip(&dumps) {
+            for key in ["revision", "root", "characters", "conversations", "presets", "messages", "content_changes", "units"] {
+                assert_eq!(live[key], released[key], "{} {key}", live["step"]);
+            }
+        }
+    }
+    assert_eq!(step_dumps_digest(&dumps), RELEASED_STEP_DUMPS);
 }

@@ -3744,12 +3744,17 @@ fn stored_roots() -> Vec<String> {
             "characterOrder":["c2",{{"folder":"f","data":["c1"]}}],"localOnly":{{"binary":{{{binary}}}}},"n":-0,"f":1E5,"x":1,"x":[2]}}"#
         ),
         r#"{"username":"only","modules":{"id":"m1"},"loadouts":[{"id":"l2"},{"id":"l1"}],"localOnly":1}"#.into(),
+        r#"{"username":"u","modules":[{"id":"m1","name":"x"},{"id":"m2"}],"plugins":[{"name":"p1"},{"name":"p2"}],"personas":[{"id":"a","name":"A"},{"id":"b"}],"explicitGlobalChatVariables":{"toggle_x":"0","v":"1"},"protectedPresetValues":{"seperateModels":{}},"loadouts":[{"id":"l1"}],"localOnly":[1.5]}"#.into(),
+        r#"{"modules":[{"id":"d","n":1},{"id":"d","n":2}],"personas":[{"id":"p"},{"id":"p","name":"second"}],"localOnly":true}"#.into(),
         r#"{"$serde_json::private::RawValue":"{\"modules\":[{\"id\":\"m2\"},{\"id\":\"m1\"}],\"characterOrder\":[]}"}"#.into(),
         "{}".into(),
         "[]".into(),
     ]
 }
 
+/// Root edits write only the field or member they change, so text they leave alone keeps its
+/// stored spelling where writing the parsed root respelled it. Both give the same outcome and
+/// the same parsed root, and a root already in serde_json's form the same bytes.
 #[test]
 fn root_rewrites_write_what_the_parsed_root_writes() {
     let (_dir, mut store) = store();
@@ -3763,48 +3768,98 @@ fn root_rewrites_write_what_the_parsed_root_writes() {
         crate::persistent_store::root_store::write_root(db, generation, &mut text.as_bytes(), text.len() as u64).unwrap();
     };
     let get = |generation: &str| -> String { query::root_text(db, generation).unwrap().unwrap() };
+    let serde_form = |text: &str| serde_json::from_str::<Value>(text).is_ok_and(|value| value.to_string() == text);
+    let same = |typed: (bool, String), parsed: (bool, String), serde: bool, context: &str| {
+        assert_eq!(typed.0, parsed.0, "{context}");
+        let decode = |text: &str| serde_json::from_str::<Value>(text).unwrap();
+        assert_eq!(decode(&typed.1), decode(&parsed.1), "{context}");
+        if serde {
+            assert_eq!(typed.1, parsed.1, "{context}");
+        }
+    };
     let order = serde_json::json!(["c1", {"folder": "g", "data": ["c2"]}, "\u{d55c}"]);
     let ids: Vec<String> = ["m1", "m2", "m3", "p1", "a", "b", "l1"].map(String::from).into();
+    let units: Vec<(&[&str], Option<Value>)> = vec![
+        (&["root", "username"], Some(serde_json::json!("next"))),
+        (&["root", "username"], None),
+        (&["root", "added"], Some(serde_json::json!({"n": 1E2}))),
+        (&["toggle", "toggle_x"], Some(serde_json::json!("1"))),
+        (&["variable", "v"], None),
+        (&["variable", "added"], Some(serde_json::json!("2"))),
+        (&["preset-protected", "seperateModels"], Some(serde_json::json!({"model": 1}))),
+        (&["persona", "a", "name"], Some(serde_json::json!("A2"))),
+        (&["persona", "added", "note"], Some(serde_json::json!("n"))),
+        (&["persona", "b", "embeddedModule"], Some(serde_json::json!({"name": "e"}))),
+        (&["record", "modules", "m1"], Some(serde_json::json!({"id": "m1", "name": "one"}))),
+        (&["record", "modules", "m9"], Some(serde_json::json!({"id": "m9"}))),
+        (&["record", "modules", "m2"], None),
+        (&["record", "loadouts", "l1"], Some(serde_json::json!({"id": "other"}))),
+        (&["record", "plugins", "p1"], Some(serde_json::json!({"name": "p1", "script": "y"}))),
+        (&["record", "modules", "d"], Some(serde_json::json!({"id": "d", "n": 3}))),
+        (&["persona", "p", "name"], Some(serde_json::json!("P"))),
+    ];
     let roots = stored_roots();
     for text in &roots {
         type Rewrite<'a> = Box<dyn Fn(bool) -> StoreResult<()> + 'a>;
-        let mut rewrites: Vec<Rewrite<'_>> = vec![Box::new(|text: bool| {
-            if text {
+        let mut rewrites: Vec<(String, Rewrite<'_>)> = vec![(String::from("characterOrder"), Box::new(|typed: bool| {
+            if typed {
                 projection::set_character_order(db, active, &order)
             } else {
                 projection::value_reference::set_character_order(db, active, &order)
             }
-        })];
+        }))];
         for collection in ["modules", "plugins", "personas", "loadouts"] {
             let ids = &ids;
-            rewrites.push(Box::new(move |text: bool| {
-                if text {
+            rewrites.push((format!("sort {collection}"), Box::new(move |typed: bool| {
+                if typed {
                     projection::sort_root_records(db, active, collection, ids)
                 } else {
                     projection::value_reference::sort_root_records(db, active, collection, ids)
                 }
-            }));
+            })));
         }
-        for (index, rewrite) in rewrites.iter().enumerate() {
-            let run = |text_rewrite: bool| {
+        for (unit, next) in &units {
+            let unit: Vec<String> = unit.iter().map(|part| part.to_string()).collect();
+            rewrites.push((format!("{unit:?}"), Box::new(move |typed: bool| {
+                if typed {
+                    projection::apply_root_unit(db, active, &unit, next.clone())
+                } else {
+                    projection::value_reference::apply_root_unit(db, active, &unit, next.clone())
+                }
+            })));
+        }
+        for (name, rewrite) in &rewrites {
+            let run = |typed: bool| {
                 set(active, text);
-                let result = rewrite(text_rewrite);
-                (result, get(active))
+                let result = rewrite(typed);
+                (result.is_ok(), get(active))
             };
-            assert_eq!(run(true), run(false), "{index} {text}");
+            same(run(true), run(false), serde_form(text), &format!("{name} {text}"));
         }
         for next in &roots {
-            let run = |text_rewrite: bool| {
+            let run = |typed: bool| {
                 set(active, text);
                 set(&staged, next);
-                let result = if text_rewrite {
+                let result = if typed {
                     projection::preserve_local_root(db, active, &staged)
                 } else {
                     projection::value_reference::preserve_local_root(db, active, &staged)
                 };
-                (result, get(&staged))
+                (result.is_ok(), get(&staged))
             };
-            assert_eq!(run(true), run(false), "{text} {next}");
+            same(run(true), run(false), serde_form(text) && serde_form(next), &format!("{text} {next}"));
         }
+    }
+    let spelled = r#"{"username":"u","f":1E5,"modules":[{"id":"m1","n":1.50}]}"#;
+    let username = ["root", "username"].map(String::from);
+    for typed in [true, false] {
+        set(active, spelled);
+        if typed {
+            projection::apply_root_unit(db, active, &username, Some(serde_json::json!("v"))).unwrap();
+        } else {
+            projection::value_reference::apply_root_unit(db, active, &username, Some(serde_json::json!("v"))).unwrap();
+        }
+        let text = get(active);
+        assert_eq!(text.contains(r#""f":1E5"#) && text.contains(r#""n":1.50"#), typed, "{text}");
     }
 }
