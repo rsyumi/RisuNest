@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { deleteUnusedGallerySelection, galleryInlayItem, galleryOriginIds, galleryWindow, sortGalleryInlays, retainGallerySelection, readGallerySelectionRange, type UnusedDeletePorts } from './inlayGalleryState'
+import { deleteUnusedGallerySelection, galleryInlayItem, galleryOriginIds, galleryWindow, sortGalleryInlays, retainGallerySelection, readGallerySelectionRange, removedAttachmentQueue, type RemovedAttachmentPorts, type UnusedDeletePorts } from './inlayGalleryState'
 import type { GalleryItem } from './types'
 
 function item(key: string, size = 1): GalleryItem {
@@ -155,6 +155,47 @@ describe('unused attachment deletion across store changes', () => {
         })
         expect([...stored]).toEqual(['device-reference'])
         expect(confirmations).toEqual([['device-reference', 'safe'], ['safe']])
+    })
+    function attachmentLibrary(usage: Record<string, 'used' | 'unused' | 'unknown'>, onScan: (scans: number) => void = () => {}) {
+        const library = { revision: 1, scans: 0, usage: { ...usage }, snapshot: {} as Record<string, string>, failures: [] as unknown[] }
+        const ports: RemovedAttachmentPorts = {
+            async flush() {}, async revision() { return library.revision },
+            async scan() {
+                library.scans++
+                library.snapshot = { ...library.usage }
+                const scan = { id: `scan-${library.scans}`, revision: library.revision }
+                onScan(library.scans)
+                return scan
+            },
+            async unused(keys) { return keys.filter(key => library.snapshot[key] === 'unused') },
+            async remove(keys, revision, scanId) {
+                if (revision !== library.revision || scanId !== `scan-${library.scans}`) throw new Error('conflict')
+                for (const key of keys) delete library.usage[key]
+            },
+            isConflict: error => error instanceof Error && error.message === 'conflict',
+            failed: error => { library.failures.push(error) },
+        }
+        return { library, ports }
+    }
+    it('deletes a removed attachment only when a current usage scan finds no owner', async () => {
+        let remove: (files: readonly string[]) => Promise<void> = async () => {}
+        const { library, ports } = attachmentLibrary({ removed: 'unused', used: 'used', unknown: 'unknown', synced: 'unused', later: 'unused' }, scans => {
+            if (scans !== 1) return
+            // A synced message starts using one file while the first scan runs.
+            library.revision++
+            library.usage.synced = 'used'
+            void remove(['later'])
+        })
+        remove = removedAttachmentQueue(ports)
+        await remove(['removed', 'used', 'unknown', 'synced'])
+        expect(library.usage).toEqual({ used: 'used', unknown: 'unknown', synced: 'used' })
+        expect(library.failures).toEqual([])
+    })
+    it('leaves removed attachments when the library keeps changing during each scan', async () => {
+        const { library, ports } = attachmentLibrary({ removed: 'unused' }, () => { library.revision++ })
+        await removedAttachmentQueue(ports)(['removed'])
+        expect(library.usage).toEqual({ removed: 'unused' })
+        expect(library.scans).toBe(3)
     })
 })
 

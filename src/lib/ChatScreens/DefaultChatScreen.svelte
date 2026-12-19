@@ -414,9 +414,11 @@
         }
         sending = true
         const submittedFiles = [...submittedComposer.composer.attachments]
+        const releaseFiles = chatScreenState.holdSending(submittedFiles)
         const attempt = reserveUserGeneration(reserveChatGeneration)
         const generation = attempt instanceof Promise ? await attempt : attempt
         if (!generation) {
+            releaseFiles()
             sending = false
             return
         }
@@ -460,6 +462,7 @@
             if (!windowed || !(error instanceof PersistentMutationFencedError)) alertError(error)
         } finally {
             generation.release()
+            releaseFiles()
             sending = false
         }
     }
@@ -1693,7 +1696,7 @@
                         <div class="relative">
                             <InlayFilePreview id={file} />
                             <button class="absolute -right-1 -top-1 p-1 bg-darkbg text-textcolor rounded-md transition-colors hover:text-draculared focus:text-draculared" onclick={() => {
-                                composer.attachments.splice(i, 1)
+                                chatScreenState.removeAttachment(composer, i)
                                 updateInputSizeAll()
                             }}>
                                 <XIcon size={18} />

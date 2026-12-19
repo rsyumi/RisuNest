@@ -1,4 +1,4 @@
-import { galleryInlayItem, sortGalleryInlays } from './inlayGalleryState'
+import { galleryInlayItem, isGalleryRevisionConflict, removedAttachmentQueue, sortGalleryInlays, type RemovedAttachmentPorts } from './inlayGalleryState'
 export { galleryInlayItem, sortGalleryInlays, galleryWindow, deleteUnusedGallerySelection, isGalleryRevisionConflict } from './inlayGalleryState'
 import { invoke } from '@tauri-apps/api/core'
 import { isTauri } from '../platform'
@@ -117,3 +117,36 @@ export async function readGalleryMetadata(keys: readonly string[]): Promise<Inla
 
 
 export const galleryUsageCount = (keys: string[]) => invoke<number>('pds_gallery_usage_count', { keys })
+
+async function completedGalleryScan(status: GalleryScanStatus): Promise<GalleryScanStatus | null> {
+    while (status.state === 'running') {
+        await new Promise(resolve => setTimeout(resolve, 250))
+        const next = await readGalleryScan()
+        if (!next || next.id !== status.id) return null
+        status = next
+    }
+    return status.state === 'complete' ? status : null
+}
+let removedAttachments: ReturnType<typeof removedAttachmentQueue> | undefined
+const removedAttachmentQueuePorts = (): RemovedAttachmentPorts => ({
+    flush: () => getPersistentDataRuntime().flushPendingData('removed-attachment'),
+    revision: galleryRevision,
+    async scan() {
+        const running = await readGalleryScan()
+        return completedGalleryScan(running?.state === 'running' ? running : await startGalleryScan(await galleryRevision()))
+    },
+    async unused(keys) {
+        const unused: string[] = []
+        for (const key of keys) if ((await readGalleryLocations(key)).state === 'unused') unused.push(key)
+        return unused
+    },
+    remove: deleteGalleryKeys,
+    isConflict: isGalleryRevisionConflict,
+    failed: error => console.error('Failed to delete removed attachments:', error),
+})
+/** Deletes files taken out of a message box when no message or other owner uses them. The web build keeps them. */
+export function deleteRemovedAttachments(files: readonly string[]): Promise<void> {
+    if (!isTauri) return Promise.resolve()
+    removedAttachments ??= removedAttachmentQueue(removedAttachmentQueuePorts())
+    return removedAttachments(files)
+}

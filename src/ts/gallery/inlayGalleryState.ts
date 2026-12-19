@@ -81,6 +81,58 @@ export async function deleteUnusedGallerySelection(selected: ReadonlySet<string>
     }
 }
 
+export interface RemovedAttachmentPorts {
+    flush(): Promise<void>
+    revision(): Promise<number>
+    /** Runs a usage scan, or waits for the one already running, and returns it only when it completed. */
+    scan(): Promise<{ id: string; revision: number } | null>
+    unused(keys: string[]): Promise<string[]>
+    remove(keys: string[], revision: number, scanId: string): Promise<void>
+    isConflict(error: unknown): boolean
+    failed(error: unknown): void
+}
+// Each attempt scans the whole library, so a library that keeps changing leaves the files instead.
+const removedAttachmentScans = 3
+/** Returns a queue that deletes files taken out of a message box once the gallery's unused check finds no owner. */
+export function removedAttachmentQueue(ports: RemovedAttachmentPorts): (files: readonly string[]) => Promise<void> {
+    const queued = new Set<string>()
+    let running: Promise<void> | null = null
+    async function check(keys: Set<string>) {
+        let scan: { id: string; revision: number } | null = null
+        let scans = 0
+        await deleteUnusedGallerySelection(keys, {
+            flush: ports.flush, revision: ports.revision,
+            scanRevision: () => scan?.revision ?? null,
+            async rescan() {
+                if (++scans > removedAttachmentScans) return false
+                scan = await ports.scan()
+                return scan !== null
+            },
+            unusedKeys: () => ports.unused([...keys]),
+            confirm: async () => true,
+            remove: (targets, revision) => ports.remove(targets, revision, scan!.id),
+            selection() {}, allDropped() {}, isConflict: ports.isConflict,
+        })
+    }
+    function start() {
+        running = (async () => {
+            while (queued.size) {
+                const keys = new Set(queued)
+                queued.clear()
+                try { await check(keys) } catch (error) { ports.failed(error) }
+            }
+        })().finally(() => {
+            running = null
+            if (queued.size) start()
+        })
+    }
+    return files => {
+        for (const file of files) queued.add(file)
+        if (!running && queued.size) start()
+        return running ?? Promise.resolve()
+    }
+}
+
 export function isGalleryRevisionConflict(error: unknown): boolean {
     if (typeof error === 'string') { try { return isGalleryRevisionConflict(JSON.parse(error)) } catch { return false } }
     return !!error && typeof error === 'object' && ('code' in error && error.code === 'revision-conflict' || 'name' in error && error.name === 'RevisionConflictError')

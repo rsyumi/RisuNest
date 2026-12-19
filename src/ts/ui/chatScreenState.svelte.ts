@@ -1,3 +1,5 @@
+import { isTauri } from '../platform'
+
 export interface ChatScreenOwner {
     characterId: string
     conversationId: string
@@ -35,8 +37,10 @@ function ownerKey(owner: ChatScreenOwner): string {
 
 export class ChatScreenStateStore {
     private entries = new Map<string, ChatScreenEntry>()
+    private sendingFiles = new Map<string, number>()
+    private removedWhileSending = new Set<string>()
 
-    constructor(private readonly capacity = 32) {}
+    constructor(private readonly capacity = 32, private readonly discardFiles: (files: string[]) => void = () => {}) {}
 
     private entry(owner: ChatScreenOwner): ChatScreenEntry {
         const key = ownerKey(owner)
@@ -47,9 +51,51 @@ export class ChatScreenStateStore {
         this.entries.delete(key)
         this.entries.set(key, entry)
         while (this.entries.size > Math.max(1, this.capacity)) {
-            this.entries.delete(this.entries.keys().next().value!)
+            this.drop(this.entries.keys().next().value!)
         }
         return entry
+    }
+
+    private drop(key: string): void {
+        const entry = this.entries.get(key)
+        this.entries.delete(key)
+        if (entry) this.discard(entry.composer.attachments)
+    }
+
+    // A file a send is still using waits for that send to finish.
+    private discard(files: readonly string[]): void {
+        const discarded: string[] = []
+        for (const file of files) {
+            if (this.sendingFiles.has(file)) this.removedWhileSending.add(file)
+            else discarded.push(file)
+        }
+        if (discarded.length) this.discardFiles(discarded)
+    }
+
+    /** Takes an attachment out of its draft and deletes its file when nothing else uses it. */
+    removeAttachment(composer: ChatComposerState, index: number): void {
+        this.discard(composer.attachments.splice(index, 1))
+    }
+
+    /** Keeps the files of a send from deletion until the returned release runs. */
+    holdSending(files: readonly string[]): () => void {
+        for (const file of files) this.sendingFiles.set(file, (this.sendingFiles.get(file) ?? 0) + 1)
+        let released = false
+        return () => {
+            if (released) return
+            released = true
+            const discarded: string[] = []
+            for (const file of files) {
+                const count = (this.sendingFiles.get(file) ?? 1) - 1
+                if (count > 0) {
+                    this.sendingFiles.set(file, count)
+                    continue
+                }
+                this.sendingFiles.delete(file)
+                if (this.removedWhileSending.delete(file)) discarded.push(file)
+            }
+            if (discarded.length) this.discardFiles(discarded)
+        }
     }
 
     getComposer(owner: ChatScreenOwner): ChatComposerState {
@@ -90,19 +136,19 @@ export class ChatScreenStateStore {
     }
 
     remove(owner: ChatScreenOwner): void {
-        this.entries.delete(ownerKey(owner))
+        this.drop(ownerKey(owner))
     }
 
     pruneCharacters(ids: ReadonlySet<string>): void {
         for (const [key, entry] of this.entries) {
-            if (!ids.has(entry.owner.characterId)) this.entries.delete(key)
+            if (!ids.has(entry.owner.characterId)) this.drop(key)
         }
     }
 
     pruneConversations(characterId: string, ids: ReadonlySet<string>): void {
         for (const [key, entry] of this.entries) {
             if (entry.owner.characterId === characterId && !ids.has(entry.owner.conversationId)) {
-                this.entries.delete(key)
+                this.drop(key)
             }
         }
     }
@@ -112,8 +158,12 @@ export class ChatScreenStateStore {
     }
 
     clear(): void {
-        this.entries.clear()
+        for (const key of [...this.entries.keys()]) this.drop(key)
     }
 }
 
-export const chatScreenState = new ChatScreenStateStore()
+export const chatScreenState = new ChatScreenStateStore(32, (files) => {
+    if (!isTauri) return
+    import('../gallery/inlayGallery').then((gallery) => gallery.deleteRemovedAttachments(files))
+        .catch((error) => console.error('Failed to delete removed attachments:', error))
+})
