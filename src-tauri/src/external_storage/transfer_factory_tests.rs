@@ -11,8 +11,14 @@ fn registry() -> &'static Mutex<InputRegistry> {
     INPUTS.get_or_init(Mutex::default)
 }
 pub(super) fn inputs(root: &Path, id: &str) -> Option<Inputs> { registry().lock().unwrap().get(&(root.to_owned(), id.into())).cloned() }
-struct Installed((PathBuf, String));
+pub(super) struct Installed((PathBuf, String));
 impl Drop for Installed { fn drop(&mut self) { registry().lock().unwrap().remove(&self.0); } }
+/// Makes `open_connected_with_cancel` reach `provider` for this saved connection until the guard drops.
+pub(super) fn install(root: &Path, id: &str, provider: Arc<dyn Provider>) -> Installed {
+    let key = (root.to_owned(), id.to_owned());
+    registry().lock().unwrap().insert(key.clone(), Inputs { provider, dependencies: fake::loopback_dependencies(fake::MemoryVault::default(), 1_000).dependencies, root_key: Zeroizing::new([7; 32]) });
+    Installed(key)
+}
 
 pub(super) struct HeldSource;
 impl TransferSource for HeldSource {
@@ -46,9 +52,7 @@ fn both_saved_factories_share_the_same_body_admission() {
         let descriptor = risunest_external_storage_format::format::Descriptor::new("library".into(), None).unwrap();
         let locator = super::descriptor::upload(root.path(), provider.as_ref(), &repository, &descriptor, &[7; 32], &cancel).await.unwrap();
         let stored = save(root.path(), "connection", descriptor, locator);
-        let key = (root.path().to_owned(), stored.id.clone());
-        registry().lock().unwrap().insert(key.clone(), Inputs { provider: provider.clone(), dependencies: fake::loopback_dependencies(fake::MemoryVault::default(), 1_000).dependencies, root_key: Zeroizing::new([7; 32]) });
-        let _installed = Installed(key);
+        let _installed = install(root.path(), &stored.id, provider.clone());
         let app = tauri::test::mock_builder().build(tauri::test::mock_context(tauri::test::noop_assets())).unwrap();
         let jobs = super::job_store::JobCommandState::default(); jobs.root.set(root.path().to_owned()).unwrap(); app.manage(jobs);
         let ConnectedRepository { provider: regular, handle, .. } = connection_commands::open_connected_with_cancel(app.handle(), &stored.id, &cancel).await.unwrap();

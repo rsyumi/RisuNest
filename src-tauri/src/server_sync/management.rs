@@ -261,10 +261,12 @@ fn sweep_object_database(
             removed = true;
         }
     }
-    if removed {
+    if clean {
         // Return the freed pages to the filesystem without rewriting the whole
-        // database, then move the write-ahead log's copy of them out too.
-        db.execute_batch("PRAGMA incremental_vacuum; PRAGMA wal_checkpoint(TRUNCATE);")?;
+        // database, then move the write-ahead log's copy of them out too. Pages
+        // beyond one pass go with the next cleanup.
+        crate::sqlite_open::free_pages(&db, crate::sqlite_open::FREE_PAGES_PER_PASS)?;
+        db.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?;
     }
     Ok(removed)
 }

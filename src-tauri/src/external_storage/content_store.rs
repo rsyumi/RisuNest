@@ -432,10 +432,9 @@ impl ContentStore {
         let removed = small_object_store::delete_batch(&tx, digests)
             .map_err(|_| invalid("Capture object identity is invalid"))?;
         tx.commit()?;
-        if removed > 0 {
-            self.db
-                .execute_batch("PRAGMA incremental_vacuum; PRAGMA wal_checkpoint(TRUNCATE);")?;
-        }
+        // Pages a group frees beyond one pass go with the next group.
+        crate::sqlite_open::free_pages(&self.db, crate::sqlite_open::FREE_PAGES_PER_PASS)?;
+        self.db.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?;
         Ok(removed)
     }
 
@@ -1006,6 +1005,9 @@ mod tests {
             filler.len()
         );
         assert!(fs::metadata(root.path().join("content.sqlite")).unwrap().len() < before);
+        // One deletion returns every page it freed, not one.
+        let free: i64 = store.db.query_row("PRAGMA freelist_count", [], |r| r.get(0)).unwrap();
+        assert_eq!(free, 0);
         assert_eq!(store.page("", 100).unwrap().len(), 1);
     }
 

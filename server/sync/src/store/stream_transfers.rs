@@ -31,6 +31,10 @@ impl Store {
         if digest != recipe.target_hash || size != recipe.target_size {
             return Err(Error::new("upload-manifest-mismatch", 409));
         }
+        // Completion deletes the recipe, so a replay answers from the state.
+        if state == "complete" {
+            return Ok(());
+        }
         let prior: Option<Vec<u8>> = db
             .query_row(
                 "SELECT body FROM upload_deltas WHERE upload=?1",

@@ -46,6 +46,17 @@ fn schema(retained: bool) -> &'static str {
         "recent"
     }
 }
+/// Free pages one rotation returns to the file system.
+const VACUUM_PAGES: u32 = 4096;
+/// `incremental_vacuum` frees one page per step, so it runs until it ends.
+fn free_pages(db: &Connection, schema: &str) -> Result<(), String> {
+    let mut vacuum = db
+        .prepare(&format!("PRAGMA {schema}.incremental_vacuum({VACUUM_PAGES})"))
+        .map_err(err)?;
+    let mut steps = vacuum.query([]).map_err(err)?;
+    while steps.next().map_err(err)?.is_some() {}
+    Ok(())
+}
 
 pub(crate) struct Store {
     db: Connection,
@@ -264,9 +275,7 @@ impl Store {
                 return Err("quota".into());
             };
             self.delete(&id)?;
-            self.db
-                .execute_batch("PRAGMA recent.incremental_vacuum;")
-                .map_err(err)?;
+            free_pages(&self.db, "recent")?;
             self.refresh_overhead(false);
         }
     }

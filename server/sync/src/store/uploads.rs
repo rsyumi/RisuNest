@@ -391,8 +391,19 @@ impl Store {
                 params![digest, size as i64],
             )?;
             tx.execute("UPDATE uploads SET state='complete' WHERE id=?1", [id])?;
+            // The row stays to answer a retried completion and to lease the body.
+            tx.execute(
+                "INSERT OR IGNORE INTO staging_trash SELECT upload,ordinal FROM upload_chunks WHERE upload=?1",
+                [id],
+            )?;
+            tx.execute("DELETE FROM upload_chunks WHERE upload=?1", [id])?;
+            tx.execute("DELETE FROM upload_deltas WHERE upload=?1", [id])?;
+            tx.execute("DELETE FROM upload_delta_bases WHERE upload=?1", [id])?;
             Self::lease_object(&tx, device, &digest)?;
             tx.commit()?;
+            // The upload is complete whatever happens here; maintenance drains
+            // what this pass leaves.
+            let _ = self.drain_staging_trash(&db, Some(id));
             Ok(digest.clone())
         })();
         if result.is_err() {

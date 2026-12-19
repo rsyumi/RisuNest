@@ -1907,6 +1907,75 @@ fn deleting_addresses_one_key_folds_404_and_refuses_the_head_and_descriptors() {
 }
 
 #[test]
+fn an_ended_session_and_abandoned_uploads_of_this_repository_are_aborted() {
+    runtime().block_on(async {
+        let cancel = Cancellation::default();
+        let test = dependencies();
+        let upload = |key: &str, id: &str, initiated: &str| {
+            format!(
+                "<Upload><Key>{key}</Key><UploadId>{id}</UploadId>\
+                 <Initiator><ID>synthetic</ID></Initiator><Initiated>{initiated}</Initiated></Upload>"
+            )
+        };
+        // Eight days, one day and eight days before NOW_MS; the last is nested
+        // below the folder, so it is not an object of this repository.
+        let segments = format!(
+            "<ListMultipartUploadsResult><Bucket>{BUCKET}</Bucket><IsTruncated>false</IsTruncated>{}{}{}\
+             </ListMultipartUploadsResult>",
+            upload("risunest/segments/segment-old", "old-upload", "2025-12-24T00:00:00.000Z"),
+            upload("risunest/segments/segment-new", "new-upload", "2025-12-31T00:00:00.000Z"),
+            upload("risunest/segments/nested/segment", "nested-upload", "2025-12-24T00:00:00.000Z"),
+        );
+        let server = WireServer::start(vec![
+            one_descriptor(),
+            reply(204, &[], Vec::new()),
+            reply(404, &[], Vec::new()),
+            reply(200, &[], segments.into_bytes()),
+            reply(204, &[], Vec::new()),
+            reply(403, &[], Vec::new()),
+        ]);
+        let (provider, handle) = opened(&test, "r2", &server).await;
+        let session = multipart_session(&test, "synthetic-upload", "risunest/packs/pack-1", 1024).await;
+        provider.abort_upload(&handle, &session, &cancel).await.unwrap();
+        // An upload that is already gone is already ended.
+        provider.abort_upload(&handle, &session, &cancel).await.unwrap();
+        let foreign = multipart_session(&test, "synthetic-upload", "elsewhere/packs/pack-1", 1024).await;
+        assert_eq!(
+            provider.abort_upload(&handle, &foreign, &cancel).await.unwrap_err().kind,
+            ErrorKind::Corrupt
+        );
+
+        let marks = std::sync::Mutex::new(Vec::new());
+        let deleting = |deleting: bool| marks.lock().unwrap().push(deleting);
+        let first = provider
+            .cleanup_incomplete_objects(&handle, &[], None, 10, &deleting, &cancel)
+            .await
+            .unwrap();
+        assert_eq!(first.removed, 1);
+        assert_eq!(*marks.lock().unwrap(), [true, false]);
+        // The next folder's listing is refused, which ends the pass without an error.
+        let refused = provider
+            .cleanup_incomplete_objects(&handle, &[], first.next_cursor.as_deref(), 10, &deleting, &cancel)
+            .await
+            .unwrap();
+        assert_eq!((refused.removed, refused.next_cursor), (0, None));
+
+        let records = server.requests.lock().unwrap();
+        let lines = records.iter().skip(1).map(line).collect::<Vec<_>>();
+        assert_eq!(
+            lines,
+            [
+                "DELETE /synthetic/synthetic-bucket/risunest/packs/pack-1?uploadId=synthetic-upload HTTP/1.1",
+                "DELETE /synthetic/synthetic-bucket/risunest/packs/pack-1?uploadId=synthetic-upload HTTP/1.1",
+                "GET /synthetic/synthetic-bucket?max-uploads=1000&prefix=risunest%2Fsegments%2F&uploads= HTTP/1.1",
+                "DELETE /synthetic/synthetic-bucket/risunest/segments/segment-old?uploadId=old-upload HTTP/1.1",
+                "GET /synthetic/synthetic-bucket?max-uploads=1000&prefix=risunest%2Fpacks%2F&uploads= HTTP/1.1",
+            ]
+        );
+    });
+}
+
+#[test]
 fn cleanup_capability_follows_the_preset() {
     for preset in ["r2", "aws", "generic", "b2", "hf"] {
         assert!(reported_capabilities(profiles::lookup(preset).unwrap())
