@@ -56,6 +56,7 @@ mod snapshot;
 mod snapshot_archive;
 mod storage_breakdown;
 pub(crate) mod sync_selection;
+mod upgrade_v2;
 
 pub(crate) use asset_object_catalog::{AssetObjectCatalog, AssetObjectCatalogPage};
 pub(crate) use commands::PersistentStoreState;
@@ -96,47 +97,7 @@ pub(crate) enum MessageObjectStore {
     Device,
 }
 
-// Add every generation-scoped record family here so staged moves and cleanup cannot omit it.
-pub(super) const GENERATION_TABLES: &[(&str, &str)] = &[
-    ("root", "value"),
-    (
-        "bot_presets",
-        "preset_id, configured_index, name, image, value",
-    ),
-    (
-        "characters",
-        "character_id, configured_index, recent_at, trashed, name, image, conversation_count, type, creator_notes, trash_time, detail",
-    ),
-    (
-        "conversations",
-        "character_id, conversation_id, configured_index, recent_at, name, message_count, detail",
-    ),
-    (
-        "messages",
-        "character_id, conversation_id, message_index, message_id, value, canonical_hash, canonical_size",
-    ),
-    (
-        "plugin_storage",
-        "owner, storage_key, byte_size, ordinal, value, claimed_from, import_batch_id, assigned_at",
-    ),
-    (
-        "asset_aliases",
-        "logical_key, object_hash, kind, size, mime, name, ext, inlay_type, width, height, metadata",
-    ),
-    (
-        "asset_alias_replacement_candidates",
-        "kind, logical_key, object_hash, byte_size",
-    ),
-    (
-        "asset_owner_heads",
-        "owner_kind, owner_locator, present, manifest_hash, entry_count",
-    ),
-    ("message_page_indexes", "character_id, conversation_id, page_start, message_count, hash, byte_length"),
-    ("message_page_manifests", "character_id, conversation_id, body"),
-];
-
 /// How a generation-scoped table of the split layout follows its generation.
-#[cfg_attr(not(test), allow(dead_code))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum GenerationRows {
     /// Library rows, copied into the destination generation of a replacement or binding.
@@ -149,7 +110,6 @@ pub(super) enum GenerationRows {
 
 // The split layout's generation tables. Copies follow this order; cleanup walks it in reverse,
 // so entries and pages go before their field and members before the root fields and root row.
-#[cfg_attr(not(test), allow(dead_code))]
 pub(super) const GENERATION_STORAGE: &[(&str, GenerationRows)] = &[
     ("library_roots", GenerationRows::Library),
     ("root_fields", GenerationRows::Library),
@@ -272,7 +232,6 @@ pub(super) const LOGICAL_V1_TABLES: &[LogicalTable] = &[
 // Stored columns of each split-layout generation table that count toward active and retired
 // generation bytes, then the stored columns left out. Each stored byte counts once; a length
 // column counts as its stored digits like any other integer.
-#[cfg_attr(not(test), allow(dead_code))]
 pub(super) const GENERATION_BYTE_COLUMNS: &[(&str, &[&str], &[&str])] = &[
     ("library_roots", &["byte_size", "raw_value"], &[]),
     ("root_fields", &["field", "position", "kind", "byte_size", "value"], &[]),
@@ -1326,7 +1285,7 @@ fn received_roots(
 /// One generation, held open for a diagnosis. It outlives the store mutex on purpose: a deep
 /// scan reads every stored object, and the library stays writable while it does.
 pub(crate) struct DataHealthReader {
-    connection: Connection,
+    connection: portable::GenerationReader,
     cas: crate::asset_repository::PayloadCas,
     revision: i64,
     quarantined: Vec<lww::QuarantinedIntent>,
@@ -1932,6 +1891,21 @@ impl PersistentStore {
         std::fs::create_dir_all(&snapshots_dir)?;
 
         let database_path = persistent_dir.join(DATABASE_FILE);
+        // A released library is converted before anything else opens it. The renderer runs the
+        // upgrade with progress first, so this covers the openers that come before it.
+        let upgrade = upgrade_v2::upgrade_library(
+            &database_path,
+            &upgrade_v2::UpgradeContext {
+                retained_stage: retained_stage.as_deref(),
+                available_space: &|path| fs2::available_space(path),
+            },
+            &mut |_| Ok(()),
+        )?;
+        if let upgrade_v2::Upgrade::NoSpace { .. } = upgrade {
+            return Err(StoreError::Store {
+                message: "There is not enough free space to update the library".to_owned(),
+            });
+        }
         let mut connection = crate::sqlite_open::open(&database_path)?;
         schema::initialize(&mut connection)?;
         plugin_claim_eligibility::close(&connection)?;
@@ -1957,10 +1931,9 @@ impl PersistentStore {
                 "INSERT INTO generations (id, state) VALUES (?1, 'active')",
                 [&active],
             )?;
-            transaction.execute(
-                "INSERT OR IGNORE INTO root (generation, value) VALUES (?1, ?2)",
-                params![active, "{}"],
-            )?;
+            if root_store::read_header(&transaction, &active)?.is_none() {
+                root_store::write_root(&transaction, &active, &mut &b"{}"[..], 2)?;
+            }
         }
         let active = active_generation(&transaction)?;
         message_pages::forget_orphaned_pages(&transaction, Some(&active))?;
@@ -2075,14 +2048,11 @@ impl PersistentStore {
         active_generation(&self.connection)
     }
 
-    /// The stored byte length of the active root, for diagnostics. `octet_length`
-    /// reads the length from the record header, so the value itself stays on disk.
+    /// The byte length of the active root's logical text, for diagnostics, read from the root
+    /// row so the value itself stays on disk.
     pub(crate) fn logical_root_bytes(&self) -> Option<u64> {
         let generation = active_generation(&self.connection).ok()?;
-        let bytes: i64 = self.connection
-            .query_row("SELECT octet_length(value) FROM root WHERE generation = ?1", [generation], |row| row.get(0))
-            .ok()?;
-        u64::try_from(bytes).ok()
+        Some(root_store::read_header(&self.connection, &generation).ok()??.byte_size)
     }
 
     pub(crate) fn read_root(&self, lease: Option<&str>) -> StoreResult<Versioned<Value>> {
@@ -3232,12 +3202,8 @@ impl PersistentStore {
             "SELECT COUNT(*), COALESCE(SUM(byte_size), 0) FROM plugin_storage WHERE generation = ?1",
             [&active],
         )?;
-        let active_characters = query_count_bytes(
-            &transaction,
-            // octet_length reads each value's stored length instead of the value itself.
-            "SELECT COUNT(*), COALESCE(SUM(octet_length(detail)), 0) FROM characters WHERE generation = ?1 AND trashed = 0",
-            [&active],
-        )?;
+        let (count, bytes, _) = query::character_bytes(&transaction, &active, Some(false))?;
+        let active_characters = StorageCountBytes { count: nonnegative_u64(count)?, bytes: nonnegative_u64(bytes)? };
         let trashed_count: i64 = transaction.query_row(
             "SELECT COUNT(*) FROM characters WHERE generation = ?1 AND trashed = 1",
             [&active],

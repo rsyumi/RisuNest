@@ -510,6 +510,19 @@ fn selected_character_assets_finish_before_uncapped_catalog_hydration() {
     let cas = PayloadCas::new(store.repository_root()).unwrap();
     assert_eq!(store.selected_character_asset_hashes("selected-priority").unwrap(), [hashes[128].clone(),hashes[129].clone()].into_iter().collect::<std::collections::BTreeSet<_>>().into_iter().collect::<Vec<_>>());
     assert!(store.selected_character_asset_hashes("missing-character").unwrap().is_empty());
+    // A field above the extraction size and a chat variable are stored apart from the record body.
+    store.commit(&WorkingSetCommit {
+        expected_revision: store.revision().unwrap(),
+        add_character: Some(serde_json::json!({"chaId":"selected-split","type":"character","name":"Synthetic",
+            "extensions":{"padding":"x".repeat(16 * 1024),"portrait":"assets/priority-0.png"},
+            "chats":[{"id":"selected-split-chat","name":"Chat","message":[],"scriptstate":{"$portrait":"assets/priority-1.png"}}]})),
+        ..Default::default()
+    }).unwrap();
+    let database = rusqlite::Connection::open(store.repository_root().join("persistent").join(crate::persistent_store::DATABASE_FILE)).unwrap();
+    let extracted = database.prepare("SELECT family || ':' || field FROM record_fields WHERE key1='selected-split' ORDER BY family, field").unwrap()
+        .query_map([], |row| row.get::<_,String>(0)).unwrap().collect::<Result<Vec<_>,_>>().unwrap();
+    assert_eq!(extracted, ["character:extensions", "conversation:scriptstate"]);
+    assert_eq!(store.selected_character_asset_hashes("selected-split").unwrap(), [hashes[0].clone(),hashes[1].clone()].into_iter().collect::<std::collections::BTreeSet<_>>().into_iter().collect::<Vec<_>>());
     let visits = std::cell::Cell::new(0);
     store.hydrate_registered_remote_assets_prioritized(None, Some("selected-priority"), || Ok(()), || {
         visits.set(visits.get()+1);

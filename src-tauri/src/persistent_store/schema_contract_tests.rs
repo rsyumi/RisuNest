@@ -3,7 +3,9 @@ use std::collections::BTreeSet;
 #[test]
 fn all_live_tables_have_an_explicit_preservation_owner() {
     let portable = [
-        "root",
+        "library_roots",
+        "root_fields",
+        "root_members",
         "bot_presets",
         "characters",
         "conversations",
@@ -11,6 +13,8 @@ fn all_live_tables_have_an_explicit_preservation_owner() {
         "plugin_storage",
         "asset_aliases",
         "asset_owner_heads",
+        "record_fields",
+        "record_entries",
     ];
     let local_operations = [
         "meta",
@@ -27,6 +31,7 @@ fn all_live_tables_have_an_explicit_preservation_owner() {
         "content_changes",
         "content_change_consumers",
         "content_change_floor",
+        "root_changes",
         "library_sync_selection",
         "local_library_identity",
         "external_storage_jobs",
@@ -63,12 +68,13 @@ fn all_live_tables_have_an_explicit_preservation_owner() {
         "message_page_indexes", "message_page_manifests",
         "message_page_proofs", "message_page_verified_objects",
     ];
+    let derived_record_state = ["record_entry_pages"];
     let server_operations = [
         "server_sync_state",
     ];
     let groups = [
         &portable[..], &shared_unit_state[..], &derived_message_state[..],
-        &local_operations[..], &server_operations[..],
+        &derived_record_state[..], &local_operations[..], &server_operations[..],
     ];
     let mut classified = BTreeSet::new();
     for group in groups {
@@ -137,7 +143,7 @@ fn content_change_schema_retains_live_protections_without_write_only_tables() {
     assert!(db.execute("INSERT INTO content_change_consumers VALUES('invalid-rebuild','revision-0',0,2)", []).is_err());
     assert!(db.execute("INSERT INTO content_change_context VALUES(1,'revision-0',0,'unknown')", []).is_err());
     let version: u32 = db.query_row("PRAGMA user_version", [], |row| row.get(0)).unwrap();
-    assert_eq!(version, super::schema::SCHEMA_VERSION);
+    assert_eq!(version, super::schema::V2_SCHEMA_VERSION);
 }
 
 fn table_names(db: &rusqlite::Connection) -> BTreeSet<String> {
@@ -166,44 +172,64 @@ fn fresh_split_layout_validates_and_matches_an_in_place_upgrade() {
     let version: u32 = fresh.query_row("PRAGMA user_version", [], |row| row.get(0)).unwrap();
     assert_eq!(version, super::schema::V2_SCHEMA_VERSION);
 
-    let mut upgraded = rusqlite::Connection::open_in_memory().unwrap();
-    super::schema::initialize(&mut upgraded).unwrap();
-    upgraded.execute_batch(
-        "ALTER TABLE bot_presets RENAME COLUMN value TO compact_value;
-         ALTER TABLE bot_presets ADD COLUMN external_fields TEXT NOT NULL DEFAULT '[]';
-         ALTER TABLE characters RENAME COLUMN detail TO compact_detail;
-         ALTER TABLE characters ADD COLUMN external_fields TEXT NOT NULL DEFAULT '[]';
-         ALTER TABLE conversations RENAME COLUMN detail TO compact_detail;
-         ALTER TABLE conversations ADD COLUMN external_fields TEXT NOT NULL DEFAULT '[]';",
-    ).unwrap();
-    for table in ["bot_presets", "characters", "conversations"] {
-        let definition = |db: &rusqlite::Connection| -> String {
-            let sql: String = db.query_row(
-                "SELECT sql FROM sqlite_master WHERE type='table' AND name=?1", [table], |row| row.get(0),
-            ).unwrap();
-            super::schema::normalize_schema_sql(&sql)
-        };
-        assert_eq!(definition(&upgraded), definition(&fresh), "{table}");
-    }
-    // The indexes and change triggers of those tables survive the upgrade unchanged.
-    let attached = |db: &rusqlite::Connection| -> BTreeSet<(String, String, String)> {
-        db.prepare(
-            "SELECT type, name, sql FROM sqlite_master WHERE type IN ('index', 'trigger') AND sql IS NOT NULL
-             AND tbl_name IN ('bot_presets', 'characters', 'conversations')",
-        ).unwrap().query_map([], |row| {
-            let (kind, name, sql): (String, String, String) = (row.get(0)?, row.get(1)?, row.get(2)?);
-            let sql = if kind == "index" { super::schema::normalize_schema_sql(&sql) } else { sql };
-            Ok((kind, name, sql))
+    // A released library, upgraded in place by the upgrade that runs at start.
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join(super::DATABASE_FILE);
+    let mut released = rusqlite::Connection::open(&path).unwrap();
+    released.query_row("PRAGMA journal_mode = WAL", [], |_| Ok(())).unwrap();
+    super::schema::create_schema(&mut released).unwrap();
+    drop(released);
+    let context = super::upgrade_v2::UpgradeContext { retained_stage: None, available_space: &|_| Ok(u64::MAX) };
+    let outcome = super::upgrade_v2::upgrade_library(&path, &context, &mut |_| Ok(())).unwrap();
+    assert_eq!(outcome, super::upgrade_v2::Upgrade::Upgraded);
+    let upgraded = rusqlite::Connection::open(&path).unwrap();
+    super::schema::validate_v2_schema(&upgraded).unwrap();
+    let version: u32 = upgraded.query_row("PRAGMA user_version", [], |row| row.get(0)).unwrap();
+    assert_eq!(version, super::schema::V2_SCHEMA_VERSION);
+
+    // Every object by type, name and table, tables and indexes under the production
+    // normalization and triggers exactly; object order and page numbers differ.
+    let objects = |db: &rusqlite::Connection| -> BTreeSet<(String, String, String, Option<String>)> {
+        db.prepare("SELECT type, name, tbl_name, sql FROM sqlite_master").unwrap().query_map([], |row| {
+            let (kind, name, table, sql): (String, String, String, Option<String>) =
+                (row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?);
+            let sql = if kind == "trigger" { sql } else { sql.as_deref().map(super::schema::normalize_schema_sql) };
+            Ok((kind, name, table, sql))
         }).unwrap().collect::<Result<_, _>>().unwrap()
     };
-    assert_eq!(attached(&upgraded), attached(&fresh));
+    assert_eq!(objects(&upgraded), objects(&fresh));
+    // Columns in order with their types, defaults and keys, index keys in order, and the rows
+    // a new library starts with.
+    let shape = |db: &rusqlite::Connection| -> Vec<String> {
+        let mut shape = Vec::new();
+        for (kind, name, ..) in objects(db) {
+            let pragma = match kind.as_str() {
+                "table" => "table_xinfo",
+                "index" => "index_xinfo",
+                _ => continue,
+            };
+            let mut statement = db.prepare(&format!("SELECT * FROM pragma_{pragma}(?1)")).unwrap();
+            let columns = statement.column_count();
+            let rows = statement.query_map([&name], |row| {
+                (0..columns).map(|index| row.get::<_, rusqlite::types::Value>(index).map(|value| format!("{value:?}")))
+                    .collect::<Result<Vec<_>, _>>()
+            }).unwrap().collect::<Result<Vec<_>, _>>().unwrap();
+            shape.push(format!("{kind} {name} {rows:?}"));
+            if kind == "table" {
+                let count: i64 = db.query_row(&format!("SELECT COUNT(*) FROM \"{name}\""), [], |row| row.get(0)).unwrap();
+                shape.push(format!("rows {name} {count}"));
+            }
+        }
+        shape
+    };
+    assert_eq!(shape(&upgraded), shape(&fresh));
 }
 
 #[test]
 fn split_layout_inventories_classify_every_generation_table_and_column() {
     use super::{GenerationRows, GENERATION_BYTE_COLUMNS, GENERATION_STORAGE, LOGICAL_V1_TABLES};
     let mut released = rusqlite::Connection::open_in_memory().unwrap();
-    super::schema::initialize(&mut released).unwrap();
+    super::schema::create_schema(&mut released).unwrap();
     let mut split = rusqlite::Connection::open_in_memory().unwrap();
     super::schema::create_v2_schema(&mut split).unwrap();
 
@@ -247,8 +273,22 @@ fn split_layout_inventories_classify_every_generation_table_and_column() {
     }
 
     let logical: Vec<&str> = LOGICAL_V1_TABLES.iter().map(|table| table.name).collect();
-    let released_order: Vec<&str> = super::GENERATION_TABLES.iter().map(|(table, _)| *table).collect();
-    assert_eq!(logical, released_order);
+    assert_eq!(
+        logical,
+        [
+            "root",
+            "bot_presets",
+            "characters",
+            "conversations",
+            "messages",
+            "plugin_storage",
+            "asset_aliases",
+            "asset_alias_replacement_candidates",
+            "asset_owner_heads",
+            "message_page_indexes",
+            "message_page_manifests",
+        ]
+    );
     let mut sourced = BTreeSet::new();
     for table in LOGICAL_V1_TABLES {
         let columns = table_columns(&released, table.name);

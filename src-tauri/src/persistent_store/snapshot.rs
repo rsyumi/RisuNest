@@ -1,3 +1,5 @@
+use super::portable::GenerationReader;
+use super::record_fields::{RecordFamily, RecordOwner};
 use super::snapshot_archive::Archive;
 use super::{
     active_generation, current_revision, CheckpointMode, ReadTarget, SnapshotCreated, SnapshotInfo,
@@ -172,6 +174,7 @@ fn prepare_restore_candidate(
         .map_err(|error| path_error("copy restore candidate", &candidate, error))?;
 
     let result = (|| -> StoreResult<()> {
+        convert_released_candidate(&candidate, probe)?;
         let mut connection = crate::sqlite_open::open(&candidate)?;
         super::schema::initialize(&mut connection)?;
         // A snapshot can hold a partly purged retired library, which restore never reads.
@@ -183,7 +186,7 @@ fn prepare_restore_candidate(
         transaction.commit()?;
         let generation = active_generation(&connection)?;
         let reader = open_generation_reader(&candidate, &generation)?;
-        super::portable_validation::validate_records(&reader, probe)?;
+        super::portable_validation::validate_records(reader.source(), probe)?;
         drop(reader);
         let integrity: String = interrupt_on_cancel(&connection, probe, || {
             Ok(connection.query_row("PRAGMA integrity_check", [], |row| row.get(0))?)
@@ -213,6 +216,25 @@ fn prepare_restore_candidate(
     Ok(candidate)
 }
 
+/// Brings a snapshot of the released layout to the split layout on its private copy, before
+/// anything reads it as a library.
+fn convert_released_candidate(candidate: &Path, probe: &dyn CancellationProbe) -> StoreResult<()> {
+    let upgrade = super::upgrade_v2::upgrade_library(
+        candidate,
+        &super::upgrade_v2::UpgradeContext {
+            retained_stage: None,
+            available_space: &|path| fs2::available_space(path),
+        },
+        &mut |_| cancelled(probe),
+    )?;
+    if let super::upgrade_v2::Upgrade::NoSpace { .. } = upgrade {
+        return Err(StoreError::Store {
+            message: "There is not enough free space to restore the snapshot".to_owned(),
+        });
+    }
+    Ok(())
+}
+
 pub(super) fn sweep_temporary_generations(
     connection: &mut Connection,
     retained_stage: Option<&str>,
@@ -220,7 +242,7 @@ pub(super) fn sweep_temporary_generations(
     let transaction = connection.transaction()?;
     if let Some(retained_stage) = retained_stage {
         let exists: bool = transaction.query_row(
-            "SELECT EXISTS(SELECT 1 FROM root WHERE generation=?1)",
+            "SELECT EXISTS(SELECT 1 FROM library_roots WHERE generation=?1)",
             [retained_stage],
             |row| row.get(0),
         )?;
@@ -241,7 +263,7 @@ pub(super) fn sweep_temporary_generations(
     let active = active_generation(&transaction)?;
     let mut statement = transaction.prepare(
         "SELECT id FROM generations WHERE state = 'staging'
-         UNION SELECT generation FROM root
+         UNION SELECT generation FROM library_roots
          WHERE generation NOT IN (SELECT id FROM generations)",
     )?;
     let mut stale = statement
@@ -287,7 +309,7 @@ pub(super) fn acquire_revision(
         let generation = active_generation(&connection)?;
         let root_exists = connection
             .query_row(
-                "SELECT 1 FROM root WHERE generation = ?1",
+                "SELECT 1 FROM library_roots WHERE generation = ?1",
                 [&generation],
                 |_| Ok(()),
             )
@@ -333,15 +355,16 @@ pub(super) fn open_revision_reader(database_path: &Path) -> StoreResult<Connecti
     open_reader(database_path, &|_| Ok(()))
 }
 
-/// A reader that presents one generation under the raw table names. The views are temp objects,
-/// so they have to exist before the connection becomes read-only.
+/// A reader that presents one generation under the released table names. The views are temp
+/// objects, so they have to exist before the connection becomes read-only.
 pub(super) fn open_generation_reader(
     database_path: &Path,
     generation: &str,
-) -> StoreResult<Connection> {
-    open_reader(database_path, &|connection| {
+) -> StoreResult<GenerationReader> {
+    let connection = open_reader(database_path, &|connection| {
         super::portable::install_generation_views(connection, generation)
-    })
+    })?;
+    Ok(GenerationReader::new(connection, generation))
 }
 
 fn open_reader(
@@ -622,10 +645,13 @@ pub(super) fn allocated_database_bytes(database_path: &Path) -> StoreResult<u64>
 pub(super) fn active_database_bytes(connection: &Connection) -> StoreResult<u64> {
     let active = active_generation(connection)?;
     let mut bytes = 0u64;
-    for (table, columns) in super::GENERATION_TABLES {
+    for (table, columns, _) in super::GENERATION_BYTE_COLUMNS {
+        if columns.is_empty() {
+            continue;
+        }
         let values = columns
-            .split(',')
-            .map(|column| format!("coalesce(octet_length({}),0)", column.trim()))
+            .iter()
+            .map(|column| format!("coalesce(octet_length({column}),0)"))
             .collect::<Vec<_>>()
             .join("+");
         let stored: i64 = connection.query_row(
@@ -654,10 +680,13 @@ pub(super) fn snapshot_retention_basis_bytes(connection: &Connection) -> StoreRe
         return Ok(pages);
     }
     let mut held = 0u64;
-    for (table, columns) in super::GENERATION_TABLES {
+    for (table, columns, _) in super::GENERATION_BYTE_COLUMNS {
+        if columns.is_empty() {
+            continue;
+        }
         let values = columns
-            .split(',')
-            .map(|column| format!("coalesce(octet_length({}),0)", column.trim()))
+            .iter()
+            .map(|column| format!("coalesce(octet_length({column}),0)"))
             .collect::<Vec<_>>()
             .join("+");
         let bytes: i64 = connection.query_row(
@@ -805,7 +834,7 @@ fn collect_asset_roots_for_generation(
 /// generation tables hold prune candidates copied from `asset_aliases` and the
 /// message page structure, whose objects live outside the CAS.
 pub(super) const ROOT_GENERATION_TABLES: [&str; 8] = [
-    "root",
+    "library_roots",
     "bot_presets",
     "characters",
     "conversations",
@@ -878,17 +907,10 @@ fn collect_generation_asset_roots(
         &mut roots,
     )?;
 
-    for (table, column) in [
-        ("root", "value"),
-        ("bot_presets", "value"),
-        ("characters", "detail"),
-        ("conversations", "detail"),
-        ("messages", "value"),
-        ("plugin_storage", "value"),
-    ] {
-        if table == "plugin_storage" && plugins.is_some() { continue; }
-        let query = format!("SELECT {column} FROM {table} WHERE generation = ?1");
-        scan_json_column(connection, &query, scope_params, &mut roots)?;
+    scan_generation_documents(connection, generation, &mut roots)?;
+    scan_json_column(connection, "SELECT value FROM messages WHERE generation = ?1", scope_params, &mut roots)?;
+    if plugins.is_none() {
+        scan_json_column(connection, "SELECT value FROM plugin_storage WHERE generation = ?1", scope_params, &mut roots)?;
     }
     if let Some(plugins) = plugins {
         merge_asset_roots(&mut roots, plugins.clone());
@@ -1017,41 +1039,53 @@ fn collect_character_asset_hashes_inner(
     // text, such as an `<img src>` in a chat, is recorded too, as a permanent delete finds it.
     let mut candidates = BTreeSet::new();
     let scope: [&dyn rusqlite::ToSql; 2] = [&generation, &character_id];
-    for query in [
-        "SELECT detail FROM characters WHERE generation = ?1 AND character_id = ?2",
-        "SELECT detail FROM conversations WHERE generation = ?1 AND character_id = ?2",
-        "SELECT value FROM messages WHERE generation = ?1 AND character_id = ?2",
-    ] {
-        let mut statement = connection.prepare(query)?;
-        let mut rows = statement.query(scope.as_slice())?;
-        while let Some(row) = rows.next()? {
+    let mut observe = |value: serde_json::Value, roots: &mut AssetRootSet| {
+        observe_json_value(&value, None, roots);
+        super::asset_alias_orphans::collect_value_owned_keys(&value, &mut candidates);
+    };
+    for family in [RecordFamily::Character, RecordFamily::Conversation] {
+        for (key1, key2) in record_keys(connection, generation, family, Some(character_id), &mut roots)? {
+            let body = super::query::record_body(connection, generation, RecordOwner { family, key1: &key1, key2: &key2 });
             let value = if shared {
-                let raw: String = row.get(0)?;
-                let value = serde_json::from_str(&raw)?;
-                if query.contains("FROM characters") {
-                    super::lww::shared_archive_character(value)
-                } else if query.contains("FROM conversations") {
-                    super::lww::shared_archive_conversation(value)
-                } else {
-                    value
+                let value = serde_json::from_str(&body?)?;
+                match family {
+                    RecordFamily::Character => super::lww::shared_archive_character(value),
+                    _ => super::lww::shared_archive_conversation(value),
                 }
             } else {
-                let ScannedText::Text(encoded) = scanned_text(row, 0)? else {
-                    retain_unscannable_record(&mut roots);
-                    continue;
-                };
-                match serde_json::from_str(&encoded) {
-                    Ok(value) => value,
-                    Err(_) => {
+                match body.ok().and_then(|body| serde_json::from_str(&body).ok()) {
+                    Some(value) => value,
+                    None => {
                         retain_unscannable_record(&mut roots);
                         continue;
                     }
                 }
             };
-            observe_json_value(&value, None, &mut roots);
-            super::asset_alias_orphans::collect_value_owned_keys(&value, &mut candidates);
+            observe(value, &mut roots);
         }
     }
+    let mut statement = connection.prepare("SELECT value FROM messages WHERE generation = ?1 AND character_id = ?2")?;
+    let mut rows = statement.query(scope.as_slice())?;
+    while let Some(row) = rows.next()? {
+        let value = if shared {
+            serde_json::from_str(&row.get::<_, String>(0)?)?
+        } else {
+            let ScannedText::Text(encoded) = scanned_text(row, 0)? else {
+                retain_unscannable_record(&mut roots);
+                continue;
+            };
+            match serde_json::from_str(&encoded) {
+                Ok(value) => value,
+                Err(_) => {
+                    retain_unscannable_record(&mut roots);
+                    continue;
+                }
+            }
+        };
+        observe(value, &mut roots);
+    }
+    drop(rows);
+    drop(statement);
     scan_text_column(
         connection,
         "SELECT image FROM characters
@@ -1115,14 +1149,7 @@ pub(super) fn collect_alias_key_candidates(
     shared: bool,
 ) -> StoreResult<()> {
     const MAX_CANDIDATE_BYTES: usize = 512;
-    let detail: Option<String> = connection
-        .query_row(
-            "SELECT detail FROM characters WHERE generation = ?1 AND character_id = ?2",
-            rusqlite::params![generation, character_id],
-            |row| row.get(0),
-        )
-        .optional()?;
-    let Some(detail) = detail else {
+    let Some(detail) = super::query::record_text(connection, generation, super::query::character_owner(character_id))? else {
         return Ok(());
     };
     let Ok(value) = serde_json::from_str::<serde_json::Value>(&detail) else {
@@ -1278,6 +1305,87 @@ fn scan_archived_object_roots<P: rusqlite::Params>(
     Ok(())
 }
 
+/// Scans the logical bodies of a generation's root and records, all from one state of the
+/// database. A body that cannot be read or decoded keeps every object, since the snapshot holds
+/// that exact record.
+fn scan_generation_documents(connection: &Connection, generation: &str, roots: &mut AssetRootSet) -> StoreResult<()> {
+    let snapshot = connection.is_autocommit().then(|| connection.unchecked_transaction()).transpose()?;
+    match super::root_store::read_header(connection, generation) {
+        Ok(Some(_)) => scan_streamed_document(connection, roots, |out| {
+            super::root_store::stream_root(connection, generation, out)
+        }),
+        Ok(None) => {}
+        Err(_) => retain_unscannable_record(roots),
+    }
+    for family in [RecordFamily::Preset, RecordFamily::Character, RecordFamily::Conversation] {
+        for (key1, key2) in record_keys(connection, generation, family, None, roots)? {
+            let owner = RecordOwner { family, key1: &key1, key2: &key2 };
+            scan_streamed_document(connection, roots, |out| {
+                super::record_fields::stream_record(connection, generation, owner, out)
+            });
+        }
+    }
+    drop(snapshot);
+    Ok(())
+}
+
+/// Bytes of a document a scan holds in memory; a larger one spills to a file beside the database.
+pub(super) const SCAN_SPOOL_BYTES: usize = 1024 * 1024;
+
+/// Scans one logical document as `write` streams it, without holding a large one in memory. A
+/// document that cannot be read or is not JSON keeps every object.
+fn scan_streamed_document(
+    connection: &Connection,
+    roots: &mut AssetRootSet,
+    write: impl FnOnce(&mut dyn std::io::Write) -> StoreResult<u64>,
+) {
+    use std::io::{Seek, SeekFrom};
+    let directory = connection.path().and_then(|path| Path::new(path).parent()).filter(|path| !path.as_os_str().is_empty());
+    let mut spool = match directory {
+        Some(directory) => tempfile::SpooledTempFile::new_in(SCAN_SPOOL_BYTES, directory),
+        None => tempfile::SpooledTempFile::new(SCAN_SPOOL_BYTES),
+    };
+    let scanned = write(&mut spool).is_ok()
+        && spool.seek(SeekFrom::Start(0)).is_ok()
+        && plugin_text::scan_json_document(&mut spool, roots).unwrap_or(false);
+    if !scanned {
+        retain_unscannable_record(roots);
+    }
+}
+
+/// The keys of a family's records in a generation, optionally of one character. A key that is
+/// not text cannot name its record's rows, so it keeps every object instead.
+fn record_keys(
+    connection: &Connection,
+    generation: &str,
+    family: RecordFamily,
+    character_id: Option<&str>,
+    roots: &mut AssetRootSet,
+) -> StoreResult<Vec<(String, String)>> {
+    let query = match family {
+        RecordFamily::Preset => "SELECT preset_id, '' FROM bot_presets WHERE generation = ?1 AND ?2 IS NULL",
+        RecordFamily::Character => "SELECT character_id, '' FROM characters WHERE generation = ?1 AND (?2 IS NULL OR character_id = ?2)",
+        RecordFamily::Conversation => "SELECT character_id, conversation_id FROM conversations WHERE generation = ?1 AND (?2 IS NULL OR character_id = ?2)",
+    };
+    let mut statement = connection.prepare_cached(query)?;
+    let mut rows = statement.query(rusqlite::params![generation, character_id])?;
+    let mut keys = Vec::new();
+    while let Some(row) = rows.next()? {
+        match (scanned_text(row, 0)?, scanned_text(row, 1)?) {
+            (ScannedText::Text(key1), ScannedText::Text(key2)) => keys.push((key1, key2)),
+            _ => retain_unscannable_record(roots),
+        }
+    }
+    Ok(keys)
+}
+
+fn scan_json_text(text: &str, roots: &mut AssetRootSet) {
+    match serde_json::from_str(text) {
+        Ok(value) => observe_json_value(&value, None, roots),
+        Err(_) => retain_unscannable_record(roots),
+    }
+}
+
 fn scan_json_column<P: rusqlite::Params>(
     connection: &Connection,
     query: &str,
@@ -1290,10 +1398,7 @@ fn scan_json_column<P: rusqlite::Params>(
         // The snapshot contains this exact record. If its references cannot
         // be decoded, retain objects instead of discarding the raw backup.
         match scanned_text(row, 0)? {
-            ScannedText::Text(encoded) => match serde_json::from_str(&encoded) {
-                Ok(value) => observe_json_value(&value, None, roots),
-                Err(_) => retain_unscannable_record(roots),
-            },
+            ScannedText::Text(encoded) => scan_json_text(&encoded, roots),
             _ => retain_unscannable_record(roots),
         }
     }
@@ -1464,7 +1569,7 @@ fn validate_restore_database(path: &Path, probe: &dyn CancellationProbe) -> Stor
         return Err(validation("snapshot integrity check failed"));
     }
     let version: i64 = connection.query_row("PRAGMA user_version", [], |row| row.get(0))?;
-    if version != i64::from(super::schema::SCHEMA_VERSION) {
+    if version != i64::from(super::schema::SCHEMA_VERSION) && version != i64::from(super::schema::V2_SCHEMA_VERSION) {
         return Err(validation("snapshot schema version is not supported"));
     }
     Ok(())
@@ -1616,7 +1721,7 @@ impl super::PersistentStore {
             let (source_revision, source_generation): (i64,String) = source.query_row("SELECT revision,generation FROM snapshot_original_meta WHERE singleton=1", [], |row|Ok((row.get(0)?,row.get(1)?)))?;
             if source_revision != current_revision(&source)? || source_generation != generation { return Err(validation("snapshot original source identity differs")); }
             let reader = open_generation_reader(&candidate,&generation)?;
-            let stage = self.stage_portable_records(&reader,probe)?;
+            let stage = self.stage_portable_records(reader.source(),probe)?;
             let result = (|| {
                 // The original units are read from the snapshot twice, to verify them and then to stage them, instead of being held in memory.
                 let mut rows=source.prepare("SELECT key,value FROM snapshot_original_units ORDER BY key")?;

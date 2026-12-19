@@ -597,7 +597,7 @@ mod tests {
         let cancellation = Cancellation::default();
         let probe = Probe(&cancellation);
         let stage = restored
-            .stage_portable_records(&archive.db, &probe)
+            .stage_portable_records(crate::persistent_store::portable::PortableSource::Raw(&archive.db), &probe)
             .unwrap();
         let prepared = restored
             .prepare_replace_commit(&stage.staging_id, Some(0))
@@ -655,7 +655,7 @@ mod tests {
         let cancellation = Cancellation::default();
         let probe = Probe(&cancellation);
         let stage = restored
-            .stage_portable_records(&archive.db, &probe)
+            .stage_portable_records(crate::persistent_store::portable::PortableSource::Raw(&archive.db), &probe)
             .unwrap();
         let prepared = restored
             .prepare_replace_commit(&stage.staging_id, Some(0))

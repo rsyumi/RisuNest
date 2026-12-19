@@ -403,14 +403,8 @@ fn characters_staged_in_pieces_match_characters_staged_whole() {
     for (generation, character) in staged.chain(extra.iter().map(|character| (&ordered, character))) {
         let mut detail = character.as_object().unwrap().clone();
         detail.shift_remove("chats");
-        let stored: String = store
-            .connection
-            .query_row(
-                "SELECT detail FROM characters WHERE generation = ?1 AND character_id = ?2",
-                params![generation, character["chaId"].as_str().unwrap()],
-                |row| row.get(0),
-            )
-            .unwrap();
+        let owner = crate::persistent_store::query::character_owner(character["chaId"].as_str().unwrap());
+        let stored = crate::persistent_store::query::record_text(&store.connection, generation, owner).unwrap().unwrap();
         assert_eq!(stored, serde_json::to_string(&detail).unwrap(), "{}", character["chaId"]);
     }
 
@@ -495,7 +489,8 @@ fn appended_plugin_storage_batches_stage_like_the_whole_root() {
     store.replace_add_plugin_storage_values(&pieces, &values[..1]).unwrap();
     store.replace_add_plugin_storage_values(&pieces, &values[1..]).unwrap();
     assert_same_staged_tables(&store, &whole, &pieces, &[
-        ("root", "generation"),
+        ("library_roots", "generation"),
+        ("root_fields", "field"),
         ("plugin_storage", "ordinal"),
     ]);
 
@@ -517,7 +512,8 @@ fn appended_plugin_storage_batches_stage_like_the_whole_root() {
         .replace_add_plugin_storage(&pieces, &batch(json!({ "b": "two", "c": { "x": 3 } })), Some(&batch(json!({ "c": { "plugin": "other-plugin" } }))))
         .unwrap();
     assert_same_staged_tables(&store, &whole, &pieces, &[
-        ("root", "generation"),
+        ("library_roots", "generation"),
+        ("root_fields", "field"),
         ("plugin_storage", "ordinal"),
     ]);
 }
@@ -636,16 +632,18 @@ fn database_only_replacement_keeps_character_owner_heads_only_for_unchanged_asse
     // Stored text that another writer left with repeated keys is read like a
     // parse, which keeps the last value of each.
     let active = crate::persistent_store::active_generation(&store.connection).unwrap();
-    store.connection.execute(
-        r#"UPDATE root SET value = replace(replace(value, '{"id":"kept-module"', '{"id":"stale","id":"kept-module"'),
-            '"embeddedModule":{"id":"kept-embedded"}', '"embeddedModule":{"id":"stale","id":"kept-embedded"}')
-         WHERE generation = ?1"#,
-        [&active],
+    let stored_root = |store: &PersistentStore| {
+        crate::persistent_store::query::root_text(&store.connection, &active).unwrap().unwrap()
+    };
+    let repeated_root = stored_root(&store)
+        .replace(r#"{"id":"kept-module""#, r#"{"id":"stale","id":"kept-module""#)
+        .replace(r#""embeddedModule":{"id":"kept-embedded"}"#, r#""embeddedModule":{"id":"stale","id":"kept-embedded"}"#);
+    let transaction = store.connection.transaction().unwrap();
+    crate::persistent_store::root_store::write_root(
+        &transaction, &active, &mut repeated_root.as_bytes(), repeated_root.len() as u64,
     ).unwrap();
-    let repeated: i64 = store.connection.query_row(
-        r#"SELECT (length(value) - length(replace(value, '"stale"', ''))) / 7 FROM root WHERE generation = ?1"#,
-        [&active], |row| row.get(0)).unwrap();
-    assert_eq!(repeated, 2);
+    transaction.commit().unwrap();
+    assert_eq!(stored_root(&store).matches(r#""stale""#).count(), 2);
     let stage = store.replace_begin().unwrap().staging_id;
     store.replace_put_root(&stage, &root("after")).unwrap();
     let mut kept = character("kept", Some(json!([["a", "assets/a", "bin"]])));

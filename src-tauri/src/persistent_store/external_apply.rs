@@ -716,19 +716,43 @@ where
     Ok(hashes)
 }
 
+/// The root fields `preserve_local_view` keeps from this library. An exceptional root, which
+/// may not be an object, is read whole.
 fn local_root(
     connection: &rusqlite::Connection,
     generation: &str,
 ) -> StoreResult<Option<serde_json::Value>> {
-    Ok(connection
-        .query_row(
-            "SELECT value FROM root WHERE generation=?1",
-            [generation],
-            |row| row.get::<_, String>(0),
-        )
-        .optional()?
-        .map(|value| serde_json::from_str(&value))
-        .transpose()?)
+    let Some(header) = super::root_store::read_header(connection, generation)? else {
+        return Ok(None);
+    };
+    if header.exceptional {
+        return Ok(super::query::root_text(connection, generation)?
+            .map(|text| serde_json::from_str(&text))
+            .transpose()?);
+    }
+    let fields = super::query::read_root_fields(connection, generation, &["statics"])?;
+    Ok(Some(serde_json::Value::Object(fields)))
+}
+
+/// The character fields `preserve_local_view` keeps from this library.
+fn local_character(
+    connection: &rusqlite::Connection,
+    generation: &str,
+    character_id: &str,
+) -> StoreResult<Option<serde_json::Value>> {
+    let owner = super::query::character_owner(character_id);
+    if !super::query::record_exists(connection, generation, owner)? {
+        return Ok(None);
+    }
+    const KEPT: [&str; 2] = ["chatPage", "lastInteraction"];
+    let values = super::record_fields::read_fields(connection, generation, owner, &KEPT)?;
+    let mut kept = serde_json::Map::new();
+    for (name, value) in KEPT.into_iter().zip(values) {
+        if let super::record_fields::FieldValue::Json(bytes) = value {
+            kept.insert(name.to_owned(), serde_json::from_slice(&bytes)?);
+        }
+    }
+    Ok(Some(serde_json::Value::Object(kept)))
 }
 
 /// Reads one record body, checks it against its catalog entry and key, and
@@ -769,15 +793,7 @@ fn prepare_record(
     probe: &dyn CancellationProbe,
 ) -> StoreResult<PreparedRecord> {
     let local_character = if let LogicalRecordLocator::Character { character_id } = &locator {
-        connection
-            .query_row(
-                "SELECT detail FROM characters WHERE generation=?1 AND character_id=?2",
-                params![active, character_id],
-                |row| row.get::<_, String>(0),
-            )
-            .optional()?
-            .map(|value| serde_json::from_str(&value))
-            .transpose()?
+        local_character(connection, active, character_id)?
     } else {
         None
     };

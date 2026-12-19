@@ -286,11 +286,13 @@ fn external_capture_carries_archived_character_state_and_payload_dependencies() 
     store
         .connection
         .execute(
-            "UPDATE characters SET image='archive-asset', detail=json_set(detail,'$.image','archive-asset')
-             WHERE generation=?1 AND character_id=?2",
+            "UPDATE characters SET image='archive-asset' WHERE generation=?1 AND character_id=?2",
             params![generation, character_id],
         )
         .unwrap();
+    edit_record_body(&mut store, super::super::query::character_owner(character_id), |detail| {
+        detail.insert("image".into(), json!("archive-asset"));
+    });
     let revision = store.revision().unwrap();
     store
         .archive_character(character_id, revision, 10)

@@ -2411,6 +2411,10 @@ export const languageKorean = {
         startup: {
             storage: '저장소 여는 중',
             compacting: '데이터베이스 압축 중 {0}%',
+            upgradePreparing: '데이터베이스 형식 전환 준비 중',
+            upgrading: '데이터베이스 형식 전환 중 {0}%',
+            upgradeVerifying: '전환된 데이터베이스 확인 중 {0}%',
+            upgradeSaving: '전환된 데이터베이스 저장 중',
             data: '대화 데이터 준비 중',
             compatibility: '플러그인 호환 데이터 준비 중',
             plugins: '플러그인 준비 중',
@@ -3302,6 +3306,10 @@ export const languageKorean = {
                 '데이터 폴더의 저장소가 다른 버전의 RisuNest에서 저장되어 이 버전에서 열 수 없으며, 다시 시작해도 열리지 않습니다. 저장소의 데이터를 보관하려는 경우 먼저 사본 저장으로 원본 데이터를 저장하세요. 그다음 데이터 폴더를 삭제하고 RisuNest를 다시 시작해주세요.',
             storeOpen:
                 '로컬 데이터 저장소를 열지 못했습니다. 다른 RisuNest 창이 저장소를 사용 중이거나 데이터 폴더를 읽을 수 없는 상태일 수 있습니다. 실행 중인 다른 창을 닫고 다시 시작하세요.',
+            upgradeNoSpace:
+                '저장 공간이 부족해 데이터베이스 형식을 전환하지 못했습니다. {0} 이상 확보한 뒤 다시 시작하세요.',
+            upgradeNoSpaceUnknown:
+                '저장 공간이 부족해 데이터베이스 형식을 전환하지 못했습니다. 저장 공간을 확보한 뒤 다시 시작하세요.',
             unknown:
                 '앱을 불러오는 도중 시작에 실패했습니다. 아래 오류 내용을 확인하세요.',
             restart: '다시 시작',

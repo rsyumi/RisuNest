@@ -22,26 +22,57 @@ fn storage_stats_reports_database_file_bytes_and_zero_global_catalogs_for_a_new_
 
 #[test]
 fn storage_stats_only_counts_active_generation_rows() {
+    use crate::persistent_store::{query, record_fields};
     let directory = tempfile::tempdir().expect("temporary directory");
-    let store = PersistentStore::open(directory.path()).expect("open store");
-    store.connection.execute_batch(
-        "INSERT INTO characters (generation, character_id, configured_index, recent_at, trashed, name, conversation_count, type, detail) VALUES
-         ('revision-0', 'active', 0, 0, 0, 'active', 0, 'character', '\"가나\"'),
-         ('revision-old', 'inactive', 0, 0, 0, 'inactive', 0, 'character', '{}');
-         INSERT INTO conversations (generation, character_id, conversation_id, configured_index, recent_at, name, message_count, detail) VALUES
-         ('revision-0', 'active', 'chat', 0, 0, 'chat', 3, '{}'),
-         ('revision-old', 'inactive', 'chat', 0, 0, 'chat', 9, '{}');
-         INSERT INTO plugin_storage (generation, owner, storage_key, byte_size, ordinal, value) VALUES
-         ('revision-0', 'synthetic-plugin', 'plugin-active', 7, 0, '{}'), ('revision-old', 'synthetic-plugin', 'plugin-old', 13, 0, '{}');
+    let mut store = PersistentStore::open(directory.path()).expect("open store");
+    let generation = active_generation(&store.connection).unwrap();
+    // A value above the extraction size is stored in a field row, not in the character's body.
+    let large = "가".repeat(record_fields::EXTRACTION_BYTES / 3 + 1);
+    let message = |index: usize| json!({"role": "user", "data": "synthetic", "chatId": format!("message-{index}")});
+    let character = |trashed: bool| {
+        let mut character = json!({
+            "chaId": if trashed { "trashed" } else { "active" }, "type": "character", "name": "가나",
+            "image": "", "desc": "가나", "firstMessage": large, "lastInteraction": 500, "chats": [],
+        });
+        if trashed {
+            character["trashTime"] = json!(10);
+        } else {
+            character["chats"] = json!([{"id": "chat", "name": "chat", "message": [message(0), message(1), message(2)]}]);
+        }
+        character
+    };
+    for trashed in [false, true] {
+        store.commit(&WorkingSetCommit {
+            add_character: Some(character(trashed)),
+            ..empty_working_set_commit(store.revision().unwrap())
+        }).expect("add character");
+    }
+    // A staged generation with the same character ID is not counted.
+    let staging = store.replace_begin().expect("begin").staging_id;
+    store.replace_put_character_detail(&staging, &character(false), 1).expect("stage character");
+    store.replace_put_conversation_row(&staging, "active", 0, &json!({"id": "chat", "name": "chat"}), 0, 9)
+        .expect("stage conversation");
+    let seed = "INSERT INTO plugin_storage (generation, owner, storage_key, byte_size, ordinal, value) VALUES
+         ('ACTIVE', 'synthetic-plugin', 'plugin-active', 7, 0, '{}'), ('revision-old', 'synthetic-plugin', 'plugin-old', 13, 0, '{}');
          INSERT INTO asset_aliases (generation, logical_key, object_hash, kind, size, mime, name, ext, inlay_type, width, height, metadata) VALUES
-         ('revision-0', 'asset-active', NULL, 'asset', 17, '', '', '', NULL, NULL, NULL, '{}'),
-         ('revision-old', 'asset-old', NULL, 'asset', 19, '', '', '', NULL, NULL, NULL, '{}');
-         INSERT INTO asset_objects (object_hash, byte_size, created_at_ms) VALUES ('aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 23, 0);
+         ('ACTIVE', 'asset-active', NULL, 'asset', 17, '', '', '', NULL, NULL, NULL, '{}'),
+         ('revision-old', 'asset-old', NULL, 'asset', 19, '', '', '', NULL, NULL, NULL, '{}');";
+    store.connection.execute_batch(&seed.replace("ACTIVE", &generation)).expect("seed rows");
+    store.connection.execute_batch(
+        "INSERT INTO asset_objects (object_hash, byte_size, created_at_ms) VALUES ('aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 23, 0);
          INSERT INTO asset_object_deletions (object_hash, byte_size, physical_key, state, created_at_ms) VALUES ('bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb', 29, 'assets/objects/bb/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb', 'pending', 0);"
-    ).expect("seed rows");
+    ).expect("seed objects");
+    for (generation, id) in [(&generation, "active"), (&generation, "trashed"), (&staging, "active")] {
+        let fields = record_fields::record_fields(&store.connection, generation, query::character_owner(id)).unwrap();
+        assert_eq!(fields.iter().map(|field| field.name.as_str()).collect::<Vec<_>>(), ["firstMessage"]);
+    }
 
     let stats = store.storage_stats().expect("storage stats");
-    assert_eq!(stats.characters.active, StorageCountBytes { count: 1, bytes: "\"가나\"".len() as u64 });
+    // The released body length: the logical body as the store reads it back.
+    let body = query::record_body(&store.connection, &generation, query::character_owner("active")).unwrap();
+    assert!(body.contains(&large));
+    assert_eq!(stats.characters.active, StorageCountBytes { count: 1, bytes: body.len() as u64 });
+    assert_eq!(stats.characters.trashed_count, 1);
     assert_eq!(stats.conversations.count, 1);
     assert_eq!(stats.conversations.message_count, 3);
     assert_eq!(stats.plugin_storage.bytes, 7);
@@ -61,28 +92,14 @@ fn logical_root_bytes_reads_the_stored_length_without_the_root() {
     store.replace_put_root(&staging.staging_id, &root).expect("put root");
     store.replace_commit(&staging.staging_id, Some(0)).expect("commit");
     let generation = active_generation(&store.connection).unwrap();
-    let read_value = |store: &PersistentStore| store.connection.query_row(
-        "SELECT length(CAST(value AS BLOB)) FROM root WHERE generation = ?1", [&generation], |row| row.get::<_, i64>(0));
+    let read_value = |store: &PersistentStore| {
+        let mut text = Vec::new();
+        crate::persistent_store::root_store::stream_root(&store.connection, &generation, &mut text).map(|_| text.len() as i64)
+    };
     let stored = read_value(&store).unwrap();
 
-    // Zero the root's overflow pages on disk, so only a read of the value itself fails.
-    let busy: i64 = store.connection.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| row.get(0)).unwrap();
-    assert_eq!(busy, 0);
-    let page_size: i64 = store.connection.query_row("PRAGMA page_size", [], |row| row.get(0)).unwrap();
-    let path: String = store.connection
-        .query_row("SELECT file FROM pragma_database_list WHERE name = 'main'", [], |row| row.get(0)).unwrap();
-    let pages: Vec<i64> = store.connection
-        .prepare("SELECT pageno FROM dbstat('main') WHERE name = 'root' AND pagetype = 'overflow'").unwrap()
-        .query_map([], |row| row.get(0)).unwrap().collect::<Result<_, _>>().unwrap();
-    assert!(pages.len() > 100);
-    let mut file = std::fs::OpenOptions::new().write(true).open(path).unwrap();
-    for page in pages {
-        use std::io::{Seek, Write};
-        file.seek(std::io::SeekFrom::Start(((page - 1) * page_size) as u64)).unwrap();
-        file.write_all(&vec![0; page_size as usize]).unwrap();
-    }
-    drop(file);
-    store.connection.release_memory().expect("release page cache");
+    // Only a read of the value itself fails once its overflow pages are zeroed.
+    assert!(zero_overflow_pages(&store, &["library_roots", "root_fields", "root_members"]) > 100);
     assert!(read_value(&store).is_err());
 
     assert_eq!(store.logical_root_bytes(), Some(stored as u64));

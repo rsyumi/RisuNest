@@ -1,9 +1,11 @@
 use super::{
     active_generation, current_revision, AssetAlias, AssetOwnerHead, AssetOwnerLocator,
     ConversationMutation, PluginStorageMutation, RevisionResult, StagingResult, StoreError,
-    StoreResult, WorkingSetCommit, GENERATION_TABLES,
+    StoreResult, WorkingSetCommit, GENERATION_STORAGE,
 };
-use super::{plugin_owner, replacement_scan};
+use super::query::{character_owner, conversation_owner, preset_owner};
+use super::record_fields::{self, CompactRecord, RecordFamily, RecordOwner};
+use super::{plugin_owner, replacement_scan, root_store};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashMap, HashSet};
 
@@ -39,20 +41,12 @@ use super::held_binary::HeldBinaries;
 use super::stored_json::{self, Depth, Document, Object, Raw};
 use std::borrow::Cow;
 
-pub(super) fn apply_root_mutations(
-    mut root: Value,
-    mutations: &[super::RootMutation],
-) -> StoreResult<Value> {
-    let value = root
-        .as_object_mut()
-        .ok_or_else(|| validation("Persistent root must be an object"))?;
+fn validate_root_mutations(mutations: &[super::RootMutation]) -> StoreResult<()> {
     let mut keys = HashSet::new();
     for mutation in mutations {
-        let key = match mutation {
-            super::RootMutation::Set { key, .. } | super::RootMutation::Delete { key } => key,
-        };
+        let key = root_mutation_key(mutation);
         if matches!(
-            key.as_str(),
+            key,
             "characters" | "botPresets" | "pluginCustomStorage" | "pluginStorageMeta" | "account"
         ) {
             return Err(validation("Invalid persistent root mutation key"));
@@ -60,16 +54,58 @@ pub(super) fn apply_root_mutations(
         if !keys.insert(key) {
             return Err(validation("Duplicate persistent root mutation key"));
         }
+    }
+    Ok(())
+}
+
+fn root_mutation_key(mutation: &super::RootMutation) -> &str {
+    match mutation {
+        super::RootMutation::Set { key, .. } | super::RootMutation::Delete { key } => key,
+    }
+}
+
+/// Writes root mutations field by field. A stored `account` goes with any edit, as it does
+/// when the whole root is written.
+fn apply_root_mutations(
+    transaction: &Transaction<'_>,
+    generation: &str,
+    mutations: &[super::RootMutation],
+) -> StoreResult<()> {
+    if mutations.is_empty() {
+        return Ok(());
+    }
+    for mutation in mutations {
         match mutation {
-            super::RootMutation::Set { key, value: next } => {
-                value.insert(key.clone(), next.clone());
+            super::RootMutation::Set { key, value } => {
+                root_store::set_field(transaction, generation, key, &serde_json::to_vec(value)?)?;
             }
             super::RootMutation::Delete { key } => {
-                value.shift_remove(key);
+                root_store::delete_field(transaction, generation, key)?;
             }
         }
     }
-    Ok(root)
+    root_store::delete_field(transaction, generation, "account")?;
+    Ok(())
+}
+
+/// The collections a root mutation list sets, as a partial root for the checks that read
+/// records from a root.
+fn mutated_collections(mutations: &[super::RootMutation]) -> Option<WorkingSetCommit> {
+    let collections: Map<String, Value> = mutations
+        .iter()
+        .filter_map(|mutation| match mutation {
+            super::RootMutation::Set { key, value }
+                if matches!(key.as_str(), "modules" | "loadouts" | "customModels" | "personas") =>
+            {
+                Some((key.clone(), value.clone()))
+            }
+            _ => None,
+        })
+        .collect();
+    (!collections.is_empty()).then(|| WorkingSetCommit {
+        root: Some(Value::Object(collections)),
+        ..WorkingSetCommit::default()
+    })
 }
 
 pub(super) fn commit_lww(
@@ -87,26 +123,10 @@ pub(super) fn commit_lww(
         if previous != digest { return Err(validation("request-id-integrity")); }
         return Ok(RevisionResult { revision });
     }
-    let resolved;
-    let write = if let Some(mutations) = &input.root_mutations {
-        if input.root.is_some() {
-            return Err(validation("Root and rootMutations are mutually exclusive"));
-        }
-        let revision = current_revision(connection)?;
-        if revision != input.expected_revision {
-            return Err(StoreError::RevisionConflict { expected: input.expected_revision, actual: revision });
-        }
-        let current = super::query::read_root(connection, &super::ReadTarget {
-            generation: active_generation(connection)?, revision,
-        })?;
-        resolved = WorkingSetCommit {
-            root: Some(apply_root_mutations(current.value, mutations)?),
-            root_mutations: None,
-            ..input.clone()
-        };
-        &resolved
-    } else { input };
-    commit_inner(connection, write, input, asset_aliases, Some((header, stamp, digest)))
+    if input.root.is_some() && input.root_mutations.is_some() {
+        return Err(validation("Root and rootMutations are mutually exclusive"));
+    }
+    commit_inner(connection, input, asset_aliases, Some((header, stamp, digest)))
 }
 
 /// The units a local edit can change, captured before the edit so that `record` queues exactly
@@ -146,7 +166,6 @@ impl<'a> LocalCapture<'a> {
 fn commit_inner(
     connection: &mut Connection,
     input: &WorkingSetCommit,
-    capture_targets: &WorkingSetCommit,
     asset_aliases: &[AssetAlias],
     lww: Option<(&super::lww::Header,&risunest_sync_wire::stamp::Stamp,&str)>,
 ) -> StoreResult<RevisionResult> {
@@ -154,6 +173,9 @@ fn commit_inner(
         connection,
         input.expected_revision,
         |transaction, active| {
+            if let Some(mutations) = &input.root_mutations {
+                validate_root_mutations(mutations)?;
+            }
             if let Some(fence) = input.gallery_pending_fence {
                 if super::gallery::pending_fence(transaction)? != fence {
                     return Err(StoreError::RevisionConflict { expected: input.expected_revision, actual: current_revision(transaction)? });
@@ -190,15 +212,14 @@ fn commit_inner(
                 }
             }
             super::lww::validate_local_targets(transaction,input)?;
-            reject_archived_targets(transaction, active, input)?;
-            let mut previous_root = None;
-            let owner_input = owner_validation_commit(transaction, active, input, &mut previous_root)?;
-            if owner_input.root.is_some() && previous_root.is_none() {
-                previous_root = Some(replacement_root(transaction, active)?);
+            if let Some(collections) = input.root_mutations.as_deref().and_then(mutated_collections) {
+                super::lww::validate_local_targets(transaction, &collections)?;
             }
+            reject_archived_targets(transaction, active, input)?;
+            let (owner_input, previous_root, scope) = owner_validation_commit(transaction, active, input)?;
             validate_changed_owner_shapes(transaction, active, &owner_input, previous_root.as_ref())?;
             validate_owner_heads_for_commit(&owner_input)?;
-            let retained = retained_commit_owner_heads(transaction, active, &owner_input, previous_root.as_ref())?;
+            let retained = retained_commit_owner_heads(transaction, active, &owner_input, previous_root.as_ref(), scope.as_ref())?;
             let mut conversation_orders = BTreeSet::new();
             for mutation in input.conversations.iter().flatten() {
                 match mutation {
@@ -224,13 +245,14 @@ fn commit_inner(
                     }
                 }
             }
-            let capture = LocalCapture::begin(transaction, active, capture_targets, asset_aliases, conversation_orders)?;
+            let capture = LocalCapture::begin(transaction, active, input, asset_aliases, conversation_orders)?;
             Ok((owner_input, retained, capture))
         },
         |transaction, generation, (owner_input, retained, capture)| {
             if let Some(root) = &input.root {
                 put_root(transaction, generation, root)?;
             }
+            apply_root_mutations(transaction, generation, input.root_mutations.as_deref().unwrap_or_default())?;
             if let Some(presets) = &input.replace_presets {
                 replace_presets(transaction, generation, presets)?;
             }
@@ -312,14 +334,135 @@ fn reject_archived_targets(
     Ok(())
 }
 
+/// The root fields that hold asset owners.
+const OWNER_ROOT_FIELDS: [&str; 2] = ["modules", "personas"];
+
+/// The root owners that owner units name: for each owner field, the identities they name, or
+/// `None` when a unit names the whole field.
+type OwnerScope = HashMap<&'static str, Option<BTreeSet<String>>>;
+
+/// The owner field, identity and record field an owner unit names.
+fn owner_unit(parts: &[String]) -> Option<(&'static str, Option<&String>, Option<&String>)> {
+    let collection = |name: &str| if name == "modules" { "modules" } else { "personas" };
+    match parts {
+        [kind, field] if kind == "root" && matches!(field.as_str(), "modules" | "personas") => Some((collection(field.as_str()), None, None)),
+        [kind, field, id] if kind == "record" && matches!(field.as_str(), "modules" | "personas") => Some((collection(field.as_str()), Some(id), None)),
+        [kind, id, field] if kind == "persona" && field == "embeddedModule" => Some(("personas", Some(id), Some(field))),
+        [kind, scope, id] if kind == "exists" && matches!(scope.as_str(), "modules" | "persona") => Some((collection(scope.as_str()), Some(id), None)),
+        _ => None,
+    }
+}
+
+/// Whether a root owner belongs to the records `scope` names.
+fn owner_in_scope(scope: &OwnerScope, owner: &AssetOwnerLocator) -> bool {
+    let (field, id) = match owner {
+        AssetOwnerLocator::RootModuleAssets { module_id } => ("modules", module_id),
+        AssetOwnerLocator::PersonaEmbeddedModuleAssets { persona_id, .. } => ("personas", persona_id),
+        AssetOwnerLocator::CharacterAdditionalAssets { .. } => return false,
+    };
+    scope.get(field).is_some_and(|ids| ids.as_ref().is_none_or(|ids| ids.contains(id)))
+}
+
+/// The stored records of the owner fields `scope` names, as a partial root. A field kept as
+/// members has only the named records read.
+fn stored_owner_records(connection: &Connection, generation: &str, scope: &OwnerScope) -> StoreResult<Value> {
+    let mut root = Map::new();
+    if root_store::read_header(connection, generation)?.is_none() {
+        return Ok(Value::Object(root));
+    }
+    for (&field, ids) in scope {
+        let value = match (ids, root_store::read_field(connection, generation, field)?) {
+            (_, root_store::RootFieldValue::Absent) => continue,
+            (Some(ids), root_store::RootFieldValue::Members { kind: root_store::RootFieldKind::Collection, .. }) => {
+                let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
+                let records = root_store::read_members(connection, generation, field, &ids)?
+                    .into_iter()
+                    .flatten()
+                    .map(|body| serde_json::from_slice(&body))
+                    .collect::<Result<Vec<Value>, _>>()?;
+                Value::Array(records)
+            }
+            _ => {
+                let Some(mut value) = super::query::read_root_fields(connection, generation, &[field])?.remove(field) else { continue };
+                if let (Some(ids), Some(records)) = (ids, value.as_array_mut()) {
+                    records.retain(|record| record.get("id").and_then(Value::as_str).is_some_and(|id| ids.contains(id)));
+                }
+                value
+            }
+        };
+        root.insert(field.to_owned(), value);
+    }
+    Ok(Value::Object(root))
+}
+
+/// The commit as owner validation sees it, the stored owner fields of the root when the commit
+/// changes them, and the owners an owner unit names. Only the owner fields of the root are read,
+/// and only when the commit names a whole root, an owner field, a root owner head or an owner
+/// unit; owner units and the root heads beside them read only the records they name.
 fn owner_validation_commit<'a>(
     connection: &Connection,
     generation: &str,
     input: &'a WorkingSetCommit,
-    previous_root: &mut Option<Value>,
-) -> StoreResult<std::borrow::Cow<'a, WorkingSetCommit>> {
+) -> StoreResult<(Cow<'a, WorkingSetCommit>, Option<Value>, Option<OwnerScope>)> {
     use super::lww::UnitMutation;
-    let mut projected = std::borrow::Cow::Borrowed(input);
+    let stored_owner_root = || -> StoreResult<Value> {
+        Ok(Value::Object(super::query::read_root_fields(connection, generation, &OWNER_ROOT_FIELDS)?))
+    };
+    let mut projected = Cow::Borrowed(input);
+    let mut previous_root = None;
+    let mut scope = None;
+    if input.root.is_some() {
+        previous_root = Some(stored_owner_root()?);
+    } else if let Some(mutations) = &input.root_mutations {
+        let root_heads = input.asset_owner_heads.iter().flatten()
+            .any(|head| !matches!(head.owner, AssetOwnerLocator::CharacterAdditionalAssets { .. }));
+        if root_heads || mutations.iter().any(|mutation| OWNER_ROOT_FIELDS.contains(&root_mutation_key(mutation))) {
+            let previous = stored_owner_root()?;
+            let mut next = previous.clone();
+            let fields = next.as_object_mut().ok_or_else(|| validation("Root must be an object"))?;
+            for mutation in mutations {
+                match mutation {
+                    super::RootMutation::Set { key, value } if OWNER_ROOT_FIELDS.contains(&key.as_str()) => {
+                        fields.insert(key.clone(), value.clone());
+                    }
+                    super::RootMutation::Delete { key } if OWNER_ROOT_FIELDS.contains(&key.as_str()) => {
+                        fields.shift_remove(key);
+                    }
+                    _ => {}
+                }
+            }
+            projected.to_mut().root = Some(next);
+            previous_root = Some(previous);
+        }
+    }
+    if projected.root.is_none() {
+        let mut named = OwnerScope::new();
+        for mutation in input.unit_mutations.iter().flatten() {
+            if let Some((field, id, _)) = owner_unit(&mutation.key().components()) {
+                let ids = named.entry(field).or_insert_with(|| Some(BTreeSet::new()));
+                match (ids, id) {
+                    (Some(ids), Some(id)) => { ids.insert(id.clone()); }
+                    (ids, _) => *ids = None,
+                }
+            }
+        }
+        if !named.is_empty() {
+            for head in input.asset_owner_heads.iter().flatten() {
+                let (field, id) = match &head.owner {
+                    AssetOwnerLocator::RootModuleAssets { module_id } => ("modules", module_id),
+                    AssetOwnerLocator::PersonaEmbeddedModuleAssets { persona_id, .. } => ("personas", persona_id),
+                    AssetOwnerLocator::CharacterAdditionalAssets { .. } => continue,
+                };
+                if let Some(ids) = named.entry(field).or_insert_with(|| Some(BTreeSet::new())) {
+                    ids.insert(id.clone());
+                }
+            }
+            let previous = stored_owner_records(connection, generation, &named)?;
+            projected.to_mut().root = Some(previous.clone());
+            previous_root = Some(previous);
+            scope = Some(named);
+        }
+    }
     let mut characters = HashMap::<String, Value>::new();
     for mutation in input.unit_mutations.iter().flatten() {
         let parts = mutation.key().components();
@@ -339,11 +482,7 @@ fn owner_validation_commit<'a>(
                     .filter(|value| value.get("chaId").and_then(Value::as_str) == Some(id))
                     .last().cloned();
                 let parent = if let Some(parent) = parent { parent } else {
-                    let stored: Option<String> = connection.query_row(
-                        "SELECT detail FROM characters WHERE generation=?1 AND character_id=?2",
-                        params![generation, id], |row| row.get(0),
-                    ).optional()?;
-                    stored.map(|value| serde_json::from_str(&value)).transpose()?.unwrap_or(Value::Null)
+                    stored_owner_parent(connection, generation, id)?.unwrap_or(Value::Null)
                 };
                 characters.entry(id.clone()).or_insert(parent)
             };
@@ -360,19 +499,9 @@ fn owner_validation_commit<'a>(
             }
             continue;
         }
-        let (collection, id, field) = match parts.as_slice() {
-            [kind, collection] if kind == "root" && matches!(collection.as_str(), "modules" | "personas") => (collection.as_str(), None, None),
-            [kind, collection, id] if kind == "record" && matches!(collection.as_str(), "modules" | "personas") => (collection.as_str(), Some(id), None),
-            [kind, id, field] if kind == "persona" && field == "embeddedModule" => ("personas", Some(id), Some(field)),
-            [kind, scope, id] if kind == "exists" && matches!(scope.as_str(), "modules" | "persona") => (if scope == "persona" { "personas" } else { "modules" }, Some(id), None),
-            _ => continue,
-        };
+        let Some((collection, id, field)) = owner_unit(&parts) else { continue };
         let projected = projected.to_mut();
-        if projected.root.is_none() {
-            if previous_root.is_none() { *previous_root = Some(replacement_root(connection, generation)?); }
-            projected.root = previous_root.clone();
-        }
-        let root = projected.root.as_mut().unwrap().as_object_mut().ok_or_else(|| validation("Root must be an object"))?;
+        let root = projected.root.as_mut().and_then(Value::as_object_mut).ok_or_else(|| validation("Root must be an object"))?;
         let Some(id) = id else {
             if let Some(next) = next { root.insert(collection.into(), next.clone()); }
             else { root.shift_remove(collection); }
@@ -411,7 +540,36 @@ fn owner_validation_commit<'a>(
         projected.character_details = Some(parents.into_values().collect());
     }
     // This view is only for owner validation and retention; persistence still applies the original units.
-    Ok(projected)
+    Ok((projected, previous_root, scope))
+}
+
+/// What owner checks read of a stored character: its id and `additionalAssets`, or `None`
+/// when it does not exist.
+fn stored_owner_parent(connection: &Connection, generation: &str, character_id: &str) -> StoreResult<Option<Value>> {
+    if !character_exists(connection, generation, character_id)? {
+        return Ok(None);
+    }
+    let mut parent = Map::new();
+    parent.insert("chaId".to_owned(), Value::String(character_id.to_owned()));
+    if let Some(assets) = record_field(connection, generation, character_owner(character_id), "additionalAssets")? {
+        parent.insert("additionalAssets".to_owned(), serde_json::from_slice(&assets)?);
+    }
+    Ok(Some(Value::Object(parent)))
+}
+
+/// One top-level field of a record as its encoded value, or `None` when the record lacks it.
+fn record_field(connection: &Connection, generation: &str, owner: RecordOwner<'_>, field: &str) -> StoreResult<Option<Vec<u8>>> {
+    let mut value = Vec::new();
+    Ok(record_fields::stream_field(connection, generation, owner, field, &mut value)?.map(|_| value))
+}
+
+/// A character's stored `additionalAssets` value as the only member of an object, for the
+/// readers that scan a whole stored character.
+fn additional_assets_text(value: Vec<u8>) -> StoreResult<String> {
+    let mut text = br#"{"additionalAssets":"#.to_vec();
+    text.extend(value);
+    text.push(b'}');
+    stored_json::text(text)
 }
 
 fn validate_changed_owner_shapes(connection: &Connection, generation: &str, input: &WorkingSetCommit, previous_root: Option<&Value>) -> StoreResult<()> {
@@ -440,10 +598,7 @@ fn validate_changed_owner_shapes(connection: &Connection, generation: &str, inpu
     for character in input.character.iter().chain(input.character_details.iter().flatten())
         .chain(input.replace_character.iter()).chain(input.add_character.iter()) {
         let id = required_string(character, "chaId", "Character mutation")?;
-        let old: Option<String> = connection.query_row(
-            "SELECT detail FROM characters WHERE generation=?1 AND character_id=?2", params![generation, id], |row| row.get(0),
-        ).optional()?;
-        let old = old.map(|value| serde_json::from_str(&value)).transpose()?.unwrap_or(Value::Null);
+        let old = stored_owner_parent(connection, generation, id)?.unwrap_or(Value::Null);
         validate(character, &old, Some(id))?;
     }
     Ok(())
@@ -543,11 +698,14 @@ fn root_owner_parents(root: Option<&Value>) -> StoreResult<HashMap<String, &Valu
     Ok(parents)
 }
 
+/// The stored heads a commit keeps. With `scope`, the root holds only the owners it names, and
+/// the heads of every other root owner are kept as they are.
 fn retained_commit_owner_heads(
     connection: &Connection,
     generation: &str,
     input: &WorkingSetCommit,
     previous_root: Option<&Value>,
+    scope: Option<&OwnerScope>,
 ) -> StoreResult<Vec<AssetOwnerHead>> {
     if input.root.is_none()
         && input.character.is_none()
@@ -581,6 +739,10 @@ fn retained_commit_owner_heads(
                 }
             }
             AssetOwnerLocator::RootModuleAssets { .. } | AssetOwnerLocator::PersonaEmbeddedModuleAssets { .. } => {
+                if scope.is_some_and(|scope| !owner_in_scope(scope, &head.owner)) {
+                    retained.push(head);
+                    continue;
+                }
                 let identity = serde_json::to_string(&head.owner.logical())?;
                 if let (Some(old), Some(new)) = (old_parents.get(&identity), new_parents.get(&identity)) {
                     let old = old.get("assets");
@@ -920,7 +1082,7 @@ pub(super) fn replace_put_conversation_row(
         recent_at,
         name,
         message_count,
-        &serde_json::to_string(detail)?,
+        &serde_json::to_vec(detail)?,
     )?;
     page_staged_conversation(&transaction, staging_id, character_id, conversation_id)?;
     transaction.commit()?;
@@ -1223,13 +1385,16 @@ fn preserve_archived_characters(
         transaction.execute(
             "INSERT INTO characters (
                 generation, character_id, configured_index, recent_at, trashed, name, image,
-                conversation_count, type, creator_notes, trash_time, detail, archived_object
+                conversation_count, type, creator_notes, trash_time, compact_detail, archived_object,
+                external_fields
              )
              SELECT ?1, character_id, ?3, recent_at, trashed, name, image,
-                    conversation_count, type, creator_notes, trash_time, detail, archived_object
+                    conversation_count, type, creator_notes, trash_time, compact_detail, archived_object,
+                    external_fields
              FROM characters WHERE generation = ?2 AND character_id = ?4",
             params![staging_id, active, configured_index, character_id],
         )?;
+        record_fields::copy_record(transaction, active, staging_id, character_owner(&character_id))?;
     }
     Ok(())
 }
@@ -1254,19 +1419,28 @@ fn prune_proven_unreachable_forwarded_aliases(
     let mut references = BTreeSet::new();
     // The spool's own decoder reads root values without a depth limit.
     root.visit_value_texts(|text| replacement_scan::observe_alias_references(text, true, &mut references))?;
-    for query in [
-        "SELECT value FROM bot_presets WHERE generation = ?1",
-        "SELECT detail FROM characters WHERE generation = ?1",
-        "SELECT detail FROM conversations WHERE generation = ?1",
-        "SELECT value FROM messages WHERE generation = ?1",
+    for (family, query) in [
+        (RecordFamily::Preset, "SELECT preset_id, '' FROM bot_presets WHERE generation = ?1"),
+        (RecordFamily::Character, "SELECT character_id, '' FROM characters WHERE generation = ?1"),
+        (RecordFamily::Conversation, "SELECT character_id, conversation_id FROM conversations WHERE generation = ?1"),
     ] {
-        let mut statement = transaction.prepare(query)?;
-        let mut rows = statement.query([generation])?;
-        while let Some(row) = rows.next()? {
-            let encoded = row.get_ref(0)?.as_str().map_err(rusqlite::Error::from)?;
-            replacement_scan::observe_alias_references(encoded, false, &mut references)?;
+        let keys = transaction
+            .prepare(query)?
+            .query_map([generation], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))?
+            .collect::<Result<Vec<_>, _>>()?;
+        for (key1, key2) in &keys {
+            let text = super::query::record_body(transaction, generation, RecordOwner { family, key1, key2 })?;
+            replacement_scan::observe_alias_references(&text, false, &mut references)?;
         }
     }
+    let mut statement = transaction.prepare("SELECT value FROM messages WHERE generation = ?1")?;
+    let mut rows = statement.query([generation])?;
+    while let Some(row) = rows.next()? {
+        let encoded = row.get_ref(0)?.as_str().map_err(rusqlite::Error::from)?;
+        replacement_scan::observe_alias_references(encoded, false, &mut references)?;
+    }
+    drop(rows);
+    drop(statement);
     for query in [
         "SELECT image FROM bot_presets WHERE generation = ?1 AND image IS NOT NULL",
         "SELECT image FROM characters WHERE generation = ?1 AND image IS NOT NULL",
@@ -1338,12 +1512,15 @@ fn replacement_asset_owner_scan_is_complete(
     })?;
     if !complete { return Ok(false); }
 
-    let mut statement = transaction
-        .prepare("SELECT detail FROM characters WHERE generation = ?1 ORDER BY character_id ASC")?;
-    let mut rows = statement.query([generation])?;
-    while let Some(row) = rows.next()? {
-        let detail = row.get_ref(0)?.as_str().map_err(rusqlite::Error::from)?;
-        if !replacement_scan::additional_assets_are_listed(detail)? {
+    let ids = transaction
+        .prepare("SELECT character_id FROM characters WHERE generation = ?1 ORDER BY character_id ASC")?
+        .query_map([generation], |row| row.get::<_, String>(0))?
+        .collect::<Result<Vec<_>, _>>()?;
+    for id in &ids {
+        let Some(assets) = record_field(transaction, generation, character_owner(id), "additionalAssets")? else {
+            continue;
+        };
+        if !replacement_scan::additional_assets_are_listed(&additional_assets_text(assets)?)? {
             return Ok(false);
         }
     }
@@ -1426,19 +1603,6 @@ enum ReplacementOwnerTuple {
     Present(Vec<Value>),
 }
 
-fn replacement_root(connection: &Connection, generation: &str) -> StoreResult<Value> {
-    let stored: String = connection.query_row(
-        "SELECT value FROM root WHERE generation = ?1",
-        [generation],
-        |row| row.get(0),
-    )?;
-    let value: Value = serde_json::from_str(&stored)?;
-    if !value.is_object() {
-        return Err(validation("Replacement root must be an object"));
-    }
-    Ok(value)
-}
-
 fn replacement_owner_heads(
     connection: &Connection,
     generation: &str,
@@ -1504,16 +1668,14 @@ fn replacement_owner_tuple(
     if !root.is_object() { return Err(validation("Replacement root must be an object")); }
     match owner {
         AssetOwnerLocator::CharacterAdditionalAssets { character_id } => {
-            let assets = connection
-                .query_row(
-                    "SELECT detail FROM characters
-                     WHERE generation = ?1 AND character_id = ?2",
-                    params![generation, character_id],
-                    |row| Ok(replacement_scan::additional_assets(row.get_ref(0)?.as_str()?)),
-                )
-                .optional()?
-                .transpose()?;
-            Ok(listed_owner_tuple(assets))
+            if !character_exists(connection, generation, character_id)? {
+                return Ok(None);
+            }
+            let assets = match record_field(connection, generation, character_owner(character_id), "additionalAssets")? {
+                Some(value) => replacement_scan::additional_assets(&additional_assets_text(value)?)?,
+                None => replacement_scan::ArrayProperty::Absent,
+            };
+            Ok(listed_owner_tuple(Some(assets)))
         }
         AssetOwnerLocator::RootModuleAssets { .. } | AssetOwnerLocator::PersonaEmbeddedModuleAssets { .. } => {
             let Some(module)=owner.root_parent(root) else{return Ok(None)};
@@ -1749,17 +1911,20 @@ pub(super) fn replace_abort(connection: &mut Connection, staging_id: &str) -> St
 }
 
 fn put_root(transaction: &Transaction<'_>, generation: &str, root: &Value) -> StoreResult<()> {
-    let mut root = object(root, "Persistent root")?.clone();
-    root.shift_remove("account");
-    root.shift_remove("characters");
-    root.shift_remove("botPresets");
-    root.shift_remove("pluginCustomStorage");
-    root.shift_remove("pluginStorageMeta");
-    transaction.execute(
-        "INSERT INTO root (generation, value) VALUES (?1, ?2) ON CONFLICT(generation) DO UPDATE SET value = excluded.value",
-        params![generation, serde_json::to_string(&root)?],
-    )?;
-    Ok(())
+    let root = object(root, "Persistent root")?;
+    let omitted = ["account", "characters", "botPresets", "pluginCustomStorage", "pluginStorageMeta"];
+    let text = serde_json::to_vec(&WithoutField(root, &omitted, &HeldBinaries::default()))?;
+    root_store::write_root(transaction, generation, &mut text.as_slice(), text.len() as u64)
+}
+
+/// Splits a complete record body; the caller writes the parent row with the returned columns.
+pub(super) fn write_record_text(
+    transaction: &Transaction<'_>,
+    generation: &str,
+    owner: RecordOwner<'_>,
+    text: &[u8],
+) -> StoreResult<CompactRecord> {
+    record_fields::write_record(transaction, generation, owner, &mut &text[..], text.len() as u64)
 }
 
 /// Upstream saves carry a flat object. Without an ownership sidecar every key
@@ -1960,15 +2125,18 @@ pub(super) fn replace_presets(
         rows
     };
     for id in existing { if !ids.contains(id.as_str()) {
+        record_fields::delete_record(transaction, generation, preset_owner(&id))?;
         transaction.execute("DELETE FROM bot_presets WHERE generation=?1 AND preset_id=?2", params![generation,id])?;
     }}
     put_preset_rows(transaction, generation, presets, 0)
 }
 
-const PUT_PRESET: &str = "INSERT INTO bot_presets (generation, preset_id, configured_index, name, image, value)
-     VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+const PUT_PRESET: &str = "INSERT INTO bot_presets
+         (generation, preset_id, configured_index, name, image, compact_value, external_fields)
+     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
      ON CONFLICT(generation,preset_id) DO UPDATE SET configured_index=excluded.configured_index,
-         name=excluded.name,image=excluded.image,value=excluded.value";
+         name=excluded.name,image=excluded.image,compact_value=excluded.compact_value,
+         external_fields=excluded.external_fields";
 
 pub(super) fn put_preset_rows(
     transaction: &Transaction<'_>,
@@ -1976,18 +2144,20 @@ pub(super) fn put_preset_rows(
     presets: &[Value],
     first_index: i64,
 ) -> StoreResult<()> {
-    let mut statement = transaction.prepare_cached(PUT_PRESET)?;
     for (offset, preset) in presets.iter().enumerate() {
-        statement.execute(params![
+        let id = required_string(preset, "id", "Preset")?;
+        let record = write_record_text(transaction, generation, preset_owner(id), &serde_json::to_vec(preset)?)?;
+        transaction.prepare_cached(PUT_PRESET)?.execute(params![
             generation,
-            required_string(preset, "id", "Preset")?,
+            id,
             first_index + offset as i64,
             preset
                 .get("name")
                 .and_then(Value::as_str)
                 .unwrap_or_default(),
             preset.get("image").and_then(Value::as_str),
-            serde_json::to_string(preset)?,
+            record.compact,
+            record.external_fields,
         ])?;
     }
     Ok(())
@@ -2000,13 +2170,15 @@ pub(super) fn put_preset_text(transaction: &Transaction<'_>, generation: &str, t
     let id = stored_string(preset.as_ref(), "id")?.filter(|id| !id.is_empty()).ok_or_else(|| requires("Preset", "id"))?;
     let mut value = Vec::new();
     document.value().write_json(&mut value)?;
+    let record = write_record_text(transaction, generation, preset_owner(&id), &value)?;
     transaction.prepare_cached(PUT_PRESET)?.execute(params![
         generation,
         id,
         index,
         stored_string(preset.as_ref(), "name")?.unwrap_or_default(),
         stored_string(preset.as_ref(), "image")?,
-        stored_json::text(value)?,
+        record.compact,
+        record.external_fields,
     ])?;
     Ok(())
 }
@@ -2023,15 +2195,7 @@ pub(super) fn require_staging(connection: &Connection, staging_id: &str) -> Stor
     if generation_state(connection, staging_id)?.as_deref() != Some("staging") {
         return Err(validation("Staging generation does not exist"));
     }
-    let exists = connection
-        .query_row(
-            "SELECT 1 FROM root WHERE generation = ?1",
-            [staging_id],
-            |_| Ok(()),
-        )
-        .optional()?
-        .is_some();
-    if !exists {
+    if root_store::read_header(connection, staging_id)?.is_none() {
         return Err(validation("Staging generation does not exist"));
     }
     Ok(())
@@ -2214,11 +2378,13 @@ fn put_character_records(
         .unwrap_or("character");
     let creator_notes = object.get("creatorNotes").and_then(Value::as_str);
     let trash_time = object.get("trashTime").and_then(Value::as_i64);
+    let text = serde_json::to_vec(&WithoutField(object, omitted.as_slice(), binaries))?;
+    let record = write_record_text(transaction, generation, character_owner(character_id), &text)?;
     transaction.execute(
         "INSERT INTO characters (
             generation, character_id, configured_index, recent_at, trashed, name, image,
-            conversation_count, type, creator_notes, trash_time, detail
-        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+            conversation_count, type, creator_notes, trash_time, compact_detail, external_fields
+        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
         ON CONFLICT(generation, character_id) DO UPDATE SET
             configured_index = excluded.configured_index,
             recent_at = excluded.recent_at,
@@ -2229,7 +2395,8 @@ fn put_character_records(
             type = excluded.type,
             creator_notes = excluded.creator_notes,
             trash_time = excluded.trash_time,
-            detail = excluded.detail",
+            compact_detail = excluded.compact_detail,
+            external_fields = excluded.external_fields",
         params![
             generation,
             character_id,
@@ -2242,7 +2409,8 @@ fn put_character_records(
             character_type,
             creator_notes,
             trash_time,
-            serde_json::to_string(&WithoutField(object, omitted, binaries))?,
+            record.compact,
+            record.external_fields,
         ],
     )?;
     Ok(())
@@ -2277,7 +2445,7 @@ fn put_conversation(
         recent_at,
         name,
         messages.len() as i64,
-        &serde_json::to_string(&WithoutField(object, Some("message"), binaries))?,
+        &serde_json::to_vec(&WithoutField(object, &["message"], binaries))?,
     )?;
     insert_messages(
         transaction,
@@ -2308,19 +2476,21 @@ fn put_conversation_record(
     recent_at: i64,
     name: &str,
     message_count: i64,
-    detail: &str,
+    detail: &[u8],
 ) -> StoreResult<()> {
+    let record = write_record_text(transaction, generation, conversation_owner(character_id, conversation_id), detail)?;
     transaction.execute(
         "INSERT INTO conversations (
             generation, character_id, conversation_id, configured_index, recent_at,
-            name, message_count, detail
-        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+            name, message_count, compact_detail, external_fields
+        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
         ON CONFLICT(generation, character_id, conversation_id) DO UPDATE SET
             configured_index = excluded.configured_index,
             recent_at = excluded.recent_at,
             name = excluded.name,
             message_count = excluded.message_count,
-            detail = excluded.detail",
+            compact_detail = excluded.compact_detail,
+            external_fields = excluded.external_fields",
         params![
             generation,
             character_id,
@@ -2329,7 +2499,8 @@ fn put_conversation_record(
             recent_at,
             name,
             message_count,
-            detail,
+            record.compact,
+            record.external_fields,
         ],
     )?;
     Ok(())
@@ -2384,6 +2555,7 @@ pub(super) fn apply_conversation_mutation(
                 "DELETE FROM messages WHERE generation = ?1 AND character_id = ?2 AND conversation_id = ?3",
                 params![generation, character_id, conversation_id],
             )?;
+            record_fields::delete_record(transaction, generation, conversation_owner(character_id, conversation_id))?;
             transaction.execute(
                 "DELETE FROM conversations WHERE generation = ?1 AND character_id = ?2 AND conversation_id = ?3",
                 params![generation, character_id, conversation_id],
@@ -2437,21 +2609,13 @@ pub(super) fn apply_conversation_mutation(
             conversation,
             configured_index: requested_configured_index,
         } => {
-            let existing: Option<(i64, i64, i64, String, String)> = transaction
+            let existing: Option<(i64, i64, i64)> = transaction
                 .query_row(
-                    "SELECT configured_index, recent_at, message_count, name, detail
+                    "SELECT configured_index, recent_at, message_count
                      FROM conversations
                      WHERE generation = ?1 AND character_id = ?2 AND conversation_id = ?3",
                     params![generation, character_id, conversation_id],
-                    |row| {
-                        Ok((
-                            row.get(0)?,
-                            row.get(1)?,
-                            row.get(2)?,
-                            row.get(3)?,
-                            row.get(4)?,
-                        ))
-                    },
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
                 )
                 .optional()?;
 
@@ -2461,9 +2625,7 @@ pub(super) fn apply_conversation_mutation(
                 )));
             }
 
-            let Some((configured_index, existing_recent_at, old_count, _, existing_detail)) =
-                existing
-            else {
+            let Some((configured_index, existing_recent_at, old_count)) = existing else {
                 let Some(detail) = conversation else {
                     return Err(validation(format!(
                         "Conversation {conversation_id} does not exist"
@@ -2565,30 +2727,31 @@ pub(super) fn apply_conversation_mutation(
                 &HeldBinaries::default(),
             )?;
 
-            let stored_detail: Value;
-            let detail = match conversation {
-                Some(value) => value,
-                None => {
-                    stored_detail = serde_json::from_str(&existing_detail)?;
-                    &stored_detail
-                }
-            };
-            let name = required_display_name(detail, "Conversation")?;
-            let recent_at = detail
-                .get("lastDate")
-                .and_then(Value::as_i64)
-                .unwrap_or(existing_recent_at);
-            put_conversation_record(
-                transaction,
-                generation,
-                character_id,
-                conversation_id,
-                configured_index,
-                recent_at,
-                name,
-                old_count + delta,
-                &serde_json::to_string(detail)?,
-            )?;
+            if let Some(detail) = conversation {
+                let name = required_display_name(detail, "Conversation")?;
+                let recent_at = detail
+                    .get("lastDate")
+                    .and_then(Value::as_i64)
+                    .unwrap_or(existing_recent_at);
+                put_conversation_record(
+                    transaction,
+                    generation,
+                    character_id,
+                    conversation_id,
+                    configured_index,
+                    recent_at,
+                    name,
+                    old_count + delta,
+                    &serde_json::to_vec(detail)?,
+                )?;
+            } else if delta != 0 {
+                // The stored record keeps its body; only the count follows the messages.
+                transaction.execute(
+                    "UPDATE conversations SET message_count = ?4
+                     WHERE generation = ?1 AND character_id = ?2 AND conversation_id = ?3",
+                    params![generation, character_id, conversation_id, old_count + delta],
+                )?;
+            }
             refresh_character_summary(transaction, generation, character_id)?;
 
             Ok(())
@@ -2618,37 +2781,43 @@ pub(super) fn reset_stale_chat_page(
     generation: &str,
     character_id: &str,
 ) -> StoreResult<()> {
-    let row: Option<(String, i64)> = transaction
+    let conversation_count: Option<i64> = transaction
         .query_row(
-            "SELECT detail, conversation_count FROM characters
+            "SELECT conversation_count FROM characters
              WHERE generation = ?1 AND character_id = ?2 AND archived_object IS NULL",
             params![generation, character_id],
-            |row| Ok((row.get(0)?, row.get(1)?)),
+            |row| row.get(0),
         )
         .optional()?;
-    let Some((detail, conversation_count)) = row else {
+    let Some(conversation_count) = conversation_count else {
         return Ok(());
     };
-    let mut detail: Value = serde_json::from_str(&detail)?;
-    let selected = detail.get("chatPage").and_then(Value::as_u64);
+    let owner = character_owner(character_id);
+    let selected = record_field(transaction, generation, owner, "chatPage")?
+        .map(|value| serde_json::from_slice::<Value>(&value))
+        .transpose()?
+        .and_then(|value| value.as_u64());
     if conversation_count == 0
         || selected.is_some_and(|index| index < conversation_count as u64)
     {
         return Ok(());
     }
+    let mut detail: Value = serde_json::from_str(&super::query::record_body(transaction, generation, owner)?)?;
     detail
         .as_object_mut()
         .ok_or_else(|| validation("Character detail must be an object"))?
         .insert("chatPage".to_owned(), Value::from(0));
+    let record = write_record_text(transaction, generation, owner, &serde_json::to_vec(&detail)?)?;
     transaction.execute(
-        "UPDATE characters SET detail = ?3 WHERE generation = ?1 AND character_id = ?2",
-        params![generation, character_id, serde_json::to_string(&detail)?],
+        "UPDATE characters SET compact_detail = ?3, external_fields = ?4
+         WHERE generation = ?1 AND character_id = ?2",
+        params![generation, character_id, record.compact, record.external_fields],
     )?;
     Ok(())
 }
 
 fn character_exists(
-    transaction: &Transaction<'_>,
+    transaction: &Connection,
     generation: &str,
     character_id: &str,
 ) -> StoreResult<bool> {
@@ -2668,6 +2837,7 @@ pub(super) fn delete_character(
     character_id: &str,
 ) -> StoreResult<()> {
     delete_character_contents(transaction, generation, character_id)?;
+    record_fields::delete_record(transaction, generation, character_owner(character_id))?;
     transaction.execute(
         "DELETE FROM characters WHERE generation = ?1 AND character_id = ?2",
         params![generation, character_id],
@@ -2680,6 +2850,7 @@ pub(super) fn delete_character_contents(
     generation: &str,
     character_id: &str,
 ) -> StoreResult<()> {
+    record_fields::delete_records_under(transaction, generation, RecordFamily::Conversation, character_id)?;
     for table in ["messages", "conversations", "message_page_indexes", "message_page_manifests"] {
         transaction.execute(
             &format!("DELETE FROM {table} WHERE generation = ?1 AND character_id = ?2"),
@@ -2698,7 +2869,7 @@ pub(super) fn delete_generation(
     {
         return Err(validation("The active generation cannot be deleted"));
     }
-    for (table, _) in GENERATION_TABLES.iter().rev() {
+    for (table, _) in GENERATION_STORAGE.iter().rev() {
         while delete_generation_rows(transaction, table, generation, 256)? != 0 {}
     }
     while delete_generation_rows(transaction, "replacement_source_units", generation, 256)? != 0 {}
@@ -2797,7 +2968,7 @@ pub(super) fn purge_retired_batch(connection: &mut Connection, limit: usize) -> 
         .collect::<Result<Vec<_>, _>>()?;
     let mut budget = limit.max(1);
     for generation in &retired {
-        for table in GENERATION_TABLES.iter().rev().map(|(table, _)| *table).chain(["replacement_source_units"]) {
+        for table in GENERATION_STORAGE.iter().rev().map(|(table, _)| *table).chain(["replacement_source_units"]) {
             if budget == 0 {
                 break;
             }
@@ -2837,14 +3008,14 @@ pub(super) fn set_active(
     Ok(())
 }
 
-// Serializes an object without one of its fields, and with the bytes behind
+// Serializes an object without some of its fields, and with the bytes behind
 // its placeholders, without copying it.
-struct WithoutField<'a>(&'a Map<String, Value>, Option<&'a str>, &'a HeldBinaries);
+struct WithoutField<'a>(&'a Map<String, Value>, &'a [&'a str], &'a HeldBinaries);
 
 impl Serialize for WithoutField<'_> {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         serializer.collect_map(self.0.iter()
-            .filter(|(key, _)| Some(key.as_str()) != self.1)
+            .filter(|(key, _)| !self.1.contains(&key.as_str()))
             .map(|(key, value)| (key, self.2.expanded(value))))
     }
 }
@@ -2863,7 +3034,7 @@ mod ordered_removal_tests {
             "c": 3,
         });
 
-        let result = WithoutField(value.as_object().unwrap(), Some("removed"), &HeldBinaries::default());
+        let result = WithoutField(value.as_object().unwrap(), &["removed"], &HeldBinaries::default());
 
         assert_eq!(serde_json::to_string(&result).unwrap(), r#"{"a":1,"b":2,"c":3}"#);
     }
@@ -3281,13 +3452,14 @@ pub(super) fn staged_plugin_preview(
 /// The plugins the staged save carries. The working set still holds the
 /// database being replaced, so the names have to come from the staging.
 fn staged_plugin_names(connection: &Connection, repository_root: &std::path::Path, staging_id: &str) -> StoreResult<Vec<String>> {
-    let exists: bool=connection.query_row("SELECT EXISTS(SELECT 1 FROM root WHERE generation=?1)",[staging_id],|r|r.get(0))?;
-    if !exists { return Ok(Vec::new()); }
+    if root_store::read_header(connection, staging_id)?.is_none() { return Ok(Vec::new()); }
     let root=super::upstream_stream::RootSpool::from_stored(connection,repository_root,staging_id)?;
     if root.kind("plugins")? != Some(super::upstream_stream::FieldKind::Array) {
         let scalar=root.scalar("plugins")?;
-        if scalar.as_ref().is_some_and(|value|value.is_number() || value.is_boolean()) {
-            let _: Option<String>=connection.query_row("SELECT json_extract(value,'$.plugins') FROM root WHERE generation=?1",[staging_id],|r|r.get(0))?;
+        // The released reader took the extracted value as text and failed on a number or boolean.
+        if let Some(value) = scalar.as_ref().filter(|value| value.is_number() || value.is_boolean()) {
+            let kind = if value.is_f64() { rusqlite::types::Type::Real } else { rusqlite::types::Type::Integer };
+            return Err(rusqlite::Error::InvalidColumnType(0, "json_extract(value,'$.plugins')".to_owned(), kind).into());
         }
         if let Some(Value::String(raw))=scalar {
             if let Ok(Value::Array(entries))=serde_json::from_str::<Value>(&raw) {

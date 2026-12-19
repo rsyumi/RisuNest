@@ -1,5 +1,6 @@
 use super::*;
 use crate::persistent_store::query;
+use crate::persistent_store::tests::{edit_record_body, edit_root};
 
 #[path = "lww_retention_tests.rs"]
 mod retention;
@@ -1636,6 +1637,42 @@ fn order_preserves_folders_filters_retired_ids_and_appends_concurrent_additions(
     );
 }
 
+/// A local order of a root collection or of the characters applies and is published whether
+/// it comes before or after a root record's presence in the same save.
+#[test]
+fn local_orders_apply_and_publish_on_either_side_of_a_root_record_presence() {
+    for order_first in [true, false] {
+        let (_, mut store) = store();
+        save(&mut store, vec![
+            mutation(&["exists", "character", "a"], serde_json::json!({"type":"character"})),
+            mutation(&["exists", "character", "b"], serde_json::json!({"type":"character"})),
+            mutation(&["exists", "modules", "m1"], serde_json::json!(true)),
+            mutation(&["record", "modules", "m1"], serde_json::json!({"id":"m1"})),
+            mutation(&["exists", "modules", "m2"], serde_json::json!(true)),
+            mutation(&["record", "modules", "m2"], serde_json::json!({"id":"m2"})),
+            mutation(&["order", "characters"], serde_json::json!(["a", "b"])),
+            mutation(&["order", "modules"], serde_json::json!(["m1", "m2"])),
+        ]);
+        let orders = vec![
+            mutation(&["order", "characters"], serde_json::json!(["b", "a"])),
+            mutation(&["order", "modules"], serde_json::json!(["m2", "m1", "m3"])),
+        ];
+        let presence = vec![
+            mutation(&["exists", "modules", "m3"], serde_json::json!(true)),
+            mutation(&["record", "modules", "m3"], serde_json::json!({"id":"m3"})),
+        ];
+        save(&mut store, if order_first { [orders, presence].concat() } else { [presence, orders].concat() });
+        let outbox = store.lww_read_outbox(0.into(), 100).unwrap().entries;
+        for (collection, order) in [("characters", serde_json::json!(["b", "a"])), ("modules", serde_json::json!(["m2", "m1", "m3"]))] {
+            let entry = outbox.iter().find(|entry| entry.key == unit_key(&["order", collection]).unwrap()).unwrap();
+            assert_eq!(entry.value, inline(&order).unwrap(), "{collection}, order first: {order_first}");
+        }
+        let root = store.read_root(None).unwrap().value;
+        assert_eq!(root["characterOrder"], serde_json::json!(["b", "a"]), "order first: {order_first}");
+        assert_eq!(root["modules"], serde_json::json!([{"id":"m2"}, {"id":"m1"}, {"id":"m3"}]), "order first: {order_first}");
+    }
+}
+
 fn character_order(store: &PersistentStore) -> Value {
     store.read_root(None).unwrap().value["characterOrder"].clone()
 }
@@ -1809,17 +1846,22 @@ fn opening_projects_received_units_of_newly_shared_fields_once_without_publishin
         "UPDATE lww_units SET value=?1 WHERE json_extract(key,'$[3]')='authorNotePreset'",
         [serde_json::to_string(&absent).unwrap()],
     ).unwrap();
-    store.connection.execute_batch(
-        "UPDATE conversations SET detail=json_remove(detail,'$.promptPresetId','$.note','$.authorNotePreset') WHERE character_id='char' AND conversation_id='conv';
-         UPDATE conversations SET detail=json_set(json_remove(detail,'$.onboardingDone'),'$.promptPresetId','preset-local') WHERE character_id='char' AND conversation_id='local';
-         UPDATE characters SET detail=json_remove(detail,'$.onboarding') WHERE character_id='char';
-         UPDATE root SET value=json_remove(value,'$.blockedRealmCreators');
-         DELETE FROM meta WHERE key='projectedSharedFields';",
-    ).unwrap();
+    edit_record_body(&mut store, query::conversation_owner("char", "conv"), |detail| {
+        for field in ["promptPresetId", "note", "authorNotePreset"] { detail.shift_remove(field); }
+    });
+    edit_record_body(&mut store, query::conversation_owner("char", "local"), |detail| {
+        detail.shift_remove("onboardingDone");
+        detail.insert("promptPresetId".into(), serde_json::json!("preset-local"));
+    });
+    edit_record_body(&mut store, query::character_owner("char"), |detail| { detail.shift_remove("onboarding"); });
+    edit_root(&mut store, |transaction, generation| {
+        crate::persistent_store::root_store::delete_field(transaction, generation, "blockedRealmCreators").unwrap();
+    });
+    store.connection.execute("DELETE FROM meta WHERE key='projectedSharedFields'", []).unwrap();
     clear_outbox(&mut store);
     let revision = store.revision().unwrap();
     drop(store);
-    let store = PersistentStore::open(dir.path()).unwrap();
+    let mut store = PersistentStore::open(dir.path()).unwrap();
     let conversation = store.read_conversation("char", "conv", None).unwrap().unwrap().value;
     assert_eq!(conversation["promptPresetId"], "preset-b");
     assert!(conversation.get("note").is_none(), "a field the first release shared");
@@ -1831,7 +1873,7 @@ fn opening_projects_received_units_of_newly_shared_fields_once_without_publishin
     assert_eq!(store.read_root(None).unwrap().value["blockedRealmCreators"], blocked);
     assert_eq!(store.revision().unwrap(), revision + 1);
     assert!(store.lww_read_outbox(0.into(), 100).unwrap().entries.is_empty());
-    store.connection.execute("UPDATE conversations SET detail=json_remove(detail,'$.promptPresetId') WHERE character_id='char' AND conversation_id='conv'", []).unwrap();
+    edit_record_body(&mut store, query::conversation_owner("char", "conv"), |detail| { detail.shift_remove("promptPresetId"); });
     let revision = store.revision().unwrap();
     drop(store);
     let mut store = PersistentStore::open(dir.path()).unwrap();
@@ -3280,8 +3322,12 @@ fn a_character_field_edit_does_not_reproject_the_character_order() {
         mutation(&["order", "characters"], serde_json::json!(["b", "a"])),
     ]);
     assert_eq!(store.read_root(None).unwrap().value["characterOrder"], serde_json::json!(["b", "a"]));
+    // A stored order the units do not hold, so projecting the order again would write it.
+    crate::persistent_store::tests::put_root_field(&mut store, "characterOrder", &serde_json::json!(["a", "b"]));
     store.connection.execute_batch("CREATE TEMP TABLE root_writes(n INTEGER);
-        CREATE TEMP TRIGGER count_root_writes AFTER UPDATE ON main.root BEGIN INSERT INTO root_writes VALUES(1); END;").unwrap();
+        CREATE TEMP TRIGGER count_field_writes AFTER UPDATE ON main.root_fields BEGIN INSERT INTO root_writes VALUES(1); END;
+        CREATE TEMP TRIGGER count_member_writes AFTER UPDATE ON main.root_members BEGIN INSERT INTO root_writes VALUES(1); END;
+        CREATE TEMP TRIGGER count_member_inserts AFTER INSERT ON main.root_members BEGIN INSERT INTO root_writes VALUES(1); END;").unwrap();
     save(&mut store, vec![mutation(&["character", "a", "name"], serde_json::json!("renamed"))]);
     let writes: i64 = store.connection.query_row("SELECT count(*) FROM root_writes", [], |row| row.get(0)).unwrap();
     assert_eq!(writes, 0);
@@ -3734,12 +3780,17 @@ fn stored_roots() -> Vec<String> {
             "characterOrder":["c2",{{"folder":"f","data":["c1"]}}],"localOnly":{{"binary":{{{binary}}}}},"n":-0,"f":1E5,"x":1,"x":[2]}}"#
         ),
         r#"{"username":"only","modules":{"id":"m1"},"loadouts":[{"id":"l2"},{"id":"l1"}],"localOnly":1}"#.into(),
+        r#"{"username":"u","modules":[{"id":"m1","name":"x"},{"id":"m2"}],"plugins":[{"name":"p1"},{"name":"p2"}],"personas":[{"id":"a","name":"A"},{"id":"b"}],"explicitGlobalChatVariables":{"toggle_x":"0","v":"1"},"protectedPresetValues":{"seperateModels":{}},"loadouts":[{"id":"l1"}],"localOnly":[1.5]}"#.into(),
+        r#"{"modules":[{"id":"d","n":1},{"id":"d","n":2}],"personas":[{"id":"p"},{"id":"p","name":"second"}],"localOnly":true}"#.into(),
         r#"{"$serde_json::private::RawValue":"{\"modules\":[{\"id\":\"m2\"},{\"id\":\"m1\"}],\"characterOrder\":[]}"}"#.into(),
         "{}".into(),
         "[]".into(),
     ]
 }
 
+/// Root edits write only the field or member they change, so text they leave alone keeps its
+/// stored spelling where writing the parsed root respelled it. Both give the same outcome and
+/// the same parsed root, and a root already in serde_json's form the same bytes.
 #[test]
 fn root_rewrites_write_what_the_parsed_root_writes() {
     let (_dir, mut store) = store();
@@ -3747,55 +3798,104 @@ fn root_rewrites_write_what_the_parsed_root_writes() {
     let active = active.as_str();
     let staged = store.replace_begin().unwrap().staging_id;
     store.replace_put_root(&staged, &serde_json::json!({})).unwrap();
-    let db = &store.connection;
+    let transaction = store.connection.transaction().unwrap();
+    let db = &transaction;
     let set = |generation: &str, text: &str| {
-        db.execute("UPDATE root SET value=?2 WHERE generation=?1", params![generation, text]).unwrap();
+        crate::persistent_store::root_store::write_root(db, generation, &mut text.as_bytes(), text.len() as u64).unwrap();
     };
-    let get = |generation: &str| -> String {
-        db.query_row("SELECT value FROM root WHERE generation=?1", [generation], |r| r.get(0)).unwrap()
+    let get = |generation: &str| -> String { query::root_text(db, generation).unwrap().unwrap() };
+    let serde_form = |text: &str| serde_json::from_str::<Value>(text).is_ok_and(|value| value.to_string() == text);
+    let same = |typed: (bool, String), parsed: (bool, String), serde: bool, context: &str| {
+        assert_eq!(typed.0, parsed.0, "{context}");
+        let decode = |text: &str| serde_json::from_str::<Value>(text).unwrap();
+        assert_eq!(decode(&typed.1), decode(&parsed.1), "{context}");
+        if serde {
+            assert_eq!(typed.1, parsed.1, "{context}");
+        }
     };
     let order = serde_json::json!(["c1", {"folder": "g", "data": ["c2"]}, "\u{d55c}"]);
     let ids: Vec<String> = ["m1", "m2", "m3", "p1", "a", "b", "l1"].map(String::from).into();
+    let units: Vec<(&[&str], Option<Value>)> = vec![
+        (&["root", "username"], Some(serde_json::json!("next"))),
+        (&["root", "username"], None),
+        (&["root", "added"], Some(serde_json::json!({"n": 1E2}))),
+        (&["toggle", "toggle_x"], Some(serde_json::json!("1"))),
+        (&["variable", "v"], None),
+        (&["variable", "added"], Some(serde_json::json!("2"))),
+        (&["preset-protected", "seperateModels"], Some(serde_json::json!({"model": 1}))),
+        (&["persona", "a", "name"], Some(serde_json::json!("A2"))),
+        (&["persona", "added", "note"], Some(serde_json::json!("n"))),
+        (&["persona", "b", "embeddedModule"], Some(serde_json::json!({"name": "e"}))),
+        (&["record", "modules", "m1"], Some(serde_json::json!({"id": "m1", "name": "one"}))),
+        (&["record", "modules", "m9"], Some(serde_json::json!({"id": "m9"}))),
+        (&["record", "modules", "m2"], None),
+        (&["record", "loadouts", "l1"], Some(serde_json::json!({"id": "other"}))),
+        (&["record", "plugins", "p1"], Some(serde_json::json!({"name": "p1", "script": "y"}))),
+        (&["record", "modules", "d"], Some(serde_json::json!({"id": "d", "n": 3}))),
+        (&["persona", "p", "name"], Some(serde_json::json!("P"))),
+    ];
     let roots = stored_roots();
     for text in &roots {
         type Rewrite<'a> = Box<dyn Fn(bool) -> StoreResult<()> + 'a>;
-        let mut rewrites: Vec<Rewrite<'_>> = vec![Box::new(|text: bool| {
-            if text {
+        let mut rewrites: Vec<(String, Rewrite<'_>)> = vec![(String::from("characterOrder"), Box::new(|typed: bool| {
+            if typed {
                 projection::set_character_order(db, active, &order)
             } else {
                 projection::value_reference::set_character_order(db, active, &order)
             }
-        })];
+        }))];
         for collection in ["modules", "plugins", "personas", "loadouts"] {
             let ids = &ids;
-            rewrites.push(Box::new(move |text: bool| {
-                if text {
+            rewrites.push((format!("sort {collection}"), Box::new(move |typed: bool| {
+                if typed {
                     projection::sort_root_records(db, active, collection, ids)
                 } else {
                     projection::value_reference::sort_root_records(db, active, collection, ids)
                 }
-            }));
+            })));
         }
-        for (index, rewrite) in rewrites.iter().enumerate() {
-            let run = |text_rewrite: bool| {
+        for (unit, next) in &units {
+            let unit: Vec<String> = unit.iter().map(|part| part.to_string()).collect();
+            rewrites.push((format!("{unit:?}"), Box::new(move |typed: bool| {
+                if typed {
+                    projection::apply_root_unit(db, active, &unit, next.clone())
+                } else {
+                    projection::value_reference::apply_root_unit(db, active, &unit, next.clone())
+                }
+            })));
+        }
+        for (name, rewrite) in &rewrites {
+            let run = |typed: bool| {
                 set(active, text);
-                let result = rewrite(text_rewrite);
-                (result, get(active))
+                let result = rewrite(typed);
+                (result.is_ok(), get(active))
             };
-            assert_eq!(run(true), run(false), "{index} {text}");
+            same(run(true), run(false), serde_form(text), &format!("{name} {text}"));
         }
         for next in &roots {
-            let run = |text_rewrite: bool| {
+            let run = |typed: bool| {
                 set(active, text);
                 set(&staged, next);
-                let result = if text_rewrite {
+                let result = if typed {
                     projection::preserve_local_root(db, active, &staged)
                 } else {
                     projection::value_reference::preserve_local_root(db, active, &staged)
                 };
-                (result, get(&staged))
+                (result.is_ok(), get(&staged))
             };
-            assert_eq!(run(true), run(false), "{text} {next}");
+            same(run(true), run(false), serde_form(text) && serde_form(next), &format!("{text} {next}"));
         }
+    }
+    let spelled = r#"{"username":"u","f":1E5,"modules":[{"id":"m1","n":1.50}]}"#;
+    let username = ["root", "username"].map(String::from);
+    for typed in [true, false] {
+        set(active, spelled);
+        if typed {
+            projection::apply_root_unit(db, active, &username, Some(serde_json::json!("v"))).unwrap();
+        } else {
+            projection::value_reference::apply_root_unit(db, active, &username, Some(serde_json::json!("v"))).unwrap();
+        }
+        let text = get(active);
+        assert_eq!(text.contains(r#""f":1E5"#) && text.contains(r#""n":1.50"#), typed, "{text}");
     }
 }

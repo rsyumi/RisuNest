@@ -4,9 +4,9 @@ use crate::{
     asset_repository::PayloadCas,
     data_health::{codes, Finding, FindingSink, FirstFinding, Report},
     lossless_f0::{scan_portable_fragment, F0Reference, F0ReferenceStatus, PortableFragment},
-    persistent_store::portable_validation,
+    persistent_store::{portable::{GenerationReader, PortableSource}, portable_validation},
 };
-use rusqlite::{params, OptionalExtension};
+use rusqlite::params;
 use serde_json::Value;
 
 #[derive(Default, Debug, PartialEq, Eq)]
@@ -78,7 +78,7 @@ impl VerifiedArchive {
         }
         fail_fast(
             LibraryView {
-                db: &self.db,
+                source: PortableSource::Raw(&self.db),
                 objects: self,
             },
             probe,
@@ -97,7 +97,7 @@ impl VerifiedArchive {
         }
         collect(
             LibraryView {
-                db: &self.db,
+                source: PortableSource::Raw(&self.db),
                 objects: self,
             },
             sink,
@@ -112,7 +112,7 @@ impl Catalog {
     ) -> Result<ReferenceCounts> {
         fail_fast(
             LibraryView {
-                db: &self.db,
+                source: PortableSource::Raw(&self.db),
                 objects: self,
             },
             probe,
@@ -120,18 +120,18 @@ impl Catalog {
     }
 }
 
-/// Scans the live store. `db` must present the leased generation through the portable raw column
-/// set; payloads come from the repository CAS instead of an archive catalog.
+/// Scans the leased generation of the live store; payloads come from the repository CAS instead
+/// of an archive catalog.
 #[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn scan_live_library(
-    db: &rusqlite::Connection,
+    reader: &GenerationReader,
     cas: &PayloadCas,
     sink: &mut dyn FindingSink,
     probe: &dyn CancellationProbe,
 ) -> Result<ReferenceCounts> {
     collect(
         LibraryView {
-            db,
+            source: reader.source(),
             objects: &LivePayloads::open(cas)?,
         },
         sink,
@@ -257,13 +257,13 @@ fn reread_object(cas: &PayloadCas, hash: &str, size: u64) -> std::result::Result
 /// The gate a backup and an activation use, over a live generation. A repair runs it on its
 /// staged result before that result becomes the library.
 pub(crate) fn validate_live_library(
-    db: &rusqlite::Connection,
+    reader: &GenerationReader,
     cas: &PayloadCas,
     probe: &dyn CancellationProbe,
 ) -> Result<ReferenceCounts> {
     fail_fast(
         LibraryView {
-            db,
+            source: reader.source(),
             objects: &LivePayloads::open(cas)?,
         },
         probe,
@@ -331,12 +331,12 @@ trait LibraryObjects {
     /// Every registered alias needs an exact payload binding, independently of reference scans.
     fn validate_registered_payloads(
         &self,
-        db: &rusqlite::Connection,
+        source: PortableSource<'_>,
         report: &mut Report<'_>,
         probe: &dyn CancellationProbe,
     ) -> Result<()>;
     /// Whether the historical payload an owner manifest entry names is still stored.
-    fn has_object(&self, db: &rusqlite::Connection, hash: &[u8]) -> Result<bool>;
+    fn has_object(&self, source: PortableSource<'_>, hash: &[u8]) -> Result<bool>;
 }
 impl LibraryObjects for VerifiedArchive {
     fn read_object(&self, hash: &str) -> Result<(Box<dyn Read>, u64)> {
@@ -344,14 +344,14 @@ impl LibraryObjects for VerifiedArchive {
     }
     fn validate_registered_payloads(
         &self,
-        db: &rusqlite::Connection,
+        source: PortableSource<'_>,
         report: &mut Report<'_>,
         probe: &dyn CancellationProbe,
     ) -> Result<()> {
-        validate_catalog_payloads(db, report, probe)
+        validate_catalog_payloads(source.connection(), report, probe)
     }
-    fn has_object(&self, db: &rusqlite::Connection, hash: &[u8]) -> Result<bool> {
-        catalog_has_object(db, hash)
+    fn has_object(&self, source: PortableSource<'_>, hash: &[u8]) -> Result<bool> {
+        catalog_has_object(source.connection(), hash)
     }
 }
 impl LibraryObjects for Catalog {
@@ -362,14 +362,14 @@ impl LibraryObjects for Catalog {
     }
     fn validate_registered_payloads(
         &self,
-        db: &rusqlite::Connection,
+        source: PortableSource<'_>,
         report: &mut Report<'_>,
         probe: &dyn CancellationProbe,
     ) -> Result<()> {
-        validate_catalog_payloads(db, report, probe)
+        validate_catalog_payloads(source.connection(), report, probe)
     }
-    fn has_object(&self, db: &rusqlite::Connection, hash: &[u8]) -> Result<bool> {
-        catalog_has_object(db, hash)
+    fn has_object(&self, source: PortableSource<'_>, hash: &[u8]) -> Result<bool> {
+        catalog_has_object(source.connection(), hash)
     }
 }
 impl LibraryObjects for LivePayloads<'_> {
@@ -383,7 +383,7 @@ impl LibraryObjects for LivePayloads<'_> {
     }
     fn validate_registered_payloads(
         &self,
-        db: &rusqlite::Connection,
+        source: PortableSource<'_>,
         report: &mut Report<'_>,
         probe: &dyn CancellationProbe,
     ) -> Result<()> {
@@ -391,9 +391,9 @@ impl LibraryObjects for LivePayloads<'_> {
         // classified, so the report keeps the scan order.
         let mut waiting = Vec::new();
         let mut absent = Vec::new();
-        let mut statement = db.prepare(
+        let mut statement = source.connection().prepare(&source.sql(
             "SELECT kind,logical_key,object_hash,size FROM asset_aliases ORDER BY kind,logical_key",
-        )?;
+        ))?;
         let mut rows = statement.query([])?;
         loop {
             check(probe)?;
@@ -429,7 +429,7 @@ impl LibraryObjects for LivePayloads<'_> {
         self.flush(&mut waiting, &mut absent, report)?;
         Ok(())
     }
-    fn has_object(&self, _db: &rusqlite::Connection, hash: &[u8]) -> Result<bool> {
+    fn has_object(&self, _source: PortableSource<'_>, hash: &[u8]) -> Result<bool> {
         let hash = hex::encode(hash);
         if self.cas.stat_object(&hash)?.is_some() {
             return Ok(true);
@@ -505,10 +505,16 @@ fn alias_finding(stored: bool, kind: &str, key: &str) -> Finding {
 }
 
 struct LibraryView<'a> {
-    db: &'a rusqlite::Connection,
+    source: PortableSource<'a>,
     objects: &'a dyn LibraryObjects,
 }
-impl LibraryView<'_> {
+impl<'a> LibraryView<'a> {
+    fn prepare(&self, sql: &str) -> Result<rusqlite::Statement<'a>> {
+        Ok(self.source.connection().prepare(&self.source.sql(sql))?)
+    }
+    fn exists(&self, sql: &str, params: impl rusqlite::Params) -> Result<bool> {
+        Ok(self.source.connection().query_row(&self.source.sql(sql), params, |row| row.get(0))?)
+    }
     fn open_object(&self, hash: &str) -> Result<(Box<dyn Read>, u64)> {
         self.objects.read_object(hash)
     }
@@ -533,17 +539,17 @@ impl LibraryView<'_> {
         probe: &dyn CancellationProbe,
     ) -> Result<ReferenceCounts> {
         let mut counts = ReferenceCounts::default();
-        portable_validation::validate_records_into(self.db, probe, report)?;
+        portable_validation::validate_records_into(self.source, probe, report)?;
         if report.running() {
         }
         if report.running() {
             self.objects
-                .validate_registered_payloads(self.db, report, probe)?;
+                .validate_registered_payloads(self.source, report, probe)?;
         }
         if !report.running() {
             return Ok(counts);
         }
-        let mut statement = self.db.prepare("SELECT character_id,archived_object FROM characters WHERE archived_object IS NOT NULL")?;
+        let mut statement = self.prepare("SELECT character_id,archived_object FROM characters WHERE archived_object IS NOT NULL")?;
         let mut rows = statement.query([])?;
         while let Some(row) = rows.next()? {
             check(probe)?;
@@ -554,7 +560,7 @@ impl LibraryView<'_> {
                     let mut valid = true;
                     for hash in archived.object_roots() {
                         match hex::decode(hash) {
-                            Ok(bytes) if bytes.len() == 32 => valid &= self.objects.has_object(self.db, &bytes)?,
+                            Ok(bytes) if bytes.len() == 32 => valid &= self.objects.has_object(self.source, &bytes)?,
                             _ => valid = false,
                         }
                     }
@@ -566,10 +572,7 @@ impl LibraryView<'_> {
                 return Ok(counts);
             }
         }
-        let serialized: Option<String> = self
-            .db
-            .query_row("SELECT value FROM root", [], |r| r.get(0))
-            .optional()?;
+        let serialized = self.source.root()?;
         let Some(root) = serialized
             .as_deref()
             .and_then(|serialized| self.parsed(report, "root", "", serialized))
@@ -588,7 +591,7 @@ impl LibraryView<'_> {
         if !report.running() {
             return Ok(counts);
         }
-        let selected = selected_preset(self.db, root.get("botPresetsId"))?;
+        let selected = selected_preset(self.source, root.get("botPresetsId"))?;
         self.validate_fragment(
             PortableFragment::Root {
                 value: &root,
@@ -601,17 +604,19 @@ impl LibraryView<'_> {
             report,
             probe,
         )?;
-        for (sql,kind) in [("SELECT preset_id,configured_index,value,preset_id FROM bot_presets ORDER BY configured_index","preset"),("SELECT storage_key,ordinal,value,json_object('owner',owner,'key',storage_key) FROM plugin_storage ORDER BY ordinal","plugin")] {
-            let mut statement=self.db.prepare(sql)?;let mut rows=statement.query([])?;
+        let presets=format!("SELECT preset_id,configured_index,{},preset_id FROM bot_presets ORDER BY configured_index",self.source.body_column("bot_presets"));
+        for (sql,kind) in [(presets.as_str(),"preset"),("SELECT storage_key,ordinal,value,json_object('owner',owner,'key',storage_key) FROM plugin_storage ORDER BY ordinal","plugin")] {
+            let mut statement=self.prepare(sql)?;let mut rows=statement.query([])?;
             while let Some(row)=rows.next()? {check(probe)?;
                 if !report.running() {return Ok(counts);}
                 let key:String=row.get(0)?;let index:i64=row.get(1)?;let owner_id:String=row.get(3)?;
-                let Some(value)=self.parsed(report,kind,&owner_id,&row.get::<_,String>(2)?) else {continue};
+                let serialized=if kind=="preset" {self.source.body(row,2,"bot_presets",&key,"")?} else {row.get::<_,String>(2)?};
+                let Some(value)=self.parsed(report,kind,&owner_id,&serialized) else {continue};
                 let fragment=if kind=="preset" {PortableFragment::Preset{value:&value,index}}else{PortableFragment::Plugin{value:&value,key:&key}};
                 self.validate_fragment(fragment,&root,kind,&owner_id,&mut counts,report,probe)?;
             }
         }
-        let mut statement=self.db.prepare("SELECT character_id,detail,conversation_count FROM characters ORDER BY configured_index")?;
+        let mut statement=self.prepare(&format!("SELECT character_id,{},conversation_count FROM characters ORDER BY configured_index",self.source.body_column("characters")))?;
         let mut rows = statement.query([])?;
         while let Some(row) = rows.next()? {
             check(probe)?;
@@ -619,11 +624,15 @@ impl LibraryView<'_> {
                 return Ok(counts);
             }
             let id: String = row.get(0)?;
-            let Some(value) = self.parsed(report, "character", &id, &row.get::<_, String>(1)?)
+            let Some(value) = self.parsed(report, "character", &id, &self.source.body(row, 1, "characters", &id, "")?)
             else {
                 continue;
             };
-            let selected=match value.get("chatPage").and_then(Value::as_u64).and_then(|n|i64::try_from(n).ok()) {Some(index)=>self.db.query_row("SELECT detail FROM conversations WHERE character_id=?1 ORDER BY configured_index LIMIT 1 OFFSET ?2",params![id,index],|r|r.get::<_,String>(0)).optional()?.and_then(|v|self.parsed(report,"character",&id,&v)),None=>None};
+            let selected=match value.get("chatPage").and_then(Value::as_u64).and_then(|n|i64::try_from(n).ok()) {Some(index)=>{
+                let mut chat=self.prepare(&format!("SELECT conversation_id,{} FROM conversations WHERE character_id=?1 ORDER BY configured_index LIMIT 1 OFFSET ?2",self.source.body_column("conversations")))?;
+                let mut chats=chat.query(params![id,index])?;
+                match chats.next()? {Some(chat)=>{let body=self.source.body(chat,1,"conversations",&id,&chat.get::<_,String>(0)?)?;self.parsed(report,"character",&id,&body)},None=>None}
+            },None=>None};
             self.validate_fragment(
                 PortableFragment::Character {
                     value: &value,
@@ -638,9 +647,10 @@ impl LibraryView<'_> {
                 probe,
             )?;
         }
-        let mut statement = self.db.prepare(
-            "SELECT character_id,conversation_id,detail FROM conversations ORDER BY character_id,configured_index",
-        )?;
+        let mut statement = self.prepare(&format!(
+            "SELECT character_id,conversation_id,{} FROM conversations ORDER BY character_id,configured_index",
+            self.source.body_column("conversations"),
+        ))?;
         let mut rows = statement.query([])?;
         while let Some(row) = rows.next()? {
             check(probe)?;
@@ -649,8 +659,9 @@ impl LibraryView<'_> {
             }
             let character: String = row.get(0)?;
             // The owner names one conversation, so a repair can address the record it belongs to.
-            let owner = format!("{character}/{}", row.get::<_, String>(1)?);
-            let Some(value) = self.parsed(report, "conversation", &owner, &row.get::<_, String>(2)?)
+            let conversation: String = row.get(1)?;
+            let owner = format!("{character}/{conversation}");
+            let Some(value) = self.parsed(report, "conversation", &owner, &self.source.body(row, 2, "conversations", &character, &conversation)?)
             else {
                 continue;
             };
@@ -667,7 +678,7 @@ impl LibraryView<'_> {
                 probe,
             )?;
         }
-        let mut statement=self.db.prepare("SELECT character_id,conversation_id,message_index,value FROM messages ORDER BY character_id,conversation_id,message_index")?;
+        let mut statement=self.prepare("SELECT character_id,conversation_id,message_index,value FROM messages ORDER BY character_id,conversation_id,message_index")?;
         let mut rows = statement.query([])?;
         while let Some(row) = rows.next()? {
             check(probe)?;
@@ -758,20 +769,17 @@ impl LibraryView<'_> {
     fn reference_present(&self, r: &F0Reference, root: &Value) -> Result<bool> {
         let key = &r.target_key;
         Ok(match r.target_kind.as_str() {
-            "asset" | "inlay" => self.db.query_row(
+            "asset" | "inlay" => self.exists(
                 "SELECT EXISTS(SELECT 1 FROM asset_aliases WHERE kind=?1 AND logical_key=?2)",
                 params![r.target_kind, key],
-                |row| row.get(0),
             )?,
-            "character" => self.db.query_row(
+            "character" => self.exists(
                 "SELECT EXISTS(SELECT 1 FROM characters WHERE character_id=?1)",
                 [key],
-                |row| row.get(0),
             )?,
-            "preset" => self.db.query_row(
+            "preset" => self.exists(
                 "SELECT EXISTS(SELECT 1 FROM bot_presets WHERE name=?1)",
                 [key],
-                |row| row.get(0),
             )?,
             "module" => {
                 named(root, "modules", "id", key)
@@ -797,16 +805,9 @@ impl LibraryView<'_> {
                     });
                 if let Some(scope) = scope {
                     if r.target_kind == "conversation" {
-                        self.db.query_row("SELECT EXISTS(SELECT 1 FROM conversations WHERE character_id=?1 AND conversation_id=?2)",params![scope,key],|row|row.get(0))?
+                        self.exists("SELECT EXISTS(SELECT 1 FROM conversations WHERE character_id=?1 AND conversation_id=?2)",params![scope,key])?
                     } else {
-                        let detail: Option<String> = self
-                            .db
-                            .query_row(
-                                "SELECT detail FROM characters WHERE character_id=?1",
-                                [scope],
-                                |row| row.get(0),
-                            )
-                            .optional()?;
+                        let detail = self.source.record("characters", scope, "")?;
                         detail
                             .map(|v| serde_json::from_str::<Value>(&v))
                             .transpose()?
@@ -826,7 +827,7 @@ impl LibraryView<'_> {
         report: &mut Report<'_>,
         probe: &dyn CancellationProbe,
     ) -> Result<()> {
-        let mut statement=self.db.prepare("SELECT owner_kind,owner_locator,present,manifest_hash,entry_count FROM asset_owner_heads ORDER BY owner_kind,owner_locator")?;
+        let mut statement=self.prepare("SELECT owner_kind,owner_locator,present,manifest_hash,entry_count FROM asset_owner_heads ORDER BY owner_kind,owner_locator")?;
         let mut rows = statement.query([])?;
         while let Some(row) = rows.next()? {
             check(probe)?;
@@ -858,16 +859,13 @@ impl LibraryView<'_> {
     ) -> Result<()> {
         let present: bool = row.get(2)?;
         let (character, archived): (Option<Value>, bool) = if kind == "character-additional-assets" {
-            match self
-                .db
-                .query_row(
-                    "SELECT detail,archived_object IS NOT NULL FROM characters WHERE character_id=?1",
-                    [locator],
-                    |r| Ok((r.get::<_, String>(0)?, r.get::<_, bool>(1)?)),
-                )
-                .optional()?
-            {
-                Some((detail, archived)) => (Some(serde_json::from_str(&detail)?), archived),
+            let mut statement = self.prepare(&format!(
+                "SELECT {},archived_object IS NOT NULL FROM characters WHERE character_id=?1",
+                self.source.body_column("characters"),
+            ))?;
+            let mut rows = statement.query([locator])?;
+            match rows.next()? {
+                Some(row) => (Some(serde_json::from_str(&self.source.body(row, 0, "characters", locator, "")?)?), row.get::<_, bool>(1)?),
                 None => (None, false),
             }
         } else {
@@ -926,7 +924,7 @@ impl LibraryView<'_> {
                 }
             }
             if let Some(hash) = entry.payload_hash {
-                if !self.objects.has_object(self.db, hash.as_slice())? {
+                if !self.objects.has_object(self.source, hash.as_slice())? {
                     return Err(Error::Invalid("owner historical payload is missing"));
                 }
             }
@@ -1001,13 +999,10 @@ mod tests {
 }
 
 /// The stored root selects a preset by its `id`; an index selects by configured order.
-fn selected_preset(db: &rusqlite::Connection, selection: Option<&Value>) -> Result<Option<Value>> {
-    let row = match selection {
-        Some(Value::String(id)) => db.query_row(
-            "SELECT value FROM bot_presets WHERE preset_id=?1",
-            [id],
-            |r| r.get::<_, String>(0),
-        ),
+fn selected_preset(source: PortableSource<'_>, selection: Option<&Value>) -> Result<Option<Value>> {
+    let body = source.body_column("bot_presets");
+    let (sql, key) = match selection {
+        Some(Value::String(id)) => (format!("SELECT preset_id,{body} FROM bot_presets WHERE preset_id=?1"), rusqlite::types::Value::Text(id.clone())),
         selection => {
             let Some(index) = selection
                 .and_then(Value::as_u64)
@@ -1015,15 +1010,14 @@ fn selected_preset(db: &rusqlite::Connection, selection: Option<&Value>) -> Resu
             else {
                 return Ok(None);
             };
-            db.query_row(
-                "SELECT value FROM bot_presets ORDER BY configured_index LIMIT 1 OFFSET ?1",
-                [index],
-                |r| r.get::<_, String>(0),
-            )
+            (format!("SELECT preset_id,{body} FROM bot_presets ORDER BY configured_index LIMIT 1 OFFSET ?1"), rusqlite::types::Value::Integer(index))
         }
     };
-    Ok(row
-        .optional()?
-        .map(|v| serde_json::from_str(&v))
-        .transpose()?)
+    let mut statement = source.connection().prepare(&source.sql(&sql))?;
+    let mut rows = statement.query([key])?;
+    let Some(row) = rows.next()? else {
+        return Ok(None);
+    };
+    let preset = source.body(row, 1, "bot_presets", &row.get::<_, String>(0)?, "")?;
+    Ok(Some(serde_json::from_str(&preset)?))
 }

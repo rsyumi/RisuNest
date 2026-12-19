@@ -19,6 +19,7 @@ vi.mock('src/ts/alert', () => ({ alertToast: vi.fn() }))
 import BootFailurePanel from './BootFailurePanel.svelte'
 import { languageEnglish } from 'src/lang/en'
 import type { BootFailure } from 'src/ts/stores.svelte'
+import { formatRisuNestStorageBytes } from 'src/ts/storage/risuNestStorageDashboard'
 
 const boot = languageEnglish.risuNest.boot
 const schemaFailure: BootFailure = { kind: 'schema-unsupported', message: 'invalid-lww-schema', stage: 'persistent-storage' }
@@ -95,6 +96,16 @@ describe('BootFailurePanel', () => {
         Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } })
         ;[...document.querySelectorAll('button')].find(button => button.textContent?.trim() === boot.copyDetails)!.click()
         await vi.waitFor(() => expect(writeText).toHaveBeenCalledWith(report))
+    })
+
+    it.each([
+        [4 * 1024 ** 3, () => boot.upgradeNoSpace.replace('{0}', formatRisuNestStorageBytes(4 * 1024 ** 3))],
+        [null, () => boot.upgradeNoSpaceUnknown],
+    ])('explains a database format switch that lacked space (%s bytes short)', async (shortfallBytes, explanation) => {
+        await render({ kind: 'upgrade-no-space', message: 'no space', stage: 'persistent-storage', shortfallBytes })
+        expect(document.body.textContent).toContain(explanation())
+        expect(document.body.textContent).not.toContain(boot.dataFolder)
+        expect(f.roots).not.toHaveBeenCalled()
     })
 
     it('names the export button in the message for a store from another version', async () => {

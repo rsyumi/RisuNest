@@ -198,6 +198,17 @@ pub(super) fn scan(mut input: impl Read + Seek, roots: &mut AssetRootSet) -> Sto
     Ok(())
 }
 
+/// Scans a stored JSON document without building its values. Returns false, having scanned
+/// nothing, when the document is not JSON.
+pub(super) fn scan_json_document(mut input: impl Read + Seek, roots: &mut AssetRootSet) -> StoreResult<bool> {
+    if serde_json::from_reader::<_, serde::de::IgnoredAny>(BufReader::new(&mut input)).is_err() {
+        return Ok(false);
+    }
+    input.seek(SeekFrom::Start(0))?;
+    json_value(&mut BufReader::new(input), roots, 0, 0)?;
+    Ok(true)
+}
+
 pub(super) fn scan_encoded(input: impl Read, roots: &mut AssetRootSet, limit: u64) -> StoreResult<text_value::TextInfo> {
     struct Output<'a> { scan: TextRoots<'a>, pending: Vec<u8> }
     impl io::Write for Output<'_> {
