@@ -11,12 +11,16 @@ const native = vi.hoisted(() => ({
     platform: { runtime: 'web', os: 'windows' } as PlatformShape,
     invoke: vi.fn(),
     open: vi.fn(),
+    readFile: vi.fn(),
     dialog: vi.fn(),
 }))
 vi.mock('@tauri-apps/api/core', async importOriginal => ({
     ...await importOriginal<typeof import('@tauri-apps/api/core')>(), invoke: native.invoke,
 }))
-vi.mock('@tauri-apps/plugin-fs', async () => (await import('./storage/tauriFs.testSupport')).pluginFsModule({ open: native.open }))
+vi.mock('@tauri-apps/plugin-fs', async () => (await import('./storage/tauriFs.testSupport')).pluginFsModule({ open: native.open, readFile: native.readFile }))
+vi.mock('@tauri-apps/api/path', async importOriginal => ({
+    ...await importOriginal<typeof import('@tauri-apps/api/path')>(), basename: async (path: string) => path.split(/[\\/]/).at(-1) ?? '',
+}))
 vi.mock('@tauri-apps/plugin-dialog', async importOriginal => ({ ...await importOriginal<typeof import('@tauri-apps/plugin-dialog')>(), open: native.dialog }))
 vi.mock('./storage/database.svelte', () => ({ getDatabase: () => settings, saveImage }))
 vi.mock('./characters', () => ({ createBlankChar: vi.fn(), getCharImage: vi.fn() }))
@@ -51,6 +55,7 @@ beforeEach(() => {
     native.platform = { runtime: 'web', os: 'windows' }
     native.invoke.mockReset().mockResolvedValue(undefined)
     native.open.mockReset().mockImplementation(async () => readableFile(bytes))
+    native.readFile.mockReset().mockResolvedValue(bytes)
 })
 
 describe('mobile file wrappers', () => {
@@ -161,7 +166,7 @@ describe('mobile file wrappers', () => {
     })
 })
 
-describe('desktop multiple-file filters', () => {
+describe('desktop file selection', () => {
     it.each(['windows', 'macos', 'linux'] as const)('omits native filters for allow-all on %s', async os => {
         native.platform = { runtime: 'tauri', os }
         settings.allowAllExtentionFiles = true
@@ -170,6 +175,52 @@ describe('desktop multiple-file filters', () => {
         settings.allowAllExtentionFiles = false
         await selectMultipleFile(imageAliases, { image: true })
         expect(native.dialog).toHaveBeenLastCalledWith({ multiple: true, filters: [{ name: imageAliases.join(', '), extensions: imageAliases }] })
+    })
+
+    it.each(['windows', 'macos', 'linux'] as const)('picks a single file through the native dialog on %s', async os => {
+        native.platform = { runtime: 'tauri', os }
+        native.dialog.mockResolvedValueOnce('/picked/preset.risup')
+        expect(await selectSingleFile(['json', 'risup'])).toEqual({ name: 'preset.risup', data: bytes })
+        expect(native.dialog).toHaveBeenLastCalledWith({ filters: [{ name: 'json, risup', extensions: ['json', 'risup'] }] })
+        expect(native.readFile).toHaveBeenLastCalledWith('/picked/preset.risup')
+        native.dialog.mockResolvedValueOnce(null)
+        expect(await selectSingleFile(['json'])).toBeNull()
+        expect(HTMLInputElement.prototype.click).not.toHaveBeenCalled()
+        expect(isLibraryFileOperationReserved()).toBe(false)
+    })
+
+    it('rechecks the extension of a file the native dialog returns', async () => {
+        native.platform = { runtime: 'tauri', os: 'windows' }
+        native.dialog.mockResolvedValueOnce('C:\\picked\\notes.txt')
+        expect(await selectSingleFile(['js', 'ts'])).toBeNull()
+        native.dialog.mockResolvedValueOnce(['C:\\picked\\CARD.JSON', 'C:\\picked\\notes.txt'])
+        expect(await selectMultipleFile(['json'])).toEqual([{ name: 'CARD.JSON', data: bytes }])
+        expect(native.readFile).not.toHaveBeenCalledWith('C:\\picked\\notes.txt')
+        const image = imageFixture('jpg')
+        native.readFile.mockResolvedValueOnce(image)
+        native.dialog.mockResolvedValueOnce('C:\\picked\\photo.upload')
+        expect(await selectSingleFile(imageAliases, { image: true })).toEqual({ name: 'photo.upload', data: image })
+        settings.allowAllExtentionFiles = true
+        native.dialog.mockResolvedValueOnce('C:\\picked\\notes.txt')
+        expect(await selectSingleFile(['js', 'ts'])).toEqual({ name: 'notes.txt', data: bytes })
+    })
+
+    it('returns files picked in the native dialog to callers that read File objects', async () => {
+        native.platform = { runtime: 'tauri', os: 'windows' }
+        native.dialog.mockResolvedValueOnce('C:\\picked\\triggers.json')
+        const [file] = await selectDomFiles({ accept: '.json' })
+        expect(native.dialog).toHaveBeenLastCalledWith({ multiple: false, filters: [{ name: 'json', extensions: ['json'] }] })
+        expect(native.readFile).toHaveBeenLastCalledWith('C:\\picked\\triggers.json')
+        expect([file.name, file.type, new Uint8Array(await file.arrayBuffer())]).toEqual(['triggers.json', 'application/json', bytes])
+        // A MIME type cannot be a dialog filter, so the dialog lists every file.
+        native.dialog.mockResolvedValueOnce(['/picked/a.rnconnection', '/picked/b.txt'])
+        const files = await selectDomFiles({ accept: '.rnconnection,text/plain', multiple: true })
+        expect(native.dialog).toHaveBeenLastCalledWith({ multiple: true, filters: undefined })
+        expect(files.map(picked => [picked.name, picked.type])).toEqual([['a.rnconnection', ''], ['b.txt', '']])
+        native.dialog.mockResolvedValueOnce(null)
+        expect(await selectFileByDom(['json'])).toEqual([])
+        expect(HTMLInputElement.prototype.click).not.toHaveBeenCalled()
+        expect(isLibraryFileOperationReserved()).toBe(false)
     })
 })
 
@@ -282,6 +333,18 @@ describe('DOM file picker', () => {
         const pending = selectSingleFile(['png'])
         input().dispatchEvent(new Event('cancel'))
         expect(await pending).toBeNull()
+    })
+
+    it.each([false, true])('opens a chooser only with user activation, and settles at once without it (active %s)', async isActive => {
+        Object.defineProperty(navigator, 'userActivation', { value: { isActive }, configurable: true })
+        vi.spyOn(console, 'warn').mockImplementation(() => {})
+        try {
+            const pending = selectSingleFile(['png'])
+            if (isActive) input().dispatchEvent(new Event('cancel'))
+            expect(await pending).toBeNull()
+            expect(HTMLInputElement.prototype.click).toHaveBeenCalledTimes(isActive ? 1 : 0)
+            expect(isLibraryFileOperationReserved()).toBe(false)
+        } finally { delete (navigator as { userActivation?: unknown }).userActivation }
     })
 
     it('rejects an opening failure without leaking the input', async () => {
