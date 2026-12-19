@@ -87,6 +87,21 @@ pub(super) fn preset_owner(id: &str) -> RecordOwner<'_> {
     RecordOwner { family: RecordFamily::Preset, key1: id, key2: "" }
 }
 
+/// Whether the stored root is an object. Only an exceptional root, kept as one text, can be
+/// anything else.
+pub(super) fn root_is_object(connection: &Connection, generation: &str) -> StoreResult<bool> {
+    if root_store::read_header(connection, generation)?.is_none_or(|header| !header.exceptional) {
+        return Ok(true);
+    }
+    let text = root_text(connection, generation)?.unwrap_or_default();
+    Ok(super::stored_json::Document::parse(&text, super::stored_json::Depth::Limited)?.value().object()?.is_some())
+}
+
+/// Whether a record field stays in the compact body, so it is written with its whole record.
+pub(super) fn compact_only(family: RecordFamily, field: &str) -> bool {
+    record_fields::COMPACT_ONLY.iter().any(|(owner, name)| *owner == family && *name == field)
+}
+
 /// The logical body of a record, or `None` when the record does not exist.
 pub(super) fn record_text(connection: &Connection, generation: &str, owner: RecordOwner<'_>) -> StoreResult<Option<String>> {
     one_snapshot(connection, || {
