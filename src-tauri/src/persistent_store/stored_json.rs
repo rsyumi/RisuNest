@@ -82,6 +82,11 @@ impl<'a> Raw<'a> {
         self.first() == b'['
     }
 
+    /// The value's text as the document holds it.
+    pub(super) fn as_text(self) -> &'a str {
+        self.0
+    }
+
     /// The string this value is, or `None` for any other value.
     pub(super) fn as_str(self) -> StoreResult<Option<Cow<'a, str>>> {
         if self.first() != b'"' {
@@ -134,7 +139,6 @@ impl<'a> Object<'a> {
 
 /// One top-level member occurrence of an object text: its decoded name and the byte range of
 /// its value token in that text.
-#[allow(dead_code)]
 pub(super) struct MemberSpan<'a> {
     pub(super) name: Cow<'a, str>,
     pub(super) value: std::ops::Range<usize>,
@@ -144,9 +148,37 @@ pub(super) struct MemberSpan<'a> {
 /// included, so a writer can replace value tokens and keep all other bytes. The text is
 /// checked as `Document::parse` checks it. `None` when the text is not an object or holds the
 /// raw value token, whose decoded value differs from its spelling.
-#[allow(dead_code, unused_variables)]
 pub(super) fn member_spans(text: &str, depth: Depth) -> StoreResult<Option<Vec<MemberSpan<'_>>>> {
-    unimplemented!()
+    if holds_raw_value_token(text, depth)? {
+        return Ok(None);
+    }
+    let value = trim(text);
+    if value.as_bytes()[0] != b'{' {
+        return Ok(None);
+    }
+    let start = text.as_ptr() as usize;
+    let spans = read(value, Spans)?
+        .into_iter()
+        .map(|(name, raw)| {
+            let offset = raw.as_ptr() as usize - start;
+            MemberSpan { name, value: offset..offset + raw.len() }
+        })
+        .collect();
+    Ok(Some(spans))
+}
+
+/// Checks a text as `Document::parse` checks it and tells whether it holds the raw value
+/// token anywhere, in which case its decoded value differs from its spelling.
+pub(super) fn holds_raw_value_token(text: &str, depth: Depth) -> StoreResult<bool> {
+    let token = Cell::new(false);
+    match read_with(text, depth, Check { token: Some(&token) }) {
+        Ok(()) => Ok(false),
+        Err(_) if token.get() => {
+            let _: Value = read_with(text, depth, PhantomData)?;
+            Ok(true)
+        }
+        Err(error) => Err(error),
+    }
 }
 
 /// Appends what `payload_value::encode` writes for an object of `members`,
@@ -529,6 +561,31 @@ impl<'de> Visitor<'de> for Members {
     }
 }
 
+/// Reads every member occurrence of an object in text order, repeated keys included, with
+/// the text of its value.
+struct Spans;
+
+impl<'de> DeserializeSeed<'de> for Spans {
+    type Value = Vec<(Cow<'de, str>, &'de str)>;
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
+        deserializer.deserialize_map(self)
+    }
+}
+
+impl<'de> Visitor<'de> for Spans {
+    type Value = Vec<(Cow<'de, str>, &'de str)>;
+    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("an object")
+    }
+    fn visit_map<A: MapAccess<'de>>(self, mut entries: A) -> Result<Self::Value, A::Error> {
+        let mut members = Vec::new();
+        while let Some(key) = entries.next_key_seed(Key)? {
+            members.push((key, entries.next_value::<&'de RawValue>()?.get()));
+        }
+        Ok(members)
+    }
+}
+
 struct Elements;
 
 impl<'de> DeserializeSeed<'de> for Elements {
@@ -768,6 +825,62 @@ mod tests {
             let mut text = String::new();
             generator.value(0, &mut text);
             assert_canonicalizes(&text);
+        }
+    }
+
+    /// What `member_spans` must return for `text`: the parse's error, `None` where the parse
+    /// sees no object or decodes the raw value token, otherwise every occurrence in order.
+    fn assert_spans(text: &str) {
+        for depth in [Depth::Limited, Depth::Unlimited] {
+            let spans = member_spans(text, depth);
+            let document = match Document::parse(text, depth) {
+                Ok(document) => document,
+                Err(_) => {
+                    assert!(spans.is_err(), "{depth:?} {text}");
+                    continue;
+                }
+            };
+            let object = document.value().object().unwrap();
+            let Some(spans) = spans.unwrap() else {
+                assert!(object.is_none() || matches!(document.text, Cow::Owned(_)), "{depth:?} {text}");
+                continue;
+            };
+            assert!(matches!(document.text, Cow::Borrowed(_)), "{depth:?} {text}");
+            let mut end = 0;
+            let mut last: Vec<(String, &str)> = Vec::new();
+            for span in &spans {
+                assert!(span.value.start >= end && text[end..span.value.start].trim_end().ends_with(':'), "{text}");
+                end = span.value.end;
+                let value = &text[span.value.clone()];
+                match last.iter_mut().find(|(name, _)| *name == span.name) {
+                    Some(member) => member.1 = value,
+                    None => last.push((span.name.to_string(), value)),
+                }
+            }
+            let parsed: Vec<(String, &str)> = object.unwrap().members().map(|(name, raw)| (name.to_owned(), raw.0)).collect();
+            assert_eq!(last, parsed, "{depth:?} {text}");
+        }
+    }
+
+    #[test]
+    fn member_spans_locate_every_occurrence_the_parse_reads() {
+        let mut texts = edge_texts();
+        texts.extend([
+            "\t{ \"a\" :\n1 ,\"\\u0061\":[ 2 ] , \"\":{\"x\":null} }\r\n".to_owned(),
+            r#"{"\u0000":"\u001F","\u001f":0,"a\"b":"\ud83d\ude00"}"#.to_owned(),
+            r#"{"b":{"$serde_json::private::RawValue":"1"}}"#.to_owned(),
+            r#"{"a":1e400}"#.to_owned(),
+            r#"{"a":"\ud800"}"#.to_owned(),
+            format!("{{\"a\":{}}}", nested(128, "[", "]")),
+        ]);
+        for text in &texts {
+            assert_spans(text);
+        }
+        let mut generator = Generator(0x5ba7);
+        for _ in 0..3000 {
+            let mut text = String::new();
+            generator.value(0, &mut text);
+            assert_spans(&text);
         }
     }
 
