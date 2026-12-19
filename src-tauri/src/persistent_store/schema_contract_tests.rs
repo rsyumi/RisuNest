@@ -1218,6 +1218,9 @@ fn root_store_keeps_the_exact_bytes_of_every_root_form() {
     assert_eq!(read(br#"{"a":null}"#, "a").unwrap(), RootFieldValue::Json(b"null".to_vec()));
     assert_eq!(read(br#"{"a":null}"#, "b").unwrap(), RootFieldValue::Absent);
     assert_eq!(read(br#"{"a":1,"a":2}"#, "a").unwrap(), RootFieldValue::Json(b"2".to_vec()));
+    // A field of a root kept whole reads back in its stored spelling.
+    assert_eq!(read(br#"{"a" : 1,"a":2,"b":[ 3 ]}"#, "b").unwrap(), RootFieldValue::Json(b"[ 3 ]".to_vec()));
+    assert_eq!(read(br#"{ "e":"\u00e9"}"#, "e").unwrap(), RootFieldValue::Json(br#""\u00e9""#.to_vec()));
     assert_eq!(read(br#"{"$serde_json::private::RawValue":"{\"a\":1}"}"#, "a").unwrap(), RootFieldValue::Json(b"1".to_vec()));
     assert!(read(br#"{"a":}"#, "a").is_err());
     let mut db = split_store();
