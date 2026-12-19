@@ -487,6 +487,19 @@ thread_local! {
     static TEST_TEMPORARY_RECORDS: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
 }
 
+#[cfg(test)]
+pub(crate) fn record_temporaries_for_test(records: PathBuf) {
+    TEST_TEMPORARY_RECORDS.with(|current| *current.borrow_mut() = Some(records));
+}
+
+/// What `remove_abandoned_temporaries` does beside startup, done now.
+#[cfg(test)]
+pub(crate) fn remove_recorded_temporaries_for_test(records: &Path) {
+    for record in crate::trust_boundary::list_owned_entries(records, records, crate::trust_boundary::is_uuid_name).unwrap() {
+        remove_recorded(&record).unwrap();
+    }
+}
+
 fn temporary_records() -> Option<PathBuf> {
     #[cfg(test)]
     if let Some(records) = TEST_TEMPORARY_RECORDS.with(|records| records.borrow().clone()) {
@@ -495,9 +508,9 @@ fn temporary_records() -> Option<PathBuf> {
     TEMPORARY_RECORDS.get().cloned()
 }
 
-/// `<uuid>.tmp` beside a destination. Its path is recorded before the file exists, so a start
-/// after a killed process deletes exactly that file and never scans the user's folder. The
-/// record goes once the file is renamed or removed.
+/// `<uuid>.tmp` beside a destination, or a staged update package. Its path is recorded before
+/// the file exists, so a start after a killed process deletes exactly that file and never scans
+/// the user's folder. The record goes once the file is renamed, removed or complete.
 pub(crate) struct RecordedTemporary {
     pub(crate) path: PathBuf,
     record: Option<PathBuf>,
@@ -506,7 +519,16 @@ pub(crate) struct RecordedTemporary {
 impl RecordedTemporary {
     pub(crate) fn new(destination: &Path) -> io::Result<Self> {
         let id = Uuid::new_v4().to_string();
-        let path = destination.with_file_name(format!("{id}.tmp"));
+        Self::recorded(destination.with_file_name(format!("{id}.tmp")), id)
+    }
+
+    /// An update package the caller is about to create at `path`, `<stem>-XXXXXX.deb`.
+    #[cfg_attr(not(desktop), allow(dead_code))]
+    pub(crate) fn staged_package(path: PathBuf) -> io::Result<Self> {
+        Self::recorded(path, Uuid::new_v4().to_string())
+    }
+
+    fn recorded(path: PathBuf, id: String) -> io::Result<Self> {
         let Some(records) = temporary_records() else {
             return Ok(Self { path, record: None });
         };
@@ -526,7 +548,8 @@ impl RecordedTemporary {
         Ok(Self { path, record: Some(record) })
     }
 
-    /// Drops the record when the file at the path was never created by this writer.
+    /// Drops the record when the file at the path was never created by this writer, or is
+    /// complete and no longer temporary.
     pub(crate) fn discard(mut self) {
         if let Some(record) = self.record.take() {
             let _ = fs::remove_file(record);
@@ -586,7 +609,7 @@ fn remove_recorded(record: &crate::trust_boundary::OwnedEntry) -> io::Result<()>
     let (Some(parent), Some(name)) = (temporary.parent(), temporary.file_name().and_then(|name| name.to_str())) else {
         return record.remove().map(drop);
     };
-    if !temporary.is_absolute() || name.strip_suffix(".tmp") != Some(record.name()) {
+    if !temporary.is_absolute() || (name.strip_suffix(".tmp") != Some(record.name()) && !is_staged_package_name(name)) {
         return record.remove().map(drop);
     }
     match fs::symlink_metadata(parent) {
@@ -596,13 +619,23 @@ fn remove_recorded(record: &crate::trust_boundary::OwnedEntry) -> io::Result<()>
     }
     match fs::symlink_metadata(temporary) {
         Ok(metadata) if metadata.is_file() && !crate::trust_boundary::is_link_like(&metadata) => {
-            crate::trust_boundary::remove_owned_entry(parent, parent, name, crate::trust_boundary::is_uuid_tmp_name)?;
+            crate::trust_boundary::remove_owned_entry(parent, parent, name, |name| {
+                crate::trust_boundary::is_uuid_tmp_name(name) || is_staged_package_name(name)
+            })?;
         }
         Ok(_) => {}
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
         Err(error) => return Err(error),
     }
     record.remove().map(drop)
+}
+
+/// `<stem>-XXXXXX.deb`, the name a Linux update package is staged under.
+#[cfg_attr(not(desktop), allow(dead_code))]
+fn is_staged_package_name(name: &str) -> bool {
+    name.strip_suffix(".deb")
+        .and_then(|name| name.rsplit_once('-'))
+        .is_some_and(|(stem, random)| !stem.is_empty() && crate::trust_boundary::is_tempfile_name(random, ""))
 }
 
 fn io_error(operation: &'static str, source: io::Error) -> DestinationWriteError {
