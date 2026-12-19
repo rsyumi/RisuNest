@@ -887,10 +887,10 @@ export function createPersistentDataRuntime(
             const keepConversation = shell ? (id: string) => id === shell.id ? shell : null : undefined
             if (previous && isProjectedWorkingSet(previous)) {
                 try {
-                    const keys = changeSet
-                        ? (changeSet.wholeLibrary ? null : [])
+                    const window = changeSet
+                        ? (changeSet.wholeLibrary ? null : { keys: [], rootChanges: null })
                         : await readWorkingSetChangeWindow(lease)
-                    if (keys) {
+                    if (window) {
                         // Only the selected conversation can be held by a targeted pass.
                         const deferredConversation =
                             dependencies.state.isConversationOperationActive?.() === true
@@ -900,13 +900,14 @@ export function createPersistentDataRuntime(
                                 : null
                         const targeted = await applyTargetedWorkingSetInvalidation(
                             previous,
-                            keys,
+                            window.keys,
                             lease,
                             {
                                 ...pinned,
                                 keepConversation,
                                 prepareRoot: dependencies.prepareRoot,
                                 changeSet,
+                                rootChanges: window.rootChanges,
                                 deferredConversation,
                                 onPluginStorageChanged:
                                     dependencies.state.onPluginStorageChanged,
