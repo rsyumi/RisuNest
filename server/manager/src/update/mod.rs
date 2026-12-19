@@ -740,6 +740,9 @@ pub fn begin_installer_guard(data: &DataDir, server: &Path, owner: Option<u32>) 
             return Err("installer-guard-unavailable".into());
         }
     }
+    // Held until the guard holds the helper lock, so no update or manager
+    // start replaces or removes the helper between its copy and its start.
+    let mut lock = Some(try_lock(root)?);
     let helper = engine::copy_helper(root)?;
     let mut command = Command::new(helper);
     command
@@ -758,6 +761,9 @@ pub fn begin_installer_guard(data: &DataDir, server: &Path, owner: Option<u32>) 
     platform::spawn_installer_guard(data, &mut command)?;
     let deadline = std::time::Instant::now() + INSTALLER_GUARD_PREPARE_TIMEOUT;
     while std::time::Instant::now() < deadline {
+        if lock.is_some() && matches!(helper_active(root), Ok(true)) {
+            lock = None;
+        }
         if ready.is_file() {
             return Ok(nonce);
         }
@@ -809,7 +815,10 @@ pub async fn run_installer_guard(
     let release = installer_guard_path(root, nonce, "release")?;
     let cancel = installer_guard_path(root, nonce, "cancel")?;
     let result = async {
-        let _lock = try_lock(root)?;
+        // The preparing installer holds the update lock until this guard
+        // holds the helper lock, and then gives it up for this guard.
+        let _helper_lock = try_helper_lock(root)?;
+        let _lock = engine::acquire_helper_update_lock(root).await?;
         let mut was_running =
             crate::lifecycle::owner_active(root)? || crate::lifecycle::locator_exists(root)?;
         let mut prior_startup_enabled = installer_startup_snapshot(data, server)?;
@@ -1421,17 +1430,21 @@ mod tests {
             "test-write-failed",
         )
         .unwrap();
-        assert_eq!(
-            run_installer_guard(
-                &crate::data_dir::DataDir::plain(root.path()),
-                &root.path().join("server"),
-                &nonce,
-                None
-            )
-            .await
-            .unwrap_err(),
-            "installer-guard-cancelled"
-        );
+        // The preparing installer still holds the update lock as the guard
+        // starts; the guard takes the helper lock and waits for it.
+        let preparer = try_lock(root.path()).unwrap();
+        let data = crate::data_dir::DataDir::plain(root.path());
+        let server = root.path().join("server");
+        let guard = run_installer_guard(&data, &server, &nonce, None);
+        let release = async {
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+            while !helper_active(root.path()).unwrap() && tokio::time::Instant::now() < deadline {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            drop(preparer);
+        };
+        let (result, ()) = tokio::join!(guard, release);
+        assert_eq!(result.unwrap_err(), "installer-guard-cancelled");
         assert!(!cancel.exists());
         assert!(!installer_guard_path(root.path(), &nonce, "ready")
             .unwrap()

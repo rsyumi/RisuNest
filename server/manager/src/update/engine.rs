@@ -774,7 +774,7 @@ async fn wait_for_helper_ready(root: &Path) -> Result<()> {
     }
 }
 
-async fn acquire_helper_update_lock(root: &Path) -> Result<UpdateLock> {
+pub(super) async fn acquire_helper_update_lock(root: &Path) -> Result<UpdateLock> {
     let deadline = Instant::now() + HELPER_LOCK_BUDGET;
     loop {
         match try_lock_for_helper(root) {
