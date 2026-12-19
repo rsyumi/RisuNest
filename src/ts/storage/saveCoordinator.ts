@@ -11,7 +11,6 @@ import {
     capturePresetEntries,
     captureRootEntries,
     liveHeldRootMutations,
-    rootAfterCommit,
     rootEntryChanges,
     rootFromEntries,
     sameEntryValue,
@@ -83,7 +82,6 @@ import {
     pluginStorageJson,
     rebaseConcurrentLiveDelta,
     rebaseConcurrentPluginStorage,
-    rebaseRootMutation,
     samePluginStorageCapture,
     splitDatabase,
 } from './saveCoordinatorHelpers'
@@ -856,11 +854,6 @@ const presetOperations: Partial<Record<string, StoreOperation>> = {
 const characterDetailOperations: Partial<Record<string, StoreOperation>> = {
     'character-removal': 'character-trash', 'character-restore': 'character-restore',
     'content-update-backup': 'character-update', 'content-update-restore': 'character-update',
-}
-
-/** The root mutations whose field still holds the value observed before the write. A field edited meanwhile keeps its edit. */
-function unchangedSince(observed: RootEntries, live: RootEntries, mutations: readonly RootMutation[]): RootMutation[] {
-    return mutations.filter((mutation) => sameEntryValue(live.get(mutation.key), observed.get(mutation.key)))
 }
 
 type RootSaveUnits = { root?: unknown; rootMutations?: readonly { key: string }[]; unitMutations?: readonly { key: string }[] }
@@ -2442,7 +2435,7 @@ export class SaveCoordinator {
             this.finishCharacterMutation(
                 {
                     revision: committed.revision,
-                    rootMutations: unchangedSince(liveBeforeCommit.rootEntries, this.capture().rootEntries, commit.rootMutations ?? []),
+                    rootMutations: liveHeldRootMutations(liveBeforeCommit.rootEntries, this.capture().rootEntries, commit.rootMutations ?? []),
                     characterId,
                     kind: deleting ? 'delete' : 'detail',
                     character: committedDetail,
@@ -2574,13 +2567,13 @@ export class SaveCoordinator {
             const committed = await this.commitAtRevision(commit)
             this.operationTrace?.phase('projection', committed.revision)
             const acknowledged = [...order]
-            if (committedLoadouts.size) acknowledged.push({ type: 'set', key: 'loadouts', value: ((this.rootBaseline ?? captureRootEntries(this.dependencies.captureRoot()))
+            if (committedLoadouts.size) acknowledged.push({ type: 'set', key: 'loadouts', value: (this.rootBaseline!
                 .get('loadouts') as { id: string }[] ?? []).map((value) => committedLoadouts.get(value.id) ?? value) })
             const changedDuringCommit = this.dirtyGeneration !== mutationGeneration
             // An order or loadout edited during the write keeps its edit without the deleted characters.
             const live = this.capture().rootEntries
             const published: RootMutation[] = []
-            const liveOrder = unchangedSince(liveBeforeCommit.rootEntries, live, order).length ? mutated.characterOrder : live.get('characterOrder')
+            const liveOrder = liveHeldRootMutations(liveBeforeCommit.rootEntries, live, order).length ? mutated.characterOrder : live.get('characterOrder')
             if (liveOrder !== undefined) published.push({ type: 'set', key: 'characterOrder', value: withoutDeleted({ characterOrder: canonicalClone(liveOrder as RootDatabase['characterOrder']) }).characterOrder })
             const liveLoadouts = live.get('loadouts')
             if (liveLoadouts !== undefined) published.push({ type: 'set', key: 'loadouts', value: withoutDeleted({ loadouts: canonicalClone(liveLoadouts as RootDatabase['loadouts']) }).loadouts })
@@ -2915,7 +2908,7 @@ export class SaveCoordinator {
             if (listed) {
                 // An order edited during the write keeps its edit and lists the added character.
                 const live = this.capture().rootEntries
-                const applied = unchangedSince(liveBeforeCommit.rootEntries, live, commit.rootMutations ?? [])
+                const applied = liveHeldRootMutations(liveBeforeCommit.rootEntries, live, commit.rootMutations ?? [])
                 const order: Partial<CharacterOrderView> = {}
                 const source = applied[0]?.type === 'set' ? applied[0].value : live.get('characterOrder')
                 if (source !== undefined) order.characterOrder = canonicalClone(source as RootDatabase['characterOrder'])
@@ -3458,18 +3451,15 @@ export class SaveCoordinator {
             }
             // The root fields this commit stores, which alone advance when it succeeds.
             let rootKeys: readonly string[] = []
-            if (this.rootBaseline === null) commit.root = captured.root
-            else {
-                this.rootBaseline = shareRootEntries(this.rootBaseline, captured.rootEntries)
-                const changes = rootEntryChanges(this.rootBaseline, captured.rootEntries)
-                if (changes) {
-                    commit.rootMutations = changes.rootMutations
-                    if (changes.unitMutations.length) commit.unitMutations = [...(commit.unitMutations ?? []), ...changes.unitMutations]
-                    // Empty split collections have no durable units, but their captured projection must converge.
-                    if (!changes.rootMutations.length && !changes.unitMutations.length) {
-                        this.rootBaseline = acknowledgeRootEntries(this.rootBaseline, captured.rootEntries, changes.keys)
-                    } else rootKeys = changes.keys
-                }
+            this.rootBaseline = shareRootEntries(this.rootBaseline!, captured.rootEntries)
+            const changes = rootEntryChanges(this.rootBaseline, captured.rootEntries)
+            if (changes) {
+                commit.rootMutations = changes.rootMutations
+                if (changes.unitMutations.length) commit.unitMutations = [...(commit.unitMutations ?? []), ...changes.unitMutations]
+                // Empty split collections have no durable units, but their captured projection must converge.
+                if (!changes.rootMutations.length && !changes.unitMutations.length) {
+                    this.rootBaseline = acknowledgeRootEntries(this.rootBaseline, captured.rootEntries, changes.keys)
+                } else rootKeys = changes.keys
             }
             if (!this.pluginStorageMatchesBaseline(captured)) {
                 commit.pluginStorage = (this.pluginStorageBaseline ?? new PluginStorageBaseline())
@@ -3536,7 +3526,6 @@ export class SaveCoordinator {
 
             if (
                 commit.unitMutations?.length ||
-                commit.root ||
                 commit.rootMutations?.length ||
                 commit.pluginStorage ||
                 commit.replacePresets ||
@@ -3598,8 +3587,7 @@ export class SaveCoordinator {
                     if (this.dependencies.captureCharacters && !windowedCapture) this.setCharacterBaseline(captured)
                     this.currentRevision = committed.revision
                     this.dependencies.onLiveUnitsCommitted?.(committedUnitKeys(commit))
-                    if (commit.root) this.rootBaseline = captured.rootEntries
-                    else if (rootKeys.length) this.rootBaseline = acknowledgeRootEntries(this.rootBaseline!, captured.rootEntries, rootKeys)
+                    if (rootKeys.length) this.rootBaseline = acknowledgeRootEntries(this.rootBaseline!, captured.rootEntries, rootKeys)
                     if (commit.pluginStorage) {
                         this.pluginStorageBaseline = pluginStorageBaselineOf(captured)
                     }
@@ -5570,7 +5558,7 @@ export class SaveCoordinator {
                 if (this.characterBaselineId === characterId) this.characterBaseline = canonicalJson(baseline)
             }
             this.advanceRootBaseline(commit.rootMutations ?? [])
-            const applied = observedRoot ? unchangedSince(observedRoot, this.capture().rootEntries, commit.rootMutations ?? []) : []
+            const applied = observedRoot ? liveHeldRootMutations(observedRoot, this.capture().rootEntries, commit.rootMutations ?? []) : []
             // The character itself is already patched above, so the publication carries only the root fields.
             if (applied.length) this.dependencies.publishCharacterMutation?.({ revision, rootMutations: applied, characterId, kind: 'detail', character: null })
         }

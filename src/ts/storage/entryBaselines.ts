@@ -236,23 +236,6 @@ export function liveHeldRootMutations(observed: RootEntries, live: RootEntries, 
     return mutations.filter((mutation) => sameEntryValue(live.get(mutation.key), observed.get(mutation.key)))
 }
 
-/**
- * The root to publish after a commit stored `mutations`: the live root, with the mutations
- * `liveHeldRootMutations` keeps applied and other fields left as live has them.
- */
-export function rootAfterCommit(observed: RootEntries, live: RootEntries, mutations: readonly RootMutation[]): {
-    root: PersistentRoot
-    applied: RootMutation[]
-} {
-    const applied = liveHeldRootMutations(observed, live, mutations)
-    const root = rootFromEntries(live) as Record<string, unknown>
-    for (const mutation of applied) {
-        if (mutation.type === 'delete') delete root[mutation.key]
-        else defineOwnEnumerableProperty(root, mutation.key, canonicalClone(mutation.value))
-    }
-    return { root: root as PersistentRoot, applied }
-}
-
 /** The fields whose captured values differ, in key order. */
 export function changedRootKeys(before: RootEntries, after: RootEntries): string[] {
     if (before === after) return []
