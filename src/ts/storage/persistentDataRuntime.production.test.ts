@@ -22,7 +22,7 @@ import {
 } from '../plugins/pluginStorageStore'
 import { getV2PluginAPIs } from '../plugins/plugins.svelte'
 import type { Chat, Database, PresetSource } from './database.svelte'
-import type { PersistentDataStore, PersistentRoot, PersistentUnitMutation, WorkingSetCommit } from './persistentDataStore'
+import { ROOT_MEMBER_IDENTITIES, type PersistentDataStore, type PersistentRoot, type PersistentUnitMutation, type RootChangeSelector, type WorkingSetCommit } from './persistentDataStore'
 import { createLeaseStub, createStoreStub } from './persistentDataStore.testSupport'
 import { projectRootSelection } from './storeSelectors'
 import { applyTargetedWorkingSetInvalidation } from './targetedWorkingSetInvalidation'
@@ -2531,6 +2531,10 @@ describe('a targeted root refresh through the root preparation', () => {
             enableScrollToActiveChar: false, supaMemoryPrompt: 'Stored summary prompt', hypaV3Settings: { memoryTokensRatio: 0.3 },
             antiClaudeOverload: true, translatorPrompt: 'Stored translator prompt', translatorMaxResponse: 900, translatorPresetId: 1,
             translatorPresets: [{ name: 'First', prompt: 'First prompt', maxResponse: 500 }, { name: 'Second', prompt: 'Second prompt', maxResponse: 700 }],
+            // Members whose preparation reads only the member itself.
+            modules: [{ id: 'module-one', name: 'Module', description: '', lorebook: [{ key: 'key', comment: 'Lore', content: 'Lore content', mode: 'normal',
+                insertorder: 100, alwaysActive: false, secondkey: '', selective: false, activationPercent: 50 }] }],
+            explicitGlobalChatVariables: { alpha: 'one' },
         }
     }
 
@@ -2565,7 +2569,7 @@ describe('a targeted root refresh through the root preparation', () => {
         ['a root holding only the rule inputs', ruleInputs],
         ['a root naming the cloud model as its auxiliary model', auxiliaryModelInputs],
         ['a prepared root', preparedRoot],
-    ])('gives each field changed in %s the value the whole root prepares', async (_name, storedRoot) => {
+    ])('gives each field or member changed in %s the value the whole root prepares', async (_name, storedRoot) => {
         const options = {
             selectedCharacterId: null, selectedConversationId: null, activeCharacterIds: new Set<string>(),
             prepareRoot: (root: PersistentRoot) => preparePersistentRootForWorkingSet(root, { now: 1_700_000_000_000 }),
@@ -2574,14 +2578,29 @@ describe('a targeted root refresh through the root preparation', () => {
         const comparable = (value: unknown) => canonicalJson(value ?? null).replace(/[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}/g, 'uuid')
         const stored = storedRoot()
         const differences: string[] = []
+        const compare = async (name: string, before: Record<string, unknown>, after: Record<string, unknown>, change: RootChangeSelector) => {
+            const previous = await projectPinnedScalableWorkingSet(reader(before, 1), options)
+            const targeted = await applyTargetedWorkingSetInvalidation(previous, [{ kind: 'root', key1: '', key2: '' }], reader(after, 2),
+                { ...options, rootChanges: [change] })
+            const full = await projectPinnedScalableWorkingSet(reader(after, 2), options)
+            if (comparable(targeted?.database) !== comparable(full)) differences.push(name)
+        }
         for (const field of Object.keys(stored)) {
             const { [field]: _removed, ...removed } = stored
-            for (const [change, before, after] of [['kept', stored, stored], ['removed', stored, removed], ['added', removed, stored]] as const) {
-                const previous = await projectPinnedScalableWorkingSet(reader(before, 1), options)
-                const targeted = await applyTargetedWorkingSetInvalidation(previous, [{ kind: 'root', key1: '', key2: '' }], reader(after, 2),
-                    { ...options, rootChanges: [['field', field]] })
-                const full = await projectPinnedScalableWorkingSet(reader(after, 2), options)
-                if (comparable(targeted?.database) !== comparable(full)) differences.push(`${field} ${change}`)
+            await compare(`${field} kept`, stored, stored, ['field', field])
+            await compare(`${field} removed`, stored, removed, ['field', field])
+            await compare(`${field} added`, removed, stored, ['field', field])
+        }
+        for (const [field, identity] of Object.entries(ROOT_MEMBER_IDENTITIES)) {
+            const value = stored[field]
+            if (!value || typeof value !== 'object') continue
+            const members = identity === null ? Object.keys(value) : (value as Record<string, unknown>[]).map((member) => member[identity] as string)
+            for (const member of members) {
+                const changed = structuredClone(stored)
+                if (identity === null) (changed[field] as Record<string, unknown>)[member] = 'Changed'
+                else (changed[field] as Record<string, unknown>[]).find((entry) => entry[identity] === member)!.note = 'Changed'
+                await compare(`${field} ${member} kept`, stored, stored, ['member', field, member])
+                await compare(`${field} ${member} changed`, stored, changed, ['member', field, member])
             }
         }
         expect(differences).toEqual([])
