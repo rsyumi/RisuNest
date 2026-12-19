@@ -19,6 +19,8 @@ export const protectedPresetGroups = {
     seperateParameters: 'disableSeperateParameterChangeOnPresetChange',
 } as const
 export type ProtectedPresetField = keyof typeof protectedPresetGroups
+/** The root fields a preset operation reads or assigns: the selection, every mirror `setPreset` assigns and the switches that protect some of them. */
+export const presetRootFields: readonly string[] = ['botPresetsId', ...Object.keys(presetMirrorMap), ...new Set(Object.values(protectedPresetGroups))]
 
 type Snapshot = Record<string, unknown>
 type Conversation = Database['characters'][number]['chats'][number]

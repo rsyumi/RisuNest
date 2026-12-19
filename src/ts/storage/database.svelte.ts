@@ -2334,7 +2334,7 @@ const presetWorkingSetController = createPresetWorkingSetController({
         identity.adoptEffectivePresetSelection(getDatabase(), applyEffectivePreset)
     },
     applyPreset(root, preset) {
-        setPreset(root as Database, preset)
+        setPreset(root as unknown as Database, preset)
     },
     async mutatePersistentPresets(reason, mutate, bodies) {
         const runtime = await import('./persistentDataRuntime.svelte')

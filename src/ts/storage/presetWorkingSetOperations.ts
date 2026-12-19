@@ -3,12 +3,11 @@ import {
     RevisionConflictError,
     type DataRevision,
     type PersistentDataStore,
-    type PersistentRoot,
 } from './persistentDataStore'
 import { safeStructuredClone } from '../safeStructuredClone'
 import { v4 } from 'uuid'
 import { presetMirrorMap, protectedPresetGroups, type ProtectedPresetField } from './effectiveIdentityState'
-import type { PresetBodyScope } from './presetMutationScope'
+import type { PresetBodyScope, PresetRootView } from './presetMutationScope'
 
 export class PresetListChangedError extends Error {
     constructor() { super('Preset list changed'); this.name = 'PresetListChangedError' }
@@ -44,14 +43,14 @@ export function assertPresetNames(presets: readonly Pick<botPreset, 'name'>[], e
 }
 
 export interface PresetWorkingSetMutationState {
-    root: Omit<PersistentRoot, 'botPresetsId' | 'selectedPersona'> & Pick<Database, 'botPresetsId' | 'selectedPersona'>
+    root: PresetRootView
     presets: botPreset[]
 }
 
 export interface PresetWorkingSetControllerDependencies {
     getDatabase(): Database
     captureCurrentPreset(database: Database): botPreset | null
-    applyPreset(root: PersistentRoot, preset: botPreset): void
+    applyPreset(root: PresetRootView, preset: botPreset): void
     getEffectivePresetId?(): string | undefined
     getEffectivePresetOverride?(): string | null
     clearEffectivePresetOverride?(): void
