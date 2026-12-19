@@ -1053,8 +1053,24 @@ fn is_owned_handoff_name(path: &Path) -> bool {
         || handoff_name(path, download_handoff::PREFIX, download_handoff::SUFFIX)
 }
 
+/// Copies of dropped files the renderer spools into `content-import-inbox` while an import
+/// runs. None outlives its process, so at start each belongs to one that ended.
+pub(crate) fn abandoned_inbox_copies(
+    data_root: &Path,
+) -> std::io::Result<Vec<crate::trust_boundary::OwnedEntry>> {
+    crate::trust_boundary::list_owned_entries(data_root, &data_root.join("content-import-inbox"), |name| {
+        name.split_once('.').is_some_and(|(id, extension)| {
+            crate::trust_boundary::is_uuid_name(id)
+                && !extension.is_empty()
+                && extension.bytes().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit())
+        })
+    })
+}
+
 fn cleanup_stale_handoffs(root: &Path) -> Result<(), String> {
-    cleanup_stale_handoffs_at(root, SystemTime::now(), HANDOFF_STALE_AFTER)
+    // Only Android hands a handoff to another app, whose copy can outlive this process.
+    let wait = if cfg!(target_os = "android") { HANDOFF_STALE_AFTER } else { Duration::ZERO };
+    cleanup_stale_handoffs_at(root, SystemTime::now(), wait)
 }
 
 fn cleanup_stale_handoffs_at(
@@ -1084,7 +1100,12 @@ fn cleanup_stale_handoffs_at(
             }
         };
         let path = entry.path();
-        if !is_owned_handoff_name(&path) || retained.contains(&path) {
+        // A temporary a killed write left was never handed to anyone.
+        let temporary = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(crate::trust_boundary::is_uuid_tmp_name);
+        if !(temporary || is_owned_handoff_name(&path)) || retained.contains(&path) {
             continue;
         }
         let metadata = match fs::symlink_metadata(&path) {
@@ -1100,11 +1121,13 @@ fn cleanup_stale_handoffs_at(
         };
         if !metadata.is_file()
             || crate::trust_boundary::is_link_like(&metadata)
-            || metadata
-                .modified()
-                .ok()
-                .and_then(|modified| now.duration_since(modified).ok())
-                .is_none_or(|age| age < stale_after)
+            || (!temporary
+                && !stale_after.is_zero()
+                && metadata
+                    .modified()
+                    .ok()
+                    .and_then(|modified| now.duration_since(modified).ok())
+                    .is_none_or(|age| age < stale_after))
         {
             continue;
         }
@@ -9609,10 +9632,13 @@ mod tests {
         }
         let unrelated = handoffs.join(format!("user-{uuid}.bin"));
         fs::write(&unrelated, b"keep").unwrap();
+        let temporary = handoffs.join(format!("{uuid}.tmp"));
+        fs::write(&temporary, b"partial").unwrap();
         let created = SystemTime::now();
 
         cleanup_stale_handoffs_at(&handoffs, created, HANDOFF_STALE_AFTER).unwrap();
         assert!(owned.iter().all(|name| handoffs.join(name).is_file()));
+        assert!(!temporary.exists());
 
         cleanup_stale_handoffs_at(
             &handoffs,
@@ -9622,6 +9648,31 @@ mod tests {
         .unwrap();
         assert!(owned.iter().all(|name| !handoffs.join(name).exists()));
         assert!(unrelated.is_file());
+
+        // Only on Android can another app still be copying a handoff an earlier run left.
+        for name in &owned {
+            fs::write(handoffs.join(name), b"synthetic handoff").unwrap();
+        }
+        cleanup_stale_handoffs(&handoffs).unwrap();
+        assert!(owned.iter().all(|name| handoffs.join(name).exists() == cfg!(target_os = "android")));
+    }
+
+    #[test]
+    fn native_file_lifecycle_startup_removes_the_inbox_copies_of_ended_imports() {
+        let directory = TempDir::new().unwrap();
+        let inbox = directory.path().join("content-import-inbox");
+        fs::create_dir_all(&inbox).unwrap();
+        let copy = inbox.join(format!("{}.risum", Uuid::new_v4()));
+        fs::write(&copy, b"synthetic import").unwrap();
+        let unrelated = ["notes.risum".to_owned(), format!("{}.Risum", Uuid::new_v4()), format!("{}.", Uuid::new_v4())];
+        for name in &unrelated {
+            fs::write(inbox.join(name), b"keep").unwrap();
+        }
+        for entry in abandoned_inbox_copies(directory.path()).unwrap() {
+            entry.remove().unwrap();
+        }
+        assert!(!copy.exists());
+        assert!(unrelated.iter().all(|name| inbox.join(name).is_file()));
     }
 
     #[test]

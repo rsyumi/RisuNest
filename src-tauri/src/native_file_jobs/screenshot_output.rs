@@ -569,7 +569,7 @@ pub(crate) fn initialize_root_at(
         if is_owned_handoff(&path, &name) && !is_stale_handoff(&path, now) {
             continue;
         }
-        if fs::remove_dir_all(&path).is_err()
+        if crate::trust_boundary::remove_owned_entry(root, root, &name, crate::trust_boundary::is_uuid_name).is_err()
             && !warning_codes.iter().any(|code| code == "cleanup-failed")
         {
             warning_codes.push("cleanup-failed".to_owned());

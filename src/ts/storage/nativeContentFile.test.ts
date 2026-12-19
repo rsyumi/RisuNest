@@ -18,8 +18,6 @@ vi.mock("@tauri-apps/api/core", () => ({
 vi.mock("@tauri-apps/plugin-fs", () => ({
   mkdir: vi.fn(),
   open: vi.fn(),
-  readDir: vi.fn(async () => []),
-  stat: vi.fn(),
   remove: vi.fn(async () => {}),
 }));
 vi.mock("../process/modules", () => ({
@@ -40,7 +38,7 @@ vi.mock("../characterCards", () => ({
   importPreparedNativeCharacterContent: vi.fn(),
 }));
 vi.mock("./database.svelte", () => ({ getDatabase: () => ({ characters: [{ chaId: "card" }] }) }));
-import { open, readDir, remove, stat } from "@tauri-apps/plugin-fs";
+import { open, remove } from "@tauri-apps/plugin-fs";
 import { importPreparedNativeModuleContent } from "../process/modules";
 import { importCharacterProcess } from "../characterCards";
 import { importNativeContentFile } from "./nativeContentFile";
@@ -100,13 +98,7 @@ it("imports a card the TypeScript reader takes inside the import, so an update d
   expect(remove).toHaveBeenCalledOnce();
 });
 
-it("cleans a failed spool without activating content or touching unrelated inbox files", async () => {
-  const stale = "11111111-1111-4111-8111-111111111111.risum";
-  vi.mocked(readDir).mockResolvedValueOnce([
-    { name: stale, isFile: true },
-    { name: "unrelated.txt", isFile: true },
-  ] as never);
-  vi.mocked(stat).mockResolvedValue({ mtime: new Date(0) } as never);
+it("cleans a failed spool without activating content", async () => {
   const close = vi.fn();
   vi.mocked(open).mockResolvedValue({
     write: async () => {
@@ -119,11 +111,7 @@ it("cleans a failed spool without activating content or touching unrelated inbox
   );
   expect(close).toHaveBeenCalledOnce();
   expect(importPreparedNativeModuleContent).not.toHaveBeenCalled();
-  expect(remove).toHaveBeenCalledTimes(2);
-  expect(remove).toHaveBeenCalledWith(
-    "/synthetic/content-import-inbox/" + stale,
-  );
-  expect(remove).not.toHaveBeenCalledWith(
-    expect.stringContaining("unrelated.txt"),
+  expect(remove).toHaveBeenCalledExactlyOnceWith(
+    expect.stringMatching(/^\/synthetic\/content-import-inbox\/[0-9a-f-]{36}\.risum$/),
   );
 });

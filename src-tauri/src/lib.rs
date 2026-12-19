@@ -692,6 +692,20 @@ fn builder_with_main_window(
                         app.handle(),
                         app_data_dir.join("external-storage"),
                     );
+                    // What a process that ended left mid-transfer or mid-import, listed
+                    // before any command of this run can create one.
+                    let mut leftovers = Vec::new();
+                    for listed in [
+                        asset_repository::abandoned_staging(&app_data_dir),
+                        server_sync::residency::abandoned_spools(&app_data_dir),
+                        native_file_jobs::abandoned_inbox_copies(&app_data_dir),
+                    ] {
+                        match listed {
+                            Ok(found) => leftovers.extend(found),
+                            Err(error) => crate::nlog!("warn", "Data folder leftovers were not listed: {error}"),
+                        }
+                    }
+                    trust_boundary::remove_owned_entries_later(leftovers, "Data folder");
                 }
                 app.state::<native_media::ipc::NativeMediaIpcState>()
                     .configure(app_data_dir.join("native-media-ipc"))?;

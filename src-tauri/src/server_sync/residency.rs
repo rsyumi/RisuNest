@@ -36,6 +36,16 @@ pub(crate) fn arm_anchor(root: &Path) {
     });
 }
 
+/// The spools that hydration, transient reads and offload uploads keep in the data root while
+/// they run. None outlives its process, so at start each belongs to one that ended.
+pub(crate) fn abandoned_spools(root: &Path) -> std::io::Result<Vec<crate::trust_boundary::OwnedEntry>> {
+    crate::trust_boundary::list_owned_entries(root, root, |name| {
+        ["asset-hydration-", "asset-transient-", "asset-offload-"]
+            .iter()
+            .any(|prefix| crate::trust_boundary::is_tempfile_name(name, prefix))
+    })
+}
+
 #[cfg(any(mobile, test))]
 pub(crate) fn release_anchor() {
     anchor().take();
