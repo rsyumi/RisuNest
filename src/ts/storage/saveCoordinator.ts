@@ -62,6 +62,7 @@ import {
     clonePersistentRootFields,
     canonicalDatabaseClone,
     canonicalJson,
+    canonicalValuesEqual,
     diffPluginStorage,
     messageReplaceRange,
     pluginStorageJson,
@@ -2247,8 +2248,8 @@ export class SaveCoordinator {
             // Folders belong to the conversation order unit, which this write does not touch.
             const fixedFields = new Set(['chats', 'chaId', 'chatFolders'])
             for (const field of fixedFields) {
-                if (canonicalJson({ value: (character as unknown as Record<string, unknown>)[field] }) !==
-                    canonicalJson({ value: (stored.value as unknown as Record<string, unknown>)[field] })) {
+                if (!canonicalValuesEqual((character as unknown as Record<string, unknown>)[field],
+                    (stored.value as unknown as Record<string, unknown>)[field])) {
                     throw new TypeError('A character detail mutation cannot change its identity, chats or chat folders')
                 }
             }
@@ -4224,7 +4225,7 @@ export class SaveCoordinator {
                 if (key !== 'message' && !Object.hasOwn(merged, key)) delete resident[key]
             }
             for (const key of Object.keys(merged)) {
-                if (canonicalJson({ value: resident[key] }) !== canonicalJson({ value: merged[key] })) resident[key] = safeStructuredClone(merged[key])
+                if (!canonicalValuesEqual(resident[key], merged[key])) resident[key] = safeStructuredClone(merged[key])
             }
         }
         baseline.shell = withSelectedMetadata(baseline.shell, stored)
@@ -4669,7 +4670,7 @@ export class SaveCoordinator {
         // the complete detail for owner validation and retained manifests.
         if (activationCharacter && !chatList && activationCharacter.chaId === baseline.shell.chaId &&
             activationCharacter.type === baseline.shell.type &&
-            canonicalJson({ value: activationCharacter.additionalAssets }) === canonicalJson({ value: baseline.shell.additionalAssets })) {
+            canonicalValuesEqual(activationCharacter.additionalAssets, baseline.shell.additionalAssets)) {
             unitMutations.push(...diffFields(['character', authority.characterId], baseline.shell, activationCharacter,
                 new Set(['chats', 'chaId', 'type'])))
             activationCharacter = undefined
@@ -5526,7 +5527,7 @@ export class SaveCoordinator {
             for (const mutation of commit.unitMutations ?? []) {
                 const [kind, id, field] = JSON.parse(mutation.key)
                 if (kind !== 'character' || id !== characterId || !live || !baseline) continue
-                if (canonicalJson({value:(live as unknown as Record<string,unknown>)[field]}) === canonicalJson({value:(before?.character as unknown as Record<string,unknown>)?.[field]})) patch(live, mutation, field)
+                if (canonicalValuesEqual((live as unknown as Record<string,unknown>)[field], (before?.character as unknown as Record<string,unknown>)?.[field])) patch(live, mutation, field)
                 patch(baseline, mutation, field)
             }
             if (baseline) {

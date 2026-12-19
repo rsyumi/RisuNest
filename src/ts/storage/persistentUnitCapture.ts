@@ -1,6 +1,6 @@
 import type { Chat, character } from './database.svelte'
 import type { ConversationMutation, PersistentUnitMutation } from './persistentDataStore'
-import { canonicalJson, canonicalClone, messageReplaceRange, requiresWholeObjectCapture } from './saveCoordinatorHelpers'
+import { canonicalJson, canonicalClone, canonicalValuesEqual, messageReplaceRange, requiresWholeObjectCapture } from './saveCoordinatorHelpers'
 import { isConversationSummaryStub } from './conversationResidency'
 
 type CompleteCharacter = character
@@ -13,7 +13,7 @@ export function diffFields(
     const mutations: PersistentUnitMutation[] = []
     for (const field of new Set([...Object.keys(before), ...Object.keys(after)])) {
         if (excluded.has(field) || before[field] === after[field]) continue
-        if (canonicalJson({ value: before[field] }) === canonicalJson({ value: after[field] })) continue
+        if (canonicalValuesEqual(before[field], after[field])) continue
         const key = JSON.stringify([...components, field])
         mutations.push(!Object.hasOwn(after, field) || after[field] === undefined
             ? { key, type: 'delete' } : { key, type: 'set', value: canonicalClone(after[field]) })

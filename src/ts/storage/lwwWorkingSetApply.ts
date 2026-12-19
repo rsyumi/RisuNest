@@ -3,7 +3,7 @@ import { createCatalogCharacterStub, createCatalogPresetWorkingSet, isCatalogPre
 import { createConversationSummaryStub, createConversationSummaryFromMetadata } from './conversationResidency'
 import type { Chat, Database, botPreset, character } from './database.svelte'
 import type { PersistentRevisionReader, PersistentRoot } from './persistentDataStore'
-import { canonicalClone, canonicalJson, clonePersistentRootFields } from './saveCoordinatorHelpers'
+import { canonicalClone, canonicalJson, canonicalValuesEqual, clonePersistentRootFields } from './saveCoordinatorHelpers'
 import { captureMaterializedCharacter, CHARACTER_SHARED_FIELDS, CONVERSATION_SHARED_FIELDS } from './persistentUnitCapture'
 import { getCatalogCountMetadata, isWorkingSetCharacterStub, patchCatalogCharacterField } from './workingSetCatalog'
 import { defineOwnEnumerableProperty } from './ownEnumerableProperty'
@@ -25,7 +25,7 @@ export function captureLwwWorkingSetBaseline(database: Database, root: Persisten
 
 function patchField(live: object, baseline: object, remote: object, field: string): void {
     const current = live as Record<string, unknown>, before = baseline as Record<string, unknown>, next = remote as Record<string, unknown>
-    const unchanged = canonicalJson({ value: current[field] }) === canonicalJson({ value: before[field] })
+    const unchanged = canonicalValuesEqual(current[field], before[field])
     const write = (value: Record<string, unknown>) => {
         if (!Object.hasOwn(next, field)) delete value[field]
         // Only assignment makes a state proxy report a new key to cached captures.
