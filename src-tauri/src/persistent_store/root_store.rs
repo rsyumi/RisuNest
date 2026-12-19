@@ -313,7 +313,6 @@ pub(super) fn delete_field(tx: &Transaction<'_>, generation: &str, field: &str) 
 /// size exact. Fails with `Validation` when the field is not a map or collection, a name is
 /// both set and deleted, a collection body does not carry its name, or the resulting list and
 /// members disagree.
-#[allow(dead_code, reason = "unwired")]
 pub(super) fn edit_members(
     tx: &Transaction<'_>,
     generation: &str,
@@ -456,14 +455,12 @@ pub(super) fn read_changes(
 }
 
 /// Drops UI changes at or below `floor`, as the content change floor advances.
-#[allow(dead_code, reason = "unwired")]
 pub(super) fn prune_changes(tx: &Transaction<'_>, generation: &str, floor: i64) -> StoreResult<()> {
     tx.execute("DELETE FROM root_changes WHERE generation=?1 AND revision<=?2", params![generation, floor])?;
     Ok(())
 }
 
 /// Drops every UI change of a generation, as a full replacement does for content changes.
-#[allow(dead_code, reason = "unwired")]
 pub(super) fn clear_changes(tx: &Transaction<'_>, generation: &str) -> StoreResult<()> {
     tx.execute("DELETE FROM root_changes WHERE generation=?1", [generation])?;
     Ok(())

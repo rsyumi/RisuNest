@@ -212,6 +212,7 @@ pub(super) fn full_replacement(
     revision: i64,
 ) -> StoreResult<()> {
     tx.execute("DELETE FROM content_changes", [])?;
+    super::root_store::clear_changes(tx, generation)?;
     tx.execute("UPDATE content_change_consumers SET rebuild_required=1", [])?;
     tx.execute(
         "UPDATE content_change_floor SET generation=?1,revision=?2 WHERE singleton=1",
@@ -372,6 +373,7 @@ pub(crate) fn prune(tx: &Transaction<'_>) -> StoreResult<i64> {
         "DELETE FROM content_changes WHERE generation=?1 AND revision<=?2",
         params![generation, cutoff],
     )?;
+    super::root_store::prune_changes(tx, &generation, cutoff)?;
     tx.execute(
         "UPDATE content_change_floor SET revision=?2 WHERE singleton=1 AND generation=?1",
         params![generation, cutoff],
