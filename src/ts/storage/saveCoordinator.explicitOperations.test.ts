@@ -3711,6 +3711,7 @@ describe('SaveCoordinator', () => {
             entryCount: 1,
         }]
         const events: string[] = []
+        const { diagnostics, phases } = recordedDiagnostics()
         const store = createStoreStub({
             readRoot: vi.fn(async () => ({ revision: 23, value: captureRoot(database) })),
             readCharacter: vi.fn(async () => null),
@@ -3732,12 +3733,13 @@ describe('SaveCoordinator', () => {
             captureCharacter: (id) => database.characters.find((item) => item.chaId === id) ?? null,
             replaceDatabase: vi.fn(),
             publishCharacterMutation,
+            diagnostics,
         })
         coordinator.initialize(23)
 
         await coordinator.upsertPersistentCompleteCharacter(
             'prepared-char',
-            'prepared-native-character',
+            'native-content-import',
             () => added,
             { assetAliases, assetOwnerHeads },
         )
@@ -3754,6 +3756,9 @@ describe('SaveCoordinator', () => {
             'char-a',
             'prepared-char',
         ])
+        expect(phases()).toEqual([
+            ['read', 23], ['preparation', 23], ['write-entry', 23], ['write-outcome', 24], ['projection', 24], ['settled', 24],
+        ].map(([phase, revision]) => ({ operation: 'character-import', phase, revision, error: undefined })))
     })
 
     it('uses replacement instead of adding a duplicate complete character ID', async () => {

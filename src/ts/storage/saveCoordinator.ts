@@ -2800,6 +2800,7 @@ export class SaveCoordinator {
         this.cancelDebounce()
         return this.enqueue(async () => {
             await this.flushIterations(reason, true)
+            this.beginOperation(reason === 'native-content-import' ? 'character-import' : undefined)
             const operationStart = this.capture()
             const residentBefore = this.captureResidentCharacter(characterId)
             const revision = this.revision
@@ -2818,6 +2819,7 @@ export class SaveCoordinator {
                 ? await this.readCompleteCharacter(characterId, revision, characterValue.value)
                 : null
             const beforeCanonical = current ? canonicalJson(current) : null
+            this.operationTrace?.phase('preparation', revision)
             const replacement = canonicalClone(await createOrMutate(current))
             if (replacement.chaId !== characterId) {
                 throw new Error(`Upserted character ID must remain ${characterId}`)
@@ -2874,6 +2876,7 @@ export class SaveCoordinator {
             }
             if (commit.root) { commit.rootMutations = diffRootMutations(rootValue.value, commit.root); delete commit.root }
             const committed = await this.commitRoutine(commit)
+            this.operationTrace?.phase('projection', committed.revision)
             if (current && (this.dependencies.onRoutineUnitsCommitted || !this.residentCharactersMatch(residentBefore, this.captureResidentCharacter(characterId)))) {
                 await this.finishRoutineCharacterIntent(committed.revision, commit, characterId, residentBefore)
                 return true
