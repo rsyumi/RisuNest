@@ -729,9 +729,13 @@ describe('canonical clone and equality', () => {
     /**
      * Builds one value from a seed as plain data, behind logging proxies or as `$state`. A
      * variant seed swaps leaves, key order and accessors for ones with the same canonical
-     * JSON, and sometimes changes a string or adds an omitted key.
+     * JSON, and sometimes changes a string or adds an omitted key. Inputs that share `reads`
+     * log into it under their `side`.
      */
-    function canonicalInput(seed: number, form: InputForm, variantSeed?: number): CanonicalInput {
+    function canonicalInput(
+        seed: number, form: InputForm,
+        { variantSeed, reads = [], side = '' }: { variantSeed?: number; reads?: string[]; side?: string } = {},
+    ): CanonicalInput {
         const random = seededRandom(seed)
         const variant = variantSeed === undefined ? undefined : seededRandom(variantSeed)
         // Every build draws the base choice, so a variant keeps the same structure.
@@ -740,7 +744,7 @@ describe('canonical clone and equality', () => {
             return variant ? Math.floor(variant() * count) : base
         }
         const pick = <T,>(values: readonly T[]): T => values[Math.floor(random() * values.length)]
-        const reads: string[] = []
+        const log = (entry: string) => reads.push(`${side}${entry}`)
         const containers = new Set<object>()
         const reusable: object[] = []
         let ids = 0
@@ -748,7 +752,7 @@ describe('canonical clone and equality', () => {
             containers.add(container)
             if (form !== 'proxy') return container
             const id = ids++
-            const read = (trap: string, key: PropertyKey) => reads.push(`${trap} ${id} ${String(key)}`)
+            const read = (trap: string, key: PropertyKey) => log(`${trap} ${id} ${String(key)}`)
             const proxy = new Proxy(container, {
                 get: (target, key, receiver) => (read('get', key), Reflect.get(target, key, receiver)),
                 has: (target, key) => (read('has', key), Reflect.has(target, key)),
@@ -762,12 +766,12 @@ describe('canonical clone and equality', () => {
         const hooked = () => {
             const id = ids++
             return Object.assign(() => id, {
-                toJSON: (key: string) => (reads.push(`hook ${id} ${key}`), 'hooked'),
+                toJSON: (key: string) => (log(`hook ${id} ${key}`), 'hooked'),
             })
         }
         // Reads the canonical copy it is called on, which must still hold every unencoded entry.
         function inspect(this: Record<string, unknown>, key: string) {
-            reads.push(`toJSON ${key}`)
+            log(`toJSON ${key}`)
             return Object.keys(this).map((name) => [name, Object.is(this[name], -0) ? '-0' : typeof this[name]])
         }
         const leaf = (inArray: boolean): unknown => {
@@ -827,7 +831,7 @@ describe('canonical clone and equality', () => {
             for (const [key, value, accessor] of entries) {
                 const id = ids++
                 Object.defineProperty(record, key, accessor !== (variant !== undefined && variant() < 0.2)
-                    ? { enumerable: true, configurable: true, get: () => (reads.push(`getter ${id}`), value) }
+                    ? { enumerable: true, configurable: true, get: () => (log(`getter ${id}`), value) }
                     : { enumerable: true, configurable: true, writable: true, value })
             }
             const result = own(record)
@@ -924,15 +928,21 @@ describe('canonical clone and equality', () => {
                     expect(subject.reads, label).toEqual(oracle.reads)
                     if ('value' in actual) expectDetached(actual.value, subject, label)
 
-                    const [leftOracle, rightOracle] = [canonicalInput(seed, form), canonicalInput(seed, form, seed * 31)]
-                    const [left, right] = [canonicalInput(seed, form), canonicalInput(seed, form, seed * 31)]
+                    // One log per comparison also records which side is read first.
+                    const pair = (reads: string[]) => [
+                        canonicalInput(seed, form, { reads, side: 'left ' }),
+                        canonicalInput(seed, form, { reads, side: 'right ', variantSeed: seed * 31 }),
+                    ]
+                    const [oracleReads, reads]: string[][] = [[], []]
+                    const [leftOracle, rightOracle] = pair(oracleReads)
+                    const [left, right] = pair(reads)
                     const equalExpected = settle(() =>
                         canonicalJson({ value: leftOracle.value }) === canonicalJson({ value: rightOracle.value }))
                     stringify.mockClear()
                     const equalActual = settle(() => canonicalValuesEqual(left.value, right.value))
                     count('equal', equalActual)
                     expectSameOutcome(equalActual, equalExpected, `${label} equality`)
-                    expect([left.reads, right.reads], label).toEqual([leftOracle.reads, rightOracle.reads])
+                    expect(reads, label).toEqual(oracleReads)
 
                     const storageOracle = canonicalInput(seed, form)
                     const storage = canonicalInput(seed, form)
@@ -977,6 +987,15 @@ describe('canonical clone and equality', () => {
                 settle(() => JSON.parse(canonicalJson(value))), `clone ${index}`)
             expectSameOutcome(settle(() => canonicalValuesEqual(value, null)),
                 settle(() => canonicalJson({ value }) === canonicalJson({ value: null })), `equality ${index}`)
+        }
+        const pairs: [unknown, unknown][] = [
+            [{}, []], [[1], { 0: 1 }], [[1], [1, null]], [{ a: 1 }, { a: 1, zzz: null }],
+            // The left side is encoded, and fails, before the right side is read.
+            [{ big: BigInt(1) }, { get value() { throw new SyntaxError('synthetic getter failure') } }],
+        ]
+        for (const [index, [left, right]] of [...pairs, ...pairs.map(([left, right]) => [right, left])].entries()) {
+            expectSameOutcome(settle(() => canonicalValuesEqual(left, right)),
+                settle(() => canonicalJson({ value: left }) === canonicalJson({ value: right })), `pair ${index}`)
         }
         // An inherited hook runs on every copied container.
         Object.defineProperty(Array.prototype, 'toJSON', {
