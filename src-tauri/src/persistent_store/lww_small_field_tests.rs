@@ -1,5 +1,5 @@
 use super::*;
-use crate::persistent_store::{hash_work, RootMutation};
+use crate::persistent_store::{hash_work, ConversationMutation, RootMutation};
 use serde_json::json;
 
 fn fixture() -> (tempfile::TempDir, PersistentStore) {
@@ -39,6 +39,11 @@ fn assert_no_large_values_hashed(work: &hash_work::HashWork) {
 fn root_patch_keeps_the_intent_and_capture_independent_of_unrelated_payloads() {
     let (_directory, mut store) = fixture();
     let before = store.read_root(None).unwrap().value;
+    let account = |store: &PersistentStore| {
+        let generation = active_generation(&store.connection).unwrap();
+        crate::persistent_store::root_store::read_field(&store.connection, &generation, "account").unwrap()
+    };
+    crate::persistent_store::tests::put_root_field(&mut store, "account", &json!({"synthetic": true}));
     hash_work::reset_hash_work();
     hash_work::reset_commit_intent_inputs();
     store.commit(&WorkingSetCommit {
@@ -62,7 +67,10 @@ fn root_patch_keeps_the_intent_and_capture_independent_of_unrelated_payloads() {
     assert_eq!(after.value["plugins"], before["plugins"]);
     assert_eq!(after.value["modules"], before["modules"]);
     assert_eq!(shared(&store, &["root", "language"]), Some(json!("ko")));
-    // An empty mutation list reads and writes no root value, and still takes a revision.
+    assert_eq!(account(&store), crate::persistent_store::root_store::RootFieldValue::Absent, "a root edit drops the stored account");
+    // An empty mutation list reads and writes no root value, keeps the account, and still takes
+    // a revision.
+    crate::persistent_store::tests::put_root_field(&mut store, "account", &json!({"synthetic": true}));
     assert!(crate::persistent_store::tests::zero_overflow_pages(&store, &["library_roots", "root_fields", "root_members"]) > 0);
     store.commit(&WorkingSetCommit {
         expected_revision: 2,
@@ -70,6 +78,62 @@ fn root_patch_keeps_the_intent_and_capture_independent_of_unrelated_payloads() {
         ..Default::default()
     }).unwrap();
     assert_eq!(store.revision().unwrap(), 3);
+    assert_ne!(account(&store), crate::persistent_store::root_store::RootFieldValue::Absent);
+}
+
+/// Root edits read the stored owners only where they name them. A unit edit of one module
+/// keeps the heads of the others, and the heads of owners the root no longer holds go with a
+/// mutation of the modules, not with one of another field.
+#[test]
+fn root_owner_heads_follow_only_the_owners_an_edit_names() {
+    let (_directory, mut store) = fixture();
+    let generation = active_generation(&store.connection).unwrap();
+    for locator in ["gone-module", "old-module"] {
+        store.connection.execute(
+            "INSERT INTO asset_owner_heads (generation, owner_kind, owner_locator, present, manifest_hash, entry_count)
+             VALUES (?1, 'root-module-assets', ?2, 0, NULL, 0)",
+            rusqlite::params![&generation, locator],
+        ).unwrap();
+    }
+    let heads = |store: &PersistentStore| -> Vec<String> {
+        store.connection.prepare(
+            "SELECT owner_locator FROM asset_owner_heads WHERE generation=?1 AND owner_kind='root-module-assets' ORDER BY owner_locator",
+        ).unwrap().query_map([&generation], |row| row.get(0)).unwrap().collect::<Result<_, _>>().unwrap()
+    };
+    let commit = |store: &mut PersistentStore, revision: i64, root_mutations: Option<Vec<RootMutation>>, unit_mutations: Option<Vec<UnitMutation>>| {
+        store.commit(&WorkingSetCommit { expected_revision: revision, root_mutations, unit_mutations, ..Default::default() }).unwrap();
+    };
+    commit(&mut store, 1, Some(vec![RootMutation::Set { key: "language".into(), value: json!("ko") }]), None);
+    assert_eq!(heads(&store), ["gone-module", "old-module"]);
+    commit(&mut store, 2, None, Some(vec![
+        set(&["exists", "modules", "added-module"], json!(true)),
+        set(&["record", "modules", "added-module"], json!({"id":"added-module"})),
+    ]));
+    assert_eq!(heads(&store), ["gone-module", "old-module"]);
+    commit(&mut store, 3, None, Some(vec![set(&["record", "modules", "old-module"], json!({"id":"old-module","name":"Renamed"}))]));
+    assert_eq!(heads(&store), ["gone-module", "old-module"], "an edit that leaves the assets alone keeps the head");
+    commit(&mut store, 4, None, Some(vec![UnitMutation::Delete { key: UnitKey::new(&["exists", "modules", "old-module"]).unwrap() }]));
+    assert_eq!(heads(&store), ["gone-module"]);
+    commit(&mut store, 5, Some(vec![RootMutation::Set { key: "modules".into(), value: json!([{"id":"added-module"}]) }]), None);
+    assert!(heads(&store).is_empty());
+}
+
+/// A root mutation checks for retired identities only in the collections it sets.
+#[test]
+fn root_mutations_check_retired_identities_only_in_the_collections_they_set() {
+    let (_directory, mut store) = fixture();
+    let retired = UnitKey::new(&["exists", "modules", "old-module"]).unwrap();
+    store.connection.execute("INSERT INTO lww_retired (key, stamp) VALUES (?1, 'synthetic')", [retired.as_str()]).unwrap();
+    let mutate = |store: &mut PersistentStore, revision: i64, key: &str, value: Value| {
+        store.commit(&WorkingSetCommit {
+            expected_revision: revision,
+            root_mutations: Some(vec![RootMutation::Set { key: key.into(), value }]),
+            ..Default::default()
+        })
+    };
+    mutate(&mut store, 1, "language", json!("ko")).unwrap();
+    let refused = mutate(&mut store, 2, "modules", json!([{"id":"old-module","name":"Old"}]));
+    assert!(matches!(refused, Err(StoreError::Validation { ref message }) if message == "retired-record-id"), "{refused:?}");
 }
 
 #[test]
@@ -102,6 +166,13 @@ fn character_field_batch_preserves_unedited_body_and_filters_local_statics() {
         BEGIN INSERT INTO detail_writes VALUES ('compact'); END;
         CREATE TEMP TRIGGER count_field_writes AFTER UPDATE OF payload ON record_fields
         BEGIN INSERT INTO detail_writes VALUES (NEW.field); END;").unwrap();
+    let count = |store: &PersistentStore| -> i64 {
+        store.connection.query_row(
+            "SELECT conversation_count FROM characters WHERE generation=?1 AND character_id='synthetic-character'",
+            [active_generation(&store.connection).unwrap()],
+            |row| row.get(0),
+        ).unwrap()
+    };
     hash_work::reset_hash_work();
     store.commit(&WorkingSetCommit {
         expected_revision: 1,
@@ -126,6 +197,15 @@ fn character_field_batch_preserves_unedited_body_and_filters_local_statics() {
     let writes: Vec<String> = store.connection.prepare("SELECT body FROM detail_writes").unwrap()
         .query_map([], |row| row.get(0)).unwrap().collect::<Result<_, _>>().unwrap();
     assert_eq!(writes, ["compact"], "one local commit rewrites the compact body once and leaves the large field alone");
+    // A field kept apart from the compact body is written alone, without counting the
+    // character's conversations again.
+    store.connection.execute("UPDATE characters SET conversation_count=7 WHERE character_id='synthetic-character'", []).unwrap();
+    store.commit(&WorkingSetCommit {
+        expected_revision: 2,
+        unit_mutations: Some(vec![set(&["character", "synthetic-character", "lastInteraction"], json!(3))]),
+        ..Default::default()
+    }).unwrap();
+    assert_eq!(count(&store), 7);
 }
 
 #[test]
@@ -163,7 +243,13 @@ fn root_patch_and_later_unit_edit_keep_order_and_reject_stale_revisions() {
         CREATE TEMP TRIGGER count_root_writes AFTER UPDATE ON root_fields
         BEGIN INSERT INTO root_writes VALUES (NEW.field); END;
         CREATE TEMP TRIGGER count_root_inserts AFTER INSERT ON root_fields
-        BEGIN INSERT INTO root_writes VALUES (NEW.field); END;").unwrap();
+        BEGIN INSERT INTO root_writes VALUES (NEW.field); END;
+        CREATE TEMP TRIGGER count_member_writes AFTER UPDATE ON root_members
+        BEGIN INSERT INTO root_writes VALUES ('member ' || NEW.member); END;
+        CREATE TEMP TRIGGER count_member_inserts AFTER INSERT ON root_members
+        BEGIN INSERT INTO root_writes VALUES ('member ' || NEW.member); END;
+        CREATE TEMP TRIGGER count_member_deletes AFTER DELETE ON root_members
+        BEGIN INSERT INTO root_writes VALUES ('member ' || OLD.member); END;").unwrap();
     let input = WorkingSetCommit {
         expected_revision: 1,
         root_mutations: Some(vec![RootMutation::Set { key: "language".into(), value: json!("ko") }]),
@@ -180,6 +266,91 @@ fn root_patch_and_later_unit_edit_keep_order_and_reject_stale_revisions() {
         "the root patch and the following group each write their fields once and leave the rest alone");
     assert!(matches!(store.commit(&input), Err(StoreError::RevisionConflict { expected: 1, actual: 2 })));
     assert_eq!(store.read_root(None).unwrap().value["language"], "ja");
+}
+
+/// A unit edit of a root map or collection reads and writes only the member it names, so it
+/// succeeds while a large sibling is unreadable. A pure reorder writes only the identifier
+/// list, and a chat state change no root row.
+#[test]
+fn root_member_units_write_only_their_member() {
+    let (_directory, mut store) = fixture();
+    store.commit(&WorkingSetCommit {
+        expected_revision: 1,
+        root_mutations: Some(vec![
+            RootMutation::Set { key: "modules".into(), value: json!([
+                {"id":"large-module","lorebook":"m".repeat(512 * 1024)}, {"id":"a"}, {"id":"b"}, {"id":"c"},
+            ]) },
+            RootMutation::Set { key: "plugins".into(), value: json!([
+                {"name":"synthetic-plugin","script":"x".repeat(512 * 1024)}, {"name":"small-plugin"},
+            ]) },
+        ]),
+        conversations: Some(vec![ConversationMutation::ReplaceRange {
+            character_id: "synthetic-character".into(),
+            conversation_id: "synthetic-conversation".into(),
+            start: 0,
+            delete_count: 0,
+            messages: vec![],
+            conversation: Some(json!({"name":"Chat","scriptstate":{"turn":1}})),
+            configured_index: None,
+        }]),
+        ..Default::default()
+    }).unwrap();
+    store.connection.execute_batch("CREATE TEMP TABLE root_writes (row TEXT);
+        CREATE TEMP TRIGGER field_updates AFTER UPDATE ON root_fields
+        BEGIN INSERT INTO root_writes VALUES ('field ' || NEW.field); END;
+        CREATE TEMP TRIGGER field_inserts AFTER INSERT ON root_fields
+        BEGIN INSERT INTO root_writes VALUES ('field ' || NEW.field); END;
+        CREATE TEMP TRIGGER field_deletes AFTER DELETE ON root_fields
+        BEGIN INSERT INTO root_writes VALUES ('field ' || OLD.field); END;
+        CREATE TEMP TRIGGER member_updates AFTER UPDATE ON root_members
+        BEGIN INSERT INTO root_writes VALUES ('member ' || NEW.field || ' ' || NEW.member); END;
+        CREATE TEMP TRIGGER member_inserts AFTER INSERT ON root_members
+        BEGIN INSERT INTO root_writes VALUES ('member ' || NEW.field || ' ' || NEW.member); END;
+        CREATE TEMP TRIGGER member_deletes AFTER DELETE ON root_members
+        BEGIN INSERT INTO root_writes VALUES ('member ' || OLD.field || ' ' || OLD.member); END;").unwrap();
+    assert!(crate::persistent_store::tests::zero_overflow_pages(&store, &["root_members"]) > 0);
+    let mut revision = 2;
+    let mut edit = |store: &mut PersistentStore, mutations: Vec<UnitMutation>| -> Vec<String> {
+        store.connection.execute("DELETE FROM root_writes", []).unwrap();
+        store.commit(&WorkingSetCommit { expected_revision: revision, unit_mutations: Some(mutations), ..Default::default() }).unwrap();
+        revision += 1;
+        store.connection.prepare("SELECT row FROM root_writes ORDER BY rowid").unwrap()
+            .query_map([], |row| row.get(0)).unwrap().collect::<Result<_, _>>().unwrap()
+    };
+    assert_eq!(edit(&mut store, vec![set(&["record", "modules", "a"], json!({"id":"a","name":"A"}))]), ["member modules a"]);
+    assert_eq!(edit(&mut store, vec![set(&["persona", "old-persona", "name"], json!("New"))]), ["member personas old-persona"]);
+    assert_eq!(
+        edit(&mut store, vec![set(&["record", "plugins", "small-plugin"], json!({"name":"small-plugin","script":"y"}))]),
+        ["member plugins small-plugin"],
+    );
+    assert_eq!(
+        edit(&mut store, vec![set(&["exists", "modules", "d"], json!(true)), set(&["record", "modules", "d"], json!({"id":"d"}))]),
+        ["member modules d", "field modules"],
+    );
+    assert_eq!(
+        edit(&mut store, vec![UnitMutation::Delete { key: UnitKey::new(&["exists", "modules", "b"]).unwrap() }]),
+        ["member modules b", "field modules"],
+    );
+    assert_eq!(edit(&mut store, vec![set(&["order", "modules"], json!(["c", "a", "large-module", "d"]))]), ["field modules"]);
+    assert_eq!(
+        edit(&mut store, vec![set(&["variable", "synthetic"], json!("after"))]),
+        ["member explicitGlobalChatVariables synthetic"],
+    );
+    let chat_state = ["conversation", "synthetic-character", "synthetic-conversation", "scriptstate"];
+    assert!(edit(&mut store, vec![set(&chat_state, json!({"turn":2}))]).is_empty());
+    let generation = active_generation(&store.connection).unwrap();
+    let modules = crate::persistent_store::root_store::read_field(&store.connection, &generation, "modules").unwrap();
+    assert_eq!(modules, crate::persistent_store::root_store::RootFieldValue::Members {
+        kind: crate::persistent_store::root_store::RootFieldKind::Collection,
+        order: ["c", "a", "large-module", "d"].map(String::from).into(),
+    });
+    let fields = crate::persistent_store::query::read_root_fields(&store.connection, &generation, &["personas", "plugins", "explicitGlobalChatVariables"]);
+    assert!(fields.is_err(), "the large plugin stays unreadable");
+    let fields = crate::persistent_store::query::read_root_fields(&store.connection, &generation, &["personas", "explicitGlobalChatVariables"]).unwrap();
+    assert_eq!(fields["personas"], json!([{"id":"old-persona","name":"New"}]));
+    assert_eq!(fields["explicitGlobalChatVariables"], json!({"synthetic":"after"}));
+    let members = crate::persistent_store::root_store::read_members(&store.connection, &generation, "modules", &["a", "b", "d"]).unwrap();
+    assert_eq!(members, [Some(br#"{"id":"a","name":"A"}"#.to_vec()), None, Some(br#"{"id":"d"}"#.to_vec())]);
 }
 
 #[test]
