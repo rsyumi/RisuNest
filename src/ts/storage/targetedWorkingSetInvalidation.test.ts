@@ -805,7 +805,7 @@ describe('targeted invalidation equals a full reprojection', () => {
                 { ...none, orders: ['modules'], members: { modules: ['module-one'] } }],
             ['a field whose default reads another field, with that field', [rootKey], [['field', 'loreBook']], { ...none, fields: ['loreBook', 'loreBookPage'] }],
             ['a field whose default reads a collection, with that collection\'s order', [rootKey], [['field', 'username']],
-                { fields: ['username', 'userIcon', 'userNote', 'formatversion', 'customBackground', 'loreBookToken'], orders: ['personas'], members: {} }],
+                { fields: ['username', 'userIcon', 'userNote', 'formatversion', 'customBackground', 'loreBookToken', 'selectedPersona'], orders: ['personas'], members: {} }],
             ['the module a root asset owner names', [{ kind: 'owner', key1: 'root-module-assets', key2: 'module-one' }], undefined,
                 { ...none, members: { modules: ['module-one'] } }],
             ['the persona an embedded module asset owner names', [{ kind: 'owner', key1: 'persona-embedded-module-assets', key2: '["persona-one","module-x"]' }], undefined,

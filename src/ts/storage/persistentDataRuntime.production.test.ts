@@ -2564,6 +2564,11 @@ describe('a targeted root refresh through the root preparation', () => {
             ...structuredClone(root), formatversion: 5,
             customBackground: 'legacy/assets/background.png', userIcon: 'legacy/assets/icon.png', loreBookToken: 4000,
             antiClaudeOverload: true, antiServerOverloads: false, ollamaCloudModel: '', ollamaCloudModelName: 'Stale name',
+            // The selection names its persona by ID, as a saved root does.
+            personas: ['persona-one', 'persona-two'].map((id) => ({ id, name: id, personaPrompt: '', icon: '', note: '', largePortrait: false })),
+            selectedPersona: 'persona-two',
+            loadouts: [{ id: 'loadout-one', name: 'First' }, { id: 'loadout-two', name: 'Second' }],
+            customModels: [{ id: 'model-one', name: 'First' }, { id: 'model-two', name: 'Second' }],
         }
     }
 
