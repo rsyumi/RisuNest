@@ -100,14 +100,10 @@ pub(crate) fn upgrade_library(
     context: &UpgradeContext<'_>,
     report: &mut Report<'_>,
 ) -> StoreResult<Upgrade> {
-    if !database_path.try_exists()? || header_version(database_path) == Some(schema::V2_SCHEMA_VERSION) {
-        return Ok(Upgrade::NotNeeded);
-    }
-    let _upgrade = UPGRADE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     // Only a released library takes the file exclusively.
-    if stored_version(&crate::sqlite_open::open(database_path)?)? != schema::SCHEMA_VERSION {
+    let Some(_upgrade) = released(database_path)? else {
         return Ok(Upgrade::NotNeeded);
-    }
+    };
     let (mut connection, version) = open_exclusive(database_path)?;
     if version != schema::SCHEMA_VERSION {
         return Ok(Upgrade::NotNeeded);
@@ -142,6 +138,23 @@ pub(crate) fn upgrade_library(
         crate::nlog!("warn", "checkpoint after the library upgrade failed: {error}");
     }
     Ok(Upgrade::Upgraded)
+}
+
+/// Whether the library at `database_path` is in the released layout, so that only the start may
+/// open it, which converts it with progress. Waits for an upgrade that runs in this process and
+/// changes nothing in the library.
+pub(crate) fn pending(database_path: &Path) -> StoreResult<bool> {
+    Ok(released(database_path)?.is_some())
+}
+
+/// Holds the upgrade lock when the library at `database_path` is in the released layout.
+fn released(database_path: &Path) -> StoreResult<Option<std::sync::MutexGuard<'static, ()>>> {
+    if !database_path.try_exists()? || header_version(database_path) == Some(schema::V2_SCHEMA_VERSION) {
+        return Ok(None);
+    }
+    let upgrade = UPGRADE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let version = stored_version(&crate::sqlite_open::open(database_path)?)?;
+    Ok((version == schema::SCHEMA_VERSION).then_some(upgrade))
 }
 
 /// The schema version in the file header, read without a connection. It trails the log until a
@@ -1379,21 +1392,27 @@ mod tests {
         assert!(spilled > 0, "no image held uncommitted pages");
     }
 
-    /// An open that the renderer did not precede converts the library first.
+    /// Only the start converts a released library. An open before it, such as the recovery
+    /// screen's, refuses and leaves the library as it is; after the start converted it, the store
+    /// opens.
     #[test]
-    fn opening_a_released_library_converts_it_first() {
+    fn opening_a_released_library_waits_for_the_start_to_convert_it() {
         let directory = tempfile::tempdir().unwrap();
         let path = released_library(directory.path());
         // The released device database of a real library holds more than this fixture's tables.
         std::fs::remove_file(path.with_file_name(super::super::device_store::DEVICE_DATABASE_FILE)).unwrap();
         let original = released_projection(&path, &[ACTIVE]);
+        let (released, bytes) = (dump(&path), std::fs::read(&path).unwrap());
+        let refused = super::super::PersistentStore::open(directory.path()).map(drop);
+        assert_eq!(refused, Err(StoreError::UpgradePending));
+        assert_eq!((dump(&path), std::fs::read(&path).unwrap()), (released, bytes));
+        assert_eq!(upgrade(&path, &mut |_| Ok(())).unwrap(), Upgrade::Upgraded);
         let store = super::super::PersistentStore::open(directory.path()).unwrap();
         assert_eq!(stored_version(&store.connection).unwrap(), schema::V2_SCHEMA_VERSION);
         assert_eq!(store.revision().unwrap(), 7);
         drop(store);
         let converted = split_projection(&path);
         assert!(original.iter().all(|row| converted.contains(row)));
-        assert_eq!(upgrade(&path, &mut |_| panic!("no progress")).unwrap(), Upgrade::NotNeeded);
     }
 
     #[test]

@@ -3562,6 +3562,14 @@ mod tests {
         let state = PersistentStoreState::default();
         let ignored = Arc::new(Mutex::new(Vec::new()));
 
+        // The recovery screen's data check opens the store before the start runs. It neither
+        // converts nor opens a released library.
+        let bytes = std::fs::read(&database).unwrap();
+        let refused = open_renderer_persistent_store(&state, directory.path()).map(drop);
+        assert_eq!(refused, Err(StoreError::UpgradePending));
+        assert!(state.store.lock().unwrap().is_none());
+        assert_eq!((version(), std::fs::read(&database).unwrap()), (super::super::schema::SCHEMA_VERSION, bytes));
+
         // A reload within the process finds the store open and leaves the file alone.
         let other = tempdir().unwrap();
         let open = PersistentStoreState::with_test_store(PersistentStore::open(other.path()).unwrap());
@@ -3621,6 +3629,7 @@ mod tests {
         assert_eq!(phases(&first), [Cleanup, Preflight]);
         assert_eq!(phases(&second), [Prepare, Converting, Verifying, Committing, Committed]);
         assert_eq!(upgrade(&state, &room, hour, &ignored), None, "the next start upgraded again");
+        open_renderer_persistent_store(&state, directory.path()).unwrap();
     }
 
     #[test]

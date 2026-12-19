@@ -322,6 +322,8 @@ pub(crate) enum StoreError {
     SchemaMismatch {
         message: String,
     },
+    /// The library is in the released layout. Only the start opens it, after converting it.
+    UpgradePending,
     #[serde(rename = "store-error")]
     Store {
         message: String,
@@ -343,6 +345,7 @@ impl std::fmt::Display for StoreError {
             Self::RawBodyUnavailable => formatter.write_str("raw commit body unavailable"),
             Self::CommitBusy => formatter.write_str("previous commit is still finishing"),
             Self::AssetInventoryBusy => formatter.write_str("asset inventory is held by another library operation"),
+            Self::UpgradePending => formatter.write_str("the library is converted by the next start"),
             Self::Committed { message, .. } | Self::CommitDecode { message } | Self::Validation { message } | Self::SchemaMismatch { message } | Self::Store { message } => formatter.write_str(message),
         }
     }
@@ -362,6 +365,7 @@ impl crate::native_log::CommandFailure for StoreError {
             Self::Committed { .. } => "committed",
             Self::Validation { .. } => "validation",
             Self::SchemaMismatch { .. } => "schema-mismatch",
+            Self::UpgradePending => "upgrade-pending",
             Self::Store { .. } => "store-error",
         }
         .into()
@@ -371,7 +375,8 @@ impl crate::native_log::CommandFailure for StoreError {
     }
     fn expected(&self) -> bool {
         match self {
-            Self::RevisionConflict { .. } | Self::CommitBusy | Self::AssetInventoryBusy | Self::SnapshotReleased => true,
+            Self::RevisionConflict { .. } | Self::CommitBusy | Self::AssetInventoryBusy | Self::SnapshotReleased
+            | Self::UpgradePending => true,
             Self::Validation { message } => {
                 message == crate::data_health::CANCELLED
                     || message == archive::ARCHIVE_CANCELLED_MESSAGE
@@ -1906,30 +1911,20 @@ impl PersistentStore {
     }
 
     pub(crate) fn open(app_data_dir: &Path) -> StoreResult<Self> {
+        let persistent_dir = app_data_dir.join("persistent");
+        let database_path = persistent_dir.join(DATABASE_FILE);
+        // A released library waits for the start, which converts it with progress. An opener
+        // before that, such as the recovery screen, is refused and changes nothing.
+        if upgrade_v2::pending(&database_path)? {
+            return Err(StoreError::UpgradePending);
+        }
         let retained_stage = crate::device_backup::active_native_portable_stage(app_data_dir)
             .map_err(|failure| StoreError::Validation {
                 message: failure.to_string(),
             })?;
-        let persistent_dir = app_data_dir.join("persistent");
         let snapshots_dir = persistent_dir.join("snapshots");
         std::fs::create_dir_all(&snapshots_dir)?;
 
-        let database_path = persistent_dir.join(DATABASE_FILE);
-        // A released library is converted before anything else opens it. The renderer runs the
-        // upgrade with progress first, so this covers the openers that come before it.
-        let upgrade = upgrade_v2::upgrade_library(
-            &database_path,
-            &upgrade_v2::UpgradeContext {
-                retained_stage: retained_stage.as_deref(),
-                available_space: &|path| fs2::available_space(path),
-            },
-            &mut |_| Ok(()),
-        )?;
-        if let upgrade_v2::Upgrade::NoSpace { .. } = upgrade {
-            return Err(StoreError::Store {
-                message: "There is not enough free space to update the library".to_owned(),
-            });
-        }
         let mut connection = crate::sqlite_open::open(&database_path)?;
         schema::initialize(&mut connection)?;
         plugin_claim_eligibility::close(&connection)?;
