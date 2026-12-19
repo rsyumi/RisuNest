@@ -263,3 +263,818 @@ fn split_layout_inventories_classify_every_generation_table_and_column() {
         assert_eq!(sourced.contains(table), *rows == GenerationRows::Library, "{table}");
     }
 }
+
+mod record_store {
+    use super::super::record_fields::{
+        self, CompactRecord, FieldValue, FieldWrite, MapEdit, MapEditOutcome, RecordFamily, RecordOwner,
+    };
+    use super::super::StoreError;
+    use rusqlite::{params, Connection};
+    use std::sync::{Arc, Mutex};
+
+    const G: &str = "generation-a";
+
+    fn split_store() -> Connection {
+        let mut db = Connection::open_in_memory().unwrap();
+        super::super::schema::create_v2_schema(&mut db).unwrap();
+        // Publish changes of G so the change triggers and their ordering rules run.
+        db.execute("INSERT INTO content_change_context VALUES (1, ?1, 1, 'local')", [G]).unwrap();
+        db
+    }
+
+    fn character(id: &str) -> RecordOwner<'_> {
+        RecordOwner { family: RecordFamily::Character, key1: id, key2: "" }
+    }
+
+    fn conversation<'a>(character: &'a str, id: &'a str) -> RecordOwner<'a> {
+        RecordOwner { family: RecordFamily::Conversation, key1: character, key2: id }
+    }
+
+    fn preset(id: &str) -> RecordOwner<'_> {
+        RecordOwner { family: RecordFamily::Preset, key1: id, key2: "" }
+    }
+
+    /// Inserts or updates the parent row with the columns a full record write returns.
+    fn put_parent(db: &Connection, generation: &str, owner: RecordOwner<'_>, record: &CompactRecord) {
+        let arguments = params![generation, owner.key1, owner.key2, record.compact, record.external_fields];
+        let sql = match owner.family {
+            RecordFamily::Character => {
+                "INSERT INTO characters (generation, character_id, configured_index, recent_at, trashed, name,
+                     conversation_count, type, compact_detail, external_fields)
+                 SELECT ?1, ?2, 0, 0, 0, '', 0, 'character', ?4, ?5 WHERE ?3 = ''
+                 ON CONFLICT DO UPDATE SET compact_detail = excluded.compact_detail, external_fields = excluded.external_fields"
+            }
+            RecordFamily::Conversation => {
+                "INSERT INTO conversations (generation, character_id, conversation_id, configured_index, recent_at, name,
+                     message_count, compact_detail, external_fields)
+                 VALUES (?1, ?2, ?3, 0, 0, '', 0, ?4, ?5)
+                 ON CONFLICT DO UPDATE SET compact_detail = excluded.compact_detail, external_fields = excluded.external_fields"
+            }
+            RecordFamily::Preset => {
+                "INSERT INTO bot_presets (generation, preset_id, configured_index, name, compact_value, external_fields)
+                 SELECT ?1, ?2, 0, '', ?4, ?5 WHERE ?3 = ''
+                 ON CONFLICT DO UPDATE SET compact_value = excluded.compact_value, external_fields = excluded.external_fields"
+            }
+        };
+        assert_eq!(db.execute(sql, arguments).unwrap(), 1);
+    }
+
+    fn put(db: &mut Connection, generation: &str, owner: RecordOwner<'_>, body: &str) -> CompactRecord {
+        let tx = db.transaction().unwrap();
+        let record =
+            record_fields::write_record(&tx, generation, owner, &mut body.as_bytes(), body.len() as u64).unwrap();
+        put_parent(&tx, generation, owner, &record);
+        tx.commit().unwrap();
+        record
+    }
+
+    /// The streamed record, or the error and whatever was written before it.
+    fn stream(db: &Connection, generation: &str, owner: RecordOwner<'_>) -> Result<String, (StoreError, Vec<u8>)> {
+        let mut out = Vec::new();
+        match record_fields::stream_record(db, generation, owner, &mut out) {
+            Ok(length) => {
+                assert_eq!(length, out.len() as u64);
+                Ok(String::from_utf8(out).unwrap())
+            }
+            Err(error) => Err((error, out)),
+        }
+    }
+
+    fn field(db: &Connection, owner: RecordOwner<'_>, name: &str) -> Vec<u8> {
+        let mut out = Vec::new();
+        let length = record_fields::stream_field(db, G, owner, name, &mut out).unwrap().unwrap();
+        assert_eq!(length, out.len() as u64);
+        out
+    }
+
+    fn listing(db: &Connection, owner: RecordOwner<'_>) -> Vec<String> {
+        record_fields::record_fields(db, G, owner).unwrap().into_iter().map(|field| field.name).collect()
+    }
+
+    /// Every row of the record tables and parents, to show that a failed operation wrote nothing.
+    fn dump(db: &Connection) -> Vec<String> {
+        let mut rows = Vec::new();
+        for table in
+            ["characters", "conversations", "bot_presets", "record_fields", "record_entries", "record_entry_pages"]
+        {
+            let mut statement = db.prepare(&format!("SELECT * FROM {table} ORDER BY rowid")).unwrap();
+            let columns = statement.column_count();
+            let mut query = statement.query([]).unwrap();
+            while let Some(row) = query.next().unwrap() {
+                let values: Vec<String> =
+                    (0..columns).map(|index| format!("{:?}", row.get_ref(index).unwrap())).collect();
+                rows.push(format!("{table}: {}", values.join(", ")));
+            }
+        }
+        rows
+    }
+
+    /// Records the rows that SQLite changes in the record tables.
+    fn watch(db: &Connection) -> Arc<Mutex<Vec<(String, i64)>>> {
+        let changes = Arc::new(Mutex::new(Vec::new()));
+        let seen = Arc::clone(&changes);
+        db.update_hook(Some(move |action: rusqlite::hooks::Action, _: &str, table: &str, rowid: i64| {
+            if table.starts_with("record_") || ["characters", "conversations", "bot_presets"].contains(&table) {
+                seen.lock().unwrap().push((format!("{action:?} {table}"), rowid));
+            }
+        }))
+        .unwrap();
+        changes
+    }
+
+    fn entry_rowid(db: &Connection, key: &str) -> i64 {
+        db.query_row("SELECT rowid FROM record_entries WHERE generation = ?1 AND entry_key = ?2", [G, key], |row| {
+            row.get(0)
+        })
+        .unwrap()
+    }
+
+    fn positions(db: &Connection, field: &str) -> Vec<(String, i64)> {
+        db.prepare(
+            "SELECT e.entry_key, e.position FROM record_entries e JOIN record_fields f
+             ON f.generation = e.generation AND f.field_id = e.field_id
+             WHERE e.generation = ?1 AND f.field = ?2 ORDER BY e.position",
+        )
+        .unwrap()
+        .query_map([G, field], |row| Ok((row.get(0)?, row.get(1)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+    }
+
+    fn big(text: &str, bytes: usize) -> String {
+        text.repeat(bytes / text.len() + 1)
+    }
+
+    fn is_validation<T: std::fmt::Debug>(result: Result<T, StoreError>) -> bool {
+        matches!(result, Err(StoreError::Validation { .. }))
+    }
+
+    #[test]
+    fn record_bodies_stream_their_exact_bytes() {
+        let large = big("lore ", 20_000);
+        let korean = big("한국어 문장과 English가 섞인 설명. ", 20_000);
+        let escaped = big(r#"line\nbreak \"quoted\" \\ \/ \u00e9 \ud83d\ude00 "#, 20_000);
+        let long_key = "k".repeat(5_000);
+        let deep = format!("{}0{}", "[".repeat(200), "]".repeat(200));
+        // (owner, body, extracted names); an empty list keeps the body whole.
+        let cases: Vec<(RecordOwner<'_>, String, Vec<&str>)> = vec![
+            (
+                character("odd"),
+                format!(
+                    r#"{{"":1,"\u0000":"\u001f","a\"b":2,"é":3,"😀":4,"\ud83d\ude00x":5,"{long_key}":6,"desc":"{large}"}}"#
+                ),
+                vec!["desc"],
+            ),
+            (character("duplicate"), format!(r#"{{"desc":"{large}","name":"a","desc":"b"}}"#), vec![]),
+            (
+                character("escaped"),
+                format!(r#"{{"name":"e","desc":"{escaped}","\u0064esc2":"{escaped}"}}"#),
+                vec!["desc", "desc2"],
+            ),
+            (character("korean"), format!(r#"{{"name":"한글 이름","firstMessage":"{korean}"}}"#), vec!["firstMessage"]),
+            (
+                character("spaced"),
+                format!(" {{ \"name\" : \"s\" ,\n \"desc\":\t\"{large}\" , \"n\" : [ 1 , 2.50 , -0 ] }} \r\n"),
+                vec!["desc"],
+            ),
+            (
+                character("token"),
+                format!(r#"{{"desc":"{large}","a":{{"$serde_json::private::RawValue":"[1]"}}}}"#),
+                vec![],
+            ),
+            (character("root-token"), r#"{"$serde_json::private::RawValue":"{\"a\":1}"}"#.to_owned(), vec![]),
+            (
+                character("archived"),
+                r#"{"chaId":"archived","name":"n","type":"character","risuNestArchived":true}"#.to_owned(),
+                vec![],
+            ),
+            (
+                character("unknown"),
+                format!(r#"{{"futureField":{{"x":[1,null]}},"pluginField":"{large}","creatorNotes":"{large}"}}"#),
+                vec!["pluginField"],
+            ),
+            (character("deep"), format!(r#"{{"desc":"{large}","deep":{deep}}}"#), vec![]),
+            (character("invalid"), format!(r#"{{"desc":"{large}","n":1e400}}"#), vec![]),
+            (character("truncated"), r#"{"desc":"x","#.to_owned(), vec![]),
+            (character("array"), "[1,2]".to_owned(), vec![]),
+            (character("null"), "null".to_owned(), vec![]),
+            (character("empty"), "{}".to_owned(), vec![]),
+            (
+                preset("preset"),
+                format!(r#"{{"name":"p","image":"","mainPrompt":"{large}","regex":[],"absent":null}}"#),
+                vec!["mainPrompt"],
+            ),
+            (
+                conversation("c", "variables"),
+                format!(
+                    r#"{{"name":"c","scriptstate":{{"$a":1,"":"","\u0000k":null,"$b":"{large}"}},"note":null,"hypaV3Data":{{"summaries":[]}}}}"#
+                ),
+                vec!["scriptstate", "hypaV3Data"],
+            ),
+            (
+                conversation("c", "spaced-map"),
+                r#"{"scriptstate":{ "a" : 1 },"hypaV3Data":null}"#.to_owned(),
+                vec!["scriptstate", "hypaV3Data"],
+            ),
+            (conversation("c", "escaped-key"), r#"{"scriptstate":{"\u0061":1}}"#.to_owned(), vec!["scriptstate"]),
+            (conversation("c", "upper-escape"), r#"{"scriptstate":{"\u001F":2}}"#.to_owned(), vec!["scriptstate"]),
+            (conversation("c", "repeated-key"), r#"{"scriptstate":{"a":1,"a":2}}"#.to_owned(), vec!["scriptstate"]),
+            (conversation("c", "null-map"), r#"{"name":"n","scriptstate":null}"#.to_owned(), vec!["scriptstate"]),
+            (conversation("c", "plain"), r#"{"name":"n","message":[],"note":"x"}"#.to_owned(), vec![]),
+        ];
+        let mut db = split_store();
+        for (owner, body, names) in &cases {
+            put(&mut db, G, *owner, body);
+            assert_eq!(stream(&db, G, *owner).unwrap(), *body, "{owner:?}");
+            assert_eq!(listing(&db, *owner), *names, "{owner:?}");
+            // Writing the same body again changes nothing.
+            let changes = watch(&db);
+            let tx = db.transaction().unwrap();
+            record_fields::write_record(&tx, G, *owner, &mut body.as_bytes(), body.len() as u64).unwrap();
+            tx.commit().unwrap();
+            assert_eq!(*changes.lock().unwrap(), [], "{owner:?}");
+            db.update_hook(None::<fn(rusqlite::hooks::Action, &str, &str, i64)>).unwrap();
+        }
+        let kinds: Vec<(String, i64)> = db
+            .prepare("SELECT key2, kind FROM record_fields WHERE field = 'scriptstate' ORDER BY key2")
+            .unwrap()
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        // Only text that its entries rebuild byte for byte is stored by key.
+        assert_eq!(
+            kinds,
+            [
+                ("escaped-key".to_owned(), 0),
+                ("null-map".to_owned(), 0),
+                ("repeated-key".to_owned(), 0),
+                ("spaced-map".to_owned(), 0),
+                ("upper-escape".to_owned(), 0),
+                ("variables".to_owned(), 1),
+            ]
+        );
+        // A body too deep to split is read as a whole.
+        assert_eq!(
+            record_fields::read_fields(&db, G, character("deep"), &["deep"]).unwrap(),
+            [FieldValue::Json(deep.into_bytes())]
+        );
+        record_fields::validate_generation(&db, G).unwrap();
+    }
+
+    #[test]
+    fn extracted_null_ordinary_null_missing_field_and_empty_map_stay_distinct() {
+        let mut db = split_store();
+        let owner = conversation("c", "four");
+        let body = r#"{"name":"c","note":null,"hypaV3Data":null,"scriptstate":{}}"#;
+        let record = put(&mut db, G, owner, body);
+        assert_eq!(record.compact, r#"{"name":"c","note":null,"hypaV3Data":null,"scriptstate":null}"#);
+        assert_eq!(record.external_fields, r#"["hypaV3Data","scriptstate"]"#);
+        let values =
+            record_fields::read_fields(&db, G, owner, &["note", "hypaV3Data", "folderId", "scriptstate"]).unwrap();
+        assert_eq!(values[0], FieldValue::Json(b"null".to_vec()));
+        assert_eq!(values[1], FieldValue::Json(b"null".to_vec()));
+        assert_eq!(values[2], FieldValue::Absent);
+        assert!(matches!(values[3], FieldValue::Map { entry_count: 0, byte_size: 2, .. }));
+        let stored: Vec<(String, i64, Option<Vec<u8>>)> = db
+            .prepare("SELECT field, kind, payload FROM record_fields ORDER BY field")
+            .unwrap()
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(stored, [("hypaV3Data".to_owned(), 0, Some(b"null".to_vec())), ("scriptstate".to_owned(), 1, None)]);
+        assert_eq!(field(&db, owner, "scriptstate"), b"{}");
+        assert_eq!(field(&db, owner, "note"), b"null");
+        assert_eq!(record_fields::stream_field(&db, G, owner, "folderId", &mut Vec::new()).unwrap(), None);
+        assert_eq!(stream(&db, G, owner).unwrap(), body);
+        // An extracted value is read from its row, never from the placeholder.
+        let summary = r#"{"summaries":[{"text":"요약"}]}"#;
+        let tx = db.transaction().unwrap();
+        assert_eq!(
+            record_fields::write_field(&tx, G, owner, "hypaV3Data", Some(summary.as_bytes())).unwrap(),
+            FieldWrite::Changed
+        );
+        tx.commit().unwrap();
+        assert_eq!(field(&db, owner, "hypaV3Data"), summary.as_bytes());
+        assert_eq!(
+            stream(&db, G, owner).unwrap(),
+            body.replace(r#""hypaV3Data":null"#, &format!(r#""hypaV3Data":{summary}"#))
+        );
+    }
+
+    /// A conversation with a map and an extracted summary, and a character with an extracted field.
+    fn injection_store() -> (Connection, String, String) {
+        let mut db = split_store();
+        let conversation_body =
+            r#"{"name":"c","scriptstate":{"a":"1","b":"2","c":"3"},"note":null,"hypaV3Data":{"s":[]}}"#;
+        let character_body = format!(r#"{{"name":"n","desc":"{}"}}"#, big("x", 20_000));
+        put(&mut db, G, conversation("c", "x"), conversation_body);
+        put(&mut db, G, character("c"), &character_body);
+        (db, conversation_body.to_owned(), character_body)
+    }
+
+    #[test]
+    fn damaged_record_rows_fail_closed_without_writing() {
+        let owner = conversation("c", "x");
+        let map = "(SELECT field_id FROM record_fields WHERE field = 'scriptstate')";
+        let summary = "(SELECT field_id FROM record_fields WHERE field = 'hypaV3Data')";
+        let injections = [
+            "DELETE FROM record_fields WHERE field = 'hypaV3Data'".to_owned(),
+            "DELETE FROM record_entries WHERE entry_key = 'b'".to_owned(),
+            r#"UPDATE conversations SET external_fields = '["scriptstate"'"#.to_owned(),
+            r#"UPDATE conversations SET external_fields = '{"scriptstate":1}'"#.to_owned(),
+            r#"UPDATE conversations SET external_fields = '[1]'"#.to_owned(),
+            r#"UPDATE conversations SET external_fields = '["scriptstate","scriptstate","hypaV3Data"]'"#.to_owned(),
+            r#"UPDATE conversations SET external_fields = '["hypaV3Data","scriptstate"]'"#.to_owned(),
+            r#"UPDATE conversations SET external_fields = '["scriptstate"]'"#.to_owned(),
+            r#"UPDATE conversations SET external_fields = '[]'"#.to_owned(),
+            r#"UPDATE conversations SET external_fields = '["scriptstate","note","hypaV3Data"]'"#.to_owned(),
+            r#"UPDATE conversations SET external_fields = '["scriptstate","hypaV3Data","folderId"]'"#.to_owned(),
+            "UPDATE record_entries SET position = 0 WHERE entry_key = 'b'".to_owned(),
+            "UPDATE record_entries SET position = 3 WHERE entry_key = 'c'".to_owned(),
+            format!("INSERT INTO record_entries VALUES ('{G}', {map}, 'z', 1, 1, x'31')"),
+            format!("INSERT INTO record_entries VALUES ('{G}', {summary}, 'z', 0, 1, x'31')"),
+            format!("INSERT INTO record_entry_pages VALUES ('{G}', {summary}, 'z', 1, 1, zeroblob(40))"),
+            format!(
+                "INSERT INTO record_fields (generation, field_id, family, key1, key2, field, kind, byte_size, payload)
+                 VALUES ('{G}', 99, 'conversation', 'c', 'x', 'extra', 0, 1, x'31')"
+            ),
+            "UPDATE record_fields SET generation = 'generation-b' WHERE field = 'hypaV3Data'".to_owned(),
+            "UPDATE record_entries SET generation = 'generation-b' WHERE entry_key = 'a'".to_owned(),
+            "UPDATE record_fields SET key2 = 'y' WHERE field = 'hypaV3Data'".to_owned(),
+            "UPDATE record_fields SET family = 'character', key2 = '' WHERE field = 'hypaV3Data'".to_owned(),
+            r#"UPDATE conversations SET compact_detail = replace(compact_detail, '"hypaV3Data":null', '"hypaV3Data":{}')"#.to_owned(),
+            r#"UPDATE conversations SET compact_detail = replace(compact_detail, '"note":null,', '"note":null,"note":null,')"#.to_owned(),
+            "UPDATE conversations SET compact_detail = '[]'".to_owned(),
+            "UPDATE record_fields SET entry_count = 2 WHERE field = 'scriptstate'".to_owned(),
+            "UPDATE record_fields SET byte_size = byte_size + 1 WHERE field = 'scriptstate'".to_owned(),
+            r#"UPDATE conversations SET external_fields = '["scriptstate","scriptstate"]'"#.to_owned(),
+        ];
+        for injection in &injections {
+            let (db, _, _) = injection_store();
+            db.execute(injection, []).unwrap();
+            let before = dump(&db);
+            let (error, written) = stream(&db, G, owner).expect_err(injection);
+            assert!(matches!(error, StoreError::Validation { .. }), "{injection}: {error:?}");
+            assert!(written.is_empty(), "{injection}");
+            assert!(is_validation(record_fields::validate_record(&db, G, owner)), "{injection}");
+            assert!(is_validation(record_fields::validate_generation(&db, G)), "{injection}");
+            assert_eq!(dump(&db), before, "{injection}");
+        }
+
+        // A field write that depends on a damaged listing, placeholder or field row is refused
+        // and writes nothing.
+        for injection in [&injections[0], &injections[7], &injections[9], &injections[16], &injections[21]] {
+            let (mut db, _, _) = injection_store();
+            db.execute(injection, []).unwrap();
+            let before = dump(&db);
+            let tx = db.transaction().unwrap();
+            let edit = record_fields::write_field(&tx, G, owner, "hypaV3Data", Some(b"{\"s\":[1]}"));
+            assert!(is_validation(edit), "{injection}");
+            tx.commit().unwrap();
+            assert_eq!(dump(&db), before, "{injection}");
+        }
+
+        // The field listing names each field row once.
+        for injection in
+            [&injections[0], &injections[5], &injections[7], &injections[9], &injections[16], &injections[26]]
+        {
+            let (db, _, _) = injection_store();
+            db.execute(injection, []).unwrap();
+            assert!(is_validation(record_fields::record_fields(&db, G, owner)), "{injection}");
+        }
+
+        // Rows without an owner or a field fail the generation check.
+        for injection in [
+            "DELETE FROM characters WHERE character_id = 'c'".to_owned(),
+            format!(
+                "DELETE FROM content_change_context; INSERT INTO record_entries VALUES ('{G}', 77, 'a', 0, 1, x'31')"
+            ),
+            format!("INSERT INTO record_entry_pages VALUES ('{G}', 77, 'a', 1, 1, zeroblob(40))"),
+        ] {
+            let (db, _, _) = injection_store();
+            db.execute_batch(&injection).unwrap();
+            assert!(is_validation(record_fields::validate_generation(&db, G)), "{injection}");
+        }
+
+        // A whole-map replacement interrupted after some entries were written leaves the
+        // stored record as it was.
+        let (mut db, body, _) = injection_store();
+        let before = dump(&db);
+        db.execute_batch(
+            "CREATE TEMP TRIGGER interrupt BEFORE INSERT ON main.record_entries WHEN NEW.entry_key = 'e'
+             BEGIN SELECT RAISE(ABORT, 'interrupted'); END",
+        )
+        .unwrap();
+        let replacement =
+            r#"{"name":"c","scriptstate":{"a":"10","c":"3","d":"4","e":"5"},"note":null,"hypaV3Data":{"s":[2]}}"#;
+        let tx = db.transaction().unwrap();
+        assert!(
+            record_fields::write_record(&tx, G, owner, &mut replacement.as_bytes(), replacement.len() as u64).is_err()
+        );
+        assert_eq!(stream(&tx, G, owner).unwrap(), body);
+        tx.commit().unwrap();
+        assert_eq!(dump(&db), before);
+        record_fields::validate_generation(&db, G).unwrap();
+
+        // A source of another length is refused before anything is written.
+        let tx = db.transaction().unwrap();
+        let short =
+            record_fields::write_record(&tx, G, owner, &mut replacement.as_bytes(), replacement.len() as u64 + 1);
+        assert!(is_validation(short));
+        tx.commit().unwrap();
+        assert_eq!(dump(&db), before);
+    }
+
+    fn page(db: &Connection, field: &str) {
+        db.execute(
+            "INSERT INTO record_entry_pages SELECT generation, field_id, 'a', 1, 1, zeroblob(40) FROM record_fields WHERE field = ?1",
+            [field],
+        )
+        .unwrap();
+    }
+
+    fn pages(db: &Connection) -> i64 {
+        db.query_row("SELECT count(*) FROM record_entry_pages", [], |row| row.get(0)).unwrap()
+    }
+
+    fn edit(
+        db: &mut Connection,
+        owner: RecordOwner<'_>,
+        set: &[(&str, &[u8])],
+        delete: &[&str],
+    ) -> Result<MapEditOutcome, StoreError> {
+        let tx = db.transaction().unwrap();
+        let outcome = record_fields::edit_map(&tx, G, owner, "scriptstate", &MapEdit { set, delete })?;
+        tx.commit().unwrap();
+        Ok(outcome)
+    }
+
+    #[test]
+    fn keyed_map_edits_write_only_the_named_entries() {
+        let mut db = split_store();
+        let owner = conversation("c", "x");
+        put(&mut db, G, owner, r#"{"name":"c","scriptstate":{"a":"1","b":"2","c":"3"}}"#);
+        page(&db, "scriptstate");
+        let (a, b) = (entry_rowid(&db, "a"), entry_rowid(&db, "b"));
+        let map_row: i64 =
+            db.query_row("SELECT rowid FROM record_fields WHERE field = 'scriptstate'", [], |row| row.get(0)).unwrap();
+
+        let changes = watch(&db);
+        let outcome = edit(&mut db, owner, &[("a", b"\"10\"")], &[]).unwrap();
+        let expected = r#"{"name":"c","scriptstate":{"a":"10","b":"2","c":"3"}}"#;
+        assert_eq!(outcome, MapEditOutcome::Changed { byte_size: 26, entry_count: 3 });
+        let page_rows: Vec<i64> = changes
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(action, _)| action.ends_with("pages"))
+            .map(|(_, rowid)| *rowid)
+            .collect();
+        assert_eq!(page_rows.len(), 1);
+        assert_eq!(
+            *changes.lock().unwrap(),
+            [
+                ("SQLITE_UPDATE record_entries".to_owned(), a),
+                ("SQLITE_UPDATE record_fields".to_owned(), map_row),
+                ("SQLITE_DELETE record_entry_pages".to_owned(), page_rows[0]),
+            ]
+        );
+        assert_eq!(stream(&db, G, owner).unwrap(), expected);
+
+        changes.lock().unwrap().clear();
+        assert_eq!(edit(&mut db, owner, &[("a", b"\"10\"")], &["missing"]).unwrap(), MapEditOutcome::Unchanged);
+        assert_eq!(*changes.lock().unwrap(), []);
+
+        // A removed key leaves a gap and a new key takes the next position.
+        let outcome = edit(&mut db, owner, &[("d", b"{\"n\":[4]}")], &["b"]).unwrap();
+        assert_eq!(outcome, MapEditOutcome::Changed { byte_size: 32, entry_count: 3 });
+        assert!(changes.lock().unwrap().contains(&("SQLITE_DELETE record_entries".to_owned(), b)));
+        assert_eq!(positions(&db, "scriptstate"), [("a".to_owned(), 0), ("c".to_owned(), 2), ("d".to_owned(), 3)]);
+        assert_eq!(stream(&db, G, owner).unwrap(), r#"{"name":"c","scriptstate":{"a":"10","c":"3","d":{"n":[4]}}}"#);
+
+        // Emptying and refilling keeps the length, count and next position exact.
+        edit(&mut db, owner, &[], &["a", "c", "d"]).unwrap();
+        assert_eq!(field(&db, owner, "scriptstate"), b"{}");
+        assert_eq!(
+            edit(&mut db, owner, &[("", b"null")], &[]).unwrap(),
+            MapEditOutcome::Changed { byte_size: 9, entry_count: 1 }
+        );
+        assert_eq!(positions(&db, "scriptstate"), [(String::new(), 4)]);
+        assert_eq!(stream(&db, G, owner).unwrap(), r#"{"name":"c","scriptstate":{"":null}}"#);
+        record_fields::validate_record(&db, G, owner).unwrap();
+
+        let before = dump(&db);
+        assert!(is_validation(edit(&mut db, owner, &[("a", b"1")], &["a"])));
+        assert!(is_validation(edit(&mut db, owner, &[("a", b"1"), ("a", b"2")], &[])));
+        assert!(is_validation(edit(&mut db, owner, &[("a", b"1 2")], &[])));
+        assert!(is_validation(edit(&mut db, owner, &[("a", b"\xff")], &[])));
+        assert_eq!(dump(&db), before);
+        let tx = db.transaction().unwrap();
+        for name in ["hypaV3Data", "note"] {
+            let outcome =
+                record_fields::edit_map(&tx, G, owner, name, &MapEdit { set: &[("a", b"1")], delete: &[] }).unwrap();
+            assert_eq!(outcome, MapEditOutcome::NotAMap);
+        }
+    }
+
+    #[test]
+    fn whole_map_replacement_writes_only_differences() {
+        let mut db = split_store();
+        let owner = conversation("c", "x");
+        let body = |map: &str| format!(r#"{{"name":"c","scriptstate":{map},"hypaV3Data":null}}"#);
+        let first = body(r#"{"k1":1,"k2":2,"k3":3,"k4":4,"k5":5}"#);
+        let record = put(&mut db, G, owner, &first);
+        page(&db, "scriptstate");
+        let rowids: Vec<i64> = ["k1", "k2", "k3", "k4", "k5"].iter().map(|key| entry_rowid(&db, key)).collect();
+
+        // Change k2, remove k3, insert k0 between k4 and k5 and append k6.
+        let second = body(r#"{"k1":1,"k2":20,"k4":4,"k0":0,"k5":5,"k6":6}"#);
+        let changes = watch(&db);
+        assert_eq!(put(&mut db, G, owner, &second), record);
+        let touched = changes.lock().unwrap().clone();
+        assert_eq!(stream(&db, G, owner).unwrap(), second);
+        let entries_touched: Vec<i64> =
+            touched.iter().filter(|(action, _)| action.ends_with("record_entries")).map(|(_, rowid)| *rowid).collect();
+        assert!(!entries_touched.contains(&rowids[0]) && !entries_touched.contains(&rowids[3]), "{touched:?}");
+        assert!(touched.contains(&("SQLITE_UPDATE record_entries".to_owned(), rowids[1])));
+        assert!(touched.contains(&("SQLITE_DELETE record_entries".to_owned(), rowids[2])));
+        assert_eq!(touched.iter().filter(|(action, _)| action == "SQLITE_INSERT record_entries").count(), 2);
+        assert_eq!(pages(&db), 0);
+        let positions = positions(&db, "scriptstate");
+        assert_eq!(positions[..3], [("k1".to_owned(), 0), ("k2".to_owned(), 1), ("k4".to_owned(), 3)]);
+        assert_eq!(
+            positions.iter().map(|(key, _)| key.as_str()).collect::<Vec<_>>(),
+            ["k1", "k2", "k4", "k0", "k5", "k6"]
+        );
+
+        // Reordering existing keys renumbers only the keys that move.
+        let third = body(r#"{"k1":1,"k4":4,"k2":20,"k0":0,"k5":5,"k6":6}"#);
+        changes.lock().unwrap().clear();
+        put(&mut db, G, owner, &third);
+        assert_eq!(stream(&db, G, owner).unwrap(), third);
+        let moved = changes
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(action, _)| action.ends_with("record_entries"))
+            .map(|(_, rowid)| *rowid)
+            .collect::<Vec<_>>();
+        assert!(!moved.contains(&rowids[0]) && !moved.contains(&rowids[3]), "{moved:?}");
+
+        // An empty map keeps its field row; removing the field removes its entries and index.
+        let empty = body("{}");
+        put(&mut db, G, owner, &empty);
+        assert_eq!(stream(&db, G, owner).unwrap(), empty);
+        assert!(matches!(
+            record_fields::read_fields(&db, G, owner, &["scriptstate"]).unwrap()[..],
+            [FieldValue::Map { entry_count: 0, byte_size: 2, .. }]
+        ));
+        put(&mut db, G, owner, &third);
+        page(&db, "scriptstate");
+        let without = r#"{"name":"c","hypaV3Data":null}"#;
+        put(&mut db, G, owner, without);
+        assert_eq!(stream(&db, G, owner).unwrap(), without);
+        assert_eq!(listing(&db, owner), ["hypaV3Data"]);
+        let left: i64 = db
+            .query_row(
+                "SELECT (SELECT count(*) FROM record_entries) + (SELECT count(*) FROM record_entry_pages)",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(left, 0);
+        record_fields::validate_generation(&db, G).unwrap();
+    }
+
+    #[test]
+    fn maps_hold_a_single_huge_key_and_thousands_of_small_values() {
+        let mut db = split_store();
+        let owner = conversation("c", "x");
+        let huge = format!("\"{}\"", big("번역 원문과 translation. ", 3 << 20));
+        let small: Vec<String> = (0..5_000).map(|index| format!(r#""$v{index}":{index}"#)).collect();
+        let body = format!(r#"{{"scriptstate":{{"source":{huge},{}}},"hypaV3Data":null}}"#, small.join(","));
+        put(&mut db, G, owner, &body);
+        assert_eq!(stream(&db, G, owner).unwrap(), body);
+        let Some(FieldValue::Map { id, entry_count, byte_size }) =
+            record_fields::read_fields(&db, G, owner, &["scriptstate"]).unwrap().pop()
+        else {
+            panic!("scriptstate is a map");
+        };
+        assert_eq!(
+            (entry_count, byte_size),
+            (5_001, (body.len() - r#"{"scriptstate":,"hypaV3Data":null}"#.len()) as u64)
+        );
+        assert_eq!(
+            record_fields::read_entries(&db, G, id, &["source", "$v7", "none"]).unwrap(),
+            [Some(huge.as_bytes().to_vec()), Some(b"7".to_vec()), None,]
+        );
+        let batch = record_fields::entries_after(&db, G, id, Some("$v4998"), 3).unwrap();
+        assert_eq!(batch.iter().map(|entry| entry.key.as_str()).collect::<Vec<_>>(), ["$v4999", "$v5", "$v50"]);
+
+        let replaced = huge.replace("원문", "본문");
+        edit(&mut db, owner, &[("source", replaced.as_bytes()), ("$v7", b"\"seven\"")], &[]).unwrap();
+        let edited = body.replacen(&huge, &replaced, 1).replace(r#""$v7":7,"#, r#""$v7":"seven","#);
+        assert_eq!(stream(&db, G, owner).unwrap(), edited);
+        put(&mut db, G, owner, &body);
+        assert_eq!(stream(&db, G, owner).unwrap(), body);
+        record_fields::validate_record(&db, G, owner).unwrap();
+    }
+
+    #[test]
+    fn field_ids_stay_scoped_to_their_generation() {
+        let mut db = split_store();
+        let owner = conversation("c", "x");
+        let body = r#"{"scriptstate":{"a":1,"b":2},"hypaV3Data":{"s":1}}"#;
+        put(&mut db, G, owner, body);
+        page(&db, "scriptstate");
+        // The same owner in another generation gets the same field IDs.
+        put(&mut db, "generation-b", owner, body);
+        let ids: Vec<(String, i64)> = db
+            .prepare("SELECT generation, field_id FROM record_fields WHERE field = 'scriptstate' ORDER BY generation")
+            .unwrap()
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(ids, [(G.to_owned(), 1), ("generation-b".to_owned(), 1)]);
+        let tx = db.transaction().unwrap();
+        record_fields::edit_map(
+            &tx,
+            "generation-b",
+            owner,
+            "scriptstate",
+            &MapEdit { set: &[("a", b"9")], delete: &["b"] },
+        )
+        .unwrap();
+        tx.commit().unwrap();
+        assert_eq!(stream(&db, G, owner).unwrap(), body);
+        assert_eq!(stream(&db, "generation-b", owner).unwrap(), r#"{"scriptstate":{"a":9},"hypaV3Data":{"s":1}}"#);
+        assert_eq!(pages(&db), 1);
+
+        // A copy takes new IDs of its destination; entries and the index follow.
+        put(&mut db, "generation-c", conversation("c", "other"), body);
+        let tx = db.transaction().unwrap();
+        record_fields::copy_record(&tx, G, "generation-c", owner).unwrap();
+        let record = CompactRecord {
+            compact: r#"{"scriptstate":null,"hypaV3Data":null}"#.to_owned(),
+            external_fields: r#"["scriptstate","hypaV3Data"]"#.to_owned(),
+        };
+        put_parent(&tx, "generation-c", owner, &record);
+        assert!(is_validation(record_fields::copy_record(&tx, G, "generation-c", owner)));
+        tx.commit().unwrap();
+        let copied: Vec<i64> = db
+            .prepare(
+                "SELECT field_id FROM record_fields WHERE generation = 'generation-c' AND key2 = 'x' ORDER BY field_id",
+            )
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(copied, [3, 4]);
+        assert_eq!(stream(&db, "generation-c", owner).unwrap(), body);
+        let copied_pages: i64 = db
+            .query_row(
+                "SELECT count(*) FROM record_entry_pages p JOIN record_fields f ON f.generation = p.generation AND f.field_id = p.field_id
+                 WHERE p.generation = 'generation-c' AND f.key2 = 'x' AND f.field = 'scriptstate'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(copied_pages, 1);
+        record_fields::validate_generation(&db, "generation-c").unwrap();
+
+        // A new identity takes the rows; entries follow by field ID.
+        let renamed = conversation("c", "renamed");
+        let tx = db.transaction().unwrap();
+        assert!(is_validation(record_fields::rekey_record(&tx, G, owner, character("c"))));
+        put_parent(
+            &tx,
+            G,
+            conversation("c", "occupied"),
+            &CompactRecord { compact: "{}".to_owned(), external_fields: "[]".to_owned() },
+        );
+        record_fields::rekey_record(&tx, G, owner, renamed).unwrap();
+        tx.execute(
+            "UPDATE conversations SET conversation_id = 'renamed' WHERE generation = ?1 AND conversation_id = 'x'",
+            [G],
+        )
+        .unwrap();
+        tx.commit().unwrap();
+        assert_eq!(stream(&db, G, renamed).unwrap(), body);
+        put(&mut db, G, conversation("c", "occupied"), r#"{"hypaV3Data":1}"#);
+        let tx = db.transaction().unwrap();
+        assert!(is_validation(record_fields::rekey_record(&tx, G, renamed, conversation("c", "occupied"))));
+        drop(tx);
+
+        // Deletion removes entries and the index with the fields.
+        let tx = db.transaction().unwrap();
+        record_fields::delete_record(&tx, G, renamed).unwrap();
+        record_fields::delete_records_under(&tx, "generation-c", RecordFamily::Conversation, "c").unwrap();
+        tx.execute("DELETE FROM conversations WHERE conversation_id = 'renamed' OR generation = 'generation-c'", [])
+            .unwrap();
+        tx.commit().unwrap();
+        let left: Vec<(String, i64)> = db
+            .prepare(
+                "SELECT generation, count(*) FROM (SELECT generation FROM record_fields UNION ALL SELECT generation FROM record_entries
+                 UNION ALL SELECT generation FROM record_entry_pages) GROUP BY generation ORDER BY generation",
+            )
+            .unwrap()
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(left, [(G.to_owned(), 1), ("generation-b".to_owned(), 3)]);
+        for generation in [G, "generation-b", "generation-c"] {
+            record_fields::validate_generation(&db, generation).unwrap();
+        }
+    }
+
+    fn write(
+        db: &mut Connection,
+        owner: RecordOwner<'_>,
+        name: &str,
+        value: Option<&str>,
+    ) -> Result<FieldWrite, StoreError> {
+        let tx = db.transaction().unwrap();
+        let written = record_fields::write_field(&tx, G, owner, name, value.map(str::as_bytes))?;
+        tx.commit().unwrap();
+        Ok(written)
+    }
+
+    fn compact(db: &Connection, owner: RecordOwner<'_>) -> (String, String) {
+        let sql = match owner.family {
+            RecordFamily::Conversation => {
+                "SELECT compact_detail, external_fields FROM conversations
+                 WHERE generation = ?1 AND character_id = ?2 AND conversation_id = ?3"
+            }
+            RecordFamily::Character => {
+                "SELECT compact_detail, external_fields FROM characters
+                 WHERE generation = ?1 AND character_id = ?2 AND ?3 = ''"
+            }
+            RecordFamily::Preset => {
+                "SELECT compact_value, external_fields FROM bot_presets
+                 WHERE generation = ?1 AND preset_id = ?2 AND ?3 = ''"
+            }
+        };
+        db.query_row(sql, [G, owner.key1, owner.key2], |row| Ok((row.get(0)?, row.get(1)?))).unwrap()
+    }
+
+    #[test]
+    fn fields_move_out_once_and_never_back_on_shrinking() {
+        let mut db = split_store();
+        let owner = character("c");
+        let large = format!("\"{}\"", big("설명 ", 20_000));
+        put(&mut db, G, owner, r#"{"name":"n","desc":"small","tags":[]}"#);
+        assert_eq!(write(&mut db, owner, "desc", Some(&large)).unwrap(), FieldWrite::Changed);
+        assert_eq!(compact(&db, owner), (r#"{"name":"n","desc":null,"tags":[]}"#.to_owned(), r#"["desc"]"#.to_owned()));
+        assert_eq!(stream(&db, G, owner).unwrap(), format!(r#"{{"name":"n","desc":{large},"tags":[]}}"#));
+
+        // A smaller value stays in its row, through a field write and a whole write.
+        assert_eq!(write(&mut db, owner, "desc", Some(r#""short""#)).unwrap(), FieldWrite::Changed);
+        assert_eq!(write(&mut db, owner, "desc", Some(r#""short""#)).unwrap(), FieldWrite::Unchanged);
+        assert_eq!(compact(&db, owner).1, r#"["desc"]"#);
+        let shrunk = r#"{"name":"n","desc":"tiny","tags":[]}"#;
+        assert_eq!(put(&mut db, G, owner, shrunk).external_fields, r#"["desc"]"#);
+        assert_eq!(stream(&db, G, owner).unwrap(), shrunk);
+
+        // Inline fields are replaced, appended and removed in place.
+        write(&mut db, owner, "tags", Some(r#"["a"]"#)).unwrap();
+        write(&mut db, owner, "added", Some("1")).unwrap();
+        write(&mut db, owner, "desc", None).unwrap();
+        assert_eq!(compact(&db, owner), (r#"{"name":"n","tags":["a"],"added":1}"#.to_owned(), "[]".to_owned()));
+        assert_eq!(write(&mut db, owner, "absent", None).unwrap(), FieldWrite::Unchanged);
+        let rows: i64 = db.query_row("SELECT count(*) FROM record_fields", [], |row| row.get(0)).unwrap();
+        assert_eq!(rows, 0);
+        assert!(is_validation(write(&mut db, owner, "name", Some(r#""x""#))));
+        assert!(is_validation(write(&mut db, character("missing"), "desc", Some("1"))));
+        assert!(is_validation(write(&mut db, owner, "desc", Some("{"))));
+
+        // A conversation's variables move out on their first write and change form in place.
+        let chat = conversation("c", "x");
+        put(&mut db, G, chat, r#"{"name":"c"}"#);
+        write(&mut db, chat, "scriptstate", Some(r#"{"a":1}"#)).unwrap();
+        assert_eq!(
+            compact(&db, chat),
+            (r#"{"name":"c","scriptstate":null}"#.to_owned(), r#"["scriptstate"]"#.to_owned())
+        );
+        write(&mut db, chat, "scriptstate", Some("null")).unwrap();
+        write(&mut db, chat, "scriptstate", Some(r#"{"a":1,"b":[2]}"#)).unwrap();
+        assert_eq!(positions(&db, "scriptstate"), [("a".to_owned(), 0), ("b".to_owned(), 1)]);
+        assert_eq!(stream(&db, G, chat).unwrap(), r#"{"name":"c","scriptstate":{"a":1,"b":[2]}}"#);
+
+        // A body kept whole is rewritten as the released writer writes it, then split again.
+        let repeated = conversation("c", "repeated");
+        put(&mut db, G, repeated, r#"{ "name" : "a", "name":"b" }"#);
+        write(&mut db, repeated, "hypaV3Data", Some("[]")).unwrap();
+        assert_eq!(
+            compact(&db, repeated),
+            (r#"{"name":"b","hypaV3Data":null}"#.to_owned(), r#"["hypaV3Data"]"#.to_owned())
+        );
+        assert_eq!(stream(&db, G, repeated).unwrap(), r#"{"name":"b","hypaV3Data":[]}"#);
+        record_fields::validate_generation(&db, G).unwrap();
+    }
+}
