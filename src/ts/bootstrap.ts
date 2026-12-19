@@ -96,7 +96,7 @@ import { withPersistentRevisionLease } from "./storage/persistentRecordIterator"
 import {
     initializePersistentStorage,
 } from "./storage/persistentStorageRuntime";
-import { compactRequestedStoreAtStart, showStoreCompactionNotice } from "./storage/storeCompaction";
+import { compactRequestedStoreAtStart, showStoreCompactionNotice, upgradeStoreAtStart } from "./storage/storeCompaction";
 import {
     acknowledgeRecoveredNativeRestores,
     reconcileNativeFileJobsBeforeBootstrap,
@@ -238,6 +238,7 @@ export async function loadData() {
         }
 
         await transition('persistent-storage', language.risuNest.startup.storage)
+        if (isTauri) await upgradeStoreAtStart((text) => { LoadingStatusState.text = text })
         const storeCompaction = isTauri
             ? await compactRequestedStoreAtStart((text) => { LoadingStatusState.text = text })
             : null

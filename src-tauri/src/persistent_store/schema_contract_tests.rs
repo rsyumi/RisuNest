@@ -172,37 +172,57 @@ fn fresh_split_layout_validates_and_matches_an_in_place_upgrade() {
     let version: u32 = fresh.query_row("PRAGMA user_version", [], |row| row.get(0)).unwrap();
     assert_eq!(version, super::schema::V2_SCHEMA_VERSION);
 
-    let mut upgraded = rusqlite::Connection::open_in_memory().unwrap();
-    super::schema::create_schema(&mut upgraded).unwrap();
-    upgraded.execute_batch(
-        "ALTER TABLE bot_presets RENAME COLUMN value TO compact_value;
-         ALTER TABLE bot_presets ADD COLUMN external_fields TEXT NOT NULL DEFAULT '[]';
-         ALTER TABLE characters RENAME COLUMN detail TO compact_detail;
-         ALTER TABLE characters ADD COLUMN external_fields TEXT NOT NULL DEFAULT '[]';
-         ALTER TABLE conversations RENAME COLUMN detail TO compact_detail;
-         ALTER TABLE conversations ADD COLUMN external_fields TEXT NOT NULL DEFAULT '[]';",
-    ).unwrap();
-    for table in ["bot_presets", "characters", "conversations"] {
-        let definition = |db: &rusqlite::Connection| -> String {
-            let sql: String = db.query_row(
-                "SELECT sql FROM sqlite_master WHERE type='table' AND name=?1", [table], |row| row.get(0),
-            ).unwrap();
-            super::schema::normalize_schema_sql(&sql)
-        };
-        assert_eq!(definition(&upgraded), definition(&fresh), "{table}");
-    }
-    // The indexes and change triggers of those tables survive the upgrade unchanged.
-    let attached = |db: &rusqlite::Connection| -> BTreeSet<(String, String, String)> {
-        db.prepare(
-            "SELECT type, name, sql FROM sqlite_master WHERE type IN ('index', 'trigger') AND sql IS NOT NULL
-             AND tbl_name IN ('bot_presets', 'characters', 'conversations')",
-        ).unwrap().query_map([], |row| {
-            let (kind, name, sql): (String, String, String) = (row.get(0)?, row.get(1)?, row.get(2)?);
-            let sql = if kind == "index" { super::schema::normalize_schema_sql(&sql) } else { sql };
-            Ok((kind, name, sql))
+    // A released library, upgraded in place by the upgrade that runs at start.
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join(super::DATABASE_FILE);
+    let mut released = rusqlite::Connection::open(&path).unwrap();
+    released.query_row("PRAGMA journal_mode = WAL", [], |_| Ok(())).unwrap();
+    super::schema::create_schema(&mut released).unwrap();
+    drop(released);
+    let context = super::upgrade_v2::UpgradeContext { retained_stage: None, available_space: &|_| Ok(u64::MAX) };
+    let outcome = super::upgrade_v2::upgrade_library(&path, &context, &mut |_| Ok(())).unwrap();
+    assert_eq!(outcome, super::upgrade_v2::Upgrade::Upgraded);
+    let upgraded = rusqlite::Connection::open(&path).unwrap();
+    super::schema::validate_v2_schema(&upgraded).unwrap();
+    let version: u32 = upgraded.query_row("PRAGMA user_version", [], |row| row.get(0)).unwrap();
+    assert_eq!(version, super::schema::V2_SCHEMA_VERSION);
+
+    // Every object by type, name and table, tables and indexes under the production
+    // normalization and triggers exactly; object order and page numbers differ.
+    let objects = |db: &rusqlite::Connection| -> BTreeSet<(String, String, String, Option<String>)> {
+        db.prepare("SELECT type, name, tbl_name, sql FROM sqlite_master").unwrap().query_map([], |row| {
+            let (kind, name, table, sql): (String, String, String, Option<String>) =
+                (row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?);
+            let sql = if kind == "trigger" { sql } else { sql.as_deref().map(super::schema::normalize_schema_sql) };
+            Ok((kind, name, table, sql))
         }).unwrap().collect::<Result<_, _>>().unwrap()
     };
-    assert_eq!(attached(&upgraded), attached(&fresh));
+    assert_eq!(objects(&upgraded), objects(&fresh));
+    // Columns in order with their types, defaults and keys, index keys in order, and the rows
+    // a new library starts with.
+    let shape = |db: &rusqlite::Connection| -> Vec<String> {
+        let mut shape = Vec::new();
+        for (kind, name, ..) in objects(db) {
+            let pragma = match kind.as_str() {
+                "table" => "table_xinfo",
+                "index" => "index_xinfo",
+                _ => continue,
+            };
+            let mut statement = db.prepare(&format!("SELECT * FROM pragma_{pragma}(?1)")).unwrap();
+            let columns = statement.column_count();
+            let rows = statement.query_map([&name], |row| {
+                (0..columns).map(|index| row.get::<_, rusqlite::types::Value>(index).map(|value| format!("{value:?}")))
+                    .collect::<Result<Vec<_>, _>>()
+            }).unwrap().collect::<Result<Vec<_>, _>>().unwrap();
+            shape.push(format!("{kind} {name} {rows:?}"));
+            if kind == "table" {
+                let count: i64 = db.query_row(&format!("SELECT COUNT(*) FROM \"{name}\""), [], |row| row.get(0)).unwrap();
+                shape.push(format!("rows {name} {count}"));
+            }
+        }
+        shape
+    };
+    assert_eq!(shape(&upgraded), shape(&fresh));
 }
 
 #[test]

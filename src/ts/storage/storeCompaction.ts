@@ -1,6 +1,7 @@
 import { Channel, invoke } from '@tauri-apps/api/core'
 import { language } from 'src/lang'
 import { alertConfirm, alertError, alertNormal } from '../alert'
+import { storeUpgradeNoSpaceCode } from '../bootFailureClassification'
 import { restartNativeApp } from './nativePersistentMaintenance'
 import { flushPendingData } from './persistentDataRuntime.svelte'
 import { formatRisuNestStorageBytes } from './risuNestStorageDashboard'
@@ -16,6 +17,39 @@ type StoreCompactionRequest = { kind: 'requested' } | { kind: 'no-space'; shortf
 interface StoreCompactionProgress {
     doneBytes: number
     totalBytes: number
+}
+
+interface StoreUpgradeProgress {
+    phase: 'cleanup' | 'preflight' | 'prepare' | 'converting' | 'verifying' | 'committing' | 'committed'
+    done: number
+    total: number
+}
+
+type StoreUpgradeResult = { kind: 'upgraded' } | { kind: 'no-space'; shortfallBytes: number | null }
+
+/**
+ * Switches a database saved by an earlier version to the current format before the
+ * store opens, and passes the loading text to `show` while it runs. Throws when the
+ * switch fails, and the database then stays as it was.
+ */
+export async function upgradeStoreAtStart(show: (text: string) => void): Promise<void> {
+    const strings = language.risuNest.startup
+    const progress = new Channel<StoreUpgradeProgress>()
+    progress.onmessage = ({ phase, done, total }) => {
+        // The figure stays below 100 until the phase ends.
+        const percent = String(total > 0 ? Math.min(99, Math.floor((done / total) * 100)) : 0)
+        if (phase === 'converting') show(strings.upgrading.replace('{0}', percent))
+        else if (phase === 'verifying') show(strings.upgradeVerifying.replace('{0}', percent))
+        else if (phase === 'committing' || phase === 'committed') show(strings.upgradeSaving)
+        else show(strings.upgradePreparing)
+    }
+    const result = await invoke<StoreUpgradeResult | null>('pds_store_upgrade_at_start', { progress })
+    if (result?.kind === 'no-space') {
+        throw Object.assign(new Error('Not enough storage space to switch the database format'), {
+            code: storeUpgradeNoSpaceCode,
+            shortfallBytes: result.shortfallBytes,
+        })
+    }
 }
 
 /**

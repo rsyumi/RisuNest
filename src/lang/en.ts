@@ -2590,6 +2590,10 @@ export const languageEnglish = {
         startup: {
             storage: 'Opening storage',
             compacting: 'Compacting database {0}%',
+            upgradePreparing: 'Preparing to switch the database format',
+            upgrading: 'Switching the database format {0}%',
+            upgradeVerifying: 'Checking the switched database {0}%',
+            upgradeSaving: 'Saving the switched database',
             data: 'Preparing chat data',
             compatibility: 'Preparing plugin compatibility data',
             plugins: 'Preparing plugins',
@@ -3482,6 +3486,10 @@ export const languageEnglish = {
                 'The store in the data folder was saved by a different version of RisuNest, so this version cannot open it, and restarting will not open it either. To keep its data, first save the original data with Save a copy. Then delete the data folder and start RisuNest again.',
             storeOpen:
                 'The local data store could not be opened. Another copy of RisuNest may still be using it, or the data folder may be unreadable. Close any other running copy, then start RisuNest again.',
+            upgradeNoSpace:
+                'Not enough storage space to switch the database format. Free up at least {0} and start RisuNest again.',
+            upgradeNoSpaceUnknown:
+                'Not enough storage space to switch the database format. Free up storage space and start RisuNest again.',
             unknown:
                 'Startup failed before the app finished loading. The details below show what went wrong.',
             restart: 'Restart',
