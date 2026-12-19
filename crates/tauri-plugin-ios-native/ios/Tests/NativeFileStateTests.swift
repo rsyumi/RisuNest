@@ -56,9 +56,10 @@ final class NativeFileStateTests: XCTestCase {
         let current = try folder(old: true)
         let earlier = try folder(old: false)
         let legacy = try folder(old: false)
-        let unowned = try folder(old: true)
+        // Old enough to go, and named by no receipt.
+        _ = try folder(old: true)
         let recent = try folder(old: false)
-        _ = try receipt(["state": "pending", "folder": current, "launch": "current"])
+        _ = try receipt(NativeFileState.pendingReceipt(folder: current))
         let earlierId = try receipt(["state": "pending", "folder": earlier, "launch": "earlier"])
         // A receipt the released app wrote has no launch.
         let legacyId = try receipt(["state": "pending", "folder": legacy])
@@ -66,7 +67,7 @@ final class NativeFileStateTests: XCTestCase {
         let unreadable = root.appendingPathComponent("receipts/00000000-0000-4000-8000-000000000000.json")
         try Data("{".utf8).write(to: unreadable)
 
-        state.sweep(staleBefore: Date().addingTimeInterval(-60), launch: "current")
+        state.sweep(staleBefore: Date().addingTimeInterval(-60))
 
         let left = Set(try manager.contentsOfDirectory(atPath: root.path))
         XCTAssertEqual(left, [current, recent, "receipts"])
