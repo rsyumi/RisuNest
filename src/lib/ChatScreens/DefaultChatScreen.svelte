@@ -961,7 +961,7 @@
     function appendPostedFiles(inputOwner: ChatComposerState, results: Awaited<ReturnType<typeof postChatFile>>) {
         if (!results) return
         for (const result of results) {
-            if (result?.type === 'asset') inputOwner.attachments.push(result.data)
+            if (result?.type === 'asset') chatScreenState.attachUploaded(inputOwner, result.data, inputOwner === emptyComposer && !disposed)
             if (result?.type === 'text') inputOwner.text += `{{file::${result.name}::${result.data}}}`
         }
         if (!disposed && composer === inputOwner) updateInputSizeAll()

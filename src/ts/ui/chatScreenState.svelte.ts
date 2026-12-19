@@ -77,6 +77,18 @@ export class ChatScreenStateStore {
         this.discard(composer.attachments.splice(index, 1))
     }
 
+    /**
+     * Adds an uploaded file to its draft, or deletes the file when the draft was dropped during the upload.
+     * `shownWithoutOwner` keeps a draft that is on screen without a conversation, which this store does not hold.
+     */
+    attachUploaded(composer: ChatComposerState, file: string, shownWithoutOwner = false): void {
+        if (shownWithoutOwner || [...this.entries.values()].some((entry) => entry.composer === composer)) {
+            composer.attachments.push(file)
+        } else {
+            this.discard([file])
+        }
+    }
+
     /** Keeps the files of a send from deletion until the returned release runs. */
     holdSending(files: readonly string[]): () => void {
         for (const file of files) this.sendingFiles.set(file, (this.sendingFiles.get(file) ?? 0) + 1)
