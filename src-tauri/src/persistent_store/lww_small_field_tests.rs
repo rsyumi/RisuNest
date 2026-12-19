@@ -283,6 +283,9 @@ fn root_member_units_write_only_their_member() {
             RootMutation::Set { key: "plugins".into(), value: json!([
                 {"name":"synthetic-plugin","script":"x".repeat(512 * 1024)}, {"name":"small-plugin"},
             ]) },
+            RootMutation::Set { key: "explicitGlobalChatVariables".into(), value: json!({
+                "large":"v".repeat(512 * 1024), "synthetic":"before",
+            }) },
         ]),
         conversations: Some(vec![ConversationMutation::ReplaceRange {
             character_id: "synthetic-character".into(),
@@ -344,13 +347,49 @@ fn root_member_units_write_only_their_member() {
         kind: crate::persistent_store::root_store::RootFieldKind::Collection,
         order: ["c", "a", "large-module", "d"].map(String::from).into(),
     });
-    let fields = crate::persistent_store::query::read_root_fields(&store.connection, &generation, &["personas", "plugins", "explicitGlobalChatVariables"]);
-    assert!(fields.is_err(), "the large plugin stays unreadable");
-    let fields = crate::persistent_store::query::read_root_fields(&store.connection, &generation, &["personas", "explicitGlobalChatVariables"]).unwrap();
+    for field in ["plugins", "explicitGlobalChatVariables"] {
+        let fields = crate::persistent_store::query::read_root_fields(&store.connection, &generation, &["personas", field]);
+        assert!(fields.is_err(), "the large {field} member stays unreadable");
+    }
+    let fields = crate::persistent_store::query::read_root_fields(&store.connection, &generation, &["personas"]).unwrap();
     assert_eq!(fields["personas"], json!([{"id":"old-persona","name":"New"}]));
-    assert_eq!(fields["explicitGlobalChatVariables"], json!({"synthetic":"after"}));
+    let variables = crate::persistent_store::root_store::read_members(&store.connection, &generation, "explicitGlobalChatVariables", &["synthetic"]).unwrap();
+    assert_eq!(variables, [Some(br#""after""#.to_vec())]);
     let members = crate::persistent_store::root_store::read_members(&store.connection, &generation, "modules", &["a", "b", "d"]).unwrap();
     assert_eq!(members, [Some(br#"{"id":"a","name":"A"}"#.to_vec()), None, Some(br#"{"id":"d"}"#.to_vec())]);
+}
+
+/// An order unit moves records across the index widths 127 to 128 and 130 to 131 by their
+/// configured index alone, so it reads and writes no record body.
+#[test]
+fn order_units_move_records_by_their_index_alone() {
+    let (_directory, mut store) = fixture();
+    let mut ids: Vec<String> = (0..132).map(|index| format!("preset-{index:03}")).collect();
+    let presets = ids.iter().map(|id| json!({"id":id,"name":id,"mainPrompt":"p".repeat(64 * 1024)})).collect();
+    store.commit(&WorkingSetCommit { expected_revision: 1, replace_presets: Some(presets), ..Default::default() }).unwrap();
+    store.connection.execute_batch("CREATE TEMP TABLE record_writes (row TEXT);
+        CREATE TEMP TRIGGER preset_updates AFTER UPDATE ON bot_presets
+        BEGIN INSERT INTO record_writes VALUES (NEW.preset_id || ' ' || OLD.configured_index || ' ' || NEW.configured_index
+            || CASE WHEN NEW.compact_value IS OLD.compact_value AND NEW.external_fields IS OLD.external_fields
+                AND NEW.name IS OLD.name AND NEW.image IS OLD.image THEN '' ELSE ' body' END); END;
+        CREATE TEMP TRIGGER field_updates AFTER UPDATE ON record_fields
+        BEGIN INSERT INTO record_writes VALUES ('field ' || NEW.key1); END;
+        CREATE TEMP TRIGGER field_inserts AFTER INSERT ON record_fields
+        BEGIN INSERT INTO record_writes VALUES ('field ' || NEW.key1); END;
+        CREATE TEMP TRIGGER field_deletes AFTER DELETE ON record_fields
+        BEGIN INSERT INTO record_writes VALUES ('field ' || OLD.key1); END;").unwrap();
+    assert!(crate::persistent_store::tests::zero_overflow_pages(&store, &["bot_presets", "record_fields"]) > 0);
+    ids.swap(127, 128);
+    ids.swap(130, 131);
+    store.commit(&WorkingSetCommit {
+        expected_revision: 2,
+        unit_mutations: Some(vec![set(&["order", "presets"], json!(ids))]),
+        ..Default::default()
+    }).unwrap();
+    let mut writes: Vec<String> = store.connection.prepare("SELECT row FROM record_writes").unwrap()
+        .query_map([], |row| row.get(0)).unwrap().collect::<Result<_, _>>().unwrap();
+    writes.sort();
+    assert_eq!(writes, ["preset-127 127 128", "preset-128 128 127", "preset-130 130 131", "preset-131 131 130"]);
 }
 
 #[test]
