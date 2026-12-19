@@ -1,5 +1,5 @@
 import type { OutputPluginDispatch } from "../request/request";
-import { approveLocalMCP } from './stdioApproval';
+import { approveLocalMCP, forgetLocalMCPApproval } from './stdioApproval';
 import { getCurrentChat, getDatabase } from "src/ts/storage/database.svelte";
 import { MCPClient, type JsonRPC, type MCPTool, type RPCToolCallContent } from "./mcplib";
 import { DBState } from "src/ts/stores.svelte";
@@ -325,6 +325,7 @@ export async function importMCPModule(){
         alertError('Invalid URL');
         return;
     }
+    let registered = false
     try {
         if (x.startsWith('stdio:')) {
             const config = JSON.parse(x.slice('stdio:'.length));
@@ -362,10 +363,17 @@ export async function importMCPModule(){
                 selective: false
             }]
         })
+        registered = true
         alertNormal(`MCP module imported successfully!\nName: ${meta.serverInfo.name}`);
 
     } catch (error) {
         alertError(error)
+    } finally {
+        // A local command approved for a module that was not added has no owner.
+        if (!registered) {
+            await forgetLocalMCPApproval(x, getDatabase().modules.flatMap((module) => module.mcp?.url ? [module.mcp.url] : []))
+                .catch((error) => console.error('Failed to remove the local MCP approval:', error))
+        }
     }
 }
 
