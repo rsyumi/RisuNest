@@ -31,6 +31,8 @@ const GROUP_ROWS: usize = 256;
 const GROUP_BYTES: u64 = 32 * 1024 * 1024;
 /// Free space kept for finishing, rolling back and reopening.
 const SPACE_MARGIN: u64 = 32 * 1024 * 1024;
+/// Body bytes read per step, so that progress moves while one large body is read.
+const READ_STEP: usize = 1024 * 1024;
 
 /// The renames and appended columns that turn the released record tables into the split ones.
 const RECORD_COLUMNS_SQL: &str = "
@@ -606,7 +608,8 @@ struct BodyReader<'c, 'p, 'r, 'a> {
 impl Read for BodyReader<'_, '_, '_, '_> {
     fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
         let Some(blob) = self.blob.as_mut() else { return Ok(0) };
-        let read = blob.read(buffer)?;
+        let step = buffer.len().min(READ_STEP);
+        let read = blob.read(&mut buffer[..step])?;
         if read == 0 {
             if let Some(blob) = self.blob.take() {
                 blob.close().map_err(std::io::Error::other)?;
@@ -619,12 +622,16 @@ impl Read for BodyReader<'_, '_, '_, '_> {
     }
 }
 
-/// Hashes what the split readers stream.
-struct BodyWriter(Sha256);
+/// Hashes what the split readers stream, reporting progress as it goes.
+struct BodyWriter<'p, 'r, 'a> {
+    hasher: Sha256,
+    progress: &'p mut Progress<'r, 'a>,
+}
 
-impl Write for BodyWriter {
+impl Write for BodyWriter<'_, '_, '_> {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        self.0.update(bytes);
+        self.hasher.update(bytes);
+        self.progress.advance(bytes.len() as u64).map_err(std::io::Error::other)?;
         Ok(bytes.len())
     }
 
@@ -872,13 +879,12 @@ fn prove(
     converted.extend(digests.keys().map(|(generation, _)| generation.clone()));
     for generation in converted {
         if let Some(expected) = digests.get(&(generation.clone(), "root")) {
-            let mut out = BodyWriter(Sha256::new());
+            let mut out = BodyWriter { hasher: Sha256::new(), progress: &mut *progress };
             let length = root_store::stream_root(tx, &generation, &mut out)?;
-            let BodyWriter(mut hasher) = out;
+            let mut hasher = out.hasher;
             absorb_body_end(&mut hasher, length);
             let mut family = FamilyHasher::default();
             family.add(hasher, length);
-            progress.advance(length)?;
             if family.finish() != *expected {
                 return Err(mismatch("root"));
             }
@@ -886,10 +892,9 @@ fn prove(
         }
         for table in record_tables() {
             let digest = walk_records(tx, &generation, &table, |row| {
-                let mut out = BodyWriter(row.hasher);
+                let mut out = BodyWriter { hasher: row.hasher, progress: &mut *progress };
                 let length = record_fields::stream_record(tx, &generation, table.owner(&row.keys), &mut out)?;
-                progress.advance(length)?;
-                Ok((out.0, length))
+                Ok((out.hasher, length))
             });
             let digest = match digest {
                 Ok(digest) => digest,
