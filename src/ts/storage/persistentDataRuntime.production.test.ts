@@ -443,13 +443,12 @@ describe('production persistent working-set publication', () => {
         const indexedDB = new IDBFactory()
         const store = new IndexedDbPersistentDataStore('root-publication-edit', indexedDB, IDBKeyRange)
         await store.open()
-        const { revision } = await store.replaceFromDatabase(initial)
+        await store.replaceFromDatabase(initial)
         setDatabaseLite(initial)
         selectedCharID.set(-1)
-        const adapter = createProductionStateAdapter()
-        const coordinator = new SaveCoordinator({ store, ...adapter })
-        coordinator.initialize(revision)
-        const markDirty = vi.fn((bytes: number) => coordinator.markPersistentDataDirty(bytes))
+        const runtime = createPersistentDataRuntime({ store, state: createProductionStateAdapter(), prepareDatabase: async (value) => value })
+        await runtime.initializeActiveWorkingSet(getDatabase())
+        const markDirty = vi.fn((bytes: number) => runtime.markPersistentDataDirty(bytes))
         const dispose = observePersistentSaveChanges({
             readDatabase: getDatabase, readSelectedCharacter: () => null, markDirty,
         })
@@ -457,7 +456,7 @@ describe('production persistent working-set publication', () => {
         try {
             flushSync()
             const module = getDatabase().modules[0]
-            await coordinator.mutatePersistentPresets('import-preset', ({ root, presets }) => {
+            await runtime.mutatePersistentPresets('import-preset', ({ root, presets }) => {
                 module.name = 'Edited during the import'
                 presets.push({ id: 'imported', name: 'Imported' } as Database['botPresets'][number])
                 root.currentPluginProvider = 'After'
@@ -466,12 +465,13 @@ describe('production persistent working-set publication', () => {
             expect(commit).toHaveBeenCalledOnce()
             expect(JSON.stringify(commit.mock.calls[0][0])).not.toContain('Edited during the import')
             flushSync()
-            expect(getDatabase().modules[0].name).toBe('Edited during the import')
+            expect(getDatabase().modules[0]).toBe(module)
+            expect(module.name).toBe('Edited during the import')
             markDirty.mockClear()
             module.description = 'Edited after publication'
             flushSync()
             expect(markDirty).toHaveBeenCalled()
-            await coordinator.flushPendingDataLocally('synthetic-retained-editor')
+            await runtime.flushPendingDataLocally('synthetic-retained-editor')
             const reopened = new IndexedDbPersistentDataStore('root-publication-edit', indexedDB, IDBKeyRange)
             await reopened.open()
             expect((await reopened.readRoot()).value).toMatchObject({

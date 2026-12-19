@@ -1972,6 +1972,32 @@ describe('SaveCoordinator', () => {
         expect(JSON.stringify(events)).not.toMatch(/Never published|preset commit failed/)
     })
 
+    it('rejects a preset operation that uses an undeclared root field without committing', async () => {
+        const database = makeDatabase()
+        const commit = vi.fn()
+        const store = createStoreStub({
+            commit,
+            readRootSelection: async (selection) => projectRootSelection(captureRoot(database), 8, selection),
+            queryPresets: vi.fn(async () => ({ revision: 8, items: [{ id: '0', configuredIndex: 0, name: 'First' }] })),
+            readPreset: vi.fn(async () => ({ revision: 8, value: { name: 'First' } as Database['botPresets'][number] })),
+        })
+        const coordinator = new SaveCoordinator({
+            store,
+            captureRoot: () => captureRoot(database),
+            capturePresets: () => null,
+            captureSelectedCharacter: () => database.characters[0],
+            replaceDatabase: () => undefined,
+        })
+        coordinator.initialize(8)
+
+        await expect(coordinator.mutatePersistentPresets('undeclared-field', ({ root }) => {
+            (root as unknown as Database).username = 'Never stored'
+        })).rejects.toThrow('undeclared root field username')
+
+        expect(commit).not.toHaveBeenCalled()
+        expect(coordinator.revision).toBe(8)
+    })
+
     it('preserves and flushes a maximum preset edit made while explicit commit is pending', async () => {
         const database = makeDatabase()
         database.botPresets = [{ name: 'Initial', mainPrompt: 'initial' }] as Database['botPresets']
