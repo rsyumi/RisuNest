@@ -523,6 +523,8 @@ export async function loadData() {
         })
         let officialReconcilePublish = false
         if (!excluded('account')) await transition('account-bootstrap', language.risuNest.startup.account)
+        // Account startup initializes the working set, so a start without it must do so itself.
+        if (excluded('account')) await initializeActiveWorkingSet(local.database)
         const accountBootstrap = excluded('account') ? { officialEnabled: false } : await initializeOfficialAccountBootstrap({
             isTauri,
             local,

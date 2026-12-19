@@ -117,6 +117,7 @@ import { compactRequestedStoreAtStart, showStoreCompactionNotice } from './stora
 import { bootFailure, LoadingStatusState } from './stores.svelte'
 import { loadRisuAccountData } from './drive/accounter'
 import { initializeOfficialAccountBootstrap } from './storage/sync/officialAccountBootstrap'
+import { initializeActiveWorkingSet } from './storage/persistentDataRuntime.svelte'
 import { initializeNativeSyncBindings, installServerSyncProduction } from './storage/sync/serverSyncProduction'
 import { createSyncExitCoordinator } from './storage/syncExitCoordinator'
 import { getExternalStorageBridge } from './storage/sync/external/bridge'
@@ -212,6 +213,7 @@ describe('bootstrap recovery exclusions', () => {
             stage: 'ui-state', message: startup.stop.message,
         }))
         expect(initializeOfficialAccountBootstrap).not.toHaveBeenCalled()
+        expect(initializeActiveWorkingSet).toHaveBeenCalledOnce()
         expect(loadRisuAccountData).not.toHaveBeenCalled()
         expect(startup.reconcile).not.toHaveBeenCalled()
         expect(startup.external).not.toHaveBeenCalled()
