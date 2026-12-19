@@ -208,11 +208,6 @@ pub(crate) fn reclaim_terminal_spools_later(app: &AppHandle) {
                 .admission.clone();
             for (_, job) in &page {
                 let Ok((cancel, _claim)) = app.state::<JobCommandState>().claim(job) else { continue; };
-                if let Err(error) = tauri::async_runtime::block_on(
-                    super::runtime::abort_left_uploads(&app, job, &cancel),
-                ) {
-                    crate::nlog!("warn", "External uploads of an ended job were not aborted: {error}");
-                }
                 let result = (|| -> Result<()> {
                     let _permit = admission.file(false).map_err(local_error)?;
                     cancel.check()?;

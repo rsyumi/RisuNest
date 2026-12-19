@@ -957,6 +957,7 @@ pub(crate) fn open_for_renderer<R: tauri::Runtime>(
             }
         }
         crate::external_storage::leftovers::collect_released_content_later(app);
+        crate::external_storage::runtime::abort_left_uploads_later(app);
     }
     Ok(opened)
 }

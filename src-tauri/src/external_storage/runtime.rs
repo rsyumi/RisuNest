@@ -998,10 +998,8 @@ pub(crate) fn wake_job(app: AppHandle, id: String) -> Result<()> {
         drop(claim);
         if outcome_persisted {
             if let Ok(settled) = root(&app).and_then(|root| JobStore::open(&root)?.read(&job.id)) {
-                if settled.terminal() {
-                    if let Err(error) = abort_left_uploads(&app, &settled, &Cancellation::default()).await {
-                        crate::nlog!("warn", "External uploads of an ended job were not aborted: {error}");
-                    }
+                if let Err(error) = abort_left_uploads(&app, &settled, &Cancellation::default()).await {
+                    crate::nlog!("warn", "External uploads of an ended job were not aborted: {error}");
                 }
             }
             let cleaned = (|| -> Result<()> {
@@ -1132,12 +1130,16 @@ pub(crate) fn job_directory(root: &std::path::Path, connection: &str, job: &str)
         ))
 }
 /// Aborts the multipart uploads a terminal job left, which the provider keeps
-/// until then. The connection is opened only when there is one to abort.
+/// until then. A job that may still run keeps them to resume. The connection
+/// is opened only when there is one to abort.
 pub(crate) async fn abort_left_uploads<R: Runtime>(
     app: &AppHandle<R>,
     job: &DurableJob,
     cancel: &Cancellation,
 ) -> Result<()> {
+    if !job.terminal() {
+        return Ok(());
+    }
     let directory = job_directory(&root(app)?, &job.request.connection_id, &job.id);
     let uploads = super::journal::TransferJournal::left_uploads(&directory, &job.id)?;
     if uploads.is_empty() {
@@ -1151,6 +1153,30 @@ pub(crate) async fn abort_left_uploads<R: Runtime>(
         super::journal::TransferJournal::forget_upload(&directory, &job.id, &object)?;
     }
     Ok(())
+}
+/// Aborts, after a restart, the uploads terminal jobs left, such as those of a
+/// job that was cancelled or failed just before the app was stopped.
+pub(crate) fn abort_left_uploads_later<R: Runtime>(app: &AppHandle<R>) {
+    let Some(state) = app.try_state::<JobCommandState>() else { return; };
+    let Some(root) = state.root.get().cloned() else { return; };
+    if !root.join("external-jobs.sqlite").is_file() { return; }
+    let worker = state.track_worker();
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let _worker = worker;
+        let jobs = match JobStore::open(&root).and_then(|store| store.list()) {
+            Ok(jobs) => jobs,
+            Err(error) => {
+                crate::nlog!("warn", "External jobs were not read for uploads to abort: {error}");
+                return;
+            }
+        };
+        for job in &jobs {
+            if let Err(error) = abort_left_uploads(&app, job, &Cancellation::default()).await {
+                crate::nlog!("warn", "External uploads of an ended job were not aborted: {error}");
+            }
+        }
+    });
 }
 fn retaining_spool_directories(root: &std::path::Path, store: &JobStore) -> Result<Vec<(String, PathBuf)>> {
     let mut directories = store.list_retaining()?.into_iter().map(|job| {
@@ -2535,9 +2561,10 @@ mod tests {
         assert_eq!(job_summary(root.path(), job)["completedBytes"], "123");
     }
 
-    /// A multipart upload a terminal job left is aborted through the
-    /// connection's provider and forgotten in the journal on disk, so a later
-    /// pass, such as the one after a restart, sends nothing again.
+    /// The pass after a restart aborts a multipart upload a terminal job left,
+    /// through the connection's provider, and forgets it in the journal on
+    /// disk, so nothing is sent again. A job that may still run keeps its
+    /// session to resume.
     #[test]
     fn a_terminal_job_aborts_the_uploads_it_left_once() {
         use crate::external_storage::{fake, journal::{JobIdentity, TransferJournal}};
@@ -2555,31 +2582,42 @@ mod tests {
             let jobs = JobCommandState::default();
             jobs.root.set(root.to_owned()).unwrap();
             app.manage(jobs);
-            let mut job = automatic_job();
-            job.summary["state"] = json!("cancelled");
-            let journal_directory = job_directory(root, "x", &job.id);
-            let mut journal = TransferJournal::open(&journal_directory, JobIdentity {
-                job_id: job.id.clone(), connection_id: "x".into(), repository_id: repository.repository_id.clone(),
-                capture_id: "capture".into(), capture: job.admission_identity.clone(),
-            }).unwrap();
+            let session = |object: &str| ResumeData::S3Multipart(format!(
+                r#"{{"uploadId":"synthetic","key":"packs/{object}","partSize":1024,"parts":[]}}"#
+            ));
+            let mut ended = automatic_job();
+            ended.summary["state"] = json!("cancelled");
+            let mut waiting = automatic_job();
+            waiting.summary["state"] = json!("waiting");
+            let store = JobStore::open(root).unwrap();
             let bytes = b"synthetic sealed ciphertext";
-            for object in ["pack-a", "pack-b"] {
+            for (job, object) in [(&ended, "pack-a"), (&waiting, "pack-b")] {
+                store.put(job).unwrap();
+                let mut journal = TransferJournal::open(&job_directory(root, "x", &job.id), JobIdentity {
+                    job_id: job.id.clone(), connection_id: "x".into(), repository_id: repository.repository_id.clone(),
+                    capture_id: "capture".into(), capture: job.admission_identity.clone(),
+                }).unwrap();
                 std::fs::write(journal.spool_path(object), bytes).unwrap();
                 journal.register(&ObjectIntent {
                     repository_id: repository.repository_id.clone(), job_id: job.id.clone(), object_id: object.into(),
                     role: ObjectRole::Pack, byte_length: bytes.len() as u64, sha256: risunest_sync_wire::hash(bytes),
                 }).unwrap();
+                let resume = ResumeState { data: session(object), confirmed_offset: 0, expires_at_ms: None };
+                journal.attempted(object, Some(&resume)).unwrap();
             }
-            let session = r#"{"uploadId":"synthetic","key":"packs/pack-a","partSize":1024,"parts":[]}"#;
-            let data = ResumeData::S3Multipart(session.into());
-            journal.attempted("pack-a", Some(&ResumeState { data: data.clone(), confirmed_offset: 0, expires_at_ms: None })).unwrap();
-            journal.attempted("pack-b", None).unwrap();
-            drop(journal);
 
-            abort_left_uploads(app.handle(), &job, &cancel).await.unwrap();
-            assert_eq!(provider.aborted_uploads(), [serde_json::to_string(&data).unwrap()]);
-            assert!(TransferJournal::left_uploads(&journal_directory, &job.id).unwrap().is_empty());
-            abort_left_uploads(app.handle(), &job, &cancel).await.unwrap();
+            abort_left_uploads_later(app.handle());
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+            while !app.state::<JobCommandState>().cleanup_drained().unwrap() {
+                assert!(std::time::Instant::now() < deadline, "the pass did not finish");
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            assert_eq!(provider.aborted_uploads(), [serde_json::to_string(&session("pack-a")).unwrap()]);
+            let left = |job: &DurableJob| TransferJournal::left_uploads(&job_directory(root, "x", &job.id), &job.id).unwrap().len();
+            assert_eq!((left(&ended), left(&waiting)), (0, 1));
+            for job in [&ended, &waiting] {
+                abort_left_uploads(app.handle(), job, &cancel).await.unwrap();
+            }
             assert_eq!(provider.aborted_uploads().len(), 1);
         });
     }
