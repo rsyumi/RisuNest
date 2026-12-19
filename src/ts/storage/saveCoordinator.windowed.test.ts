@@ -1498,7 +1498,7 @@ describe('SaveCoordinator', () => {
                 store: {
                     acquireRevision: (revision) => store.acquireRevision(revision),
                     readConversationMetadata: (owner, id) => store.readConversationMetadata(owner, id),
-                    readRoot: () => store.readRoot(),
+                    readRootSelection: (selection) => store.readRootSelection(selection),
                     queryPresets: () => store.queryPresets(),
                     readPreset: (id) => store.readPreset(id),
                 } })

@@ -252,16 +252,21 @@ export function createProductionStateAdapter(options: {
                 if (!(error instanceof PersistentMutationFencedError)) productionConfiguration.onBackgroundError?.(error)
             })
         },
-        publishPresetWorkingSet({ revision, root, presets }) {
+        publishPresetWorkingSet({ revision, rootMutations, presets }) {
             const database = getDatabase()
-            if (!isCatalogPresetWorkingSet(database.botPresets)) {
-                database.botPresets = presets
-                patchWorkingSetRoot(database, root)
-                derivePersistentIdentityMirrors()
-                return
+            const record = database as unknown as Record<string, unknown>
+            // The selection is kept by ID, so it names the same preset in the published list.
+            let selection: string | number | undefined = database.botPresets?.[database.botPresetsId]?.id ?? database.botPresetsId
+            for (const mutation of rootMutations) {
+                if (mutation.key === 'botPresetsId') selection = mutation.type === 'set' ? mutation.value as string | number : undefined
+                else if (mutation.type === 'delete') delete record[mutation.key]
+                else record[mutation.key] = mutation.value
             }
-            database.botPresets = createPresetCatalogWorkingSetFromValues(presets, revision, root.botPresetsId)
-            patchWorkingSetRoot(database, root)
+            database.botPresets = isCatalogPresetWorkingSet(database.botPresets)
+                ? createPresetCatalogWorkingSetFromValues(presets, revision, selection)
+                : presets
+            if (selection === undefined) delete record.botPresetsId
+            else database.botPresetsId = typeof selection === 'string' ? Math.max(0, database.botPresets.findIndex((preset) => preset?.['id'] === selection)) : selection
             derivePersistentIdentityMirrors()
         },
         publishRootWorkingSet(root) {
