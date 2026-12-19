@@ -353,7 +353,7 @@ describe('production reactive persistence captures', () => {
         expect(reads.mock.calls.map(([key]) => key)).not.toContain('setting')
     })
 
-    it('keeps plugin order, array holes, selection and detached values correct', () => {
+    it('keeps plugin order, array holes and selection correct', () => {
         const state = fixture()
         const cached = capture(state)
         cached.pluginStorage()
@@ -364,9 +364,6 @@ describe('production reactive persistence captures', () => {
         expect(cached.pluginStorage()!.json).toBe(
             pluginStorageJson(state.database.pluginCustomStorage),
         )
-        const detached = cached.pluginStorage()!.value
-        detached.nested.count = 999
-        expect(cached.pluginStorage()!.value.nested.count).toBe(1)
         delete state.database.botPresets[0]
         expect(canonicalJson(cached.presets())).toBe(canonicalJson(state.database.botPresets))
         state.database.characters[0].chats[0].message[0].data += '!'

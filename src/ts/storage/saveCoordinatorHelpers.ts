@@ -214,8 +214,6 @@ export interface PluginStorageCapture {
     readonly entries: readonly (readonly [key: string, json: string])[] | null
     readonly encodedStrings?: readonly (readonly [key: string, value: string, json: string])[]
     readonly json: string
-    /** A fresh detached value on every read, so callers cannot mutate the cache. */
-    readonly value: Database['pluginCustomStorage']
 }
 
 interface PluginStorageEncodedEntry {
@@ -337,9 +335,6 @@ export class PluginStorageCaptureCache {
             encodedStrings,
             get json() {
                 return read()
-            },
-            get value() {
-                return JSON.parse(read()) as Database['pluginCustomStorage']
             },
         })
     }
@@ -699,28 +694,42 @@ export type PluginStorageOwnerResolver = (key: string) => string
 const resolveUnowned: PluginStorageOwnerResolver = () => UNOWNED_PLUGIN_OWNER
 
 export function diffPluginStorage(
-    baseline: string | null,
+    previous: Database['pluginCustomStorage'] | null,
     current: Database['pluginCustomStorage'],
     ownerOf: PluginStorageOwnerResolver = resolveUnowned,
 ): PluginStorageMutation[] {
-    const previous = baseline
-        ? JSON.parse(baseline) as Database['pluginCustomStorage']
-        : {}
-    const currentKeys = Object.keys(current)
+    const before = previous ? pluginStorageClone(previous) : {}
+    return diffPluginStorageKeys(
+        Object.keys(before),
+        Object.keys(current),
+        (key) => canonicalValuesEqual(before[key], current[key]),
+        (key) => current[key],
+        ownerOf,
+    )
+}
+
+function diffPluginStorageKeys(
+    previousKeys: readonly string[],
+    currentKeys: readonly string[],
+    unchanged: (key: string) => boolean,
+    valueOf: (key: string) => unknown,
+    ownerOf: PluginStorageOwnerResolver,
+): PluginStorageMutation[] {
+    const previous = new Set(previousKeys)
+    const current = new Set(currentKeys)
     const mutations: PluginStorageMutation[] = []
-    const previousKeys = Object.keys(previous)
     for (const key of previousKeys) {
-        if (!Object.hasOwn(current, key))
+        if (!current.has(key))
             mutations.push({ type: 'delete', owner: ownerOf(key), key })
     }
     const previousStringKeys = previousKeys.filter((key) =>
-        !isPluginStorageArrayIndex(key) && Object.hasOwn(current, key),
+        !isPluginStorageArrayIndex(key) && current.has(key),
     )
     const currentStringKeys = currentKeys.filter((key) => !isPluginStorageArrayIndex(key))
     let previousPosition = 0
     let stablePrefixLength = 0
     for (const key of currentStringKeys) {
-        if (!Object.hasOwn(previous, key)) break
+        if (!previous.has(key)) break
         const position = previousStringKeys.indexOf(key, previousPosition)
         if (position < 0) break
         previousPosition = position + 1
@@ -729,21 +738,37 @@ export function diffPluginStorage(
     const movedKeys = new Set(
         currentStringKeys
             .slice(stablePrefixLength)
-            .filter((key) => Object.hasOwn(previous, key)),
+            .filter((key) => previous.has(key)),
     )
     for (const key of previousKeys) {
         if (movedKeys.has(key)) mutations.push({ type: 'delete', owner: ownerOf(key), key })
     }
     for (const key of currentKeys) {
-        if (
-            movedKeys.has(key) ||
-            !Object.hasOwn(previous, key) ||
-            !canonicalValuesEqual(previous[key], current[key])
-        ) {
-            mutations.push({ type: 'set', owner: ownerOf(key), key, value: current[key] })
+        if (movedKeys.has(key) || !previous.has(key) || !unchanged(key)) {
+            mutations.push({ type: 'set', owner: ownerOf(key), key, value: valueOf(key) })
         }
     }
     return mutations
+}
+
+/** The captured entries, splitting the whole-object JSON that callable hooks require. */
+function pluginStorageEntries(capture: PluginStorageCapture): NonNullable<PluginStorageCapture['entries']> {
+    if (capture.entries !== null) return capture.entries
+    const storage = JSON.parse(capture.json) as Record<string, unknown>
+    return Object.keys(storage).map((key) => [key, JSON.stringify(storage[key])] as const)
+}
+
+/** Whether two captures hold the same keys in the same order with the same values. */
+export function samePluginStorageCapture(
+    left: PluginStorageCapture | null,
+    right: PluginStorageCapture | null,
+): boolean {
+    if (left === right) return true
+    if (left === null || right === null) return false
+    const leftEntries = pluginStorageEntries(left)
+    const rightEntries = pluginStorageEntries(right)
+    return leftEntries.length === rightEntries.length && leftEntries.every(([key, json], index) =>
+        key === rightEntries[index][0] && json === rightEntries[index][1])
 }
 
 export function applyPluginStorageMutations(
@@ -756,22 +781,12 @@ export function applyPluginStorageMutations(
     return next
 }
 
-/** Detached canonical values, updated by key without rebuilding a large baseline. */
+/** Canonical JSON per key, updated by key without rebuilding a large baseline. */
 export class PluginStorageBaseline {
     private readonly entries = new Map<string, string>()
-    private serialized: string | undefined
 
-    constructor(source: string | PluginStorageCapture) {
-        if (typeof source !== 'string' && source.entries !== null) {
-            for (const [key, json] of source.entries) this.entries.set(key, json)
-            return
-        }
-        const serialized = typeof source === 'string' ? source : source.json
-        const storage = JSON.parse(serialized) as Record<string, unknown>
-        for (const key of Object.keys(storage)) {
-            this.entries.set(key, JSON.stringify(storage[key]))
-        }
-        this.serialized = serialized
+    constructor(source?: PluginStorageCapture) {
+        if (source) for (const [key, json] of pluginStorageEntries(source)) this.entries.set(key, json)
     }
 
     apply(
@@ -791,28 +806,37 @@ export class PluginStorageBaseline {
             else if (mutation.value === undefined) this.entries.delete(mutation.key)
             else this.entries.set(mutation.key, canonicalJson(mutation.value))
         }
-        this.serialized = undefined
     }
 
     matches(capture: PluginStorageCapture): boolean {
-        if (capture.entries === null) return this.json === capture.json
-        const keys = Object.keys(Object.fromEntries(this.entries))
-        if (keys.length !== capture.entries.length) return false
+        const entries = pluginStorageEntries(capture)
+        const keys = this.keys()
+        if (keys.length !== entries.length) return false
         for (let index = 0; index < keys.length; index++) {
-            const [key, json] = capture.entries[index]
+            const [key, json] = entries[index]
             if (keys[index] !== key || this.entries.get(key) !== json) return false
         }
         // Share the owned strings after equality is established. Future captures
         // of large immutable entries then compare the same string references.
-        for (const [key, json] of capture.entries) this.entries.set(key, json)
+        for (const [key, json] of entries) this.entries.set(key, json)
         return true
     }
 
-    get json(): string {
+    /** The mutations from this baseline to the capture, decoding only the values they set. */
+    diff(capture: PluginStorageCapture): PluginStorageMutation[] {
+        const current = new Map(pluginStorageEntries(capture))
+        return diffPluginStorageKeys(
+            this.keys(),
+            [...current.keys()],
+            (key) => this.entries.get(key) === current.get(key),
+            (key) => JSON.parse(current.get(key)!),
+            resolveUnowned,
+        )
+    }
+
+    private keys(): string[] {
         // Object.keys supplies JavaScript's integer-key ordering after insertions.
-        return (this.serialized ??= `{${Object.keys(Object.fromEntries(this.entries))
-            .map((key) => `${JSON.stringify(key)}:${this.entries.get(key)}`)
-            .join(',')}}`)
+        return Object.keys(Object.fromEntries(this.entries))
     }
 }
 
@@ -871,7 +895,7 @@ export function rebaseConcurrentPluginStorage(
     const rebased = rebaseConcurrentLiveDelta(base, live, candidate)
     const ordered = applyPluginStorageMutations(
         candidate,
-        diffPluginStorage(pluginStorageJson(base), live),
+        diffPluginStorage(base, live),
     )
     const result: Database['pluginCustomStorage'] = {}
     for (const key of Object.keys(ordered)) {

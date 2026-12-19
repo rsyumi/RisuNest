@@ -77,12 +77,12 @@ import {
     canonicalDatabaseClone,
     canonicalJson,
     canonicalValuesEqual,
-    diffPluginStorage,
     messageReplaceRange,
     pluginStorageJson,
     rebaseConcurrentLiveDelta,
     rebaseConcurrentPluginStorage,
     rebaseRootMutation,
+    samePluginStorageCapture,
     splitDatabase,
 } from './saveCoordinatorHelpers'
 
@@ -275,9 +275,7 @@ interface CapturedState {
     characterId?: string | null
     root: RootDatabase
     rootEntries: RootEntries
-    pluginStorage: Database['pluginCustomStorage'] | null
-    pluginStorageCanonical: string | null
-    pluginStorageCapture?: PluginStorageCapture | null
+    pluginStorageCapture: PluginStorageCapture | null
     /** The captured preset list, which callers must not mutate. */
     presets: readonly botPreset[] | null
     character: CompleteCharacter | null
@@ -826,6 +824,10 @@ function clonePresetBody(value: botPreset): botPreset {
     return isPresetSummaryStandIn(value) ? value : canonicalClone(value)
 }
 
+function pluginStorageBaselineOf(captured: CapturedState): PluginStorageBaseline | null {
+    return captured.pluginStorageCapture && new PluginStorageBaseline(captured.pluginStorageCapture)
+}
+
 function persistentRootModuleAppendRejected(error: unknown): PersistentRootModuleAppendRejectedError {
     if (error instanceof PersistentRootModuleAppendRejectedError) return error
     return new PersistentRootModuleAppendRejectedError(
@@ -878,14 +880,8 @@ export class SaveCoordinator {
     private authorityEpoch = 0
     private committedRefreshRevision: DataRevision | null = null
     private rootBaseline: RootEntries | null = null
-    private pluginStorageBaselineEntries: PluginStorageBaseline | null = null
+    private pluginStorageBaseline: PluginStorageBaseline | null = null
     private readonly pluginStorageCaptureCache = new PluginStorageCaptureCache()
-    private get pluginStorageBaseline(): string | null {
-        return this.pluginStorageBaselineEntries?.json ?? null
-    }
-    private set pluginStorageBaseline(value: string | null) {
-        this.pluginStorageBaselineEntries = value === null ? null : new PluginStorageBaseline(value)
-    }
     private readonly presetRecordBaselines = new Map<string, botPreset>()
     private presetsBaseline: readonly botPreset[] | null = null
     private readonly materializedCanonicalBaselines = new Map<string, string>()
@@ -1075,11 +1071,7 @@ export class SaveCoordinator {
         this.currentRevision = revision
         this.lastCommitExpectedRevision = revision
         this.rootBaseline = captured.rootEntries
-        this.pluginStorageBaselineEntries = captured.pluginStorageCapture
-            ? new PluginStorageBaseline(captured.pluginStorageCapture)
-            : captured.pluginStorageCanonical === null
-              ? null
-              : new PluginStorageBaseline(captured.pluginStorageCanonical)
+        this.pluginStorageBaseline = pluginStorageBaselineOf(captured)
         this.presetsBaseline = captured.presets
         this.presetRecordBaselines.clear()
         for (const value of this.dependencies.capturePresetRecords?.() ?? []) if (typeof value['id'] === 'string') this.presetRecordBaselines.set(value['id'], canonicalClone(value))
@@ -1360,7 +1352,7 @@ export class SaveCoordinator {
             return false
         const captured = this.captureDatabase(database)
         this.rootBaseline = captured.rootEntries
-        this.pluginStorageBaseline = captured.pluginStorageCanonical
+        this.pluginStorageBaseline = pluginStorageBaselineOf(captured)
         this.presetsBaseline = captured.presets
         this.setCharacterBaseline(captured)
         return true
@@ -2111,7 +2103,7 @@ export class SaveCoordinator {
             await this.flushIterations(reason, true)
             if (committedMutations.length === 0) return
             const revision = this.revision
-            const baseline = this.pluginStorageBaselineEntries
+            const baseline = this.pluginStorageBaseline
             const readLiveStorage = () =>
                 this.dependencies.capturePluginStorage
                     ? this.dependencies.capturePluginStorage()
@@ -3465,10 +3457,8 @@ export class SaveCoordinator {
                 }
             }
             if (!this.pluginStorageMatchesBaseline(captured)) {
-                commit.pluginStorage = diffPluginStorage(
-                    this.pluginStorageBaseline,
-                    captured.pluginStorage!,
-                )
+                commit.pluginStorage = (this.pluginStorageBaseline ?? new PluginStorageBaseline())
+                    .diff(captured.pluginStorageCapture!)
             }
             if (!this.presetsMatchBaseline(captured.presets)) {
                 const before = this.presetsBaseline ?? []
@@ -3596,7 +3586,7 @@ export class SaveCoordinator {
                     if (commit.root) this.rootBaseline = captured.rootEntries
                     else if (rootKeys.length) this.rootBaseline = acknowledgeRootEntries(this.rootBaseline!, captured.rootEntries, rootKeys)
                     if (commit.pluginStorage) {
-                        this.pluginStorageBaseline = captured.pluginStorageCanonical
+                        this.pluginStorageBaseline = pluginStorageBaselineOf(captured)
                     }
                     if (commit.replacePresets || commit.unitMutations?.some((value) => { const [kind, scope] = JSON.parse(value.key); return kind === 'preset' || (kind === 'exists' && scope === 'preset') || (kind === 'order' && scope === 'presets') })) this.presetsBaseline = captured.presets
                     if (commit.replaceCharacter && !replacementIsAddition) {
@@ -3828,7 +3818,7 @@ export class SaveCoordinator {
             this.reservedCharacterAddition = null
         }
         this.rootBaseline = candidateCapture.rootEntries
-        this.pluginStorageBaseline = candidateCapture.pluginStorageCanonical
+        this.pluginStorageBaseline = pluginStorageBaselineOf(candidateCapture)
         this.presetsBaseline = candidateCapture.presets
         this.setCharacterBaseline(candidateCapture)
         this.pendingByteCount = 0
@@ -5309,12 +5299,6 @@ export class SaveCoordinator {
                     return readRoot()
                 },
                 rootEntries,
-                get pluginStorage() {
-                    return pluginStorageCapture?.value ?? null
-                },
-                get pluginStorageCanonical() {
-                    return pluginStorageCapture?.json ?? null
-                },
                 pluginStorageCapture,
                 presets,
                 character: null,
@@ -5345,12 +5329,6 @@ export class SaveCoordinator {
                 return readRoot()
             },
             rootEntries,
-            get pluginStorage() {
-                return pluginStorageCapture?.value ?? null
-            },
-            get pluginStorageCanonical() {
-                return pluginStorageCapture?.json ?? null
-            },
             pluginStorageCapture,
             presets,
             characterId: characterValue?.chaId ?? null,
@@ -5387,7 +5365,6 @@ export class SaveCoordinator {
         const pluginStorageCapture = pluginStorageUnavailable
             ? null
             : this.pluginStorageCaptureCache.capture(pluginCustomStorage ?? {})
-        let detachedPluginStorage: Database['pluginCustomStorage'] | null | undefined
         const selectedId = this.dependencies.captureSelectedCharacter()?.chaId
         const character = selectedId
             ? (characters.find((candidate) => candidate.chaId === selectedId) ?? null)
@@ -5399,15 +5376,6 @@ export class SaveCoordinator {
                 return (detachedRoot ??= rootFromEntries(rootEntries))
             },
             rootEntries,
-            get pluginStorage() {
-                if (detachedPluginStorage === undefined) {
-                    detachedPluginStorage = pluginStorageCapture?.value ?? null
-                }
-                return detachedPluginStorage
-            },
-            get pluginStorageCanonical() {
-                return pluginStorageCapture?.json ?? null
-            },
             pluginStorageCapture,
             presets: capturePresetEntries(botPresets ?? [], this.presetsBaseline),
             character: characterCanonical
@@ -6412,21 +6380,14 @@ export class SaveCoordinator {
 
     private pluginStorageMatchesBaseline(captured: CapturedState): boolean {
         const snapshot = captured.pluginStorageCapture
-        if (snapshot === null) return true
-        if (snapshot !== undefined) {
-            return this.pluginStorageBaselineEntries?.matches(snapshot) ?? false
-        }
-        return (
-            captured.pluginStorageCanonical === null ||
-            captured.pluginStorageCanonical === this.pluginStorageBaseline
-        )
+        return snapshot === null || (this.pluginStorageBaseline?.matches(snapshot) ?? false)
     }
 
     private captureMatchesCapturedState(expected: CapturedState): boolean {
         const captured = this.capture()
         if (
             !sameRootEntries(captured.rootEntries, expected.rootEntries) ||
-            captured.pluginStorageCanonical !== expected.pluginStorageCanonical ||
+            !samePluginStorageCapture(captured.pluginStorageCapture, expected.pluginStorageCapture) ||
             !sameEntryValue(captured.presets, expected.presets)
         )
             return false

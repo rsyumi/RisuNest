@@ -528,9 +528,6 @@ export function createPersistenceCanonicalCapture(read: {
                     return captured.json
                 },
                 entries: captured.entries,
-                get value() {
-                    return JSON.parse(captured.json)
-                },
             }
         },
     }
