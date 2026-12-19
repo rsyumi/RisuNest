@@ -16,10 +16,12 @@ async function hotReloadDesktopPluginFile(){
     while(true){
         try {
             const modified = (await stat(path)).mtime?.getTime() ?? 0
-            if(modified !== lastModified){
+            const content = modified === lastModified ? '' : new TextDecoder().decode(await readFile(path))
+            // An editor can leave the file empty mid-save, and importPlugin('') opens a file picker.
+            if(content){
                 console.log("Detected change in plugin file, reloading...")
                 lastModified = modified
-                await importPlugin(new TextDecoder().decode(await readFile(path)), {
+                await importPlugin(content, {
                     isHotReload: true,
                     isUpdate: true,
                     isTypescript: path.endsWith(".ts")
@@ -70,9 +72,12 @@ export async function hotReloadPluginFiles(){
             if(file.lastModified === lastModified){
                 return
             }
+            const content = await file.text()
+            if(!content){
+                return
+            }
             console.log("Detected change in plugin file, reloading...")
             lastModified = file.lastModified
-            const content = await file.text()
             await importPlugin(content, {
                 isHotReload: true,
                 isUpdate: true,

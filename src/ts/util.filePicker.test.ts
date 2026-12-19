@@ -189,6 +189,22 @@ describe('desktop file selection', () => {
         expect(isLibraryFileOperationReserved()).toBe(false)
     })
 
+    it('rechecks the extension of a file the native dialog returns', async () => {
+        native.platform = { runtime: 'tauri', os: 'windows' }
+        native.dialog.mockResolvedValueOnce('C:\\picked\\notes.txt')
+        expect(await selectSingleFile(['js', 'ts'])).toBeNull()
+        native.dialog.mockResolvedValueOnce(['C:\\picked\\CARD.JSON', 'C:\\picked\\notes.txt'])
+        expect(await selectMultipleFile(['json'])).toEqual([{ name: 'CARD.JSON', data: bytes }])
+        expect(native.readFile).not.toHaveBeenCalledWith('C:\\picked\\notes.txt')
+        const image = imageFixture('jpg')
+        native.readFile.mockResolvedValueOnce(image)
+        native.dialog.mockResolvedValueOnce('C:\\picked\\photo.upload')
+        expect(await selectSingleFile(imageAliases, { image: true })).toEqual({ name: 'photo.upload', data: image })
+        settings.allowAllExtentionFiles = true
+        native.dialog.mockResolvedValueOnce('C:\\picked\\notes.txt')
+        expect(await selectSingleFile(['js', 'ts'])).toEqual({ name: 'notes.txt', data: bytes })
+    })
+
     it('returns files picked in the native dialog to callers that read File objects', async () => {
         native.platform = { runtime: 'tauri', os: 'windows' }
         native.dialog.mockResolvedValueOnce('C:\\picked\\triggers.json')

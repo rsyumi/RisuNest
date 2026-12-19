@@ -81,13 +81,9 @@ async function readSingleFile(ext:string[], options: { image?: boolean }){
             extensions: ext
         }]
     });
-    if (Array.isArray(selected)) {
-        return null
-    } else if (selected === null) {
-        return null
-    } else {
-        return {name: await basename(selected),data:await readFile(selected)}
-    }
+    if (typeof selected !== 'string') return null
+    const name = await basename(selected)
+    return extensionAllowed(ext, name, options) ? {name, data: await readFile(selected)} : null
 }
 
 export function selectMultipleFile(ext:string[], options: { image?: boolean; failures?: string[] } = {}){
@@ -145,6 +141,7 @@ async function readMultipleFiles(ext:string[], options: { image?: boolean }, err
     if (Array.isArray(selected)) {
         let arr:{name:string, data:Uint8Array}[] = []
         for(const file of selected){
+            if (!extensionAllowed(ext, file.split(/[\\/]/).at(-1), options)) continue
             try { arr.push({name: await basename(file),data:await readFile(file)}) }
             catch (error) { errors.push(`${file.split(/[\\/]/).at(-1)}: ${error instanceof Error ? error.message : String(error)}`) }
         }
@@ -226,15 +223,17 @@ export function fileAccept(allowedExtensions: string[]): string {
         ? '*' : allowedExtensions.map(ext => `.${ext}`).join(',')
 }
 
+// A picker's filter can be bypassed (a typed file name, a browser's "All files"), so picked names are checked again.
+function extensionAllowed(allowedExtensions: string[], name: string, options: { image?: boolean }) {
+    return options.image || fileAccept(allowedExtensions) === '*' || allowedExtensions.includes(name.split('.').pop().toLowerCase())
+}
+
 export function selectFileByDom(allowedExtensions:string[], multiple:'multiple'|'single' = 'single', options: { image?: boolean } = {}) {
-    const acceptAll = (getDatabase().allowAllExtentionFiles || isIOS() || allowedExtensions[0] === '*')
     return selectDomFiles({
-        accept: acceptAll ? '*' : allowedExtensions.map(ext => `.${ext}`).join(','),
+        accept: fileAccept(allowedExtensions),
         multiple: multiple === 'multiple',
         image: options.image,
-    }).then(files => acceptAll || options.image ? files : files.filter(file =>
-        allowedExtensions.includes(file.name.split('.').pop().toLowerCase()),
-    ))
+    }).then(files => files.filter(file => extensionAllowed(allowedExtensions, file.name, options)))
 }
 
 function readFileAsUint8Array(file: File) {
