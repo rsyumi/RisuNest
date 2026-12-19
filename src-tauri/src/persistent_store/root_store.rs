@@ -13,11 +13,10 @@ use super::stored_json::{self, Depth, Document, RAW_VALUE_TOKEN};
 use super::{StoreError, StoreResult};
 use rusqlite::types::ValueRef;
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
-use serde::de::{self, Deserialize, DeserializeSeed, Deserializer, MapAccess, Visitor};
+use serde::Deserialize;
 use serde_json::value::RawValue;
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
-use std::fmt;
 use std::io::{self, BufWriter, Read, Write};
 
 /// Root fields stored as collections, with the property whose string value names a member.
@@ -159,9 +158,10 @@ pub(super) fn read_fields(db: &Connection, generation: &str) -> StoreResult<Vec<
         .collect()
 }
 
-/// Reads one field. On an exceptional root the field is decoded from `raw_value` with the
-/// stored-JSON reader and returned as `Json`. Fails with `Validation` when the generation has
-/// no root row.
+/// Reads one field. On an exceptional root the field is read from `raw_value` with the
+/// stored-JSON reader and returned as `Json` in its stored spelling, or as the reader writes it
+/// when the root holds the raw value token. Fails with `Validation` when the generation has no
+/// root row.
 #[allow(dead_code, reason = "unwired")]
 pub(super) fn read_field(db: &Connection, generation: &str, field: &str) -> StoreResult<RootFieldValue> {
     let header = read_header(db, generation)?.ok_or_else(no_root)?;
@@ -173,9 +173,7 @@ pub(super) fn read_field(db: &Connection, generation: &str, field: &str) -> Stor
         let Some(value) = object.get(field) else {
             return Ok(RootFieldValue::Absent);
         };
-        let mut bytes = Vec::new();
-        value.write_json(&mut bytes)?;
-        return Ok(RootFieldValue::Json(bytes));
+        return Ok(RootFieldValue::Json(value.as_text().as_bytes().to_vec()));
     }
     Ok(match field_row(db, generation, field)? {
         None => RootFieldValue::Absent,
@@ -1032,7 +1030,9 @@ fn form_of<'a>(field: &str, value: &'a str) -> StoreResult<Form<'a>> {
 /// The members of a valid object text when they rebuild it with distinct names and its first
 /// name is not the raw value token.
 fn split_object(text: &str) -> StoreResult<Option<Vec<(Cow<'_, str>, &str)>>> {
-    let members = occurrences(text)?;
+    let Some(members) = spans(text)? else {
+        return Ok(None);
+    };
     let mut names = HashSet::with_capacity(members.len());
     if members.first().is_some_and(|(name, _)| name == RAW_VALUE_TOKEN)
         || !members.iter().all(|(name, _)| names.insert(name.as_ref()))
@@ -1072,15 +1072,13 @@ fn split_collection<'a>(text: &'a str, identity: &str) -> StoreResult<Option<Vec
     Ok(rebuilt.then_some(members))
 }
 
-/// The name a valid collection body carries: the one non-empty string under `identity`.
+/// The name a valid collection body carries: the one non-empty string under `identity`. A
+/// body whose first name is the raw value token has no other member, since the released
+/// reader rejects one that has, so it carries no name.
 fn member_identity<'a>(body: &'a str, identity: &str) -> StoreResult<Option<Cow<'a, str>>> {
-    if !body.starts_with('{') {
+    let Some(members) = spans(body)? else {
         return Ok(None);
-    }
-    let members = occurrences(body)?;
-    if members.first().is_some_and(|(name, _)| name == RAW_VALUE_TOKEN) {
-        return Ok(None);
-    }
+    };
     let mut named = members.into_iter().filter(|(name, _)| name == identity);
     let (Some((_, value)), None) = (named.next(), named.next()) else {
         return Ok(None);
@@ -1088,60 +1086,15 @@ fn member_identity<'a>(body: &'a str, identity: &str) -> StoreResult<Option<Cow<
     if !value.starts_with('"') {
         return Ok(None);
     }
-    let mut decoder = serde_json::Deserializer::from_str(value);
-    let name = Name.deserialize(&mut decoder)?;
-    decoder.end()?;
-    Ok((!name.is_empty()).then_some(name))
+    let name: String = serde_json::from_str(value)?;
+    Ok((!name.is_empty()).then_some(Cow::Owned(name)))
 }
 
 /// Every member occurrence of a valid object text in order, repeated names included: the
-/// decoded name and the exact value text.
-fn occurrences(text: &str) -> StoreResult<Vec<(Cow<'_, str>, &str)>> {
-    let mut decoder = serde_json::Deserializer::from_str(text);
-    decoder.disable_recursion_limit();
-    let members = (&mut decoder).deserialize_map(Occurrences)?;
-    decoder.end()?;
-    Ok(members)
-}
-
-struct Occurrences;
-
-impl<'de> Visitor<'de> for Occurrences {
-    type Value = Vec<(Cow<'de, str>, &'de str)>;
-    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str("an object")
-    }
-    fn visit_map<A: MapAccess<'de>>(self, mut entries: A) -> Result<Self::Value, A::Error> {
-        let mut members = Vec::new();
-        while let Some(name) = entries.next_key_seed(Name)? {
-            let value: &'de RawValue = entries.next_value()?;
-            members.push((name, value.get()));
-        }
-        Ok(members)
-    }
-}
-
-/// A JSON string, borrowed from the text when it has no escapes.
-struct Name;
-
-impl<'de> DeserializeSeed<'de> for Name {
-    type Value = Cow<'de, str>;
-    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
-        deserializer.deserialize_str(self)
-    }
-}
-
-impl<'de> Visitor<'de> for Name {
-    type Value = Cow<'de, str>;
-    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str("a string")
-    }
-    fn visit_borrowed_str<E: de::Error>(self, value: &'de str) -> Result<Self::Value, E> {
-        Ok(Cow::Borrowed(value))
-    }
-    fn visit_str<E: de::Error>(self, value: &str) -> Result<Self::Value, E> {
-        Ok(Cow::Owned(value.to_owned()))
-    }
+/// decoded name and the exact value text. `None` when the text is not an object.
+fn spans(text: &str) -> StoreResult<Option<Vec<(Cow<'_, str>, &str)>>> {
+    Ok(stored_json::checked_member_spans(text)?
+        .map(|spans| spans.into_iter().map(|span| (span.name, &text[span.value])).collect()))
 }
 
 /// Stores an exceptional root, replacing the field and member rows of a regular one.
