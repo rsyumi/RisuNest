@@ -73,7 +73,7 @@ function addResource(resources: string[], value: string | undefined) {
 }
 
 export function listDatabaseRootResources(
-    root: Pick<Database, 'customBackground' | 'userIcon' | 'modules' | 'personas' | 'characterOrder'>,
+    root: Partial<Pick<Database, 'customBackground' | 'userIcon' | 'modules' | 'personas' | 'characterOrder'>>,
 ): string[] {
     const resources: string[] = []
     addResource(resources, root.customBackground)

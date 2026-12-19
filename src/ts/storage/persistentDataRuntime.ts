@@ -28,12 +28,12 @@ import type {
     DataRevision,
     PersistentDataStore,
     PersistentRevisionLease,
-    PersistentRevisionReader,
     PersistentRoot,
     PersistentConversationMetadata,
     PluginStorageMutation,
 } from './persistentDataStore'
 import { readCurrentRevision, RevisionConflictError } from './persistentDataStore'
+import type { ScopedRevisionReader } from './storeSelectors'
 import type { PresetBodyScope } from './presetMutationScope'
 import {
     SaveCoordinator,
@@ -397,7 +397,7 @@ export interface PersistentDataRuntime {
     drainLwwDeferred(expectedAuthorityEpoch?: number): Promise<void>
     commitPersistentUnitIntent(reason: string, mutations: readonly PersistentUnitMutation[], conversations?: readonly ConversationMutation[], wholeMessages?: readonly WholeMessageIntent[], projectionObserver?: PersistentUnitIntentProjectionObserver, check?: PluginStorageWriteCheck): Promise<void>
     /** Prepares at the revision the commit expects, through a reader pinned there; `null` commits nothing. */
-    commitPreparedUnitIntent(reason: string, prepare: (reader: PersistentRevisionReader) => Promise<PreparedUnitIntent | null>, applyToLive?: (revision: DataRevision) => Promise<void>, lifecycle?: PreparedUnitPublicationLifecycle): Promise<DataRevision | null>
+    commitPreparedUnitIntent(reason: string, prepare: (reader: ScopedRevisionReader) => Promise<PreparedUnitIntent | null>, applyToLive?: (revision: DataRevision) => Promise<void>, lifecycle?: PreparedUnitPublicationLifecycle): Promise<DataRevision | null>
 
     readonly store: PersistentDataStore
     readonly revision: DataRevision

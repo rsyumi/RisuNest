@@ -169,7 +169,7 @@ async function saveLocalBackupWithWebView(){
 }
 
 async function saveLocalBackupSnapshot(blobStore: BlobStore, pinned: PinnedRisuSaveExport) {
-    const { root, accumulator } = await scanPinnedBackupRecords(pinned.reader, 'full')
+    const { skipSavingAssetsOnWebSync, accumulator } = await scanPinnedBackupRecords(pinned.reader, 'full')
     const references = accumulator.finish()
 
     const writer = new LocalWriter()
@@ -205,7 +205,7 @@ async function saveLocalBackupSnapshot(blobStore: BlobStore, pinned: PinnedRisuS
         let data = await blobStore.read(key)
         let readRemotely = false
         if (data === null && forageStorage.isAccount) {
-            if (root.skipSavingAssetsOnWebSync) {
+            if (skipSavingAssetsOnWebSync) {
                 continue
             }
             data = await readBackupAsset(blobStore, key, true)

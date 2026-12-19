@@ -6,6 +6,7 @@ import type {
     PersistentUnitMutation,
 } from '../storage/persistentDataStore'
 import { assertPinnedRevision } from '../storage/persistentRecordIterator'
+import type { ScopedRevisionReader } from '../storage/storeSelectors'
 import { responseEditReplacement } from '../responseVariants'
 import { isPlainObject, isPluginMessageField, requiredId } from './pluginQueryInput'
 
@@ -323,7 +324,7 @@ export function livePatchSource(request: ConversationPatchRequest, messages: rea
 
 /** Plans a patch at the reader's pinned revision, reading only the addressed responses. */
 export async function planStoredConversationPatch(
-    reader: PersistentRevisionReader,
+    reader: ScopedRevisionReader,
     request: ConversationPatchRequest,
 ): Promise<ConversationPatchPlan> {
     const { characterId, conversationId } = request
