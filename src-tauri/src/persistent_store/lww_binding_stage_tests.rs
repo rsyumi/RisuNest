@@ -289,6 +289,38 @@ fn crash_after_atomic_copy_retains_exact_receipt_before_caller_registration() {
 }
 
 #[test]
+#[ignore = "ten-run storage measurement"]
+fn ten_run_growth_connect_disconnect() {
+    let dir = tempfile::tempdir().unwrap();
+    crate::persistent_store::tests::ten_run_growth(dir.path(), "connect", &["library.lww_requests", "device.lww_intents"], |mut store, _| {
+        let (header, inspection) = context(&store);
+        let incoming = [change(&["root", "language"], json!("remote"))];
+        let stage = store.lww_stage_binding_units(&header, &inspection, &incoming, 7.into()).unwrap();
+        activate(&mut store, &header, &inspection, &stage);
+        let state = store.lww_binding_state().unwrap();
+        store.switch_lww_binding(&SwitchBindingRequest {
+            initial_publication: false,
+            header: Header { binding_authority: state.target_authority, request_id: uuid::Uuid::new_v4().to_string() },
+            expected_selection_epoch: state.selection_epoch, target: SyncTarget::None, inspection_id: None,
+        }).unwrap();
+        assert_eq!(store.read_root(None).unwrap().value["language"], "remote");
+    });
+}
+
+#[test]
+#[ignore = "ten-run storage measurement"]
+fn ten_run_growth_cancel_connection() {
+    let dir = tempfile::tempdir().unwrap();
+    crate::persistent_store::tests::ten_run_growth(dir.path(), "cancel connection", &[], |mut store, _| {
+        let (header, inspection) = context(&store);
+        let incoming = [change(&["root", "language"], json!("remote"))];
+        let stage = store.lww_stage_binding_units(&header, &inspection, &incoming, 7.into()).unwrap();
+        store.replace_abort(&stage.staging_id).unwrap();
+        assert_eq!(store.revision().unwrap(), 0);
+    });
+}
+
+#[test]
 fn cancellation_after_the_stage_commits_returns_the_committed_stage() {
     let dir = tempfile::tempdir().unwrap(); let mut store = PersistentStore::open(dir.path()).unwrap();
     let (header, inspection) = context(&store);

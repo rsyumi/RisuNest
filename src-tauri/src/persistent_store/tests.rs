@@ -77,6 +77,76 @@ fn open_fixture() -> (tempfile::TempDir, PersistentStore, Value) {
     (directory, store, database)
 }
 
+// Compare closed files after restart and generation purge. SQLite reuses free
+// pages without shrinking the file, so measure both live pages and row counts.
+pub(crate) fn ten_run_growth(
+    root: &Path,
+    scenario: &str,
+    receipts: &[&str],
+    mut run: impl FnMut(PersistentStore, usize),
+) {
+    use std::collections::BTreeMap;
+
+    fn folder(path: &Path, databases: &[PathBuf], totals: &mut [u64; 3]) {
+        for entry in fs::read_dir(path).unwrap() {
+            let entry = entry.unwrap();
+            let kind = entry.file_type().unwrap();
+            if kind.is_dir() {
+                totals[0] += 1;
+                folder(&entry.path(), databases, totals);
+            } else if !databases.contains(&entry.path().canonicalize().unwrap()) {
+                totals[1] += 1;
+                totals[2] += entry.metadata().unwrap().len();
+            }
+        }
+    }
+
+    let mut first: Option<(BTreeMap<String, i64>, [u64; 3])> = None;
+    for iteration in 1..=10 {
+        run(PersistentStore::open(root).unwrap(), iteration);
+        let mut store = PersistentStore::open(root).unwrap();
+        while store.purge_retired_batch(256).unwrap() {}
+        if iteration != 1 && iteration != 10 { continue; }
+        let mut databases = Vec::new();
+        let mut counts = BTreeMap::new();
+        let mut used = Vec::new();
+        for (name, db) in [("library", &store.connection), ("device", store.device_store().unwrap().connection())] {
+            databases.push(Path::new(db.path().unwrap()).canonicalize().unwrap());
+            let bytes: i64 = db.query_row(
+                "SELECT (page_count - freelist_count) * page_size FROM pragma_page_count, pragma_freelist_count, pragma_page_size",
+                [], |row| row.get(0),
+            ).unwrap();
+            used.push(bytes);
+            let mut tables = db.prepare("SELECT name FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%'").unwrap();
+            for table in tables.query_map([], |r| r.get::<_,String>(0)).unwrap() {
+                let table = table.unwrap();
+                let rows: i64 = db.query_row(&format!("SELECT count(*) FROM \"{table}\""), [], |r| r.get(0)).unwrap();
+                counts.insert(format!("{name}.{table}"), rows);
+            }
+        }
+        drop(store);
+        let sizes: Vec<_> = databases.iter().map(|path| fs::metadata(path).unwrap().len()).collect();
+        let mut totals = [0; 3];
+        folder(root, &databases, &mut totals);
+        eprintln!("{scenario} {iteration}: library/device bytes={sizes:?} used={used:?}, other dirs/files/bytes={totals:?}");
+        if let Some((before, prior)) = first.take() {
+            let mut increases = BTreeMap::new();
+            for (table, count) in counts {
+                let delta = count - before.get(&table).copied().unwrap_or(0);
+                if delta > 0 { increases.insert(table, delta); }
+            }
+            eprintln!("{scenario} row increases: {increases:?}");
+            for table in receipts {
+                assert_eq!(increases.remove(*table), Some(9), "{scenario} {table}");
+            }
+            assert!(increases.is_empty(), "{scenario} unexpected growth: {increases:?}");
+            assert_eq!(totals, prior, "{scenario} folder growth");
+        } else {
+            first = Some((counts, totals));
+        }
+    }
+}
+
 fn empty_working_set_commit(expected_revision: i64) -> WorkingSetCommit {
     WorkingSetCommit {
         expected_revision,
