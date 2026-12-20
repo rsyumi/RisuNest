@@ -118,7 +118,11 @@ fn fields(
         if let Some(value) = record.get(*field) {
             let mut p = prefix.to_vec();
             p.push(field);
-            add(db, out, &p, value)?;
+            if prefix[0] == "conversation" && *field == record_fields::MAP_FIELD {
+                out.insert(unit_key(&p)?, scriptstate_unit_value(db, value)?);
+            } else {
+                add(db, out, &p, value)?;
+            }
         }
     }
     Ok(())
@@ -612,6 +616,59 @@ fn character_folders(db: &Connection, generation: &str, id: &str) -> StoreResult
     }
     Ok(record_field(db, generation, character_owner(id), "chatFolders")?.unwrap_or(json!([])))
 }
+/// A variable map is one conflict unit. Its prior stamp already names the old contents,
+/// so capturing a local edit never has to reconstruct the old map.
+pub(in crate::persistent_store) fn capture_conversation_fields(
+    db: &Connection,
+    generation: &str,
+    char_id: &str,
+    id: &str,
+    names: &[&str],
+    prior: bool,
+    out: &mut BTreeMap<UnitKey, UnitValue>,
+) -> StoreResult<()> {
+    use record_fields::{FieldValue, MAP_FIELD};
+    let owner = conversation_owner(char_id, id);
+    if names.is_empty() || !query::record_exists(db, generation, owner)? {
+        return Ok(());
+    }
+    let mut fields = Vec::new();
+    for &name in names {
+        if !CONVERSATION_FIELDS.contains(&name) {
+            continue;
+        }
+        if prior && name == MAP_FIELD {
+            let key = unit_key(&["conversation", char_id, id, name])?;
+            if let Some((_, value)) = read_unit(db, &key)? {
+                out.insert(key, value);
+                continue;
+            }
+        }
+        fields.push(name);
+    }
+    if fields.is_empty() {
+        return Ok(());
+    }
+    let values = record_fields::read_fields(db, generation, owner, &fields)?;
+    for (field, value) in fields.into_iter().zip(values) {
+        let key = unit_key(&["conversation", char_id, id, field])?;
+        let next = match value {
+            FieldValue::Absent => continue,
+            FieldValue::Map { .. } => record_fields::capture_map(db, generation, owner)?
+                .ok_or_else(|| error("map-missing"))?,
+            FieldValue::Json(bytes) if field == MAP_FIELD => scriptstate_unit_value(db, &serde_json::from_slice(&bytes)?)?,
+            FieldValue::Json(bytes) => {
+                let text = stored_json::text(bytes)?;
+                let document = Document::parse(&text, Depth::Limited)?;
+                add_stored(db, out, &["conversation", char_id, id, field], |out| document.value().write_canonical(out))?;
+                continue;
+            }
+        };
+        out.insert(key, next);
+    }
+    Ok(())
+}
+
 fn capture_conversation(
     db: &Transaction<'_>,
     generation: &str,
@@ -621,12 +678,8 @@ fn capture_conversation(
     before: bool,
     out: &mut BTreeMap<UnitKey, UnitValue>,
 ) -> StoreResult<()> {
-    if let Some(text)=query::record_text(db,generation,conversation_owner(char_id,id))? {
-        let document=Document::parse(&text,Depth::Limited)?;
-        add(db,out,&["exists","conversation",char_id,id],&json!(true))?;stored_fields(db,out,&["conversation",char_id,id],document.value().object()?.as_ref(),CONVERSATION_FIELDS)?;
-        capture_messages(db,generation,char_id,id,edits,before,out)?;
-    }
-    Ok(())
+    capture_conversation_fields(db, generation, char_id, id, CONVERSATION_FIELDS, false, out)?;
+    capture_conversation_messages(db, generation, char_id, id, edits, before, out)
 }
 /// The units of a conversation whose ranges carry no record, which keep its fields: its
 /// membership and its messages, read without the record.
@@ -718,8 +771,15 @@ pub(in crate::persistent_store) fn capture_targets(
                 delete_count,
                 messages,
                 conversation,
+                patch,
                 ..
             } => {
+                if before {
+                    if let Some(patch) = patch.as_ref().filter(|patch| !patch.delete.is_empty()) {
+                        let names: Vec<_> = patch.delete.iter().map(String::as_str).collect();
+                        capture_conversation_fields(db, generation, character_id, conversation_id, &names, true, &mut out)?;
+                    }
+                }
                 if conversation.is_some() {
                     records.insert((character_id.as_str(), conversation_id.as_str()));
                 }
@@ -744,17 +804,21 @@ pub(in crate::persistent_store) fn capture_targets(
             (Some(_), None) => {}
         }
     }
+    let mut ranged = BTreeSet::new();
     for ((character_id, conversation_id), group) in ranges {
+        ranged.insert((character_id, conversation_id));
         let count_only = group.is_some() && !records.contains(&(character_id, conversation_id));
+        if count_only && group.as_ref().is_some_and(|edits| edits.iter().all(|(_, delete, insert)| *delete == 0 && *insert == 0)) {
+            continue;
+        }
         let edits = match group {
             Some(group) => conversation_edits(db, generation, character_id, conversation_id, &group, before)?,
             None => None,
         };
-        if count_only {
-            capture_conversation_messages(db, generation, character_id, conversation_id, edits.as_deref(), before, &mut out)?;
-        } else {
-            capture_conversation(db, generation, character_id, conversation_id, edits.as_deref(), before, &mut out)?;
+        if !count_only {
+            capture_conversation_fields(db, generation, character_id, conversation_id, CONVERSATION_FIELDS, before, &mut out)?;
         }
+        capture_conversation_messages(db, generation, character_id, conversation_id, edits.as_deref(), before, &mut out)?;
     }
     for character_id in conversation_orders {
         let ids: Vec<String> = {
@@ -773,6 +837,9 @@ pub(in crate::persistent_store) fn capture_targets(
         )?;
     }
     for loc in input.messages_changed.iter().flatten() {
+        if ranged.contains(&(loc.character_id.as_str(), loc.conversation_id.as_str())) {
+            continue;
+        }
         capture_conversation(
             db,
             generation,
@@ -793,6 +860,10 @@ pub(in crate::persistent_store) fn capture_targets(
             let parts = key.components();
             if parts[0] == "character" {
                 character_fields.entry(parts[1].clone()).or_default().insert(parts[2].clone());
+                continue;
+            }
+            if parts[0] == "conversation" {
+                capture_conversation_fields(db, generation, &parts[1], &parts[2], &[&parts[3]], before, &mut out)?;
                 continue;
             }
             if !before && key.components()[0] == "order" {
@@ -904,9 +975,7 @@ fn capture_key(
             };
             add(db, out, &["order", "presets"], &json!(ids))?;
         }
-        "conversation" | "messages" => {
-            capture_conversation(db, generation, &p[1], &p[2], None, true, out)?
-        }
+        "messages" => capture_conversation_messages(db, generation, &p[1], &p[2], None, true, out)?,
         "preset" => capture_preset(db, generation, &p[1], out)?,
         "exists" => match p[1].as_str() {
             "character" => capture_character(db, generation, &p[2], false, true, out)?,
@@ -1473,6 +1542,17 @@ fn mutation_value(
 pub(in crate::persistent_store) fn apply_mutation(
     tx: &Transaction<'_>, generation: &str, mutation: &UnitMutation,
 ) -> StoreResult<()> {
+    // A supplied whole map goes through the entry comparison once. The final capture
+    // publishes the changed parts, without first storing a temporary object of the input.
+    if let UnitMutation::Set { key, value } = mutation {
+        let p = key.components();
+        if p[0] == "conversation" && p[3] == record_fields::MAP_FIELD {
+            if parent_status(tx, key)? == "retired" {
+                return Ok(());
+            }
+            return write_record_field(tx, generation, conversation_owner(&p[1], &p[2]), &p[3], Some(value));
+        }
+    }
     if let Some(value) = mutation_value(tx, mutation)? {
         apply_value(tx, generation, mutation.key(), &value, true)?;
     }

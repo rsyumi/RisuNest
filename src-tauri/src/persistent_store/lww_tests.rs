@@ -1013,7 +1013,7 @@ fn backup_unit_values_are_lease_fixed_and_include_opaque_held_and_permanent_dele
 
 fn incoming_message_value(target: &PersistentStore, character: &str, conversation: &str, text: &str) -> UnitValue {
     let (_dir,mut source)=store(); create_conversation(&mut source,character,conversation);
-    source.commit(&WorkingSetCommit{expected_revision:source.revision().unwrap(),conversations:Some(vec![super::super::ConversationMutation::ReplaceRange{character_id:character.into(),conversation_id:conversation.into(),start:0,delete_count:0,messages:vec![serde_json::json!({"data":text,"chatId":"synthetic-message"})],conversation:None,configured_index:None}]),..Default::default()}).unwrap();
+    source.commit(&WorkingSetCommit{expected_revision:source.revision().unwrap(),conversations:Some(vec![super::super::ConversationMutation::ReplaceRange{character_id:character.into(),conversation_id:conversation.into(),start:0,delete_count:0,messages:vec![serde_json::json!({"data":text,"chatId":"synthetic-message"})],conversation:None,patch:None,configured_index:None}]),..Default::default()}).unwrap();
     copy_objects(&source,target);
     read_unit(&source.connection,&unit_key(&["messages",character,conversation]).unwrap()).unwrap().unwrap().1
 }
@@ -1409,7 +1409,7 @@ fn incremental_message_receive_staging_and_generation_deferral_reuse_after_resta
             store.commit(&WorkingSetCommit { expected_revision:store.revision().unwrap(),
                 conversations:Some(vec![super::super::ConversationMutation::ReplaceRange {
                     character_id:"char".into(),conversation_id:"chat".into(),start,delete_count,messages,
-                    conversation:None,configured_index:None,
+                    conversation:None,patch:None,configured_index:None,
                 }]),..Default::default() }).unwrap();
         };
         replace(&mut sender,0,0,messages.clone()); replace(&mut target,0,0,messages);
@@ -1527,6 +1527,7 @@ fn every_generating_message_list_is_deferred_but_metadata_applies() {
                     delete_count: 99,
                     messages: vec![serde_json::json!({"data":conv,"chatId":"kept"})],
                     conversation: None,
+                    patch: None,
                     configured_index: None,
                 }]),
                 ..Default::default()
@@ -2176,6 +2177,7 @@ fn same_batch_parent_creation_precedes_message_range_and_local_statics_never_pub
                 delete_count: 0,
                 messages: vec![serde_json::json!({"data":"synthetic","chatId":"kept"})],
                 conversation: None,
+                patch: None,
                 configured_index: None,
             }]),
             ..Default::default()
@@ -2726,6 +2728,7 @@ fn first_message_edit_initializes_default_parents_and_control_values_without_res
                 delete_count: 0,
                 messages: vec![serde_json::json!({"data":"synthetic","chatId":"kept"})],
                 conversation: None,
+                patch: None,
                 configured_index: None,
             }]),
             ..Default::default()
@@ -2837,6 +2840,7 @@ fn future_clock_admission_blocks_transport_but_local_messages_keep_committing() 
                     delete_count: 0,
                     messages: vec![serde_json::json!({"data":text})],
                     conversation: None,
+                    patch: None,
                     configured_index: None,
                 }]),
                 ..Default::default()
@@ -3359,7 +3363,7 @@ fn ranges_for_one_conversation_in_one_commit_capture_once_from_their_pages() {
     let message = |i: usize| serde_json::json!({"chatId":format!("m-{i}"),"data":format!("synthetic-{i}")});
     let range = |start: i64, delete_count: i64, messages: Vec<Value>| super::super::ConversationMutation::ReplaceRange {
         character_id: "char".into(), conversation_id: "chat".into(), start, delete_count, messages,
-        conversation: None, configured_index: None,
+        conversation: None, patch: None, configured_index: None,
     };
     let count = 1024usize;
     let end = count as i64;
@@ -3413,7 +3417,7 @@ fn superseded_message_pages_are_collected_after_the_short_grace() {
             expected_revision: store.revision().unwrap(),
             conversations: Some(vec![super::super::ConversationMutation::ReplaceRange {
                 character_id: "char".into(), conversation_id: "chat".into(), start: start as i64, delete_count: 0,
-                messages, conversation: None, configured_index: None,
+                messages, conversation: None, patch: None, configured_index: None,
             }]),
             ..Default::default()
         }).unwrap();
@@ -3478,7 +3482,7 @@ fn the_message_object_sweep_keeps_what_held_rows_archives_and_leases_need() {
             expected_revision: store.revision().unwrap(),
             conversations: Some(vec![super::super::ConversationMutation::ReplaceRange {
                 character_id: character.into(), conversation_id: "chat".into(), start: start as i64, delete_count: 0,
-                messages, conversation: None, configured_index: None,
+                messages, conversation: None, patch: None, configured_index: None,
             }]),
             ..Default::default()
         }).unwrap();

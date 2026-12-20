@@ -9,7 +9,7 @@ fn snapshot_restore_freezes_finished_held_and_deferred_original_values_without_d
     let (_source_dir,mut source,_)=open_fixture();
     source.commit(&WorkingSetCommit {expected_revision:source.revision().unwrap(),conversations:Some(vec![ConversationMutation::ReplaceRange {
         character_id:"char-b".into(),conversation_id:"conv-beta".into(),start:0,delete_count:3,
-        messages:vec![json!({"role":"user","data":"synthetic deferred snapshot message","chatId":"snapshot-deferred"})],conversation:None,configured_index:None,
+        messages:vec![json!({"role":"user","data":"synthetic deferred snapshot message","chatId":"snapshot-deferred"})],conversation:None,patch:None,configured_index:None,
     }]),..Default::default()}).unwrap();
     let message_key=UnitKey::new(&["messages","char-b","conv-beta"]).unwrap();
     let message:UnitValue=serde_json::from_str(&source.connection.query_row("SELECT value FROM lww_units WHERE key=?1",[message_key.as_str()],|row|row.get::<_,String>(0)).unwrap()).unwrap();
@@ -1510,7 +1510,7 @@ fn live_snapshot_restore_recertifies_then_reopens_without_replaying() {
                     conversations: Some(vec![ConversationMutation::ReplaceRange {
                         character_id: "char-a".into(), conversation_id: "conv-short".into(),
                         start: 0, delete_count: 2, messages: vec![],
-                        conversation: None, configured_index: None,
+                        conversation: None, patch: None, configured_index: None,
                     }]),
                     ..empty_working_set_commit(store.revision().unwrap())
                 }).unwrap();

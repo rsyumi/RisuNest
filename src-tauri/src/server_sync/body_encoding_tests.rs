@@ -189,6 +189,7 @@ fn sync_library(codec: bool, content: fn(usize, usize) -> String) -> Run {
                 .map(|index| json!({"role":"user","data":content(1024, 100 + index)}))
                 .collect(),
             conversation: None,
+            patch: None,
             configured_index: None,
         }]),
         ..Default::default()

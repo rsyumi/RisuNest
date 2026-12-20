@@ -276,7 +276,7 @@ fn pending_sync_references_and_same_revision_receives_guard_unused_deletion() {
     character(&mut source);
     source.commit(&WorkingSetCommit { expected_revision: source.revision().unwrap(), conversations: Some(vec![super::super::ConversationMutation::ReplaceRange {
         character_id: "character".into(), conversation_id: "conversation".into(), start: 0, delete_count: 1,
-        messages: vec![json!({"chatId":"pending-message","role":"user","data":"{{inlay::deferred}}"})], conversation: None, configured_index: None,
+        messages: vec![json!({"chatId":"pending-message","role":"user","data":"{{inlay::deferred}}"})], conversation: None, patch: None, configured_index: None,
     }]), ..Default::default() }).unwrap();
     let mut objects = source.connection.prepare("SELECT hash,body FROM message_page_objects").unwrap();
     for object in objects.query_map([], |row| Ok((row.get::<_,String>(0)?,row.get::<_,Vec<u8>>(1)?))).unwrap() {

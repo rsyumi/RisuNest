@@ -1044,6 +1044,33 @@ pub(crate) struct ConversationMessageMetadataWindow {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ConversationPatch {
+    pub(crate) set: Vec<(String, Value)>,
+    pub(crate) delete: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) scriptstate: Option<ScriptstatePatch>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ScriptstatePatch {
+    pub(crate) set: Vec<(String, Value)>,
+    pub(crate) delete: Vec<String>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ConversationSelection {
+    pub(crate) revision: i64,
+    pub(crate) total_messages: i64,
+    pub(crate) fields: serde_json::Map<String, Value>,
+    pub(crate) scriptstate: serde_json::Map<String, Value>,
+    pub(crate) scriptstate_is_map: bool,
+    pub(crate) scriptstate_present: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(
     tag = "type",
     rename_all = "kebab-case",
@@ -1058,6 +1085,8 @@ pub(crate) enum ConversationMutation {
         messages: Vec<Value>,
         #[serde(skip_serializing_if = "Option::is_none")]
         conversation: Option<Value>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        patch: Option<ConversationPatch>,
         #[serde(skip_serializing_if = "Option::is_none")]
         configured_index: Option<i64>,
     },
@@ -2178,6 +2207,18 @@ impl PersistentStore {
     ) -> StoreResult<Option<Versioned<StoredConversation>>> {
         let (connection, target) = self.read_view(lease)?;
         query::read_stored_conversation(connection, character_id, conversation_id, &target)
+    }
+
+    pub(crate) fn read_conversation_selection(
+        &self,
+        character_id: &str,
+        conversation_id: &str,
+        fields: &[String],
+        scriptstate_keys: &[String],
+        lease: Option<&str>,
+    ) -> StoreResult<Option<ConversationSelection>> {
+        let (connection, target) = self.read_view(lease)?;
+        query::read_conversation_selection(connection, character_id, conversation_id, &target, fields, scriptstate_keys)
     }
 
     pub(crate) fn read_conversation_metadata(

@@ -521,7 +521,7 @@ fn prepare_edit(store: &PersistentStore, change: SmallChange, direction: Directi
                 "chatId":format!("synthetic-append-{direction:?}-{iteration}")});
             commit.conversations = Some(vec![ConversationMutation::ReplaceRange {
                 character_id:"synthetic-character-0".into(), conversation_id:"synthetic-conversation-0".into(),
-                start, delete_count:0, messages:vec![message.clone()], conversation:None, configured_index:None }]);
+                start, delete_count:0, messages:vec![message.clone()], conversation:None, patch:None,configured_index:None }]);
             commit.messages_changed = Some(vec![MessageLocator {
                 character_id:"synthetic-character-0".into(), conversation_id:"synthetic-conversation-0".into(), start:Some(start) }]);
             let mut expected_messages = conversation["message"].as_array().unwrap().clone();
@@ -574,7 +574,7 @@ fn prepare_sparse_fixture(store:&PersistentStore)->Result<PreparedAdditionalChan
         request_id:Some(uuid::Uuid::new_v4().to_string()),
         conversations:Some(vec![ConversationMutation::ReplaceRange {
             character_id:"synthetic-character-0".into(),conversation_id:"synthetic-conversation-0".into(),
-            start:0,delete_count:prior.len() as i64,messages:messages.clone(),conversation:None,configured_index:None}]),
+            start:0,delete_count:prior.len() as i64,messages:messages.clone(),conversation:None,patch:None,configured_index:None}]),
         messages_changed:Some(vec![MessageLocator {character_id:"synthetic-character-0".into(),
             conversation_id:"synthetic-conversation-0".into(),start:Some(0)}]),..Default::default()};
     Ok(PreparedAdditionalChange {commits:vec![commit],expected_root:Default::default(),expected_messages:Some(messages)})
@@ -654,7 +654,7 @@ pub(crate) fn prepare_additional_change(store:&PersistentStore, change:Additiona
             let mut commit = make_commit(0);
             commit.conversations=Some(vec![ConversationMutation::ReplaceRange {
                 character_id:"synthetic-character-0".into(),conversation_id:"synthetic-conversation-0".into(),
-                start:index as i64,delete_count,messages,conversation:None,configured_index:None}]);
+                start:index as i64,delete_count,messages,conversation:None,patch:None,configured_index:None}]);
             commit.messages_changed=Some(vec![MessageLocator {character_id:"synthetic-character-0".into(),
                 conversation_id:"synthetic-conversation-0".into(),start:Some(index as i64)}]);
             prepared.expected_messages=Some(expected);
@@ -2167,7 +2167,7 @@ fn frozen_fixture_stages_real_native_rows_and_unique_message_ids() {
         expected_revision:reopened.revision().unwrap(),
         conversations:Some(vec![ConversationMutation::ReplaceRange {
             character_id:"synthetic-character-0".into(), conversation_id:"synthetic-conversation-0".into(),
-            start:0, delete_count:1, messages:vec![prior], conversation:None, configured_index:None }]),
+            start:0, delete_count:1, messages:vec![prior], conversation:None, patch:None,configured_index:None }]),
         messages_changed:Some(vec![MessageLocator {
             character_id:"synthetic-character-0".into(), conversation_id:"synthetic-conversation-0".into(), start:Some(0) }]),
         ..Default::default()

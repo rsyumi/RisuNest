@@ -663,6 +663,7 @@ fn active_manifests_equal_a_full_capture_after_every_mutation_kind() {
                     delete_count: 1,
                     messages: vec![chat_message("edited-5", "edited")],
                     conversation: None,
+                    patch: None,
                     configured_index: None,
                 },
                 ConversationMutation::ReplaceRange {
@@ -672,6 +673,7 @@ fn active_manifests_equal_a_full_capture_after_every_mutation_kind() {
                     delete_count: 0,
                     messages: vec![chat_message("appended", "appended")],
                     conversation: None,
+                    patch: None,
                     configured_index: None,
                 },
             ]),

@@ -771,6 +771,7 @@ fn conversation_catalog_includes_chat_list_metadata() {
             delete_count: 0,
             messages: Vec::new(),
             conversation: Some(Value::Object(detail.clone())),
+            patch: None,
             configured_index: None,
         },
     );
@@ -918,6 +919,7 @@ fn conversation_windows_resolve_last_and_absent_far_duplicate_anchors() {
             delete_count: 1,
             messages: vec![first],
             conversation: None,
+            patch: None,
             configured_index: None,
         },
     );
@@ -931,6 +933,7 @@ fn conversation_windows_resolve_last_and_absent_far_duplicate_anchors() {
             delete_count: 1,
             messages: vec![last],
             conversation: None,
+            patch: None,
             configured_index: None,
         },
     );
@@ -1068,6 +1071,7 @@ fn conversation_metadata_windows_exclude_bodies_and_classify_parser_work() {
             delete_count: 1,
             messages: vec![dynamic, disabled],
             conversation: None,
+            patch: None,
             configured_index: None,
         },
     );
@@ -1136,6 +1140,7 @@ fn conversation_metadata_windows_mark_only_marker_free_text_bodies_parser_inert(
             delete_count: 0,
             messages,
             conversation: None,
+            patch: None,
             configured_index: None,
         },
     );
@@ -1190,6 +1195,7 @@ fn conversation_metadata_windows_without_parser_work_keep_ids_and_disabled_flags
             delete_count: 1,
             messages: vec![dynamic, disabled, thoughts],
             conversation: None,
+            patch: None,
             configured_index: None,
         },
     );
@@ -1248,6 +1254,7 @@ fn replace_range_supports_append_insert_delete_and_conversation_lifecycle() {
             delete_count: 0,
             messages: vec![message("append")],
             conversation: None,
+            patch: None,
             configured_index: None,
         },
     );
@@ -1261,6 +1268,7 @@ fn replace_range_supports_append_insert_delete_and_conversation_lifecycle() {
             delete_count: 0,
             messages: vec![message("insert")],
             conversation: None,
+            patch: None,
             configured_index: None,
         },
     );
@@ -1274,6 +1282,7 @@ fn replace_range_supports_append_insert_delete_and_conversation_lifecycle() {
             delete_count: 1,
             messages: vec![],
             conversation: None,
+            patch: None,
             configured_index: None,
         },
     );
@@ -1301,6 +1310,7 @@ fn replace_range_supports_append_insert_delete_and_conversation_lifecycle() {
             conversation: Some(json!({
                 "id": "conv-new", "name": "New chat", "note": "", "localLore": []
             })),
+            patch: None,
             configured_index: None,
         },
     );
@@ -1346,6 +1356,7 @@ fn replace_range_creates_conversation_at_explicit_configured_position() {
                 "fmIndex": -1,
                 "unknownDetail": { "keep": false }
             })),
+            patch: None,
             configured_index: Some(0),
         },
     );
@@ -1387,6 +1398,7 @@ fn replace_range_creates_conversation_at_explicit_configured_position() {
                 conversation: Some(json!({
                     "id": "conv-branch", "name": "Collision", "note": "", "localLore": []
                 })),
+                patch: None,
                 configured_index: Some(0),
             }]),
             ..empty_working_set_commit(revision)
@@ -1435,6 +1447,7 @@ fn conversation_append_after_deletion_preserves_configured_order() {
             delete_count: 0,
             messages: vec![message("appended")],
             conversation: Some(json!({"name": "Appended"})),
+            patch: None,
             configured_index: None,
         },
     );
@@ -1471,6 +1484,7 @@ fn conversation_insert_after_deletion_uses_the_visible_position() {
             delete_count: 0,
             messages: Vec::new(),
             conversation: Some(json!({"name": "Third"})),
+            patch: None,
             configured_index: None,
         },
     );
@@ -1492,6 +1506,7 @@ fn conversation_insert_after_deletion_uses_the_visible_position() {
             delete_count: 0,
             messages: Vec::new(),
             conversation: Some(json!({"name": "Inserted"})),
+            patch: None,
             configured_index: Some(1),
         },
     );
@@ -1517,12 +1532,12 @@ fn conversation_membership_batch_captures_its_final_explicit_order() {
             ConversationMutation::ReplaceRange {
                 character_id: "char-a".into(), conversation_id: "inserted".into(),
                 start: 0, delete_count: 0, messages: vec![],
-                conversation: Some(json!({"name":"Inserted"})), configured_index: Some(0),
+                conversation: Some(json!({"name":"Inserted"})), patch: None, configured_index: Some(0),
             },
             ConversationMutation::ReplaceRange {
                 character_id: "char-a".into(), conversation_id: "appended".into(),
                 start: 0, delete_count: 0, messages: vec![],
-                conversation: Some(json!({"name":"Appended"})), configured_index: None,
+                conversation: Some(json!({"name":"Appended"})), patch: None, configured_index: None,
             },
         ]),
         ..empty_working_set_commit(1)
@@ -1591,6 +1606,7 @@ fn conversation_reorder_rewrites_configured_order_without_touching_messages() {
             delete_count: 0,
             messages: vec![message("appended")],
             conversation: Some(json!({"name": "Appended"})),
+            patch: None,
             configured_index: None,
         },
     );
@@ -2201,6 +2217,7 @@ fn wal_lease_keeps_every_final_record_family_and_native_export_canonical() {
                 delete_count: 0,
                 messages: vec![message("writer-message")],
                 conversation: None,
+                patch: None,
                 configured_index: None,
             }]),
             delete_character_ids: Some(vec!["char-b".to_owned()]),
@@ -2348,6 +2365,7 @@ fn revision_lease_survives_append_delete_root_change_and_staged_replace() {
                 delete_count: 0,
                 messages: vec![message("active-append")],
                 conversation: None,
+                patch: None,
                 configured_index: None,
             }]),
             delete_character_ids: Some(vec!["char-b".to_owned()]),
@@ -2761,6 +2779,7 @@ fn replace_range_updates_conversation_detail_and_preserves_recent_at_without_it(
                 "id": "conv-short", "name": "Renamed chat", "note": "updated",
                 "localLore": [], "lastDate": 999, "hypaV3Data": { "summary": "h".repeat(64 * 1024) }
             })),
+            patch: None,
             configured_index: None,
         },
     );
@@ -2817,6 +2836,7 @@ fn replace_range_updates_conversation_detail_and_preserves_recent_at_without_it(
             delete_count: 0,
             messages: vec![message("later")],
             conversation: None,
+            patch: None,
             configured_index: None,
         },
     );
@@ -2852,6 +2872,7 @@ fn conversation_metadata_preserves_detail_without_decoding_messages_across_revis
             delete_count: 0,
             messages: vec![message("metadata-append")],
             conversation: Some(revised_detail.clone()),
+            patch: None,
             configured_index: None,
         },
     );
@@ -2950,6 +2971,7 @@ fn summary_recent_at_falls_back_to_message_time_then_zero() {
             delete_count: 0,
             messages: vec![message("timed")],
             conversation: Some(json!({ "name": "From message", "note": "", "localLore": [] })),
+            patch: None,
             configured_index: None,
         },
     );
@@ -2963,6 +2985,7 @@ fn summary_recent_at_falls_back_to_message_time_then_zero() {
             delete_count: 0,
             messages: vec![],
             conversation: Some(json!({ "name": "Empty", "note": "", "localLore": [] })),
+            patch: None,
             configured_index: None,
         },
     );
@@ -3031,6 +3054,7 @@ fn replace_range_clamps_out_of_bounds_indices() {
             delete_count: 5,
             messages: vec![message("tail")],
             conversation: None,
+            patch: None,
             configured_index: None,
         },
     );
@@ -3044,6 +3068,7 @@ fn replace_range_clamps_out_of_bounds_indices() {
             delete_count: 100,
             messages: vec![message("only")],
             conversation: None,
+            patch: None,
             configured_index: None,
         },
     );
@@ -3083,6 +3108,7 @@ fn revision_leases_isolate_conversation_reads() {
             delete_count: 0,
             messages: vec![message("live-only")],
             conversation: None,
+            patch: None,
             configured_index: None,
         },
     );

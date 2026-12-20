@@ -806,7 +806,7 @@ mod tests {
             ]),..Default::default()}).unwrap();
             let messages=(0..40).map(|index|serde_json::json!({"chatId":format!("synthetic-depth-{index}"),"data":"x".repeat(128*1024)})).collect();
             f.a.commit(&WorkingSetCommit{expected_revision:f.a.revision().unwrap(),conversations:Some(vec![ConversationMutation::ReplaceRange{
-                character_id:"char".into(),conversation_id:"conv".into(),start:0,delete_count:0,messages,conversation:None,configured_index:None,
+                character_id:"char".into(),conversation_id:"conv".into(),start:0,delete_count:0,messages,conversation:None,patch:None,configured_index:None,
             }]),..Default::default()}).unwrap();
             f.publish_a().await;
             let writer=f.a.lww_clock_state().unwrap().writer_id;
@@ -848,7 +848,7 @@ mod tests {
                 f.a.commit(&WorkingSetCommit{expected_revision:f.a.revision().unwrap(),conversations:Some(vec![ConversationMutation::ReplaceRange{
                     character_id:"char".into(),conversation_id:"conv".into(),start:0,delete_count:0,
                     messages:vec![serde_json::json!({"data":"synthetic retained message","chatId":"synthetic-message"})],
-                    conversation:None,configured_index:None,
+                    conversation:None,patch:None,configured_index:None,
                 }]),..Default::default()}).unwrap();
                 f.publish_a().await;
                 let input=tempfile::tempdir().unwrap();

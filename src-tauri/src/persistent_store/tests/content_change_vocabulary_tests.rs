@@ -133,6 +133,7 @@ fn message_edits_and_conversation_deletes_record_the_conversation_and_its_charac
                 delete_count: 0,
                 messages: vec![json!({ "role": "user", "data": "added", "chatId": "added" })],
                 conversation: None,
+                patch: None,
                 configured_index: None,
             }]),
             ..empty_working_set_commit(before)
