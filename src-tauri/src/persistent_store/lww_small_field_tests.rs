@@ -161,6 +161,7 @@ fn patched_collections_capture_deletions_and_keep_unrelated_records_out() {
 
 #[test]
 fn character_field_batch_preserves_unedited_body_and_filters_local_statics() {
+    use crate::persistent_store::{AssetOwnerHead, AssetOwnerLocator};
     let (_directory, mut store) = fixture();
     store.connection.execute_batch("CREATE TEMP TABLE detail_writes (body TEXT);
         CREATE TEMP TRIGGER count_detail_writes AFTER UPDATE OF compact_detail ON characters
@@ -207,6 +208,92 @@ fn character_field_batch_preserves_unedited_body_and_filters_local_statics() {
         ..Default::default()
     }).unwrap();
     assert_eq!(count(&store), 7);
+    let id = "synthetic-character";
+    let owner = AssetOwnerLocator::CharacterAdditionalAssets { character_id: id.into() };
+    let head = AssetOwnerHead::present(owner.clone(), "ab".repeat(32), 1);
+    assert!(crate::persistent_store::tests::zero_overflow_pages(&store, &["record_fields"]) > 0);
+    store.commit(&WorkingSetCommit {
+        expected_revision: 3,
+        unit_mutations: Some(vec![
+            set(&["character", id, "name"], json!("")),
+            set(&["character", id, "image"], json!("synthetic.png")),
+            set(&["character", id, "creatorNotes"], json!("Notes")),
+            set(&["character", id, "trashTime"], json!(11)),
+            set(&["character", id, "additionalAssets"], json!([["synthetic", "assets/imported", "bin"]])),
+        ]),
+        asset_owner_heads: Some(vec![head.clone()]),
+        ..Default::default()
+    }).unwrap();
+    let summary = store.read_character_summary(id, None).unwrap().unwrap();
+    assert_eq!(summary.name, "");
+    assert_eq!(summary.image.as_deref(), Some("synthetic.png"));
+    assert_eq!(summary.creator_notes.as_deref(), Some("Notes"));
+    assert!(summary.trashed);
+    assert_eq!(summary.trash_time, Some(11));
+    assert_eq!(summary.recent_at, 3);
+    assert_eq!(summary.conversation_count, 0);
+    assert_eq!(store.read_asset_owner_head(&owner, None).unwrap().unwrap().value, head);
+    let rejected = store.commit(&WorkingSetCommit {
+        expected_revision: 4,
+        unit_mutations: Some(vec![
+            set(&["character", id, "additionalAssets"], json!([])),
+            UnitMutation::Delete { key: UnitKey::new(&["character", id, "name"]).unwrap() },
+        ]),
+        ..Default::default()
+    });
+    assert!(matches!(rejected, Err(StoreError::Validation { ref message }) if message == "Character detail requires name"), "{rejected:?}");
+    assert_eq!(store.read_character_summary(id, None).unwrap().unwrap(), summary);
+    assert_eq!(store.read_asset_owner_head(&owner, None).unwrap().unwrap().value, head);
+}
+
+#[test]
+fn preset_catalog_edits_do_not_read_the_prompt() {
+    let (_directory, mut store) = fixture();
+    store.commit(&WorkingSetCommit {
+        expected_revision: 1,
+        replace_presets: Some(vec![json!({"id":"one","name":"Before","image":"old.png","mainPrompt":"x".repeat(128 * 1024)})]),
+        ..Default::default()
+    }).unwrap();
+    assert!(crate::persistent_store::tests::zero_overflow_pages(&store, &["record_fields"]) > 0);
+    store.commit(&WorkingSetCommit {
+        expected_revision: 2,
+        unit_mutations: Some(vec![
+            set(&["preset", "one", "name"], json!("After")),
+            UnitMutation::Delete { key: UnitKey::new(&["preset", "one", "image"]).unwrap() },
+        ]),
+        ..Default::default()
+    }).unwrap();
+    let catalog = store.query_presets(None).unwrap();
+    assert_eq!(catalog.items[0].name, "After");
+    assert_eq!(catalog.items[0].image, None);
+    assert_eq!(shared(&store, &["preset", "one", "name"]), Some(json!("After")));
+    assert_eq!(shared(&store, &["preset", "one", "image"]), None);
+}
+
+#[test]
+fn deleting_the_selected_chat_resets_its_index_without_reading_the_character_description() {
+    use crate::persistent_store::{query::character_owner, record_fields};
+    let (_directory, mut store) = fixture();
+    let id = "synthetic-character";
+    store.commit(&WorkingSetCommit {
+        expected_revision: 1,
+        unit_mutations: Some(vec![
+            set(&["exists", "conversation", id, "first"], json!(true)),
+            set(&["exists", "conversation", id, "second"], json!(true)),
+            set(&["character", id, "chatPage"], json!(1)),
+        ]),
+        ..Default::default()
+    }).unwrap();
+    assert!(crate::persistent_store::tests::zero_overflow_pages(&store, &["record_fields"]) > 0);
+    store.commit(&WorkingSetCommit {
+        expected_revision: 2,
+        unit_mutations: Some(vec![UnitMutation::Delete { key: UnitKey::new(&["exists", "conversation", id, "second"]).unwrap() }]),
+        ..Default::default()
+    }).unwrap();
+    let generation = active_generation(&store.connection).unwrap();
+    let page = record_fields::read_fields(&store.connection, &generation, character_owner(id), &["chatPage"]).unwrap();
+    assert_eq!(page, [record_fields::FieldValue::Json(b"0".to_vec())]);
+    assert_eq!(store.read_character_summary(id, None).unwrap().unwrap().conversation_count, 1);
 }
 
 #[test]

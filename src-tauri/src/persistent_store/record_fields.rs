@@ -653,7 +653,7 @@ pub(super) fn copy_record(
 /// `None`. The parent's compact body and listing change only when the field's storage changes:
 /// a first extraction, a removal or a change between JSON and map. A map value is compared
 /// entry by entry. Fails with `Validation` when the parent row is missing or the field must
-/// stay in the compact body and the caller has to write the whole record.
+/// stay in the compact body and the caller has to maintain the catalog.
 pub(super) fn write_field(
     tx: &Transaction<'_>,
     generation: &str,
@@ -664,7 +664,7 @@ pub(super) fn write_field(
     if compact_only(owner.family, field) {
         return Err(invalid("This field is written with its whole record"));
     }
-    write_one_field(tx, generation, owner, field, value)
+    write_catalog_fields(tx, generation, owner, [(field, value)])
 }
 
 /// Conversation edits maintain the catalog columns separately and may also change an inline field.
@@ -678,30 +678,49 @@ pub(super) fn write_conversation_field(
     if owner.family != RecordFamily::Conversation {
         return Err(invalid("Expected a conversation"));
     }
-    write_one_field(tx, generation, owner, field, value)
+    write_catalog_fields(tx, generation, owner, [(field, value)])
 }
 
-fn write_one_field(
+/// Edits for callers that maintain the catalog columns in this transaction. A batch
+/// changes the compact parent once, even when several fields move into or out of it.
+pub(super) fn write_catalog_fields<'a>(
     tx: &Transaction<'_>,
     generation: &str,
     owner: RecordOwner<'_>,
-    field: &str,
-    value: Option<&[u8]>,
+    edits: impl IntoIterator<Item = (&'a str, Option<&'a [u8]>)>,
 ) -> StoreResult<FieldWrite> {
-    let value = value.map(json_value).transpose()?;
-    // A value holding the raw value token keeps its record whole.
-    let token = match value {
-        Some(value) => stored_json::holds_raw_value_token(value, Depth::Unlimited).map_err(|_| not_json())?,
-        None => false,
-    };
     in_savepoint(tx, || {
-        let (compact, listing) = read_parent(tx, generation, owner)?.ok_or_else(missing_record)?;
-        if !token {
-            if let Some(written) = write_field_in_place(tx, generation, owner, field, value, &compact, &listing)? {
-                return Ok(written);
+        let parent = || -> StoreResult<CompactRecord> {
+            let (compact, external_fields) = read_parent(tx, generation, owner)?.ok_or_else(missing_record)?;
+            Ok(CompactRecord { compact, external_fields })
+        };
+        let mut record = parent()?;
+        let mut dirty = false;
+        let mut result = FieldWrite::Unchanged;
+        for (field, bytes) in edits {
+            let value = bytes.map(json_value).transpose()?;
+            let token = match value {
+                Some(value) => stored_json::holds_raw_value_token(value, Depth::Unlimited).map_err(|_| not_json())?,
+                None => false,
+            };
+            if !token {
+                if let Some(written) = write_field_in_place(tx, generation, owner, field, value, &mut record, &mut dirty)? {
+                    if written == FieldWrite::Changed { result = written; }
+                    continue;
+                }
+            }
+            // An exceptional rewrite reads the current parent and can change its extraction list.
+            if dirty {
+                update_parent(tx, generation, owner, &record)?;
+                dirty = false;
+            }
+            if rewrite_whole(tx, generation, owner, field, value)? == FieldWrite::Changed {
+                result = FieldWrite::Changed;
+                record = parent()?;
             }
         }
-        rewrite_whole(tx, generation, owner, field, value)
+        if dirty { update_parent(tx, generation, owner, &record)?; }
+        Ok(result)
     })
 }
 
@@ -1199,7 +1218,7 @@ fn json_value(value: &[u8]) -> StoreResult<&str> {
     std::str::from_utf8(value).map_err(|_| not_json())
 }
 
-/// Whether a record field stays in the compact body, so it is written with its whole record.
+/// Whether a record field stays in the compact body.
 pub(crate) fn compact_only(family: RecordFamily, field: &str) -> bool {
     COMPACT_ONLY.iter().any(|(listed, name)| *listed == family && *name == field)
 }
@@ -2061,10 +2080,11 @@ fn write_field_in_place(
     owner: RecordOwner<'_>,
     field: &str,
     value: Option<&str>,
-    compact: &str,
-    listing: &str,
+    record: &mut CompactRecord,
+    dirty: &mut bool,
 ) -> StoreResult<Option<FieldWrite>> {
-    let listed = parse_listing(listing)?;
+    let compact = record.compact.as_str();
+    let listed = parse_listing(&record.external_fields)?;
     let spans = if listed.is_empty() {
         match stored_json::member_spans(compact, SPLIT_DEPTH) {
             Ok(Some(spans)) if distinct(&spans) => spans,
@@ -2112,8 +2132,8 @@ fn write_field_in_place(
     if let (true, Some(value)) = (extract, value) {
         put_field(tx, generation, owner, field, None, value)?;
     }
-    let record = CompactRecord { compact: edited, external_fields: serde_json::to_string(&names)? };
-    update_parent(tx, generation, owner, &record)?;
+    *record = CompactRecord { compact: edited, external_fields: serde_json::to_string(&names)? };
+    *dirty = true;
     Ok(Some(FieldWrite::Changed))
 }
 
