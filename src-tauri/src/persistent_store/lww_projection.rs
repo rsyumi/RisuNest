@@ -1471,22 +1471,25 @@ fn receive_map(
 }
 
 pub(in crate::persistent_store) fn validate_received(
-    _db: &Connection,
+    db: &Connection,
     key: &UnitKey,
     value: &UnitValue,
 ) -> StoreResult<()> {
-    value_parts::require_reference_pages(_db, value)?;
-    if !known(key) {
-        return Ok(());
+    if known(key) {
+        validate_received_payload(db, key, value)?;
     }
+    value_parts::require_reference_pages(db, value)
+}
+
+fn validate_received_payload(db: &Connection, key: &UnitKey, value: &UnitValue) -> StoreResult<()> {
     if key.components()[0] == "plugin-local" {
-        return validate_plugin_unit(_db, &key.components()[2], value).map(|_| ());
+        return validate_plugin_unit(db, &key.components()[2], value).map(|_| ());
     }
     if key.components()[0] == "messages" && !matches!(value, UnitValue::Deleted) {
-        return super::super::message_pages::validate_manifest(_db, value);
+        return super::super::message_pages::validate_manifest(db, value);
     }
     if key.components()[0] == "archive" && !matches!(value, UnitValue::Deleted) {
-        archive_metadata(_db, value)?;
+        archive_metadata(db, value)?;
         return Ok(());
     }
     if matches!(key.components()[0].as_str(), "asset" | "inlay")
@@ -1494,8 +1497,8 @@ pub(in crate::persistent_store) fn validate_received(
     {
         return Err(error("invalid-unit-payload"));
     }
-    if receive_map(_db, key, value, None)? { return Ok(()); }
-    if let Some(v) = validate_large_unit_for_key(_db, key, value)? {
+    if receive_map(db, key, value, None)? { return Ok(()); }
+    if let Some(v) = validate_large_unit_for_key(db, key, value)? {
         let p = key.components();
         match p[0].as_str() {
             "exists" => {
