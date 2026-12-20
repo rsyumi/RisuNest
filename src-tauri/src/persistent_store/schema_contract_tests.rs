@@ -1,90 +1,65 @@
 //! Explicit ownership coverage for the current live PDS schema. This is not an archive whitelist.
 use std::collections::BTreeSet;
+// Each group has an owner, the end of its lifetime and the operation that cleans it.
+pub(crate) fn inventory(groups: &[(&[&str], &str, &str, &str)]) -> BTreeSet<String> {
+    let mut classified = BTreeSet::new();
+    for &(names, owner, end, cleanup) in groups {
+        assert!(!names.is_empty() && [owner, end, cleanup].iter().all(|s| !s.trim().is_empty()));
+        for &name in names {
+            assert!(classified.insert(name.to_owned()), "classified twice: {name}");
+        }
+    }
+    classified
+}
+
 #[test]
 fn all_live_tables_have_an_explicit_preservation_owner() {
     let portable = [
-        "library_roots",
-        "root_fields",
-        "root_members",
-        "bot_presets",
-        "characters",
-        "conversations",
-        "messages",
-        "plugin_storage",
-        "asset_aliases",
-        "asset_owner_heads",
-        "record_fields",
-        "record_entries",
+        "library_roots", "root_fields", "root_members", "bot_presets", "characters",
+        "conversations", "messages", "plugin_storage", "asset_aliases", "asset_owner_heads",
+        "record_fields", "record_entries",
     ];
-    let local_operations = [
-        "meta",
-        "app_kv",
-        "generations",
-        // Process-bound import claims are cleared on eligibility closure or store reopen.
-        "plugin_claim_eligibility",
-        "snapshot_leases",
-        "asset_objects",
-        "asset_gc_maintenance_state",
-        "asset_alias_replacement_candidates",
-        "asset_object_deletions",
-        "content_change_context",
-        "content_changes",
-        "content_change_consumers",
-        "content_change_floor",
-        "root_changes",
-        "library_sync_selection",
-        "local_library_identity",
-        "external_storage_jobs",
-        "external_storage_backup_points",
-        "external_storage_history_points",
-        "external_storage_captures",
-        "external_storage_capture_refs",
-        "external_storage_capture_files",
-        "lww_binding_identity",
-        "lww_binding_inspections",
-        "lww_binding_source_units",
-        "lww_binding_sources",
-        "lww_binding_stages",
-        "lww_binding_switch_requests",
-        "lww_binding_switch_retained",
-        "lww_initial_publication",
-        "lww_initialization_scopes",
-        "lww_outbox",
-        "lww_publications",
-        "lww_receive_rows",
-        "lww_requests",
-        "message_page_object_marks",
-        "message_page_sweep_cursor",
-        "plugin_gc_revision",
-        "snapshot_original_meta",
-        "snapshot_original_units",
-        "snapshot_restore_body_jobs",
-        "snapshot_restore_payloads",
-        "snapshot_restore_stages",
-        "replacement_source_units",
-    ];
-    let shared_unit_state = ["lww_units", "lww_retired", "message_page_objects"];
-    let derived_message_state = [
-        "message_page_indexes", "message_page_manifests",
-        "message_page_proofs", "message_page_verified_objects",
-    ];
-    let derived_record_state = ["record_entry_pages"];
-    let server_operations = [
-        "server_sync_state",
-    ];
-    let groups = [
-        &portable[..], &shared_unit_state[..], &derived_message_state[..],
-        &derived_record_state[..], &local_operations[..], &server_operations[..],
-    ];
-    let mut classified = BTreeSet::new();
-    for group in groups {
-        for name in group {
-            assert!(
-                classified.insert(name.to_string()),
-                "table classified twice: {name}"
-            );
-        }
-    }
+    let classified = inventory(&[
+        (&portable, "library content", "record removed or generation retired", "commit or generation purge"),
+        (&["record_entry_pages", "message_page_indexes", "message_page_manifests"],
+            "record projections", "record rewritten or retired", "projection rebuild or generation purge"),
+        (&["meta", "local_library_identity", "lww_binding_identity", "library_sync_selection", "plugin_gc_revision"],
+            "library", "library reset", "replace database"),
+        (&["generations"], "library and readers", "retired and unleased", "generation purge"),
+        (&["app_kv"], "restore job", "receipt consumed", "remove marker"),
+        (&["plugin_claim_eligibility"], "import", "claim window closes", "close claims or reopen"),
+        (&["snapshot_leases"], "snapshot reader", "reader ends", "release or reopen"),
+        (&["asset_objects", "asset_object_deletions"], "asset catalog", "last reference released",
+            "permanent delete or unused-file cleanup and deletion recovery"),
+        (&["asset_gc_maintenance_state"], "asset cleanup", "next pass", "replace cursor"),
+        (&["asset_alias_replacement_candidates"], "replacement", "replacement ends", "finish replacement"),
+        (&["content_change_context"], "content writer", "commit", "clear context"),
+        (&["content_changes", "root_changes"], "incremental readers", "progress or rebuild", "prune changes"),
+        (&["content_change_consumers", "content_change_floor"], "change tracking", "new baseline", "update progress"),
+        (&["external_storage_jobs"], "external job list", "job leaves list", "remove job"),
+        (&["external_storage_backup_points", "external_storage_history_points"],
+            "connection history", "point removed", "history pruning or disconnect"),
+        (&["external_storage_captures", "external_storage_capture_refs", "external_storage_capture_files"],
+            "incremental backup", "next successful capture or disconnect", "release old capture"),
+        (&["lww_binding_inspections", "lww_binding_source_units", "lww_binding_sources", "lww_binding_stages"],
+            "binding and its intent", "activation or abandonment", "finish, abort or recover stage"),
+        (&["lww_binding_switch_requests", "lww_binding_switch_retained"],
+            "switch retry", "next switch", "replace switch receipt"),
+        (&["lww_initial_publication", "lww_initialization_scopes", "lww_publications", "lww_outbox"],
+            "sync authority", "published or superseded", "acknowledge or switch target"),
+        (&["lww_receive_rows"], "incoming sync", "applied and superseded", "prune history or switch"),
+        (&["lww_requests"], "operation retry", "ordinary request no longer needed", "prune on open, retain replacements"),
+        (&["lww_units", "lww_retired"], "replicated library", "replacement or reset", "replace with library, retain tombstones"),
+        (&["message_page_object_marks", "message_page_objects", "message_page_verified_objects"],
+            "library object references", "unreferenced past grace", "idle object sweep"),
+        (&["message_page_sweep_cursor"], "maintenance", "next batch", "advance cursor"),
+        (&["message_page_proofs"], "object validation", "object deletion", "delete trigger"),
+        (&["snapshot_original_meta", "snapshot_original_units"], "snapshot", "snapshot removed", "archive pruning"),
+        (&["snapshot_restore_body_jobs", "snapshot_restore_payloads", "snapshot_restore_stages"],
+            "restore", "abort or body copy complete", "abort or finish on activation or restart"),
+        (&["replacement_source_units"], "staged replacement", "activation or abandonment", "clear replacement source"),
+        (&["server_sync_state"], "sync client", "target replaced", "reset sync state"),
+    ]);
     let mut db = rusqlite::Connection::open_in_memory().unwrap();
     super::schema::initialize(&mut db).unwrap();
     let actual = db

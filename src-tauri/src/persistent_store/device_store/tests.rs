@@ -48,53 +48,35 @@ fn changes(db: &Connection) -> Vec<(String, String, String, String, i64)> {
 
 #[test]
 fn every_live_device_table_is_listed_here() {
-    // Explicit coverage for the device file. Adding a table is a deliberate
-    // change to what this installation keeps outside the library.
-    let expected = [
-        "asset_residency_policy",
-        "device_change_consumers",
-        "device_change_context",
-        "device_changes",
-        "device_meta",
-        "device_sections",
-        "device_settings",
-        "external_lww_objects",
-        "external_lww_receives",
-        "external_lww_seen",
-        "external_lww_segments",
-        "external_lww_sequences",
-        "external_lww_versions",
-        "hypa_embeddings",
-        "lww_clock",
-        "lww_device_context",
-        "lww_initialization_scopes",
-        "lww_intent_failures",
-        "lww_intent_proofs",
-        "lww_intent_rows",
-        "lww_intents",
-        "lww_new_device_authorizations",
-        "lww_outbox",
-        "lww_progress",
-        "lww_publications",
-        "lww_receive",
-        "lww_receive_rows",
-        "lww_requests",
-        "lww_retired",
-        "lww_units",
-        "lww_unpublished_proofs",
-        "message_page_indexes",
-        "message_page_manifests",
-        "message_page_object_marks",
-        "message_page_objects",
-        "message_page_proofs",
-        "message_page_sweep_cursor",
-        "message_page_verified_objects",
-        "plugin_claim_sessions",
-        "plugin_device_storage",
-        "plugin_gc_state",
-        "plugin_permission_grants",
-        "plugin_permissions",
-    ];
+    let expected = crate::persistent_store::schema_contract_tests::inventory(&[
+        (&["asset_residency_policy", "device_meta", "device_sections", "device_settings", "lww_clock", "lww_device_context"],
+            "installation", "device reset", "replace device database"),
+        (&["device_change_context", "device_changes"], "device writer", "change captured", "commit"),
+        (&["device_change_consumers"], "incremental readers", "new baseline", "advance consumer"),
+        (&["external_lww_objects", "external_lww_seen", "external_lww_versions"],
+            "external connection", "disconnect", "remove connection data"),
+        (&["external_lww_receives"], "external receive", "page applied or replaced", "finish receive"),
+        (&["external_lww_segments", "external_lww_sequences"],
+            "external publication", "remote confirmation or replacement", "reconcile listing"),
+        (&["hypa_embeddings"], "embedding cache", "invalidation or reset", "clear cache"),
+        (&["lww_initialization_scopes", "lww_outbox", "lww_progress", "lww_publications"],
+            "sync target", "published or superseded", "acknowledge or switch"),
+        (&["lww_intent_failures", "lww_intent_rows", "lww_intent_proofs", "lww_intents"],
+            "intent including quarantine", "completion or discard", "release rows, retain retry receipt"),
+        (&["lww_new_device_authorizations", "lww_unpublished_proofs"],
+            "binding", "operation ends", "complete or abandon"),
+        (&["lww_receive", "lww_receive_rows"], "incoming sync", "applied or replaced", "prune history or switch"),
+        (&["lww_requests"], "shared unit schema", "device reset", "replace device database"),
+        (&["lww_retired", "lww_units"], "replicated device", "device reset", "replace database, retain tombstones"),
+        (&["message_page_indexes", "message_page_manifests"], "projection", "record replaced", "rebuild projection"),
+        (&["message_page_object_marks", "message_page_objects", "message_page_verified_objects"],
+            "device object references", "unreferenced past grace", "idle object sweep"),
+        (&["message_page_proofs"], "object validation", "object deletion", "delete trigger"),
+        (&["message_page_sweep_cursor"], "maintenance", "next batch", "advance cursor"),
+        (&["plugin_claim_sessions"], "plugin import", "session ends", "close claims"),
+        (&["plugin_device_storage", "plugin_gc_state"], "plugin data", "user deletes data", "plugin cleanup"),
+        (&["plugin_permission_grants", "plugin_permissions"], "plugin permissions", "revocation", "remove grant"),
+    ]);
     let (_directory, store) = open();
     let actual = store
         .connection()
@@ -102,7 +84,7 @@ fn every_live_device_table_is_listed_here() {
         .unwrap()
         .query_map([], |row| row.get::<_, String>(0))
         .unwrap()
-        .collect::<Result<Vec<_>, _>>()
+        .collect::<Result<std::collections::BTreeSet<_>, _>>()
         .unwrap();
     assert_eq!(actual, expected);
 }

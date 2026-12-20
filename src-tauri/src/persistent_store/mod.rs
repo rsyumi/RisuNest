@@ -48,7 +48,7 @@ mod root_store;
 mod stored_json;
 mod schema;
 #[cfg(test)]
-mod schema_contract_tests;
+pub(crate) mod schema_contract_tests;
 pub(crate) mod server_sync_journal;
 pub(crate) mod server_sync_projection;
 mod repair;

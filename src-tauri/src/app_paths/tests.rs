@@ -690,6 +690,29 @@ fn network_file_systems_are_told_from_local_ones() {
 
 #[test]
 fn only_names_the_app_creates_count_as_data_root_entries() {
+    let inventory = crate::persistent_store::schema_contract_tests::inventory(&[
+        (&["persistent"], "library, device and snapshots", "profile or snapshot removed", "reset or snapshot pruning"),
+        (&["assets"], "library and active jobs", "last reference released", "permanent delete or unused-file cleanup"),
+        (&["logs", "network-logs"], "diagnostics", "retention limit", "log rotation"),
+        (&["native-file-jobs", "content-import-inbox"], "file jobs", "job or sharing lease ends", "finish or start sweep"),
+        (&["native-media-ipc"], "media session", "session ends", "session cleanup"),
+        (&["external-storage", "external-jobs.sqlite", "external-connections.sqlite", "external-gc.sqlite"],
+            "external connections and jobs", "job ends or connection removed", "job cleanup, disconnect or start sweep"),
+        (&["device-backup"], "backup history", "backup expires or is removed", "backup pruning"),
+        (&["server-sync", "external-sync"], "sync connection", "disconnect", "remove connection state"),
+        (&["owned-secret-index", "external-storage-secrets", "external-storage-root-keys", "account-credentials",
+            "server-sync-credentials", "device-secret-files"], "credentials", "last owner removed", "forget secret or sweep"),
+        (&["descriptor-staging", "recovery-staging"], "recovery", "recovery ends", "release stage"),
+        (&["source-preservation"], "preserved restore sources", "user removes sources", "storage settings"),
+        (&[".tmp", "asset-hydration-", "asset-transient-", "asset-offload-"],
+            "temporary writes", "write ends", "rename, drop or start sweep"),
+        (&["data-root.lock", "boot", "windows-appearance.json", "startup-appearance.json", ".window-state.json",
+            "remotes", "oauthData.json", "account-quota.sqlite"], "profile", "profile removed", "profile cleanup"),
+        (&[".DS_Store", "Thumbs.db", "desktop.ini"], "file manager", "profile removed", "profile cleanup"),
+    ]);
+    let managed = super::DATA_ROOT_ENTRIES.iter().chain(super::DATA_ROOT_TRANSIENT_PREFIXES)
+        .map(|name| name.to_string()).collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(inventory, managed, "classify every managed data root entry and transient prefix");
     for name in ["persistent", "assets", "data-root.lock", ".window-state.json", "external-connections.sqlite-wal",
         "external-jobs.sqlite-shm", ".tmpA1b2C3", "asset-hydration-x1Y2z3", "remotes", "oauthData.json"] {
         assert!(is_data_root_entry(name.as_ref()), "{name}");
