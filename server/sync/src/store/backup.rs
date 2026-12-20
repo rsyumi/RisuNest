@@ -155,13 +155,41 @@ impl StageLock {
     fn take(parent: &Path, kind: &'static str, busy: &'static str) -> Result<Self> {
         let path = parent.join(format!(".risunest-{kind}.lock"));
         check_path(&path)?;
-        let file = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(&path)?;
+        let mut options = OpenOptions::new();
+        options.read(true).write(true).create(true).truncate(false);
+        #[cfg(windows)]
+        let file = {
+            use std::os::windows::fs::OpenOptionsExt;
+            use windows_sys::Win32::{
+                Foundation::ERROR_SHARING_VIOLATION,
+                Storage::FileSystem::{FILE_FLAG_DELETE_ON_CLOSE, FILE_SHARE_DELETE},
+            };
+            // The lock and its name expire together when this handle closes.
+            match options
+                .share_mode(FILE_SHARE_DELETE)
+                .custom_flags(FILE_FLAG_DELETE_ON_CLOSE)
+                .open(&path)
+            {
+                Err(e) if e.raw_os_error() == Some(ERROR_SHARING_VIOLATION as i32) => {
+                    return Err(Error::new(busy, 409));
+                }
+                result => result?,
+            }
+        };
+        #[cfg(not(windows))]
+        let file = options.open(&path)?;
         file.try_lock().map_err(|_| Error::new(busy, 409))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            // An earlier holder may have unlinked our open file before we locked it.
+            let held = file.metadata()?;
+            if !fs::symlink_metadata(&path)
+                .is_ok_and(|path| (path.dev(), path.ino()) == (held.dev(), held.ino()))
+            {
+                return Err(Error::new(busy, 409));
+            }
+        }
         Ok(Self {
             path,
             kind,
@@ -212,6 +240,7 @@ pub(super) fn discard_restore_stages(destination: &Path) {
         }
     }
 }
+#[cfg(not(windows))]
 impl Drop for StageLock {
     // Removed while still locked, so no later run locks a file this one is
     // about to remove.

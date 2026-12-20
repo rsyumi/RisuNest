@@ -172,7 +172,9 @@ impl PartList {
             }
             bytes = bytes.checked_add(len).ok_or(WireError("payload-too-large"))?;
             match (self.shape, part.entry_count) {
-                (Shape::Map, Some(count)) => entries = entries.saturating_add(count.0),
+                (Shape::Map, Some(count)) => {
+                    entries = entries.checked_add(count.0).ok_or(WireError("value-parts-count-mismatch"))?;
+                }
                 (Shape::Bytes, None) => {
                     if index + 1 < self.parts.len() && len < sizes.min as u64 {
                         return Err(WireError("value-parts-invalid-cut"));

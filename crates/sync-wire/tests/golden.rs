@@ -432,6 +432,10 @@ fn value_parts_readers_refuse_forms_that_do_not_add_up() {
         (altered(&|l| l.schema = "risunest.value-parts/v2".into()), "unsupported-value-parts"),
         (altered(&|l| l.byte_length = DecimalU64(l.byte_length.0 + 1)), "value-parts-length-mismatch"),
         (altered(&|l| l.entry_count = Some(DecimalU64(6))), "value-parts-count-mismatch"),
+        (altered(&|l| {
+            l.entry_count = Some(DecimalU64(u64::MAX));
+            l.parts[0].entry_count = l.entry_count;
+        }), "value-parts-count-mismatch"),
         (altered(&|l| l.content_hash = Some(hash(b"x"))), "invalid-value-parts"),
         (altered(&|l| l.parts[1].entry_count = None), "invalid-value-parts"),
         (altered(&|l| {
