@@ -690,7 +690,7 @@ fn convert(
                     hasher: row.hasher,
                     progress: &mut progress,
                 };
-                let compact = record_fields::write_record(&tx, &generation, owner, &mut body, row.length)?;
+                let compact = record_fields::upgrade_record(&tx, &generation, owner, &mut body, row.length)?;
                 let BodyReader { blob, hasher, .. } = body;
                 blob.close()?;
                 // The field rows are stored; the parent still holds the released body.

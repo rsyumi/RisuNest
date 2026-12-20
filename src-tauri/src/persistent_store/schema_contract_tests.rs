@@ -285,6 +285,7 @@ mod record_store {
     };
     use super::super::StoreError;
     use rusqlite::{params, Connection};
+    use std::io::Cursor;
     use std::sync::{Arc, Mutex};
 
     use serde_json::Value;
@@ -340,11 +341,18 @@ mod record_store {
 
     fn put(db: &mut Connection, generation: &str, owner: RecordOwner<'_>, body: &str) -> CompactRecord {
         let tx = db.transaction().unwrap();
-        let record =
-            record_fields::write_record(&tx, generation, owner, &mut body.as_bytes(), body.len() as u64).unwrap();
+        let record = record_fields::write_record(&tx, generation, owner, body.as_bytes()).unwrap();
         put_parent(&tx, generation, owner, &record);
         tx.commit().unwrap();
         record
+    }
+
+    fn upgrade(db: &mut Connection, owner: RecordOwner<'_>, body: &str) {
+        let tx = db.transaction().unwrap();
+        let mut source = Cursor::new(body.as_bytes());
+        let record = record_fields::upgrade_record(&tx, G, owner, &mut source, body.len() as u64).unwrap();
+        put_parent(&tx, G, owner, &record);
+        tx.commit().unwrap();
     }
 
     /// The streamed record, or the error and whatever was written before it.
@@ -496,6 +504,7 @@ mod record_store {
                 r#"{"scriptstate":{ "a" : 1 },"hypaV3Data":null}"#.to_owned(),
                 vec!["scriptstate", "hypaV3Data"],
             ),
+            (conversation("c", "empty-map"), r#"{"scriptstate":{}}"#.to_owned(), vec!["scriptstate"]),
             (conversation("c", "escaped-key"), r#"{"scriptstate":{"\u0061":1}}"#.to_owned(), vec!["scriptstate"]),
             (conversation("c", "upper-escape"), r#"{"scriptstate":{"\u001F":2}}"#.to_owned(), vec!["scriptstate"]),
             (conversation("c", "repeated-key"), r#"{"scriptstate":{"a":1,"a":2}}"#.to_owned(), vec!["scriptstate"]),
@@ -503,18 +512,22 @@ mod record_store {
             (conversation("c", "plain"), r#"{"name":"n","message":[],"note":"x"}"#.to_owned(), vec![]),
         ];
         let mut db = split_store();
+        let mut upgraded = split_store();
         for (owner, body, names) in &cases {
             put(&mut db, G, *owner, body);
+            upgrade(&mut upgraded, *owner, body);
+            assert_eq!(stream(&upgraded, G, *owner).unwrap(), *body, "{owner:?}");
             assert_eq!(stream(&db, G, *owner).unwrap(), *body, "{owner:?}");
             assert_eq!(listing(&db, *owner), *names, "{owner:?}");
             // Writing the same body again changes nothing.
             let changes = watch(&db);
             let tx = db.transaction().unwrap();
-            record_fields::write_record(&tx, G, *owner, &mut body.as_bytes(), body.len() as u64).unwrap();
+            record_fields::write_record(&tx, G, *owner, body.as_bytes()).unwrap();
             tx.commit().unwrap();
             assert_eq!(*changes.lock().unwrap(), [], "{owner:?}");
             db.update_hook(None::<fn(rusqlite::hooks::Action, &str, &str, i64)>).unwrap();
         }
+        assert!(dump(&upgraded) == dump(&db), "upgrading must reproduce the same storage as a fresh write");
         let kinds: Vec<(String, i64)> = db
             .prepare("SELECT key2, kind FROM record_fields WHERE field = 'scriptstate' ORDER BY key2")
             .unwrap()
@@ -526,6 +539,7 @@ mod record_store {
         assert_eq!(
             kinds,
             [
+                ("empty-map".to_owned(), 1),
                 ("escaped-key".to_owned(), 0),
                 ("null-map".to_owned(), 0),
                 ("repeated-key".to_owned(), 0),
@@ -700,9 +714,7 @@ mod record_store {
         let replacement =
             r#"{"name":"c","scriptstate":{"a":"10","c":"3","d":"4","e":"5"},"note":null,"hypaV3Data":{"s":[2]}}"#;
         let tx = db.transaction().unwrap();
-        assert!(
-            record_fields::write_record(&tx, G, owner, &mut replacement.as_bytes(), replacement.len() as u64).is_err()
-        );
+        assert!(record_fields::write_record(&tx, G, owner, replacement.as_bytes()).is_err());
         assert_eq!(stream(&tx, G, owner).unwrap(), body);
         tx.commit().unwrap();
         assert_eq!(dump(&db), before);
@@ -716,18 +728,25 @@ mod record_store {
         )
         .unwrap();
         let tx = db.transaction().unwrap();
-        let tampered =
-            record_fields::write_record(&tx, G, owner, &mut replacement.as_bytes(), replacement.len() as u64);
+        let tampered = record_fields::write_record(&tx, G, owner, replacement.as_bytes());
         assert!(is_validation(tampered));
         assert_eq!(stream(&tx, G, owner).unwrap(), body);
         tx.commit().unwrap();
         assert_eq!(dump(&db), before);
 
-        // A source of another length is refused before anything is written.
+        // A released record must be read completely and reproduce the original before replacement.
         let tx = db.transaction().unwrap();
-        let short =
-            record_fields::write_record(&tx, G, owner, &mut replacement.as_bytes(), replacement.len() as u64 + 1);
-        assert!(is_validation(short));
+        let fresh = conversation("c", "upgrade");
+        let len = replacement.len() as u64;
+        for length in [len + 1, len - 1] {
+            let mut source = Cursor::new(replacement.as_bytes());
+            assert!(is_validation(record_fields::upgrade_record(&tx, G, fresh, &mut source, length)));
+        }
+        let directory = tempfile::tempdir().unwrap();
+        let mut unreadable = std::fs::File::create(directory.path().join("write-only")).unwrap();
+        assert!(matches!(record_fields::upgrade_record(&tx, G, fresh, &mut unreadable, len), Err(StoreError::Store { .. })));
+        let mut source = Cursor::new(replacement.as_bytes());
+        assert!(record_fields::upgrade_record(&tx, G, fresh, &mut source, len).is_err());
         tx.commit().unwrap();
         assert_eq!(dump(&db), before);
     }
@@ -1006,7 +1025,7 @@ mod record_store {
         let huge = format!("\"{}\"", big("번역 원문과 translation. ", 3 << 20));
         let small: Vec<String> = (0..5_000).map(|index| format!(r#""$v{index}":{index}"#)).collect();
         let body = format!(r#"{{"scriptstate":{{"source":{huge},{}}},"hypaV3Data":null}}"#, small.join(","));
-        put(&mut db, G, owner, &body);
+        upgrade(&mut db, owner, &body);
         assert_eq!(stream(&db, G, owner).unwrap(), body);
         let Some(FieldValue::Map { id, entry_count, byte_size }) =
             record_fields::read_fields(&db, G, owner, &["scriptstate"]).unwrap().pop()
