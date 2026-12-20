@@ -14,6 +14,7 @@ import { createBrowserPluginDeviceBackend, getPluginDeviceKeyspace } from '../pl
 import { ReloadChatPointer, selectedCharID, settingsOpen } from '../stores.svelte'
 import { registerDisplayRow } from '../process/scriptVariableReads'
 import { writeAuthorNote } from '../authorNotePresets'
+import { processMultiCommand } from '../process/command'
 import { doingChat } from '../process/generationState'
 import { getRuntimePerformanceBudgets } from '../runtimePerformanceProfile'
 import {
@@ -27,7 +28,7 @@ import { createLeaseStub, createStoreStub } from './persistentDataStore.testSupp
 import { projectRootSelection } from './storeSelectors'
 import { applyTargetedWorkingSetInvalidation } from './targetedWorkingSetInvalidation'
 import { applyConversationPresetBinding, captureCurrentPreset, carryPresetBinding, carryPresetOverride, fillRootFieldDefaults, getDatabase, getEffectivePresetId, normalizeDatabaseDefaults, setDatabase, setDatabaseLite, setEffectivePresetOverride, setPreset } from './database.svelte'
-import { createPresetWorkingSetController } from './presetWorkingSetOperations'
+import { createPresetWorkingSetController, LastPresetRemovalError } from './presetWorkingSetOperations'
 import { presetEditorDBState } from './presetEditor.svelte'
 import {
     configurePersistentDataRuntime,
@@ -37,6 +38,7 @@ import {
     createCatalogCharacterStub,
     getCatalogConversationCount,
     isCatalogCharacterStub,
+    isCatalogPresetLoaded,
     isCatalogPresetWorkingSet,
     patchWorkingSetRoot,
     projectCompleteScalableWorkingSet,
@@ -143,6 +145,107 @@ describe('production persistent working-set publication', () => {
         await reopened.open()
         expect((await reopened.readCharacter('prepared-owner'))?.value.name).toBe('Edited after import')
         expect((await reopened.readAssetOwnerHead(owner))?.value).toEqual(head)
+    })
+
+    it.each([false, true])('preserves an installed chat and asset owners across a card update and reopen (write fails=%s)', async fail => {
+        vi.resetModules()
+        vi.stubGlobal('indexedDB', new IDBFactory())
+        vi.stubGlobal('IDBKeyRange', IDBKeyRange)
+        onTestFinished(() => {
+            vi.unstubAllGlobals()
+            displaySettings.apply.mockClear()
+        })
+        const stores = await import('../stores.svelte')
+        const database = await import('./database.svelte')
+        const factory = await import('./persistentDataStoreFactory')
+        const { getPersistentDataRuntime } = await import('./persistentDataRuntime.svelte')
+        const { activatePreparedNativeCharacterContent } = await import('./nativeCharacterContentActivation')
+        const { ownerManifestIdentity } = await import('./ownerManifestCodec')
+        const { contentUpdateDialog, chooseContentUpdate, reviewContentUpdate, setContentUpdateChoice } = await import('../contentUpdate/flow.svelte')
+        const { unresolvedItems } = await import('../contentUpdate/merge')
+        const initial = database.normalizeDatabaseDefaults({} as Database)
+        const store = factory.getRawPersistentDataStore()
+        await store.open()
+        await store.replaceFromDatabase(initial)
+        database.setDatabaseLite(structuredClone(initial))
+        stores.selectedCharID.set(-1)
+        const runtime = getPersistentDataRuntime()
+        await runtime.initializeActiveWorkingSet(database.getDatabase())
+
+        const manifests: string[] = []
+        const key = (version: number) => `assets/${String(version).repeat(64)}.png`
+        const asset = (version: number) => ['map', key(version), 'png']
+        const owner = (characterId: string) => ({ kind: 'character-additional-assets' as const, characterId })
+        const install = (version: number) => activatePreparedNativeCharacterContent({
+            casSessionId: 'synthetic', format: 'json-card',
+            metadata: { spec: 'chara_card_v3', spec_version: '3.0', data: {
+                name: `Luna v${version}.0`, description: `Version ${version}`, extensions: {},
+                assets: [{ name: 'map', type: 'x-risu-asset', ext: 'png', uri: '__asset:map' }],
+            } },
+            assets: [{ referenceKey: 'data.assets.0.uri', token: 'map', logicalId: key(version), objectHash: String(version).repeat(64),
+                byteSize: 4, mime: 'image/png', name: 'map', ext: 'png' }],
+        }, {
+            async prepareOwnerManifestAndSeal(bytes) {
+                const contentHash = await ownerManifestIdentity(bytes)
+                manifests.push(contentHash)
+                return { contentHash, byteSize: bytes.length, physicalKey: contentHash, deduplicated: false }
+            },
+        })
+        const id = (await install(1))!.characterId
+        const originalHead = (await store.readAssetOwnerHead(owner(id)))!.value
+        expect(originalHead).toMatchObject({ manifestHash: manifests[0], entryCount: 1 })
+        const message = { role: 'char' as const, chatId: 'reply', data: `Look at ${key(1)}` }
+        await runtime.upsertPersistentCompleteCharacter(id, 'local-edits', current => {
+            current!.desc = 'My edit'
+            current!.chats[0].message.push(message)
+            return current!
+        })
+        const chatId = (await store.queryConversations({ characterId: id, order: 'configured', limit: 2 })).items[0].id
+        const revision = runtime.revision
+        const cancelled = install(2)
+        await vi.waitFor(() => expect(contentUpdateDialog.request?.candidates[0].id).toBe(id))
+        chooseContentUpdate('cancel')
+        expect(await cancelled).toBeNull()
+        expect(runtime.revision).toBe(revision)
+        expect(manifests).toEqual([originalHead.manifestHash])
+        expect(await store.readAssetAlias({ kind: 'asset', key: key(2) })).toBeNull()
+
+        const pending = install(2)
+        await vi.waitFor(() => expect(contentUpdateDialog.request?.candidates[0].id).toBe(id))
+        await reviewContentUpdate()
+        expect(contentUpdateDialog.baseSource.kind).toBe('record')
+        const conflicts = unresolvedItems(contentUpdateDialog.plan!)
+        expect(conflicts.map(item => item.field)).toContain('desc')
+        for (const item of conflicts) setContentUpdateChoice(item.id, item.field === 'desc' ? 'mine' : 'theirs')
+        const commit = store.commit.bind(store)
+        const intercept = vi.spyOn(store, 'commit').mockImplementation(async input => {
+            if (fail && input.unitMutations?.some(unit => unit.key === JSON.stringify(['character', id, 'additionalAssets']))) {
+                throw new Error('Target write failed')
+            }
+            return commit(input)
+        })
+        chooseContentUpdate('update')
+        const result = await pending
+        intercept.mockRestore()
+        const reopened = factory.createPersistentDataStore()
+        await reopened.open()
+        const target = (await reopened.readCharacter(id))!.value
+        expect(target).toMatchObject({ desc: 'My edit', additionalAssets: [asset(fail ? 1 : 2)] })
+        expect((await reopened.queryConversations({ characterId: id, order: 'configured', limit: 2 })).items.map(item => item.id)).toEqual([chatId])
+        expect((await reopened.readConversation(id, chatId))?.value).toMatchObject({ id: chatId, message: [message] })
+        expect((await reopened.readAssetOwnerHead(owner(id)))?.value).toEqual(fail ? originalHead : undefined)
+        const others = (await reopened.queryCharacters({ order: 'configured', trash: !fail, limit: 3 })).items.filter(item => item.id !== id)
+        expect(others).toHaveLength(1)
+        const other = others[0].id
+        expect(result?.characterId).toBe(fail ? other : id)
+        expect((await reopened.readRoot()).value.characterOrder).toEqual(fail ? [id, other] : [id])
+        expect((await reopened.readCharacter(other))?.value).toMatchObject({
+            desc: fail ? 'Version 2' : 'My edit', additionalAssets: [asset(fail ? 2 : 1)],
+        })
+        expect(await reopened.readAssetOwnerHead(owner(other))).toBeNull()
+        for (const version of [1, 2]) {
+            expect((await reopened.readAssetAlias({ kind: 'asset', key: key(version) }))?.value.objectHash).toBe(String(version).repeat(64))
+        }
     })
 
     it('keeps a failed module gallery mutation out of the working copy and later unrelated saves', async () => {
@@ -440,7 +543,9 @@ describe('production persistent working-set publication', () => {
 
     it('observes and persists edits through a retained module during and after a preset import', async () => {
         const initial = {
-            username: 'Before', botPresets: [], botPresetsId: 0, characters: [], plugins: [],
+            username: 'Before', botPresets: [], botPresetsId: 0, plugins: [],
+            characters: [{ type: 'character', chaId: 'actor', name: 'Actor', chatPage: 0, chatFolders: [],
+                chats: [{ id: 'chat', name: 'Chat', note: '', localLore: [], message: [], scriptstate: { $hp: '1' } }] }],
             modules: [{ id: 'module', name: 'Synthetic module', description: '' }],
         } as unknown as Database
         const indexedDB = new IDBFactory()
@@ -448,12 +553,12 @@ describe('production persistent working-set publication', () => {
         await store.open()
         await store.replaceFromDatabase(initial)
         setDatabaseLite(initial)
-        selectedCharID.set(-1)
+        selectedCharID.set(0)
         const runtime = createPersistentDataRuntime({ store, state: createProductionStateAdapter(), prepareDatabase: async (value) => value })
         await runtime.initializeActiveWorkingSet(getDatabase())
         const markDirty = vi.fn((bytes: number) => runtime.markPersistentDataDirty(bytes))
         const dispose = observePersistentSaveChanges({
-            readDatabase: getDatabase, readSelectedCharacter: () => null, markDirty,
+            readDatabase: getDatabase, readSelectedCharacter: () => getDatabase().characters[0], markDirty,
         })
         const commit = vi.spyOn(store, 'commit')
         try {
@@ -475,8 +580,20 @@ describe('production persistent working-set publication', () => {
             flushSync()
             expect(markDirty).toHaveBeenCalled()
             await runtime.flushPendingDataLocally('synthetic-retained-editor')
+
+            // A script after the module edit must save its own change without writing the module again.
+            commit.mockClear()
+            await processMultiCommand('/setvar key=hp 2')
+            flushSync()
+            await runtime.flushPendingDataLocally('script-variable')
+            for (const [input] of commit.mock.calls) {
+                expect(input.root).toBeUndefined()
+                expect(input.rootMutations ?? []).toEqual([])
+                expect(input.unitMutations ?? []).toEqual([])
+            }
             const reopened = new IndexedDbPersistentDataStore('root-publication-edit', indexedDB, IDBKeyRange)
             await reopened.open()
+            expect((await reopened.readConversation('actor', 'chat'))?.value.scriptstate).toEqual({ $hp: '2' })
             expect((await reopened.readRoot()).value).toMatchObject({
                 currentPluginProvider: 'After', modules: [{ name: 'Edited during the import', description: 'Edited after publication' }],
             })
@@ -1742,6 +1859,11 @@ describe('preset list operations', () => {
         const commit = vi.spyOn(store, 'commit')
         await runtime.flushPendingDataLocally('after-preset-list-operations')
         expect(commit).not.toHaveBeenCalled()
+
+        await controller.removePreset(1)
+        await expect(controller.removePreset(0)).rejects.toBeInstanceOf(LastPresetRemovalError)
+        expect((await store.queryPresets()).items.map(item => item.id)).toEqual(['first-preset'])
+        expect((await store.readRoot()).value.botPresetsId).toBe('first-preset')
     })
 
     it.each([true, false])('changes only the selection in a bound conversation (catalog=%s)', async (catalog) => {
@@ -1754,7 +1876,15 @@ describe('preset list operations', () => {
         initial.personas[0].id = 'persona'
         initial.characters = [{ type: 'character', chaId: 'character', name: 'Character', chatPage: 0, chatFolders: [],
             chats: [{ id: 'chat', name: 'Chat', note: '', localLore: [], message: [], promptPresetId: 'preset-b' }] }] as unknown as Database['characters']
-        const store = new IndexedDbPersistentDataStore(`preset-bound-selection-${catalog}-${crypto.randomUUID()}`, new IDBFactory(), IDBKeyRange)
+        initial.doNotChangeFallbackModels = true
+        initial.fallbackModels.model = ['protected']
+        if (catalog) {
+            const mainPrompt = 'x'.repeat(64 * 1024)
+            for (let i = 0; i < 132; i++) initial.botPresets.push({ ...initial.botPresets[0], id: `other-${i}`, name: `Other ${i}`, mainPrompt })
+        }
+        const indexedDB = new IDBFactory()
+        const connect = () => new IndexedDbPersistentDataStore('preset-bound-selection', indexedDB, IDBKeyRange)
+        const store = connect()
         await store.open()
         const {revision} = await store.replaceFromDatabase(initial)
         setDatabaseLite(catalog ? projectCompleteScalableWorkingSet(initial, 'character', revision, new Set(['character'])) : structuredClone(initial))
@@ -1766,6 +1896,7 @@ describe('preset list operations', () => {
             applyPreset: (root, preset) => setPreset(root as Database, preset),
             mutatePersistentPresets: (reason, mutate, bodies) => runtime.mutatePersistentPresets(reason, mutate, bodies),
         })
+        const presetReads = vi.spyOn(store, 'readPreset')
         // The chat lifecycle reads a bound catalog stub through the runtime this test does not install.
         await carryPresetBinding('preset-b', runtime)
         expect(getDatabase().mainPrompt).toBe('Prompt B')
@@ -1799,6 +1930,19 @@ describe('preset list operations', () => {
             dispose()
         }
         expect(getDatabase().mainPrompt).toBe('Prompt B')
+        expect(getDatabase().fallbackModels.model).toEqual(['protected'])
+        if (catalog) {
+            const catalogPresets = getDatabase().botPresets
+            expect(['preset-b', 'preset-c'].every(id => isCatalogPresetLoaded(catalogPresets, id))).toBe(true)
+            expect(catalogPresets.slice(3).every(preset => !isCatalogPresetLoaded(catalogPresets, preset.id!) && preset.mainPrompt === undefined)).toBe(true)
+            expect(presetReads.mock.calls.some(([id]) => id.startsWith('other-'))).toBe(false)
+        }
+        const reopened = connect()
+        await reopened.open()
+        expect((await reopened.readRoot()).value.botPresetsId).toBe('preset-c')
+        expect((await reopened.readConversation('character', 'chat'))?.value.promptPresetId).toBe('preset-b')
+        expect((await reopened.readPreset('preset-c'))?.value.mainPrompt).toBe('Edited C')
+        if (catalog) expect((await reopened.readPreset('other-131'))?.value.mainPrompt).toHaveLength(64 * 1024)
     })
 
     it('applies selections called back to back in the order they were called', async () => {
