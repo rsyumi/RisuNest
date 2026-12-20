@@ -40,7 +40,7 @@ beforeEach(() => {
     fixture.invoke.mockReset(); fixture.invoke.mockImplementation(async command => command === 'external_lww_receive' ? null : command === 'external_lww_publish' ? { segments: '0', more: false } : undefined)
     fixture.state.mockResolvedValue(binding); fixture.listen.mockResolvedValue(() => {})
     fixture.resumeCurrent.mockReset(); fixture.resumeCurrent.mockImplementation(async target => { const current = await fixture.state(); await fixture.registrations.get(target.connectionId)!.resumeBinding({ state: current, signal: new AbortController().signal }) })
-    fixture.apply.mockReset(); fixture.flush.mockReset(); vi.mocked(runWithMobileBackgroundTask).mockReset(); vi.mocked(beginDeferredMobileBackgroundTask).mockReset()
+    fixture.apply.mockReset().mockResolvedValue({ hasBodyReferences: false }); fixture.flush.mockReset(); vi.mocked(runWithMobileBackgroundTask).mockReset(); vi.mocked(beginDeferredMobileBackgroundTask).mockReset()
     fixture.download.mockReset(); fixture.download.mockResolvedValue(undefined)
     fixture.outbox.mockReset(); fixture.outbox.mockResolvedValue({ revision: 12, entries: [] })
     fixture.storageMutation.mockReset(); fixture.storageMutation.mockImplementation(async work => { await work(12) })
@@ -96,7 +96,8 @@ describe('external sync asset downloads', () => {
     it('downloads new references only after application and coalesces changes received during a download', async () => {
         dispose = await installExternalLwwAdapters(state()); await settle(); fixture.download.mockClear()
         let apply!: () => void; let finish!: () => void
-        fixture.apply.mockImplementationOnce(() => new Promise<void>(resolve => { apply = resolve }))
+        fixture.apply.mockResolvedValue({ hasBodyReferences: true })
+        fixture.apply.mockImplementationOnce(() => new Promise(resolve => { apply = () => resolve({ hasBodyReferences: true }) }))
         fixture.download.mockImplementationOnce(() => new Promise<void>(resolve => { finish = resolve }))
         fixture.invoke.mockResolvedValueOnce({ segments: '0', more: false }).mockResolvedValueOnce(assetPage())
         const first = requestExternalLwwNow('sync'); await settle()
@@ -111,20 +112,23 @@ describe('external sync asset downloads', () => {
         finish(); await settle()
         expect(fixture.download).toHaveBeenCalledTimes(2)
     })
-    it('does not scan all assets for empty listings or ordinary chat edits', async () => {
+    it('does not scan all assets for empty listings, ordinary chat edits or value parts', async () => {
         dispose = await installExternalLwwAdapters(state()); await settle(); fixture.download.mockClear()
         await requestExternalLwwNow('sync')
-        fixture.invoke.mockResolvedValueOnce({ segments: '0', more: false }).mockResolvedValueOnce({ ...assetPage(), changes: [{ key: '["messages","char","chat"]', value: { kind: 'object', descriptor: { dependencies: ['message-body'] } } }] })
+        fixture.invoke.mockResolvedValueOnce({ segments: '0', more: false }).mockResolvedValueOnce({ ...assetPage(), changes: [
+            { key: '["messages","char","chat"]', value: { kind: 'object', descriptor: { dependencies: ['message-body'] } } },
+            { key: '["conversation","char","chat","scriptstate"]', value: { kind: 'object', descriptor: { scopes: ['value-parts'], dependencyRoot: 'parts-tree' } } },
+        ] })
         await requestExternalLwwNow('sync'); await settle()
         expect(fixture.download).not.toHaveBeenCalled()
     })
-    it.each([
-        { key: '["inlay","synthetic-inlay"]', value: { kind: 'inline', value: { objectHash: 'inlay-hash' } } },
-        { key: '["module","synthetic-module"]', value: { kind: 'object', descriptor: { dependencies: ['module-image'] } } },
-        { key: '["character","synthetic-character"]', value: { kind: 'object', descriptor: { dependencyRoot: 'dependency-root' } } },
-    ])('downloads bodies referenced by $key', async change => {
+    it('downloads media from a page that also carries value parts', async () => {
         dispose = await installExternalLwwAdapters(state()); await settle(); fixture.download.mockClear()
-        fixture.invoke.mockResolvedValueOnce({ segments: '0', more: false }).mockResolvedValueOnce({ ...assetPage(), changes: [change] })
+        fixture.apply.mockResolvedValueOnce({ hasBodyReferences: true })
+        fixture.invoke.mockResolvedValueOnce({ segments: '0', more: false }).mockResolvedValueOnce({ ...assetPage(), changes: [
+            { key: '["conversation","char","chat","scriptstate"]', value: { kind: 'object', descriptor: { scopes: ['value-parts'], dependencyRoot: 'parts-tree' } } },
+            { key: '["inlay","synthetic-inlay"]', value: { kind: 'inline', value: { objectHash: 'inlay-hash' } } },
+        ] })
         await requestExternalLwwNow('sync'); await settle()
         expect(fixture.download).toHaveBeenCalledOnce()
     })
@@ -1010,6 +1014,7 @@ describe('bounded production calls and lifecycle ownership', () => {
         const attached = trackAbortListeners(lifetime.signal)
         fixture.resumeCurrent.mockImplementation(async target => { await fixture.registrations.get(target.connectionId)!.resumeBinding({ state: await fixture.state(), signal: lifetime.signal }) })
         let pages = 0
+        fixture.apply.mockResolvedValue({ hasBodyReferences: true })
         fixture.invoke.mockImplementation(async command => {
             if (command === 'external_lww_receive') return ++pages <= 5 ? assetPage(String(pages)) : null
             if (command === 'external_lww_publish') return { segments: '1', more: false }
@@ -1064,7 +1069,7 @@ describe('external sync pause', () => {
         fixture.download.mockRejectedValueOnce({ code: 'unauthorized', status: 401, retryable: false })
         dispose = await installExternalLwwAdapters(state()); await settle()
         let complete!: () => void
-        fixture.apply.mockImplementationOnce(() => new Promise<void>(resolve => { complete = resolve }))
+        fixture.apply.mockImplementationOnce(() => new Promise(resolve => { complete = () => resolve({ hasBodyReferences: false }) }))
         fixture.invoke.mockImplementation(async command => command === 'external_lww_receive' ? { header: { bindingAuthority: '4', requestId: 'page' }, changes: [] }
             : command === 'external_lww_publish' ? { segments: '0', more: false } : undefined)
         fixture.invoke.mockClear(); fixture.download.mockClear()
@@ -1089,7 +1094,7 @@ describe('external sync pause', () => {
     it('ends a receive that must finish once the page it applies is in', async () => {
         dispose = await installExternalLwwAdapters(state()); await settle()
         let complete!: () => void
-        fixture.apply.mockImplementationOnce(() => new Promise<void>(resolve => { complete = resolve }))
+        fixture.apply.mockImplementationOnce(() => new Promise(resolve => { complete = () => resolve({ hasBodyReferences: false }) }))
         let pages = 0
         fixture.invoke.mockImplementation(async command => command === 'external_lww_receive' && pages++ === 0 ? { header: { bindingAuthority: '4', requestId: 'page' }, changes: [] } : null)
         fixture.invoke.mockClear()

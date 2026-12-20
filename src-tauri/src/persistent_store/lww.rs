@@ -294,6 +294,7 @@ pub(crate) struct ApplyReceive {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ApplyResult {
     pub revision: i64,
+    pub has_body_references: bool,
     pub affected_keys: Vec<UnitKey>,
     pub plugin_storage_changed_keys: Vec<UnitKey>,
     pub held_keys: Vec<UnitKey>,
@@ -1163,7 +1164,7 @@ impl PersistentStore {
         Ok(rows.collect::<Result<_, _>>()?)
     }
     /// Device units are applied inside the device store, so their large bodies
-    /// and the parts a plugin value names are copied there from the library
+    /// and their parts and reference pages are copied there from the library
     /// store where receive placed them. Returns the keys of values whose parts
     /// are missing: those are left out, never applied without their parts,
     /// while the rest of the page applies.
@@ -1173,7 +1174,9 @@ impl PersistentStore {
         'changes: for change in changes {
             let UnitValue::Object { descriptor, .. } = &change.value else { continue };
             if !projection::is_device(&change.key) { continue; }
-            for part in &descriptor.dependencies {
+            let dependencies = super::message_pages::dependency_objects(&self.connection, descriptor)?
+                .ok_or_else(|| error("invalid-large-unit"))?;
+            for part in &dependencies {
                 if !super::message_pages::retained_object_present(device, part)? {
                     let Some(body) = super::message_pages::object_body(&self.connection, part)? else {
                         missing.insert(change.key.as_str().to_owned());
@@ -2331,9 +2334,11 @@ impl PersistentStore {
             |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
         let staged: StageReceive = serde_json::from_str(&body)?;
+        let has_body_references = staged.changes.iter().any(Change::has_body_references);
         if finished {
             return Ok(ApplyResult {
                 revision: self.revision()?,
+                has_body_references,
                 ..Default::default()
             });
         }
@@ -2345,6 +2350,7 @@ impl PersistentStore {
             waiting.as_deref(),
         )?;
         let mut result = self.apply_receive_rows(&request.generating, false, waiting.as_deref())?;
+        result.has_body_references = has_body_references;
         result.affected_keys.extend(archived);
         let tx = self.device_store_mut()?.transaction()?;
         verify(&tx, request.header.binding_authority)?;
@@ -2356,9 +2362,6 @@ impl PersistentStore {
             [&request.header.request_id],
         )?;
         tx.commit()?;
-        if finished {
-            result.revision = self.revision()?;
-        }
         Ok(result)
     }
     /// Whether an incoming `archive` change restores (`Some(true)`) or archives (`Some(false)`)

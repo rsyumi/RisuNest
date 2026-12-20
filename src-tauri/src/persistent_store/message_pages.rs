@@ -1593,15 +1593,19 @@ pub(super) fn mark_unreferenced<'a>(db: &Connection, hashes: impl IntoIterator<I
 /// of its relation tree, the same set a sweep roots for it. `None` when a tree
 /// node is missing or unreadable here, since what it names is then unknown.
 pub(super) fn named_objects(db: &Connection, value: &UnitValue) -> StoreResult<Option<std::collections::BTreeSet<String>>> {
-    use risunest_sync_wire::descriptor::ReferencePage;
-    use std::collections::BTreeSet;
-    let mut named = BTreeSet::new();
     let UnitValue::Object { descriptor_hash, descriptor } = value else {
-        return Ok(Some(named));
+        return Ok(Some(Default::default()));
     };
+    let Some(mut named) = dependency_objects(db, descriptor)? else { return Ok(None); };
     named.insert(descriptor_hash.clone());
     named.insert(descriptor.object_hash.clone());
-    named.extend(descriptor.dependencies.iter().cloned());
+    Ok(Some(named))
+}
+
+pub(super) fn dependency_objects(db: &Connection, descriptor: &RecordDescriptor) -> StoreResult<Option<std::collections::BTreeSet<String>>> {
+    use risunest_sync_wire::descriptor::ReferencePage;
+    use std::collections::BTreeSet;
+    let mut named: BTreeSet<_> = descriptor.dependencies.iter().cloned().collect();
     let mut visited = BTreeSet::new();
     for (root, relations) in [(&descriptor.dependency_root, false), (&descriptor.relation_root, true)] {
         let mut pending: Vec<String> = root.iter().cloned().collect();
