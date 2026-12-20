@@ -371,7 +371,7 @@ fn discarding_quarantine_is_atomic_identity_checked_and_preserves_committed_reco
 
 #[test]
 fn discarded_intent_roots_expire_only_after_grace_and_shared_bodies_remain() {
-    use crate::persistent_store::{message_pages, MessageObjectStore, ASSET_GC_PRODUCT_MINIMUM_GRACE_MS};
+    use crate::persistent_store::{message_pages, MessageObjectStore, SUPERSEDED_OBJECT_GRACE_MS};
     let (_dir, mut store) = store();
     let unique = risunest_sync_wire::hash(b"synthetic-only-quarantine");
     let shared = risunest_sync_wire::hash(b"synthetic-shared-quarantine");
@@ -398,7 +398,7 @@ fn discarded_intent_roots_expire_only_after_grace_and_shared_bodies_remain() {
         assert!(message_pages::object_body(db, &unique).unwrap().is_some());
     }
     for target in [MessageObjectStore::Library, MessageObjectStore::Device] {
-        store.sweep_message_page_objects(target, now + ASSET_GC_PRODUCT_MINIMUM_GRACE_MS, 256).unwrap();
+        store.sweep_message_page_objects(target, now + SUPERSEDED_OBJECT_GRACE_MS, 256).unwrap();
     }
     for db in [&store.connection, store.device_store().unwrap().connection()] {
         assert!(message_pages::object_body(db, &unique).unwrap().is_none());

@@ -608,8 +608,7 @@ pub(super) fn put_unit(
 ) -> StoreResult<()> {
     let superseded = superseded_objects(db, key, value)?;
     if !superseded.is_empty() {
-        let since = super::commands::current_time_ms()?
-            .saturating_sub(super::ASSET_GC_PRODUCT_MINIMUM_GRACE_MS - super::SUPERSEDED_OBJECT_GRACE_MS);
+        let since = super::commands::current_time_ms()?;
         super::message_pages::mark_unreferenced(db, superseded.iter().map(String::as_str), since)?;
     }
     let identity = value_identity(value)?;
@@ -635,19 +634,14 @@ pub(super) fn put_unit(
     }
     Ok(())
 }
-/// Objects the stored value of a plugin or messages key names and `value` does
-/// not. Plugin values are rewritten in whole, and a conversation's last page,
-/// manifest and descriptor on every message, so these wait a short grace
-/// instead of the one for objects whose last reference is unknown. Nothing is
-/// marked when the stored value or a tree node of either value cannot be read,
-/// since a sweep finds those objects later.
+/// Skip unreadable trees here. The sweep will check every live reference.
 fn superseded_objects(db: &Connection, key: &UnitKey, value: &UnitValue) -> StoreResult<Vec<String>> {
-    if !matches!(key.components()[0].as_str(), "plugin" | "plugin-local" | "messages") {
-        return Ok(Vec::new());
-    }
     let Ok(Some((_, previous @ UnitValue::Object { .. }))) = read_unit(db, key) else {
         return Ok(Vec::new());
     };
+    if previous == *value {
+        return Ok(Vec::new());
+    }
     let named = |value| super::message_pages::named_objects(db, value);
     let (Some(previous), Some(current)) = (named(&previous)?, named(value)?) else {
         return Ok(Vec::new());
@@ -749,6 +743,20 @@ pub(super) fn project_replacement_units(
     }
     Ok(())
 }
+/// An owner deletion removes its child units directly, without a tombstone for each child.
+fn mark_removed_units(db: &Connection, condition: &str, parameters: impl rusqlite::Params) -> StoreResult<()> {
+    let since = super::commands::current_time_ms()?;
+    let mut statement = db.prepare(&format!("SELECT value FROM lww_units WHERE ({condition}) AND json_valid(value) AND json_extract(value,'$.kind')='object'"))?;
+    let mut rows = statement.query(parameters)?;
+    while let Some(row) = rows.next()? {
+        let Ok(value) = serde_json::from_str(&row.get::<_, String>(0)?) else { continue; };
+        if let Some(hashes) = super::message_pages::named_objects(db, &value)? {
+            super::message_pages::mark_unreferenced(db, hashes.iter().map(String::as_str), since)?;
+        }
+    }
+    Ok(())
+}
+
 fn suppress_retired(db: &Connection, parent: &UnitKey) -> StoreResult<()> {
     let p = parent.components();
     let (condition,first,second)=match p[1].as_str(){
@@ -757,15 +765,16 @@ fn suppress_retired(db: &Connection, parent: &UnitKey) -> StoreResult<()> {
         "preset"|"persona"=>("json_extract(key,'$[0]')=?2 AND json_extract(key,'$[1]')=?1",p[2].as_str(),Some(p[1].as_str())),
         other=>("json_extract(key,'$[0]')='record' AND json_extract(key,'$[1]')=?2 AND json_extract(key,'$[2]')=?1",p[2].as_str(),Some(other)),
     };
-    for (table, action) in [
-        ("lww_units", "DELETE FROM lww_units"),
-        ("lww_outbox", "DELETE FROM lww_outbox"),
-        (
-            "lww_receive_rows",
-            "UPDATE lww_receive_rows SET status='done'",
-        ),
+    if second.is_some() {
+        mark_removed_units(db, condition, params![first, second])?;
+    } else {
+        mark_removed_units(db, condition, [first])?;
+    }
+    for action in [
+        "DELETE FROM lww_units",
+        "DELETE FROM lww_outbox",
+        "UPDATE lww_receive_rows SET status='done'",
     ] {
-        let _ = table;
         let sql = format!("{action} WHERE {condition}");
         if second.is_some() {
             db.execute(&sql, params![first, second])?;
@@ -3542,6 +3551,7 @@ fn reset_target_device(
 fn reset_target_device_rows(tx: &Transaction<'_>, header: &Header, received: &FrozenRows, binding: DecimalU64, missing: &BTreeSet<String>) -> StoreResult<()> {
     tx.execute("DELETE FROM hypa_embeddings", [])?;
     tx.execute("DELETE FROM plugin_device_storage", [])?;
+    mark_removed_units(tx, "1", [])?;
     tx.execute("DELETE FROM lww_units", [])?;
     tx.execute("DELETE FROM lww_outbox", [])?;
     tx.execute("DELETE FROM lww_receive_rows", [])?;

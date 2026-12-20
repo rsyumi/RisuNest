@@ -6,6 +6,7 @@ pub(crate) struct Admission(Mutex<State>);
 struct State {
     files: usize,
     staging: usize,
+    external: usize,
     exclusive: bool,
     server: bool,
 }
@@ -18,9 +19,21 @@ pub(crate) struct Permit {
 enum Kind {
     File(bool),
     Staging,
+    External,
     Server,
 }
 impl Admission {
+    /// External transfers may store a body before its owner. Only cleanup
+    /// checks this counter, so unrelated jobs and saves can still run.
+    pub(crate) fn external(self: &Arc<Self>) -> Result<Permit, &'static str> {
+        let mut state = self.0.lock().map_err(|_| "library-operation-state-unavailable")?;
+        state.external += 1;
+        Ok(Permit { admission: self.clone(), kind: Kind::External })
+    }
+    pub(crate) fn external_active(&self) -> bool {
+        self.0.lock().map_or(true, |state| state.external != 0)
+    }
+
     pub(crate) fn file(self: &Arc<Self>, exclusive: bool) -> Result<Permit, &'static str> {
         let mut state = self
             .0
@@ -102,6 +115,7 @@ impl Drop for Permit {
                     }
                 }
                 Kind::Staging => state.staging -= 1,
+                Kind::External => state.external -= 1,
                 Kind::Server => state.server = false,
             }
         }

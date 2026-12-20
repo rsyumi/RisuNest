@@ -85,8 +85,7 @@ pub(super) const CONVERSATION_RANGE_MAX_LIMIT: i64 = 4_096;
 pub(super) const JAVASCRIPT_MAX_SAFE_INTEGER: i64 = 9_007_199_254_740_991;
 pub(crate) const ASSET_GC_PRODUCT_PAGE_LIMIT: i64 = 128;
 const ASSET_GC_PRODUCT_MINIMUM_GRACE_MS: i64 = 7 * 24 * 60 * 60 * 1_000;
-/// How long the objects of a superseded plugin value stay unreferenced before
-/// a sweep may delete them.
+/// A flow may have seen the body before its first mark and still be writing the owner.
 const SUPERSEDED_OBJECT_GRACE_MS: i64 = 10 * 60 * 1_000;
 pub(crate) const MESSAGE_PAGE_SWEEP_LIMIT: usize = 1_024;
 
@@ -1220,6 +1219,7 @@ pub(super) struct ReadTarget {
 }
 
 pub(crate) struct PersistentStore {
+    opened_at_ms: i64,
     gc_instance: String,
     gallery: gallery::GallerySession,
     revision_leases: HashMap<String, snapshot::RevisionReadLease>,
@@ -1950,6 +1950,14 @@ impl PersistentStore {
     }
 
     pub(crate) fn open(app_data_dir: &Path) -> StoreResult<Self> {
+        static FIRST_OPEN: std::sync::OnceLock<i64> = std::sync::OnceLock::new();
+        let opened_at_ms = match FIRST_OPEN.get() {
+            Some(time) => *time,
+            None => {
+                let now = commands::current_time_ms()?;
+                *FIRST_OPEN.get_or_init(|| now)
+            }
+        };
         let persistent_dir = app_data_dir.join("persistent");
         let database_path = persistent_dir.join(DATABASE_FILE);
         // A released library waits for the start, which converts it with progress. An opener
@@ -2003,6 +2011,7 @@ impl PersistentStore {
         let active_readers = Arc::new(snapshot::ActiveReaderRegistry::default());
         let device_store = open_device_store(&persistent_dir);
         let mut store = Self {
+            opened_at_ms,
             gc_instance: uuid::Uuid::new_v4().to_string(),
             gallery: gallery::GallerySession::default(),
             revision_leases: HashMap::new(),
@@ -2075,6 +2084,7 @@ impl PersistentStore {
         schema::initialize(&mut connection)?;
         let device_store = open_device_store(&self.repository_root.join("persistent"));
         Ok(Self {
+            opened_at_ms: self.opened_at_ms,
             gc_instance: uuid::Uuid::new_v4().to_string(),
             gallery: gallery::GallerySession::default(),
             revision_leases: HashMap::new(),
@@ -3549,11 +3559,22 @@ impl PersistentStore {
         self.asset_gc_delete_page_with_hook(limit, cursor, now_ms, minimum_grace_ms, |_| Ok(()))
     }
 
+    /// The catalog sweep includes the cutoff millisecond. An older file can
+    /// also be in use by an external receive without any catalog update.
+    fn asset_file_grace(&self, now_ms: i64, external_active: bool) -> StoreResult<i64> {
+        let waiting: bool = self.device_store()?.connection().query_row(
+            "SELECT EXISTS(SELECT 1 FROM external_lww_receives)", [], |row| row.get(0),
+        )?;
+        let keep_from = if external_active || waiting { 0 } else { self.opened_at_ms };
+        Ok(now_ms.saturating_sub(keep_from).saturating_add(1).max(0))
+    }
+
     pub(crate) fn asset_gc_product_maintenance_page(
         &mut self,
         now_ms: i64,
+        external_active: bool,
     ) -> StoreResult<crate::asset_repository::migration_gc::AssetGcDryRunPage> {
-        self.asset_gc_product_maintenance_page_with_hook_inner(now_ms, |_| Ok(()))
+        self.asset_gc_product_maintenance_page_with_hook_inner(now_ms, external_active, |_| Ok(()))
     }
 
     #[cfg(test)]
@@ -3564,12 +3585,13 @@ impl PersistentStore {
             crate::asset_repository::migration_gc::AssetGcDeleteHookPoint,
         ) -> StoreResult<()>,
     ) -> StoreResult<crate::asset_repository::migration_gc::AssetGcDryRunPage> {
-        self.asset_gc_product_maintenance_page_with_hook_inner(now_ms, hook)
+        self.asset_gc_product_maintenance_page_with_hook_inner(now_ms, false, hook)
     }
 
     fn asset_gc_product_maintenance_page_with_hook_inner(
         &mut self,
         now_ms: i64,
+        external_active: bool,
         hook: impl FnMut(
             crate::asset_repository::migration_gc::AssetGcDeleteHookPoint,
         ) -> StoreResult<()>,
@@ -3610,7 +3632,7 @@ impl PersistentStore {
             ASSET_GC_PRODUCT_PAGE_LIMIT,
             cursor.as_deref(),
             now_ms,
-            ASSET_GC_PRODUCT_MINIMUM_GRACE_MS,
+            self.asset_file_grace(now_ms, external_active)?,
             hook,
         )?;
         self.record_asset_gc_maintenance_cursor(page.next_cursor.as_deref())?;
@@ -3661,7 +3683,8 @@ impl PersistentStore {
         let leases = self.revision_leases.values().map(|lease| &lease.connection);
         let received = received_page_bodies(&self.repository_root)?;
         let mut deleted = Vec::new();
-        let early = now_ms.saturating_sub(ASSET_GC_PRODUCT_MINIMUM_GRACE_MS - SUPERSEDED_OBJECT_GRACE_MS);
+        let due_through = now_ms.saturating_sub(SUPERSEDED_OBJECT_GRACE_MS)
+            .max(self.opened_at_ms.saturating_sub(1));
         if target == MessageObjectStore::Device {
             let transaction = device.transaction()?;
             if expired_marks { external_lww::expire_proofs(&transaction, now_ms)?; }
@@ -3675,12 +3698,12 @@ impl PersistentStore {
                 &transaction,
                 &[roots].into_iter().chain(received.as_ref().map(|(roots, _)| roots)).collect::<Vec<_>>(),
                 now_ms,
-                ASSET_GC_PRODUCT_MINIMUM_GRACE_MS,
+                due_through,
                 limit,
                 expired_marks,
                 &mut deleted,
             )?;
-            mark_other_copies(&self.connection, &deleted, early)?;
+            mark_other_copies(&self.connection, &deleted, now_ms)?;
             transaction.commit()?;
             self.message_object_roots.committed(before, &self.connection, device.connection());
             return Ok(sweep);
@@ -3698,12 +3721,12 @@ impl PersistentStore {
             &transaction,
             &[roots].into_iter().chain(received.as_ref().map(|(roots, _)| roots)).collect::<Vec<_>>(),
             now_ms,
-            ASSET_GC_PRODUCT_MINIMUM_GRACE_MS,
+            due_through,
             limit,
             expired_marks,
             &mut deleted,
         )?;
-        mark_other_copies(device.connection(), &deleted, early)?;
+        mark_other_copies(device.connection(), &deleted, now_ms)?;
         transaction.commit()?;
         self.message_object_roots.committed(before, &self.connection, device.connection());
         Ok(sweep)
@@ -4195,6 +4218,7 @@ impl PersistentStore {
         };
         roots.push(("job", jobs));
         roots.push(("job", self.external_lww_active_asset_roots()?));
+        roots.push(("library", snapshot::waiting_asset_roots(self)?));
         Ok(roots)
     }
 

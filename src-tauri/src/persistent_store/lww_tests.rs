@@ -3415,8 +3415,7 @@ fn ranges_for_one_conversation_in_one_commit_capture_once_from_their_pages() {
 
 #[test]
 fn superseded_message_pages_are_collected_after_the_short_grace() {
-    let (grace, short, limit) = (
-        super::super::ASSET_GC_PRODUCT_MINIMUM_GRACE_MS,
+    let (grace, limit) = (
         super::super::SUPERSEDED_OBJECT_GRACE_MS,
         super::super::MESSAGE_PAGE_SWEEP_LIMIT,
     );
@@ -3458,16 +3457,16 @@ fn superseded_message_pages_are_collected_after_the_short_grace() {
         let before = clock();
         append(&mut store, count, vec![message(count)]);
         let after = clock();
-        store.sweep_message_page_objects(library, before + short - 60_000, limit).unwrap();
+        store.sweep_message_page_objects(library, before + grace - 60_000, limit).unwrap();
         assert!(held.is_subset(&objects(&store)), "{count}: a replaced object went before its grace");
-        store.sweep_message_page_objects(library, after + short, limit).unwrap();
+        store.sweep_message_page_objects(library, after + grace, limit).unwrap();
         let collected = objects(&store);
         assert!(!held.is_subset(&collected), "{count}: the write replaced nothing");
-        // The long path, which marks whatever no reference names, has nothing left to delete.
-        store.sweep_message_page_objects(library, after + short + grace, limit).unwrap();
-        store.sweep_message_page_objects(library, after + short + 2 * grace, limit).unwrap();
+        // The pass that discovers unmarked orphans has nothing left to delete.
+        store.sweep_message_page_objects(library, after + 2 * grace, limit).unwrap();
+        store.sweep_message_page_objects(library, after + 3 * grace, limit).unwrap();
         let lingering = collected.difference(&objects(&store)).cloned().collect::<Vec<_>>();
-        assert!(lingering.is_empty(), "{count}: replaced objects waited for the long grace: {lingering:?}");
+        assert!(lingering.is_empty(), "{count}: replaced objects were not marked at the write: {lingering:?}");
         if let Some(root) = replaced_root {
             assert!(!collected.contains(&root), "the replaced reference tree outlived the short grace");
         }
@@ -3484,7 +3483,7 @@ fn superseded_message_pages_are_collected_after_the_short_grace() {
 
 #[test]
 fn the_message_object_sweep_keeps_what_held_rows_archives_and_leases_need() {
-    let grace = super::super::ASSET_GC_PRODUCT_MINIMUM_GRACE_MS;
+    let grace = super::super::SUPERSEDED_OBJECT_GRACE_MS;
     let limit = super::super::MESSAGE_PAGE_SWEEP_LIMIT;
     let (_dir, mut store) = store();
     let message = |owner: &str, i: usize| serde_json::json!({"chatId":format!("{owner}-{i}"),"data":format!("synthetic-{owner}-{i}")});
@@ -3569,7 +3568,7 @@ fn the_message_object_sweep_keeps_what_held_rows_archives_and_leases_need() {
 #[test]
 fn an_unreadable_reference_node_stops_the_message_object_sweep() {
     use risunest_sync_wire::descriptor::RecordDescriptor;
-    let grace = super::super::ASSET_GC_PRODUCT_MINIMUM_GRACE_MS;
+    let grace = super::super::SUPERSEDED_OBJECT_GRACE_MS;
     let limit = super::super::MESSAGE_PAGE_SWEEP_LIMIT;
     let (_dir, mut store) = store();
     let put = |store: &PersistentStore, body: &[u8]| -> String {

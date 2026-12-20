@@ -755,22 +755,32 @@ pub(super) fn collect_device_plugin_asset_roots(store: &super::PersistentStore) 
     let mut roots = roots.into_inner();
     // Plugin-local units are device units, so their large bodies live in the device store.
     for value in units.values() {
-        let UnitValue::Object { descriptor, .. } = value else { continue };
-        let result = (|| -> StoreResult<()> {
-            let db = store.device_store()?.connection();
-            let (rowid, length) = super::device_store::plugin_values::text_value::object_row(db, &descriptor.object_hash)?;
-            if length <= super::device_store::plugin_values::text_value::PART_BYTES as u64 {
-                if let Some(value) = super::lww::json_value_resolved(db, value)? { observe_json_value(&value, None, &mut roots); }
-                return Ok(());
-            }
-            let input = db.blob_open(rusqlite::MAIN_DB, "message_page_objects", "body", rowid, true)?;
-            let info = plugin_text::scan_encoded(input, &mut roots, super::device_store::plugin_values::text_value::MAX_VALUE_BYTES)?;
-            if info.hash != descriptor.object_hash { return Err(validation("plugin object hash mismatch")); }
-            Ok(())
-        })();
+        let result = scan_plugin_unit(&mut roots, |mut out| {
+            super::value_parts::stream_stored_db(store.device_store()?.connection(), value, &mut out)
+        });
         if result.is_err() { roots.retain_all_objects = true; roots.blockers.insert("plugin-local-unscannable".into()); }
     }
     Ok((fence, roots))
+}
+
+fn scan_plugin_unit(
+    roots: &mut AssetRootSet, stream: impl FnOnce(&mut dyn std::io::Write) -> StoreResult<()>,
+) -> StoreResult<()> {
+    use super::device_store::plugin_values::text_value;
+    plugin_text::scan_output(roots, |out| {
+        let mut decoder = text_value::Decoder::new(out, text_value::MAX_VALUE_BYTES);
+        stream(&mut decoder)?;
+        decoder.finish()?;
+        Ok(())
+    })
+}
+
+pub(super) fn observe_plugin_unit(
+    value: &risunest_sync_wire::unit::UnitValue,
+    load: impl FnMut(&str) -> StoreResult<Vec<u8>>,
+    roots: &mut AssetRootSet,
+) -> StoreResult<()> {
+    scan_plugin_unit(roots, |mut out| super::value_parts::stream_stored(value, load, &mut out))
 }
 
 mod plugin_text;
@@ -944,12 +954,57 @@ fn collect_generation_asset_roots(
     Ok(roots)
 }
 
+fn resolve_alias_roots(connection: &Connection, roots: &mut AssetRootSet) -> StoreResult<()> {
+    if roots.legacy_asset_keys.is_empty() && roots.inlay_ids.is_empty() { return Ok(()); }
+    let mut statement=connection.prepare("SELECT logical_key,kind FROM asset_aliases WHERE object_hash IS NOT NULL")?;
+    let mut rows=statement.query([])?;
+    while let Some(row)=rows.next()? {
+        let key:String=row.get(0)?;
+        match row.get::<_,String>(1)?.as_str() {"asset"=>{roots.legacy_asset_keys.remove(&key);},"inlay"=>{roots.inlay_ids.remove(&key);},_=>{}}
+    }
+    Ok(())
+}
+
+pub(super) fn waiting_asset_roots(store: &super::PersistentStore) -> StoreResult<AssetRootSet> {
+    let mut roots = AssetRootSet::default();
+    let mut object_units = Vec::new();
+    store.visit_waiting_units(|db, key, value| {
+        observe_lww_unit(db, key, value, &mut roots, &mut object_units)
+    })?;
+    if !object_units.is_empty() {
+        collect_object_roots(&store.connection, &mut roots, object_units)?;
+    }
+    resolve_alias_roots(&store.connection, &mut roots)?;
+    Ok(roots)
+}
+
+type ObjectUnits = Vec<StoreResult<(risunest_sync_wire::unit::UnitKey, risunest_sync_wire::unit::UnitValue)>>;
+
+fn observe_lww_unit(
+    connection: &Connection, key: risunest_sync_wire::unit::UnitKey, value: risunest_sync_wire::unit::UnitValue,
+    roots: &mut AssetRootSet, object_units: &mut ObjectUnits,
+) -> StoreResult<()> {
+    use risunest_sync_wire::unit::UnitValue;
+    if let Some((decoded, json)) = value.validated_inline().map_err(|error| validation(error.to_string()))? {
+        observe_json_value(&inline_root_json(&decoded, json)?, None, roots);
+    } else if matches!(value, UnitValue::Object { .. }) {
+        if super::external_capture::is_large_unit(&key) {
+            scan_streamed_document(connection, roots, |mut out| {
+                super::value_parts::stream_stored_db(connection, &value, &mut out)
+            });
+        } else {
+            object_units.push(Ok((key, value)));
+        }
+    }
+    Ok(())
+}
+
 fn collect_lww_asset_roots(connection: &Connection, excluded: Option<&BTreeSet<String>>) -> StoreResult<AssetRootSet> {
     use risunest_sync_wire::unit::{UnitKey, UnitValue};
     let mut roots = AssetRootSet::default();
     let mut object_units = Vec::new();
     for table in ["lww_units", "lww_receive_rows", "snapshot_original_units"] {
-        let predicate = if table == "lww_receive_rows" { " WHERE status IN ('held','deferred')" } else { "" };
+        let predicate = if table == "lww_receive_rows" { " WHERE status IN ('staged','held','deferred')" } else { "" };
         let mut statement = connection.prepare(&format!("SELECT key,value FROM {table}{predicate}"))?;
         let mut rows = statement.query([])?;
         while let Some(row) = rows.next()? {
@@ -960,25 +1015,20 @@ fn collect_lww_asset_roots(connection: &Connection, excluded: Option<&BTreeSet<S
                     return Ok(());
                 }
                 let value:UnitValue=serde_json::from_str(&row.get::<_,String>(1)?)?;
-                if let Some((decoded,json))=value.validated_inline().map_err(|error|validation(error.to_string()))? {
-                    observe_json_value(&inline_root_json(&decoded,json)?,None,&mut roots);
-                    return Ok(());
-                }
-                match &value {
-                    UnitValue::Object {..} if super::external_capture::is_large_unit(&key) => {
-                        let value=super::lww::json_value_resolved(connection,&value)?.ok_or_else(||validation("large unit body is unavailable"))?;
-                        observe_json_value(&value,None,&mut roots);
-                    }
-                    UnitValue::Object {..} => {
-                        object_units.push(Ok((key, value)));
-                    }
-                    UnitValue::Inline {..} | UnitValue::Deleted => {}
-                }
-                Ok(())
+                observe_lww_unit(connection, key, value, &mut roots, &mut object_units)
             })();
             if result.is_err() {roots.retain_all_objects=true;roots.blockers.insert("lww-source-unscannable".into());}
         }
     }
+    collect_object_roots(connection, &mut roots, object_units)?;
+    resolve_alias_roots(connection, &mut roots)?;
+    let mut statement=connection.prepare("SELECT hash FROM snapshot_restore_payloads p WHERE NOT EXISTS(SELECT 1 FROM snapshot_restore_body_jobs j WHERE j.stage_id=p.stage_id AND j.complete=1)")?;
+    let hashes=statement.query_map([],|row|row.get::<_,String>(0))?.collect::<Result<Vec<_>,_>>()?;
+    roots.object_hashes.extend(hashes);
+    Ok(roots)
+}
+
+fn collect_object_roots(connection: &Connection, roots: &mut AssetRootSet, object_units: ObjectUnits) -> StoreResult<()> {
     let inventory = super::external_capture::streamed_unit_dependency_inventory(object_units, &|hash| {
         Ok(connection.prepare_cached("SELECT body FROM message_page_objects WHERE hash=?1")?.query_row([hash], |row| row.get(0)).optional()?)
     }, &|hash| {
@@ -989,16 +1039,7 @@ fn collect_lww_asset_roots(connection: &Connection, excluded: Option<&BTreeSet<S
         Ok(inventory) => roots.object_hashes.extend(inventory.payloads.into_keys()),
         Err(_) => { roots.retain_all_objects = true; roots.blockers.insert("lww-source-unscannable".into()); }
     }
-    let mut statement=connection.prepare("SELECT logical_key,kind FROM asset_aliases WHERE object_hash IS NOT NULL")?;
-    let mut rows=statement.query([])?;
-    while let Some(row)=rows.next()? {
-        let key:String=row.get(0)?;
-        match row.get::<_,String>(1)?.as_str() {"asset"=>{roots.legacy_asset_keys.remove(&key);},"inlay"=>{roots.inlay_ids.remove(&key);},_=>{}}
-    }
-    let mut statement=connection.prepare("SELECT hash FROM snapshot_restore_payloads p WHERE NOT EXISTS(SELECT 1 FROM snapshot_restore_body_jobs j WHERE j.stage_id=p.stage_id AND j.complete=1)")?;
-    let hashes=statement.query_map([],|row|row.get::<_,String>(0))?.collect::<Result<Vec<_>,_>>()?;
-    roots.object_hashes.extend(hashes);
-    Ok(roots)
+    Ok(())
 }
 
 /// The first key with which `serde_json::Value` reads a map as embedded JSON text.
@@ -1334,10 +1375,10 @@ pub(super) const SCAN_SPOOL_BYTES: usize = 1024 * 1024;
 
 /// Scans one logical document as `write` streams it, without holding a large one in memory. A
 /// document that cannot be read or is not JSON keeps every object.
-fn scan_streamed_document(
+fn scan_streamed_document<T>(
     connection: &Connection,
     roots: &mut AssetRootSet,
-    write: impl FnOnce(&mut dyn std::io::Write) -> StoreResult<u64>,
+    write: impl FnOnce(&mut dyn std::io::Write) -> StoreResult<T>,
 ) {
     use std::io::{Seek, SeekFrom};
     let directory = connection.path().and_then(|path| Path::new(path).parent()).filter(|path| !path.as_os_str().is_empty());

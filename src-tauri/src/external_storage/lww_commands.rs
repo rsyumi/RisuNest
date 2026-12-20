@@ -429,6 +429,8 @@ pub(crate) async fn external_lww_stage_binding(
     webview: tauri::Webview, progress: Option<tauri::ipc::JavaScriptChannelId>,
 ) -> Result<Staged> {
     logged("external_lww_stage_binding", Box::pin(async move {
+        let _external = app.state::<crate::native_file_jobs::NativeFileJobState>()
+            .admission.external().map_err(runtime::local_error)?;
         let context = context(&request.request.connection_id)?;
         let mut session = context.session.lock().await;
         let _progress = session.progress.begin(progress.map(|channel| channel.channel_on(webview)));
@@ -465,6 +467,8 @@ pub(crate) async fn external_lww_publish(
     webview: tauri::Webview, progress: Option<tauri::ipc::JavaScriptChannelId>,
 ) -> Result<PublicationResult> {
     logged("external_lww_publish", Box::pin(async move {
+        let _external = app.state::<crate::native_file_jobs::NativeFileJobState>()
+            .admission.external().map_err(runtime::local_error)?;
         request.check_publish_limit()?;
         let state = app.state::<crate::persistent_store::PersistentStoreState>();
         let _operation = state.admit_renderer_operation().map_err(runtime::local_error)?;
@@ -524,6 +528,8 @@ pub(crate) async fn external_lww_receive(
     webview: tauri::Webview, progress: Option<tauri::ipc::JavaScriptChannelId>,
 ) -> Result<Option<StageReceive>> {
     logged("external_lww_receive", Box::pin(async move {
+        let _external = app.state::<crate::native_file_jobs::NativeFileJobState>()
+            .admission.external().map_err(runtime::local_error)?;
         let context = context(&request.connection_id)?;
         let mut session = context.session.lock().await;
         let _progress = session.progress.begin(progress.map(|channel| channel.channel_on(webview)));
@@ -570,6 +576,8 @@ pub(crate) async fn external_lww_switch_format(
     webview: tauri::Webview, progress: Option<tauri::ipc::JavaScriptChannelId>,
 ) -> Result<()> {
     logged("external_lww_switch_format", Box::pin(async move {
+        let _external = app.state::<crate::native_file_jobs::NativeFileJobState>()
+            .admission.external().map_err(runtime::local_error)?;
         let state = app.state::<crate::persistent_store::PersistentStoreState>();
         let _operation = state.admit_renderer_operation().map_err(runtime::local_error)?;
         let context = context(&request.connection_id)?;

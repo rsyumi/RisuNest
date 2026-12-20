@@ -46,7 +46,7 @@ fn run_preview(total: usize) -> usize {
     ASSET_ROOT_SCANS.with(|count| count.set(0));
     crate::asset_repository::reset_root_path_validations();
     let start = Instant::now();
-    let result = pds_asset_gc_preview_all(&state, &guard).unwrap();
+    let result = pds_asset_gc_preview_all(&Admission::default(), &state, &guard).unwrap();
     let elapsed = start.elapsed();
     let scans = ASSET_ROOT_SCANS.with(|count| count.get());
     let root_path_validations = crate::asset_repository::root_path_validations();
@@ -77,7 +77,7 @@ fn preview_does_not_cache_roots_across_invocations_or_authorize_deletion() {
     let (directory, state, _) = preview_fixture(1);
     let guard = state.admit_renderer_operation().unwrap();
     assert_eq!(
-        pds_asset_gc_preview_all(&state, &guard)
+        pds_asset_gc_preview_all(&Admission::default(), &state, &guard)
             .unwrap()
             .candidate_count,
         1
@@ -92,7 +92,7 @@ fn preview_does_not_cache_roots_across_invocations_or_authorize_deletion() {
         )?;
         Ok(())
     }).unwrap();
-    let deleted = pds_asset_gc_execute_all(&state, &guard).unwrap();
+    let deleted = pds_asset_gc_execute_all(&Admission::default(), &state, &guard).unwrap();
     assert_eq!(deleted.candidate_count, 0);
     assert_eq!(deleted.deleted_count, 0);
     assert!(directory
@@ -100,7 +100,7 @@ fn preview_does_not_cache_roots_across_invocations_or_authorize_deletion() {
         .join(crate::asset_repository::object_physical_key(&hash))
         .is_file());
     assert_eq!(
-        pds_asset_gc_preview_all(&state, &guard)
+        pds_asset_gc_preview_all(&Admission::default(), &state, &guard)
             .unwrap()
             .candidate_count,
         0
@@ -149,7 +149,7 @@ fn the_preview_says_what_it_decided_about_every_object_it_looked_at() {
     )
     .unwrap();
 
-    let result = pds_asset_gc_preview_all(&state, &guard).expect("preview every page");
+    let result = pds_asset_gc_preview_all(&Admission::default(), &state, &guard).expect("preview every page");
     let rows = &result.candidates;
     assert_eq!(rows.len() as u64, 21, "every object it looked at is listed");
     assert_eq!(result.omitted, 0);

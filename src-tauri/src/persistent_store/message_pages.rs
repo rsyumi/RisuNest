@@ -1473,6 +1473,7 @@ fn device_object_roots(db: &Connection, schema: &str, objects: &Connection, root
     super::device_store::plugin_values::structure::row_parts(db, schema, |hash| roots.insert(hash))?;
     for sql in [
         format!("SELECT body FROM {schema}.lww_receive WHERE finished=0"),
+        format!("SELECT body FROM {schema}.external_lww_receives"),
         format!("SELECT body FROM {schema}.lww_intents WHERE complete=0"),
         format!("SELECT entries FROM {schema}.lww_unpublished_proofs"),
     ] {
@@ -1501,21 +1502,21 @@ pub(crate) struct ObjectSweep {
     pub(crate) marked: u64,
     pub(crate) deleted: u64,
     pub(crate) deleted_bytes: u64,
+    pub(crate) more_due: bool,
     /// The pass reached the last object and starts from the first one next time.
     pub(crate) wrapped: bool,
 }
 
 /// Visits up to `limit` objects of the store that `tx` writes: first, when
-/// `expired_marks` is set, those whose mark is older than `grace_ms`, wherever
-/// they are, then those after its stored cursor. An object none of `roots`
-/// references is marked the first time and deleted once it has stayed
-/// unreferenced for `grace_ms`; a referenced object loses its mark. Deleted
+/// `expired_marks` is set, those whose mark is due, wherever they are, then
+/// those after its stored cursor. An unreferenced object is marked the first
+/// time; a referenced object loses its mark. Deleted
 /// hashes are added to `deleted`.
 pub(super) fn sweep_objects(
     tx: &Transaction<'_>,
     roots: &[&ObjectRoots],
     now_ms: i64,
-    grace_ms: i64,
+    due_through: i64,
     limit: usize,
     expired_marks: bool,
     deleted: &mut Vec<String>,
@@ -1529,16 +1530,23 @@ pub(super) fn sweep_objects(
         Ok(false)
     };
     let mut sweep = ObjectSweep::default();
-    // Without an index this reads every mark, so a pass of several batches
-    // reads them in its first batch only.
+    // Drain due marks first, then skip this unindexed scan in cursor batches.
     let expired: Vec<(String, Option<i64>)> = if expired_marks {
         let mut statement = tx.prepare(
             "SELECT m.hash,length(o.body) FROM message_page_object_marks m
             LEFT JOIN message_page_objects o ON o.hash=m.hash
             WHERE m.unreferenced_since<=?1 LIMIT ?2",
         )?;
-        let rows = statement.query_map(params![now_ms.saturating_sub(grace_ms), limit as i64], |row| Ok((row.get(0)?, row.get(1)?)))?;
-        rows.collect::<Result<_, _>>()?
+        let mut rows = statement.query(params![due_through, (limit as i64).saturating_add(1)])?;
+        let mut due = Vec::new();
+        while let Some(row) = rows.next()? {
+            if due.len() == limit {
+                sweep.more_due = true;
+                break;
+            }
+            due.push((row.get(0)?, row.get(1)?));
+        }
+        due
     } else {
         Vec::new()
     };
@@ -1583,7 +1591,7 @@ pub(super) fn sweep_objects(
                 tx.execute("INSERT INTO message_page_object_marks VALUES(?1,?2)", params![hash, now_ms])?;
                 sweep.marked += 1;
             }
-            Some(since) if now_ms.saturating_sub(*since) >= grace_ms => {
+            Some(since) if *since <= due_through => {
                 tx.execute("DELETE FROM message_page_objects WHERE hash=?1", [hash])?;
                 sweep.deleted += 1;
                 sweep.deleted_bytes += u64::try_from(*size).unwrap_or(0);

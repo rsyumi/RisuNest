@@ -7,7 +7,6 @@ use std::{collections::{BTreeMap,BTreeSet},io::Write,path::PathBuf,sync::atomic:
 const LINE_SCHEMA:&str="risunest.lww-ladder/v1";
 const RUNG_SCHEMA:&str="risunest.lww-ladder-rung/v1";
 const ROUTINE_CHARACTER:&str="synthetic-character-0";
-const GC_GRACE_MS:i64=7*24*60*60*1_000;
 
 trait Text<T> {
     fn text(self)->Result<T,String>;
@@ -918,7 +917,7 @@ fn maintenance_group(recorder:&Recorder,library:&Path,work:&Path,settings:&Setti
     let opened=recorder.phase("residency-status",true,|| {
         let fork=fork_library(library,&work.join("library"))?;
         let mut fork_store=PersistentStore::open(&work.join("library")).text()?;
-        // Unreferenced bodies older than the cleanup grace period, as an interrupted import leaves them.
+        // Unreferenced bodies from an earlier run, as an interrupted import leaves them.
         let started=Instant::now();
         let cas=crate::asset_repository::PayloadCas::new(fork_store.repository_root()).text()?;
         let count=(catalog(&fork_store)?.len() as u64/100).max(1);
@@ -955,7 +954,7 @@ fn maintenance_group(recorder:&Recorder,library:&Path,work:&Path,settings:&Setti
         let prepared=window.elapsed();
         let (mut cursor,mut pages,mut candidates,mut candidate_bytes,mut blockers,mut details)=(None,0u64,0u64,0u64,0u64,0u64);
         loop {
-            let (page,detail)=store.asset_gc_preview_page_detail(&preview,128,cursor.as_deref(),now,GC_GRACE_MS).text()?;
+            let (page,detail)=store.asset_gc_preview_page_detail(&preview,128,cursor.as_deref(),now,store.asset_file_grace(now,false).text()?).text()?;
             pages+=1;candidates+=page.report.potential_delete_hashes.len() as u64;candidate_bytes+=page.report.potential_delete_bytes;
             blockers+=page.report.blockers.len() as u64;details+=detail.len() as u64;
             match page.next_cursor {Some(next)=>cursor=Some(next),None=>break}
@@ -979,7 +978,7 @@ fn maintenance_group(recorder:&Recorder,library:&Path,work:&Path,settings:&Setti
         let prepared=window.elapsed();
         let (mut cursor,mut library_roots,mut pages,mut deleted,mut deleted_bytes,mut blockers)=(None,None,0u64,0u64,0u64,0u64);
         loop {
-            let page=store.asset_gc_delete_marked_page_reusing_library(&marks,&mut library_roots,1024,cursor.as_deref(),now,GC_GRACE_MS,|_|Ok(()))
+            let page=store.asset_gc_delete_marked_page_reusing_library(&marks,&mut library_roots,1024,cursor.as_deref(),now,store.asset_file_grace(now,false).text()?,|_|Ok(()))
                 .text()?;
             pages+=1;deleted+=page.report.deleted_hashes.len() as u64;deleted_bytes+=page.report.deleted_bytes;
             blockers+=page.report.blockers.len() as u64;
