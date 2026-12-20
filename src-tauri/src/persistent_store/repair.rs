@@ -380,7 +380,7 @@ fn drop_record_references(
         let before = value.clone();
         remove_references(&mut value, &[], edits);
         if value != before {
-            write_record_body(transaction, staging, owner, &serde_json::to_string(&value)?, true)?;
+            write_record_body(transaction, staging, owner, &serde_json::to_string(&value)?)?;
         }
         return Ok(());
     }
@@ -410,7 +410,6 @@ fn write_record_body(
     generation: &str,
     owner: RecordOwner<'_>,
     text: &str,
-    listed: bool,
 ) -> StoreResult<()> {
     let record = super::commit::write_record_text(transaction, generation, owner, text.as_bytes())?;
     let (table, column) = owner.family.parent();
@@ -422,7 +421,6 @@ fn write_record_body(
         RecordFamily::Character => ("character_id=?2", ", image=json_extract(?4, '$.image')"),
         RecordFamily::Conversation => ("character_id=?2 AND conversation_id=?3", ""),
     };
-    let columns = if listed { columns } else { "" };
     transaction.execute(
         &format!("UPDATE {table} SET {column}=?5, external_fields=?6{columns} WHERE generation=?1 AND {key}"),
         rusqlite::params![generation, owner.key1, owner.key2, text, record.compact, record.external_fields],
@@ -816,12 +814,8 @@ fn select_first_conversation(transaction: &Transaction<'_>, staging: &str, chara
     if !has_conversation || !query::record_exists(transaction, staging, owner)? {
         return Ok(());
     }
-    let selected: String = transaction.query_row(
-        "SELECT json_set(?1, '$.chatPage', 0)",
-        [query::record_body(transaction, staging, owner)?],
-        |row| row.get(0),
-    )?;
-    write_record_body(transaction, staging, owner, &selected, false)
+    super::record_fields::write_catalog_fields(transaction, staging, owner, [("chatPage", Some(b"0".as_slice()))])?;
+    Ok(())
 }
 
 fn drop_alias(transaction: &Connection, staging: &str, kind: &str, key: &str) -> StoreResult<()> {

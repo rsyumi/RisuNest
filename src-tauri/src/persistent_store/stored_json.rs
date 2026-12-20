@@ -497,6 +497,13 @@ enum Mode {
 /// A converted binary's keys are already ordered, so it needs no member table.
 struct Ordered;
 
+impl<'de> DeserializeSeed<'de> for Ordered {
+    type Value = bool;
+    fn deserialize<D: serde::Deserializer<'de>>(self, decoder: D) -> Result<bool, D::Error> {
+        decoder.deserialize_map(self)
+    }
+}
+
 impl<'de> Visitor<'de> for Ordered {
     type Value = bool;
     fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -524,7 +531,7 @@ fn write(value: Raw<'_>, out: &mut dyn Write, depth: usize, mode: Mode) -> Store
     if mode != Mode::Json && depth >= payload_value::DEPTH_LIMIT && matches!(value.first(), b'{' | b'[') {
         return Err(invalid_payload());
     }
-    if value.first() == b'{' && !serde_json::Deserializer::from_str(value.0).deserialize_map(Ordered)? {
+    if value.first() == b'{' && !read(value.0, Ordered)? {
         let object = read(value.0, Members { distinct: mode == Mode::Strict })?;
         return write_members(object.members().collect(), out, depth, mode);
     }

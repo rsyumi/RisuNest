@@ -428,18 +428,22 @@ impl PersistentStore {
     pub(crate) fn selected_character_asset_hashes(&self, character_id: &str) -> super::StoreResult<Vec<String>> {
         let generation = super::active_generation(&self.connection)?;
         let mut roots = crate::asset_repository::migration_gc::AssetRootSet::default();
-        let mut observe = |text: &str| -> super::StoreResult<()> {
-            super::snapshot::observe_json_value(&serde_json::from_str(text)?, None, &mut roots);
+        let mut observe = |key: Option<&str>, bytes: &[u8]| -> super::StoreResult<()> {
+            super::snapshot::observe_json_value(&serde_json::from_slice(bytes)?, key, &mut roots);
             Ok(())
         };
-        if let Some(body) = super::query::record_text(&self.connection, &generation, super::query::character_owner(character_id))? { observe(&body)?; }
+        let character = super::query::character_owner(character_id);
+        if super::query::record_exists(&self.connection, &generation, character)? {
+            super::record_fields::visit_record_values(&self.connection, &generation, character, &mut observe)?;
+        }
         let conversation_ids = self.connection.prepare("SELECT conversation_id FROM conversations WHERE generation=?1 AND character_id=?2")?
             .query_map(rusqlite::params![generation, character_id], |row| row.get::<_,String>(0))?.collect::<std::result::Result<Vec<_>,_>>()?;
         for conversation_id in conversation_ids {
-            observe(&super::query::record_body(&self.connection, &generation, super::query::conversation_owner(character_id, &conversation_id))?)?;
+            let owner = super::query::conversation_owner(character_id, &conversation_id);
+            super::record_fields::visit_record_values(&self.connection, &generation, owner, &mut observe)?;
         }
         let mut messages = self.connection.prepare("SELECT value FROM messages WHERE generation=?1 AND character_id=?2")?;
-        for row in messages.query_map(rusqlite::params![generation, character_id], |row| row.get::<_,String>(0))? { observe(&row?)?; }
+        for row in messages.query_map(rusqlite::params![generation, character_id], |row| row.get::<_,String>(0))? { observe(None, row?.as_bytes())?; }
         let image: Option<String> = self.connection.query_row(
             "SELECT image FROM characters WHERE generation=?1 AND character_id=?2",
             rusqlite::params![generation, character_id], |row| row.get(0),

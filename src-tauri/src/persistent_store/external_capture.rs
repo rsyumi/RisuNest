@@ -202,8 +202,7 @@ pub(crate) fn published_json_asset_roots(bytes:&[u8])->StoreResult<crate::asset_
         }
         verified_large_unit_body(bytes)?;
     }
-    let value:serde_json::Value=serde_json::from_slice(bytes)?;
-    super::snapshot::observe_json_value(&value,None,&mut roots);
+    super::snapshot::observe_json_bytes(bytes, &mut roots)?;
     Ok(roots)
 }
 
@@ -461,7 +460,7 @@ fn dependency_inventory<K: std::borrow::Borrow<risunest_sync_wire::unit::UnitKey
                     } else {
                         let mut bytes = Vec::new();
                         super::value_parts::stream(value, super::value_parts::is_scriptstate(key), &[], read, &mut bytes)?;
-                        super::snapshot::observe_json_value(&serde_json::from_slice(&bytes)?, None, &mut roots);
+                        super::snapshot::observe_json_bytes(&bytes, &mut roots)?;
                     }
                     joined(roots)?;
                 } else if kind[0] == "plugin-local" {

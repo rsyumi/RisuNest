@@ -1642,6 +1642,15 @@ fn scan_text_column<P: rusqlite::Params>(
     Ok(())
 }
 
+pub(super) fn observe_json_bytes(bytes: &[u8], roots: &mut AssetRootSet) -> StoreResult<()> {
+    if bytes.len() <= SCAN_SPOOL_BYTES {
+        observe_json_value(&serde_json::from_slice(bytes)?, None, roots);
+    } else if !plugin_text::scan_json_document(std::io::Cursor::new(bytes), roots)? {
+        return Err(validation("Invalid JSON asset document"));
+    }
+    Ok(())
+}
+
 pub(super) fn observe_json_value(
     value: &serde_json::Value,
     parent_key: Option<&str>,

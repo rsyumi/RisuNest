@@ -818,7 +818,11 @@ impl PersistentStore {
                 .collect::<Result<Vec<_>, _>>()?;
             for conversation_id in conversation_ids {
                 let owner = query::conversation_owner(character_id, &conversation_id);
-                collect_text_owned_keys(&query::record_body(&self.connection, &generation, owner)?, &mut keys)?;
+                record_fields::visit_record_values(&self.connection, &generation, owner, |_, bytes| {
+                    collect_text_owned_keys(std::str::from_utf8(bytes).map_err(|_| StoreError::Validation {
+                        message: "Invalid conversation text".into(),
+                    })?, &mut keys)
+                })?;
                 if keys.len() >= limit {
                     return Ok(keys.into_iter().take(limit).collect());
                 }

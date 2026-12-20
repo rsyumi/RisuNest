@@ -209,9 +209,11 @@ fn observe_column(row: &rusqlite::Row<'_>, index: usize, location: &GalleryLocat
     }
 }
 fn observe_record(db: &Connection, generation: &str, owner: record_fields::RecordOwner<'_>, location: &GalleryLocation, result: &mut UsageResult, cancel: &AtomicBool) -> StoreResult<()> {
-    let mut body = Vec::new();
-    match record_fields::stream_record(db, generation, owner, &mut body) {
-        Ok(_) => observe_bytes(None, &body, location, result, cancel),
+    match record_fields::visit_record_values(db, generation, owner, |key, bytes| {
+        observe_bytes(key, bytes, location, result, cancel)
+    }) {
+        Ok(()) => Ok(()),
+        Err(error) if cancel.load(Ordering::Acquire) => Err(error),
         Err(_) => { result.unchecked_records += 1; Ok(()) }
     }
 }
@@ -350,7 +352,9 @@ fn observe_pending(db: &Connection, result: &mut UsageResult, cancel: &AtomicBoo
             let key: UnitKey = row.get::<_, String>(0)?.try_into().map_err(|_| invalid("invalid unit key"))?;
             if lww::lww_known_unit_key(&key) { return Ok(()); }
             let Some((_, value)) = lww::read_unit(db, &key)? else { return Err(invalid("unit unavailable")); };
-            if has_text_control(&key, &value) { observe_control(&value, result); }
+            if matches!(value, UnitValue::Inline { .. }) {
+                if let Some(value) = lww::json_value_resolved(db, &value)? { observe_value(&value, &location, result, cancel)?; }
+            } else if has_text_control(&key, &value) { observe_control(&value, result); }
             Ok(())
         })();
         if outcome.is_err() { result.unchecked_records += 1; }

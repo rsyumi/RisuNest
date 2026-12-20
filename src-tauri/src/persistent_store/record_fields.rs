@@ -69,18 +69,6 @@ impl RecordFamily {
         }
     }
 
-    #[allow(dead_code)]
-    pub(super) fn parse(text: &str) -> StoreResult<Self> {
-        match text {
-            "character" => Ok(Self::Character),
-            "conversation" => Ok(Self::Conversation),
-            "preset" => Ok(Self::Preset),
-            _ => Err(StoreError::Validation {
-                message: "The stored record family is unknown".to_owned(),
-            }),
-        }
-    }
-
     /// The parent table and its compact body column.
     pub(super) fn parent(self) -> (&'static str, &'static str) {
         match self {
@@ -110,11 +98,6 @@ pub(super) enum RecordFieldKind {
 }
 
 impl RecordFieldKind {
-    #[allow(dead_code)]
-    pub(super) fn code(self) -> i64 {
-        self as i64
-    }
-
     pub(super) fn from_code(code: i64) -> StoreResult<Self> {
         match code {
             0 => Ok(Self::Json),
@@ -132,6 +115,7 @@ impl RecordFieldKind {
 pub(super) struct FieldId(pub(super) i64);
 
 /// One `record_fields` row without its payload.
+#[cfg(test)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct RecordField {
     pub(super) id: FieldId,
@@ -149,11 +133,12 @@ pub(super) enum FieldValue {
     Absent,
     /// Encoded JSON value bytes, from the compact body or a JSON field row.
     Json(Vec<u8>),
-    /// A map field. Read entries with `read_entries` or `entries_after`.
+    /// A map field. Read entries with `read_entries`.
     Map { id: FieldId, entry_count: u64, byte_size: u64 },
 }
 
 /// One `record_entries` row.
+#[cfg(test)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Entry {
     pub(super) key: String,
@@ -204,6 +189,35 @@ pub(super) fn stream_record(
     let (compact, listing) = read_parent(db, generation, owner)?.ok_or_else(missing_record)?;
     let plan = plan_record(db, generation, owner, &compact, &listing)?;
     emit(db, &compact, &plan, out)
+}
+
+/// Visit the compact body, then each value behind its null placeholders. Asset scans
+/// need the parent key of each value but never the whole reconstructed variable map.
+pub(super) fn visit_record_values(
+    db: &Connection, generation: &str, owner: RecordOwner<'_>,
+    mut visit: impl FnMut(Option<&str>, &[u8]) -> StoreResult<()>,
+) -> StoreResult<()> {
+    super::query::one_snapshot(db, || {
+        let (compact, listing) = read_parent(db, generation, owner)?.ok_or_else(missing_record)?;
+        let plan = plan_record(db, generation, owner, &compact, &listing)?;
+        visit(None, compact.as_bytes())?;
+        let mut bytes = Vec::new();
+        for (name, (_, field)) in parse_listing(&listing)?.iter().zip(plan.fields) {
+            match field {
+                Planned::Json { rowid, byte_size } => {
+                    bytes.clear();
+                    write_stored(db, Stored::Payload, rowid, byte_size, &mut bytes)?;
+                    visit(Some(name), &bytes)?;
+                }
+                Planned::Map(entries) => for entry in entries {
+                    bytes.clear();
+                    write_stored(db, Stored::Entry, entry.rowid, entry.byte_size, &mut bytes)?;
+                    visit(Some(&entry.key), &bytes)?;
+                },
+            }
+        }
+        Ok(())
+    })
 }
 
 /// Reads top-level fields by name in the requested order, from the compact body or field rows,
@@ -264,7 +278,7 @@ pub(super) fn stream_field(
 }
 
 /// Field rows of a record without payloads, in `external_fields` order.
-#[allow(dead_code)]
+#[cfg(test)]
 pub(super) fn record_fields(
     db: &Connection,
     generation: &str,
@@ -360,6 +374,16 @@ fn boundary_size(
 /// changed ranges in that same transaction. Only a changed adjacency needs the
 /// last and first entries on either side of a cut.
 pub(super) fn receive_map(
+    db: &Connection, generation: &str, owner: RecordOwner<'_>,
+    list: &PartList, apply: Option<&Transaction<'_>>,
+) -> StoreResult<bool> {
+    match apply {
+        Some(tx) => in_savepoint(tx, || receive_map_runs(tx, generation, owner, list, Some(tx))),
+        None => receive_map_runs(db, generation, owner, list, None),
+    }
+}
+
+fn receive_map_runs(
     db: &Connection, generation: &str, owner: RecordOwner<'_>,
     list: &PartList, apply: Option<&Transaction<'_>>,
 ) -> StoreResult<bool> {
@@ -481,7 +505,7 @@ pub(super) fn read_entries(
 
 /// Entries of a map field in key byte order after `after`, at most `limit`, for ordered batch
 /// reads and Sync parts. A caller that needs the map order sorts by position.
-#[allow(dead_code)]
+#[cfg(test)]
 pub(super) fn entries_after(
     db: &Connection,
     generation: &str,
@@ -1179,13 +1203,14 @@ pub(super) fn capture_map(
 }
 
 /// Validates one record with the rules of `stream_record`, reading every field and entry.
+#[cfg(test)]
 pub(super) fn validate_record(db: &Connection, generation: &str, owner: RecordOwner<'_>) -> StoreResult<()> {
     stream_record(db, generation, owner, &mut std::io::sink()).map(|_| ())
 }
 
 /// Validates every record of a generation and also fails on field, entry and page rows whose
 /// owner or field is missing.
-#[allow(dead_code)]
+#[cfg(test)]
 pub(super) fn validate_generation(db: &Connection, generation: &str) -> StoreResult<()> {
     let parents = [
         (RecordFamily::Character, "SELECT character_id, '' FROM characters WHERE generation = ?1"),
@@ -1361,6 +1386,7 @@ fn read_parent(db: &Connection, generation: &str, owner: RecordOwner<'_>) -> Sto
         .optional()?)
 }
 
+#[cfg(test)]
 fn read_listing(db: &Connection, generation: &str, owner: RecordOwner<'_>) -> StoreResult<Option<String>> {
     Ok(db
         .prepare_cached(&parent_query(owner.family, "external_fields"))?

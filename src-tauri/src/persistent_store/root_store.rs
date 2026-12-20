@@ -743,7 +743,7 @@ fn malformed_root() -> StoreError {
 }
 
 /// What one step through the text of a root kept whole reads at a time.
-const SCAN_BYTES: usize = 1024;
+const SCAN_BYTES: usize = 8 * 1024;
 
 /// The text of a root kept whole, read through incremental I/O.
 struct RawText<'c> {
@@ -1246,7 +1246,7 @@ pub(super) fn edit_members(
 }
 
 /// Checks that a map or collection list names every member row exactly once and nothing else.
-#[allow(dead_code, reason = "unwired")]
+#[cfg(test)]
 pub(super) fn check_members(db: &Connection, generation: &str, field: &str) -> StoreResult<()> {
     match field_row(db, generation, field)? {
         Some(row) if row.kind != RootFieldKind::Json => {
@@ -1260,7 +1260,7 @@ pub(super) fn check_members(db: &Connection, generation: &str, field: &str) -> S
 /// Validates all root rows of a generation: a header, no field rows on an exceptional root,
 /// unique positions, known kinds, member agreement for every map and collection, members only
 /// under maps and collections, and a header byte size equal to the reconstructed length.
-#[allow(dead_code, reason = "unwired")]
+#[cfg(test)]
 pub(super) fn validate_root(db: &Connection, generation: &str) -> StoreResult<()> {
     inspect(db, generation).map(drop)
 }

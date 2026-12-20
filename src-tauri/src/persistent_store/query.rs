@@ -19,7 +19,7 @@ use std::collections::HashSet;
 /// Runs a read of several statements against one state of the database. A connection outside
 /// a transaction, such as a native job's own store, would otherwise see a commit land between
 /// two of them; a connection inside one keeps its own.
-fn one_snapshot<T>(connection: &Connection, read: impl FnOnce() -> StoreResult<T>) -> StoreResult<T> {
+pub(super) fn one_snapshot<T>(connection: &Connection, read: impl FnOnce() -> StoreResult<T>) -> StoreResult<T> {
     if !connection.is_autocommit() {
         return read();
     }
