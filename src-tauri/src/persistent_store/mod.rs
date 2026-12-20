@@ -49,7 +49,7 @@ mod root_store;
 mod stored_json;
 mod schema;
 #[cfg(test)]
-mod schema_contract_tests;
+pub(crate) mod schema_contract_tests;
 pub(crate) mod server_sync_journal;
 pub(crate) mod server_sync_projection;
 mod repair;
@@ -2088,6 +2088,9 @@ impl PersistentStore {
         }) {
             Ok(entries) => found.extend(entries),
             Err(error) => crate::nlog!("warn", "snapshot leftovers were not listed: {error}"),
+        }
+        if let Err(error) = snapshot_archive::sweep_scratch(&base, &self.snapshots_dir) {
+            crate::nlog!("warn", "snapshot scratch cleanup skipped: {error}");
         }
         match self.external_lww_abandoned_publications() {
             Ok(entries) => found.extend(entries),

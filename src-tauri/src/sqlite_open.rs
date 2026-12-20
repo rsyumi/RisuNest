@@ -5,7 +5,10 @@ use rusqlite::{Connection, OpenFlags, Result};
 use std::path::Path;
 
 pub(crate) fn open(path: impl AsRef<Path>) -> Result<Connection> {
-    Connection::open(sqlite_path(path.as_ref()))
+    let connection = Connection::open(sqlite_path(path.as_ref()))?;
+    #[cfg(test)]
+    crate::test_process::watch_commits(&connection);
+    Ok(connection)
 }
 
 pub(crate) fn open_with_flags(path: impl AsRef<Path>, flags: OpenFlags) -> Result<Connection> {

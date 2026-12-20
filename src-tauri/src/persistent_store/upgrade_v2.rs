@@ -1428,6 +1428,40 @@ mod tests {
         assert!(spilled > 0, "no image held uncommitted pages");
     }
 
+    #[test]
+    fn process_kill_during_cleanup_or_conversion_resumes_the_released_library() {
+        let mut saw_released = false;
+        let mut saw_converted = false;
+        let path = |root: &Path| root.join("persistent").join(super::super::DATABASE_FILE);
+        crate::test_process::kill_after_each_commit(
+            concat!(module_path!(), "::process_kill_during_cleanup_or_conversion_resumes_the_released_library"),
+            |root| {
+                let library = released_library(root);
+                copy_library(&library, &root.join("uninterrupted").join("persistent"));
+            },
+            |root| assert_eq!(upgrade(&path(root), &mut |_| Ok(())).unwrap(), Upgrade::Upgraded),
+            |root, killed| {
+                let library = path(root);
+                let db = Connection::open(&library).unwrap();
+                if stored_version(&db).unwrap() == schema::SCHEMA_VERSION {
+                    schema::validate_schema(&db).unwrap();
+                    saw_released |= killed;
+                } else {
+                    schema::validate_v2_schema(&db).unwrap();
+                    saw_converted |= killed;
+                }
+                drop(db);
+                upgrade(&library, &mut |_| Ok(())).unwrap();
+                let reference = path(&root.join("uninterrupted"));
+                upgrade(&reference, &mut |_| Ok(())).unwrap();
+                assert_eq!(dump(&library), dump(&reference));
+                if !killed {
+                    assert!(saw_released && saw_converted);
+                }
+            },
+        );
+    }
+
     /// Only the start converts a released library. An open before it, such as the recovery
     /// screen's, refuses and leaves the library as it is; after the start converted it, the store
     /// opens.
