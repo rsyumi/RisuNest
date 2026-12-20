@@ -407,12 +407,15 @@ pub(crate) async fn external_storage_cancel_job(app: AppHandle, job_id: String, 
             settle_cancelled(&mut job, stopped_by_app == Some(true));
             store.put(&job)?;
             pds.cleanup_external_jobs();
+            drop(_claim);
             let worker = state.track_worker();
             let (handle, cancelled) = (app.clone(), job.clone());
             tauri::async_runtime::spawn(async move {
                 let _worker = worker;
                 if let Err(error) = abort_left_uploads(&handle, &cancelled, &Cancellation::default()).await {
                     crate::nlog!("warn", "External uploads of a cancelled job were not aborted: {error}");
+                } else {
+                    super::leftovers::reclaim_terminal_spools_later(&handle, Some(cancelled));
                 }
             });
         }
@@ -1143,14 +1146,14 @@ pub(crate) async fn abort_left_uploads<R: Runtime>(
     app: &AppHandle<R>,
     job: &DurableJob,
     cancel: &Cancellation,
-) -> Result<()> {
+) -> Result<bool> {
     if !job.terminal() {
-        return Ok(());
+        return Ok(false);
     }
     let directory = job_directory(&root(app)?, &job.request.connection_id, &job.id);
     let uploads = super::journal::TransferJournal::left_uploads(&directory, &job.id)?;
     if uploads.is_empty() {
-        return Ok(());
+        return Ok(false);
     }
     let connected = super::connection_commands::open_connected_with_cancel(
         app, &job.request.connection_id, cancel,
@@ -1159,7 +1162,7 @@ pub(crate) async fn abort_left_uploads<R: Runtime>(
         connected.provider.abort_upload(&connected.handle, &resume, cancel).await?;
         super::journal::TransferJournal::forget_upload(&directory, &job.id, &object)?;
     }
-    Ok(())
+    Ok(true)
 }
 /// Aborts, after a restart, the uploads terminal jobs left, such as those of a
 /// job that was cancelled or failed just before the app was stopped.
@@ -1178,9 +1181,11 @@ pub(crate) fn abort_left_uploads_later<R: Runtime>(app: &AppHandle<R>) {
                 return;
             }
         };
-        for job in &jobs {
-            if let Err(error) = abort_left_uploads(&app, job, &Cancellation::default()).await {
-                crate::nlog!("warn", "External uploads of an ended job were not aborted: {error}");
+        for job in jobs {
+            match abort_left_uploads(&app, &job, &Cancellation::default()).await {
+                Ok(true) => super::leftovers::reclaim_terminal_spools_later(&app, Some(job)),
+                Ok(false) => {}
+                Err(error) => { crate::nlog!("warn", "External uploads of an ended job were not aborted: {error}"); }
             }
         }
     });

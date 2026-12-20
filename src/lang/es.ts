@@ -1,5 +1,20 @@
 export const languageSpanish = {
     risuNest: {
+        startup: {
+            upgradePreparing: 'Preparando el cambio de formato de la base de datos',
+            upgrading: 'Cambiando el formato de la base de datos ({0} %)',
+            upgradeVerifying: 'Verificando la base de datos convertida ({0} %)',
+            upgradeSaving: 'Guardando la base de datos convertida',
+        },
+        dataHealth: {
+            upgradePending: 'Podrás verificar los datos después de cambiar el formato de la base de datos. Inicia la aplicación normalmente para cambiarlo.',
+        },
+        boot: {
+            title: 'No se pudo iniciar RisuNest',
+            upgradeNoSpace: 'No hay espacio suficiente para cambiar el formato de la base de datos. Libera al menos {0} y vuelve a iniciar RisuNest.',
+            upgradeNoSpaceUnknown: 'No hay espacio suficiente para cambiar el formato de la base de datos. Libera espacio y vuelve a iniciar RisuNest.',
+            restart: 'Reiniciar',
+        },
         storage: {
             downloadedModels: 'Modelos descargados',
             translationModels: 'Modelos de traducción',

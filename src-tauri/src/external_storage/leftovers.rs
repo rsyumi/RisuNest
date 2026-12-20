@@ -4,7 +4,7 @@
 use super::{
     connection_store::ConnectionStore,
     contract::Result,
-    job_store::{JobCommandState, JobStore},
+    job_store::{DurableJob, JobCommandState, JobStore},
     runtime::{connection_directory, job_directory, local_error},
     runtime_restore::discard_finished_staging,
 };
@@ -187,7 +187,7 @@ pub(crate) fn collect_released_content_later<R: Runtime>(app: &AppHandle<R>) {
 
 /// Runs only after the normal PDS open has passed startup recovery admission.
 /// Each pass visits one page, including owners that were retained last time.
-pub(crate) fn reclaim_terminal_spools_later<R: Runtime>(app: &AppHandle<R>) {
+pub(crate) fn reclaim_terminal_spools_later<R: Runtime>(app: &AppHandle<R>, target: Option<DurableJob>) {
     if app.try_state::<JobCommandState>().is_none()
         || app.try_state::<crate::native_file_jobs::NativeFileJobState>().is_none()
     {
@@ -201,11 +201,10 @@ pub(crate) fn reclaim_terminal_spools_later<R: Runtime>(app: &AppHandle<R>) {
         let _worker = worker;
         let result = (|| -> Result<()> {
             let jobs = JobStore::open(&root)?;
-            let page = jobs.terminal_spool_page()?;
             let admission = app.state::<crate::native_file_jobs::NativeFileJobState>()
                 .admission.clone();
-            for (_, job) in &page {
-                let Ok((cancel, _claim)) = app.state::<JobCommandState>().claim(job) else { continue; };
+            let reclaim = |job: &DurableJob| {
+                let Ok((cancel, _claim)) = app.state::<JobCommandState>().claim(job) else { return; };
                 let result = (|| -> Result<()> {
                     let _permit = admission.file(false).map_err(local_error)?;
                     cancel.check()?;
@@ -215,8 +214,14 @@ pub(crate) fn reclaim_terminal_spools_later<R: Runtime>(app: &AppHandle<R>) {
                 if let Err(error) = result {
                     crate::nlog!("warn", "External terminal spool was retained: {error}");
                 }
+            };
+            if let Some(job) = target {
+                reclaim(&job);
+            } else {
+                let page = jobs.terminal_spool_page()?;
+                for (_, job) in &page { reclaim(job); }
+                jobs.advance_terminal_spool_page(&page)?;
             }
-            jobs.advance_terminal_spool_page(&page)?;
             jobs.prune_released()?;
             let _permit = admission.file(false).map_err(local_error)?;
             super::runtime::native_store(&app)?.cleanup_external_jobs();

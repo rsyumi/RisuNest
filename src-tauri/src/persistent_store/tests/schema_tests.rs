@@ -257,6 +257,7 @@ fn a_broken_device_store_is_reported_without_blocking_the_library() {
 fn a_store_written_by_another_build_reports_the_schema_mismatch_code() {
     let code = |error: &StoreError| serde_json::to_value(error).unwrap()["code"].clone();
     for change in [
+        "PRAGMA user_version = 0;",
         "PRAGMA user_version = 17;",
         "ALTER TABLE generations ADD COLUMN synthetic TEXT;",
         "ALTER TABLE lww_retired ADD COLUMN synthetic TEXT;",
@@ -274,6 +275,17 @@ fn a_store_written_by_another_build_reports_the_schema_mismatch_code() {
         };
         assert_eq!(code(&error), "schema-mismatch", "{change}");
     }
+
+    let unknown = tempfile::tempdir().unwrap();
+    let path = database_path(unknown.path());
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch("CREATE TABLE unrelated (id INTEGER); INSERT INTO unrelated VALUES(7);").unwrap();
+    drop(db);
+    assert!(matches!(PersistentStore::open(unknown.path()), Err(StoreError::SchemaMismatch { .. })));
+    let db = rusqlite::Connection::open(&path).unwrap();
+    assert_eq!(db.query_row("SELECT id FROM unrelated", [], |r| r.get::<_, i64>(0)).unwrap(), 7);
+    assert_eq!(db.query_row("SELECT count(*) FROM sqlite_master", [], |r| r.get::<_, i64>(0)).unwrap(), 1);
 
     let directory = tempfile::tempdir().expect("create device mismatch directory");
     drop(PersistentStore::open(directory.path()).expect("create current store"));

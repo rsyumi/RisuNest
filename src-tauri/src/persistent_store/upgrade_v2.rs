@@ -136,8 +136,10 @@ pub(crate) fn upgrade_library(
     }
     // The split library is durable. A checkpoint that cannot finish leaves it in the log, where
     // the next open finds it.
-    if let Err(error) = connection.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(())) {
-        crate::nlog!("warn", "checkpoint after the library upgrade failed: {error}");
+    match connection.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| row.get::<_, i64>(0)) {
+        Ok(0) => {}
+        Ok(_) => crate::nlog!("warn", "checkpoint after the library upgrade was busy"),
+        Err(error) => crate::nlog!("warn", "checkpoint after the library upgrade failed: {error}"),
     }
     Ok(Upgrade::Upgraded)
 }
@@ -155,7 +157,9 @@ fn released(database_path: &Path) -> StoreResult<Option<std::sync::MutexGuard<'s
         return Ok(None);
     }
     let upgrade = UPGRADE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    let version = stored_version(&crate::sqlite_open::open(database_path)?)?;
+    let db = crate::sqlite_open::open(database_path)?;
+    let version = stored_version(&db)?;
+    if version == 0 { schema::require_empty(&db)?; }
     Ok((version == schema::SCHEMA_VERSION).then_some(upgrade))
 }
 

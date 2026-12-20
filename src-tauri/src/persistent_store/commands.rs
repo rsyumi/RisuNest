@@ -46,6 +46,7 @@ pub(crate) struct PersistentStoreState {
     renderer_gate: Arc<RendererGate>,
     archive_operations: Mutex<HashMap<String, Arc<AtomicBool>>>,
     opened_once: AtomicBool,
+    upgrade_listener: Mutex<Option<std::sync::Weak<UpgradeListener>>>,
     retired_purge_started: AtomicBool,
     renderer_documents: Mutex<RendererDocuments>,
 }
@@ -679,6 +680,7 @@ impl Default for PersistentStoreState {
             renderer_gate: Arc::new(RendererGate::default()),
             archive_operations: Mutex::new(HashMap::new()),
             opened_once: AtomicBool::new(false),
+            upgrade_listener: Mutex::new(None),
             retired_purge_started: AtomicBool::new(false),
             renderer_documents: Mutex::new(RendererDocuments::default()),
         }
@@ -984,7 +986,7 @@ pub(crate) fn open_for_renderer<R: tauri::Runtime>(
         crate::external_storage::runtime::abort_left_uploads_later(app);
         crate::native_file_jobs::resume_snapshot_bodies_later(app);
         // Jobs whose process ended before their spool was released.
-        crate::external_storage::leftovers::reclaim_terminal_spools_later(app);
+        crate::external_storage::leftovers::reclaim_terminal_spools_later(app, None);
     }
     Ok(opened)
 }
@@ -1176,10 +1178,7 @@ struct StoreUpgrade<'a, S> {
     progress_interval: std::time::Duration,
 }
 
-type UpgradeListener = Box<dyn Fn(super::upgrade_v2::UpgradeProgress) + Send>;
-
-/// The progress channel of the renderer that asked for the upgrade last.
-static UPGRADE_LISTENER: Mutex<Option<UpgradeListener>> = Mutex::new(None);
+type UpgradeListener = dyn Fn(super::upgrade_v2::UpgradeProgress) + Send + Sync;
 
 /// Runs the upgrade while the store is not open, holding the file admission and the repository
 /// lock when they are free so native jobs, server sync and asset job releases wait. The upgrade
@@ -1190,7 +1189,7 @@ fn upgrade_store_at_start<S: Fn(&Path) -> std::io::Result<u64>>(
     operation_guard: Option<&RendererOperationGuard>,
     app_data_dir: &Path,
     upgrade: StoreUpgrade<'_, S>,
-    report: impl Fn(super::upgrade_v2::UpgradeProgress) + Send + 'static,
+    report: impl Fn(super::upgrade_v2::UpgradeProgress) + Send + Sync + 'static,
 ) -> StoreResult<Option<StartUpgrade>> {
     use super::upgrade_v2::{upgrade_library, Upgrade, UpgradeContext, UpgradePhase};
     if operation_guard.is_some_and(|guard| !guard.belongs_to(state)) {
@@ -1198,7 +1197,9 @@ fn upgrade_store_at_start<S: Fn(&Path) -> std::io::Result<u64>>(
             message: "renderer operation permit belongs to another persistent store".to_owned(),
         });
     }
-    *UPGRADE_LISTENER.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(Box::new(report));
+    // A waiting renderer takes over progress. Only its command owns the channel.
+    let report: Arc<UpgradeListener> = Arc::new(report);
+    *state.upgrade_listener.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::downgrade(&report));
     let store = lock_store(&state.store).map_err(|error| StoreError::Store {
         message: format!("persistent store mutex poisoned: {error}"),
     })?;
@@ -1208,11 +1209,15 @@ fn upgrade_store_at_start<S: Fn(&Path) -> std::io::Result<u64>>(
     let retained_stage = crate::device_backup::active_native_portable_stage(app_data_dir)
         .map_err(|failure| StoreError::Validation { message: failure.to_string() })?;
     let permit = upgrade.admission.file(true).ok();
-    let repository = (upgrade.repository_lock)().ok().flatten();
+    let repository = (upgrade.repository_lock)()?;
+    let database = app_data_dir.join("persistent").join(super::DATABASE_FILE);
+    if (permit.is_none() || repository.is_none()) && super::upgrade_v2::pending(&database)? {
+        return Err(StoreError::AssetInventoryBusy);
+    }
     // A phase change goes out at once, progress within a phase at the interval.
     let mut sent: Option<(UpgradePhase, std::time::Instant)> = None;
     let upgraded = upgrade_library(
-        &app_data_dir.join("persistent").join(super::DATABASE_FILE),
+        &database,
         &UpgradeContext { retained_stage: retained_stage.as_deref(), available_space: &upgrade.available_space },
         &mut |value| {
             let now = std::time::Instant::now();
@@ -1220,7 +1225,9 @@ fn upgrade_store_at_start<S: Fn(&Path) -> std::io::Result<u64>>(
                 return Ok(());
             }
             sent = Some((value.phase, now));
-            if let Some(listener) = UPGRADE_LISTENER.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).as_ref() {
+            let listener = state.upgrade_listener.lock().unwrap_or_else(|e| e.into_inner())
+                .as_ref().and_then(std::sync::Weak::upgrade);
+            if let Some(listener) = listener {
                 listener(value);
             }
             Ok(())
@@ -1274,13 +1281,13 @@ fn open_persistent_store(
         });
     }
 
-    let mut persistent_store = PersistentStore::open_at_start_or_reopen(app_data_dir, !state.opened_once.load(Ordering::Acquire))?;
+    let first_open = !state.opened_once.load(Ordering::Acquire);
+    let mut persistent_store = PersistentStore::open_at_start_or_reopen(app_data_dir, first_open)?;
     let revision = persistent_store.revision()?;
     crate::generation_diagnostics::root_bytes_observed(persistent_store.logical_root_bytes());
     // The first open of the process lists what ended processes left while it still holds the
     // store, so no work of this run can have created such a name yet.
-    static START_LEFTOVERS: std::sync::Once = std::sync::Once::new();
-    START_LEFTOVERS.call_once(|| {
+    if first_open {
         if let Err(error) = persistent_store.cleanup_image_geometry() {
             crate::nlog!("warn", "Orphaned image geometry awaits cleanup: {error}");
         }
@@ -1295,7 +1302,7 @@ fn open_persistent_store(
             Ok(ids) => crate::server_sync::credentials::remove_unnamed_later(app_data_dir, ids),
             Err(error) => crate::nlog!("warn", "Server credentials were not examined: {}", error.code),
         }
-    });
+    }
     *store = Some(persistent_store);
     state.opened_once.store(true, Ordering::Release);
 
@@ -3618,6 +3625,8 @@ mod tests {
         let version = || rusqlite::Connection::open(&database).unwrap()
             .query_row("PRAGMA user_version", [], |row| row.get::<_, u32>(0)).unwrap();
         let admission = Arc::new(Admission::default());
+        // Other tests mutate independent repositories in the same process.
+        static REPOSITORY: Mutex<()> = Mutex::new(());
         let upgrade = |state: &PersistentStoreState, available_space: &(dyn Fn(&Path) -> std::io::Result<u64> + Sync),
                        progress_interval: std::time::Duration, sink: &Arc<Mutex<Vec<UpgradeProgress>>>| {
             // Device maintenance refuses the permit and keeps renderer operations out itself.
@@ -3625,7 +3634,7 @@ mod tests {
             let sink = Arc::clone(sink);
             upgrade_store_at_start(state, operation.as_ref(), directory.path(), StoreUpgrade {
                 admission: &admission,
-                repository_lock: crate::asset_repository::coordinator::try_lock_repository_mutation,
+                repository_lock: || Ok(REPOSITORY.try_lock().ok()),
                 available_space,
                 progress_interval,
             }, move |value| sink.lock().unwrap().push(value)).unwrap()
@@ -3634,6 +3643,10 @@ mod tests {
         let room = |_: &Path| -> std::io::Result<u64> { Ok(u64::MAX) };
         let state = PersistentStoreState::default();
         let ignored = Arc::new(Mutex::new(Vec::new()));
+
+        assert!(matches!(upgrade_store_at_start(&state, None, directory.path(), StoreUpgrade {
+            admission: &admission, repository_lock: || Ok(None), available_space: room, progress_interval: hour,
+        }, |_| {}), Err(StoreError::AssetInventoryBusy)));
 
         // The recovery screen's data check opens the store before the start runs. It neither
         // converts nor opens a released library.
@@ -3647,6 +3660,7 @@ mod tests {
         let other = tempdir().unwrap();
         let open = PersistentStoreState::with_test_store(PersistentStore::open(other.path()).unwrap());
         assert_eq!(upgrade(&open, &room, hour, &ignored), None);
+        assert_eq!(Arc::strong_count(&ignored), 1, "a no-op open retained the renderer");
         assert_eq!(version(), super::super::schema::SCHEMA_VERSION);
         // Device recovery runs it while its maintenance holds the renderer gate.
         let maintenance = state.acquire_device_maintenance().unwrap();
@@ -3662,7 +3676,7 @@ mod tests {
         let (reached, resumed) = (Mutex::new(reached), Mutex::new(resumed));
         let first_look = std::sync::atomic::AtomicBool::new(true);
         // The upgrade waits at its first look at the free space, after the preflight report.
-        let paused = |_: &Path| -> std::io::Result<u64> {
+        let paused = move |_: &Path| -> std::io::Result<u64> {
             if first_look.swap(false, std::sync::atomic::Ordering::SeqCst) {
                 reached.lock().unwrap().send(()).unwrap();
                 resumed.lock().unwrap().recv().unwrap();
@@ -3671,7 +3685,10 @@ mod tests {
         };
         let marker = UpgradeProgress { phase: UpgradePhase::Cleanup, done: u64::MAX, total: 0 };
         let (upgraded, replaced) = std::thread::scope(|scope| {
-            let running = scope.spawn(|| upgrade(&state, &paused, hour, &first));
+            let running = scope.spawn({
+                let (state, first) = (&state, &first);
+                move || upgrade(state, &paused, hour, first)
+            });
             at_preflight.recv().unwrap();
             let admitted = admission.file(false).is_ok();
             let replacing = scope.spawn(|| upgrade(&state, &room, hour, &second));
@@ -3683,7 +3700,7 @@ mod tests {
                     took_over = false;
                     break;
                 }
-                if let Some(listener) = UPGRADE_LISTENER.lock().unwrap().as_ref() {
+                if let Some(listener) = state.upgrade_listener.lock().unwrap().as_ref().and_then(std::sync::Weak::upgrade) {
                     listener(marker);
                 }
                 std::thread::sleep(std::time::Duration::from_millis(1));
@@ -5125,6 +5142,7 @@ mod tests {
             renderer_gate: Arc::new(RendererGate::default()),
             archive_operations: Mutex::new(HashMap::new()),
             opened_once: AtomicBool::new(false),
+            upgrade_listener: Mutex::new(None),
             retired_purge_started: AtomicBool::new(false),
             renderer_documents: Mutex::new(RendererDocuments::default()),
         });

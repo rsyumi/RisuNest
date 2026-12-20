@@ -1,5 +1,20 @@
 export const languageChinese = {
     risuNest: {
+        startup: {
+            upgradePreparing: '正在准备转换数据库格式',
+            upgrading: '正在转换数据库格式 {0}%',
+            upgradeVerifying: '正在检查转换后的数据库 {0}%',
+            upgradeSaving: '正在保存转换后的数据库',
+        },
+        dataHealth: {
+            upgradePending: '转换数据库格式后即可检查数据。请选择正常启动以转换格式。',
+        },
+        boot: {
+            title: 'RisuNest 无法启动',
+            upgradeNoSpace: '存储空间不足，无法转换数据库格式。请至少释放 {0} 的空间，然后重新启动 RisuNest。',
+            upgradeNoSpaceUnknown: '存储空间不足，无法转换数据库格式。请释放空间后重新启动 RisuNest。',
+            restart: '重新启动',
+        },
         storage: {
             downloadedModels: '已下载的模型',
             translationModels: '翻译模型',

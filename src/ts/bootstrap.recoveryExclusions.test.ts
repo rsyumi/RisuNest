@@ -466,6 +466,8 @@ describe('store compaction at start', () => {
     })
 
     it('opens nothing after an upgrade that lacked space and shows the shortfall panel', async () => {
+        const { finishBoot } = await import('./storage/recoveryMode.svelte')
+        vi.mocked(finishBoot).mockClear()
         vi.mocked(upgradeStoreAtStart).mockImplementationOnce(async (show) => {
             show({ phase: 'preflight', done: 0, total: 0 })
             throw Object.assign(new Error('no space'), { code: 'upgrade-no-space', shortfallBytes: 4096 })
@@ -476,7 +478,7 @@ describe('store compaction at start', () => {
         expect(bootFailure.set).toHaveBeenLastCalledWith({
             kind: 'upgrade-no-space', message: 'no space', stage: 'store-upgrade', shortfallBytes: 4096,
         })
-        // A start that stops while the format switches names the switch in recovery.
+        expect(finishBoot).toHaveBeenCalledOnce()
         expect(startup.stages.mock.calls.flat().at(-1)).toBe('store-upgrade')
         expect(alertError).not.toHaveBeenCalled()
     })

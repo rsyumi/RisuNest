@@ -1,5 +1,20 @@
 export const languageChineseTraditional = {
     risuNest: {
+        startup: {
+            upgradePreparing: '正在準備轉換資料庫格式',
+            upgrading: '正在轉換資料庫格式 {0}%',
+            upgradeVerifying: '正在檢查轉換後的資料庫 {0}%',
+            upgradeSaving: '正在儲存轉換後的資料庫',
+        },
+        dataHealth: {
+            upgradePending: '轉換資料庫格式後即可檢查資料。請選擇正常啟動以轉換格式。',
+        },
+        boot: {
+            title: '無法啟動 RisuNest',
+            upgradeNoSpace: '儲存空間不足，無法轉換資料庫格式。請至少釋出 {0} 的空間，然後重新啟動 RisuNest。',
+            upgradeNoSpaceUnknown: '儲存空間不足，無法轉換資料庫格式。請釋出空間後重新啟動 RisuNest。',
+            restart: '重新啟動',
+        },
         storage: {
             downloadedModels: '已下載的模型',
             translationModels: '翻譯模型',

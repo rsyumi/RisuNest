@@ -114,7 +114,7 @@ fn windows_installer_folders(temporary: &std::path::Path, app_name: &str) -> std
     listed.retain(|entry| entry.name().strip_prefix(&prefix).is_some_and(|rest| !rest.starts_with("-")) && {
         std::fs::read_dir(entry.path()).is_ok_and(|files| files.flatten().all(|file| {
             let path = file.path();
-            !path.extension().is_some_and(|extension| extension == "exe" || extension == "msi") || unused(&path)
+            !path.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("exe") || extension.eq_ignore_ascii_case("msi")) || unused(&path)
         }))
     });
     Ok(listed)
@@ -669,7 +669,7 @@ mod tests {
             root.join(name).join(installer)
         };
         folder("RisuNest-1.2.3-updater-Ab12Cd", "RisuNest-1.2.3-installer.exe");
-        let running = folder("RisuNest-1.2.4-updater-Ef34Gh", "RisuNest-1.2.4-installer.msi");
+        let running = folder("RisuNest-1.2.4-updater-Ef34Gh", "RisuNest-1.2.4-installer.MSI");
         folder("Other-1.2.3-updater-Ab12Cd", "Other-1.2.3-installer.exe");
         folder("RisuNest-1.2.3-updater-Ab12Cd7", "RisuNest-1.2.3-installer.exe");
         let held = std::fs::File::open(&running).unwrap();

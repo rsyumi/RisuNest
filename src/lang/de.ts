@@ -1,5 +1,20 @@
 export const languageGerman = {
     risuNest: {
+        startup: {
+            upgradePreparing: 'Umstellung des Datenbankformats wird vorbereitet',
+            upgrading: 'Datenbankformat wird umgestellt ({0} %)',
+            upgradeVerifying: 'Umgestellte Datenbank wird geprüft ({0} %)',
+            upgradeSaving: 'Umgestellte Datenbank wird gespeichert',
+        },
+        dataHealth: {
+            upgradePending: 'Die Daten können nach der Umstellung des Datenbankformats geprüft werden. Starten Sie die App dazu normal.',
+        },
+        boot: {
+            title: 'RisuNest konnte nicht gestartet werden',
+            upgradeNoSpace: 'Zu wenig Speicherplatz für die Umstellung des Datenbankformats. Geben Sie mindestens {0} frei und starten Sie RisuNest erneut.',
+            upgradeNoSpaceUnknown: 'Zu wenig Speicherplatz für die Umstellung des Datenbankformats. Geben Sie Speicherplatz frei und starten Sie RisuNest erneut.',
+            restart: 'Neu starten',
+        },
         storage: {
             downloadedModels: 'Heruntergeladene Modelle',
             translationModels: 'Übersetzungsmodelle',

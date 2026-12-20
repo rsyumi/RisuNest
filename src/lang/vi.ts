@@ -1,5 +1,20 @@
 export const languageVietnamese = {
     risuNest: {
+        startup: {
+            upgradePreparing: 'Đang chuẩn bị chuyển đổi định dạng cơ sở dữ liệu',
+            upgrading: 'Đang chuyển đổi định dạng cơ sở dữ liệu ({0}%)',
+            upgradeVerifying: 'Đang kiểm tra cơ sở dữ liệu đã chuyển đổi ({0}%)',
+            upgradeSaving: 'Đang lưu cơ sở dữ liệu đã chuyển đổi',
+        },
+        dataHealth: {
+            upgradePending: 'Bạn có thể kiểm tra dữ liệu sau khi chuyển đổi định dạng cơ sở dữ liệu. Hãy khởi động bình thường để chuyển đổi.',
+        },
+        boot: {
+            title: 'Không thể khởi động RisuNest',
+            upgradeNoSpace: 'Không đủ dung lượng để chuyển đổi định dạng cơ sở dữ liệu. Hãy giải phóng ít nhất {0} rồi khởi động lại RisuNest.',
+            upgradeNoSpaceUnknown: 'Không đủ dung lượng để chuyển đổi định dạng cơ sở dữ liệu. Hãy giải phóng dung lượng rồi khởi động lại RisuNest.',
+            restart: 'Khởi động lại',
+        },
         storage: {
             downloadedModels: 'Mô hình đã tải xuống',
             translationModels: 'Mô hình dịch',

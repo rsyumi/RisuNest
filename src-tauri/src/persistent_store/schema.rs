@@ -301,6 +301,13 @@ pub(super) const V2_DOCUMENT_OBJECTS: &[(&str, &str, &str)] = &[
         )"#),
 ];
 
+pub(super) fn require_empty(connection: &Connection) -> StoreResult<()> {
+    if connection.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master)", [], |row| row.get::<_, bool>(0))? {
+        return Err(StoreError::SchemaMismatch { message: "nonempty unversioned persistent store".into() });
+    }
+    Ok(())
+}
+
 pub(super) fn initialize(connection: &mut Connection) -> StoreResult<()> {
     connection.execute_batch(
         "
@@ -338,6 +345,7 @@ pub(super) fn create_v2_schema(connection: &mut Connection) -> StoreResult<()> {
 
 fn create_layout(connection: &mut Connection, split: bool) -> StoreResult<()> {
     let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    require_empty(&transaction)?;
     transaction.execute_batch(
         "
         CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
