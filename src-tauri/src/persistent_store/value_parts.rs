@@ -26,6 +26,19 @@ pub(crate) fn dependencies_are_controls(key: &UnitKey, descriptor: &RecordDescri
     is_parts(descriptor) || matches!(key.components()[0].as_str(), "messages" | "plugin-local")
 }
 
+/// The list authenticates the expected reference root. Its pages must also be
+/// present so a later backup or sweep can walk the received dependencies.
+pub(super) fn require_reference_pages(db: &Connection, value: &UnitValue) -> StoreResult<()> {
+    if let UnitValue::Object { descriptor, .. } = value {
+        if descriptor.dependency_root.is_some() && is_parts(descriptor)
+            && message_pages::dependency_objects(db, descriptor)?.is_none()
+        {
+            return Err(error("unit-object-body-required"));
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn store_part(db: &Connection, hash: &str, bytes: &[u8]) -> StoreResult<()> {
     if !message_pages::retained_object_present(db, hash)? {
         message_pages::put_object(db, hash, bytes)?;

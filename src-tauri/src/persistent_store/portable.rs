@@ -1204,6 +1204,10 @@ mod tests {
         assert_eq!(staged, value);
         assert!(lww::json_value_resolved(&target.connection, &staged).unwrap().unwrap() == map);
         let list = super::super::value_parts::read_list(&target.connection, descriptor, true, &[]).unwrap().unwrap();
+        lww::validate_received(&target.connection, &key, &staged).unwrap();
+        let root = descriptor.dependency_root.as_ref().unwrap();
+        assert_eq!(target.connection.execute("DELETE FROM message_page_objects WHERE hash=?1", [root]).unwrap(), 1);
+        assert_eq!(lww::validate_received(&target.connection, &key, &staged).unwrap_err().to_string(), "unit-object-body-required");
         catalog.db.execute("DELETE FROM backup_controls WHERE hash=?1", [&list.parts[0].hash]).unwrap();
         let stage = target.replace_begin().unwrap();
         let error = target.stage_portable_units(&stage.staging_id, &catalog.db, &Never).unwrap_err().to_string();

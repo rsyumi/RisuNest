@@ -1475,6 +1475,7 @@ pub(in crate::persistent_store) fn validate_received(
     key: &UnitKey,
     value: &UnitValue,
 ) -> StoreResult<()> {
+    value_parts::require_reference_pages(_db, value)?;
     if !known(key) {
         return Ok(());
     }
