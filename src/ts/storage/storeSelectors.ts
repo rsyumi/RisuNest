@@ -139,8 +139,8 @@ export interface RootPlanResult {
 
 /**
  * Reads a plan on the reader's revision, or nothing for an empty plan. A complete plan reads the
- * whole root once; otherwise one selection reads the named parts, and a field whose members have no
- * distinct names is read whole for its order.
+ * whole root once. Otherwise one selection reads the named parts. Fields stored whole or lacking
+ * distinct member names are read whole for their order.
  */
 export async function readRootPlan(
     reader: Pick<PersistentRevisionReader, 'revision' | 'readRoot' | 'readRootSelection'>,
@@ -166,9 +166,11 @@ export async function readRootPlan(
     const whole: RootMemberField[] = []
     for (const field of plan.orders) {
         const names = result.orders[field]
-        if (!names) continue
-        if (names.some((name) => name === null) || new Set(names).size !== names.length) whole.push(field)
-        else orders[field] = names
+        if (result.wholeFields?.includes(field) || (names && (names.includes(null) || new Set(names).size !== names.length))) {
+            whole.push(field)
+        } else if (names) {
+            orders[field] = names
+        }
     }
     const fields = result.fields as Record<string, unknown>
     if (whole.length > 0) {

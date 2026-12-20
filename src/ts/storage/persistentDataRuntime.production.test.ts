@@ -2547,7 +2547,8 @@ describe('a targeted root refresh through the root preparation', () => {
             // Members whose preparation reads only the member itself.
             modules: [{ id: 'module-one', name: 'Module', description: '', lorebook: [{ key: 'key', comment: 'Lore', content: 'Lore content', mode: 'normal',
                 insertorder: 100, alwaysActive: false, secondkey: '', selective: false, activationPercent: 50 }] }, { id: 'module-two', name: 'Second', description: '' }],
-            explicitGlobalChatVariables: { alpha: 'one' },
+            explicitGlobalChatVariables: { alpha: 'one', beta: 'two' },
+            protectedPresetValues: { seperateModels: { memory: 'model' }, fallbackWhenBlankResponse: false },
         }
     }
 
@@ -2604,6 +2605,11 @@ describe('a targeted root refresh through the root preparation', () => {
                 { ...options, rootChanges: changes })
             const full = await projectPinnedScalableWorkingSet(reader(after, 2), options)
             if (comparable(targeted?.database) !== comparable(full)) differences.push(name)
+            for (const field of ['explicitGlobalChatVariables', 'protectedPresetValues'] as const) {
+                if (JSON.stringify(Object.keys(targeted?.database[field] ?? {})) !== JSON.stringify(Object.keys(full[field] ?? {}))) {
+                    differences.push(`${name} ${field} order`)
+                }
+            }
         }
         for (const field of Object.keys(stored)) {
             const { [field]: _removed, ...removed } = stored
@@ -2626,6 +2632,17 @@ describe('a targeted root refresh through the root preparation', () => {
         // A list change names the collection, and the member it adds or removes.
         for (const [field, identity] of Object.entries(ROOT_MEMBER_IDENTITIES)) {
             const list = stored[field]
+            if (identity === null && list && typeof list === 'object') {
+                const entries = Object.entries(list)
+                const mapped = (pairs: [string, unknown][]) => ({ ...stored, [field]: Object.fromEntries(pairs) })
+                const key = field === 'protectedPresetValues' ? 'fallbackModels' : 'added'
+                const added = mapped([...entries, [key, 'added']])
+                await compare(`${field} moved`, stored, mapped([...entries].reverse()), ['field', field])
+                await compare(`${field} added with its name`, stored, added, ['field', field], ['member', field, key])
+                await compare(`${field} added without its name`, stored, added, ['field', field])
+                await compare(`${field} removed with its name`, stored, mapped(entries.slice(1)), ['field', field], ['member', field, entries[0][0]])
+                continue
+            }
             if (identity === null || !Array.isArray(list) || list.length === 0) continue
             const first = list[0][identity] as string
             const listed = (value: unknown[]) => ({ ...structuredClone(stored), [field]: value })

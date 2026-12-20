@@ -838,6 +838,49 @@ describe('targeted invalidation equals a full reprojection', () => {
             expect(result!.database.username).toBe(model.root.username)
         })
 
+        describe.each(['explicitGlobalChatVariables', 'protectedPresetValues'] as const)('%s', (field) => {
+            const order = { ...none, orders: [field] }
+            const named = { ...order, members: { [field]: ['added'] } }
+            it.each<[string, string[], string | null, object[]]>([
+                ['adds a named key', ['first', 'added', 'large'], 'added', [named]],
+                ['adds an unnamed key', ['first', '__proto__', 'large'], null, [order, { ...none, members: { [field]: ['__proto__'] } }]],
+                ['removes a key', ['large'], 'first', [{ ...order, members: { [field]: ['first'] } }]],
+                ['reorders keys', ['large', 'first'], null, [order]],
+            ])('%s without reading a large retained value', async (_name, keys, member, expected) => {
+                const large = 'x'.repeat(64 * 1024)
+                const model = newModel()
+                model.root[field] = { first: 'first', large }
+                const previous = await projectPinnedScalableWorkingSet(createReader(model), options)
+                model.root[field] = Object.fromEntries(keys.map((key) => [key, key === 'large' ? large : key]))
+                model.revision++
+                const reader = createReader(model)
+                const root = vi.spyOn(reader, 'readRoot')
+                const selections = vi.spyOn(reader, 'readRootSelection')
+                const rootChanges: RootChangeSelector[] = [['field', field]]
+                if (member) rootChanges.push(['member', field, member])
+                const result = await applyTargetedWorkingSetInvalidation(previous, [rootKey], reader, { ...options, rootChanges })
+                expect(root).not.toHaveBeenCalled()
+                expect(selections.mock.calls).toEqual(expected.map((selection) => [selection]))
+                const read = await Promise.all(selections.mock.results.map((call) => call.value))
+                expect(JSON.stringify(read).length).toBeLessThan(large.length)
+                expect(Object.keys(result!.database[field]!)).toEqual(keys)
+                expect(result!.database[field]).toEqual(model.root[field])
+            })
+
+            it('takes a field stored whole even if its keys look unchanged', async () => {
+                const model = newModel()
+                model.root[field] = { first: 'before' }
+                const previous = await projectPinnedScalableWorkingSet(createReader(model), options)
+                model.root[field] = { first: 'after' }
+                model.revision++
+                const reader = createReader(model)
+                const select = reader.readRootSelection
+                reader.readRootSelection = async (selection) => ({ ...await select(selection), wholeFields: selection.orders })
+                const result = await applyTargetedWorkingSetInvalidation(previous, [rootKey], reader, { ...options, rootChanges: [['field', field]] })
+                expect(result!.database[field]).toEqual(model.root[field])
+            })
+        })
+
         it('moves modules from another writer by their order alone', async () => {
             const large = 'x'.repeat(64 * 1024)
             const model = newModel()
