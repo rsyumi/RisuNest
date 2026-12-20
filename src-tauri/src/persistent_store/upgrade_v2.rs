@@ -601,28 +601,37 @@ impl Progress<'_, '_> {
     }
 }
 
-/// Reads a released body through incremental I/O, hashing it and reporting progress. The handle
-/// closes at the end of the body, before the reader's caller writes anything.
+/// Only the first pass contributes to the released digest and progress. The split writers
+/// can then revisit individual spans and verify reconstruction before the caller closes the row.
 struct BodyReader<'c, 'p, 'r, 'a> {
-    blob: Option<rusqlite::blob::Blob<'c>>,
+    blob: rusqlite::blob::Blob<'c>,
+    remaining: u64,
     hasher: Sha256,
     progress: &'p mut Progress<'r, 'a>,
 }
 
 impl Read for BodyReader<'_, '_, '_, '_> {
     fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
-        let Some(blob) = self.blob.as_mut() else { return Ok(0) };
         let step = buffer.len().min(READ_STEP);
-        let read = blob.read(&mut buffer[..step])?;
-        if read == 0 {
-            if let Some(blob) = self.blob.take() {
-                blob.close().map_err(std::io::Error::other)?;
+        let read = self.blob.read(&mut buffer[..step])?;
+        if self.remaining != 0 && step != 0 {
+            if read == 0 || read as u64 > self.remaining {
+                return Err(std::io::Error::other("Released body length changed"));
             }
-            return Ok(0);
+            self.remaining -= read as u64;
+            self.hasher.update(&buffer[..read]);
+            self.progress.advance(read as u64).map_err(std::io::Error::other)?;
         }
-        self.hasher.update(&buffer[..read]);
-        self.progress.advance(read as u64).map_err(std::io::Error::other)?;
         Ok(read)
+    }
+}
+
+impl std::io::Seek for BodyReader<'_, '_, '_, '_> {
+    fn seek(&mut self, from: std::io::SeekFrom) -> std::io::Result<u64> {
+        if self.remaining != 0 {
+            return Err(std::io::Error::other("Released body was not read completely"));
+        }
+        self.blob.seek(from)
     }
 }
 
@@ -676,13 +685,14 @@ fn convert(
             let digest = walk_records(&tx, &generation, &table, |row| {
                 let owner = table.owner(&row.keys);
                 let mut body = BodyReader {
-                    blob: Some(tx.blob_open(rusqlite::MAIN_DB, table.table(), table.compact(), row.rowid, true)?),
+                    blob: tx.blob_open(rusqlite::MAIN_DB, table.table(), table.compact(), row.rowid, true)?,
+                    remaining: row.length,
                     hasher: row.hasher,
                     progress: &mut progress,
                 };
                 let compact = record_fields::write_record(&tx, &generation, owner, &mut body, row.length)?;
                 let BodyReader { blob, hasher, .. } = body;
-                drop(blob);
+                blob.close()?;
                 // The field rows are stored; the parent still holds the released body.
                 progress.advance(0)?;
                 if compact.external_fields != "[]" || compact.compact.len() as u64 != row.length {
@@ -773,13 +783,14 @@ fn convert_root(
         return Ok(None);
     };
     let mut body = BodyReader {
-        blob: Some(tx.blob_open(rusqlite::MAIN_DB, "root", "value", rowid, true)?),
+        blob: tx.blob_open(rusqlite::MAIN_DB, "root", "value", rowid, true)?,
+        remaining: length,
         hasher: Sha256::new(),
         progress,
     };
-    root_store::write_root(tx, generation, &mut body, length)?;
-    let BodyReader { blob, mut hasher, progress } = body;
-    drop(blob);
+    root_store::write_stream(tx, generation, &mut body, length)?;
+    let BodyReader { blob, mut hasher, progress, .. } = body;
+    blob.close()?;
     absorb_body_end(&mut hasher, length);
     // The split root is stored and verified; the released row is still there.
     progress.advance(0)?;

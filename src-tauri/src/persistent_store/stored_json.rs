@@ -780,6 +780,44 @@ impl<'de> Visitor<'de> for Elements {
     }
 }
 
+/// Check the reassembled document while its original row is still available.
+pub(super) fn verify_source(
+    reader: &mut (impl std::io::Read + std::io::Seek),
+    emit: impl FnOnce(&mut dyn Write) -> StoreResult<()>,
+) -> StoreResult<()> {
+    use std::io::{self, BufRead, BufReader};
+
+    struct Compare<R>(BufReader<R>, bool);
+
+    impl<R: io::Read> Write for Compare<R> {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            if self.1 || bytes.is_empty() {
+                return Ok(bytes.len());
+            }
+            let expected = self.0.fill_buf()?;
+            let n = expected.len().min(bytes.len());
+            if n == 0 || expected[..n] != bytes[..n] {
+                self.1 = true;
+                return Ok(bytes.len());
+            }
+            self.0.consume(n);
+            Ok(n)
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    reader.rewind()?;
+    let mut compare = Compare(BufReader::with_capacity(64 * 1024, reader), false);
+    emit(&mut compare)?;
+    if compare.1 || !compare.0.fill_buf()?.is_empty() {
+        return Err(StoreError::Validation { message: "Stored bytes differ from the source".to_owned() });
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
