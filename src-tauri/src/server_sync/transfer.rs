@@ -381,6 +381,16 @@ impl<'a> Transfer<'a> {
         self.upload_targets(&targets)
     }
     pub(crate) fn upload_targets(&self, targets: &[UploadTarget]) -> Result<()> {
+        self.upload_with_sources(targets, |_| None, |_| Ok(()))
+    }
+    /// A local source can advertise a size without copying the body into
+    /// the send cache. Only the missing local bodies need to be staged.
+    pub(crate) fn upload_with_sources(
+        &self,
+        targets: &[UploadTarget],
+        source_size: impl Fn(&str) -> Option<u64>,
+        mut stage: impl FnMut(&[String]) -> Result<()>,
+    ) -> Result<()> {
         for targets in targets.chunks(1024) {
             let page = targets
                 .iter()
@@ -394,6 +404,10 @@ impl<'a> Transfer<'a> {
             let mut sizes = std::collections::BTreeMap::new();
             let mut elsewhere = BTreeSet::new();
             for hash in &page {
+                if let Some(size) = source_size(hash) {
+                    sizes.insert(hash.as_str(), size);
+                    continue;
+                }
                 let size = match self.cache.stat_object(hash)? {
                     Some(size) => size,
                     None => {
@@ -437,6 +451,7 @@ impl<'a> Transfer<'a> {
                 }
                 Err(e) => return Err(e),
             };
+            stage(&local)?;
             self.upload_local_frames(&local, &contexts, &sizes, bases_pinned)?;
             if let Some(held) = self.held.filter(|_| !fetched.is_empty()) {
                 self.upload_fetched(held, &fetched, &sizes)?;
