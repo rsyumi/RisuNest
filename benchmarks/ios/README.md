@@ -24,4 +24,4 @@ Run `testSchemaUpgradeAndRestart` alone on a fresh benchmark installation. Use a
 
 1. Copy the standalone database to `schema-v1.sqlite` and run `python3 benchmarks/ios/schemaFixture.py schema-v1.sqlite` with Python 3.11 or later.
 2. Place the database and `schema-v1.json` in the benchmark app's Documents directory before launch.
-3. Retrieve `Documents/schema-results` after the test. Each launch checks the stored module digest and root size, the library revision and the preset list. The second launch also checks the SQLite schema cookie. The open and interactive times start just before the first store open in each process, excluding fixture preparation and process launch.
+3. Retrieve `Documents/schema-results` after the test. The first launch checks that a direct open refuses v1, then runs the startup upgrade. Each launch checks the stored module digest and root size, the library revision and the preset list. The second launch also checks that the upgrade was skipped and the SQLite schema cookie stayed unchanged. Times start just before the startup upgrade check, excluding fixture preparation, the refusal check and process launch.

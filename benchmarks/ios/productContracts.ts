@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { check, initialize, pause } from "./contracts";
 import { SqlitePersistentDataStore } from "../../src/ts/storage/sqlitePersistentDataStore";
+import { upgradeStoreAtStart } from "../../src/ts/nativeStartup";
 
 const expectedKey = "ios-synthetic-product-edit";
 const sidebarExitKey = "ios-synthetic-sidebar-exit";
@@ -25,7 +26,15 @@ export async function schemaUpgrade(phase: "schema-upgrade" | "schema-restart") 
     rootBytes: number; revision: number; modules: number; moduleBytes: number;
     moduleSha256: string; presets: string[];
   }>("ios_bench_schema_fixture");
+  if (phase === "schema-upgrade") {
+    const code = await invoke("pds_open").then(() => null, (error) => error?.code);
+    check(code === "upgrade-pending", "Opening v1 directly must require the startup upgrade");
+  }
   const start = performance.now();
+  let progressEvents = 0;
+  const upgraded = await upgradeStoreAtStart(() => { progressEvents++; });
+  const upgradeMs = Math.round(performance.now() - start);
+  check(upgraded === (phase === "schema-upgrade"), "Expected one conversion on the first launch only");
   const opened = await invoke<{ revision: number }>("pds_open");
   const openMs = Math.round(performance.now() - start);
   await invoke("pds_set_device_setting", {
@@ -37,14 +46,15 @@ export async function schemaUpgrade(phase: "schema-upgrade" | "schema-restart") 
   const app = await import("../../src/main");
   await app.default;
   await until(() => performance.getEntriesByName("boot:interactive").length > 0 &&
-    document.getElementById("app")!.textContent!.length > 100, "Product startup timed out");
+    Array.from(document.querySelectorAll("#app button")).some(button => button.getClientRects().length > 0),
+    "Interactive product controls unavailable");
   const readyMs = Math.round(performance.now() - start);
   const revision = await invoke<number>("pds_read_revision");
   const { items } = await invoke<{ items: { name: string; configuredIndex: number }[] }>("pds_query_presets");
   const presetsMatch = items.length === expected.presets.length &&
     items.every((item, index) => item.configuredIndex === index && item.name === expected.presets[index]);
   const actual = await invoke<Omit<typeof expected, "presets"> & { version: number }>("ios_bench_schema_check", {
-    openMs, readyMs, revision, presetsMatch,
+    upgraded, upgradeMs, progressEvents, openMs, readyMs, revision, presetsMatch,
   });
   check(presetsMatch && actual.version === 2 && opened.revision === expected.revision &&
     revision === expected.revision && actual.revision === revision, "Schema, presets or revision changed");

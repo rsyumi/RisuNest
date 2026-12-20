@@ -81,12 +81,16 @@ fn inspect(db: &Connection) -> Result<Value, Box<dyn std::error::Error>> {
 
 #[tauri::command]
 pub(crate) fn ios_bench_schema_check(
-    app: tauri::AppHandle, open_ms: u64, ready_ms: u64, revision: u64, presets_match: bool,
+    app: tauri::AppHandle, upgraded: bool, upgrade_ms: u64, progress_events: u64,
+    open_ms: u64, ready_ms: u64, revision: u64, presets_match: bool,
 ) -> Result<Value, String> {
     let (docs, database) = paths(&app)?;
     let db = Connection::open_with_flags(database, OpenFlags::SQLITE_OPEN_READ_ONLY)
         .map_err(|e| e.to_string())?;
     let mut result = inspect(&db).map_err(|e| e.to_string())?;
+    result["upgraded"] = json!(upgraded);
+    result["upgradeMs"] = json!(upgrade_ms);
+    result["progressEvents"] = json!(progress_events);
     result["openMs"] = json!(open_ms);
     result["readyMs"] = json!(ready_ms);
     result["liveRevision"] = json!(revision);
