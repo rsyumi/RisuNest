@@ -734,7 +734,15 @@ describe('module saves at the store boundary', () => {
     it('sends an edited module without its siblings, a move as the order alone and a variable without modules', async () => {
         const database = differentialDatabase() as unknown as Record<string, any>
         const lorebook = (id: string) => Array.from({ length: 200 }, (_, index) => ({ key: `${id}-${index}`, content: `${id} body ${'x'.repeat(200)}` }))
-        database.modules = ['m1', 'm2', 'm3'].map((id) => ({ id, name: `Module ${id}`, lorebook: lorebook(id) }))
+        const siblingReads = vi.fn()
+        database.modules = ['m1', 'm2', 'm3'].map((id) => {
+            const entries = lorebook(id)
+            if (id === 'm2') entries[1].content = 'x'.repeat(12 * 1024 * 1024)
+            else entries[0] = new Proxy(entries[0], {
+                ownKeys(target) { siblingReads(id); return Reflect.ownKeys(target) },
+            })
+            return { id, name: `Module ${id}`, lorebook: entries }
+        })
         const state = createPersistentSaveObserverHarness(database as unknown as Database)
         const db = state.database as unknown as Record<string, any>
         const canonicalCapture = createPersistenceCanonicalCapture({
@@ -753,9 +761,12 @@ describe('module saves at the store boundary', () => {
         coordinator.initialize(1)
         const before = canonicalCapture.rootEntries().get('modules') as unknown[]
 
+        expect(siblingReads).toHaveBeenCalled()
+        siblingReads.mockClear()
         db.modules[1].lorebook[0].content = 'Edited lore'
         coordinator.markPersistentDataDirty(1)
         await coordinator.flushPendingDataLocally('module-lore-edit')
+        expect(siblingReads).not.toHaveBeenCalled()
         const edited = commit.mock.calls[0][0]
         expect(edited.rootMutations ?? []).toEqual([])
         expect(edited.unitMutations).toEqual([{ type: 'set', key: '["record","modules","m2"]', value: JSON.parse(JSON.stringify(db.modules[1])) }])
