@@ -2025,6 +2025,9 @@ impl PersistentStore {
             return Ok(());
         }
         let device = self.device_store()?.connection();
+        if let Err(error) = self.release_copied_snapshot_stages() {
+            crate::nlog!("warn", "Completed snapshot stages stay until the next start: {error}");
+        }
         // A repair records its proof immediately before retrying. No proof survives its process.
         let forgotten = device.execute("DELETE FROM lww_unpublished_proofs", []).map_err(StoreError::from)
             .and_then(|_| named.authority.as_deref().map_or(Ok(()), |authority| lww::forget_other_authorities(device, authority)))

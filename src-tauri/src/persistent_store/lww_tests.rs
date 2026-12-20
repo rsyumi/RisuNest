@@ -2155,9 +2155,7 @@ fn unpublished_future_clock_repair_requires_native_proof_and_preserves_accepted_
     store.lww_record_unpublished_proof(&header, "proof", &proof).unwrap();
     let before = store.lww_clock_state().unwrap().accepted;
     assert_eq!(before, Some(accepted));
-    store
-        .lww_retry_unpublished(&header, "proof", corrected)
-        .unwrap();
+    let first = store.lww_retry_unpublished(&header, "proof", corrected).unwrap();
     assert_eq!(stored_kind(&store, &header.request_id), "repairReceipt");
     let proofs: i64 = store.device_store().unwrap().connection()
         .query_row("SELECT COUNT(*) FROM lww_unpublished_proofs", [], |row| row.get(0)).unwrap();
@@ -2169,9 +2167,8 @@ fn unpublished_future_clock_repair_requires_native_proof_and_preserves_accepted_
     assert_eq!(store.lww_clock_state().unwrap().accepted, before);
     // A repeated request records its proof again and is answered from the repair.
     store.lww_record_unpublished_proof(&header, "proof", &proof).unwrap();
-    store
-        .lww_retry_unpublished(&header, "proof", corrected)
-        .unwrap();
+    let retry = store.lww_retry_unpublished(&header, "proof", corrected).unwrap();
+    assert_eq!(serde_json::to_value(retry).unwrap(), serde_json::to_value(first).unwrap());
     assert_eq!(
         store.lww_read_outbox(0.into(), 100).unwrap().entries,
         repaired

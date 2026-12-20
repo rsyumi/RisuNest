@@ -1513,6 +1513,12 @@ mod tests {
         ] {
             let directory = tempfile::tempdir().unwrap();
             let path = released_library(directory.path());
+            let device = path.with_file_name(super::super::device_store::DEVICE_DATABASE_FILE);
+            let body = r#"{"kind":"repair","entries":[]}"#;
+            let digest = risunest_sync_wire::hash(body.as_bytes());
+            Connection::open(&device).unwrap().execute(
+                "INSERT INTO lww_intents VALUES ('completed','1','0',?1,?2,1)", params![body, digest],
+            ).unwrap();
             Connection::open(&path).unwrap().execute_batch(tamper).unwrap();
             let cleaned = upgrade(&path, &mut |progress| match progress.phase {
                 UpgradePhase::Preflight => Err(StoreError::Store { message: "stop".to_owned() }),
@@ -1523,6 +1529,11 @@ mod tests {
             let error = upgrade(&path, &mut |_| Ok(())).unwrap_err();
             assert!(error.to_string().contains("does not match the original"), "{error}");
             assert_eq!(dump(&path), released);
+            let kept: (String, String) = Connection::open(&device).unwrap().query_row(
+                "SELECT body,digest FROM lww_intents WHERE request_id='completed' AND complete=1",
+                [], |row| Ok((row.get(0)?, row.get(1)?)),
+            ).unwrap();
+            assert_eq!(kept, (body.to_owned(), digest));
         }
     }
 

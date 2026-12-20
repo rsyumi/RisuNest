@@ -1827,8 +1827,19 @@ pub(crate) enum SnapshotRestoreStep {
 }
 
 impl super::PersistentStore {
+    fn snapshot_activation(&self, stage_id: &str) -> StoreResult<(String, String, String, Option<i64>)> {
+        if let Some(row) = self.connection.query_row(
+            "SELECT request_id,authority,state,revision FROM snapshot_restore_stages WHERE stage_id=?1",
+            [stage_id], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        ).optional()? {
+            return Ok(row);
+        }
+        let (request, authority, _, revision) = self.completed_snapshot(stage_id)?;
+        Ok((request, authority, "committed".into(), Some(revision)))
+    }
+
     pub(crate) fn validate_snapshot_body_receipt(&self, stage_id: &str, revision: i64, authority: &str) -> StoreResult<()> {
-        let (request, stored_authority, state, committed):(String,String,String,Option<i64>) = self.connection.query_row("SELECT request_id,authority,state,revision FROM snapshot_restore_stages WHERE stage_id=?1",[stage_id],|row|Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?)))?;
+        let (request, stored_authority, state, committed) = self.snapshot_activation(stage_id)?;
         let request_revision:Option<i64> = self.connection.query_row("SELECT revision FROM lww_requests WHERE request_id=?1",[request],|row|row.get(0)).optional()?;
         if state != "committed" || committed != Some(revision) || request_revision != Some(revision)
             || stored_authority != authority || self.lww_binding_authority()?.0.to_string() != authority {
@@ -1844,7 +1855,7 @@ impl super::PersistentStore {
             Some(id)=>id,
             None=>{
                 let id=Uuid::new_v4().to_string();
-                self.connection.execute("INSERT INTO snapshot_restore_body_jobs VALUES(?1,?2,0)",rusqlite::params![stage_id,id])?;
+                self.connection.execute("INSERT INTO snapshot_restore_body_jobs SELECT stage_id,?2,0 FROM snapshot_restore_stages WHERE stage_id=?1",rusqlite::params![stage_id,id])?;
                 id
             }
         };
@@ -1873,11 +1884,36 @@ impl super::PersistentStore {
         Ok(pending)
     }
 
-    /// Keeps only the committed stage row, which answers a later status request.
+    /// Upgrade a released app's completed stages, and finish a deletion interrupted between stores.
+    pub(super) fn release_copied_snapshot_stages(&self) -> StoreResult<()> {
+        let stages = self.connection.prepare(
+            "SELECT stage_id FROM snapshot_restore_stages s WHERE state='committed'
+             AND NOT EXISTS(SELECT 1 FROM snapshot_restore_payloads p WHERE p.stage_id=s.stage_id)
+             AND NOT EXISTS(SELECT 1 FROM snapshot_restore_body_jobs j WHERE j.stage_id=s.stage_id)",
+        )?.query_map([], |row| row.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        for stage in stages {
+            if self.snapshot_receipt_ready(&stage) {
+                self.connection.execute("DELETE FROM snapshot_restore_stages WHERE stage_id=?1", [stage])?;
+            }
+        }
+        Ok(())
+    }
+
+    fn snapshot_receipt_ready(&self, stage_id: &str) -> bool {
+        self.keep_snapshot_identity(stage_id).unwrap_or_else(|error| {
+            crate::nlog!("warn", "The snapshot activation keeps its stage until the next start: {error}");
+            false
+        })
+    }
+
     pub(crate) fn snapshot_restore_bodies_completed(&mut self,stage_id:&str)->StoreResult<()> {
+        let release_stage = self.snapshot_receipt_ready(stage_id);
         let tx=self.connection.transaction()?;
         tx.execute("DELETE FROM snapshot_restore_payloads WHERE stage_id=?1",[stage_id])?;
         tx.execute("DELETE FROM snapshot_restore_body_jobs WHERE stage_id=?1",[stage_id])?;
+        if release_stage {
+            tx.execute("DELETE FROM snapshot_restore_stages WHERE stage_id=?1", [stage_id])?;
+        }
         tx.commit()?;
         remove_database_files(&self.snapshot_restore_source_path(stage_id)?)?;
         Ok(())
@@ -1892,7 +1928,14 @@ impl super::PersistentStore {
     /// and stopping when `probe` cancels.
     pub(crate) fn snapshot_restore_stage_observed(&mut self, id: &str, request_id: &str, probe: &dyn CancellationProbe, observe: &mut dyn FnMut(SnapshotRestoreStep)->StoreResult<()>) -> StoreResult<super::StagingResult> {
         if request_id.is_empty() || request_id.len()>256 { return Err(validation("invalid snapshot restore request identity")); }
-        let existing:Option<(String,String,String)> = self.connection.query_row("SELECT stage_id,snapshot_id,authority FROM snapshot_restore_stages WHERE request_id=?1",[request_id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional()?;
+        let mut existing:Option<(String,String,String)> = self.connection.query_row("SELECT stage_id,snapshot_id,authority FROM snapshot_restore_stages WHERE request_id=?1",[request_id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional()?;
+        if existing.is_none() {
+            if let Some((_, stage)) = self.lww_activated_receipt(request_id)? {
+                let (request, authority, snapshot, _) = self.completed_snapshot(&stage)?;
+                if request != request_id { return Err(validation("snapshot restore request identity mismatch")); }
+                existing = Some((stage, snapshot, authority));
+            }
+        }
         if let Some((staging_id,snapshot_id,authority)) = existing {
             if snapshot_id!=id || authority!=self.lww_binding_authority()?.0.to_string() { return Err(validation("snapshot restore request identity mismatch")); }
             return Ok(super::StagingResult {staging_id});
@@ -1993,7 +2036,7 @@ impl super::PersistentStore {
     }
 
     pub(crate) fn snapshot_restore_activate(&mut self,stage_id:&str,expected_revision:i64,binding_authority:risunest_sync_wire::stamp::DecimalU64) -> StoreResult<super::RevisionResult> {
-        let (request_id,authority,state,revision):(String,String,String,Option<i64>) = self.connection.query_row("SELECT request_id,authority,state,revision FROM snapshot_restore_stages WHERE stage_id=?1",[stage_id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?)))?;
+        let (request_id,authority,state,revision) = self.snapshot_activation(stage_id)?;
         if authority != binding_authority.0.to_string() || self.lww_binding_authority()? != binding_authority { return Err(validation("snapshot replacement authority changed")); }
         if state == "committed" { return Ok(super::RevisionResult {revision:revision.ok_or_else(||validation("snapshot commit receipt missing"))?}); }
         let request_completed:bool = self.connection.query_row("SELECT EXISTS(SELECT 1 FROM lww_requests WHERE request_id=?1)",[&request_id],|r|r.get(0))?;

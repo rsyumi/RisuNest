@@ -354,7 +354,8 @@ fn startup_retires_stages_no_unfinished_intent_names_and_keeps_the_latest_switch
         assert_eq!(rows(&store,&format!("SELECT count(*) FROM {table}")),0,"{table}");
     }
     assert_eq!(rows(&store,"SELECT count(*) FROM lww_binding_switch_requests"),1);
-    assert_eq!(store.switch_lww_binding(&unbind).unwrap().selection_epoch,unbound.selection_epoch);
+    let retried=store.switch_lww_binding(&unbind).unwrap();
+    assert_eq!(serde_json::to_value(retried).unwrap(),serde_json::to_value(unbound).unwrap());
     assert!(store.lww_stage_binding_units(&other_header,&other_inspection,&[],0.into()).is_err());
     assert!(store.lww_stage_binding_units(&header,&inspection,&incoming,7.into()).is_err());
     // A set-aside intent that cannot be read may own any plain stage or inspection, so those
