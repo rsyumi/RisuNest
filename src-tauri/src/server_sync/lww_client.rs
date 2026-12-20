@@ -1200,7 +1200,7 @@ impl LwwClient {
         for change in changes {
             let apply = if let Some(old) = unique.get(&change.key) {
                 matches!(
-                    wire_compare(&old.stamp, &old.value, &change.stamp, &change.value)?,
+                    wire_compare(old, &change)?,
                     risunest_sync_wire::unit::LwwDecision::ApplyRemote
                 )
             } else {
@@ -1684,12 +1684,7 @@ fn fit_push_page(request: &mut PushRequest, entries: &mut Vec<OutboxEntry>) -> R
 /// A journal entry after the pin is what the server applied, and the server
 /// lets a retirement replace a live existence whatever its stamp.
 fn tail_replaces(pinned: &Change, incoming: &Change) -> risunest_sync_wire::Result<bool> {
-    let decision = wire_compare(
-        &pinned.stamp,
-        &pinned.value,
-        &incoming.stamp,
-        &incoming.value,
-    )?;
+    let decision = wire_compare(pinned, incoming)?;
     Ok(decision == risunest_sync_wire::unit::LwwDecision::ApplyRemote
         || (incoming.key.components()[0] == "exists"
             && incoming.value == UnitValue::Deleted
@@ -1725,17 +1720,12 @@ fn wire_validate(value: &UnitValue) -> risunest_sync_wire::Result<()> {
     }
     result
 }
-fn wire_compare(
-    old_stamp: &risunest_sync_wire::stamp::Stamp,
-    old: &UnitValue,
-    new_stamp: &risunest_sync_wire::stamp::Stamp,
-    new: &UnitValue,
-) -> risunest_sync_wire::Result<risunest_sync_wire::unit::LwwDecision> {
-    let result = risunest_sync_wire::unit::compare_version(old_stamp, old, new_stamp, new);
+fn wire_compare(old: &Change, new: &Change) -> risunest_sync_wire::Result<risunest_sync_wire::unit::LwwDecision> {
+    let result = new.compare_to(&old.stamp, &old.value);
     #[cfg(test)]
     if result.is_ok() {
-        super::hash_metrics::identity(old);
-        super::hash_metrics::identity(new);
+        super::hash_metrics::identity(&old.value);
+        super::hash_metrics::identity(&new.value);
     } else {
         super::hash_metrics::incomplete();
     }

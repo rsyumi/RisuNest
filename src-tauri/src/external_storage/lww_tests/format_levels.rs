@@ -63,6 +63,35 @@ fn every_segment_declares_this_level_once_and_a_level_only_segment_carries_nothi
     })
 }
 
+async fn change_last_segment_level(f: &CycleFixture, level: u64) {
+    let (object, mut payload) = segments(f, &f.sender).await.pop().unwrap();
+    let (writer, seq, _) = parse_segment_object_id(&object).unwrap();
+    for change in &mut payload.changes {
+        if library_format::is_key(&change.key) {
+            change.value = library_format::value(level).unwrap();
+        }
+    }
+    let (bytes, _) = lww_segment::seal(&payload, &f.sender.root_key).unwrap();
+    f.provider.forget(&object);
+    f.provider.seed(&segment_object_id(writer, seq, &lww_segment::digest(&bytes)).unwrap(), ObjectRole::Segment, bytes);
+}
+
+#[test]
+fn a_late_level_two_segment_merges_without_lowering_the_library_level() {
+    run(async {
+        let mut f = CycleFixture::new();
+        f.sender.publish_format_level(&mut f.a, DecimalU64(0), &Cancellation::default()).await.unwrap();
+        set(&mut f.a, &["root", "language"], json!("ja"));
+        f.publish_a().await;
+        change_last_segment_level(&f, 2).await;
+        assert_eq!(f.receive_b().await, 2);
+        assert_eq!(f.b.read_root(None).unwrap().value["language"], "ja");
+        let state = f.b.lww_read_unit_state(0.into(), None, 100).unwrap();
+        let level = state.entries.iter().find(|entry| library_format::is_key(&entry.key)).unwrap();
+        assert_eq!(library_format::level(&level.value), Some(3));
+    })
+}
+
 #[test]
 fn a_segment_that_declares_a_later_level_stops_receive_and_compaction_before_anything_is_used() {
     run(async {
@@ -71,16 +100,7 @@ fn a_segment_that_declares_a_later_level_stops_receive_and_compaction_before_any
         small_asset(&mut f.a, "synthetic-asset", b"synthetic asset body");
         set(&mut f.a, &["root", "language"], json!("ja"));
         f.publish_a().await;
-        let (object, mut payload) = segments(&f, &f.sender).await.remove(0);
-        let (writer, seq, _) = parse_segment_object_id(&object).unwrap();
-        for change in &mut payload.changes {
-            if library_format::is_key(&change.key) {
-                change.value = library_format::value(LEVEL + 1).unwrap();
-            }
-        }
-        let (bytes, _) = lww_segment::seal(&payload, &f.sender.root_key).unwrap();
-        f.provider.forget(&object);
-        f.provider.seed(&segment_object_id(writer, seq, &lww_segment::digest(&bytes)).unwrap(), ObjectRole::Segment, bytes);
+        change_last_segment_level(&f, LEVEL + 1).await;
         let dependencies = [ObjectRole::Catalog, ObjectRole::Pack].into_iter()
             .flat_map(|role| f.provider.objects_with_role(role)).collect::<Vec<_>>();
         assert!(!dependencies.is_empty());
