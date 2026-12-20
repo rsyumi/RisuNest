@@ -6479,11 +6479,12 @@ pub(super) mod tests {
         let job = JobRegistry::default().create(JobKind::RestoreBlockRisuSave).unwrap();
         restore_risu_save(&source, 1, &job, &sink).unwrap();
         let store = sink.store.lock().unwrap();
-        let rows = store.library_rows();
         let root = active_rows(&store, |rows| rows.root()).unwrap().unwrap();
-        let units: Vec<(String, String)> = rows.prepare("SELECT key,value FROM lww_units ORDER BY key").unwrap()
-            .query_map([], |row| Ok((row.get(0)?, row.get(1)?))).unwrap().collect::<Result<_, _>>().unwrap();
-        assert!(units.iter().any(|(key, value)| key.contains("module-large") && value.contains("\"object\"")));
+        let units = released_units(&store, &[
+            ["record", "modules", "module-large"],
+            ["record", "modules", "module-second"],
+            ["persona", "persona", "embeddedModule"],
+        ]);
         assert!(units.iter().any(|(key, value)| key.contains("module-small") && value.contains("\"inline\"")));
         let mut digest = Sha256::new();
         for (key, value) in &units {
@@ -6509,7 +6510,7 @@ pub(super) mod tests {
             Rows::Released("characters", &["character_id", "configured_index", "recent_at", "trashed", "name", "image", "conversation_count", "type", "creator_notes", "trash_time", "detail"], "character_id"),
             Rows::Released("conversations", &["character_id", "conversation_id", "configured_index", "recent_at", "name", "message_count", "detail"], "character_id,conversation_id"),
             Rows::Sql("SELECT character_id,conversation_id,message_index,message_id,value,canonical_hash,canonical_size FROM messages WHERE generation={active} ORDER BY character_id,conversation_id,message_index"),
-            Rows::Sql("SELECT key,value FROM lww_units ORDER BY key"),
+            Rows::Units(&[]),
         ])
     }
 
@@ -6520,11 +6521,33 @@ pub(super) mod tests {
         read(crate::persistent_store::portable::PortableSource::Generation(rows, &generation))
     }
 
+    /// Compare the original Level 2 rows byte for byte. For the large fields
+    /// require Level 3 and hash the actual validated parts as one old object.
+    fn released_units(store: &PersistentStore, split: &[[&str; 3]]) -> Vec<(String, String)> {
+        use crate::persistent_store::value_parts;
+        use risunest_sync_wire::{descriptor::RecordDescriptor, unit::{UnitKey, UnitValue}};
+        let mut units: Vec<(String, String)> = store.library_rows().prepare("SELECT key,value FROM lww_units ORDER BY key").unwrap()
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?))).unwrap().collect::<Result<_, _>>().unwrap();
+        for parts in split {
+            let key = UnitKey::new(parts).unwrap();
+            let (_, text) = units.iter_mut().find(|(k, _)| k == key.as_str()).unwrap_or_else(|| panic!("missing {parts:?}"));
+            let unit: UnitValue = serde_json::from_str(text).unwrap();
+            unit.validate().unwrap();
+            assert!(matches!(&unit, UnitValue::Object { descriptor, .. } if value_parts::is_parts(descriptor)), "{parts:?}");
+            let mut body = Vec::new();
+            value_parts::stream(&unit, false, &[], |hash| Ok(store.lww_object_body(hash)?.unwrap()), &mut body).unwrap();
+            let whole = UnitValue::object(RecordDescriptor::content(risunest_sync_wire::hash(&body))).unwrap();
+            *text = serde_json::to_string(&whole).unwrap();
+        }
+        units
+    }
+
     enum Rows<'a> {
         /// A query, with `{active}` naming the active generation.
         Sql(&'a str),
         /// A table with these columns in this order, as the released layout stored it.
         Released(&'a str, &'a [&'a str], &'a str),
+        Units(&'a [[&'a str; 3]]),
     }
 
     /// The row counts and a digest of the rows of each item.
@@ -6536,6 +6559,19 @@ pub(super) mod tests {
         for query in queries {
             let sql = match query {
                 Rows::Sql(sql) => sql,
+                Rows::Units(split) => {
+                    let units = released_units(store, split);
+                    counts.push(units.len() as i64);
+                    for (key, value) in units {
+                        for text in [key, value] {
+                            digest.update(format!("{:?}", rusqlite::types::Value::Text(text)).as_bytes());
+                            digest.update([0]);
+                        }
+                        digest.update([1]);
+                    }
+                    digest.update([2]);
+                    continue;
+                }
                 Rows::Released(table, columns, order) => {
                     let count = active_rows(store, |rows| rows.visit(table, columns, order, &mut |values| {
                         for value in values {
@@ -6717,7 +6753,10 @@ pub(super) mod tests {
                 Rows::Released("bot_presets", &["preset_id", "configured_index", "name", "image", "value"], "configured_index"),
                 Rows::Sql("SELECT owner,storage_key,byte_size,ordinal,value,import_batch_id IS NULL FROM plugin_storage WHERE generation={active} ORDER BY owner,storage_key"),
                 Rows::Released("root", &["value"], ""),
-                Rows::Sql("SELECT key,value FROM lww_units ORDER BY key"),
+                Rows::Units(&[
+                    ["preset", "preset-binary", "NAISettings"],
+                    ["plugin", "synthetic-plugin", "owned"],
+                ]),
             ]),
             (vec![2, 3, 1, 18], "5a98cbd7ba91c885a2020ffb61a2d0bad88c84bb7bedc60760cc704f361b8a04".to_owned())
         );
