@@ -128,6 +128,49 @@ fn shared_values_above_the_inline_bound_round_trip_in_parts_and_keep_prior_stamp
 }
 
 #[test]
+fn equal_variable_maps_keep_their_released_inline_or_whole_unit_until_an_edit() {
+    let fields = ["conversation", "char", "chat", "scriptstate"];
+    let key = unit_key(&fields).unwrap();
+    for size in [80 * 1024, 270 * 1024] {
+        let (_dir, mut store) = store();
+        store.commit(&WorkingSetCommit {
+            expected_revision: store.revision().unwrap(),
+            add_character: Some(serde_json::json!({
+                "type": "character", "chaId": "char", "name": "Synthetic",
+                "chats": [{"id": "chat", "name": "Before", "message": []}],
+            })),
+            ..Default::default()
+        }).unwrap();
+        ack_all(&mut store);
+        // Array-index keys reverse order between the two encodings.
+        let mut map = serde_json::json!({"2": "가".repeat(size / 3), "10": false, "": 7});
+        let whole = if size > MAX_INLINE_UNIT_BYTES {
+            published(&store, &canonical(&map))
+        } else {
+            inline(&map).unwrap()
+        };
+        let original = (stamp(1), whole.clone());
+        receive(&mut store, Change { key: key.clone(), stamp: stamp(1), value: whole });
+        save(&mut store, &["conversation", "char", "chat", "name"], Value::String("After".into()));
+        save(&mut store, &fields, map.clone());
+        assert!(read_unit(&store.connection, &key).unwrap().as_ref() == Some(&original));
+        assert!(store.lww_read_outbox(store.lww_binding_authority().unwrap(), 1000).unwrap()
+            .entries.iter().all(|entry| entry.key != key));
+
+        map["10"] = Value::Bool(true);
+        save(&mut store, &fields, map.clone());
+        let edited = outbox_value(&store, &fields);
+        assert_ne!(edited.stamp, original.0);
+        let UnitValue::Object { descriptor, .. } = &edited.value else { panic!("missing map parts") };
+        let list = risunest_sync_wire::value_parts::PartList::decode(
+            &store.lww_object_body(&descriptor.object_hash).unwrap().unwrap(), true,
+        ).unwrap();
+        assert_eq!(list.shape, risunest_sync_wire::value_parts::Shape::Map);
+        assert!(json_value_resolved(&store.connection, &edited.value).unwrap() == Some(map));
+    }
+}
+
+#[test]
 fn received_large_units_resolve_from_bodies_and_reject_other_object_forms() {
     let (_dir, mut store) = store();
     let large = Value::String(text(MAX_INLINE_UNIT_BYTES + 1));
