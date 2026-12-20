@@ -80,9 +80,16 @@ async function oauthCallbackContract() {
   return result;
 }
 async function main() {
-  await guard();
   check(isTauriIOS && !isTauriDesktop, "iOS runtime classification");
   const phase = await invoke<string>("ios_bench_phase");
+  // The normal profile guard opens a fresh database before installing the fixture.
+  if (phase === "schema-upgrade" || phase === "schema-restart") {
+    const { schemaUpgrade } = await import("./productContracts");
+    await initializeIOSNative();
+    await schemaUpgrade(phase);
+    return;
+  }
+  await guard();
   if (/^app-lock-(immediate|timed|immediate-mutant|timed-mutant|ui|inactive)$/.test(phase)) {
     const { appLockFixture } = await import('../appLock/fixture');
     const { initialize } = await import('./contracts');

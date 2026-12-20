@@ -4385,13 +4385,16 @@ name = "risunest-ios-bench"
 version = "0.1.0"
 dependencies = [
  "block2",
+ "hex",
  "libc",
  "mach2",
  "objc2",
  "objc2-foundation",
  "objc2-ui-kit",
  "risunest",
+ "rusqlite",
  "serde_json",
+ "sha2 0.11.0",
  "tauri",
  "tauri-build",
  "tauri-plugin-barcode-scanner",

@@ -14,6 +14,9 @@ tauri-build = "2.7.4"
 risunest = { path = "../../../src-tauri" }
 tauri = "2.12.5"
 serde_json = "1"
+hex = "0.4"
+rusqlite = { version = "0.40.2", features = ["blob"] }
+sha2 = "0.11.0"
 tauri-plugin-fs = "2.7.0"
 tauri-plugin-os = "2.3.2"
 tauri-plugin-dialog = "2.8.2"

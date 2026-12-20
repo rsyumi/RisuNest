@@ -3,6 +3,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use tauri::Manager;
 mod network_probe;
 mod legacy_restore_memory;
+mod schema_upgrade;
 #[cfg(target_os = "ios")]
 mod sidebar_exit_departures;
 
@@ -151,6 +152,8 @@ fn ios_bench_external_input() -> Result<serde_json::Value, &'static str> {
 fn benchmark_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send + Sync + 'static {
     tauri::generate_handler![
         ios_bench_phase,
+        schema_upgrade::ios_bench_schema_fixture,
+        schema_upgrade::ios_bench_schema_check,
         legacy_restore_memory::ios_bench_peak_rss,
         ios_bench_report,
         ios_bench_sidebar_exit_departures,

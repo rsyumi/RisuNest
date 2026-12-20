@@ -19,6 +19,44 @@ async function until(predicate: () => boolean, message: string) {
   }
 }
 
+/** Open a staged synthetic v1 library, then repeat the checks in a new process. */
+export async function schemaUpgrade(phase: "schema-upgrade" | "schema-restart") {
+  const expected = await invoke<{
+    rootBytes: number; revision: number; modules: number; moduleBytes: number;
+    moduleSha256: string; presets: string[];
+  }>("ios_bench_schema_fixture");
+  const start = performance.now();
+  const opened = await invoke<{ revision: number }>("pds_open");
+  const openMs = Math.round(performance.now() - start);
+  await invoke("pds_set_device_setting", {
+    key: "risuNestDefaultPluginsAttempted",
+    value: JSON.stringify(["provider-manager", "yumi-translator"]),
+  });
+  await acceptTerms();
+  document.getElementById("benchmark")!.remove();
+  const app = await import("../../src/main");
+  await app.default;
+  await until(() => performance.getEntriesByName("boot:interactive").length > 0 &&
+    document.getElementById("app")!.textContent!.length > 100, "Product startup timed out");
+  const readyMs = Math.round(performance.now() - start);
+  const revision = await invoke<number>("pds_read_revision");
+  const { items } = await invoke<{ items: { name: string; configuredIndex: number }[] }>("pds_query_presets");
+  const presetsMatch = items.length === expected.presets.length &&
+    items.every((item, index) => item.configuredIndex === index && item.name === expected.presets[index]);
+  const actual = await invoke<Omit<typeof expected, "presets"> & { version: number }>("ios_bench_schema_check", {
+    openMs, readyMs, revision, presetsMatch,
+  });
+  check(presetsMatch && actual.version === 2 && opened.revision === expected.revision &&
+    revision === expected.revision && actual.revision === revision, "Schema, presets or revision changed");
+  check(actual.rootBytes === expected.rootBytes && actual.modules === expected.modules &&
+    actual.moduleBytes === expected.moduleBytes && actual.moduleSha256 === expected.moduleSha256,
+    "Migrated root or module mismatch");
+  const marker = document.createElement("button");
+  marker.textContent = phase + " passed";
+  marker.style.cssText = "position:fixed;top:25%;left:10%;z-index:2147483647;background:white;color:black";
+  document.body.append(marker);
+}
+
 /** Product UI and storage, mounted only by the isolated verification entry. */
 export async function productApp(restart: boolean) {
   if (restart) {
