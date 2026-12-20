@@ -4,7 +4,7 @@ use super::{Result, SyncError};
 use risunest_sync_wire::library_format::{parse_header, HEADER, MAX_HEADER};
 
 /// The highest library format level this client reads and writes.
-pub(crate) const LEVEL: u64 = 2;
+pub(crate) const LEVEL: u64 = 3;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct LibraryFormat {

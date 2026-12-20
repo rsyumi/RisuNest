@@ -2712,7 +2712,7 @@ mod tests {
         let runtime = tokio::runtime::Runtime::new().unwrap();
         runtime.block_on(async {
             // A repository for sync is created at this app's format level, a backup repository without one.
-            for (strategy, level) in [(None, 1), (Some(super::super::contract::PublicationStrategy::Cas), 2)] {
+            for (strategy, level) in [(None, 1), (Some(super::super::contract::PublicationStrategy::Cas), 3)] {
                 let first_root = tempfile::tempdir().unwrap();
                 let restarted_root = tempfile::tempdir().unwrap();
                 let provider = super::super::fake::FakeProvider::new(true);

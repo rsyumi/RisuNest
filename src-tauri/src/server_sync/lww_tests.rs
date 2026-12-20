@@ -1531,7 +1531,7 @@ impl ServerWriter {
         Self { server: server.clone(), device, library_id: credential.library_id }
     }
     fn level(server: &Store, device: &risunest_sync_server::store::Device, library_id: &str, writer: &str) {
-        let level = risunest_sync_wire::library_format::value(super::library_format::LEVEL).unwrap();
+        let level = risunest_sync_wire::library_format::value(device.format_level.unwrap()).unwrap();
         let change = UnitChange {
             key: risunest_sync_wire::library_format::key(),
             stamp: Stamp { physical_ms: 1.into(), logical: 0, writer_id: writer.into() },

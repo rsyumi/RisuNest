@@ -3,10 +3,7 @@ use crate::persistent_store::lww::Change;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use risunest_external_storage_format::crypto::{decrypt, derive_key, encrypt};
 use risunest_external_storage_format::snapshot::{ObjectRole as WireRole, StoredObject};
-use risunest_sync_wire::{
-    stamp::{validate_writer_id, DecimalU64},
-    unit::compare_version,
-};
+use risunest_sync_wire::stamp::{validate_writer_id, DecimalU64};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -310,12 +307,7 @@ pub(crate) fn open_body_stream(input:&mut impl std::io::Read,output:&mut impl st
 }
 pub(crate) fn merge(changes: &mut BTreeMap<String, Change>, incoming: Change) -> Result<()> {
     if let Some(previous) = changes.get(incoming.key.as_str()) {
-        let compared = compare_version(
-            &previous.stamp,
-            &previous.value,
-            &incoming.stamp,
-            &incoming.value,
-        );
+        let compared = incoming.compare_to(&previous.stamp, &previous.value);
         #[cfg(test)]
         if compared.is_ok()
             || compared
@@ -336,18 +328,7 @@ pub(crate) fn merge(changes: &mut BTreeMap<String, Change>, incoming: Change) ->
                 true,
             );
         }
-        let remote = compared.map_err(|_| corrupt())? == risunest_sync_wire::unit::LwwDecision::ApplyRemote;
-        // The format level never falls, whatever order its stamps take.
-        let level = risunest_sync_wire::library_format::level;
-        let applies = if risunest_sync_wire::library_format::is_key(&incoming.key) {
-            match level(&incoming.value).cmp(&level(&previous.value)) {
-                std::cmp::Ordering::Equal => remote,
-                order => order == std::cmp::Ordering::Greater,
-            }
-        } else {
-            remote
-        };
-        if !applies {
+        if compared.map_err(|_| corrupt())? != risunest_sync_wire::unit::LwwDecision::ApplyRemote {
             return Ok(());
         }
     }

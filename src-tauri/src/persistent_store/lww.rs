@@ -228,6 +228,21 @@ pub(crate) struct Change {
     pub stamp: Stamp,
     pub value: UnitValue,
 }
+impl Change {
+    pub(crate) fn compare_to(&self, stamp: &Stamp, value: &UnitValue) -> risunest_sync_wire::Result<LwwDecision> {
+        use risunest_sync_wire::library_format;
+        let decision = compare_version(stamp, value, &self.stamp, &self.value)?;
+        // A late segment from a device that has not seen the switch cannot lower the level.
+        if library_format::is_key(&self.key) {
+            match library_format::level(&self.value).cmp(&library_format::level(value)) {
+                std::cmp::Ordering::Less => return Ok(LwwDecision::KeepLocal),
+                std::cmp::Ordering::Greater => return Ok(LwwDecision::ApplyRemote),
+                std::cmp::Ordering::Equal => {}
+            }
+        }
+        Ok(decision)
+    }
+}
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct OutboxEntry {
@@ -953,7 +968,7 @@ pub(super) fn visit_backup_units(reader: &super::snapshot::RevisionReadLease, re
             Some((stamp,value)) => wire({
                 let stamp: Stamp = serde_json::from_str(&stamp)?;
                 let value: UnitValue = serde_json::from_str(&value)?;
-                let result=compare_version(&stamp,&value,&change.stamp,&change.value);
+                let result=change.compare_to(&stamp, &value);
                 #[cfg(test)]
                 crate::persistent_store::hash_work::comparison(&value,&change.value,&result);
                 result
@@ -2185,12 +2200,7 @@ impl PersistentStore {
                 &change.key,
             )? {
                 wire({
-                    let result = compare_version(
-                        &stamp,
-                        &value,
-                        &change.stamp,
-                        &change.value,
-                    );
+                    let result = change.compare_to(&stamp, &value);
                     #[cfg(test)]
                     crate::persistent_store::hash_work::comparison(&value, &change.value, &result);
                     result
@@ -2321,12 +2331,7 @@ impl PersistentStore {
         }
         if let Some((stamp, value)) = read_unit(&self.connection, &change.key)? {
             if wire({
-                let result = compare_version(
-                    &stamp,
-                    &value,
-                    &change.stamp,
-                    &change.value,
-                );
+                let result = change.compare_to(&stamp, &value);
                 #[cfg(test)]
                 crate::persistent_store::hash_work::comparison(&value, &change.value, &result);
                 result
@@ -2563,12 +2568,7 @@ impl PersistentStore {
                 if status == "done" && (!retired || hard_delete) {
                     let decision = if let Some((stamp, value)) = read_unit(&tx, &change.key)? {
                         wire({
-                            let result = compare_version(
-                                &stamp,
-                                &value,
-                                &change.stamp,
-                                &change.value,
-                            );
+                            let result = change.compare_to(&stamp, &value);
                             #[cfg(test)]
                             crate::persistent_store::hash_work::comparison(&value, &change.value, &result);
                             result
