@@ -8,7 +8,6 @@ export function sidebarProductBoundaries(): Plugin {
         async resolveId(source, importer, options) {
             const owner = importer?.replaceAll('\\', '/')
             const adapter = resolve(import.meta.dirname, 'sidebarProductAdapters.svelte.ts').replaceAll('\\', '/')
-            if (owner?.endsWith('/src/lib/SideBars/SidebarAvatar.svelte') && source.endsWith('/tooltip')) return stubbed(this, adapter, source, importer!, options)
             if (owner?.endsWith('/src/lib/SideBars/SidebarAppControls.svelte') && /(lang|gui\/appControls)$/.test(source)) return stubbed(this, adapter, source, importer!, options)
             if (!owner?.endsWith('/src/lib/SideBars/Sidebar.svelte')) return null
             if (/(stores\.svelte|database\.svelte|characters|lang|util|globalApi\.svelte|folderManager\.svelte|guisize|workingSetNavigation)$/.test(source)) return stubbed(this, adapter, source, importer!, options)

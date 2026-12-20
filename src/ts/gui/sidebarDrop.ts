@@ -3,7 +3,7 @@ import { RISU_SIDEBAR_DRAG_TYPE } from '../dragTypes'
 import { sidebarTouchDrag } from './sidebarTouchDrag'
 
 type Order = (string | folder)[]
-type Position = { item: { type: 'normal' | 'folder', id: string }, parent?: string, last?: boolean }
+type Position = { item: { type: 'normal' | 'folder', id: string, slot: number }, parent?: string, last?: boolean }
 type Zone = Position & { gap?: 'before' | 'after' | 'tail' }
 type Drop = Position & { side: 'before' | 'after' | 'centre' }
 
@@ -66,20 +66,19 @@ export function moveSidebarItem(order: Order, from: Position, to: Drop, create: 
 
 const folderPause = 150
 
-function hitSide(zone: Zone, cell: HTMLElement, x: number, y: number, columns: number): Drop['side'] | null {
+function hitSide(zone: Zone, cell: HTMLElement, x: number, y: number, columns: number, canGroup: boolean): Drop['side'] {
     if (zone.gap) return zone.gap === 'before' ? 'before' : 'after'
     if (columns === 1) return 'centre'
     const bounds = cell.getBoundingClientRect()
     const dx = x - (bounds.left + bounds.width / 2)
-    if (dx < -16) return 'before'
-    if (dx > 16) return 'after'
-    return Math.abs(y - (bounds.top + bounds.height / 2)) <= 16 ? 'centre' : null
+    if (canGroup && Math.abs(dx) <= 16 && Math.abs(y - (bounds.top + bounds.height / 2)) <= 16) return 'centre'
+    return dx < 0 ? 'before' : 'after'
 }
 
 export function createSidebarDrag(columns: () => number, commit: (from: Position, to: Drop) => void) {
     const zones = new WeakMap<HTMLElement, Zone>()
     let source: { cell: HTMLElement, position: Position, native: boolean } | null = null
-    let preview: { cell: HTMLElement, drop: Drop, mark: string } | null = null
+    let preview: ReturnType<typeof resolve> = null
     let timer: ReturnType<typeof setTimeout> | undefined
     let touch: ReturnType<typeof sidebarTouchDrag> | undefined
     let pointer: { list: HTMLElement, x: number, y: number } | null = null
@@ -132,18 +131,23 @@ export function createSidebarDrag(columns: () => number, commit: (from: Position
         const cell = element?.closest<HTMLElement>('[data-sidebar-drop]')
         const zone = cell && zones.get(cell)
         if (!source || !cell || !zone) return null
-        const side = hitSide(zone, cell, x, y, columns())
         const from = source.position
-        if (!side || (zone.parent && from.item.type === 'folder')) return null
-        if (columns() > 1 && same(from, zone)) return null
+        if (zone.parent && from.item.type === 'folder') return null
+        const count = columns()
+        const canGroup = !zone.parent && from.item.type === 'normal'
+        const side = hitSide(zone, cell, x, y, count, canGroup)
         if (side === 'centre') {
-            if (zone.parent || same(from, zone) || from.item.type === 'folder') return null
+            if (!canGroup || same(from, zone)) return null
             if (zone.item.type === 'folder' && zone.item.id === from.parent && from.last) return null
+        } else if (count > 1 && from.parent === zone.parent) {
+            // Both boundaries of the original slot leave the item in place.
+            const boundary = zone.item.slot + Number(side === 'after')
+            if (boundary === from.item.slot || boundary === from.item.slot + 1) return null
         }
         const mark = side === 'centre' ? 'risu-sidebar-drop-target'
             : zone.gap === 'tail' ? 'sidebar-tail'
             : zone.gap ? 'risu-sidebar-drop-gap' : 'sidebar-' + side
-        return { cell, drop: { ...zone, side }, mark }
+        return { cell, drop: { ...zone, side }, mark, x, y }
     }
 
     function matches(next: ReturnType<typeof resolve>) {
@@ -159,7 +163,6 @@ export function createSidebarDrag(columns: () => number, commit: (from: Position
         if (!native && !types.includes(RISU_SIDEBAR_DRAG_TYPE)) return false
         event.preventDefault()
         event.stopPropagation()
-        event.dataTransfer.dropEffect = 'move'
         return true
     }
 
@@ -169,11 +172,16 @@ export function createSidebarDrag(columns: () => number, commit: (from: Position
             pointer = { list: event.currentTarget as HTMLElement, x: event.clientX, y: event.clientY }
             if (!scrollTimer) scheduleScroll()
         }
-        indicate(resolve(event.target as Element, event.clientX, event.clientY))
+        const next = resolve(event.target as Element, event.clientX, event.clientY)
+        event.dataTransfer!.dropEffect = next ? 'move' : 'none'
+        indicate(next)
     }
 
     function indicate(next: ReturnType<typeof resolve>) {
-        if (matches(next)) return
+        if (matches(next)) {
+            preview = next
+            return
+        }
         clear()
         if (!next) return
         preview = next
@@ -191,9 +199,13 @@ export function createSidebarDrag(columns: () => number, commit: (from: Position
             // During edge scrolling WebKit may dispatch drop to the element that was
             // under the pointer before the list moved.
             const hit = document.elementFromPoint(event.clientX, event.clientY)
-            if (source && preview && !timer && matches(resolve(hit, event.clientX, event.clientY))) {
-                commit(source.position, preview.drop)
-            }
+            if (!source || !preview || timer) return
+            const next = resolve(hit, event.clientX, event.clientY)
+            // A small finger shift on release may keep an insertion, never arm a folder.
+            const drift = !source.native && columns() > 1 && preview.drop.side !== 'centre'
+                && hit?.closest('[data-sidebar-drop]') === preview.cell
+                && Math.hypot(event.clientX - preview.x, event.clientY - preview.y) <= 6
+            if (matches(next) || drift) commit(source.position, preview.drop)
         } finally {
             cancel()
         }

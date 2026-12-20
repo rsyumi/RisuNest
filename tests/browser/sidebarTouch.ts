@@ -2,10 +2,10 @@ import { mountSidebarTouchFixture } from '../../benchmarks/sidebar-touch/fixture
 if (new URLSearchParams(location.search).has('product')) {
     const { mount } = await import('svelte')
     const { default: Sidebar } = await import('../../src/lib/SideBars/Sidebar.svelte')
-    const { DBState, additionalHamburgerMenu, DynamicGUI } = await import('./sidebarProductAdapters.svelte')
+    const { DBState, additionalHamburgerMenu, DynamicGUI, sideBarStore, selectedCharID, QuickSettings } = await import('./sidebarProductAdapters.svelte')
     const { updateDeviceSettings } = await import('../../src/ts/storage/deviceSettings')
     DynamicGUI.set(new URLSearchParams(location.search).has('drawer'))
-    Object.assign(window, { updateDeviceSettings })
+    Object.assign(window, { updateDeviceSettings, sideBarStore, selectedCharID, QuickSettings })
     const { polyfill } = await import('mobile-drag-drop')
     polyfill({ forceApply: true })
     const { readRepresentativeImagePriority } = await import('../../src/ts/ui/representativeImagePriority')

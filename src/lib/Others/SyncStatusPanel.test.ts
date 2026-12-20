@@ -20,6 +20,7 @@ import SyncStatusPanel from './SyncStatusPanel.svelte'
 
 let component: ReturnType<typeof mount> | undefined
 afterEach(async () => {
+    vi.unstubAllGlobals()
     syncStatusPanel.set(null)
     if (component) await unmount(component)
     component = undefined
@@ -78,6 +79,24 @@ it('lists server rows it knows and reads pending changes when an attempt ends, n
     DBState.db.risunestSyncStatusUi = false; await tick()
     expect(get(syncStatusPanel)).toBeNull()
     expect(document.querySelector('[data-sync-status-panel]')).toBeNull()
+})
+
+it('fits the sync panel on a narrow screen and moves it beside the sidebar when space allows', async () => {
+    await open({ target: 'external', connection: { status: 'ready' } as ExternalConnectionSummary,
+        syncStopped: false, refresh() {}, syncNow: async () => {}, pauseSync: async () => {}, resumeSync: async () => {} })
+    const sidebar = document.body.appendChild(document.createElement('div'))
+    sidebar.className = 'rs-sidebar'
+    sidebar.append(get(syncStatusPanel)!.anchor)
+    const panel = document.querySelector<HTMLElement>('[data-sync-status-panel]')!
+    for (const [width, rail] of [[360, 224], [360, 80], [800, 224]]) {
+        sidebar.getBoundingClientRect = () => new DOMRect(0, 0, rail, 640)
+        vi.stubGlobal('innerWidth', width)
+        window.dispatchEvent(new Event('resize'))
+        await tick()
+        expect(parseFloat(panel.style.width)).toBeGreaterThanOrEqual(240)
+        expect(parseFloat(panel.style.left) + parseFloat(panel.style.width)).toBeLessThan(width)
+        if (width === 800 || rail === 80) expect(parseFloat(panel.style.left)).toBeGreaterThan(rail)
+    }
 })
 
 it('reads external storage again when it opens and shows its last sync without pending changes', async () => {

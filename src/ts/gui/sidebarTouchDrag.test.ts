@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { sidebarTouchDrag } from './sidebarTouchDrag'
+import { createSidebarDrag, moveSidebarItem } from './sidebarDrop'
 import { stubDragEvent, touch } from './htmlTouchDrag.testSupport'
 import { RISU_SIDEBAR_DRAG_TYPE } from '../dragTypes'
 
@@ -7,7 +8,7 @@ let node: HTMLElement
 let source: HTMLElement
 let avatar: HTMLElement
 let target: HTMLElement
-let action: ReturnType<typeof sidebarTouchDrag>
+let action: { destroy(): void }
 let dropped: ReturnType<typeof vi.fn<(event: DragEvent) => void>>
 let ended: ReturnType<typeof vi.fn<(event: DragEvent) => void>>
 let hit: Element | null
@@ -58,6 +59,26 @@ it('lifts the avatar and drops on the rail target around the finger', () => {
     expect(dropped).toHaveBeenCalledOnce()
     expect(dropped.mock.calls[0][0].target).toBe(target)
     expect(ended).toHaveBeenCalledOnce()
+})
+
+it.each([
+    [50, ['two', 'one']],
+    [40, ['one', 'two']],
+] as const)('keeps the preview only for slight drift on release at x=%i', (x, expected) => {
+    action.destroy()
+    let order: ReturnType<typeof moveSidebarItem> = ['one', 'two']
+    const drag = createSidebarDrag(() => 2, (from, to) => {
+        order = moveSidebarItem(order, from, to, () => { throw new Error('Unexpected folder') })
+    })
+    drag.target(source, { item: { type: 'normal', id: 'one', slot: 0 } })
+    drag.target(target, { item: { type: 'normal', id: 'two', slot: 1 } })
+    target.getBoundingClientRect = () => new DOMRect(0, 132, 72, 56)
+    action = drag.surface(node)
+    finger('touchstart')
+    vi.advanceTimersByTime(450)
+    finger('touchmove', 54, 160)
+    finger('touchend', x, 160)
+    expect(order).toEqual(expected)
 })
 
 it('does not switch from the marked gap to a different tile on touchend', () => {

@@ -25,6 +25,7 @@
     ShellIcon,
     Settings,
     ListIcon,
+    MessageSquare,
     LayoutGridIcon,
     HomeIcon,
     WrenchIcon,
@@ -81,9 +82,9 @@
     CharEmotion.set({});
   }
 
-  type sortTypeNormal = { type:'normal',id: string, img: string, index: number, name:string }
+  type sortTypeNormal = { type:'normal', id: string, img: string, index: number, name:string, slot: number }
   type folderTile = { name:string, color:string, img?:string, appearance:FolderAppearance }
-  type sortType =  sortTypeNormal|({type:'folder',folder:sortTypeNormal[],id:string} & folderTile)
+  type sortType = sortTypeNormal | ({ type:'folder', folder: sortTypeNormal[], id: string, slot: number } & folderTile)
   function folderTile(folder:folder):folderTile {
     const appearance = resolveFolderAppearance(folder)
     return { name: folder.name, color: appearance.preset, img: appearance.iconType === 'image' ? folder.imgFile : undefined, appearance }
@@ -118,7 +119,10 @@
   const { target, surface } = drag
 
   $effect(() => {
-    if (!$sideBarStore || hidden) detail = false
+    if (!$sideBarStore || hidden) {
+      detail = false
+      menuMode = 0
+    }
     if (!$sideBarStore || hidden || $sideBarClosing || showDetail) drag.cancel()
   })
 
@@ -130,7 +134,7 @@
   })
 
   $effect(() => {
-    if (QuickSettings.open) detail = true
+    if ($sideBarStore && !hidden && QuickSettings.open) detail = true
   })
 
   $effect(() => subscribeDeviceSettings(settings => {
@@ -194,6 +198,7 @@
         if(index !== -1){
           const cha = DBState.db.characters[index]
           newCharImages.push({
+            slot: newCharImages.length,
             id,
             img:cha.image ?? "",
             index:index,
@@ -210,6 +215,7 @@
           if(index !== -1){
             const cha = DBState.db.characters[index]
             folderCharImages.push({
+              slot: folderCharImages.length,
               id,
               img:cha.image ?? "",
               index:index,
@@ -219,6 +225,7 @@
           }
         }
         newCharImages.push({
+          slot: newCharImages.length,
           folder: folderCharImages,
           type: "folder",
           id: folder.id,
@@ -289,7 +296,9 @@
 
 
 </script>
-<svelte:window bind:innerWidth={viewport} />
+<svelte:window bind:innerWidth={viewport} onpointerdowncapture={event => {
+  if (menuMode && event.target instanceof Element && !event.target.closest('.menu-popup, .menu-toggle')) menuMode = 0
+}} />
 {#if DBState.db.menuSideBar}
 <div
   class="h-full w-20 min-w-20 flex-col items-center overflow-x-hidden overflow-y-auto bg-bgcolor text-textcolor shadow-lg relative rs-sidebar"
@@ -375,16 +384,30 @@
   class:hidden={hidden || showDetail}
   class:flex={!hidden && !showDetail}
 >
-  {#if !DBState.db.hamburgerButtonBottom}
-  <button
-    class="flex h-8 min-h-8 w-14 min-w-14 cursor-pointer text-white mt-2 items-center justify-center rounded-md bg-textcolor2 transition-colors hover:bg-blue-500"
-    onclick={() => {
-      menuMode = 1 - menuMode;
-    }}><ListIcon />
-  </button>
-  <div class="mt-2 border-b border-b-selected w-full relative text-white ">
+  {#snippet menuButtons()}
+    <div class="flex shrink-0 gap-2 mt-2 text-white" class:mb-2={DBState.db.hamburgerButtonBottom}>
+      <button class="menu-toggle flex h-8 w-14 cursor-pointer items-center justify-center rounded-md bg-textcolor2 transition-colors hover:bg-blue-500"
+        aria-label={language.menu} aria-expanded={menuMode === 1} onclick={() => {menuMode = 1 - menuMode}}>
+        <ListIcon />
+      </button>
+      {#if compact && !$settingsOpen && DBState.db.characters[$selectedCharID]}
+        {@const chat = { icon: MessageSquare, label: language.chatList }}
+        {@const current = DBState.db.characters[$selectedCharID].chaId === '§playground' ? chat
+          : QuickSettings.open ? { icon: Settings, label: language.hotkeyDesc.quickSettings }
+          : devTool ? { icon: WrenchIcon, label: language.tools }
+          : $botMakerMode ? { icon: User2Icon, label: language.character } : chat}
+        <button class="flex h-8 w-14 cursor-pointer items-center justify-center rounded-md bg-textcolor2 hover:bg-blue-500"
+          aria-label={current.label} title={current.label} onclick={() => {detail = true}}>
+          <current.icon size={20} />
+        </button>
+      {/if}
+    </div>
+  {/snippet}
+  {#snippet menuPopup(bottom: boolean)}
+  <div class="w-full relative text-white border-selected {bottom ? 'border-t' : 'mt-2 border-b'}">
     {#if menuMode === 1}
-      <div class="menu-popup absolute w-20 min-w-20 max-h-[calc(100dvh-3rem)] overflow-y-auto flex border-b-selected border-b bg-bgcolor flex-col items-center pt-2 rounded-b-md z-20 pb-2">
+    <div class="menu-popup absolute w-20 max-h-[calc(100dvh-3rem)] overflow-y-auto flex border-selected bg-bgcolor flex-col items-center py-2 z-20 {bottom ? 'bottom-full border-t rounded-t-md' : 'border-b rounded-b-md'}"
+      class:border-x={columns > 1} class:shadow-lg={columns > 1}>
         <BarIcon
         onClick={() => {
           if ($settingsOpen) {
@@ -438,6 +461,10 @@
     </div>
     {/if}
   </div>
+  {/snippet}
+  {#if !DBState.db.hamburgerButtonBottom}
+    {@render menuButtons()}
+    {@render menuPopup(false)}
   {/if}
   {#snippet gap(item: sortType, edge: 'before' | 'after', parent?: string)}
     <div class="sidebar-gap h-4 min-h-4 w-14" data-sidebar-drop use:target={{item, parent, gap: edge}}></div>
@@ -500,7 +527,8 @@
         {/if}
         {#if (ind + 1) % columns === 0 || ind === charImages.length - 1}
           {@const start = ind - ind % columns}
-          {#each charImages.slice(start, ind + 1) as entry, col (entry.type + entry.id)}
+          {@const row = charImages.slice(start, ind + 1)}
+          {#each row as entry, col (entry.type + entry.id)}
             {#if entry.type === 'folder' && openFolders.includes(entry.id)}
               {@const tile = editedTile?.id === entry.id ? editedTile : entry}
               <div class="folder-grid p-1 mt-1 rounded-lg relative" style:--owner={`${(col + 0.5) * 100 / columns}%`}>
@@ -514,6 +542,9 @@
                   tile.color === 'pink' ? 'bg-pink-700/20' :
                   'bg-darkbg/20'
                 }" style:background-color={tile.appearance.stops ? 'transparent' : undefined} style:background-image={folderFrameImage(tile.appearance)}></div>
+                {#if row.some(item => item.type === 'folder' && item.id !== entry.id && openFolders.includes(item.id))}
+                  <div class="relative col-span-full truncate px-2 text-xs" title={tile.name}>{tile.name}</div>
+                {/if}
                 {#if entry.folder.length}
                   {@render gap(entry.folder[0], 'before', entry.id)}
                   {#each entry.folder as child, index (child.id)}
@@ -551,68 +582,8 @@
   </div>
   <SyncStatusButton variant="slot" />
   {#if DBState.db.hamburgerButtonBottom}
-  <div class="border-t border-t-selected w-full relative text-white ">
-    {#if menuMode === 1}
-      <div class="menu-popup absolute bottom-full w-20 min-w-20 max-h-[calc(100dvh-3rem)] overflow-y-auto flex border-t-selected border-t bg-bgcolor flex-col items-center pt-2 rounded-t-md z-20 pb-2">
-        <BarIcon
-        onClick={() => {
-          if ($settingsOpen) {
-            reseter();
-            settingsOpen.set(false);
-          } else {
-            reseter();
-            settingsOpen.set(true);
-          }
-        }}><Settings /></BarIcon
-      >
-      <div class="mt-2"></div>
-      <BarIcon
-        onClick={async () => {
-          reseter();
-          if (!await clearCharacterSelection()) return
-          PlaygroundStore.set(0)
-          OpenRealmStore.set(false)
-        }}><HomeIcon /></BarIcon>
-      <div class="mt-2"></div>
-      <BarIcon
-        onClick={async () => {
-          reseter()
-          if($selectedCharID === -1 && $PlaygroundStore !== 0){
-            PlaygroundStore.set(0)
-            return
-          }
-          if (!await clearCharacterSelection()) return
-          PlaygroundStore.set(1)
-        }}
-      ><ShellIcon /></BarIcon>
-      {#each additionalHamburgerMenu as menu}
-        <div class="mt-2"></div>
-        <BarIcon
-          onClick={() => {
-            reseter();
-            menu.callback();
-          }}>
-            <PluginDefinedIcon ico={menu} />
-          </BarIcon
-        >
-      {/each}
-      <div class="mt-2"></div>
-      <BarIcon
-        onClick={() => {
-          reseter();
-          openGrid();
-        }}><LayoutGridIcon /></BarIcon
-      >
-      <SidebarAppControls presentation="dropdown" onActivate={() => { menuMode = 0 }} />
-    </div>
-    {/if}
-  </div>
-  <button
-    class="flex h-8 min-h-8 w-14 min-w-14 cursor-pointer text-white mb-2 mt-2 items-center justify-center rounded-md bg-textcolor2 transition-colors hover:bg-blue-500"
-    onclick={() => {
-      menuMode = 1 - menuMode;
-    }}><ListIcon />
-  </button>
+    {@render menuPopup(true)}
+    {@render menuButtons()}
   {/if}
 </div>
 {/if}
@@ -637,7 +608,7 @@
   use:backNavigationLayer={{ enabled: showDetail && $sideBarStore && !hidden, close: () => {detail = false}, leaveEscape: () => true }}
 >
   {#if showDetail}
-    <div class="sticky -top-6 z-10 -mt-6 mb-6 flex min-h-11 w-full items-center justify-between bg-darkbg">
+    <div class="sticky -top-6 z-10 -mt-6 mb-6 flex min-h-11 w-full items-center justify-between border-b border-selected bg-darkbg">
       <button class="flex min-h-11 items-center gap-1" onclick={() => {detail = false}}>
         <ChevronLeft size={18} />{language.risuNest.ui.characterList}
       </button>

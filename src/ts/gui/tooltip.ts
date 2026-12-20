@@ -25,6 +25,11 @@ export function tooltipRight(node:HTMLElement, tip:string) {
         animation: 'fade',
         arrow: true,
         placement: 'right',
+        getReferenceClientRect: () => {
+            const rect = node.getBoundingClientRect()
+            const grid = node.closest('.sidebar-grid.multiple')
+            return grid ? new DOMRect(rect.x, rect.y, grid.getBoundingClientRect().right - rect.x, rect.height) : rect
+        },
         theme: 'translucent',
     })
     return {

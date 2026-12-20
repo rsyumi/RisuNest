@@ -38,6 +38,7 @@ export const risuNestUiSettingsItems: SettingItem[] = [
         id: 'risunest.ui.sidebarColumns',
         type: 'segmented',
         labelKey: 'risuNest.ui.sidebarColumns',
+        helpKey: 'risuNest.ui.sidebarColumnsHelp',
         condition: ({ db }) => !db.menuSideBar && !get(MobileGUI),
         getValue: () => getDeviceSettings().sidebarColumns,
         setValue: (_db, sidebarColumns: SidebarColumns) => { updateDeviceSettings({ sidebarColumns }) },

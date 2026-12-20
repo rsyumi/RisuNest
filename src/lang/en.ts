@@ -2834,6 +2834,7 @@ export const languageEnglish = {
             messageSendKeyHelp: 'With Enter, Enter sends a message and Shift+Enter inserts a newline. With Ctrl/Shift+Enter, Ctrl+Enter or Shift+Enter sends a message and Enter inserts a newline. With Send button, Enter inserts a newline and only the send button sends a message.',
             messageSendKeyButton: 'Send button',
             sidebarColumns: 'Character sidebar columns',
+            sidebarColumnsHelp: 'On narrow screens with two or three columns, select a character to see their chats and settings. Use Character list to go back.',
             oneColumn: '1 column',
             twoColumns: '2 columns',
             threeColumns: '3 columns',

@@ -20,7 +20,6 @@ export const additionalHamburgerMenu = $state([] as { name: string, icon: string
 export const appExitAvailable = () => true
 export const exitApp = async () => {}
 export const refreshScreen = async () => true
-export const tooltipRight = () => ({})
 export const checkCharOrder = () => {}
 export const getCharacterIndexObject = () => indexCharactersById(DBState.db.characters)
 export const changeChar = (index: number) => { DBState.clicks++; selectedCharID.set(index); return true }
