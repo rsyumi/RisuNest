@@ -42,7 +42,7 @@ pub(super) use replacement_source::{clear as clear_replacement_source, insert as
 pub(super) use projection::validate_received;
 pub(super) use listed_fields::project_replacement_listed_fields;
 pub(super) use projection::{
-    apply_mutations, capture_device_changes, capture_targets, is_device, preserve_local_root,
+    apply_mutations, capture_conversation_fields, capture_device_changes, capture_targets, is_device, preserve_local_root,
     refresh_orders, archive_object_hashes, archive_value,
 };
 

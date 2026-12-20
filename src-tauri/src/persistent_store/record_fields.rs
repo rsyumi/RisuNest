@@ -289,7 +289,6 @@ pub(super) fn record_fields(
 }
 
 /// Reads entries of a map field by key in the requested order; a missing key is `None`.
-#[allow(dead_code)]
 pub(super) fn read_entries(
     db: &Connection,
     generation: &str,
@@ -491,6 +490,30 @@ pub(super) fn write_field(
     if compact_only(owner.family, field) {
         return Err(invalid("This field is written with its whole record"));
     }
+    write_one_field(tx, generation, owner, field, value)
+}
+
+/// Conversation edits maintain the catalog columns separately and may also change an inline field.
+pub(super) fn write_conversation_field(
+    tx: &Transaction<'_>,
+    generation: &str,
+    owner: RecordOwner<'_>,
+    field: &str,
+    value: Option<&[u8]>,
+) -> StoreResult<FieldWrite> {
+    if owner.family != RecordFamily::Conversation {
+        return Err(invalid("Expected a conversation"));
+    }
+    write_one_field(tx, generation, owner, field, value)
+}
+
+fn write_one_field(
+    tx: &Transaction<'_>,
+    generation: &str,
+    owner: RecordOwner<'_>,
+    field: &str,
+    value: Option<&[u8]>,
+) -> StoreResult<FieldWrite> {
     let value = value.map(json_value).transpose()?;
     // A value holding the raw value token keeps its record whole.
     let token = match value {

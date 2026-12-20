@@ -32,6 +32,7 @@ fn empty_names_survive_creation_edit_and_reopen() {
                     delete_count: 0,
                     messages: messages.clone(),
                     conversation: Some(json!({"id": "synthetic-chat", "name": ""})),
+                    patch: None,
                     configured_index: None,
                 }]),
                 ..empty_working_set_commit(2)

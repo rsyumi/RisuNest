@@ -198,6 +198,7 @@ pub(crate) fn insert_messages(
                 delete_count: 0,
                 messages,
                 conversation: None,
+                patch: None,
                 configured_index: None,
             }]),
             ..Default::default()
@@ -559,6 +560,7 @@ fn messages_converge_as_a_whole_list_without_merging_concurrent_appends() {
             delete_count: 0,
             messages: vec![serde_json::json!({"role":"user","data":"base","chatId":"preserved"})],
             conversation: None,
+            patch: None,
             configured_index: None,
         }]),
         ..Default::default()
@@ -577,6 +579,7 @@ fn messages_converge_as_a_whole_list_without_merging_concurrent_appends() {
                     delete_count: 0,
                     messages: vec![serde_json::json!({"role":"user","data":text})],
                     conversation: None,
+                    patch: None,
                     configured_index: None,
                 }]),
                 ..Default::default()
@@ -1254,7 +1257,7 @@ fn actual_append_cycle_tracks_control_files_without_opening_known_asset_bodies()
             messages: (0..64).map(|index| serde_json::json!({
                 "role":"user", "data":"s".repeat(9000), "chatId":format!("message-{index}")
             })).collect(),
-            conversation: None, configured_index: None,
+            conversation: None, patch: None, configured_index: None,
         }]),
             ..Default::default()
         })
@@ -1271,7 +1274,7 @@ fn actual_append_cycle_tracks_control_files_without_opening_known_asset_bodies()
             character_id: "char".into(), conversation_id: "chat".into(),
             start: 64, delete_count: 0,
             messages: vec![serde_json::json!({"role":"user","data":"appended".repeat(9 * 1024),"chatId":"preserved-new-id"})],
-            conversation: None, configured_index: None,
+            conversation: None, patch: None, configured_index: None,
         }]),
         ..Default::default()
     }).unwrap();
@@ -1347,6 +1350,7 @@ fn verified_native_controls_skip_cached_file_reads_and_unverified_corruption_fai
                     "role":"user", "data":"p".repeat(90 * 1024), "chatId":"preserved-id"
                 })],
                 conversation: None,
+                patch: None,
                 configured_index: None,
             }]),
             ..Default::default()

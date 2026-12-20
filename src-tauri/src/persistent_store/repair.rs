@@ -1127,6 +1127,7 @@ fn repair_targets(records: &[RecordChange]) -> StoreResult<RepairTargets> {
                 delete_count: 0,
                 messages: Vec::new(),
                 conversation: Some(json!({})),
+                patch: None,
                 configured_index: None,
             })
             .collect(),

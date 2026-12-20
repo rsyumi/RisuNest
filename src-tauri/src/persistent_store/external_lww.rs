@@ -1622,7 +1622,7 @@ mod asset_root_tests {
             f.a.commit(&crate::persistent_store::WorkingSetCommit{expected_revision:f.a.revision().unwrap(),
                 conversations:Some(vec![crate::persistent_store::ConversationMutation::ReplaceRange{character_id:"char".into(),conversation_id:"conv".into(),
                     start:0,delete_count:0,messages:(0..40).map(|index|serde_json::json!({"chatId":format!("synthetic-new-dependency-{index}"),"data":"x".repeat(128*1024)})).collect(),
-                    conversation:None,configured_index:None}]),..Default::default()}).unwrap();
+                    conversation:None,patch:None,configured_index:None}]),..Default::default()}).unwrap();
             small_asset(&mut f.a,"synthetic-new-packed",&vec![31;96*1024]);
             small_asset(&mut f.a,"synthetic-new-standalone",&vec![32;5*1024*1024]);
             let transfer=HeldAssetTransfer::new(f.provider.clone());
@@ -1657,7 +1657,7 @@ mod asset_root_tests {
                 f.a.commit(&crate::persistent_store::WorkingSetCommit{expected_revision:f.a.revision().unwrap(),
                     conversations:Some(vec![crate::persistent_store::ConversationMutation::ReplaceRange{character_id:"char".into(),conversation_id:"conv".into(),
                         start:40,delete_count:0,messages:vec![serde_json::json!({"chatId":"synthetic-newer-dependency","data":"newer"})],
-                        conversation:None,configured_index:None}]),..Default::default()}).unwrap();
+                        conversation:None,patch:None,configured_index:None}]),..Default::default()}).unwrap();
             }
             let outbox=f.a.lww_read_outbox(0.into(),4096).unwrap().entries;
             let result=runtime.block_on(f.sender.publish(&mut f.a,0.into(),&[],&Cancellation::default()));
@@ -1697,7 +1697,7 @@ mod asset_root_tests {
             f.a.commit(&crate::persistent_store::WorkingSetCommit{expected_revision:f.a.revision().unwrap(),
                 conversations:Some(vec![crate::persistent_store::ConversationMutation::ReplaceRange{character_id:"char".into(),conversation_id:"conv".into(),
                     start:0,delete_count:0,messages:(0..40).map(|index|serde_json::json!({"chatId":format!("synthetic-aged-{index}"),"data":"x".repeat(128*1024)})).collect(),
-                    conversation:None,configured_index:None}]),..Default::default()}).unwrap();
+                    conversation:None,patch:None,configured_index:None}]),..Default::default()}).unwrap();
             let runtime=tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
             runtime.block_on(f.publish_a());
             let receipt=runtime.block_on(f.sender.listing(&Cancellation::default())).unwrap().remove(0);
@@ -1742,7 +1742,7 @@ mod asset_root_tests {
             f.a.commit(&crate::persistent_store::WorkingSetCommit{expected_revision:f.a.revision().unwrap(),
                 conversations:Some(vec![crate::persistent_store::ConversationMutation::ReplaceRange{character_id:"char".into(),conversation_id:"conv".into(),
                     start:40,delete_count:0,messages:vec![serde_json::json!({"chatId":"synthetic-aged-append","data":"append"})],
-                    conversation:None,configured_index:None}]),..Default::default()}).unwrap();
+                    conversation:None,patch:None,configured_index:None}]),..Default::default()}).unwrap();
             f.provider.fail_upload_number(f.provider.upload_count()+1,ErrorKind::Transient);
             assert!(runtime.block_on(f.sender.publish(&mut f.a,0.into(),&[],&Cancellation::default())).is_err());
             let writer=f.a.lww_clock_state().unwrap().writer_id;

@@ -1063,6 +1063,83 @@ pub(super) fn read_stored_conversation(
     }))
 }
 
+/// Reads the fields and variable keys needed to rebase a pending save on one pinned revision.
+pub(super) fn read_conversation_selection(
+    connection: &Connection,
+    character_id: &str,
+    conversation_id: &str,
+    target: &ReadTarget,
+    fields: &[String],
+    keys: &[String],
+) -> StoreResult<Option<super::ConversationSelection>> {
+    use record_fields::{FieldValue, MAP_FIELD};
+    one_snapshot(connection, || {
+        let generation = &target.generation;
+        let Some(total_messages) = connection.query_row(
+            "SELECT message_count FROM conversations WHERE generation = ?1 AND character_id = ?2 AND conversation_id = ?3",
+            params![generation, character_id, conversation_id],
+            |row| row.get::<_, i64>(0),
+        ).optional()? else { return Ok(None); };
+        if !(0..=JAVASCRIPT_MAX_SAFE_INTEGER).contains(&total_messages) {
+            return Err(StoreError::Validation {
+                message: "conversation message count must be a nonnegative safe integer".to_owned(),
+            });
+        }
+        let owner = conversation_owner(character_id, conversation_id);
+        let mut result = super::ConversationSelection {
+            revision: target.revision,
+            total_messages,
+            fields: Map::new(),
+            scriptstate: Map::new(),
+            scriptstate_is_map: false,
+            scriptstate_present: false,
+        };
+        let whole_map = fields.iter().any(|name| name == MAP_FIELD);
+        let mut names: Vec<_> = fields.iter().map(String::as_str).collect();
+        if !whole_map {
+            names.push(MAP_FIELD);
+        }
+        let values = record_fields::read_fields(connection, generation, owner, &names)?;
+        for (name, value) in names.into_iter().zip(values) {
+            let value: Value = match value {
+                FieldValue::Absent => continue,
+                FieldValue::Json(bytes) => serde_json::from_slice(&bytes)?,
+                FieldValue::Map { id, .. } if !whole_map => {
+                    result.scriptstate_present = true;
+                    result.scriptstate_is_map = true;
+                    let names: Vec<_> = keys.iter().map(String::as_str).collect();
+                    let entries = record_fields::read_entries(connection, generation, id, &names)?;
+                    for (key, entry) in keys.iter().zip(entries) {
+                        if let Some(bytes) = entry {
+                            result.scriptstate.insert(key.clone(), serde_json::from_slice(&bytes)?);
+                        }
+                    }
+                    continue;
+                }
+                FieldValue::Map { .. } => {
+                    let mut bytes = Vec::new();
+                    record_fields::stream_field(connection, generation, owner, name, &mut bytes)?;
+                    serde_json::from_slice(&bytes)?
+                }
+            };
+            if name == MAP_FIELD {
+                result.scriptstate_present = true;
+                result.scriptstate_is_map = value.is_object();
+                for key in keys {
+                    if let Some(value) = value.get(key) {
+                        result.scriptstate.insert(key.clone(), value.clone());
+                    }
+                }
+                if !whole_map {
+                    continue;
+                }
+            }
+            result.fields.insert(name.to_owned(), value);
+        }
+        Ok(Some(result))
+    })
+}
+
 pub(super) fn read_conversation_metadata(
     connection: &Connection,
     character_id: &str,

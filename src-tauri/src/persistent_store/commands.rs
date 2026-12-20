@@ -1474,6 +1474,20 @@ pub(crate) fn pds_read_conversation(
 }
 
 #[tauri::command(async)]
+pub(crate) fn pds_read_conversation_selection(
+    state: State<'_, PersistentStoreState>,
+    character_id: String,
+    conversation_id: String,
+    fields: Vec<String>,
+    scriptstate_keys: Vec<String>,
+    lease: Option<String>,
+) -> Result<Option<super::ConversationSelection>, StoreError> {
+    logged("pds_read_conversation_selection", with_store(state, |store| {
+        store.read_conversation_selection(&character_id, &conversation_id, &fields, &scriptstate_keys, lease.as_deref())
+    }))
+}
+
+#[tauri::command(async)]
 pub(crate) fn pds_read_conversation_metadata(
     state: State<'_, PersistentStoreState>,
     character_id: String,
