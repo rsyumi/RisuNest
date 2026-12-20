@@ -700,14 +700,18 @@ fn binding_replacement_applies_large_shared_and_device_units_from_their_bodies()
     };
     let language = json!("l".repeat(limit + 1)); let plugin = "p".repeat(limit + 7);
     let mut root = change(&["root","language"], Value::Null); root.value = object(&store, &language);
+    let prompt = json!("p".repeat(limit + 5));
+    let mut split = change(&["root","additionalPrompt"], Value::Null);
+    split.value = super::super::unit_value(&store.connection, &prompt).unwrap();
     let mut local = change(&["plugin-local","synthetic-owner","string","large"], Value::Null); local.value = object(&store, &json!(plugin));
     let description = json!("d".repeat(limit + 3));
     let mut detail = change(&["character","synthetic","desc"], Value::Null); detail.value = object(&store, &description);
-    let incoming = vec![root.clone(), local.clone(), change(&["exists","character","synthetic"], json!(true)), detail,
+    let incoming = vec![root.clone(), split, local.clone(), change(&["exists","character","synthetic"], json!(true)), detail,
         change(&["character","synthetic","name"], json!("Synthetic")), change(&["character","synthetic","notes"], json!("retained notes"))];
     let (header, inspection) = context(&store);
     let stage = store.lww_stage_binding_units(&header, &inspection, &incoming, 7.into()).unwrap();
     assert_eq!(catalog(&store, &stage.staging_id)["language"], language);
+    assert_eq!(catalog(&store, &stage.staging_id)["additionalPrompt"], prompt);
     let character = catalog(&store, &stage.staging_id)["characters"][0].clone();
     assert_eq!(character["desc"], description);
     assert_eq!(character["name"], "Synthetic");

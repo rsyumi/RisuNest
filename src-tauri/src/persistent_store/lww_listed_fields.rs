@@ -81,13 +81,14 @@ fn lacks_field(tx: &Transaction<'_>, generation: &str, key: &UnitKey) -> StoreRe
 
 /// Whether a large unit's body is stored. A build that did not share a field kept no body for
 /// its large units, so such a unit waits for a later receive.
-pub(in crate::persistent_store) fn body_stored(tx: &Transaction<'_>, value: &UnitValue) -> StoreResult<bool> {
+pub(in crate::persistent_store) fn body_stored(db: &Connection, value: &UnitValue) -> StoreResult<bool> {
     let UnitValue::Object { descriptor, .. } = value else { return Ok(true) };
-    Ok(tx.query_row(
-        "SELECT EXISTS(SELECT 1 FROM message_page_objects WHERE hash=?1)",
-        [&descriptor.object_hash],
-        |r| r.get(0),
-    )?)
+    let Some(dependencies) = super::super::message_pages::dependency_objects(db, descriptor)? else { return Ok(false) };
+    let mut present = db.prepare_cached("SELECT EXISTS(SELECT 1 FROM message_page_objects WHERE hash=?1)")?;
+    for hash in std::iter::once(&descriptor.object_hash).chain(&dependencies) {
+        if !present.query_row([hash], |row| row.get::<_, bool>(0))? { return Ok(false); }
+    }
+    Ok(true)
 }
 
 /// Stored units of the fields `projected` does not list, for documents of `generation` that

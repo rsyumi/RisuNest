@@ -554,7 +554,15 @@ fn copy_controls(source: &Connection, target: &Connection, change: &Change, obse
             }.map_err(error)?;
             for page in manifest.pages { copy_required_object(source, target, &page.hash)?; observe()?; }
         }
-        _ => { copy_required_object(source, target, &descriptor.object_hash)?; }
+        "archive" => { copy_required_object(source, target, &descriptor.object_hash)?; }
+        _ => {
+            // Copy exactly the controls the validator reads. A plugin's raw binary
+            // parts are admitted later, when its device row is applied.
+            crate::persistent_store::value_parts::stream_stored(&change.value, |hash| {
+                observe()?;
+                copy_required_object(source, target, hash)
+            }, &mut std::io::sink())?;
+        }
     }
     Ok(())
 }
