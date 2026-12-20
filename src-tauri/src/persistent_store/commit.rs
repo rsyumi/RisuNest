@@ -1936,7 +1936,7 @@ pub(super) fn write_record_text(
     owner: RecordOwner<'_>,
     text: &[u8],
 ) -> StoreResult<CompactRecord> {
-    record_fields::write_record(transaction, generation, owner, &mut &text[..], text.len() as u64)
+    record_fields::write_record(transaction, generation, owner, text)
 }
 
 /// Upstream saves carry a flat object. Without an ownership sidecar every key
