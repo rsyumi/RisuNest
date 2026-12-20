@@ -2467,7 +2467,15 @@ fn removing_a_connection_drops_its_settled_and_unsent_segments_and_keeps_a_sent_
         let sent_job = sent.asset_job.clone().expect("the sent segment holds its asset");
         let scope = f.sender.target_scope();
         let writer = f.a.lww_clock_state().unwrap().writer_id;
+        let db = f.a.device_store().unwrap().connection();
+        db.execute("INSERT INTO external_lww_versions VALUES(?1,'key','stamp','identity','writer','1')", [&scope]).unwrap();
+        db.execute("INSERT INTO external_lww_seen(target,writer,seq,sha256) VALUES(?1,'writer','1','digest')", [&scope]).unwrap();
         f.a.external_lww_forget_target(&scope).unwrap();
+        for table in ["external_lww_versions", "external_lww_seen", "external_lww_objects"] {
+            let count: i64 = f.a.device_store().unwrap().connection().query_row(
+                &format!("SELECT count(*) FROM {table} WHERE target=?1"), [&scope], |r| r.get(0)).unwrap();
+            assert_eq!(count, 0, "{table}");
+        }
         let (kept, _) = f.a.external_lww_pending(&scope, &writer).unwrap().unwrap();
         assert_eq!(kept.seq, sent.seq);
         assert!(kept.dispatched && !kept.complete);

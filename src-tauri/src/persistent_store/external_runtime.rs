@@ -97,6 +97,35 @@ mod tests {
 }
 
 impl PersistentStore {
+    pub(crate) fn prune_external_jobs(&mut self, jobs: &crate::external_storage::job_store::JobStore) -> StoreResult<()> {
+        // A job that completes after the owner read must not lose its receipt.
+        let tx = self.connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let owners = jobs.receipt_owners().map_err(|_| invalid("Cannot read external job owners"))?;
+        tx.execute(
+            "DELETE FROM external_storage_jobs WHERE phase IN ('complete','cancelled','stale')
+             AND id NOT IN (SELECT value FROM json_each(?1))
+             AND NOT EXISTS(SELECT 1 FROM external_storage_capture_refs WHERE job_id=external_storage_jobs.id)",
+            [serde_json::to_string(&owners)?],
+        )?;
+        tx.execute_batch(
+            "DELETE FROM external_storage_backup_points WHERE job_id NOT IN (SELECT id FROM external_storage_jobs);
+             DELETE FROM external_storage_history_points WHERE job_id NOT IN (SELECT id FROM external_storage_jobs);"
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub(crate) fn cleanup_external_jobs(&mut self) {
+        use crate::external_storage::job_store::JobStore;
+        if !self.repository_root.join("external-jobs.sqlite").is_file() { return; }
+        match JobStore::open(&self.repository_root) {
+            Ok(jobs) => if let Err(error) = self.prune_external_jobs(&jobs) {
+                crate::nlog!("warn", "External receipts await cleanup: {error}");
+            },
+            Err(error) => crate::nlog!("warn", "External job owners unavailable: {error}"),
+        }
+    }
+
     pub(crate) fn external_pin_history_record(
         &self,
         job: &str,

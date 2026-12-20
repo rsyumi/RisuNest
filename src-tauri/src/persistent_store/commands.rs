@@ -1258,13 +1258,22 @@ fn open_persistent_store(
         });
     }
 
-    let persistent_store = PersistentStore::open(app_data_dir)?;
+    let mut persistent_store = PersistentStore::open(app_data_dir)?;
     let revision = persistent_store.revision()?;
     crate::generation_diagnostics::root_bytes_observed(persistent_store.logical_root_bytes());
     // The first open of the process lists what ended processes left while it still holds the
     // store, so no work of this run can have created such a name yet.
     static START_LEFTOVERS: std::sync::Once = std::sync::Once::new();
     START_LEFTOVERS.call_once(|| {
+        if let Err(error) = persistent_store.cleanup_image_geometry() {
+            crate::nlog!("warn", "Orphaned image geometry awaits cleanup: {error}");
+        }
+        if let Ok(device) = persistent_store.device_store() {
+            if let Err(error) = super::device_store::now_ms().and_then(|now| super::external_lww::expire_proofs(device.connection(), now)) {
+                crate::nlog!("warn", "Expired external proofs await cleanup: {error}");
+            }
+        }
+        persistent_store.cleanup_external_jobs();
         crate::trust_boundary::remove_owned_entries_later(persistent_store.start_leftovers(), "Persistent store");
         match crate::server_sync::credentials::unnamed(&persistent_store) {
             Ok(ids) => crate::server_sync::credentials::remove_unnamed_later(app_data_dir, ids),

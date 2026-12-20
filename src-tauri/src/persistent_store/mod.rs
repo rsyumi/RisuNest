@@ -3613,6 +3613,7 @@ impl PersistentStore {
         let early = now_ms.saturating_sub(ASSET_GC_PRODUCT_MINIMUM_GRACE_MS - SUPERSEDED_OBJECT_GRACE_MS);
         if target == MessageObjectStore::Device {
             let transaction = device.transaction()?;
+            if expired_marks { external_lww::expire_proofs(&transaction, now_ms)?; }
             let token = MessageObjectRootsToken::read(&self.connection, &transaction, lease_ids)?;
             let before = token.changes;
             let roots = self.message_object_roots.roots(target, token, &self.repository_root, |scratch| {
@@ -3875,7 +3876,7 @@ impl PersistentStore {
             });
         }
 
-        for object_hash in report.potential_delete_hashes.clone() {
+        let deletion = report.potential_delete_hashes.clone().into_iter().try_for_each(|object_hash| -> StoreResult<()> {
             let candidate = final_candidates
                 .items
                 .iter()
@@ -3968,7 +3969,10 @@ impl PersistentStore {
                     message: "asset GC deleted byte count overflow".to_owned(),
                 })?;
             report.deleted_hashes.push(object_hash);
-        }
+            Ok(())
+        });
+        image_geometry::forget(&self.repository_root, &report.deleted_hashes);
+        deletion?;
         Ok(AssetGcDryRunPage {
             report,
             next_cursor: final_candidates.next_cursor,
@@ -4342,6 +4346,7 @@ fn recover_asset_object_deletions(
                             [&object_hash],
                         )?;
                         transaction.commit()?;
+                        image_geometry::forget(repository_root, std::slice::from_ref(&object_hash));
                     }
                 }
             }

@@ -57,6 +57,35 @@ fn open(root: &Path) -> StoreResult<Connection> {
     Ok(db)
 }
 
+impl super::PersistentStore {
+    pub(super) fn cleanup_image_geometry(&self) -> StoreResult<()> {
+        if !self.repository_root.join("persistent").join(FILE_NAME).try_exists()? { return Ok(()); }
+        let db = open(&self.repository_root)?;
+        db.execute("ATTACH DATABASE ?1 AS library", [self.database_path.to_str().ok_or_else(|| invalid("invalid library path"))?])?;
+        db.execute("DELETE FROM image_geometry WHERE NOT EXISTS (
+            SELECT 1 FROM library.asset_objects WHERE object_hash = image_geometry.hash
+        )", [])?;
+        Ok(())
+    }
+}
+
+pub(super) fn forget(root: &Path, hashes: &[String]) {
+    let remove = || -> StoreResult<()> {
+        if hashes.is_empty() || !root.join("persistent").join(FILE_NAME).try_exists()? { return Ok(()); }
+        let mut db = open(root)?;
+        let tx = db.transaction()?;
+        {
+            let mut delete = tx.prepare("DELETE FROM image_geometry WHERE hash=?1")?;
+            for hash in hashes { delete.execute([hash])?; }
+        }
+        tx.commit()?;
+        Ok(())
+    };
+    if let Err(error) = remove() {
+        crate::nlog!("warn", "Image geometry awaits startup cleanup: {error}");
+    }
+}
+
 pub(crate) fn read(root: &Path, hashes: &[String]) -> StoreResult<Vec<ImageGeometry>> {
     if hashes.len() > BATCH_LIMIT { return Err(invalid("image geometry batch is too large")); }
     for hash in hashes { validate_hash(hash)?; }
