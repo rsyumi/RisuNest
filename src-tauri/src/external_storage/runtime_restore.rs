@@ -487,6 +487,8 @@ pub(crate) async fn run_restore<R: Runtime>(
     job: &DurableJob,
     cancel: &Cancellation,
 ) -> Result<Value> {
+    let admission = app.state::<crate::native_file_jobs::NativeFileJobState>().admission.clone();
+    let external = std::sync::Arc::new(admission.external().map_err(runtime::local_error)?);
     if job.request.kind != JobKind::Restore {
         return Err(corrupt());
     }
@@ -504,7 +506,7 @@ pub(crate) async fn run_restore<R: Runtime>(
     // a download that fails leaves the restore not applied.
     withdraw_unreserved_commit(&store,&root,&job.id)?;
     drop(store);
-    let permit=app.state::<crate::native_file_jobs::NativeFileJobState>().admission.staging().map_err(runtime::local_error)?;
+    let permit=admission.staging().map_err(runtime::local_error)?;
     let expected_revision = job
         .request
         .target_revision
@@ -521,7 +523,10 @@ pub(crate) async fn run_restore<R: Runtime>(
     let worker_job = job.clone();
     let worker_cancel = cancel.clone();
     let report_staging = observation.staging_reporter();
+    // A blocking worker can outlive the async operation that awaits it.
+    let worker_external = external.clone();
     let prepared = spawn_blocking(move || {
+        let _external = worker_external;
         prepare_local_restore(
             &worker_app,
             &worker_job,

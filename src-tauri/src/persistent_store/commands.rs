@@ -31,6 +31,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Manager, State};
 use crate::native_log::logged;
+use crate::native_file_jobs::admission::Admission;
 
 #[cfg(feature = "official-publication-upload-pilot")]
 use crate::publication_upload::{
@@ -689,9 +690,9 @@ const RETIRED_PURGE_IDLE: std::time::Duration = std::time::Duration::from_secs(3
 
 impl PersistentStoreState {
     /// One bounded purge step that never waits for the store. Returns whether
-    /// retired libraries remain, or nothing while the store is busy, closed or
-    /// under device maintenance.
-    fn purge_retired_step(&self, limit_rows: usize) -> StoreResult<Option<bool>> {
+    /// retired libraries remain and whether a purge just finished. While the
+    /// store is busy, closed or under device maintenance it returns nothing.
+    fn purge_retired_step(&self, limit_rows: usize) -> StoreResult<Option<(bool, bool)>> {
         let Some(_operation) = self.try_admit_renderer_operation()? else {
             return Ok(None);
         };
@@ -708,7 +709,9 @@ impl PersistentStoreState {
             return Ok(None);
         };
         if let Ok(device) = store.device_store_mut() { device.plugin_writes.expire(); }
-        store.purge_retired_batch(limit_rows).map(Some)
+        let before = store.connection.total_changes();
+        let pending = store.purge_retired_batch(limit_rows)?;
+        Ok(Some((pending, !pending && before != store.connection.total_changes())))
     }
 }
 
@@ -729,9 +732,15 @@ fn start_retired_purge<R: tauri::Runtime>(app: &AppHandle<R>, state: &Persistent
                     "pds_retired_purge",
                     state.purge_retired_step(RETIRED_PURGE_BATCH_ROWS),
                 ) {
-                    Ok(Some(true)) => RETIRED_PURGE_PAUSE,
+                    Ok(Some((true, _))) => RETIRED_PURGE_PAUSE,
                     Ok(None) => RETIRED_PURGE_BUSY,
-                    Ok(Some(false)) | Err(_) => RETIRED_PURGE_IDLE,
+                    Ok(Some((false, finished))) => {
+                        if finished {
+                            let _ = tauri::Emitter::emit(&app, "pds-retired-purge-complete", ());
+                        }
+                        RETIRED_PURGE_IDLE
+                    }
+                    Err(_) => RETIRED_PURGE_IDLE,
                 };
                 std::thread::sleep(pause);
             }
@@ -1280,23 +1289,23 @@ fn open_persistent_store(
 
 #[tauri::command(async)]
 pub(crate) fn pds_asset_gc_maintenance(
+    jobs: State<'_, crate::native_file_jobs::NativeFileJobState>,
     state: State<'_, PersistentStoreState>,
 ) -> Result<crate::asset_repository::migration_gc::AssetGcDryRunPage, StoreError> {
     logged("pds_asset_gc_maintenance", with_store_mut(state, |store| {
-        store.asset_gc_product_maintenance_page(current_time_ms()?)
+        store.asset_gc_product_maintenance_page(current_time_ms()?, jobs.admission.external_active())
     }))
 }
 
-/// Sweeps message objects in each store for up to the periodic budget,
-/// continuing from each store's cursor. It skips while device maintenance
-/// holds the renderer gate.
+/// A true result requests another idle slice to finish expired marks.
+/// None means another operation held the library. Retry after a pause.
 #[tauri::command(async)]
 pub(crate) fn pds_message_object_sweep(
     app: AppHandle,
     state: State<'_, PersistentStoreState>,
-) -> Result<(), StoreError> {
+) -> Result<Option<bool>, StoreError> {
     let Some(operation_guard) = state.try_admit_renderer_operation()? else {
-        return Ok(());
+        return Ok(None);
     };
     logged(
         "pds_message_object_sweep",
@@ -2349,16 +2358,18 @@ fn asset_gc_result(
 
 #[tauri::command(async)]
 pub(crate) fn pds_asset_gc_preview(
+    jobs: State<'_, crate::native_file_jobs::NativeFileJobState>,
     state: State<'_, PersistentStoreState>,
 ) -> Result<AssetGcMaintenanceResult, StoreError> {
     let operation_guard = state.admit_renderer_operation()?;
     logged(
         "pds_asset_gc_preview",
-        pds_asset_gc_preview_all(&state, &operation_guard),
+        pds_asset_gc_preview_all(&jobs.admission, &state, &operation_guard),
     )
 }
 
 fn pds_asset_gc_preview_all(
+    admission: &Admission,
     state: &PersistentStoreState,
     operation_guard: &RendererOperationGuard,
 ) -> Result<AssetGcMaintenanceResult, StoreError> {
@@ -2385,7 +2396,7 @@ fn pds_asset_gc_preview_all(
                 128,
                 cursor.as_deref(),
                 now,
-                7 * 24 * 60 * 60 * 1_000,
+                store.asset_file_grace(now, admission.external_active())?,
             )
         })?;
         let page_result = asset_gc_result(page.report);
@@ -2413,18 +2424,19 @@ pub(crate) fn pds_asset_gc_execute(
     state: State<'_, PersistentStoreState>,
 ) -> Result<AssetGcMaintenanceResult, StoreError> {
     let operation_guard = state.admit_renderer_operation()?;
+    let admission = file_admission(&app).ok_or(StoreError::CommitBusy)?;
     logged(
         "pds_asset_gc_execute",
-        pds_asset_gc_execute_all(&state, &operation_guard).and_then(|result| {
+        pds_asset_gc_execute_all(&admission, &state, &operation_guard).and_then(|result| {
             sweep_message_pages(
-                file_admission(&app).as_ref(), &state, &operation_guard, current_time_ms()?, SweepBudget::UntilWrapped,
+                Some(&admission), &state, &operation_guard, current_time_ms()?, SweepBudget::UntilWrapped,
             )?;
             Ok(result)
         }),
     )
 }
 
-/// How long a periodic sweep keeps taking batches in each store. A batch takes
+/// How long a periodic sweep keeps taking batches across both stores. A batch takes
 /// the store between saves, so one call stops early instead of finishing a
 /// pass over a large store.
 const PERIODIC_MESSAGE_SWEEP_BUDGET: std::time::Duration = std::time::Duration::from_secs(2);
@@ -2448,39 +2460,47 @@ fn sweep_message_pages(
     operation_guard: &RendererOperationGuard,
     now: i64,
     budget: SweepBudget,
-) -> StoreResult<()> {
+) -> StoreResult<Option<bool>> {
     let Some(admission) = admission else {
-        return Ok(());
+        return Ok(None);
     };
+    let started = std::time::Instant::now();
+    let mut more_due = false;
     for target in [super::MessageObjectStore::Library, super::MessageObjectStore::Device] {
-        let started = std::time::Instant::now();
-        let mut first = true;
+        let mut expired_marks = true;
         loop {
             let Ok(permit) = admission.file(false) else {
-                return Ok(());
+                return Ok(None);
             };
-            let sweep = with_store_mutex_mut_admitted(state, operation_guard, |store| if first {
-                store.sweep_message_page_objects(target, now, super::MESSAGE_PAGE_SWEEP_LIMIT)
-            } else {
-                store.continue_message_page_sweep(target, now, super::MESSAGE_PAGE_SWEEP_LIMIT)
-            })?;
+            // External commands take the counter before opening their worker
+            // connection under this mutex. Check here on every batch.
+            let Some(sweep) = with_store_mutex_mut_admitted(state, operation_guard, |store| {
+                if admission.external_active() { return Ok(None); }
+                if expired_marks {
+                    store.sweep_message_page_objects(target, now, super::MESSAGE_PAGE_SWEEP_LIMIT)
+                } else {
+                    store.continue_message_page_sweep(target, now, super::MESSAGE_PAGE_SWEEP_LIMIT)
+                }.map(Some)
+            })? else { return Ok(None); };
             drop(permit);
-            first = false;
+            expired_marks = sweep.more_due;
             if sweep.wrapped {
                 break;
             }
             if let SweepBudget::For(limit) = budget {
                 if started.elapsed() >= limit {
+                    more_due |= sweep.more_due;
                     break;
                 }
                 std::thread::sleep(PERIODIC_MESSAGE_SWEEP_PAUSE);
             }
         }
     }
-    Ok(())
+    Ok(Some(more_due))
 }
 
 fn pds_asset_gc_execute_all(
+    admission: &Admission,
     state: &PersistentStoreState,
     operation_guard: &RendererOperationGuard,
 ) -> Result<AssetGcMaintenanceResult, StoreError> {
@@ -2501,7 +2521,7 @@ fn pds_asset_gc_execute_all(
         omitted: 0,
     };
     loop {
-        let page = pds_asset_gc_execute_page(state, operation_guard, &marks, &mut library, cursor.as_deref(), now)?;
+        let page = pds_asset_gc_execute_page(admission, state, operation_guard, &marks, &mut library, cursor.as_deref(), now)?;
         let page_result = asset_gc_result(page.report);
         result.candidate_count += page_result.candidate_count;
         result.candidate_bytes += page_result.candidate_bytes;
@@ -2656,6 +2676,7 @@ fn asset_gc_execute_page() -> i64 {
 }
 
 fn pds_asset_gc_execute_page(
+    admission: &Admission,
     state: &PersistentStoreState,
     operation_guard: &RendererOperationGuard,
     marks: &crate::asset_repository::migration_gc::AssetGcMarks,
@@ -2664,7 +2685,8 @@ fn pds_asset_gc_execute_page(
     now: i64,
 ) -> StoreResult<crate::asset_repository::migration_gc::AssetGcDryRunPage> {
     with_store_mutex_mut_admitted(state, operation_guard, |store| {
-        store.asset_gc_delete_marked_page_reusing_library(marks, library, asset_gc_execute_page(), cursor, now, 7 * 24 * 60 * 60 * 1_000, |_| Ok(()))
+        let grace = store.asset_file_grace(now, admission.external_active())?;
+        store.asset_gc_delete_marked_page_reusing_library(marks, library, asset_gc_execute_page(), cursor, now, grace, |_| Ok(()))
     })
 }
 
@@ -3340,6 +3362,12 @@ mod tests {
         sweep_message_pages(Some(&admission), &state, &operation, 1_000, SweepBudget::UntilWrapped).unwrap();
         assert_eq!(marks(), (0, 0));
         drop(server);
+        let first = admission.external().unwrap();
+        let second = admission.external().unwrap();
+        drop(first);
+        assert_eq!(sweep_message_pages(Some(&admission), &state, &operation, 20 * 60_000, SweepBudget::UntilWrapped).unwrap(), None);
+        assert_eq!(marks(), (0, 0));
+        drop(second);
         sweep_message_pages(Some(&admission), &state, &operation, 1_000, SweepBudget::UntilWrapped).unwrap();
         assert_eq!(marks(), (1, 1));
         drop(operation);
@@ -3355,7 +3383,8 @@ mod tests {
         let limit = super::super::MESSAGE_PAGE_SWEEP_LIMIT;
         let open = || {
             let directory = tempdir().unwrap();
-            let store = PersistentStore::open(directory.path()).unwrap();
+            let mut store = PersistentStore::open(directory.path()).unwrap();
+            store.opened_at_ms = 1_000;
             for db in [&store.connection, store.device_store().unwrap().connection()] {
                 let tx = db.unchecked_transaction().unwrap();
                 for index in 0..=limit {
@@ -3400,15 +3429,15 @@ mod tests {
 
         // Marks past their grace go first, though the cursor has passed them,
         // and count toward the same batch.
-        let grace = super::super::ASSET_GC_PRODUCT_MINIMUM_GRACE_MS;
+        let grace = super::super::SUPERSEDED_OBJECT_GRACE_MS;
         let (_expired_directory, expired) = open();
         let operation = expired.admit_renderer_operation().unwrap();
-        sweep_message_pages(Some(&admission), &expired, &operation, 1_000, spent).unwrap();
-        sweep_message_pages(Some(&admission), &expired, &operation, 1_000 + grace, spent).unwrap();
+        sweep_message_pages(Some(&admission), &expired, &operation, 1_000, SweepBudget::UntilWrapped).unwrap();
+        assert_eq!(sweep_message_pages(Some(&admission), &expired, &operation, 1_000 + grace, spent).unwrap(), Some(true));
         assert_eq!(count(&expired, "message_page_objects"), (1, 1), "expired marks waited for the cursor");
-        assert_eq!(count(&expired, "message_page_object_marks"), (0, 0), "the batch went past its limit");
-        sweep_message_pages(Some(&admission), &expired, &operation, 1_000 + grace, spent).unwrap();
-        assert_eq!(count(&expired, "message_page_object_marks"), (1, 1));
+        assert_eq!(count(&expired, "message_page_object_marks"), (1, 1), "the batch went past its limit");
+        assert_eq!(sweep_message_pages(Some(&admission), &expired, &operation, 1_000 + grace, spent).unwrap(), Some(false));
+        assert_eq!(count(&expired, "message_page_objects"), (0, 0));
         assert_eq!(count(&expired, "message_page_sweep_cursor"), (0, 0));
     }
 
@@ -3422,7 +3451,8 @@ mod tests {
         // second, so reading the marks finds nothing to delete there.
         let steps = |batches: usize| {
             let directory = tempdir().unwrap();
-            let store = PersistentStore::open(directory.path()).unwrap();
+            let mut store = PersistentStore::open(directory.path()).unwrap();
+            store.opened_at_ms = 1_000;
             let tx = store.connection.unchecked_transaction().unwrap();
             for index in 0..batches * limit {
                 let body = format!("synthetic-orphan-object-{index}").into_bytes();
@@ -3649,6 +3679,7 @@ mod tests {
         use super::super::MessageObjectStore::{Device, Library};
         let directory = tempdir().unwrap();
         let mut store = PersistentStore::open(directory.path()).unwrap();
+        store.opened_at_ms = 1_000;
         let mut hashes = Vec::new();
         for db in [&store.connection, store.device_store().unwrap().connection()] {
             let tx = db.unchecked_transaction().unwrap();
@@ -4886,12 +4917,15 @@ mod tests {
             let _held = state.store.lock().unwrap();
             assert_eq!(state.purge_retired_step(1).unwrap(), None);
         }
-        assert_eq!(state.purge_retired_step(1).unwrap(), Some(true));
-        let mut steps = 1;
-        while state.purge_retired_step(1).unwrap() == Some(true) {
+        let mut steps = 0;
+        loop {
+            let (pending, finished) = state.purge_retired_step(1).unwrap().unwrap();
             steps += 1;
+            assert_eq!(finished, !pending);
+            if !pending { break; }
         }
         assert!(steps > 1);
+        assert_eq!(state.purge_retired_step(1).unwrap(), Some((false, false)));
         let store = state.store.lock().unwrap();
         let retired: i64 = store
             .as_ref()
@@ -4984,7 +5018,7 @@ mod tests {
                 ..PersistentStoreState::default()
             };
             let operation_guard = state.admit_renderer_operation().unwrap();
-            assert!(pds_asset_gc_preview_all(&state, &operation_guard).is_err());
+            assert!(pds_asset_gc_preview_all(&Admission::default(), &state, &operation_guard).is_err());
             drop(operation_guard);
             slot = state.store.into_inner().unwrap();
         }
@@ -5129,7 +5163,7 @@ mod tests {
         };
         let operation_guard = state.admit_renderer_operation().unwrap();
         let result =
-            pds_asset_gc_preview_all(&state, &operation_guard).expect("preview every command page");
+            pds_asset_gc_preview_all(&Admission::default(), &state, &operation_guard).expect("preview every command page");
         drop(operation_guard);
         let store = state.store.into_inner().unwrap().unwrap();
 
@@ -5166,6 +5200,53 @@ mod tests {
     }
 
     #[test]
+    fn unused_files_wait_for_the_next_start_and_for_external_receives() {
+        use super::super::lww::{Header, Progress, StageReceive};
+        use crate::asset_repository::job_pins::{CasJobKind, CasJobOwner, CasReleaseOutcome, CasObjectRole, DurableCasJob};
+        let directory = tempdir().unwrap();
+        let mut store = PersistentStore::open(directory.path()).unwrap();
+        let opened = store.opened_at_ms;
+        let cas = crate::asset_repository::PayloadCas::new(directory.path()).unwrap();
+        let earlier = cas.prepare_bytes(b"previous run").unwrap();
+        register_command_gc_candidate(&mut store, &earlier);
+        store.connection.execute("UPDATE asset_objects SET created_at_ms=?1", [opened - 1]).unwrap();
+        let mut job = DurableCasJob::begin(directory.path(), "cancelled-import", CasJobKind::LocalBackupRestore,
+            CasJobOwner::for_test(), opened).unwrap();
+        let aborted = job.prepare_bytes(&cas, b"cancelled import", CasObjectRole::DirectObject).unwrap();
+        job.release(CasReleaseOutcome::Aborted).unwrap();
+        let page = StageReceive {
+            header: Header { binding_authority: store.lww_binding_authority().unwrap(), request_id: "pending".into() },
+            changes: vec![],
+            progress: Progress { kind: "external".into(), cursor: 1.into(), writer_id: None },
+            admitted_time_upper_ms: 1.into(),
+        };
+        let worker = store.open_native_job_store().unwrap();
+        let state = PersistentStoreState::with_test_store(store);
+        let operation = state.admit_renderer_operation().unwrap();
+        let admission = Arc::new(Admission::default());
+        let check = |expected: &str| {
+            let preview = pds_asset_gc_preview_all(&admission, &state, &operation).unwrap();
+            let status = |hash: &str| preview.candidates.iter().find(|row| row.object_hash == hash).unwrap().state;
+            assert_eq!(status(&earlier.content_hash), expected);
+            assert_eq!(status(&aborted.content_hash), "recent");
+            assert_eq!(pds_asset_gc_execute_all(&admission, &state, &operation).unwrap().deleted_count,
+                u64::from(expected == "deletable"));
+        };
+        let transfer = admission.external().unwrap();
+        check("recent");
+        worker.external_lww_stable_receive("synthetic", &page).unwrap();
+        drop(transfer);
+        check("recent");
+        worker.device_store().unwrap().connection().execute("DELETE FROM external_lww_receives", []).unwrap();
+        check("deletable");
+        assert!(cas.stat_object(&earlier.content_hash).unwrap().is_none());
+        assert!(cas.stat_object(&aborted.content_hash).unwrap().is_some());
+        state.store.lock().unwrap().as_mut().unwrap().opened_at_ms = opened + 1;
+        assert_eq!(pds_asset_gc_execute_all(&admission, &state, &operation).unwrap().deleted_count, 1);
+        assert!(cas.stat_object(&aborted.content_hash).unwrap().is_none());
+    }
+
+    #[test]
     fn asset_gc_execute_command_totals_and_deletes_multiple_pages() {
         let directory = tempdir().expect("create execute command directory");
         let mut store = PersistentStore::open(directory.path()).expect("open persistent store");
@@ -5193,7 +5274,7 @@ mod tests {
         let operation_guard = state.admit_renderer_operation().unwrap();
         super::super::ASSET_GC_ROOT_COLLECTIONS.with(|count| count.set((0, 0)));
         super::super::ASSET_GC_LIBRARY_ROOT_COLLECTIONS.with(|count| count.set(0));
-        let result = pds_asset_gc_execute_all(&state, &operation_guard).expect("execute complete cleanup");
+        let result = pds_asset_gc_execute_all(&Admission::default(), &state, &operation_guard).expect("execute complete cleanup");
         super::super::ASSET_GC_ROOT_COLLECTIONS.with(|count| {
             assert_eq!(count.get(), (1, 3), "one preliminary scan and one final check per deleting page");
         });
@@ -5238,11 +5319,11 @@ mod tests {
             delete_character_ids: Some(vec!["purged".into()]),
             ..Default::default()
         }).unwrap();
-        backdate_alias(&store, "assets/purged.png", 1_000);
+        backdate_alias(&store, "assets/purged.png", (store.opened_at_ms - 1) as u64);
         let state = PersistentStoreState { store: Mutex::new(Some(store)), ..PersistentStoreState::default() };
         let operation_guard = state.admit_renderer_operation().unwrap();
 
-        let preview = pds_asset_gc_preview_all(&state, &operation_guard).unwrap();
+        let preview = pds_asset_gc_preview_all(&Admission::default(), &state, &operation_guard).unwrap();
         let states = preview.candidates.iter()
             .map(|candidate| (candidate.object_hash.as_str(), candidate.state))
             .collect::<std::collections::BTreeMap<_, _>>();
@@ -5250,15 +5331,23 @@ mod tests {
         let app = tauri::test::mock_builder().build(tauri::test::mock_context(tauri::test::noop_assets())).unwrap();
         let revision = state.store.lock().unwrap().as_ref().unwrap().revision().unwrap();
         assert!(delete_orphaned_aliases(app.handle(), &state, revision, None).unwrap().revision > revision);
-        let executed = pds_asset_gc_execute_all(&state, &operation_guard).unwrap();
+        let executed = pds_asset_gc_execute_all(&Admission::default(), &state, &operation_guard).unwrap();
         assert_eq!(executed.deleted_count, 1);
 
         drop(operation_guard);
-        let store = state.store.into_inner().unwrap().unwrap();
+        let mut store = state.store.into_inner().unwrap().unwrap();
         assert_eq!(alias_object(&store, "assets/purged.png"), None);
         assert!(cas.stat_object(&purged).unwrap().is_none());
         assert_eq!(alias_object(&store, "assets/recent.png"), Some(recent.clone()));
         assert!(cas.stat_object(&recent).unwrap().is_some());
+        // Disconnect keeps the library id. The previous run's unit may still be
+        // followed by its owner arriving from a different device.
+        store.connection.execute("UPDATE lww_binding_identity SET library_id='previous-library'", []).unwrap();
+        let written = store.opened_at_ms - 1;
+        backdate_alias(&store, "assets/recent.png", written as u64);
+        let cleanup = |days: i64| OrphanAliasScope::Cleanup { now_ms: written + days * 86_400_000_i64 };
+        assert!(store.delete_orphaned_asset_aliases(&cleanup(6)).unwrap().is_empty());
+        assert_eq!(store.delete_orphaned_asset_aliases(&cleanup(7)).unwrap().len(), 1);
     }
 
     /// What an archive from an earlier release names is recorded without holding the store: after
@@ -5316,7 +5405,7 @@ mod tests {
 
         let state = app.state::<PersistentStoreState>();
         let operation_guard = state.admit_renderer_operation().unwrap();
-        let preview = pds_asset_gc_preview_all(&state, &operation_guard).unwrap();
+        let preview = pds_asset_gc_preview_all(&Admission::default(), &state, &operation_guard).unwrap();
         assert_eq!(test_remote::fetched(root), 1);
         assert!(recorded(root, &remote));
         let deletable = preview.candidates.iter()

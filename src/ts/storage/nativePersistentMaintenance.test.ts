@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mocks = vi.hoisted(() => ({
     invoke: vi.fn(),
+    listen: vi.fn(async (_event: string, _handler: () => void) => () => {}),
     os: 'windows' as 'windows' | 'android',
     relaunch: vi.fn(),
     runtime: {synthetic: 'runtime'},
@@ -12,6 +13,7 @@ const activation = {stagingId:'stage',activationRevision:8,bindingAuthority:'0'}
 const bodyReceipt = {jobId:'bodies',kind:'snapshot-bodies',stagingId:'stage',activationRevision:'8',bindingAuthority:'0'}
 const bodyStatus = {jobId:'bodies',kind:'snapshot-bodies',snapshotStagingId:'stage',activationRevision:8,activationAuthority:'0',state:'succeeded',phase:'complete',progress:{completedBytes:0,completedItems:0},snapshotBodies:{stageId:'stage',activatedRevision:8,bindingAuthority:'0',policy:'full',total:0,locallyPresent:0,remoteHeld:0,unavailable:0,allBodiesLocal:true,settled:true}}
 
+vi.mock('@tauri-apps/api/event', () => ({ listen: mocks.listen }))
 vi.mock('@tauri-apps/api/core', () => ({ invoke: mocks.invoke }))
 vi.mock('../desktopRelaunch', () => ({ relaunch: mocks.relaunch }))
 vi.mock('./persistentDataRuntime.svelte',()=>({getPersistentDataRuntime:()=>mocks.runtime}))
@@ -231,7 +233,7 @@ describe('native persistent maintenance', () => {
         vi.stubGlobal('setInterval', setIntervalSpy)
         mocks.invoke.mockResolvedValueOnce([
             { path: 'recent.db', bytes: 1, modifiedAt: Date.now() },
-        ])
+        ]).mockResolvedValueOnce(true).mockResolvedValue(false)
 
         schedulePeriodicNativeSnapshot()
 
@@ -243,6 +245,16 @@ describe('native persistent maintenance', () => {
             ['pds_snapshot_list'],
             ['pds_message_object_sweep'],
         ]))
+        await vi.waitFor(() => expect(requestIdleCallback).toHaveBeenCalledTimes(2))
+        idleCallback?.()
+        await vi.waitFor(() => expect(mocks.invoke.mock.calls).toHaveLength(3))
+        expect(mocks.invoke.mock.calls.at(-1)).toEqual(['pds_message_object_sweep'])
+        const purge = mocks.listen.mock.calls.find(([name]) => name === 'pds-retired-purge-complete')?.[1]
+        purge!()
+        expect(requestIdleCallback).toHaveBeenCalledTimes(3)
+        idleCallback?.()
+        await vi.waitFor(() => expect(mocks.invoke.mock.calls).toHaveLength(4))
+        expect(mocks.invoke.mock.calls.at(-1)).toEqual(['pds_message_object_sweep'])
     })
 
     it('creates no periodic snapshot while automatic snapshots are off, even with none stored or once turned off during the check, and still sweeps', async () => {
@@ -272,6 +284,15 @@ describe('native persistent maintenance', () => {
             updateDeviceSettings({ automaticSnapshotsEnabled: true })
         }
         expect(mocks.invoke.mock.calls).toEqual([['pds_snapshot_list']])
+    })
+
+    it('retries a busy sweep without taking another snapshot', async () => {
+        vi.useFakeTimers()
+        vi.stubGlobal('requestIdleCallback', undefined)
+        mocks.invoke.mockResolvedValueOnce([{ modifiedAt: Date.now() }]).mockResolvedValueOnce(null).mockResolvedValue(false)
+        schedulePeriodicNativeSnapshot()
+        await vi.advanceTimersByTimeAsync(2000)
+        expect(mocks.invoke.mock.calls).toEqual([['pds_snapshot_list'], ['pds_message_object_sweep'], ['pds_message_object_sweep']])
     })
 
     it('sweeps stored message objects even when the snapshot check fails', async () => {

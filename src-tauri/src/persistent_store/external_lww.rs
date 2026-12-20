@@ -367,6 +367,29 @@ impl PersistentStore {
         }
         Ok(found)
     }
+    /// An external page owns its library bodies until the receive ends.
+    /// A device row already staged can also outlive the transfer that made it.
+    pub(super) fn visit_waiting_units(&self, mut visit: impl FnMut(
+        &rusqlite::Connection, risunest_sync_wire::unit::UnitKey, risunest_sync_wire::unit::UnitValue,
+    ) -> StoreResult<()>) -> StoreResult<()> {
+        let device = self.device_store()?.connection();
+        let mut statement = device.prepare("SELECT body FROM external_lww_receives")?;
+        let mut rows = statement.query([])?;
+        while let Some(row) = rows.next()? {
+            let page: super::lww::StageReceive = serde_json::from_str(&row.get::<_, String>(0)?)?;
+            for change in page.changes {
+                visit(&self.connection, change.key, change.value)?;
+            }
+        }
+        let mut statement = device.prepare("SELECT key,value FROM lww_receive_rows WHERE status<>'done'")?;
+        let mut rows = statement.query([])?;
+        while let Some(row) = rows.next()? {
+            let key = row.get::<_, String>(0)?.try_into().map_err(super::lww::error)?;
+            visit(device, key, serde_json::from_str(&row.get::<_, String>(1)?)?)?;
+        }
+        Ok(())
+    }
+
     pub(super) fn external_lww_active_asset_roots(&self) -> StoreResult<crate::asset_repository::migration_gc::AssetRootSet> {
         let device = self.device_store()?;
         let db = device.connection();

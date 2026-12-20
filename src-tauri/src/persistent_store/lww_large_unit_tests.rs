@@ -116,6 +116,77 @@ fn shared_values_above_the_inline_bound_capture_as_content_objects() {
 }
 
 #[test]
+fn replacing_a_root_marks_its_body_and_the_first_sweep_after_restart_collects_old_marks() {
+    use crate::persistent_store::{MessageObjectStore::Library, MESSAGE_PAGE_SWEEP_LIMIT};
+    let (dir, mut store) = store();
+    let hash = risunest_sync_wire::hash;
+    let orphan = hash(b"abandoned download");
+    store.lww_put_object(&orphan, b"abandoned download").unwrap();
+    let mut replaced = Vec::new();
+    let before = super::super::commands::current_time_ms().unwrap();
+    // Whole values retained from a previous version. The same low-level
+    // writer also removes unprojected unit kinds and a deleted owner's units.
+    let keys: &[&[&str]] = &[
+        &LANGUAGE, &["variable", "v"], &["toggle", "toggle_v"], &["record", "modules", "m"],
+        &["order", "characters"], &["character", "owner", "desc"], &["preset", "p", "name"],
+        &["persona", "p", "name"], &["conversation", "owner", "chat", "scriptstate"],
+        &["archive", "archived"], &["asset", "image"], &["inlay", "id"], &["hypa", "embedding"],
+        &["preset-protected", "openAIKey"], &["unknown", "retained"],
+    ];
+    for (i, key) in keys.iter().enumerate() {
+        let body = canonical(&Value::String(text(MAX_INLINE_UNIT_BYTES + 1 + i)));
+        let previous = published(&store, &body);
+        let unit = unit_key(key).unwrap();
+        put_unit(&store.connection, &unit, &stamp(1), &previous, "old", None).unwrap();
+        replaced.push(hash(&body));
+        match key[0] {
+            "root" => save(&mut store, &LANGUAGE, Value::String("new".into())),
+            "character" | "conversation" => {}
+            _ => put_unit(&store.connection, &unit, &stamp(2), &UnitValue::Deleted, "delete", None).unwrap(),
+        }
+    }
+    let owner = unit_key(&["exists", "character", "owner"]).unwrap();
+    put_unit(&store.connection, &owner, &stamp(2), &UnitValue::Deleted, "delete", None).unwrap();
+    let now = super::super::commands::current_time_ms().unwrap();
+    let sweep = |store: &mut PersistentStore, time| store.sweep_message_page_objects(Library, time, MESSAGE_PAGE_SWEEP_LIMIT).unwrap();
+    let mark = |store: &PersistentStore, hash: &str| -> Option<i64> {
+        store.connection.query_row("SELECT unreferenced_since FROM message_page_object_marks WHERE hash=?1", [hash], |row| row.get(0)).optional().unwrap()
+    };
+    for (key, old) in keys.iter().zip(&replaced) {
+        assert!(mark(&store, old).is_some_and(|time| (before..=now).contains(&time)), "{key:?} was not marked at the write");
+    }
+    replaced.push(orphan.clone());
+    sweep(&mut store, now);
+    assert_eq!(mark(&store, &orphan), Some(now));
+    let mut worker = store.open_native_job_store().unwrap();
+    assert_eq!(worker.opened_at_ms, store.opened_at_ms);
+    sweep(&mut worker, before + 9 * 60_000);
+    for key in &replaced {
+        assert!(worker.lww_object_body(key).unwrap().is_some());
+    }
+    sweep(&mut worker, now + 10 * 60_000);
+    for key in &replaced {
+        assert!(worker.lww_object_body(key).unwrap().is_none());
+    }
+    drop(worker);
+    let released = hash(b"released");
+    let recent = hash(b"recent");
+    store.lww_put_object(&released, b"released").unwrap();
+    store.lww_put_object(&recent, b"recent").unwrap();
+    let opened = store.opened_at_ms;
+    message_pages::mark_unreferenced(&store.connection, [released.as_str()], opened - 6 * 86_400_000).unwrap();
+    message_pages::mark_unreferenced(&store.connection, [recent.as_str()], opened - 1).unwrap();
+    drop(store);
+    let mut reopened = PersistentStore::open(dir.path()).unwrap();
+    assert_eq!(reopened.opened_at_ms, opened);
+    assert_eq!(mark(&reopened, &released), Some(opened - 6 * 86_400_000));
+    assert_eq!(mark(&reopened, &recent), Some(opened - 1));
+    sweep(&mut reopened, opened);
+    assert_eq!(reopened.lww_object_body(&released).unwrap(), None);
+    assert_eq!(reopened.lww_object_body(&recent).unwrap(), None);
+}
+
+#[test]
 fn received_large_units_resolve_from_bodies_and_reject_other_object_forms() {
     let (_dir, mut store) = store();
     let large = Value::String(text(MAX_INLINE_UNIT_BYTES + 1));
@@ -210,6 +281,50 @@ fn large_plugin_local_values_received_while_disabled_apply_on_enable() {
 }
 
 #[test]
+fn waiting_and_staged_parts_hold_files_and_aliases_across_a_part_boundary() {
+    use crate::persistent_store::{asset_alias_orphans::OrphanAliasScope, snapshot, value_parts};
+    use crate::persistent_store::tests::asset_catalog_gc_tests::backdate_alias;
+    use risunest_sync_wire::value_parts::MAX_PART_BYTES;
+    let (_dir, mut store) = store();
+    let key = "assets/waiting-alias.png";
+    crate::server_sync::lww_tests::put_asset(&mut store, key, b"waiting-alias");
+    backdate_alias(&store, key, 1);
+    let file = crate::asset_repository::PayloadCas::new(store.repository_root()).unwrap().prepare_bytes(b"waiting-file").unwrap();
+    let media = crate::asset_repository::object_physical_key(&file.content_hash);
+    let mut text = format!("\"{} {key} ", "x".repeat(MAX_PART_BYTES - 6));
+    text.push_str(&"y".repeat(2 * MAX_PART_BYTES - 16 - text.len()));
+    text.push_str(&media);
+    text.push('"');
+    let value = value_parts::encode_bytes(&store.connection, &[], |out| Ok(out.write_all(text.as_bytes())?)).unwrap();
+    let UnitValue::Object { descriptor, .. } = &value else { panic!("large value expected") };
+    let list = value_parts::read_list(&store.connection, descriptor, false, &[]).unwrap().unwrap();
+    assert!(list.parts.len() >= 3);
+    for part in &list.parts {
+        let bytes = message_pages::object_body(&store.connection, &part.hash).unwrap().unwrap();
+        let piece = std::str::from_utf8(&bytes).unwrap();
+        assert!(!piece.contains(key) && !piece.contains(&media));
+    }
+    let page = StageReceive {
+        header: Header { binding_authority: store.lww_binding_authority().unwrap(), request_id: "pending-media".into() },
+        changes: vec![Change { key: unit_key(&LANGUAGE).unwrap(), stamp: stamp(1), value: value.clone() }],
+        progress: Progress { kind: "external".into(), cursor: 1.into(), writer_id: None },
+        admitted_time_upper_ms: 1.into(),
+    };
+    store.external_lww_stable_receive("synthetic", &page).unwrap();
+    let cleanup = OrphanAliasScope::Cleanup { now_ms: i64::MAX };
+    assert!(snapshot::waiting_asset_roots(&store).unwrap().object_hashes.contains(&file.content_hash));
+    assert!(store.delete_orphaned_asset_aliases(&cleanup).unwrap().is_empty());
+    store.device_store().unwrap().connection().execute("DELETE FROM external_lww_receives", []).unwrap();
+    store.connection.execute("INSERT INTO lww_receive_rows VALUES('stage',?1,?2,?3,'staged')",
+        params![page.changes[0].key.as_str(), serde_json::to_string(&stamp(1)).unwrap(), serde_json::to_string(&value).unwrap()]).unwrap();
+    let roots = snapshot::collect_asset_roots(&store.connection).unwrap();
+    assert!(roots.object_hashes.contains(&file.content_hash));
+    assert!(store.delete_orphaned_asset_aliases(&cleanup).unwrap().is_empty());
+    store.connection.execute("UPDATE lww_receive_rows SET status='done'", []).unwrap();
+    assert_eq!(store.delete_orphaned_asset_aliases(&cleanup).unwrap().len(), 1);
+}
+
+#[test]
 fn held_large_units_are_scanned_for_local_asset_roots() {
     let (_dir, mut store) = store();
     let asset = "b".repeat(64);
@@ -264,7 +379,7 @@ fn device_object(store: &PersistentStore, table: &str, hash: &str) -> bool {
 #[test]
 fn a_superseded_device_large_unit_body_is_reclaimed_once_no_backup_lease_reads_it() {
     use device_store::plugin_values::PluginDeviceMutation;
-    let (grace, short) = (super::super::ASSET_GC_PRODUCT_MINIMUM_GRACE_MS, super::super::SUPERSEDED_OBJECT_GRACE_MS);
+    let short = super::super::SUPERSEDED_OBJECT_GRACE_MS;
     let limit = super::super::MESSAGE_PAGE_SWEEP_LIMIT;
     let device = super::super::MessageObjectStore::Device;
     let clock = || super::super::commands::current_time_ms().unwrap();
@@ -286,7 +401,7 @@ fn a_superseded_device_large_unit_body_is_reclaimed_once_no_backup_lease_reads_i
     store.release_revision(&lease.lease).unwrap();
     store.sweep_message_page_objects(device, now + 2 * short, limit).unwrap();
     assert!(device_object(&store, "message_page_object_marks", &hash(&old)));
-    store.sweep_message_page_objects(device, now + 2 * short + grace, limit).unwrap();
+    store.sweep_message_page_objects(device, now + 3 * short, limit).unwrap();
     assert!(!device_object(&store, "message_page_objects", &hash(&old)), "the superseded device body survived");
 
     // With no reader left, a replaced body waits only the short grace, unless
@@ -402,7 +517,7 @@ fn received_plugin_bodies_wait_the_short_grace_in_either_store() {
 #[test]
 fn a_body_only_a_pending_received_page_names_survives_the_sweep() {
     use crate::server_sync::lww_client::OperationLog;
-    let (grace, limit) = (super::super::ASSET_GC_PRODUCT_MINIMUM_GRACE_MS, super::super::MESSAGE_PAGE_SWEEP_LIMIT);
+    let (grace, limit) = (super::super::SUPERSEDED_OBJECT_GRACE_MS, super::super::MESSAGE_PAGE_SWEEP_LIMIT);
     let library = super::super::MessageObjectStore::Library;
     let (_dir, mut store) = store();
     let root = store.repository_root().to_owned();
@@ -428,8 +543,16 @@ fn a_body_only_a_pending_received_page_names_survives_the_sweep() {
     }
     assert!(present(&store, &hash), "a body a pending received page names was deleted");
     log.0.execute("DELETE FROM receive_pages", []).unwrap();
-    store.sweep_message_page_objects(library, now + 3 * grace, limit).unwrap();
-    store.sweep_message_page_objects(library, now + 4 * grace, limit).unwrap();
+    let worker = store.open_native_job_store().unwrap();
+    worker.external_lww_stable_receive("synthetic", &page).unwrap();
+    for step in 3..6 {
+        store.sweep_message_page_objects(library, now + step * grace, limit).unwrap();
+    }
+    assert!(present(&store, &hash), "a waiting external page lost its body");
+    assert!(!store.connection.query_row("SELECT EXISTS(SELECT 1 FROM message_page_object_marks WHERE hash=?1)", [&hash], |row| row.get::<_, bool>(0)).unwrap());
+    worker.device_store().unwrap().connection().execute("DELETE FROM external_lww_receives", []).unwrap();
+    store.sweep_message_page_objects(library, now + 6 * grace, limit).unwrap();
+    store.sweep_message_page_objects(library, now + 7 * grace, limit).unwrap();
     assert!(!present(&store, &hash));
 }
 
@@ -580,7 +703,7 @@ fn structured_plugin_values_carry_their_parts_as_dependencies() {
 
 #[test]
 fn structured_plugin_values_received_while_disabled_keep_their_parts_until_enabled() {
-    let grace = super::super::ASSET_GC_PRODUCT_MINIMUM_GRACE_MS;
+    let grace = super::super::SUPERSEDED_OBJECT_GRACE_MS;
     let limit = super::super::MESSAGE_PAGE_SWEEP_LIMIT;
     let (_dir, mut store) = store();
     let part = vec![7u8; 5];
