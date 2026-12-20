@@ -520,6 +520,13 @@ fn startup_deletes_restore_files_and_snapshot_copies_that_no_stage_names() {
     let snapshots = directory.path().join("persistent").join("snapshots");
     let staged = snapshots.join(format!("restore-source-{stage}.sqlite"));
     assert!(staged.is_file());
+    let archive = crate::persistent_store::snapshot_archive::Archive::open(&snapshots).unwrap();
+    let capture = archive.scratch().unwrap();
+    let capture_log = capture.path.with_extension("tmp-wal");
+    std::fs::write(&capture_log, b"synthetic").unwrap();
+    drop(store.start_leftovers());
+    assert!(capture.path.is_file() && capture_log.is_file());
+    drop(archive);
     let candidate = format!("persistent.sqlite.restore-candidate-{}", uuid::Uuid::new_v4());
     let unstaged = format!("restore-source-staging-{}.sqlite", uuid::Uuid::new_v4());
     let ended = [candidate.clone(), format!("{candidate}-wal"), unstaged.clone(), format!("{unstaged}-shm")];
@@ -533,6 +540,7 @@ fn startup_deletes_restore_files_and_snapshot_copies_that_no_stage_names() {
         assert!(entry.remove().unwrap());
     }
     assert!(ended.iter().all(|name| !snapshots.join(name).exists()));
+    assert!(!capture.path.exists() && !capture_log.exists());
     assert!(!snapshots.join(".tmpAb12Cd").exists());
     assert!(staged.is_file());
     assert!(snapshots.join("restore-source-notes.sqlite").is_file());
