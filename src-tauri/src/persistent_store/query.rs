@@ -90,6 +90,7 @@ pub(super) fn read_root_selection(
             revision: target.revision,
             fields: Map::new(),
             orders: Map::new(),
+            whole_fields: Vec::new(),
             members: selection.members.keys().map(|field| (field.clone(), Value::Object(Map::new()))).collect(),
         };
         if root_store::read_header(connection, generation)?.is_none() {
@@ -102,10 +103,12 @@ pub(super) fn read_root_selection(
             let order = match root_store::read_field(connection, generation, field)? {
                 RootFieldValue::Absent => continue,
                 RootFieldValue::Members { order, .. } => order.into_iter().map(Value::String).collect(),
-                RootFieldValue::Json(bytes) => match whole_members(&bytes, identity)? {
-                    None => continue,
-                    Some(members) => members.into_iter().map(|(name, _)| name.map_or(Value::Null, Value::String)).collect(),
-                },
+                RootFieldValue::Json(bytes) => {
+                    // A whole field can change a member without publishing a member selector.
+                    result.whole_fields.push(field.clone());
+                    let Some(members) = whole_members(&bytes, identity)? else { continue };
+                    members.into_iter().map(|(name, _)| name.map_or(Value::Null, Value::String)).collect()
+                }
             };
             result.orders.insert(field.clone(), Value::Array(order));
         }

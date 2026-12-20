@@ -21,6 +21,8 @@ import {
     type RootPlanResult,
     type RootReadPlan,
 } from './storeSelectors'
+import { defineOwnEnumerableProperty } from './ownEnumerableProperty'
+import { crossFieldRootGroup } from './persistentRootFields'
 import {
     createCatalogCharacterStub,
     advanceCatalogPresetWorkingSetRevision,
@@ -61,38 +63,36 @@ export interface TargetedWorkingSetInvalidationResult {
 }
 
 /**
- * Root fields whose prepared value reads another root field, and the fields it reads. Preparing one
- * of them alone gives another value than preparing the whole root, so a change to one reads the
- * whole root. A default that reads another field adds both fields here.
+ * Plans the root parts a window's root changes name, or the whole root when they name none. A
+ * collection or map change can move, add or remove members, so it reads the new order
+ * into `lists`. A field with cross-field defaults reads its group, each other collection in it as
+ * its order alone.
  */
-const CROSS_FIELD_ROOT_FIELDS: ReadonlySet<string> = new Set([
-    'loreBook', 'loreBookPage',
-    'personas', 'username', 'userIcon', 'userNote',
-    'colorScheme', 'colorSchemeName', 'customColorScheme',
-    'aiModel', 'subModel', 'ollamaModel', 'ollamaModelName', 'ollamaModelSource', 'ollamaCloudModel', 'ollamaCloudModelName',
-    'antiClaudeOverload', 'antiServerOverloads',
-    'supaMemoryPrompt', 'hypaV3Settings', 'hypaV3Presets',
-    'enableScrollToActiveChar', 'hotkeys',
-    'plugins', 'enableRisuaiProTools',
-    'translatorPresets', 'translatorPresetId', 'translatorPrompt', 'translatorMaxResponse',
-    'formatversion', 'customBackground', 'loreBookToken',
-])
-
-/** Plans the root parts a window's root changes name, or the whole root when they name none. */
-function planRootChanges(plan: RootReadPlan, changes: readonly RootChangeSelector[] | null | undefined): void {
+function planRootChanges(
+    plan: RootReadPlan,
+    lists: Set<RootMemberField>,
+    changes: readonly RootChangeSelector[] | null | undefined,
+): void {
     if (!changes || changes.length === 0) {
         plan.complete = true
         return
     }
     for (const change of changes) {
-        if (change[0] === 'field' && change[1] !== 'account' && !CROSS_FIELD_ROOT_FIELDS.has(change[1])) {
-            plan.fields.add(change[1] as keyof PersistentRoot)
-        } else if (change[0] === 'member' && isRootMemberField(change[1])) {
+        if (change[0] === 'member' && isRootMemberField(change[1])) {
             planRootMember(plan, change[1], change[2])
+        } else if (change[0] === 'field' && change[1] !== 'account') {
+            const field = change[1]
+            if (isRootMemberField(field)) lists.add(field)
+            for (const part of crossFieldRootGroup.get(field) ?? [field]) {
+                if (isRootMemberField(part)) plan.orders.add(part)
+                else plan.fields.add(part as keyof PersistentRoot)
+            }
         } else {
             plan.complete = true
         }
     }
+    // The selection names its persona by ID, so a persona list change reads it to find its place.
+    if (plan.orders.has('personas')) plan.fields.add('selectedPersona')
 }
 
 /** The persona an embedded module asset owner names, from its `[personaId, moduleId]` locator. */
@@ -107,6 +107,8 @@ function embeddingPersonaId(locator: string): string | null {
 
 interface ChangePlan {
     root: RootReadPlan
+    /** Collections and maps whose order the window changed. */
+    rootLists: Set<RootMemberField>
     presets: boolean
     characterIds: Set<string>
     deferredConversation: boolean
@@ -125,6 +127,7 @@ function planChanges(
     }
     const plan: ChangePlan = {
         root: createRootReadPlan(),
+        rootLists: new Set(),
         presets: changes?.presets ?? false,
         characterIds: new Set(changes?.characterIds),
         deferredConversation: false,
@@ -191,30 +194,75 @@ function planChanges(
                 return null
         }
     }
-    if (rootChanged) planRootChanges(plan.root, options.rootChanges)
+    if (rootChanged) planRootChanges(plan.root, plan.rootLists, options.rootChanges)
     return plan
 }
 
-/** The parts read as the root preparation leaves them, each collection or map holding only the members read. */
+/** Whether a planned order was answered by its order alone, not by the field read whole or by no field. */
+function readAsOrder(read: RootPlanResult, field: RootMemberField): boolean {
+    return read.orders[field] !== undefined && !Object.hasOwn(read.fields, field)
+}
+
+/**
+ * The members of changed collections and maps the new order names and neither the read nor the
+ * working set holds once.
+ */
+function unreadListMembers(previous: Database, lists: ReadonlySet<RootMemberField>, read: RootPlanResult): RootReadPlan {
+    const plan = createRootReadPlan()
+    for (const field of lists) {
+        if (!readAsOrder(read, field)) continue
+        const identity = ROOT_MEMBER_IDENTITIES[field]
+        const live = previous[field]
+        const counts = new Map<unknown, number>()
+        if (identity !== null && Array.isArray(live)) {
+            for (const value of live as Record<string, unknown>[]) {
+                counts.set(value?.[identity], (counts.get(value?.[identity]) ?? 0) + 1)
+            }
+        }
+        const members: Record<string, unknown> = read.members[field] ?? {}
+        for (const name of read.orders[field] as string[]) {
+            if (Object.hasOwn(members, name)) continue
+            const held = identity === null ? live && Object.hasOwn(live, name) : counts.get(name) === 1
+            if (!held) planRootMember(plan, field, name)
+        }
+    }
+    return plan
+}
+
+/**
+ * The parts read as the root preparation leaves them. A map or a collection read by its members
+ * holds only those members; a collection read by its order holds a stand-in with only the name for
+ * each member not read.
+ */
 async function prepareRootParts(
     read: RootPlanResult,
     prepareRoot: TargetedWorkingSetInvalidationOptions['prepareRoot'],
 ): Promise<Record<string, unknown>> {
     const parts: Record<string, unknown> = { ...read.fields }
     for (const [field, members] of Object.entries(read.members) as [RootMemberField, Record<string, unknown>][]) {
+        if (Object.hasOwn(parts, field)) continue
         parts[field] = ROOT_MEMBER_IDENTITIES[field] === null ? { ...members } : Object.values(members)
+    }
+    for (const field of Object.keys(read.orders) as RootMemberField[]) {
+        if (!readAsOrder(read, field)) continue
+        const identity = ROOT_MEMBER_IDENTITIES[field]
+        if (identity === null) continue
+        const members: Record<string, unknown> = read.members[field] ?? {}
+        parts[field] = (read.orders[field] as string[]).map((name) => Object.hasOwn(members, name) ? members[name] : { [identity]: name })
     }
     return prepareRoot ? await prepareRoot(parts as PersistentRoot) as unknown as Record<string, unknown> : parts
 }
 
 /**
  * The previous root with the parts read in their place, or null when a member read alone is held
- * on only one side. Adding or removing a member changes its field's list, so the window does not
- * explain that member.
+ * on only one side. Adding or removing a member changes its field's list, so a window that names
+ * the member without the list does not explain it. A changed collection or map takes its new order, each
+ * member read in its prepared form and every other one as the working set holds it.
  */
 function overlayRootParts(
     previous: Database,
     plan: RootReadPlan,
+    lists: ReadonlySet<RootMemberField>,
     read: RootPlanResult,
     prepared: Record<string, unknown>,
 ): PersistentRoot | null {
@@ -225,11 +273,48 @@ function overlayRootParts(
         ...carried
     } = previous
     const overlay = carried as Record<string, unknown>
-    for (const field of plan.fields) {
+    // A collection or map read whole, or absent, takes its prepared value as a field does.
+    const fields = new Set<string>(plan.fields)
+    for (const field of plan.orders) if (!readAsOrder(read, field)) fields.add(field)
+    for (const field of fields) {
         if (Object.hasOwn(prepared, field)) overlay[field] = prepared[field]
         else delete overlay[field]
     }
+    for (const field of lists) {
+        if (fields.has(field)) continue
+        const identity = ROOT_MEMBER_IDENTITIES[field]
+        const members: Record<string, unknown> = read.members[field] ?? {}
+        if (identity === null) {
+            const next: Record<string, unknown> = {}
+            for (const name of read.orders[field] as string[]) {
+                const source = (Object.hasOwn(members, name) ? prepared[field] : overlay[field]) as Record<string, unknown>
+                if (!source || !Object.hasOwn(source, name)) return null
+                defineOwnEnumerableProperty(next, name, source[name])
+            }
+            overlay[field] = next
+            continue
+        }
+        // Each member by name, or null for a name more than one member holds.
+        const byName = (values: unknown) => {
+            const found = new Map<unknown, Record<string, unknown> | null>()
+            for (const value of (values ?? []) as Record<string, unknown>[]) found.set(value?.[identity], found.has(value?.[identity]) ? null : value)
+            return found
+        }
+        const live = byName(overlay[field]), preparedMembers = byName(prepared[field])
+        const next: Record<string, unknown>[] = []
+        for (const name of read.orders[field] as string[]) {
+            const value = (Object.hasOwn(members, name) ? preparedMembers : live).get(name)
+            if (!value) return null
+            next.push(value)
+        }
+        overlay[field] = next
+    }
+    if (typeof overlay.selectedPersona === 'string') {
+        const selected = overlay.selectedPersona
+        overlay.selectedPersona = Math.max(0, (overlay.personas as Record<string, unknown>[] | undefined)?.findIndex((persona) => persona?.id === selected) ?? 0)
+    }
     for (const [field, names] of plan.members) {
+        if (fields.has(field) || lists.has(field)) continue
         const identity = ROOT_MEMBER_IDENTITIES[field]
         const stored: Record<string, unknown> = read.members[field] ?? {}
         if (identity === null) {
@@ -307,8 +392,13 @@ export async function applyTargetedWorkingSetInvalidation(
         for (const field of plan.root.fields) plan.root.members.delete(field as RootMemberField)
         const read = await readRootPlan(reader, plan.root)
         if (read) {
+            const unread = await readRootPlan(reader, unreadListMembers(previous, plan.rootLists, read))
+            for (const [field, members] of Object.entries(unread?.members ?? {}) as [RootMemberField, Record<string, unknown>][]) {
+                const target = read.members[field] ??= {}
+                for (const [name, value] of Object.entries(members)) defineOwnEnumerableProperty(target, name, value)
+            }
             rootValue = await prepareRootParts(read, options.prepareRoot)
-            rootPatch = overlayRootParts(previous, plan.root, read, rootValue)
+            rootPatch = overlayRootParts(previous, plan.root, plan.rootLists, read, rootValue)
             if (!rootPatch) return null
         }
     }

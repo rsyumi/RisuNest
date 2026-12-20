@@ -2345,6 +2345,19 @@ describe('received root fields without a value', () => {
         expect(saveFailures).toEqual([])
     })
 
+    it.each([
+        ['theme', () => normalizeDatabaseDefaults({} as Database).theme],
+        ['username', () => normalizeDatabaseDefaults({} as Database).username],
+        ['enableRisuaiProTools', () => true],
+    ] as const)('gives a removed %s its default without reading a member body', (field, expected) => {
+        const database = normalizeDatabaseDefaults({} as Database)
+        const unread = (value: object) => Object.defineProperty(value, 'body', { enumerable: true, get() { throw new Error('A member body was read') } })
+        Object.assign(database, { modules: [unread({ id: 'module-one' })], personas: [unread({ id: 'persona-one' })], plugins: [unread({ name: 'plugin-one' })] })
+        delete (database as unknown as Record<string, unknown>)[field]
+        fillRootFieldDefaults(database, [field])
+        expect(database[field]).toEqual(expected())
+    })
+
     it('normalizes an older string-shaped root provider while leaving unrelated fields unchanged', () => {
         const database = normalizeDatabaseDefaults({} as Database)
         Object.assign(database, {openrouterProvider: 'synthetic-provider', chatLoadInitialPages: -10, pluginCustomStorage: {synthetic: 'kept'}})
@@ -2529,14 +2542,15 @@ describe('a targeted root refresh through the root preparation', () => {
             colorScheme: { ...normalizeDatabaseDefaults({} as Database).colorScheme, bgcolor: '#102030' }, colorSchemeName: 'custom',
             aiModel: 'ollama-cloud', ollamaModel: 'stored-model', ollamaModelName: 'Stored model',
             loreBook: [0, 1, 2].map((index) => ({ name: `Book ${index}`, data: [] })), loreBookPage: 2,
-            plugins: [{ name: 'stored-plugin', script: '', arguments: {}, realArg: {}, version: '3.0', customLink: [] }],
+            plugins: ['stored-plugin', 'second-plugin'].map((name) => ({ name, script: '', arguments: {}, realArg: {}, version: '3.0', customLink: [] })),
             enableScrollToActiveChar: false, supaMemoryPrompt: 'Stored summary prompt', hypaV3Settings: { memoryTokensRatio: 0.3 },
             antiClaudeOverload: true, translatorPrompt: 'Stored translator prompt', translatorMaxResponse: 900, translatorPresetId: 1,
             translatorPresets: [{ name: 'First', prompt: 'First prompt', maxResponse: 500 }, { name: 'Second', prompt: 'Second prompt', maxResponse: 700 }],
             // Members whose preparation reads only the member itself.
             modules: [{ id: 'module-one', name: 'Module', description: '', lorebook: [{ key: 'key', comment: 'Lore', content: 'Lore content', mode: 'normal',
-                insertorder: 100, alwaysActive: false, secondkey: '', selective: false, activationPercent: 50 }] }],
-            explicitGlobalChatVariables: { alpha: 'one' },
+                insertorder: 100, alwaysActive: false, secondkey: '', selective: false, activationPercent: 50 }] }, { id: 'module-two', name: 'Second', description: '' }],
+            explicitGlobalChatVariables: { alpha: 'one', beta: 'two' },
+            protectedPresetValues: { seperateModels: { memory: 'model' }, fallbackWhenBlankResponse: false },
         }
     }
 
@@ -2553,6 +2567,11 @@ describe('a targeted root refresh through the root preparation', () => {
             ...structuredClone(root), formatversion: 5,
             customBackground: 'legacy/assets/background.png', userIcon: 'legacy/assets/icon.png', loreBookToken: 4000,
             antiClaudeOverload: true, antiServerOverloads: false, ollamaCloudModel: '', ollamaCloudModelName: 'Stale name',
+            // The selection names its persona by ID, as a saved root does.
+            personas: ['persona-one', 'persona-two'].map((id) => ({ id, name: id, personaPrompt: '', icon: '', note: '', largePortrait: false })),
+            selectedPersona: 'persona-two',
+            loadouts: [{ id: 'loadout-one', name: 'First' }, { id: 'loadout-two', name: 'Second' }],
+            customModels: [{ id: 'model-one', name: 'First' }, { id: 'model-two', name: 'Second' }],
         }
     }
 
@@ -2567,25 +2586,32 @@ describe('a targeted root refresh through the root preparation', () => {
         })
     }
 
-    it.each([
+    const fixtures = [
         ['a root holding only the rule inputs', ruleInputs],
         ['a root naming the cloud model as its auxiliary model', auxiliaryModelInputs],
         ['a prepared root', preparedRoot],
-    ])('gives each field or member changed in %s the value the whole root prepares', async (_name, storedRoot) => {
+    ] as const
+    // A default persona gets a new random ID each time a root is prepared.
+    const comparable = (value: unknown) => canonicalJson(value ?? null).replace(/[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}/g, 'uuid')
+
+    it.each(fixtures)('gives each field or member changed in %s the value the whole root prepares', async (_name, storedRoot) => {
         const options = {
             selectedCharacterId: null, selectedConversationId: null, activeCharacterIds: new Set<string>(),
             prepareRoot: (root: PersistentRoot) => preparePersistentRootForWorkingSet(root, { now: 1_700_000_000_000 }),
         }
-        // A default persona gets a new random ID each time a root is prepared.
-        const comparable = (value: unknown) => canonicalJson(value ?? null).replace(/[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}/g, 'uuid')
         const stored = storedRoot()
         const differences: string[] = []
-        const compare = async (name: string, before: Record<string, unknown>, after: Record<string, unknown>, change: RootChangeSelector) => {
+        const compare = async (name: string, before: Record<string, unknown>, after: Record<string, unknown>, ...changes: RootChangeSelector[]) => {
             const previous = await projectPinnedScalableWorkingSet(reader(before, 1), options)
             const targeted = await applyTargetedWorkingSetInvalidation(previous, [{ kind: 'root', key1: '', key2: '' }], reader(after, 2),
-                { ...options, rootChanges: [change] })
+                { ...options, rootChanges: changes })
             const full = await projectPinnedScalableWorkingSet(reader(after, 2), options)
             if (comparable(targeted?.database) !== comparable(full)) differences.push(name)
+            for (const field of ['explicitGlobalChatVariables', 'protectedPresetValues'] as const) {
+                if (JSON.stringify(Object.keys(targeted?.database[field] ?? {})) !== JSON.stringify(Object.keys(full[field] ?? {}))) {
+                    differences.push(`${name} ${field} order`)
+                }
+            }
         }
         for (const field of Object.keys(stored)) {
             const { [field]: _removed, ...removed } = stored
@@ -2604,6 +2630,52 @@ describe('a targeted root refresh through the root preparation', () => {
                 await compare(`${field} ${member} kept`, stored, stored, ['member', field, member])
                 await compare(`${field} ${member} changed`, stored, changed, ['member', field, member])
             }
+        }
+        // A list change names the collection, and the member it adds or removes.
+        for (const [field, identity] of Object.entries(ROOT_MEMBER_IDENTITIES)) {
+            const list = stored[field]
+            if (identity === null && list && typeof list === 'object') {
+                const entries = Object.entries(list)
+                const mapped = (pairs: [string, unknown][]) => ({ ...stored, [field]: Object.fromEntries(pairs) })
+                const key = field === 'protectedPresetValues' ? 'fallbackModels' : 'added'
+                const added = mapped([...entries, [key, 'added']])
+                await compare(`${field} moved`, stored, mapped([...entries].reverse()), ['field', field])
+                await compare(`${field} added with its name`, stored, added, ['field', field], ['member', field, key])
+                await compare(`${field} added without its name`, stored, added, ['field', field])
+                await compare(`${field} removed with its name`, stored, mapped(entries.slice(1)), ['field', field], ['member', field, entries[0][0]])
+                continue
+            }
+            if (identity === null || !Array.isArray(list) || list.length === 0) continue
+            const first = list[0][identity] as string
+            const listed = (value: unknown[]) => ({ ...structuredClone(stored), [field]: value })
+            const added = [...list, { ...structuredClone(list[0]), [identity]: 'added' }]
+            await compare(`${field} moved`, stored, listed([...list].reverse()), ['field', field])
+            await compare(`${field} added with its name`, stored, listed(added), ['field', field], ['member', field, 'added'])
+            await compare(`${field} added without its name`, stored, listed(added), ['field', field])
+            await compare(`${field} removed with its name`, stored, listed(list.slice(1)), ['field', field], ['member', field, first])
+        }
+        expect(differences).toEqual([])
+    })
+
+    it.each(fixtures)('fills each field received in %s as a fill over the whole root does', (_name, storedRoot) => {
+        const stored = storedRoot()
+        // Every field takes the value a load of the whole root gives it.
+        const wholeFill = (data: Record<string, unknown>, fields: string[]) => {
+            const loaded = normalizeDatabaseDefaults({ ...structuredClone(data), characters: [], botPresets: [] } as unknown as Database) as unknown as Record<string, unknown>
+            for (const field of fields) if (loaded[field] !== undefined && loaded[field] !== null) data[field] = loaded[field]
+        }
+        const differences: string[] = []
+        const cases: [string, string[], Record<string, unknown>][] = [['every field', Object.keys(stored), stored]]
+        for (const field of Object.keys(stored)) {
+            const { [field]: _removed, ...removed } = stored
+            cases.push([`${field} kept`, [field], stored], [`${field} removed`, [field], removed])
+        }
+        for (const [name, fields, data] of cases) {
+            const expected = structuredClone(data)
+            wholeFill(expected, fields)
+            const actual = structuredClone(data)
+            fillRootFieldDefaults(actual as unknown as Database, fields)
+            if (comparable(actual) !== comparable(expected)) differences.push(name)
         }
         expect(differences).toEqual([])
     })

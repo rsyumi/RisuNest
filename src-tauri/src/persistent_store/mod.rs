@@ -545,6 +545,8 @@ pub(crate) struct RootSelectionResult {
     pub(crate) revision: i64,
     pub(crate) fields: serde_json::Map<String, Value>,
     pub(crate) orders: serde_json::Map<String, Value>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) whole_fields: Vec<String>,
     pub(crate) members: serde_json::Map<String, Value>,
 }
 

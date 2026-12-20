@@ -4679,6 +4679,7 @@ mod tests {
                 "revision": 1,
                 "fields": { "username": "synthetic" },
                 "orders": { "modules": ["m1", "m2"], "loadouts": ["l1", "l1"] },
+                "wholeFields": ["loadouts"],
                 "members": {
                     "modules": { "m1": { "id": "m1", "name": "first" } },
                     "explicitGlobalChatVariables": { "b": "2" },
@@ -4736,6 +4737,7 @@ mod tests {
                 "revision": 2,
                 "fields": { "username": "spaced" },
                 "orders": { "modules": ["m1", "m1"], "explicitGlobalChatVariables": ["k"] },
+                "wholeFields": ["modules", "explicitGlobalChatVariables"],
                 "members": { "modules": { "m1": { "id": "m1", "n": 1 } }, "explicitGlobalChatVariables": { "k": "v" } },
             }),
         );

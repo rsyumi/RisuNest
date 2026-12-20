@@ -63,6 +63,8 @@ export interface RootSelectionResult<
     revision: DataRevision
     fields: { [K in F]?: PersistentRoot[K] }
     orders: { [K in O]?: (string | null)[] }
+    /** Ordered fields kept as one value, whose changes need not name individual members. */
+    wholeFields?: readonly O[]
     members: { [K in M]: Record<string, RootMember<K>> }
 }
 
