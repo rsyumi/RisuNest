@@ -92,7 +92,7 @@ import {
     reconcileConversationSummaries,
 } from './conversationResidency'
 import { createMetadataOnlySelectedConversation, isMetadataOnlySelectedConversation } from './selectedConversationLifecycle'
-import { unitKeysChangeDisplayedData } from './displayedDataChanges'
+import { conversationPatchKeys, unitKeysChangeDisplayedData } from './displayedDataChanges'
 
 type CompleteCharacter = character
 type RootDatabase = PersistentRoot
@@ -597,8 +597,11 @@ function unitIntentAffectedKeys(mutations: readonly PersistentUnitMutation[], co
     for (const value of conversations) {
         if (value.type === 'delete') affectedKeys.push(JSON.stringify(['exists', 'conversation', value.characterId, value.conversationId]))
         else if (value.type === 'reorder') affectedKeys.push(JSON.stringify(['order', 'conversations', value.characterId]))
-        else affectedKeys.push(JSON.stringify(['messages', value.characterId, value.conversationId]))
+        else if (!value.patch || value.messages.length || value.deleteCount) {
+            affectedKeys.push(JSON.stringify(['messages', value.characterId, value.conversationId]))
+        }
     }
+    affectedKeys.push(...conversationPatchKeys(conversations))
     return affectedKeys
 }
 
@@ -1250,7 +1253,13 @@ export function createPersistentDataRuntime(
         })
         let pinnedSelection: { characterId: string | null; conversationId: string | null } | null = null
         let reopenConversation: string | null = null
-        const applied = await applyLwwWorkingSetUnits(database, projectionBaseline, lease, result.affectedKeys, dependencies.state.captureCharacterIndex?.(), localIntent, () => {
+        // The window already installed its metadata from the same pinned head or local patch.
+        const window = workingSet.captureSelectedConversationAuthority()
+        const keys = localIntent && window?.overlay?.revision === lease.revision ? result.affectedKeys.filter(key => {
+            const [kind, owner, id] = JSON.parse(key)
+            return kind !== 'conversation' || owner !== window.characterId || id !== window.conversationId
+        }) : result.affectedKeys
+        const applied = await applyLwwWorkingSetUnits(database, projectionBaseline, lease, keys, dependencies.state.captureCharacterIndex?.(), localIntent, () => {
             coordinator.assertPersistentMutationAllowed(authorityEpoch)
             if (dependencies.state.captureWorkingSetDatabase?.() !== database) throw new Error('Persistent working set changed during unit projection')
             dependencies.state.beforeCapture?.()

@@ -190,6 +190,7 @@ function createReader(
                 ? { revision, value: clone(conversation) as Chat }
                 : null
         }),
+        readConversationSelection: vi.fn(async () => null),
         readConversationMetadata: vi.fn(async () => null),
         readConversationWindow: async () => null,
         readPluginStorageValues: vi.fn(async ({ owner, afterKey, limit = 256 }) => {

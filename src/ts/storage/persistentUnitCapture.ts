@@ -1,5 +1,6 @@
 import type { Chat, character } from './database.svelte'
-import type { ConversationMutation, PersistentUnitMutation } from './persistentDataStore'
+import type { ConversationMetadataPatch, ConversationMutation, PersistentUnitMutation } from './persistentDataStore'
+import { captureVariables, variableMap, variableEdits } from './selectedConversationLifecycle'
 import { canonicalClone, canonicalValuesEqual, messageReplaceRange, requiresWholeObjectCapture } from './saveCoordinatorHelpers'
 import { isConversationSummaryStub } from './conversationResidency'
 import { captureEntryValue } from './entryBaselines'
@@ -22,6 +23,24 @@ export function diffFields(
     return mutations
 }
 
+export function conversationPatch(before: { scriptstate?: unknown }, after: { scriptstate?: unknown }): ConversationMetadataPatch | undefined {
+    const patch: ConversationMetadataPatch = { set: [], delete: [] }
+    for (const change of diffFields([], before, after, new Set(['message', 'id', 'scriptstate']))) {
+        const [field] = JSON.parse(change.key)
+        if (change.type === 'delete') patch.delete.push(field)
+        else patch.set.push([field, change.value])
+    }
+    const old = before.scriptstate, next = after.scriptstate
+    if (old !== next) {
+        if (variableMap(next) && (variableMap(old) || old === undefined)) {
+            const edits = variableEdits(variableMap(old) ? old : {}, next)
+            if (old === undefined || edits.set.length || edits.delete.length) patch.scriptstate = edits
+        } else if (next === undefined) patch.delete.push('scriptstate')
+        else if (!canonicalValuesEqual(old, next)) patch.set.push(['scriptstate', canonicalClone(next)])
+    }
+    return patch.set.length || patch.delete.length || patch.scriptstate ? patch : undefined
+}
+
 export function captureMaterializedCharacter(value: CompleteCharacter): CompleteCharacter {
     if (requiresWholeObjectCapture(value)) return canonicalClone(value)
     const result = Object.fromEntries(Object.keys(value).filter((key) => key !== 'chats' && value[key] !== undefined)
@@ -33,7 +52,7 @@ export function captureMaterializedCharacter(value: CompleteCharacter): Complete
             && Object.prototype.propertyIsEnumerable.call(chat, 'message'))))
         .map((key) => [key, key === 'message'
             ? chat.message.map((message, index) => captureEntryValue(String(index), message))
-            : canonicalClone(chat[key])])) as Chat)
+            : key === 'scriptstate' ? captureVariables(chat) : canonicalClone(chat[key])])) as Chat)
     return result
 }
 
@@ -55,12 +74,20 @@ export function diffMaterializedCharacter(before: CompleteCharacter, after: Comp
                 start: 0, deleteCount: 0, messages: message, conversation, configuredIndex: index })
             continue
         }
-        unitMutations.push(...diffFields(['conversation', after.chaId, chat.id], old, chat, new Set(['message', 'id'])))
+        let patch = conversationPatch(old, chat)
+        if (patch && !patch.scriptstate && !patch.delete.includes('scriptstate') && !patch.set.some(([key]) => key === 'scriptstate')) {
+            const unitKey = (field: string) => JSON.stringify(['conversation', after.chaId, chat.id, field])
+            for (const [field, value] of patch.set) unitMutations.push({ type: 'set', key: unitKey(field), value })
+            for (const field of patch.delete) unitMutations.push({ type: 'delete', key: unitKey(field) })
+            patch = undefined
+        }
         if (chat.message !== old.message && Object.hasOwn(chat, 'message') && Object.hasOwn(old, 'message')) {
             const range = messageReplaceRange(old.message, chat.message)
-            if (range.deleteCount || range.messages.length) {
-                conversations.push({ type: 'replace-range', characterId: after.chaId, conversationId: chat.id, ...range })
+            if (range.deleteCount || range.messages.length || patch) {
+                conversations.push({ type: 'replace-range', characterId: after.chaId, conversationId: chat.id, ...range, ...(patch && { patch }) })
             }
+        } else if (patch) {
+            conversations.push({ type: 'replace-range', characterId: after.chaId, conversationId: chat.id, start: 0, deleteCount: 0, messages: [], patch })
         }
     }
     const nextIds = new Set(after.chats.map((chat) => chat.id))

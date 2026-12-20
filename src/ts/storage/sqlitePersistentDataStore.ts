@@ -729,6 +729,10 @@ export class SqlitePersistentDataStore implements PersistentDataStore {
                     lease,
                 })
             },
+            readConversationSelection: async (characterId, conversationId, fields, scriptstateKeys) => {
+                assertActive()
+                return invokeStore('pds_read_conversation_selection', { characterId, conversationId, fields, scriptstateKeys, lease })
+            },
             readConversationMetadata: async (characterId, conversationId) => {
                 assertActive()
                 return invokeStore('pds_read_conversation_metadata', {

@@ -640,6 +640,7 @@ describe('SqlitePersistentDataStore', () => {
         await lease.queryConversations({ characterId: 'char-a', order: 'recent', limit: 10 })
         await lease.readConversation('char-a', 'conv-long')
         await lease.readConversationMetadata('char-a', 'conv-long')
+        await lease.readConversationSelection('char-a', 'conv-long', ['note'], ['$counter'])
         await lease.readConversationWindow({
             characterId: 'char-a',
             conversationId: 'conv-long',
@@ -679,6 +680,10 @@ describe('SqlitePersistentDataStore', () => {
             [
                 'pds_read_conversation_metadata',
                 { characterId: 'char-a', conversationId: 'conv-long', lease: 'lease-7' },
+            ],
+            [
+                'pds_read_conversation_selection',
+                { characterId: 'char-a', conversationId: 'conv-long', fields: ['note'], scriptstateKeys: ['$counter'], lease: 'lease-7' },
             ],
             [
                 'pds_read_conversation_window',

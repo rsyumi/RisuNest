@@ -1,4 +1,4 @@
-import type { WorkingSetCommit } from './persistentDataStore'
+import type { ConversationMutation, WorkingSetCommit } from './persistentDataStore'
 
 // Read by no rendered message: what every reply writes, and the character list order.
 const ROOT_UNDISPLAYED_FIELDS: ReadonlySet<string> = new Set(['statics', 'characterOrder'])
@@ -12,9 +12,22 @@ const CONVERSATION_UNDISPLAYED_FIELDS: ReadonlySet<string> = new Set([
 // Membership and order units of these scopes move rows or owners, which navigation handles.
 const STRUCTURAL_SCOPES: ReadonlySet<string> = new Set(['conversation', 'conversations', 'character', 'characters', 'plugin-storage'])
 
+export function conversationPatchKeys(conversations: readonly ConversationMutation[]): string[] {
+    const keys: string[] = []
+    for (const mutation of conversations) {
+        if (mutation.type !== 'replace-range' || !mutation.patch) continue
+        const { set, delete: removed, scriptstate } = mutation.patch
+        for (const key of [...set.map(([name]) => name), ...removed, ...(scriptstate ? ['scriptstate'] : [])]) {
+            keys.push(JSON.stringify(['conversation', mutation.characterId, mutation.conversationId, key]))
+        }
+    }
+    return keys
+}
+
 /** The unit keys a commit writes, with a replaced record as one key for the whole record. */
 export function committedUnitKeys(commit: WorkingSetCommit): string[] {
     const keys = (commit.unitMutations ?? []).map((mutation) => mutation.key)
+    if (commit.conversations) keys.push(...conversationPatchKeys(commit.conversations))
     for (const mutation of commit.rootMutations ?? []) keys.push(JSON.stringify(['root', mutation.key]))
     for (const field of Object.keys(commit.root ?? {})) keys.push(JSON.stringify(['root', field]))
     if (commit.replacePresets) keys.push(JSON.stringify(['order', 'presets']))

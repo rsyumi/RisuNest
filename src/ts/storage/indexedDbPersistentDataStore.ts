@@ -1344,6 +1344,23 @@ export class IndexedDbPersistentDataStore implements PersistentDataStore {
                     conversationId,
                 )
             },
+            readConversationSelection: async (characterId, conversationId, fields, scriptstateKeys) => {
+                assertActive()
+                const transaction = this.requireDatabase().transaction(['meta', 'conversations'], 'readonly')
+                await this.validateSnapshotLease(transaction, lease, generation, revision)
+                const result = await this.readConversationMetadataFromTransaction(transaction, revision, generation, characterId, conversationId)
+                if (!result) return null
+                const { conversation, totalMessages } = result.value
+                const map = conversation.scriptstate
+                const pick = (source: Record<string, unknown>, keys: string[]) =>
+                    Object.fromEntries(keys.filter(key => Object.hasOwn(source, key)).map(key => [key, source[key]]))
+                const scriptstateIsMap = !!map && typeof map === 'object' && !Array.isArray(map)
+                return {
+                    revision, totalMessages, fields: pick(conversation, fields),
+                    scriptstate: scriptstateIsMap ? pick(map, scriptstateKeys) : {},
+                    scriptstatePresent: Object.hasOwn(conversation, 'scriptstate'), scriptstateIsMap,
+                }
+            },
             readConversationMetadata: async (characterId, conversationId) => {
                 assertActive()
                 const transaction = this.requireDatabase().transaction(
@@ -2732,6 +2749,9 @@ export class IndexedDbPersistentDataStore implements PersistentDataStore {
             return
         }
         const key = this.conversationKey(generation, mutation.characterId, mutation.conversationId)
+        if (mutation.type === 'replace-range' && mutation.patch && (mutation.conversation || mutation.configuredIndex !== undefined)) {
+            throw new TypeError('Cannot patch a conversation replacement')
+        }
         if (mutation.type === 'delete') {
             transaction.objectStore('conversations').delete(key)
             await this.deleteConversationPages(
@@ -2822,6 +2842,28 @@ export class IndexedDbPersistentDataStore implements PersistentDataStore {
         const start = Math.max(0, Math.min(oldMessageCount, mutation.start))
         const deleteCount = Math.min(Math.max(0, mutation.deleteCount), oldMessageCount - start)
         const detail = mutation.conversation ?? existing.value.detail
+        if (mutation.patch) {
+            const patch = mutation.patch
+            const apply = (target: Record<string, unknown>, edits: typeof patch, excluded: string[]) => {
+                const seen = new Set(excluded)
+                for (const name of [...edits.delete, ...edits.set.map(([name]) => name)]) {
+                    if (seen.has(name)) throw new TypeError('Invalid conversation patch')
+                    seen.add(name)
+                }
+                for (const name of edits.delete) delete target[name]
+                for (const [name, value] of edits.set) {
+                    Object.defineProperty(target, name, { value, configurable: true, enumerable: true, writable: true })
+                }
+            }
+            apply(detail, patch, ['id', 'message', ...(patch.scriptstate ? ['scriptstate'] : [])])
+            if (patch.scriptstate) {
+                if (!Object.hasOwn(detail, 'scriptstate')) detail.scriptstate = {}
+                if (!detail.scriptstate || typeof detail.scriptstate !== 'object' || Array.isArray(detail.scriptstate)) {
+                    throw new TypeError('Expected chat variables to be a map')
+                }
+                apply(detail.scriptstate, patch.scriptstate, [])
+            }
+        }
         const delta = mutation.messages.length - deleteCount
 
         if (deleteCount > 0 || mutation.messages.length > 0) {

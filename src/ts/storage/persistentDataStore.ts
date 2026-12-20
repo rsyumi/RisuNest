@@ -524,6 +524,24 @@ export function validateConversationWindowQuery(input: ConversationWindowQuery):
     }
 }
 
+export interface ConversationEdits {
+    set: [string, unknown][]
+    delete: string[]
+}
+
+export interface ConversationMetadataPatch extends ConversationEdits {
+    scriptstate?: ConversationEdits
+}
+
+export interface ConversationSelection {
+    revision: DataRevision
+    totalMessages: number
+    fields: Record<string, unknown>
+    scriptstate: Record<string, unknown>
+    scriptstateIsMap: boolean
+    scriptstatePresent: boolean
+}
+
 export type ConversationMutation =
     | {
           type: 'replace-range'
@@ -533,6 +551,7 @@ export type ConversationMutation =
           deleteCount: number
           messages: Message[]
           conversation?: Omit<Chat, 'message'>
+          patch?: ConversationMetadataPatch
           configuredIndex?: number
       }
     | {
@@ -667,6 +686,9 @@ export interface PersistentRevisionReader {
     readCharacter(id: string): Promise<Versioned<CharacterDetail> | null>
     queryConversations(input: ConversationQuery): Promise<ConversationPage>
     readConversation(characterId: string, conversationId: string): Promise<Versioned<Chat> | null>
+    readConversationSelection(
+        characterId: string, conversationId: string, fields: string[], scriptstateKeys: string[],
+    ): Promise<ConversationSelection | null>
     readConversationMetadata(
         characterId: string,
         conversationId: string,

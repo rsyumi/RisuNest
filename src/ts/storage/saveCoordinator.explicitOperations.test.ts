@@ -416,7 +416,7 @@ describe('SaveCoordinator', () => {
                 type: 'replace-range',
                 characterId: 'char-a',
                 conversationId: 'chat-b',
-                conversation: expect.objectContaining({ name: 'Resident won' }),
+                patch: { set: [['name', 'Resident won']], delete: [] },
             }),
         ])
         expect(database.characters[0].chats[0].name).toBe('A')
@@ -616,7 +616,7 @@ describe('SaveCoordinator', () => {
             type: 'replace-range',
             characterId: 'char-a',
             conversationId: 'chat-b',
-            conversation: expect.objectContaining({ name: 'Resident winner' }),
+            patch: { set: [['name', 'Resident winner']], delete: [] },
         })
         expect(coordinator.hasPendingPersistenceWork).toBe(false)
     })

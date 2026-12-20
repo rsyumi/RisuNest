@@ -13,6 +13,7 @@ const leaseMembers = {
     revision: 'value',
     readRoot: 'method',
     readRootSelection: 'method',
+    readConversationSelection: 'method',
     queryPresets: 'method',
     readPreset: 'method',
     queryCharacters: 'method',

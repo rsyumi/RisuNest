@@ -1,7 +1,7 @@
 import type { WindowedConversationOverlay } from './windowedConversationOverlay'
 import type { PluginStorageWriteCheck } from '../plugins/pluginStorageProtection'
 import type { ConversationRowsRewrite } from '../conversationViewportSource'
-import { captureMaterializedCharacter, diffMaterializedCharacter, diffFields } from './persistentUnitCapture'
+import { conversationPatch, captureMaterializedCharacter, diffMaterializedCharacter, diffFields } from './persistentUnitCapture'
 import { isTauri } from '../platform'
 import { Mutex } from '../mutex'
 import { diffRootMutations } from './rootMutation'
@@ -27,6 +27,7 @@ import type {
     CharacterDetail,
     ContentChangeKey,
     ConversationMutation,
+    ConversationMetadataPatch,
     ConversationSummary,
     DataRevision,
     PersistentDataStore,
@@ -53,7 +54,7 @@ import {
 } from './conversationResidency'
 import { readPinnedConversationSummaries } from './workingSetCatalog'
 import { defineOwnEnumerableProperty } from './ownEnumerableProperty'
-import { isMetadataOnlySelectedConversation } from './selectedConversationLifecycle'
+import { captureVariables, variableMap, variableEdits, draftVariables, writeVariables, isMetadataOnlySelectedConversation } from './selectedConversationLifecycle'
 import { applyConversationBindingPatch, conversationBindingHolds, type ConversationBindingPatch } from './conversationBinding'
 import {
     applyCharacterDetailPatch,
@@ -95,7 +96,7 @@ import { PENDING_SAVE_BYTE_LIMIT as PENDING_BYTE_LIMIT } from './pendingDataSize
 import { jsonByteLength } from './nativePersistenceValue'
 import { collectOwnedAssetKeys } from './deletedOwnerAssetCleanup'
 import { captureMessagePages, cloneConversationByMessage, createsConversation, planConversationInsertPages, type ConversationInsertPlan } from './conversationInsertPages'
-import { committedUnitKeys } from './displayedDataChanges'
+import { committedUnitKeys, conversationPatchKeys } from './displayedDataChanges'
 import { PresetBodyNotLoadedError, createPresetRootView, createPresetSummaryStandIn, isPresetSummaryStandIn, type PresetBodyScope, type PresetRootView } from './presetMutationScope'
 import { presetRootFields } from './effectiveIdentityState'
 
@@ -416,7 +417,7 @@ function cloneOwnPropertiesExcept(
     const result: Record<string, unknown> = {}
     for (const key of Object.keys(value)) {
         if (key === excludedKey) continue
-        defineOwnEnumerableProperty(result, key, safeStructuredClone(value[key]))
+        defineOwnEnumerableProperty(result, key, key === 'scriptstate' && excludedKey === 'message' ? captureVariables(value) : safeStructuredClone(value[key]))
     }
     return result
 }
@@ -437,6 +438,32 @@ function captureWindowedCharacterShell(character: CompleteCharacter): WindowedCh
 
 type WindowedMetadata = Omit<Chat, 'message'>
 
+function withConversationPatch(metadata: WindowedMetadata, patch: ConversationMetadataPatch): WindowedMetadata {
+    const updated = { ...metadata }
+    writeVariables(updated, patch)
+    if (patch.scriptstate) {
+        const variables = draftVariables(variableMap(metadata.scriptstate) ? metadata.scriptstate : {})
+        writeVariables(variables, patch.scriptstate)
+        updated.scriptstate = variables as Chat['scriptstate']
+    }
+    return updated
+}
+
+function shellCanonical(shell: WindowedCharacterShell): string {
+    return canonicalJson({ ...shell, chats: shell.chats.map(({ scriptstate, ...chat }) => chat) })
+}
+
+function shellVariablesEqual(before: WindowedCharacterShell, after: WindowedCharacterShell) {
+    return before.chats.length === after.chats.length && before.chats.every((chat, i) => sameVariables(chat.scriptstate, after.chats[i].scriptstate))
+}
+
+function sameVariables(left: unknown, right: unknown): boolean {
+    if (left === right) return true
+    if (!variableMap(left) || !variableMap(right)) return variableMap(left) === variableMap(right) && canonicalValuesEqual(left, right)
+    const edits = variableEdits(left, right)
+    return !edits.set.length && !edits.delete.length
+}
+
 function withSelectedMetadata(shell: WindowedCharacterShell, metadata: WindowedMetadata): WindowedCharacterShell {
     return { ...shell, chats: shell.chats.map((chat) => chat.id === metadata.id ? metadata : chat) }
 }
@@ -444,11 +471,21 @@ function withSelectedMetadata(shell: WindowedCharacterShell, metadata: WindowedM
 /** Applies only locally changed fields. Variable maps retain independent changes to other keys. */
 function mergeWindowedMetadata(before: WindowedMetadata, local: WindowedMetadata, stored: WindowedMetadata): WindowedMetadata {
     const merged: Record<string, unknown> = { ...stored }
-    for (const change of diffFields([], before, local, new Set(['id', 'message']))) {
+    if (before.scriptstate !== local.scriptstate) {
+        if (local.scriptstate === undefined) delete merged.scriptstate
+        else if (stored.scriptstate === before.scriptstate || !variableMap(local.scriptstate)) merged.scriptstate = local.scriptstate
+        else {
+            const edits = variableEdits(variableMap(before.scriptstate) ? before.scriptstate : {}, local.scriptstate)
+            const variables = draftVariables(variableMap(stored.scriptstate) ? stored.scriptstate : {})
+            writeVariables(variables, edits)
+            merged.scriptstate = variables
+        }
+    }
+    for (const change of diffFields([], before, local, new Set(['id', 'message', 'scriptstate']))) {
         const [field] = JSON.parse(change.key) as [string]
         if (change.type === 'delete') {
             delete merged[field]
-        } else if ((field === 'scriptstate' || field === 'GLGlobalVariables' || field === 'savedToggleValues') &&
+        } else if ((field === 'GLGlobalVariables' || field === 'savedToggleValues') &&
             typeof change.value === 'object' && change.value && !Array.isArray(change.value)) {
             const result = { ...(merged[field] as object ?? {}) } as Record<string, unknown>
             for (const member of diffFields([], before[field] ?? {}, change.value)) {
@@ -471,7 +508,7 @@ function prepareWindowedActivationChange(
     change: WindowedConversationActivationChange
 } | null {
     if (!change.character && !change.conversation) return null
-    let persistedShell = safeStructuredClone(currentShell)
+    let persistedShell = { ...currentShell, chats: [...currentShell.chats] }
     const detached: WindowedConversationActivationChange = {}
 
     if (change.character) {
@@ -534,7 +571,7 @@ function prepareWindowedActivationChange(
         ] = safeStructuredClone(before)
         detached.conversation = {
             before: safeStructuredClone(before),
-            after: safeStructuredClone(after),
+            after: currentMatches[0],
         }
     }
 
@@ -623,7 +660,7 @@ function conversationMatchesAfterIdNormalization(
     const { message: projectedMessages, ...projectedMetadata } = projected
     const { message: capturedMessages, ...capturedMetadata } = captured
     return (
-        canonicalJson(projectedMetadata) === canonicalJson(capturedMetadata) &&
+        !conversationPatch(projectedMetadata, capturedMetadata) && projectedMetadata.id === capturedMetadata.id &&
         (projectedMessages === capturedMessages || (
             projectedMessages.length === capturedMessages.length &&
             projectedMessages.every((message, index) =>
@@ -639,7 +676,7 @@ function conversationJsonEquals(left: Chat, right: Chat): boolean {
         return canonicalJson(left) === canonicalJson(right)
     const { message: leftMessages, ...leftMetadata } = left
     const { message: rightMessages, ...rightMetadata } = right
-    if (canonicalJson(leftMetadata) !== canonicalJson(rightMetadata)) return false
+    if (conversationPatch(leftMetadata, rightMetadata) || leftMetadata.id !== rightMetadata.id) return false
     if (leftMessages === rightMessages) return true
     if (leftMessages.length !== rightMessages.length) return false
     for (let index = 0; index < leftMessages.length; index++) {
@@ -652,7 +689,7 @@ function conversationJsonEquals(left: Chat, right: Chat): boolean {
 /** A copy whose metadata is owned and whose message array is shared. */
 function cloneConversationSharingMessages(conversation: Chat): Chat {
     const { message, ...metadata } = conversation
-    return { ...safeStructuredClone(metadata), message } as Chat
+    return { ...metadata, message } as Chat
 }
 
 /**
@@ -663,6 +700,7 @@ function replayConversationPrefix(
     baseline: Chat,
     recorded: readonly (readonly (ConversationMutation & { type: 'replace-range' })[])[],
     sharesMessages: boolean,
+    metadata: Record<string, unknown>,
 ): Chat {
     const message = sharesMessages ? baseline.message : baseline.message.slice()
     if (!sharesMessages) {
@@ -672,7 +710,6 @@ function replayConversationPrefix(
             }
         }
     }
-    const { message: _message, ...metadata } = recorded.at(-1)!.at(-1)!.conversation as Chat
     return { ...metadata, message } as Chat
 }
 
@@ -896,7 +933,7 @@ export class SaveCoordinator {
     private pendingWindowedChatListChange: PendingWindowedChatListChange | null = null
     private pendingCharacterRecency: PendingCharacterRecency | null = null
     private readonly pendingCommittedProjections: { revision: DataRevision; publish: (head: DataRevision) => Promise<void>; retire?: () => void }[] = []
-    private pendingWindowedMetadataRevision?: DataRevision
+    private pendingWindowedMetadata?: { revision: DataRevision; patches?: ConversationMetadataPatch[] }
     private pendingWindowedRewrites?: { revision: DataRevision; ranges: ConversationRowsRewrite[] }
     private windowedDirtySince: number | undefined
     private pendingWindowedNotification: PersistedConversationMutationEvent | null = null
@@ -1109,7 +1146,7 @@ export class SaveCoordinator {
         this.windowedDirtySince = undefined
         this.pendingWindowedNotification = null
         this.retireCommittedProjection()
-        this.pendingWindowedMetadataRevision = undefined
+        this.pendingWindowedMetadata = undefined
         this.pendingWindowedRewrites = undefined
         this.pendingWindowedActivationChange = null
         this.pendingWindowedChatListChange = null
@@ -1233,7 +1270,7 @@ export class SaveCoordinator {
         )
         if (
             matchingConversations.length !== 1 ||
-            canonicalJson(shell) !== canonicalJson(currentShell)
+            shellCanonical(shell) !== shellCanonical(currentShell) || !shellVariablesEqual(shell, currentShell)
         )
             return false
         let persistedShell = shell
@@ -1249,7 +1286,7 @@ export class SaveCoordinator {
         }
         this.windowedCharacterBaseline = {
             shell: persistedShell,
-            shellCanonical: canonicalJson(persistedShell),
+            shellCanonical: shellCanonical(persistedShell),
             authority: { ...authority },
         }
         this.characterBaseline = null
@@ -1480,7 +1517,8 @@ export class SaveCoordinator {
             return
         }
 
-        const detached = safeStructuredClone(event)
+        const { conversation, ...evidence } = event
+        const detached = { ...safeStructuredClone(evidence), conversation: cloneOwnPropertiesExcept(conversation, 'message') }
         this.markPersistentDataDirty(estimatedBytes)
         const newest = this.pendingConversationMutations.at(-1)
         if (newest && foldConversationMutation(newest, detached, [detached.sessionVersion])) return
@@ -1539,10 +1577,10 @@ export class SaveCoordinator {
         )
             return false
         const beforeShell = captureWindowedCharacterShell(before)
-        const beforeCanonical = canonicalJson(beforeShell)
-        if (beforeCanonical !== baseline.shellCanonical) return false
+        const beforeCanonical = shellCanonical(beforeShell)
+        if (beforeCanonical !== baseline.shellCanonical || !shellVariablesEqual(baseline.shell, beforeShell)) return false
         const afterShell = captureWindowedCharacterShell(after)
-        if (canonicalJson(afterShell) === beforeCanonical) return true
+        if (shellCanonical(afterShell) === beforeCanonical && shellVariablesEqual(beforeShell, afterShell)) return true
 
         const afterIds = new Set<string>()
         for (const conversation of afterShell.chats) {
@@ -2203,7 +2241,7 @@ export class SaveCoordinator {
                     const baseline = this.windowedCharacterBaseline
                     const conversation = baseline.shell.chats.find((chat) => chat.id === conversationId)
                     if (conversation) applyConversationBindingPatch(conversation, patch)
-                    baseline.shellCanonical = canonicalJson(baseline.shell)
+                    baseline.shellCanonical = shellCanonical(baseline.shell)
                 } else if (this.characterBaselineId === characterId && this.characterBaseline) {
                     const baseline = JSON.parse(this.characterBaseline) as CompleteCharacter
                     const conversation = baseline.chats.find((chat) => chat.id === conversationId)
@@ -2314,7 +2352,7 @@ export class SaveCoordinator {
             if (this.windowedCharacterBaseline?.authority.characterId === characterId) {
                 const baseline = this.windowedCharacterBaseline
                 applyCharacterDetailPatch(baseline.shell, clonePatch())
-                baseline.shellCanonical = canonicalJson(baseline.shell)
+                baseline.shellCanonical = shellCanonical(baseline.shell)
             } else if (this.characterBaselineId === characterId && this.characterBaseline) {
                 const baseline = JSON.parse(this.characterBaseline) as CompleteCharacter
                 applyCharacterDetailPatch(baseline, clonePatch())
@@ -3468,6 +3506,11 @@ export class SaveCoordinator {
             }
             if (this.dependencies.captureCharacters && !windowedCapture) {
                 if (recordedConversations) {
+                    if (commit.unitMutations?.length) {
+                        const covered = new Set(conversationPatchKeys(recordedConversations))
+                        commit.unitMutations = commit.unitMutations.filter(({ key }) => !covered.has(key))
+                        if (!commit.unitMutations.length) delete commit.unitMutations
+                    }
                     const recordedTargets = new Set(recordedConversations.flatMap((mutation) => mutation.type === 'reorder'
                         ? [] : [JSON.stringify([mutation.characterId, mutation.conversationId])]))
                     commit.conversations = [...(commit.conversations ?? []).filter((mutation) => mutation.type === 'reorder'
@@ -4127,7 +4170,7 @@ export class SaveCoordinator {
             )
             const { message: _message, ...shell } = summary
             baseline.shell.chats[matches[0].index] = shell
-            baseline.shellCanonical = canonicalJson(baseline.shell)
+            baseline.shellCanonical = shellCanonical(baseline.shell)
             return
         }
         if (this.characterBaselineId !== result.characterId || this.characterBaseline === null)
@@ -4210,9 +4253,19 @@ export class SaveCoordinator {
         const authority = baseline?.authority
         const overlay = authority?.overlay
         if (!baseline || !authority || !overlay || revision < overlay.revision) return
-        if (overlay.revision < revision || this.pendingWindowedMetadataRevision === revision) {
+        if (overlay.revision < revision || this.pendingWindowedMetadata?.revision === revision) {
             const install = async (pinned: PersistentRevisionReader) => {
                 this.assertReadRevision(revision, pinned.revision)
+                const pending = this.pendingWindowedMetadata
+                if (pending?.revision === revision && pending.patches && overlay.revision === revision) {
+                    const selected = baseline.shell.chats.find(chat => chat.id === authority.conversationId)
+                    if (selected && baseline === this.windowedCharacterBaseline) {
+                        const stored = pending.patches.reduce(withConversationPatch, selected)
+                        this.installWindowedMetadata(baseline, stored, 'patch')
+                        this.pendingWindowedMetadata = undefined
+                        return
+                    }
+                }
                 const metadata = await pinned.readConversationMetadata(authority.characterId, authority.conversationId)
                 if (!metadata) {
                     const owner = await pinned.readCharacter(authority.characterId)
@@ -4228,7 +4281,7 @@ export class SaveCoordinator {
                     !await overlay.rebase(pinned, metadata.value.totalMessages) ||
                     this.windowedCharacterBaseline !== baseline) return
                 this.installWindowedMetadata(baseline, metadata.value.conversation)
-                this.pendingWindowedMetadataRevision = undefined
+                this.pendingWindowedMetadata = undefined
             }
             if (reader) await install(reader)
             else await withPersistentRevisionLease(await this.dependencies.store.acquireRevision(revision), install)
@@ -4257,22 +4310,36 @@ export class SaveCoordinator {
         }
     }
 
-    private installWindowedMetadata(baseline: WindowedSelectedCharacterCapture, stored: WindowedMetadata): void {
+    private installWindowedMetadata(baseline: WindowedSelectedCharacterCapture, stored: WindowedMetadata, origin: 'remote' | 'local' | 'patch' = 'remote'): void {
+        const localCommit = origin === 'local'
         const old = baseline.shell.chats.find((chat) => chat.id === stored.id)
         if (!old) return
         const resident = this.dependencies.captureSelectedCharacter()?.chats.find((chat) => chat.id === stored.id)
         if (resident) {
             const local = cloneOwnPropertiesExcept(resident as unknown as Record<string, unknown>, 'message') as WindowedMetadata
             const merged = mergeWindowedMetadata(old, local, stored)
+            if (origin === 'patch' && variableMap(stored.scriptstate) && variableMap(merged.scriptstate)) {
+                const map = (resident.scriptstate ??= {})
+                writeVariables(map, variableEdits(variableMap(local.scriptstate) ? local.scriptstate : {}, merged.scriptstate))
+                if (merged.scriptstate === stored.scriptstate) stored = { ...stored, scriptstate: captureVariables(resident) as Chat['scriptstate'] }
+            } else if (!localCommit && variableMap(stored.scriptstate)) {
+                resident.scriptstate = stored.scriptstate
+                const snapshot = captureVariables(resident) as Chat['scriptstate']
+                if (variableMap(merged.scriptstate) && merged.scriptstate !== stored.scriptstate) {
+                    writeVariables(resident.scriptstate!, variableEdits(stored.scriptstate, merged.scriptstate))
+                }
+                stored = { ...stored, scriptstate: snapshot }
+            }
             for (const key of Object.keys(resident)) {
-                if (key !== 'message' && !Object.hasOwn(merged, key)) delete resident[key]
+                if (key !== 'message' && (!localCommit || key !== 'scriptstate') && !Object.hasOwn(merged, key)) delete resident[key]
             }
             for (const key of Object.keys(merged)) {
+                if (key === 'scriptstate' && (localCommit || (variableMap(stored.scriptstate) && variableMap(merged.scriptstate)))) continue
                 if (!canonicalValuesEqual(resident[key], merged[key])) resident[key] = safeStructuredClone(merged[key])
             }
         }
         baseline.shell = withSelectedMetadata(baseline.shell, stored)
-        baseline.shellCanonical = canonicalJson(baseline.shell)
+        baseline.shellCanonical = shellCanonical(baseline.shell)
         const activation = this.pendingWindowedActivationChange?.change.conversation
         if (activation) {
             activation.after = mergeWindowedMetadata(activation.before, activation.after, stored)
@@ -4285,7 +4352,7 @@ export class SaveCoordinator {
             if (previous && next) {
                 list.after = withSelectedMetadata(list.after, mergeWindowedMetadata(previous, next, stored))
                 list.before = withSelectedMetadata(list.before, stored)
-                list.beforeCanonical = canonicalJson(list.before)
+                list.beforeCanonical = shellCanonical(list.before)
             }
         }
     }
@@ -4299,7 +4366,7 @@ export class SaveCoordinator {
             ?? this.pendingWindowedActivationChange?.change.conversation?.after
             ?? baseline.shell.chats.find((chat) => chat.id === authority.conversationId)!
         const localMetadata = captured.shell.chats.find((chat) => chat.id === authority.conversationId)!
-        const metadataChanged = canonicalJson(expectedMetadata) !== canonicalJson(localMetadata)
+        const metadataChanged = !!conversationPatch(expectedMetadata, localMetadata)
         if (authority.sessionVersion === authority.persistedSessionVersion && !metadataChanged) return false
         const prefix = overlay.freeze()
         let acknowledged = false
@@ -4314,18 +4381,21 @@ export class SaveCoordinator {
                         if (overlay.revision !== revision) throw new Error('Selected conversation revision was not prepared')
                         const stored = baseline.shell.chats.find((chat) => chat.id === authority.conversationId)!
                         const metadata = mergeWindowedMetadata(expectedMetadata, localMetadata, stored)
-                        const units = diffFields(['conversation', authority.characterId, authority.conversationId], stored, metadata)
+                        const patch = conversationPatch(stored, metadata)
                         const plan = await overlay.plan(prefix, reader, overlay.storedCount)
-                        return { plan, metadata, units }
+                        return { plan, metadata, patch }
                     })
                     if (!prepared) return true
-                    const { plan, metadata, units } = prepared
-                    const changed = plan.mutations.length > 0 || units.length > 0
-                    const durable = changed
-                        ? (await this.dependencies.store.commit({ expectedRevision: revision,
-                            ...(plan.mutations.length ? { conversations: [...plan.mutations] } : {}),
-                            ...(units.length ? { unitMutations: units } : {}),
-                        })).revision : revision
+                    const { plan, metadata, patch } = prepared
+                    const conversations: ConversationMutation[] = [...plan.mutations]
+                    if (patch) {
+                        const last = conversations.at(-1)
+                        if (last?.type === 'replace-range') conversations[conversations.length - 1] = { ...last, patch }
+                        else conversations.push({ type: 'replace-range', characterId: authority.characterId,
+                            conversationId: authority.conversationId, start: 0, deleteCount: 0, messages: [], patch })
+                    }
+                    const changed = conversations.length > 0
+                    const durable = changed ? (await this.dependencies.store.commit({ expectedRevision: revision, conversations })).revision : revision
                     this.currentRevision = durable
                     overlay.acknowledge(plan, durable)
                     acknowledged = true
@@ -4343,8 +4413,8 @@ export class SaveCoordinator {
                             sessionToken: authority.sessionToken, sessionVersion: authority.sessionVersion, revision: durable } : null
                     if (overlay.persistedVersion === this.dependencies.captureSelectedConversationAuthority?.()?.sessionVersion) this.windowedDirtySince = undefined
                     if (changed && this.dependencies.officialPublisher) this.deferPublication(durable)
-                    this.installWindowedMetadata(baseline, metadata)
-                    if (units.length) this.dependencies.onLiveUnitsCommitted?.(units.map((unit) => unit.key))
+                    this.installWindowedMetadata(baseline, metadata, 'local')
+                    if (patch) this.dependencies.onLiveUnitsCommitted?.(conversationPatchKeys(conversations))
                     await this.prepareWindowedRevision(durable)
                     if (changed) this.dependencies.onLocalRevision?.(durable, overlay.storedCount)
                     if (changed && publishOfficial && this.dependencies.officialPublisher) await this.applyDeferredPublication()
@@ -4472,11 +4542,12 @@ export class SaveCoordinator {
         const character = this.completeGenerationBaseline(session)
         const base = character?.chats.find(chat => chat.id === session.conversationId)
         if (!character || !Array.isArray(base?.message)) return
-        const stored: Chat = { ...base, message: base.message.slice() }
+        let stored: Chat = { ...base, message: base.message.slice() }
         for (const range of prepared.conversations) {
             if (range.type !== 'replace-range' || range.characterId !== session.characterId ||
                 range.conversationId !== session.conversationId) return
             replaceArrayRange(stored.message, range.start, range.deleteCount, range.messages)
+            if (range.patch) stored = { ...withConversationPatch(stored, range.patch), message: stored.message } as Chat
         }
         for (const mutation of prepared.unitMutations) {
             const [kind, characterId, conversationId, field] = JSON.parse(mutation.key)
@@ -4656,18 +4727,15 @@ export class SaveCoordinator {
                     )
                 }
                 projectedShell.chats[projectedShell.chats.indexOf(matches[0])] =
-                    safeStructuredClone(conversationChange.after)
-                if (authority.overlay) {
-                    unitMutations.push(...diffFields(['conversation', authority.characterId, authority.conversationId],
-                        conversationChange.before, conversationChange.after))
-                } else mutations.push({
+                    conversationChange.after
+                mutations.push({
                     type: 'replace-range',
                     characterId: authority.characterId,
                     conversationId: authority.conversationId,
                     start: 0,
                     deleteCount: 0,
                     messages: [],
-                    conversation: safeStructuredClone(conversationChange.after),
+                    patch: conversationPatch(conversationChange.before, conversationChange.after),
                 })
             }
         }
@@ -4682,14 +4750,9 @@ export class SaveCoordinator {
                     'chat-list evidence belongs to another authority',
                 )
             }
-            const projected = await this.projectWindowedChatListChange(
-                chatList,
-                projectedShell,
-                authority.conversationId,
-            )
+            const projected = this.projectWindowedChatListChange(chatList, projectedShell)
             projectedShell = projected.shell
             mutations.push(...projected.mutations)
-            unitMutations.push(...projected.units)
             if (projected.character) activationCharacter = projected.character
         }
         // A received removal or reorder can move the same selected conversation to a new page.
@@ -4722,7 +4785,7 @@ export class SaveCoordinator {
             if (
                 authority.sessionVersion !== authority.persistedSessionVersion ||
                 authority.totalMessages !== baseline.authority.totalMessages ||
-                current.shellCanonical !== canonicalJson(projectedShell)
+                current.shellCanonical !== shellCanonical(projectedShell) || !shellVariablesEqual(projectedShell, current.shell)
             ) {
                 throw new WindowedConversationRequiresCompatibilityError(
                     'selected changes have no exact mutation evidence',
@@ -4783,10 +4846,7 @@ export class SaveCoordinator {
                     'mutation versions are not a contiguous prefix',
                 )
             }
-            const conversationMetadata = cloneOwnPropertiesExcept(
-                event.conversation as Record<string, unknown>,
-                'message',
-            ) as Omit<Chat, 'message'>
+            const patch = conversationPatch(projectedMatches[0], event.conversation)
             for (const range of event.mutations) {
                 if (range.completeOwner) {
                     throw new WindowedConversationRequiresCompatibilityError(
@@ -4808,7 +4868,7 @@ export class SaveCoordinator {
                     start: range.start,
                     deleteCount,
                     messages,
-                    conversation: safeStructuredClone(conversationMetadata),
+                    ...(patch && range === event.mutations.at(-1) && { patch }),
                 })
             }
             const target = projectedMatches[0] as Record<string, unknown>
@@ -4817,14 +4877,14 @@ export class SaveCoordinator {
                 if (!Object.hasOwn(metadata, key)) delete target[key]
             }
             for (const key of Object.keys(metadata)) {
-                if (key !== 'message') target[key] = safeStructuredClone(metadata[key])
+                if (key !== 'message') target[key] = metadata[key]
             }
             expectedVersion = event.sessionVersion
         }
         if (
             expectedVersion !== authority.sessionVersion ||
             messageCount !== authority.totalMessages ||
-            canonicalJson(projectedShell) !== current.shellCanonical
+            shellCanonical(projectedShell) !== current.shellCanonical || !shellVariablesEqual(projectedShell, current.shell)
         ) {
             throw new WindowedConversationRequiresCompatibilityError(
                 'mutation evidence does not explain the selected projection',
@@ -4845,17 +4905,15 @@ export class SaveCoordinator {
      * summary stubs with placeholder bodies, so their metadata changes are applied key
      * by key onto the persisted metadata instead of being written whole.
      */
-    private async projectWindowedChatListChange(
+    private projectWindowedChatListChange(
         change: PendingWindowedChatListChange,
         projectedShell: WindowedCharacterShell,
-        selectedConversationId: string,
-    ): Promise<{
+    ): {
         shell: WindowedCharacterShell
         mutations: ConversationMutation[]
-        units: PersistentUnitMutation[]
         character?: CharacterDetail
-    }> {
-        if (canonicalJson(projectedShell) !== change.beforeCanonical) {
+    } {
+        if (shellCanonical(projectedShell) !== change.beforeCanonical || !shellVariablesEqual(projectedShell, change.before)) {
             throw new WindowedConversationRequiresCompatibilityError(
                 'chat-list evidence does not match the persisted baseline',
             )
@@ -4867,7 +4925,6 @@ export class SaveCoordinator {
         const afterIds = change.after.chats.map((conversation) => conversation.id!)
         const surviving = new Set(afterIds)
         const mutations: ConversationMutation[] = []
-        const units: PersistentUnitMutation[] = []
         const order: string[] = []
         for (const conversation of change.before.chats) {
             if (surviving.has(conversation.id!)) {
@@ -4878,53 +4935,16 @@ export class SaveCoordinator {
         }
         for (const conversation of change.after.chats) {
             const previous = beforeById.get(conversation.id)
-            if (!previous || canonicalJson(previous) === canonicalJson(conversation)) continue
-            if (conversation.id === selectedConversationId && this.windowedCharacterBaseline?.authority.overlay) {
-                units.push(...diffFields(['conversation', characterId, conversation.id!], previous, conversation, new Set(['id'])))
-                continue
-            }
-            let metadata: Omit<Chat, 'message'>
-            if (conversation.id === selectedConversationId) {
-                metadata = safeStructuredClone(conversation)
-            } else {
-                const persisted = await this.dependencies.store.readConversationMetadata(
-                    characterId,
-                    conversation.id!,
-                )
-                if (persisted && this.windowedCharacterBaseline?.authority.overlay) this.assertReadRevision(this.revision, persisted.revision)
-                if (!persisted || persisted.revision !== this.revision) {
-                    throw new WindowedConversationRequiresCompatibilityError(
-                        'persistent conversation metadata changed',
-                    )
-                }
-                const patched = safeStructuredClone(persisted.value.conversation) as Record<
-                    string,
-                    unknown
-                >
-                const before = previous as Record<string, unknown>
-                const after = conversation as Record<string, unknown>
-                for (const key of Object.keys(before)) {
-                    if (!Object.hasOwn(after, key)) delete patched[key]
-                }
-                for (const key of Object.keys(after)) {
-                    const unchanged =
-                        Object.hasOwn(before, key) &&
-                        (before[key] === after[key] ||
-                            (before[key] !== undefined &&
-                                after[key] !== undefined &&
-                                canonicalJson(before[key]) === canonicalJson(after[key])))
-                    if (!unchanged) patched[key] = safeStructuredClone(after[key])
-                }
-                metadata = patched as Omit<Chat, 'message'>
-            }
-            mutations.push({
+            if (!previous) continue
+            const patch = conversationPatch(previous, conversation)
+            if (patch) mutations.push({
                 type: 'replace-range',
                 characterId,
                 conversationId: conversation.id!,
                 start: 0,
                 deleteCount: 0,
                 messages: [],
-                conversation: metadata,
+                patch,
             })
         }
         for (const conversation of change.after.chats) {
@@ -4963,7 +4983,6 @@ export class SaveCoordinator {
         return {
             shell: { ...change.after, chats: change.after.chats.map((conversation) => ({ ...conversation })) },
             mutations,
-            units,
             character:
                 canonicalJson(beforeDetail) === canonicalJson(afterDetail)
                     ? undefined
@@ -4978,6 +4997,7 @@ export class SaveCoordinator {
                 captured.windowedCharacter !== null &&
                 captured.windowedCharacter.shellCanonical ===
                     this.windowedCharacterBaseline.shellCanonical &&
+                shellVariablesEqual(this.windowedCharacterBaseline.shell, captured.windowedCharacter.shell) &&
                 sameWindowedAuthority(
                     captured.windowedCharacter.authority,
                     this.windowedCharacterBaseline.authority,
@@ -5057,10 +5077,6 @@ export class SaveCoordinator {
                 if (previous && !continuesSession && !startsReplacementSession) break
 
                 const eventMutations: (ConversationMutation & { type: 'replace-range' })[] = []
-                const conversationMetadata = safeStructuredClone(event.conversation) as Omit<
-                    Chat,
-                    'message'
-                >
                 let valid = true
                 for (const range of event.mutations) {
                     const deleteCount = range.completeOwner
@@ -5084,7 +5100,6 @@ export class SaveCoordinator {
                         start: range.start,
                         deleteCount,
                         messages,
-                        conversation: safeStructuredClone(conversationMetadata),
                     })
                 }
                 if (!valid) break
@@ -5094,7 +5109,7 @@ export class SaveCoordinator {
                     if (key !== 'message' && !Object.hasOwn(metadata, key)) delete target[key]
                 }
                 for (const [key, value] of Object.entries(metadata)) {
-                    if (key !== 'message') target[key] = safeStructuredClone(value)
+                    if (key !== 'message') target[key] = value
                 }
                 conversationMutations.push(eventMutations)
                 previousEvent = event
@@ -5106,7 +5121,7 @@ export class SaveCoordinator {
             for (let count = conversationMutations.length; count > 0; count--) {
                 const candidate = count === conversationMutations.length
                     ? conversation
-                    : replayConversationPrefix(baselineConversation, conversationMutations.slice(0, count), sharesMessages)
+                    : replayConversationPrefix(baselineConversation, conversationMutations.slice(0, count), sharesMessages, conversationPending[count - 1].event.conversation)
                 if (conversationMatchesAfterIdNormalization(candidate, capturedMatches[0])) {
                     coveredCount = count
                     coveredConversation = candidate
@@ -5115,10 +5130,14 @@ export class SaveCoordinator {
             }
             if (coveredCount === 0 || !coveredConversation) continue
             if (!conversationJsonEquals(coveredConversation, capturedMatches[0])) exactConversationValues = false
+            let before: { scriptstate?: unknown } = baselineConversation
             projected.chats[projectedIndex] = coveredConversation
             for (let index = 0; index < coveredCount; index++) {
                 const pendingMutation = conversationPending[index]
                 coveredSet.add(pendingMutation)
+                const patch = conversationPatch(before, pendingMutation.event.conversation)
+                if (patch) conversationMutations[index].at(-1)!.patch = patch
+                before = pendingMutation.event.conversation
                 mutationsByPending.set(pendingMutation, conversationMutations[index])
             }
         }
@@ -5220,14 +5239,15 @@ export class SaveCoordinator {
             if (!Array.isArray(capturedChat.message) || !Array.isArray(baselineChat.message)) {
                 return null
             }
-            const { message, ...conversation } = capturedChat
+            const { message } = capturedChat
+            const patch = conversationPatch(baselineChat, capturedChat)
             const range = messageReplaceRange(baselineChat.message, message)
             mutations.push({
                 type: 'replace-range',
                 characterId: character.chaId,
                 conversationId,
                 ...range,
-                conversation,
+                ...(patch && { patch }),
             })
         }
         return mutations.length > 0 ? mutations : capturedChatPage !== baselineChatPage ? [] : null
@@ -5305,7 +5325,7 @@ export class SaveCoordinator {
                 conversationStubIds: new Set(),
                 windowedCharacter: {
                     shell,
-                    shellCanonical: ownedShell?.json ?? canonicalJson(shell),
+                    shellCanonical: shellCanonical(shell),
                     authority: { ...windowedAuthority },
                 },
             }
@@ -5645,7 +5665,11 @@ export class SaveCoordinator {
                     ({ ...range, deleteCount: range.messages.length })))
                 if (advanced) this.pendingWindowedRewrites = { revision: result.revision, ranges: storedRows.rewritten }
             } else overlay.advanceUntouched(input.expectedRevision, result.revision)
-            if (writesMetadata) this.pendingWindowedMetadataRevision = result.revision
+            const patches = input.conversations?.flatMap(range => range.type === 'replace-range' && range.patch &&
+                range.characterId === authority.characterId && range.conversationId === authority.conversationId ? [range.patch] : [])
+            if (writesMetadata || patches?.length) this.pendingWindowedMetadata = {
+                revision: result.revision, patches: writesMetadata ? undefined : patches,
+            }
         }
         return result
     }
@@ -5773,8 +5797,12 @@ export class SaveCoordinator {
             }
             if (ids.size > 0) return null
             const changes = diffMaterializedCharacter(before, { ...detail.value, chats } as CompleteCharacter)
-            keys.push(...changes.unitMutations.map((value) => value.key),
-                ...changes.conversations.flatMap((value) => value.type === 'reorder' ? [] : [JSON.stringify(['messages', value.characterId, value.conversationId])]))
+            keys.push(...changes.unitMutations.map((value) => value.key), ...conversationPatchKeys(changes.conversations))
+            for (const change of changes.conversations) {
+                if (change.type === 'reorder') continue
+                if (change.type === 'replace-range' && change.patch && !change.deleteCount && !change.messages.length) continue
+                keys.push(JSON.stringify(['messages', change.characterId, change.conversationId]))
+            }
         }
         return { keys, characterIds: [...conversationIds.keys()] }
     }
@@ -5885,7 +5913,7 @@ export class SaveCoordinator {
                     this.windowedCharacterBaseline.shell.chats.find(chat => chat.id === authority.conversationId)
                 const shell = selectedMetadata ? withSelectedMetadata(projected, selectedMetadata) : projected
                 this.windowedCharacterBaseline.shell = shell
-                this.windowedCharacterBaseline.shellCanonical = canonicalJson(shell)
+                this.windowedCharacterBaseline.shellCanonical = shellCanonical(shell)
             }
             if (authority.overlay?.revision === revision) return
             if (!authority.overlay && this.lastCommitExpectedRevision > authority.storeRevision) preserveSelectedRows = selectedMessagesUntouched = false
@@ -6396,6 +6424,7 @@ export class SaveCoordinator {
                 captured.windowedCharacter !== null &&
                 captured.windowedCharacter.shellCanonical ===
                     expected.windowedCharacter.shellCanonical &&
+                shellVariablesEqual(expected.windowedCharacter.shell, captured.windowedCharacter.shell) &&
                 sameWindowedAuthority(
                     captured.windowedCharacter.authority,
                     expected.windowedCharacter.authority,

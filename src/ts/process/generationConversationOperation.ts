@@ -3,7 +3,7 @@ import { safeStructuredClone } from '../safeStructuredClone'
 import type { ConversationOperationCommit } from './conversationOperationContext'
 import type { Chat, Message } from '../storage/database.svelte'
 import {
-    cloneConversationMetadata,
+    captureConversationMetadata,
     type ActiveConversationSession,
     type MessageLocator,
 } from '../storage/activeConversationSession'
@@ -65,7 +65,7 @@ function commitSessionMetadata(
         writeMetadata(options.chat, changes)
         return false
     }
-    const expectedMetadata = cloneConversationMetadata(options.chat)
+    const expectedMetadata = captureConversationMetadata(options.chat)
     try {
         session.applyOperation({
             expectedVersion: session.version,
