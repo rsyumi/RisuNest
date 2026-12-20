@@ -1396,6 +1396,12 @@ fn root_store_keeps_the_exact_bytes_of_every_root_form() {
         (br#"{"x":{"$serde_json::private::RawValue":"1"},"modules":[{"$serde_json::private::RawValue":"{\"id\":\"m\"}"}],"protectedPresetValues":{"$serde_json::private::RawValue":"{}"}}"#.to_vec(), Some(vec![("x", Json), ("modules", Json), ("protectedPresetValues", Json)])),
         (br#"{"plugins":[{"name":"p1","script":"x","futureField":{"nested":[1,2]}},{"name":"p2","version":"3.0"}],"unknownRootSetting":{"v":1}}"#.to_vec(), Some(vec![("plugins", Collection), ("unknownRootSetting", Json)])),
         (br#"{"modules":[],"explicitGlobalChatVariables":{},"loadouts":[{"id":"l"}],"customModels":[{"id":"c"}],"personas":[{"id":"p"}]}"#.to_vec(), Some(vec![("modules", Collection), ("explicitGlobalChatVariables", Map), ("loadouts", Collection), ("customModels", Collection), ("personas", Collection)])),
+        (br#"{"plugins":[{"name":"p","name":"q"}],"modules":[{"id":"m"},{"id":"\u006d"}],"loadouts":[{"id":""}],"customModels":[{"id":1}],"personas":[{}]}"#.to_vec(), Some(vec![("plugins", Json), ("modules", Json), ("loadouts", Json), ("customModels", Json), ("personas", Json)])),
+        (br#"{"protectedPresetValues":{"s":true,"s":false},"explicitGlobalChatVariables":{"":"x"}}"#.to_vec(), Some(vec![("protectedPresetValues", Json), ("explicitGlobalChatVariables", Map)])),
+        (br#"{"modules":[{"id":"m","note":{"$serde_json::private::RawValue":"1"}}],"protectedPresetValues":{"a":1,"$serde_json::private::RawValue":null}}"#.to_vec(), Some(vec![("modules", Collection), ("protectedPresetValues", Map)])),
+        (br#"{"x":{"$serde_json::private::RawValue":"[1"}}"#.to_vec(), None),
+        (br#"{"x":{"$serde_json::private::RawValue":"1","other":2}}"#.to_vec(), None),
+        (format!(r#"{{ "note":"{}"}}"#, "한".repeat(24_000)).into_bytes(), None),
         (br#"{"a":1,"a":2}"#.to_vec(), None),
         (br#"{"\u00e9":1}"#.to_vec(), None),
         (br#"{ "a":1}"#.to_vec(), None),
@@ -1409,6 +1415,7 @@ fn root_store_keeps_the_exact_bytes_of_every_root_form() {
         (br#"{"a":"\ud800"}"#.to_vec(), None),
         (br#"{"a":1e400}"#.to_vec(), None),
     ];
+    let mut staged = split_store();
     for (text, forms) in &cases {
         let label = String::from_utf8_lossy(text);
         let mut db = split_store();
@@ -1420,6 +1427,14 @@ fn root_store_keeps_the_exact_bytes_of_every_root_form() {
         let stored: Vec<_> = read_fields(&db, "g").unwrap().into_iter().map(|field| (field.name, field.kind)).collect();
         let expected: Vec<_> = forms.iter().flatten().map(|(name, kind)| (name.to_string(), *kind)).collect();
         assert_eq!(stored, expected, "{label}");
+
+        // Compare both the initial conversion and staged full replacements with a fresh write.
+        let tx = staged.transaction().unwrap();
+        super::root_store::write_stream(&tx, "g", &mut std::io::Cursor::new(text), text.len() as u64).unwrap();
+        tx.commit().unwrap();
+        assert_eq!(streamed_root(&staged).unwrap(), *text, "{label}");
+        assert_eq!(root_rows(&staged), root_rows(&db), "{label}");
+
         assert!(published_root_changes(&mut db, 1, |tx| store_root(tx, text).unwrap()).is_empty(), "{label}");
         let content_changes: i64 = db.query_row("SELECT count(*) FROM content_changes", [], |row| row.get(0)).unwrap();
         assert_eq!(content_changes, 0, "{label}");
@@ -1694,6 +1709,8 @@ fn root_store_fails_closed_on_inconsistent_rows() {
         let tx = db.transaction().unwrap();
         for replacement in [&br#"{"theme":"light"}"#[..], br#"{"theme" :"light"}"#] {
             assert!(is_validation(store_root(&tx, replacement)), "{name}");
+            let mut source = std::io::Cursor::new(replacement);
+            assert!(is_validation(super::root_store::write_stream(&tx, "g", &mut source, replacement.len() as u64)), "{name}");
         }
         if narrow {
             let edit = MemberEdit { set: &[("m1", &br#"{"id":"m1","v":3}"#[..])], delete: &[], order: None };
@@ -1703,6 +1720,20 @@ fn root_store_fails_closed_on_inconsistent_rows() {
         tx.commit().unwrap();
         assert_eq!(root_rows(&db), before, "{name}");
     }
+    // A same-length substitution must fail the byte comparison before the source can be released.
+    let mut db = split_store();
+    write_root(&mut db, text).unwrap();
+    let before = root_rows(&db);
+    db.execute_batch(
+        "CREATE TRIGGER tamper AFTER INSERT ON root_fields WHEN NEW.field='theme'
+         BEGIN UPDATE root_fields SET value=CAST('false' AS BLOB) WHERE rowid=NEW.rowid; END",
+    ).unwrap();
+    let replacement = br#"{"theme":12345}"#;
+    let tx = db.transaction().unwrap();
+    let mut source = std::io::Cursor::new(replacement);
+    assert!(is_validation(super::root_store::write_stream(&tx, "g", &mut source, replacement.len() as u64)));
+    tx.commit().unwrap();
+    assert_eq!(root_rows(&db), before);
 }
 
 #[test]

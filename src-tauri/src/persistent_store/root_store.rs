@@ -17,7 +17,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
-use std::io::{self, BufWriter, Read, Write};
+use std::io::{self, BufWriter, Read, Seek, SeekFrom, Write};
+use std::ops::Range;
 
 /// Root fields stored as collections, with the property whose string value names a member.
 pub(super) const ROOT_COLLECTIONS: &[(&str, &str)] = &[
@@ -711,6 +712,153 @@ pub(super) fn write_root(
     })
 }
 
+/// Split an intact released or staged root. Only the first pass feeds the upgrade digest.
+/// A subsequent pass copies individual values, then checks the stored rows against the source.
+pub(super) fn write_stream(
+    tx: &Transaction<'_>,
+    generation: &str,
+    root: &mut (impl Read + Seek),
+    byte_length: u64,
+) -> StoreResult<()> {
+    let length = usize::try_from(byte_length).map_err(|_| invalid("Invalid root length"))?;
+    let fields = scan_root(root, length)?;
+    atomically(tx, || {
+        // A staged full import may replace the initial root of its generation.
+        if read_header(tx, generation)?.is_some() {
+            inspect(tx, generation)?;
+            tx.execute("DELETE FROM root_members WHERE generation=?1", [generation])?;
+            tx.execute("DELETE FROM root_fields WHERE generation=?1", [generation])?;
+            tx.execute("DELETE FROM library_roots WHERE generation=?1", [generation])?;
+        }
+        match fields {
+            None => insert_raw(tx, generation, Input::range(root, 0..length)?)?,
+            Some(fields) => {
+                insert_header(tx, generation, byte_length)?;
+                for (position, field) in fields.into_iter().enumerate() {
+                    store_scanned_field(tx, generation, position as i64, root, field)?;
+                }
+            }
+        }
+        stored_json::verify_source(root, |out| stream_root(tx, generation, out).map(drop))
+    })
+}
+
+enum MemberName {
+    Key(String),
+    Identity(Range<usize>),
+}
+
+struct ScannedField {
+    name: String,
+    value: Range<usize>,
+    kind: RootFieldKind,
+    members: Vec<(MemberName, Range<usize>)>,
+}
+
+fn scan_root(root: &mut impl Read, length: usize) -> StoreResult<Option<Vec<ScannedField>>> {
+    let mut fields = Vec::new();
+    let mut members = Vec::new();
+    let mut identity = None;
+    let mut ambiguous = false;
+    let mut regular = false;
+    let mut source = root.take((length as u64).saturating_add(1));
+    let scanned = stored_json::scan_reader(&mut source, &mut |path, lead, value, compact| {
+        // A raw token object's string is not visited as a member. The only compact
+        // object with no member visits that can be split is the two-byte empty object.
+        let object = |empty: bool| lead == b'{' && compact && (!empty || value.len() == 2);
+        match path {
+            [] => regular = object(fields.is_empty()) && value == (0..length),
+            [Some(field)] => {
+                let kind = if ROOT_MAPS.contains(field) && object(members.is_empty()) {
+                    RootFieldKind::Map
+                } else if lead == b'[' && compact && !ambiguous && collection_identity(field).is_some() {
+                    RootFieldKind::Collection
+                } else {
+                    RootFieldKind::Json
+                };
+                fields.push(ScannedField {
+                    name: field.to_string(),
+                    value,
+                    kind,
+                    members: std::mem::take(&mut members),
+                });
+                ambiguous = false;
+            }
+            [Some(field), Some(key)] if ROOT_MAPS.contains(field) => {
+                members.push((MemberName::Key(key.to_string()), value));
+            }
+            [Some(field), None, Some(key)] if collection_identity(field) == Some(*key) => {
+                if lead != b'"' || identity.replace(value).is_some() {
+                    ambiguous = true;
+                }
+            }
+            [Some(field), None] if collection_identity(field).is_some() => {
+                match identity.take() {
+                    Some(name) if lead == b'{' => members.push((MemberName::Identity(name), value)),
+                    _ => ambiguous = true,
+                }
+            }
+            _ => {}
+        }
+    });
+    match scanned {
+        Err(StoreError::Validation { .. }) => regular = false,
+        Err(error) => return Err(error),
+        Ok(_) => {}
+    }
+    // A malformed root may have stopped the scanner early. Finish the digest before seeking.
+    io::copy(&mut source, &mut io::sink())?;
+    if source.limit() != 1 {
+        return Err(invalid("The root source has a different length than declared"));
+    }
+    let mut names = HashSet::new();
+    Ok((regular && fields.iter().all(|field| names.insert(&field.name))).then_some(fields))
+}
+
+fn collection_identity(field: &str) -> Option<&'static str> {
+    ROOT_COLLECTIONS.iter().find(|(name, _)| *name == field).map(|(_, identity)| *identity)
+}
+
+fn store_scanned_field(
+    tx: &Transaction<'_>,
+    generation: &str,
+    position: i64,
+    root: &mut (impl Read + Seek),
+    field: ScannedField,
+) -> StoreResult<()> {
+    let json = |root: &mut _| {
+        insert_field_row(tx, generation, &field.name, position, RootFieldKind::Json, Input::range(root, field.value.clone())?)
+    };
+    if field.kind == RootFieldKind::Json {
+        return json(root);
+    }
+    let mut members = Vec::with_capacity(field.members.len());
+    for (member, range) in field.members {
+        let key = match member {
+            MemberName::Key(key) => key,
+            MemberName::Identity(span) => {
+                root.seek(SeekFrom::Start(span.start as u64))?;
+                let name: String = serde_json::from_reader(io::BufReader::new(root.by_ref().take(span.len() as u64)))?;
+                if name.is_empty() {
+                    return json(root);
+                }
+                name
+            }
+        };
+        members.push((key, range));
+    }
+    let mut distinct = HashSet::with_capacity(members.len());
+    if !members.iter().all(|(key, _)| distinct.insert(key)) {
+        return json(root);
+    }
+    let names: Vec<&str> = members.iter().map(|(key, _)| key.as_str()).collect();
+    insert_field_row(tx, generation, &field.name, position, field.kind, Input::Bytes(&list_text(&names)?))?;
+    for (key, range) in members {
+        insert_member(tx, generation, &field.name, &key, Input::range(root, range)?)?;
+    }
+    Ok(())
+}
+
 /// Sets one field from its encoded value. A registered map or collection whose value
 /// reproduces is stored as members and compared member by member; anything else is one `Json`
 /// value. A new field takes the position after the last one. Keeps the header byte size exact.
@@ -787,7 +935,7 @@ pub(super) fn edit_members(
     edit: &MemberEdit<'_>,
 ) -> StoreResult<RootWrite> {
     let row = list_field(tx, generation, field)?;
-    let identity = ROOT_COLLECTIONS.iter().find(|(name, _)| *name == field).map(|(_, identity)| *identity);
+    let identity = collection_identity(field);
     let mut set = HashSet::with_capacity(edit.set.len());
     let mut bodies = Vec::with_capacity(edit.set.len());
     for (name, body) in edit.set {
@@ -844,7 +992,7 @@ pub(super) fn edit_members(
                     }
                 }
                 None => {
-                    insert_member(tx, generation, field, name, body.as_bytes())?;
+                    insert_member(tx, generation, field, name, Input::Bytes(body.as_bytes()))?;
                     delta += member_length(*name, body.len() as u64)?;
                     changed = true;
                 }
@@ -1052,19 +1200,71 @@ fn fill(tx: &Transaction<'_>, stored: Stored, rowid: i64, bytes: &[u8]) -> Store
     fill_blob(tx, stored.table(), stored.column(), rowid, &mut &bytes[..], bytes.len() as u64)
 }
 
-fn insert_member(tx: &Transaction<'_>, generation: &str, field: &str, member: &str, body: &[u8]) -> StoreResult<()> {
-    let length = body.len() as i64;
-    if body.len() <= INLINE_BYTES {
-        tx.prepare_cached("INSERT INTO root_members(generation,field,member,byte_size,value) VALUES(?1,?2,?3,?4,?5)")?
-            .execute(params![generation, field, member, length, body])?;
-    } else {
-        tx.prepare_cached(
-            "INSERT INTO root_members(generation,field,member,byte_size,value) VALUES(?1,?2,?3,?4,zeroblob(?4))",
-        )?
-        .execute(params![generation, field, member, length])?;
-        fill(tx, Stored::Member, tx.last_insert_rowid(), body)?;
+/// A regular edit already has the bytes. During conversion only the source range is known.
+enum Input<'a> {
+    Bytes(&'a [u8]),
+    Reader(&'a mut dyn Read, usize),
+}
+
+impl<'a> Input<'a> {
+    fn range(root: &'a mut (impl Read + Seek), range: Range<usize>) -> StoreResult<Self> {
+        root.seek(SeekFrom::Start(range.start as u64))?;
+        Ok(Self::Reader(root, range.len()))
     }
+
+    fn insert(
+        self,
+        tx: &Transaction<'_>,
+        stored: Stored,
+        insert: impl FnOnce(i64, &dyn rusqlite::ToSql) -> rusqlite::Result<usize>,
+    ) -> StoreResult<()> {
+        let mut slice;
+        let (reader, len): (&mut dyn Read, usize) = match self {
+            Self::Bytes(bytes) if bytes.len() <= INLINE_BYTES => {
+                insert(bytes.len() as i64, &bytes)?;
+                return Ok(());
+            }
+            Self::Bytes(bytes) => {
+                slice = bytes;
+                (&mut slice, bytes.len())
+            }
+            Self::Reader(source, len) => (source, len),
+        };
+        if len <= INLINE_BYTES {
+            let mut bytes = vec![0; len];
+            reader.read_exact(&mut bytes)?;
+            insert(len as i64, &bytes)?;
+        } else {
+            let size = i32::try_from(len).map_err(|_| invalid("Invalid root value length"))?;
+            insert(len as i64, &rusqlite::blob::ZeroBlob(size))?;
+            fill_blob(tx, stored.table(), stored.column(), tx.last_insert_rowid(), &mut Read::take(reader, len as u64), len as u64)?;
+        }
+        Ok(())
+    }
+}
+
+fn insert_header(tx: &Transaction<'_>, generation: &str, length: u64) -> StoreResult<()> {
+    tx.execute(
+        "INSERT INTO library_roots(generation,byte_size,raw_value) VALUES(?1,?2,NULL)",
+        params![generation, length as i64],
+    )?;
     Ok(())
+}
+
+fn insert_raw(tx: &Transaction<'_>, generation: &str, source: Input<'_>) -> StoreResult<()> {
+    source.insert(tx, Stored::Raw, |length, value| {
+        tx.execute(
+            "INSERT INTO library_roots(generation,byte_size,raw_value) VALUES(?1,?2,?3)",
+            params![generation, length, value],
+        )
+    })
+}
+
+fn insert_member(tx: &Transaction<'_>, generation: &str, field: &str, member: &str, body: Input<'_>) -> StoreResult<()> {
+    body.insert(tx, Stored::Member, |length, value| {
+        tx.prepare_cached("INSERT INTO root_members(generation,field,member,byte_size,value) VALUES(?1,?2,?3,?4,?5)")?
+            .execute(params![generation, field, member, length, value])
+    })
 }
 
 fn update_member(tx: &Transaction<'_>, rowid: i64, body: &[u8]) -> StoreResult<()> {
@@ -1086,23 +1286,14 @@ fn insert_field_row(
     field: &str,
     position: i64,
     kind: RootFieldKind,
-    value: &[u8],
+    source: Input<'_>,
 ) -> StoreResult<()> {
-    let length = value.len() as i64;
-    if value.len() <= INLINE_BYTES {
+    source.insert(tx, Stored::Field, |length, value| {
         tx.prepare_cached(
             "INSERT INTO root_fields(generation,field,position,kind,byte_size,value) VALUES(?1,?2,?3,?4,?5,?6)",
         )?
-        .execute(params![generation, field, position, kind.code(), length, value])?;
-    } else {
-        tx.prepare_cached(
-            "INSERT INTO root_fields(generation,field,position,kind,byte_size,value)
-             VALUES(?1,?2,?3,?4,?5,zeroblob(?5))",
-        )?
-        .execute(params![generation, field, position, kind.code(), length])?;
-        fill(tx, Stored::Field, tx.last_insert_rowid(), value)?;
-    }
-    Ok(())
+        .execute(params![generation, field, position, kind.code(), length, value])
+    })
 }
 
 fn update_field_row(tx: &Transaction<'_>, rowid: i64, position: i64, kind: RootFieldKind, value: &[u8]) -> StoreResult<()> {
@@ -1475,8 +1666,8 @@ fn plan_root(source: &[u8]) -> StoreResult<Option<Vec<PlannedField<'_>>>> {
 }
 
 fn form_of<'a>(field: &str, value: &'a str) -> StoreResult<Form<'a>> {
-    let members = match ROOT_COLLECTIONS.iter().find(|(name, _)| *name == field) {
-        Some((_, identity)) => split_collection(value, identity)?.map(|members| (RootFieldKind::Collection, members)),
+    let members = match collection_identity(field) {
+        Some(identity) => split_collection(value, identity)?.map(|members| (RootFieldKind::Collection, members)),
         None if ROOT_MAPS.contains(&field) && value.starts_with('{') => {
             split_object(value)?.map(|members| (RootFieldKind::Map, members))
         }
@@ -1561,21 +1752,7 @@ fn store_exceptional(tx: &Transaction<'_>, generation: &str, source: &[u8]) -> S
     let length = source.len() as i64;
     let inline = source.len() <= INLINE_BYTES;
     match read_header(tx, generation)? {
-        None => {
-            if inline {
-                tx.execute(
-                    "INSERT INTO library_roots(generation,byte_size,raw_value) VALUES(?1,?2,?3)",
-                    params![generation, length, source],
-                )?;
-            } else {
-                tx.execute(
-                    "INSERT INTO library_roots(generation,byte_size,raw_value) VALUES(?1,?2,zeroblob(?2))",
-                    params![generation, length],
-                )?;
-                fill(tx, Stored::Raw, tx.last_insert_rowid(), source)?;
-            }
-            return Ok(());
-        }
+        None => return insert_raw(tx, generation, Input::Bytes(source)),
         Some(header) if header.exceptional => {
             if stored_equals(tx, Stored::Raw, root_rowid(tx, generation)?, header.byte_size, source)? {
                 return Ok(());
@@ -1610,10 +1787,7 @@ fn store_regular(tx: &Transaction<'_>, generation: &str, fields: &[PlannedField<
         Some(header) if !header.exceptional => header,
         header => {
             if header.is_none() {
-                tx.execute(
-                    "INSERT INTO library_roots(generation,byte_size,raw_value) VALUES(?1,?2,NULL)",
-                    params![generation, length],
-                )?;
+                insert_header(tx, generation, byte_length)?;
             } else {
                 inspect(tx, generation)?;
                 tx.execute(
@@ -1663,12 +1837,12 @@ fn store_regular(tx: &Transaction<'_>, generation: &str, fields: &[PlannedField<
 
 fn insert_field(tx: &Transaction<'_>, generation: &str, field: &PlannedField<'_>, position: i64) -> StoreResult<()> {
     match &field.form {
-        Form::Json => insert_field_row(tx, generation, &field.name, position, RootFieldKind::Json, field.value.as_bytes()),
+        Form::Json => insert_field_row(tx, generation, &field.name, position, RootFieldKind::Json, Input::Bytes(field.value.as_bytes())),
         Form::Members(kind, members) => {
             let names: Vec<&str> = members.iter().map(|(name, _)| name.as_ref()).collect();
-            insert_field_row(tx, generation, &field.name, position, *kind, &list_text(&names)?)?;
+            insert_field_row(tx, generation, &field.name, position, *kind, Input::Bytes(&list_text(&names)?))?;
             for (name, body) in members {
-                insert_member(tx, generation, &field.name, name, body.as_bytes())?;
+                insert_member(tx, generation, &field.name, name, Input::Bytes(body.as_bytes()))?;
             }
             Ok(())
         }
@@ -1714,7 +1888,7 @@ fn update_field(
                     let names: Vec<&str> = members.iter().map(|(name, _)| name.as_ref()).collect();
                     update_field_row(tx, old.rowid, position, *kind, &list_text(&names)?)?;
                     for (name, body) in members {
-                        insert_member(tx, generation, &old.name, name, body.as_bytes())?;
+                        insert_member(tx, generation, &old.name, name, Input::Bytes(body.as_bytes()))?;
                     }
                 }
             }
@@ -1737,7 +1911,7 @@ fn update_field(
                 }
             }
             None => {
-                insert_member(tx, generation, &old.name, name, body.as_bytes())?;
+                insert_member(tx, generation, &old.name, name, Input::Bytes(body.as_bytes()))?;
                 changed = true;
             }
         }
