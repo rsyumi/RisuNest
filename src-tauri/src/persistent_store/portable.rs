@@ -746,7 +746,13 @@ impl PersistentStore {
             }
             // A library saved before activation gave every embedded module an id may hold one
             // without it, and every later root save names that module's owner by its id.
-            if let Some(root) = super::query::root_text(&transaction, staging)? {
+            let header = root_store::read_header(&transaction, staging)?;
+            if header.is_some_and(|header| !header.exceptional) {
+                let mut fields = super::query::read_root_fields(&transaction, staging, &["personas"])?;
+                if super::record_projection::assign_embedded_module_ids(&mut fields) {
+                    root_store::set_field(&transaction, staging, "personas", &serde_json::to_vec(&fields["personas"])?)?;
+                }
+            } else if let Some(root) = super::query::root_text(&transaction, staging)? {
                 if let Ok(mut value) = serde_json::from_str::<serde_json::Value>(&root) {
                     if value.as_object_mut().is_some_and(super::record_projection::assign_embedded_module_ids) {
                         let root = serde_json::to_string(&value)?;
@@ -976,6 +982,21 @@ mod tests {
         assert_eq!(value, serde_json::json!({"username":"Synthetic"}));
         let original = super::super::query::root_text(&source, "chosen").unwrap().unwrap();
         assert!(original.contains("synthetic-secret"));
+    }
+
+    #[test]
+    fn portable_restore_assigns_a_persona_module_id_without_rewriting_other_fields() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut store = PersistentStore::open(directory.path()).unwrap();
+        let raw = Connection::open_in_memory().unwrap();
+        create_raw_tables(&raw).unwrap();
+        let root = r#"{"unrelated":{"x" : 1,"x":2},"personas":[{"id":"p","embeddedModule":{}}]}"#;
+        raw.execute("INSERT INTO root(value) VALUES(?1)", [root]).unwrap();
+        let staging = store.stage_portable_records(PortableSource::Raw(&raw), &Never).unwrap().staging_id;
+        let restored = super::super::query::root_text(&store.connection, &staging).unwrap().unwrap();
+        assert!(restored.contains(r#""unrelated":{"x" : 1,"x":2}"#));
+        let value: serde_json::Value = serde_json::from_str(&restored).unwrap();
+        assert_eq!(value["personas"][0]["embeddedModule"]["id"], super::super::record_projection::embedded_module_id("p"));
     }
 
     #[test]
