@@ -595,6 +595,14 @@ fn builder_with_main_window(
             ));
             // Before the WebView exists, so no renderer call can precede it.
             let renderer_access = app_paths::permit_renderer_access(app.handle());
+            // Android plugin registration waits for the UI thread while holding the
+            // plugin lock. The first WebView navigation needs that lock on the UI thread.
+            #[cfg(target_os = "android")]
+            let renderer_access = renderer_access.and_then(|()| {
+                app.handle()
+                    .plugin(tauri_plugin_barcode_scanner::init())
+                    .map_err(|error| format!("barcode scanner initialization failed: {error}"))
+            });
             if let Err(error) = &renderer_access {
                 let native_file_gate = app.state::<native_file_jobs::NativeFileJobState>().admission.file(true).ok();
                 let persistent_gate = app.state::<persistent_store::PersistentStoreState>().acquire_device_maintenance().ok();
@@ -623,7 +631,7 @@ fn builder_with_main_window(
                 linux_session::install(app.handle());
                 #[cfg(target_os = "macos")]
                 macos_lifecycle::install_native_quit(app.handle())?;
-                #[cfg(any(target_os = "android", target_os = "ios"))]
+                #[cfg(target_os = "ios")]
                 app.handle()
                     .plugin(tauri_plugin_barcode_scanner::init())
                     .map_err(|error| format!("barcode scanner initialization failed: {error}"))?;
