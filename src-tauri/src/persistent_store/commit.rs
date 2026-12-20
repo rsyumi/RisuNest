@@ -2305,6 +2305,53 @@ pub(super) fn put_character_detail(
     )
 }
 
+pub(super) fn catalog_fields(
+    tx: &Transaction<'_>,
+    generation: &str,
+    owner: RecordOwner<'_>,
+    fields: &[&str],
+) -> StoreResult<Value> {
+    let values = record_fields::read_fields(tx, generation, owner, fields)?;
+    let mut detail = Map::new();
+    for (&name, value) in fields.iter().zip(values) {
+        match value {
+            record_fields::FieldValue::Json(bytes) => { detail.insert(name.into(), serde_json::from_slice(&bytes)?); }
+            record_fields::FieldValue::Absent => {}
+            record_fields::FieldValue::Map { .. } => return Err(validation("Invalid catalog field")),
+        }
+    }
+    Ok(Value::Object(detail))
+}
+
+/// Refreshes the same summary as a full character write from the catalog fields alone.
+pub(super) fn refresh_character_catalog(
+    tx: &Transaction<'_>,
+    generation: &str,
+    id: &str,
+) -> StoreResult<()> {
+    let detail = catalog_fields(tx, generation, character_owner(id),
+        &["chaId", "name", "image", "lastInteraction", "trashTime", "type", "creatorNotes"])?;
+    if required_string(&detail, "chaId", "Character update")? != id {
+        return Err(validation("Character detail does not match its owner"));
+    }
+    let name = required_display_name(&detail, "Character detail")?;
+    let trash = detail.get("trashTime");
+    tx.execute(
+        "UPDATE characters SET name=?3, image=?4, recent_at=?5, trashed=?6, trash_time=?7,
+             type=?8, creator_notes=?9, conversation_count=(
+                 SELECT COUNT(*) FROM conversations WHERE generation=?1 AND character_id=?2
+             ) WHERE generation=?1 AND character_id=?2",
+        params![
+            generation, id, name, detail.get("image").and_then(Value::as_str),
+            detail.get("lastInteraction").and_then(Value::as_i64).unwrap_or_default(),
+            trash.is_some(), trash.and_then(Value::as_i64),
+            detail.get("type").and_then(Value::as_str).unwrap_or("character"),
+            detail.get("creatorNotes").and_then(Value::as_str),
+        ],
+    )?;
+    Ok(())
+}
+
 fn replace_character(
     transaction: &Transaction<'_>,
     generation: &str,
@@ -2939,17 +2986,7 @@ pub(super) fn reset_stale_chat_page(
     {
         return Ok(());
     }
-    let mut detail: Value = serde_json::from_str(&super::query::record_body(transaction, generation, owner)?)?;
-    detail
-        .as_object_mut()
-        .ok_or_else(|| validation("Character detail must be an object"))?
-        .insert("chatPage".to_owned(), Value::from(0));
-    let record = write_record_text(transaction, generation, owner, &serde_json::to_vec(&detail)?)?;
-    transaction.execute(
-        "UPDATE characters SET compact_detail = ?3, external_fields = ?4
-         WHERE generation = ?1 AND character_id = ?2",
-        params![generation, character_id, record.compact, record.external_fields],
-    )?;
+    record_fields::write_catalog_fields(transaction, generation, owner, [("chatPage", Some(b"0".as_slice()))])?;
     Ok(())
 }
 
