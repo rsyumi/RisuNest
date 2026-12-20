@@ -191,12 +191,25 @@ pub(super) fn read_members(
     members: &[&str],
 ) -> StoreResult<Vec<Option<Vec<u8>>>> {
     list_field(db, generation, field)?;
-    let mut statement =
-        db.prepare_cached("SELECT value FROM root_members WHERE generation=?1 AND field=?2 AND member=?3")?;
-    members
-        .iter()
-        .map(|member| Ok(statement.query_row(params![generation, field, member], |row| row.get(0)).optional()?))
-        .collect()
+    // Drive the lookup from the requested names and keep their positions without sorting bodies.
+    let mut statement = db.prepare_cached(
+        "SELECT names.key, m.value FROM json_each(?3) names CROSS JOIN root_members m
+         WHERE m.generation=?1 AND m.field=?2 AND m.member=names.value",
+    )?;
+    let mut rows = statement.query(params![generation, field, serde_json::to_string(members)?])?;
+    let mut bodies = vec![None; members.len()];
+    while let Some(row) = rows.next()? {
+        bodies[row.get::<_, i64>(0)? as usize] = Some(row.get(1)?);
+    }
+    Ok(bodies)
+}
+
+/// The stored byte size of each member of a map or collection kept as member rows, in list order.
+/// `None` when the field is absent or kept as one value, as every field of a root kept as one text is.
+pub(super) fn member_sizes(db: &Connection, generation: &str, field: &str) -> StoreResult<Option<Vec<u64>>> {
+    Ok(field_layout(db, generation, field)?
+        .filter(|layout| layout.kind != RootFieldKind::Json)
+        .map(|layout| layout.members.into_iter().map(|member| member.byte_size).collect()))
 }
 
 /// Streams the logical root text, byte-identical to the released `root.value`, and returns its

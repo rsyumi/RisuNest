@@ -2,6 +2,7 @@ import { recordNativeLogError } from '../../nativeLog'
 import { isTauri } from '../../platform'
 import { consoleLog, installConsoleCapture, isConsoleLogLevel } from '../../consoleLog'
 import { attachPluginReadProvenance, collectPluginReadProvenance, type PluginReadProvenance } from '../pluginReadBaselines'
+import { createPluginSnapshotPartDecoder } from '../pluginSnapshotStream'
 import { type PluginDownloadHandler } from './pluginDownload'
 import { installWebviewBridge } from '../../webviewDownload'
 import { installCanvasWebpCompatibility } from './canvasWebp'
@@ -212,19 +213,28 @@ await (async function() {
 
     async function assembleIframeObjectStream(stream, select) {
         const result = {};
+        // Rebuilds values sent in parts; a value reaches the result only when its last part arrives.
+        const parts = (${createPluginSnapshotPartDecoder.toString()})();
+        let complete = false;
         const reader = stream.getReader();
         try {
             while (true) {
                 const next = await reader.read();
                 if (next.done) {
+                    if (parts.open) throw new Error('Incomplete iframe object stream value');
+                    if (!complete) throw new Error('Incomplete iframe object stream');
                     if (select === 'character') return result.characters[0];
                     if (select === 'conversation') return result.characters[0].chats[0];
                     return result;
                 }
                 const chunks = next.value?.type === 'batch' ? next.value.chunks : [next.value];
                 if (!Array.isArray(chunks)) throw new Error('Invalid iframe object stream batch');
-                for (const chunk of chunks) {
+                for (const frame of chunks) {
+                    if (complete) throw new Error('Unexpected frame after iframe object stream completion');
+                    const chunk = parts.accept(frame);
+                    if (chunk === undefined) continue;
                     if (chunk?.type === 'provenance') {
+                        complete = true;
                         attachReadProvenance(result, chunk.entries);
                         continue;
                     }

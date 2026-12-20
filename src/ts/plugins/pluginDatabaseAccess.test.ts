@@ -123,7 +123,11 @@ function createHarness(options: { unitIntent?: boolean; revisionAdmission?: bool
             readRootSelection: async (selection) => {
                 rootSelections.push(selection)
                 const { characters: _characters, botPresets, pluginCustomStorage, ...root } = database
-                return projectRootSelection(root, revision, selection)
+                const result = projectRootSelection(root, revision, selection)
+                // Member sizes, as the native store returns them for members it keeps apart.
+                const sizes = Object.fromEntries((selection.sizes ?? []).flatMap((field) => result.orders[field]
+                    ? [[field, (root as unknown as Record<string, unknown[]>)[field].map((member) => JSON.stringify(member).length)]] : []))
+                return selection.sizes ? { ...result, sizes } as typeof result : result
             },
             queryPresets: async () => ({
                 revision,
@@ -857,16 +861,18 @@ describe('plugin database access', () => {
         expect(harness.releasedLeases[0]).toHaveBeenCalledOnce()
     })
 
-    it('streams the requested root keys a record at a time without the complete root', async () => {
+    it('streams the requested root keys in budgeted member reads without the complete root', async () => {
         const harness = createHarness({ unitIntent: true })
         const modules = ['m1', 'm2', 'm3'].map((id) => ({ id, name: id, lorebook: [{ key: id, content: `${id} body` }] }))
         harness.pinnedDatabases.push({
             ...makeFullObjectDatabase([makeCharacter('active')]),
             modules,
             personas: [{ id: 'p1', name: 'Persona' }],
-            customCSS: null,
+            customCSS: 'stored styles',
             unrequested: 'unrelated root body',
         } as unknown as Database)
+        // A setting comes from the working copy, as a subset read takes it.
+        harness.compatibilityDatabase.customCSS = null as never
         const keys = ['characters', 'modules', 'username', 'personas', 'customCSS', 'plugins', 'absent']
 
         const chunks = []
@@ -878,26 +884,25 @@ describe('plugin database access', () => {
             { type: 'arrayStart', key: 'characters' },
             { type: 'arrayStart', key: 'modules' },
             ...modules.map((value) => ({ type: 'arrayPush', key: 'modules', value })),
-            { type: 'set', key: 'username', value: 'Fixture' },
+            { type: 'set', key: 'username', value: 'Live user' },
             { type: 'arrayStart', key: 'personas' },
             { type: 'arrayPush', key: 'personas', value: { id: 'p1', name: 'Persona' } },
             { type: 'set', key: 'customCSS', value: null },
             { type: 'set', key: 'plugins', value: undefined },
             { type: 'set', key: 'absent', value: undefined },
         ])
-        // No complete root, no unrequested field and no collection read whole: one member per read.
+        // No complete root, no unrequested field, no stored setting and no collection read whole:
+        // one read of the orders, then the members of each collection in reads within the budget.
         expect(harness.rootSelections).toEqual([
-            { fields: ['username', 'customCSS', 'absent'], orders: ['modules', 'personas', 'plugins'] },
+            { orders: ['modules', 'personas', 'plugins'], sizes: ['modules', 'personas', 'plugins'] },
             { fields: ['plugins'] },
-            { orders: ['modules'] },
-            ...modules.map(({ id }) => ({ members: { modules: [id] } })),
-            { orders: ['personas'] },
+            { members: { modules: ['m1', 'm2', 'm3'] } },
             { members: { personas: ['p1'] } },
         ])
         expect(harness.releasedLeases[0]).toHaveBeenCalledOnce()
 
         // The streamed read is the baseline of a later write, member by member.
-        const copy = { modules: structuredClone(modules), username: 'Fixture' }
+        const copy = { modules: structuredClone(modules), username: 'Live user' }
         await harness.access.setDatabase(copy, keys)
         expect(harness.commitPersistentUnitIntent.mock.calls.at(-1)?.[1]).toEqual([])
         copy.modules[1].name = 'Edited'
@@ -917,7 +922,7 @@ describe('plugin database access', () => {
         }
         expect(chunks.slice(0, -1)).toStrictEqual([
             { type: 'set', key: 'personas', value: 'text' },
-            { type: 'set', key: 'username', value: 'Fixture' },
+            { type: 'set', key: 'username', value: 'Live user' },
         ])
     })
 
@@ -2015,7 +2020,8 @@ describe('plugin database access', () => {
             harness.access.getDatabaseSnapshot('all', ['characters', 'username', 'unknown']),
         ).resolves.toEqual({
             characters: pinned.characters,
-            username: 'Persisted user from the same revision',
+            // A setting comes from the working copy, as a subset read takes it.
+            username: 'Live user',
             unknown: undefined,
         })
         expect(harness.flushPendingData).toHaveBeenCalledWith('plugin-full-database-snapshot')
@@ -2044,7 +2050,7 @@ describe('plugin database access', () => {
         await expect(harness.access.getDatabaseSnapshot(
             ['characters', 'username'],
             ['characters', 'username'],
-        )).resolves.toEqual({ characters: [], username: 'Pinned user' })
+        )).resolves.toEqual({ characters: [], username: 'Live user' })
         expect(harness.releasedLeases[0]).toHaveBeenCalledTimes(2)
     })
 
@@ -2076,7 +2082,7 @@ describe('plugin database access', () => {
             ['characters', 'username'],
         )).resolves.toEqual({
             characters: current.characters,
-            username: 'Current',
+            username: 'Live user',
         })
         expect(acquireRevision.mock.calls.map(([revision]) => revision)).toEqual([4, 5])
         expect(harness.releasedLeases[0]).toHaveBeenCalledTimes(1)

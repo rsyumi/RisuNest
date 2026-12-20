@@ -485,6 +485,7 @@ describe('sandbox script completion', () => {
                             entryKey: '__proto__',
                             value: 'prototype-value',
                         })
+                        controller.enqueue({ type: 'provenance', entries: [] })
                         controller.close()
                     },
                 }),
@@ -506,14 +507,22 @@ describe('sandbox script completion', () => {
         expect(snapshot.pluginCustomStorage.__proto__).toBe('prototype-value')
     })
 
-    it('assembles a whole-database read with the keys, order and presence of the stored root and guards its writes', async () => {
+    it('assembles a whole-database read with its keys, order and presence and guards its writes', async () => {
+        // Values far over the frame target arrive in parts: a long string, a long list and own keys with special names.
+        const large = {
+            id: 'm4', name: 'large', notes: 'y'.repeat(300 * 1024),
+            lorebook: Array.from({ length: 3000 }, (_, index) => ({ key: `k${index}`, content: `entry ${index}` })),
+            special: Object.assign(JSON.parse('{"__proto__":"own","constructor":"value"}'), { filler: 'z'.repeat(300 * 1024) }),
+        }
         const root = {
-            username: 'Fixture',
-            modules: ['m1', 'm2', 'm3'].map(id => ({ id, name: id, lorebook: [{ key: id, content: `${id} body` }] })),
+            username: 'Stored user',
+            modules: [...['m1', 'm2', 'm3'].map(id => ({ id, name: id, lorebook: [{ key: id, content: `${id} body` }] })), large],
             personas: [{ id: 'p1', name: 'Persona' }],
             customCSS: null,
             unrequested: 'unrelated root body',
         }
+        const styles = 'c'.repeat(200 * 1024)
+        const frameLengths: number[] = []
         const keys = ['characters', 'modules', 'username', 'customCSS', 'personas', 'absent']
         let authority = 0
         const commits: PluginUnitMutation[][] = []
@@ -537,7 +546,8 @@ describe('sandbox script completion', () => {
                 check?.committed()
             },
             flushPendingData: async () => undefined,
-            getCompatibilityDatabase: () => ({ characters: [], plugins: [] }) as unknown as Database,
+            // Settings come from the working copy; collections stream from the store.
+            getCompatibilityDatabase: () => ({ characters: [], plugins: [], username: 'Fixture', customCSS: styles }) as unknown as Database,
             getSelectedCharacterId: () => null,
             captureSelectedConversationTarget: () => null,
             acquireCompleteConversation: unexpected,
@@ -551,7 +561,12 @@ describe('sandbox script completion', () => {
         })
         const host = new SandboxHost({
             ...bridgeStubs(),
-            getDatabase: async () => ({ __type: 'IFRAME_OBJECT_STREAM', value: await access.getDatabaseSnapshotStream('all', keys) }),
+            getDatabase: async () => ({ __type: 'IFRAME_OBJECT_STREAM', value: (await access.getDatabaseSnapshotStream('all', keys)).pipeThrough(new TransformStream({
+                transform(frame, controller) {
+                    frameLengths.push(JSON.stringify(frame).length)
+                    controller.enqueue(frame)
+                },
+            })) }),
             // happy-dom's postMessage shim does not clone into the receiving realm; the host's read tokens ride along.
             setDatabase: (database: Record<string, unknown>) => {
                 const received = structuredClone(database)
@@ -565,6 +580,8 @@ describe('sandbox script completion', () => {
             window.keys = Object.keys(database);
             window.absent = Object.hasOwn(database, 'absent') && database.absent === undefined;
             window.read = JSON.parse(JSON.stringify(database));
+            const special = database.modules[3].special;
+            window.special = [Object.hasOwn(special, '__proto__'), Object.getPrototypeOf(special) === Object.prototype, special.constructor];
             database.modules[1].name = 'Edited';
             await risuai.setDatabase(database);
             await risuai.replaceSyntheticLibrary();
@@ -574,12 +591,41 @@ describe('sandbox script completion', () => {
         await vi.waitFor(() => expect((child as any).lateWrite).toBeDefined())
         expect((child as any).keys).toEqual(keys)
         expect((child as any).absent).toBe(true)
-        expect((child as any).read).toEqual({ characters: [], modules: root.modules, username: 'Fixture', customCSS: null, personas: root.personas })
+        expect((child as any).read).toEqual({ characters: [], modules: root.modules, username: 'Fixture', customCSS: styles, personas: root.personas })
+        expect((child as any).special).toEqual([true, true, 'value'])
+        expect(Math.max(...frameLengths)).toBeLessThan(256 * 1024)
         expect(commits).toEqual([[
             { key: '["exists","modules","m2"]', type: 'set', value: true },
             { key: '["record","modules","m2"]', type: 'set', value: { ...root.modules[1], name: 'Edited' } },
         ]])
         expect((child as any).lateWrite).toContain('stale read baseline')
+        host.terminate()
+    })
+
+    it.each([
+        ['a missing fragment', [{ type: 'valueOpen', kind: 'string' }, { type: 'valueClose', index: 2 }], 'Invalid iframe object stream value part'],
+        ['a missing completion', [{ type: 'valuePut', value: 1 }], 'Incomplete iframe object stream'],
+        ['an unfinished value', [{ type: 'valueOpen', kind: 'string' }, { type: 'valueText', text: 'partial' }], 'Incomplete iframe object stream value'],
+        ['a chunk inside a value', [{ type: 'valueOpen', kind: 'object' }, { type: 'set', key: 'other', value: 1 }], 'Invalid iframe object stream value part'],
+        ['text outside a string', [{ type: 'valueOpen', kind: 'object' }, { type: 'valueText', text: 'stray' }], 'Invalid iframe object stream value part'],
+        ['a member without a name', [{ type: 'valueOpen', kind: 'object' }, { type: 'valuePut', value: 1 }], 'Invalid iframe object stream value part'],
+        ['a second value at the top', [{ type: 'valuePut', value: 1 }, { type: 'valuePut', value: 2 }], 'Invalid iframe object stream value part'],
+    ])('rejects %s and exposes nothing of it', async (_name, parts, message) => {
+        const host = new SandboxHost({
+            ...bridgeStubs(),
+            getDatabase: () => ({ __type: 'IFRAME_OBJECT_STREAM', value: new ReadableStream({
+                start(controller) {
+                    controller.enqueue({ type: 'set', key: 'username', value: 'Before' })
+                    controller.enqueue({ type: 'batch', chunks: [{ type: 'valueStart', chunk: { type: 'set', key: 'customCSS' } }, ...parts.map((part, index) => ({ index, ...part }))] })
+                    controller.close()
+                },
+            }) }),
+        })
+        const child = await runGuest(host, `
+            try { window.database = await risuai.getDatabase() } catch (error) { window.failure = String(error) }
+        `)
+        await vi.waitFor(() => expect((child as any).failure).toContain(message))
+        expect((child as any).database).toBeUndefined()
         host.terminate()
     })
 

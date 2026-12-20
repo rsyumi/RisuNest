@@ -14,7 +14,7 @@ import {
     iteratePinnedConversations,
     withPersistentRevisionLease,
 } from './persistentRecordIterator'
-import { iterateRootMembers, readAtCurrentRevision, readRootSelection } from './storeSelectors'
+import { iterateRootMembers, projectRootSelection, readAtCurrentRevision, readRootSelection } from './storeSelectors'
 import { createPersistentStoreHarness } from '../../../tests/support/persistentStoreHarness'
 import { fixtureDatabase } from './tests/persistentDataFixtures'
 
@@ -236,7 +236,7 @@ describe('store selectors', () => {
         await expect(readRootSelection(reader, { fields: ['username'] })).rejects.toBeInstanceOf(RevisionConflictError)
     })
 
-    it('reads members a batch at a time and a field with unnamed members whole', async () => {
+    it('reads members within the budget where the store sizes them, and a field it does not whole', async () => {
         const database = structuredClone(fixtureDatabase)
         database.modules = ['a', 'b', 'c'].map((id) => ({ id, name: id, description: '', lorebook: [] })) as Database['modules']
         database.loadouts = [{ id: 'same', n: 1 }, { id: 'same', n: 2 }] as unknown as Database['loadouts']
@@ -245,19 +245,43 @@ describe('store selectors', () => {
         const read = vi.spyOn(lease, 'readRootSelection')
         const collect = async (field: 'modules' | 'loadouts' | 'personas') => {
             const values: unknown[] = []
-            for await (const member of iterateRootMembers(lease, field, 2)) values.push(member)
+            for await (const member of iterateRootMembers(lease, field)) values.push(member)
             return values
         }
+        // IndexedDB keeps the root as one value, so every selection reads all of it: two reads at any size.
         expect(await collect('modules')).toEqual(database.modules)
-        expect(read.mock.calls.map(([selection]) => selection)).toEqual([
-            { orders: ['modules'] },
-            { members: { modules: ['a', 'b'] } },
-            { members: { modules: ['c'] } },
-        ])
+        expect(read.mock.calls.map(([selection]) => selection)).toEqual([{ orders: ['modules'], sizes: ['modules'] }, { fields: ['modules'] }])
         read.mockClear()
         expect(await collect('loadouts')).toEqual(database.loadouts)
-        expect(read.mock.calls.map(([selection]) => selection)).toEqual([{ orders: ['loadouts'] }, { fields: ['loadouts'] }])
+        expect(read.mock.calls.map(([selection]) => selection)).toEqual([{ orders: ['loadouts'], sizes: ['loadouts'] }, { fields: ['loadouts'] }])
         expect(await collect('personas')).toEqual([])
         await lease.release()
+
+        // A store that keeps members apart: 100 small modules share reads and each large one is read alone.
+        const small = Array.from({ length: 100 }, (_, index) => ({ id: `s${String(index).padStart(2, '0')}`, name: 'small' }))
+        const large = ['l1', 'l2'].map((id) => ({ id, name: 'x'.repeat(300 * 1024) }))
+        const modules = [...small.slice(0, 30), large[0], ...small.slice(30, 70), large[1], ...small.slice(70)]
+        const reads: Array<{ members?: { modules?: string[] } }> = []
+        const sized = createLeaseStub({
+            revision: 7,
+            readRootSelection: async (selection) => {
+                reads.push(selection as never)
+                const result = projectRootSelection({ modules }, 7, selection)
+                return selection.sizes ? { ...result, sizes: { modules: modules.map((member) => JSON.stringify(member).length) } } : result
+            },
+        })
+        const stream = async (budget?: { maxItems?: number; maxBytes?: number }) => {
+            reads.length = 0
+            const values: unknown[] = []
+            for await (const member of iterateRootMembers(sized, 'modules', budget)) values.push(member)
+            expect(values).toEqual(modules)
+            return reads.slice(1).map((selection) => selection.members!.modules!)
+        }
+        const ids = (members: Array<{ id: string }>) => members.map(({ id }) => id)
+        expect(await stream()).toEqual([ids(small), ['l1'], ['l2']])
+        expect(await stream({ maxItems: 60 })).toEqual([ids(small.slice(0, 60)), ['l1'], ids(small.slice(60)), ['l2']])
+        expect((await stream({ maxBytes: 10 * JSON.stringify(small[0]).length })).map((batch) => batch.length))
+            .toEqual([10, 10, 10, 1, 10, 10, 10, 10, 1, 10, 10, 10])
+        expect(() => projectRootSelection({ modules }, 7, { sizes: ['modules'] })).toThrow('A root selection sizes a field it does not order')
     })
 })
