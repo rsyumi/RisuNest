@@ -42,6 +42,7 @@ mod preservation;
 mod query;
 mod record_apply;
 mod record_fields;
+pub(crate) mod value_parts;
 mod record_projection;
 mod replacement_scan;
 mod root_store;

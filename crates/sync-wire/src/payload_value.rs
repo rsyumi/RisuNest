@@ -48,8 +48,11 @@ pub fn parse(bytes: &[u8]) -> Result<Value> {
 }
 pub fn encode(value: &Value) -> Result<Vec<u8>> {
     let mut out = Vec::new();
-    write(value, &mut out, 0)?;
+    encode_to(value, &mut out)?;
     Ok(out)
+}
+pub fn encode_to(value: &Value, mut out: impl Write) -> Result<()> {
+    write(value, &mut out, 0)
 }
 /// Compare without retaining a second encoded body. Parsing still rejects
 /// duplicate keys, invalid numbers, and values beyond the JSON nesting limit.
