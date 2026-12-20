@@ -406,6 +406,7 @@ pub(crate) async fn external_storage_cancel_job(app: AppHandle, job_id: String, 
             }
             settle_cancelled(&mut job, stopped_by_app == Some(true));
             store.put(&job)?;
+            pds.cleanup_external_jobs();
             let worker = state.track_worker();
             let (handle, cancelled) = (app.clone(), job.clone());
             tauri::async_runtime::spawn(async move {
@@ -743,6 +744,7 @@ fn reconcile_stopped_job<R: Runtime>(app: &AppHandle<R>, mut job: DurableJob) ->
     if let Some(result) = complete {
         settle_interrupted(&mut job, Some(result), false);
         let _ = persist_reconciled_job(&root(app)?, &before, &mut job);
+        if !before.terminal() { pds.cleanup_external_jobs(); }
         return Ok(job);
     }
     if settle_local_restore_recovery(&mut job) {
@@ -754,6 +756,7 @@ fn reconcile_stopped_job<R: Runtime>(app: &AppHandle<R>, mut job: DurableJob) ->
         if let Some(intent) = authoritative.as_ref().filter(|item| matches!(item.phase.as_str(), "stale" | "cancelled")) {
             settle_invalidated(&mut job, &intent.phase);
             let _ = persist_reconciled_job(&root(app)?, &before, &mut job);
+            if !before.terminal() { pds.cleanup_external_jobs(); }
             return Ok(job);
         }
         if job.terminal() || job.summary["state"] != "running" {
@@ -1026,6 +1029,7 @@ pub(crate) fn wake_job(app: AppHandle, id: String) -> Result<()> {
                     }
                     jobs.prune_released()?;
                 }
+                pds.cleanup_external_jobs();
                 Ok(())
             })();
             if let Err(error) = cleaned {
@@ -2130,6 +2134,36 @@ mod tests {
         let changed = pds.external_identity().unwrap();
         assert!(changed.revision > current.revision);
         assert!(covering_backup(&store, &pds, &request("automatic", changed.revision), &changed).unwrap().is_none());
+
+        let mut history = DurableJob::new(request("manual", changed.revision), 2, changed.clone());
+        history.request.kind = JobKind::PinHistory;
+        history.summary["state"] = json!("succeeded");
+        history.spool_released = true;
+        store.put(&history).unwrap();
+        pds.external_prepare_pin_history(&persistent_store::external_storage_state::PinHistoryIntent {
+            job_id: &history.id, connection_id: "connection", repository_id: "format-repository",
+            snapshot_id: "snapshot", snapshot_reference: "reference", point_id: &history.id,
+            logical_revision: 1, created_at_ms: 2, identity: &changed,
+        }).unwrap();
+        pds.external_finish_pin_history(&history.id, "observation").unwrap();
+        pds.prune_external_jobs(&store).unwrap();
+        assert!(pds.external_pin_history_record(&history.id).unwrap().is_some());
+        assert!(pds.external_backup_result(&finished.id).unwrap().is_some());
+        for i in 0..32 {
+            let mut next = DurableJob::new(request("manual", changed.revision), i + 3, changed.clone());
+            next.request.connection_id = "other".into();
+            next.summary["state"] = json!("succeeded");
+            next.spool_released = true;
+            store.put(&next).unwrap();
+        }
+        pds.prune_external_jobs(&store).unwrap();
+        assert!(pds.external_job(&history.id).unwrap().is_none());
+        assert!(pds.external_pin_history_record(&history.id).unwrap().is_none());
+        assert!(pds.external_job(&finished.id).unwrap().is_some(), "unreleased journal");
+        store.release_spool(&finished.id).unwrap();
+        pds.prune_external_jobs(&store).unwrap();
+        assert!(pds.external_job(&finished.id).unwrap().is_none());
+        assert!(pds.external_backup_result(&finished.id).unwrap().is_none());
     }
 
     /// Invariant 23. An empty journal must not overwrite what preparation

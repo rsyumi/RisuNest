@@ -788,7 +788,17 @@ fn asset_gc_delete_page_is_bounded_and_never_enumerates_untracked_cas_entries() 
     fs::create_dir_all(sentinel.parent().unwrap()).unwrap();
     fs::write(&sentinel, b"untracked sentinel").unwrap();
 
+    use crate::persistent_store::image_geometry;
+    let hashes = [first.content_hash.clone(), second.content_hash.clone(), "a".repeat(64)];
+    image_geometry::write(directory.path(), &hashes.clone().map(|content_hash| image_geometry::ImageGeometry {
+        content_hash, width: 4, height: 3,
+    })).unwrap();
+    store.cleanup_image_geometry().unwrap();
+    assert_eq!(image_geometry::read(directory.path(), &hashes).unwrap().len(), 2);
     let first_page = store.asset_gc_delete_page(1, None, 100, 10).unwrap();
+    let retained = image_geometry::read(directory.path(), &hashes).unwrap();
+    assert_eq!(retained.len(), 1);
+    assert_ne!(retained[0].content_hash, first_page.report.deleted_hashes[0]);
 
     assert!(first_page.report.deletion_enabled);
     assert_eq!(first_page.report.deleted_hashes.len(), 1);

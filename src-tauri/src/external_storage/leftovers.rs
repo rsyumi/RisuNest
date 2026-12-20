@@ -217,7 +217,10 @@ pub(crate) fn reclaim_terminal_spools_later<R: Runtime>(app: &AppHandle<R>) {
                 }
             }
             jobs.advance_terminal_spool_page(&page)?;
-            jobs.prune_released()
+            jobs.prune_released()?;
+            let _permit = admission.file(false).map_err(local_error)?;
+            super::runtime::native_store(&app)?.cleanup_external_jobs();
+            Ok(())
         })();
         if let Err(error) = result {
             crate::nlog!("warn", "External terminal spools were not examined: {error}");

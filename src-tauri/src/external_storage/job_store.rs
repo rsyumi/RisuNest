@@ -532,6 +532,25 @@ impl JobStore {
         tx.commit().map_err(failure)
     }
 
+    /// The renderer list owns the result. An unreleased transfer journal
+    /// also reads its job's repository and capture when cleanup resumes.
+    pub(crate) fn receipt_owners(&self) -> Result<Vec<String>> {
+        let mut query = self.0.prepare(
+            "SELECT id FROM external_requests
+             WHERE CASE WHEN json_valid(value) THEN json_extract(value,'$.spoolReleased') END IS NOT 1
+                OR CASE WHEN json_valid(value) THEN COALESCE(json_extract(value,'$.summary.state'),'') END
+                   NOT IN ('succeeded','failed','cancelled')
+             UNION ALL SELECT id FROM (
+                 SELECT id FROM external_requests
+                 WHERE CASE WHEN json_valid(value) THEN json_extract(value,'$.summary.state') END
+                    IN ('succeeded','failed','cancelled')
+                 ORDER BY rowid DESC LIMIT ?1
+             )",
+        ).map_err(failure)?;
+        let rows = query.query_map([STATE_TERMINAL_LIMIT], |row| row.get(0)).map_err(failure)?;
+        rows.collect::<rusqlite::Result<_>>().map_err(failure)
+    }
+
     /// Every live job plus a bounded recent terminal history for renderer state.
     pub fn list_for_state(&self) -> Result<Vec<DurableJob>> {
         let mut result = self.list_pending()?;

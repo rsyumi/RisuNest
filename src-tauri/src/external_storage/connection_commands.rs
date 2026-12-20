@@ -2385,12 +2385,13 @@ pub(crate) async fn external_storage_remove_connection(
         runtime::end_removed_connection_jobs(&root, &connection_id)?;
         let store = ConnectionStore::open(&root)?;
         let stored = store.read(&connection_id)?;
-        runtime::native_store(&app)?
-            .external_lww_forget_target(&format!(
-                "{}:{}",
-                stored.descriptor.repository_id, stored.descriptor_locator.connection_identity
-            ))
-            .map_err(runtime::local_error)?;
+        let mut pds = runtime::native_store(&app)?;
+        pds.cleanup_external_jobs();
+        pds.external_lww_forget_target(&format!(
+            "{}:{}",
+            stored.descriptor.repository_id, stored.descriptor_locator.connection_identity
+        )).map_err(runtime::local_error)?;
+        drop(pds);
         secrets::provider_vault(&root)
             .remove(&SecretRef(stored.credential_ref.clone()))
             .await?;

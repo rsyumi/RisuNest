@@ -406,6 +406,7 @@ impl PersistentStore {
         crate::external_storage::lww_residency::remove_connection_sources(&self.repository_root, connection_id, |orphans| {
             let rows = self.connection.unchecked_transaction().map_err(std::io::Error::other)?;
             let sizes = cas.stat_objects(orphans.iter().map(String::as_str))?;
+            let mut deleted = Vec::new();
             for (hash, size) in orphans.iter().zip(sizes) {
                 if size.is_some() {
                     continue;
@@ -416,8 +417,11 @@ impl PersistentStore {
                     }
                 }
                 rows.execute("DELETE FROM asset_objects WHERE object_hash=?1", [hash]).map_err(std::io::Error::other)?;
+                deleted.push(hash.to_owned());
             }
-            rows.commit().map_err(std::io::Error::other)
+            rows.commit().map_err(std::io::Error::other)?;
+            super::image_geometry::forget(&self.repository_root, &deleted);
+            Ok(())
         })
         .map_err(|error| SyncError { cause: Some(format!("{:?}", error.kind)), ..SyncError::new("local-storage", 503) })
     }
@@ -1157,6 +1161,7 @@ impl PersistentStore {
                         return Ok(());
                     }
                     let mut objects = Vec::new();
+                    let mut deleted = Vec::new();
                     let sizes = cas.stat_objects(hashes.iter().map(String::as_str))?;
                     let rows = self.connection.unchecked_transaction()?;
                     for (hash, size) in hashes.into_iter().zip(sizes) {
@@ -1171,10 +1176,12 @@ impl PersistentStore {
                                 "DELETE FROM asset_objects WHERE object_hash=?1",
                                 [&hash],
                             )?;
+                            deleted.push(hash);
                         }
                         objects.push(object);
                     }
                     rows.commit()?;
+                    super::image_geometry::forget(&self.repository_root, &deleted);
                     objects
                 };
                 if objects.is_empty() {

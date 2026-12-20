@@ -595,7 +595,10 @@ impl PersistentStore {
                 params![target, writer, seq, metadata],
             )?;
         }
+        tx.execute("DELETE FROM external_lww_seen WHERE target=?1", [target])?;
+        tx.execute("DELETE FROM external_lww_versions WHERE target=?1", [target])?;
         tx.execute("DELETE FROM external_lww_receives WHERE target=?1", [target])?;
+        tx.execute("DELETE FROM external_lww_objects WHERE target=?1", [target])?;
         tx.commit()?;
         // A kept segment was sent whole, so none of these files is read again.
         for job in jobs {
@@ -1462,6 +1465,32 @@ fn insert_seen(
     )?;
     Ok(())
 }
+/// A catalog, its admission inventory and every pointer still naming it expire
+/// together. Stage coverage and references since renewed by another catalog stay.
+pub(super) fn expire_proofs(db: &rusqlite::Connection, now_ms: i64) -> StoreResult<()> {
+    let cutoff = now_ms.saturating_sub(crate::external_storage::leases::CACHE_REUSE_LIMIT_MS as i64);
+    if cutoff <= 0 { return Ok(()); }
+    db.execute(
+        "WITH expired AS MATERIALIZED (
+            SELECT target,hash FROM external_lww_objects
+            WHERE (hash GLOB 'data-proof/*' OR hash GLOB 'asset-proof/*' OR hash GLOB 'asset/*')
+              AND CASE WHEN json_valid(CAST(body AS TEXT))
+                  THEN json_extract(CAST(body AS TEXT),'$.rootedAtMs') END < ?1
+         )
+         DELETE FROM external_lww_objects
+         WHERE (target,hash) IN (
+            SELECT target,hash FROM expired
+            UNION ALL SELECT target,'data/' || substr(hash,length('data-proof/')+1) FROM expired WHERE hash GLOB 'data-proof/*'
+         ) OR (EXISTS(SELECT 1 FROM expired)
+            AND (length(hash)=64 OR hash GLOB 'asset/*')
+            AND (target,CASE WHEN json_valid(CAST(body AS TEXT))
+                THEN json_extract(CAST(body AS TEXT),'$.catalogKey') END)
+                IN (SELECT target,hash FROM expired))",
+        [cutoff],
+    )?;
+    Ok(())
+}
+
 fn forget_segment(db: &rusqlite::Connection, target: &str, writer: &str, seq: &str) -> StoreResult<()> {
     db.execute("DELETE FROM external_lww_versions WHERE target=?1 AND writer=?2 AND seq=?3", params![target, writer, seq])?;
     db.execute("DELETE FROM external_lww_seen WHERE target=?1 AND writer=?2 AND seq=?3", params![target, writer, seq])?;
@@ -1536,6 +1565,13 @@ mod asset_root_tests {
                 }
                 let aged=f.now_ms()-crate::external_storage::leases::CACHE_REUSE_LIMIT_MS-1;
                 age_asset_proof(&f.a,&target,&hash,aged);
+                let now = f.now_ms() as i64;
+                f.a.sweep_message_page_objects(crate::persistent_store::MessageObjectStore::Device, now, 10).unwrap();
+                assert!(f.a.external_lww_asset_witness(&target,&hash).unwrap().is_none());
+                if let AssetReference::Catalog(catalog) = &original.reference {
+                    let key = PersistentStore::external_lww_asset_catalog_key(catalog).unwrap();
+                    assert!(f.a.external_lww_catalog_proof(&target,&key,risunest_external_storage_format::snapshot::CatalogKind::Assets).unwrap().is_none());
+                }
                 assert!(f.a.external_lww_reusable_asset(&target,&hash,f.now_ms()).unwrap().is_none());
                 assert!(f.a.external_lww_object_is_local(&hash).unwrap());
                 let before_readd=transfer.attempts.lock().unwrap().len();
@@ -1718,6 +1754,13 @@ mod asset_root_tests {
             assert_eq!(f.a.external_lww_control_catalog_proof(&target,&proof_key).unwrap().unwrap().rooted_at_ms,Some(aged));
             assert!(f.a.external_lww_reusable_control_catalog(&target,&witness.hashes[0],now).unwrap().is_none());
             assert!(f.a.external_lww_verified_data_catalog("another-target",&catalog).unwrap().is_none());
+            f.a.sweep_message_page_objects(crate::persistent_store::MessageObjectStore::Device, now as i64 - 1, 10).unwrap();
+            assert!(f.a.external_lww_reusable_control_catalog(&target,&witness.hashes[0],now-1).unwrap().is_some());
+            f.a.sweep_message_page_objects(crate::persistent_store::MessageObjectStore::Device, now as i64, 10).unwrap();
+            assert!(f.a.external_lww_control_catalog_proof(&target,&proof_key).unwrap().is_none());
+            assert!(f.a.external_lww_data_catalog_witness(&target,&key).unwrap().is_none());
+            assert!(f.a.external_lww_reusable_control_catalog(&target,&witness.hashes[0],now).unwrap().is_none());
+            f.a.external_lww_witness_data_catalog(&target,&catalog,&witness.hashes).unwrap();
             f.a.external_lww_authorize_data_catalog(&target,&catalog,now).unwrap();
             let hash=&witness.hashes[0];
             let pointer:Vec<u8>=f.a.device_store().unwrap().connection().query_row(
