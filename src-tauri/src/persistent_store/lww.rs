@@ -145,9 +145,6 @@ pub(super) fn unit_value(db: &Connection, value: &Value) -> StoreResult<UnitValu
 pub(super) fn scriptstate_unit_value(db: &Connection, value: &Value) -> StoreResult<UnitValue> {
     super::value_parts::encode_map(db, value)
 }
-pub(super) fn canonical_unit_value(db: &Connection, canonical: Vec<u8>) -> StoreResult<UnitValue> {
-    super::value_parts::encode_bytes(db, &[], |out| Ok(out.write_all(&canonical)?))
-}
 /// Message and archive units have their own object forms.
 pub(super) fn json_value_resolved(db: &Connection, value: &UnitValue) -> StoreResult<Option<Value>> {
     if !matches!(value, UnitValue::Object { .. }) { return json_value(value); }

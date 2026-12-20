@@ -1,10 +1,10 @@
 use super::classification::*;
 use super::*;
 use serde_json::{json, Map};
-use super::super::value_parts;
 use super::super::stored_json::{self, Depth, Document, Object, Raw};
 use super::super::query::{self, character_owner, conversation_owner, preset_owner};
 use super::super::record_fields::{self, RecordFamily, RecordOwner};
+use super::super::value_parts;
 use super::super::root_store::{self, MemberEdit, RootFieldKind, RootFieldValue};
 use std::collections::HashSet;
 use device_store::plugin_values::{self, structure, text_value as plugin_text};
@@ -99,7 +99,7 @@ fn add(
     value: &Value,
 ) -> StoreResult<()> {
     let key = unit_key(parts)?;
-    let unit = if super::super::value_parts::is_scriptstate(&key) {
+    let unit = if value_parts::is_scriptstate(&key) {
         scriptstate_unit_value(db, value)?
     } else {
         unit_value(db, value)?
@@ -119,11 +119,7 @@ fn fields(
         if let Some(value) = record.get(*field) {
             let mut p = prefix.to_vec();
             p.push(field);
-            if prefix[0] == "conversation" && *field == record_fields::MAP_FIELD {
-                out.insert(unit_key(&p)?, scriptstate_unit_value(db, value)?);
-            } else {
-                add(db, out, &p, value)?;
-            }
+            add(db, out, &p, value)?;
         }
     }
     Ok(())
@@ -165,11 +161,7 @@ fn stored_fields(
         if let Some(value) = record.and_then(|record| record.get(field)) {
             let mut p = prefix.to_vec();
             p.push(field);
-            if matches!(p.as_slice(), ["conversation", _, _, "scriptstate"]) {
-                add(db, out, &p, &value.parse_value()?)?;
-            } else {
-                add_stored(db, out, &p, |out| value.write_canonical(out))?;
-            }
+            add_stored(db, out, &p, |out| value.write_canonical(out))?;
         }
     }
     Ok(())
@@ -1463,9 +1455,9 @@ pub(in crate::persistent_store) mod value_reference {
 fn receive_map(
     db: &Connection, key: &UnitKey, value: &UnitValue, apply: Option<(&Transaction<'_>, &str)>,
 ) -> StoreResult<bool> {
-    if !super::super::value_parts::is_scriptstate(key) { return Ok(false); }
+    if !value_parts::is_scriptstate(key) { return Ok(false); }
     let UnitValue::Object { descriptor, .. } = value else { return Ok(false); };
-    let Some(list) = super::super::value_parts::read_list(db, descriptor, true, &[])? else { return Ok(false); };
+    let Some(list) = value_parts::read_list(db, descriptor, true, &[])? else { return Ok(false); };
     if list.shape != risunest_sync_wire::value_parts::Shape::Map { return Ok(false); }
     let p = key.components();
     let owner = conversation_owner(&p[1], &p[2]);
@@ -1487,7 +1479,7 @@ pub(in crate::persistent_store) fn validate_received(
         return Ok(());
     }
     if key.components()[0] == "plugin-local" {
-        return validate_plugin_unit(_db, value);
+        return validate_plugin_unit(_db, &key.components()[2], value).map(|_| ());
     }
     if key.components()[0] == "messages" && !matches!(value, UnitValue::Deleted) {
         return super::super::message_pages::validate_manifest(_db, value);
@@ -1540,7 +1532,7 @@ fn mutation_value(
     mutation: &UnitMutation,
 ) -> StoreResult<Option<UnitValue>> {
     let value = match mutation {
-        UnitMutation::Set { key, value } if super::super::value_parts::is_scriptstate(key) => scriptstate_unit_value(tx, value)?,
+        UnitMutation::Set { key, value } if value_parts::is_scriptstate(key) => scriptstate_unit_value(tx, value)?,
         UnitMutation::Set { value, .. } => unit_value(tx, value)?,
         UnitMutation::Delete { .. } => UnitValue::Deleted,
     };
@@ -1874,7 +1866,7 @@ fn plugin_storage_changed(tx: &Transaction<'_>, generation: &str, key: &UnitKey,
         capture_key(tx, generation, key, &mut values)?;
         values.remove(key).unwrap_or(UnitValue::Deleted)
     } else { return Ok(false); };
-    Ok(wire(current.identity())? != wire(value.identity())?)
+    Ok(!value_parts::same_content(tx, &current, value)?)
 }
 /// The character whose detail `apply` patches for this key, when the patch
 /// touches nothing else.
@@ -2030,27 +2022,22 @@ fn apply_value(
         }
         return Ok(());
     }
-    if p[0] == "plugin-local" && !plugin_participates(tx)? {
-        return Ok(());
-    }
     if p[0] == "plugin-local" {
-        if let UnitValue::Object { descriptor, .. } = value {
-            let (rowid, length) = plugin_text::object_row(tx, &descriptor.object_hash)?;
-            if length > plugin_text::PART_BYTES as u64 {
-                validate_plugin_unit(tx, value)?;
-                let info = plugin_text::inspect_object(tx, &descriptor.object_hash)?;
-                let (clock, writer): (String, String) = tx.query_row(
-                    "SELECT write_clock,writer_id FROM plugin_device_storage WHERE owner=?1 AND space=?2 AND key=?3",
-                    params![p[1], p[2], p[3]], |row| Ok((row.get(0)?, row.get(1)?))).optional()?.unwrap_or(("0".into(), String::new()));
-                plugin_values::write_reserved(tx, &p[1], &p[2], &p[3], info.byte_length, &clock, &writer, |output| {
-                    let input = tx.blob_open(rusqlite::MAIN_DB, "message_page_objects", "body", rowid, true)?;
-                    if plugin_text::decode(input, output, plugin_text::MAX_VALUE_BYTES)? != info {
-                        return Err(error("invalid-large-unit"));
-                    }
-                    Ok(())
-                })?;
-                return plugin_values::admit_structure_row(tx, &p[1], &p[2], &p[3], plugin_text::MAX_VALUE_BYTES);
-            }
+        if !plugin_participates(tx)? { return Ok(()); }
+        if !matches!(p[2].as_str(), "string" | "json") {
+            return Err(error("plugin-local-namespace-invalid"));
+        }
+        if let Some(info) = validate_plugin_unit(tx, &p[2], value)? {
+            let (clock, writer): (String, String) = tx.query_row(
+                "SELECT write_clock,writer_id FROM plugin_device_storage WHERE owner=?1 AND space=?2 AND key=?3",
+                params![p[1], p[2], p[3]], |row| Ok((row.get(0)?, row.get(1)?))).optional()?.unwrap_or(("0".into(), String::new()));
+            plugin_values::write_reserved(tx, &p[1], &p[2], &p[3], info.byte_length, &clock, &writer, |output| {
+                let mut decoder = plugin_text::Decoder::new(output, plugin_text::MAX_VALUE_BYTES);
+                value_parts::stream_plugin_text(tx, value, &mut decoder)?;
+                if decoder.finish()? != info { return Err(error("invalid-large-unit")); }
+                Ok(())
+            })?;
+            return plugin_values::admit_structure_row(tx, &p[1], &p[2], &p[3], plugin_text::MAX_VALUE_BYTES);
         }
     }
     if receive_map(tx, key, value, Some((tx, generation)))? { return Ok(()); }
@@ -2229,12 +2216,6 @@ fn apply_value(
             }
         }
         "plugin-local" => {
-            if !plugin_participates(tx)? {
-                return Ok(());
-            }
-            if !matches!(p[2].as_str(), "string" | "json") {
-                return Err(error("plugin-local-namespace-invalid"));
-            }
             let value = next
                 .as_ref()
                 .map(|v| {
@@ -2242,9 +2223,6 @@ fn apply_value(
                         .ok_or_else(|| error("plugin-local-value-invalid"))
                 })
                 .transpose()?;
-            if value.is_some_and(|value| plugin_text::encoded_length(value) > plugin_text::MAX_VALUE_BYTES) {
-                return Err(error("plugin device value is too large"));
-            }
             tx.execute("INSERT INTO plugin_device_storage VALUES(?1,?2,?3,?4,?5,?6,'0','',NULL,NULL,NULL) ON CONFLICT(owner,space,key) DO UPDATE SET value=excluded.value,byte_size=excluded.byte_size,tombstone=excluded.tombstone",params![p[1],p[2],p[3],value,value.map(str::len).unwrap_or(0) as i64,i64::from(value.is_none())])?;
             plugin_values::admit_structure_row(tx, &p[1], &p[2], &p[3], plugin_text::MAX_VALUE_BYTES)?;
         }
@@ -2293,19 +2271,20 @@ pub(in crate::persistent_store) fn device_replacement_changes(
             let value = match &row.value {
                 SectionValueRow::Plugin { space, value } => {
                     let prefix = if space == "json" { structure::read_prefix(value.as_bytes())? } else { None };
-                    match prefix.filter(|prefix| !prefix.parts.is_empty()) {
-                        Some(prefix) => {
-                            let info = plugin_text::store_encoded(tx, || Ok(value.as_bytes()))?;
-                            wire(UnitValue::object(structure_descriptor(info.hash, &prefix.parts)))?
-                        }
-                        None => unit_value(tx, &json!(value))?,
-                    }
+                    encode_plugin_unit(tx, value.as_bytes(), prefix)?
                 }
                 SectionValueRow::PluginObject { object, structure: parts, .. } => {
                     if local { plugin_unit_value(tx, &row.key1, &row.key2, &row.key3)? }
                     else {
                         let parts: Vec<String> = parts.iter().flatten().map(|part| hex::encode(part.content_sha256)).collect();
-                        wire(UnitValue::object(structure_descriptor(object.hash.clone(), &parts)))?
+                        let (rowid, _) = plugin_text::object_row(tx, &object.hash)?;
+                        value_parts::encode_bytes(tx, &parts, |output| {
+                            let mut input = tx.blob_open(rusqlite::MAIN_DB, "message_page_objects", "body", rowid, true)?;
+                            if std::io::copy(&mut input, output)? != object.encoded_length {
+                                return Err(error("replacement-plugin-row-invalid"));
+                            }
+                            Ok(())
+                        })?
                     }
                 }
                 SectionValueRow::Tombstone { .. } => UnitValue::Deleted,
@@ -2328,7 +2307,7 @@ pub(in crate::persistent_store) fn device_replacement_changes(
             .or_else(|| before.get(&key).cloned()).unwrap_or(UnitValue::Deleted);
         #[cfg(test)]
         count_work();
-        if prior != value { changes.push((key, value)); }
+        if !value_parts::same_content(tx, &prior, &value)? { changes.push((key, value)); }
     }
     Ok(changes)
 }
@@ -2380,8 +2359,8 @@ pub(in crate::persistent_store) fn capture_device_changes(
         };
         #[cfg(test)]
         count_work();
-        if read_unit(tx, &key)?.is_some_and(|(_, old)| old == value) {
-            continue;
+        if let Some((_, old)) = read_unit(tx, &key)? {
+            if value_parts::same_content(tx, &old, &value)? { continue; }
         }
         put_unit(
             tx,
@@ -2394,41 +2373,49 @@ pub(in crate::persistent_store) fn capture_device_changes(
     }
     Ok(())
 }
-fn validate_plugin_unit(db: &Connection, value: &UnitValue) -> StoreResult<()> {
-    if let UnitValue::Object { descriptor, .. } = value {
-        if !descriptor.dependencies.is_empty() { return validate_structure_unit(db, descriptor); }
-        let (_, length) = plugin_text::object_row(db, &descriptor.object_hash)?;
-        if length <= plugin_text::PART_BYTES as u64 { return validate_large_unit(db, value).map(|_| ()); }
-        if *descriptor != RecordDescriptor::content(descriptor.object_hash.clone()) {
+fn validate_plugin_unit(db: &Connection, space: &str, value: &UnitValue) -> StoreResult<Option<plugin_text::TextInfo>> {
+    let UnitValue::Object { descriptor, .. } = value else {
+        if let Some(Value::String(text)) = json_value(value)? {
+            if space == "json" && structure::read_prefix(text.as_bytes())?.is_some_and(|prefix| !prefix.parts.is_empty()) {
+                return Err(error("invalid-large-unit"));
+            }
+        }
+        return Ok(None);
+    };
+    // A binary part is named by the text itself. Check the combined descriptor
+    // only after the text is decoded, including for values held while disabled.
+    let (info, prefix) = structure::unit_prefix(space == "json", |output| {
+        value_parts::stream_plugin_text(db, value, output)
+    }).map_err(|failure| {
+        if failure.to_string().contains("too large") || failure.to_string() == "unit-object-body-required" {
+            failure
+        } else { error("invalid-large-unit") }
+    })?;
+    let mut extra = Vec::new();
+    if let Some(prefix) = prefix {
+        if info.encoded_length.checked_add(prefix.bytes).is_none_or(|size| size > plugin_text::MAX_VALUE_BYTES) {
+            return Err(error("plugin device value is too large"));
+        }
+        extra = prefix.parts;
+    }
+    if value_parts::read_list(db, descriptor, false, &extra).map_err(|_| error("invalid-large-unit"))?.is_none() {
+        if extra.is_empty() && info.encoded_length <= MAX_INLINE_UNIT_BYTES as u64 {
             return Err(error("invalid-large-unit"));
         }
-        let info = plugin_text::inspect_object(db, &descriptor.object_hash).map_err(|failure| {
-            if failure.to_string().contains("too large") { failure } else { error("invalid-large-unit") }
-        })?;
-        if info.encoded_length <= MAX_INLINE_UNIT_BYTES as u64 { return Err(error("invalid-large-unit")); }
-    } else { json_value(value)?; }
-    Ok(())
-}
-
-/// A structure-form value with parts: its body is the text, and its
-/// dependencies are exactly the parts the text names.
-fn validate_structure_unit(db: &Connection, descriptor: &RecordDescriptor) -> StoreResult<()> {
-    let (info, prefix) = structure::object_prefix(db, &descriptor.object_hash).map_err(|failure| {
-        if failure.to_string().contains("too large") { failure } else { error("invalid-large-unit") }
-    })?;
-    let prefix = prefix.ok_or_else(|| error("invalid-large-unit"))?;
-    if *descriptor != structure_descriptor(info.hash, &prefix.parts) { return Err(error("invalid-large-unit")); }
-    if info.encoded_length.checked_add(prefix.bytes).is_none_or(|size| size > plugin_text::MAX_VALUE_BYTES) {
-        return Err(error("plugin device value is too large"));
+        extra.sort();
+        extra.dedup();
+        let expected = RecordDescriptor { dependencies: extra, ..RecordDescriptor::content(info.hash.clone()) };
+        if *descriptor != expected { return Err(error("invalid-large-unit")); }
     }
-    Ok(())
+    Ok(Some(info))
 }
 
-/// A structure-form text with parts is always an object, however short, and
-/// names its parts as dependencies.
-fn structure_descriptor(hash: String, parts: &[String]) -> RecordDescriptor {
-    let dependencies: BTreeSet<&String> = parts.iter().collect();
-    RecordDescriptor { dependencies: dependencies.into_iter().cloned().collect(), ..RecordDescriptor::content(hash) }
+fn encode_plugin_unit(db: &Connection, input: impl std::io::Read, prefix: Option<structure::StructurePrefix>) -> StoreResult<UnitValue> {
+    let parts = prefix.map(|prefix| prefix.parts).unwrap_or_default();
+    value_parts::encode_bytes(db, &parts, |output| {
+        plugin_text::encode(input, output, plugin_text::MAX_VALUE_BYTES)?;
+        Ok(())
+    })
 }
 
 pub(in crate::persistent_store) fn plugin_unit_value(db: &Connection, owner: &str, space: &str, key: &str) -> StoreResult<UnitValue> {
@@ -2437,18 +2424,11 @@ pub(in crate::persistent_store) fn plugin_unit_value(db: &Connection, owner: &st
         params![owner, space, key], |row| Ok((row.get(0)?, row.get(1)?))).optional()?;
     let Some((rowid, size)) = row else { return Ok(UnitValue::Deleted); };
     if size < 0 { return Err(error("plugin device size is invalid")); }
-    if space == "json" && size >= structure::MIN_TEXT_BYTES {
-        if let Some(prefix) = structure::row_prefix(db, "main", rowid)?.filter(|prefix| !prefix.parts.is_empty()) {
-            let info = plugin_text::store_encoded(db, || Ok(db.blob_open(rusqlite::MAIN_DB, "plugin_device_storage", "value", rowid, true)?))?;
-            return wire(UnitValue::object(structure_descriptor(info.hash, &prefix.parts)));
-        }
-    }
-    if size <= plugin_text::PART_BYTES as i64 {
-        let value: String = db.query_row("SELECT value FROM plugin_device_storage WHERE rowid=?1", [rowid], |row| row.get(0))?;
-        return unit_value(db, &Value::String(value));
-    }
-    let info = plugin_text::store_encoded(db, || Ok(db.blob_open(rusqlite::MAIN_DB, "plugin_device_storage", "value", rowid, true)?))?;
-    wire(UnitValue::object(RecordDescriptor::content(info.hash)))
+    let prefix = if space == "json" && size >= structure::MIN_TEXT_BYTES {
+        structure::row_prefix(db, "main", rowid)?
+    } else { None };
+    let input = db.blob_open(rusqlite::MAIN_DB, "plugin_device_storage", "value", rowid, true)?;
+    encode_plugin_unit(db, input, prefix)
 }
 const PLAYGROUND_CHARACTER_ID: &str = "§playground";
 

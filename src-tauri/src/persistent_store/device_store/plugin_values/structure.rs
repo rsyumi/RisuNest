@@ -156,15 +156,17 @@ impl io::Write for Head {
     fn flush(&mut self) -> io::Result<()> { Ok(()) }
 }
 
-/// Decodes a text object in the JSON string encoding once, returning its
-/// measures and the prefix of the text it holds.
-pub(crate) fn object_prefix(db: &Connection, hash: &str) -> StoreResult<(text_value::TextInfo, Option<StructurePrefix>)> {
-    let (rowid, length) = text_value::object_row(db, hash)?;
-    if length > text_value::MAX_VALUE_BYTES { return Err(invalid("plugin device value is too large")); }
+/// The binary dependencies come from the decoded prefix, independently of
+/// how the encoded text reached us.
+pub(crate) fn unit_prefix(
+    json: bool,
+    stream: impl FnOnce(&mut text_value::Decoder<&mut dyn io::Write>) -> StoreResult<()>,
+) -> StoreResult<(text_value::TextInfo, Option<StructurePrefix>)> {
     let mut head = Head(Vec::new());
-    let blob = db.blob_open(rusqlite::MAIN_DB, "message_page_objects", "body", rowid, true)?;
-    let info = text_value::decode(blob, &mut head, text_value::MAX_VALUE_BYTES)?;
-    Ok((info, read_prefix(&head.0[..])?))
+    let mut decoder = text_value::Decoder::new(&mut head as &mut dyn io::Write, text_value::MAX_VALUE_BYTES);
+    stream(&mut decoder)?;
+    let info = decoder.finish()?;
+    Ok((info, if json { read_prefix(&head.0[..])? } else { None }))
 }
 
 /// The parts a stored row names, or `None` for a plain row.
