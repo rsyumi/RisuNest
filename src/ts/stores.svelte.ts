@@ -52,7 +52,7 @@ export const openPresetList = writable(false)
 export const openPersonaList = writable(false)
 export const bookmarkListOpen = writable(false)
 export const moduleScopeMenuOpen = writable(false)
-export const MobileGUI = writable(false)
+export { MobileGUI } from './gui/mobileGui'
 export const MobileGUIStack = writable(0)
 export const MobileSideBar = writable(0)
 export const SettingsMenuIndex = writable(-1)

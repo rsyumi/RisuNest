@@ -42,8 +42,8 @@
             place = { top: header.bottom + 8, left: 8, right: 8, height: window.innerHeight - header.bottom - 16 }
             return
         }
-        // Beside the sidebar column, not the button, so the panel never covers the column.
-        const left = (current.anchor.closest('.rs-sidebar') ?? current.anchor).getBoundingClientRect().right + 8
+        const beside = (current.anchor.closest('.rs-sidebar') ?? current.anchor).getBoundingClientRect().right + 8
+        const left = window.innerWidth - beside - 8 < 240 ? 8 : beside
         const width = Math.min(320, window.innerWidth - left - 8)
         // A button in the lower half grows the panel upward from its bottom edge.
         place = rect.top > window.innerHeight / 2

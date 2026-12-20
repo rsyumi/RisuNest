@@ -23,7 +23,7 @@ afterEach(async () => {
     vi.restoreAllMocks()
 })
 
-it('renders and persists all three local choices in UI without changing shared settings', async () => {
+it('renders and persists send keys and sidebar columns without changing shared settings', async () => {
     updateDeviceSettings({ messageSendKey: 'enter' })
     DBState.db.sendWithEnter = false
     DBState.db.risunestChatEditPopup = false
@@ -40,6 +40,15 @@ it('renders and persists all three local choices in UI without changing shared s
         await tick()
         expect(getDeviceSettings().messageSendKey).toBe(mode)
         expect(buttons[index].getAttribute('aria-pressed')).toBe('true')
+    }
+    const ui = languageEnglish.risuNest.ui
+    const columns = [...document.querySelectorAll<HTMLButtonElement>(`[aria-label="${ui.sidebarColumns}"] button`)]
+    expect(columns.map(button => button.textContent)).toEqual([ui.oneColumn, ui.twoColumns, ui.threeColumns])
+    for (const count of [2, 3, 1]) {
+        columns[count - 1].click()
+        await tick()
+        expect(reloadDeviceSettings().sidebarColumns).toBe(count)
+        expect(columns[count - 1].getAttribute('aria-pressed')).toBe('true')
     }
     expect(JSON.stringify(DBState.db)).toBe(database)
     expect(sharedRootFields.has('messageSendKey')).toBe(false)

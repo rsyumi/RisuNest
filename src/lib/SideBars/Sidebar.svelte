@@ -16,7 +16,7 @@
 
 
   } from "../../ts/stores.svelte";
-    import { setDatabase, type folder } from "../../ts/storage/database.svelte";
+    import type { folder } from "../../ts/storage/database.svelte";
     import { openedImportResult } from "src/ts/importIntake/sheetStore";
     import { DBState } from 'src/ts/stores.svelte';
     import BarIcon from "./BarIcon.svelte";
@@ -25,10 +25,13 @@
     ShellIcon,
     Settings,
     ListIcon,
+    MessageSquare,
     LayoutGridIcon,
     HomeIcon,
     WrenchIcon,
     User2Icon,
+    ChevronLeft,
+    X,
   } from "@lucide/svelte";
     import {
   addCharacter,
@@ -52,10 +55,11 @@
   import DevTool from "./DevTool.svelte";
     import QuickSettingsGui from "../Others/QuickSettingsGUI.svelte";
     import PluginDefinedIcon from "../Others/PluginDefinedIcon.svelte";
-    import { RISU_SIDEBAR_DRAG_TYPE } from "src/ts/dragTypes";
-    import { sidebarTouchDrag } from "src/ts/gui/sidebarTouchDrag";
+  import { createSidebarDrag, moveSidebarItem } from "src/ts/gui/sidebarDrop";
+  import { getDeviceSettings, subscribeDeviceSettings } from "src/ts/storage/deviceSettings";
+  import { backNavigationLayer } from "src/ts/ui/modalNavigation";
   import { clearCharacterSelection } from "../workingSetNavigation";
-  import { onDestroy } from "svelte";
+  import { onDestroy, tick } from "svelte";
   import { RepresentativeImageList } from "src/ts/ui/representativeImagePriority";
   import FolderIconFace from "./FolderIconFace.svelte";
   import { findFolder, folderManager, openFolderManager } from "src/ts/gui/folderManager.svelte";
@@ -69,7 +73,6 @@
   let editMode = $state(false);
   let menuMode = $state(0);
   let devTool = $state(false)
-  $effect(() => { if ($openedImportResult?.kind === 'character-lorebook') devTool = false })
 
   function reseter() {
     menuMode = 0;
@@ -79,9 +82,9 @@
     CharEmotion.set({});
   }
 
-  type sortTypeNormal = { type:'normal',img: string, index: number, name:string }
+  type sortTypeNormal = { type:'normal', id: string, img: string, index: number, name:string, slot: number }
   type folderTile = { name:string, color:string, img?:string, appearance:FolderAppearance }
-  type sortType =  sortTypeNormal|({type:'folder',folder:sortTypeNormal[],id:string} & folderTile)
+  type sortType = sortTypeNormal | ({ type:'folder', folder: sortTypeNormal[], id: string, slot: number } & folderTile)
   function folderTile(folder:folder):folderTile {
     const appearance = resolveFolderAppearance(folder)
     return { name: folder.name, color: appearance.preset, img: appearance.iconType === 'image' ? folder.imgFile : undefined, appearance }
@@ -95,7 +98,88 @@
   let charImages: sortType[] = $state([]);
   let IconRounded = $state(false)
   let openFolders:string[] = $state([])
-  let currentDrag: DragData | null = $state(null)
+  let columns = $state(getDeviceSettings().sidebarColumns)
+  let list: HTMLDivElement | undefined = $state()
+  let viewport = $state(window.innerWidth)
+  let detail = $state(false)
+  // Keep space for the detail controls and the outside tap target.
+  const width = $derived(80 + (columns - 1) * 72)
+  const compact = $derived(!DBState.db.menuSideBar && columns > 1 && $DynamicGUI && viewport < width + 240 + 48)
+  const showDetail = $derived(compact && detail)
+  const drag = createSidebarDrag(() => columns, (from, to) => {
+    const order = DBState.db.characterOrder
+    const next = moveSidebarItem(order, from, to, data => ({
+      name: language.risuNest.folderManager.defaultName, data, color: '', id: v4(),
+    }))
+    if (next !== order) {
+      DBState.db.characterOrder = next
+      checkCharOrder()
+    }
+  })
+  const { target, surface } = drag
+
+  $effect(() => {
+    if (!$sideBarStore || hidden) {
+      detail = false
+      menuMode = 0
+    }
+    if (!$sideBarStore || hidden || $sideBarClosing || showDetail) drag.cancel()
+  })
+
+  $effect(() => {
+    if ($openedImportResult?.kind === 'character-lorebook') {
+      devTool = false
+      detail = true
+    }
+  })
+
+  $effect(() => {
+    if ($sideBarStore && !hidden && QuickSettings.open) detail = true
+  })
+
+  $effect(() => subscribeDeviceSettings(settings => {
+    if (settings.sidebarColumns === columns) return
+    drag.cancel()
+    const root = list
+    const bounds = root?.getBoundingClientRect()
+    const id = DBState.db.characters[$selectedCharID]?.chaId
+    const active = id && root?.querySelector<HTMLElement>(`[data-char-id="${CSS.escape(id)}"]`)
+    const focused = root?.contains(document.activeElement) && document.activeElement instanceof HTMLElement
+      ? document.activeElement.dataset.charId : null
+    const visible = (el: HTMLElement) => {
+      const box = el.getBoundingClientRect()
+      return bounds && box.bottom > bounds.top && box.top < bounds.bottom
+    }
+    const anchor = root && bounds?.height
+      ? active && visible(active) ? active : Array.from(root.querySelectorAll<HTMLElement>('[data-sidebar-drag-id]')).find(visible)
+      : null
+    const top = anchor?.getBoundingClientRect().top
+    columns = settings.sidebarColumns
+    if (root && anchor && top !== undefined) void tick().then(() => {
+      const replacement = anchor.dataset.charId && root.querySelector<HTMLElement>(`[data-char-id="${CSS.escape(anchor.dataset.charId)}"]`)
+      const current = replacement || anchor
+      if (current.isConnected) root.scrollTop += current.getBoundingClientRect().top - top
+      if (focused) root.querySelector<HTMLElement>(`[data-char-id="${CSS.escape(focused)}"]`)?.focus({ preventScroll: true })
+    })
+  }))
+
+  async function selectCharacter(index: number) {
+    if (await changeChar(index, {reseter}) && $sideBarStore && !$sideBarClosing) detail = true
+  }
+
+  async function addFromSidebar() {
+    const previous = DBState.db.characters[$selectedCharID]?.chaId
+    await addCharacter({reseter})
+    const selected = DBState.db.characters[$selectedCharID]?.chaId
+    if (selected && selected !== previous && $sideBarStore && !$sideBarClosing) detail = true
+  }
+
+  function finishClosing(event: AnimationEvent) {
+    if ($sideBarClosing && event.target === event.currentTarget) {
+      $sideBarClosing = false
+      sideBarStore.set(false)
+    }
+  }
   interface Props {
     openGrid?: any;
     hidden?: boolean;
@@ -114,6 +198,8 @@
         if(index !== -1){
           const cha = DBState.db.characters[index]
           newCharImages.push({
+            slot: newCharImages.length,
+            id,
             img:cha.image ?? "",
             index:index,
             type: "normal",
@@ -129,6 +215,8 @@
           if(index !== -1){
             const cha = DBState.db.characters[index]
             folderCharImages.push({
+              slot: folderCharImages.length,
+              id,
               img:cha.image ?? "",
               index:index,
               type: "normal",
@@ -137,6 +225,7 @@
           }
         }
         newCharImages.push({
+          slot: newCharImages.length,
           folder: folderCharImages,
           type: "folder",
           id: folder.id,
@@ -145,6 +234,7 @@
       }
     }
     if (!isEqual(charImages, newCharImages)) {
+      drag.cancel()
       charImages = newCharImages;
     }
     if(IconRounded !== DBState.db.roundIcons){
@@ -152,97 +242,6 @@
     }
   })
 
-
-  const inserter = (mainIndex:DragData, targetIndex:DragData) => {
-    if(mainIndex.index === targetIndex.index && mainIndex.folder === targetIndex.folder){
-      return
-    }
-    let db = DBState.db
-    let mainFolderIndex = mainIndex.folder ? getFolderIndex(mainIndex.folder) : null
-    let targetFolderIndex = targetIndex.folder ? getFolderIndex(targetIndex.folder) : null
-    let mainFolderId = mainIndex.folder ? (db.characterOrder[mainFolderIndex] as folder).id : ''
-    let movingFolder:folder|false = false
-    let mainId = ''
-    if(mainIndex.folder){
-      mainId = (db.characterOrder[mainFolderIndex] as folder).data[mainIndex.index]
-    }
-    else{
-      const da = db.characterOrder[mainIndex.index]
-      if(typeof(da) !== 'string'){
-        mainId = da.id
-        movingFolder = $state.snapshot(da)
-        if(targetIndex.folder){
-          return
-        }
-      }
-      else{
-        mainId = da
-      }
-    }
-    if(targetIndex.folder){
-        const folder = db.characterOrder[targetFolderIndex] as folder
-        folder.data.splice(targetIndex.index,0,mainId)
-        db.characterOrder[targetFolderIndex] = folder
-    }
-    else if(movingFolder){
-        db.characterOrder.splice(targetIndex.index,0,movingFolder)
-    }
-    else{
-        db.characterOrder.splice(targetIndex.index,0,mainId)
-    }
-    if(mainIndex.folder){
-      mainFolderIndex = -1
-      for(let i=0;i<db.characterOrder.length;i++){
-        const a =db.characterOrder[i]
-        if(typeof(a) !== 'string'){
-          if(a.id === mainFolderId){
-            mainFolderIndex = i
-            break
-          }
-        }
-      }
-      if(mainFolderIndex !== -1){
-        const folder:folder = db.characterOrder[mainFolderIndex] as folder
-        const ind = mainIndex.index > targetIndex.index ? folder.data.lastIndexOf(mainId) : folder.data.indexOf(mainId) 
-        if(ind !== -1){
-          folder.data.splice(ind, 1)
-        }
-        db.characterOrder[mainFolderIndex] = folder
-      }
-      else{
-        console.log('folder not found')
-      }
-    }
-    else if(movingFolder){
-      let idList:string[] = []
-      for(const ord of db.characterOrder){
-        idList.push(typeof(ord) === 'string' ? ord : ord.id)
-      }
-      const ind = mainIndex.index > targetIndex.index ? idList.lastIndexOf(mainId) : idList.indexOf(mainId) 
-      if(ind !== -1){
-        db.characterOrder.splice(ind, 1)
-      }
-    }
-    else{
-      const ind = mainIndex.index > targetIndex.index ? db.characterOrder.lastIndexOf(mainId) : db.characterOrder.indexOf(mainId) 
-      if(ind !== -1){
-        db.characterOrder.splice(ind, 1)
-      }
-    }
-
-    DBState.db.characterOrder = db.characterOrder
-    checkCharOrder()
-  }
-
-  function getFolderIndex(id:string){
-    for(let i=0;i<DBState.db.characterOrder.length;i++){
-      const data = DBState.db.characterOrder[i]
-      if(typeof(data) !== 'string' && data.id === id){
-        return i
-      }
-    }
-    return -1
-  }
 
   function scrollToActiveCharacter() {
     const selectedId = $selectedCharID
@@ -271,7 +270,7 @@
     }
     
     setTimeout(() => {
-      const activeElement = document.querySelector(`[data-char-id="${characterId}"]`)
+      const activeElement = list?.querySelector(`[data-char-id="${CSS.escape(characterId)}"]`)
       if (activeElement) {
         activeElement.scrollIntoView({ 
           behavior: 'smooth', 
@@ -296,183 +295,10 @@
   })
 
 
-  const createFolder = (mainIndex:DragData, targetIndex:DragData) => {
-    if(mainIndex.index === targetIndex.index && mainIndex.folder === targetIndex.folder){
-      return
-    }
-    let db = DBState.db
-    let mainFolderIndex = mainIndex.folder ? getFolderIndex(mainIndex.folder) : null
-    let mainFolder = db.characterOrder[mainFolderIndex] as folder
-    if(targetIndex.folder){
-      return
-    }
-    const main = mainIndex.folder ? mainFolder.data[mainIndex.index] : db.characterOrder[mainIndex.index]
-    const target = db.characterOrder[targetIndex.index]
-    if(typeof(main) !== 'string'){
-      return
-    }
-    if(typeof (target) === 'string'){
-      const newFolder:folder = {
-        name: language.risuNest.folderManager.defaultName,
-        data: [main, target],
-        color: "",
-        id: v4()
-      }
-      db.characterOrder[targetIndex.index] = newFolder
-      if(mainIndex.folder){
-        mainFolder.data.splice(mainIndex.index, 1)
-        db.characterOrder[mainFolderIndex] = mainFolder
-      }
-      else{
-        db.characterOrder.splice(mainIndex.index, 1)
-      }
-    }
-    else{
-      target.data.push(main)
-      if(mainIndex.folder){
-        mainFolder.data.splice(mainIndex.index, 1)
-        db.characterOrder[mainFolderIndex] = mainFolder
-      }
-      else{
-        db.characterOrder.splice(mainIndex.index, 1)
-      }
-    }
-
-    DBState.db.characterOrder = db.characterOrder
-    checkCharOrder()
-  }
-
-  type DragEv = DragEvent & {
-    currentTarget: EventTarget & HTMLDivElement;
-  }
-  type DragData = {
-    index:number,
-    folder?:string
-  }
-  const avatarDragStart = (ind:DragData, e:DragEv) => {
-    e.dataTransfer.setData('text/plain', '');
-    e.dataTransfer.setData(RISU_SIDEBAR_DRAG_TYPE, 'true');
-    currentDrag = ind
-    const avatar = e.currentTarget.querySelector('.avatar')
-    if(avatar){
-      e.dataTransfer.setDragImage(avatar, 10, 10);
-    }
-  }
-
-  // One mark at a time: the gap or avatar that a drop at the pointer acts on.
-  let dropMark: { element: HTMLElement, className: string } | null = null
-  const clearDropMark = () => {
-    if(dropMark){
-      dropMark.element.classList.remove(dropMark.className)
-      dropMark = null
-    }
-  }
-  const markDrop = (element: HTMLElement, className: string) => {
-    if(dropMark?.element === element){
-      return
-    }
-    clearDropMark()
-    dropMark = { element, className }
-    element.classList.add(className)
-  }
-  // The mark goes once the drag is no longer over the marked element. A leave
-  // without relatedTarget, as touch drags send, checks what is under the point.
-  const releaseDropMark = (e:DragEvent) => {
-    const over = e.type === 'dragleave' ? e.relatedTarget ?? document.elementFromPoint(e.clientX, e.clientY) : e.target
-    if(dropMark && !(over instanceof Node && dropMark.element.contains(over))){
-      clearDropMark()
-    }
-  }
-
-  const clearCurrentDrag = () => {
-    currentDrag = null
-    clearDropMark()
-  }
-
-  $effect(() => {
-    if (typeof window === 'undefined') return
-
-    window.addEventListener('dragend', clearCurrentDrag)
-    window.addEventListener('drop', clearCurrentDrag)
-    window.addEventListener('blur', clearCurrentDrag)
-    window.addEventListener('dragover', releaseDropMark, true)
-    window.addEventListener('dragleave', releaseDropMark, true)
-
-    return () => {
-      window.removeEventListener('dragend', clearCurrentDrag)
-      window.removeEventListener('drop', clearCurrentDrag)
-      window.removeEventListener('blur', clearCurrentDrag)
-      window.removeEventListener('dragover', releaseDropMark, true)
-      window.removeEventListener('dragleave', releaseDropMark, true)
-    }
-  })
-
-  const getCurrentSidebarDrag = (e:DragEvent) => {
-    if(!currentDrag || !e.dataTransfer?.types.includes(RISU_SIDEBAR_DRAG_TYPE)){
-      return null
-    }
-    return currentDrag
-  }
-
-  // Whether createFolder changes the order when drag is dropped on the avatar at target.
-  const avatarDropActs = (drag:DragData, target:DragData) => {
-    if(target.folder || (drag.index === target.index && !drag.folder)){
-      return false
-    }
-    const order = DBState.db.characterOrder
-    const main = drag.folder ? (order[getFolderIndex(drag.folder)] as folder | undefined)?.data[drag.index] : order[drag.index]
-    const item = order[target.index]
-    if(typeof(main) !== 'string' || !item){
-      return false
-    }
-    // The last character of a folder dropped on that folder stays where it is.
-    return typeof(item) === 'string' || item.id !== drag.folder || drag.index < item.data.length - 1
-  }
-
-  // Only characters go into a folder; inserter ignores a folder dropped there.
-  const entersFolder = (drag:DragData) => !!drag.folder || typeof(DBState.db.characterOrder[drag.index]) === 'string'
-
-  const avatarDragOver = (ind:DragData, e:DragEv) => {
-    const drag = getCurrentSidebarDrag(e)
-    if(!drag){
-      return
-    }
-    e.preventDefault()
-    e.stopPropagation()
-    e.dataTransfer.dropEffect = 'move'
-    if(avatarDropActs(drag, ind)){
-      markDrop(e.currentTarget, 'risu-sidebar-drop-target')
-    }
-    else{
-      clearDropMark()
-    }
-  }
-
-  const avatarDrop = (ind:DragData, e:DragEv) => {
-    const drag = getCurrentSidebarDrag(e)
-    if(!drag){
-      return
-    }
-    e.preventDefault()
-    e.stopPropagation()
-    try {
-      createFolder(drag,ind)
-    } catch (error) {
-      console.error('avatarDrop error:', error)
-    } finally {
-      clearCurrentDrag()
-    }
-  }
-
-  const preventAll = (e:DragEvent) => {
-    if(!getCurrentSidebarDrag(e)){
-      return
-    }
-    e.preventDefault()
-    e.stopPropagation()
-    return false
-  }
 </script>
+<svelte:window bind:innerWidth={viewport} onpointerdowncapture={event => {
+  if (menuMode && event.target instanceof Element && !event.target.closest('.menu-popup, .menu-toggle')) menuMode = 0
+}} />
 {#if DBState.db.menuSideBar}
 <div
   class="h-full w-20 min-w-20 flex-col items-center overflow-x-hidden overflow-y-auto bg-bgcolor text-textcolor shadow-lg relative rs-sidebar"
@@ -549,23 +375,39 @@
 </div>
 {:else}
 <div
-  class="h-full w-20 min-w-20 flex-col items-center bg-bgcolor text-textcolor shadow-lg relative rs-sidebar"
+  class="character-strip h-full flex-col items-center bg-bgcolor text-textcolor shadow-lg relative rs-sidebar"
+  style:--strip-width={columns === 1 ? '5rem' : `${width}px`}
+  onanimationend={finishClosing}
   class:editMode
   class:risu-sub-sidebar={$sideBarClosing}
   class:risu-sub-sidebar-close={$sideBarClosing}
-  class:hidden={hidden}
-  class:flex={!hidden}
+  class:hidden={hidden || showDetail}
+  class:flex={!hidden && !showDetail}
 >
-  {#if !DBState.db.hamburgerButtonBottom}
-  <button
-    class="flex h-8 min-h-8 w-14 min-w-14 cursor-pointer text-white mt-2 items-center justify-center rounded-md bg-textcolor2 transition-colors hover:bg-blue-500"
-    onclick={() => {
-      menuMode = 1 - menuMode;
-    }}><ListIcon />
-  </button>
-  <div class="mt-2 border-b border-b-selected w-full relative text-white ">
+  {#snippet menuButtons()}
+    <div class="flex shrink-0 gap-2 mt-2 text-white" class:mb-2={DBState.db.hamburgerButtonBottom}>
+      <button class="menu-toggle flex h-8 w-14 cursor-pointer items-center justify-center rounded-md bg-textcolor2 transition-colors hover:bg-blue-500"
+        aria-label={language.menu} aria-expanded={menuMode === 1} onclick={() => {menuMode = 1 - menuMode}}>
+        <ListIcon />
+      </button>
+      {#if compact && !$settingsOpen && DBState.db.characters[$selectedCharID]}
+        {@const chat = { icon: MessageSquare, label: language.chatList }}
+        {@const current = DBState.db.characters[$selectedCharID].chaId === '§playground' ? chat
+          : QuickSettings.open ? { icon: Settings, label: language.hotkeyDesc.quickSettings }
+          : devTool ? { icon: WrenchIcon, label: language.tools }
+          : $botMakerMode ? { icon: User2Icon, label: language.character } : chat}
+        <button class="flex h-8 w-14 cursor-pointer items-center justify-center rounded-md bg-textcolor2 transition-colors hover:bg-blue-500"
+          aria-label={current.label} title={current.label} onclick={() => {detail = true}}>
+          <current.icon size={20} />
+        </button>
+      {/if}
+    </div>
+  {/snippet}
+  {#snippet menuPopup(bottom: boolean)}
+  <div class="w-full relative text-white border-selected {bottom ? 'border-t' : 'mt-2 border-b'}">
     {#if menuMode === 1}
-      <div class="absolute w-20 min-w-20 max-h-[calc(100dvh-3rem)] overflow-y-auto flex border-b-selected border-b bg-bgcolor flex-col items-center pt-2 rounded-b-md z-20 pb-2">
+    <div class="menu-popup absolute w-20 max-h-[calc(100dvh-3rem)] overflow-y-auto flex border-selected bg-bgcolor flex-col items-center py-2 z-20 {bottom ? 'bottom-full border-t rounded-t-md' : 'border-b rounded-b-md'}"
+      class:border-x={columns > 1} class:shadow-lg={columns > 1}>
         <BarIcon
         onClick={() => {
           if ($settingsOpen) {
@@ -619,221 +461,112 @@
     </div>
     {/if}
   </div>
+  {/snippet}
+  {#if !DBState.db.hamburgerButtonBottom}
+    {@render menuButtons()}
+    {@render menuPopup(false)}
   {/if}
-  <div class="flex grow w-full flex-col items-center overflow-x-hidden overflow-y-auto pr-0" use:sidebarTouchDrag>
-    <div class="h-4 min-h-4 w-14" role="listitem" data-sidebar-drop ondragover={(e) => {
-      if(!getCurrentSidebarDrag(e)){ return }
-      e.preventDefault()
-      e.stopPropagation()
-      e.dataTransfer.dropEffect = 'move'
-      markDrop(e.currentTarget, 'risu-sidebar-drop-gap')
-    }} ondrop={(e) => {
-      const drag = getCurrentSidebarDrag(e)
-      if(!drag){ return }
-      e.preventDefault()
-      e.stopPropagation()
-      try {
-        inserter(drag,{index:0})
-      } finally {
-        clearCurrentDrag()
-      }
-    }} ondragenter={preventAll}></div>
-    {#each charImages as char, ind}
-      <div class="group relative flex items-center px-2"
-        role="listitem"
-        draggable="true"
-        data-sidebar-drag-id={char.type === 'folder' ? `folder:${char.id}` : DBState.db.characters[char.index]?.chaId}
-        data-sidebar-drop
-        ondragstart={(e) => {avatarDragStart({index:ind}, e)}}
-        ondragend={clearCurrentDrag}
-        ondragover={(e) => {avatarDragOver({index:ind}, e)}}
-        ondrop={(e) => {avatarDrop({index:ind}, e)}}
-        ondragenter={preventAll}
-      >
-        <SidebarIndicator
-          isActive={char.type === 'normal' && $selectedCharID === char.index && sideBarMode !== 1}
+  {#snippet gap(item: sortType, edge: 'before' | 'after', parent?: string)}
+    <div class="sidebar-gap h-4 min-h-4 w-14" data-sidebar-drop use:target={{item, parent, gap: edge}}></div>
+  {/snippet}
+
+  {#snippet cell(char: sortType, parent?: string, last = false)}
+    <div class="sidebar-cell group relative flex items-center justify-center px-2"
+      role="listitem"
+      draggable="true"
+      data-sidebar-drag-id={char.type === 'folder' ? `folder:${char.id}` : char.id}
+      data-sidebar-drop
+      use:target={{item: char, parent, last}}
+    >
+      <SidebarIndicator isActive={char.type === 'normal' && $selectedCharID === char.index && sideBarMode !== 1} />
+      {#if char.type === 'normal'}
+        <SidebarAvatar
+          src={() => char.img ? getCharImage(char.img, "plain") : "/none.webp"}
+          size="56" rounded={IconRounded} name={char.name} chaId={char.id}
+          {imagePriority} imageReference={char.img}
+          onClick={() => selectCharacter(char.index)}
         />
-        <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-        <div
-            role="button" tabindex="0"
-            class={char.type === 'folder' && folderManager.folderId === char.id ? 'rounded-md outline-2 outline-offset-2 outline-borderc' : undefined}
-            onclick={() => {
-              if(char.type === "normal"){
-                changeChar(char.index, {reseter});
-              }
-            }}
-            onkeydown={(e) => {
-              if (e.key === "Enter") {
-                if(char.type === "normal"){
-                  changeChar(char.index, {reseter});
-                }
-              }
-            }}
-          >
-          {#if char.type === 'normal'}
-            <SidebarAvatar 
-              src={() => char.img ? getCharImage(char.img, "plain") : "/none.webp"}
-              size="56" 
-              rounded={IconRounded} 
-              name={char.name}
-              chaId={DBState.db.characters[char.index]?.chaId}
-              {imagePriority} imageReference={char.img}
-            />
-          {:else if char.type === "folder"}
-            {@const tile = editedTile?.id === char.id ? editedTile : char}
-            {#key char.color}
-            {#key char.name}
-              <SidebarAvatar {imagePriority} imageReference={tile.img} src="slot" size="56" rounded={IconRounded} bordered name={tile.name} color={tile.color} fill={folderFillImage(tile.appearance)} backgroundimg={() => tile.img ? getCharImage(tile.img, "plain") : ""}
-              oncontextmenu={(e) => {
-                e.preventDefault()
-                if(char.type !== 'folder'){
-                  return
-                }
-                const tile = e.currentTarget.getBoundingClientRect()
-                const column = e.currentTarget.closest('.rs-sidebar')?.getBoundingClientRect()
-                openFolderManager(char.id, { top: tile.top, right: column?.right ?? tile.right })
-              }}
-              onClick={() => {
-                if(char.type !== 'folder'){
-                  return
-                }
-                if(openFolders.includes(char.id)){
-                  openFolders.splice(openFolders.indexOf(char.id), 1)
-                }
-                else{
-                  openFolders.push(char.id)
-                }
-                openFolders = openFolders
-              }}>
-                <FolderIconFace appearance={tile.appearance} round={IconRounded} open={openFolders.includes(char.id)} />
-              </SidebarAvatar>
-            {/key}
-            {/key}
-          {/if}
-        </div>
-      </div>
-      {#if char.type === 'folder' && openFolders.includes(char.id)}
+      {:else}
         {@const tile = editedTile?.id === char.id ? editedTile : char}
-        {#key char.color}
-        <div class="p-1 flex flex-col items-center py-1 mt-1 rounded-lg relative">
-          <div class="absolute top-0 left-1 border border-selected w-full h-full rounded-lg z-0 {
-            tile.color === 'red' ? 'bg-red-700/20' :
-            tile.color === 'yellow' ? 'bg-yellow-700/20' :
-            tile.color === 'green' ? 'bg-green-700/20' :
-            tile.color === 'blue' ? 'bg-blue-700/20' :
-            tile.color === 'indigo' ? 'bg-indigo-700/20' :
-            tile.color === 'purple' ? 'bg-purple-700/20' :
-            tile.color === 'pink' ? 'bg-pink-700/20' :
-            'bg-darkbg/20'
-          }" style:background-color={tile.appearance.stops ? 'transparent' : undefined} style:background-image={folderFrameImage(tile.appearance)}></div>
-          <div class="h-4 min-h-4 w-14 relative z-10" role="listitem" data-sidebar-drop ondragover={(e) => {
-            const drag = getCurrentSidebarDrag(e)
-            if(!drag){ return }
-            e.preventDefault()
-            e.stopPropagation()
-            e.dataTransfer.dropEffect = 'move'
-            if(entersFolder(drag)){ markDrop(e.currentTarget, 'risu-sidebar-drop-gap') }
-          }} ondrop={(e) => {
-            const drag = getCurrentSidebarDrag(e)
-            if(!drag){ return }
-            e.preventDefault()
-            e.stopPropagation()
-            try {
-              if(char.type === 'folder'){
-                inserter(drag,{index:0,folder:char.id})
-              }
-            } finally {
-              clearCurrentDrag()
-            }
-          }} ondragenter={preventAll}></div>
-          {#each char.folder as char2, ind}
-              <div class="group relative flex items-center px-2 z-10"
-              role="listitem"
-              draggable="true"
-              data-sidebar-drag-id={DBState.db.characters[char2.index]?.chaId}
-              data-sidebar-drop
-              ondragstart={(e) => {if(char.type === 'folder'){avatarDragStart({index: ind, folder:char.id}, e)}}}
-              ondragend={clearCurrentDrag}
-              ondragover={(e) => {if(char.type === 'folder'){avatarDragOver({index: ind, folder:char.id}, e)}}}
-              ondrop={(e) => {if(char.type === 'folder'){avatarDrop({index: ind, folder:char.id}, e)}}}
-              ondragenter={preventAll}
-            >
-              <SidebarIndicator
-                isActive={$selectedCharID === char2.index && sideBarMode !== 1}
-              />
-              <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-              <div
-                  role="button" tabindex="0"
-                  onclick={() => {
-                    if(char2.type === "normal"){
-                      changeChar(char2.index, {reseter});
-                    }
-                  }}
-                  onkeydown={(e) => {
-                    if (e.key === "Enter") {
-                      if(char2.type === "normal"){
-                        changeChar(char2.index, {reseter});
-                      }
-                    }
-                  }}
-                >
-                <SidebarAvatar 
-                  src={() => char2.img ? getCharImage(char2.img, "plain") : "/none.webp"}
-                  size="56" 
-                  rounded={IconRounded} 
-                  name={char2.name}
-                  chaId={DBState.db.characters[char2.index]?.chaId}
-                  {imagePriority} imageReference={char2.img}
-                />
-              </div>
-            </div>
-            <div class="h-4 min-h-4 w-14 relative z-20" role="listitem" data-sidebar-drop ondragover={(e) => {
-              const drag = getCurrentSidebarDrag(e)
-              if(!drag){ return }
+        <div class={folderManager.folderId === char.id ? 'rounded-md outline-2 outline-offset-2 outline-borderc' : undefined}>
+          <SidebarAvatar {imagePriority} imageReference={tile.img} src="slot" size="56" rounded={IconRounded} bordered name={tile.name} color={tile.color} fill={folderFillImage(tile.appearance)} backgroundimg={() => tile.img ? getCharImage(tile.img, "plain") : ""}
+            oncontextmenu={(e) => {
               e.preventDefault()
-              e.stopPropagation()
-              e.dataTransfer.dropEffect = 'move'
-              if(entersFolder(drag)){ markDrop(e.currentTarget, 'risu-sidebar-drop-gap') }
-            }} ondrop={(e) => {
-              const drag = getCurrentSidebarDrag(e)
-              if(!drag){ return }
-              e.preventDefault()
-              e.stopPropagation()
-              try {
-                if(char.type === 'folder'){
-                  inserter(drag,{index:ind+1,folder:char.id})
-                }
-              } finally {
-                clearCurrentDrag()
-              }
-            }} ondragenter={preventAll}></div>
-          {/each}
+              const rect = e.currentTarget.getBoundingClientRect()
+              const column = e.currentTarget.closest('.rs-sidebar')?.getBoundingClientRect()
+              openFolderManager(char.id, { top: rect.top, right: column?.right ?? rect.right })
+            }}
+            onClick={() => {
+              drag.cancel()
+              openFolders = openFolders.includes(char.id) ? openFolders.filter(id => id !== char.id) : [...openFolders, char.id]
+            }}>
+            <FolderIconFace appearance={tile.appearance} round={IconRounded} open={openFolders.includes(char.id)} />
+          </SidebarAvatar>
         </div>
-        {/key}
       {/if}
-      <div class="h-4 min-h-4 w-14" role="listitem" data-sidebar-drop ondragover={((e) => {
-        if(!getCurrentSidebarDrag(e)){ return }
-        e.preventDefault()
-        e.stopPropagation()
-        e.dataTransfer.dropEffect = 'move'
-        markDrop(e.currentTarget, 'risu-sidebar-drop-gap')
-      })} ondrop={(e) => {
-        const drag = getCurrentSidebarDrag(e)
-        if(!drag){ return }
-        e.preventDefault()
-        e.stopPropagation()
-        try {
-          inserter(drag,{index:ind+1})
-        } finally {
-          clearCurrentDrag()
-        }
-      }} ondragenter={preventAll}></div>
-    {/each}
+    </div>
+  {/snippet}
+
+  {#snippet tail(item: sortType, count: number, parent?: string)}
+    {#if count % columns}
+      <div class="sidebar-empty" style:grid-column={`span ${columns - count % columns}`}
+        data-sidebar-drop use:target={{item, parent, gap: 'tail'}}></div>
+    {/if}
+  {/snippet}
+
+  <div class="flex grow w-full flex-col items-center overflow-x-hidden overflow-y-auto pr-0"
+    bind:this={list} role="list" aria-label={language.risuNest.ui.characterList} use:surface>
+    <div class="sidebar-grid" class:multiple={columns > 1} style:--columns={columns}>
+      {#if charImages.length}
+        {@render gap(charImages[0], 'before')}
+      {/if}
+      {#each charImages as char, ind (char.type + char.id)}
+        {@render cell(char)}
+        {#if ind === charImages.length - 1}
+          {@render tail(char, charImages.length)}
+        {/if}
+        {#if (ind + 1) % columns === 0 || ind === charImages.length - 1}
+          {@const start = ind - ind % columns}
+          {@const row = charImages.slice(start, ind + 1)}
+          {#each row as entry, col (entry.type + entry.id)}
+            {#if entry.type === 'folder' && openFolders.includes(entry.id)}
+              {@const tile = editedTile?.id === entry.id ? editedTile : entry}
+              <div class="folder-grid p-1 mt-1 rounded-lg relative" style:--owner={`${(col + 0.5) * 100 / columns}%`}>
+                <div class="folder-frame absolute top-0 left-1 border border-selected w-full h-full rounded-lg pointer-events-none {
+                  tile.color === 'red' ? 'bg-red-700/20' :
+                  tile.color === 'yellow' ? 'bg-yellow-700/20' :
+                  tile.color === 'green' ? 'bg-green-700/20' :
+                  tile.color === 'blue' ? 'bg-blue-700/20' :
+                  tile.color === 'indigo' ? 'bg-indigo-700/20' :
+                  tile.color === 'purple' ? 'bg-purple-700/20' :
+                  tile.color === 'pink' ? 'bg-pink-700/20' :
+                  'bg-darkbg/20'
+                }" style:background-color={tile.appearance.stops ? 'transparent' : undefined} style:background-image={folderFrameImage(tile.appearance)}></div>
+                {#if row.some(item => item.type === 'folder' && item.id !== entry.id && openFolders.includes(item.id))}
+                  <div class="relative col-span-full truncate px-2 text-xs" title={tile.name}>{tile.name}</div>
+                {/if}
+                {#if entry.folder.length}
+                  {@render gap(entry.folder[0], 'before', entry.id)}
+                  {#each entry.folder as child, index (child.id)}
+                    {@render cell(child, entry.id, index === entry.folder.length - 1)}
+                    {#if index === entry.folder.length - 1}
+                      {@render tail(child, entry.folder.length, entry.id)}
+                    {/if}
+                    {#if (index + 1) % columns === 0 || index === entry.folder.length - 1}
+                      {@render gap(child, 'after', entry.id)}
+                    {/if}
+                  {/each}
+                {/if}
+              </div>
+            {/if}
+          {/each}
+          {@render gap(char, 'after')}
+        {/if}
+      {/each}
+    </div>
     <div class="flex flex-col items-center gap-2 px-2">
       <BaseRoundedButton
-        onClick={async () => {
-          addCharacter({reseter}) 
-        }}
+        onClick={addFromSidebar}
         ><svg viewBox="0 0 24 24" width="1.2em" height="1.2em"
           ><path
             fill="none"
@@ -849,68 +582,8 @@
   </div>
   <SyncStatusButton variant="slot" />
   {#if DBState.db.hamburgerButtonBottom}
-  <div class="border-t border-t-selected w-full relative text-white ">
-    {#if menuMode === 1}
-      <div class="absolute bottom-full w-20 min-w-20 max-h-[calc(100dvh-3rem)] overflow-y-auto flex border-t-selected border-t bg-bgcolor flex-col items-center pt-2 rounded-t-md z-20 pb-2">
-        <BarIcon
-        onClick={() => {
-          if ($settingsOpen) {
-            reseter();
-            settingsOpen.set(false);
-          } else {
-            reseter();
-            settingsOpen.set(true);
-          }
-        }}><Settings /></BarIcon
-      >
-      <div class="mt-2"></div>
-      <BarIcon
-        onClick={async () => {
-          reseter();
-          if (!await clearCharacterSelection()) return
-          PlaygroundStore.set(0)
-          OpenRealmStore.set(false)
-        }}><HomeIcon /></BarIcon>
-      <div class="mt-2"></div>
-      <BarIcon
-        onClick={async () => {
-          reseter()
-          if($selectedCharID === -1 && $PlaygroundStore !== 0){
-            PlaygroundStore.set(0)
-            return
-          }
-          if (!await clearCharacterSelection()) return
-          PlaygroundStore.set(1)
-        }}
-      ><ShellIcon /></BarIcon>
-      {#each additionalHamburgerMenu as menu}
-        <div class="mt-2"></div>
-        <BarIcon
-          onClick={() => {
-            reseter();
-            menu.callback();
-          }}>
-            <PluginDefinedIcon ico={menu} />
-          </BarIcon
-        >
-      {/each}
-      <div class="mt-2"></div>
-      <BarIcon
-        onClick={() => {
-          reseter();
-          openGrid();
-        }}><LayoutGridIcon /></BarIcon
-      >
-      <SidebarAppControls presentation="dropdown" onActivate={() => { menuMode = 0 }} />
-    </div>
-    {/if}
-  </div>
-  <button
-    class="flex h-8 min-h-8 w-14 min-w-14 cursor-pointer text-white mb-2 mt-2 items-center justify-center rounded-md bg-textcolor2 transition-colors hover:bg-blue-500"
-    onclick={() => {
-      menuMode = 1 - menuMode;
-    }}><ListIcon />
-  </button>
+    {@render menuPopup(true)}
+    {@render menuButtons()}
   {/if}
 </div>
 {/if}
@@ -929,26 +602,21 @@
   class:px-2={$DynamicGUI}
   class:px-4={!$DynamicGUI}
   class:dynamic-sidebar={$DynamicGUI}
-  class:hidden={hidden}
-  class:flex={!hidden}
-  onanimationend={() => {
-    if($sideBarClosing){
-      $sideBarClosing = false
-      sideBarStore.set(false)
-    }
-  }}
+  class:hidden={hidden || (compact && !detail)}
+  class:flex={!hidden && (!compact || detail)}
+  onanimationend={finishClosing}
+  use:backNavigationLayer={{ enabled: showDetail && $sideBarStore && !hidden, close: () => {detail = false}, leaveEscape: () => true }}
 >
-  <button
-    class="flex w-full justify-end text-textcolor"
-    onclick={async () => {
-      if($sideBarClosing){
-        return
-      }
-      $sideBarClosing = true;
-    }}
-  >
-    <!-- <button class="border-none bg-transparent p-0 text-textcolor"><X /></button> -->
-  </button>
+  {#if showDetail}
+    <div class="sticky -top-6 z-10 -mt-6 mb-6 flex min-h-11 w-full items-center justify-between border-b border-selected bg-darkbg">
+      <button class="flex min-h-11 items-center gap-1" onclick={() => {detail = false}}>
+        <ChevronLeft size={18} />{language.risuNest.ui.characterList}
+      </button>
+      <button class="flex size-11 items-center justify-center" aria-label={language.close} onclick={() => {$sideBarClosing = true}}>
+        <X size={18} />
+      </button>
+    </div>
+  {/if}
   {#if sideBarMode === 0}
     {#if $selectedCharID < 0 || $settingsOpen || !DBState.db.characters[$selectedCharID]}
       <div>
@@ -1013,8 +681,89 @@
   .editMode {
     min-width: 6rem;
   }
-  /* Marks are toggled from drag handlers, so the selectors stay global. Both reach
-     past the dragged avatar's card so they stay visible under it. */
+  .sidebar-grid:not(.multiple) {
+    display: contents;
+  }
+  .folder-grid {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+  }
+  .sidebar-gap {
+    grid-column: 1 / -1;
+    position: relative;
+  }
+  .multiple, .multiple .folder-grid {
+    display: grid;
+    grid-template-columns: repeat(var(--columns), minmax(0, 1fr));
+    align-items: stretch;
+    flex: none;
+    width: 100%;
+  }
+  .multiple {
+    padding: 0 4px;
+  }
+  .multiple .folder-grid {
+    grid-column: 1 / -1;
+    margin-top: 10px;
+    padding-inline: 0;
+  }
+  .multiple .folder-frame {
+    left: 0;
+  }
+  .multiple .folder-frame::before {
+    content: '';
+    position: absolute;
+    left: var(--owner);
+    top: -8px;
+    width: 14px;
+    height: 8px;
+    transform: translateX(-50%);
+    background: var(--risu-theme-selected);
+    clip-path: polygon(50% 0, 100% 100%, 0 100%);
+  }
+  .multiple .folder-grid + .folder-grid .folder-frame::before {
+    content: none;
+  }
+  .multiple .sidebar-gap {
+    width: 100%;
+  }
+  .multiple .sidebar-cell {
+    padding-inline: 0;
+    min-height: 56px;
+  }
+  .multiple .sidebar-cell > :global(:first-child) {
+    left: 0;
+    width: 4px;
+  }
+  .multiple .sidebar-empty {
+    position: relative;
+  }
+  .multiple :global(.sidebar-before)::after,
+  .multiple :global(.sidebar-after)::after,
+  .multiple :global(.sidebar-tail)::after {
+    content: '';
+    position: absolute;
+    inset-block: -2px;
+    left: -2px;
+    width: 4px;
+    border-radius: 2px;
+    background: var(--risu-theme-borderc);
+    pointer-events: none;
+    z-index: 1;
+  }
+  .multiple :global(.sidebar-after)::after {
+    left: auto;
+    right: -2px;
+  }
+  .character-strip {
+    width: var(--strip-width);
+    min-width: var(--strip-width);
+  }
+  .character-strip .menu-popup {
+    left: 50%;
+    transform: translateX(-50%);
+  }
   :global(.risu-sidebar-drop-gap) {
     width: 4.5rem;
     background-color: var(--risu-theme-borderc);
@@ -1093,15 +842,15 @@
       min-width: 0rem;
     }
     to {
-      width: 5rem;
-      min-width: 5rem;
+      width: var(--strip-width, 5rem);
+      min-width: var(--strip-width, 5rem);
     }
   }
   @keyframes sub-sidebar-transition-close {
     from {
-      width: 5rem;
-      min-width: 5rem;
-      max-width: 5rem;
+      width: var(--strip-width, 5rem);
+      min-width: var(--strip-width, 5rem);
+      max-width: var(--strip-width, 5rem);
       right:0rem;
 
     }

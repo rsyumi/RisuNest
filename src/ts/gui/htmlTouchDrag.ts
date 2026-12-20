@@ -21,13 +21,15 @@ export interface HtmlTouchDragOptions {
     target?: string
     /** Attribute that names the item a source holds. A source without it is not picked up, and a drag stops when it changes. */
     identity?: string
+    /** A release may only confirm a target whose dragover feedback was already visible. */
+    requirePreview?: () => boolean
 }
 
 /**
  * Touch input for lists that already handle HTML drag and drop: a held finger raises the same
  * drag events a mouse drag does, while a finger that moves before the hold keeps scrolling.
  */
-export function htmlTouchDrag(node: HTMLElement, options: HtmlTouchDragOptions = {}): { destroy(): void } {
+export function htmlTouchDrag(node: HTMLElement, options: HtmlTouchDragOptions = {}) {
     const sourceSelector = options.source ?? '[draggable="true"]'
     type Gesture = {
         source: HTMLElement
@@ -72,10 +74,15 @@ export function htmlTouchDrag(node: HTMLElement, options: HtmlTouchDragOptions =
         }))
     }
 
-    function hover(g: Gesture) {
+    function targetAt(g: Gesture) {
         const hit = document.elementFromPoint(g.x, g.y)
-        let next = options.target ? hit?.closest(options.target) ?? null : hit
-        if (options.target && next && !node.contains(next)) next = null
+        if (!options.target) return hit
+        const target = hit?.closest(options.target)
+        return target && node.contains(target) ? target : null
+    }
+
+    function hover(g: Gesture) {
+        const next = targetAt(g)
         if (g.target !== next) {
             const previous = g.target
             g.target = next
@@ -97,7 +104,8 @@ export function htmlTouchDrag(node: HTMLElement, options: HtmlTouchDragOptions =
             if (g.data) {
                 let dropped = false
                 if (drop && valid(g)) {
-                    hover(g)
+                    if (!options.requirePreview?.()) hover(g)
+                    else if (g.target !== targetAt(g)) g.accepted = false
                     if (g.target && g.accepted) {
                         dispatch(g, 'drop', g.target)
                         dropped = true
@@ -300,6 +308,7 @@ export function htmlTouchDrag(node: HTMLElement, options: HtmlTouchDragOptions =
     document.addEventListener('visibilitychange', visibility)
     window.addEventListener('blur', cancel)
     return {
+        cancel,
         destroy() {
             finish()
             node.removeEventListener('touchstart', start)
