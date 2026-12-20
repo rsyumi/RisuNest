@@ -60,6 +60,7 @@ pub(super) fn whole_library_changes(
 fn store() -> (tempfile::TempDir, PersistentStore) {
     let dir = tempfile::tempdir().unwrap();
     let store = PersistentStore::open(dir.path()).unwrap();
+    store.seed_previous_binding();
     (dir, store)
 }
 fn mutation(key: &[&str], value: Value) -> UnitMutation {
@@ -2110,7 +2111,7 @@ fn plugin_local_participation_filters_and_one_batch_shares_stamp() {
 
 #[test]
 fn unpublished_future_clock_repair_requires_native_proof_and_preserves_accepted_clock() {
-    let (_, mut store) = store();
+    let (directory, mut store) = store();
     let future = stamp(device_store::now_ms().unwrap() as u64 + 1_000_000);
     let accepted = stamp(1);
     store
@@ -2146,6 +2147,11 @@ fn unpublished_future_clock_repair_requires_native_proof_and_preserves_accepted_
             value_identity: e.value.identity().unwrap(),
         })
         .collect::<Vec<_>>();
+    store.lww_record_unpublished_proof(&header, "proof", &proof).unwrap();
+    // The process can stop between recording the proof and submitting the retry.
+    drop(store);
+    let mut store = PersistentStore::open(directory.path()).unwrap();
+    assert!(store.lww_retry_unpublished(&header, "proof", corrected).is_err());
     store.lww_record_unpublished_proof(&header, "proof", &proof).unwrap();
     let before = store.lww_clock_state().unwrap().accepted;
     assert_eq!(before, Some(accepted));
@@ -2617,16 +2623,16 @@ fn archive_record_restore_keeps_both_bodies_but_publishes_filtered_body_only() {
         .is_some());
 }
 
-fn detach_for_new_authority(store: &mut PersistentStore) -> DecimalU64 {
+fn connect_new_target(store: &mut PersistentStore) -> DecimalU64 {
     let selection = super::super::sync_selection::read(&store.connection).unwrap();
     let binding = store.lww_binding_authority().unwrap();
     let change = super::super::sync_selection::BindingSelectionChange {
         initial_publication: false,
         expected_epoch: selection.epoch,
         new_epoch: Uuid::new_v4().to_string(),
-        target: super::super::sync_selection::SyncTarget::None,
-        library_id: None,
-        target_id: None,
+        target: super::super::sync_selection::SyncTarget::Server("server".into()),
+        library_id: Some("library".into()),
+        target_id: Some(Uuid::new_v4().to_string()),
         inspection_id: None,
     };
     store
@@ -2678,7 +2684,7 @@ fn default_binding_sends_nothing_then_changed_child_initializes_only_its_owners(
     )
     .unwrap()
     .unwrap();
-    let binding = detach_for_new_authority(&mut source);
+    let binding = connect_new_target(&mut source);
     assert!(source
         .lww_read_outbox(binding, 100)
         .unwrap()
@@ -2758,7 +2764,7 @@ fn default_binding_sends_nothing_then_changed_child_initializes_only_its_owners(
     for table in ["lww_publications", "lww_initialization_scopes"] {
         assert!(count(&source.connection, table) > 0, "{table}");
     }
-    detach_for_new_authority(&mut source);
+    connect_new_target(&mut source);
     for db in [&source.connection, source.device_store().unwrap().connection()] {
         for table in ["lww_publications", "lww_initialization_scopes"] {
             assert_eq!(count(db, table), 0, "{table}");
@@ -2783,7 +2789,7 @@ fn first_message_edit_initializes_default_parents_and_control_values_without_res
     )
     .unwrap()
     .unwrap();
-    let binding = detach_for_new_authority(&mut source);
+    let binding = connect_new_target(&mut source);
     source
         .commit(&WorkingSetCommit {
             expected_revision: source.revision().unwrap(),
@@ -2837,7 +2843,7 @@ fn explicit_nondefault_initialization_pages_existing_state_without_new_stamps() 
         &mut source,
         vec![mutation(&["root", "language"], serde_json::json!("ko"))],
     );
-    let binding = detach_for_new_authority(&mut source);
+    let binding = connect_new_target(&mut source);
     let issued = source.lww_clock_state().unwrap().issued;
     let header = Header {
         binding_authority: binding,
@@ -3163,6 +3169,10 @@ fn explicit_new_device_replaces_before_identity_reset_and_completed_retry_preser
     let current = store.lww_clock_state().unwrap();
     let revision = store.revision().unwrap();
     assert_eq!(stored_kind(&store, &header.request_id), "newDeviceReceipt");
+    assert_eq!(store.device_store().unwrap().connection().query_row(
+        "SELECT COUNT(*) FROM lww_new_device_authorizations", [], |row| row.get::<_, i64>(0),
+    ).unwrap(), 0);
+    assert_eq!(store.lww_new_device_authorization(&result.writer_id).unwrap().as_deref(), Some(preparation.authorization_id.as_str()));
     assert_eq!(
         store
             .lww_replace_target_as_new_device(&header, &staging, &preparation.authorization_id)

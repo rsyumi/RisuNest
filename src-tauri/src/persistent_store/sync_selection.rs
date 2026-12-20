@@ -249,9 +249,20 @@ pub(crate) fn apply_binding_selection(tx: &Transaction<'_>, change: &BindingSele
     }
     if let Some(inspection) = &change.inspection_id {
         tx.execute("UPDATE lww_binding_stages SET activation_epoch=?1 WHERE inspection_id=?2", params![change.new_epoch, inspection])?;
+        forget_unused_inspection(tx, inspection)?;
     }
     tx.execute("UPDATE external_storage_jobs SET phase='stale' WHERE role IN ('sync','restore') AND phase IN ('preparing','ready')", [])?;
     read(tx)
+}
+
+pub(super) fn forget_unused_inspection(db: &Connection, inspection: &str) -> StoreResult<()> {
+    db.execute(
+        "DELETE FROM lww_binding_inspections WHERE inspection_id=?1
+         AND NOT EXISTS(SELECT 1 FROM lww_binding_stages WHERE inspection_id=?1)
+         AND NOT EXISTS(SELECT 1 FROM lww_binding_sources WHERE inspection_id=?1)",
+        [inspection],
+    )?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -515,6 +526,38 @@ mod binding_tests {
         assert!(store.lww_read_outbox(next.target_authority,100).unwrap().entries.is_empty());
         let device_value=store.device_store().unwrap().read_plugin_device_value("owner","string","pending").unwrap();
         assert_eq!(device_value,Some("local".into()));
+    }
+
+    #[test]
+    fn the_first_publication_queues_the_library_and_device_units_saved_before_binding() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = super::super::PersistentStore::open(dir.path()).unwrap();
+        store.device_store().unwrap().connection().execute("UPDATE device_sections SET participating=1 WHERE section='local-plugins'",[]).unwrap();
+        let mut worker = store.open_native_job_store().unwrap();
+        pending_root_value(&mut store, "before");
+        pending_plugin_value(&mut worker, "before");
+        let old = store.lww_binding_state().unwrap();
+        let header = super::super::lww::Header { binding_authority: old.target_authority, request_id: "first".into() };
+        let units = store.lww_queue_unit_state_page(&header, None, 100).unwrap().entries;
+        assert_eq!(units.len(), 2);
+        assert!(outbox_keys(&store, old.target_authority).is_empty());
+        let target = SyncTarget::Server("server".into());
+        let inspection = inspect(&store, &target);
+        let bound = store.switch_lww_binding(&SwitchBindingRequest {
+            header, expected_selection_epoch: old.selection_epoch, target,
+            inspection_id: Some(inspection), initial_publication: true,
+        }).unwrap();
+        let header = super::super::lww::Header { binding_authority: bound.target_authority, request_id: "publish".into() };
+        assert!(store.lww_finish_initial_publication(&header).unwrap());
+        let queued = store.lww_read_outbox(bound.target_authority, 100).unwrap().entries;
+        assert_eq!(queued.len(), units.len());
+        for unit in units {
+            let entry = queued.iter().find(|entry| entry.key == unit.key).unwrap();
+            assert_eq!((&entry.stamp, &entry.value), (&unit.stamp, &unit.value));
+        }
+        let unbound = unbind(&mut store);
+        pending_plugin_value(&mut worker, "after");
+        assert_eq!(outbox_keys(&store, unbound.target_authority).len(), 3);
     }
 
     #[test]

@@ -117,6 +117,7 @@ impl Drop for LocalServerFixture {
 pub(crate) fn local() -> (tempfile::TempDir, PersistentStore) {
     let root = tempfile::tempdir().unwrap();
     let store = PersistentStore::open(root.path()).unwrap();
+    store.seed_previous_binding();
     (root, store)
 }
 pub(crate) fn put_asset(

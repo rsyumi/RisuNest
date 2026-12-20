@@ -92,7 +92,15 @@ fn a_start_aborts_a_snapshot_stage_never_activated_and_closes_an_activated_one()
     assert!(store.replacement_source_rows(&activated.staging_id).unwrap()>0);
     store.connection.execute("INSERT INTO snapshot_restore_payloads VALUES(?1,?2,1,0,0)",params![activated.staging_id,"b".repeat(64)]).unwrap();
     std::fs::write(store.snapshot_restore_source_path(&activated.staging_id).unwrap(),b"synthetic source").unwrap();
+    store.connection.execute_batch("CREATE TRIGGER fail_delete BEFORE DELETE ON snapshot_restore_payloads
+        BEGIN SELECT RAISE(ABORT,'synthetic cleanup failure'); END;").unwrap();
     drop(store);
+    // A failure rolls back the sweep, leaving the restored library available until the next start.
+    let reopened=PersistentStore::open(directory.path()).unwrap();
+    assert_eq!(reopened.revision().unwrap(),committed.revision);
+    assert!(reopened.snapshot_restore_leftovers().unwrap().0.contains(&format!("{}:staged",stage.staging_id)));
+    reopened.connection.execute_batch("DROP TRIGGER fail_delete").unwrap();
+    drop(reopened);
     let mut reopened=PersistentStore::open(directory.path()).unwrap();
     let count=|store:&PersistentStore,sql:&str,stage:&str| store.connection.query_row::<i64,_,_>(sql,[stage],|row|row.get(0)).unwrap();
     assert_eq!(count(&reopened,"SELECT COUNT(*) FROM snapshot_restore_stages WHERE stage_id=?1",&stage.staging_id),0);
@@ -103,10 +111,19 @@ fn a_start_aborts_a_snapshot_stage_never_activated_and_closes_an_activated_one()
     assert!(reopened.snapshot_restore_leftovers().unwrap().0.contains(&format!("{}:committed",activated.staging_id)));
     assert_eq!(reopened.replacement_source_rows(&activated.staging_id).unwrap(),0);
     // The first open starts its body copy from these rows, and keeps the source it reads.
-    assert_eq!(reopened.snapshot_restores_without_body_job().unwrap(),vec![(activated.staging_id.clone(),committed.revision,authority.0.to_string())]);
+    let pending=vec![(activated.staging_id.clone(),committed.revision,authority.0.to_string())];
+    assert_eq!(reopened.snapshot_restores_awaiting_bodies().unwrap(),pending);
     assert!(!leftovers.contains(&format!("restore-source-{}.sqlite",activated.staging_id)));
-    reopened.snapshot_restore_body_plan(&activated.staging_id,committed.revision,&authority.0.to_string()).unwrap();
-    assert!(reopened.snapshot_restores_without_body_job().unwrap().is_empty());
+    let plan=reopened.snapshot_restore_body_plan(&activated.staging_id,committed.revision,&authority.0.to_string()).unwrap();
+    assert_eq!(reopened.snapshot_restores_awaiting_bodies().unwrap(),pending);
+    // A completed job left by a released app no longer owns its inventory or source.
+    reopened.connection.execute("UPDATE snapshot_restore_body_jobs SET complete=1 WHERE stage_id=?1",[&activated.staging_id]).unwrap();
+    drop(reopened);
+    let mut reopened=PersistentStore::open(directory.path()).unwrap();
+    assert!(reopened.snapshot_restores_awaiting_bodies().unwrap().is_empty());
+    assert_eq!(count(&reopened,"SELECT COUNT(*) FROM snapshot_restore_payloads WHERE stage_id=?1",&activated.staging_id),0);
+    assert_eq!(count(&reopened,"SELECT COUNT(*) FROM snapshot_restore_body_jobs WHERE stage_id=?1",&activated.staging_id),0);
+    assert!(reopened.start_leftovers().iter().any(|entry|entry.name()==plan.source.file_name().unwrap().to_str().unwrap()));
     assert_eq!(reopened.snapshot_restore_activate(&activated.staging_id,0,authority).unwrap().revision,committed.revision);
     let restaged=reopened.snapshot_restore_stage(&snapshot.id,"staged-reopen").unwrap();
     assert_ne!(restaged.staging_id,stage.staging_id);

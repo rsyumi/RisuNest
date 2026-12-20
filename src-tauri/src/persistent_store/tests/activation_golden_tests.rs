@@ -96,6 +96,7 @@ fn golden(store: &PersistentStore, name: &str) -> String {
 }
 
 fn seed_library(store: &mut PersistentStore) {
+    store.seed_previous_binding();
     let database = fixture();
     let staging = store.replace_begin().unwrap().staging_id;
     store.replace_put_root(&staging, &staged_root(&database)).unwrap();

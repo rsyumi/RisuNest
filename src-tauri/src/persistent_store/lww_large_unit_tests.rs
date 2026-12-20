@@ -8,6 +8,7 @@ const STRUCTURED_KEY: [&str; 4] = ["plugin-local", "synthetic-owner", "json", "s
 fn store() -> (tempfile::TempDir, PersistentStore) {
     let dir = tempfile::tempdir().unwrap();
     let store = PersistentStore::open(dir.path()).unwrap();
+    store.seed_previous_binding();
     (dir, store)
 }
 // A JSON string whose canonical form is exactly `len` bytes.

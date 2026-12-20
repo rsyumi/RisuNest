@@ -5,6 +5,7 @@ use serde_json::json;
 fn fixture() -> (tempfile::TempDir, PersistentStore) {
     let directory = tempfile::tempdir().unwrap();
     let mut store = PersistentStore::open(directory.path()).unwrap();
+    store.seed_previous_binding();
     store.commit(&WorkingSetCommit {
         expected_revision: 0,
         root: Some(json!({"language":"en", "opaque":{"keep":true},

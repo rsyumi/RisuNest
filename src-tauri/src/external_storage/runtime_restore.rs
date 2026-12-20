@@ -2232,6 +2232,7 @@ pub(crate) mod tests {
                 let directory=tempfile::tempdir().unwrap();
                 let root=directory.path();
                 let mut store=PersistentStore::open(root).unwrap();
+                store.seed_previous_binding();
                 add_deleted_character(&mut store);
                 let backup=uploaded_backup(&mut store,Vec::new()).await;
                 for key in &retired {delete_existence(&mut store,&[key]);}

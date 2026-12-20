@@ -3652,14 +3652,13 @@ pub(crate) fn native_snapshot_restore_bodies_start(
     logged("native_snapshot_restore_bodies_start", start_snapshot_bodies(&app, &state, staging_id, activation_revision, binding_authority, previous_job_id))
 }
 
-/// Starts the body copy of each snapshot restore that the previous process activated before it
-/// started the copy: the receipt the page would retry with went with that process.
+/// Resume each unfinished body copy, including a copy that had already reserved its protection ID.
 pub(crate) fn resume_snapshot_bodies_later<R: tauri::Runtime>(app: &AppHandle<R>) {
     if app.try_state::<NativeFileJobState>().is_none() { return; }
     let app = app.clone();
     let spawned = std::thread::Builder::new().name("snapshot-body-resume".into()).spawn(move || {
         let state = app.state::<NativeFileJobState>();
-        let pending = match crate::persistent_store::commands::with_store_mut(app.state(), |store| store.snapshot_restores_without_body_job()) {
+        let pending = match crate::persistent_store::commands::with_store_mut(app.state(), |store| store.snapshot_restores_awaiting_bodies()) {
             Ok(pending) => pending,
             Err(error) => { crate::nlog!("warn", "Snapshot bodies of an earlier restore were not listed: {error}"); return; }
         };

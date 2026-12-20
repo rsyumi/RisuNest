@@ -1864,16 +1864,19 @@ pub(super) fn replace_commit_lww_rows(
         })?;
         super::lww::seed_binding_holds(&transaction,staging_id,header)?;
         // The stage is the library from here on, and a retry is answered from the receipt.
-        super::snapshot::forget_binding_stage(&transaction,staging_id)?;
+        super::snapshot::finish_binding_stage(&transaction,staging_id)?;
     } else {
+        let publish = super::lww::queued(&transaction, header.binding_authority)?;
         changes.visit(false, |key, _, value, _| {
             if super::lww::parent_status(&transaction,&key)?=="retired"&&!(key.components()[0]=="exists"&&matches!(value,risunest_sync_wire::unit::UnitValue::Deleted)){return Ok(());}
-            super::lww::put_unit(&transaction,&key,stamp,&value,&header.request_id,Some(header.binding_authority))?;
+            super::lww::put_unit(&transaction,&key,stamp,&value,&header.request_id,publish)?;
             Ok(())
         })?;
         super::lww::project_replacement_units(&transaction,generation,header,stamp,changes)?;
         super::lww::project_replacement_listed_fields(&transaction,generation)?;
-        changes.visit(false, |key, _, _, _| super::lww::ensure_publishable_parents(&transaction,&key,header.binding_authority))?;
+        if let Some(binding) = publish {
+            changes.visit(false, |key, _, _, _| super::lww::ensure_publishable_parents(&transaction,&key,binding))?;
+        }
     }
     changes.refresh_orders(&transaction,generation)?;
     set_active(&transaction,revision,generation)?;
@@ -1912,7 +1915,7 @@ pub(super) fn replace_abort(connection: &mut Connection, staging_id: &str) -> St
         return Err(validation(STAGE_ACTIVATED));
     }
     delete_generation(&transaction, staging_id)?;
-    super::snapshot::forget_binding_stage(&transaction, staging_id)?;
+    super::snapshot::finish_binding_stage(&transaction, staging_id)?;
     transaction.commit()?;
     Ok(())
 }

@@ -117,12 +117,12 @@ fn completed_intents_keep_only_a_receipt_once_the_library_is_at_schema_v2() {
     assert!(!store.lww_keep_receipts(16).unwrap());
     assert_eq!(stored_kind(&store, &seed), "replacement");
     store.device_store().unwrap().connection().execute(
-        "UPDATE lww_intents SET digest=?2 WHERE request_id=?1", params![damaged, "0".repeat(64)],
+        "UPDATE lww_intents SET request_id='broken',digest=?2 WHERE request_id=?1", params![damaged, "0".repeat(64)],
     ).unwrap();
     store.connection.pragma_update(None, "user_version", schema::V2_SCHEMA_VERSION).unwrap();
-    assert!(store.lww_keep_receipts(16).unwrap());
+    assert!(store.lww_keep_receipts(1).unwrap());
     assert_eq!(stored_kind(&store, &seed), "replacementReceipt");
-    assert_eq!(stored_kind(&store, &damaged), "replacement");
+    assert_eq!(stored_kind(&store, "broken"), "replacement");
     assert!(!store.lww_keep_receipts(16).unwrap());
     assert_eq!(store.replace_commit(&seed, Some(0)).unwrap().revision, 1);
     assert_eq!(store.revision().unwrap(), 2);

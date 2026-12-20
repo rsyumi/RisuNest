@@ -1906,6 +1906,10 @@ impl PersistentStore {
     }
 
     pub(crate) fn open(app_data_dir: &Path) -> StoreResult<Self> {
+        Self::open_at_start_or_reopen(app_data_dir, true)
+    }
+
+    fn open_at_start_or_reopen(app_data_dir: &Path, startup: bool) -> StoreResult<Self> {
         let retained_stage = crate::device_backup::active_native_portable_stage(app_data_dir)
             .map_err(|failure| StoreError::Validation {
                 message: failure.to_string(),
@@ -1982,22 +1986,13 @@ impl PersistentStore {
             status_library_roots: Arc::default(),
             checked_representative_images: Arc::default(),
         };
+        store.note_lww_connection()?;
         // A pending intent may still need its staging generation, so the sweep waits until
         // every intent recovery still runs has settled.
         if store.device_store.is_ok() && store.lww_recover_intents_at_open()? {
-            match snapshot::Named::read(store.device_store()?.connection()) {
-                Ok(named) => {
-                    snapshot::sweep_temporary_generations(&mut store.connection, retained_stage.as_deref(), &named)?;
-                    let device = store.device_store()?.connection();
-                    let forgotten = named.authority.as_deref()
-                        .map_or(Ok(()), |authority| lww::forget_other_authorities(device, authority))
-                        .and_then(|()| lww::forget_ordinary_requests(&store.connection, device))
-                        .and_then(|()| external_lww::forget_abandoned_stage_coverage(&store.connection, device));
-                    if let Err(error) = forgotten {
-                        crate::nlog!("warn", "request receipts stay until the next start: {error}");
-                    }
-                }
-                Err(error) => crate::nlog!("warn", "temporary stages stay until unfinished intents can be read: {error}"),
+            // A renderer reopening after maintenance can still own a stage between two commands.
+            if startup {
+                store.sweep_temporary_rows(retained_stage.as_deref())?;
             }
             // A pending intent replays against the revision it expected.
             if let Err(error) = store.lww_project_listed_fields() {
@@ -2011,6 +2006,35 @@ impl PersistentStore {
             }
         }
         Ok(store)
+    }
+
+    fn sweep_temporary_rows(&mut self, retained_stage: Option<&str>) -> StoreResult<()> {
+        let named = match snapshot::Named::read(self.device_store()?.connection()) {
+            Ok(named) => named,
+            Err(error) => {
+                crate::nlog!("warn", "temporary stages stay until unfinished intents can be read: {error}");
+                return Ok(());
+            }
+        };
+        if let Err(error) = snapshot::sweep_temporary_generations(&mut self.connection, retained_stage, &named) {
+            // A missing portable restore stage must still be reported to the opener.
+            if matches!(error, StoreError::Validation { .. }) {
+                return Err(error);
+            }
+            crate::nlog!("warn", "temporary stages stay until the next start: {error}");
+            return Ok(());
+        }
+        let device = self.device_store()?.connection();
+        // A repair records its proof immediately before retrying. No proof survives its process.
+        let forgotten = device.execute("DELETE FROM lww_unpublished_proofs", []).map_err(StoreError::from)
+            .and_then(|_| named.authority.as_deref().map_or(Ok(()), |authority| lww::forget_other_authorities(device, authority)))
+            .and_then(|()| lww::forget_unconnected_queue(&self.connection, Some(device)))
+            .and_then(|()| lww::forget_ordinary_requests(&self.connection, device))
+            .and_then(|()| external_lww::forget_abandoned_stage_coverage(&self.connection, device));
+        if let Err(error) = forgotten {
+            crate::nlog!("warn", "request receipts stay until the next start: {error}");
+        }
+        Ok(())
     }
 
     /// What processes that ended left beside the store: restore candidates, restore sources
@@ -2056,7 +2080,14 @@ impl PersistentStore {
     pub(crate) fn open_native_job_store(&self) -> StoreResult<Self> {
         let mut connection = crate::sqlite_open::open(&self.database_path)?;
         schema::initialize(&mut connection)?;
-        let device_store = open_device_store(&self.repository_root.join("persistent"));
+        let mut device_store = open_device_store(&self.repository_root.join("persistent"));
+        if let Ok(device) = &mut device_store {
+            // The first connection may run on either store, so both read the same state.
+            match &self.device_store {
+                Ok(own) => device.ever_connected = Arc::clone(&own.ever_connected),
+                Err(_) => device.ever_connected.store(lww::ever_connected(&connection)?, std::sync::atomic::Ordering::Release),
+            }
+        }
         Ok(Self {
             gc_instance: uuid::Uuid::new_v4().to_string(),
             gallery: gallery::GallerySession::default(),

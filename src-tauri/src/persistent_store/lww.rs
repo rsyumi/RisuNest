@@ -562,6 +562,12 @@ fn close_intent(tx: &Connection, request_id: &str, receipts: bool) -> StoreResul
         )?;
         if let Stored::Whole(intent) = read_stored(&body, &digest)? {
             if let Some(receipt) = receipt(intent, &digest)? {
+                if let Receipt::NewDeviceReceipt { authorization_id, .. } = &receipt {
+                    tx.execute(
+                        "DELETE FROM lww_new_device_authorizations WHERE request_id=?1 AND authorization_id=?2",
+                        params![request_id, authorization_id],
+                    )?;
+                }
                 tx.execute(
                     "UPDATE lww_intents SET complete=1,body=?2 WHERE request_id=?1",
                     params![request_id, serde_json::to_string(&receipt)?],
@@ -949,6 +955,7 @@ pub(super) fn record_changes(
     version: &str,
 ) -> StoreResult<Vec<UnitKey>> {
     let keys: BTreeSet<_> = before.keys().chain(after.keys()).cloned().collect();
+    let publish = queued(tx, authority)?;
     let mut changed = Vec::new();
     for key in keys {
         let value = after.get(&key).cloned().unwrap_or(UnitValue::Deleted);
@@ -967,8 +974,10 @@ pub(super) fn record_changes(
         if value_identity(&prior)? == value_identity(&value)? {
             continue;
         }
-        put_unit(tx, &key, stamp, &value, version, Some(authority))?;
-        ensure_publishable_parents(tx, &key, authority)?;
+        put_unit(tx, &key, stamp, &value, version, publish)?;
+        if let Some(binding) = publish {
+            ensure_publishable_parents(tx, &key, binding)?;
+        }
         if changed.last() != Some(&key) {
             changed.push(key);
         }
@@ -1488,20 +1497,25 @@ impl PersistentStore {
     pub(crate) fn lww_keep_receipts(&mut self, limit: usize) -> StoreResult<bool> {
         if !keeps_receipts(&self.connection)? { return Ok(false); }
         let Ok(device) = self.device_store_mut() else { return Ok(false) };
-        let whole: Vec<String> = device.connection().prepare(
-            "SELECT request_id FROM lww_intents WHERE complete=1
-             AND CASE WHEN json_valid(body) THEN json_extract(body,'$.kind') END IN ('replacement','newDevice','repair')
-             ORDER BY request_id LIMIT ?1",
-        )?.query_map([limit as i64], |row| row.get(0))?.collect::<Result<_, _>>()?;
-        let mut replaced = false;
-        for request_id in whole {
-            let tx = device.transaction()?;
-            match close_intent(&tx, &request_id, true) {
-                Ok(()) => { tx.commit()?; replaced = true; }
-                Err(failure) => crate::nlog!("warn", "A completed intent keeps its whole body: {failure}"),
+        let mut after = String::new();
+        loop {
+            let whole: Vec<String> = device.connection().prepare(
+                "SELECT request_id FROM lww_intents WHERE complete=1 AND request_id>?2
+                 AND CASE WHEN json_valid(body) THEN json_extract(body,'$.kind') END IN ('replacement','newDevice','repair')
+                 ORDER BY request_id LIMIT ?1",
+            )?.query_map(params![limit as i64, after], |row| row.get(0))?.collect::<Result<_, _>>()?;
+            let mut replaced = false;
+            for request_id in &whole {
+                let tx = device.transaction()?;
+                match close_intent(&tx, request_id, true) {
+                    Ok(()) => { tx.commit()?; replaced = true; }
+                    Err(failure) => crate::nlog!("warn", "A completed intent keeps its whole body: {failure}"),
+                }
             }
+            if replaced || whole.len() < limit || whole.is_empty() { return Ok(replaced); }
+            // A damaged page must not hide the completed intents that follow it.
+            after = whole.into_iter().last().unwrap();
         }
-        Ok(replaced)
     }
     fn complete_intent(&mut self, header: &Header, keep: bool) -> StoreResult<()> {
         let receipts = keeps_receipts(&self.connection)?;
@@ -1876,6 +1890,7 @@ impl PersistentStore {
         if disposition == QuarantineDisposition::KeepReceipt {
             close_intent(&tx, request_id, keeps_receipts(library)?)?;
         } else {
+            tx.execute("DELETE FROM lww_new_device_authorizations WHERE request_id=?1", [request_id])?;
             tx.execute("DELETE FROM lww_intents WHERE request_id=?1", [request_id])?;
         }
         tx.commit()?;
@@ -2121,6 +2136,24 @@ impl PersistentStore {
         };
         Ok((count(&self.connection)?, count(self.device_store()?.connection())?))
     }
+    /// Sync fixtures start with an existing writer at authority zero.
+    #[cfg(test)]
+    pub(crate) fn seed_previous_binding(&self) {
+        self.connection.execute(
+            "UPDATE lww_binding_identity SET library_id='prior-library',target_id='prior-target' WHERE singleton=1",
+            [],
+        ).unwrap();
+        self.note_lww_connection().unwrap();
+    }
+
+    /// Device transactions cannot read the library, so the device store keeps whether it was
+    /// ever connected and learns of the first connection here.
+    pub(super) fn note_lww_connection(&self) -> StoreResult<()> {
+        if let Ok(device) = &self.device_store {
+            device.ever_connected.store(ever_connected(&self.connection)?, std::sync::atomic::Ordering::Release);
+        }
+        Ok(())
+    }
     #[cfg(test)]
     pub(crate) fn stop_next_switch_after_library_commit(&self) {
         SWITCH_LIBRARY_COMMITTED.with(|stop| stop.set(true));
@@ -2176,6 +2209,7 @@ impl PersistentStore {
         }
         forget_other_authorities(&tx, &new.0.to_string())?;
         tx.commit()?;
+        self.note_lww_connection()?;
         #[cfg(test)]
         if SWITCH_LIBRARY_COMMITTED.with(|stop| stop.replace(false)) {
             return Err(error("switch-stopped-after-library-commit"));
@@ -2209,6 +2243,9 @@ impl PersistentStore {
         tx.execute("DELETE FROM lww_intent_failures WHERE request_id=?1", [&header.request_id])?;
         tx.execute("DELETE FROM lww_intent_proofs WHERE request_id=?1", [&header.request_id])?;
         tx.commit()?;
+        if let Err(error) = forget_previous_switches(&self.connection, self.device_store()?.connection(), &header.request_id) {
+            crate::nlog!("warn", "Earlier binding switch receipts stay until the next start: {error}");
+        }
         Ok(())
     }
     pub(crate) fn lww_binding_extra_content(&self) -> StoreResult<(u64, Value)> {
@@ -3132,6 +3169,7 @@ impl PersistentStore {
         stamp: &Stamp,
         entries: &[OutboxEntry],
     ) -> StoreResult<()> {
+        let publish = queued(&self.connection, header.binding_authority)?;
         for db in [
             &mut self.connection,
             &mut self.device_store.as_mut().map_err(|e| error(e))?.connection,
@@ -3174,7 +3212,7 @@ impl PersistentStore {
                     stamp,
                     &entry.value,
                     &header.request_id,
-                    Some(header.binding_authority),
+                    publish,
                 )?;
             }
             tx.commit()?;
@@ -3406,13 +3444,14 @@ impl PersistentStore {
         verify(self.device_store()?.connection(), header.binding_authority)?;
         let result = self.finish_lww_replacement(header, staging_id, changes, stamp, digest, false)?;
         let receipts = keeps_receipts(&self.connection)?;
+        let publish = queued(&self.connection, header.binding_authority)?;
         let tx = self.device_store_mut()?.transaction()?;
         verify(&tx, header.binding_authority)?;
         verify_device_intent_revision(&tx, &header.request_id)?;
         device_store::begin_mutation_remote(&tx)?;
         device_store::sections::restore_frozen_backup_sections(&tx, sections, stamp)?;
         for (key, value) in device_changes {
-            put_unit(&tx, key, stamp, value, &header.request_id, Some(header.binding_authority))?;
+            put_unit(&tx, key, stamp, value, &header.request_id, publish)?;
         }
         device_store::finish_mutation_remote(&tx)?;
         close_intent(&tx, &header.request_id, receipts)?;
@@ -3730,10 +3769,38 @@ pub(crate) fn completed_device_replacement_receipt(
     Ok(Some(RevisionResult { revision }))
 }
 
+/// A new selection epoch makes older switch requests stale. A stop between stores leaves
+/// ordinary library receipts for the next startup pass.
+fn forget_previous_switches(library: &Connection, device: &Connection, latest: &str) -> StoreResult<()> {
+    let tx = device.unchecked_transaction()?;
+    let earlier = tx.prepare(
+        "SELECT request_id FROM lww_intents WHERE complete=1 AND request_id<>?1
+         AND CASE WHEN json_valid(body) THEN json_extract(body,'$.kind')='switch' END",
+    )?.query_map([latest], |row| row.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+    if earlier.is_empty() { return Ok(()); }
+    for id in &earlier {
+        tx.execute("DELETE FROM lww_intents WHERE request_id=?1", [id])?;
+    }
+    tx.commit()?;
+    let tx = library.unchecked_transaction()?;
+    for id in earlier {
+        tx.execute("DELETE FROM lww_binding_switch_requests WHERE request_id=?1", [&id])?;
+        tx.execute("DELETE FROM lww_binding_switch_retained WHERE request_id=?1", [&id])?;
+        tx.execute("DELETE FROM lww_requests WHERE request_id=?1 AND activated_generation IS NULL", [&id])?;
+    }
+    tx.commit()?;
+    Ok(())
+}
+
 /// Deletes the receipts of ordinary commits that no intent, unpublished version, unfinished
 /// receive, external stage or switch request names. Replacement receipts stay, since restores
 /// read them.
 pub(super) fn forget_ordinary_requests(library: &Connection, device: &Connection) -> StoreResult<()> {
+    if let Some(latest) = library.query_row(
+        "SELECT request_id FROM lww_binding_switch_requests ORDER BY rowid DESC LIMIT 1", [], |row| row.get::<_, String>(0),
+    ).optional()? {
+        forget_previous_switches(library, device, &latest)?;
+    }
     let named = device
         .prepare(
             "SELECT request_id FROM lww_intents UNION SELECT version FROM lww_outbox
@@ -3764,6 +3831,27 @@ pub(super) fn forget_ordinary_requests(library: &Connection, device: &Connection
 pub(super) fn forget_other_authorities(db: &Connection, current: &str) -> StoreResult<()> {
     db.execute("DELETE FROM lww_publications WHERE authority<>?1", [current])?;
     db.execute("DELETE FROM lww_initialization_scopes WHERE authority<>?1", [current])?;
+    Ok(())
+}
+/// Whether the library was connected to a target at least once. One that never was keeps no
+/// queue, since its first connection queues every unit.
+pub(super) fn ever_connected(library: &Connection) -> StoreResult<bool> {
+    Ok(library.query_row("SELECT library_id IS NOT NULL FROM lww_binding_identity WHERE singleton=1", [], |row| row.get(0))?)
+}
+/// The authority a library write is queued for, or none before the first connection.
+pub(super) fn queued(library: &Connection, authority: DecimalU64) -> StoreResult<Option<DecimalU64>> {
+    Ok(ever_connected(library)?.then_some(authority))
+}
+/// Deletes the queue of a library that was never connected. Nothing reads it before the first
+/// connection, which queues every unit.
+pub(super) fn forget_unconnected_queue(library: &Connection, device: Option<&Connection>) -> StoreResult<()> {
+    if ever_connected(library)? {
+        return Ok(());
+    }
+    // Each batch commits separately, including before a released library is upgraded.
+    for db in device.into_iter().chain(std::iter::once(library)) {
+        while db.execute("DELETE FROM lww_outbox WHERE rowid IN (SELECT rowid FROM lww_outbox LIMIT 512)", [])? == 512 {}
+    }
     Ok(())
 }
 fn carry_units(db: &Connection, old: DecimalU64, new: DecimalU64) -> StoreResult<()> {
@@ -4037,20 +4125,10 @@ pub(super) fn record_archive_state(
         UnitValue::Deleted
     };
     let key = unit_key(&["archive", char_id])?;
-    put_unit(
-        tx,
-        &key,
-        context.stamp,
-        &value,
-        &context.header.request_id,
-        if context.incoming.is_some() {
-            None
-        } else {
-            Some(context.header.binding_authority)
-        },
-    )?;
-    if context.incoming.is_none() {
-        ensure_publishable_parents(tx, &key, context.header.binding_authority)?;
+    let publish = if context.incoming.is_some() { None } else { queued(tx, context.header.binding_authority)? };
+    put_unit(tx, &key, context.stamp, &value, &context.header.request_id, publish)?;
+    if let Some(binding) = publish {
+        ensure_publishable_parents(tx, &key, binding)?;
     } else if let Some(incoming) = context.incoming {
         witness_received(tx, incoming, context.header.binding_authority)?;
     }
@@ -4258,6 +4336,9 @@ impl PersistentStore {
     ) -> StoreResult<UnitStatePage> {
         validate_header(header)?;
         let page = self.lww_read_unit_state(header.binding_authority, after, limit)?;
+        if !ever_connected(&self.connection)? {
+            return Ok(page);
+        }
         for db in [
             &mut self.connection,
             &mut self.device_store.as_mut().map_err(error)?.connection,

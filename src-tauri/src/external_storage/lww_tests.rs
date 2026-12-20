@@ -153,6 +153,8 @@ impl CycleFixture {
         let directory_b = tempfile::tempdir().unwrap();
         let a = PersistentStore::open(directory_a.path()).unwrap();
         let b = PersistentStore::open(directory_b.path()).unwrap();
+        a.seed_previous_binding();
+        b.seed_previous_binding();
         let provider = Arc::new(FakeProvider::with_object_limit(true, 128 * 1024 * 1024));
         let config = ConnectionConfig { provider: "synthetic".into(), profile: None,
             endpoint: "https://synthetic.invalid".into(), account_id: "fixture".into(),
