@@ -629,6 +629,9 @@ fn remap_unit(db: &Connection, map: &IdentityRemap, key: &UnitKey, mut value: Un
         let mut archive = super::lww::archive_metadata(db, &value)?;
         archive.identity_remap.push(map.clone());
         value = super::lww::archive_value(db, &archive)?;
+    } else if super::value_parts::is_scriptstate(key) {
+        // The conversation ID belongs to the key. Its variables are opaque to remapping.
+        return Ok((map.key(key)?, value));
     } else if matches!(value, UnitValue::Inline { .. })
         || (matches!(value, UnitValue::Object { .. })
             && super::external_capture::is_large_unit(key))

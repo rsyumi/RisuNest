@@ -1840,18 +1840,28 @@ fn opening_projects_received_units_of_newly_shared_fields_once_without_publishin
         change(&["root", "blockedRealmCreators"], 10, blocked.clone()),
         change(&["character", "char", "onboarding"], 10, onboarding.clone()),
         change(&["conversation", "char", "conv", "authorNotePreset"], 10, serde_json::json!("note-preset")),
+        change(&["conversation", "char", "local", "authorNotePreset"], 10, serde_json::json!("second-preset")),
     ], vec![]);
     // That build kept no body for a large unit of a field it did not share.
     let absent = UnitValue::object(RecordDescriptor::content(risunest_sync_wire::hash(b"\"absent\""))).unwrap();
     store.connection.execute(
-        "UPDATE lww_units SET value=?1 WHERE json_extract(key,'$[3]')='authorNotePreset'",
+        "UPDATE lww_units SET value=?1 WHERE json_extract(key,'$[3]')='authorNotePreset' AND json_extract(key,'$[2]')='conv'",
         [serde_json::to_string(&absent).unwrap()],
+    ).unwrap();
+    // A retained list alone does not make a field readable.
+    let partial = crate::persistent_store::external_capture::split_reference(&store.connection);
+    let UnitValue::Object { descriptor, .. } = &partial else { panic!() };
+    store.connection.execute("DELETE FROM message_page_objects WHERE hash=?1", [&descriptor.dependencies[0]]).unwrap();
+    store.connection.execute(
+        "UPDATE lww_units SET value=?1 WHERE json_extract(key,'$[3]')='authorNotePreset' AND json_extract(key,'$[2]')='local'",
+        [serde_json::to_string(&partial).unwrap()],
     ).unwrap();
     edit_record_body(&mut store, query::conversation_owner("char", "conv"), |detail| {
         for field in ["promptPresetId", "note", "authorNotePreset"] { detail.shift_remove(field); }
     });
     edit_record_body(&mut store, query::conversation_owner("char", "local"), |detail| {
         detail.shift_remove("onboardingDone");
+        detail.shift_remove("authorNotePreset");
         detail.insert("promptPresetId".into(), serde_json::json!("preset-local"));
     });
     edit_record_body(&mut store, query::character_owner("char"), |detail| { detail.shift_remove("onboarding"); });
@@ -1870,6 +1880,7 @@ fn opening_projects_received_units_of_newly_shared_fields_once_without_publishin
     let local = store.read_conversation("char", "local", None).unwrap().unwrap().value;
     assert_eq!(local["promptPresetId"], "preset-local");
     assert_eq!(local["onboardingDone"], true);
+    assert!(local.get("authorNotePreset").is_none());
     assert_eq!(store.read_character("char", None).unwrap().unwrap().value["onboarding"], onboarding);
     assert_eq!(store.read_root(None).unwrap().value["blockedRealmCreators"], blocked);
     assert_eq!(store.revision().unwrap(), revision + 1);

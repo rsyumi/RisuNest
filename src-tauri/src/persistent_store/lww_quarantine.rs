@@ -6,8 +6,9 @@ impl PersistentStore {
         if projection::is_device(key) {
             if let UnitValue::Object { descriptor, .. } = value {
                 let device = self.device_store()?.connection();
-                let source = if super::super::message_pages::retained_object_present(device, &descriptor.object_hash)? { device } else { &self.connection };
-                validate_large_unit(source, value)?;
+                let source = if super::super::message_pages::retained_object_present(device, &descriptor.object_hash)?
+                    && listed_fields::body_stored(device, value)? { device } else { &self.connection };
+                projection::validate_received(source, key, value)?;
             }
         }
         Ok(())

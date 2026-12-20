@@ -267,7 +267,7 @@ fn pending_sync_references_and_same_revision_receives_guard_unused_deletion() {
     use super::super::lww::{self, ApplyReceive, Change, Header, Progress, StageReceive};
     use risunest_sync_wire::stamp::Stamp;
     let (_directory, mut store) = fixture();
-    for key in ["held", "deferred", "unused"] { put(&mut store, &alias(key, "image", json!({}))); }
+    for key in ["held", "deferred", "split", "unused"] { put(&mut store, &alias(key, "image", json!({}))); }
     character(&mut store);
     let original = scan(&mut store);
     let header = Header { binding_authority: store.lww_binding_authority().unwrap(), request_id: "gallery-pending".into() };
@@ -284,19 +284,21 @@ fn pending_sync_references_and_same_revision_receives_guard_unused_deletion() {
     }
     let message_key = lww::unit_key(&["messages", "character", "conversation"]).unwrap();
     let value = lww::read_unit(&source.connection, &message_key).unwrap().unwrap().1;
+    let split = super::super::external_capture::split_reference(&store.connection);
     store.lww_stage_receive(&StageReceive { header: header.clone(), changes: vec![
         Change { key: lww::unit_key(&["character", "missing-parent", "desc"]).unwrap(), stamp: stamp.clone(), value: lww::inline(&json!("{{inlay::held}}")).unwrap() },
+        Change { key: lww::unit_key(&["character", "missing-parent", "notes"]).unwrap(), stamp: stamp.clone(), value: split },
         Change { key: message_key, stamp, value },
     ], progress: Progress { kind: "server".into(), cursor: 1.into(), writer_id: None }, admitted_time_upper_ms: u64::MAX.into() }).unwrap();
     let applied = store.lww_apply_receive(&ApplyReceive { header: header.clone(), generating: vec![super::super::lww::MessageLocator { character_id: "character".into(), conversation_id: "conversation".into(), start: None }] }).unwrap();
-    assert_eq!((applied.held_keys.len(), applied.deferred_keys.len()), (1, 1));
+    assert_eq!((applied.held_keys.len(), applied.deferred_keys.len()), (2, 1));
     store.lww_finish_receive(&header).unwrap();
     assert_eq!(store.revision().unwrap(), original.revision);
     assert!(matches!(store.gallery_delete(&["held".into(), "deferred".into()], original.revision, Some(&original.id)), Err(StoreError::RevisionConflict {..})));
     assert!(store.gallery_missing_keys(&["held".into(), "deferred".into()]).unwrap().is_empty());
     let rescanned = scan(&mut store);
-    assert_eq!((rescanned.counts.used, rescanned.counts.unused, rescanned.unchecked_records), (2, 1, 0));
-    for key in ["held", "deferred"] {
+    assert_eq!((rescanned.counts.used, rescanned.counts.unused, rescanned.unchecked_records), (3, 1, 0));
+    for key in ["held", "deferred", "split"] {
         let locations = store.gallery_locations(key).unwrap();
         assert_eq!(locations.state.as_deref(), Some("used"));
         assert_eq!(locations.locations[0].kind, "pending");

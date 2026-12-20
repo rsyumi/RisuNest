@@ -1167,6 +1167,51 @@ mod tests {
     }
 
     #[test]
+    fn portable_units_restore_a_map_with_a_dependency_tree() {
+        use super::super::{lww, WorkingSetCommit};
+        use risunest_sync_wire::unit::UnitValue;
+        let directory = tempfile::tempdir().unwrap();
+        let mut store = PersistentStore::open(directory.path()).unwrap();
+        let map = serde_json::Value::Object((0..66).map(|i| {
+            (i.to_string(), serde_json::json!(format!("{i}{}", "x".repeat(32768))))
+        }).collect());
+        let key = lww::unit_key(&["conversation","synthetic","chat","scriptstate"]).unwrap();
+        store.commit(&WorkingSetCommit {
+            expected_revision: store.revision().unwrap(),
+            add_character: Some(serde_json::json!({
+                "chaId":"synthetic","type":"character","name":"Synthetic",
+                "chats":[{"id":"chat","name":"Synthetic","message":[],"scriptstate":map}]
+            })),
+            ..Default::default()
+        }).unwrap();
+        let lease = store.lww_acquire_library_backup_capture(store.revision().unwrap()).unwrap().lease;
+        let value = store.lww_backup_unit_values(&lease).unwrap().remove(&key).unwrap();
+        let UnitValue::Object { descriptor, .. } = &value else { panic!() };
+        assert!(descriptor.dependency_root.is_some());
+        let mut catalog = crate::portable_backup::Catalog::create(directory.path(), "synthetic", store.revision().unwrap()).unwrap();
+        store.capture_portable_records(&lease, &mut catalog.db, &Never).unwrap();
+        catalog.begin_inventory().unwrap();
+        let inventory = store.capture_portable_units(&lease, &catalog.db, &Never).unwrap();
+        assert!(inventory.payloads.is_empty());
+        store.release_revision(&lease).unwrap();
+
+        let target_dir = tempfile::tempdir().unwrap();
+        let mut target = PersistentStore::open(target_dir.path()).unwrap();
+        let stage = target.replace_begin().unwrap();
+        target.stage_portable_units(&stage.staging_id, &catalog.db, &Never).unwrap();
+        let staged = target.replacement_source_units(&stage.staging_id).map(Result::unwrap)
+            .find(|(candidate, _)| *candidate == key).unwrap().1;
+        assert_eq!(staged, value);
+        assert!(lww::json_value_resolved(&target.connection, &staged).unwrap().unwrap() == map);
+        let list = super::super::value_parts::read_list(&target.connection, descriptor, true, &[]).unwrap().unwrap();
+        catalog.db.execute("DELETE FROM backup_controls WHERE hash=?1", [&list.parts[0].hash]).unwrap();
+        let stage = target.replace_begin().unwrap();
+        let error = target.stage_portable_units(&stage.staging_id, &catalog.db, &Never).unwrap_err().to_string();
+        assert!(error.contains("Pinned backup large unit body is unavailable"), "{error}");
+        assert_eq!(target.revision().unwrap(), 0);
+    }
+
+    #[test]
     fn portable_large_controls_still_require_integrity_and_exact_references() {
         use super::super::external_capture::{large_metadata_fixture, original_unit_dependency_closure};
         let (units, bodies, large) = large_metadata_fixture();

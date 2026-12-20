@@ -268,15 +268,6 @@ pub(crate) fn large_unit_body_hash(key:&risunest_sync_wire::unit::UnitKey,value:
     }
 }
 
-/// The parts a structured plugin value names: raw bytes that travel as
-/// control objects, never as assets.
-pub(crate) fn plugin_value_parts<'a>(key:&risunest_sync_wire::unit::UnitKey,value:&'a risunest_sync_wire::unit::UnitValue)->&'a [String] {
-    match value {
-        risunest_sync_wire::unit::UnitValue::Object{descriptor,..} if key.components()[0]=="plugin-local" => &descriptor.dependencies,
-        _ => &[],
-    }
-}
-
 /// The hash of the message manifest a unit names, when it names one.
 pub(crate) fn message_manifest_hash(key:&risunest_sync_wire::unit::UnitKey,value:&risunest_sync_wire::unit::UnitValue)->Option<String> {
     if !super::lww::lww_known_unit_key(key) || key.components()[0]!="messages" {return None;}
@@ -356,7 +347,7 @@ pub(crate) fn original_unit_dependency_inventory(
     copy_bodies: bool,
     emit: &mut dyn FnMut(&str,&[u8],BackupBodyRole) -> StoreResult<()>,
 ) -> StoreResult<BackupDependencyInventory> {
-    dependency_inventory(units.iter().map(Ok),read_body,payload_size,None,None,probe,copy_bodies,emit)
+    dependency_inventory(units.iter().map(Ok),read_body,payload_size,None,None,probe,copy_bodies,emit,None)
 }
 
 pub(crate) fn original_unit_dependency_inventory_with_ranges(
@@ -366,8 +357,9 @@ pub(crate) fn original_unit_dependency_inventory_with_ranges(
     ranged: &mut dyn FnMut(&str) -> StoreResult<Option<u64>>,
     probe: &dyn CancellationProbe,
     emit: &mut dyn FnMut(&str,&[u8],BackupBodyRole) -> StoreResult<()>,
+    joined: &mut dyn FnMut(crate::asset_repository::migration_gc::AssetRootSet) -> StoreResult<()>,
 ) -> StoreResult<BackupDependencyInventory> {
-    dependency_inventory(units.iter().map(Ok),read_body,payload_size,None,Some(ranged),probe,false,emit)
+    dependency_inventory(units.iter().map(Ok),read_body,payload_size,None,Some(ranged),probe,false,emit,Some(joined))
 }
 
 /// The inventory of units read one at a time instead of held in a map.
@@ -379,7 +371,7 @@ pub(crate) fn streamed_unit_dependency_inventory(
     copy_bodies: bool,
     emit: &mut dyn FnMut(&str,&[u8],BackupBodyRole) -> StoreResult<()>,
 ) -> StoreResult<BackupDependencyInventory> {
-    dependency_inventory(units,read_body,payload_size,None,None,probe,copy_bodies,emit)
+    dependency_inventory(units,read_body,payload_size,None,None,probe,copy_bodies,emit,None)
 }
 
 /// The inventory without reading any control above the metadata bound.
@@ -392,7 +384,7 @@ pub(crate) fn original_unit_control_lengths(
     large_length: &dyn Fn(&str) -> StoreResult<Option<u64>>,
     probe: &dyn CancellationProbe,
 ) -> StoreResult<BackupDependencyInventory> {
-    dependency_inventory(units,read_body,payload_size,Some(large_length),None,probe,false,&mut |_,_,_| Ok(()))
+    dependency_inventory(units,read_body,payload_size,Some(large_length),None,probe,false,&mut |_,_,_| Ok(()),None)
 }
 
 fn dependency_inventory<K: std::borrow::Borrow<risunest_sync_wire::unit::UnitKey>, V: std::borrow::Borrow<risunest_sync_wire::unit::UnitValue>>(
@@ -404,10 +396,12 @@ fn dependency_inventory<K: std::borrow::Borrow<risunest_sync_wire::unit::UnitKey
     probe: &dyn CancellationProbe,
     copy_bodies: bool,
     emit: &mut dyn FnMut(&str,&[u8],BackupBodyRole) -> StoreResult<()>,
+    mut joined: Option<&mut dyn FnMut(crate::asset_repository::migration_gc::AssetRootSet) -> StoreResult<()>>,
 ) -> StoreResult<BackupDependencyInventory> {
     use risunest_sync_wire::{descriptor::visit_reference_tree,unit::UnitValue};
     let mut inventory = BackupDependencyInventory::default();
     let mut required = BTreeSet::new();
+    let mut scanned = BTreeSet::new();
     let load = |hash:&str| -> StoreResult<Option<Vec<u8>>> {
         check(probe)?;
         let bytes = read_body(hash)?;
@@ -434,19 +428,45 @@ fn dependency_inventory<K: std::borrow::Borrow<risunest_sync_wire::unit::UnitKey
         if hash_backup_body(&bytes,"native_backup_dependency_descriptor") != *descriptor_hash {return Err(invalid("Original backup descriptor identity differs"))}
         control(&mut inventory,emit,descriptor_hash,&bytes)?;
         let kind = key.components();
+        let scan = joined.is_some() && is_large_unit(key);
+        if scan { scanned.insert(descriptor_hash.clone()); }
         if let Some(large_length) = large_length.filter(|_| is_large_unit(key)) {
             check(probe)?;
             let length = large_length(&descriptor.object_hash)?.ok_or_else(|| invalid("Pinned backup large unit body is unavailable"))?;
             inventory.controls.insert(descriptor.object_hash.clone(),length);
         } else if is_large_unit(key) {
             check(probe)?;
-            let length = match ranged.as_mut() { Some(read) => read(&descriptor.object_hash)?, None => None };
+            let length = match ranged.as_mut() {
+                Some(read) if !super::value_parts::is_parts(descriptor) => read(&descriptor.object_hash)?,
+                _ => None,
+            };
             if let Some(length) = length { inventory.controls.insert(descriptor.object_hash.clone(), length); }
             else {
-                let body = read_body(&descriptor.object_hash)?.ok_or_else(|| invalid("Pinned backup large unit body is unavailable"))?;
-                if hash_backup_body(&body,"native_backup_large_unit_source") != descriptor.object_hash {return Err(invalid("Pinned backup large unit body identity differs"))}
-                verified_large_unit_body(&body)?;
-                control(&mut inventory,emit,&descriptor.object_hash,&body)?;
+                let read = |hash: &str| {
+                    check(probe)?;
+                    let body = read_body(hash)?.ok_or_else(|| invalid("Pinned backup large unit body is unavailable"))?;
+                    #[cfg(test)]
+                    super::hash_work::observe("native_backup_large_unit_source", body.len());
+                    if hash == descriptor.object_hash { verified_large_unit_body(&body)?; }
+                    control(&mut inventory,emit,hash,&body)?;
+                    if scan { scanned.insert(hash.to_owned()); }
+                    Ok(body)
+                };
+                if let Some(joined) = joined.as_mut() {
+                    let mut roots = crate::asset_repository::migration_gc::AssetRootSet::default();
+                    if kind[0] == "plugin-local" {
+                        super::snapshot::observe_plugin_unit(value, read, &mut roots)?;
+                    } else {
+                        let mut bytes = Vec::new();
+                        super::value_parts::stream(value, super::value_parts::is_scriptstate(key), &[], read, &mut bytes)?;
+                        super::snapshot::observe_json_value(&serde_json::from_slice(&bytes)?, None, &mut roots);
+                    }
+                    joined(roots)?;
+                } else if kind[0] == "plugin-local" {
+                    super::value_parts::stream_stored(value, read, &mut std::io::sink())?;
+                } else {
+                    super::value_parts::stream(value, super::value_parts::is_scriptstate(key), &[], read, &mut std::io::sink())?;
+                }
             }
         } else if super::lww::lww_known_unit_key(key) {
             let body = load(&descriptor.object_hash)?.ok_or_else(|| invalid("Pinned backup control is unavailable"))?;
@@ -494,13 +514,14 @@ fn dependency_inventory<K: std::borrow::Borrow<risunest_sync_wire::unit::UnitKey
             required.insert(descriptor.object_hash.clone());
             inventory.record_payloads.insert(descriptor.object_hash.clone());
         }
-        required.extend(descriptor.dependencies.iter().cloned());
+        let mut dependencies: BTreeSet<_> = descriptor.dependencies.iter().cloned().collect();
         for (root,relations) in [(&descriptor.dependency_root,false),(&descriptor.relation_root,true)] {
             let Some(root) = root else {continue};
             let mut source_error = None;
             let visited = visit_reference_tree(root,relations,|hash| {
                 let result = (|| {
                     let bytes = load(hash)?.ok_or_else(|| invalid("Backup reference control is unavailable"))?;
+                    if scan { scanned.insert(hash.to_owned()); }
                     control(&mut inventory,emit,hash,&bytes)?;
                     Ok(bytes)
                 })();
@@ -513,7 +534,7 @@ fn dependency_inventory<K: std::borrow::Borrow<risunest_sync_wire::unit::UnitKey
                     Err(error) => { source_error = Some(error); Err(risunest_sync_wire::WireError("backup-reference-source-failed")) }
                 }
             },|value,page| {
-                if !page && !relations {required.insert(value.to_owned());}
+                if !page && !relations {dependencies.insert(value.to_owned());}
                 Ok(())
             });
             #[cfg(test)]
@@ -521,6 +542,21 @@ fn dependency_inventory<K: std::borrow::Borrow<risunest_sync_wire::unit::UnitKey
             check(probe)?;
             if let Some(error) = source_error { return Err(error); }
             visited.map_err(|_| invalid("Backup reference tree integrity failed"))?;
+        }
+        if let Some(length) = large_length.filter(|_| is_large_unit(key) && super::value_parts::dependencies_are_controls(key, descriptor)) {
+            for hash in dependencies {
+                check(probe)?;
+                let size = length(&hash)?.ok_or_else(|| invalid("Pinned backup large unit part is unavailable"))?;
+                let limit = if kind[0] == "plugin-local" {
+                    super::device_store::plugin_values::structure::PART_BYTES
+                } else {
+                    risunest_sync_wire::value_parts::MAX_PART_BYTES as u64
+                };
+                if size > limit { return Err(invalid("Backup value part exceeds its bound")); }
+                inventory.controls.insert(hash, size);
+            }
+        } else {
+            required.extend(dependencies);
         }
     }
     for hash in required {
@@ -538,6 +574,9 @@ fn dependency_inventory<K: std::borrow::Borrow<risunest_sync_wire::unit::UnitKey
         if copy_bodies && size.is_none() {return Err(invalid("Backup payload metadata is unavailable"))}
         inventory.payloads.insert(hash,size);
     }
+    // The scanner has already seen the joined text. Keep binary fragments
+    // and the hashes in their descriptors and reference pages out of media scans.
+    for hash in scanned { inventory.controls.remove(&hash); }
     Ok(inventory)
 }
 
@@ -1418,6 +1457,17 @@ pub(crate) fn large_metadata_fixture() -> (BTreeMap<risunest_sync_wire::unit::Un
 }
 
 #[cfg(test)]
+pub(super) fn split_reference(db: &rusqlite::Connection) -> risunest_sync_wire::unit::UnitValue {
+    use risunest_sync_wire::{unit::UnitValue, value_parts::MAX_PART_BYTES};
+    let text = format!("{}{{{{inlay::split}}}}{}", "x".repeat(MAX_PART_BYTES - 5), "y".repeat(MAX_PART_BYTES));
+    let value = super::lww::unit_value(db, &serde_json::Value::String(text)).unwrap();
+    let UnitValue::Object { descriptor, .. } = &value else { panic!() };
+    let list = super::value_parts::read_list(db, descriptor, false, &[]).unwrap().unwrap();
+    assert_eq!(list.parts[0].byte_length.0 as usize, MAX_PART_BYTES);
+    value
+}
+
+#[cfg(test)]
 mod hydration_tests {
     use super::*;
 
@@ -1489,6 +1539,34 @@ mod hydration_tests {
         reset_hash_work();
         assert!(published_json_asset_roots(&large).unwrap().object_hashes.contains(&asset));
         assert_eq!(take_hash_work(),Default::default());
+    }
+
+    #[test]
+    fn published_roots_join_parts_before_scanning_and_restore_declares_them_as_controls() {
+        use super::super::{lww, message_pages};
+        let dir = tempfile::tempdir().unwrap();
+        let store = PersistentStore::open(dir.path()).unwrap();
+        let key = lww::unit_key(&["root","additionalPrompt"]).unwrap();
+        let units = BTreeMap::from([(key, split_reference(&store.connection))]);
+        let probe = crate::local_backup::NeverCancelled;
+        let read = |hash: &str| message_pages::object_body(&store.connection, hash);
+        let size = |hash: &str| Ok(read(hash)?.map(|body| body.len() as u64));
+        let metadata = original_unit_control_lengths(units.clone().into_iter().map(Ok), &read, &|_| Ok(None), &size, &probe).unwrap();
+        assert!(metadata.payloads.is_empty());
+        let mut inlays = BTreeSet::new();
+        let mut controls = BTreeSet::new();
+        let inventory = original_unit_dependency_inventory_with_ranges(&units,
+            &|hash| if metadata.controls.contains_key(hash) { read(hash) } else { Ok(None) },
+            &|_| Ok(None), &mut |_| Ok(None), &probe,
+            &mut |hash, _, role| {
+                assert_eq!(role, BackupBodyRole::Control);
+                controls.insert(hash.to_owned());
+                Ok(())
+            },
+            &mut |roots| { inlays.extend(roots.inlay_ids); Ok(()) }).unwrap();
+        assert_eq!(inlays, BTreeSet::from(["split".to_owned()]));
+        assert_eq!(controls, metadata.controls.into_keys().collect());
+        assert!(inventory.controls.is_empty() && inventory.payloads.is_empty());
     }
 
     #[test]
