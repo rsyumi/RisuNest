@@ -535,9 +535,28 @@ fn order_units_move_records_by_their_index_alone() {
 #[test]
 fn scoped_capture_queues_exactly_the_units_a_small_save_changed() {
     let (_directory, mut store) = fixture();
-    let delete = |parts: &[&str]| UnitMutation::Delete { key: UnitKey::new(parts).unwrap() };
+    let plugin = json!({"z": "한\n".repeat(64 * 1024), "10": [{"b":1e-7,"a":true}], "2": null});
     store.commit(&WorkingSetCommit {
         expected_revision: 1,
+        plugin_storage: Some(vec![crate::persistent_store::PluginStorageMutation::Set {
+            owner: "synthetic-plugin".into(), key: "data".into(), value: plugin.clone(),
+        }]),
+        ..Default::default()
+    }).unwrap();
+    for (parts, expected) in [
+        (["record", "plugins", "synthetic-plugin"], json!({"name":"synthetic-plugin","script":"x".repeat(512 * 1024)})),
+        (["character", "synthetic-character", "desc"], json!("y".repeat(512 * 1024))),
+        (["plugin", "synthetic-plugin", "data"], plugin),
+    ] {
+        let (_, value) = read_unit(&store.connection, &UnitKey::new(&parts).unwrap()).unwrap().unwrap();
+        assert!(matches!(&value, UnitValue::Object { descriptor, .. } if crate::persistent_store::value_parts::is_parts(descriptor)), "{parts:?}");
+        let mut joined = Vec::new();
+        crate::persistent_store::value_parts::stream_stored_db(&store.connection, &value, &mut joined).unwrap();
+        assert!(joined == risunest_sync_wire::payload_value::encode(&expected).unwrap(), "{parts:?}");
+    }
+    let delete = |parts: &[&str]| UnitMutation::Delete { key: UnitKey::new(parts).unwrap() };
+    store.commit(&WorkingSetCommit {
+        expected_revision: 2,
         request_id: Some("synthetic-scoped-save".into()),
         root_mutations: Some(vec![
             RootMutation::Set { key: "language".into(), value: json!("ko") },
