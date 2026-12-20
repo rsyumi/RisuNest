@@ -118,11 +118,27 @@ fn a_start_aborts_a_snapshot_stage_never_activated_and_closes_an_activated_one()
     assert_eq!(reopened.snapshot_restores_awaiting_bodies().unwrap(),pending);
     // A completed job left by a released app no longer owns its inventory or source.
     reopened.connection.execute("UPDATE snapshot_restore_body_jobs SET complete=1 WHERE stage_id=?1",[&activated.staging_id]).unwrap();
+    // A damaged replacement receipt still needs its own stage. It must not block other cleanup.
+    let damaged=reopened.snapshot_restore_stage(&snapshot.id,"damaged-receipt").unwrap();
+    let result=reopened.snapshot_restore_activate(&damaged.staging_id,reopened.revision().unwrap(),authority).unwrap();
+    reopened.snapshot_restore_body_plan(&damaged.staging_id,result.revision,&plan.authority).unwrap();
+    reopened.connection.execute("UPDATE snapshot_restore_body_jobs SET complete=1 WHERE stage_id=?1",[&damaged.staging_id]).unwrap();
+    reopened.device_store().unwrap().connection().execute(
+        "UPDATE lww_intents SET body=json_set(body,'$.digest','damaged') WHERE request_id='damaged-receipt'",[],
+    ).unwrap();
     drop(reopened);
     let mut reopened=PersistentStore::open(directory.path()).unwrap();
     assert!(reopened.snapshot_restores_awaiting_bodies().unwrap().is_empty());
     assert_eq!(count(&reopened,"SELECT COUNT(*) FROM snapshot_restore_payloads WHERE stage_id=?1",&activated.staging_id),0);
     assert_eq!(count(&reopened,"SELECT COUNT(*) FROM snapshot_restore_body_jobs WHERE stage_id=?1",&activated.staging_id),0);
+    assert_eq!(count(&reopened,"SELECT COUNT(*) FROM snapshot_restore_stages WHERE stage_id=?1",&activated.staging_id),0);
+    assert_eq!(count(&reopened,"SELECT COUNT(*) FROM snapshot_restore_stages WHERE stage_id=?1",&damaged.staging_id),1);
+    assert_eq!(reopened.snapshot_restore_stage(&snapshot.id,"activated-reopen").unwrap().staging_id,activated.staging_id);
+    assert!(reopened.snapshot_restore_stage("different","activated-reopen").is_err());
+    assert!(reopened.snapshot_restore_body_plan(&activated.staging_id,committed.revision,&plan.authority).unwrap().objects.is_empty());
+    assert_eq!(count(&reopened,"SELECT COUNT(*) FROM snapshot_restore_body_jobs WHERE stage_id=?1",&activated.staging_id),0);
+    assert!(reopened.validate_snapshot_body_receipt(&activated.staging_id,committed.revision+1,&plan.authority).is_err());
+    assert!(reopened.validate_snapshot_body_receipt(&activated.staging_id,committed.revision,"wrong").is_err());
     assert!(reopened.start_leftovers().iter().any(|entry|entry.name()==plan.source.file_name().unwrap().to_str().unwrap()));
     assert_eq!(reopened.snapshot_restore_activate(&activated.staging_id,0,authority).unwrap().revision,committed.revision);
     let restaged=reopened.snapshot_restore_stage(&snapshot.id,"staged-reopen").unwrap();

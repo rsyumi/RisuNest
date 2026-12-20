@@ -493,9 +493,11 @@ mod tests {
         assert_eq!(result.locally_present,1);
         assert_eq!(store.revision().unwrap(),foreground_revision);
         assert!(!plan.source.exists());
-        // Only the stage row stays, and it still answers the receipt.
+        // Once the copy finishes, the replacement receipt alone answers a later status check.
+        assert!(store.snapshot_restore_leftovers().unwrap().0.is_empty());
         store.validate_snapshot_body_receipt(&plan.stage_id,plan.revision,&plan.authority).unwrap();
         assert!(store.snapshot_restore_body_plan(&plan.stage_id,plan.revision,&plan.authority).unwrap().objects.is_empty());
+        assert!(store.snapshot_restores_awaiting_bodies().unwrap().is_empty());
     }
 
     #[test]

@@ -472,6 +472,8 @@ enum Receipt {
         staging_id: String,
         base_revision: i64,
         staging_digest: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        snapshot_id: Option<String>,
         changes: intent_rows::IntentRows,
         source_units: Option<intent_rows::IntentRows>,
         device_sections: Option<String>,
@@ -531,7 +533,7 @@ fn receipt(intent: Intent<'_>, digest: &str) -> StoreResult<Option<Receipt>> {
     let digest = digest.to_owned();
     Ok(Some(match intent {
         Intent::Replacement { device_revision, staging_id, base_revision, staging_digest, changes, source_units, device_sections, device_settings_digest, device_changes } => Receipt::ReplacementReceipt {
-            digest, device_revision, staging_id, base_revision, staging_digest, changes, source_units,
+            digest, device_revision, staging_id, base_revision, staging_digest, snapshot_id: None, changes, source_units,
             device_sections: device_sections.as_deref().map(field_digest).transpose()?,
             device_settings_digest,
             device_changes: field_digest(device_changes.as_ref())?,
@@ -3229,6 +3231,59 @@ impl PersistentStore {
     ) -> StoreResult<RevisionResult> {
         self.lww_commit_replacement_inputs(header, staging_id, false, None)
     }
+    /// Carry the last identity field used by snapshot retries into the replacement receipt.
+    /// A stop after this commit leaves the stage available for the next sweep.
+    pub(super) fn keep_snapshot_identity(&self, stage: &str) -> StoreResult<bool> {
+        if !keeps_receipts(&self.connection)? { return Ok(false); }
+        let row: Option<(String, String, String, String, i64)> = self.connection.query_row(
+            "SELECT s.request_id,s.snapshot_id,s.authority,r.digest,r.revision FROM snapshot_restore_stages s
+             JOIN lww_requests r ON r.request_id=s.request_id AND r.activated_generation=s.stage_id AND r.revision=s.revision
+             WHERE s.stage_id=?1 AND s.state='committed'", [stage],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
+        ).optional()?;
+        let Some((request, snapshot, authority, digest, revision)) = row else { return Ok(false) };
+        let tx = self.device_store()?.connection().unchecked_transaction()?;
+        let body: String = tx.query_row(
+            "SELECT body FROM lww_intents WHERE request_id=?1 AND authority=?2 AND digest=?3 AND complete=1",
+            params![request, authority, digest], |row| row.get(0),
+        )?;
+        let mut compact = match read_stored(&body, &digest)? {
+            Stored::Whole(intent) => receipt(intent, &digest)?.ok_or_else(|| error("request-id-integrity"))?,
+            Stored::Receipt(compact) => compact,
+        };
+        let Receipt::ReplacementReceipt { staging_id, base_revision, snapshot_id, .. } = &mut compact else {
+            return Err(error("request-id-integrity"));
+        };
+        if staging_id.as_str() != stage || base_revision.checked_add(1) != Some(revision)
+            || snapshot_id.as_deref().is_some_and(|id| id != snapshot)
+        {
+            return Err(error("request-id-integrity"));
+        }
+        if snapshot_id.is_none() {
+            *snapshot_id = Some(snapshot);
+            tx.execute("UPDATE lww_intents SET body=?2 WHERE request_id=?1", params![request, serde_json::to_string(&compact)?])?;
+        }
+        tx.commit()?;
+        Ok(true)
+    }
+
+    /// A released snapshot stage is identified by its activation and its matching device receipt.
+    pub(super) fn completed_snapshot(&self, stage: &str) -> StoreResult<(String, String, String, i64)> {
+        let (request, digest, revision): (String, String, i64) = self.connection.query_row(
+            "SELECT request_id,digest,revision FROM lww_requests WHERE activated_generation=?1",
+            [stage], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )?;
+        let (authority, body): (String, String) = self.device_store()?.connection().query_row(
+            "SELECT authority,body FROM lww_intents WHERE request_id=?1 AND digest=?2 AND complete=1",
+            params![request, digest], |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        let Stored::Receipt(Receipt::ReplacementReceipt { staging_id, base_revision, snapshot_id: Some(snapshot), .. }) = read_stored(&body, &digest)? else {
+            return Err(error("request-id-integrity"));
+        };
+        if staging_id != stage || base_revision.checked_add(1) != Some(revision) { return Err(error("request-id-integrity")); }
+        Ok((request, authority, snapshot, revision))
+    }
+
     /// Commits a replacement whose source units are staged for `staging_id`.
     pub(crate) fn lww_commit_staged_replacement(
         &mut self,
