@@ -3,7 +3,7 @@ use crate::persistent_store::StoreResult;
 use rusqlite::{params, Connection, MAIN_DB, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 
 pub(crate) const MAX_VALUE_BYTES: u64 = risunest_external_storage_format::section::MAX_PLUGIN_VALUE_BYTES;
 pub(crate) const PART_BYTES: usize = 8 * 1024 * 1024;
@@ -92,75 +92,105 @@ pub(crate) fn encode(input: impl Read, output: impl Write, limit: u64) -> io::Re
     Ok(TextInfo { byte_length, encoded_length: output.length, hash: hex::encode(output.hash.finalize()) })
 }
 
-struct HashedReader<R> { input: R, hash: Sha256, length: u64, limit: u64 }
-impl<R: Read> Read for HashedReader<R> {
-    fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
-        let count = self.input.read(bytes)?;
-        self.length += count as u64;
-        if self.length > self.limit { return Err(too_large()); }
-        self.hash.update(&bytes[..count]);
-        Ok(count)
+/// Decodes canonical JSON string bytes even when a part splits a code point
+/// or escape. Only the unfinished token survives a write.
+pub(crate) struct Decoder<W: Write> {
+    output: io::BufWriter<W>,
+    hash: Sha256,
+    byte_length: u64,
+    encoded_length: u64,
+    limit: u64,
+    pending: Vec<u8>,
+    closed: bool,
+}
+
+impl<W: Write> Decoder<W> {
+    pub(crate) fn new(output: W, limit: u64) -> Self {
+        Self {
+            output: io::BufWriter::with_capacity(BUFFER_BYTES, output),
+            hash: Sha256::new(), byte_length: 0, encoded_length: 0, limit,
+            pending: Vec::with_capacity(BUFFER_BYTES + 5), closed: false,
+        }
     }
+
+    pub(crate) fn finish(mut self) -> io::Result<TextInfo> {
+        if !self.closed { return Err(bad_text()); }
+        self.output.flush()?;
+        Ok(TextInfo {
+            byte_length: self.byte_length,
+            encoded_length: self.encoded_length,
+            hash: hex::encode(self.hash.finalize()),
+        })
+    }
+}
+
+impl<W: Write> Write for Decoder<W> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if bytes.is_empty() { return Ok(0); }
+        if self.closed { return Err(bad_text()); }
+        if bytes.len() as u64 > self.limit - self.encoded_length { return Err(too_large()); }
+        let bytes = &bytes[..bytes.len().min(BUFFER_BYTES)];
+        let mut start = 0;
+        if self.encoded_length == 0 {
+            if bytes[0] != b'"' { return Err(bad_text()); }
+            start = 1;
+        }
+        self.encoded_length += bytes.len() as u64;
+        self.hash.update(bytes);
+        self.pending.extend_from_slice(&bytes[start..]);
+        let mut input = self.pending.as_slice();
+        while !input.is_empty() {
+            let count = input.iter().position(|byte| *byte == b'"' || *byte == b'\\' || *byte < 32).unwrap_or(input.len());
+            let valid = match std::str::from_utf8(&input[..count]) {
+                Ok(_) => count,
+                Err(error) if error.error_len().is_none() && count == input.len() => error.valid_up_to(),
+                Err(_) => return Err(bad_text()),
+            };
+            self.output.write_all(&input[..valid])?;
+            self.byte_length += valid as u64;
+            input = &input[valid..];
+            if valid < count || input.is_empty() { break; }
+            match input[0] {
+                b'"' if input.len() == 1 => {
+                    self.closed = true;
+                    input = &[];
+                }
+                b'\\' => {
+                    if input.len() < 2 { break; }
+                    let (decoded, width) = match input[1] {
+                        b'"' => (b'"', 2), b'\\' => (b'\\', 2), b'b' => (8, 2), b't' => (9, 2),
+                        b'n' => (10, 2), b'f' => (12, 2), b'r' => (13, 2),
+                        b'u' => {
+                            if input.len() < 6 { break; }
+                            if &input[2..4] != b"00" { return Err(bad_text()); }
+                            let hex = |digit| match digit { b'0'..=b'9' => Ok(digit - b'0'), b'a'..=b'f' => Ok(digit - b'a' + 10), _ => Err(bad_text()) };
+                            let decoded = hex(input[4])? * 16 + hex(input[5])?;
+                            if decoded > 31 || matches!(decoded, 8 | 9 | 10 | 12 | 13) { return Err(bad_text()); }
+                            (decoded, 6)
+                        }
+                        _ => return Err(bad_text()),
+                    };
+                    self.output.write_all(&[decoded])?;
+                    self.byte_length += 1;
+                    input = &input[width..];
+                }
+                _ => return Err(bad_text()),
+            }
+        }
+        let consumed = self.pending.len() - input.len();
+        self.pending.drain(..consumed);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> { self.output.flush() }
 }
 
 /// Accept precisely serde_json's string encoding, without materializing the
 /// encoded body or its decoded string. Other JSON values are not plugin text.
-pub(crate) fn decode(input: impl Read, output: impl Write, limit: u64) -> io::Result<TextInfo> {
-    let mut output = io::BufWriter::with_capacity(BUFFER_BYTES, output);
-    let hashed = HashedReader { input, hash: Sha256::new(), length: 0, limit };
-    let mut input = BufReader::with_capacity(BUFFER_BYTES, hashed);
-    fn byte(input: &mut impl Read) -> io::Result<u8> {
-        let mut one = [0]; input.read_exact(&mut one)?; Ok(one[0])
-    }
-    if byte(&mut input)? != b'"' { return Err(bad_text()); }
-    let mut pending = Vec::with_capacity(BUFFER_BYTES + 4);
-    let mut byte_length = 0u64;
-    loop {
-        let available = input.fill_buf()?;
-        if available.is_empty() { return Err(bad_text()); }
-        let count = available.iter().position(|byte| *byte == b'"' || *byte == b'\\' || *byte < 32).unwrap_or(available.len());
-        pending.extend_from_slice(&available[..count]);
-        let special = available.get(count).copied();
-        input.consume(count);
-        let valid = match std::str::from_utf8(&pending) {
-            Ok(_) => pending.len(),
-            Err(error) if error.error_len().is_none() && special.is_none() => error.valid_up_to(),
-            Err(_) => return Err(bad_text()),
-        };
-        output.write_all(&pending[..valid])?;
-        byte_length += valid as u64;
-        pending.copy_within(valid.., 0);
-        pending.truncate(pending.len() - valid);
-        let Some(special) = special else { continue; };
-        input.consume(1);
-        match special {
-            b'"' => {
-                if !input.fill_buf()?.is_empty() { return Err(bad_text()); }
-                output.flush()?;
-                let hashed = input.into_inner();
-                return Ok(TextInfo { byte_length, encoded_length: hashed.length, hash: hex::encode(hashed.hash.finalize()) });
-            }
-            b'\\' => {
-                let decoded = match byte(&mut input)? {
-                    b'"' => b'"', b'\\' => b'\\', b'b' => 8, b't' => 9,
-                    b'n' => 10, b'f' => 12, b'r' => 13,
-                    b'u' => {
-                        if byte(&mut input)? != b'0' || byte(&mut input)? != b'0' { return Err(bad_text()); }
-                        let high = byte(&mut input)?;
-                        let low = byte(&mut input)?;
-                        let hex = |digit| match digit { b'0'..=b'9' => Ok(digit - b'0'), b'a'..=b'f' => Ok(digit - b'a' + 10), _ => Err(bad_text()) };
-                        let decoded = hex(high)? * 16 + hex(low)?;
-                        if decoded > 31 || matches!(decoded, 8 | 9 | 10 | 12 | 13) { return Err(bad_text()); }
-                        decoded
-                    }
-                    _ => return Err(bad_text()),
-                };
-                output.write_all(&[decoded])?;
-                byte_length += 1;
-            }
-            _ => return Err(bad_text()),
-        }
-    }
+pub(crate) fn decode(mut input: impl Read, output: impl Write, limit: u64) -> io::Result<TextInfo> {
+    let mut decoder = Decoder::new(output, limit);
+    io::copy(&mut input, &mut decoder)?;
+    decoder.finish()
 }
 
 pub(crate) fn object_row(db: &Connection, hash: &str) -> StoreResult<(i64, u64)> {

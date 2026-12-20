@@ -75,6 +75,16 @@ fn object_hash(value: &UnitValue) -> &str {
         other => panic!("expected a large unit, found {}", serde_json::to_string(other).unwrap().len()),
     }
 }
+fn transfer_plugin_unit(source: &PersistentStore, target: &PersistentStore, value: &UnitValue) {
+    let UnitValue::Object { descriptor_hash, .. } = value else { panic!("expected a plugin object") };
+    let db = source.device_store().unwrap().connection();
+    for hash in message_pages::named_objects(db, value).unwrap().unwrap() {
+        if &hash == descriptor_hash { continue; }
+        let mut input = source.lww_native_object(&hash).unwrap().unwrap();
+        let len = input.len() as u64;
+        target.lww_put_object_reader(&hash, &mut input, len).unwrap();
+    }
+}
 fn plugin_value(store: &PersistentStore) -> Option<String> {
     plugin_value_at(store, &PLUGIN_KEY)
 }
@@ -142,6 +152,7 @@ fn received_large_units_resolve_from_bodies_and_reject_other_object_forms() {
 #[test]
 fn large_plugin_local_values_keep_bodies_in_the_device_store() {
     use device_store::plugin_values::PluginDeviceMutation;
+    use risunest_sync_wire::value_parts::PartList;
     let (_dir, mut store) = store();
     store.device_store_mut().unwrap().set_section_participating(device_store::Section::LocalPlugins, true).unwrap();
     let large = text(MAX_INLINE_UNIT_BYTES + 3);
@@ -151,20 +162,28 @@ fn large_plugin_local_values_keep_bodies_in_the_device_store() {
     let entry = outbox_value(&store, &PLUGIN_KEY);
     let body = canonical(&Value::String(large.clone()));
     let hash = object_hash(&entry.value).to_owned();
-    assert_eq!(hash, risunest_sync_wire::hash(&body));
-    assert_eq!(message_pages::object_body(store.device_store().unwrap().connection(), &hash).unwrap(), Some(body.clone()));
+    let list_body = message_pages::object_body(store.device_store().unwrap().connection(), &hash).unwrap().unwrap();
+    let list = PartList::decode(&list_body, false).unwrap();
+    assert_eq!(list.content_hash, Some(risunest_sync_wire::hash(&body)));
+    assert_eq!(entry.value, UnitValue::object(list.descriptor(&[]).unwrap().0).unwrap());
+    assert!(list.parts.iter().all(|part| device_object(&store, "message_page_objects", &part.hash)));
     assert_eq!(message_pages::object_body(&store.connection, &hash).unwrap(), None);
-    assert_eq!(store.lww_object_body(&hash).unwrap(), Some(body.clone()));
+    assert_eq!(store.lww_object_body(&hash).unwrap(), Some(list_body));
     assert!(store.external_lww_object_is_control(&hash).unwrap());
 
     let (_dir, mut target) = self::store();
     target.device_store_mut().unwrap().set_section_participating(device_store::Section::LocalPlugins, true).unwrap();
     let value = published(&target, &body);
     receive(&mut target, Change { key: unit_key(&PLUGIN_KEY).unwrap(), stamp: stamp(1), value });
-    assert_eq!(plugin_value(&target), Some(large));
+    assert_eq!(plugin_value(&target).as_deref(), Some(large.as_str()));
+    write_plugin(&mut target, &large);
+    assert!(target.lww_read_outbox(target.lww_binding_authority().unwrap(), 100).unwrap().entries.is_empty());
+    transfer_plugin_unit(&store, &target, &entry.value);
+    let received = receive(&mut target, Change { key: unit_key(&PLUGIN_KEY).unwrap(), stamp: stamp(2), value: entry.value });
+    assert!(received.plugin_storage_changed_keys.is_empty());
 
     use device_store::plugin_values::text_value;
-    let large = format!("{}가😀\"\\", "x".repeat(text_value::PART_BYTES));
+    let large = format!("{}가{}가😀\"\\", "a".repeat(risunest_sync_wire::value_parts::MAX_PART_BYTES - 2), "x".repeat(text_value::PART_BYTES));
     let device = store.device_store_mut().unwrap();
     let opened = device.open_plugin_device_write(PLUGIN_KEY[1], PLUGIN_KEY[2], PLUGIN_KEY[3], text_value::encoded_length(&large)).unwrap();
     let id = serde_json::to_value(opened).unwrap()["sessionId"].as_str().unwrap().to_owned();
@@ -175,11 +194,12 @@ fn large_plugin_local_values_keep_bodies_in_the_device_store() {
     let entry = outbox_value(&store, &PLUGIN_KEY);
     let expected = canonical(&Value::String(large.clone()));
     let hash = object_hash(&entry.value);
-    assert_eq!(hash, risunest_sync_wire::hash(&expected));
-    let mut source = store.lww_native_object(hash).unwrap().unwrap();
-    target.lww_put_object_reader(hash, &mut source, expected.len() as u64).unwrap();
-    target.lww_put_object_reader(hash, expected.as_slice(), expected.len() as u64).unwrap();
-    receive(&mut target, Change { key: unit_key(&PLUGIN_KEY).unwrap(), stamp: stamp(2), value: entry.value.clone() });
+    let list = PartList::decode(&store.lww_object_body(hash).unwrap().unwrap(), false).unwrap();
+    assert_eq!(list.content_hash, Some(risunest_sync_wire::hash(&expected)));
+    transfer_plugin_unit(&store, &target, &entry.value);
+    let body = list.encode().unwrap();
+    target.lww_put_object_reader(hash, body.as_slice(), body.len() as u64).unwrap();
+    receive(&mut target, Change { key: unit_key(&PLUGIN_KEY).unwrap(), stamp: stamp(3), value: entry.value.clone() });
     assert_eq!(plugin_value(&target), Some(large.clone()));
     use device_store::plugin_values::{PluginDeviceRead, PluginDeviceRange};
     let Some(PluginDeviceRead::Ranges { version, .. }) = target.device_store().unwrap()
@@ -187,7 +207,7 @@ fn large_plugin_local_values_keep_bodies_in_the_device_store() {
     let mut replacement = large;
     replacement.replace_range(..1, "y");
     let value = published(&target, &canonical(&Value::String(replacement.clone())));
-    receive(&mut target, Change { key: unit_key(&PLUGIN_KEY).unwrap(), stamp: stamp(3), value });
+    receive(&mut target, Change { key: unit_key(&PLUGIN_KEY).unwrap(), stamp: stamp(4), value });
     assert!(matches!(target.device_store().unwrap()
         .read_plugin_device_range(PLUGIN_KEY[1], PLUGIN_KEY[2], PLUGIN_KEY[3], &version, 0).unwrap(), PluginDeviceRange::Changed));
     assert_eq!(plugin_value(&target), Some(replacement));
@@ -271,23 +291,25 @@ fn a_superseded_device_large_unit_body_is_reclaimed_once_no_backup_lease_reads_i
     let (_dir, mut store) = store();
     store.device_store_mut().unwrap().set_section_participating(device_store::Section::LocalPlugins, true).unwrap();
     let [old, new, newer, newest] = [3, 4, 5, 6].map(|extra| text(MAX_INLINE_UNIT_BYTES + extra));
-    let hash = |value: &str| risunest_sync_wire::hash(&canonical(&Value::String(value.to_owned())));
+    let hash = |store: &PersistentStore| object_hash(&outbox_value(store, &PLUGIN_KEY).value).to_owned();
     write_plugin(&mut store, &old);
+    let old = hash(&store);
     ack_all(&mut store);
     let lease = store.lww_acquire_library_backup_capture(store.revision().unwrap()).unwrap();
     write_plugin(&mut store, &new);
+    let new = hash(&store);
     ack_all(&mut store);
-    assert!(device_object(&store, "message_page_objects", &hash(&old)));
+    assert!(device_object(&store, "message_page_objects", &old));
 
     let now = clock();
     store.sweep_message_page_objects(device, now + short, limit).unwrap();
-    assert!(device_object(&store, "message_page_objects", &hash(&old)), "a backup lease still reads the old device unit");
-    assert!(!device_object(&store, "message_page_object_marks", &hash(&old)), "a referenced body kept its mark");
+    assert!(device_object(&store, "message_page_objects", &old), "a backup lease still reads the old device unit");
+    assert!(!device_object(&store, "message_page_object_marks", &old), "a referenced body kept its mark");
     store.release_revision(&lease.lease).unwrap();
     store.sweep_message_page_objects(device, now + 2 * short, limit).unwrap();
-    assert!(device_object(&store, "message_page_object_marks", &hash(&old)));
+    assert!(device_object(&store, "message_page_object_marks", &old));
     store.sweep_message_page_objects(device, now + 2 * short + grace, limit).unwrap();
-    assert!(!device_object(&store, "message_page_objects", &hash(&old)), "the superseded device body survived");
+    assert!(!device_object(&store, "message_page_objects", &old), "the superseded device body survived");
 
     // With no reader left, a replaced body waits only the short grace, unless
     // another key still names it.
@@ -296,18 +318,23 @@ fn a_superseded_device_large_unit_body_is_reclaimed_once_no_backup_lease_reads_i
     ]).unwrap();
     let before = clock();
     write_plugin(&mut store, &newer);
+    let newer = hash(&store);
     write_plugin(&mut store, &newest);
+    let current = hash(&store);
     let after = clock();
     ack_all(&mut store);
     store.sweep_message_page_objects(device, before + short - 60_000, limit).unwrap();
-    assert!(device_object(&store, "message_page_objects", &hash(&new)), "a replaced body went before its grace");
+    assert!(device_object(&store, "message_page_objects", &new), "a replaced body went before its grace");
     store.sweep_message_page_objects(device, after + short, limit).unwrap();
-    assert!(!device_object(&store, "message_page_objects", &hash(&new)), "a replaced body outlived the short grace");
-    assert!(device_object(&store, "message_page_objects", &hash(&newer)), "a body another key names was deleted");
-    assert!(!device_object(&store, "message_page_object_marks", &hash(&newer)));
-    assert!(!device_object(&store, "message_page_object_marks", &hash(&newest)));
+    assert!(!device_object(&store, "message_page_objects", &new), "a replaced body outlived the short grace");
+    assert!(device_object(&store, "message_page_objects", &newer), "a body another key names was deleted");
+    assert!(!device_object(&store, "message_page_object_marks", &newer));
+    assert!(!device_object(&store, "message_page_object_marks", &current));
     assert_eq!(plugin_value(&store), Some(newest.clone()));
-    assert_eq!(store.lww_object_body(&hash(&newest)).unwrap(), Some(canonical(&Value::String(newest))));
+    let body = store.lww_object_body(&current).unwrap().unwrap();
+    let list = risunest_sync_wire::value_parts::PartList::decode(&body, false).unwrap();
+    let joined: Vec<u8> = list.parts.iter().flat_map(|part| store.lww_object_body(&part.hash).unwrap().unwrap()).collect();
+    assert_eq!(joined, canonical(&Value::String(newest)));
 }
 
 #[test]
@@ -316,10 +343,12 @@ fn a_marked_body_is_stored_again_before_a_write_or_receive_relies_on_it() {
     let (_dir, mut store) = store();
     store.device_store_mut().unwrap().set_section_participating(device_store::Section::LocalPlugins, true).unwrap();
     let values = [MAX_INLINE_UNIT_BYTES + 3, MAX_INLINE_UNIT_BYTES + 4, MAX_INLINE_UNIT_BYTES + 5].map(text);
-    let hashes = values.clone().map(|value| risunest_sync_wire::hash(&canonical(&Value::String(value))));
     let now = super::super::commands::current_time_ms().unwrap();
     write_plugin(&mut store, &values[0]);
+    let first = outbox_value(&store, &PLUGIN_KEY).value;
     write_plugin(&mut store, &values[1]);
+    let second = outbox_value(&store, &PLUGIN_KEY).value;
+    let hashes = [object_hash(&first), object_hash(&second)];
     ack_all(&mut store);
     store.sweep_message_page_objects(super::super::MessageObjectStore::Device, now, limit).unwrap();
     assert!(device_object(&store, "message_page_object_marks", &hashes[0]));
@@ -330,8 +359,8 @@ fn a_marked_body_is_stored_again_before_a_write_or_receive_relies_on_it() {
     ack_all(&mut store);
     store.sweep_message_page_objects(super::super::MessageObjectStore::Device, now, limit).unwrap();
     assert!(device_object(&store, "message_page_object_marks", &hashes[1]));
-    let value = published(&store, &canonical(&Value::String(values[1].clone())));
-    stage(&mut store, Change { key: unit_key(&PLUGIN_KEY).unwrap(), stamp: stamp(1), value }).unwrap();
+    transfer_plugin_unit(&store, &store, &second);
+    stage(&mut store, Change { key: unit_key(&PLUGIN_KEY).unwrap(), stamp: stamp(1), value: second.clone() }).unwrap();
     assert!(!device_object(&store, "message_page_object_marks", &hashes[1]), "a staged receive trusted a marked device body");
 
     let control = b"synthetic-control-object".to_vec();
@@ -570,8 +599,13 @@ fn structured_plugin_values_carry_their_parts_as_dependencies() {
     // A row never names a part the device lacks, whatever form the unit takes.
     let (_dir, mut bare) = self::store();
     bare.device_store_mut().unwrap().set_section_participating(device_store::Section::LocalPlugins, true).unwrap();
-    let missing = structured_text(&[risunest_sync_wire::hash(b"absent")], 6, MAX_INLINE_UNIT_BYTES);
+    let missing = structured_text(&[hash.clone()], 6, MAX_INLINE_UNIT_BYTES);
     let value = published(&bare, &canonical(&Value::String(missing)));
+    assert_eq!(stage_error(&mut bare, change(value.clone(), 1)), "invalid-large-unit");
+    bare.lww_put_object(&hash, &part).unwrap();
+    let value = UnitValue::object(RecordDescriptor {
+        dependencies: vec![hash.clone()], ..RecordDescriptor::content(object_hash(&value).to_owned())
+    }).unwrap();
     let header = stage(&mut bare, change(value, 1)).unwrap();
     let failure = bare.lww_apply_receive(&ApplyReceive { header, generating: vec![] }).unwrap_err().to_string();
     assert!(failure.contains("part is missing"), "{failure}");
@@ -612,8 +646,12 @@ fn a_restored_structured_value_publishes_the_unit_its_writer_published() {
     device.write_plugin_device_values(STRUCTURED_KEY[1], &[PluginDeviceMutation::Set {
         space: STRUCTURED_KEY[2].into(), key: STRUCTURED_KEY[3].into(), value: structured_text(&[hash.clone()], 3, 0),
     }]).unwrap();
-    // Past one section object, the backup keeps the text as objects.
-    let large = structured_text(&[hash.clone()], 3, text_value::PART_BYTES);
+    // Past one section object the backup keeps the text as objects. Vary
+    // each 32 KiB so the Sync dependencies need a reference tree.
+    let mut large = structured_text(&[hash.clone()], 3, text_value::PART_BYTES);
+    for (id, offset) in (4096..text_value::PART_BYTES).step_by(32 * 1024).enumerate() {
+        large.replace_range(offset..offset + 4, &format!("{id:04}"));
+    }
     let opened = device.open_plugin_device_write(LARGE_KEY[1], LARGE_KEY[2], LARGE_KEY[3], text_value::encoded_length(&large)).unwrap();
     let id = serde_json::to_value(opened).unwrap()["sessionId"].as_str().unwrap().to_owned();
     let middle = large.len() / 2;
@@ -623,7 +661,12 @@ fn a_restored_structured_value_publishes_the_unit_its_writer_published() {
     device.write_plugin_device_values(LARGE_KEY[1], &[PluginDeviceMutation::Staged { session_id: id }]).unwrap();
     let keys = [STRUCTURED_KEY, LARGE_KEY];
     let values = keys.map(|key| outbox_value(&store, &key).value);
-    assert!(values.iter().all(|value| matches!(value, UnitValue::Object { descriptor, .. } if descriptor.dependencies == [hash.clone()])));
+    assert!(matches!(&values[0], UnitValue::Object { descriptor, .. } if descriptor.dependencies == [hash.clone()]));
+    let body = store.lww_object_body(object_hash(&values[1])).unwrap().unwrap();
+    let list = risunest_sync_wire::value_parts::PartList::decode(&body, false).unwrap();
+    let (descriptor, pages) = list.descriptor(&[hash.clone()]).unwrap();
+    assert!(descriptor.dependency_root.is_some());
+    assert_eq!(values[1], UnitValue::object(descriptor).unwrap());
 
     let (lease, sections) = store.lww_acquire_backup_capture(store.revision().unwrap()).unwrap();
     let (_target_dir, mut target) = self::store();
@@ -637,22 +680,23 @@ fn a_restored_structured_value_publishes_the_unit_its_writer_published() {
         assert_eq!(outbox_value(&target, key).value, *value);
     }
     assert_eq!(target.lww_object_body(&hash).unwrap(), Some(part.clone()));
+    assert_eq!(target.lww_object_body(object_hash(&values[1])).unwrap(), Some(body.clone()));
+    for (name, page) in pages { assert_eq!(target.lww_object_body(&name).unwrap(), Some(page)); }
     store.release_revision(&lease.lease).unwrap();
 
     // A peer applies the large value with its part, and never without it.
-    let body = store.lww_object_body(object_hash(&values[1])).unwrap().unwrap();
     let change = |value: UnitValue| Change { key: unit_key(&LARGE_KEY).unwrap(), stamp: stamp(1), value };
     let (_dir, mut bare) = self::store();
     bare.device_store_mut().unwrap().set_section_participating(device_store::Section::LocalPlugins, true).unwrap();
-    bare.lww_put_object_reader(object_hash(&values[1]), body.as_slice(), body.len() as u64).unwrap();
-    let content = UnitValue::object(RecordDescriptor::content(object_hash(&values[1]).to_owned())).unwrap();
-    let header = stage(&mut bare, change(content)).unwrap();
-    let failure = bare.lww_apply_receive(&ApplyReceive { header, generating: vec![] }).unwrap_err().to_string();
-    assert!(failure.contains("part is missing"), "{failure}");
+    transfer_plugin_unit(&target, &bare, &values[1]);
+    let (text_only, _) = list.descriptor(&[]).unwrap();
+    assert_eq!(stage_error(&mut bare, change(UnitValue::object(text_only).unwrap())), "invalid-large-unit");
+    assert_eq!(plugin_value_at(&bare, &LARGE_KEY), None);
     let (_dir, mut peer) = self::store();
     peer.device_store_mut().unwrap().set_section_participating(device_store::Section::LocalPlugins, true).unwrap();
-    peer.lww_put_object_reader(object_hash(&values[1]), body.as_slice(), body.len() as u64).unwrap();
-    peer.lww_put_object(&hash, &part).unwrap();
+    transfer_plugin_unit(&target, &peer, &values[1]);
     receive(&mut peer, change(values[1].clone()));
     assert_eq!(plugin_value_at(&peer, &LARGE_KEY), Some(large));
+    assert!(device_object(&peer, "message_page_objects", &hash));
+    assert!(list.parts.iter().all(|part| device_object(&peer, "message_page_objects", &part.hash)));
 }
