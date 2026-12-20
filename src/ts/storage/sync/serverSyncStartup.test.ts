@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { SyncBindingState } from './bindingFlow'
+import type { LwwApplyResult } from '../persistentDataStore'
 import { language } from 'src/lang'
 
 const f = vi.hoisted(() => ({
@@ -22,7 +23,11 @@ vi.mock('../persistentDataRuntime.svelte', () => ({
     getPersistentDataRuntime: () => f.runtime,
     withPausedPersistentWrites: async (_reason: string, operation: (token: unknown) => Promise<unknown>) => operation({ id: 'paused' }),
     beginActivatedLibraryGuard: () => ({ complete() {}, async abortUnchanged() {} }),
-    refreshActivatedLibraryUnderPause: async () => ({ projection: 'applied' }), applyPersistentLwwReceive: async () => {}, flushPendingDataLocally: async () => {},
+    refreshActivatedLibraryUnderPause: async () => ({ projection: 'applied' }),
+    applyPersistentLwwReceive: async (): Promise<LwwApplyResult> => ({
+        revision: f.runtime.revision, affectedKeys: [], heldKeys: [], deferredKeys: [], hasBodyReferences: false,
+    }),
+    flushPendingDataLocally: async () => {},
 }))
 vi.mock('../../mobileBackgroundTask', async () => (await import('../../mobileBackgroundTask.testSupport')).mobileBackgroundTaskModule())
 vi.mock('../committedWorkingSetContinuation', () => ({ registerCommittedWorkingSetContinuation: vi.fn() }))
