@@ -39,6 +39,7 @@ import type {
     CharacterAdditionRequest,
     CharacterDetailFieldsMutation,
     PersistentCharacterDetailMutation,
+    PersistentCharacterDetailOptions,
     PersistentCompleteCharacterMutation,
     PersistentCompleteCharacterUpsert,
     PersistentCompleteCharacterUpsertOptions,
@@ -73,7 +74,7 @@ import type { PersistentPresetMutation } from './saveCoordinator'
 import type { PresetBodyScope } from './presetMutationScope'
 import type { PersistentReplacementOptions } from './saveCoordinator'
 import { workingSetResidency } from './workingSetResidency'
-import { createPresetCatalogWorkingSetFromValues, carryCatalogCharacterMetadata, patchWorkingSetRoot, isArchivedCharacter, isWorkingSetCharacterStub, isCatalogPresetWorkingSet } from './workingSetCatalog'
+import { createPresetCatalogWorkingSetFromValues, carryCatalogCharacterMetadata, isArchivedCharacter, isWorkingSetCharacterStub, isCatalogPresetWorkingSet } from './workingSetCatalog'
 import {
     notifyPluginStorageAuthorityReplacement,
     notifyPluginStorageCompatibilityMutation,
@@ -268,9 +269,6 @@ export function createProductionStateAdapter(options: {
             if (selection === undefined) delete record.botPresetsId
             else database.botPresetsId = typeof selection === 'string' ? Math.max(0, database.botPresets.findIndex((preset) => preset?.['id'] === selection)) : selection
             derivePersistentIdentityMirrors()
-        },
-        publishRootWorkingSet(root) {
-            patchWorkingSetRoot(getDatabase(), root)
         },
         publishCharacterMutation(state) {
             const target = productionRuntime?.captureSelectedConversationTarget()
@@ -514,6 +512,10 @@ export function getPersistentDataRuntime(): PersistentDataRuntime {
                 cleanup: (keys, startedAtMs) =>
                     scheduleDeletedOwnerAssetCleanup(keys, startedAtMs, 'deleted-owner-assets', assetAliasCleanupTarget),
             },
+            // The tokenizer imports the request and plugin modules, which import this one.
+            forgetStrongBans: (texts) => void import('../tokenizer')
+                .then(({ forgetStrongBan }) => { for (const text of texts) forgetStrongBan(text) })
+                .catch((error) => console.error('Strong ban cleanup failed', error)),
         })
     }
     return productionRuntime
@@ -674,14 +676,16 @@ export const appendPersistentRootModule = (
     input,
     signal,
 )
-export const mutatePersistentCharacterDetail = (
+export const mutatePersistentCharacterDetail = <Order extends boolean = false>(
     characterId: string,
     reason: string,
-    mutate: PersistentCharacterDetailMutation,
+    mutate: PersistentCharacterDetailMutation<Order>,
+    options?: PersistentCharacterDetailOptions<Order>,
 ): Promise<boolean> => getPersistentDataRuntime().mutatePersistentCharacterDetail(
     characterId,
     reason,
     mutate,
+    options,
 )
 /**
  * Edits fields of a character's own record (outside its chats) without reading any of its

@@ -196,15 +196,6 @@ export function rootDraftMutations(source: RootEntries, draft: PersistentRoot): 
     return mutations
 }
 
-/** A detached root that callers may mutate. */
-export function rootFromEntries(entries: RootEntries): PersistentRoot {
-    const root: Record<string, unknown> = {}
-    for (const [key, value] of entries) {
-        defineOwnEnumerableProperty(root, key, value !== null && typeof value === 'object' ? canonicalClone(value) : value)
-    }
-    return root as PersistentRoot
-}
-
 export function withRootMutations(entries: RootEntries, mutations: readonly RootMutation[]): RootEntries {
     const next = new Map(entries)
     for (const mutation of mutations) {
@@ -234,23 +225,6 @@ export function acknowledgeRootEntries(baseline: RootEntries, observed: RootEntr
  */
 export function liveHeldRootMutations(observed: RootEntries, live: RootEntries, mutations: readonly RootMutation[]): RootMutation[] {
     return mutations.filter((mutation) => sameEntryValue(live.get(mutation.key), observed.get(mutation.key)))
-}
-
-/**
- * The root to publish after a commit stored `mutations`: the live root, with the mutations
- * `liveHeldRootMutations` keeps applied and other fields left as live has them.
- */
-export function rootAfterCommit(observed: RootEntries, live: RootEntries, mutations: readonly RootMutation[]): {
-    root: PersistentRoot
-    applied: RootMutation[]
-} {
-    const applied = liveHeldRootMutations(observed, live, mutations)
-    const root = rootFromEntries(live) as Record<string, unknown>
-    for (const mutation of applied) {
-        if (mutation.type === 'delete') delete root[mutation.key]
-        else defineOwnEnumerableProperty(root, mutation.key, canonicalClone(mutation.value))
-    }
-    return { root: root as PersistentRoot, applied }
 }
 
 /** The fields whose captured values differ, in key order. */

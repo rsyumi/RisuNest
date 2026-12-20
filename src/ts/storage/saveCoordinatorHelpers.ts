@@ -370,25 +370,6 @@ function isPluginStorageArrayIndex(key: string): boolean {
     return Number.isSafeInteger(value) && value >= 0 && value < 4_294_967_295
 }
 
-export function rebaseRootMutation(
-    base: PersistentRoot,
-    mutated: PersistentRoot,
-    live: PersistentRoot,
-): PersistentRoot {
-    const rebased = canonicalClone(live) as PersistentRoot & Record<string, unknown>
-    const baseRecord = base as PersistentRoot & Record<string, unknown>
-    const mutatedRecord = mutated as PersistentRoot & Record<string, unknown>
-    for (const key of new Set([...Object.keys(baseRecord), ...Object.keys(mutatedRecord)])) {
-        if (canonicalValuesEqual(baseRecord[key], mutatedRecord[key])) continue
-        if (!Object.hasOwn(mutatedRecord, key) || mutatedRecord[key] === undefined) {
-            delete rebased[key]
-        } else {
-            rebased[key] = canonicalClone(mutatedRecord[key])
-        }
-    }
-    return rebased
-}
-
 /** Captures keep unchanged messages as the same object, so identity settles most comparisons. */
 function messagesEqual(left: unknown, right: unknown): boolean {
     return left === right || canonicalValuesEqual(left, right)

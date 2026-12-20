@@ -6,6 +6,7 @@ import {
 import type { Database } from './database.svelte'
 import type { PersistentDataStore, PersistentRoot, PersistentUnitMutation, RootMutation, WorkingSetCommit } from './persistentDataStore'
 import { createStoreStub } from './persistentDataStore.testSupport'
+import { projectRootSelection } from './storeSelectors'
 import { canonicalJson } from './saveCoordinatorHelpers'
 import { diffRootMutations } from './rootMutation'
 import { diffFields, recordCollections } from './persistentUnitCapture'
@@ -76,7 +77,12 @@ export function committedChanges(commit: WorkingSetCommit): CommittedChanges {
     return { ...rest, rootChanges }
 }
 
-/** Writes the root edits a preset publication carries into a test working set, field by field. */
+/** A root selection read answered from a test root at the given revision. */
+export function rootSelectionReader(root: () => object, revision: number | (() => number)): PersistentDataStore['readRootSelection'] {
+    return async (selection) => projectRootSelection(root(), typeof revision === 'number' ? revision : revision(), selection)
+}
+
+/** Writes the root edits a preset or character publication carries into a test working set, field by field. */
 export function publishRootMutations(database: Database, mutations: readonly RootMutation[]): void {
     const record = database as unknown as Record<string, unknown>
     for (const mutation of mutations) {
