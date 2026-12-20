@@ -1,7 +1,7 @@
 import type { GenerationOutputPhase } from '../process/generationOutputPhase'
 import { valuesEqual } from '../process/conversationOperationContext'
 import { safeStructuredClone } from '../safeStructuredClone'
-import { cloneConversationMetadata, replaceConversationMetadata, type ActiveConversationOperationRange } from '../storage/activeConversationSession'
+import { cloneConversationMetadata, captureConversationMetadata, conversationMetadataEqual, type ActiveConversationOperationRange } from '../storage/activeConversationSession'
 import type { SelectedConversationTarget, WindowedConversationRowEdit } from '../storage/activeWorkingSet.svelte'
 import type { Chat, Message } from '../storage/database.svelte'
 import type { ScopedPersistentDataStore } from '../storage/storeSelectors'
@@ -38,8 +38,8 @@ export function applyGenerationConversationRanges(
     target: SelectedConversationTarget, shell: Chat, phase: GenerationOutputPhase,
     ranges: readonly WindowedConversationRowEdit[], metadata: Record<string, unknown>, runtime: PersistentDataRuntime,
 ): boolean {
-    const expectedMetadata = cloneConversationMetadata(shell)
-    if (!ranges.length && valuesEqual(metadata, expectedMetadata)) return true
+    const expectedMetadata = captureConversationMetadata(shell)
+    if (!ranges.length && conversationMetadataEqual(expectedMetadata, metadata)) return true
     const session = runtime.getActiveConversationSession()
     if (session?.matchesConversation(target.characterId, shell)) {
         const previousVersion = session.version
@@ -97,7 +97,9 @@ export function applyGenerationConversationRanges(
     const controller = runtime.captureWindowedConversationMutationController(target, chat, authority.totalMessages)
     if (!controller) return false
     try {
-        replaceConversationMetadata(chat, metadata)
+        const record = chat as unknown as Record<string, unknown>
+        for (const key of Object.keys(expectedMetadata)) if (!Object.hasOwn(metadata, key)) delete record[key]
+        Object.assign(record, metadata)
         return controller.applyAbsoluteRanges?.(ranges) ?? false
     } finally {
         controller.release()

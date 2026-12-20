@@ -1,6 +1,7 @@
 import { flushSync } from 'svelte'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Chat, Database } from './database.svelte'
+import { createConversationOperationContext } from '../process/conversationOperationContext'
 import { ActiveConversationSession } from './activeConversationSession'
 import { observePersistentSaveChanges } from './persistentSaveObserver.svelte'
 import { PersistentMutationFencedError, SaveCoordinator } from './saveCoordinator'
@@ -444,9 +445,10 @@ describe('persistent save mutation observation', () => {
         expect(markDirty).toHaveBeenCalledOnce()
     })
 
-    it.each(['metadata', 'message'] as const)('saves %s changes after complete promotion without reading unchanged message bodies and writes what a copied baseline writes', async (kind) => {
+    it.each(['metadata', 'message', 'turn'] as const)('saves %s changes after complete promotion without reading unchanged message bodies and writes what a copied baseline writes', async (kind) => {
         const body = 'synthetic message body'
         const flush = async (capture: 'reactive' | 'plain') => {
+            let traversals = 0
             const initial = {
                 username: 'Synthetic user',
                 characters: [{
@@ -455,6 +457,9 @@ describe('persistent save mutation observation', () => {
                     chatPage: 0,
                     name: 'Synthetic',
                     chats: [{
+                        scriptstate: new Proxy({ $history: 'retained', $turn: '0' }, {
+                            ownKeys(target) { traversals++; return Reflect.ownKeys(target) },
+                        }),
                         id: 'synthetic-chat',
                         name: 'Synthetic chat',
                         note: '',
@@ -504,7 +509,14 @@ describe('persistent save mutation observation', () => {
             expect(coordinator.adoptHydratedCharacter(revision, coordinator.mutationGeneration, database.characters[0])).toBe(true)
             const baseline = canonicalCapture?.materializedCharacters?.().get('synthetic-character') ?? null
             const baselineJson = JSON.stringify(baseline)
-            if (kind === 'metadata') {
+            traversals = 0
+            if (kind === 'turn') {
+                const operation = createConversationOperationContext(session, database.characters[0].chats[0])
+                operation.chat.scriptstate!.$translation = 'translated'
+                operation.chat.hypaV3Data = { summaries: [] } as unknown as Chat['hypaV3Data']
+                operation.chat.message.push({ role: 'char', data: 'reply' })
+                operation.commit(session, { variables: new Map([['turn', '1'], ['mood', 'calm']]) })
+            } else if (kind === 'metadata') {
                 session.updateChatVariables(new Map([['hp', '9']]))
                 session.updateChatVariables(new Map([['mood', 'calm']]))
             } else {
@@ -535,7 +547,8 @@ describe('persistent save mutation observation', () => {
                 serialized.mockRestore()
                 copied.mockRestore()
             }
-            expect(onPersisted).toHaveBeenCalledTimes(2)
+            if (capture === 'reactive') expect(traversals).toBe(0)
+            expect(onPersisted).toHaveBeenCalledTimes(kind === 'turn' ? 1 : 2)
             expect(coordinator.hasPendingPersistenceWork).toBe(false)
             expect(JSON.stringify(baseline)).toBe(baselineJson)
             return { request: commit.mock.calls[0][0], readsMessages }
@@ -547,10 +560,18 @@ describe('persistent save mutation observation', () => {
         expect(reactive.readsMessages).toEqual([])
         expect(plain.readsMessages).not.toEqual([])
         expect(reactive.request).toEqual(plain.request)
-        if (kind === 'metadata') {
+        if (kind === 'turn') {
+            expect(reactive.request.conversations).toEqual([{
+                type: 'replace-range', characterId: 'synthetic-character', conversationId: 'synthetic-chat',
+                start: 3, deleteCount: 0, messages: [{ role: 'char', data: 'reply' }],
+                patch: { set: [['hypaV3Data', { summaries: [] }]], delete: [], scriptstate: {
+                    set: [['$turn', '1'], ['$translation', 'translated'], ['$mood', 'calm']], delete: [],
+                } },
+            }])
+        } else if (kind === 'metadata') {
             expect(reactive.request.conversations?.map((mutation) =>
-                'conversation' in mutation ? (mutation.conversation as Chat).scriptstate : null,
-            )).toEqual([{ $hp: '9', $mood: 'calm' }])
+                mutation.type === 'replace-range' ? mutation.patch?.scriptstate : null,
+            )).toEqual([{ set: [['$hp', '9'], ['$mood', 'calm']], delete: [] }])
         } else {
             expect(reactive.request.conversations?.map((mutation) =>
                 mutation.type === 'replace-range' ? [mutation.start, mutation.deleteCount, mutation.messages] : null,

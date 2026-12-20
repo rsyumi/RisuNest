@@ -1,3 +1,4 @@
+import { captureVariables } from './selectedConversationLifecycle'
 import { isConversationSummaryStub } from './conversationResidency'
 import { isTauri } from '../platform'
 import { untrack } from 'svelte'
@@ -369,7 +370,7 @@ export function createPersistenceCanonicalCapture(read: {
         const chats = character.chats.map((chat) => {
             let capture = shellChats.get(chat)
             if (!capture) {
-                const fields = untrack(() => objectCapture(() => chat as unknown as Record<string, unknown>, new Set(['message']), false))
+                const fields = untrack(() => objectCapture(() => chat as unknown as Record<string, unknown>, new Set(['message', 'scriptstate']), false))
                 let previous: ReturnType<typeof fields>
                 capture = () => {
                     if (!requiresWholeObjectCapture(chat, new Set(['message']))) return fields()
@@ -382,10 +383,11 @@ export function createPersistenceCanonicalCapture(read: {
             }
             return capture()!
         })
-        const parts = [detail, ...chats]
+        const variables = character.chats.map(chat => captureVariables(chat))
+        const parts = [detail, ...chats, ...variables]
         if (previousShell && parts.length === previousShellParts.length && parts.every((part, index) => part === previousShellParts[index])) return previousShell
         previousShellParts = parts
-        const value = { ...ownedValue(detail), chats: chats.map(ownedValue) } as NonNullable<typeof previousShell>['value']
+        const value = { ...ownedValue(detail), chats: chats.map((fields, index) => ({ ...ownedValue(fields), ...(variables[index] !== undefined && { scriptstate: variables[index] }) })) } as NonNullable<typeof previousShell>['value']
         let json: string | undefined
         return previousShell = { value, get json() { return json ??= canonicalJson(value) } }
     }
@@ -411,9 +413,10 @@ export function createPersistenceCanonicalCapture(read: {
                     const chatValues = value.chats.map((chat) => {
                         let captureChat = chats.get(chat)
                         if (!captureChat) {
-                            const metadata = untrack(() => objectCapture(() => chat as unknown as Record<string, unknown>, new Set(['message']), false))
+                            const metadata = untrack(() => objectCapture(() => chat as unknown as Record<string, unknown>, new Set(['message', 'scriptstate']), false))
                             const messages = new Map<object, () => Chat['message'][number]>()
                             const messageHooks = new Map<object, { json: string; value: Chat['message'][number] }>()
+                            let previousVariables: unknown
                             let previousMetadata: unknown
                             let previousChat: Chat | undefined
                             let previousMessages: Chat['message'] | undefined
@@ -466,10 +469,12 @@ export function createPersistenceCanonicalCapture(read: {
                                     nextMessages = previousMessages && values.length === previousMessages.length &&
                                         values.every((message, index) => message === previousMessages![index]) ? previousMessages : values
                                 }
-                                if (previousChat && previousMetadata === capturedMetadata && previousMessages === nextMessages) return previousChat
+                                const variables = captureVariables(chat)
+                                if (previousChat && previousMetadata === capturedMetadata && previousMessages === nextMessages && previousVariables === variables) return previousChat
+                                previousVariables = variables
                                 previousMetadata = capturedMetadata
                                 previousMessages = nextMessages
-                                previousChat = { ...ownedValue(capturedMetadata), ...(nextMessages ? { message: nextMessages } : {}) } as Chat
+                                previousChat = { ...ownedValue(capturedMetadata), ...(variables !== undefined && { scriptstate: variables }), ...(nextMessages ? { message: nextMessages } : {}) } as Chat
                                 return previousChat
                             }
                             chats.set(chat, captureChat)

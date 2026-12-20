@@ -2,8 +2,9 @@ import {
     MessageLocatorMismatchError,
     requireCurrentConversationSession,
     type ActiveConversationSession,
-    type ConversationMetadata,
+    captureConversationMetadata,
 } from '../storage/activeConversationSession'
+import { draftVariables, variableMap } from '../storage/selectedConversationLifecycle'
 import type { Chat, Database, Message } from '../storage/database.svelte'
 import {
     changedMessageFields,
@@ -442,15 +443,10 @@ export class ScriptConversationAccess {
             (index) => session.positionAt(index),
         )
 
-        const currentMetadata: ConversationMetadata = {}
-        for (const [key, value] of Object.entries(live)) {
-            if (key !== 'message') currentMetadata[key] = value
-        }
+        const currentMetadata = captureConversationMetadata(live)
         let metadata = currentMetadata
         if (this.pendingVariables.size > 0) {
-            const scriptstate: Record<string, unknown> = {
-                ...(currentMetadata.scriptstate as Record<string, unknown> | undefined),
-            }
+            const scriptstate = draftVariables(variableMap(currentMetadata.scriptstate) ? currentMetadata.scriptstate : {})
             for (const [key, value] of this.pendingVariables) scriptstate['$' + key] = value
             metadata = { ...currentMetadata, scriptstate }
         }

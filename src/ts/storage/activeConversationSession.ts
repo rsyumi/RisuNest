@@ -3,6 +3,7 @@ import { CONVERSATION_RANGE_MAX_LIMIT, type DataRevision } from './persistentDat
 import { safeStructuredClone } from '../safeStructuredClone'
 import { WindowedConversationOverlay } from './windowedConversationOverlay'
 import { messageReplaceRange } from './saveCoordinatorHelpers'
+import { captureVariables, draftVariables, variableEdits, variableMap, writeVariables } from './selectedConversationLifecycle'
 import { replaceArrayRange } from '../arrayRange'
 import {
     SegmentedConversationResidency,
@@ -505,11 +506,22 @@ export function cloneConversationMetadata(chat: Chat): ConversationMetadata {
     return safeStructuredClone(metadata)
 }
 
+export function captureConversationMetadata(chat: Chat): ConversationMetadata {
+    return Object.fromEntries(Object.keys(chat)
+        .filter(key => key !== 'message')
+        .map(key => [key, key === 'scriptstate' ? captureVariables(chat) : safeStructuredClone(chat[key])]))
+}
+
 export function conversationMetadataEqual(
     left: ConversationMetadata,
     right: ConversationMetadata,
 ): boolean {
-    return valuesEqual(left, right)
+    if (!variableMap(left.scriptstate) || !variableMap(right.scriptstate)) {
+        return variableMap(left.scriptstate) === variableMap(right.scriptstate) && valuesEqual(left, right)
+    }
+    const edits = variableEdits(left.scriptstate, right.scriptstate)
+    return !edits.set.length && !edits.delete.length &&
+        valuesEqual({ ...left, scriptstate: undefined }, { ...right, scriptstate: undefined })
 }
 
 /** Compares metadata without the chat and global variable maps, which may change underneath a holder. */
@@ -523,6 +535,7 @@ export function conversationContentMetadataEqual(
 export function replaceConversationMetadata(
     chat: Chat,
     metadata: ConversationMetadata,
+    keyed = false,
 ): void {
     const chatRecord = chat as unknown as Record<string, unknown>
     for (const key of Object.keys(chatRecord)) {
@@ -530,7 +543,12 @@ export function replaceConversationMetadata(
             delete chatRecord[key]
         }
     }
-    Object.assign(chatRecord, safeStructuredClone(metadata))
+    if (keyed && variableMap(metadata.scriptstate) && variableMap(chat.scriptstate)) {
+        const { scriptstate, ...fields } = metadata
+        const before = captureVariables(chat) as Record<string, unknown>
+        Object.assign(chatRecord, safeStructuredClone(fields))
+        writeVariables(chat.scriptstate, variableEdits(before, scriptstate))
+    } else Object.assign(chatRecord, safeStructuredClone(metadata))
 }
 
 /** The metadata maps a commit merges per key instead of comparing with its baseline. */
@@ -553,20 +571,12 @@ function asVariableRecord(value: unknown): Record<string, unknown> {
 
 /** Applies the keys a caller changed from `expected` to `next` onto the live map. */
 function mergeVariableMap(live: unknown, expected: unknown, next: unknown): unknown {
-    if (valuesEqual(expected, next)) return live
-    if (next !== undefined && asVariableRecord(next) !== next) return next
-    const expectedRecord = asVariableRecord(expected)
-    const nextRecord = asVariableRecord(next)
-    const merged: Record<string, unknown> = { ...asVariableRecord(live) }
-    for (const [key, value] of Object.entries(nextRecord)) {
-        if (
-            !Object.prototype.hasOwnProperty.call(expectedRecord, key) ||
-            !valuesEqual(expectedRecord[key], value)
-        ) merged[key] = value
-    }
-    for (const key of Object.keys(expectedRecord)) {
-        if (!Object.prototype.hasOwnProperty.call(nextRecord, key)) delete merged[key]
-    }
+    if (expected === next) return live
+    if (next !== undefined && !variableMap(next)) return next
+    const edits = variableEdits(asVariableRecord(expected), asVariableRecord(next))
+    if (!edits.set.length && !edits.delete.length && variableMap(expected) && variableMap(next)) return live
+    const merged = draftVariables(asVariableRecord(live))
+    writeVariables(merged, edits)
     if (next === undefined && Object.keys(merged).length === 0) return undefined
     return merged
 }
@@ -1305,9 +1315,9 @@ export class ActiveConversationSession {
     adoptGenerationHead(base: Chat, stored: Chat, revision: number, outputIndex: number, publishedPatch: boolean): number | null {
         this.assertActive()
         const live = this.conversation
-        const storedMetadata = cloneConversationMetadata(stored)
-        const baseMetadata = cloneConversationMetadata(base)
-        const localMetadata = cloneConversationMetadata(live)
+        const storedMetadata = captureConversationMetadata(stored)
+        const baseMetadata = captureConversationMetadata(base)
+        const localMetadata = captureConversationMetadata(live)
         const metadata = publishedPatch ? localMetadata : mergeOperationVariables(storedMetadata, baseMetadata, localMetadata)
         if (!publishedPatch) {
             for (const key of new Set([...Object.keys(baseMetadata), ...Object.keys(storedMetadata), ...Object.keys(localMetadata)])) {
@@ -1354,16 +1364,16 @@ export class ActiveConversationSession {
         this.persistedSessionVersion = this.lastContentChangeVersion = this.lastMessageChangeVersion = this.generationContinuationStart = version
         const previousCount = live.message.length
         live.message = safeStructuredClone(stored.message)
-        replaceConversationMetadata(live, storedMetadata)
+        replaceConversationMetadata(live, storedMetadata, publishedPatch)
         this.notifySubscribers({ characterId: this.characterId, conversationId: this.conversationId, sessionToken: this.sessionToken,
             previousVersion, sessionVersion: version, commands: ['replace-conversation'], conversation: storedMetadata,
             mutations: [{ start: 0, deleteCount: previousCount, messages: live.message, sessionVersion: version }] })
 
         // Only the residual local ranges and metadata are dirty on the new base.
-        if (ranges.length === 0 && !valuesEqual(metadata, storedMetadata))
+        if (ranges.length === 0 && !conversationMetadataEqual(storedMetadata, metadata))
             this.applyOperation({ expectedVersion: version, expectedMetadata: storedMetadata, metadata })
         for (const range of ranges) {
-            const expectedMetadata = cloneConversationMetadata(live)
+            const expectedMetadata = captureConversationMetadata(live)
             this.applyOperation({ expectedVersion: this.version, expectedMetadata, metadata,
                 range: { position: this.positionAt(range.start), deleteCount: range.deleteCount, messages: range.messages } })
         }
@@ -1823,7 +1833,7 @@ export class ActiveConversationSession {
             // By reference: the baseline is only compared, and a rollback copies it back.
             const currentMetadata: ConversationMetadata = {}
             for (const [key, value] of Object.entries(this.conversation)) {
-                if (key !== 'message') currentMetadata[key] = value
+                if (key !== 'message') currentMetadata[key] = key === 'scriptstate' ? captureVariables(this.conversation) : value
             }
             // Variables written since the caller read them are kept; the caller's own
             // variable changes are merged per key.
@@ -1939,7 +1949,7 @@ export class ActiveConversationSession {
                 : previousLocatorRegistry.fork()
             this.conversation.message = nextMessages
             if (metadataChanged) {
-                replaceConversationMetadata(this.conversation, nextMetadata)
+                replaceConversationMetadata(this.conversation, nextMetadata, true)
             }
             this.sessionVersion = previousVersion + Math.max(1, ranges.length)
             this.locatorRegistry = nextLocatorRegistry
@@ -1964,7 +1974,7 @@ export class ActiveConversationSession {
             } catch (error) {
                 this.conversation.message = previousMessages
                 if (metadataChanged) {
-                    replaceConversationMetadata(this.conversation, previousMetadata)
+                    replaceConversationMetadata(this.conversation, previousMetadata, true)
                 }
                 this.sessionVersion = previousVersion
                 if (!variableOnly) nextLocatorRegistry.clear()
@@ -2001,7 +2011,7 @@ export class ActiveConversationSession {
                 const stateKey = '$' + key
                 return [
                     stateKey,
-                    previousScriptstate !== undefined &&
+                    previousScriptstate != null &&
                         Object.prototype.hasOwnProperty.call(previousScriptstate, stateKey),
                     previousScriptstate?.[stateKey],
                 ] as const
@@ -2029,6 +2039,7 @@ export class ActiveConversationSession {
                 )
             } catch (error) {
                 if (previousScriptstate === undefined) delete this.conversation.scriptstate
+                else if (previousScriptstate === null) this.conversation.scriptstate = previousScriptstate
                 else {
                     for (const [stateKey, existed, value] of previousValues) {
                         if (existed) scriptstate[stateKey] = value
@@ -2449,7 +2460,7 @@ export class ActiveConversationSession {
             sessionVersion: this.sessionVersion,
             commands: [...commands],
             mutations: detachedMutations,
-            conversation: cloneConversationMetadata(this.conversation),
+            conversation: captureConversationMetadata(this.conversation),
         }
         this.onMutation?.(event)
         if (commands.some((command) => command !== 'update-metadata')) {

@@ -1,7 +1,8 @@
+import { draftVariables, variableMap } from '../storage/selectedConversationLifecycle'
 import { safeStructuredClone } from '../safeStructuredClone'
 import {
     ActiveConversationSession,
-    cloneConversationMetadata,
+    captureConversationMetadata,
     conversationContentMetadataEqual,
     conversationMetadataEqual,
     ConversationSessionStaleError,
@@ -185,7 +186,7 @@ export class ConversationOperationContext {
         const pinReason =
             totalMessages <= CONVERSATION_RANGE_MAX_LIMIT &&
             !exceedsCloneBudget(
-                sourceChat,
+                { ...sourceChat, scriptstate: undefined },
                 CONVERSATION_OPERATION_PREFETCH_MAX_BYTES,
             )
                 ? 'transaction'
@@ -206,9 +207,11 @@ export class ConversationOperationContext {
                       : compatibilitySnapshot!.takeMessages()
             this.requireContentUnchanged()
             this.originalMessages = messages
-            this.originalMetadata = cloneConversationMetadata(sourceChat)
+            this.originalMetadata = captureConversationMetadata(sourceChat)
+            const { scriptstate, ...fields } = this.originalMetadata
             this.chat = {
-                ...safeStructuredClone(this.originalMetadata),
+                ...safeStructuredClone(fields),
+                ...(scriptstate !== undefined && { scriptstate: variableMap(scriptstate) ? draftVariables(scriptstate) : safeStructuredClone(scriptstate) }),
                 message: safeStructuredClone(messages),
             } as unknown as Chat
         } catch (error) {
@@ -234,7 +237,7 @@ export class ConversationOperationContext {
         return !valuesEqual(this.originalMessages, this.chat.message) ||
             !conversationMetadataEqual(
                 this.originalMetadata,
-                cloneConversationMetadata(this.chat),
+                this.committedMetadata(),
             )
     }
 
@@ -242,7 +245,7 @@ export class ConversationOperationContext {
         this.assertOpen()
         return !conversationMetadataEqual(
             this.originalMetadata,
-            cloneConversationMetadata(this.chat),
+            this.committedMetadata(),
         )
     }
 
@@ -314,7 +317,7 @@ export class ConversationOperationContext {
         }
         if (!conversationContentMetadataEqual(
             this.originalMetadata,
-            cloneConversationMetadata(this.sourceChat),
+            this.sourceChatMetadata(),
         )) {
             throw new MessageLocatorMismatchError(
                 'Conversation operation metadata baseline changed',
@@ -377,13 +380,19 @@ export class ConversationOperationContext {
         }
     }
 
+    private sourceChatMetadata(): ConversationMetadata {
+        const { message: _messages, ...metadata } = this.sourceChat
+        return metadata
+    }
+
     private committedMetadata(
         variables?: ReadonlyMap<string, string>,
     ): ConversationMetadata {
-        const metadata = cloneConversationMetadata(this.chat)
-        for (const [key, value] of variables ?? []) {
-            const scriptstate = (metadata.scriptstate ??= {}) as Record<string, unknown>
-            scriptstate['$' + key] = value
+        const { message: _messages, ...metadata } = this.chat
+        if (variables?.size) {
+            const state = draftVariables(variableMap(metadata.scriptstate) ? metadata.scriptstate : {})
+            for (const [key, value] of variables) state['$' + key] = value
+            metadata.scriptstate = state as Chat['scriptstate']
         }
         return metadata
     }
@@ -396,9 +405,7 @@ export class ConversationOperationContext {
         variables?: ReadonlyMap<string, string>,
     ): ConversationMetadata {
         if (!variables?.size) return this.originalMetadata
-        const scriptstate: Record<string, unknown> = {
-            ...(this.originalMetadata.scriptstate as Record<string, unknown> | undefined),
-        }
+        const scriptstate = draftVariables((this.originalMetadata.scriptstate ?? {}) as Record<string, unknown>)
         for (const key of variables.keys()) {
             const live = this.session.readChatVariable(key)
             if (live === undefined) delete scriptstate['$' + key]
@@ -540,7 +547,7 @@ export class ConversationOperationContext {
                 return conversationMetadataEqual(expected, metadata) ? [] : [{ type: 'update-metadata', metadata }]
             }
             this.requireContentUnchanged()
-            const currentMetadata = cloneConversationMetadata(this.sourceChat)
+            const currentMetadata = this.sourceChatMetadata()
             if (
                 !conversationContentMetadataEqual(
                     this.originalMetadata,
