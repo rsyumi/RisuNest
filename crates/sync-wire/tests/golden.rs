@@ -6,7 +6,6 @@ use risunest_sync_wire::{
     RecordVersion, RemoteHead, Sequence, WireError,
 };
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, ops::Bound};
 
 #[test]
@@ -262,49 +261,10 @@ fn heads_carry_one_sequence_and_no_section_state() {
 }
 
 
-type Entries = BTreeMap<String, Vec<u8>>;
 type Store = BTreeMap<String, Vec<u8>>;
 
-/// Deterministic content for the value-parts vectors: SHA-256 of the seed
-/// and a block counter.
-fn vector_value(spec: &Value, key: &str) -> Vec<u8> {
-    let seed = match spec.get("seed") {
-        Some(seed) => format!("{key}/{}", seed.as_str().unwrap()),
-        None => key.to_owned(),
-    };
-    let mut random = (0u64..).flat_map(|block| Sha256::digest(format!("{seed}:{block}")).to_vec());
-    let value = if let Some(value) = spec.get("json") {
-        value.clone()
-    } else if let Some(len) = spec.get("ascii").and_then(Value::as_u64) {
-        const ALPHABET: &[u8] = b"abcdefghijklmnopqrstuvwxyz0123456789 ";
-        let text = (2..len).map(|_| ALPHABET[random.next().unwrap() as usize % ALPHABET.len()] as char);
-        Value::String(text.collect())
-    } else if let Some(count) = spec.get("hangul").and_then(Value::as_u64) {
-        let text = (0..count).map(|_| {
-            let n = u16::from_be_bytes([random.next().unwrap(), random.next().unwrap()]) % 11_172;
-            char::from_u32(0xac00 + u32::from(n)).unwrap()
-        });
-        Value::String(text.collect())
-    } else {
-        Value::String(spec["repeat"].as_str().unwrap().repeat(spec["count"].as_u64().unwrap() as usize))
-    };
-    payload_value::encode(&value).unwrap()
-}
-fn vector_entries(items: Option<&Vec<Value>>, entries: &mut Entries) -> Vec<String> {
-    let mut keys = Vec::new();
-    for item in items.into_iter().flatten() {
-        if let Some(prefix) = item.get("prefix").and_then(Value::as_str) {
-            for index in 0..item["count"].as_u64().unwrap() {
-                keys.push(format!("{prefix}{index:05}"));
-                entries.insert(keys[keys.len() - 1].clone(), vector_value(&item["value"], &keys[keys.len() - 1]));
-            }
-        } else {
-            keys.push(item[0].as_str().unwrap().to_owned());
-            entries.insert(keys[keys.len() - 1].clone(), vector_value(&item[1], &keys[keys.len() - 1]));
-        }
-    }
-    keys
-}
+include!("support/value_parts.rs");
+
 fn build_value_map(entries: &Entries, store: &mut Store) -> Result<Vec<Run>, WireError> {
     value_parts::build_map(
         |visit| {
@@ -386,7 +346,7 @@ fn check_vector_map(case: &Value, entries: &Entries, runs: Result<Vec<Run>, Wire
 }
 #[test]
 fn value_parts_vectors_give_their_part_lists_in_full_and_incremental_builds() {
-    let vectors: Value = serde_json::from_str(include_str!("value-parts-golden.json")).unwrap();
+    let vectors = map_vectors();
     for case in vectors["maps"].as_array().unwrap() {
         let mut entries = Entries::new();
         vector_entries(case["entries"].as_array(), &mut entries);

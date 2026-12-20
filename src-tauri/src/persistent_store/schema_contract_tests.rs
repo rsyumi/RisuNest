@@ -312,6 +312,10 @@ mod record_store {
     use rusqlite::{params, Connection};
     use std::sync::{Arc, Mutex};
 
+    use serde_json::Value;
+
+    include!("../../../crates/sync-wire/tests/support/value_parts.rs");
+
     const G: &str = "generation-a";
 
     fn split_store() -> Connection {
@@ -915,6 +919,112 @@ mod record_store {
     }
 
     #[test]
+    fn map_pages_match_vectors_after_keyed_edits_replacement_and_index_loss() {
+        use risunest_sync_wire::{unit::UnitValue, value_parts::{PartList, MAP_ROW_LIMIT}};
+
+        let body = |entries: &Entries| {
+            let object: serde_json::Map<_, _> = entries.iter().map(|(key, bytes)| {
+                (key.clone(), serde_json::from_slice::<Value>(bytes).unwrap())
+            }).collect();
+            format!(r#"{{"scriptstate":{}}}"#, Value::Object(object))
+        };
+        let owner = conversation("c", "x");
+        let check = |db: &Connection, case: &Value| {
+            let unit = record_fields::capture_map(db, G, owner).unwrap().unwrap();
+            let expected = &case["list"];
+            let runs = record_fields::map_runs(db, G, owner).unwrap();
+            let length = expected["byteLength"].as_str().map_or(2, |text| text.parse::<u64>().unwrap());
+            if length <= MAP_ROW_LIMIT {
+                assert!(runs.is_empty());
+                assert_eq!(unit, UnitValue::inline(&field(db, owner, "scriptstate")).unwrap());
+            } else {
+                let UnitValue::Object { descriptor, .. } = &unit else { panic!("expected a map in parts") };
+                let list = super::super::value_parts::read_list(db, descriptor, true, &[]).unwrap().unwrap();
+                assert_eq!(serde_json::to_value(&list).unwrap(), *expected, "{}", case["name"]);
+                assert_eq!(PartList::map(&runs), list);
+            }
+            unit
+        };
+
+        for case in map_vectors()["maps"].as_array().unwrap() {
+            let mut db = split_store();
+            let mut entries = Entries::new();
+            vector_entries(case["entries"].as_array(), &mut entries);
+            let original = body(&entries);
+            put(&mut db, G, owner, &original);
+            let base = check(&db, case);
+            for change in case["edits"].as_array().into_iter().flatten() {
+                let mut set = Entries::new();
+                vector_entries(change["set"].as_array(), &mut set);
+                let set: Vec<_> = set.iter().map(|(key, bytes)| (key.as_str(), bytes.as_slice())).collect();
+                let delete: Vec<_> = change["delete"].as_array().into_iter().flatten()
+                    .map(|key| key.as_str().unwrap()).collect();
+                edit(&mut db, owner, &set, &delete).unwrap();
+                let after = check(&db, change);
+
+                // Replacing the whole map in reverse must give the same pages, even after regrowth.
+                put(&mut db, G, owner, &original);
+                assert_eq!(check(&db, case), base);
+                db.execute("DELETE FROM record_entry_pages", []).unwrap();
+                edit(&mut db, owner, &set, &delete).unwrap();
+                assert_eq!(check(&db, change), after);
+                put(&mut db, G, owner, &original);
+            }
+        }
+    }
+
+    #[test]
+    fn changing_one_variable_writes_the_changed_part_and_list() {
+        use risunest_sync_wire::unit::UnitValue;
+        let owner = conversation("c", "x");
+        for mib in [1, 12, 58] {
+            let mut db = split_store();
+            put(&mut db, G, owner, r#"{"scriptstate":{}}"#);
+            let value = format!("\"{}\"", "a".repeat(10 * 1024 - 2));
+            let keys: Vec<_> = (0..(mib << 20) / value.len()).map(|i| format!("v{i:05}")).collect();
+            let initial: Vec<_> = keys.iter().map(|key| (key.as_str(), value.as_bytes())).collect();
+            edit(&mut db, owner, &initial, &[]).unwrap();
+            let capture = |db: &Connection| record_fields::capture_map(db, G, owner).unwrap().unwrap();
+            let mut unit = capture(&db);
+            let mut total = 0;
+            let mut encoded = 0;
+            let changes = watch(&db);
+            for step in 0..8 {
+                let last: i64 = db.query_row("SELECT max(rowid) FROM message_page_objects", [], |r| r.get(0)).unwrap();
+                let key = &keys[(step * 2 + 1) * keys.len() / 16];
+                let replacement = value.replacen('a', "b", 1);
+                let before = unit;
+                changes.lock().unwrap().clear();
+                super::super::hash_work::reset_hash_work();
+                edit(&mut db, owner, &[(key, replacement.as_bytes())], &[]).unwrap();
+                unit = capture(&db);
+                assert_ne!(before, unit);
+                let work = super::super::hash_work::take_hash_work();
+                encoded += work.domains["native_map_part"].bytes;
+                let touched = changes.lock().unwrap();
+                assert_eq!(touched.iter().filter(|(action, _)| action.ends_with("record_entries")).count(), 1);
+                assert_eq!(touched.iter().filter(|(action, _)| action.ends_with("record_entry_pages")).count(), 2);
+                let UnitValue::Object { descriptor, .. } = &unit else { panic!("expected a map in parts") };
+                let bytes: i64 = db.query_row(
+                    "SELECT sum(length(body)) FROM message_page_objects WHERE rowid > ?1", [last], |r| r.get(0),
+                ).unwrap();
+                total += bytes as usize + descriptor.bytes().unwrap().len();
+            }
+            println!("{mib} MiB map: mean {} bytes encoded, {} bytes written per variable edit", encoded / 8, total / 8);
+            assert!(encoded / 8 < (mib as u64) << 19);
+            assert!(total / 8 < (mib << 20) / 2);
+            db.execute("DELETE FROM record_entry_pages WHERE rowid IN (SELECT min(rowid) FROM record_entry_pages)", []).unwrap();
+            super::super::hash_work::reset_hash_work();
+            assert_eq!(capture(&db), unit);
+            let rebuilt = super::super::hash_work::take_hash_work().domains["native_map_part"].bytes;
+            println!("{mib} MiB map: {rebuilt} bytes encoded to rebuild a partial index");
+            assert!(rebuilt >= (keys.len() * value.len()) as u64);
+            db.execute("DELETE FROM message_page_objects", []).unwrap();
+            assert_eq!(capture(&db), unit);
+        }
+    }
+
+    #[test]
     fn maps_hold_a_single_huge_key_and_thousands_of_small_values() {
         let mut db = split_store();
         let owner = conversation("c", "x");
@@ -945,6 +1055,12 @@ mod record_store {
         assert_eq!(stream(&db, G, owner).unwrap(), edited);
         put(&mut db, G, owner, &body);
         assert_eq!(stream(&db, G, owner).unwrap(), body);
+        let unit = record_fields::capture_map(&db, G, owner).unwrap().unwrap();
+        // Sync canonicalizes entry values without changing their stored spellings.
+        let alternative = body.replace(r#""$v7":7,"#, r#""$v7":7.00,"#).replacen("번", r"\ubc88", 1);
+        put(&mut db, G, owner, &alternative);
+        assert_eq!(stream(&db, G, owner).unwrap(), alternative);
+        assert_eq!(record_fields::capture_map(&db, G, owner).unwrap().unwrap(), unit);
         record_fields::validate_record(&db, G, owner).unwrap();
     }
 
@@ -956,7 +1072,7 @@ mod record_store {
         let body = format!(r#"{{"scriptstate":{{"a":1,"b":2,"big":{large}}},"hypaV3Data":{{"s":1}},"summary":{large}}}"#);
         let body = body.as_str();
         put(&mut db, G, owner, body);
-        page(&db, "scriptstate");
+        record_fields::capture_map(&db, G, owner).unwrap().unwrap();
         // The same owner in another generation gets the same field IDs.
         put(&mut db, "generation-b", owner, body);
         let ids: Vec<(String, i64)> = db
@@ -982,7 +1098,9 @@ mod record_store {
             stream(&db, "generation-b", owner).unwrap(),
             format!(r#"{{"scriptstate":{{"a":9,"big":{large}}},"hypaV3Data":{{"s":1}},"summary":{large}}}"#)
         );
-        assert_eq!(pages(&db), 1);
+        assert_eq!(pages(&db), 2);
+        assert_ne!(record_fields::map_runs(&db, G, owner).unwrap(),
+            record_fields::map_runs(&db, "generation-b", owner).unwrap());
 
         // A copy takes new IDs of its destination; entries and the index follow.
         put(&mut db, "generation-c", conversation("c", "other"), body);
@@ -1057,7 +1175,7 @@ mod record_store {
             .unwrap()
             .collect::<Result<_, _>>()
             .unwrap();
-        assert_eq!(left, [(G.to_owned(), 1), ("generation-b".to_owned(), 5)]);
+        assert_eq!(left, [(G.to_owned(), 1), ("generation-b".to_owned(), 6)]);
         for generation in [G, "generation-b", "generation-c"] {
             record_fields::validate_generation(&db, generation).unwrap();
         }

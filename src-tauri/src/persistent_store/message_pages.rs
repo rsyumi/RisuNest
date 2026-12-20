@@ -1637,6 +1637,19 @@ pub(super) fn retained_object_present(db: &Connection, hash: &str) -> StoreResul
         )?)
 }
 
+/// Checks a local part index without reading any object bodies.
+pub(super) fn retained_objects_present(db: &Connection, hashes: &[&str]) -> StoreResult<bool> {
+    Ok(db.query_row(
+        "SELECT NOT EXISTS(SELECT 1 FROM json_each(?1) p
+         LEFT JOIN message_page_verified_objects v ON v.hash=p.value
+         LEFT JOIN message_page_objects o ON o.hash=p.value
+         LEFT JOIN message_page_object_marks m ON m.hash=p.value
+         WHERE v.hash IS NULL OR o.hash IS NULL OR m.hash IS NOT NULL)",
+        [serde_json::to_string(hashes)?],
+        |row| row.get(0),
+    )?)
+}
+
 /// Whether `db` holds a verified body for `hash`, clearing a mark on it first
 /// so that a sweep keeps it from now on, as storing it again would.
 pub(super) fn keep_verified_object(db: &Connection, hash: &str) -> StoreResult<bool> {

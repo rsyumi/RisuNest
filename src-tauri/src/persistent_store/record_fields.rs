@@ -10,7 +10,11 @@
 //! `,`, then `}`; a map that this does not reproduce is stored as one JSON value.
 
 use super::stored_json::{self, Depth, Document, MemberSpan, Raw};
-use super::{StoreError, StoreResult};
+use super::{message_pages, value_parts, StoreError, StoreResult};
+use risunest_sync_wire::{
+    unit::UnitValue,
+    value_parts::{self as format, PartList, Run, RunPart, Splice, Visit, MAP_ROW_LIMIT},
+};
 use rusqlite::types::{ToSqlOutput, ValueRef};
 use rusqlite::{params, Connection, OptionalExtension, ToSql, Transaction};
 use std::collections::HashSet;
@@ -45,7 +49,6 @@ pub(super) const COMPACT_ONLY: &[(RecordFamily, &str)] = &[
 
 /// Bytes of one part in `record_entry_pages.parts`: a SHA-256 digest followed by the part's
 /// byte length as an unsigned 64-bit big-endian integer.
-#[allow(dead_code)]
 pub(super) const PART_RECORD_BYTES: usize = 40;
 
 /// The family of a record, stored as text in `record_fields.family` and used directly as the
@@ -508,18 +511,35 @@ pub(super) fn write_field(
     })
 }
 
-/// Applies keyed set and delete lists to a map field. Reads only the named keys, drops values
-/// equal to the stored ones, gives a new key the next free position, leaves a gap for a removed
-/// key, and updates the field's byte size, entry count and next position. Removes the field's
-/// part index rows when entries change. Fails with `Validation` when a key is both set and
-/// deleted or a value is not one JSON value.
-#[allow(dead_code)]
+/// Drops equal values and updates the index from the ranges containing changed keys.
 pub(super) fn edit_map(
     tx: &Transaction<'_>,
     generation: &str,
     owner: RecordOwner<'_>,
     field: &str,
     edit: &MapEdit<'_>,
+) -> StoreResult<MapEditOutcome> {
+    edit_entries(tx, generation, owner, field, edit, true)
+}
+
+/// Incoming map runs supply their own checked index in the same transaction.
+pub(super) fn edit_map_entries(
+    tx: &Transaction<'_>,
+    generation: &str,
+    owner: RecordOwner<'_>,
+    field: &str,
+    edit: &MapEdit<'_>,
+) -> StoreResult<MapEditOutcome> {
+    edit_entries(tx, generation, owner, field, edit, false)
+}
+
+fn edit_entries(
+    tx: &Transaction<'_>,
+    generation: &str,
+    owner: RecordOwner<'_>,
+    field: &str,
+    edit: &MapEdit<'_>,
+    index: bool,
 ) -> StoreResult<MapEditOutcome> {
     let mut named = HashSet::new();
     for (key, _) in edit.set {
@@ -550,13 +570,13 @@ pub(super) fn edit_map(
         let mut next = row.next_position.ok_or_else(damaged)?;
         // The members' bytes without the braces and separating commas.
         let mut members = row.byte_size.checked_sub(2 + count.saturating_sub(1)).ok_or_else(damaged)?;
-        let mut changed = false;
+        let mut changed = Vec::new();
         for key in edit.delete {
             if let Some(stored) = entry_meta(tx, generation, row.id, key)? {
                 tx.prepare_cached("DELETE FROM record_entries WHERE rowid = ?1")?.execute([stored.rowid])?;
                 members = members.checked_sub(encoded_len(key)? + 1 + stored.byte_size).ok_or_else(damaged)?;
                 count = count.checked_sub(1).ok_or_else(damaged)?;
-                changed = true;
+                changed.push(*key);
             }
         }
         for ((key, _), value) in edit.set.iter().zip(values) {
@@ -575,16 +595,290 @@ pub(super) fn edit_map(
                     members += encoded_len(key)? + 1 + value.len() as u64;
                 }
             }
-            changed = true;
+            changed.push(*key);
         }
-        if !changed {
+        if changed.is_empty() {
             return Ok(MapEditOutcome::Unchanged);
         }
         let byte_size = 2 + members + count.saturating_sub(1);
         set_map_header(tx, row.rowid, byte_size, count, next)?;
-        delete_pages(tx, generation, row.id)?;
+        if index {
+            update_map_pages(tx, generation, &row, byte_size, count, &changed)?;
+        }
         Ok(MapEditOutcome::Changed { byte_size, entry_count: count })
     })
+}
+
+/// An index is usable only as a complete set of runs. A missing row or a collected part
+/// makes the next capture rebuild from the entries.
+pub(super) fn map_runs(db: &Connection, generation: &str, owner: RecordOwner<'_>) -> StoreResult<Vec<Run>> {
+    match owner_field(db, generation, owner, MAP_FIELD)? {
+        Some(row) if row.kind == RecordFieldKind::Map => indexed_runs(db, generation, &row),
+        _ => Ok(Vec::new()),
+    }
+}
+
+fn indexed_runs(db: &Connection, generation: &str, row: &FieldRow) -> StoreResult<Vec<Run>> {
+    let mut statement = db.prepare_cached(
+        "SELECT first_key, entry_count, byte_length, parts FROM record_entry_pages
+         WHERE generation = ?1 AND field_id = ?2 ORDER BY first_key",
+    )?;
+    let mut rows = statement.query(params![generation, row.id.0])?;
+    let mut runs = Vec::new();
+    let mut count = 0u64;
+    while let Some(page) = rows.next()? {
+        let mut run = Run { first_key: page.get(0)?, entry_count: page.get::<_, i64>(1)? as u64, parts: Vec::new() };
+        for part in blob_bytes(page.get_ref(3)?)?.chunks_exact(PART_RECORD_BYTES) {
+            let byte_length = u64::from_be_bytes(part[32..].try_into().unwrap());
+            if !(1..=format::MAX_PART_BYTES as u64).contains(&byte_length) {
+                return Ok(Vec::new());
+            }
+            run.parts.push(RunPart { hash: hex::encode(&part[..32]), byte_length });
+        }
+        if page.get::<_, i64>(2)? as u64 != run.byte_length() {
+            return Ok(Vec::new());
+        }
+        count = count.saturating_add(run.entry_count);
+        runs.push(run);
+    }
+    if runs.is_empty() || Some(count) != row.entry_count {
+        return Ok(Vec::new());
+    }
+    let hashes: Vec<_> = runs.iter().flat_map(|run| run.parts.iter().map(|p| p.hash.as_str())).collect();
+    if !message_pages::retained_objects_present(db, &hashes)? {
+        return Ok(Vec::new());
+    }
+    Ok(runs)
+}
+
+pub(super) fn write_map_pages(
+    db: &Connection,
+    generation: &str,
+    owner: RecordOwner<'_>,
+    old: &[Run],
+    runs: &[Run],
+    replaced: &[Splice],
+) -> StoreResult<()> {
+    let row = owner_field(db, generation, owner, MAP_FIELD)?.ok_or_else(damaged)?;
+    if row.entry_count != Some(runs.iter().map(|run| run.entry_count).sum()) {
+        return Err(damaged());
+    }
+    splice_pages(db, generation, row.id, old, runs, replaced)
+}
+
+/// Rows before and after a changed cut often survive a splice unchanged.
+fn splice_pages(
+    db: &Connection,
+    generation: &str,
+    field: FieldId,
+    old: &[Run],
+    runs: &[Run],
+    replaced: &[Splice],
+) -> StoreResult<()> {
+    if old.is_empty() {
+        delete_pages(db, generation, field)?;
+    }
+    let mut remove = db.prepare_cached(
+        "DELETE FROM record_entry_pages WHERE generation = ?1 AND field_id = ?2 AND first_key = ?3",
+    )?;
+    let mut insert = db.prepare_cached(
+        "INSERT INTO record_entry_pages (generation, field_id, first_key, entry_count, byte_length, parts)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+    )?;
+    for splice in replaced {
+        let before = &old[splice.old.clone()];
+        let after = &runs[splice.new.clone()];
+        let contains = |items: &[Run], run: &Run| {
+            items.binary_search_by(|other| other.first_key.cmp(&run.first_key))
+                .is_ok_and(|index| items[index] == *run)
+        };
+        for run in before.iter().filter(|run| !contains(after, run)) {
+            remove.execute(params![generation, field.0, run.first_key])?;
+        }
+        for run in after.iter().filter(|run| !contains(before, run)) {
+            let mut parts = Vec::with_capacity(run.parts.len() * PART_RECORD_BYTES);
+            for part in &run.parts {
+                parts.extend_from_slice(&hex::decode(&part.hash).map_err(|_| damaged())?);
+                parts.extend_from_slice(&part.byte_length.to_be_bytes());
+            }
+            insert.execute(params![generation, field.0, run.first_key, run.entry_count as i64, run.byte_length() as i64, parts])?;
+        }
+    }
+    Ok(())
+}
+
+/// The common large value is a JSON string. Only Unicode and slash escapes can spell
+/// a character differently from serde_json. Scan in bounded blocks before streaming it.
+fn direct_string(blob: &rusqlite::blob::Blob<'_>, buffer: &mut Vec<u8>) -> StoreResult<bool> {
+    let mut edge = [0];
+    if blob.len() < 2 {
+        return Ok(false);
+    }
+    for offset in [0, blob.len() - 1] {
+        blob.read_at_exact(&mut edge, offset)?;
+        if edge != [b'"'] {
+            return Ok(false);
+        }
+    }
+    buffer.resize(STREAM_BYTES, 0);
+    let mut slash = false;
+    for offset in (0..blob.len()).step_by(STREAM_BYTES) {
+        let block = &mut buffer[..STREAM_BYTES.min(blob.len() - offset)];
+        blob.read_at_exact(block, offset)?;
+        for &byte in block.iter() {
+            if slash && matches!(byte, b'u' | b'/') {
+                return Ok(false);
+            }
+            slash = !slash && byte == b'\\';
+        }
+    }
+    Ok(true)
+}
+
+/// Visit a key range in Sync order. Lengths sent to the cutter are canonical. The returned
+/// length counts stored bytes for checking the field header on a full pass.
+pub(super) fn visit_map_entries(
+    db: &Connection,
+    generation: &str,
+    field: FieldId,
+    from: &str,
+    visit: &mut Visit<'_, StoreError>,
+) -> StoreResult<u64> {
+    let mut statement = db.prepare_cached(
+        "SELECT entry_key, rowid, byte_size, CASE WHEN byte_size <= ?4 THEN value END FROM record_entries
+         WHERE generation = ?1 AND field_id = ?2 AND entry_key >= ?3 ORDER BY entry_key",
+    )?;
+    let mut rows = statement.query(params![generation, field.0, from, STREAM_BYTES as i64])?;
+    let mut buffer = Vec::new();
+    let mut canonical = Vec::new();
+    let mut size = 1;
+    while let Some(entry) = rows.next()? {
+        let key = entry.get_ref(0)?.as_str().map_err(|_| damaged())?;
+        let bytes = entry.get::<_, i64>(2)? as u64;
+        size += format::entry_len(key, bytes);
+        let value = if bytes > STREAM_BYTES as u64 {
+            let mut blob = db.blob_open(rusqlite::MAIN_DB, "record_entries", "value", entry.get(1)?, true)?;
+            if blob.len() as u64 != bytes {
+                return Err(damaged());
+            }
+            if direct_string(&blob, &mut buffer)? {
+                if !visit(key, bytes, &mut blob)? {
+                    break;
+                }
+                continue;
+            }
+            buffer.resize(blob.len(), 0);
+            blob.read_at_exact(&mut buffer, 0)?;
+            &buffer[..]
+        } else {
+            blob_bytes(entry.get_ref(3)?)?
+        };
+        let text = json_value(value)?;
+        canonical.clear();
+        Document::parse(text, Depth::Unlimited)?.value().write_canonical(&mut canonical)?;
+        if !visit(key, canonical.len() as u64, &mut canonical.as_slice())? {
+            break;
+        }
+    }
+    Ok(size)
+}
+
+fn update_map_pages(
+    db: &Connection,
+    generation: &str,
+    previous: &FieldRow,
+    byte_size: u64,
+    count: u64,
+    changed: &[&str],
+) -> StoreResult<()> {
+    if byte_size <= MAP_ROW_LIMIT {
+        return delete_pages(db, generation, previous.id);
+    }
+    let old = indexed_runs(db, generation, previous)?;
+    let (runs, _) = encode_map(db, generation, previous.id, byte_size, count, &old, changed)?;
+    if runs.is_empty() {
+        delete_pages(db, generation, previous.id)?;
+    }
+    Ok(())
+}
+
+/// Keep a possible inline row until the first cuts exceed the limit. A stored number, for
+/// example, can have a different byte length from its canonical Sync representation.
+fn encode_map(
+    db: &Connection,
+    generation: &str,
+    field: FieldId,
+    byte_size: u64,
+    count: u64,
+    old: &[Run],
+    changed: &[&str],
+) -> StoreResult<(Vec<Run>, Vec<u8>)> {
+    let mut held = Vec::new();
+    let mut encoded = 0;
+    let update = format::reencode_map(
+        old,
+        changed,
+        |from, visit| {
+            let stored = visit_map_entries(db, generation, field, from, visit)?;
+            if old.is_empty() && stored != byte_size {
+                return Err(damaged());
+            }
+            Ok(())
+        },
+        |hash, bytes| {
+            #[cfg(test)]
+            super::hash_work::observe("native_map_part", bytes.len());
+            encoded += bytes.len() as u64;
+            if encoded <= MAP_ROW_LIMIT {
+                held.push((hash.to_owned(), bytes.to_vec()));
+                Ok(())
+            } else {
+                value_parts::store_part(db, hash, bytes)
+            }
+        },
+    )?;
+    if update.runs.iter().map(|run| run.entry_count).sum::<u64>() != count {
+        return Err(damaged());
+    }
+    if update.runs.iter().map(Run::byte_length).sum::<u64>() <= MAP_ROW_LIMIT {
+        return Ok((Vec::new(), held.into_iter().flat_map(|(_, bytes)| bytes).collect()));
+    }
+    for (hash, bytes) in held {
+        value_parts::store_part(db, &hash, &bytes)?;
+    }
+    splice_pages(db, generation, field, old, &update.runs, &update.replaced)?;
+    Ok((update.runs, Vec::new()))
+}
+
+/// Capture only the local index when it is complete. The first capture after migration or
+/// collection rebuilds it in one ordered pass. Other forms follow the ordinary field reader.
+pub(super) fn capture_map(
+    db: &Connection,
+    generation: &str,
+    owner: RecordOwner<'_>,
+) -> StoreResult<Option<UnitValue>> {
+    let Some(row) = owner_field(db, generation, owner, MAP_FIELD)? else {
+        return Ok(None);
+    };
+    if row.kind != RecordFieldKind::Map {
+        return Ok(None);
+    }
+    let count = row.entry_count.ok_or_else(damaged)?;
+    if count == 0 {
+        if row.byte_size != 2 {
+            return Err(damaged());
+        }
+        return Ok(Some(UnitValue::inline(b"{}")?));
+    }
+    let mut runs = indexed_runs(db, generation, &row)?;
+    if runs.is_empty() {
+        let (built, inline) = encode_map(db, generation, row.id, row.byte_size, count, &[], &[""])?;
+        if built.is_empty() {
+            return Ok(Some(UnitValue::inline(&inline)?));
+        }
+        runs = built;
+    }
+    Ok(Some(value_parts::store_list(db, &PartList::map(&runs), &[])?))
 }
 
 /// Validates one record with the rules of `stream_record`, reading every field and entry.
@@ -1443,12 +1737,14 @@ fn merge_map(
         while new.next_if(|index| entries[**index].name.as_bytes() < entry.key.as_bytes()).is_some() {}
         match new.next_if(|index| entries[**index].name.as_bytes() == entry.key.as_bytes()) {
             Some(index) => matched[*index] = Some(entry),
-            None => removed.push(entry.rowid),
+            None => removed.push(entry),
         }
     }
     let mut changed = !removed.is_empty();
-    for rowid in removed {
-        tx.prepare_cached("DELETE FROM record_entries WHERE rowid = ?1")?.execute([rowid])?;
+    let mut keys = Vec::new();
+    for entry in removed {
+        tx.prepare_cached("DELETE FROM record_entries WHERE rowid = ?1")?.execute([entry.rowid])?;
+        keys.push(entry.key.as_str());
     }
     let mut next = row.next_position.ok_or_else(damaged)?;
     let mut last = -1;
@@ -1472,11 +1768,13 @@ fn merge_map(
                     }
                 } else {
                     update_entry(tx, stored.rowid, position, text.as_bytes())?;
+                    keys.push(entry.name.as_ref());
                     changed = true;
                 }
             }
             None => {
                 insert_entry(tx, generation, row.id, &entry.name, position, text.as_bytes())?;
+                keys.push(entry.name.as_ref());
                 changed = true;
             }
         }
@@ -1487,8 +1785,8 @@ fn merge_map(
         set_map_header(tx, row.rowid, byte_size, count, next)?;
         changed = true;
     }
-    if changed {
-        delete_pages(tx, generation, row.id)?;
+    if !keys.is_empty() {
+        update_map_pages(tx, generation, row, byte_size, count, &keys)?;
     }
     Ok(changed)
 }
@@ -1545,7 +1843,7 @@ fn delete_entries(tx: &Transaction<'_>, generation: &str, field: FieldId) -> Sto
     Ok(())
 }
 
-fn delete_pages(tx: &Transaction<'_>, generation: &str, field: FieldId) -> StoreResult<()> {
+fn delete_pages(tx: &Connection, generation: &str, field: FieldId) -> StoreResult<()> {
     tx.prepare_cached("DELETE FROM record_entry_pages WHERE generation = ?1 AND field_id = ?2")?
         .execute(params![generation, field.0])?;
     Ok(())
