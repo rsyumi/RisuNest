@@ -3650,7 +3650,40 @@ pub(crate) fn native_snapshot_restore_bodies_start(
     binding_authority: String,
     previous_job_id: Option<String>,
 ) -> Result<NativeSnapshotBodiesStarted,NativeJobError> {
-    logged("native_snapshot_restore_bodies_start", (|| {
+    logged("native_snapshot_restore_bodies_start", start_snapshot_bodies(&app, &state, staging_id, activation_revision, binding_authority, previous_job_id))
+}
+
+/// Starts the body copy of each snapshot restore that the previous process activated before it
+/// started the copy: the receipt the page would retry with went with that process.
+pub(crate) fn resume_snapshot_bodies_later<R: tauri::Runtime>(app: &AppHandle<R>) {
+    if app.try_state::<NativeFileJobState>().is_none() { return; }
+    let app = app.clone();
+    let spawned = std::thread::Builder::new().name("snapshot-body-resume".into()).spawn(move || {
+        let state = app.state::<NativeFileJobState>();
+        let pending = match crate::persistent_store::commands::with_store_mut(app.state(), |store| store.snapshot_restores_without_body_job()) {
+            Ok(pending) => pending,
+            Err(error) => { crate::nlog!("warn", "Snapshot bodies of an earlier restore were not listed: {error}"); return; }
+        };
+        for (stage, revision, authority) in pending {
+            if let Err(error) = start_snapshot_bodies(&app, &state, stage, revision.to_string(), authority, None) {
+                crate::nlog!("warn", "Snapshot bodies of an earlier restore did not start: {}", error.message);
+            }
+        }
+    });
+    if let Err(error) = spawned {
+        crate::nlog!("warn", "Snapshot bodies of an earlier restore did not start: {error}");
+    }
+}
+
+fn start_snapshot_bodies<R: tauri::Runtime>(
+    app: &AppHandle<R>,
+    state: &NativeFileJobState,
+    staging_id: String,
+    activation_revision: String,
+    binding_authority: String,
+    previous_job_id: Option<String>,
+) -> Result<NativeSnapshotBodiesStarted,NativeJobError> {
+    (|| {
         let _cleanup=state.admit_cleanup_operation()?;
         let _start=state.snapshot_body_start.lock().map_err(|_|NativeJobError::new("store-error","Snapshot body start is unavailable"))?;
         let revision:i64=activation_revision.parse().map_err(|_|NativeJobError::new("invalid-activation-receipt","Snapshot revision is invalid"))?;
@@ -3694,7 +3727,7 @@ pub(crate) fn native_snapshot_restore_bodies_start(
             #[cfg(not(test))] operation();
         });
         Ok(started)
-    })())
+    })()
 }
 
 #[tauri::command(async)]

@@ -129,6 +129,26 @@ mod publication_write_probe {
 /// applied, kept until the first receive after its activation.
 const STAGE_PREFIX: &str = "stage/";
 
+/// Deletes the coverage of binding stages that the library neither holds nor activated.
+pub(super) fn forget_abandoned_stage_coverage(library: &rusqlite::Connection, device: &rusqlite::Connection) -> StoreResult<()> {
+    let stages = device
+        .prepare("SELECT target,hash FROM external_lww_objects WHERE substr(hash,1,length(?1))=?1")?
+        .query_map([STAGE_PREFIX], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for (target, key) in stages {
+        let receive_id = &key[STAGE_PREFIX.len()..];
+        let owned: bool = library.query_row(
+            "SELECT EXISTS(SELECT 1 FROM lww_binding_stages WHERE receive_id=?1) OR EXISTS(SELECT 1 FROM lww_requests WHERE request_id=?1)",
+            [receive_id],
+            |row| row.get(0),
+        )?;
+        if !owned {
+            device.execute("DELETE FROM external_lww_objects WHERE target=?1 AND hash=?2", params![target, key])?;
+        }
+    }
+    Ok(())
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct UploadState {

@@ -2028,7 +2028,20 @@ impl PersistentStore {
         // A pending intent may still need its staging generation, so the sweep waits until
         // every intent recovery still runs has settled.
         if store.device_store.is_ok() && store.lww_recover_intents_at_open()? {
-            snapshot::sweep_temporary_generations(&mut store.connection, retained_stage.as_deref())?;
+            match snapshot::Named::read(store.device_store()?.connection()) {
+                Ok(named) => {
+                    snapshot::sweep_temporary_generations(&mut store.connection, retained_stage.as_deref(), &named)?;
+                    let device = store.device_store()?.connection();
+                    let forgotten = named.authority.as_deref()
+                        .map_or(Ok(()), |authority| lww::forget_other_authorities(device, authority))
+                        .and_then(|()| lww::forget_ordinary_requests(&store.connection, device))
+                        .and_then(|()| external_lww::forget_abandoned_stage_coverage(&store.connection, device));
+                    if let Err(error) = forgotten {
+                        crate::nlog!("warn", "request receipts stay until the next start: {error}");
+                    }
+                }
+                Err(error) => crate::nlog!("warn", "temporary stages stay until unfinished intents can be read: {error}"),
+            }
             // A pending intent replays against the revision it expected.
             if let Err(error) = store.lww_project_listed_fields() {
                 crate::nlog!("warn", "shared field projection pending: {}", error);
@@ -2062,7 +2075,11 @@ impl PersistentStore {
         }
         let mut found = Vec::new();
         let base = self.repository_root.join("persistent");
-        let stages = self.connection.prepare("SELECT stage_id FROM snapshot_restore_stages").and_then(|mut statement| {
+        // A committed stage reads its source until its bodies are copied.
+        let stages = self.connection.prepare(
+            "SELECT stage_id FROM snapshot_restore_stages s WHERE state='staged'
+             OR EXISTS(SELECT 1 FROM snapshot_restore_payloads p WHERE p.stage_id=s.stage_id)",
+        ).and_then(|mut statement| {
             statement.query_map([], |row| row.get::<_, String>(0))?.collect::<Result<std::collections::HashSet<_>, _>>()
         });
         match stages.map_err(StoreError::from).and_then(|stages| {

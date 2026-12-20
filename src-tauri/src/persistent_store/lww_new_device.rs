@@ -169,46 +169,49 @@ impl PersistentStore {
             )
             .optional()?;
         if let Some((expected, body, stamp, digest, complete)) = existing {
-            let intent: Intent = serde_json::from_str(&body)?;
-            let Intent::NewDevice {
+            #[cfg(test)]
+            crate::persistent_store::hash_work::observe("native_new_device_intent", body.len());
+            let stored = read_stored(&body, &digest)?;
+            let (Stored::Whole(Intent::NewDevice {
                 authorization_id: original_authorization,
                 staging_id: original,
-                changes,
-                old_writer_id,
                 writer_id,
                 new_authority,
-                selection_change,
                 ..
-            } = intent
+            })
+            | Stored::Receipt(Receipt::NewDeviceReceipt {
+                authorization_id: original_authorization,
+                staging_id: original,
+                writer_id,
+                new_authority,
+                ..
+            })) = &stored
             else {
                 return Err(error("request-id-integrity"));
             };
             if original_authorization != authorization_id
                 || expected != header.binding_authority.0.to_string()
                 || original != staging_id
-                || {
-                    let hash_input = body.as_bytes();
-                    #[cfg(test)]
-                    crate::persistent_store::hash_work::observe("native_new_device_intent", hash_input.len());
-                    risunest_sync_wire::hash(hash_input)
-                } != digest
             {
                 return Err(error("request-id-integrity"));
             }
             if !complete {
+                let Stored::Whole(Intent::NewDevice { changes, old_writer_id, selection_change, .. }) = &stored else {
+                    return Err(error("request-id-integrity"));
+                };
                 self.finish_lww_new_device(
                     header,
                     staging_id,
-                    &changes,
-                    &old_writer_id,
-                    &writer_id,
-                    new_authority,
+                    changes,
+                    old_writer_id,
+                    writer_id,
+                    *new_authority,
                     &serde_json::from_str(&stamp)?,
                     &digest,
-                    &selection_change,
+                    selection_change,
                 )?;
             }
-            return self.new_device_result(header, &writer_id, new_authority);
+            return self.new_device_result(header, writer_id, *new_authority);
         }
         self.lww_recover_intents()?;
         verify(self.device_store()?.connection(), header.binding_authority)?;
@@ -400,6 +403,7 @@ impl PersistentStore {
         let missing = self.copy_device_unit_bodies(changes)?;
         self.external_lww_release_writer_jobs(old_writer_id)?;
         let root = self.repository_root.clone();
+        let receipts = keeps_receipts(&self.connection)?;
         let tx = self.device_store_mut()?.transaction()?;
         verify(&tx, header.binding_authority)?;
         verify_device_intent_revision(&tx, &header.request_id)?;
@@ -425,10 +429,7 @@ impl PersistentStore {
             "UPDATE lww_clock SET issued=NULL,binding_authority=?1 WHERE singleton=1",
             [new_authority.0.to_string()],
         )?;
-        tx.execute(
-            "UPDATE lww_intents SET complete=1 WHERE request_id=?1",
-            [&header.request_id],
-        )?;
+        close_intent(&tx, &header.request_id, receipts)?;
         tx.execute("DELETE FROM lww_intent_failures WHERE request_id=?1", [&header.request_id])?;
         tx.execute("DELETE FROM lww_intent_proofs WHERE request_id=?1", [&header.request_id])?;
         tx.commit()?;

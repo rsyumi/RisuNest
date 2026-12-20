@@ -684,13 +684,15 @@ impl Default for PersistentStoreState {
 }
 
 const RETIRED_PURGE_BATCH_ROWS: usize = 512;
+/// Completed intents whose whole body one idle step replaces with its receipt.
+const RETIRED_PURGE_BATCH_INTENTS: usize = 16;
 const RETIRED_PURGE_PAUSE: std::time::Duration = std::time::Duration::from_millis(50);
 const RETIRED_PURGE_BUSY: std::time::Duration = std::time::Duration::from_secs(1);
 const RETIRED_PURGE_IDLE: std::time::Duration = std::time::Duration::from_secs(30);
 
 impl PersistentStoreState {
     /// One bounded purge step that never waits for the store. Returns whether
-    /// retired libraries remain and whether a purge just finished. While the
+    /// purge or receipt work remains and whether a purge just finished. While the
     /// store is busy, closed or under device maintenance it returns nothing.
     fn purge_retired_step(&self, limit_rows: usize) -> StoreResult<Option<(bool, bool)>> {
         let Some(_operation) = self.try_admit_renderer_operation()? else {
@@ -710,8 +712,10 @@ impl PersistentStoreState {
         };
         if let Ok(device) = store.device_store_mut() { device.plugin_writes.expire(); }
         let before = store.connection.total_changes();
-        let pending = store.purge_retired_batch(limit_rows)?;
-        Ok(Some((pending, !pending && before != store.connection.total_changes())))
+        if store.purge_retired_batch(limit_rows)? { return Ok(Some((true, false))); }
+        let finished = before != store.connection.total_changes();
+        let pending = store.lww_keep_receipts(RETIRED_PURGE_BATCH_INTENTS)?;
+        Ok(Some((pending, finished)))
     }
 }
 
@@ -732,13 +736,12 @@ fn start_retired_purge<R: tauri::Runtime>(app: &AppHandle<R>, state: &Persistent
                     "pds_retired_purge",
                     state.purge_retired_step(RETIRED_PURGE_BATCH_ROWS),
                 ) {
-                    Ok(Some((true, _))) => RETIRED_PURGE_PAUSE,
                     Ok(None) => RETIRED_PURGE_BUSY,
-                    Ok(Some((false, finished))) => {
+                    Ok(Some((pending, finished))) => {
                         if finished {
                             let _ = tauri::Emitter::emit(&app, "pds-retired-purge-complete", ());
                         }
-                        RETIRED_PURGE_IDLE
+                        if pending { RETIRED_PURGE_PAUSE } else { RETIRED_PURGE_IDLE }
                     }
                     Err(_) => RETIRED_PURGE_IDLE,
                 };
@@ -977,6 +980,7 @@ pub(crate) fn open_for_renderer<R: tauri::Runtime>(
         }
         crate::external_storage::leftovers::collect_released_content_later(app);
         crate::external_storage::runtime::abort_left_uploads_later(app);
+        crate::native_file_jobs::resume_snapshot_bodies_later(app);
         // Jobs whose process ended before their spool was released.
         crate::external_storage::leftovers::reclaim_terminal_spools_later(app);
     }

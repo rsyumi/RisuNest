@@ -472,6 +472,50 @@ fn commit_input_capture_conserves_actual_reserve_completed_and_rejected_retry_ha
     assert!(take_commit_intent_inputs().is_empty());
 }
 
+#[test]
+fn a_start_forgets_ordinary_receipts_and_publications_that_nothing_names() {
+    let (dir, store) = store();
+    let current = store.lww_binding_authority().unwrap().0.to_string();
+    for (request, generation) in [("ordinary", None), ("outbox", None), ("receive", None), ("intent", None),
+        ("external-stage", None), ("switch", None), ("replacement", Some("staging-synthetic")), ("unfinished-receive", None)] {
+        store.connection.execute("INSERT INTO lww_requests VALUES(?1,'d',1,?2)", params![request, generation]).unwrap();
+    }
+    store.connection.execute("INSERT INTO lww_outbox VALUES('[\"k\"]','s','v','outbox','i',?1)", [&current]).unwrap();
+    store.connection.execute("INSERT INTO lww_receive_rows VALUES('receive','[\"k\"]','s','v','held')", []).unwrap();
+    store.connection.execute("INSERT INTO lww_binding_switch_requests VALUES('switch','{}','{}')", []).unwrap();
+    store.connection.execute("INSERT INTO lww_publications VALUES('k','earlier','v','s','i',NULL)", []).unwrap();
+    let device = store.device_store().unwrap().connection();
+    device.execute("INSERT INTO lww_intents VALUES('intent',?1,'s','{\"kind\":\"repair\",\"entries\":[]}','d',1)", [&current]).unwrap();
+    device.execute("INSERT INTO lww_receive VALUES('unfinished-receive',?1,'d','{}',1,0,'server','w','c')", [&current]).unwrap();
+    for receive in ["external-stage", "abandoned-stage"] {
+        device.execute("INSERT INTO external_lww_objects VALUES('target',?1,x'00')", [format!("stage/{receive}")]).unwrap();
+    }
+    for authority in [current.as_str(), "earlier"] {
+        device.execute("INSERT INTO lww_publications VALUES('k',?1,'v','s','i',NULL)", [authority]).unwrap();
+        device.execute("INSERT INTO lww_initialization_scopes VALUES('scope',?1)", [authority]).unwrap();
+    }
+    drop(store);
+    let store = PersistentStore::open(dir.path()).unwrap();
+    let listed = |db: &Connection, sql: &str| -> Vec<String> {
+        db.prepare(sql).unwrap().query_map([], |row| row.get(0)).unwrap().collect::<rusqlite::Result<_>>().unwrap()
+    };
+    assert_eq!(listed(&store.connection, "SELECT request_id FROM lww_requests ORDER BY request_id"),
+        ["external-stage", "intent", "outbox", "receive", "replacement", "switch", "unfinished-receive"]);
+    assert!(listed(&store.connection, "SELECT authority FROM lww_publications").is_empty());
+    let device = store.device_store().unwrap().connection();
+    assert_eq!(listed(device, "SELECT authority FROM lww_publications UNION ALL SELECT authority FROM lww_initialization_scopes"),
+        [current.clone(), current.clone()]);
+    assert_eq!(listed(device, "SELECT hash FROM external_lww_objects"), ["stage/external-stage"]);
+    // A switch that has not settled may still carry the earlier authority's rows over.
+    device.execute("INSERT INTO lww_publications VALUES('k','earlier','v','s','i',NULL)", []).unwrap();
+    device.execute("INSERT INTO lww_intents VALUES('switching',?1,'s','{\"kind\":\"switch\"}','d',0)", [&current]).unwrap();
+    device.execute("INSERT INTO lww_intent_failures VALUES('switching',3,'synthetic',1)", []).unwrap();
+    drop(store);
+    let store = PersistentStore::open(dir.path()).unwrap();
+    assert_eq!(listed(store.device_store().unwrap().connection(), "SELECT authority FROM lww_publications ORDER BY authority"),
+        [current, "earlier".to_owned()]);
+}
+
 fn full_device_backup(label: Option<&str>) -> Vec<device_store::sections::PreparedSectionRows> {
     use risunest_external_storage_format::section::SectionKind;
     let (_dir, mut source) = store();
@@ -565,8 +609,9 @@ fn full_restore_library_hypa_and_enabled_plugin_changes_share_stamp_and_receipt(
     assert!(outbox.iter().all(|entry| entry.stamp==outbox[0].stamp&&entry.version==header.request_id));
     assert!(outbox.iter().all(|entry| !entry.key.as_str().contains("accountst")&&!entry.key.as_str().contains("synthetic")));
     let persisted: String=store.device_store().unwrap().connection().query_row("SELECT body FROM lww_intents WHERE request_id=?1",[&header.request_id],|row| row.get(0)).unwrap();
-    let Intent::Replacement{source_units,device_sections,..}=serde_json::from_str(&persisted).unwrap() else {panic!()};
-    assert_eq!(source_units,Some(super::intent_rows::source_digest(&original).unwrap())); assert!(device_sections.is_some());
+    let Receipt::ReplacementReceipt{source_units,device_sections,..}=serde_json::from_str(&persisted).unwrap() else {panic!()};
+    assert_eq!(source_units,Some(super::intent_rows::source_digest(&original).unwrap()));
+    assert_eq!(device_sections,Some(field_digest(&device_store::sections::freeze_backup_sections(&sections.iter().collect::<Vec<_>>()).unwrap()).unwrap()));
     let (_peer_dir,mut peer)=self::store();
     peer.device_store_mut().unwrap().set_section_participating(device_store::Section::LocalPlugins,true).unwrap();
     receive(&mut peer,"full-restored-peer",outbox.iter().map(|entry|Change{key:entry.key.clone(),stamp:entry.stamp.clone(),value:entry.value.clone()}).collect(),vec![]);
@@ -2105,30 +2150,31 @@ fn unpublished_future_clock_repair_requires_native_proof_and_preserves_accepted_
     assert!(store
         .lww_retry_unpublished(&header, "missing", corrected)
         .is_err());
-    store
-        .lww_record_unpublished_proof(
-            &header,
-            "proof",
-            &old.iter()
-                .map(|e| AckEntry {
-                    key: e.key.clone(),
-                    version: e.version.clone(),
-                    stamp: e.stamp.clone(),
-                    value_identity: e.value.identity().unwrap(),
-                })
-                .collect::<Vec<_>>(),
-        )
-        .unwrap();
+    let proof = old.iter()
+        .map(|e| AckEntry {
+            key: e.key.clone(),
+            version: e.version.clone(),
+            stamp: e.stamp.clone(),
+            value_identity: e.value.identity().unwrap(),
+        })
+        .collect::<Vec<_>>();
+    store.lww_record_unpublished_proof(&header, "proof", &proof).unwrap();
     let before = store.lww_clock_state().unwrap().accepted;
     assert_eq!(before, Some(accepted));
     store
         .lww_retry_unpublished(&header, "proof", corrected)
         .unwrap();
+    assert_eq!(stored_kind(&store, &header.request_id), "repairReceipt");
+    let proofs: i64 = store.device_store().unwrap().connection()
+        .query_row("SELECT COUNT(*) FROM lww_unpublished_proofs", [], |row| row.get(0)).unwrap();
+    assert_eq!(proofs, 0);
     let repaired = store.lww_read_outbox(0.into(), 100).unwrap().entries;
     assert_eq!(repaired.len(), 1);
     assert!(repaired[0].stamp.physical_ms < old[0].stamp.physical_ms);
     assert_eq!(repaired[0].value, old[0].value);
     assert_eq!(store.lww_clock_state().unwrap().accepted, before);
+    // A repeated request records its proof again and is answered from the repair.
+    store.lww_record_unpublished_proof(&header, "proof", &proof).unwrap();
     store
         .lww_retry_unpublished(&header, "proof", corrected)
         .unwrap();
@@ -2136,6 +2182,15 @@ fn unpublished_future_clock_repair_requires_native_proof_and_preserves_accepted_
         store.lww_read_outbox(0.into(), 100).unwrap().entries,
         repaired
     );
+    let proofs: i64 = store.device_store().unwrap().connection()
+        .query_row("SELECT COUNT(*) FROM lww_unpublished_proofs", [], |row| row.get(0)).unwrap();
+    assert_eq!(proofs, 0);
+}
+
+fn stored_kind(store: &PersistentStore, request_id: &str) -> String {
+    store.device_store().unwrap().connection()
+        .query_row("SELECT json_extract(body,'$.kind') FROM lww_intents WHERE request_id=?1", [request_id], |row| row.get(0))
+        .unwrap()
 }
 
 fn clear_outbox(store: &mut PersistentStore) {
@@ -2709,6 +2764,19 @@ fn default_binding_sends_nothing_then_changed_child_initializes_only_its_owners(
         out[0].key.components(),
         ["conversation", "char", "chat", "name"]
     );
+    let device = source.device_store().unwrap().connection();
+    device.execute("INSERT INTO lww_publications VALUES('[\"root\",\"synthetic\"]',?1,'v','s','i',NULL)", [binding.0.to_string()]).unwrap();
+    device.execute("INSERT INTO lww_initialization_scopes VALUES('synthetic',?1)", [binding.0.to_string()]).unwrap();
+    let count = |db: &rusqlite::Connection, table: &str| -> i64 { db.query_row(&format!("SELECT count(*) FROM {table}"), [], |row| row.get(0)).unwrap() };
+    for table in ["lww_publications", "lww_initialization_scopes"] {
+        assert!(count(&source.connection, table) > 0, "{table}");
+    }
+    detach_for_new_authority(&mut source);
+    for db in [&source.connection, source.device_store().unwrap().connection()] {
+        for table in ["lww_publications", "lww_initialization_scopes"] {
+            assert_eq!(count(db, table), 0, "{table}");
+        }
+    }
 }
 #[test]
 fn first_message_edit_initializes_default_parents_and_control_values_without_restamping() {
@@ -3109,6 +3177,7 @@ fn explicit_new_device_replaces_before_identity_reset_and_completed_retry_preser
     );
     let current = store.lww_clock_state().unwrap();
     let revision = store.revision().unwrap();
+    assert_eq!(stored_kind(&store, &header.request_id), "newDeviceReceipt");
     assert_eq!(
         store
             .lww_replace_target_as_new_device(&header, &staging, &preparation.authorization_id)
