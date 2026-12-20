@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { attachPluginReadProvenance, collectPluginReadProvenance, diffPluginReadBaseline, PluginReadBaselines, rebasePluginFieldIntents, type PluginSnapshotChunk } from './pluginReadBaselines'
-import { createPluginSnapshotStream } from './pluginSnapshotStream'
+import { createPluginSnapshotPartDecoder, createPluginSnapshotStream } from './pluginSnapshotStream'
 import { pluginUnitIntents } from './pluginUnitIntents'
 
 /** Every string reachable from `root` through own properties, Map and Set entries; typed array contents are not strings. */
@@ -92,32 +92,46 @@ describe('plugin immutable read baselines', () => {
         expect(incremental.intent(select(root), kind, target, {})).toEqual(legacy.intent(select(expected), kind, target, {}))
     })
 
-    it('batches by count and cost, preserves oversized chunks, and does not publish a cancelled read', async () => {
+    it('batches by count and cost, sends an oversized value in parts, and does not publish a cancelled read', async () => {
         const { registry, character } = fixture()
         registry.track(structuredClone(character), 'character', character.chaId, 1)
+        const large = { data: 'x'.repeat(2000), ...JSON.parse('{"__proto__":"own"}'), swipes: Array.from({ length: 40 }, (_, index) => `swipe ${index}`), extra: { deep: 'y'.repeat(600) } }
         const chunks: PluginSnapshotChunk[] = [
             { type: 'arrayStart', key: 'characters' },
             { type: 'characterStart', key: 'characters', value: { ...character, name: 'New read', chats: [] } },
             { type: 'conversationStart', key: 'characters', value: { id: 'chat-a' } },
-            ...['small', 'x'.repeat(2000), 'last'].map(data => ({ type: 'message' as const, key: 'characters' as const, value: { data } })),
+            ...[{ data: 'small' }, large, { data: 'last' }].map(value => ({ type: 'message' as const, key: 'characters' as const, value })),
         ]
         const source = async function* () { yield* chunks }
         let released = 0
         const stream = createPluginSnapshotStream(source(), registry.beginSnapshot('character', character.chaId), async () => { released++ }, { maxChunks: 2, maxBytes: 1024 })
         const frames = []
         for await (const frame of stream) frames.push(frame)
-        expect(frames.flatMap(frame => frame.type === 'batch' ? frame.chunks : [frame]).slice(0, -1)).toEqual(chunks)
-        expect(frames.length).toBeLessThan(chunks.length + 1)
-        expect(frames.filter(frame => frame.type === 'batch').every(frame => frame.chunks.length <= 2)).toBe(true)
-        expect(frames.some(frame => frame.type === 'message')).toBe(true)
+        const decoder = createPluginSnapshotPartDecoder()
+        const decoded = frames.flatMap(frame => frame.type === 'batch' ? frame.chunks : [frame]).map(frame => decoder.accept(frame)).filter(chunk => chunk !== undefined)
+        expect(decoded.slice(0, -1)).toEqual(chunks)
+        expect(Object.hasOwn((decoded[4] as { value: object }).value, '__proto__')).toBe(true)
+        expect(decoder.open).toBe(false)
+        // Every frame stays near the byte target: the large value arrives in parts, never whole.
+        expect(frames.every(frame => frame.type !== 'message' && (frame.type !== 'batch' || frame.chunks.length <= 2))).toBe(true)
+        expect(Math.max(...frames.map(frame => JSON.stringify(frame).length))).toBeLessThan(1024)
         expect(released).toBe(1)
         const cancelled = createPluginSnapshotStream(source(), registry.beginSnapshot('character', character.chaId), async () => { released++ }, { maxChunks: 1 })
         const reader = cancelled.getReader()
         await reader.read()
         await reader.cancel()
         expect(released).toBe(2)
-        const same = { ...character, name: 'New read', chats: [{ id: 'chat-a', message: [{ data: 'small' }, { data: 'x'.repeat(2000) }, { data: 'last' }] }] }
+        const same = { ...character, name: 'New read', chats: [{ id: 'chat-a', message: [{ data: 'small' }, structuredClone(large), { data: 'last' }] }] }
         expect(registry.intent(same, 'character', character.chaId, {})).toEqual([])
+        // A read cancelled between the parts of a value releases its lease and leaves the last completed read in force.
+        const renamed = async function* () { yield* chunks.map(chunk => chunk.type === 'characterStart' ? { ...chunk, value: { ...character, name: 'Cancelled read', chats: [] } } : chunk) }
+        const partial = createPluginSnapshotStream(renamed(), registry.beginSnapshot('character', character.chaId), async () => { released++ }, { maxChunks: 2, maxBytes: 1024 }).getReader()
+        let next = await partial.read()
+        while (!next.done && !JSON.stringify(next.value).includes('valueText')) next = await partial.read()
+        expect(next.done).toBe(false)
+        await partial.cancel()
+        expect(released).toBe(3)
+        expect(registry.intent({ ...same, name: 'Cancelled read' }, 'character', character.chaId, {})).toEqual([{ path: ['name'], type: 'set', value: 'Cancelled read' }])
     })
 
     it('composes delayed partial snapshots with the newest nested conversation read', () => {

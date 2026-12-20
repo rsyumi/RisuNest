@@ -36,6 +36,7 @@ const fixture = vi.hoisted(() => {
                         for (let offset = 0; offset < chunks.length; offset += 2) {
                             controller.enqueue({ type: 'batch', chunks: chunks.slice(offset, offset + 2) })
                         }
+                        controller.enqueue({ type: 'provenance', entries: [] })
                         controller.close()
                     },
                 }),
