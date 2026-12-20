@@ -7425,6 +7425,37 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "ten-run storage measurement"]
+    fn ten_run_growth_import() {
+        use crate::asset_repository::job_pins::{CasReleaseOutcome, DurableCasJob};
+        let directory = TempDir::new().unwrap();
+        let input = TempDir::new().unwrap();
+        let source = input.path().join("module.risum");
+        let state = NativeFileJobState::initialize(directory.path().join("native-file-jobs"));
+        crate::persistent_store::tests::ten_run_growth(directory.path(), "import", &[], |mut store, iteration| {
+            let name = format!("Synthetic module {iteration:02}");
+            fs::write(&source, risum_fixture(json!({"id":"source", "name":name}), &[])).unwrap();
+            let started = start_test_content_job(&state, &source, "module.risum");
+            let prepared = wait_for_content_job(&state, &started.job_id);
+            let mut module = serde_json::to_value(prepared.prepared_content.unwrap()).unwrap()["metadata"].take();
+            module["id"] = json!("imported-module");
+            let mut session = DurableCasJob::open(directory.path(), &started.job_id).unwrap();
+            session.seal(&mut store, 2).unwrap();
+            let input = serde_json::from_value(json!({
+                "expectedRevision":store.revision().unwrap(),
+                "unitMutations":[
+                    {"key":"[\"exists\",\"modules\",\"imported-module\"]", "type":"set", "value":true},
+                    {"key":"[\"record\",\"modules\",\"imported-module\"]", "type":"set", "value":module}
+                ]
+            })).unwrap();
+            store.commit(&input).unwrap();
+            session.release(CasReleaseOutcome::Committed).unwrap();
+            assert!(state.forget(&started.job_id).unwrap());
+            assert_eq!(store.read_root(None).unwrap().value["modules"][0]["name"], name);
+        });
+    }
+
+    #[test]
     fn content_prepare_risum_distinguishes_absent_and_present_empty_assets() {
         for (name, module, expected_present, expected_pins) in [
             ("absent.risum", json!({ "name": "Absent" }), false, 0),

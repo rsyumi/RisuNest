@@ -93,6 +93,47 @@ fn structured_text(parts: &[String], bytes: u64, pad: usize) -> String {
 }
 
 #[test]
+#[ignore = "ten-run storage measurement"]
+fn ten_run_growth_hundred_variable_map_saves() {
+    use crate::persistent_store::{commands, MessageObjectStore, MESSAGE_PAGE_SWEEP_LIMIT};
+    use serde_json::json;
+    use std::collections::BTreeSet;
+
+    let (dir, mut store) = store();
+    store.commit(&WorkingSetCommit {
+        add_character: Some(json!({"type":"character","chaId":"char","name":"Character",
+            "chats":[{"id":"chat","name":"Chat","message":[]}]})),
+        ..Default::default()
+    }).unwrap();
+    let objects = |store: &PersistentStore| store.connection.prepare("SELECT hash FROM message_page_objects").unwrap()
+        .query_map([], |row| row.get::<_,String>(0)).unwrap().collect::<Result<BTreeSet<_>,_>>().unwrap();
+    let initial = objects(&store);
+    drop(store);
+
+    let key = ["conversation", "char", "chat", "scriptstate"];
+    let mut map = Value::Object((0..24).map(|i| (format!("$key{i:02}"), json!("x".repeat(4096)))).collect());
+    crate::persistent_store::tests::ten_run_growth(dir.path(), "100 saves", &[], |mut store, iteration| {
+        for edit in 0..100 {
+            map["$turn"] = json!(format!("{:04}", (iteration - 1) * 100 + edit));
+            save(&mut store, &key, map.clone());
+        }
+        let (_, unit) = read_unit(&store.connection, &unit_key(&key).unwrap()).unwrap().unwrap();
+        let UnitValue::Object { descriptor, .. } = &unit else { panic!("large map was not split"); };
+        assert!(!descriptor.dependencies.is_empty());
+        let mut expected = initial.clone();
+        expected.insert(descriptor.object_hash.clone());
+        expected.extend(descriptor.dependencies.iter().cloned());
+        let before = objects(&store).len();
+        assert!(before > expected.len());
+        let now = commands::current_time_ms().unwrap() + 10 * 60 * 1000;
+        while !store.sweep_message_page_objects(MessageObjectStore::Library, now, MESSAGE_PAGE_SWEEP_LIMIT).unwrap().wrapped {}
+        assert_eq!(objects(&store), expected);
+        assert_eq!(json_value_resolved(&store.connection, &unit).unwrap().as_ref(), Some(&map));
+        eprintln!("100 saves {iteration}: objects {before} -> {}", expected.len());
+    });
+}
+
+#[test]
 fn shared_values_above_the_inline_bound_capture_as_content_objects() {
     let (_dir, mut store) = store();
     let at_limit = Value::String(text(MAX_INLINE_UNIT_BYTES));

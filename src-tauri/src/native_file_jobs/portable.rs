@@ -1646,6 +1646,30 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "ten-run storage measurement"]
+    fn ten_run_growth_backup() {
+        let root = tempfile::tempdir().unwrap();
+        let mut store = library(root.path());
+        crate::server_sync::lww_tests::put_asset(&mut store, "assets/synthetic.png", b"synthetic backup body");
+        drop(store);
+        let jobs = root.path().join("jobs");
+        fs::create_dir(&jobs).unwrap();
+        let output = tempfile::tempdir().unwrap();
+        let destination = output.path().join("library.risunest");
+        crate::persistent_store::tests::ten_run_growth(root.path(), "backup", &[], |store, _| {
+            let revision = store.revision().unwrap();
+            let job = super::super::JobRegistry::default().create_internal(
+                super::super::JobKind::ExportPortableBackup, Some(revision), vec![], false,
+            ).unwrap();
+            let owned = super::super::create_owned_directory(&jobs, &job.id()).unwrap();
+            let result = export_portable(Some(&destination), revision, &owned, &root.path().join("handoffs"), store, &job, None, "synthetic").unwrap();
+            super::super::cleanup_one_owned_directory(&jobs, &owned, &job.id()).unwrap();
+            assert_eq!(fs::metadata(&destination).unwrap().len(), result.source_bytes);
+            assert_eq!(fs::read_dir(output.path()).unwrap().count(), 1);
+        });
+    }
+
+    #[test]
     fn portable_export_writes_runtime_build_provenance() {
         let directory = tempfile::tempdir().unwrap();
         let (path, _, _) = test_archive(directory.path(), false);

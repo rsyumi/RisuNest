@@ -220,6 +220,45 @@ mod tests {
         job
     }
 
+    fn measure_restores(cancel: bool) {
+        let (root, mut store) = local();
+        put_asset(&mut store, "assets/synthetic.png", b"synthetic snapshot body");
+        let snapshot = store.snapshot_create("synthetic-body-phase").unwrap();
+        drop(store);
+        let (name, receipts): (_, &[&str]) = if cancel {
+            ("cancel restore", &[])
+        } else {
+            ("restore", &["library.lww_requests", "device.lww_intents"])
+        };
+        crate::persistent_store::tests::ten_run_growth(root.path(), name, receipts, |mut store, _| {
+            let revision = store.revision().unwrap();
+            let stage = store.snapshot_restore_stage(&snapshot.id, &uuid::Uuid::new_v4().to_string()).unwrap();
+            if cancel {
+                store.snapshot_restore_abort(&stage.staging_id).unwrap();
+                assert_eq!(store.revision().unwrap(), revision);
+            } else {
+                let authority = store.lww_binding_authority().unwrap();
+                let receipt = store.snapshot_restore_activate(&stage.staging_id, revision, authority.clone()).unwrap();
+                let plan = store.snapshot_restore_body_plan(&stage.staging_id, receipt.revision, &authority.0.to_string()).unwrap();
+                let result = run(&mut store, &plan, &job(&plan), root.path()).unwrap();
+                assert!(result.all_bodies_local && result.settled);
+                assert_eq!(receipt.revision, revision + 1);
+            }
+        });
+    }
+
+    #[test]
+    #[ignore = "ten-run storage measurement"]
+    fn ten_run_growth_snapshot_restore() {
+        measure_restores(false);
+    }
+
+    #[test]
+    #[ignore = "ten-run storage measurement"]
+    fn ten_run_growth_cancel_restore() {
+        measure_restores(true);
+    }
+
     #[test]
     fn snapshot_body_retry_requires_an_explicit_terminal_owner() {
         for state in [JobState::Running, JobState::Succeeded, JobState::Failed, JobState::Cancelled] {
