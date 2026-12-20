@@ -7,6 +7,7 @@ import { replaceArrayRange } from '../arrayRange'
 import {
     ActiveConversationSession,
     captureConversationMetadata,
+    conversationMetadataEqual,
     createConversationSessionToken,
     type ActiveConversationMutationEvent,
 } from './activeConversationSession'
@@ -326,9 +327,9 @@ function matchesPublishedCharacter(
         const publishedConversation = published.chats[index]
         if (
             !publishedConversation ||
-            !isEqual(
-                cloneConversationMetadata(expectedConversation),
-                cloneConversationMetadata(publishedConversation),
+            !conversationMetadataEqual(
+                captureConversationMetadata(expectedConversation),
+                captureConversationMetadata(publishedConversation),
             )
         )
             return false
@@ -853,7 +854,7 @@ export class ActiveWorkingSet {
                 cursor += page.value.messages.length
             }
             if (this.selectedConversationState !== state || !this.matchesTarget(state, target) || state.authority.sessionVersion !== version) return null
-            const chat = { ...cloneConversationMetadata(state.conversation, true), message: safeStructuredClone(row.value.messages) } as Chat
+            const chat = { ...cloneConversationMetadata(state.conversation), message: safeStructuredClone(row.value.messages) } as Chat
             const controller = this.captureWindowedConversationMutationController(target, chat, absoluteIndex, true)
             try {
                 if (controller && await controller.prepareTarget!(0, reader)) return controller
@@ -1004,7 +1005,7 @@ export class ActiveWorkingSet {
         try {
             const summary = createConversationSummaryFromMetadata(
                 state.characterId,
-                cloneConversationMetadata(state.conversation),
+                state.conversation,
                 conversationIndex,
                 state.session.totalMessages,
                 state.conversation.lastDate ??
@@ -1607,8 +1608,8 @@ export class ActiveWorkingSet {
         }
         const beforeDetail = hydrated.persistedDetail
         const afterDetail = captureCharacterDetail(normalized)
-        const beforeMetadata = hydrated.selectedMetadata.conversation
-        const afterMetadata = cloneConversationMetadata(selectedConversation)
+        const beforeMetadata = captureConversationMetadata(hydrated.selectedMetadata.conversation as Chat) as Omit<Chat, 'message'>
+        const afterMetadata = captureConversationMetadata(selectedConversation) as Omit<Chat, 'message'>
         const activationChange: WindowedConversationActivationChange = {}
         if (!isEqual({ ...beforeDetail, chatFolders: beforeDetail.chatFolders ?? [] }, afterDetail)) {
             activationChange.character = {
@@ -1616,7 +1617,7 @@ export class ActiveWorkingSet {
                 after: afterDetail,
             }
         }
-        if (!isEqual(beforeMetadata, afterMetadata)) {
+        if (!conversationMetadataEqual(beforeMetadata, afterMetadata)) {
             activationChange.conversation = {
                 before: beforeMetadata,
                 after: afterMetadata,
@@ -1871,7 +1872,7 @@ export class ActiveWorkingSet {
             previousState.conversation === currentTarget
                 ? createConversationSummaryFromMetadata(
                       characterId,
-                      cloneConversationMetadata(currentTarget),
+                      currentTarget,
                       conversationIndex,
                       previousState.authority.totalMessages,
                       previousState.summary.recentAt,
@@ -1879,7 +1880,7 @@ export class ActiveWorkingSet {
                   )
                 : createConversationSummaryFromMetadata(
                       characterId,
-                      cloneConversationMetadata(currentTarget),
+                      currentTarget,
                       conversationIndex,
                       currentTarget.message.length,
                       currentTarget.lastDate ??
@@ -1909,7 +1910,7 @@ export class ActiveWorkingSet {
                 chats[previousIndex] = createConversationSummaryStub(
                     createConversationSummaryFromMetadata(
                         characterId,
-                        cloneConversationMetadata(previousState.conversation),
+                        previousState.conversation,
                         previousIndex,
                         previousState.authority.totalMessages,
                         previousState.summary.recentAt,

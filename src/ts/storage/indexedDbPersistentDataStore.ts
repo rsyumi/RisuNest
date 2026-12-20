@@ -2844,6 +2844,9 @@ export class IndexedDbPersistentDataStore implements PersistentDataStore {
         const detail = mutation.conversation ?? existing.value.detail
         if (mutation.patch) {
             const patch = mutation.patch
+            if (patch.delete.includes('name') || patch.set.some(([key, value]) => key === 'name' && typeof value !== 'string')) {
+                throw new TypeError('Conversation requires name')
+            }
             const apply = (target: Record<string, unknown>, edits: typeof patch, excluded: string[]) => {
                 const seen = new Set(excluded)
                 for (const name of [...edits.delete, ...edits.set.map(([name]) => name)]) {

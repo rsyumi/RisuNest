@@ -561,15 +561,14 @@ function prepareWindowedActivationChange(
             after.id !== authority.conversationId ||
             currentMatches.length !== 1 ||
             persistedMatches.length !== 1 ||
-            canonicalJson(after) !== canonicalJson(currentMatches[0]) ||
-            canonicalJson(before) === canonicalJson(after)
+            conversationPatch(after, currentMatches[0]) ||
+            !conversationPatch(before, after)
         )
             return null
-        persistedShell.chats[
-            persistedShell.chats.indexOf(persistedMatches[0])
-        ] = safeStructuredClone(before)
+        const original = cloneOwnPropertiesExcept(before, 'message') as WindowedMetadata
+        persistedShell.chats[persistedShell.chats.indexOf(persistedMatches[0])] = original
         detached.conversation = {
-            before: safeStructuredClone(before),
+            before: original,
             after: currentMatches[0],
         }
     }
@@ -4729,7 +4728,7 @@ export class SaveCoordinator {
                 )
                 if (
                     matches.length !== 1 ||
-                    canonicalJson(matches[0]) !== canonicalJson(conversationChange.before)
+                    conversationPatch(matches[0], conversationChange.before)
                 ) {
                     throw new WindowedConversationRequiresCompatibilityError(
                         'activation conversation evidence does not match the persisted baseline',
@@ -4737,14 +4736,15 @@ export class SaveCoordinator {
                 }
                 projectedShell.chats[projectedShell.chats.indexOf(matches[0])] =
                     conversationChange.after
-                mutations.push({
+                const patch = conversationPatch(conversationChange.before, conversationChange.after)
+                if (patch) mutations.push({
                     type: 'replace-range',
                     characterId: authority.characterId,
                     conversationId: authority.conversationId,
                     start: 0,
                     deleteCount: 0,
                     messages: [],
-                    patch: conversationPatch(conversationChange.before, conversationChange.after),
+                    patch,
                 })
             }
         }

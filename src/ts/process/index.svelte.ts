@@ -463,7 +463,7 @@ async function prepareGenerationHistoryWindow(
     const hypaSettings = memory === 'hypaV3' ? getCurrentHypaV3Preset().settings : null
     const preparation = {
         memory,
-        conversation: cloneConversationMetadata(conversation, true),
+        conversation: cloneConversationMetadata(conversation),
         preserveOrphanedMemory: hypaSettings?.preserveOrphanedMemory ?? false,
         queryChatCount: hypaSettings?.queryChatCount ?? 0,
         tokenBudget: DBState.db.maxContext * getDeviceSettings().generationHistoryLimitMultiplier,
@@ -2804,7 +2804,7 @@ conversationResources: GenerationConversationResources):Promise<boolean> {
             if (historyWindow) {
                 // The public write promotes storage, but output scripts keep the admitted absolute window.
                 const start = Math.min(historyWindow.start, currentChat.message.length)
-                const chat = { ...cloneConversationMetadata(currentChat, true), message: safeStructuredClone(currentChat.message.slice(start)) } as Chat
+                const chat = { ...cloneConversationMetadata(currentChat), message: safeStructuredClone(currentChat.message.slice(start)) } as Chat
                 attachHistoryWindow(chat, start)
                 const initial = captureSessionHistoryWindowController(
                     { session: lease.session, conversation: currentChat }, getActiveConversationSession, chat, start,

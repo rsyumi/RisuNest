@@ -2073,16 +2073,21 @@ describe('plugin database access', () => {
         acquireRevision
             .mockImplementationOnce(async () => {
                 harness.pinnedDatabases.shift()
+                harness.compatibilityDatabase.username = 'Edit at revision 5'
                 throw new RevisionConflictError(4, 5)
             })
-            .mockImplementationOnce(acquirePinnedReader)
+            .mockImplementationOnce(async (revision) => {
+                const reader = await acquirePinnedReader(revision)
+                harness.compatibilityDatabase.username = 'Edit after pinning'
+                return reader
+            })
 
         await expect(harness.access.getDatabaseSnapshot(
             ['characters', 'username'],
             ['characters', 'username'],
         )).resolves.toEqual({
             characters: current.characters,
-            username: 'Live user',
+            username: 'Edit at revision 5',
         })
         expect(acquireRevision.mock.calls.map(([revision]) => revision)).toEqual([4, 5])
         expect(harness.releasedLeases[0]).toHaveBeenCalledTimes(1)

@@ -968,13 +968,21 @@ export function createPluginDatabaseAccess(
     // A setting comes from the working copy in every database read, as a subset read without
     // characters takes it: the stored root keeps preset and persona mirrors and the selected
     // persona in their persisted form.
-    const readWorkingCopySettings = (keys: readonly string[]): Map<string, unknown> => {
-        const database = dependencies.getCompatibilityDatabase() as unknown as Record<string, unknown>
-        return new Map(keys.map((key) => [key, dependencies.snapshot(database[key])]))
+    const acquireDatabaseReader = async (rootKeys: string[]) => {
+        const keys = rootKeys.filter((key) => !isRootCollection(key))
+        let settings!: Map<string, unknown>
+        const reader = await acquireCurrentRevisionReader(() => {
+            const database = dependencies.getCompatibilityDatabase() as unknown as Record<string, unknown>
+            settings = new Map(keys.map((key) => [key, dependencies.snapshot(database[key])]))
+        })
+        return { reader, settings }
     }
-    const acquireCurrentRevisionReader = async (): Promise<ScopedRevisionLease> => {
+    const acquireCurrentRevisionReader = async (beforePin?: () => void): Promise<ScopedRevisionLease> => {
         const reader = await acquireCurrentRevisionWithRetry(
-            (revision) => dependencies.store.acquireRevision(revision),
+            (revision) => {
+                beforePin?.()
+                return dependencies.store.acquireRevision(revision)
+            },
             () => readCurrentRevision(dependencies.store),
         )
         try {
@@ -1455,16 +1463,9 @@ export function createPluginDatabaseAccess(
             const collectionKeys = rootKeys.filter(isRootCollection)
             await dependencies.flushPendingData('plugin-full-database-snapshot')
             await openStore()
-            const reader = await acquireCurrentRevisionReader()
+            const { reader, settings } = await acquireDatabaseReader(rootKeys)
             let releasePromise: Promise<void> | undefined
             const release = () => releasePromise ??= releasePersistentRevisionLease(reader)
-            let settings: Map<string, unknown>
-            try {
-                settings = readWorkingCopySettings(rootKeys.filter((key) => !isRootCollection(key)))
-            } catch (error) {
-                await release().catch(() => undefined)
-                throw error
-            }
             const iterator = (async function* (): AsyncGenerator<PluginDatabaseSnapshotChunk> {
                 let failed = false
                 try {
@@ -1555,9 +1556,8 @@ export function createPluginDatabaseAccess(
             const collectionKeys = rootKeys.filter(isRootCollection)
             await dependencies.flushPendingData('plugin-full-database-snapshot')
             await openStore()
-            const reader = await acquireCurrentRevisionReader()
+            const { reader, settings } = await acquireDatabaseReader(rootKeys)
             return withPersistentRevisionLease(reader, async (reader) => {
-                const settings = readWorkingCopySettings(rootKeys.filter((key) => !isRootCollection(key)))
                 const root: Record<string, unknown> = collectionKeys.length
                     ? (await readRootSelection(reader, { fields: collectionKeys })).fields
                     : {}

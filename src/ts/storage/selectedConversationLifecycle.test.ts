@@ -11,7 +11,10 @@ import {
     PersistentConversationViewportSource,
 } from '../conversationViewportSource'
 import {
+    captureVariables,
+    cloneConversationMetadata,
     isMetadataOnlySelectedConversation,
+    variableEdits,
 } from './selectedConversationLifecycle'
 import { IndexedDbPersistentDataStore } from './indexedDbPersistentDataStore'
 import {
@@ -210,6 +213,30 @@ async function flushScheduledDemotion(): Promise<void> {
 }
 
 describe('selected conversation lifecycle', () => {
+    it('isolates metadata edits without reading unrelated variables', () => {
+        const chat = makeChat(0)
+        let reads = 0
+        chat.scriptstate = { $one: 'before', get $large() { reads++; return 'untouched' } }
+        const copy = cloneConversationMetadata(chat)
+        chat.scriptstate.$one = 'live'
+        expect(copy.scriptstate!.$one).toBe('before')
+        copy.scriptstate!.$one = 'draft'
+        expect(chat.scriptstate.$one).toBe('live')
+        expect(reads).toBe(0)
+    })
+
+    it('keeps the old value when a variable object is moved then edited through its original reference', () => {
+        const chat = { scriptstate: { a: { x: 1 } } as Record<string, { x: number }> }
+        captureVariables(chat)
+        const moved = chat.scriptstate.a
+        chat.scriptstate.b = moved
+        delete chat.scriptstate.a
+        const before = captureVariables(chat) as Record<string, unknown>
+        moved.x = 2
+        const after = captureVariables(chat) as Record<string, unknown>
+        expect(variableEdits(before, after).set).toEqual([['b', { x: 2 }]])
+    })
+
     it('keeps generation and durable metadata through a real persisted conversation replacement', async () => {
         let workingCopy = {
             username: 'Synthetic',

@@ -3,7 +3,7 @@ import { CONVERSATION_RANGE_MAX_LIMIT, type DataRevision } from './persistentDat
 import { safeStructuredClone } from '../safeStructuredClone'
 import { WindowedConversationOverlay } from './windowedConversationOverlay'
 import { messageReplaceRange } from './saveCoordinatorHelpers'
-import { captureVariables, draftVariables, variableEdits, variableMap, writeVariables } from './selectedConversationLifecycle'
+import { captureVariables, cloneConversationMetadata as cloneMetadata, draftVariables, variableEdits, variableMap, writeVariables } from './selectedConversationLifecycle'
 import { replaceArrayRange } from '../arrayRange'
 import {
     SegmentedConversationResidency,
@@ -499,11 +499,7 @@ function valuesEqual(left: unknown, right: unknown): boolean {
 }
 
 export function cloneConversationMetadata(chat: Chat): ConversationMetadata {
-    const metadata: ConversationMetadata = {}
-    for (const [key, value] of Object.entries(chat)) {
-        if (key !== 'message') metadata[key] = value
-    }
-    return safeStructuredClone(metadata)
+    return cloneMetadata(chat)
 }
 
 export function captureConversationMetadata(chat: Chat): ConversationMetadata {
