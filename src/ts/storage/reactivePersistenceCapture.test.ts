@@ -12,7 +12,7 @@ import { cloneConversationByMessage } from './conversationInsertPages'
 import { RevisionConflictError, type WorkingSetCommit } from './persistentDataStore'
 import { createLeaseStub, createStoreStub } from './persistentDataStore.testSupport'
 import { oracleRootChanges, SaveCoordinator } from './saveCoordinator.testSupport'
-import { changedRootKeys, rootDraftMutations, rootFromEntries } from './entryBaselines'
+import { changedRootKeys, rootDraftMutations } from './entryBaselines'
 import { applyLwwWorkingSetUnits, captureLwwWorkingSetBaseline } from './lwwWorkingSetApply'
 import { projectRootSelection } from './storeSelectors'
 
@@ -45,7 +45,7 @@ function root(state: ReturnType<typeof fixture>) {
     return value
 }
 function rootJson(cached: ReturnType<typeof createPersistenceCanonicalCapture>) {
-    return canonicalJson(rootFromEntries(cached.rootEntries()))
+    return canonicalJson(Object.fromEntries(cached.rootEntries()))
 }
 
 describe('production reactive persistence captures', () => {
@@ -242,7 +242,7 @@ describe('production reactive persistence captures', () => {
             nested: { plugin: 'plugin-a', updatedAt: 1 },
         }
         const cached = capture(state)
-        expect(rootFromEntries(cached.rootEntries())).not.toHaveProperty('pluginStorageMeta')
+        expect(Object.fromEntries(cached.rootEntries())).not.toHaveProperty('pluginStorageMeta')
     })
 
     it('reuses initialized strings on first reactive capture and defers whole-object encoding', () => {
@@ -324,7 +324,7 @@ describe('production reactive persistence captures', () => {
         database.setting.nested.count++
         database.modules[0].lorebook[0].content = 'after'
         const after = cached.rootEntries()
-        expect(canonicalJson(rootFromEntries(after))).toBe(canonicalJson(root(state)))
+        expect(canonicalJson(Object.fromEntries(after))).toBe(canonicalJson(root(state)))
         expect(changedRootKeys(before, after)).toEqual(['modules', 'setting'])
         expect(after.get('modules')).toEqual([{ id: 'edited', lorebook: [{ content: 'after' }] }, { id: 'kept', lorebook: [{ content: 'same' }] }])
         expect(after.get('setting')).toEqual({ nested: { count: 1 } })
@@ -590,8 +590,8 @@ async function runEntryBaselineDifferential(seed: number, mode: DifferentialMode
     }
     const assertState = (step: string) => {
         expect(mismatches, `${step}: committed root changes`).toEqual([])
-        expect(rootFromEntries(coordinator.capturePersistentBaselineEntries()), `${step}: acknowledged baseline`).toEqual(JSON.parse(oracle!))
-        if (canonicalCapture) expect(canonicalJson(rootFromEntries(canonicalCapture.rootEntries())), `${step}: captured root`).toBe(canonicalJson(differentialRoot(state.database)))
+        expect(Object.fromEntries(coordinator.capturePersistentBaselineEntries()), `${step}: acknowledged baseline`).toEqual(JSON.parse(oracle!))
+        if (canonicalCapture) expect(canonicalJson(Object.fromEntries(canonicalCapture.rootEntries())), `${step}: captured root`).toBe(canonicalJson(differentialRoot(state.database)))
     }
     const settle = async (step: string, flush: Promise<void>) => {
         let failed = false
@@ -644,7 +644,7 @@ async function runEntryBaselineDifferential(seed: number, mode: DifferentialMode
         const reader = createLeaseStub({ revision: readRevision, readRootSelection: async (selection) => projectRootSelection(accepted, readRevision, selection) })
         await applyLwwWorkingSetUnits(state.database, baseline, reader, [JSON.stringify(unit)], undefined, true)
         // The projection edits a draft, so the acknowledged fields change only when it is adopted.
-        expect(rootFromEntries(coordinator.capturePersistentBaselineEntries())).toEqual(JSON.parse(oracle!))
+        expect(Object.fromEntries(coordinator.capturePersistentBaselineEntries())).toEqual(JSON.parse(oracle!))
         adopt(() => {
             revision = coordinator.revision + 1
             coordinator.adoptAppliedUnitState(revision, rootDraftMutations(baseline.rootEntries, baseline.root), null, [])

@@ -74,7 +74,7 @@ import type { PersistentPresetMutation } from './saveCoordinator'
 import type { PresetBodyScope } from './presetMutationScope'
 import type { PersistentReplacementOptions } from './saveCoordinator'
 import { workingSetResidency } from './workingSetResidency'
-import { createPresetCatalogWorkingSetFromValues, carryCatalogCharacterMetadata, patchWorkingSetRoot, isArchivedCharacter, isWorkingSetCharacterStub, isCatalogPresetWorkingSet } from './workingSetCatalog'
+import { createPresetCatalogWorkingSetFromValues, carryCatalogCharacterMetadata, isArchivedCharacter, isWorkingSetCharacterStub, isCatalogPresetWorkingSet } from './workingSetCatalog'
 import {
     notifyPluginStorageAuthorityReplacement,
     notifyPluginStorageCompatibilityMutation,
@@ -269,9 +269,6 @@ export function createProductionStateAdapter(options: {
             if (selection === undefined) delete record.botPresetsId
             else database.botPresetsId = typeof selection === 'string' ? Math.max(0, database.botPresets.findIndex((preset) => preset?.['id'] === selection)) : selection
             derivePersistentIdentityMirrors()
-        },
-        publishRootWorkingSet(root) {
-            patchWorkingSetRoot(getDatabase(), root)
         },
         publishCharacterMutation(state) {
             const target = productionRuntime?.captureSelectedConversationTarget()

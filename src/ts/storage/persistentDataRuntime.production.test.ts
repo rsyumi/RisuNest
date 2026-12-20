@@ -38,6 +38,7 @@ import {
     getCatalogConversationCount,
     isCatalogCharacterStub,
     isCatalogPresetWorkingSet,
+    patchWorkingSetRoot,
     projectCompleteScalableWorkingSet,
     projectPinnedScalableWorkingSet,
     projectScalableWorkingSetAtRevision,
@@ -499,7 +500,7 @@ describe('production persistent working-set publication', () => {
             const root = JSON.parse(JSON.stringify(capturePersistentRoot(database)))
             root.username = 'After'
             const adapter = createProductionStateAdapter()
-            if (kind === 'root') adapter.publishRootWorkingSet!(root)
+            if (kind === 'root') patchWorkingSetRoot(database, root)
             if (kind === 'preset') adapter.publishPresetWorkingSet!({ revision: 2, rootMutations: [{ type: 'set', key: 'username', value: 'After' }], presets: [] })
             if (kind === 'character') adapter.publishCharacterMutation!({
                 revision: 2, kind: 'detail', characterId: 'absent', character: null,

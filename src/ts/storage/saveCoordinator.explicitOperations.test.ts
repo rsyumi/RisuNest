@@ -14,7 +14,6 @@ import { RevisionConflictError } from './persistentDataStore'
 import { createLeaseStub, createStoreStub } from './persistentDataStore.testSupport'
 import { createPluginStorageStore } from '../plugins/pluginStorageStore'
 import { createConversationSummaryStubFromChat } from './conversationResidency'
-import { patchWorkingSetRoot } from './workingSetCatalog'
 import { projectRootSelection } from './storeSelectors'
 import {
     captureRoot,

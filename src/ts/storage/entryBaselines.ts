@@ -196,15 +196,6 @@ export function rootDraftMutations(source: RootEntries, draft: PersistentRoot): 
     return mutations
 }
 
-/** A detached root that callers may mutate. */
-export function rootFromEntries(entries: RootEntries): PersistentRoot {
-    const root: Record<string, unknown> = {}
-    for (const [key, value] of entries) {
-        defineOwnEnumerableProperty(root, key, value !== null && typeof value === 'object' ? canonicalClone(value) : value)
-    }
-    return root as PersistentRoot
-}
-
 export function withRootMutations(entries: RootEntries, mutations: readonly RootMutation[]): RootEntries {
     const next = new Map(entries)
     for (const mutation of mutations) {

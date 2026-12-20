@@ -12,7 +12,6 @@ import {
     captureRootEntries,
     liveHeldRootMutations,
     rootEntryChanges,
-    rootFromEntries,
     sameEntryValue,
     sameRootEntries,
     shareRootEntries,
@@ -150,7 +149,6 @@ export interface SaveCoordinatorDependencies {
     replaceDatabase(database: Database): void
     /** Publishes the committed preset state synchronously and must not throw. */
     publishPresetWorkingSet?(state: PersistentPresetMutationResult): void
-    publishRootWorkingSet?(root: RootDatabase): void
     /** Publishes one committed character mutation synchronously and must not throw. */
     publishCharacterMutation?(state: PersistentCharacterMutationResult): void
     /** Publishes one committed conversation replacement synchronously and must not throw. */
@@ -276,7 +274,6 @@ interface WindowedSelectedCharacterCapture {
 
 interface CapturedState {
     characterId?: string | null
-    root: RootDatabase
     rootEntries: RootEntries
     pluginStorageCapture: PluginStorageCapture | null
     /** The captured preset list, which callers must not mutate. */
@@ -5283,8 +5280,6 @@ export class SaveCoordinator {
         const presets = optimized
             ? optimized.presets()
             : capturePresetEntries(this.dependencies.capturePresets ? this.dependencies.capturePresets() : (legacyPresets ?? []), this.presetsBaseline)
-        let detachedRoot: RootDatabase | undefined
-        const readRoot = () => (detachedRoot ??= rootFromEntries(rootEntries))
         const characterValue = this.dependencies.captureSelectedCharacter()
         const windowedAuthority = this.dependencies.captureSelectedConversationAuthority?.() ?? null
         if (windowedAuthority !== null) {
@@ -5300,9 +5295,6 @@ export class SaveCoordinator {
             const ownedShell = optimized?.characterShell?.()
             const shell = ownedShell?.value ?? captureWindowedCharacterShell(characterValue)
             return {
-                get root() {
-                    return readRoot()
-                },
                 rootEntries,
                 pluginStorageCapture,
                 presets,
@@ -5330,9 +5322,6 @@ export class SaveCoordinator {
               : null
         let detachedCharacter: CompleteCharacter | null | undefined
         return {
-            get root() {
-                return readRoot()
-            },
             rootEntries,
             pluginStorageCapture,
             presets,
@@ -5375,11 +5364,7 @@ export class SaveCoordinator {
             ? (characters.find((candidate) => candidate.chaId === selectedId) ?? null)
             : null
         const characterCanonical = character ? canonicalJson(character) : null
-        let detachedRoot: RootDatabase | undefined
         return {
-            get root() {
-                return (detachedRoot ??= rootFromEntries(rootEntries))
-            },
             rootEntries,
             pluginStorageCapture,
             presets: capturePresetEntries(botPresets ?? [], this.presetsBaseline),

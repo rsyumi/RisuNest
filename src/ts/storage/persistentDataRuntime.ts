@@ -310,7 +310,6 @@ export interface PersistentDataRuntimeStateAdapter {
         forceScalableProjection?: boolean,
     ): void
     publishPresetWorkingSet?(state: PersistentPresetMutationResult): void
-    publishRootWorkingSet?(root: RootDatabase): void
     publishCharacterMutation?(state: PersistentCharacterMutationResult): void
     publishConversationReplacement?(result: PersistentConversationReplacementResult): void
     installCompleteDatabase?(database: Database): void
@@ -708,10 +707,6 @@ export function createPersistentDataRuntime(
         publishPresetWorkingSet: dependencies.state.publishPresetWorkingSet
             ? (result) => publishCommittedProjection({ root: true, presets: true }, () =>
                 dependencies.state.publishPresetWorkingSet!(result))
-            : undefined,
-        publishRootWorkingSet: dependencies.state.publishRootWorkingSet
-            ? (root) => publishCommittedProjection({ root: true }, () =>
-                dependencies.state.publishRootWorkingSet!(root))
             : undefined,
         publishCharacterMutation: dependencies.state.publishCharacterMutation
             ? (result) => publishCommittedProjection({
