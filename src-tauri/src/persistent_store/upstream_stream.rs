@@ -7,7 +7,7 @@ use serde_json::value::RawValue;
 use serde_json::{Map, Value};
 use std::borrow::Cow;
 use std::fmt;
-use std::io::{self, BufWriter, Write};
+use std::io::{self, Write};
 use std::path::Path;
 use std::sync::{atomic::{AtomicBool, Ordering}, mpsc, Arc};
 
@@ -23,6 +23,8 @@ pub(crate) struct RootSpool {
 }
 
 const MEMBERS_IN_ORDER: &str = "SELECT key,value FROM members WHERE field=?1 AND value IS NOT NULL
+    ORDER BY array_index IS NULL,array_index,rowid";
+const MEMBER_RANGES: &str = "SELECT key,rowid,octet_length(value) FROM members WHERE field=?1 AND value IS NOT NULL
     ORDER BY array_index IS NULL,array_index,rowid";
 // Reading in index order keeps the rowid order of object members, which is the
 // order a copy is read back in, without sorting the values.
@@ -418,47 +420,53 @@ impl RootSpool {
         Ok(())
     }
 
-    fn write_field(&self, key: &str, kind: FieldKind, writer: &mut impl Write) -> StoreResult<()> {
-        if kind == FieldKind::Value {
-            let raw: String = self.db.query_row("SELECT value FROM fields WHERE key=?1",[key],|r|r.get(0))?;
-            writer.write_all(raw.as_bytes())?;
-        } else {
-            writer.write_all(if kind == FieldKind::Array { b"[" } else { b"{" })?;
-            let mut first = true;
-            let mut statement = self.db.prepare(MEMBERS_IN_ORDER)?;
-            let mut rows = statement.query([key])?;
-            while let Some(row) = rows.next()? {
-                self.check_cancelled()?;
-                if !first { writer.write_all(b",")?; }
-                first = false;
-                if kind == FieldKind::Object {
-                    serde_json::to_writer(&mut *writer,&row.get::<_,String>(0)?)?;
-                    writer.write_all(b":")?;
-                }
-                writer.write_all(row.get::<_,String>(1)?.as_bytes())?;
-            }
-            writer.write_all(if kind == FieldKind::Array { b"]" } else { b"}" })?;
-        }
-        Ok(())
-    }
-
-    pub(crate) fn write_root(&self, writer: &mut impl Write, separate_storage: bool) -> StoreResult<()> {
-        writer.write_all(b"{")?;
-        let mut first = true;
-        let mut statement = self.db.prepare("SELECT key,kind FROM fields WHERE kind<>0 ORDER BY array_index IS NULL,array_index,rowid")?;
-        let mut rows = statement.query([])?;
-        while let Some(row) = rows.next()? {
+    fn source(&self, separate_storage: bool) -> StoreResult<SpoolReader<'_>> {
+        let mut source=SpoolReader { root:self, spans:Vec::new(), offset:0, length:0 };
+        let mut syntax=vec![b'{'];
+        let mut fields=self.db.prepare("SELECT key,rowid,octet_length(value) FROM fields WHERE kind<>0
+            ORDER BY array_index IS NULL,array_index,rowid")?;
+        let mut members=self.db.prepare(MEMBER_RANGES)?;
+        let mut rows=fields.query([])?;
+        let mut first=true;
+        while let Some(row)=rows.next()? {
             self.check_cancelled()?;
-            let key: String = row.get(0)?;
+            let key:String=row.get(0)?;
             if key == "botPresets" || key == "account" || key == "characters"
                 || (separate_storage && matches!(key.as_str(),"pluginCustomStorage"|"pluginStorageMeta")) { continue; }
-            if !first { writer.write_all(b",")?; }
-            first = false;
-            serde_json::to_writer(&mut *writer,&key)?;
-            writer.write_all(b":")?;
-            self.write_field(&key,self.kind(&key)?.ok_or_else(||invalid("root field disappeared"))?,writer)?;
+            if !first { syntax.push(b','); }
+            first=false;
+            serde_json::to_writer(&mut syntax,&key)?;
+            syntax.push(b':');
+            let kind=self.kind(&key)?.ok_or_else(||invalid("root field disappeared"))?;
+            if kind == FieldKind::Value {
+                source.value(&mut syntax,"fields",row)?;
+                continue;
+            }
+            let object=kind == FieldKind::Object;
+            syntax.push(if object { b'{' } else { b'[' });
+            let mut items=members.query([&key])?;
+            let mut first_member=true;
+            while let Some(member)=items.next()? {
+                self.check_cancelled()?;
+                if !first_member { syntax.push(b','); }
+                first_member=false;
+                if object {
+                    serde_json::to_writer(&mut syntax,&member.get::<_,String>(0)?)?;
+                    syntax.push(b':');
+                }
+                source.value(&mut syntax,"members",member)?;
+            }
+            syntax.push(if object { b'}' } else { b']' });
         }
-        writer.write_all(b"}")?;
+        syntax.push(b'}');
+        source.syntax(syntax);
+        i32::try_from(source.length).map_err(|_|invalid("legacy root exceeds SQLite value limit"))?;
+        Ok(source)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn write_root(&self, writer: &mut impl Write, separate_storage: bool) -> StoreResult<()> {
+        io::copy(&mut self.source(separate_storage)?,writer)?;
         Ok(())
     }
 
@@ -751,6 +759,70 @@ impl<'de> Visitor<'de> for StoredFieldSeed<'_> {
     }
 }
 
+/// Seek across the normalized JSON without copying the spool's values into a second document.
+struct SpoolReader<'a> {
+    root: &'a RootSpool,
+    spans: Vec<(u64, SpoolSpan)>,
+    offset: u64,
+    length: u64,
+}
+
+enum SpoolSpan {
+    Syntax(Vec<u8>),
+    Value(&'static str, i64),
+}
+
+impl SpoolReader<'_> {
+    fn syntax(&mut self, bytes:Vec<u8>) {
+        self.length+=bytes.len() as u64;
+        self.spans.push((self.length,SpoolSpan::Syntax(bytes)));
+    }
+
+    fn value(&mut self, syntax:&mut Vec<u8>, table:&'static str, row:&rusqlite::Row<'_>) -> StoreResult<()> {
+        self.syntax(std::mem::take(syntax));
+        self.length+=row.get::<_,i64>(2)? as u64;
+        self.spans.push((self.length,SpoolSpan::Value(table,row.get(1)?)));
+        Ok(())
+    }
+}
+
+impl io::Seek for SpoolReader<'_> {
+    fn seek(&mut self, from:io::SeekFrom) -> io::Result<u64> {
+        self.offset=match from {
+            io::SeekFrom::Start(at)=>Some(at),
+            io::SeekFrom::End(delta)=>self.length.checked_add_signed(delta),
+            io::SeekFrom::Current(delta)=>self.offset.checked_add_signed(delta),
+        }.filter(|at| *at<=self.length).ok_or_else(||io::Error::other("invalid root offset"))?;
+        Ok(self.offset)
+    }
+}
+
+impl io::Read for SpoolReader<'_> {
+    fn read(&mut self, mut out:&mut [u8]) -> io::Result<usize> {
+        let capacity=out.len();
+        let first=self.spans.partition_point(|(end,_)| *end<=self.offset);
+        let mut start=if first==0 { 0 } else { self.spans[first-1].0 };
+        for (end,span) in &self.spans[first..] {
+            if out.is_empty() { break; }
+            self.root.check_cancelled().map_err(io::Error::other)?;
+            let offset=(self.offset-start) as usize;
+            let count=out.len().min((end-self.offset) as usize);
+            match span {
+                SpoolSpan::Syntax(bytes)=>out[..count].copy_from_slice(&bytes[offset..offset+count]),
+                SpoolSpan::Value(table,rowid)=>{
+                    let blob=self.root.db.blob_open(rusqlite::MAIN_DB,*table,"value",*rowid,true)
+                        .map_err(io::Error::other)?;
+                    blob.read_at_exact(&mut out[..count],offset).map_err(io::Error::other)?;
+                }
+            }
+            out=&mut out[count..];
+            self.offset+=count as u64;
+            start=*end;
+        }
+        Ok(capacity-out.len())
+    }
+}
+
 impl PersistentStore {
     pub(crate) fn replace_put_upstream_stream(&mut self, staging_id: &str, root: &RootSpool) -> StoreResult<()> {
         commit::require_staging(&self.connection,staging_id)?;
@@ -761,14 +833,8 @@ impl PersistentStore {
             return Err(invalid("Imported presets must be an array"));
         }
         root.normalize()?;
-        struct Length(u64);
-        impl Write for Length {
-            fn write(&mut self,bytes:&[u8])->io::Result<usize> { self.0+=bytes.len() as u64; Ok(bytes.len()) }
-            fn flush(&mut self)->io::Result<()> { Ok(()) }
-        }
-        let mut length=Length(0);
-        root.write_root(&mut length,true)?;
-        let length=i32::try_from(length.0).map_err(|_|invalid("legacy root exceeds SQLite value limit"))? as u64;
+        let mut source=root.source(true)?;
+        let length=source.length;
         let tx=self.connection.transaction()?;
         commit::require_staging(&tx,staging_id)?;
         commit::replace_presets(&tx,staging_id,&[])?;
@@ -792,14 +858,7 @@ impl PersistentStore {
             ordinal+=1;
             Ok(())
         })?;
-        // The root store reads the whole text once; its chunks are dropped as it reads them.
-        let mut chunks=Vec::new();
-        {
-            let mut writer=BufWriter::with_capacity(64*1024,ChunkWriter { send: |chunk| { chunks.push(chunk); true }, closed: false });
-            root.write_root(&mut writer,true)?;
-            writer.flush()?;
-        }
-        super::root_store::write_root(&tx,staging_id,&mut ChunkReader::new(chunks.into_iter()),length)?;
+        super::root_store::write_stream(&tx,staging_id,&mut source,length)?;
         root.check_cancelled()?;
         tx.commit()?;
         Ok(())
@@ -899,7 +958,7 @@ mod tests {
         assert_eq!(String::from_utf8(text).unwrap(),format!(r#"{{"object":{members},"copy":{members}}}"#));
         // A sorter or a temporary table would hold every member value, in RAM under
         // Android's SQLITE_TEMP_STORE=3.
-        for sql in [MEMBERS_IN_ORDER,MEMBERS_TO_COPY,INSERT_MEMBER] {
+        for sql in [MEMBERS_IN_ORDER,MEMBER_RANGES,MEMBERS_TO_COPY,INSERT_MEMBER] {
             let mut statement=root.db.prepare(&format!("EXPLAIN {sql}")).unwrap();
             let unbound=vec![rusqlite::types::Null;statement.parameter_count()];
             let opcodes=statement.query_map(rusqlite::params_from_iter(unbound),|row| row.get::<_,String>(1)).unwrap()
@@ -915,7 +974,7 @@ mod tests {
         let stage=store.replace_begin().unwrap().staging_id;
         let read=|stored: &str| {
             let transaction=store.connection.unchecked_transaction().unwrap();
-            super::super::root_store::write_root(&transaction,&stage,&mut stored.as_bytes(),stored.len() as u64).unwrap();
+            super::super::root_store::write_root(&transaction,&stage,stored.as_bytes()).unwrap();
             transaction.commit().unwrap();
             RootSpool::from_stored(&store.connection,directory.path(),&stage)
         };
@@ -1057,7 +1116,7 @@ mod tests {
         // A parse keeps the last of repeated keys.
         let repeated=r#"{"plugins":[{"name":"stale","name":"D"},{"name":"E","name":7}]}"#;
         let transaction=store.connection.unchecked_transaction().unwrap();
-        super::super::root_store::write_root(&transaction,&stage,&mut repeated.as_bytes(),repeated.len() as u64).unwrap();
+        super::super::root_store::write_root(&transaction,&stage,repeated.as_bytes()).unwrap();
         transaction.commit().unwrap();
         assert_eq!(commit::staged_plugin_preview(&store.connection,directory.path(),&stage).unwrap().plugin_names,["D"]);
     }

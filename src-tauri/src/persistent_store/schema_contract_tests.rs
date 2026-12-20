@@ -1337,7 +1337,7 @@ fn split_store() -> rusqlite::Connection {
 }
 
 fn store_root(tx: &rusqlite::Transaction<'_>, text: &[u8]) -> super::StoreResult<()> {
-    super::root_store::write_root(tx, "g", &mut &text[..], text.len() as u64)
+    super::root_store::write_root(tx, "g", text)
 }
 
 fn write_root(db: &mut rusqlite::Connection, text: &[u8]) -> super::StoreResult<()> {

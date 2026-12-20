@@ -4783,7 +4783,7 @@ mod tests {
         // A text the split form does not reproduce is kept whole.
         let text = br#"{ "username":"spaced","account":{"id":"a"},"modules":[{"id":"m1","n":1},{"id":"m1","n":2}],"explicitGlobalChatVariables":{"k":"v"},"personas":"text"}"#;
         crate::persistent_store::tests::edit_root(&mut store, |transaction, generation| {
-            super::super::root_store::write_root(transaction, generation, &mut &text[..], text.len() as u64)
+            super::super::root_store::write_root(transaction, generation, text)
                 .expect("write a root kept whole");
         });
         let app = crate::test_app::mock_app();

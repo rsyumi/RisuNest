@@ -707,7 +707,7 @@ impl PersistentStore {
                         insert.raw_execute()?;
                     } else {
                         let root = values[0].as_bytes().map_err(|_| invalid("portable root is not text"))?;
-                        root_store::write_root(&transaction, staging, &mut &root[..], root.len() as u64)?;
+                        root_store::write_root(&transaction, staging, &root)?;
                     }
                     staged += 1;
                     if staged % 128 == 0 { probe.backup_items_examined(128); }
@@ -750,7 +750,7 @@ impl PersistentStore {
                 if let Ok(mut value) = serde_json::from_str::<serde_json::Value>(&root) {
                     if value.as_object_mut().is_some_and(super::record_projection::assign_embedded_module_ids) {
                         let root = serde_json::to_string(&value)?;
-                        root_store::write_root(&transaction, staging, &mut root.as_bytes(), root.len() as u64)?;
+                        root_store::write_root(&transaction, staging, root.as_bytes())?;
                     }
                 }
             }
@@ -940,7 +940,7 @@ mod tests {
 
     fn put_root(source: &mut Connection, generation: &str, root: &str) {
         let transaction = source.transaction().unwrap();
-        root_store::write_root(&transaction, generation, &mut root.as_bytes(), root.len() as u64).unwrap();
+        root_store::write_root(&transaction, generation, root.as_bytes()).unwrap();
         transaction.commit().unwrap();
     }
 

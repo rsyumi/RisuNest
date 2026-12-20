@@ -3815,7 +3815,7 @@ fn root_rewrites_write_what_the_parsed_root_writes() {
     let transaction = store.connection.transaction().unwrap();
     let db = &transaction;
     let set = |generation: &str, text: &str| {
-        crate::persistent_store::root_store::write_root(db, generation, &mut text.as_bytes(), text.len() as u64).unwrap();
+        crate::persistent_store::root_store::write_root(db, generation, text.as_bytes()).unwrap();
     };
     let get = |generation: &str| -> String { query::root_text(db, generation).unwrap().unwrap() };
     let serde_form = |text: &str| serde_json::from_str::<Value>(text).is_ok_and(|value| value.to_string() == text);

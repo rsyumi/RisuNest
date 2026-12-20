@@ -640,7 +640,7 @@ fn database_only_replacement_keeps_character_owner_heads_only_for_unchanged_asse
         .replace(r#""embeddedModule":{"id":"kept-embedded"}"#, r#""embeddedModule":{"id":"stale","id":"kept-embedded"}"#);
     let transaction = store.connection.transaction().unwrap();
     crate::persistent_store::root_store::write_root(
-        &transaction, &active, &mut repeated_root.as_bytes(), repeated_root.len() as u64,
+        &transaction, &active, repeated_root.as_bytes(),
     ).unwrap();
     transaction.commit().unwrap();
     assert_eq!(stored_root(&store).matches(r#""stale""#).count(), 2);
