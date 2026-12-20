@@ -19,6 +19,7 @@ use std::cell::Cell;
 use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::fmt;
+use std::io::Write;
 use std::marker::PhantomData;
 
 /// The nesting a stored text's decoder accepts.
@@ -112,8 +113,12 @@ impl<'a> Raw<'a> {
     }
 
     /// Appends what `payload_value::encode` writes for the parsed value.
-    pub(super) fn write_canonical(self, out: &mut Vec<u8>) -> StoreResult<()> {
+    pub(super) fn write_canonical(self, out: &mut dyn Write) -> StoreResult<()> {
         write(self, out, 0, Mode::Canonical)
+    }
+
+    pub(super) fn write_canonical_member(self, out: &mut dyn Write) -> StoreResult<()> {
+        write(self, out, 1, Mode::Canonical)
     }
 
     /// Appends what `serde_json::to_writer` writes for the parsed value.
@@ -190,27 +195,27 @@ pub(super) fn holds_raw_value_token(text: &str, depth: Depth) -> StoreResult<boo
 
 /// Appends what `payload_value::encode` writes for an object of `members`,
 /// whose keys must be distinct.
-pub(super) fn write_canonical_object<'k, 'r>(members: impl IntoIterator<Item = (&'k str, Raw<'r>)>, out: &mut Vec<u8>) -> StoreResult<()> {
-    canonical_members(members.into_iter().collect(), out, 0, Mode::Canonical)
+pub(super) fn write_canonical_object<'k, 'r>(members: impl IntoIterator<Item = (&'k str, Raw<'r>)>, out: &mut dyn Write) -> StoreResult<()> {
+    write_members(members.into_iter().collect(), out, 0, Mode::Canonical)
 }
 
 /// Appends what serde_json writes for an object of `members`, whose keys must
 /// be distinct, with each member's value written by `write_member`.
-pub(super) fn write_json_object<K: AsRef<str>, V>(
+pub(super) fn write_json_object<K: AsRef<str>, V, W: Write + ?Sized>(
     members: impl IntoIterator<Item = (K, V)>,
-    out: &mut Vec<u8>,
-    mut write_member: impl FnMut(&str, V, &mut Vec<u8>) -> StoreResult<()>,
+    out: &mut W,
+    mut write_member: impl FnMut(&str, V, &mut W) -> StoreResult<()>,
 ) -> StoreResult<()> {
-    out.push(b'{');
+    out.write_all(b"{")?;
     for (index, (key, value)) in members.into_iter().enumerate() {
         if index > 0 {
-            out.push(b',');
+            out.write_all(b",")?;
         }
         serde_json::to_writer(&mut *out, key.as_ref())?;
-        out.push(b':');
+        out.write_all(b":")?;
         write_member(key.as_ref(), value, out)?;
     }
-    out.push(b'}');
+    out.write_all(b"}")?;
     Ok(())
 }
 
@@ -273,70 +278,51 @@ enum Mode {
     Strict,
 }
 
-#[derive(Default)]
-enum Abort {
-    #[default]
-    None,
-    /// An object's keys are not strictly ascending.
-    Unordered,
-    Failed(StoreError),
+/// Check before writing: bytes already stored in a part cannot be rewound.
+/// A converted binary's keys are already ordered, so it needs no member table.
+struct Ordered;
+
+impl<'de> Visitor<'de> for Ordered {
+    type Value = bool;
+    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("an object")
+    }
+    fn visit_map<A: MapAccess<'de>>(self, mut entries: A) -> Result<bool, A::Error> {
+        let mut previous: Option<Cow<'de, str>> = None;
+        let mut ordered = true;
+        while let Some(key) = entries.next_key_seed(Key)? {
+            if previous.as_ref().is_some_and(|p| payload_value::key_order(p, &key) != Ordering::Less) {
+                ordered = false;
+            }
+            entries.next_value::<de::IgnoredAny>()?;
+            previous = Some(key);
+        }
+        Ok(ordered)
+    }
 }
 
-/// Writes `value` in one pass when every object in it has strictly ascending
-/// keys, as a converted binary has; otherwise it writes the members of the
-/// outermost object or array one at a time, each in a pass of its own.
-fn write(value: Raw<'_>, out: &mut Vec<u8>, depth: usize, mode: Mode) -> StoreResult<()> {
+fn write(value: Raw<'_>, out: &mut dyn Write, depth: usize, mode: Mode) -> StoreResult<()> {
     if value.first() == b'"' && !value.0.contains('\\') {
-        // A string without escapes is already written as serde_json writes it.
-        out.extend_from_slice(value.0.as_bytes());
+        out.write_all(value.0.as_bytes())?;
         return Ok(());
     }
-    let start = out.len();
-    let abort = Cell::new(Abort::None);
-    match read(value.0, Inline { out: &mut *out, depth, mode, abort: &abort }) {
-        Ok(()) => return Ok(()),
-        Err(error) => match abort.take() {
-            Abort::None => return Err(error),
-            Abort::Failed(failure) => return Err(failure),
-            Abort::Unordered => out.truncate(start),
-        },
-    }
-    if value.first() == b'{' {
-        let object = read(value.0, Members { distinct: mode == Mode::Strict })?;
-        let members: Vec<_> = object.members().collect();
-        if mode == Mode::Json {
-            return write_json_object(members, out, |_, member, out| write(member, out, depth + 1, mode));
-        }
-        canonical_members(members, out, depth, mode)
-    } else {
-        out.push(b'[');
-        for (index, element) in value.elements()?.into_iter().flatten().enumerate() {
-            if index > 0 {
-                out.push(b',');
-            }
-            write(element, out, depth + 1, mode)?;
-        }
-        out.push(b']');
-        Ok(())
-    }
-}
-
-fn canonical_members(mut members: Vec<(&str, Raw<'_>)>, out: &mut Vec<u8>, depth: usize, mode: Mode) -> StoreResult<()> {
-    if depth >= payload_value::DEPTH_LIMIT {
+    if mode != Mode::Json && depth >= payload_value::DEPTH_LIMIT && matches!(value.first(), b'{' | b'[') {
         return Err(invalid_payload());
     }
-    members.sort_by(|a, b| payload_value::key_order(a.0, b.0));
-    out.push(b'{');
-    for (index, (key, member)) in members.into_iter().enumerate() {
-        if index > 0 {
-            out.push(b',');
-        }
-        serde_json::to_writer(&mut *out, key)?;
-        out.push(b':');
-        write(member, out, depth + 1, mode)?;
+    if value.first() == b'{' && !serde_json::Deserializer::from_str(value.0).deserialize_map(Ordered)? {
+        let object = read(value.0, Members { distinct: mode == Mode::Strict })?;
+        return write_members(object.members().collect(), out, depth, mode);
     }
-    out.push(b'}');
-    Ok(())
+    let failure = Cell::new(None);
+    read(value.0, Inline { out, depth, mode, failure: &failure })
+        .map_err(|error| failure.take().unwrap_or(error))
+}
+
+fn write_members(mut members: Vec<(&str, Raw<'_>)>, out: &mut dyn Write, depth: usize, mode: Mode) -> StoreResult<()> {
+    if mode != Mode::Json {
+        members.sort_by(|a, b| payload_value::key_order(a.0, b.0));
+    }
+    write_json_object(members, out, |_, member, out| write(member, out, depth + 1, mode))
 }
 
 /// Checks a text as a parse would. With `token`, it stops at and notes an object
@@ -393,40 +379,34 @@ impl<'de> Visitor<'de> for Check<'_> {
     }
 }
 
-/// Writes one value, stopping with `Abort::Unordered` at an object whose keys
-/// are not strictly ascending in `payload_value::key_order`. Ascending keys are
-/// distinct, so a parse keeps them in text order, and they are already in the
-/// order an encoding sorts them into.
+/// Streams arrays and objects whose keys are already distinct and ordered.
 struct Inline<'o, 'c> {
-    out: &'o mut Vec<u8>,
+    out: &'o mut dyn Write,
     depth: usize,
     mode: Mode,
-    abort: &'c Cell<Abort>,
+    failure: &'c Cell<Option<StoreError>>,
 }
 
 impl Inline<'_, '_> {
-    fn fail<E: de::Error>(&self, abort: Abort) -> E {
-        self.abort.set(abort);
+    fn fail<E: de::Error>(&self, error: impl Into<StoreError>) -> E {
+        self.failure.set(Some(error.into()));
         E::custom("stored JSON write stopped")
     }
 
-    fn number<E: de::Error>(self, number: f64, json: impl serde::Serialize) -> Result<(), E> {
+    fn bytes<E: de::Error>(&mut self, bytes: &[u8]) -> Result<(), E> {
+        self.out.write_all(bytes).map_err(|error| self.fail(error))
+    }
+
+    fn number<E: de::Error>(mut self, number: f64, json: impl serde::Serialize) -> Result<(), E> {
         match self.mode {
-            Mode::Canonical | Mode::Strict => payload_value::write_number(number, &mut *self.out)
-                .map_err(|error| self.fail(Abort::Failed(lww::error(error)))),
-            Mode::Json => serde_json::to_writer(&mut *self.out, &json).map_err(|error| self.fail(Abort::Failed(error.into()))),
+            Mode::Canonical | Mode::Strict => payload_value::write_number(number, &mut self.out)
+                .map_err(|error| self.fail(lww::error(error))),
+            Mode::Json => serde_json::to_writer(&mut *self.out, &json).map_err(|error| self.fail(error)),
         }
     }
 
-    fn nested(&mut self) -> Inline<'_, '_> {
-        Inline { out: &mut *self.out, depth: self.depth + 1, mode: self.mode, abort: self.abort }
-    }
-
-    fn enter<E: de::Error>(&self) -> Result<(), E> {
-        if self.mode != Mode::Json && self.depth >= payload_value::DEPTH_LIMIT {
-            return Err(self.fail(Abort::Failed(invalid_payload())));
-        }
-        Ok(())
+    fn member<E: de::Error>(&mut self, value: &RawValue) -> Result<(), E> {
+        write(Raw(value.get()), self.out, self.depth + 1, self.mode).map_err(|error| self.fail(error))
     }
 }
 
@@ -442,13 +422,11 @@ impl<'de> Visitor<'de> for Inline<'_, '_> {
     fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str("a JSON value")
     }
-    fn visit_bool<E: de::Error>(self, value: bool) -> Result<(), E> {
-        self.out.extend_from_slice(if value { b"true" } else { b"false" });
-        Ok(())
+    fn visit_bool<E: de::Error>(mut self, value: bool) -> Result<(), E> {
+        self.bytes(if value { b"true" } else { b"false" })
     }
-    fn visit_unit<E: de::Error>(self) -> Result<(), E> {
-        self.out.extend_from_slice(b"null");
-        Ok(())
+    fn visit_unit<E: de::Error>(mut self) -> Result<(), E> {
+        self.bytes(b"null")
     }
     fn visit_i64<E: de::Error>(self, value: i64) -> Result<(), E> {
         self.number(value as f64, value)
@@ -460,44 +438,29 @@ impl<'de> Visitor<'de> for Inline<'_, '_> {
         self.number(value, value)
     }
     fn visit_str<E: de::Error>(self, value: &str) -> Result<(), E> {
-        serde_json::to_writer(&mut *self.out, value).map_err(|error| self.fail(Abort::Failed(error.into())))
+        serde_json::to_writer(&mut *self.out, value).map_err(|error| self.fail(error))
     }
     fn visit_seq<A: SeqAccess<'de>>(mut self, mut values: A) -> Result<(), A::Error> {
-        self.enter()?;
-        self.out.push(b'[');
+        self.bytes(b"[")?;
         let mut first = true;
-        loop {
-            let length = self.out.len();
-            if !first {
-                self.out.push(b',');
-            }
-            if values.next_element_seed(self.nested())?.is_none() {
-                self.out.truncate(length);
-                break;
-            }
+        while let Some(value) = values.next_element::<&'de RawValue>()? {
+            if !first { self.bytes(b",")?; }
+            self.member(value)?;
             first = false;
         }
-        self.out.push(b']');
-        Ok(())
+        self.bytes(b"]")
     }
     fn visit_map<A: MapAccess<'de>>(mut self, mut entries: A) -> Result<(), A::Error> {
-        self.enter()?;
-        self.out.push(b'{');
-        let mut previous: Option<Cow<'de, str>> = None;
+        self.bytes(b"{")?;
+        let mut first = true;
         while let Some(key) = entries.next_key_seed(Key)? {
-            if let Some(previous) = &previous {
-                if payload_value::key_order(previous, &key) != Ordering::Less {
-                    return Err(self.fail(Abort::Unordered));
-                }
-                self.out.push(b',');
-            }
-            serde_json::to_writer(&mut *self.out, key.as_ref()).map_err(|error| self.fail(Abort::Failed(error.into())))?;
-            self.out.push(b':');
-            entries.next_value_seed(self.nested())?;
-            previous = Some(key);
+            if !first { self.bytes(b",")?; }
+            serde_json::to_writer(&mut *self.out, key.as_ref()).map_err(|error| self.fail(error))?;
+            self.bytes(b":")?;
+            self.member(entries.next_value::<&'de RawValue>()?)?;
+            first = false;
         }
-        self.out.push(b'}');
-        Ok(())
+        self.bytes(b"}")
     }
 }
 

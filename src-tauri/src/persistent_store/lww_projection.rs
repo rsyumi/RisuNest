@@ -1,6 +1,7 @@
 use super::classification::*;
 use super::*;
 use serde_json::{json, Map};
+use super::super::value_parts;
 use super::super::stored_json::{self, Depth, Document, Object, Raw};
 use super::super::query::{self, character_owner, conversation_owner, preset_owner};
 use super::super::record_fields::{self, RecordFamily, RecordOwner};
@@ -124,25 +125,24 @@ fn capture_root(
 ) -> StoreResult<()> {
     capture_root_fields(db, generation, None, out)
 }
-fn stored_text(
-    db: &Connection,
-    sql: &str,
-    parameters: impl rusqlite::Params,
-) -> StoreResult<Option<String>> {
-    Ok(db.query_row(sql, parameters, |r| r.get(0)).optional()?)
-}
 /// `add` of a stored value, encoded from its text.
 fn add_stored(
     db: &Connection,
     out: &mut BTreeMap<UnitKey, UnitValue>,
     parts: &[&str],
-    write: impl FnOnce(&mut Vec<u8>) -> StoreResult<()>,
+    write: impl FnOnce(&mut dyn std::io::Write) -> StoreResult<()>,
 ) -> StoreResult<()> {
     let key = unit_key(parts)?;
-    let mut canonical = Vec::new();
-    write(&mut canonical)?;
-    out.insert(key, canonical_unit_value(db, canonical)?);
+    out.insert(key, value_parts::encode_bytes(db, &[], write)?);
     Ok(())
+}
+fn add_order(
+    db: &Connection,
+    out: &mut BTreeMap<UnitKey, UnitValue>,
+    parts: &[&str],
+    ids: &[String],
+) -> StoreResult<()> {
+    add_stored(db, out, parts, |out| Ok(serde_json::to_writer(out, ids)?))
 }
 fn stored_fields(
     db: &Connection,
@@ -270,22 +270,25 @@ fn capture_root_record(
         "plugins" => ("name", "record-identity-required", "record-identity-invalid"),
         _ => ("id", "record-identity-required", "record-identity-invalid"),
     };
-    let record = record.object()?;
-    let id = stored_str(record.as_ref().and_then(|record| record.get(id_field)))?.ok_or_else(|| error(required))?;
+    let record = record.object()?.ok_or_else(|| error(required))?;
+    let id = stored_str(record.get(id_field))?.ok_or_else(|| error(required))?;
     if id.is_empty() {
         return Err(error(invalid));
     }
     if collection == "personas" {
         add(db, out, &["exists", "persona", &id], &json!(true))?;
-        stored_fields(db, out, &["persona", &id], record.as_ref(), PERSONA_FIELDS)?;
+        stored_fields(db, out, &["persona", &id], Some(&record), PERSONA_FIELDS)?;
     } else {
         if collection != "plugins" {
             add(db, out, &["exists", collection, &id], &json!(true))?;
         }
-        let members = record.iter().flat_map(Object::members).filter(|(name, _)| *name != "configured_index");
-        add_stored(db, out, &["record", collection, &id], |out| stored_json::write_canonical_object(members, out))?;
+        out.insert(unit_key(&["record", collection, &id])?, record_unit(db, &record)?);
     }
     Ok(id.into_owned())
+}
+fn record_unit(db: &Connection, record: &Object<'_>) -> StoreResult<UnitValue> {
+    let members = record.members().filter(|(name, _)| *name != "configured_index");
+    value_parts::encode_bytes(db, &[], |out| stored_json::write_canonical_object(members, out))
 }
 /// Captures the root's units one field at a time, and a map's or collection's members one at
 /// a time, so no record is held as a value and records are not held together.
@@ -320,8 +323,8 @@ fn capture_root_fields(
             fields.with_value(field, &value, |value| add_stored(db, out, &["root", field], |out| value.write_canonical(out)))?;
         }
     }
-    for (collection, _) in ROOT_RECORDS {
-        let Some(value) = fields.read(collection)?.filter(|_| includes(collection)) else { continue };
+    for (collection, _) in ROOT_RECORDS.into_iter().filter(|(collection, _)| includes(collection)) {
+        let Some(value) = fields.read(collection)? else { continue };
         let mut order = Vec::new();
         let mut seen = HashSet::new();
         fields.visit_records(collection, &value, |record| {
@@ -332,7 +335,7 @@ fn capture_root_fields(
             order.push(id);
             Ok(())
         })?;
-        add(db, out, &["order", collection], &json!(order))?;
+        add_order(db, out, &["order", collection], &order)?;
     }
     if includes("explicitGlobalChatVariables") {
         if let Some(value) = fields.read("explicitGlobalChatVariables")? {
@@ -379,7 +382,7 @@ fn capture_root_member(
             if let Some(body) = root_store::read_members(db, generation, collection, &[id])?.pop().flatten() {
                 with_raw(&body, |record| capture_root_record(db, out, collection, record).map(drop))?;
             }
-            return add(db, out, &["order", collection], &json!(order));
+            return add_order(db, out, &["order", collection], &order);
         }
     }
     capture_root_fields(db, generation, Some(&BTreeSet::from([collection.to_owned()])), out)
@@ -391,56 +394,70 @@ fn root_field(db: &Connection, generation: &str, field: &str) -> StoreResult<Opt
     }
     Ok(query::read_root_fields(db, generation, &[field])?.remove(field))
 }
-/// One member of a root map, or with `id_field` the first record of a root collection that
-/// carries `name`, as a value. Reads only that member when the field is stored as members.
-fn root_member(
+/// Reads only the named member when the field is stored as members.
+fn root_member<T>(
     db: &Connection,
     generation: &str,
     field: &str,
     id_field: Option<&str>,
     name: &str,
-) -> StoreResult<Option<Value>> {
+    read: impl FnOnce(Raw<'_>) -> StoreResult<T>,
+) -> StoreResult<Option<T>> {
     if root_store::read_header(db, generation)?.is_none() {
         return Ok(None);
     }
-    Ok(match root_store::read_field(db, generation, field)? {
-        RootFieldValue::Absent => None,
+    match root_store::read_field(db, generation, field)? {
+        RootFieldValue::Absent => Ok(None),
         RootFieldValue::Members { .. } => {
             let body = root_store::read_members(db, generation, field, &[name])?.pop().flatten();
-            body.map(|body| serde_json::from_slice(&body)).transpose()?
+            body.map(|body| with_raw(&body, read)).transpose()
         }
-        RootFieldValue::Json(text) => {
-            let mut value: Value = serde_json::from_slice(&text)?;
-            match id_field {
-                None => value.get_mut(name).map(Value::take),
-                Some(id_field) => value.as_array_mut().and_then(|records| {
-                    records.iter_mut().find(|record| record.get(id_field).and_then(Value::as_str) == Some(name)).map(Value::take)
-                }),
+        RootFieldValue::Json(text) => with_raw(&text, |value| {
+            if let Some(id_field) = id_field {
+                for record in stored_elements(Some(value))? {
+                    if stored_str(record.object()?.and_then(|record| record.get(id_field)))?.as_deref() == Some(name) {
+                        return read(record).map(Some);
+                    }
+                }
+                Ok(None)
+            } else {
+                value.object()?.and_then(|object| object.get(name)).map(read).transpose()
             }
-        }
-    })
+        }),
+    }
 }
-/// The value a root-held unit has in the stored root, read from the one field or member it
-/// names.
-fn root_unit(db: &Connection, generation: &str, p: &[String]) -> StoreResult<Option<Value>> {
+/// Captures one root member or collection order by its unit key.
+fn root_unit(db: &Connection, generation: &str, p: &[String]) -> StoreResult<Option<UnitValue>> {
     let id_field = |collection: &str| if collection == "plugins" { "name" } else { "id" };
-    Ok(match p[0].as_str() {
-        "root" => root_field(db, generation, &p[1])?,
-        "toggle" | "variable" => root_member(db, generation, "explicitGlobalChatVariables", None, &p[1])?,
-        "preset-protected" => root_member(db, generation, "protectedPresetValues", None, &p[1])?,
-        "persona" => root_member(db, generation, "personas", Some("id"), &p[1])?
-            .and_then(|mut persona| persona.get_mut(&p[2]).map(Value::take)),
-        "record" => root_member(db, generation, &p[1], Some(id_field(&p[1])), &p[2])?,
-        "order" if p[1] == "characters" => root_field(db, generation, "characterOrder")?,
-        "order" if root_store::read_header(db, generation)?.is_some() => match root_store::read_field(db, generation, &p[1])? {
-            RootFieldValue::Absent => None,
-            RootFieldValue::Members { order, .. } => Some(json!(order)),
-            RootFieldValue::Json(text) => serde_json::from_slice::<Value>(&text)?.as_array().map(|records| {
-                json!(records.iter().filter_map(|record| record.get(id_field(&p[1])).and_then(Value::as_str)).collect::<Vec<_>>())
-            }),
-        },
-        _ => None,
-    })
+    let encode = |value: Raw<'_>| value_parts::encode_bytes(db, &[], |out| value.write_canonical(out));
+    match p[0].as_str() {
+        "toggle" | "variable" => root_member(db, generation, "explicitGlobalChatVariables", None, &p[1], encode),
+        "preset-protected" => root_member(db, generation, "protectedPresetValues", None, &p[1], encode),
+        "persona" => root_member(db, generation, "personas", Some("id"), &p[1], |persona| {
+            persona.object()?.and_then(|record| record.get(&p[2])).map(encode).transpose()
+        }).map(Option::flatten),
+        "record" => root_member(db, generation, &p[1], Some(id_field(&p[1])), &p[2], |record| {
+            record_unit(db, &record.object()?.ok_or_else(|| error("record-identity-required"))?)
+        }),
+        "order" if root_store::read_header(db, generation)?.is_some() => {
+            let ids = match root_store::read_field(db, generation, &p[1])? {
+                RootFieldValue::Absent => None,
+                RootFieldValue::Members { order, .. } => Some(order),
+                RootFieldValue::Json(text) => with_raw(&text, |value| {
+                    let Some(records) = value.elements()? else { return Ok(None) };
+                    let mut ids = Vec::new();
+                    for record in records {
+                        if let Some(id) = stored_str(record.object()?.and_then(|record| record.get(id_field(&p[1]))))? {
+                            ids.push(id.into_owned());
+                        }
+                    }
+                    Ok(Some(ids))
+                })?,
+            };
+            ids.map(|ids| value_parts::encode_bytes(db, &[], |out| Ok(serde_json::to_writer(out, &ids)?))).transpose()
+        }
+        _ => Ok(None),
+    }
 }
 fn capture_preset(
     db: &Connection,
@@ -470,7 +487,7 @@ fn capture_presets(
     for id in &ids {
         capture_preset(db, generation, id, out)?;
     }
-    add(db, out, &["order", "presets"], &json!(ids))?;
+    add_order(db, out, &["order", "presets"], &ids)?;
     Ok(())
 }
 fn capture_character(
@@ -495,11 +512,17 @@ fn add_conversation_order(
     ids: &[String],
     folders: Option<Raw<'_>>,
 ) -> StoreResult<()> {
-    let ids = serde_json::to_string(ids)?;
-    let ids = Document::parse(&ids, Depth::Limited)?;
-    let empty = Document::parse("[]", Depth::Limited)?;
-    let members = [("ids", ids.value()), ("folders", folders.unwrap_or(empty.value()))];
-    add_stored(db, out, &["order", "conversations", character_id], |out| stored_json::write_canonical_object(members, out))
+    add_stored(db, out, &["order", "conversations", character_id], |mut out| {
+        out.write_all(br#"{"folders":"#)?;
+        if let Some(folders) = folders {
+            folders.write_canonical_member(out)?;
+        } else {
+            out.write_all(b"[]")?;
+        }
+        out.write_all(br#","ids":"#)?;
+        serde_json::to_writer(&mut out, ids)?;
+        Ok(out.write_all(b"}")?)
+    })
 }
 /// `detail` is the stored detail when it is an object.
 fn capture_character_detail(
@@ -516,13 +539,8 @@ fn capture_character_detail(
     let kind = [("type", get("type").unwrap_or(character.value()))];
     add_stored(db, out, &["exists", "character", id], |out| stored_json::write_canonical_object(kind, out))?;
     stored_fields(db, out, &["character", id], detail, CHARACTER_FIELDS)?;
-    out.remove(&unit_key(&["character", id, "statics"])?);
     if let Some(statics) = get("statics") {
-        let object = statics.object()?;
-        add_stored(db, out, &["character", id, "statics"], |out| match &object {
-            Some(object) => stored_json::write_canonical_object(object.members().filter(|(name, _)| *name != "messages"), out),
-            None => statics.write_canonical(out),
-        })?;
+        add_character_field(db, out, id, "statics", statics)?;
     }
     let archived: Option<String> = db.query_row(
         "SELECT archived_object FROM characters WHERE generation=?1 AND character_id=?2",
@@ -563,6 +581,22 @@ fn capture_character_detail(
     }
     Ok(())
 }
+fn add_character_field(
+    db: &Connection,
+    out: &mut BTreeMap<UnitKey, UnitValue>,
+    id: &str,
+    field: &str,
+    value: Raw<'_>,
+) -> StoreResult<()> {
+    add_stored(db, out, &["character", id, field], |out| {
+        if field == "statics" {
+            if let Some(object) = value.object()? {
+                return stored_json::write_canonical_object(object.members().filter(|(name, _)| *name != "messages"), out);
+            }
+        }
+        value.write_canonical(out)
+    })
+}
 fn capture_character_fields(
     db: &Transaction<'_>,
     generation: &str,
@@ -574,11 +608,9 @@ fn capture_character_fields(
         return Ok(());
     }
     for field in fields {
-        if let Some(mut value) = record_field(db, generation, character_owner(id), field)? {
-            if field == "statics" {
-                if let Some(object) = value.as_object_mut() { object.shift_remove("messages"); }
-            }
-            add(db, out, &["character", id, field], &value)?;
+        let mut text = Vec::new();
+        if record_fields::stream_field(db, generation, character_owner(id), field, &mut text)?.is_some() {
+            with_raw(&text, |value| add_character_field(db, out, id, field, value))?;
         }
     }
     Ok(())
@@ -595,12 +627,21 @@ fn record_field(db: &Connection, generation: &str, owner: RecordOwner<'_>, field
         None => None,
     })
 }
-/// A character's `chatFolders`, or an empty list when the character or the field is absent.
-fn character_folders(db: &Connection, generation: &str, id: &str) -> StoreResult<Value> {
-    if !query::record_exists(db, generation, character_owner(id))? {
-        return Ok(json!([]));
+fn capture_conversation_order(
+    db: &Connection,
+    generation: &str,
+    id: &str,
+    out: &mut BTreeMap<UnitKey, UnitValue>,
+) -> StoreResult<()> {
+    let ids: Vec<String> = db.prepare("SELECT conversation_id FROM conversations WHERE generation=?1 AND character_id=?2 ORDER BY configured_index,conversation_id")?
+        .query_map(params![generation, id], |row| row.get(0))?
+        .collect::<Result<_, _>>()?;
+    let owner = character_owner(id);
+    let mut text = Vec::new();
+    if query::record_exists(db, generation, owner)? && record_fields::stream_field(db, generation, owner, "chatFolders", &mut text)?.is_some() {
+        return with_raw(&text, |folders| add_conversation_order(db, out, id, &ids, Some(folders)));
     }
-    Ok(record_field(db, generation, character_owner(id), "chatFolders")?.unwrap_or(json!([])))
+    add_conversation_order(db, out, id, &ids, None)
 }
 fn capture_conversation(
     db: &Transaction<'_>,
@@ -747,20 +788,7 @@ pub(in crate::persistent_store) fn capture_targets(
         }
     }
     for character_id in conversation_orders {
-        let ids: Vec<String> = {
-            let mut s=db.prepare("SELECT conversation_id FROM conversations WHERE generation=?1 AND character_id=?2 ORDER BY configured_index,conversation_id")?;
-            let v = s
-                .query_map(params![generation, character_id], |r| r.get(0))?
-                .collect::<Result<_, _>>()?;
-            v
-        };
-        let folders = character_folders(db, generation, character_id)?;
-        add(
-            db,
-            &mut out,
-            &["order", "conversations", character_id],
-            &json!({"ids":ids,"folders":folders}),
-        )?;
+        capture_conversation_order(db, generation, character_id, &mut out)?;
     }
     for loc in input.messages_changed.iter().flatten() {
         capture_conversation(
@@ -865,22 +893,7 @@ fn capture_key(
     match p[0].as_str() {
         "character" => capture_character_fields(db, generation, &p[1], &BTreeSet::from([p[2].clone()]), out)?,
         "archive" => capture_character(db, generation, &p[1], false, true, out)?,
-        "order" if p[1] == "conversations" => {
-            let ids: Vec<String> = {
-                let mut q=db.prepare("SELECT conversation_id FROM conversations WHERE generation=?1 AND character_id=?2 ORDER BY configured_index,conversation_id")?;
-                let v = q
-                    .query_map(params![generation, p[2]], |r| r.get(0))?
-                    .collect::<Result<_, _>>()?;
-                v
-            };
-            let folders = character_folders(db, generation, &p[2])?;
-            add(
-                db,
-                out,
-                &["order", "conversations", &p[2]],
-                &json!({"ids":ids,"folders":folders}),
-            )?;
-        }
+        "order" if p[1] == "conversations" => capture_conversation_order(db, generation, &p[2], out)?,
         "order" if p[1] == "plugin-storage" => {
             capture_plugin_order(db, generation, &p[2], out)?;
         }
@@ -892,7 +905,7 @@ fn capture_key(
                     .collect::<Result<_, _>>()?;
                 v
             };
-            add(db, out, &["order", "presets"], &json!(ids))?;
+            add_order(db, out, &["order", "presets"], &ids)?;
         }
         "conversation" | "messages" => {
             capture_conversation(db, generation, &p[1], &p[2], None, true, out)?
@@ -906,10 +919,12 @@ fn capture_key(
             collection => capture_root_member(db, generation, collection, &p[2], out)?,
         },
         "plugin" => {
-            if let Some(text)=stored_text(db,"SELECT value FROM plugin_storage WHERE generation=?1 AND owner=?2 AND storage_key=?3",params![generation,p[1],p[2]])? {
-                let mut canonical=Vec::new();
-                Document::parse(&text,Depth::Limited)?.value().write_canonical(&mut canonical)?;
-                out.insert(key.clone(),canonical_unit_value(db,canonical)?);
+            let mut statement = db.prepare_cached("SELECT value FROM plugin_storage WHERE generation=?1 AND owner=?2 AND storage_key=?3")?;
+            let mut rows = statement.query(params![generation, p[1], p[2]])?;
+            if let Some(row) = rows.next()? {
+                let text = row.get_ref(0)?.as_str().map_err(error)?;
+                let document = Document::parse(text, Depth::Limited)?;
+                out.insert(key.clone(), value_parts::encode_bytes(db, &[], |out| document.value().write_canonical(out))?);
             }
         }
         "asset" | "inlay" => {
@@ -926,9 +941,11 @@ fn capture_key(
                 out.insert(key.clone(), inline(&serde_json::to_value(alias.value)?)?);
             }
         }
+        "root" => capture_root_fields(db, generation, Some(&BTreeSet::from([p[1].clone()])), out)?,
+        "order" if p[1] == "characters" => capture_root_fields(db, generation, Some(&BTreeSet::from(["characterOrder".into()])), out)?,
         _ => {
             if let Some(value) = root_unit(db, generation, &p)? {
-                out.insert(key.clone(), unit_value(db, &value)?);
+                out.insert(key.clone(), value);
             }
         }
     }
@@ -981,7 +998,7 @@ pub(in crate::persistent_store) fn visit_generation_units(
         order.push(id);
     }
     let mut values = BTreeMap::new();
-    add(tx, &mut values, &["order","presets"], &json!(order))?;
+    add_order(tx, &mut values, &["order","presets"], &order)?;
     flush(values)?;
     let mut plugins = tx.prepare("SELECT owner,storage_key FROM plugin_storage WHERE generation=?1 ORDER BY owner,storage_key")?;
     let mut rows = plugins.query([generation])?;
@@ -2045,7 +2062,7 @@ fn apply_value(
                     }
                     "persona" => {
                         // Fields can arrive in a later receive than the membership.
-                        if root_member(tx, generation, "personas", Some("id"), &p[2])?.is_none() {
+                        if root_member(tx, generation, "personas", Some("id"), &p[2], |_| Ok(()))?.is_none() {
                             let unit = [String::from("record"), String::from("personas"), p[2].clone()];
                             apply_root_unit(tx, generation, &unit, Some(json!({"id":p[2]})))?;
                         }
@@ -2689,7 +2706,7 @@ fn capture_plugin_order(
             .collect::<Result<_, _>>()?;
         rows
     };
-    add(db, out, &["order", "plugin-storage", owner], &json!(ids))
+    add_order(db, out, &["order", "plugin-storage", owner], &ids)
 }
 
 type ArchiveObjects = (
