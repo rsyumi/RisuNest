@@ -596,6 +596,7 @@ export interface LwwReceiveHeader {
 }
 
 export interface LwwApplyResult {
+    hasBodyReferences?: boolean
     pluginStorageChangedKeys?: string[]
     revision: DataRevision
     affectedKeys: string[]

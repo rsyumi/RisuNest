@@ -1,8 +1,20 @@
 use super::{error, wire, Change, PersistentStore, StageReceive, StoreResult};
 use crate::asset_repository::PayloadCas;
+use crate::persistent_store::value_parts::dependencies_are_controls;
 use crate::server_sync::SyncError;
 use risunest_sync_wire::{descriptor::try_visit_reference_tree, unit::UnitValue};
 use rusqlite::OptionalExtension;
+
+impl Change {
+    pub(super) fn has_body_references(&self) -> bool {
+        match &self.value {
+            UnitValue::Inline { .. } => matches!(self.key.components()[0].as_str(), "asset" | "inlay"),
+            UnitValue::Object { descriptor, .. } => !dependencies_are_controls(&self.key, descriptor)
+                && (!descriptor.dependencies.is_empty() || descriptor.dependency_root.is_some() || descriptor.relation_root.is_some()),
+            UnitValue::Deleted => false,
+        }
+    }
+}
 
 impl PersistentStore {
     /// A deferred drain or another receive may project staged rows from a previous session.
@@ -36,7 +48,7 @@ impl PersistentStore {
                     None => Ok(true),
                 }
             }
-            UnitValue::Object { descriptor, .. } if !matches!(kind, "messages" | "plugin-local") => {
+            UnitValue::Object { descriptor, .. } if !dependencies_are_controls(&change.key, descriptor) => {
                 // A local archive transition snapshots this device's character and keeps
                 // the sender's shared image references alongside that local archive.
                 if kind == "archive" && self.incoming_archive_transition(change)?.is_some() {

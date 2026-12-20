@@ -833,19 +833,27 @@ describe('production server LWW composition', () => {
             return null
         })
         visible(true); await f.transport!.resumeBinding(bindingContext()); await settle(); f.invoke.mockClear()
+        f.apply.mockResolvedValue({ hasBodyReferences: true })
         assetPage = true; await production.receiveAvailableServerChanges()
         assetPage = true; await production.receiveAvailableServerChanges()
         expect(hydrationCalls()).toHaveLength(0)
         expect(f.invoke.mock.calls.some(([command]) => command === 'server_sync_cancel')).toBe(false)
         finish(); await settle(); expect(hydrationCalls()).toHaveLength(1)
     })
-    it('does not rescan Full residency for empty or message-control-only routine receives', async () => {
+    it('does not rescan Full residency for empty receives, message pages or value parts', async () => {
         production.initializeNativeSyncBindings(); await production.installServerSyncProduction()
         visible(true); await f.transport!.resumeBinding(bindingContext()); await settle(); f.invoke.mockClear()
         await production.receiveAvailableServerChanges(); await settle(); expect(hydrationCalls()).toHaveLength(0)
+        f.apply.mockResolvedValue({ hasBodyReferences: false })
         let messagePage = true
         f.invoke.mockImplementation(async command => {
-            if (command === 'server_sync_lww_pull' && messagePage) { messagePage = false; return { ...emptyReceive(), requestId: 'messages', changes: [{ key: JSON.stringify(['messages', 'character', 'conversation']), stamp: { physicalMs: '0', logical: '0', writerId: 'writer' }, value: { kind: 'object', descriptorHash: 'control', descriptor: { dependencies: ['page-control'] } } }] } }
+            if (command === 'server_sync_lww_pull' && messagePage) {
+                messagePage = false
+                return { ...emptyReceive(), requestId: 'messages', changes: [
+                    { key: '["messages","character","conversation"]', value: { kind: 'object', descriptor: { dependencies: ['page-control'] } } },
+                    { key: '["conversation","character","conversation","scriptstate"]', value: { kind: 'object', descriptor: { scopes: ['value-parts'], dependencies: ['part'] } } },
+                ] }
+            }
             return command === 'server_sync_lww_pull' ? emptyReceive() : null
         })
         await production.receiveAvailableServerChanges(); await settle(); expect(hydrationCalls()).toHaveLength(0)
@@ -1085,7 +1093,7 @@ describe('production server LWW composition', () => {
         const context = { state, signal: new AbortController().signal }
         await f.transport!.resumeBinding(context)
         let complete!: () => void
-        f.apply.mockImplementationOnce(() => new Promise<void>(resolve => { complete = resolve }))
+        f.apply.mockImplementationOnce(() => new Promise(resolve => { complete = () => resolve({ hasBodyReferences: false }) }))
         f.invoke.mockImplementation(async command => command === 'server_sync_lww_pull'
             ? { bindingAuthority: '0', requestId: 'received-page', changes: [], progress: { kind: 'server', cursor: '0' }, admittedTimeUpperMs: '0' }
             : null)
@@ -1595,7 +1603,7 @@ describe('server sync pause', () => {
         await startServer({ again: false })
         visible(true); await settle()
         let complete!: () => void
-        f.apply.mockImplementationOnce(() => new Promise<void>(resolve => { complete = resolve }))
+        f.apply.mockImplementationOnce(() => new Promise(resolve => { complete = () => resolve({ hasBodyReferences: false }) }))
         const base = f.invoke.getMockImplementation()!
         f.invoke.mockImplementation(async (command, args) => command === 'server_sync_lww_pull'
             ? { bindingAuthority: '0', requestId: 'received-page', changes: [], progress: { kind: 'server', cursor: '1' }, admittedTimeUpperMs: '0' } : base(command, args))
@@ -1696,7 +1704,7 @@ describe('server sync pause', () => {
     it('ends a receive that must finish once the page it applies is in, without acknowledging it', async () => {
         await startServer({ again: false })
         let complete!: () => void
-        f.apply.mockClear(); f.apply.mockImplementationOnce(() => new Promise<void>(resolve => { complete = resolve }))
+        f.apply.mockClear(); f.apply.mockImplementationOnce(() => new Promise(resolve => { complete = () => resolve({ hasBodyReferences: false }) }))
         const base = f.invoke.getMockImplementation()!
         f.invoke.mockImplementation(async (command, args) => command === 'server_sync_lww_pull'
             ? { bindingAuthority: '0', requestId: 'received-page', changes: [], progress: { kind: 'server', cursor: '1' }, admittedTimeUpperMs: '0', more: true } : base(command, args))

@@ -335,6 +335,49 @@ fn received_map_preserves_positions_and_rejects_bad_parts_before_projection() {
 }
 
 #[test]
+fn a_staged_value_in_parts_needs_neither_media_custody_nor_a_download() {
+    let (_dir, mut store) = store();
+    let key = unit_key(&["future-unit", "value"]).unwrap();
+    let body = canonical(&Value::String(text(MAX_INLINE_UNIT_BYTES + 1)));
+    let value = crate::persistent_store::value_parts::encode_bytes(&store.connection, &[], |out| {
+        out.write_all(&body)?;
+        Ok(())
+    }).unwrap();
+    let header = stage(&mut store, Change { key: key.clone(), stamp: stamp(1), value: value.clone() }).unwrap();
+    // A drain can run before the interrupted receive resumes.
+    let request = ApplyReceive { header, generating: vec![] };
+    store.lww_drain_deferred(&request).unwrap();
+    assert_eq!(read_unit(&store.connection, &key).unwrap().unwrap().1, value);
+    let result = store.lww_apply_receive(&request).unwrap();
+    assert_eq!(serde_json::to_value(result).unwrap()["hasBodyReferences"], false);
+    store.lww_finish_receive(&request.header).unwrap();
+    assert!(!store.lww_apply_receive(&request).unwrap().has_body_references);
+
+    let mut descriptor = RecordDescriptor::content(risunest_sync_wire::hash(b"opaque"));
+    descriptor.dependencies.push(risunest_sync_wire::hash(b"media"));
+    let media = Change { key: key.clone(), stamp: stamp(2), value: UnitValue::object(descriptor.clone()).unwrap() };
+    let request = ApplyReceive { header: stage(&mut store, media).unwrap(), generating: vec![] };
+    assert!(store.lww_apply_receive(&request).unwrap().has_body_references);
+    store.lww_finish_receive(&request.header).unwrap();
+    assert!(store.lww_apply_receive(&request).unwrap().has_body_references);
+    let (root, pages) = risunest_sync_wire::descriptor::build_reference_tree(&descriptor.dependencies, false).unwrap();
+    for (hash, bytes) in pages { store.lww_put_object(&hash, &bytes).unwrap(); }
+    descriptor.dependencies.clear();
+    descriptor.dependency_root = root;
+    let tree = Change { key, stamp: stamp(3), value: UnitValue::object(descriptor).unwrap() };
+    assert!(receive(&mut store, tree).has_body_references);
+    for kind in ["asset", "inlay"] {
+        let alias = serde_json::json!({
+            "kind": kind, "key": "synthetic", "objectHash": risunest_sync_wire::hash(b"media"),
+            "size": 5, "mime": "image/png", "name": "synthetic", "ext": "png",
+            "inlayType": (kind == "inlay").then_some("image")
+        });
+        let change = Change { key: unit_key(&[kind, "synthetic"]).unwrap(), stamp: stamp(4), value: inline(&alias).unwrap() };
+        assert!(receive(&mut store, change).has_body_references);
+    }
+}
+
+#[test]
 fn large_plugin_local_values_keep_bodies_in_the_device_store() {
     use device_store::plugin_values::PluginDeviceMutation;
     let (_dir, mut store) = store();
