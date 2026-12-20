@@ -528,6 +528,9 @@ pub(crate) struct RootSelection {
     pub(crate) fields: Vec<String>,
     #[serde(default)]
     pub(crate) orders: Vec<String>,
+    /// Ordered fields whose member sizes to return with the order.
+    #[serde(default)]
+    pub(crate) sizes: Vec<String>,
     #[serde(default)]
     pub(crate) members: std::collections::BTreeMap<String, Vec<String>>,
 }
@@ -540,6 +543,10 @@ pub(crate) struct RootSelectionResult {
     pub(crate) revision: i64,
     pub(crate) fields: serde_json::Map<String, Value>,
     pub(crate) orders: serde_json::Map<String, Value>,
+    /// The stored byte size of each member, aligned with the field's order, for a sized field
+    /// whose members are kept as rows. Left out when no field has any.
+    #[serde(skip_serializing_if = "serde_json::Map::is_empty")]
+    pub(crate) sizes: serde_json::Map<String, Value>,
     pub(crate) members: serde_json::Map<String, Value>,
 }
 

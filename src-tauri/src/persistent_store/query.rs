@@ -75,7 +75,7 @@ fn root_fields(connection: &Connection, generation: &str, names: &[&str]) -> Sto
     Ok(fields)
 }
 
-/// The fields, member orders and members a selection names, from one state of the target
+/// The fields, member orders, member sizes and members a selection names, from one state of the target
 /// generation. Reads only the named rows: no other field, no other member, and never the whole
 /// root. `account` is left out as `read_root` leaves it out.
 pub(super) fn read_root_selection(
@@ -90,6 +90,7 @@ pub(super) fn read_root_selection(
             revision: target.revision,
             fields: Map::new(),
             orders: Map::new(),
+            sizes: Map::new(),
             members: selection.members.keys().map(|field| (field.clone(), Value::Object(Map::new()))).collect(),
         };
         if root_store::read_header(connection, generation)?.is_none() {
@@ -108,6 +109,11 @@ pub(super) fn read_root_selection(
                 },
             };
             result.orders.insert(field.clone(), Value::Array(order));
+        }
+        for field in &selection.sizes {
+            if let Some(sizes) = root_store::member_sizes(connection, generation, field)? {
+                result.sizes.insert(field.clone(), Value::Array(sizes.into_iter().map(Value::from).collect()));
+            }
         }
         for (field, names) in &selection.members {
             let identity = identities[field.as_str()];
@@ -144,8 +150,15 @@ pub(super) fn read_root_selection(
 fn selection_identities(selection: &RootSelection) -> StoreResult<std::collections::HashMap<&str, Option<&'static str>>> {
     let invalid = |message: &str| StoreError::Validation { message: message.to_owned() };
     let distinct = |names: &[String]| names.iter().collect::<HashSet<_>>().len() == names.len();
-    if !distinct(&selection.fields) || !distinct(&selection.orders) || selection.members.values().any(|names| !distinct(names)) {
+    if !distinct(&selection.fields)
+        || !distinct(&selection.orders)
+        || !distinct(&selection.sizes)
+        || selection.members.values().any(|names| !distinct(names))
+    {
         return Err(invalid("A root selection names an entry twice"));
+    }
+    if selection.sizes.iter().any(|field| !selection.orders.contains(field)) {
+        return Err(invalid("A root selection sizes a field it does not order"));
     }
     let mut identities = std::collections::HashMap::new();
     for field in selection.orders.iter().chain(selection.members.keys()) {

@@ -25,10 +25,10 @@ import type {
     ConversationWindow,
     DataRevision,
     PersistentRevisionLease,
-    PersistentRoot,
     PluginStorageValue,
     ConversationMutation,
     RootMemberField,
+    RootSelectionResult,
 } from '../storage/persistentDataStore'
 import { readCurrentRevision, RevisionConflictError, ROOT_MEMBER_IDENTITIES } from '../storage/persistentDataStore'
 import {
@@ -291,22 +291,30 @@ function isRootCollection(key: string): key is RootMemberField {
 }
 
 /**
- * The member order of each collection a whole-database read streams; the members are then read in
- * batches. A collection without an order, because it is absent, `null` or kept as some other value,
- * comes back as a field, as the complete reader returns it.
+ * The member order and sizes of each collection a whole-database read streams; the members are
+ * then read in batches. A collection without an order, because it is absent, `null` or kept as some
+ * other value, comes back as a field, as the complete reader returns it.
  */
 async function readPinnedCollections(
     reader: ScopedRevisionReader,
     collections: readonly RootMemberField[],
-): Promise<{ fields: Record<string, unknown>; orders: Record<string, unknown> }> {
-    let orders: Record<string, unknown>
+): Promise<{
+    fields: Record<string, unknown>
+    orders: Partial<Record<RootMemberField, (string | null)[]>>
+    sizes: Partial<Record<RootMemberField, number[]>>
+}> {
+    let parts: RootSelectionResult<never, RootMemberField>
     try {
-        orders = (await readRootSelection(reader, { orders: collections })).orders
+        parts = await readRootSelection(reader, { orders: collections, sizes: collections })
     } catch {
-        return { fields: (await readRootSelection(reader, { fields: collections })).fields, orders: {} }
+        return { fields: (await readRootSelection(reader, { fields: collections })).fields, orders: {}, sizes: {} }
     }
-    const unordered = collections.filter((key) => !Object.hasOwn(orders, key))
-    return { fields: unordered.length ? (await readRootSelection(reader, { fields: unordered })).fields : {}, orders }
+    const unordered = collections.filter((key) => !Object.hasOwn(parts.orders, key))
+    return {
+        fields: unordered.length ? (await readRootSelection(reader, { fields: unordered })).fields : {},
+        orders: parts.orders,
+        sizes: parts.sizes ?? {},
+    }
 }
 
 async function* streamPinnedPluginValues(reader: ScopedRevisionReader, owner: string): AsyncGenerator<PluginStorageValue> {
@@ -1460,7 +1468,7 @@ export function createPluginDatabaseAccess(
             const iterator = (async function* (): AsyncGenerator<PluginDatabaseSnapshotChunk> {
                 let failed = false
                 try {
-                    const root = collectionKeys.length ? await readPinnedCollections(reader, collectionKeys) : { fields: {}, orders: {} }
+                    const root = collectionKeys.length ? await readPinnedCollections(reader, collectionKeys) : { fields: {}, orders: {}, sizes: {} }
                     for (const key of requestedKeys) {
                         if (key === 'characters') {
                             yield { type: 'arrayStart', key }
@@ -1496,7 +1504,8 @@ export function createPluginDatabaseAccess(
                         }
                         if (Object.hasOwn(root.orders, key)) {
                             yield { type: 'arrayStart', key }
-                            for await (const member of iterateRootMembers(reader, key as RootMemberField, 1)) {
+                            const known = { order: root.orders[key as RootMemberField]!, sizes: root.sizes[key as RootMemberField] }
+                            for await (const member of iterateRootMembers(reader, key as RootMemberField, {}, known)) {
                                 yield { type: 'arrayPush', key, value: member }
                             }
                             continue

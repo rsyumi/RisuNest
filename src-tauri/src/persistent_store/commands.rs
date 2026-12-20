@@ -4629,6 +4629,18 @@ mod tests {
         crate::persistent_store::tests::put_root_field(&mut store, "loadouts", &json!([{ "id": "l1", "n": 1 }, { "id": "l1", "n": 2 }]));
         let app = crate::test_app::mock_app();
         app.manage(PersistentStoreState::with_test_store(store));
+        let fields = json!(["modules", "explicitGlobalChatVariables", "loadouts"]);
+        let sized = pds_read_root_selection(app.state(), root_selection(json!({ "orders": fields, "sizes": fields })), None)
+            .expect("read member sizes");
+        let length = |value: serde_json::Value| serde_json::to_vec(&value).unwrap().len();
+        // Sizes follow the order; a field kept as one value has none.
+        assert_eq!(
+            serde_json::to_value(sized).unwrap()["sizes"],
+            json!({
+                "modules": [length(json!({ "id": "m1", "name": "first" })), length(json!({ "id": "m2", "name": "second" }))],
+                "explicitGlobalChatVariables": [length(json!("1")), length(json!("2"))],
+            }),
+        );
         // Damage rows no selection below names, so a read that touches them fails.
         with_store_mut(app.state(), |store| {
             store.connection.execute("DELETE FROM root_members WHERE field = 'modules' AND member = 'm2'", [])?;
@@ -4672,6 +4684,8 @@ mod tests {
             json!({ "orders": ["username"] }),
             json!({ "members": { "modules": ["m1", "m1"] } }),
             json!({ "members": { "username": ["x"] } }),
+            json!({ "sizes": ["modules"] }),
+            json!({ "orders": ["modules"], "sizes": ["modules", "modules"] }),
         ] {
             let result = pds_read_root_selection(app.state(), root_selection(invalid.clone()), None);
             assert!(matches!(result, Err(StoreError::Validation { .. })), "{invalid}");
@@ -4707,6 +4721,7 @@ mod tests {
         let selection = root_selection(json!({
             "fields": ["username", "account"],
             "orders": ["modules", "explicitGlobalChatVariables"],
+            "sizes": ["modules", "explicitGlobalChatVariables"],
             "members": { "modules": ["m1"], "explicitGlobalChatVariables": ["k", "absent"] },
         }));
         assert_eq!(

@@ -123,7 +123,11 @@ function createHarness(options: { unitIntent?: boolean; revisionAdmission?: bool
             readRootSelection: async (selection) => {
                 rootSelections.push(selection)
                 const { characters: _characters, botPresets, pluginCustomStorage, ...root } = database
-                return projectRootSelection(root, revision, selection)
+                const result = projectRootSelection(root, revision, selection)
+                // Member sizes, as the native store returns them for members it keeps apart.
+                const sizes = Object.fromEntries((selection.sizes ?? []).flatMap((field) => result.orders[field]
+                    ? [[field, (root as unknown as Record<string, unknown[]>)[field].map((member) => JSON.stringify(member).length)]] : []))
+                return selection.sizes ? { ...result, sizes } as typeof result : result
             },
             queryPresets: async () => ({
                 revision,
@@ -857,7 +861,7 @@ describe('plugin database access', () => {
         expect(harness.releasedLeases[0]).toHaveBeenCalledOnce()
     })
 
-    it('streams the requested root keys a record at a time without the complete root', async () => {
+    it('streams the requested root keys in budgeted member reads without the complete root', async () => {
         const harness = createHarness({ unitIntent: true })
         const modules = ['m1', 'm2', 'm3'].map((id) => ({ id, name: id, lorebook: [{ key: id, content: `${id} body` }] }))
         harness.pinnedDatabases.push({
@@ -887,13 +891,12 @@ describe('plugin database access', () => {
             { type: 'set', key: 'plugins', value: undefined },
             { type: 'set', key: 'absent', value: undefined },
         ])
-        // No complete root, no unrequested field, no stored setting and no collection read whole: one member per read.
+        // No complete root, no unrequested field, no stored setting and no collection read whole:
+        // one read of the orders, then the members of each collection in reads within the budget.
         expect(harness.rootSelections).toEqual([
-            { orders: ['modules', 'personas', 'plugins'] },
+            { orders: ['modules', 'personas', 'plugins'], sizes: ['modules', 'personas', 'plugins'] },
             { fields: ['plugins'] },
-            { orders: ['modules'] },
-            ...modules.map(({ id }) => ({ members: { modules: [id] } })),
-            { orders: ['personas'] },
+            { members: { modules: ['m1', 'm2', 'm3'] } },
             { members: { personas: ['p1'] } },
         ])
         expect(harness.releasedLeases[0]).toHaveBeenCalledOnce()

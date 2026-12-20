@@ -52,32 +52,84 @@ export function selectedMember<M extends RootMemberField>(
     return Object.hasOwn(members, name) ? members[name] : undefined
 }
 
+/** Targets for one read of root members: at most `maxItems` members and about `maxBytes` stored bytes. */
+export interface RootMemberBudget {
+    readonly maxItems?: number
+    readonly maxBytes?: number
+}
+
 /**
- * The members of a collection or map on the reader's revision, in stored order, read a batch at a
- * time. A field with a member that has no name of its own, or shares one, is read whole.
+ * The members of a collection or map on the reader's revision, in stored order. Members kept apart
+ * are read in selections within the budget; a member over the byte target is read alone, and the
+ * smaller members around it share selections. A field without member sizes, or with a member that
+ * has no name of its own or shares one, is read whole. `known` is the order and sizes an earlier
+ * selection on the same reader returned.
  */
 export async function* iterateRootMembers<M extends RootMemberField>(
     reader: Pick<ScopedRevisionReader, 'revision' | 'readRootSelection'>,
     field: M,
-    batchSize = 64,
+    budget: RootMemberBudget = {},
+    known?: { readonly order: readonly (string | null)[]; readonly sizes?: readonly number[] },
 ): AsyncGenerator<RootMember<M>> {
-    const order: (string | null)[] | undefined = (await readRootSelection(reader, { orders: [field] })).orders[field]
+    const maxItems = budget.maxItems ?? 128
+    const maxBytes = budget.maxBytes ?? 256 * 1024
+    let order = known?.order
+    let sizes = known?.sizes
+    if (!known) {
+        const read = await readRootSelection(reader, { orders: [field], sizes: [field] })
+        order = read.orders[field]
+        sizes = read.sizes?.[field]
+    }
     if (!order) return
-    if (order.some((name) => name === null) || new Set(order).size !== order.length) {
+    if (!sizes || order.some((name) => name === null) || new Set(order).size !== order.length) {
         const whole: unknown = (await readRootSelection(reader, { fields: [field] })).fields[field]
         yield* (Array.isArray(whole) ? whole : Object.values(whole ?? {})) as RootMember<M>[]
         return
     }
+    if (sizes.length !== order.length) throw new Error(`Root member sizes of ${field} do not match its order`)
     const names = order as string[]
-    for (let start = 0; start < names.length; start += batchSize) {
-        const batch = names.slice(start, start + batchSize)
-        const found = await readRootSelection(reader, { members: { [field]: batch } as { [K in M]: string[] } })
+    // Each member's batch in reading order, or -1 for a member read alone.
+    const batchOf = new Int32Array(names.length)
+    const batches: string[][] = []
+    let current: string[] = []
+    let bytes = 0
+    for (let index = 0; index < names.length; index++) {
+        if (sizes[index] > maxBytes) {
+            batchOf[index] = -1
+            continue
+        }
+        if (current.length && (current.length >= maxItems || bytes + sizes[index] > maxBytes)) {
+            batches.push(current)
+            current = []
+            bytes = 0
+        }
+        batchOf[index] = batches.length
+        current.push(names[index])
+        bytes += sizes[index]
+    }
+    if (current.length) batches.push(current)
+    const read = async (batch: string[]) => {
+        const found = (await readRootSelection(reader, { members: { [field]: batch } as { [K in M]: string[] } })).members[field]
         for (const name of batch) {
-            if (!Object.hasOwn(found.members[field], name)) {
+            if (!Object.hasOwn(found, name)) {
                 throw new Error(`Root member ${field}/${name} is missing from revision ${reader.revision}`)
             }
-            yield found.members[field][name]
         }
+        return found
+    }
+    let loaded = -1
+    let members: Record<string, RootMember<M>> = {}
+    for (let index = 0; index < names.length; index++) {
+        const batch = batchOf[index]
+        if (batch < 0) {
+            yield (await read([names[index]]))[names[index]]
+            continue
+        }
+        if (batch !== loaded) {
+            members = await read(batches[batch])
+            loaded = batch
+        }
+        yield members[names[index]]
     }
 }
 

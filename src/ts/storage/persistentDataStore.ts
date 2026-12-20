@@ -47,6 +47,8 @@ export interface RootSelection<
     readonly fields?: readonly F[]
     /** The member names of each field, in stored order. */
     readonly orders?: readonly O[]
+    /** Ordered fields whose member sizes to return with the order. */
+    readonly sizes?: readonly O[]
     /** Members of each field by name. */
     readonly members?: { readonly [K in M]: readonly string[] }
 }
@@ -63,20 +65,29 @@ export interface RootSelectionResult<
     revision: DataRevision
     fields: { [K in F]?: PersistentRoot[K] }
     orders: { [K in O]?: (string | null)[] }
+    /**
+     * The stored byte size of each member, aligned with the field's order, for a sized field whose
+     * members are kept apart. A store that keeps the root as one value returns none.
+     */
+    sizes?: { [K in O]?: number[] }
     members: { [K in M]: Record<string, RootMember<K>> }
 }
 
 export function validateRootSelection(selection: {
     readonly fields?: readonly string[]
     readonly orders?: readonly string[]
+    readonly sizes?: readonly string[]
     readonly members?: { readonly [field: string]: readonly string[] }
 }): void {
     const distinct = (names: readonly unknown[] | undefined) =>
         names === undefined || (Array.isArray(names) && names.every((name) => typeof name === 'string') && new Set(names).size === names.length)
     const memberFields = Object.keys(selection.members ?? {})
-    if (!distinct(selection.fields) || !distinct(selection.orders)
+    if (!distinct(selection.fields) || !distinct(selection.orders) || !distinct(selection.sizes)
         || !Object.values(selection.members ?? {}).every((names) => distinct(names))) {
         throw new TypeError('A root selection names an entry twice')
+    }
+    if (selection.sizes?.some((field) => !selection.orders?.includes(field))) {
+        throw new TypeError('A root selection sizes a field it does not order')
     }
     for (const field of [...selection.orders ?? [], ...memberFields]) {
         if (!Object.hasOwn(ROOT_MEMBER_IDENTITIES, field)) {
