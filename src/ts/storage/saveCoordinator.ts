@@ -28,6 +28,7 @@ import type {
     ContentChangeKey,
     ConversationMutation,
     ConversationMetadataPatch,
+    ConversationEdits,
     ConversationSummary,
     DataRevision,
     PersistentDataStore,
@@ -4248,7 +4249,7 @@ export class SaveCoordinator {
     }
 
     /** Installs a newly observed store head using the same snapshot as the caller's unit projection. */
-    async prepareWindowedRevision(revision: DataRevision, reader?: PersistentRevisionReader): Promise<void> {
+    async prepareWindowedRevision(revision: DataRevision, reader?: PersistentRevisionReader, queued?: ConversationEdits): Promise<void> {
         const baseline = this.windowedCharacterBaseline
         const authority = baseline?.authority
         const overlay = authority?.overlay
@@ -4280,7 +4281,7 @@ export class SaveCoordinator {
                 if (this.windowedCharacterBaseline !== baseline ||
                     !await overlay.rebase(pinned, metadata.value.totalMessages) ||
                     this.windowedCharacterBaseline !== baseline) return
-                this.installWindowedMetadata(baseline, metadata.value.conversation)
+                this.installWindowedMetadata(baseline, metadata.value.conversation, 'remote', queued)
                 this.pendingWindowedMetadata = undefined
             }
             if (reader) await install(reader)
@@ -4310,14 +4311,19 @@ export class SaveCoordinator {
         }
     }
 
-    private installWindowedMetadata(baseline: WindowedSelectedCharacterCapture, stored: WindowedMetadata, origin: 'remote' | 'local' | 'patch' = 'remote'): void {
+    private installWindowedMetadata(baseline: WindowedSelectedCharacterCapture, stored: WindowedMetadata, origin: 'remote' | 'local' | 'patch' = 'remote', queued?: ConversationEdits): void {
         const localCommit = origin === 'local'
         const old = baseline.shell.chats.find((chat) => chat.id === stored.id)
         if (!old) return
         const resident = this.dependencies.captureSelectedCharacter()?.chats.find((chat) => chat.id === stored.id)
         if (resident) {
             const local = cloneOwnPropertiesExcept(resident as unknown as Record<string, unknown>, 'message') as WindowedMetadata
-            const merged = mergeWindowedMetadata(old, local, stored)
+            // Reapply the in-flight keys first, then merge newer edits against that
+            // prefix. A newer delete or restoration can equal the old baseline.
+            const prefix = queued && { set: [], delete: [], scriptstate: queued }
+            const merged = prefix
+                ? mergeWindowedMetadata(withConversationPatch(old, prefix), local, withConversationPatch(stored, prefix))
+                : mergeWindowedMetadata(old, local, stored)
             if (origin === 'patch' && variableMap(stored.scriptstate) && variableMap(merged.scriptstate)) {
                 const map = (resident.scriptstate ??= {})
                 writeVariables(map, variableEdits(variableMap(local.scriptstate) ? local.scriptstate : {}, merged.scriptstate))
@@ -4366,7 +4372,7 @@ export class SaveCoordinator {
             ?? this.pendingWindowedActivationChange?.change.conversation?.after
             ?? baseline.shell.chats.find((chat) => chat.id === authority.conversationId)!
         const localMetadata = captured.shell.chats.find((chat) => chat.id === authority.conversationId)!
-        const metadataChanged = !!conversationPatch(expectedMetadata, localMetadata)
+        const metadataChanged = conversationPatch(expectedMetadata, localMetadata)
         if (authority.sessionVersion === authority.persistedSessionVersion && !metadataChanged) return false
         const prefix = overlay.freeze()
         let acknowledged = false
@@ -4421,7 +4427,7 @@ export class SaveCoordinator {
                     return true
                 } catch (error) {
                     if (acknowledged || !(error instanceof RevisionConflictError) || error.actualRevision <= revision) throw error
-                    await this.observeNewHead(error.actualRevision)
+                    await this.observeNewHead(error.actualRevision, metadataChanged?.scriptstate)
                 }
             }
             return true
@@ -4558,12 +4564,12 @@ export class SaveCoordinator {
         this.installCompleteGenerationHead(owner, character, base, stored, revision, true)
     }
 
-    private async observeNewHead(revision: DataRevision): Promise<void> {
+    private async observeNewHead(revision: DataRevision, queued?: ConversationEdits): Promise<void> {
         while (true) {
             try {
                 if (revision > this.revision) await this.prepareCompleteGenerationRevision(revision)
                 this.currentRevision = revision
-                await this.prepareWindowedRevision(revision)
+                await this.prepareWindowedRevision(revision, undefined, queued)
                 return
             } catch (error) {
                 if (!(error instanceof RevisionConflictError) || error.actualRevision <= revision) throw error

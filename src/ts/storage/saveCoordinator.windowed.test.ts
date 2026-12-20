@@ -1546,23 +1546,29 @@ describe('SaveCoordinator', () => {
         })
 
         it('keeps independent remote and newer local variable writes during a windowed save', async () => {
-            const { harness, other, revision, store } = await makeDurableWindowedHarness([], undefined, { $a: 0, $b: 0 })
-            await other.commit({ expectedRevision: revision, conversations: [{ characterId: 'char-a', conversationId: 'two',
+            const { harness, other, revision, store } = await makeDurableWindowedHarness([], undefined, { $a: 0, $b: 0, $restored: 'before', $removed: 'before' })
+            const remote = () => other.commit({ expectedRevision: revision, conversations: [{ characterId: 'char-a', conversationId: 'two',
                 type: 'replace-range', start: 0, deleteCount: 0, messages: [],
-                patch: { set: [], delete: [], scriptstate: { set: [['$b', 2], ['$remote', 'new']], delete: [] } },
+                patch: { set: [], delete: [], scriptstate: { set: [['$b', 2], ['$temp', 'remote'], ['$remote', 'new']], delete: ['$restored'] } },
             }] })
             const live = harness.selected().chats[0]
             live.scriptstate!.$a = 1
+            delete live.scriptstate!.$restored
+            live.scriptstate!.$temp = 'queued'
+            delete live.scriptstate!.$removed
             harness.coordinator.markPersistentDataDirty(1)
             const commit = store.commit.bind(store)
             vi.spyOn(store, 'commit').mockImplementationOnce(async input => {
+                await remote()
                 live.scriptstate!.$a = 3
+                live.scriptstate!.$restored = 'before'
+                delete live.scriptstate!.$temp
                 live.scriptstate!.$late = 'new'
                 harness.coordinator.markPersistentDataDirty(1)
                 return commit(input)
             })
             await harness.coordinator.flushPendingDataLocally('rebase')
-            const expected = { $a: 3, $b: 2, $remote: 'new', $late: 'new' }
+            const expected = { $a: 3, $b: 2, $remote: 'new', $late: 'new', $restored: 'before' }
             expect(live.scriptstate).toEqual(expected)
             expect((await other.readConversation('char-a', 'two'))?.value.scriptstate).toEqual(expected)
         })

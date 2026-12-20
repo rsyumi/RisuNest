@@ -509,6 +509,14 @@ describe('persistent save mutation observation', () => {
             expect(coordinator.adoptHydratedCharacter(revision, coordinator.mutationGeneration, database.characters[0])).toBe(true)
             const baseline = canonicalCapture?.materializedCharacters?.().get('synthetic-character') ?? null
             const baselineJson = JSON.stringify(baseline)
+            if (capture === 'reactive') {
+                disposers.push(observePersistentSaveChanges({
+                    readDatabase: () => database,
+                    readSelectedCharacter: () => database.characters[0],
+                    markDirty: () => coordinator.markPersistentDataDirty(1),
+                }))
+                flushSync()
+            }
             traversals = 0
             if (kind === 'turn') {
                 const operation = createConversationOperationContext(session, database.characters[0].chats[0])
@@ -542,6 +550,7 @@ describe('persistent save mutation observation', () => {
                 return clone(value, options)
             }) as typeof structuredClone)
             try {
+                flushSync()
                 await coordinator.flushPendingDataLocally('variable-only')
             } finally {
                 serialized.mockRestore()
@@ -551,6 +560,24 @@ describe('persistent save mutation observation', () => {
             expect(onPersisted).toHaveBeenCalledTimes(kind === 'turn' ? 1 : 2)
             expect(coordinator.hasPendingPersistenceWork).toBe(false)
             expect(JSON.stringify(baseline)).toBe(baselineJson)
+            if (capture === 'reactive' && kind === 'turn') {
+                const chat = database.characters[0].chats[0]
+                const retained = chat.scriptstate!
+                traversals = 0
+                chat.scriptstate!.$turn = '2'
+                flushSync()
+                expect(coordinator.hasPendingPersistenceWork).toBe(true)
+                await coordinator.flushPendingDataLocally('parser')
+                delete retained.$translation
+                flushSync()
+                expect(coordinator.hasPendingPersistenceWork).toBe(true)
+                await coordinator.flushPendingDataLocally('remove')
+                expect(traversals).toBe(0)
+                expect(commit.mock.calls.slice(1).flatMap(([request]) => request.conversations?.map(mutation =>
+                    mutation.type === 'replace-range' ? mutation.patch?.scriptstate : null))).toEqual([
+                    { set: [['$turn', '2']], delete: [] }, { set: [], delete: ['$translation'] },
+                ])
+            }
             return { request: commit.mock.calls[0][0], readsMessages }
         }
 

@@ -149,12 +149,13 @@ describe('production reactive persistence captures', () => {
         const state = fixture()
         const owner = state.database.characters[0] as any
         owner.metadata = { nested: { value: 'x'.repeat(1024 * 1024) } }
-        const chat = { id: 'shell', note: '' }
+        const chat = { id: 'shell', note: '', scriptstate: { $state: { turns: [1] } } }
         Object.defineProperty(chat, 'message', { enumerable: false, get: () => { throw new Error('body must stay unread') } })
         owner.chats = [chat]
         const cached = createPersistenceCanonicalCapture({ root: () => state.database, pluginStorage: () => null,
             presets: () => [], character: () => owner, characters: () => state.database.characters })
-        const first = cached.characterShell!()!
+        const capture = state.derived(() => cached.characterShell!()!)
+        const first = capture()
         expect(cached.characterShell!()).toBe(first)
         owner.lastInteraction = 42
         const next = cached.characterShell!()!
@@ -164,6 +165,14 @@ describe('production reactive persistence captures', () => {
         expect((edited.value as typeof owner).metadata).not.toBe((first.value as typeof owner).metadata)
         expect((edited.value as any).metadata.nested.value).toBe('nested edit')
         expect((first.value as any).metadata.nested.value.length).toBe(1024 * 1024)
+        const retained = owner.chats[0].scriptstate.$state
+        retained.turns.push(2)
+        const appended = capture()
+        expect(appended.value.chats[0].scriptstate).toEqual({ $state: { turns: [1, 2] } })
+        retained.turns[0] = 3
+        expect(capture().value.chats[0].scriptstate).toEqual({ $state: { turns: [3, 2] } })
+        expect(appended.value.chats[0].scriptstate).toEqual({ $state: { turns: [1, 2] } })
+        expect(first.value.chats[0].scriptstate).toEqual({ $state: { turns: [1] } })
     })
 
     it('preserves message serialization hook indices and detects nonreactive hook changes', () => {

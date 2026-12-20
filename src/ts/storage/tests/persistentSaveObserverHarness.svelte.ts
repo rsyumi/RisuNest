@@ -5,6 +5,10 @@ export function createPersistentSaveObserverHarness(initial: Database) {
     let selectedIndex = $state(0)
     let unrelated = $state(0)
     return {
+        derived<T>(read: () => T) {
+            const value = $derived.by(read)
+            return () => value
+        },
         get database() {
             return database
         },

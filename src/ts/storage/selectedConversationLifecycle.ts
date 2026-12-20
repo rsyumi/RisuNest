@@ -1,3 +1,5 @@
+import { untrack } from 'svelte'
+import { createSubscriber } from 'svelte/reactivity'
 import { safeStructuredClone } from '../safeStructuredClone'
 import type { Chat } from './database.svelte'
 import type { ConversationEdits } from './persistentDataStore'
@@ -17,7 +19,7 @@ interface VariableCapture {
 }
 const absent = Symbol('absent')
 const versions = new WeakMap<Variables, VariableCapture>()
-const tracked = new WeakMap<Variables, () => Variables>()
+const tracked = new WeakMap<Variables, { capture: () => Variables; subscribe: () => void }>()
 const drafts = new WeakMap<Variables, { base: Variables; changes: Map<string, unknown> }>()
 
 function variableView(read: (key: string) => unknown, names: () => string[], changes?: Map<string, unknown>): Variables {
@@ -76,6 +78,14 @@ export function draftVariables(base: Variables): Variables {
     return result
 }
 
+/** Observe the installed write tracker without reading any variable values. */
+export function subscribeVariableWrites(value: unknown): boolean {
+    const tracker = variableMap(value) && tracked.get(value)
+    if (!tracker) return false
+    tracker.subscribe()
+    return true
+}
+
 export function captureVariables(chat: { scriptstate?: unknown }): unknown {
     const state = chat.scriptstate
     if (state === undefined) return undefined
@@ -83,11 +93,17 @@ export function captureVariables(chat: { scriptstate?: unknown }): unknown {
     if (versions.has(state)) return state
     const draft = drafts.get(state)
     if (draft) return draftVariables(state)
-    const capture = tracked.get(state)
-    if (capture) return capture()
+    const tracker = tracked.get(state)
+    if (tracker) return tracker.capture()
+    let notify: (() => void) | undefined
+    const subscribe = createSubscriber(update => {
+        notify = update
+        return () => { notify = undefined }
+    })
     let current: VariableCapture | undefined
     const captures = new Set<WeakRef<VariableCapture>>()
-    const snapshot = () => {
+    const capture = () => {
+        subscribe()
         if (current && !current.before.size) return current.view
         const before = new Map<string, unknown>()
         const view = variableView(key => {
@@ -120,24 +136,33 @@ export function captureVariables(chat: { scriptstate?: unknown }): unknown {
                     ? watch(value, parent ?? key) : value
             },
             set(target, key, value) {
+                if (Object.hasOwn(target, key) && Reflect.get(target, key) === value) return Reflect.set(target, key, value)
                 remember(parent ?? key)
-                return Reflect.set(target, key, value)
+                const changed = Reflect.set(target, key, value)
+                if (changed) notify?.()
+                return changed
             },
             defineProperty(target, key, descriptor) {
                 remember(parent ?? key)
-                return Reflect.defineProperty(target, key, descriptor)
+                const changed = Reflect.defineProperty(target, key, descriptor)
+                if (changed) notify?.()
+                return changed
             },
             deleteProperty(target, key) {
                 remember(parent ?? key)
-                return Reflect.deleteProperty(target, key)
+                const changed = Reflect.deleteProperty(target, key)
+                if (changed) notify?.()
+                return changed
             },
         })
         nested.set(source, proxy)
         return proxy
     }
-    chat.scriptstate = watch(state)
-    tracked.set(chat.scriptstate as Variables, snapshot)
-    return snapshot()
+    // The first read can come from a derived. Installing the write tracker is
+    // bookkeeping, and the tracker itself invalidates readers on later edits.
+    untrack(() => { chat.scriptstate = watch(state) })
+    tracked.set(chat.scriptstate as Variables, { capture, subscribe })
+    return capture()
 }
 
 /** Only an explicit replacement has no shared capture and needs a full key pass. */
