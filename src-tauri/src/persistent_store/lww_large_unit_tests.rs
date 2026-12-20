@@ -507,6 +507,18 @@ fn received_map_preserves_positions_and_rejects_bad_parts_before_projection() {
     assert!(record_fields::map_runs(&store.connection, &generation, owner).unwrap().is_empty());
 }
 
+impl PersistentStore {
+    // Emulate a peer that publishes a field this build cannot project.
+    pub(crate) fn seed_future_split_unit(&self) -> (UnitKey, UnitValue) {
+        let key = unit_key(&["future-unit", "value"]).unwrap();
+        let value = unit_value(&self.connection, &Value::String(format!("{{{{inlay::future}}}}{}", text(MAX_INLINE_UNIT_BYTES)))).unwrap();
+        assert!(matches!(&value, UnitValue::Object { descriptor, .. }
+            if crate::persistent_store::value_parts::is_parts(descriptor)));
+        put_unit(&self.connection, &key, &stamp(1), &value, "future", Some(self.lww_binding_authority().unwrap())).unwrap();
+        (key, value)
+    }
+}
+
 #[test]
 fn a_staged_value_in_parts_needs_neither_media_custody_nor_a_download() {
     let (_dir, mut store) = store();
@@ -669,6 +681,14 @@ fn waiting_and_staged_parts_hold_files_and_aliases_across_a_part_boundary() {
         params![page.changes[0].key.as_str(), serde_json::to_string(&stamp(1)).unwrap(), serde_json::to_string(&value).unwrap()]).unwrap();
     let roots = snapshot::collect_asset_roots(&store.connection).unwrap();
     assert!(roots.object_hashes.contains(&file.content_hash));
+    assert!(store.delete_orphaned_asset_aliases(&cleanup).unwrap().is_empty());
+    let future = unit_key(&["future-unit", "value"]).unwrap();
+    store.connection.execute("UPDATE lww_receive_rows SET key=?1", [future.as_str()]).unwrap();
+    let roots = snapshot::collect_asset_roots(&store.connection).unwrap();
+    assert!(roots.object_hashes.contains(&file.content_hash));
+    assert!(store.delete_orphaned_asset_aliases(&cleanup).unwrap().is_empty());
+    store.connection.execute("DELETE FROM message_page_objects WHERE hash=?1", [&list.parts[0].hash]).unwrap();
+    assert!(snapshot::collect_asset_roots(&store.connection).unwrap().retain_all_objects);
     assert!(store.delete_orphaned_asset_aliases(&cleanup).unwrap().is_empty());
     store.connection.execute("UPDATE lww_receive_rows SET status='done'", []).unwrap();
     assert_eq!(store.delete_orphaned_asset_aliases(&cleanup).unwrap().len(), 1);

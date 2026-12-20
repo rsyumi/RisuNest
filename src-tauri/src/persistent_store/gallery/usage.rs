@@ -302,7 +302,14 @@ pub(in crate::persistent_store) fn pending_fence(db: &Connection) -> StoreResult
 
 fn observe_pending(db: &Connection, result: &mut UsageResult, cancel: &AtomicBool) -> StoreResult<()> {
     use risunest_sync_wire::unit::{UnitKey, UnitValue};
+    use super::super::{external_capture::has_text_control, lww};
     let location = GalleryLocation { kind: "pending".into(), ..Default::default() };
+    let observe_control = |value: &UnitValue, result: &mut UsageResult| {
+        let mut roots = crate::asset_repository::migration_gc::AssetRootSet::default();
+        snapshot::observe_text_control(db, value, &mut roots);
+        for key in &roots.inlay_ids { add_location(result, key, &location); }
+        if roots.retain_all_objects || !roots.cold_keys.is_empty() { result.unchecked_records += 1; }
+    };
     let mut statement = db.prepare("SELECT key,value FROM lww_receive_rows WHERE status IN ('staged','held','deferred') ORDER BY request_id,key")?;
     let mut rows = statement.query([])?;
     while let Some(row) = rows.next()? {
@@ -321,12 +328,29 @@ fn observe_pending(db: &Connection, result: &mut UsageResult, cancel: &AtomicBoo
                     let messages = risunest_external_storage_format::logical_records::decode_message_page(&body).map_err(|_| invalid("invalid pending page"))?;
                     for message in messages { observe_value(&message, &location, result, cancel)?; }
                 }
-            } else if matches!(value, UnitValue::Inline { .. }) || super::super::external_capture::is_large_unit(&key) {
-                if let Some(value) = super::super::lww::json_value_resolved(db, &value)? { observe_value(&value, &location, result, cancel)?; }
+            } else if matches!(value, UnitValue::Inline { .. }) {
+                if let Some(value) = lww::json_value_resolved(db, &value)? { observe_value(&value, &location, result, cancel)?; }
+            } else if has_text_control(&key, &value) {
+                observe_control(&value, result);
             } else {
                 // Opaque or archived pending objects have not been projected into scannable records.
                 result.unchecked_records += 1;
             }
+            Ok(())
+        })();
+        if outcome.is_err() { result.unchecked_records += 1; }
+    }
+    // Applied fields from newer peers can still await projection. Read only the keys
+    // for fields that the gallery already scanned in the projected tables.
+    let mut statement = db.prepare("SELECT key FROM lww_units")?;
+    let mut rows = statement.query([])?;
+    while let Some(row) = rows.next()? {
+        if cancel.load(Ordering::Acquire) { return Err(invalid("attachment usage scan cancelled")); }
+        let outcome = (|| -> StoreResult<()> {
+            let key: UnitKey = row.get::<_, String>(0)?.try_into().map_err(|_| invalid("invalid unit key"))?;
+            if lww::lww_known_unit_key(&key) { return Ok(()); }
+            let Some((_, value)) = lww::read_unit(db, &key)? else { return Err(invalid("unit unavailable")); };
+            if has_text_control(&key, &value) { observe_control(&value, result); }
             Ok(())
         })();
         if outcome.is_err() { result.unchecked_records += 1; }

@@ -485,11 +485,7 @@ impl PersistentStore {
                 let key: risunest_sync_wire::unit::UnitKey = row.get::<_,String>(0)?.try_into().map_err(|_|invalid("invalid original unit key"))?;
                 let value: risunest_sync_wire::unit::UnitValue = serde_json::from_str(&row.get::<_,String>(1)?)?;
                 value.validate().map_err(|e| invalid(&e.to_string()))?;
-                if super::lww::lww_known_unit_key(&key) {
-                    if let risunest_sync_wire::unit::UnitValue::Object { descriptor, .. } = &value {
-                        large.insert(descriptor.object_hash.clone());
-                    }
-                }
+                large.extend(super::external_capture::control_body_hash(&key,&value));
                 manifests.extend(super::external_capture::message_manifest_hash(&key,&value));
                 writer.put(&key,&value)?;
             }
@@ -504,8 +500,7 @@ impl PersistentStore {
             Ok(source.query_row("SELECT body FROM backup_controls WHERE hash=?1",[hash],|row|row.get(0)).optional()?)
         };
         let pages = super::external_capture::OriginalMessagePages::from_manifests(manifests,&read_manifest);
-        // A control above the bound is read only as a known unit body or as a
-        // page whose manifest declares that length.
+        // A control above the bound must be a unit body, part list or declared message page.
         let read = |hash: &str| -> StoreResult<Option<Vec<u8>>> {
             let row: Option<(i64,Option<Vec<u8>>)> = source.query_row("SELECT length(body),CASE WHEN length(body)<=?2 THEN body END FROM backup_controls WHERE hash=?1",
                 rusqlite::params![hash,risunest_sync_wire::MAX_METADATA_BYTES as i64],|row|Ok((row.get(0)?,row.get(1)?))).optional()?;
@@ -1205,6 +1200,7 @@ mod tests {
             })),
             ..Default::default()
         }).unwrap();
+        let (future_key, future_value) = store.seed_future_split_unit();
         let lease = store.lww_acquire_library_backup_capture(store.revision().unwrap()).unwrap().lease;
         let value = store.lww_backup_unit_values(&lease).unwrap().remove(&key).unwrap();
         let UnitValue::Object { descriptor, .. } = &value else { panic!() };
@@ -1220,6 +1216,11 @@ mod tests {
         let mut target = PersistentStore::open(target_dir.path()).unwrap();
         let stage = target.replace_begin().unwrap();
         target.stage_portable_units(&stage.staging_id, &catalog.db, &Never).unwrap();
+        let future = target.replacement_source_units(&stage.staging_id).map(Result::unwrap)
+            .find(|(candidate, _)| *candidate == future_key).unwrap().1;
+        assert_eq!(future, future_value);
+        assert!(lww::json_value_resolved(&target.connection, &future).unwrap().unwrap()
+            == lww::json_value_resolved(&store.connection, &future_value).unwrap().unwrap());
         let staged = target.replacement_source_units(&stage.staging_id).map(Result::unwrap)
             .find(|(candidate, _)| *candidate == key).unwrap().1;
         assert_eq!(staged, value);

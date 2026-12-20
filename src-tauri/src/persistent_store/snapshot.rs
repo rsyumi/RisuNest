@@ -1155,6 +1155,12 @@ pub(super) fn waiting_asset_roots(store: &super::PersistentStore) -> StoreResult
 
 type ObjectUnits = Vec<StoreResult<(risunest_sync_wire::unit::UnitKey, risunest_sync_wire::unit::UnitValue)>>;
 
+pub(super) fn observe_text_control(connection: &Connection, value: &risunest_sync_wire::unit::UnitValue, roots: &mut AssetRootSet) {
+    scan_streamed_document(connection, roots, |mut out| {
+        super::value_parts::stream_stored_db(connection, value, &mut out)
+    });
+}
+
 fn observe_lww_unit(
     connection: &Connection, key: risunest_sync_wire::unit::UnitKey, value: risunest_sync_wire::unit::UnitValue,
     roots: &mut AssetRootSet, object_units: &mut ObjectUnits,
@@ -1163,10 +1169,8 @@ fn observe_lww_unit(
     if let Some((decoded, json)) = value.validated_inline().map_err(|error| validation(error.to_string()))? {
         observe_json_value(&inline_root_json(&decoded, json)?, None, roots);
     } else if matches!(value, UnitValue::Object { .. }) {
-        if super::external_capture::is_large_unit(&key) {
-            scan_streamed_document(connection, roots, |mut out| {
-                super::value_parts::stream_stored_db(connection, &value, &mut out)
-            });
+        if super::external_capture::has_text_control(&key, &value) {
+            observe_text_control(connection, &value, roots);
         } else {
             object_units.push(Ok((key, value)));
         }

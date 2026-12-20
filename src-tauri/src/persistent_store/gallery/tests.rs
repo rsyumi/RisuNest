@@ -82,7 +82,8 @@ fn gallery_pages_are_bounded_and_delete_is_one_revision_gated_commit() {
 fn gallery_scan_covers_roots_and_message_variants_from_one_real_snapshot() {
     let (_directory, mut store) = fixture();
     use super::super::{active_generation, query, record_fields::{self, RecordFieldKind}, root_store::{self, RootFieldKind, RootFieldValue}};
-    for key in ["detail","conversation","message","variant","settings","preset","plugin","unused","large","variable","global"] { put(&mut store,&alias(key,"image",json!({}))); }
+    for key in ["detail","conversation","message","variant","settings","preset","plugin","unused","large","variable","global","future"] { put(&mut store,&alias(key,"image",json!({}))); }
+    store.seed_future_split_unit();
     character(&mut store);
     // Attachments that only a field row, a map entry or a root member names.
     store.commit(&WorkingSetCommit { expected_revision:store.revision().unwrap(), add_character:Some(json!({
@@ -99,7 +100,8 @@ fn gallery_scan_covers_roots_and_message_variants_from_one_real_snapshot() {
     store.commit(&WorkingSetCommit { expected_revision:revision, root:Some(json!({"note":"{{inlay::settings}} {{inlay::unused}}"})), ..Default::default() }).unwrap();
     prepared.run();
     let status=store.gallery_scan_status().unwrap().unwrap();
-    assert_eq!((status.state.as_str(),status.revision,status.counts.used,status.counts.unused),("complete",revision,10,1));
+    assert_eq!((status.state.as_str(),status.revision,status.counts.used,status.counts.unused),("complete",revision,11,1));
+    assert_eq!(store.gallery_locations("future").unwrap().state.as_deref(),Some("used"));
     assert_eq!((status.completed_conversations,status.total_conversations),(2,2));
     assert_eq!(store.gallery_locations("unused").unwrap().state.as_deref(),Some("unused"));
     for (key,kind) in [("large","character"),("variable","conversation"),("global","settings")] {
@@ -268,7 +270,7 @@ fn pending_sync_references_and_same_revision_receives_guard_unused_deletion() {
     use super::super::lww::{self, ApplyReceive, Change, Header, Progress, StageReceive};
     use risunest_sync_wire::stamp::Stamp;
     let (_directory, mut store) = fixture();
-    for key in ["held", "deferred", "split", "unused"] { put(&mut store, &alias(key, "image", json!({}))); }
+    for key in ["held", "deferred", "split", "future", "unused"] { put(&mut store, &alias(key, "image", json!({}))); }
     character(&mut store);
     let original = scan(&mut store);
     let header = Header { binding_authority: store.lww_binding_authority().unwrap(), request_id: "gallery-pending".into() };
@@ -286,20 +288,22 @@ fn pending_sync_references_and_same_revision_receives_guard_unused_deletion() {
     let message_key = lww::unit_key(&["messages", "character", "conversation"]).unwrap();
     let value = lww::read_unit(&source.connection, &message_key).unwrap().unwrap().1;
     let split = super::super::external_capture::split_reference(&store.connection);
+    let future = lww::unit_value(&store.connection, &json!(["{{inlay::future}}", "f".repeat(risunest_sync_wire::unit::MAX_INLINE_UNIT_BYTES)])).unwrap();
     store.lww_stage_receive(&StageReceive { header: header.clone(), changes: vec![
         Change { key: lww::unit_key(&["character", "missing-parent", "desc"]).unwrap(), stamp: stamp.clone(), value: lww::inline(&json!("{{inlay::held}}")).unwrap() },
         Change { key: lww::unit_key(&["character", "missing-parent", "notes"]).unwrap(), stamp: stamp.clone(), value: split },
+        Change { key: lww::unit_key(&["character", "missing-parent", "future"]).unwrap(), stamp: stamp.clone(), value: future },
         Change { key: message_key, stamp, value },
     ], progress: Progress { kind: "server".into(), cursor: 1.into(), writer_id: None }, admitted_time_upper_ms: u64::MAX.into() }).unwrap();
     let applied = store.lww_apply_receive(&ApplyReceive { header: header.clone(), generating: vec![super::super::lww::MessageLocator { character_id: "character".into(), conversation_id: "conversation".into(), start: None }] }).unwrap();
-    assert_eq!((applied.held_keys.len(), applied.deferred_keys.len()), (2, 1));
+    assert_eq!((applied.held_keys.len(), applied.deferred_keys.len()), (3, 1));
     store.lww_finish_receive(&header).unwrap();
     assert_eq!(store.revision().unwrap(), original.revision);
     assert!(matches!(store.gallery_delete(&["held".into(), "deferred".into()], original.revision, Some(&original.id)), Err(StoreError::RevisionConflict {..})));
     assert!(store.gallery_missing_keys(&["held".into(), "deferred".into()]).unwrap().is_empty());
     let rescanned = scan(&mut store);
-    assert_eq!((rescanned.counts.used, rescanned.counts.unused, rescanned.unchecked_records), (3, 1, 0));
-    for key in ["held", "deferred", "split"] {
+    assert_eq!((rescanned.counts.used, rescanned.counts.unused, rescanned.unchecked_records), (4, 1, 0));
+    for key in ["held", "deferred", "split", "future"] {
         let locations = store.gallery_locations(key).unwrap();
         assert_eq!(locations.state.as_deref(), Some("used"));
         assert_eq!(locations.locations[0].kind, "pending");
