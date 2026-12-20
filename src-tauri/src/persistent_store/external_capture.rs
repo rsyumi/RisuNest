@@ -129,9 +129,7 @@ impl PersistentStore {
         for unit in units.units()? {
             check(probe)?;
             let (key,value) = unit?;
-            if super::lww::lww_known_unit_key(&key) {
-                if let risunest_sync_wire::unit::UnitValue::Object {descriptor,..} = &value { large.insert(descriptor.object_hash.clone()); }
-            }
+            large.extend(control_body_hash(&key, &value));
             if let Some(hash) = message_manifest_hash(&key,&value) { manifests.push(hash); }
         }
         let read_manifest = |manifest: &str| -> StoreResult<Option<Vec<u8>>> {
@@ -255,15 +253,17 @@ pub(crate) fn is_large_unit(key:&risunest_sync_wire::unit::UnitKey)->bool {
     super::lww::lww_known_unit_key(key) && !matches!(key.components()[0].as_str(),"messages"|"archive")
 }
 
-/// The body hashes of the large units in `units`, the only controls besides
-/// indivisible message pages that may exceed the metadata bound.
-pub(crate) fn large_unit_body_hashes(units:&BTreeMap<risunest_sync_wire::unit::UnitKey,risunest_sync_wire::unit::UnitValue>)->BTreeSet<String> {
-    units.iter().filter_map(|(key,value)| large_unit_body_hash(key,value)).collect()
+/// A future key can still use the shared text envelope. Other opaque bodies may be binary.
+pub(super) fn has_text_control(key:&risunest_sync_wire::unit::UnitKey,value:&risunest_sync_wire::unit::UnitValue)->bool {
+    matches!(value, risunest_sync_wire::unit::UnitValue::Object { descriptor, .. }
+        if is_large_unit(key) || (super::value_parts::is_parts(descriptor) && !super::lww::lww_known_unit_key(key)))
 }
 
-pub(crate) fn large_unit_body_hash(key:&risunest_sync_wire::unit::UnitKey,value:&risunest_sync_wire::unit::UnitValue)->Option<String> {
+/// A part list can exceed the metadata bound even for a field introduced by a newer peer.
+pub(super) fn control_body_hash(key:&risunest_sync_wire::unit::UnitKey,value:&risunest_sync_wire::unit::UnitValue)->Option<String> {
     match value {
-        risunest_sync_wire::unit::UnitValue::Object{descriptor,..} if is_large_unit(key) => Some(descriptor.object_hash.clone()),
+        risunest_sync_wire::unit::UnitValue::Object{descriptor,..}
+            if super::lww::lww_known_unit_key(key) || super::value_parts::is_parts(descriptor) => Some(descriptor.object_hash.clone()),
         _ => None,
     }
 }
@@ -428,13 +428,15 @@ fn dependency_inventory<K: std::borrow::Borrow<risunest_sync_wire::unit::UnitKey
         if hash_backup_body(&bytes,"native_backup_dependency_descriptor") != *descriptor_hash {return Err(invalid("Original backup descriptor identity differs"))}
         control(&mut inventory,emit,descriptor_hash,&bytes)?;
         let kind = key.components();
-        let scan = joined.is_some() && is_large_unit(key);
+        let known = super::lww::lww_known_unit_key(key);
+        let text = has_text_control(key, value);
+        let scan = joined.is_some() && text;
         if scan { scanned.insert(descriptor_hash.clone()); }
-        if let Some(large_length) = large_length.filter(|_| is_large_unit(key)) {
+        if let Some(large_length) = large_length.filter(|_| text) {
             check(probe)?;
             let length = large_length(&descriptor.object_hash)?.ok_or_else(|| invalid("Pinned backup large unit body is unavailable"))?;
             inventory.controls.insert(descriptor.object_hash.clone(),length);
-        } else if is_large_unit(key) {
+        } else if text && known {
             check(probe)?;
             let length = match ranged.as_mut() {
                 Some(read) if !super::value_parts::is_parts(descriptor) => read(&descriptor.object_hash)?,
@@ -468,7 +470,7 @@ fn dependency_inventory<K: std::borrow::Borrow<risunest_sync_wire::unit::UnitKey
                     super::value_parts::stream(value, super::value_parts::is_scriptstate(key), &[], read, &mut std::io::sink())?;
                 }
             }
-        } else if super::lww::lww_known_unit_key(key) {
+        } else if known {
             let body = load(&descriptor.object_hash)?.ok_or_else(|| invalid("Pinned backup control is unavailable"))?;
             if kind[0] == "messages" {
                 let result = risunest_external_storage_format::message_pages::MessageManifest::decode(&body);
@@ -510,7 +512,7 @@ fn dependency_inventory<K: std::borrow::Borrow<risunest_sync_wire::unit::UnitKey
                 if expected != *descriptor {return Err(invalid("Backup archive descriptor differs from its metadata"))}
             }
             control(&mut inventory,emit,&descriptor.object_hash,&body)?;
-        } else {
+        } else if !text {
             required.insert(descriptor.object_hash.clone());
             inventory.record_payloads.insert(descriptor.object_hash.clone());
         }
@@ -543,7 +545,7 @@ fn dependency_inventory<K: std::borrow::Borrow<risunest_sync_wire::unit::UnitKey
             if let Some(error) = source_error { return Err(error); }
             visited.map_err(|_| invalid("Backup reference tree integrity failed"))?;
         }
-        if let Some(length) = large_length.filter(|_| is_large_unit(key) && super::value_parts::dependencies_are_controls(key, descriptor)) {
+        if let Some(length) = large_length.filter(|_| text && super::value_parts::dependencies_are_controls(key, descriptor)) {
             for hash in dependencies {
                 check(probe)?;
                 let size = length(&hash)?.ok_or_else(|| invalid("Pinned backup large unit part is unavailable"))?;
@@ -554,6 +556,13 @@ fn dependency_inventory<K: std::borrow::Borrow<risunest_sync_wire::unit::UnitKey
                 };
                 if size > limit { return Err(invalid("Backup value part exceeds its bound")); }
                 inventory.controls.insert(hash, size);
+            }
+        } else if text && !known {
+            // Retain the list and every declared part without interpreting the future field.
+            for hash in std::iter::once(descriptor.object_hash.clone()).chain(dependencies) {
+                let bytes = load(&hash)?.ok_or_else(|| invalid("Pinned backup value control is unavailable"))?;
+                control(&mut inventory,emit,&hash,&bytes)?;
+                if scan { scanned.insert(hash); }
             }
         } else {
             required.extend(dependencies);
@@ -574,8 +583,8 @@ fn dependency_inventory<K: std::borrow::Borrow<risunest_sync_wire::unit::UnitKey
         if copy_bodies && size.is_none() {return Err(invalid("Backup payload metadata is unavailable"))}
         inventory.payloads.insert(hash,size);
     }
-    // The scanner has already seen the joined text. Keep binary fragments
-    // and the hashes in their descriptors and reference pages out of media scans.
+    // Known text was scanned after joining. Future fields already retain all media.
+    // Skip the raw fragments and descriptor hashes in the remaining media scan.
     for hash in scanned { inventory.controls.remove(&hash); }
     Ok(inventory)
 }

@@ -487,7 +487,7 @@ fn observe_units(store: &PersistentStore, matcher: &mut AssetKeyMatcher) -> Stor
                 None => return Ok(false),
             },
             UnitValue::Object { .. } if plugin => return Ok(observe_plugin_unit(db, &value, matcher).is_ok()),
-            UnitValue::Object { .. } if super::external_capture::is_large_unit(&key) => {
+            UnitValue::Object { .. } if super::external_capture::has_text_control(&key, &value) => {
                 return Ok(observe_stream(matcher, |mut out| super::value_parts::stream_stored_db(db, &value, &mut out)));
             }
             UnitValue::Object { descriptor, .. } if !projected && key.components()[0] == "messages" => {
