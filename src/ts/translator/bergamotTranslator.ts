@@ -27,10 +27,18 @@ class CacheDB {
         });
     }
 
+    private transaction(db: IDBDatabase, mode: IDBTransactionMode): IDBTransaction {
+        try {
+            return db.transaction(this.storeName, mode);
+        } finally {
+            // Closing waits for the transaction, including an aborted one.
+            db.close();
+        }
+    }
+
     async load(url: string, checksum: string): Promise<ArrayBuffer | null> {
-        const db = await this.getDB();
+        const transaction = this.transaction(await this.getDB(), "readonly");
         return new Promise((resolve, reject) => {
-            const transaction = db.transaction(this.storeName, "readonly");
             const store = transaction.objectStore(this.storeName);
             const request = store.get(url);
 
@@ -48,9 +56,8 @@ class CacheDB {
     }
 
     async save(url: string, checksum: string, buffer: ArrayBuffer): Promise<void> {
-        const db = await this.getDB();
+        const transaction = this.transaction(await this.getDB(), "readwrite");
         return new Promise((resolve, reject) => {
-            const transaction = db.transaction(this.storeName, "readwrite");
             const store = transaction.objectStore(this.storeName);
             const request = store.put({ url, checksum, buffer });
 
@@ -60,9 +67,8 @@ class CacheDB {
     }
 
     async clear(): Promise<void> {
-        const db = await this.getDB();
+        const transaction = this.transaction(await this.getDB(), "readwrite");
         return new Promise((resolve, reject) => {
-            const transaction = db.transaction(this.storeName, "readwrite");
             const store = transaction.objectStore(this.storeName);
             const request = store.clear();
 
@@ -72,15 +78,15 @@ class CacheDB {
     }
 
     async size(): Promise<number> {
-        const db = await this.getDB();
+        const transaction = this.transaction(await this.getDB(), "readonly");
         return new Promise((resolve, reject) => {
-            const transaction = db.transaction(this.storeName, "readonly");
             const request = transaction.objectStore(this.storeName).openCursor();
             let bytes = 0;
-            transaction.oncomplete = () => db.close();
+            transaction.onabort = () => reject(transaction.error);
+            transaction.oncomplete = () => resolve(bytes);
             request.onsuccess = () => {
                 const cursor = request.result;
-                if (!cursor) return resolve(bytes);
+                if (!cursor) return;
                 bytes += cursor.value.buffer?.byteLength ?? 0;
                 cursor.continue();
             };

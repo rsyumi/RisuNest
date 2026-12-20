@@ -633,7 +633,12 @@ describe('RisuNestStorageDashboard', () => {
                 const entries = (cached[name] ??= {})
                 return {
                     keys: async () => Object.keys(entries).map((url) => new Request(url)),
-                    match: async (request: Request) => request.url in entries ? new Response(new Uint8Array(entries[request.url])) : undefined,
+                    match: async (request: Request) => {
+                        if (!(request.url in entries)) return
+                        const response = new Response(new Uint8Array(entries[request.url]))
+                        response.blob = async () => { throw new Error('Cannot materialize a model shard') }
+                        return response
+                    },
                     delete: async (request: Request) => delete entries[request.url],
                 }
             },

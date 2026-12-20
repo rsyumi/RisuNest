@@ -71,7 +71,17 @@ export async function downloadedModelBytes(): Promise<number> {
     for (const cache of await modelCaches()) {
         for (const request of await cache.keys()) {
             const response = await cache.match(request)
-            if (response) bytes += (await response.blob()).size
+            if (!response?.body) continue
+            const reader = response.body.getReader()
+            try {
+                for (;;) {
+                    const { done, value } = await reader.read()
+                    if (done) break
+                    bytes += value.byteLength
+                }
+            } finally {
+                reader.releaseLock()
+            }
         }
     }
     return bytes
