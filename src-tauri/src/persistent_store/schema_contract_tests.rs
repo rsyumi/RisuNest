@@ -1212,6 +1212,63 @@ mod record_store {
     }
 
     #[test]
+    fn received_maps_match_the_vectors_and_only_reopen_changed_runs() {
+        use risunest_sync_wire::value_parts::{build_map, PartList, MAP_ROW_LIMIT};
+        use super::super::{hash_work, message_pages};
+
+        let mut db = split_store();
+        let owner = conversation("c", "chat");
+        put(&mut db, G, owner, r#"{"name":"chat"}"#);
+        let mut receive = |case: &serde_json::Value, entries: &Entries| {
+            let expected: serde_json::Map<String, serde_json::Value> = entries.iter()
+                .map(|(key, value)| (key.clone(), serde_json::from_slice(value).unwrap())).collect();
+            let tx = db.transaction().unwrap();
+            let list = case.get("list").map(|value| serde_json::from_value::<PartList>(value.clone()).unwrap());
+            if let Some(list) = list.filter(|list| list.byte_length.0 > MAP_ROW_LIMIT) {
+                list.validate(true).unwrap();
+                build_map::<StoreError>(|visit| {
+                    for (key, value) in entries {
+                        visit(key, value.len() as u64, &mut value.as_slice())?;
+                    }
+                    Ok(())
+                }, |hash, bytes| message_pages::put_object(&tx, hash, bytes)).unwrap();
+                let old = record_fields::map_runs(&tx, G, owner).unwrap();
+                let changed: u64 = list.runs().into_iter().map(|range| &list.parts[range])
+                    .filter(|parts| !old.iter().any(|run| run.parts[0].hash == parts[0].hash
+                        && run.parts.len() == parts.len()
+                        && run.parts.iter().zip(*parts).all(|(a, b)| a.hash == b.hash)))
+                    .flatten().map(|p| p.byte_length.0).sum();
+                hash_work::reset_hash_work();
+                assert!(record_fields::receive_map(&tx, G, owner, &list, Some(&tx)).unwrap());
+                let work = hash_work::take_hash_work();
+                let read = work.domains.get("native_page_object_verify").map_or(0, |domain| domain.bytes);
+                assert!(read <= changed, "{}: read {read} for {changed} changed bytes", case["name"]);
+                assert_eq!(PartList::map(&record_fields::map_runs(&tx, G, owner).unwrap()), list);
+            } else {
+                let body = serde_json::to_vec(&expected).unwrap();
+                assert!(record_fields::receive_whole_map(&tx, G, owner, &body).unwrap());
+                assert_eq!(pages(&tx), 0);
+            }
+            let actual: serde_json::Value = serde_json::from_slice(&field(&tx, owner, "scriptstate")).unwrap();
+            assert!(actual == serde_json::Value::Object(expected), "{}", case["name"]);
+            tx.commit().unwrap();
+        };
+        for case in map_vectors()["maps"].as_array().unwrap() {
+            let mut base = Entries::new();
+            vector_entries(case["entries"].as_array(), &mut base);
+            receive(case, &base);
+            for edit in case["edits"].as_array().into_iter().flatten() {
+                let mut edited = base.clone();
+                vector_entries(edit["set"].as_array(), &mut edited);
+                for key in edit["delete"].as_array().into_iter().flatten() {
+                    edited.remove(key.as_str().unwrap());
+                }
+                receive(edit, &edited);
+            }
+        }
+    }
+
+    #[test]
     fn fields_move_out_once_and_never_back_on_shrinking() {
         let mut db = split_store();
         let owner = character("c");

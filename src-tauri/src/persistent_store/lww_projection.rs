@@ -1441,6 +1441,26 @@ pub(in crate::persistent_store) mod value_reference {
         Ok(())
     }
 }
+/// Both admission and projection compare with the current generation's map.
+/// A held unit can be projected against a different index later.
+fn receive_map(
+    db: &Connection, key: &UnitKey, value: &UnitValue, apply: Option<(&Transaction<'_>, &str)>,
+) -> StoreResult<bool> {
+    if !super::super::value_parts::is_scriptstate(key) { return Ok(false); }
+    let UnitValue::Object { descriptor, .. } = value else { return Ok(false); };
+    let Some(list) = super::super::value_parts::read_list(db, descriptor, true, &[])? else { return Ok(false); };
+    if list.shape != risunest_sync_wire::value_parts::Shape::Map { return Ok(false); }
+    let p = key.components();
+    let owner = conversation_owner(&p[1], &p[2]);
+    match apply {
+        Some((tx, generation)) => {
+            if !query::record_exists(tx, generation, owner)? { return Err(error("parent-missing")); }
+            record_fields::receive_map(db, generation, owner, &list, Some(tx))
+        }
+        None => record_fields::receive_map(db, &active_generation(db)?, owner, &list, None),
+    }
+}
+
 pub(in crate::persistent_store) fn validate_received(
     _db: &Connection,
     key: &UnitKey,
@@ -1464,6 +1484,7 @@ pub(in crate::persistent_store) fn validate_received(
     {
         return Err(error("invalid-unit-payload"));
     }
+    if receive_map(_db, key, value, None)? { return Ok(()); }
     if let Some(v) = validate_large_unit_for_key(_db, key, value)? {
         let p = key.components();
         match p[0].as_str() {
@@ -2015,6 +2036,7 @@ fn apply_value(
             }
         }
     }
+    if receive_map(tx, key, value, Some((tx, generation)))? { return Ok(()); }
     let next = json_value_resolved(tx, value)?;
     match p[0].as_str() {
         "root" | "toggle" | "variable" | "preset-protected" | "persona" | "record" => {
@@ -2023,16 +2045,18 @@ fn apply_value(
         "character" => patch_character_fields(tx, generation, &p[1], vec![(p.clone(), next)], local)?,
         "conversation" => {
             let owner = conversation_owner(&p[1], &p[2]);
-            if record_fields::compact_only(RecordFamily::Conversation, &p[3]) {
-                let mut v=record_value(tx,generation,owner)?.ok_or_else(||error("parent-missing"))?;
-                patch(&mut v, &p[3], next)?;
-                let record = commit::write_record_text(tx, generation, owner, &serde_json::to_vec(&v)?)?;
-                tx.execute("UPDATE conversations SET compact_detail=?4,external_fields=?6,name=?5 WHERE generation=?1 AND character_id=?2 AND conversation_id=?3",params![generation,p[1],p[2],record.compact,v.get("name").and_then(Value::as_str).unwrap_or_default(),record.external_fields])?;
-            } else {
-                write_record_field(tx, generation, owner, &p[3], next.as_ref())?;
-                if p[3] == "lastDate" {
-                    tx.execute("UPDATE conversations SET recent_at=?4 WHERE generation=?1 AND character_id=?2 AND conversation_id=?3",params![generation,p[1],p[2],next.as_ref().and_then(Value::as_i64).unwrap_or_default()])?;
+            if !query::record_exists(tx, generation, owner)? { return Err(error("parent-missing")); }
+            let body = next.as_ref().map(serde_json::to_vec).transpose()?;
+            if !local && p[3] == record_fields::MAP_FIELD {
+                if let Some(bytes) = body.as_deref() {
+                    if record_fields::receive_whole_map(tx, generation, owner, bytes)? { return Ok(()); }
                 }
+            }
+            record_fields::write_conversation_field(tx, generation, owner, &p[3], body.as_deref())?;
+            if p[3] == "name" {
+                tx.execute("UPDATE conversations SET name=?4 WHERE generation=?1 AND character_id=?2 AND conversation_id=?3",params![generation,p[1],p[2],next.as_ref().and_then(Value::as_str).unwrap_or_default()])?;
+            } else if p[3] == "lastDate" {
+                tx.execute("UPDATE conversations SET recent_at=?4 WHERE generation=?1 AND character_id=?2 AND conversation_id=?3",params![generation,p[1],p[2],next.as_ref().and_then(Value::as_i64).unwrap_or_default()])?;
             }
         }
         "preset" => {

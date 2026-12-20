@@ -195,6 +195,75 @@ fn received_large_units_resolve_from_bodies_and_reject_other_object_forms() {
 }
 
 #[test]
+fn received_map_preserves_positions_and_rejects_bad_parts_before_projection() {
+    use risunest_sync_wire::value_parts::{PartList, Run, RunPart};
+    use crate::persistent_store::{query, record_fields};
+
+    let (_dir, mut store) = store();
+    for parent in [&["exists", "character", "c"][..], &["exists", "conversation", "c", "chat"]] {
+        receive(&mut store, Change { key: unit_key(parent).unwrap(), stamp: stamp(1), value: inline(&Value::Bool(true)).unwrap() });
+    }
+    let key = unit_key(&["conversation", "c", "chat", "scriptstate"]).unwrap();
+    receive(&mut store, Change {
+        key: key.clone(), stamp: stamp(1), value: inline(&serde_json::json!({"c":1,"obsolete":true})).unwrap(),
+    });
+    let generation = active_generation(&store.connection).unwrap();
+    let owner = query::conversation_owner("c", "chat");
+    let keys = |store: &PersistentStore| {
+        let mut text = Vec::new();
+        record_fields::stream_field(&store.connection, &generation, owner, "scriptstate", &mut text).unwrap();
+        serde_json::from_slice::<Value>(&text).unwrap().as_object().unwrap().keys().cloned().collect::<Vec<_>>()
+    };
+    let run = |store: &PersistentStore, key: &str, len: usize| {
+        let separator = if key == "a" { "{" } else { "," };
+        let close = if key == "d" { "}" } else { "" };
+        let bytes = format!(r#"{separator}"{key}":"{}"{close}"#, "x".repeat(len));
+        let hash = risunest_sync_wire::hash(bytes.as_bytes());
+        store.lww_put_object(&hash, bytes.as_bytes()).unwrap();
+        Run { first_key: key.into(), entry_count: 1, parts: vec![RunPart { hash, byte_length: bytes.len() as u64 }] }
+    };
+    let change = |store: &PersistentStore, time, runs: &[Run]| {
+        let list = PartList::map(runs);
+        list.validate(true).unwrap();
+        let (descriptor, _) = list.descriptor(&[]).unwrap();
+        store.lww_put_object(&descriptor.object_hash, &list.encode().unwrap()).unwrap();
+        Change { key: key.clone(), stamp: stamp(time), value: UnitValue::object(descriptor).unwrap() }
+    };
+    // a closes only because b would not fit. c and d start their own runs.
+    let [a, b, c, d] = [("a", 10_000), ("b", 125_000), ("c", 125_000), ("d", 1)]
+        .map(|(key, len)| run(&store, key, len));
+    let initial = change(&store, 2, &[a.clone(), b.clone(), c.clone(), d.clone()]);
+    receive(&mut store, initial.clone());
+    assert_eq!(keys(&store), ["c", "a", "b", "d"]);
+
+    let mut missing = b.clone();
+    missing.parts[0].hash = risunest_sync_wire::hash(b"absent");
+    let mut wrong = b.clone();
+    wrong.parts[0].hash = risunest_sync_wire::hash(b"wrong");
+    store.connection.execute("INSERT INTO message_page_objects(hash,body) VALUES(?1,?2)",
+        params![wrong.parts[0].hash, vec![0u8; wrong.byte_length() as usize]]).unwrap();
+    for bad in [
+        vec![a.clone(), missing, c.clone(), d.clone()],
+        vec![a.clone(), wrong, c.clone(), d.clone()],
+        vec![a.clone(), c.clone(), b.clone(), d.clone()],
+        vec![a.clone(), run(&store, "b", 80_000), c.clone(), d.clone()],
+    ] {
+        let incoming = change(&store, 3, &bad);
+        assert!(stage(&mut store, incoming).is_err());
+        assert_eq!(read_unit(&store.connection, &key).unwrap(), Some((stamp(2), initial.value.clone())));
+    }
+    // Adjacent reused runs can have a deletion between them with no changed body.
+    let gap = change(&store, 3, &[a, c, d]);
+    receive(&mut store, gap);
+    assert_eq!(keys(&store), ["c", "a", "d"]);
+    receive(&mut store, Change {
+        key, stamp: stamp(4), value: inline(&serde_json::json!({"a":3,"c":4,"e":5})).unwrap(),
+    });
+    assert_eq!(keys(&store), ["c", "a", "e"]);
+    assert!(record_fields::map_runs(&store.connection, &generation, owner).unwrap().is_empty());
+}
+
+#[test]
 fn large_plugin_local_values_keep_bodies_in_the_device_store() {
     use device_store::plugin_values::PluginDeviceMutation;
     let (_dir, mut store) = store();
