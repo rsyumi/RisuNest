@@ -1583,6 +1583,21 @@ fn root_store_reads_a_root_in_bounded_pages() {
         assert_eq!(serde_json::to_string(&root).unwrap(), expected, "{budget}");
         assert!(sizes.iter().all(|size| *size <= budget.max(4)), "{budget}: {sizes:?}");
     }
+    // More field names still cost a single scan of the one stored text.
+    let steps = |names: &[&str]| {
+        use std::sync::{Arc, atomic::{AtomicUsize, Ordering}};
+        let count = Arc::new(AtomicUsize::new(0));
+        let observed = count.clone();
+        db.progress_handler(1, Some(move || { observed.fetch_add(1, Ordering::Relaxed); false })).unwrap();
+        let result = super::query::read_root_fields(&db, "g", names).unwrap();
+        db.progress_handler(0, None::<fn() -> bool>).unwrap();
+        assert_eq!(result["a"], "한😀");
+        assert_eq!(result.len(), names.len());
+        count.load(Ordering::Relaxed)
+    };
+    let one = steps(&["a"]);
+    assert!(steps(&["a", "b", "k1", "k2", "k3", "k4", "k5", "tail"]) < 2 * one);
+
     let mut pages = vec![(RootCursor::default(), read_root_page(&db, "g", &["account"], RootCursor::default(), 1_000).unwrap())];
     while let Some(next) = pages.last().unwrap().1.next {
         pages.push((next, read_root_page(&db, "g", &["account"], next, 1_000).unwrap()));

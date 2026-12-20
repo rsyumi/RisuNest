@@ -4789,7 +4789,10 @@ mod tests {
         let lease = store.acquire_revision(1).expect("acquire revision").lease;
         replace_root(&mut store, "second", 1);
         // A text the split form does not reproduce is kept whole.
-        let text = br#"{ "username":"spaced","account":{"id":"a"},"modules":[{"id":"m1","n":1},{"id":"m1","n":2}],"explicitGlobalChatVariables":{"k":"v"},"personas":"text"}"#;
+        let text = br#"{ "username":"old","username":"spaced","account":{"id":"a"},"modules":[{"id":"gone"}],
+            "modules":[{"id":"old","id":"m1","n":1},{"id":"m1","n":2},{"id":"extra","id":false}],
+            "explicitGlobalChatVariables":{"k":"old","other":null,"\u006b":"v"},
+            "plugins":[{"name":{"$serde_json::private::RawValue":"\"plugin\""}}],"personas":"text"}"#;
         crate::persistent_store::tests::edit_root(&mut store, |transaction, generation| {
             super::super::root_store::write_root(transaction, generation, &mut &text[..], text.len() as u64)
                 .expect("write a root kept whole");
@@ -4804,18 +4807,22 @@ mod tests {
         );
         let selection = root_selection(json!({
             "fields": ["username", "account"],
-            "orders": ["modules", "explicitGlobalChatVariables"],
+            "orders": ["modules", "explicitGlobalChatVariables", "plugins"],
             "sizes": ["modules", "explicitGlobalChatVariables"],
-            "members": { "modules": ["m1"], "explicitGlobalChatVariables": ["k", "absent"] },
+            "members": { "modules": ["m1"], "explicitGlobalChatVariables": ["k", "absent"], "plugins": ["plugin"] },
         }));
         assert_eq!(
             serde_json::to_value(pds_read_root_selection(app.state(), selection, None).unwrap()).unwrap(),
             json!({
                 "revision": 2,
                 "fields": { "username": "spaced" },
-                "orders": { "modules": ["m1", "m1"], "explicitGlobalChatVariables": ["k"] },
-                "wholeFields": ["modules", "explicitGlobalChatVariables"],
-                "members": { "modules": { "m1": { "id": "m1", "n": 1 } }, "explicitGlobalChatVariables": { "k": "v" } },
+                "orders": { "modules": ["m1", "m1", null], "explicitGlobalChatVariables": ["k", "other"], "plugins": ["plugin"] },
+                "wholeFields": ["modules", "explicitGlobalChatVariables", "plugins"],
+                "members": {
+                    "modules": { "m1": { "id": "m1", "n": 1 } },
+                    "explicitGlobalChatVariables": { "k": "v" },
+                    "plugins": { "plugin": { "name": "plugin" } },
+                },
             }),
         );
         let personas = root_selection(json!({ "orders": ["personas"] }));

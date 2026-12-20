@@ -165,14 +165,9 @@ pub(super) fn read_fields(db: &Connection, generation: &str) -> StoreResult<Vec<
 pub(super) fn read_field(db: &Connection, generation: &str, field: &str) -> StoreResult<RootFieldValue> {
     let header = read_header(db, generation)?.ok_or_else(no_root)?;
     if header.exceptional {
-        let raw = read_raw(db, generation, header.byte_size)?;
-        let text = std::str::from_utf8(&raw).map_err(|_| invalid("The stored root is not text"))?;
-        let document = Document::parse(text, Depth::Limited)?;
-        let object = document.value().object()?.ok_or_else(|| invalid("The stored root is not an object"))?;
-        let Some(value) = object.get(field) else {
-            return Ok(RootFieldValue::Absent);
-        };
-        return Ok(RootFieldValue::Json(value.as_text().as_bytes().to_vec()));
+        let mut selected = read_json_fields(db, generation, &header, &[field], &HashMap::new(), &super::RootSelection::default())?
+            .ok_or_else(|| invalid("The stored root is not an object"))?;
+        return Ok(selected.values.remove(field).map_or(RootFieldValue::Absent, RootFieldValue::Json));
     }
     Ok(match field_row(db, generation, field)? {
         None => RootFieldValue::Absent,
@@ -181,6 +176,249 @@ pub(super) fn read_field(db: &Connection, generation: &str, field: &str) -> Stor
         }
         Some(row) => RootFieldValue::Members { kind: row.kind, order: read_list(db, row.rowid)? },
     })
+}
+
+/// A field kept whole can have several members with the same identity. Keep only offsets
+/// while scanning, so that the last occurrence of a field replaces all its earlier members.
+#[derive(Default)]
+struct MemberSpans {
+    identity: Option<std::ops::Range<usize>>,
+    array: Vec<(Option<std::ops::Range<usize>>, std::ops::Range<usize>)>,
+    map: Vec<(String, std::ops::Range<usize>)>,
+}
+
+#[derive(Default)]
+pub(super) struct JsonFields {
+    pub(super) values: HashMap<String, Vec<u8>>,
+    pub(super) orders: HashMap<String, Vec<Option<String>>>,
+    pub(super) members: HashMap<String, HashMap<String, Vec<u8>>>,
+    pub(super) whole: HashSet<String>,
+    pub(super) split: HashSet<String>,
+}
+
+impl JsonFields {
+    /// A raw-value token can replace a collection, a member or its identity.
+    fn decoded_field(
+        &mut self,
+        name: &str,
+        value: serde_json::Value,
+        fields: &[&str],
+        identities: &HashMap<&str, Option<&str>>,
+        selection: &super::RootSelection,
+    ) -> StoreResult<()> {
+        use serde_json::Value;
+        if fields.contains(&name) {
+            self.values.insert(name.to_owned(), serde_json::to_vec(&value)?);
+        }
+        let Some(identity) = identities.get(name) else { return Ok(()) };
+        self.whole.insert(name.to_owned());
+        let ordered = selection.orders.iter().any(|field| field == name);
+        let wanted = selection.members.get(name);
+        let mut order = Vec::new();
+        let mut members = HashMap::new();
+        let mut take = |key: Option<&str>, body: &Value| -> StoreResult<()> {
+            if ordered {
+                order.push(key.map(str::to_owned));
+            }
+            if let Some(key) = key.filter(|key| wanted.is_some_and(|names| names.iter().any(|name| name == *key))) {
+                if !members.contains_key(key) {
+                    members.insert(key.to_owned(), serde_json::to_vec(body)?);
+                }
+            }
+            Ok(())
+        };
+        match (&value, identity) {
+            (Value::Null, _) => return Ok(()),
+            (Value::Object(map), None) => {
+                for (key, body) in map {
+                    take(Some(key), body)?;
+                }
+            }
+            (Value::Array(array), Some(id)) => {
+                for body in array {
+                    take(body.get(*id).and_then(Value::as_str), body)?;
+                }
+            }
+            _ => return Err(invalid("A root field does not hold members")),
+        }
+        if ordered {
+            self.orders.insert(name.to_owned(), order);
+        }
+        if wanted.is_some() {
+            self.members.insert(name.to_owned(), members);
+        }
+        Ok(())
+    }
+
+    /// Scans one exceptional root or one opaque field. An absent root object is distinct
+    /// from an empty object. The order of a map keeps the first position of a repeated key.
+    fn scan(
+        &mut self,
+        mut text: RawText<'_>,
+        single: Option<&str>,
+        fields: &[&str],
+        identities: &HashMap<&str, Option<&str>>,
+        selection: &super::RootSelection,
+    ) -> StoreResult<bool> {
+        let mut found = HashMap::new();
+        let mut object = false;
+        let mut pending = MemberSpans::default();
+        let mut visit = |path: &[Option<&str>], lead: u8, span: std::ops::Range<usize>, _: bool| {
+            let (field, tail) = match (single, path) {
+                (Some(name), _) => (name, path),
+                (None, []) => {
+                    object = lead == b'{';
+                    return;
+                }
+                (None, [Some(name), tail @ ..]) => (*name, tail),
+                _ => return,
+            };
+            let identity = identities.get(field);
+            match tail {
+                [] => {
+                    if fields.contains(&field) || identity.is_some() {
+                        found.insert(field.to_owned(), (lead, span, std::mem::take(&mut pending)));
+                    }
+                }
+                [Some(name)] if identity == Some(&None) => {
+                    if selection.orders.iter().any(|key| key == field)
+                        || selection.members.get(field).is_some_and(|keys| keys.iter().any(|key| key == *name))
+                    {
+                        pending.map.push(((*name).to_owned(), span));
+                    }
+                }
+                [None, Some(key)] if identity == Some(&Some(*key)) => {
+                    pending.identity = (lead == b'"').then_some(span);
+                }
+                [None] if matches!(identity, Some(Some(_))) => pending.array.push((pending.identity.take(), span)),
+                _ => {}
+            }
+        };
+        let mut decoded = None;
+        let mut token_fields = HashSet::new();
+        let raw = stored_json::scan_tokens(&mut text.blob, &mut visit, &mut |path, value| {
+            if path.is_empty() {
+                decoded = Some(value);
+            } else if let Some(field) = single.or(path[0]) {
+                let tail = if single.is_some() { path } else { &path[1..] };
+                let changes_shape = match (identities.get(field), tail) {
+                    (Some(_), []) | (Some(Some(_)), [None]) => true,
+                    (Some(Some(identity)), [None, Some(key)]) => identity == key,
+                    _ => false,
+                };
+                if changes_shape {
+                    token_fields.insert(field.to_owned());
+                }
+            }
+        })?;
+        if let Some(value) = decoded {
+            if let Some(name) = single {
+                self.decoded_field(name, value, fields, identities, selection)?;
+            } else if let serde_json::Value::Object(values) = value {
+                for (name, value) in values {
+                    self.decoded_field(&name, value, fields, identities, selection)?;
+                }
+            } else {
+                return Ok(false);
+            }
+            return Ok(true);
+        }
+        if single.is_none() && !object {
+            return Ok(false);
+        }
+        let bytes = |span: std::ops::Range<usize>| text.slice(span.start as u64, span.len());
+        for (field, (lead, range, spans)) in found {
+            if token_fields.contains(&field) {
+                let value = serde_json::from_slice(&bytes(range)?)?;
+                self.decoded_field(&field, value, fields, identities, selection)?;
+                continue;
+            }
+            if fields.contains(&field.as_str()) {
+                let mut value = bytes(range)?;
+                // A token anywhere makes the stored-JSON reader emit every field as serde writes it.
+                if raw {
+                    value = serde_json::to_vec(&serde_json::from_slice::<serde_json::Value>(&value)?)?;
+                }
+                self.values.insert(field.clone(), value);
+            }
+            let Some(identity) = identities.get(field.as_str()) else { continue };
+            self.whole.insert(field.clone());
+            if lead == b'n' {
+                continue;
+            }
+            let ordered = selection.orders.contains(&field);
+            let wanted = selection.members.get(&field);
+            let mut order = Vec::new();
+            let mut members = HashMap::new();
+            match (lead, identity) {
+                (b'{', None) => {
+                    let mut seen = HashSet::new();
+                    for (name, range) in spans.map {
+                        if ordered && seen.insert(name.clone()) {
+                            order.push(Some(name.clone()));
+                        }
+                        if wanted.is_some_and(|names| names.contains(&name)) {
+                            members.insert(name, range);
+                        }
+                    }
+                }
+                (b'[', Some(_)) => {
+                    for (name, range) in spans.array {
+                        let name = name.map(|span| -> StoreResult<String> { Ok(serde_json::from_slice(&bytes(span)?)?) }).transpose()?;
+                        if ordered {
+                            order.push(name.clone());
+                        }
+                        if let Some(name) = name.filter(|name| wanted.is_some_and(|names| names.contains(name))) {
+                            members.entry(name).or_insert(range);
+                        }
+                    }
+                }
+                _ => return Err(invalid("A root field does not hold members")),
+            }
+            if ordered {
+                self.orders.insert(field.clone(), order);
+            }
+            if wanted.is_some() {
+                let values = members.into_iter().map(|(name, span)| Ok((name, bytes(span)?))).collect::<StoreResult<_>>()?;
+                self.members.insert(field, values);
+            }
+        }
+        Ok(true)
+    }
+}
+
+/// Reads all requested parts of a root kept as text in a single scan. On a split root only
+/// collections and maps stored as opaque JSON need this scan.
+pub(super) fn read_json_fields(
+    db: &Connection,
+    generation: &str,
+    header: &RootHeader,
+    names: &[&str],
+    identities: &HashMap<&str, Option<&str>>,
+    selection: &super::RootSelection,
+) -> StoreResult<Option<JsonFields>> {
+    let mut result = JsonFields::default();
+    if header.exceptional {
+        let text = RawText::open(db, generation, header.byte_size)?;
+        if !result.scan(text, None, names, identities, selection)? {
+            return Ok(None);
+        }
+    } else {
+        for field in identities.keys() {
+            let Some(row) = field_row(db, generation, field)? else { continue };
+            if row.kind != RootFieldKind::Json {
+                result.split.insert((*field).to_owned());
+                continue;
+            }
+            let blob = db.blob_open(rusqlite::MAIN_DB, Stored::Field.table(), Stored::Field.column(), row.rowid, true)?;
+            if blob.len() as u64 != row.byte_size {
+                return Err(invalid("A stored root value does not match its recorded length"));
+            }
+            let text = RawText { blob, length: row.byte_size };
+            result.scan(text, Some(field), names, identities, selection)?;
+        }
+    }
+    Ok(Some(result))
 }
 
 /// Reads member bodies of a map or collection in the requested order; a name that is not a

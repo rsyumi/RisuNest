@@ -200,7 +200,17 @@ pub(super) fn scan_reader(
     reader: impl std::io::Read,
     visit: &mut dyn FnMut(&[Option<&str>], u8, std::ops::Range<usize>, bool),
 ) -> StoreResult<bool> {
-    let mut scan = Scan { input: std::io::BufReader::new(reader), offset: 0, raw: false, scratch: Vec::new() };
+    scan_tokens(reader, visit, &mut |_, _| {})
+}
+
+/// A stored selector can reuse a token's decoded value instead of rereading the entire root.
+/// Only tokens within the visited levels can affect the identity or shape of a root member.
+pub(super) fn scan_tokens(
+    reader: impl std::io::Read,
+    visit: &mut dyn FnMut(&[Option<&str>], u8, std::ops::Range<usize>, bool),
+    token: &mut dyn FnMut(&[Option<&str>], Value),
+) -> StoreResult<bool> {
+    let mut scan = Scan { input: std::io::BufReader::new(reader), offset: 0, raw: false, scratch: Vec::new(), token };
     scan.space()?;
     scan.value(0, &[], visit)?;
     scan.space()?;
@@ -214,16 +224,17 @@ fn invalid_json() -> StoreError {
     StoreError::Validation { message: "The stored text is not valid JSON".to_owned() }
 }
 
-struct Scan<R> {
+struct Scan<'a, R> {
+    token: &'a mut dyn FnMut(&[Option<&str>], Value),
     input: std::io::BufReader<R>,
     offset: usize,
     raw: bool,
     scratch: Vec<u8>,
 }
 
-struct Scalar<'a, R>(&'a mut Scan<R>);
+struct Scalar<'a, 'b, R>(&'a mut Scan<'b, R>);
 
-impl<R: std::io::Read> std::io::Read for Scalar<'_, R> {
+impl<R: std::io::Read> std::io::Read for Scalar<'_, '_, R> {
     fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
         let bytes = self.0.input.fill_buf()?;
         let limit = bytes.len().min(out.len());
@@ -237,7 +248,7 @@ impl<R: std::io::Read> std::io::Read for Scalar<'_, R> {
     }
 }
 
-impl<R: std::io::Read> Scan<R> {
+impl<R: std::io::Read> Scan<'_, R> {
     fn peek(&mut self) -> StoreResult<Option<u8>> {
         Ok(self.input.fill_buf()?.first().copied())
     }
@@ -359,7 +370,10 @@ impl<R: std::io::Read> Scan<R> {
                         let raw = first && key.as_deref() == Some(RAW_VALUE_TOKEN);
                         if raw {
                             let (inner, _) = self.string(true)?;
-                            serde_json::from_str::<Value>(&inner).map_err(|_| invalid_json())?;
+                            let value = serde_json::from_str::<Value>(&inner).map_err(|_| invalid_json())?;
+                            if depth <= 3 {
+                                (self.token)(path, value);
+                            }
                             self.raw = true;
                         } else if depth < 3 {
                             let mut next = [None; 3];
