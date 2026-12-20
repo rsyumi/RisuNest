@@ -133,15 +133,14 @@ fn quarantined_switch_rejects_stale_diagnosis_and_changed_inputs_without_losing_
     }
 }
 
-fn partial_repair() -> (tempfile::TempDir, PersistentStore, Header, Vec<OutboxEntry>) {
+fn prepare_repair(store: &mut PersistentStore) -> (Header, Vec<OutboxEntry>) {
     use crate::persistent_store::device_store::{plugin_values::PluginDeviceMutation, Section};
-    let (dir, mut store) = store();
     let future = stamp(device_store::now_ms().unwrap() as u64 + 1_000_000);
     store.device_store().unwrap().connection().execute(
         "UPDATE lww_clock SET issued=?1,accepted=?2 WHERE singleton=1",
         params![serde_json::to_string(&future).unwrap(), serde_json::to_string(&stamp(1)).unwrap()],
     ).unwrap();
-    save(&mut store, vec![mutation(&["root", "language"], serde_json::json!("repair-preserved"))]);
+    save(store, vec![mutation(&["root", "language"], serde_json::json!("repair-preserved"))]);
     store.device_store_mut().unwrap().set_section_participating(Section::LocalPlugins, true).unwrap();
     store.device_store_mut().unwrap().write_plugin_device_values("orphan", &[PluginDeviceMutation::Set {
         space: "string".into(), key: "synthetic-repair".into(), value: "retained-device-value".into(),
@@ -153,6 +152,45 @@ fn partial_repair() -> (tempfile::TempDir, PersistentStore, Header, Vec<OutboxEn
     store.lww_record_unpublished_proof(&header, "synthetic-proof", &entries.iter().map(|entry| AckEntry {
         key: entry.key.clone(), version: entry.version.clone(), stamp: entry.stamp.clone(), value_identity: entry.value.identity().unwrap(),
     }).collect::<Vec<_>>()).unwrap();
+    (header, entries)
+}
+
+#[test]
+fn process_kill_during_repair_restamps_both_queues_once() {
+    let header = Header { binding_authority: 0.into(), request_id: "quarantined-repair".into() };
+    crate::test_process::kill_after_each_commit(
+        concat!(module_path!(), "::process_kill_during_repair_restamps_both_queues_once"),
+        |root| {
+            let mut store = PersistentStore::open(root).unwrap();
+            store.connection.execute("UPDATE lww_binding_identity SET library_id='previous'", []).unwrap();
+            prepare_repair(&mut store);
+        },
+        |root| {
+            let mut store = PersistentStore::open(root).unwrap();
+            let now = DecimalU64(device_store::now_ms().unwrap() as u64);
+            store.lww_retry_unpublished(&header, "synthetic-proof", now).unwrap();
+        },
+        |root, killed| {
+            let store = PersistentStore::open(root).unwrap();
+            let entries = store.lww_read_outbox(0.into(), 100).unwrap().entries;
+            assert_eq!(entries.len(), 2);
+            assert_eq!(store.read_root(None).unwrap().value["language"], "repair-preserved");
+            let issued = store.device_store().unwrap().connection().query_row(
+                "SELECT complete FROM lww_intents WHERE request_id=?1", [&header.request_id], |r| r.get::<_,bool>(0),
+            ).optional().unwrap();
+            if issued.is_some() || !killed {
+                assert_eq!(issued, Some(true));
+                assert!(entries.iter().all(|entry| entry.version == header.request_id && entry.stamp == entries[0].stamp));
+            } else {
+                assert!(entries.iter().all(|entry| entry.version != header.request_id));
+            }
+        },
+    );
+}
+
+fn partial_repair() -> (tempfile::TempDir, PersistentStore, Header, Vec<OutboxEntry>) {
+    let (dir, mut store) = store();
+    let (header, entries) = prepare_repair(&mut store);
     store.device_store().unwrap().connection().execute_batch(
         "CREATE TRIGGER stop_repair_device BEFORE INSERT ON lww_units
          BEGIN SELECT RAISE(FAIL, 'synthetic-repair-device-stop'); END;",
