@@ -93,7 +93,7 @@ fn structured_text(parts: &[String], bytes: u64, pad: usize) -> String {
 }
 
 #[test]
-fn shared_values_above_the_inline_bound_capture_as_content_objects() {
+fn shared_values_above_the_inline_bound_round_trip_in_parts_and_keep_prior_stamps() {
     let (_dir, mut store) = store();
     let at_limit = Value::String(text(MAX_INLINE_UNIT_BYTES));
     save(&mut store, &LANGUAGE, at_limit.clone());
@@ -103,16 +103,28 @@ fn shared_values_above_the_inline_bound_capture_as_content_objects() {
     save(&mut store, &LANGUAGE, large.clone());
     let entry = outbox_value(&store, &LANGUAGE);
     let body = canonical(&large);
-    assert_eq!(entry.value, UnitValue::object(RecordDescriptor::content(risunest_sync_wire::hash(&body))).unwrap());
-    assert_eq!(store.lww_object_body(object_hash(&entry.value)).unwrap(), Some(body));
+    let UnitValue::Object { descriptor, .. } = &entry.value else { panic!("missing list") };
+    let list = risunest_sync_wire::value_parts::PartList::decode(
+        &store.lww_object_body(&descriptor.object_hash).unwrap().unwrap(), false,
+    ).unwrap();
+    list.check_descriptor(descriptor, &[]).unwrap();
+    assert_eq!(list.content_hash, Some(risunest_sync_wire::hash(&body)));
+    assert!(list.parts.len() > 1);
     assert_eq!(read_unit(&store.connection, &entry.key).unwrap().unwrap().1, entry.value);
     assert_eq!(json_value_resolved(&store.connection, &entry.value).unwrap(), Some(large.clone()));
     assert_eq!(json_value(&entry.value).unwrap_err().to_string(), "unit-object-body-required");
     assert_eq!(store.read_root(None).unwrap().value["language"], large);
 
     ack_all(&mut store);
-    save(&mut store, &LANGUAGE, large);
+    save(&mut store, &LANGUAGE, large.clone());
     assert!(store.lww_read_outbox(store.lww_binding_authority().unwrap(), 1000).unwrap().entries.is_empty());
+
+    let (_dir, mut other) = self::store();
+    let whole = published(&other, &body);
+    receive(&mut other, Change { key: entry.key.clone(), stamp: stamp(1), value: whole.clone() });
+    save(&mut other, &LANGUAGE, large);
+    assert_eq!(read_unit(&other.connection, &entry.key).unwrap(), Some((stamp(1), whole)));
+    assert!(other.lww_read_outbox(other.lww_binding_authority().unwrap(), 1000).unwrap().entries.is_empty());
 }
 
 #[test]
@@ -240,11 +252,15 @@ fn large_units_are_backup_controls_above_the_metadata_bound() {
     let large = Value::String(text(risunest_sync_wire::MAX_METADATA_BYTES + 1));
     save(&mut store, &LANGUAGE, large.clone());
     let body = canonical(&large);
-    let hash = risunest_sync_wire::hash(&body);
     let (lease, _) = store.lww_acquire_backup_capture(store.revision().unwrap()).unwrap();
     let units = store.lww_backup_unit_values(&lease.lease).unwrap();
     let closure = store.lww_backup_dependency_closure(&lease.lease, &units, &crate::local_backup::NeverCancelled).unwrap();
-    assert_eq!(closure.controls.get(&hash), Some(&body));
+    let mut joined = Vec::new();
+    let value = &units[&unit_key(&LANGUAGE).unwrap()];
+    crate::persistent_store::value_parts::stream(value, false, &[], |hash| {
+        closure.controls.get(hash).cloned().ok_or_else(|| error("missing backup part"))
+    }, &mut joined).unwrap();
+    assert_eq!(joined, body);
     assert!(closure.payload_bodies.is_empty() && closure.managed_payloads.is_empty() && closure.record_payloads.is_empty());
     store.release_revision(&lease.lease).unwrap();
 }

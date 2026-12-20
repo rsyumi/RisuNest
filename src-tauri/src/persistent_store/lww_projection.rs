@@ -97,7 +97,13 @@ fn add(
     parts: &[&str],
     value: &Value,
 ) -> StoreResult<()> {
-    out.insert(unit_key(parts)?, unit_value(db, value)?);
+    let key = unit_key(parts)?;
+    let unit = if super::super::value_parts::is_scriptstate(&key) {
+        scriptstate_unit_value(db, value)?
+    } else {
+        unit_value(db, value)?
+    };
+    out.insert(key, unit);
     Ok(())
 }
 #[cfg(test)]
@@ -155,7 +161,11 @@ fn stored_fields(
         if let Some(value) = record.and_then(|record| record.get(field)) {
             let mut p = prefix.to_vec();
             p.push(field);
-            add_stored(db, out, &p, |out| value.write_canonical(out))?;
+            if matches!(p.as_slice(), ["conversation", _, _, "scriptstate"]) {
+                add(db, out, &p, &value.parse_value()?)?;
+            } else {
+                add_stored(db, out, &p, |out| value.write_canonical(out))?;
+            }
         }
     }
     Ok(())
@@ -1385,7 +1395,7 @@ pub(in crate::persistent_store) fn validate_received(
     {
         return Err(error("invalid-unit-payload"));
     }
-    if let Some(v) = validate_large_unit(_db, value)? {
+    if let Some(v) = validate_large_unit_for_key(_db, key, value)? {
         let p = key.components();
         match p[0].as_str() {
             "exists" => {
@@ -1423,6 +1433,7 @@ fn mutation_value(
     mutation: &UnitMutation,
 ) -> StoreResult<Option<UnitValue>> {
     let value = match mutation {
+        UnitMutation::Set { key, value } if super::super::value_parts::is_scriptstate(key) => scriptstate_unit_value(tx, value)?,
         UnitMutation::Set { value, .. } => unit_value(tx, value)?,
         UnitMutation::Delete { .. } => UnitValue::Deleted,
     };

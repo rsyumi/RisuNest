@@ -200,29 +200,63 @@ pub(super) fn object_body(db: &Connection, hash: &str) -> StoreResult<Option<Vec
 }
 
 pub(super) fn put_object(db: &Connection, hash: &str, body: &[u8]) -> StoreResult<()> {
+    put_object_reader(db, hash, body, body.len() as u64)
+}
+
+pub(super) fn put_object_reader(
+    db: &Connection, hash: &str, mut input: impl std::io::Read, length: u64,
+) -> StoreResult<()> {
+    use sha2::{Digest, Sha256};
+    use std::io::{Read, Write};
     risunest_sync_wire::validate_hash(hash).map_err(codec_error)?;
-    if {
-        let hash_input = body;
+    let length = i32::try_from(length).map_err(|_| codec_error("object-size-invalid"))?;
+    db.execute_batch("SAVEPOINT lww_object_stream")?;
+    let result = (|| -> StoreResult<()> {
+        let existing: Option<i64> = db.query_row(
+            "SELECT rowid FROM message_page_objects WHERE hash=?1", [hash], |row| row.get(0),
+        ).optional()?;
+        let rowid = match existing {
+            Some(rowid) => rowid,
+            None => {
+                db.execute("INSERT INTO message_page_objects(hash,body) VALUES(?1,zeroblob(?2))", params![hash, length])?;
+                db.last_insert_rowid()
+            }
+        };
+        let mut blob = db.blob_open(rusqlite::MAIN_DB, "message_page_objects", "body", rowid, existing.is_some())?;
+        if blob.len() != length as usize { return Err(codec_error("message object identity collision")); }
+        let mut buffer = [0; 32 * 1024];
+        let mut compare = [0; 32 * 1024];
+        let mut digest = Sha256::new();
+        let mut copied = 0;
+        loop {
+            let n = input.read(&mut buffer)?;
+            if n == 0 { break; }
+            copied += n;
+            if copied > length as usize { return Err(codec_error("message object length mismatch")); }
+            digest.update(&buffer[..n]);
+            if existing.is_some() {
+                blob.read_exact(&mut compare[..n])?;
+                if buffer[..n] != compare[..n] { return Err(codec_error("message object identity collision")); }
+            } else {
+                blob.write_all(&buffer[..n])?;
+            }
+        }
         #[cfg(test)]
-        crate::persistent_store::hash_work::observe("native_page_object_verify", hash_input.len());
-        risunest_sync_wire::hash(hash_input)
-    } != hash {
-        return Err(codec_error("message object hash mismatch"));
+        crate::persistent_store::hash_work::observe("native_page_object_verify", copied);
+        if copied != length as usize || hex::encode(digest.finalize()) != hash {
+            return Err(codec_error("message object hash mismatch"));
+        }
+        blob.close()?;
+        db.execute("INSERT INTO message_page_verified_objects(hash) SELECT ?1
+            WHERE NOT EXISTS(SELECT 1 FROM message_page_verified_objects WHERE hash=?1)", [hash])?;
+        db.execute("DELETE FROM message_page_object_marks WHERE hash=?1", [hash])?;
+        Ok(())
+    })();
+    if result.is_err() {
+        db.execute_batch("ROLLBACK TO lww_object_stream")?;
     }
-    let exists: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM message_page_objects WHERE hash=?1)",
-        [hash], |row| row.get(0))?;
-    if !exists {
-        db.execute("INSERT INTO message_page_objects(hash,body) VALUES(?1,?2)", params![hash, body])?;
-    }
-    if object_body(db, hash)?.as_deref() != Some(body) {
-        return Err(codec_error("message object identity collision"));
-    }
-    if !verified_object_present(db, hash)? {
-        db.execute("INSERT INTO message_page_verified_objects(hash) VALUES(?1)", [hash])?;
-    }
-    // Storing an object is a new use of it, so a pending collection stops.
-    db.execute("DELETE FROM message_page_object_marks WHERE hash=?1", [hash])?;
-    Ok(())
+    db.execute_batch("RELEASE lww_object_stream")?;
+    result
 }
 
 // Only successful hash verification certifies presence. Deleting an immutable
@@ -1830,15 +1864,20 @@ mod capture_work_tests {
     }
 
     #[test]
-    fn verified_object_put_counts_both_passes_and_failed_hash_exactly() {
+    fn verified_object_put_hashes_once_and_rejects_a_colliding_row() {
         use crate::persistent_store::hash_work::{reset_hash_work, take_hash_work, DomainWork};
         let db = fixture(); let body = b"synthetic control"; let hash = risunest_sync_wire::hash(body);
         reset_hash_work();
-        put_object(&db, &hash, body).unwrap(); object_body(&db, &hash).unwrap();
-        assert!(put_object(&db, &hash, b"wrong").is_err());
+        put_object(&db, &hash, body).unwrap();
+        assert!(put_object(&db, &risunest_sync_wire::hash(b"other"), b"wrong").is_err());
         let work = take_hash_work();
-        assert_eq!(work.domains["native_page_object_verify"], DomainWork { calls: 4, bytes: (3 * body.len() + 5) as u64 });
+        assert_eq!(work.domains["native_page_object_verify"], DomainWork { calls: 2, bytes: (body.len() + 5) as u64 });
         assert!(work.incomplete.is_empty());
+        assert!(object_body(&db, &risunest_sync_wire::hash(b"other")).unwrap().is_none());
+        assert_eq!(object_body(&db, &hash).unwrap().as_deref(), Some(body.as_slice()));
+        let other = risunest_sync_wire::hash(b"other");
+        db.execute("INSERT INTO message_page_objects VALUES(?1, zeroblob(5))", [&other]).unwrap();
+        assert_eq!(put_object(&db, &other, b"other").unwrap_err().to_string(), "message object identity collision");
     }
 
     #[test]

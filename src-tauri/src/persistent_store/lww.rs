@@ -137,59 +137,44 @@ fn wire<T>(result: risunest_sync_wire::Result<T>) -> StoreResult<T> {
 pub(super) fn inline(value: &Value) -> StoreResult<UnitValue> {
     wire(UnitValue::inline(&serde_json::to_vec(value)?))
 }
-/// A shared value whose canonical JSON exceeds the inline bound is stored as a
-/// content object. The choice depends only on the bytes, so equal values have
-/// equal units on every device.
 pub(super) fn unit_value(db: &Connection, value: &Value) -> StoreResult<UnitValue> {
-    canonical_unit_value(db, wire(risunest_sync_wire::payload_value::encode(value))?)
+    super::value_parts::encode_bytes(db, &[], |out| {
+        Ok(risunest_sync_wire::payload_value::encode_to(value, out)?)
+    })
 }
-/// `unit_value` of the value whose `payload_value` encoding is `canonical`.
+pub(super) fn scriptstate_unit_value(db: &Connection, value: &Value) -> StoreResult<UnitValue> {
+    super::value_parts::encode_map(db, value)
+}
 pub(super) fn canonical_unit_value(db: &Connection, canonical: Vec<u8>) -> StoreResult<UnitValue> {
-    use base64::Engine;
-    if canonical.len() <= MAX_INLINE_UNIT_BYTES {
-        return Ok(UnitValue::Inline {
-            bytes: base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(canonical),
-        });
-    }
-    let hash = {
-        #[cfg(test)]
-        crate::persistent_store::hash_work::observe("native_large_unit_identity", canonical.len());
-        risunest_sync_wire::hash(&canonical)
-    };
-    if !super::message_pages::retained_object_present(db, &hash)? {
-        super::message_pages::put_object(db, &hash, &canonical)?;
-    }
-    wire(UnitValue::object(RecordDescriptor::content(hash)))
+    super::value_parts::encode_bytes(db, &[], |out| Ok(out.write_all(&canonical)?))
 }
-fn large_unit_body(db: &Connection, value: &UnitValue) -> StoreResult<Option<Vec<u8>>> {
-    let UnitValue::Object { descriptor, .. } = value else {
-        return Ok(None);
-    };
-    super::message_pages::object_body(db, &descriptor.object_hash)?
-        .map(Some)
-        .ok_or_else(|| error("unit-object-body-required"))
-}
-/// Reads a unit value, resolving a large unit from its stored body. Message
-/// and archive units have their own object forms and are not read here.
+/// Message and archive units have their own object forms.
 pub(super) fn json_value_resolved(db: &Connection, value: &UnitValue) -> StoreResult<Option<Value>> {
-    match large_unit_body(db, value)? {
-        Some(body) => Ok(Some(serde_json::from_slice(&body)?)),
-        None => json_value(value),
-    }
+    if !matches!(value, UnitValue::Object { .. }) { return json_value(value); }
+    let mut body = Vec::new();
+    super::value_parts::stream_stored_db(db, value, &mut body)?;
+    Ok(Some(serde_json::from_slice(&body)?))
 }
-/// A received large unit must be the content form of a body that could not
-/// have been inline, so equal values keep equal identities across devices.
 pub(super) fn validate_large_unit(db: &Connection, value: &UnitValue) -> StoreResult<Option<Value>> {
-    let UnitValue::Object { descriptor, .. } = value else {
-        return json_value(value);
-    };
-    if *descriptor != RecordDescriptor::content(descriptor.object_hash.clone()) {
+    validate_payload(db, value, false)
+}
+pub(super) fn validate_large_unit_for_key(
+    db: &Connection, key: &UnitKey, value: &UnitValue,
+) -> StoreResult<Option<Value>> {
+    validate_payload(db, value, super::value_parts::is_scriptstate(key))
+}
+fn validate_payload(db: &Connection, value: &UnitValue, scriptstate: bool) -> StoreResult<Option<Value>> {
+    let UnitValue::Object { descriptor, .. } = value else { return json_value(value) };
+    let mut body = Vec::new();
+    let split = super::value_parts::is_parts(descriptor);
+    if !split && *descriptor != RecordDescriptor::content(descriptor.object_hash.clone()) {
         return Err(error("invalid-large-unit"));
     }
-    let body = large_unit_body(db, value)?.ok_or_else(|| error("invalid-large-unit"))?;
-    if body.len() <= MAX_INLINE_UNIT_BYTES
-        || !risunest_sync_wire::payload_value::is_canonical(&body)
-    {
+    super::value_parts::stream(value, scriptstate, &[], |hash| {
+        super::message_pages::object_body(db, hash)?.ok_or_else(|| error("unit-object-body-required"))
+    }, &mut body)?;
+    let map = split && scriptstate && body.first() == Some(&b'{');
+    if !map && (body.len() <= MAX_INLINE_UNIT_BYTES || !risunest_sync_wire::payload_value::is_canonical(&body)) {
         return Err(error("invalid-large-unit"));
     }
     Ok(Some(serde_json::from_slice(&body)?))
@@ -852,7 +837,7 @@ pub(super) fn record_changes(
             .map(|(_, v)| v)
             .or_else(|| before.get(&key).cloned())
             .unwrap_or(UnitValue::Deleted);
-        if value_identity(&prior)? == value_identity(&value)? {
+        if super::value_parts::same_content(tx, &prior, &value)? {
             continue;
         }
         put_unit(tx, &key, stamp, &value, version, Some(authority))?;
@@ -1202,51 +1187,8 @@ impl PersistentStore {
     pub(crate) fn lww_put_object(&self, hash: &str, body: &[u8]) -> StoreResult<()> {
         super::message_pages::put_object(&self.connection, hash, body)
     }
-    pub(crate) fn lww_put_object_reader(&self, hash: &str, mut input: impl std::io::Read, length: u64) -> StoreResult<()> {
-        use std::io::{Read, Write};
-        use sha2::{Digest, Sha256};
-        wire(risunest_sync_wire::validate_hash(hash))?;
-        let length = i32::try_from(length).map_err(|_| error("object-size-invalid"))?;
-        let db = &self.connection;
-        db.execute_batch("SAVEPOINT lww_object_stream")?;
-        let result = (|| -> StoreResult<()> {
-            let existing: Option<i64> = db.query_row("SELECT rowid FROM message_page_objects WHERE hash=?1", [hash], |row| row.get(0)).optional()?;
-            let rowid = match existing {
-                Some(rowid) => rowid,
-                None => {
-                    db.execute("INSERT INTO message_page_objects(hash,body) VALUES(?1,zeroblob(?2))", params![hash, length])?;
-                    db.last_insert_rowid()
-                }
-            };
-            let mut output = db.blob_open(rusqlite::MAIN_DB, "message_page_objects", "body", rowid, existing.is_some())?;
-            if output.len() != length as usize { return Err(error("message object identity collision")); }
-            let mut buffer = [0; 64 * 1024];
-            let mut digest = Sha256::new(); let mut copied = 0u64;
-            loop {
-                let count = input.read(&mut buffer)?;
-                if count == 0 { break; }
-                copied += count as u64;
-                if copied > length as u64 { return Err(error("message object length mismatch")); }
-                digest.update(&buffer[..count]);
-                if existing.is_none() { output.write_all(&buffer[..count])?; }
-            }
-            #[cfg(test)] super::hash_work::observe("native_page_object_verify", copied as usize);
-            if copied != length as u64 || hex::encode(digest.finalize()) != hash { return Err(error("message object hash mismatch")); }
-            output.close()?;
-            let mut stored = db.blob_open(rusqlite::MAIN_DB, "message_page_objects", "body", rowid, true)?;
-            let mut digest = Sha256::new();
-            loop { let count = stored.read(&mut buffer)?; if count == 0 { break; } digest.update(&buffer[..count]); }
-            #[cfg(test)] super::hash_work::observe("native_page_object_verify", length as usize);
-            if hex::encode(digest.finalize()) != hash { return Err(error("message object identity collision")); }
-            stored.close()?;
-            db.execute("INSERT INTO message_page_verified_objects(hash) SELECT ?1 WHERE NOT EXISTS(SELECT 1 FROM message_page_verified_objects WHERE hash=?1)", [hash])?;
-            db.execute("DELETE FROM message_page_object_marks WHERE hash=?1", [hash])?;
-            Ok(())
-        })();
-        match result {
-            Ok(()) => { db.execute_batch("RELEASE lww_object_stream")?; Ok(()) }
-            Err(failure) => { db.execute_batch("ROLLBACK TO lww_object_stream; RELEASE lww_object_stream")?; Err(failure) }
-        }
+    pub(crate) fn lww_put_object_reader(&self, hash: &str, input: impl std::io::Read, length: u64) -> StoreResult<()> {
+        super::message_pages::put_object_reader(&self.connection, hash, input, length)
     }
     pub(crate) fn lww_put_managed_object(&mut self, hash: &str, body: &[u8]) -> StoreResult<()> {
         if {
@@ -3423,7 +3365,7 @@ fn replacement_changes(
             .map(|(_, value)| value)
             .or_else(|| before.cloned())
             .unwrap_or(UnitValue::Deleted);
-        if prior != value {
+        if !super::value_parts::same_content(tx, &prior, &value)? {
             changes.insert(intent_rows::replacement_row(&key, &value, source_value.is_some() && staged != source_value.as_ref())?)?;
         }
         Ok(())
