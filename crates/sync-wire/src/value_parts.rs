@@ -283,6 +283,13 @@ impl Run {
     pub fn byte_length(&self) -> u64 {
         self.parts.iter().map(|p| p.byte_length).sum()
     }
+    /// The same cut condition as `CheckedRun::room` for a previously checked,
+    /// non-final run whose successor changed. No part body has to be parsed.
+    pub fn room_after(&self, last_key: &str, last_entry_len: u64) -> Option<u64> {
+        let held = self.byte_length();
+        let room = (SIZES.map_limit() as u64).checked_sub(held)?;
+        (!SIZES.closes_after(last_key, held as usize, last_entry_len as usize)).then_some(room)
+    }
 }
 
 /// Receives one entry of a map in key order: the key, the length of its
