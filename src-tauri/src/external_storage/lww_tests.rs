@@ -600,6 +600,63 @@ fn real_publish_and_receive_continue_while_checkpoint_inputs_are_paused() {
     });
 }
 #[test]
+fn publishing_one_variable_reuses_the_prior_control_catalog() {
+    run(async {
+        use super::lww_engine::cycle_keys;
+        use risunest_sync_wire::{unit::UnitValue, value_parts::PartList};
+        let mut f = CycleFixture::new();
+        conversation(&mut f.a);
+        let key = ["conversation", "char", "conv", "scriptstate"];
+        let mut map = serde_json::Value::Object((0..72).map(|index| {
+            (format!("k{index:04}"), serde_json::Value::String("x".repeat(64 * 1024)))
+        }).collect());
+        set(&mut f.a, &key, map.clone());
+        let queued = |store: &PersistentStore| {
+            let unit = store.lww_read_outbox(0.into(), 100).unwrap().entries.into_iter()
+                .find(|entry| entry.key == UnitKey::new(&key).unwrap()).unwrap();
+            let UnitValue::Object {descriptor,..} = unit.value else {panic!("missing part list")};
+            assert!(descriptor.dependency_root.is_some());
+            let body = store.lww_object_body(&descriptor.object_hash).unwrap().unwrap();
+            PartList::decode(&body, true).unwrap()
+        };
+        let original = queued(&f.a);
+        cycle_keys::reset();
+        f.publish_a().await;
+        assert!(cycle_keys::take().frozen_control_bytes >= original.byte_length.0);
+        let pack = f.provider.objects_with_role(ObjectRole::Pack).pop().unwrap();
+        f.provider.fail_read(&pack, ErrorKind::Transient);
+        assert!(f.receiver.receive_and_apply(&mut f.b, 0.into(), &[], &Cancellation::default()).await.is_err());
+        assert!(f.b.read_conversation("char", "conv", None).unwrap().is_none());
+        f.receive_b().await;
+        let prior_packs = f.provider.objects_with_role(ObjectRole::Pack).into_iter()
+            .map(|id| (f.provider.read_attempts(&id), id)).collect::<Vec<_>>();
+        assert!(!prior_packs.is_empty());
+
+        map["k0036"] = serde_json::json!("changed");
+        set(&mut f.a, &key, map.clone());
+        let next = queued(&f.a);
+        let changed = next.parts.iter().filter(|part| !original.parts.contains(part))
+            .map(|part| part.byte_length.0).sum::<u64>();
+        let list = next.encode().unwrap().len() as u64;
+        let sent = f.provider.transferred_body_bytes().0;
+        cycle_keys::reset();
+        f.publish_a().await;
+        let work = cycle_keys::take();
+        let sent = f.provider.transferred_body_bytes().0 - sent;
+        eprintln!("external map={} parts={} changed={changed} list={list} control_read={} frozen={} sent={sent}",
+            next.byte_length.0, next.parts.len(), work.control_read_bytes, work.frozen_control_bytes);
+        assert!(work.frozen_control_bytes >= changed + list);
+        assert!(work.control_read_bytes < original.byte_length.0 / 2);
+        assert!(work.frozen_control_bytes < original.byte_length.0 / 2);
+        assert!(sent < original.byte_length.0 / 2);
+        f.receive_b().await;
+        for (reads, id) in prior_packs {
+            assert_eq!(f.provider.read_attempts(&id), reads, "an unchanged pack was downloaded again");
+        }
+        assert!(f.b.read_conversation("char", "conv", None).unwrap().unwrap().value["scriptstate"] == map);
+    });
+}
+#[test]
 fn reused_data_roots_keep_controls_reachable_and_skip_present_catalog_bodies() {
     run(async {
         let mut f=CycleFixture::new(); conversation(&mut f.a);
