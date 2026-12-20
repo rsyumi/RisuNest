@@ -396,7 +396,7 @@
           : QuickSettings.open ? { icon: Settings, label: language.hotkeyDesc.quickSettings }
           : devTool ? { icon: WrenchIcon, label: language.tools }
           : $botMakerMode ? { icon: User2Icon, label: language.character } : chat}
-        <button class="flex h-8 w-14 cursor-pointer items-center justify-center rounded-md bg-textcolor2 hover:bg-blue-500"
+        <button class="flex h-8 w-14 cursor-pointer items-center justify-center rounded-md bg-textcolor2 transition-colors hover:bg-blue-500"
           aria-label={current.label} title={current.label} onclick={() => {detail = true}}>
           <current.icon size={20} />
         </button>
@@ -721,6 +721,9 @@
     transform: translateX(-50%);
     background: var(--risu-theme-selected);
     clip-path: polygon(50% 0, 100% 100%, 0 100%);
+  }
+  .multiple .folder-grid + .folder-grid .folder-frame::before {
+    content: none;
   }
   .multiple .sidebar-gap {
     width: 100%;
