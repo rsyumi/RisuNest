@@ -221,6 +221,22 @@ struct Scan<R> {
     scratch: Vec<u8>,
 }
 
+struct Scalar<'a, R>(&'a mut Scan<R>);
+
+impl<R: std::io::Read> std::io::Read for Scalar<'_, R> {
+    fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+        let bytes = self.0.input.fill_buf()?;
+        let limit = bytes.len().min(out.len());
+        let n = bytes[..limit].iter()
+            .position(|b| !matches!(b, b'0'..=b'9' | b'a'..=b'z' | b'E' | b'-' | b'+' | b'.'))
+            .unwrap_or(limit);
+        out[..n].copy_from_slice(&bytes[..n]);
+        self.0.input.consume(n);
+        self.0.offset += n;
+        Ok(n)
+    }
+}
+
 impl<R: std::io::Read> Scan<R> {
     fn peek(&mut self) -> StoreResult<Option<u8>> {
         Ok(self.input.fill_buf()?.first().copied())
@@ -251,13 +267,32 @@ impl<R: std::io::Read> Scan<R> {
         self.scratch.push(b'"');
         let mut split = false;
         loop {
-            let byte = self.byte()?;
-            if !keep && self.scratch.len() >= 8192 && byte & 0xc0 != 0x80 {
-                self.scratch.push(b'"');
-                serde_json::from_slice::<String>(&self.scratch).map_err(|_| invalid_json())?;
-                self.scratch.truncate(1);
+            let available = self.input.fill_buf()?;
+            if available.is_empty() {
+                return Err(invalid_json());
+            }
+            let count = available.iter().position(|b| matches!(b, b'"' | b'\\')).unwrap_or(available.len());
+            let delimiter = count < available.len();
+            self.scratch.extend_from_slice(&available[..count]);
+            self.input.consume(count);
+            self.offset += count;
+            if !keep && self.scratch.len() >= 8192 {
+                let end = match std::str::from_utf8(&self.scratch) {
+                    Ok(_) => self.scratch.len(),
+                    Err(error) if error.error_len().is_none() && !delimiter => error.valid_up_to(),
+                    Err(_) => return Err(invalid_json()),
+                };
+                self.scratch.insert(end, b'"');
+                serde_json::from_slice::<String>(&self.scratch[..=end]).map_err(|_| invalid_json())?;
+                let retained = self.scratch.len() - end;
+                self.scratch.copy_within(end + 1.., 1);
+                self.scratch.truncate(retained);
                 split = true;
             }
+            if !delimiter {
+                continue;
+            }
+            let byte = self.byte()?;
             self.scratch.push(byte);
             if byte == b'"' {
                 break;
@@ -346,15 +381,9 @@ impl<R: std::io::Read> Scan<R> {
             }
             b'"' => { self.string(false)?; }
             b'-' | b'0'..=b'9' | b'n' | b't' | b'f' => {
-                self.scratch.clear();
-                while let Some(byte) = self.peek()? {
-                    if !matches!(byte, b'0'..=b'9' | b'a'..=b'z' | b'E' | b'-' | b'+' | b'.') {
-                        break;
-                    }
-                    self.byte()?;
-                    self.scratch.push(byte);
-                }
-                serde_json::from_slice::<Value>(&self.scratch).map_err(|_| invalid_json())?;
+                // Leave the delimiter in the buffer even when serde peeks past a number.
+                serde_json::from_reader::<_, Value>(Scalar(self))
+                    .map_err(|error| if error.is_io() { StoreError::from(error) } else { invalid_json() })?;
             }
             _ => return Err(invalid_json()),
         }
@@ -818,7 +847,8 @@ mod tests {
         ]);
         for suffix in [r#"\ud83d\ude00"#, "한", r#"\ud800"#, r#"\u001z"#] {
             let text = format!(r#""{}{suffix}{}""#, "x".repeat(8189), "y".repeat(8192));
-            assert_same(&text);
+            let expected = holds_raw_value_token(&text, Depth::Limited).ok();
+            assert_eq!(scan_reader(text.as_bytes(), &mut |_, _, _, _| {}).ok(), expected, "{suffix}");
         }
         for invalid in [b"\"\xff\"".as_slice(), b"{} \x0b", br#"{"a":1e400}"#] {
             assert!(matches!(scan_reader(invalid, &mut |_, _, _, _| {}), Err(StoreError::Validation { .. })));
