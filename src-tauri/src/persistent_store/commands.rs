@@ -715,9 +715,9 @@ impl PersistentStoreState {
         if let Ok(device) = store.device_store_mut() { device.plugin_writes.expire(); }
         let before = store.connection.total_changes();
         if store.purge_retired_batch(limit_rows)? { return Ok(Some((true, false))); }
-        let finished = before != store.connection.total_changes();
+        if before != store.connection.total_changes() { return Ok(Some((false, true))); }
         let pending = store.lww_keep_receipts(RETIRED_PURGE_BATCH_INTENTS)?;
-        Ok(Some((pending, finished)))
+        Ok(Some((pending, false)))
     }
 }
 
@@ -743,7 +743,7 @@ fn start_retired_purge<R: tauri::Runtime>(app: &AppHandle<R>, state: &Persistent
                         if finished {
                             let _ = tauri::Emitter::emit(&app, "pds-retired-purge-complete", ());
                         }
-                        if pending { RETIRED_PURGE_PAUSE } else { RETIRED_PURGE_IDLE }
+                        if pending || finished { RETIRED_PURGE_PAUSE } else { RETIRED_PURGE_IDLE }
                     }
                     Err(_) => RETIRED_PURGE_IDLE,
                 };

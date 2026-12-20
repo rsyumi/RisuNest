@@ -2365,7 +2365,7 @@ pub(crate) async fn external_storage_remove_connection(
     app: AppHandle,
     connection_id: String,
 ) -> Result<()> {
-    logged("external_storage_remove_connection", async move {
+    logged("external_storage_remove_connection", Box::pin(async move {
         let cleanup_state = app.state::<ConnectionCommandState>();
         let _cleanup_guard = cleanup_state.admit()?;
         let _removal = app
@@ -2417,7 +2417,7 @@ pub(crate) async fn external_storage_remove_connection(
             crate::nlog!("warn", "Removed external connection asset journals await cleanup: {error}");
         }
         Ok(())
-    }.await)
+    }).await)
 }
 
 #[tauri::command]

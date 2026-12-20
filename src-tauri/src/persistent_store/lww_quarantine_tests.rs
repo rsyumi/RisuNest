@@ -148,11 +148,13 @@ fn prepare_repair(store: &mut PersistentStore) -> (Header, Vec<OutboxEntry>) {
     let entries = store.lww_read_outbox(0.into(), 100).unwrap().entries;
     assert_eq!(entries.len(), 2);
     assert!(entries.iter().all(|entry| entry.stamp.physical_ms >= future.physical_ms));
-    let header = Header { binding_authority: 0.into(), request_id: "quarantined-repair".into() };
-    store.lww_record_unpublished_proof(&header, "synthetic-proof", &entries.iter().map(|entry| AckEntry {
+    (Header { binding_authority: 0.into(), request_id: "quarantined-repair".into() }, entries)
+}
+
+fn record_repair_proof(store: &mut PersistentStore, header: &Header, entries: &[OutboxEntry]) {
+    store.lww_record_unpublished_proof(header, "synthetic-proof", &entries.iter().map(|entry| AckEntry {
         key: entry.key.clone(), version: entry.version.clone(), stamp: entry.stamp.clone(), value_identity: entry.value.identity().unwrap(),
     }).collect::<Vec<_>>()).unwrap();
-    (header, entries)
 }
 
 #[test]
@@ -162,11 +164,13 @@ fn process_kill_during_repair_restamps_both_queues_once() {
         concat!(module_path!(), "::process_kill_during_repair_restamps_both_queues_once"),
         |root| {
             let mut store = PersistentStore::open(root).unwrap();
-            store.connection.execute("UPDATE lww_binding_identity SET library_id='previous'", []).unwrap();
+            store.seed_previous_binding();
             prepare_repair(&mut store);
         },
         |root| {
             let mut store = PersistentStore::open(root).unwrap();
+            let entries = store.lww_read_outbox(header.binding_authority, 100).unwrap().entries;
+            record_repair_proof(&mut store, &header, &entries);
             let now = DecimalU64(device_store::now_ms().unwrap() as u64);
             store.lww_retry_unpublished(&header, "synthetic-proof", now).unwrap();
         },
@@ -191,6 +195,7 @@ fn process_kill_during_repair_restamps_both_queues_once() {
 fn partial_repair() -> (tempfile::TempDir, PersistentStore, Header, Vec<OutboxEntry>) {
     let (dir, mut store) = store();
     let (header, entries) = prepare_repair(&mut store);
+    record_repair_proof(&mut store, &header, &entries);
     store.device_store().unwrap().connection().execute_batch(
         "CREATE TRIGGER stop_repair_device BEFORE INSERT ON lww_units
          BEGIN SELECT RAISE(FAIL, 'synthetic-repair-device-stop'); END;",

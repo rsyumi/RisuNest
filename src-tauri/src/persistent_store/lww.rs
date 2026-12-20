@@ -1461,7 +1461,7 @@ impl PersistentStore {
     }
     /// Replaces the whole bodies that completed intents kept before the library reached schema
     /// v2 with their receipts, up to `limit` of them, each in its own transaction. Returns
-    /// whether any was replaced. A body that does not match its digest stays as it is.
+    /// whether another batch may remain. A body that does not match its digest stays as it is.
     pub(crate) fn lww_keep_receipts(&mut self, limit: usize) -> StoreResult<bool> {
         if !keeps_receipts(&self.connection)? { return Ok(false); }
         let Ok(device) = self.device_store_mut() else { return Ok(false) };
@@ -1480,7 +1480,8 @@ impl PersistentStore {
                     Err(failure) => crate::nlog!("warn", "A completed intent keeps its whole body: {failure}"),
                 }
             }
-            if replaced || whole.len() < limit || whole.is_empty() { return Ok(replaced); }
+            if whole.len() < limit || whole.is_empty() { return Ok(false); }
+            if replaced { return Ok(true); }
             // A damaged page must not hide the completed intents that follow it.
             after = whole.into_iter().last().unwrap();
         }
