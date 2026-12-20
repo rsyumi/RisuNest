@@ -60,6 +60,22 @@ it('lifts the avatar and drops on the rail target around the finger', () => {
     expect(ended).toHaveBeenCalledOnce()
 })
 
+it('does not switch from the marked gap to a different tile on touchend', () => {
+    action.destroy()
+    action = sidebarTouchDrag(node, () => true)
+    const other = target.cloneNode(true) as HTMLElement
+    node.append(other)
+    accept(other)
+    other.addEventListener('drop', dropped)
+    finger('touchstart')
+    vi.advanceTimersByTime(450)
+    finger('touchmove', 30, 160)
+    hit = other
+    finger('touchend', 30, 155)
+    expect(dropped).not.toHaveBeenCalled()
+    expect(ended).toHaveBeenCalledOnce()
+})
+
 it('does not drop outside the rail and scrolls the rail near its edge during a drag', () => {
     const outside = document.createElement('div')
     outside.dataset.sidebarDrop = ''

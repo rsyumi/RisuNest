@@ -1,5 +1,6 @@
 import { test, expect } from './fixture'
 import type { Locator, Page } from '@playwright/test'
+import { languageEnglish } from '../../src/lang/en'
 
 test.use({ hasTouch: true, isMobile: true, viewport: { width: 393, height: 852 } })
 
@@ -42,7 +43,7 @@ async function move(page: Page, hold: number, source: string | Locator, target: 
     await finger.release()
 }
 
-test('tap, early swipe and held drag coexist with the iOS polyfill', async ({ page }) => {
+test('tap, early swipe and held drag coexist with the iOS polyfill', { tag: '@cdp' }, async ({ page }) => {
     const errors: string[] = []
     page.on('pageerror', error => errors.push(error.message))
     await page.goto('/sidebarTouch.html')
@@ -68,7 +69,7 @@ test('tap, early swipe and held drag coexist with the iOS polyfill', async ({ pa
     expect(errors).toEqual([])
 })
 
-test('real sidebar reorders bots and preserves folder creation, entry and exit', async ({ page }) => {
+test('real sidebar reorders bots and preserves folder creation, entry and exit', { tag: '@cdp' }, async ({ page }) => {
     const errors: string[] = []
     page.on('pageerror', error => errors.push(error.message))
     await page.goto('/sidebarTouch.html?product')
@@ -164,6 +165,168 @@ test('real sidebar reorders bots and preserves folder creation, entry and exit',
     await expect.poll(() => page.evaluate(() => (window as any).sidebarModel.menus)).toBe(1)
     expect(await page.evaluate(() => (window as any).sidebarModel.clicks)).toBe(0)
     expect(errors).toEqual([])
+})
+
+test('sidebar columns preserve order and use one boundary across a row wrap', async ({ page }) => {
+    await page.setViewportSize({ width: 1200, height: 800 })
+    await page.goto('/sidebarTouch.html?product')
+    const bot = (n: number) => page.locator(`[data-sidebar-drag-id="bot-${n}"]`)
+    const order = () => page.evaluate(() => (window as any).sidebarModel.db.characterOrder)
+    const columns = (sidebarColumns: number) => page.evaluate(value => (window as any).updateDeviceSettings({ sidebarColumns: value }), sidebarColumns)
+    await expect(bot(1)).toBeVisible()
+    const original = await order()
+    await columns(2)
+    await expect.poll(async () => (await centre(bot(2))).y).toBe((await centre(bot(1))).y)
+    expect((await centre(bot(3))).x).toBe((await centre(bot(1))).x)
+    await columns(3)
+    await expect.poll(async () => (await centre(bot(3))).y).toBe((await centre(bot(1))).y)
+    expect((await centre(bot(4))).x).toBe((await centre(bot(1))).x)
+    expect(await order()).toEqual(original)
+    const drag = async (id: number, target: number, offset: number) => {
+        const box = (await bot(target).boundingBox())!
+        await bot(id).dragTo(bot(target), { targetPosition: { x: box.width / 2 + offset, y: box.height / 2 } })
+    }
+    await drag(6, 3, 24)
+    expect((await order()).slice(0, 6)).toEqual(['bot-1','bot-2','bot-3','bot-6','bot-4','bot-5'])
+    await drag(6, 5, 24)
+    expect(await order()).toEqual(original)
+    await drag(6, 4, -24)
+    expect((await order()).slice(0, 6)).toEqual(['bot-1','bot-2','bot-3','bot-6','bot-4','bot-5'])
+    await drag(2, 5, -24)
+    expect((await order()).slice(0, 6)).toEqual(['bot-1','bot-3','bot-6','bot-4','bot-2','bot-5'])
+    const moved = await order()
+    await columns(1)
+    await expect.poll(async () => (await centre(bot(3))).x).toBe((await centre(bot(1))).x)
+    expect(await order()).toEqual(moved)
+})
+
+test('a stationary mouse at the edge scrolls the list and a concurrent reorder cancels the drag', async ({ page }) => {
+    await page.setViewportSize({ width: 1200, height: 640 })
+    await page.goto('/sidebarTouch.html?product')
+    const first = page.locator('[data-sidebar-drag-id="bot-1"]')
+    await expect(first).toBeVisible()
+    await page.evaluate(() => (window as any).updateDeviceSettings({ sidebarColumns: 2 }))
+    const list = page.getByRole('list', { name: languageEnglish.risuNest.ui.characterList })
+    const bounds = (await list.boundingBox())!
+    const from = await centre(first)
+    await page.mouse.move(from.x, from.y)
+    await page.mouse.down()
+    await page.mouse.move(from.x, bounds.y + bounds.height - 8, { steps: 10 })
+    await expect.poll(() => list.evaluate(el => el.scrollTop > 0 && el.scrollTop + el.clientHeight >= el.scrollHeight - 1)).toBe(true)
+    const end = await centre(page.locator('[data-sidebar-drag-id="bot-20"]'))
+    await page.mouse.move(end.x + 24, end.y, { steps: 4 })
+    await page.mouse.up()
+    await expect.poll(() => page.evaluate(() => (window as any).sidebarModel.db.characterOrder.at(-1))).toBe('bot-1')
+    const start = await centre(first)
+    await page.mouse.move(start.x, start.y)
+    await page.mouse.down()
+    await page.mouse.move(start.x - 55, start.y, { steps: 5 })
+    const updated = await page.evaluate(() => (window as any).sidebarModel.db.characterOrder.reverse())
+    const target = await centre(page.locator('[data-sidebar-drag-id="bot-10"]'))
+    await page.mouse.move(target.x + 24, target.y, { steps: 5 })
+    await page.mouse.up()
+    expect(await page.evaluate(() => (window as any).sidebarModel.db.characterOrder)).toEqual(updated)
+})
+
+test('touch uses the indicated gap or armed folder, including a partial last row', { tag: '@cdp' }, async ({ page }) => {
+    await page.goto('/sidebarTouch.html?product&drawer')
+    const bot = (n: number) => page.locator(`[data-sidebar-drag-id="bot-${n}"]`)
+    const order = () => page.evaluate(() => (window as any).sidebarModel.db.characterOrder)
+    await expect(bot(1)).toBeVisible()
+    await page.evaluate(() => {
+        const fixture = (window as any).sidebarModel.db
+        fixture.characters.pop()
+        fixture.characterOrder.pop()
+        ;(window as any).updateDeviceSettings({ sidebarColumns: 3 })
+    })
+    const original = await order()
+    const where = await centre(bot(4))
+    let finger = await press(page, 600, bot(6))
+    await finger.to(where)
+    await finger.release()
+    expect(await order()).toEqual(original)
+
+    finger = await press(page, 600, bot(6))
+    await finger.to(where)
+    await expect(bot(4).locator('.sidebar-avatar')).toHaveCSS('outline-style', 'solid')
+    await finger.release()
+    expect((await order())[3].data).toEqual(['bot-6','bot-4'])
+    const folder = page.locator('[data-sidebar-drag-id^="folder:"]')
+    await folder.locator('.avatar').tap()
+    expect((await centre(bot(5))).y).toBe((await centre(folder)).y)
+    expect((await centre(bot(4))).y).toBeGreaterThan((await centre(folder)).y)
+    expect((await centre(bot(4))).x).toBeGreaterThan((await centre(bot(6))).x)
+    finger = await press(page, 600, bot(2))
+    const child = await centre(bot(4))
+    await finger.to({ ...child, x: child.x - 24 })
+    await finger.release()
+    expect((await order())[2].data).toEqual(['bot-6','bot-2','bot-4'])
+    finger = await press(page, 600, bot(2))
+    await finger.to(page.locator('.sidebar-empty'))
+    await finger.release()
+    expect((await order()).at(-1)).toBe('bot-2')
+    expect((await order())[2].data).toEqual(['bot-6','bot-4'])
+    expect(await page.evaluate(() => (window as any).sidebarModel.clicks)).toBe(0)
+})
+
+test('expanded folders keep independent drops when the source folder disappears', async ({ page }) => {
+    await page.goto('/sidebarTouch.html?product')
+    const bot = (n: number) => page.locator(`[data-sidebar-drag-id="bot-${n}"]`)
+    const folder = (id: string) => page.locator(`[data-sidebar-drag-id="folder:${id}"]`)
+    const order = () => page.evaluate(() => (window as any).sidebarModel.db.characterOrder)
+    await expect(bot(1)).toBeVisible()
+    await page.evaluate(() => {
+        const db = (window as any).sidebarModel.db
+        db.characterOrder.splice(0, 4,
+            { id: 'first', name: 'F', color: 'blue', data: ['bot-1'] },
+            'bot-2',
+            { id: 'last', name: 'G', color: 'green', data: ['bot-3','bot-4'] })
+        ;(window as any).updateDeviceSettings({ sidebarColumns: 3 })
+    })
+    await folder('first').locator('.avatar').click()
+    await folder('last').locator('.avatar').click()
+    expect((await centre(bot(1))).y).toBeLessThan((await centre(bot(3))).y)
+    const original = await order()
+    const before = { targetPosition: { x: 8, y: 28 } }
+    await folder('first').dragTo(bot(4), before)
+    expect(await order()).toEqual(original)
+    await bot(1).dragTo(folder('last'), before)
+    expect((await order()).slice(0,3)).toEqual(['bot-2','bot-1',original[2]])
+    await bot(1).dragTo(bot(4), before)
+    const withChild = { ...original[2], data: ['bot-3','bot-1','bot-4'] }
+    expect((await order()).slice(0,2)).toEqual(['bot-2',withChild])
+    await folder('last').dragTo(bot(2), before)
+    expect((await order()).slice(0,2)).toEqual([withChild,'bot-2'])
+    await expect(bot(1)).toBeVisible()
+})
+
+test('a narrow drawer opens detail on selection, and returns to the same grid', async ({ page }) => {
+    await page.setViewportSize({ width: 320, height: 640 })
+    await page.goto('/sidebarTouch.html?product&drawer')
+    const strip = page.locator('.rs-sidebar')
+    const detail = page.locator('.setting-area')
+    const back = page.getByRole('button', { name: languageEnglish.risuNest.ui.characterList })
+    const bot = page.locator('[data-sidebar-drag-id="bot-3"] .avatar')
+    await expect(bot).toBeVisible()
+    await page.evaluate(() => (window as any).updateDeviceSettings({ sidebarColumns: 3 }))
+    await expect(detail).toBeHidden()
+    expect(await strip.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true)
+    await bot.tap()
+    await expect(back).toBeVisible()
+    await expect(strip).toBeHidden()
+    await back.tap()
+    await expect(bot).toBeVisible()
+    await bot.tap()
+    await expect(back).toBeVisible()
+    await page.goBack()
+    await expect(bot).toBeVisible()
+    await page.setViewportSize({ width: 800, height: 640 })
+    await expect(strip).toBeVisible()
+    await expect(detail).toBeVisible()
+    await expect(back).toBeHidden()
+    await page.reload()
+    await expect(bot).toBeVisible()
+    expect((await centre(bot)).y).toBe((await centre(page.locator('[data-sidebar-drag-id="bot-1"]'))).y)
 })
 
 test('real sidebar menus keep every item reachable on a short screen', async ({ page }) => {

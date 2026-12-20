@@ -1,6 +1,8 @@
 import type { SettingItem } from './types'
 import { MAX_INLAY_DIMENSION, normalizeInlayEncodeOptions } from '../storage/blobStore'
-import { getDeviceSettings, subscribeDeviceSettings, updateDeviceSettings, type MessageSendKey } from '../storage/deviceSettings'
+import { getDeviceSettings, subscribeDeviceSettings, updateDeviceSettings, type MessageSendKey, type SidebarColumns } from '../storage/deviceSettings'
+import { get } from 'svelte/store'
+import { MobileGUI } from '../gui/mobileGui'
 import { isTauri } from '../platform'
 
 /** Unit shown beside a numeric control, keyed by setting id. */
@@ -31,6 +33,23 @@ export const risuNestUiSettingsItems: SettingItem[] = [
             ],
         },
         keywords: ['send', 'enter', 'keyboard', 'submit'],
+    },
+    {
+        id: 'risunest.ui.sidebarColumns',
+        type: 'segmented',
+        labelKey: 'risuNest.ui.sidebarColumns',
+        condition: ({ db }) => !db.menuSideBar && !get(MobileGUI),
+        getValue: () => getDeviceSettings().sidebarColumns,
+        setValue: (_db, sidebarColumns: SidebarColumns) => { updateDeviceSettings({ sidebarColumns }) },
+        subscribeValue: subscribeDeviceSettings,
+        options: {
+            segmentOptions: [
+                { value: 1, labelKey: 'risuNest.ui.oneColumn' },
+                { value: 2, labelKey: 'risuNest.ui.twoColumns' },
+                { value: 3, labelKey: 'risuNest.ui.threeColumns' },
+            ],
+        },
+        keywords: ['sidebar', 'columns', 'characters', 'folders', '사이드바', '폴더'],
     },
     {
         id: 'risunest.ui.chatEditPopup',

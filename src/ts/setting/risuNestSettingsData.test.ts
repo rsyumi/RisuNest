@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { risuNestSettingsItems, risuNestInlaySettingsItems, risuNestStreamingSettingsItems, risuNestUiSettingsItems } from './risuNestSettingsData'
 import type { Database } from '../storage/database.svelte'
+import { MobileGUI } from '../gui/mobileGui'
 
 describe('RisuNest inlay settings data', () => {
     it('bounds maximum dimension to the native u32 range', () => {
@@ -34,4 +35,13 @@ it('renders every aggregate control in a settings group', () => {
     const syncUi = risuNestUiSettingsItems.find(item => item.id === 'risunest.ui.syncStatusUi')!
     expect(syncUi).toMatchObject({ type: 'check', bindKey: 'risunestSyncStatusUi' })
     expect(syncUi.condition?.({ db: {} } as any)).toBe(false)
+    const columns = risuNestUiSettingsItems.find(item => item.id === 'risunest.ui.sidebarColumns')!
+    expect(columns.condition?.({ db: {} } as any)).toBe(true)
+    expect(columns.condition?.({ db: { menuSideBar: true } } as any)).toBe(false)
+    MobileGUI.set(true)
+    try {
+        expect(columns.condition?.({ db: {} } as any)).toBe(false)
+    } finally {
+        MobileGUI.set(false)
+    }
 })
