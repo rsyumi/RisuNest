@@ -158,8 +158,7 @@ fn device_client(server: &LocalServerFixture) -> (ServerClient, Arc<TestIoCounte
     (client, counters)
 }
 
-/// Syncs inline units, message pages, a chunked unit and an edit of it from
-/// one store to another.
+/// Syncs inline units, message pages and an edited value in parts between two stores.
 fn sync_library(codec: bool, content: fn(usize, usize) -> String) -> Run {
     let (server, exchanges) = recording_server();
     let (_a, mut a) = local();
@@ -186,7 +185,12 @@ fn sync_library(codec: bool, content: fn(usize, usize) -> String) -> Run {
             start: 0,
             delete_count: 0,
             messages: (0..600)
-                .map(|index| json!({"role":"user","data":content(1024, 100 + index)}))
+                .map(|index| {
+                    // A single message stays on one page even above the frame limit.
+                    // The large root field below travels in smaller frames.
+                    let len = if index == 0 { 6 * MIB } else { 1024 };
+                    json!({"role":"user","data":content(len, 100 + index)})
+                })
                 .collect(),
             conversation: None,
             patch: None,
