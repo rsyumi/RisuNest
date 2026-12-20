@@ -32,7 +32,9 @@ function fixture(stamp: string | undefined, recheck=stamp, archived=false) {
     const lease=(revision:number)=>createLeaseStub({revision,readRootSelection:async(selection)=>{selections.push(selection);return projectRootSelection(capturePersistentRoot(database),revision,selection)},
         // The native store refuses to read the details an archive holds.
         readCharacter:async(id)=>{if(archived) throw new Error(`Character ${id} is archived`); return {revision,value:{...database.characters[0],chaId:id,trashTime:1,image:'assets/expired.png',
-            additionalAssets:[['extra','assets/extra.png','png']],bias:[['banned text',-101],['softened',-100]]}}},
+            additionalAssets:[['extra','assets/extra.png','png']],
+            // Imported cards can carry malformed bias data.
+            bias:(id==='char-b' ? {} : [[null,-101],['banned text',-101],['softened',-100]]) as [string,number][]}}},
         readCharacterSummary:async()=>({...summary,trashStampMs:recheck}),
         queryCharacters:async()=>({revision,items:[]}),release,
     })
