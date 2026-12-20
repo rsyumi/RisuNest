@@ -92,6 +92,122 @@ fn structured_text(parts: &[String], bytes: u64, pad: usize) -> String {
     )
 }
 
+// Send the same library through each transport, once with retained released
+// objects and once with freshly captured parts. Use distinct object hashes so
+// a missing dependency of one kind cannot be supplied by another.
+fn transfer_values(a: &mut PersistentStore, b: &mut PersistentStore, released: bool) -> BTreeMap<UnitKey, Value> {
+    use device_store::plugin_values::{structure, PluginDeviceMutation};
+    use serde_json::json;
+    for store in [&mut *a, b] {
+        store.device_store_mut().unwrap().set_section_participating(device_store::Section::LocalPlugins, true).unwrap();
+    }
+    let large = |tag: &str| format!("{tag}{}", "x".repeat(MAX_INLINE_UNIT_BYTES));
+    let mut expected = BTreeMap::new();
+    let mut mutations = Vec::new();
+    let mut set = |parts: &[&str], value: Value| {
+        let key = unit_key(parts).unwrap();
+        if parts[0] != "exists" { expected.insert(key.clone(), value.clone()); }
+        mutations.push(UnitMutation::Set { key, value });
+    };
+    set(&["exists", "character", "char"], json!({"type":"character"}));
+    set(&["exists", "conversation", "char", "chat"], json!(true));
+    set(&["exists", "preset", "p"], json!(true));
+    set(&["exists", "persona", "person"], json!(true));
+    set(&["root", "additionalPrompt"], json!(large("root")));
+    set(&["character", "char", "desc"], json!(large("desc")));
+    set(&["conversation", "char", "chat", "scriptstate"], json!({"2":large("map"),"10":7}));
+    set(&["conversation", "char", "chat", "hypaV3Data"], json!({"summary":large("summary")}));
+    set(&["preset", "p", "mainPrompt"], json!(large("preset")));
+    set(&["preset-protected", "fallbackModels"], json!([large("protected")]));
+    set(&["persona", "person", "personaPrompt"], json!(large("persona")));
+    set(&["variable", "global"], json!(large("global")));
+    set(&["toggle", "toggle_global"], json!(large("toggle")));
+    set(&["order", "characters"], json!([{"name":large("folder"),"data":["char"]}]));
+    for collection in ["modules", "loadouts", "customModels"] {
+        set(&["exists", collection, "id"], json!(true));
+        set(&["record", collection, "id"], json!({"id":"id","name":large(collection)}));
+    }
+    set(&["record", "plugins", "test"], json!({"name":"test","script":large("installed")}));
+    set(&["plugin", "test", "saved"], json!(large("saved")));
+    a.commit(&WorkingSetCommit {
+        expected_revision: a.revision().unwrap(), unit_mutations: Some(mutations), ..Default::default()
+    }).unwrap();
+    let device = a.device_store_mut().unwrap();
+    let binary = structure::put_part(device.connection(), &[0, 255, 128]).unwrap();
+    let text = structured_text(&[binary.clone()], 3, MAX_INLINE_UNIT_BYTES);
+    device.write_plugin_device_values(STRUCTURED_KEY[1], &[PluginDeviceMutation::Set {
+        space: STRUCTURED_KEY[2].into(), key: STRUCTURED_KEY[3].into(), value: text.clone(),
+    }]).unwrap();
+    expected.insert(unit_key(&STRUCTURED_KEY).unwrap(), Value::String(text));
+    let queue = a.lww_read_outbox(a.lww_binding_authority().unwrap(), 1000).unwrap().entries;
+    for (key, value) in &expected {
+        let entry = queue.iter().find(|entry| entry.key == *key).unwrap_or_else(|| panic!("missing {key:?}"));
+        assert!(matches!(&entry.value, UnitValue::Object { descriptor, .. }
+            if crate::persistent_store::value_parts::is_parts(descriptor)), "{key:?}");
+        if released {
+            let body = canonical(value);
+            let mut descriptor = RecordDescriptor::content(risunest_sync_wire::hash(&body));
+            let db = if projection::is_device(key) {
+                descriptor.dependencies.push(binary.clone());
+                a.device_store().unwrap().connection()
+            } else { &a.connection };
+            message_pages::put_object(db, &descriptor.object_hash, &body).unwrap();
+            put_unit(db, key, &entry.stamp, &UnitValue::object(descriptor).unwrap(),
+                &entry.version, Some(entry.target_authority)).unwrap();
+        }
+    }
+    expected
+}
+
+fn check_transfer(a: &PersistentStore, b: &mut PersistentStore, expected: BTreeMap<UnitKey, Value>) {
+    let generation = active_generation(&b.connection).unwrap();
+    let projected = projection::capture_all(&mut b.connection, &generation, true).unwrap();
+    for (key, value) in expected {
+        let unit = |store: &PersistentStore| {
+            let db = if projection::is_device(&key) { store.device_store().unwrap().connection() } else { &store.connection };
+            read_unit(db, &key).unwrap().unwrap_or_else(|| panic!("missing {key:?}"))
+        };
+        assert!(unit(a) == unit(b), "transferred identity or stamp differs for {key:?}");
+        if projection::is_device(&key) {
+            assert!(plugin_value_at(b, &STRUCTURED_KEY).as_deref() == value.as_str());
+            assert_eq!(b.lww_object_body(&risunest_sync_wire::hash(&[0, 255, 128])).unwrap(), Some(vec![0, 255, 128]));
+        } else {
+            let received = projected.get(&key).unwrap_or_else(|| panic!("not projected: {key:?}"));
+            assert!(json_value_resolved(&b.connection, received).unwrap() == Some(value), "{key:?}");
+        }
+    }
+}
+
+#[test]
+fn retained_and_split_values_reach_another_store_through_sync() {
+    use crate::server_sync::lww_tests::{LocalServerFixture, local, drain_publications, receive_available};
+    for released in [true, false] {
+        let server = LocalServerFixture::new();
+        let (_a, mut a) = local();
+        let (_b, mut b) = local();
+        let sender = server.client(&a);
+        let receiver = server.client(&b);
+        let expected = transfer_values(&mut a, &mut b, released);
+        drain_publications(&sender, &mut a, &[]).unwrap();
+        receive_available(&receiver, &mut b, &[]).unwrap();
+        check_transfer(&a, &mut b, expected);
+    }
+}
+
+#[test]
+fn retained_and_split_values_reach_another_store_through_external_storage() {
+    use crate::external_storage::lww_tests::CycleFixture;
+    tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
+        for released in [true, false] {
+            let mut f = CycleFixture::new();
+            let expected = transfer_values(&mut f.a, &mut f.b, released);
+            f.publish_a().await;
+            assert!(f.receive_b().await > 0);
+            check_transfer(&f.a, &mut f.b, expected);
+        }
+    });
+}
+
 #[test]
 fn shared_values_above_the_inline_bound_round_trip_in_parts_and_keep_prior_stamps() {
     let (_dir, mut store) = store();
@@ -123,6 +239,11 @@ fn shared_values_above_the_inline_bound_round_trip_in_parts_and_keep_prior_stamp
     let whole = published(&other, &body);
     receive(&mut other, Change { key: entry.key.clone(), stamp: stamp(1), value: whole.clone() });
     save(&mut other, &LANGUAGE, large);
+    let before = other.read_root(None).unwrap();
+    let stage = other.replace_begin().unwrap().staging_id;
+    other.replace_put_root(&stage, &before.value).unwrap();
+    other.replace_commit(&stage, Some(before.revision)).unwrap();
+    assert!(other.read_root(None).unwrap().value["language"] == before.value["language"]);
     assert_eq!(read_unit(&other.connection, &entry.key).unwrap(), Some((stamp(1), whole)));
     assert!(other.lww_read_outbox(other.lww_binding_authority().unwrap(), 1000).unwrap().entries.is_empty());
 }
