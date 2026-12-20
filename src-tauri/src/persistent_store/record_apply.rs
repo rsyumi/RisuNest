@@ -445,7 +445,7 @@ pub(super) fn apply_record_rows(
     match (locator, envelope) {
         (LogicalRecordLocator::Root, LogicalRecordEnvelope::Root { value, owner_heads }) => {
             let text = serde_json::to_vec(value).map_err(json_error)?;
-            super::root_store::write_root(transaction, generation, &mut &text[..], text.len() as u64)?;
+            super::root_store::write_root(transaction, generation, &text)?;
             transaction
                 .execute(
                     "DELETE FROM asset_owner_heads

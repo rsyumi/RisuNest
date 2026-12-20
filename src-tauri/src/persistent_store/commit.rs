@@ -1936,7 +1936,7 @@ fn put_root(transaction: &Transaction<'_>, generation: &str, root: &Value) -> St
     let root = object(root, "Persistent root")?;
     let omitted = ["account", "characters", "botPresets", "pluginCustomStorage", "pluginStorageMeta"];
     let text = serde_json::to_vec(&WithoutField(root, &omitted, &HeldBinaries::default()))?;
-    root_store::write_root(transaction, generation, &mut text.as_slice(), text.len() as u64)
+    root_store::write_root(transaction, generation, text.as_slice())
 }
 
 /// Splits a complete record body; the caller writes the parent row with the returned columns.

@@ -564,14 +564,14 @@ fn binding_stage_digest_covers_raw_root_plugin_owners_and_asset_metadata() {
     let staging = store.replace_begin().unwrap().staging_id;
     let root = json!({"futureRoot":{"nested":true},"hypaV3":{"memos":[{"chatId":"synthetic"}]},"plugins":[{"name":"synthetic"}]}).to_string();
     let tx = store.connection.transaction().unwrap();
-    crate::persistent_store::root_store::write_root(&tx, &staging, &mut root.as_bytes(), root.len() as u64).unwrap();
+    crate::persistent_store::root_store::write_root(&tx, &staging, root.as_bytes()).unwrap();
     tx.commit().unwrap();
     store.connection.execute("INSERT INTO plugin_storage(generation,owner,storage_key,byte_size,ordinal,value) VALUES(?1,'orphan','key',2,0,'{}')",[&staging]).unwrap();
     store.connection.execute("INSERT INTO asset_aliases(generation,logical_key,kind,size,mime,name,ext,metadata) VALUES(?1,'assets/synthetic','asset',0,'application/octet-stream','synthetic','bin','{}')",[&staging]).unwrap();
     store.connection.execute("INSERT INTO asset_owner_heads(generation,owner_kind,owner_locator,present,manifest_hash,entry_count) VALUES(?1,'root-module-assets','synthetic',1,?2,0)",params![staging,"ab".repeat(32)]).unwrap();
     let expected = binding_stage_digest(&store.connection, &staging).unwrap();
     let tx = store.connection.transaction().unwrap();
-    crate::persistent_store::root_store::write_root(&tx, &staging, &mut &b"{}"[..], 2).unwrap();
+    crate::persistent_store::root_store::write_root(&tx, &staging, b"{}").unwrap();
     assert_ne!(binding_stage_digest(&tx, &staging).unwrap(), expected);
     tx.rollback().unwrap();
     for sql in [
@@ -645,7 +645,7 @@ fn proof_library(released: bool, root: &str) -> Connection {
             tx.execute("INSERT INTO root VALUES(?1,?2)", params![generation, root]).unwrap();
             for (sql, _, _, _, body) in records { tx.execute(&sql.replace("{}", ""), params![generation, body]).unwrap(); }
         } else {
-            crate::persistent_store::root_store::write_root(&tx, generation, &mut root.as_bytes(), root.len() as u64).unwrap();
+            crate::persistent_store::root_store::write_root(&tx, generation, root.as_bytes()).unwrap();
             for (sql, family, key1, key2, body) in records {
                 let record = commit::write_record_text(&tx, generation, RecordOwner { family, key1, key2 }, body.as_bytes()).unwrap();
                 tx.execute(&sql.replace("{}", ",?3"), params![generation, record.compact, record.external_fields]).unwrap();
@@ -695,7 +695,7 @@ fn binding_copy_streams_large_multicolumn_catalog_without_changing_source_types(
         let tx = source.transaction().unwrap();
         // A root field above the inline copy size takes the incremental path.
         let root = json!({"large":"r".repeat(256 * 1024)}).to_string();
-        crate::persistent_store::root_store::write_root(&tx, "incoming", &mut root.as_bytes(), root.len() as u64).unwrap();
+        crate::persistent_store::root_store::write_root(&tx, "incoming", root.as_bytes()).unwrap();
         let mut insert = tx.prepare("INSERT INTO messages(generation,character_id,conversation_id,message_index,message_id,value,canonical_hash,canonical_size) VALUES('incoming','character','conversation',?1,NULL,?2,'synthetic-hash',?3)").unwrap();
         for index in 0..8192 { insert.execute(params![index,body,body.len() as i64]).unwrap(); }
         drop(insert);

@@ -3,7 +3,7 @@ use super::*;
 /// Replaces the stored root of the active generation, below the commit checks.
 pub(super) fn replace_root(store: &mut PersistentStore, root: &str) {
     edit_root(store, |transaction, generation| {
-        crate::persistent_store::root_store::write_root(transaction, generation, &mut root.as_bytes(), root.len() as u64)
+        crate::persistent_store::root_store::write_root(transaction, generation, root.as_bytes())
             .expect("replace root")
     });
 }

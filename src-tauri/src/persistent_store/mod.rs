@@ -2002,7 +2002,7 @@ impl PersistentStore {
                 [&active],
             )?;
             if root_store::read_header(&transaction, &active)?.is_none() {
-                root_store::write_root(&transaction, &active, &mut &b"{}"[..], 2)?;
+                root_store::write_root(&transaction, &active, b"{}")?;
             }
         }
         let active = active_generation(&transaction)?;

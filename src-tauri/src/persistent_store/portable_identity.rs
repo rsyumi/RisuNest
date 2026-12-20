@@ -364,7 +364,7 @@ impl PersistentStore {
         }
         if let Some(text) = super::query::root_text(&tx, staging)? {
             let remapped = map.root_text(&text)?;
-            super::root_store::write_root(&tx, staging, &mut remapped.as_bytes(), remapped.len() as u64)?;
+            super::root_store::write_root(&tx, staging, remapped.as_bytes())?;
         }
         for id in presets {
             let raw = super::query::record_body(&tx, staging, super::query::preset_owner(&id))?;

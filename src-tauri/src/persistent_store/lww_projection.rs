@@ -1178,7 +1178,7 @@ pub(in crate::persistent_store) mod value_reference {
 
     fn write_root(tx: &Transaction<'_>, generation: &str, value: &Value) -> StoreResult<()> {
         let text = serde_json::to_vec(value)?;
-        root_store::write_root(tx, generation, &mut &text[..], text.len() as u64)
+        root_store::write_root(tx, generation, &text)
     }
 
     /// A root-held unit applied to the whole parsed root.
@@ -1670,7 +1670,7 @@ fn patch(value: &mut Value, field: &str, next: Option<Value>) -> StoreResult<()>
 /// Gives a generation without a root an empty one, as writing the parsed root did.
 fn ensure_root(tx: &Transaction<'_>, generation: &str) -> StoreResult<()> {
     if root_store::read_header(tx, generation)?.is_none() {
-        root_store::write_root(tx, generation, &mut &b"{}"[..], 2)?;
+        root_store::write_root(tx, generation, b"{}")?;
     }
     Ok(())
 }

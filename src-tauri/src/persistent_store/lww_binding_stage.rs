@@ -382,7 +382,7 @@ impl PersistentStore {
             isolated.pragma_update(None, "synchronous", "OFF")?;
             isolated.execute_batch("INSERT INTO meta VALUES('activeGeneration','\"incoming\"'),('currentRevision','0');")?;
             let seed = isolated.transaction()?;
-            crate::persistent_store::root_store::write_root(&seed, "incoming", &mut &b"{}"[..], 2)?;
+            crate::persistent_store::root_store::write_root(&seed, "incoming", b"{}")?;
             seed.commit()?;
             let mut controls = ScratchBatches::begin(&isolated)?;
             changes.visit(false, |key, stamp, value, _| {

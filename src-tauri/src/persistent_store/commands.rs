@@ -4794,7 +4794,7 @@ mod tests {
             "explicitGlobalChatVariables":{"k":"old","other":null,"\u006b":"v"},
             "plugins":[{"name":{"$serde_json::private::RawValue":"\"plugin\""}}],"personas":"text"}"#;
         crate::persistent_store::tests::edit_root(&mut store, |transaction, generation| {
-            super::super::root_store::write_root(transaction, generation, &mut &text[..], text.len() as u64)
+            super::super::root_store::write_root(transaction, generation, text)
                 .expect("write a root kept whole");
         });
         let app = crate::test_app::mock_app();

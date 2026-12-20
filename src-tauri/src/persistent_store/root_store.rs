@@ -926,24 +926,15 @@ impl PageWriter {
     }
 }
 
-/// Stores a complete root text of `byte_length` bytes. A generation without a root row gets
-/// one; an existing root is compared field by field and member by member and only the
-/// differences are written. Text the reconstruction does not reproduce becomes an exceptional
-/// root, or for one field a `Json` field. Verifies the stored rows against the source before
-/// returning and fails with `Validation` on a mismatch or a source of a different length.
-pub(super) fn write_root(
-    tx: &Transaction<'_>,
-    generation: &str,
-    root: &mut dyn Read,
-    byte_length: u64,
-) -> StoreResult<()> {
-    let source = read_source(root, byte_length)?;
+/// Borrows the complete text the caller already holds. An existing root is compared
+/// field by field and member by member, and only the differences are written.
+pub(super) fn write_root(tx: &Transaction<'_>, generation: &str, source: &[u8]) -> StoreResult<()> {
     atomically(tx, || {
-        match plan_root(&source)? {
-            None => store_exceptional(tx, generation, &source)?,
-            Some(fields) => store_regular(tx, generation, &fields, byte_length)?,
+        match plan_root(source)? {
+            None => store_exceptional(tx, generation, source)?,
+            Some(fields) => store_regular(tx, generation, &fields, source.len() as u64)?,
         }
-        if !reproduces(&source, |out| stream_root(tx, generation, out).map(drop))? {
+        if !reproduces(source, |out| stream_root(tx, generation, out).map(drop))? {
             return Err(invalid("The stored root does not match its source"));
         }
         Ok(())
@@ -1846,19 +1837,6 @@ fn reproduces(expected: &[u8], emit: impl FnOnce(&mut dyn Write) -> StoreResult<
     }
 }
 
-fn read_source(root: &mut dyn Read, byte_length: u64) -> StoreResult<Vec<u8>> {
-    let other_length = || invalid("The root source has a different length than declared");
-    let mut source = Vec::new();
-    source
-        .try_reserve_exact(usize::try_from(byte_length).map_err(|_| other_length())?)
-        .map_err(|_| StoreError::Store { message: "The root does not fit in memory".to_owned() })?;
-    Read::take(root, byte_length.saturating_add(1)).read_to_end(&mut source)?;
-    if source.len() as u64 != byte_length {
-        return Err(other_length());
-    }
-    Ok(source)
-}
-
 /// A value checked as one JSON value without surrounding whitespace.
 fn one_value(value: &[u8]) -> StoreResult<&str> {
     let not_one = || invalid("The value is not one JSON value");
@@ -2187,8 +2165,8 @@ fn keep_raw_token_rule(tx: &Transaction<'_>, generation: &str, map: Option<&str>
             .optional()?;
         if first.as_deref() == Some(RAW_VALUE_TOKEN) {
             let mut text = Vec::new();
-            let length = stream_root(tx, generation, &mut text)?;
-            write_root(tx, generation, &mut text.as_slice(), length)?;
+            stream_root(tx, generation, &mut text)?;
+            write_root(tx, generation, &text)?;
         }
         return Ok(());
     };
@@ -2230,6 +2208,6 @@ fn rewrite_exceptional(
     if rewritten == raw {
         return Ok((existing.is_some(), false));
     }
-    write_root(tx, generation, &mut rewritten.as_slice(), rewritten.len() as u64)?;
+    write_root(tx, generation, &rewritten)?;
     Ok((existing.is_some(), true))
 }

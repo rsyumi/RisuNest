@@ -501,7 +501,7 @@ fn source_preservation_snapshot_survives_damaged_storage_classes() {
     }
     let (_directory, mut store, _) = open_fixture();
     edit_root(&mut store, |transaction, generation| {
-        crate::persistent_store::root_store::write_root(transaction, generation, &mut &[0xff, 1][..], 2).unwrap()
+        crate::persistent_store::root_store::write_root(transaction, generation, &[0xff, 1]).unwrap()
     });
     let snapshot = store.snapshot_create("preserve-damaged-column").unwrap();
     let (_capture, connection) = reconstruct_snapshot(&store, &snapshot.id);

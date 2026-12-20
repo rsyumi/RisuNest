@@ -3198,7 +3198,7 @@ fn reopen_invalidates_runtime_and_legacy_leases_then_reclaims_inactive_generatio
         .expect("fork active generation");
     let legacy = store.connection.transaction().expect("begin legacy generation");
     let legacy_root = br#"{"username":"Legacy pinned"}"#;
-    crate::persistent_store::root_store::write_root(&legacy, "revision-legacy", &mut &legacy_root[..], legacy_root.len() as u64)
+    crate::persistent_store::root_store::write_root(&legacy, "revision-legacy", legacy_root)
         .expect("seed legacy root");
     legacy
         .execute(
@@ -3331,7 +3331,7 @@ fn pilot_mutated_database_supports_generation_cow_compatible_reopen_read_and_com
     }
     let cow_root = serde_json::to_vec(&json!({ "username": "Generation COW writer" }))
         .expect("serialize COW root");
-    crate::persistent_store::root_store::write_root(&transaction, target, &mut cow_root.as_slice(), cow_root.len() as u64)
+    crate::persistent_store::root_store::write_root(&transaction, target, cow_root.as_slice())
         .expect("write generation COW root");
     transaction
         .execute(
