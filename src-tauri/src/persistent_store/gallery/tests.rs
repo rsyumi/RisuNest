@@ -206,6 +206,7 @@ fn gallery_scan_hydrates_a_remote_archive_before_resolving_locations() {
     use crate::server_sync::residency::AssetPolicy;
     let server = LocalServerFixture::new();
     let (_directory, mut store) = fixture();
+    store.seed_previous_binding();
     let core = server.client(&store);
     let mut sent = body(&mut store, "message", b"synthetic remotely archived attachment");
     sent.metadata = json!({"createdAt":1234567890000_i64,"charId":"character","chatId":"conversation"});

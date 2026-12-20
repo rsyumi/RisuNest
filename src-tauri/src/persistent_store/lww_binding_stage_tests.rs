@@ -354,6 +354,12 @@ fn startup_retires_stages_no_unfinished_intent_names_and_keeps_the_latest_switch
     store.connection.execute("DELETE FROM lww_binding_stages WHERE staging_id=?1",[&unattested.staging_id]).unwrap();
     let (bound_header,bound_inspection)=context(&store);
     let bound=store.lww_stage_binding_units(&bound_header,&bound_inspection,&incoming,7.into()).unwrap();
+    // Maintenance can close the renderer store between staging and the switch command.
+    let state=crate::persistent_store::commands::PersistentStoreState::with_test_store(store);
+    let guard=state.acquire_device_maintenance().unwrap();
+    state.reopen_under_maintenance(&guard,dir.path()).unwrap();
+    drop(guard);
+    let mut store=state.take_test_store();
     activate(&mut store,&bound_header,&bound_inspection,&bound);
     let state=store.lww_binding_state().unwrap();
     let unbind=SwitchBindingRequest {
@@ -363,7 +369,11 @@ fn startup_retires_stages_no_unfinished_intent_names_and_keeps_the_latest_switch
     };
     let unbound=store.switch_lww_binding(&unbind).unwrap();
     let rows=|store:&PersistentStore,sql:&str| store.connection.query_row(sql,[],|r|r.get::<_,i64>(0)).unwrap();
-    assert_eq!(rows(&store,"SELECT count(*) FROM lww_binding_switch_requests"),2);
+    assert_eq!(rows(&store,"SELECT count(*) FROM lww_binding_switch_requests"),1);
+    assert_eq!(rows(&store,"SELECT count(*) FROM lww_requests WHERE activated_generation IS NULL"),1);
+    assert_eq!(store.device_store().unwrap().connection().query_row(
+        "SELECT count(*) FROM lww_intents WHERE json_extract(body,'$.kind')='switch'",[],|r|r.get::<_,i64>(0),
+    ).unwrap(),1);
     drop(store); let mut store=PersistentStore::open(dir.path()).unwrap();
     for id in [&abandoned,&unattested.staging_id,&stage.staging_id] {
         assert_eq!(commit::generation_state(&store.connection,id).unwrap().as_deref(),Some("retired"));

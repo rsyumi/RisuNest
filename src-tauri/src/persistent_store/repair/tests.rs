@@ -633,6 +633,7 @@ fn chat_message(index: usize) -> Value {
 fn library() -> (tempfile::TempDir, PersistentStore) {
     let directory = tempfile::tempdir().unwrap();
     let mut store = PersistentStore::open(directory.path()).unwrap();
+    store.seed_previous_binding();
     let staging = store.replace_begin().unwrap().staging_id;
     store
         .replace_put_root(
@@ -1239,6 +1240,7 @@ fn diagnosis_repairs_duplicate_preset_names_and_scoped_plugin_keys() {
     for plugin in [false, true] {
         let directory = tempfile::tempdir().unwrap();
         let mut store = PersistentStore::open(directory.path()).unwrap();
+        store.seed_previous_binding();
         let staging = store.replace_begin().unwrap().staging_id;
         store.replace_put_root(&staging, &json!({})).unwrap();
         store.replace_put_presets(&staging, &[

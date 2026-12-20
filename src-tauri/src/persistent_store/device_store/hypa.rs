@@ -67,7 +67,7 @@ impl DeviceStore {
 
     pub(crate) fn clear_hypa_embeddings(&mut self) -> StoreResult<()> {
         if self.hypa_embedding_usage()?.0 == 0 { return Ok(()); }
-        let transaction = self.transaction()?;
+        let (transaction, publishes) = self.local_transaction()?;
         let writer: String = transaction.query_row("SELECT writer_id FROM device_meta WHERE singleton=1", [], |row| row.get(0))?;
         begin_mutation(&transaction)?;
         loop {
@@ -85,7 +85,7 @@ impl DeviceStore {
                 )?;
             }
         }
-        finish_mutation(&transaction)?;
+        finish_mutation(&transaction, publishes)?;
         transaction.commit()?;
         Ok(())
     }
@@ -144,7 +144,7 @@ impl DeviceStore {
         if entries.is_empty() {
             return Ok(());
         }
-        let transaction = self.transaction()?;
+        let (transaction, publishes) = self.local_transaction()?;
         let writer_id: String = transaction.query_row(
             "SELECT writer_id FROM device_meta WHERE singleton=1",
             [],
@@ -189,7 +189,7 @@ impl DeviceStore {
                 ])?;
             }
         }
-        finish_mutation(&transaction)?;
+        finish_mutation(&transaction, publishes)?;
         transaction.commit()?;
         Ok(())
     }

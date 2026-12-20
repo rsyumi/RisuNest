@@ -173,6 +173,7 @@ fn restore_original_backup(populate: impl FnOnce(&mut PersistentStore)) -> (temp
 fn original_backup_restores_a_large_unit_above_the_metadata_bound() {
     let large = json!("x".repeat(risunest_sync_wire::MAX_METADATA_BYTES));
     let (_destination, store) = restore_original_backup(|source| {
+        source.seed_previous_binding();
         set(source, &["root", "additionalPrompt"], large.clone());
         let key = UnitKey::new(&["root", "additionalPrompt"]).unwrap();
         assert!(source.lww_read_outbox(0.into(), 100).unwrap().entries.iter()

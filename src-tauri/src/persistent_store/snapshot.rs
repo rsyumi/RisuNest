@@ -292,8 +292,20 @@ pub(super) fn forget_restore_stage(db: &Connection, stage_id: &str) -> StoreResu
     Ok(())
 }
 
-/// Deletes the rows of a binding stage.
-pub(super) fn forget_binding_stage(db: &Connection, staging_id: &str) -> StoreResult<()> {
+/// The last stage using an inspection releases it when the caller cancels or activates the stage.
+pub(super) fn finish_binding_stage(db: &Connection, staging_id: &str) -> StoreResult<()> {
+    let inspections = db.prepare(
+        "SELECT inspection_id FROM lww_binding_sources WHERE staging_id=?1
+         UNION SELECT inspection_id FROM lww_binding_stages WHERE staging_id=?1",
+    )?.query_map([staging_id], |row| row.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+    forget_binding_stage(db, staging_id)?;
+    for inspection in inspections {
+        super::sync_selection::forget_unused_inspection(db, &inspection)?;
+    }
+    Ok(())
+}
+
+fn forget_binding_stage(db: &Connection, staging_id: &str) -> StoreResult<()> {
     for table in ["lww_binding_source_units", "lww_binding_sources", "lww_binding_stages"] {
         db.execute(&format!("DELETE FROM {table} WHERE staging_id=?1"), [staging_id])?;
     }
@@ -356,6 +368,10 @@ pub(super) fn abandon_stages(
 /// deleted, unless an unfinished intent still names the stage. Older switch requests go as
 /// well, unless an unfinished intent names them: a retry is answered for the latest one.
 fn close_activated_stages(tx: &Transaction<'_>, named: &Named) -> StoreResult<()> {
+    // Older versions left the inventory and completed job behind after releasing the copy.
+    tx.execute("DELETE FROM snapshot_restore_payloads WHERE stage_id IN
+        (SELECT stage_id FROM snapshot_restore_body_jobs WHERE complete=1)", [])?;
+    tx.execute("DELETE FROM snapshot_restore_body_jobs WHERE complete=1", [])?;
     let restores = tx
         .prepare(
             "SELECT s.stage_id,s.request_id,r.revision FROM snapshot_restore_stages s JOIN lww_requests r ON r.request_id=s.request_id
@@ -1887,12 +1903,12 @@ impl super::PersistentStore {
         })
     }
 
-    /// Activated restores whose body copy never started, as stage, revision and authority.
-    pub(crate) fn snapshot_restores_without_body_job(&self) -> StoreResult<Vec<(String, i64, String)>> {
+    /// A process may have stopped before starting the copy, or after reserving its protection ID.
+    pub(crate) fn snapshot_restores_awaiting_bodies(&self) -> StoreResult<Vec<(String, i64, String)>> {
         let mut statement = self.connection.prepare(
             "SELECT stage_id,revision,authority FROM snapshot_restore_stages s WHERE state='committed' AND revision IS NOT NULL
-             AND EXISTS(SELECT 1 FROM snapshot_restore_payloads p WHERE p.stage_id=s.stage_id)
-             AND NOT EXISTS(SELECT 1 FROM snapshot_restore_body_jobs j WHERE j.stage_id=s.stage_id)",
+             AND (EXISTS(SELECT 1 FROM snapshot_restore_payloads p WHERE p.stage_id=s.stage_id)
+               OR EXISTS(SELECT 1 FROM snapshot_restore_body_jobs j WHERE j.stage_id=s.stage_id AND j.complete=0))",
         )?;
         let pending = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?.collect::<Result<Vec<_>, _>>()?;
         Ok(pending)

@@ -314,6 +314,42 @@ mod tests {
     }
 
     #[test]
+    fn first_open_resumes_a_snapshot_body_copy_with_a_reserved_job() {
+        use crate::persistent_store::commands::{open_for_renderer, PersistentStoreState};
+        use super::super::NativeFileJobState;
+        use tauri::Manager;
+        let (root,mut store)=local();
+        let (plan,hash,bytes)=cached_plan(&mut store);
+        assert!(plan.source.exists());
+        drop(store);
+        let root=root.path();
+        let app=crate::test_app::mock_app();
+        app.manage(crate::app_paths::AppPaths {
+            data:root.to_owned(), data_entry:root.to_owned(), webview:None,
+            logs:root.join("logs"),cache:root.join("cache"),cleanup_control:root.join("cleanup"),
+            tauri_derived:Vec::new(),install:None,integration:None,
+        });
+        app.manage(PersistentStoreState::unopened_without_purge());
+        app.manage(NativeFileJobState::initialize(root.join("native-file-jobs")));
+        open_for_renderer(app.handle(), &app.state(), None).unwrap();
+        let jobs=app.state::<NativeFileJobState>();
+        let deadline=std::time::Instant::now()+std::time::Duration::from_secs(10);
+        loop {
+            if let Some(job)=jobs.list().unwrap().into_iter().find(|job|job.snapshot_staging_id.as_deref()==Some(&plan.stage_id) && job.state.is_terminal()) {
+                assert_eq!(job.state,JobState::Succeeded);
+                assert_eq!(job.activation_revision,Some(plan.revision));
+                break;
+            }
+            assert!(std::time::Instant::now()<deadline,"snapshot body copy did not settle");
+            std::thread::yield_now();
+        }
+        let store=app.state::<PersistentStoreState>().take_test_store();
+        assert!(store.portable_object_present(&hash,bytes.len() as u64).unwrap());
+        assert!(store.snapshot_restores_awaiting_bodies().unwrap().is_empty());
+        assert!(!plan.source.exists());
+    }
+
+    #[test]
     fn snapshot_bodies_cached_sql_is_read_only_when_missing_under_both_policies() {
         for policy in [AssetPolicy::Full,AssetPolicy::Remote] {
             let server=crate::server_sync::lww_tests::LocalServerFixture::new();

@@ -218,6 +218,9 @@ fn cleanup(
     if let Err(error) = retire_abandoned_stages(connection, directory, retained_stage) {
         crate::nlog!("warn", "abandoned stages stay for the library upgrade: {error}");
     }
+    if let Err(error) = forget_unconnected_queue(connection, directory) {
+        crate::nlog!("warn", "the queue of a library that was never connected stays for the library upgrade: {error}");
+    }
     let total = match retired_rows(connection) {
         Ok(total) => total,
         Err(error) => {
@@ -251,6 +254,12 @@ fn named_stages(directory: &Path) -> Option<super::snapshot::Named> {
     }
     let device = crate::sqlite_open::open(&path).ok()?;
     super::snapshot::Named::read(&device).ok()
+}
+
+fn forget_unconnected_queue(connection: &Connection, directory: &Path) -> StoreResult<()> {
+    let path = directory.join(super::device_store::DEVICE_DATABASE_FILE);
+    let device = if path.try_exists()? { Some(crate::sqlite_open::open(&path)?) } else { None };
+    super::lww::forget_unconnected_queue(connection, device.as_ref())
 }
 
 /// Retires stages that were never activated and that nothing names, deletes their binding and
@@ -1089,6 +1098,7 @@ mod tests {
         drop(db);
         let device = Connection::open(persistent.join(super::super::device_store::DEVICE_DATABASE_FILE)).unwrap();
         device.execute_batch(super::super::lww::DEVICE_SCHEMA).unwrap();
+        device.execute_batch(super::super::lww::UNIT_SCHEMA).unwrap();
         device.execute("INSERT INTO lww_clock VALUES (1, NULL, NULL, '1')", []).unwrap();
         for (request, kind, stage, complete) in
             [("request", "target", BINDING_STAGE, 0), ("named", "replacement", NAMED_STAGE, 0), ("restore", "replacement", RESTORE_STAGE, 0)]
@@ -1250,6 +1260,10 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let path = released_library(directory.path());
         let original = released_projection(&path, &KEPT);
+        let device_path = path.parent().unwrap().join(super::super::device_store::DEVICE_DATABASE_FILE);
+        for database in [&path, &device_path] {
+            Connection::open(database).unwrap().execute("INSERT INTO lww_outbox VALUES ('k','s','v','version','identity','1')", []).unwrap();
+        }
         // Released tables the conversion does not write keep their bytes; the cleanup before it
         // already ran.
         let released_tables: Vec<String> = dump(&path)
@@ -1268,6 +1282,11 @@ mod tests {
             _ => Ok(()),
         });
         assert!(cleaned.is_err());
+        for database in [&path, &device_path] {
+            assert_eq!(Connection::open(database).unwrap().query_row(
+                "SELECT COUNT(*) FROM lww_outbox", [], |row| row.get::<_, i64>(0),
+            ).unwrap(), 0);
+        }
         let before = untouched(&path);
         assert!(before.iter().any(|line| line.starts_with("messages:")) && before.iter().any(|line| line.starts_with("meta:")));
         let mut phases = Vec::new();

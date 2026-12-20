@@ -93,15 +93,25 @@ impl PersistentStore {
 
     /// The authorized new-device registration that reserved `writer_id`.
     pub(crate) fn lww_new_device_authorization(&self, writer_id: &str) -> StoreResult<Option<String>> {
-        Ok(self
-            .device_store()?
-            .connection()
-            .query_row(
-                "SELECT authorization_id FROM lww_new_device_authorizations WHERE writer_id=?1 AND authorized=1",
-                [writer_id],
-                |r| r.get(0),
-            )
-            .optional()?)
+        let db = self.device_store()?.connection();
+        if let Some(id) = db.query_row(
+            "SELECT authorization_id FROM lww_new_device_authorizations WHERE writer_id=?1 AND authorized=1",
+            [writer_id], |row| row.get(0),
+        ).optional()? {
+            return Ok(Some(id));
+        }
+        // The writer may already be active while the server registration still needs its claim.
+        let row: Option<(String, String)> = db.query_row(
+            "SELECT body,digest FROM lww_intents WHERE complete=1
+             AND CASE WHEN json_valid(body) THEN json_extract(body,'$.kind')='newDeviceReceipt'
+                 AND json_extract(body,'$.writer_id')=?1 END ORDER BY rowid DESC LIMIT 1",
+            [writer_id], |row| Ok((row.get(0)?, row.get(1)?)),
+        ).optional()?;
+        let Some((body, digest)) = row else { return Ok(None) };
+        let Stored::Receipt(Receipt::NewDeviceReceipt { authorization_id, .. }) = read_stored(&body, &digest)? else {
+            return Err(error("request-id-integrity"));
+        };
+        Ok(Some(authorization_id))
     }
 
     /// Takes over the writer a changed registration claimed and releases its retired
@@ -396,6 +406,7 @@ impl PersistentStore {
             Some(selection_change),
             None,
         )?;
+        self.note_lww_connection()?;
         // A delayed device completion keeps edits made after library activation publishable.
         self.connection.execute("UPDATE lww_outbox SET authority=?2 WHERE authority=?1", params![header.binding_authority.0.to_string(), new_authority.0.to_string()])?;
         crate::server_sync::carry_operation_log(&self.repository_root, header.binding_authority, new_authority, false)

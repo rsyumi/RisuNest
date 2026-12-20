@@ -2319,9 +2319,10 @@ pub(in crate::persistent_store) fn device_replacement_changes(
 pub(in crate::persistent_store) fn capture_device_changes(
     tx: &Transaction<'_>,
     stamp: &Stamp,
+    publishes: bool,
 ) -> StoreResult<()> {
     use base64::Engine;
-    let authority = authority(tx)?;
+    let publish = publishes.then_some(authority(tx)?);
     let revision: i64 = tx.query_row(
         "SELECT revision FROM device_change_context WHERE singleton=1",
         [],
@@ -2372,7 +2373,7 @@ pub(in crate::persistent_store) fn capture_device_changes(
             stamp,
             &value,
             &Uuid::new_v4().to_string(),
-            Some(authority),
+            publish,
         )?;
     }
     Ok(())

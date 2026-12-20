@@ -45,6 +45,7 @@ pub(crate) struct PersistentStoreState {
     snapshot_operations: Mutex<()>,
     renderer_gate: Arc<RendererGate>,
     archive_operations: Mutex<HashMap<String, Arc<AtomicBool>>>,
+    opened_once: AtomicBool,
     retired_purge_started: AtomicBool,
     renderer_documents: Mutex<RendererDocuments>,
 }
@@ -535,7 +536,7 @@ impl PersistentStoreState {
         let mut store = lock_store(&self.store).map_err(|error| StoreError::Store {
             message: format!("persistent store mutex poisoned: {error}"),
         })?;
-        open_persistent_store(app_data_dir, &mut store).map(|_| ())
+        open_persistent_store(self, app_data_dir, &mut store).map(|_| ())
     }
 
     /// Starts the reset for a new main document without waiting, since a page
@@ -677,6 +678,7 @@ impl Default for PersistentStoreState {
             snapshot_operations: Mutex::new(()),
             renderer_gate: Arc::new(RendererGate::default()),
             archive_operations: Mutex::new(HashMap::new()),
+            opened_once: AtomicBool::new(false),
             retired_purge_started: AtomicBool::new(false),
             renderer_documents: Mutex::new(RendererDocuments::default()),
         }
@@ -756,7 +758,7 @@ fn start_retired_purge<R: tauri::Runtime>(app: &AppHandle<R>, state: &Persistent
 #[cfg(test)]
 impl PersistentStoreState {
     pub(crate) fn with_test_store(store: PersistentStore) -> Self {
-        Self { store: Mutex::new(Some(store)), ..Self::default() }
+        Self { store: Mutex::new(Some(store)), opened_once: AtomicBool::new(true), ..Self::default() }
     }
 
     pub(crate) fn take_test_store(&self) -> PersistentStore {
@@ -1023,7 +1025,7 @@ pub(crate) fn open_renderer_persistent_store(
     open_renderer_persistent_store_admitted(state, &operation_guard, app_data_dir).map(|(opened, _)| opened)
 }
 
-/// Also returns whether this call opened the store.
+/// Also returns whether this was the first open of the process.
 fn open_renderer_persistent_store_admitted(
     state: &PersistentStoreState,
     operation_guard: &RendererOperationGuard,
@@ -1037,8 +1039,8 @@ fn open_renderer_persistent_store_admitted(
     let mut store = lock_store(&state.store).map_err(|error| StoreError::Store {
         message: format!("persistent store mutex poisoned: {error}"),
     })?;
-    let opening = store.is_none();
-    open_persistent_store(app_data_dir, &mut store).map(|opened| (opened, opening))
+    let first_open = store.is_none() && !state.opened_once.load(Ordering::Acquire);
+    open_persistent_store(state, app_data_dir, &mut store).map(|opened| (opened, first_open))
 }
 
 /// Compacts the store files before the renderer opens the store when the
@@ -1261,6 +1263,7 @@ pub(crate) fn pds_store_compaction_offer(
 }
 
 fn open_persistent_store(
+    state: &PersistentStoreState,
     app_data_dir: &Path,
     store: &mut Option<PersistentStore>,
 ) -> StoreResult<PersistentStoreOpenResult> {
@@ -1271,7 +1274,7 @@ fn open_persistent_store(
         });
     }
 
-    let mut persistent_store = PersistentStore::open(app_data_dir)?;
+    let mut persistent_store = PersistentStore::open_at_start_or_reopen(app_data_dir, !state.opened_once.load(Ordering::Acquire))?;
     let revision = persistent_store.revision()?;
     crate::generation_diagnostics::root_bytes_observed(persistent_store.logical_root_bytes());
     // The first open of the process lists what ended processes left while it still holds the
@@ -1294,6 +1297,7 @@ fn open_persistent_store(
         }
     });
     *store = Some(persistent_store);
+    state.opened_once.store(true, Ordering::Release);
 
     Ok(PersistentStoreOpenResult {
         revision,
@@ -4947,12 +4951,19 @@ mod tests {
     fn retired_purge_steps_skip_maintenance_and_a_held_store() {
         let directory = tempdir().unwrap();
         let mut store = PersistentStore::open(directory.path()).unwrap();
+        store.connection.pragma_update(None, "user_version", super::super::schema::SCHEMA_VERSION).unwrap();
         for username in ["first", "second"] {
             let stage = store.replace_begin().unwrap();
             store.replace_put_root(&stage.staging_id, &json!({ "username": username })).unwrap();
             let revision = store.revision().unwrap();
             store.replace_commit(&stage.staging_id, Some(revision)).unwrap();
         }
+        store.connection.pragma_update(None, "user_version", super::super::schema::V2_SCHEMA_VERSION).unwrap();
+        let count = |store: &PersistentStore, kind: &str| store.device_store().unwrap().connection().query_row(
+            "SELECT COUNT(*) FROM lww_intents WHERE complete=1 AND json_extract(body,'$.kind')=?1",
+            [kind], |row| row.get::<_, i64>(0),
+        ).unwrap();
+        assert_eq!(count(&store, "replacement"), 2);
         let state = PersistentStoreState::with_test_store(store);
         let maintenance = state.acquire_raw_capture().unwrap();
         assert_eq!(state.purge_retired_step(1).unwrap(), None);
@@ -4971,6 +4982,7 @@ mod tests {
         assert!(steps > 1);
         assert_eq!(state.purge_retired_step(1).unwrap(), Some((false, false)));
         let store = state.store.lock().unwrap();
+        assert_eq!(count(store.as_ref().unwrap(), "replacementReceipt"), 2);
         let retired: i64 = store
             .as_ref()
             .unwrap()
@@ -5005,7 +5017,7 @@ mod tests {
         let mut slot = None;
         for _ in 0..2 {
             assert_eq!(
-                open_persistent_store(directory.path(), &mut slot)
+                open_persistent_store(&PersistentStoreState::default(), directory.path(), &mut slot)
                     .unwrap()
                     .revision,
                 0
@@ -5052,7 +5064,7 @@ mod tests {
         let mut slot = None;
         for _ in 0..2 {
             assert_eq!(
-                open_persistent_store(directory.path(), &mut slot)
+                open_persistent_store(&PersistentStoreState::default(), directory.path(), &mut slot)
                     .unwrap()
                     .revision,
                 0
@@ -5072,7 +5084,7 @@ mod tests {
     fn open_result_returns_current_revision_without_gc_report() {
         let directory = tempdir().unwrap();
         let mut slot = None;
-        let first = open_persistent_store(directory.path(), &mut slot).unwrap();
+        let first = open_persistent_store(&PersistentStoreState::default(), directory.path(), &mut slot).unwrap();
         assert_eq!(serde_json::to_value(first).unwrap(), json!({"revision": 0}));
         let store = slot.as_mut().unwrap();
         let staging = store.replace_begin().unwrap();
@@ -5080,7 +5092,7 @@ mod tests {
             .replace_put_root(&staging.staging_id, &json!({"username": "synthetic"}))
             .unwrap();
         store.replace_commit(&staging.staging_id, Some(0)).unwrap();
-        let repeated = open_persistent_store(directory.path(), &mut slot).unwrap();
+        let repeated = open_persistent_store(&PersistentStoreState::default(), directory.path(), &mut slot).unwrap();
         assert_eq!(
             serde_json::to_value(repeated).unwrap(),
             json!({"revision": 1})
@@ -5105,6 +5117,7 @@ mod tests {
             snapshot_operations: Mutex::new(()),
             renderer_gate: Arc::new(RendererGate::default()),
             archive_operations: Mutex::new(HashMap::new()),
+            opened_once: AtomicBool::new(false),
             retired_purge_started: AtomicBool::new(false),
             renderer_documents: Mutex::new(RendererDocuments::default()),
         });

@@ -393,7 +393,7 @@ fn only_mutations_inside_a_context_reach_the_change_index() {
             ),
         ]
     );
-    finish_mutation(&tx).unwrap();
+    finish_mutation(&tx, true).unwrap();
     tx.commit().unwrap();
 
     let tx = store.transaction().unwrap();
@@ -427,7 +427,7 @@ fn only_mutations_inside_a_context_reach_the_change_index() {
             ),
         ]
     );
-    finish_mutation(&tx).unwrap();
+    finish_mutation(&tx, true).unwrap();
     tx.commit().unwrap();
     // The mutation that wrote the change rows is their only reader.
     assert!(changes(store.connection()).is_empty());
@@ -752,7 +752,7 @@ fn device_settings_are_not_tracked_as_section_changes() {
     )
     .unwrap();
     assert!(changes(&tx).is_empty());
-    finish_mutation(&tx).unwrap();
+    finish_mutation(&tx, true).unwrap();
     tx.commit().unwrap();
     assert_eq!(revision, 1);
 }
