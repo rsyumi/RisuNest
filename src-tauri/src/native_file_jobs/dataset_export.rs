@@ -260,14 +260,18 @@ impl Serialize for Dataset<'_> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let mut entries = serializer.serialize_seq(None)?;
         let mut characters = self.store(self.connection.prepare(
-            "SELECT character_id, detail FROM characters
+            "SELECT character_id FROM characters
              WHERE generation = ?1 AND archived_object IS NULL ORDER BY configured_index ASC",
         ))?;
         let mut rows = self.store(characters.query([self.generation]))?;
         let mut completed_items = 0;
         while let Some(row) = self.store(rows.next())? {
             let character_id: String = self.store(row.get(0))?;
-            let detail: String = self.store(row.get(1))?;
+            let detail = self.store(crate::persistent_store::export::character_text(
+                self.connection,
+                self.generation,
+                &character_id,
+            ))?;
             let detail: Value = self.store(serde_json::from_str(&detail))?;
             let Value::Object(detail) = detail else {
                 return Err(self.fail(store_error(StoreError::Store {

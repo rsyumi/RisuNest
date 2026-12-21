@@ -81,17 +81,32 @@ fn gallery_pages_are_bounded_and_delete_is_one_revision_gated_commit() {
 #[test]
 fn gallery_scan_covers_roots_and_message_variants_from_one_real_snapshot() {
     let (_directory, mut store) = fixture();
-    for key in ["detail","conversation","message","variant","settings","preset","plugin","unused"] { put(&mut store,&alias(key,"image",json!({}))); }
+    use super::super::{active_generation, query, record_fields::{self, RecordFieldKind}, root_store::{self, RootFieldKind, RootFieldValue}};
+    for key in ["detail","conversation","message","variant","settings","preset","plugin","unused","large","variable","global","future"] { put(&mut store,&alias(key,"image",json!({}))); }
+    store.seed_future_split_unit();
     character(&mut store);
-    store.commit(&WorkingSetCommit { expected_revision:store.revision().unwrap(), root:Some(json!({"note":"{{inlay::settings}}"})), replace_presets:Some(vec![json!({"id":"preset","name":"Synthetic preset","prompt":"{{inlay::preset}}"})]), plugin_storage:Some(vec![super::super::PluginStorageMutation::Set { owner:"synthetic-owner".into(), key:"synthetic".into(),value:json!("{{inlayed::plugin}}") }]), ..Default::default() }).unwrap();
+    // Attachments that only a field row, a map entry or a root member names.
+    store.commit(&WorkingSetCommit { expected_revision:store.revision().unwrap(), add_character:Some(json!({
+        "chaId":"split", "name":"Split character", "type":"character", "desc":format!("{} {{{{inlay::large}}}}", "x".repeat(record_fields::EXTRACTION_BYTES)),
+        "chats":[{"id":"split-chat", "name":"Split chat", "message":[], "scriptstate":{"$portrait":"{{inlayed::variable}}"}}]
+    })), ..Default::default() }).unwrap();
+    store.commit(&WorkingSetCommit { expected_revision:store.revision().unwrap(), root:Some(json!({"note":"{{inlay::settings}}","explicitGlobalChatVariables":{"portrait":"{{inlay::global}}"}})), replace_presets:Some(vec![json!({"id":"preset","name":"Synthetic preset","prompt":"{{inlay::preset}}"})]), plugin_storage:Some(vec![super::super::PluginStorageMutation::Set { owner:"synthetic-owner".into(), key:"synthetic".into(),value:json!("{{inlayed::plugin}}") }]), ..Default::default() }).unwrap();
+    let generation = active_generation(&store.connection).unwrap();
+    assert!(record_fields::record_fields(&store.connection,&generation,query::character_owner("split")).unwrap().iter().any(|field| field.name=="desc"));
+    assert!(record_fields::record_fields(&store.connection,&generation,query::conversation_owner("split","split-chat")).unwrap().iter().any(|field| field.name=="scriptstate" && field.kind==RecordFieldKind::Map));
+    assert!(matches!(root_store::read_field(&store.connection,&generation,"explicitGlobalChatVariables").unwrap(), RootFieldValue::Members { kind:RootFieldKind::Map, .. }));
     let revision = store.revision().unwrap();
     let (_, prepared) = store.prepare_gallery_scan(revision).unwrap();
     store.commit(&WorkingSetCommit { expected_revision:revision, root:Some(json!({"note":"{{inlay::settings}} {{inlay::unused}}"})), ..Default::default() }).unwrap();
     prepared.run();
     let status=store.gallery_scan_status().unwrap().unwrap();
-    assert_eq!((status.state.as_str(),status.revision,status.counts.used,status.counts.unused),("complete",revision,7,1));
-    assert_eq!((status.completed_conversations,status.total_conversations),(1,1));
+    assert_eq!((status.state.as_str(),status.revision,status.counts.used,status.counts.unused),("complete",revision,11,1));
+    assert_eq!(store.gallery_locations("future").unwrap().state.as_deref(),Some("used"));
+    assert_eq!((status.completed_conversations,status.total_conversations),(2,2));
     assert_eq!(store.gallery_locations("unused").unwrap().state.as_deref(),Some("unused"));
+    for (key,kind) in [("large","character"),("variable","conversation"),("global","settings")] {
+        assert_eq!(store.gallery_locations(key).unwrap().locations.iter().map(|location| location.kind.as_str()).collect::<Vec<_>>(),[kind],"{key}");
+    }
     let locations=store.gallery_locations("variant").unwrap().locations;
     assert_eq!(locations.len(),1);assert_eq!(locations[0].kind,"message");assert_eq!(locations[0].message_id.as_deref(),Some("message"));assert_eq!(locations[0].message_index,Some(0));
     assert_eq!(store.gallery_keys(&GalleryQuery {character_id:Some("character".into()),..query()}).unwrap().keys.len(),4);
@@ -193,6 +208,7 @@ fn gallery_scan_hydrates_a_remote_archive_before_resolving_locations() {
     use crate::server_sync::residency::AssetPolicy;
     let server = LocalServerFixture::new();
     let (_directory, mut store) = fixture();
+    store.seed_previous_binding();
     let core = server.client(&store);
     let mut sent = body(&mut store, "message", b"synthetic remotely archived attachment");
     sent.metadata = json!({"createdAt":1234567890000_i64,"charId":"character","chatId":"conversation"});
@@ -254,7 +270,7 @@ fn pending_sync_references_and_same_revision_receives_guard_unused_deletion() {
     use super::super::lww::{self, ApplyReceive, Change, Header, Progress, StageReceive};
     use risunest_sync_wire::stamp::Stamp;
     let (_directory, mut store) = fixture();
-    for key in ["held", "deferred", "unused"] { put(&mut store, &alias(key, "image", json!({}))); }
+    for key in ["held", "deferred", "split", "future", "unused"] { put(&mut store, &alias(key, "image", json!({}))); }
     character(&mut store);
     let original = scan(&mut store);
     let header = Header { binding_authority: store.lww_binding_authority().unwrap(), request_id: "gallery-pending".into() };
@@ -263,7 +279,7 @@ fn pending_sync_references_and_same_revision_receives_guard_unused_deletion() {
     character(&mut source);
     source.commit(&WorkingSetCommit { expected_revision: source.revision().unwrap(), conversations: Some(vec![super::super::ConversationMutation::ReplaceRange {
         character_id: "character".into(), conversation_id: "conversation".into(), start: 0, delete_count: 1,
-        messages: vec![json!({"chatId":"pending-message","role":"user","data":"{{inlay::deferred}}"})], conversation: None, configured_index: None,
+        messages: vec![json!({"chatId":"pending-message","role":"user","data":"{{inlay::deferred}}"})], conversation: None, patch: None, configured_index: None,
     }]), ..Default::default() }).unwrap();
     let mut objects = source.connection.prepare("SELECT hash,body FROM message_page_objects").unwrap();
     for object in objects.query_map([], |row| Ok((row.get::<_,String>(0)?,row.get::<_,Vec<u8>>(1)?))).unwrap() {
@@ -271,19 +287,23 @@ fn pending_sync_references_and_same_revision_receives_guard_unused_deletion() {
     }
     let message_key = lww::unit_key(&["messages", "character", "conversation"]).unwrap();
     let value = lww::read_unit(&source.connection, &message_key).unwrap().unwrap().1;
+    let split = super::super::external_capture::split_reference(&store.connection);
+    let future = lww::unit_value(&store.connection, &json!(["{{inlay::future}}", "f".repeat(risunest_sync_wire::unit::MAX_INLINE_UNIT_BYTES)])).unwrap();
     store.lww_stage_receive(&StageReceive { header: header.clone(), changes: vec![
         Change { key: lww::unit_key(&["character", "missing-parent", "desc"]).unwrap(), stamp: stamp.clone(), value: lww::inline(&json!("{{inlay::held}}")).unwrap() },
+        Change { key: lww::unit_key(&["character", "missing-parent", "notes"]).unwrap(), stamp: stamp.clone(), value: split },
+        Change { key: lww::unit_key(&["character", "missing-parent", "future"]).unwrap(), stamp: stamp.clone(), value: future },
         Change { key: message_key, stamp, value },
     ], progress: Progress { kind: "server".into(), cursor: 1.into(), writer_id: None }, admitted_time_upper_ms: u64::MAX.into() }).unwrap();
     let applied = store.lww_apply_receive(&ApplyReceive { header: header.clone(), generating: vec![super::super::lww::MessageLocator { character_id: "character".into(), conversation_id: "conversation".into(), start: None }] }).unwrap();
-    assert_eq!((applied.held_keys.len(), applied.deferred_keys.len()), (1, 1));
+    assert_eq!((applied.held_keys.len(), applied.deferred_keys.len()), (3, 1));
     store.lww_finish_receive(&header).unwrap();
     assert_eq!(store.revision().unwrap(), original.revision);
     assert!(matches!(store.gallery_delete(&["held".into(), "deferred".into()], original.revision, Some(&original.id)), Err(StoreError::RevisionConflict {..})));
     assert!(store.gallery_missing_keys(&["held".into(), "deferred".into()]).unwrap().is_empty());
     let rescanned = scan(&mut store);
-    assert_eq!((rescanned.counts.used, rescanned.counts.unused, rescanned.unchecked_records), (2, 1, 0));
-    for key in ["held", "deferred"] {
+    assert_eq!((rescanned.counts.used, rescanned.counts.unused, rescanned.unchecked_records), (4, 1, 0));
+    for key in ["held", "deferred", "split", "future"] {
         let locations = store.gallery_locations(key).unwrap();
         assert_eq!(locations.state.as_deref(), Some("used"));
         assert_eq!(locations.locations[0].kind, "pending");

@@ -13,9 +13,10 @@ use rusqlite::{Connection, OpenFlags};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
+    ffi::OsString,
     fs::{self, File, OpenOptions},
     io::{Read, Write},
-    path::Path,
+    path::{Path, PathBuf},
 };
 
 #[derive(Serialize, Deserialize)]
@@ -124,6 +125,129 @@ fn verify_inline(db: &Connection) -> Result<()> {
     }
     Ok(())
 }
+/// The folder of `destination` and the stage that `kind` builds there before
+/// it renames the stage to `destination`.
+fn stage_beside<'a>(destination: &'a Path, kind: &str) -> Result<(&'a Path, PathBuf)> {
+    let invalid = || Error::new("invalid-backup-path", 400);
+    let parent = destination.parent().ok_or_else(invalid)?;
+    let name = destination.file_name().ok_or_else(invalid)?;
+    // A stage name is never a destination, so a sweep cannot take one for a stage.
+    if [".risunest-backup-", ".risunest-restore-"]
+        .iter()
+        .any(|prefix| name.to_string_lossy().starts_with(prefix))
+    {
+        return Err(invalid());
+    }
+    let mut stage = OsString::from(format!(".risunest-{kind}-"));
+    stage.push(name);
+    let stage = parent.join(stage);
+    check_path(&stage)?;
+    Ok((parent, stage))
+}
+/// The right to build stages of one kind in a folder. Its holder owns every
+/// stage of that kind there, so a stage it finds was left by a run that ended.
+struct StageLock {
+    path: PathBuf,
+    kind: &'static str,
+    _file: File,
+}
+impl StageLock {
+    fn take(parent: &Path, kind: &'static str, busy: &'static str) -> Result<Self> {
+        let path = parent.join(format!(".risunest-{kind}.lock"));
+        check_path(&path)?;
+        let mut options = OpenOptions::new();
+        options.read(true).write(true).create(true).truncate(false);
+        #[cfg(windows)]
+        let file = {
+            use std::os::windows::fs::OpenOptionsExt;
+            use windows_sys::Win32::{
+                Foundation::ERROR_SHARING_VIOLATION,
+                Storage::FileSystem::{FILE_FLAG_DELETE_ON_CLOSE, FILE_SHARE_DELETE},
+            };
+            // The lock and its name expire together when this handle closes.
+            match options
+                .share_mode(FILE_SHARE_DELETE)
+                .custom_flags(FILE_FLAG_DELETE_ON_CLOSE)
+                .open(&path)
+            {
+                Err(e) if e.raw_os_error() == Some(ERROR_SHARING_VIOLATION as i32) => {
+                    return Err(Error::new(busy, 409));
+                }
+                result => result?,
+            }
+        };
+        #[cfg(not(windows))]
+        let file = options.open(&path)?;
+        file.try_lock().map_err(|_| Error::new(busy, 409))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            // An earlier holder may have unlinked our open file before we locked it.
+            let held = file.metadata()?;
+            if !fs::symlink_metadata(&path)
+                .is_ok_and(|path| (path.dev(), path.ino()) == (held.dev(), held.ino()))
+            {
+                return Err(Error::new(busy, 409));
+            }
+        }
+        Ok(Self {
+            path,
+            kind,
+            _file: file,
+        })
+    }
+    /// Removes the stages that ended runs left. A folder holding `keep` is
+    /// not a stage, and neither is one holding a finished backup unless it is
+    /// `own`, the stage of this run. A stage that cannot be removed now is
+    /// tried again by the next run.
+    fn discard_stages(&self, keep: &Path, own: Option<&Path>) {
+        let Some(parent) = self.path.parent() else {
+            return;
+        };
+        for path in stage_folders(parent, self.kind) {
+            if !keep.starts_with(&path)
+                && (own == Some(path.as_path()) || !path.join("backup.json").exists())
+            {
+                let _ = fs::remove_dir_all(&path);
+            }
+        }
+    }
+}
+/// The folders in `parent` named as stages of `kind`. A link is not a folder.
+fn stage_folders(parent: &Path, kind: &str) -> Vec<PathBuf> {
+    let prefix = format!(".risunest-{kind}-");
+    let Ok(entries) = fs::read_dir(parent) else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .filter(|entry| {
+            entry.file_name().to_string_lossy().starts_with(&prefix)
+                && entry.file_type().is_ok_and(|kind| kind.is_dir())
+        })
+        .map(|entry| entry.path())
+        .collect()
+}
+/// Removes, as a store at `destination` opens, the stages that killed
+/// restores left in its folder.
+pub(super) fn discard_restore_stages(destination: &Path) {
+    let Ok((parent, _)) = stage_beside(destination, "restore") else {
+        return;
+    };
+    if !stage_folders(parent, "restore").is_empty() {
+        if let Ok(stages) = StageLock::take(parent, "restore", "restore-in-progress") {
+            stages.discard_stages(destination, None);
+        }
+    }
+}
+#[cfg(not(windows))]
+impl Drop for StageLock {
+    // Removed while still locked, so no later run locks a file this one is
+    // about to remove.
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.path);
+    }
+}
 impl Store {
     pub fn backup(&self, destination: &Path) -> Result<BackupManifest> {
         #[cfg(all(test, feature = "source-observer"))]
@@ -135,49 +259,70 @@ impl Store {
         if destination.exists() {
             return Err(Error::new("backup-destination-exists", 409));
         }
+        let (parent, staged) = stage_beside(destination, "backup")?;
+        let stages = StageLock::take(parent, "backup", "backup-in-progress")?;
+        stages.discard_stages(&self.root, Some(&staged));
         let _gate = self
             .objects_gate
             .lock()
             .map_err(|_| Error::new("storage-unavailable", 503))?;
         let db = self.db()?;
-        fs::create_dir(destination)?;
-        fs::create_dir(destination.join("objects"))?;
-        let metadata = destination.join("metadata.sqlite");
-        db.execute(
-            "VACUUM INTO ?1",
-            [metadata
-                .to_str()
-                .ok_or(Error::new("invalid-backup-path", 400))?],
-        )?;
-        // FlushFileBuffers on Windows requires a writable file handle.
-        OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(&metadata)?
-            .sync_all()
-            .map_err(|_| Error::new("backup-metadata-flush", 503))?;
-        let objects = copy_objects(&db, &self.root, destination)?;
-        let head = Self::read_head(&db)?;
-        drop(db);
-        drop(_gate);
-        let snapshot = Connection::open_with_flags(&metadata, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-        verify_inline(&snapshot)?;
-        let manifest = BackupManifest {
-            schema: "risunest-sync-backup-v1".into(),
-            head,
-            metadata_hash: file_hash(&metadata)?,
-            objects: objects.into(),
+        fs::create_dir(&staged)?;
+        let stage = staged.as_path();
+        // Everything below writes only into the stage this call created, so a
+        // failure removes it whole and only a finished copy takes the name.
+        let written = (move || -> Result<BackupManifest> {
+            fs::create_dir(stage.join("objects"))?;
+            let metadata = stage.join("metadata.sqlite");
+            db.execute(
+                "VACUUM INTO ?1",
+                [metadata
+                    .to_str()
+                    .ok_or(Error::new("invalid-backup-path", 400))?],
+            )?;
+            // FlushFileBuffers on Windows requires a writable file handle.
+            OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(&metadata)?
+                .sync_all()
+                .map_err(|_| Error::new("backup-metadata-flush", 503))?;
+            let objects = copy_objects(&db, &self.root, stage)?;
+            let head = Self::read_head(&db)?;
+            drop(db);
+            drop(_gate);
+            let snapshot =
+                Connection::open_with_flags(&metadata, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+            verify_inline(&snapshot)?;
+            drop(snapshot);
+            let manifest = BackupManifest {
+                schema: "risunest-sync-backup-v1".into(),
+                head,
+                metadata_hash: file_hash(&metadata)?,
+                objects: objects.into(),
+            };
+            let mut marker = OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(stage.join("backup.json"))?;
+            marker.write_all(&canonical::encode(&manifest)?)?;
+            marker.sync_all()?;
+            drop(marker);
+            sync_directory(stage)?;
+            if destination.exists() {
+                return Err(Error::new("backup-destination-exists", 409));
+            }
+            fs::rename(stage, destination)?;
+            Ok(manifest)
+        })();
+        let manifest = match written {
+            Ok(manifest) => manifest,
+            Err(error) => {
+                let _ = fs::remove_dir_all(&staged);
+                return Err(error);
+            }
         };
-        let mut marker = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(destination.join("backup.json"))?;
-        marker.write_all(&canonical::encode(&manifest)?)?;
-        marker.sync_all()?;
-        sync_directory(destination)?;
-        if let Some(parent) = destination.parent() {
-            sync_directory(parent)?;
-        }
+        sync_directory(parent)?;
         Ok(manifest)
     }
     pub fn restore_backup(source: &Path, destination: &Path) -> Result<Self> {
@@ -191,6 +336,12 @@ impl Store {
         if destination.exists() {
             return Err(Error::new("restore-destination-exists", 409));
         }
+        let (parent, staged) = stage_beside(destination, "restore")?;
+        if source.starts_with(&staged) {
+            return Err(Error::new("invalid-backup-path", 400));
+        }
+        let stages = StageLock::take(parent, "restore", "restore-in-progress")?;
+        stages.discard_stages(source, None);
         let marker = source.join("backup.json");
         check_path(&marker)?;
         if fs::metadata(&marker)?.len() > risunest_sync_wire::MAX_METADATA_BYTES as u64 {
@@ -213,35 +364,42 @@ impl Store {
         if integrity != "ok" || Self::read_head(&db)? != manifest.head {
             return Err(Error::new("corrupt-backup-metadata", 409));
         }
-        let parent = destination
-            .parent()
-            .ok_or(Error::new("invalid-backup-path", 400))?;
-        let staged = tempfile::Builder::new()
-            .prefix(".risunest-restore-")
-            .tempdir_in(parent)?;
-        fs::create_dir(staged.path().join("objects"))?;
-        fs::create_dir(staged.path().join("staging"))?;
-        let count = copy_objects(&db, source, staged.path())?;
-        if Sequence::from(count) != manifest.objects {
-            return Err(Error::new("corrupt-backup-metadata", 409));
+        // Owner-only, as the temporary directory this stage replaces.
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut fs::DirBuilder::new(), 0o700)
+            .create(&staged)?;
+        #[cfg(not(unix))]
+        fs::create_dir(&staged)?;
+        let published = (|| -> Result<()> {
+            fs::create_dir(staged.join("objects"))?;
+            fs::create_dir(staged.join("staging"))?;
+            let count = copy_objects(&db, source, &staged)?;
+            if Sequence::from(count) != manifest.objects {
+                return Err(Error::new("corrupt-backup-metadata", 409));
+            }
+            copy_exact(
+                &source_db,
+                &staged.join("metadata.sqlite"),
+                Some(&manifest.metadata_hash),
+            )?;
+            let store = Self::open(&staged)?;
+            store.rotate_restored_epoch()?;
+            let checkpoint = store.checkpoint_wal()?;
+            if checkpoint.incomplete() {
+                return Err(Error::new("restore-checkpoint-incomplete", 503));
+            }
+            drop(store);
+            sync_directory(&staged)?;
+            if destination.exists() {
+                return Err(Error::new("restore-destination-exists", 409));
+            }
+            fs::rename(&staged, destination)?;
+            Ok(())
+        })();
+        if let Err(error) = published {
+            let _ = fs::remove_dir_all(&staged);
+            return Err(error);
         }
-        copy_exact(
-            &source_db,
-            &staged.path().join("metadata.sqlite"),
-            Some(&manifest.metadata_hash),
-        )?;
-        let store = Self::open(staged.path())?;
-        store.rotate_restored_epoch()?;
-        let checkpoint = store.checkpoint_wal()?;
-        if checkpoint.incomplete() {
-            return Err(Error::new("restore-checkpoint-incomplete", 503));
-        }
-        drop(store);
-        sync_directory(staged.path())?;
-        if destination.exists() {
-            return Err(Error::new("restore-destination-exists", 409));
-        }
-        fs::rename(staged.path(), destination)?;
         sync_directory(parent)?;
         Self::open(destination)
     }

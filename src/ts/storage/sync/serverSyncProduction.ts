@@ -340,13 +340,6 @@ async function ensureActivated(captured: BindingContext): Promise<void> {
     await activating
     checkContext(captured)
 }
-const receivedBodyReferences = (changes: LwwRemoteChange[]) => changes.some(change => {
-    const key: string[] = JSON.parse(change.key)
-    if (change.value.kind === 'inline') return key[0] === 'asset' || key[0] === 'inlay'
-    if (change.value.kind !== 'object' || key[0] === 'messages') return false
-    const descriptor = change.value.descriptor as { dependencies?: unknown[]; dependencyRoot?: unknown; relationRoot?: unknown }
-    return !!descriptor.dependencies?.length || !!descriptor.dependencyRoot || !!descriptor.relationRoot
-})
 const receivedRepresentativeReferences = (changes: LwwRemoteChange[]) => changes.some(change => {
     const key: string[] = JSON.parse(change.key)
     return key[0] === 'character' && (key[2] === 'image' || key[2] === 'trashTime')
@@ -419,6 +412,9 @@ const failures = (value: unknown): unknown[] => value instanceof AggregateError 
 // failure stops sync until retry, a busy or unavailable store is tried again.
 const localApplyFailure = (value: unknown): unknown => {
     const code = serverSyncErrorCode(value)
+    if (code === 'store-error' && (value as { kind?: string }).kind === 'localStorageFull') {
+        return Object.assign(new Error('local-storage-full', { cause: value }), { code: 'local-storage-full', status: 507, retryable: false })
+    }
     if (code === 'cancelled' || integrityCodes.includes(code) || (value instanceof Error && value.name === 'AbortError')) return value
     const local = value instanceof RevisionConflictError ? 'local-revision-changed'
         : code === 'commit-busy' || (value instanceof Error && ['PersistentMutationFencedError', 'SelectedConversationTransitionInProgressError'].includes(value.name)) ? 'library-operation-busy'
@@ -472,10 +468,11 @@ const scheduler = createServerSyncScheduler({
             checkContext(captured)
             initialReceive = false
             // A page is applied under the stage that received it, so reading many pages shows one stage.
-            try { await during('downloading', () => applyPersistentLwwReceive(request)) }
+            let result
+            try { result = await during('downloading', () => applyPersistentLwwReceive(request)) }
             catch (value) { throw localApplyFailure(value) }
             checkContext(captured)
-            if (receivedBodyReferences(request.changes)) { receivedBodies = true; hydrationPending = true }
+            if (result.hasBodyReferences) { receivedBodies = true; hydrationPending = true }
             if (status.assetPolicy === 'remote' && receivedRepresentativeReferences(request.changes)) { receivedBodies = true; representativesPending = true }
             // A pause keeps the applied page unacknowledged, so the next receive hands it back and applies nothing twice.
             if (pausedByUser) { if (completeAvailable) throw new SyncPausedError(); break }

@@ -48,53 +48,35 @@ fn changes(db: &Connection) -> Vec<(String, String, String, String, i64)> {
 
 #[test]
 fn every_live_device_table_is_listed_here() {
-    // Explicit coverage for the device file. Adding a table is a deliberate
-    // change to what this installation keeps outside the library.
-    let expected = [
-        "asset_residency_policy",
-        "device_change_consumers",
-        "device_change_context",
-        "device_changes",
-        "device_meta",
-        "device_sections",
-        "device_settings",
-        "external_lww_objects",
-        "external_lww_receives",
-        "external_lww_seen",
-        "external_lww_segments",
-        "external_lww_sequences",
-        "external_lww_versions",
-        "hypa_embeddings",
-        "lww_clock",
-        "lww_device_context",
-        "lww_initialization_scopes",
-        "lww_intent_failures",
-        "lww_intent_proofs",
-        "lww_intent_rows",
-        "lww_intents",
-        "lww_new_device_authorizations",
-        "lww_outbox",
-        "lww_progress",
-        "lww_publications",
-        "lww_receive",
-        "lww_receive_rows",
-        "lww_requests",
-        "lww_retired",
-        "lww_units",
-        "lww_unpublished_proofs",
-        "message_page_indexes",
-        "message_page_manifests",
-        "message_page_object_marks",
-        "message_page_objects",
-        "message_page_proofs",
-        "message_page_sweep_cursor",
-        "message_page_verified_objects",
-        "plugin_claim_sessions",
-        "plugin_device_storage",
-        "plugin_gc_state",
-        "plugin_permission_grants",
-        "plugin_permissions",
-    ];
+    let expected = crate::persistent_store::schema_contract_tests::inventory(&[
+        (&["asset_residency_policy", "device_meta", "device_sections", "device_settings", "lww_clock", "lww_device_context"],
+            "installation", "device reset", "replace device database"),
+        (&["device_change_context", "device_changes"], "device writer", "change captured", "commit"),
+        (&["device_change_consumers"], "incremental readers", "new baseline", "advance consumer"),
+        (&["external_lww_objects", "external_lww_seen", "external_lww_versions"],
+            "external connection", "disconnect", "remove connection data"),
+        (&["external_lww_receives"], "external receive", "page applied or replaced", "finish receive"),
+        (&["external_lww_segments", "external_lww_sequences"],
+            "external publication", "remote confirmation or replacement", "reconcile listing"),
+        (&["hypa_embeddings"], "embedding cache", "invalidation or reset", "clear cache"),
+        (&["lww_initialization_scopes", "lww_outbox", "lww_progress", "lww_publications"],
+            "sync target", "published or superseded", "acknowledge or switch"),
+        (&["lww_intent_failures", "lww_intent_rows", "lww_intent_proofs", "lww_intents"],
+            "intent including quarantine", "completion or discard", "release rows, retain retry receipt"),
+        (&["lww_new_device_authorizations", "lww_unpublished_proofs"],
+            "binding", "operation ends", "complete or abandon"),
+        (&["lww_receive", "lww_receive_rows"], "incoming sync", "applied or replaced", "prune history or switch"),
+        (&["lww_requests"], "shared unit schema", "device reset", "replace device database"),
+        (&["lww_retired", "lww_units"], "replicated device", "device reset", "replace database, retain tombstones"),
+        (&["message_page_indexes", "message_page_manifests"], "projection", "record replaced", "rebuild projection"),
+        (&["message_page_object_marks", "message_page_objects", "message_page_verified_objects"],
+            "device object references", "unreferenced past grace", "idle object sweep"),
+        (&["message_page_proofs"], "object validation", "object deletion", "delete trigger"),
+        (&["message_page_sweep_cursor"], "maintenance", "next batch", "advance cursor"),
+        (&["plugin_claim_sessions"], "plugin import", "session ends", "close claims"),
+        (&["plugin_device_storage", "plugin_gc_state"], "plugin data", "user deletes data", "plugin cleanup"),
+        (&["plugin_permission_grants", "plugin_permissions"], "plugin permissions", "revocation", "remove grant"),
+    ]);
     let (_directory, store) = open();
     let actual = store
         .connection()
@@ -102,7 +84,7 @@ fn every_live_device_table_is_listed_here() {
         .unwrap()
         .query_map([], |row| row.get::<_, String>(0))
         .unwrap()
-        .collect::<Result<Vec<_>, _>>()
+        .collect::<Result<std::collections::BTreeSet<_>, _>>()
         .unwrap();
     assert_eq!(actual, expected);
 }
@@ -392,10 +374,8 @@ fn only_mutations_inside_a_context_reach_the_change_index() {
     assert_eq!(begin_mutation(&tx).unwrap(), 1);
     insert_embedding(&tx, "cache-one", "2");
     insert_plugin_value(&tx, "owner", "string", "alpha", "2");
-    finish_mutation(&tx).unwrap();
-    tx.commit().unwrap();
     assert_eq!(
-        changes(store.connection()),
+        changes(&tx),
         vec![
             (
                 "hypa".to_owned(),
@@ -413,6 +393,8 @@ fn only_mutations_inside_a_context_reach_the_change_index() {
             ),
         ]
     );
+    finish_mutation(&tx, true).unwrap();
+    tx.commit().unwrap();
 
     let tx = store.transaction().unwrap();
     assert_eq!(begin_mutation(&tx).unwrap(), 2);
@@ -426,10 +408,8 @@ fn only_mutations_inside_a_context_reach_the_change_index() {
         [],
     )
     .unwrap();
-    finish_mutation(&tx).unwrap();
-    tx.commit().unwrap();
     assert_eq!(
-        changes(store.connection()),
+        changes(&tx),
         vec![
             (
                 "hypa".to_owned(),
@@ -445,15 +425,12 @@ fn only_mutations_inside_a_context_reach_the_change_index() {
                 "outside".to_owned(),
                 2
             ),
-            (
-                "local-plugins".to_owned(),
-                "owner".to_owned(),
-                "string".to_owned(),
-                "alpha".to_owned(),
-                1
-            ),
         ]
     );
+    finish_mutation(&tx, true).unwrap();
+    tx.commit().unwrap();
+    // The mutation that wrote the change rows is their only reader.
+    assert!(changes(store.connection()).is_empty());
 }
 
 fn vector_bytes(values: &[f32]) -> Vec<u8> {
@@ -483,7 +460,7 @@ fn clock(db: &Connection, section: &str) -> String {
 }
 
 #[test]
-fn an_embedding_batch_commits_one_write_clock_and_one_change_row_per_key() {
+fn an_embedding_batch_commits_one_write_clock_and_one_stamped_unit_per_key() {
     let (_directory, mut store) = open();
     store
         .write_hypa_embeddings(&[
@@ -520,14 +497,7 @@ fn an_embedding_batch_commits_one_write_clock_and_one_change_row_per_key() {
             ("key-c".to_owned(), "1".to_owned(), writer_id, None),
         ]
     );
-    assert_eq!(
-        changes(store.connection()),
-        vec![
-            ("hypa".to_owned(), "key-a".to_owned(), String::new(), String::new(), 1),
-            ("hypa".to_owned(), "key-b".to_owned(), String::new(), String::new(), 1),
-            ("hypa".to_owned(), "key-c".to_owned(), String::new(), String::new(), 1),
-        ]
-    );
+    assert!(changes(store.connection()).is_empty());
     let stamps = store.connection().prepare("SELECT key,stamp FROM lww_units ORDER BY key").unwrap()
         .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))).unwrap()
         .collect::<Result<Vec<_>, _>>().unwrap();
@@ -781,10 +751,10 @@ fn device_settings_are_not_tracked_as_section_changes() {
         [],
     )
     .unwrap();
-    finish_mutation(&tx).unwrap();
+    assert!(changes(&tx).is_empty());
+    finish_mutation(&tx, true).unwrap();
     tx.commit().unwrap();
     assert_eq!(revision, 1);
-    assert!(changes(store.connection()).is_empty());
 }
 
 #[test]

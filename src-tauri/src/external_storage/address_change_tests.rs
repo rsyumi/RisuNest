@@ -741,6 +741,7 @@ async fn reach_through_another_address(
     let second_store_root = tempfile::tempdir().unwrap();
     let mut first_store = PersistentStore::open(first_store_root.path()).unwrap();
     let mut second_store = PersistentStore::open(second_store_root.path()).unwrap();
+    first_store.seed_previous_binding();
     set(&mut first_store, &["root", "language"], json!("ko"));
     let sent = sender.publish(&mut first_store, DecimalU64(0), &[], &cancel).await.unwrap();
     assert_eq!(sent.segments.0, 1);

@@ -5,32 +5,26 @@ use crate::persistent_store::{hash_work, message_pages};
 use risunest_sync_wire::{stamp::Stamp, unit::UnitValue};
 use std::collections::BTreeMap;
 
-// Library rows of the active generation (without the generation column), the
-// shared unit state and the device unit state, in a fixed order. Stamps,
-// versions and request identities differ per run and are left out.
+// Library rows of the active generation in the released shape (without the
+// generation column), the shared unit state and the device unit state, in a fixed
+// order. Stamps, versions and request identities differ per run and are left out.
 fn golden_dump(store: &PersistentStore) -> String {
+    use crate::persistent_store::{portable::PortableSource, LOGICAL_V1_TABLES};
     let db = &store.connection;
     let generation = active_generation(db).unwrap();
     let mut out = String::new();
-    for &(table, _) in GENERATION_TABLES {
-        let columns = db
-            .prepare(&format!("PRAGMA table_info({table})"))
-            .unwrap()
-            .query_map([], |row| row.get::<_, String>(1))
-            .unwrap()
-            .collect::<Result<Vec<_>, _>>()
-            .unwrap()
-            .into_iter()
-            .filter(|name| name != "generation")
-            .collect::<Vec<_>>();
-        let list = columns.join(",");
-        dump_rows(
-            db,
-            &mut out,
-            table,
-            &format!("SELECT {list} FROM {table} WHERE generation=?1 ORDER BY {list}"),
-            &[&generation],
-        );
+    for table in LOGICAL_V1_TABLES {
+        out.push_str(table.name);
+        out.push('\n');
+        // A key that leads the columns orders rows as the whole column list did, and a
+        // record body is not a column the split tables can order by.
+        let order = if table.columns.starts_with(table.key) { table.key } else { table.columns };
+        PortableSource::Generation(db, &generation)
+            .visit(table.name, table.columns, &order.join(","), &mut |row| {
+                push_row(&mut out, row);
+                Ok(true)
+            })
+            .unwrap();
     }
     for (label, sql) in [
         ("lww_units", "SELECT key,value,identity FROM lww_units ORDER BY key"),
@@ -51,26 +45,31 @@ fn golden_dump(store: &PersistentStore) -> String {
 }
 
 fn dump_rows(db: &Connection, out: &mut String, label: &str, sql: &str, params: &[&dyn rusqlite::ToSql]) {
-    use rusqlite::types::ValueRef;
     out.push_str(label);
     out.push('\n');
     let mut statement = db.prepare(sql).unwrap();
     let count = statement.column_count();
     let mut rows = statement.query(params).unwrap();
     while let Some(row) = rows.next().unwrap() {
-        let mut fields = Vec::with_capacity(count);
-        for index in 0..count {
-            fields.push(match row.get_ref(index).unwrap() {
-                ValueRef::Null => "null".to_owned(),
-                ValueRef::Integer(value) => format!("i{value}"),
-                ValueRef::Real(value) => format!("r{value}"),
-                ValueRef::Text(value) => serde_json::to_string(&String::from_utf8_lossy(value)).unwrap(),
-                ValueRef::Blob(value) => format!("b{}", hex::encode(value)),
-            });
-        }
-        out.push_str(&fields.join("|"));
-        out.push('\n');
+        let row = (0..count).map(|index| row.get_ref(index).unwrap()).collect::<Vec<_>>();
+        push_row(out, &row);
     }
+}
+
+fn push_row(out: &mut String, row: &[rusqlite::types::ValueRef<'_>]) {
+    use rusqlite::types::ValueRef;
+    let fields = row
+        .iter()
+        .map(|value| match *value {
+            ValueRef::Null => "null".to_owned(),
+            ValueRef::Integer(value) => format!("i{value}"),
+            ValueRef::Real(value) => format!("r{value}"),
+            ValueRef::Text(value) => serde_json::to_string(&String::from_utf8_lossy(value)).unwrap(),
+            ValueRef::Blob(value) => format!("b{}", hex::encode(value)),
+        })
+        .collect::<Vec<_>>();
+    out.push_str(&fields.join("|"));
+    out.push('\n');
 }
 
 // Readers find the active library through the meta value while the purge goes
@@ -97,6 +96,7 @@ fn golden(store: &PersistentStore, name: &str) -> String {
 }
 
 fn seed_library(store: &mut PersistentStore) {
+    store.seed_previous_binding();
     let database = fixture();
     let staging = store.replace_begin().unwrap().staging_id;
     store.replace_put_root(&staging, &staged_root(&database)).unwrap();
@@ -504,26 +504,20 @@ fn a_target_binding_names_an_embedded_module_without_an_id_after_its_persona() {
 #[test]
 fn a_portable_restore_names_an_embedded_module_without_an_id_after_its_persona() {
     // A portable backup or snapshot of such a library carries the module as it was saved.
-    let (_source_directory, source, _) = open_fixture();
+    let (_source_directory, mut source, _) = open_fixture();
     let generation = active_generation(&source.connection).unwrap();
     let personas = json!([{ "id": "persona-a", "name": "A", "embeddedModule": idless_module() }]);
-    source
-        .connection
-        .execute(
-            "UPDATE root SET value=json_set(value,'$.personas',json(?2)) WHERE generation=?1",
-            params![generation, personas.to_string()],
-        )
-        .unwrap();
+    put_root_field(&mut source, "personas", &personas);
     let reader = crate::persistent_store::snapshot::open_generation_reader(&source.database_path, &generation).unwrap();
     let (_directory, mut store) = seeded();
-    let stage = store.stage_portable_records(&reader, &crate::local_backup::NeverCancelled).unwrap().staging_id;
+    let stage = store.stage_portable_records(reader.source(), &crate::local_backup::NeverCancelled).unwrap().staging_id;
     let revision = store.revision().unwrap();
     store.replace_commit(&stage, Some(revision)).unwrap();
     assert_root_saves_with_a_named_module(&mut store);
 
     // Staged rows and the source unit carrying the same module name it the same way.
     let (_directory, mut store) = seeded();
-    let stage = store.stage_portable_records(&reader, &crate::local_backup::NeverCancelled).unwrap().staging_id;
+    let stage = store.stage_portable_records(reader.source(), &crate::local_backup::NeverCancelled).unwrap().staging_id;
     let units = BTreeMap::from([
         (unit_key(&["exists", "persona", "persona-a"]).unwrap(), inline(&json!(true)).unwrap()),
         (unit_key(&["persona", "persona-a", "embeddedModule"]).unwrap(), inline(&idless_module()).unwrap()),
@@ -615,7 +609,7 @@ fn staging_pages_every_conversation_it_writes() {
     let (_source_directory, source, _) = open_fixture();
     let generation = active_generation(&source.connection).unwrap();
     let source = crate::persistent_store::snapshot::open_generation_reader(&source.database_path, &generation).unwrap();
-    let portable = store.stage_portable_records(&source, &crate::local_backup::NeverCancelled).unwrap().staging_id;
+    let portable = store.stage_portable_records(source.source(), &crate::local_backup::NeverCancelled).unwrap().staging_id;
     assert_eq!(staged_manifest_gaps(&mut store, &portable), Vec::<String>::new());
 }
 
@@ -670,6 +664,7 @@ fn active_manifests_equal_a_full_capture_after_every_mutation_kind() {
                     delete_count: 1,
                     messages: vec![chat_message("edited-5", "edited")],
                     conversation: None,
+                    patch: None,
                     configured_index: None,
                 },
                 ConversationMutation::ReplaceRange {
@@ -679,6 +674,7 @@ fn active_manifests_equal_a_full_capture_after_every_mutation_kind() {
                     delete_count: 0,
                     messages: vec![chat_message("appended", "appended")],
                     conversation: None,
+                    patch: None,
                     configured_index: None,
                 },
             ]),
@@ -776,7 +772,7 @@ fn count_detail_writes(
         .connection
         .execute_batch(
             "CREATE TEMP TABLE detail_writes(character_id TEXT NOT NULL);
-             CREATE TEMP TRIGGER count_detail_writes AFTER UPDATE OF detail ON main.characters
+             CREATE TEMP TRIGGER count_detail_writes AFTER UPDATE OF compact_detail ON main.characters
              BEGIN INSERT INTO detail_writes VALUES(NEW.character_id); END;",
         )
         .unwrap();
@@ -948,7 +944,7 @@ fn a_replacement_intent_body_carries_row_digests_instead_of_units() {
     assert_eq!(body["changes"]["digest"].as_str().unwrap().len(), 64);
     // Every source unit is staged, the format level among them.
     assert_eq!(body["source_units"]["rows"], 4);
-    assert_eq!(body["device_changes"], json!([]));
+    assert_eq!(body["device_changes"], json!(risunest_sync_wire::hash(b"[]")));
     assert_eq!(intent_rows(&store, &header.request_id), 0);
     assert_eq!(golden(&store, "source-units-rows"), SOURCE_UNITS);
 }

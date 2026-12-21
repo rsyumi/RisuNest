@@ -56,6 +56,67 @@ export function formatRisuNestStorageBytes(bytes: number): string {
     return formatBytes(Math.max(0, bytes))
 }
 
+/** Cache API stores of downloaded models: every WebLLM scope and the transformers.js model cache. */
+const isModelCache = (name: string): boolean => name.startsWith('webllm/') || name === 'tfCache'
+
+// Only caches that exist are opened, so measuring never creates one.
+async function modelCaches(): Promise<Cache[]> {
+    if (typeof caches === 'undefined') return []
+    return Promise.all((await caches.keys()).filter(isModelCache).map((name) => caches.open(name)))
+}
+
+/**
+ * The bytes of the downloaded models. A stored file counts by its recorded length, or when it has
+ * none or was decoded on download, by reading it.
+ */
+export async function downloadedModelBytes(): Promise<number> {
+    let bytes = 0
+    for (const cache of await modelCaches()) {
+        for (const request of await cache.keys()) {
+            const response = await cache.match(request)
+            const length = response?.headers.get('content-length') ?? null
+            if (response && length !== null && /^[0-9]+$/.test(length) && !response.headers.has('content-encoding')) {
+                bytes += Number(length)
+                continue
+            }
+            if (!response?.body) continue
+            const reader = response.body.getReader()
+            try {
+                for (;;) {
+                    const { done, value } = await reader.read()
+                    if (done) break
+                    bytes += value.byteLength
+                }
+            } finally {
+                reader.releaseLock()
+            }
+        }
+    }
+    return bytes
+}
+
+/**
+ * Removes every downloaded model entry by entry. Deleting a cache by name would
+ * leave a loaded model writing its next download where the next start no longer
+ * looks.
+ */
+export async function deleteDownloadedModels(): Promise<void> {
+    for (const cache of await modelCaches()) {
+        for (const request of await cache.keys()) await cache.delete(request)
+    }
+}
+
+/** The label of a snapshot's reason, or nothing for a reason this build does not name. */
+export function snapshotReasonLabel(
+    reasons: { manual: string; periodic: string; dataHealthRepair: string },
+    reason: string,
+): string {
+    if (reason === 'manual') return reasons.manual
+    if (reason === 'periodic') return reasons.periodic
+    if (reason === 'data-health-repair') return reasons.dataHealthRepair
+    return ''
+}
+
 export type StorageOffDevicePart = 'server' | 'external' | 'unavailable'
 
 /**

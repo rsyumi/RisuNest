@@ -161,6 +161,9 @@ describe('settings by key', { timeout: 60_000 }, () => {
         // Colors written with the name are kept as written.
         await expect(settings.writeSettings({ colorSchemeName: 'dark', colorScheme: custom })).resolves.toEqual({ status: 'applied' })
         expect(await stored()).toMatchObject({ colorSchemeName: 'dark', colorScheme: custom })
+        // Picking the custom scheme again brings back the stored custom colors.
+        await expect(settings.writeSettings({ colorSchemeName: 'custom' })).resolves.toEqual({ status: 'applied' })
+        expect((await stored()).colorScheme).toEqual(edited)
 
         // Called together, the colors follow both changes in the order they were called.
         const newer = { ...custom, bgcolor: '#445566' }

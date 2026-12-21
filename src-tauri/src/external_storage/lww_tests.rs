@@ -153,6 +153,8 @@ impl CycleFixture {
         let directory_b = tempfile::tempdir().unwrap();
         let a = PersistentStore::open(directory_a.path()).unwrap();
         let b = PersistentStore::open(directory_b.path()).unwrap();
+        a.seed_previous_binding();
+        b.seed_previous_binding();
         let provider = Arc::new(FakeProvider::with_object_limit(true, 128 * 1024 * 1024));
         let config = ConnectionConfig { provider: "synthetic".into(), profile: None,
             endpoint: "https://synthetic.invalid".into(), account_id: "fixture".into(),
@@ -600,6 +602,63 @@ fn real_publish_and_receive_continue_while_checkpoint_inputs_are_paused() {
     });
 }
 #[test]
+fn publishing_one_variable_reuses_the_prior_control_catalog() {
+    run(async {
+        use super::lww_engine::cycle_keys;
+        use risunest_sync_wire::{unit::UnitValue, value_parts::PartList};
+        let mut f = CycleFixture::new();
+        conversation(&mut f.a);
+        let key = ["conversation", "char", "conv", "scriptstate"];
+        let mut map = serde_json::Value::Object((0..72).map(|index| {
+            (format!("k{index:04}"), serde_json::Value::String("x".repeat(64 * 1024)))
+        }).collect());
+        set(&mut f.a, &key, map.clone());
+        let queued = |store: &PersistentStore| {
+            let unit = store.lww_read_outbox(0.into(), 100).unwrap().entries.into_iter()
+                .find(|entry| entry.key == UnitKey::new(&key).unwrap()).unwrap();
+            let UnitValue::Object {descriptor,..} = unit.value else {panic!("missing part list")};
+            assert!(descriptor.dependency_root.is_some());
+            let body = store.lww_object_body(&descriptor.object_hash).unwrap().unwrap();
+            PartList::decode(&body, true).unwrap()
+        };
+        let original = queued(&f.a);
+        cycle_keys::reset();
+        f.publish_a().await;
+        assert!(cycle_keys::take().frozen_control_bytes >= original.byte_length.0);
+        let pack = f.provider.objects_with_role(ObjectRole::Pack).pop().unwrap();
+        f.provider.fail_read(&pack, ErrorKind::Transient);
+        assert!(f.receiver.receive_and_apply(&mut f.b, 0.into(), &[], &Cancellation::default()).await.is_err());
+        assert!(f.b.read_conversation("char", "conv", None).unwrap().is_none());
+        f.receive_b().await;
+        let prior_packs = f.provider.objects_with_role(ObjectRole::Pack).into_iter()
+            .map(|id| (f.provider.read_attempts(&id), id)).collect::<Vec<_>>();
+        assert!(!prior_packs.is_empty());
+
+        map["k0036"] = serde_json::json!("changed");
+        set(&mut f.a, &key, map.clone());
+        let next = queued(&f.a);
+        let changed = next.parts.iter().filter(|part| !original.parts.contains(part))
+            .map(|part| part.byte_length.0).sum::<u64>();
+        let list = next.encode().unwrap().len() as u64;
+        let sent = f.provider.transferred_body_bytes().0;
+        cycle_keys::reset();
+        f.publish_a().await;
+        let work = cycle_keys::take();
+        let sent = f.provider.transferred_body_bytes().0 - sent;
+        eprintln!("external map={} parts={} changed={changed} list={list} control_read={} frozen={} sent={sent}",
+            next.byte_length.0, next.parts.len(), work.control_read_bytes, work.frozen_control_bytes);
+        assert!(work.frozen_control_bytes >= changed + list);
+        assert!(work.control_read_bytes < original.byte_length.0 / 2);
+        assert!(work.frozen_control_bytes < original.byte_length.0 / 2);
+        assert!(sent < original.byte_length.0 / 2);
+        f.receive_b().await;
+        for (reads, id) in prior_packs {
+            assert_eq!(f.provider.read_attempts(&id), reads, "an unchanged pack was downloaded again");
+        }
+        assert!(f.b.read_conversation("char", "conv", None).unwrap().unwrap().value["scriptstate"] == map);
+    });
+}
+#[test]
 fn reused_data_roots_keep_controls_reachable_and_skip_present_catalog_bodies() {
     run(async {
         let mut f=CycleFixture::new(); conversation(&mut f.a);
@@ -609,7 +668,7 @@ fn reused_data_roots_keep_controls_reachable_and_skip_present_catalog_bodies() {
         let messages=(0..40).map(|index|serde_json::json!({"chatId":format!("synthetic-root-{index}"),"data":"x".repeat(128*1024)})).collect();
         f.a.commit(&WorkingSetCommit{expected_revision:f.a.revision().unwrap(),
             conversations:Some(vec![ConversationMutation::ReplaceRange{character_id:"char".into(),conversation_id:"conv".into(),
-                start:0,delete_count:0,messages,conversation:None,configured_index:None}]),..Default::default()}).unwrap();
+                start:0,delete_count:0,messages,conversation:None,patch:None,configured_index:None}]),..Default::default()}).unwrap();
         f.publish_a().await; assert_eq!(f.receive_b().await,1);
         let first=f.sender.listing(&Cancellation::default()).await.unwrap().remove(0);
         let (writer,seq,_)=parse_segment_object_id(&first.locator.object).unwrap();
@@ -626,7 +685,7 @@ fn reused_data_roots_keep_controls_reachable_and_skip_present_catalog_bodies() {
         f.a.commit(&WorkingSetCommit{expected_revision:f.a.revision().unwrap(),
             conversations:Some(vec![ConversationMutation::ReplaceRange{character_id:"char".into(),conversation_id:"conv".into(),
                 start:40,delete_count:0,messages:vec![serde_json::json!({"chatId":"synthetic-root-append","data":"append"})],
-                conversation:None,configured_index:None}]),..Default::default()}).unwrap();
+                conversation:None,patch:None,configured_index:None}]),..Default::default()}).unwrap();
         assert_eq!(f.publish_a().await.segments.0,1);
         assert_eq!(transfer.attempts.lock().unwrap().len(),old_pack_attempts);
         let next=f.sender.listing(&Cancellation::default()).await.unwrap().into_iter()
@@ -640,7 +699,7 @@ fn reused_data_roots_keep_controls_reachable_and_skip_present_catalog_bodies() {
         f.a.commit(&WorkingSetCommit{expected_revision:f.a.revision().unwrap(),
             conversations:Some(vec![ConversationMutation::ReplaceRange{character_id:"char".into(),conversation_id:"conv".into(),
                 start:41,delete_count:0,messages:vec![serde_json::json!({"chatId":"synthetic-root-append-again","data":"append"})],
-                conversation:None,configured_index:None}]),..Default::default()}).unwrap();
+                conversation:None,patch:None,configured_index:None}]),..Default::default()}).unwrap();
         assert_eq!(f.publish_a().await.segments.0,1);
         for (id,reads) in &before {assert_eq!(f.provider.read_attempts(id),*reads,"a publisher downloaded the pages its commit replaced again");}
         let third=f.sender.listing(&Cancellation::default()).await.unwrap().into_iter()
@@ -665,7 +724,7 @@ fn oversized_control_pages_use_frozen_data_packs_and_preserve_newer_edits_on_ret
         })).collect::<Vec<_>>();
         f.a.commit(&WorkingSetCommit { expected_revision:f.a.revision().unwrap(),
             conversations:Some(vec![ConversationMutation::ReplaceRange { character_id:"char".into(),conversation_id:"conv".into(),
-                start:0,delete_count:0,messages,conversation:None,configured_index:None }]),..Default::default() }).unwrap();
+                start:0,delete_count:0,messages,conversation:None,patch:None,configured_index:None }]),..Default::default() }).unwrap();
         let key=UnitKey::new(&["messages","char","conv"]).unwrap();
         let original=f.a.lww_read_outbox(0.into(),4096).unwrap().entries.into_iter().find(|entry|entry.key==key).unwrap();
         let risunest_sync_wire::unit::UnitValue::Object { descriptor,.. }=&original.value else { panic!("messages must use a manifest") };
@@ -692,7 +751,7 @@ fn oversized_control_pages_use_frozen_data_packs_and_preserve_newer_edits_on_ret
         f.a.commit(&WorkingSetCommit { expected_revision:f.a.revision().unwrap(),
             conversations:Some(vec![ConversationMutation::ReplaceRange { character_id:"char".into(),conversation_id:"conv".into(),
                 start:224,delete_count:0,messages:vec![serde_json::json!({"chatId":"synthetic-newer","data":"newer"})],
-                conversation:None,configured_index:None }]),..Default::default() }).unwrap();
+                conversation:None,patch:None,configured_index:None }]),..Default::default() }).unwrap();
         f.a=PersistentStore::open(f.directory_a.path()).unwrap();
         let reopened=f.a.external_lww_pending(&f.sender.target_scope(),&writer).unwrap().unwrap().0;
         assert_eq!(reopened.controls,pending.controls);
@@ -744,7 +803,7 @@ fn indivisible_message_above_segment_cap_uses_chunked_data_control_carriage() {
         f.a.commit(&WorkingSetCommit { expected_revision:f.a.revision().unwrap(),
             conversations:Some(vec![ConversationMutation::ReplaceRange { character_id:"char".into(),conversation_id:"conv".into(),
                 start:0,delete_count:0,messages:vec![serde_json::json!({"chatId":"synthetic-indivisible","data":"x".repeat(65*1024*1024)})],
-                conversation:None,configured_index:None }]),..Default::default() }).unwrap();
+                conversation:None,patch:None,configured_index:None }]),..Default::default() }).unwrap();
         assert_eq!(f.publish_a().await.segments.0,1);
         let object=f.sender.listing(&Cancellation::default()).await.unwrap().remove(0);
         let bytes=f.provider.contents(&object.locator.object).unwrap();
@@ -1008,7 +1067,7 @@ fn cycle_key_sets_exclude_generating_publication_and_report_actual_deferred_appl
                 character_id: "char".into(), conversation_id: "conv".into(),
                 start: 0, delete_count: 0,
                 messages: vec![serde_json::json!({"data":"synthetic-message","chatId":"synthetic-id"})],
-                conversation: None, configured_index: None,
+                conversation: None, patch: None, configured_index: None,
             }]),
             ..Default::default()
         }).unwrap();
@@ -1249,6 +1308,7 @@ fn generating_whole_messages_are_held_and_later_applied() {
                     serde_json::json!({"data":"synthetic-message","chatId":"synthetic-id"}),
                 ],
                 conversation: None,
+                patch: None,
                 configured_index: None,
             }]),
             ..Default::default()
@@ -2467,7 +2527,16 @@ fn removing_a_connection_drops_its_settled_and_unsent_segments_and_keeps_a_sent_
         let sent_job = sent.asset_job.clone().expect("the sent segment holds its asset");
         let scope = f.sender.target_scope();
         let writer = f.a.lww_clock_state().unwrap().writer_id;
+        let db = f.a.device_store().unwrap().connection();
+        db.execute("INSERT INTO external_lww_versions VALUES(?1,'key','stamp','identity','writer','1')", [&scope]).unwrap();
+        db.execute("INSERT INTO external_lww_seen(target,writer,seq,sha256) VALUES(?1,'writer','1','digest')", [&scope]).unwrap();
+        db.execute("INSERT INTO external_lww_objects VALUES(?1,'synthetic',x'00')", [&scope]).unwrap();
         f.a.external_lww_forget_target(&scope).unwrap();
+        for table in ["external_lww_versions", "external_lww_seen", "external_lww_objects"] {
+            let count: i64 = f.a.device_store().unwrap().connection().query_row(
+                &format!("SELECT count(*) FROM {table} WHERE target=?1"), [&scope], |r| r.get(0)).unwrap();
+            assert_eq!(count, 0, "{table}");
+        }
         let (kept, _) = f.a.external_lww_pending(&scope, &writer).unwrap().unwrap();
         assert_eq!(kept.seq, sent.seq);
         assert!(kept.dispatched && !kept.complete);
@@ -2890,7 +2959,7 @@ fn segment_assembly_hashes_each_page_a_bounded_number_of_times() {
         let conversations = (0..count).map(|index| ConversationMutation::ReplaceRange {
             character_id: "char".into(), conversation_id: format!("conv-{index}"), start: 0, delete_count: 0,
             messages: vec![serde_json::json!({"chatId":format!("synthetic-{index}"),"data":"x".repeat(4096)})],
-            conversation: None, configured_index: None,
+            conversation: None, patch: None, configured_index: None,
         }).collect();
         f.a.commit(&WorkingSetCommit { expected_revision: f.a.revision().unwrap(), conversations: Some(conversations), ..Default::default() }).unwrap();
         lww_segment::reset_hash_bytes();
@@ -2944,7 +3013,7 @@ fn segment_assembly_writes_control_pages_to_disk_instead_of_holding_them() {
         })).collect::<Vec<_>>();
         f.a.commit(&WorkingSetCommit { expected_revision: f.a.revision().unwrap(),
             conversations: Some(vec![ConversationMutation::ReplaceRange { character_id: "char".into(), conversation_id: "conv".into(),
-                start: 0, delete_count: 0, messages, conversation: None, configured_index: None }]), ..Default::default() }).unwrap();
+                start: 0, delete_count: 0, messages, conversation: None, patch: None, configured_index: None }]), ..Default::default() }).unwrap();
         super::lww_engine::cycle_keys::reset();
         assert_eq!(f.publish_a().await.segments.0, 1);
         let held = super::lww_engine::cycle_keys::take().buffered_control_bytes;

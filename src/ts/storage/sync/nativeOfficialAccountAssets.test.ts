@@ -1,8 +1,8 @@
 import { describe, expect, it, vi } from 'vitest'
 import { createNativeOfficialAccountAssets } from './nativeOfficialAccountAssets'
 import type { BlobStore } from '../blobStore'
-import type { PersistentRoot } from '../persistentDataStore'
 import { createLeaseStub, createStoreStub } from '../persistentDataStore.testSupport'
+import { projectRootSelection } from '../storeSelectors'
 import { nativeOfficialAccountKeys } from './nativeOfficialAccountFlow'
 import type { NativeDeviceSettings } from '../nativeDeviceSettings'
 import type { AccountStorage } from '../accountStorage'
@@ -125,15 +125,15 @@ function harness(extra = 0, concurrency: 1 | 2 = 1) {
     }
     const lease = createLeaseStub({
         revision: 7,
-        readRoot: async () => ({ revision: 7, value: {
+        readRootSelection: async (selection) => projectRootSelection({
             userIcon: 'assets/avatar', customBackground: 'assets/background',
             modules: [{ assets: [['emotion', 'assets/emotion'], ['missing', 'assets/missing'], ...Array.from({ length: extra }, (_, i) => ['extra', `assets/extra-${i}`])] }],
-        } as unknown as PersistentRoot }),
+        }, 7, selection),
         queryPluginStorage: async () => ({ revision: 7, items: [] }),
         queryCharacters: async () => ({ revision: 7, items: [] }),
         release: vi.fn(async () => {}),
     })
-    const store = createStoreStub({ readLibraryIdentity: async () => library, readRoot: async () => ({ revision: 7, value: {} as PersistentRoot }), acquireRevision: async () => lease })
+    const store = createStoreStub({ readLibraryIdentity: async () => library, readRevision: async () => 7, acquireRevision: async () => lease })
     const blobs = {
         statMany: vi.fn(async (keys: string[]) => keys.map(key => values.has(key) ? {} : null)),
     } as unknown as BlobStore
@@ -160,7 +160,7 @@ function harness(extra = 0, concurrency: 1 | 2 = 1) {
 describe('native restored account assets', () => {
     it('preserves legacy backslash keys through recovery and installation', async () => {
         const h = harness()
-        h.lease.readRoot = async () => ({ revision: 7, value: { userIcon: 'assets\\legacy.gif' } as PersistentRoot })
+        h.lease.readRootSelection = async (selection) => projectRootSelection({ userIcon: 'assets\\legacy.gif' }, 7, selection)
         await h.assets.prepare('account'); await h.assets.bind('account')
         expect(await h.assets.inspect('account')).toMatchObject({ kind: 'interrupted' })
         expect(await h.assets.complete('account')).toMatchObject({ state: 'succeeded', counts: { installed: 1 } })
@@ -357,7 +357,7 @@ describe('native restored account assets', () => {
         h.jobs.reply((key, job) => key === 'assets/avatar' ? rejected(job) : 'installed')
         const failed = await h.assets.complete('account')
         expect(await h.assets.inspect('account')).toMatchObject({ kind: 'retry' })
-        h.lease.readRoot = async () => ({ revision: 9, value: { userIcon: 'assets/unrelated-new-reference' } as PersistentRoot })
+        h.lease.readRootSelection = async (selection) => projectRootSelection({ userIcon: 'assets/unrelated-new-reference' }, 7, selection)
         h.jobs.reply(() => 'installed')
         const reopened = createNativeOfficialAccountAssets(h.dependencies)
         expect(await reopened.complete('account', { operationId: failed.operationId })).toMatchObject({ state: 'succeeded', counts: { required: 4 } })

@@ -2,6 +2,7 @@
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { mount, tick, unmount } from 'svelte'
+import { IDBFactory } from 'fake-indexeddb'
 
 const maintenance = vi.hoisted(() => ({
     getNativePersistentStorageStats: vi.fn(),
@@ -11,6 +12,8 @@ const maintenance = vi.hoisted(() => ({
     deleteNativePersistentSnapshot: vi.fn(),
     createNativePersistentSnapshot: vi.fn(),
     restoreNativePersistentSnapshot: vi.fn(),
+    getNativePreservedSourceBytes: vi.fn(async () => 0),
+    deleteNativePreservedSources: vi.fn(async () => {}),
     restartNativeApp: vi.fn(async () => {}),
 }))
 const server = vi.hoisted(() => ({
@@ -41,6 +44,8 @@ const core = vi.hoisted(() => ({ invoke: vi.fn(async (_command: string, _args?: 
 vi.mock('@tauri-apps/api/core', async (importOriginal) => ({ ...await importOriginal<typeof import('@tauri-apps/api/core')>(), invoke: core.invoke }))
 vi.mock('src/ts/storage/sync/syncConflictBackup', () => ({ getSyncConflictBackupStore: () => backups }))
 vi.mock('src/ts/alert', () => alerts)
+// The translation model cache is real; the stub keeps util's import graph out.
+vi.mock('src/ts/util', () => ({ asBuffer: <T,>(value: T) => value }) satisfies Partial<Record<keyof typeof import('src/ts/util'), unknown>>)
 vi.mock('src/ts/platform', async () => (await import('src/ts/platform.testSupport')).platformModule({ runtime: 'tauri', os: 'windows' }))
 
 import RisuNestStorageDashboard from './RisuNestStorageDashboard.svelte'
@@ -66,6 +71,7 @@ describe('RisuNestStorageDashboard', () => {
         mounted = undefined
         document.body.replaceChildren()
         vi.clearAllMocks()
+        vi.unstubAllGlobals()
     })
 
     const button = (target: HTMLElement, text: string) =>
@@ -611,5 +617,106 @@ describe('RisuNestStorageDashboard', () => {
         expect(create.textContent).not.toContain('Loading...')
         finish?.({ id: 'new.db', revision: 1, bytes: 1, durationMs: 1 })
         await vi.waitFor(() => expect(create.getAttribute('aria-busy')).toBeNull())
+    })
+
+    it('offers a delete for each kept kind that holds data and empties only that kind', async () => {
+        const strings = languageEnglish.risuNest.storage
+        // Stored response sizes by cache name and URL, behind a CacheStorage that creates a cache on open.
+        const cached: Record<string, Record<string, number>> = {
+            'webllm/model': { 'https://models.invalid/params_shard_0.bin': 2048 },
+            tfCache: {
+                'https://models.invalid/onnx/model.onnx': 1024,
+                'https://models.invalid/onnx/model_quantized.onnx': 8192,
+                'https://models.invalid/onnx/tokenizer.json': 1024,
+            },
+            'unrelated-cache': { 'https://models.invalid/other.bin': 512 },
+        }
+        // A stored response that records its length counts by it, unless it was decoded on download.
+        const headers: Record<string, Record<string, string>> = {
+            'https://models.invalid/onnx/model_quantized.onnx': { 'content-length': '8192' },
+            'https://models.invalid/onnx/tokenizer.json': { 'content-length': '100', 'content-encoding': 'gzip' },
+        }
+        vi.stubGlobal('caches', {
+            keys: async () => Object.keys(cached),
+            open: async (name: string) => {
+                const entries = (cached[name] ??= {})
+                return {
+                    keys: async () => Object.keys(entries).map((url) => new Request(url)),
+                    match: async (request: Request) => {
+                        if (!(request.url in entries)) return
+                        const recorded = headers[request.url] ?? {}
+                        const body = recorded['content-length'] && !recorded['content-encoding']
+                            ? new ReadableStream({ pull: (controller) => controller.error(new Error('Recorded length only')) })
+                            : new Uint8Array(entries[request.url])
+                        const response = new Response(body, { headers: recorded })
+                        response.blob = async () => { throw new Error('Cannot materialize a model shard') }
+                        return response
+                    },
+                    delete: async (request: Request) => delete entries[request.url],
+                }
+            },
+        })
+        vi.stubGlobal('indexedDB', new IDBFactory())
+        await new Promise<void>((resolve, reject) => {
+            const request = indexedDB.open('firefox-translations-models', 1)
+            request.onupgradeneeded = () => request.result.createObjectStore('cache', { keyPath: 'url' })
+            request.onerror = () => reject(request.error)
+            request.onsuccess = () => {
+                const transaction = request.result.transaction('cache', 'readwrite')
+                transaction.objectStore('cache').put({ url: 'https://models.invalid/model.enko.bin', checksum: 'synthetic', buffer: new ArrayBuffer(4096) })
+                transaction.oncomplete = () => { request.result.close(); resolve() }
+            }
+        })
+        alerts.alertConfirm.mockResolvedValue(true)
+        const target = setup()
+        const row = (kind: string) => target.querySelector<HTMLElement>(`[data-storage-kept="${kind}"]`)
+        const legend = (label: string) => [...target.querySelectorAll<HTMLElement>('[data-storage-legend] > li')]
+            .find((item) => item.textContent?.includes(label))?.textContent?.replace(/\s+/g, ' ').trim()
+        const total = () => target.querySelector('[data-storage-total]')?.textContent
+
+        await vi.waitFor(() => expect(row('translationModels')?.textContent).toContain('4.0 KiB'))
+        await vi.waitFor(() => expect(row('models')?.textContent).toContain('12.0 KiB'))
+        expect(row('models')?.textContent).toContain(strings.downloadedModels)
+        expect(row('models')?.textContent).toContain(strings.downloadedModelsHelp)
+        expect(row('translationModels')?.textContent).toContain(strings.translationModels)
+        expect(row('preservedSources')).toBeNull()
+        expect(legend(strings.downloadedModels)).toBe(`${strings.downloadedModels} 12.0 KiB`)
+        expect(legend(strings.translationModels)).toBe(`${strings.translationModels} 4.0 KiB`)
+        expect(legend(strings.preservedSources)).toBeUndefined()
+
+        row('models')!.querySelector('button')!.click()
+
+        await vi.waitFor(() => expect(row('models')).toBeNull())
+        expect(alerts.alertConfirm).toHaveBeenCalledExactlyOnceWith(strings.deleteDownloadedModelsConfirm)
+        expect(cached).toEqual({ 'webllm/model': {}, tfCache: {}, 'unrelated-cache': { 'https://models.invalid/other.bin': 512 } })
+        expect(legend(strings.downloadedModels)).toBeUndefined()
+        expect(row('translationModels')).not.toBeNull()
+
+        row('translationModels')!.querySelector('button')!.click()
+
+        await vi.waitFor(() => expect(row('translationModels')).toBeNull())
+        expect(alerts.alertConfirm).toHaveBeenLastCalledWith(strings.deleteTranslationModelsConfirm)
+
+        expect(total()).toBe('5.0 MiB')
+        maintenance.getNativePreservedSourceBytes.mockResolvedValueOnce(5 * 1024 * 1024)
+        exact(target, strings.refresh)!.click()
+        await vi.waitFor(() => expect(row('preservedSources')?.textContent).toContain('5.0 MiB'))
+        expect(row('preservedSources')?.textContent).toContain(strings.preservedSources)
+        // The total counts what the area holds.
+        expect(total()).toBe('10.0 MiB')
+        expect(legend(strings.preservedSources)).toBe(`${strings.preservedSources} 5.0 MiB`)
+        expect(row('models')).toBeNull()
+        expect(row('translationModels')).toBeNull()
+
+        maintenance.deleteNativePreservedSources.mockRejectedValueOnce({ code: 'store-error', kind: 'localStorageFull' })
+        maintenance.getNativePreservedSourceBytes.mockResolvedValueOnce(5 * 1024 * 1024)
+        row('preservedSources')!.querySelector('button')!.click()
+        await vi.waitFor(() => expect(alerts.alertError).toHaveBeenCalledWith(languageEnglish.risuNest.serverSync.localStorageFull))
+        expect(total()).toBe('10.0 MiB')
+        row('preservedSources')!.querySelector('button')!.click()
+
+        await vi.waitFor(() => expect(row('preservedSources')).toBeNull())
+        expect(alerts.alertConfirm).toHaveBeenLastCalledWith(strings.deletePreservedSourcesConfirm)
+        expect(total()).toBe('5.0 MiB')
     })
 })

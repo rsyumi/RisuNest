@@ -2,6 +2,7 @@ import { alertError } from '../alert'
 import { safeStructuredClone } from '../safeStructuredClone'
 import { DBState } from '../stores.svelte'
 import { commitPreparedUnitIntent, flushPendingDataLocally } from '../storage/persistentDataRuntime.svelte'
+import { readRootSelection } from '../storage/storeSelectors'
 import { loadRisunestSettingDescriptions, risunestSettingActionChoices } from './risunestSettingDescriptions'
 import type { RisunestSettingsDependencies } from './risunestSettingsAccess'
 
@@ -98,9 +99,8 @@ export const productionRisunestSettingsDependencies: RisunestSettingsDependencie
         let committed: readonly (readonly [string, unknown])[] = values
         await commitPreparedUnitIntent(reason, async (reader) => {
             // Decided in the save queue, so a change called earlier is already in the stored root.
-            committed = colors
-                ? [...values, ...colorSchemeFollowing(values, (await reader.readRoot()).value as unknown as Record<string, unknown>, colors)]
-                : values
+            const stored = colors && (await readRootSelection(reader, { fields: ['colorSchemeName', 'customColorScheme'] })).fields
+            committed = colors && stored ? [...values, ...colorSchemeFollowing(values, stored, colors)] : values
             return {
                 unitMutations: committed.map(([key, value]) => ({ key: JSON.stringify(['root', key]), type: 'set' as const, value })),
                 conversations: [],

@@ -12,13 +12,13 @@ import type {
     ConversationWindow,
     DataRevision,
     PersistentConversationMetadata,
-    PersistentRevisionReader,
     PersistentRoot,
 } from '../storage/persistentDataStore'
 import {
     assertPinnedRevision,
     iterateUnarchivedPinnedCharacterSummaries,
 } from '../storage/persistentRecordIterator'
+import { readRootSelection, type ScopedRevisionReader } from '../storage/storeSelectors'
 import { defineOwnEnumerableProperty } from '../storage/ownEnumerableProperty'
 import { effectiveAuthorNote, matchingAuthorNotePresetId } from '../authorNotePresets'
 import { selectConversationModules } from '../process/moduleSelection'
@@ -36,6 +36,23 @@ export const CONVERSATION_CONTEXT_MAX_CHAT_VARIABLES = 256
 export const CONVERSATION_CONTEXT_MAX_EXTRA_FIELDS = 16
 
 const CONVERSATION_PAGE_SIZE = 128
+
+const PERSONA_ROOT_FIELDS = ['personas', 'selectedPersona'] as const satisfies readonly (keyof PersistentRoot)[]
+const LORE_ROOT_FIELDS = ['modules', 'enabledModules', 'moduleIntergration'] as const satisfies readonly (keyof PersistentRoot)[]
+const GLOBAL_ROOT_FIELDS = [
+    'username',
+    'explicitGlobalChatVariables',
+    'globalChatVariables',
+    'disableToggleBinding',
+    'templateDefaultVariables',
+    'customPromptTemplateToggle',
+    'presetRegex',
+    'loreBookDepth',
+] as const satisfies readonly (keyof PersistentRoot)[]
+
+type ContextRoot = Partial<Pick<PersistentRoot,
+    | 'authorNotePresets' | 'botPresetsId' | typeof PERSONA_ROOT_FIELDS[number]
+    | typeof LORE_ROOT_FIELDS[number] | typeof GLOBAL_ROOT_FIELDS[number]>>
 
 const CHARACTER_FIELDS = [
     'chaId', 'name', 'nickname', 'type', 'desc', 'personality', 'scenario', 'firstMessage',
@@ -180,7 +197,7 @@ function pickFields(
 }
 
 export async function findCharacterIndex(
-    reader: PersistentRevisionReader,
+    reader: ScopedRevisionReader,
     characterId: string,
 ): Promise<number | null> {
     let position = 0
@@ -192,7 +209,7 @@ export async function findCharacterIndex(
 }
 
 export async function findChatIndex(
-    reader: PersistentRevisionReader,
+    reader: ScopedRevisionReader,
     characterId: string,
     conversationId: string,
 ): Promise<number | null> {
@@ -215,7 +232,7 @@ export async function findChatIndex(
     return null
 }
 
-async function readPinnedPreset(reader: PersistentRevisionReader, id: string): Promise<botPreset | null> {
+async function readPinnedPreset(reader: ScopedRevisionReader, id: string): Promise<botPreset | null> {
     const preset = await reader.readPreset(id)
     if (!preset) return null
     assertPinnedRevision(reader.revision, preset.revision, `Preset ${id}`)
@@ -224,8 +241,8 @@ async function readPinnedPreset(reader: PersistentRevisionReader, id: string): P
 
 /** The conversation's bound preset when it names one in the library, otherwise the global selection. */
 async function readActivePreset(
-    reader: PersistentRevisionReader,
-    root: PersistentRoot,
+    reader: ScopedRevisionReader,
+    root: ContextRoot,
     conversation: Omit<Chat, 'message'>,
 ): Promise<botPreset | null> {
     if (typeof conversation.promptPresetId === 'string' && conversation.promptPresetId) {
@@ -248,7 +265,7 @@ async function readActivePreset(
 /** The active preset's value for a preset-mirrored root field, or the stored root value without a preset. */
 function presetMirror<T>(
     preset: botPreset | null,
-    root: PersistentRoot,
+    root: ContextRoot,
     presetField: string,
     rootField: string,
 ): T | undefined {
@@ -259,7 +276,7 @@ function presetMirror<T>(
     return Object.hasOwn(source, field) ? source[field] as T : undefined
 }
 
-function resolvePersonas(root: PersistentRoot, conversation: Omit<Chat, 'message'>) {
+function resolvePersonas(root: ContextRoot, conversation: Omit<Chat, 'message'>) {
     const personas: RisuPersona[] = root.personas ?? []
     const bound = conversation.bindedPersona
         ? personas.find((persona) => persona.id === conversation.bindedPersona) ?? null
@@ -268,12 +285,12 @@ function resolvePersonas(root: PersistentRoot, conversation: Omit<Chat, 'message
     const selectedIndex = typeof selection === 'string'
         ? Math.max(0, personas.findIndex((persona) => persona.id === selection))
         : selection
-    const selected = personas[selectedIndex] ?? null
+    const selected = selectedIndex === undefined ? null : personas[selectedIndex] ?? null
     return { bound, selected }
 }
 
 function effectiveGlobalChatVariables(
-    root: PersistentRoot,
+    root: ContextRoot,
     conversation: Omit<Chat, 'message'>,
 ): Record<string, string> {
     const variables: Record<string, string> = {
@@ -315,7 +332,7 @@ function projectMessages(
  * selected conversation when the request names none, reads as null.
  */
 export async function readPinnedConversationContext(
-    reader: PersistentRevisionReader,
+    reader: ScopedRevisionReader,
     request: ConversationContextRequest,
     options: {
         selected: { characterId: string; conversationId: string } | null
@@ -353,14 +370,22 @@ export async function readPinnedConversationContext(
         detail = found.value
     }
 
-    let root: PersistentRoot | null = null
+    let root: ContextRoot | null = null
     let preset: botPreset | null = null
     const presetNote = matchingAuthorNotePresetId(conversation) !== null
-    if (include.lore || persona || globals || presetNote) {
-        const found = await reader.readRoot()
+    const people = include.lore || persona || globals
+    if (people || presetNote) {
+        const found = await readRootSelection(reader, {
+            fields: [
+                ...presetNote ? ['authorNotePresets'] as const : [],
+                ...people ? PERSONA_ROOT_FIELDS : [],
+                ...include.lore || globals ? ['botPresetsId'] as const : [],
+                ...include.lore ? LORE_ROOT_FIELDS : [],
+                ...globals ? GLOBAL_ROOT_FIELDS : [],
+            ],
+        })
         throwIfAborted(options.signal)
-        assertPinnedRevision(reader.revision, found.revision, 'Root')
-        root = found.value
+        root = found.fields
         if (include.lore || globals) {
             preset = await readActivePreset(reader, root, conversation)
             throwIfAborted(options.signal)
@@ -390,7 +415,7 @@ export async function readPinnedConversationContext(
         context.character = pickFields(detail as unknown as Record<string, unknown>, CHARACTER_FIELDS)
     }
 
-    const personas = root ? resolvePersonas(root, conversation) : null
+    const personas = root && people ? resolvePersonas(root, conversation) : null
     if (include.lore && detail && root) {
         const modules = selectConversationModules(
             {

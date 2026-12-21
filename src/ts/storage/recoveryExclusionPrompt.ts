@@ -37,7 +37,7 @@ export function offerToKeepRecoveryExclusions(
             title: strings.keepTitle,
             description,
             actionLabel: strings.keepAction,
-            cancelLabel: strings.excludeTitle,
+            cancelLabel: strings.keepCancel,
         }),
         persist,
         exclusionName,

@@ -1,15 +1,15 @@
 use super::stored_json::{self, Depth, Document, Object, Raw};
 use super::{commit, replacement_scan, PersistentStore, StoreError, StoreResult};
-use rusqlite::{params, Connection, OptionalExtension, MAIN_DB};
+use rusqlite::{params, Connection, OptionalExtension};
 use serde::de::{self, DeserializeSeed, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer};
 use serde_json::value::RawValue;
 use serde_json::{Map, Value};
 use std::borrow::Cow;
 use std::fmt;
-use std::io::{self, BufReader, BufWriter, Write};
+use std::io::{self, Write};
 use std::path::Path;
-use std::sync::{atomic::{AtomicBool, Ordering}, Arc};
+use std::sync::{atomic::{AtomicBool, Ordering}, mpsc, Arc};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum FieldKind { Undefined, Value, Array, Object }
@@ -24,6 +24,8 @@ pub(crate) struct RootSpool {
 
 const MEMBERS_IN_ORDER: &str = "SELECT key,value FROM members WHERE field=?1 AND value IS NOT NULL
     ORDER BY array_index IS NULL,array_index,rowid";
+const MEMBER_RANGES: &str = "SELECT key,rowid,octet_length(value) FROM members WHERE field=?1 AND value IS NOT NULL
+    ORDER BY array_index IS NULL,array_index,rowid";
 // Reading in index order keeps the rowid order of object members, which is the
 // order a copy is read back in, without sorting the values.
 const MEMBERS_TO_COPY: &str = "SELECT key,value,array_index FROM members WHERE field=?1
@@ -37,6 +39,54 @@ fn invalid(message: &str) -> StoreError {
 fn array_index(key: &str) -> Option<i64> {
     let index = key.parse::<u32>().ok()?;
     (index != u32::MAX && index.to_string() == key).then_some(i64::from(index))
+}
+
+/// Chunks of a stored root in flight between its writer and its parser.
+const ROOT_PIPE_CHUNKS: usize = 4;
+
+/// Hands each write to `send` as one chunk. `send` returns false when the reader is gone.
+struct ChunkWriter<F> {
+    send: F,
+    /// The reader is gone, so the writer stopped.
+    closed: bool,
+}
+
+impl<F: FnMut(Vec<u8>) -> bool> Write for ChunkWriter<F> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if self.closed || !(self.send)(bytes.to_vec()) {
+            self.closed=true;
+            return Err(io::Error::new(io::ErrorKind::BrokenPipe,"the root reader stopped"));
+        }
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> { Ok(()) }
+}
+
+/// Reads chunks in order and drops each one when it has been read; the end of the chunks is
+/// the end of the text.
+struct ChunkReader<I> {
+    chunks: I,
+    chunk: Vec<u8>,
+    offset: usize,
+}
+
+impl<I: Iterator<Item = Vec<u8>>> ChunkReader<I> {
+    fn new(chunks: I) -> Self { Self { chunks, chunk: Vec::new(), offset: 0 } }
+}
+
+impl<I: Iterator<Item = Vec<u8>>> io::Read for ChunkReader<I> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        while self.offset == self.chunk.len() {
+            let Some(chunk)=self.chunks.next() else { return Ok(0); };
+            self.chunk=chunk;
+            self.offset=0;
+        }
+        let length=buffer.len().min(self.chunk.len()-self.offset);
+        buffer[..length].copy_from_slice(&self.chunk[self.offset..self.offset+length]);
+        self.offset+=length;
+        Ok(length)
+    }
 }
 
 fn decode(raw: &str) -> StoreResult<Value> {
@@ -70,15 +120,36 @@ impl RootSpool {
         Ok(())
     }
 
+    /// Spools the stored root of `generation`. The logical root text is parsed on a second
+    /// thread while it is written, through a few chunks at a time, so no copy of the whole
+    /// text is held.
     pub(super) fn from_stored(connection: &Connection, repository_root: &Path, generation: &str) -> StoreResult<Self> {
         let scratch=crate::external_storage::leftovers::scratch_directory(repository_root)?;
         let root=Self::new_in(Some(&scratch),Arc::new(AtomicBool::new(false)))?;
-        let rowid=connection.query_row("SELECT rowid FROM root WHERE generation=?1",[generation],|r|r.get(0))?;
-        let blob=connection.blob_open(MAIN_DB,"root","value",rowid,true)?;
-        let mut decoder=serde_json::Deserializer::from_reader(BufReader::with_capacity(64*1024,blob));
-        decoder.disable_recursion_limit();
-        StoredRootSeed(&root).deserialize(&mut decoder)?;
-        decoder.end()?;
+        // The root is read from one state of the database, as the single blob read was.
+        let snapshot=connection.is_autocommit().then(|| connection.unchecked_transaction()).transpose()?;
+        let (sender,receiver)=mpsc::sync_channel(ROOT_PIPE_CHUNKS);
+        let root=std::thread::scope(|scope| {
+            let parsed=scope.spawn(move || -> StoreResult<Self> {
+                let mut decoder=serde_json::Deserializer::from_reader(ChunkReader::new(receiver.into_iter()));
+                decoder.disable_recursion_limit();
+                StoredRootSeed(&root).deserialize(&mut decoder)?;
+                decoder.end()?;
+                Ok(root)
+            });
+            let mut pipe=ChunkWriter { send: move |chunk| sender.send(chunk).is_ok(), closed: false };
+            let streamed=super::root_store::stream_root(connection,generation,&mut pipe);
+            let closed=pipe.closed;
+            drop(pipe);
+            let parsed=parsed.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+            match (streamed,parsed) {
+                (Ok(_),parsed) => parsed,
+                // The parser stopped reading first, so its error is the cause.
+                (Err(_),Err(error)) if closed => Err(error),
+                (Err(error),_) => Err(error),
+            }
+        })?;
+        if let Some(snapshot)=snapshot { snapshot.commit()?; }
         Ok(root)
     }
 
@@ -349,47 +420,53 @@ impl RootSpool {
         Ok(())
     }
 
-    fn write_field(&self, key: &str, kind: FieldKind, writer: &mut impl Write) -> StoreResult<()> {
-        if kind == FieldKind::Value {
-            let raw: String = self.db.query_row("SELECT value FROM fields WHERE key=?1",[key],|r|r.get(0))?;
-            writer.write_all(raw.as_bytes())?;
-        } else {
-            writer.write_all(if kind == FieldKind::Array { b"[" } else { b"{" })?;
-            let mut first = true;
-            let mut statement = self.db.prepare(MEMBERS_IN_ORDER)?;
-            let mut rows = statement.query([key])?;
-            while let Some(row) = rows.next()? {
-                self.check_cancelled()?;
-                if !first { writer.write_all(b",")?; }
-                first = false;
-                if kind == FieldKind::Object {
-                    serde_json::to_writer(&mut *writer,&row.get::<_,String>(0)?)?;
-                    writer.write_all(b":")?;
-                }
-                writer.write_all(row.get::<_,String>(1)?.as_bytes())?;
-            }
-            writer.write_all(if kind == FieldKind::Array { b"]" } else { b"}" })?;
-        }
-        Ok(())
-    }
-
-    pub(crate) fn write_root(&self, writer: &mut impl Write, separate_storage: bool) -> StoreResult<()> {
-        writer.write_all(b"{")?;
-        let mut first = true;
-        let mut statement = self.db.prepare("SELECT key,kind FROM fields WHERE kind<>0 ORDER BY array_index IS NULL,array_index,rowid")?;
-        let mut rows = statement.query([])?;
-        while let Some(row) = rows.next()? {
+    fn source(&self, separate_storage: bool) -> StoreResult<SpoolReader<'_>> {
+        let mut source=SpoolReader { root:self, spans:Vec::new(), offset:0, length:0 };
+        let mut syntax=vec![b'{'];
+        let mut fields=self.db.prepare("SELECT key,rowid,octet_length(value) FROM fields WHERE kind<>0
+            ORDER BY array_index IS NULL,array_index,rowid")?;
+        let mut members=self.db.prepare(MEMBER_RANGES)?;
+        let mut rows=fields.query([])?;
+        let mut first=true;
+        while let Some(row)=rows.next()? {
             self.check_cancelled()?;
-            let key: String = row.get(0)?;
+            let key:String=row.get(0)?;
             if key == "botPresets" || key == "account" || key == "characters"
                 || (separate_storage && matches!(key.as_str(),"pluginCustomStorage"|"pluginStorageMeta")) { continue; }
-            if !first { writer.write_all(b",")?; }
-            first = false;
-            serde_json::to_writer(&mut *writer,&key)?;
-            writer.write_all(b":")?;
-            self.write_field(&key,self.kind(&key)?.ok_or_else(||invalid("root field disappeared"))?,writer)?;
+            if !first { syntax.push(b','); }
+            first=false;
+            serde_json::to_writer(&mut syntax,&key)?;
+            syntax.push(b':');
+            let kind=self.kind(&key)?.ok_or_else(||invalid("root field disappeared"))?;
+            if kind == FieldKind::Value {
+                source.value(&mut syntax,"fields",row)?;
+                continue;
+            }
+            let object=kind == FieldKind::Object;
+            syntax.push(if object { b'{' } else { b'[' });
+            let mut items=members.query([&key])?;
+            let mut first_member=true;
+            while let Some(member)=items.next()? {
+                self.check_cancelled()?;
+                if !first_member { syntax.push(b','); }
+                first_member=false;
+                if object {
+                    serde_json::to_writer(&mut syntax,&member.get::<_,String>(0)?)?;
+                    syntax.push(b':');
+                }
+                source.value(&mut syntax,"members",member)?;
+            }
+            syntax.push(if object { b'}' } else { b']' });
         }
-        writer.write_all(b"}")?;
+        syntax.push(b'}');
+        source.syntax(syntax);
+        i32::try_from(source.length).map_err(|_|invalid("legacy root exceeds SQLite value limit"))?;
+        Ok(source)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn write_root(&self, writer: &mut impl Write, separate_storage: bool) -> StoreResult<()> {
+        io::copy(&mut self.source(separate_storage)?,writer)?;
         Ok(())
     }
 
@@ -682,6 +759,70 @@ impl<'de> Visitor<'de> for StoredFieldSeed<'_> {
     }
 }
 
+/// Seek across the normalized JSON without copying the spool's values into a second document.
+struct SpoolReader<'a> {
+    root: &'a RootSpool,
+    spans: Vec<(u64, SpoolSpan)>,
+    offset: u64,
+    length: u64,
+}
+
+enum SpoolSpan {
+    Syntax(Vec<u8>),
+    Value(&'static str, i64),
+}
+
+impl SpoolReader<'_> {
+    fn syntax(&mut self, bytes:Vec<u8>) {
+        self.length+=bytes.len() as u64;
+        self.spans.push((self.length,SpoolSpan::Syntax(bytes)));
+    }
+
+    fn value(&mut self, syntax:&mut Vec<u8>, table:&'static str, row:&rusqlite::Row<'_>) -> StoreResult<()> {
+        self.syntax(std::mem::take(syntax));
+        self.length+=row.get::<_,i64>(2)? as u64;
+        self.spans.push((self.length,SpoolSpan::Value(table,row.get(1)?)));
+        Ok(())
+    }
+}
+
+impl io::Seek for SpoolReader<'_> {
+    fn seek(&mut self, from:io::SeekFrom) -> io::Result<u64> {
+        self.offset=match from {
+            io::SeekFrom::Start(at)=>Some(at),
+            io::SeekFrom::End(delta)=>self.length.checked_add_signed(delta),
+            io::SeekFrom::Current(delta)=>self.offset.checked_add_signed(delta),
+        }.filter(|at| *at<=self.length).ok_or_else(||io::Error::other("invalid root offset"))?;
+        Ok(self.offset)
+    }
+}
+
+impl io::Read for SpoolReader<'_> {
+    fn read(&mut self, mut out:&mut [u8]) -> io::Result<usize> {
+        let capacity=out.len();
+        let first=self.spans.partition_point(|(end,_)| *end<=self.offset);
+        let mut start=if first==0 { 0 } else { self.spans[first-1].0 };
+        for (end,span) in &self.spans[first..] {
+            if out.is_empty() { break; }
+            self.root.check_cancelled().map_err(io::Error::other)?;
+            let offset=(self.offset-start) as usize;
+            let count=out.len().min((end-self.offset) as usize);
+            match span {
+                SpoolSpan::Syntax(bytes)=>out[..count].copy_from_slice(&bytes[offset..offset+count]),
+                SpoolSpan::Value(table,rowid)=>{
+                    let blob=self.root.db.blob_open(rusqlite::MAIN_DB,*table,"value",*rowid,true)
+                        .map_err(io::Error::other)?;
+                    blob.read_at_exact(&mut out[..count],offset).map_err(io::Error::other)?;
+                }
+            }
+            out=&mut out[count..];
+            self.offset+=count as u64;
+            start=*end;
+        }
+        Ok(capacity-out.len())
+    }
+}
+
 impl PersistentStore {
     pub(crate) fn replace_put_upstream_stream(&mut self, staging_id: &str, root: &RootSpool) -> StoreResult<()> {
         commit::require_staging(&self.connection,staging_id)?;
@@ -692,17 +833,11 @@ impl PersistentStore {
             return Err(invalid("Imported presets must be an array"));
         }
         root.normalize()?;
-        struct Length(u64);
-        impl Write for Length {
-            fn write(&mut self,bytes:&[u8])->io::Result<usize> { self.0+=bytes.len() as u64; Ok(bytes.len()) }
-            fn flush(&mut self)->io::Result<()> { Ok(()) }
-        }
-        let mut length=Length(0);
-        root.write_root(&mut length,true)?;
-        let length=i32::try_from(length.0).map_err(|_|invalid("legacy root exceeds SQLite value limit"))?;
+        let mut source=root.source(true)?;
+        let length=source.length;
         let tx=self.connection.transaction()?;
         commit::require_staging(&tx,staging_id)?;
-        tx.execute("DELETE FROM bot_presets WHERE generation=?1",[staging_id])?;
+        commit::replace_presets(&tx,staging_id,&[])?;
         // Presets and plugin values are written from their text, which may
         // hold a converted binary.
         let mut preset_index=0;
@@ -723,17 +858,7 @@ impl PersistentStore {
             ordinal+=1;
             Ok(())
         })?;
-        // TEXT is kept throughout: SQLite's incremental writer accepts both TEXT
-        // and BLOB cells, and readers continue to receive the existing root type.
-        tx.execute("UPDATE root SET value=CAST(zeroblob(?2) AS TEXT) WHERE generation=?1",params![staging_id,length])?;
-        let rowid=tx.query_row("SELECT rowid FROM root WHERE generation=?1",[staging_id],|r|r.get(0))?;
-        let mut blob=tx.blob_open(MAIN_DB,"root","value",rowid,false)?;
-        {
-            let mut writer=BufWriter::with_capacity(64*1024,&mut blob);
-            root.write_root(&mut writer,true)?;
-            writer.flush()?;
-        }
-        blob.close()?;
+        super::root_store::write_stream(&tx,staging_id,&mut source,length)?;
         root.check_cancelled()?;
         tx.commit()?;
         Ok(())
@@ -789,17 +914,21 @@ mod tests {
             json!([["short","assets/m.png",""],["tail","assets/n.png","","extra"],["kept","assets/o.png","png"],["odd",5]]));
         assert_eq!(streamed.materialize_staging(&b).unwrap()["personas"][1]["embeddedModule"]["assets"],
             json!([["short","assets/e.png",""],["null","assets/f.png",""]]));
-        for sql in [
-            "SELECT preset_id,configured_index,name,image,value FROM bot_presets WHERE generation=?1 ORDER BY configured_index",
-            "SELECT owner,storage_key,byte_size,ordinal,value,import_batch_id=?1 FROM plugin_storage WHERE generation=?1 ORDER BY owner,storage_key",
-        ] {
-            let rows=|store:&PersistentStore,stage:&str| store.connection.prepare(sql).unwrap()
-                .query_map([stage],|row| (0..row.as_ref().column_count()).map(|index| row.get::<_,rusqlite::types::Value>(index)).collect::<Result<Vec<_>,_>>())
-                .unwrap().collect::<Result<Vec<_>,_>>().unwrap();
-            assert_eq!(rows(&streamed,&b),rows(&old,&a),"{sql}");
-        }
-        let (kind,valid):(String,bool)=streamed.connection.query_row("SELECT typeof(value),json_valid(value) FROM root WHERE generation=?1",[&b],|r|Ok((r.get(0)?,r.get(1)?))).unwrap();
-        assert_eq!(kind,"text"); assert!(valid);
+        let presets=|store:&PersistentStore,stage:&str| store.connection
+            .prepare("SELECT preset_id,configured_index,name,image FROM bot_presets WHERE generation=?1 ORDER BY configured_index").unwrap()
+            .query_map([stage],|row| Ok((row.get::<_,String>(0)?,row.get::<_,i64>(1)?,row.get::<_,String>(2)?,row.get::<_,Option<String>>(3)?))).unwrap()
+            .map(|row| {
+                let row=row.unwrap();
+                let body=super::super::query::record_text(&store.connection,stage,super::super::query::preset_owner(&row.0)).unwrap();
+                (row,body)
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(presets(&streamed,&b),presets(&old,&a));
+        let sql="SELECT owner,storage_key,byte_size,ordinal,value,import_batch_id=?1 FROM plugin_storage WHERE generation=?1 ORDER BY owner,storage_key";
+        let rows=|store:&PersistentStore,stage:&str| store.connection.prepare(sql).unwrap()
+            .query_map([stage],|row| (0..row.as_ref().column_count()).map(|index| row.get::<_,rusqlite::types::Value>(index)).collect::<Result<Vec<_>,_>>())
+            .unwrap().collect::<Result<Vec<_>,_>>().unwrap();
+        assert_eq!(rows(&streamed,&b),rows(&old,&a));
         assert_eq!(streamed.read_root(None).unwrap().value,before);
         assert_eq!(streamed.revision().unwrap(),0);
         let replay=RootSpool::from_stored(&streamed.connection,second.path(),&b).unwrap();
@@ -829,7 +958,7 @@ mod tests {
         assert_eq!(String::from_utf8(text).unwrap(),format!(r#"{{"object":{members},"copy":{members}}}"#));
         // A sorter or a temporary table would hold every member value, in RAM under
         // Android's SQLITE_TEMP_STORE=3.
-        for sql in [MEMBERS_IN_ORDER,MEMBERS_TO_COPY,INSERT_MEMBER] {
+        for sql in [MEMBERS_IN_ORDER,MEMBER_RANGES,MEMBERS_TO_COPY,INSERT_MEMBER] {
             let mut statement=root.db.prepare(&format!("EXPLAIN {sql}")).unwrap();
             let unbound=vec![rusqlite::types::Null;statement.parameter_count()];
             let opcodes=statement.query_map(rusqlite::params_from_iter(unbound),|row| row.get::<_,String>(1)).unwrap()
@@ -844,7 +973,9 @@ mod tests {
         let mut store=PersistentStore::open(directory.path()).unwrap();
         let stage=store.replace_begin().unwrap().staging_id;
         let read=|stored: &str| {
-            store.connection.execute("UPDATE root SET value=?2 WHERE generation=?1",params![stage,stored]).unwrap();
+            let transaction=store.connection.unchecked_transaction().unwrap();
+            super::super::root_store::write_root(&transaction,&stage,stored.as_bytes()).unwrap();
+            transaction.commit().unwrap();
             RootSpool::from_stored(&store.connection,directory.path(),&stage)
         };
         let deep=format!("{}\"assets/deep.png\"{}","[".repeat(200),"]".repeat(200));
@@ -918,14 +1049,13 @@ mod tests {
         let before=store.read_root(None).unwrap().value;
         let stage=store.replace_begin().unwrap().staging_id;
         let root=spool(&json!({"modules":[],"botPresets":[{"id":"preset"}],"pluginCustomStorage":{"key":"synthetic"}}));
-        store.connection.execute_batch("CREATE TEMP TRIGGER fail_streamed_root BEFORE UPDATE ON root BEGIN SELECT RAISE(ABORT,'synthetic root failure'); END;").unwrap();
+        store.connection.execute_batch("CREATE TEMP TRIGGER fail_streamed_root BEFORE INSERT ON root_fields BEGIN SELECT RAISE(ABORT,'synthetic root failure'); END;").unwrap();
         assert!(store.replace_put_upstream_stream(&stage,&root).is_err());
         for table in ["bot_presets","plugin_storage"] {
             let count:i64=store.connection.query_row(&format!("SELECT COUNT(*) FROM {table} WHERE generation=?1"),[&stage],|r|r.get(0)).unwrap();
             assert_eq!(count,0);
         }
-        let staged:String=store.connection.query_row("SELECT value FROM root WHERE generation=?1",[&stage],|r|r.get(0)).unwrap();
-        assert_eq!(staged,"{}");
+        assert_eq!(super::super::query::root_text(&store.connection,&stage).unwrap().as_deref(),Some("{}"));
         assert_eq!(store.read_root(None).unwrap().value,before);
         assert_eq!(store.revision().unwrap(),0);
         store.replace_abort(&stage).unwrap();
@@ -957,7 +1087,7 @@ mod tests {
         assert_eq!(std::fs::read_dir(&scratch).unwrap().count(),0);
         assert_eq!(preview.plugin_names,(0..128).map(|index|format!("plugin-{index}")).collect::<Vec<_>>());
         assert!(preview.values.is_empty());
-        let root_bytes:i64=store.connection.query_row("SELECT length(CAST(value AS BLOB)) FROM root WHERE generation=?1",[&stage],|r|r.get(0)).unwrap();
+        let root_bytes=super::super::root_store::read_header(&store.connection,&stage).unwrap().unwrap().byte_size;
         assert!(root_bytes>4*1024*1024);
         assert!(root.member_storage_shape().unwrap().1<64*1024);
         assert_eq!(store.revision().unwrap(),0);
@@ -984,8 +1114,10 @@ mod tests {
         store.replace_put_root(&stage,&json!({"plugins":[{"name":"A"},{"name":""},"B",{"name":7},null,{"nested":{"name":"C"}}]})).unwrap();
         assert_eq!(commit::staged_plugin_preview(&store.connection,directory.path(),&stage).unwrap().plugin_names,["A"]);
         // A parse keeps the last of repeated keys.
-        store.connection.execute("UPDATE root SET value=?2 WHERE generation=?1",
-            params![stage,r#"{"plugins":[{"name":"stale","name":"D"},{"name":"E","name":7}]}"#]).unwrap();
+        let repeated=r#"{"plugins":[{"name":"stale","name":"D"},{"name":"E","name":7}]}"#;
+        let transaction=store.connection.unchecked_transaction().unwrap();
+        super::super::root_store::write_root(&transaction,&stage,repeated.as_bytes()).unwrap();
+        transaction.commit().unwrap();
         assert_eq!(commit::staged_plugin_preview(&store.connection,directory.path(),&stage).unwrap().plugin_names,["D"]);
     }
 

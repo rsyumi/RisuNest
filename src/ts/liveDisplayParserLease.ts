@@ -187,9 +187,8 @@ async function prepareLiveDisplayParserProjection(inputs: LiveDisplayParserInput
     const original = getCurrentCharacter()
     const originalChat = getCurrentChat()
     if (!target || !original || !originalChat) throw new Error('Live display has no selected conversation')
-    const character = clone({ ...original, chats: [{ ...cloneConversationMetadata(originalChat), message: [] }], chatPage: 0 })
-    const database = clone({ ...getDatabase(), characters: [character] })
-    database.characters[0] = character
+    const character = { ...clone({ ...original, chats: [] }), chats: [{ ...cloneConversationMetadata(originalChat), message: [] }], chatPage: 0 }
+    const database = { ...clone({ ...getDatabase(), characters: [] }), characters: [character] }
     const chatVariables = Object.fromEntries([
         ...parseKeyValue(database.templateDefaultVariables ?? ''),
         ...parseKeyValue(character.defaultVariables ?? ''),

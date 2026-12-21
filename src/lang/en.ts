@@ -2659,6 +2659,11 @@ export const languageEnglish = {
         startup: {
             storage: 'Opening storage',
             compacting: 'Compacting database {0}%',
+            upgradePreparing: 'Preparing to switch the database format',
+            upgrading: 'Switching the database format {0}%',
+            upgradeVerifying: 'Checking the switched database {0}%',
+            upgradeSaving: 'Saving the switched database',
+            upgrade: 'Switching the database format',
             data: 'Preparing chat data',
             compatibility: 'Preparing plugin compatibility data',
             plugins: 'Preparing plugins',
@@ -2737,6 +2742,7 @@ export const languageEnglish = {
             endpoint: 'Server address',
             libraryId: 'Library ID',
             deviceId: 'Device ID',
+            localStorageFull: 'This device is out of space. Free space and try again.',
             credentialUnavailable:
                 'The operating system could not open this device’s credentials. Unlock its key storage, or register this device again on the server and enter the new registration code.',
             credentialUnavailableLinux:
@@ -2981,18 +2987,20 @@ export const languageEnglish = {
         recovery: {
             title: 'Recovery',
             chooseHelp:
-                "The last start didn't finish. You can start normally, or look for what went wrong first.",
+                "The last start didn't finish. You can turn off some features or check your data before starting.",
             recoveryHelp:
-                "The last two starts didn't finish, so the app is waiting here instead of loading your data.",
-            summaryTitle: 'What happened',
-            failures: "Starts that didn't finish: {0}",
-            stage: 'Stopped at: {0}',
-            stageUnknown: "Where it stopped wasn't recorded.",
-            suspect: 'Was loading: {0}',
-            lastAttempt: 'Last try {0} (version {1})',
-            excludeTitle: 'Leave off this time',
+                "Several starts in a row didn't finish, so your data wasn't loaded. Turn off some features or check your data, then start.",
+            summaryTitle: 'Start history',
+            failures: 'Unfinished starts',
+            failureCount: '{0}',
+            stage: 'Stopped at',
+            stageUnknown: 'Not recorded',
+            suspect: 'Was loading',
+            lastAttempt: 'Last attempt',
+            lastAttemptValue: '{0} · version {1}',
+            excludeTitle: 'Off for this start',
             excludeHelp:
-                'Only for this start. Nothing is saved until you confirm it afterwards.',
+                'The selected features stay off only for this start, and after it finishes you can choose to keep them off.',
             excludePlugins: 'Plugins',
             excludeModules: 'Modules',
             excludeRegex: 'Global regex',
@@ -3002,18 +3010,19 @@ export const languageEnglish = {
             excludeAccount: 'Account',
             exportTitle: 'Save your original data',
             exportHelp:
-                'Saves the original database and files without changing them. The archive contains private data and cannot currently be restored in the app.',
+                'Saves the original database and files as an archive. The archive contains private data and cannot be restored in the app.',
             exportAction: 'Save a copy',
-            exportComplete: 'The original files were exported.',
-            exportPartial: 'The available files were exported, but some source files could not be captured completely.',
-            exportCancelled: 'The export was cancelled.',
-            exportFailed: 'The original files could not be exported.',
-            startNormally: 'Start normally',
+            exportComplete: 'The original data was saved.',
+            exportPartial: 'The original data was saved, but some files could not be saved completely.',
+            exportCancelled: 'Saving was cancelled.',
+            exportFailed: "The original data couldn't be saved.",
+            startNormally: 'Start',
             keepTitle: 'Keep these off from now on?',
-            keepDescription: 'Left off for this start: {0}',
+            keepDescription: 'Turned off for this start: {0}',
             keepAction: 'Keep off',
-            keptTitle: 'Kept off',
-            keptHelp: 'Items you turn on take effect when the app restarts.',
+            keepCancel: 'Only this time',
+            keptTitle: 'Off at start',
+            keptHelp: 'Features you turn on take effect when the app restarts.',
             turnOn: 'Turn on',
         },
         storage: {
@@ -3086,6 +3095,20 @@ export const languageEnglish = {
                 "Delete this snapshot? You won't be able to restore to this point.",
             deleteConflictBackupConfirm:
                 'Delete this conflict backup? This conflict backup cannot be recovered after deletion.',
+            downloadedModels: 'Downloaded models',
+            translationModels: 'Translation models',
+            preservedSources: 'Source preservation area',
+            downloadedModelsHelp: 'Models downloaded to run embedding, summarization, TTS and similar features on this device.',
+            translationModelsHelp: 'Models downloaded when you translate with the translator type set to Firefox.',
+            preservedSourcesHelp: 'Files kept separately when you restored a backup because the restored library does not need them.',
+            snapshotDeleteNote:
+                'Each snapshot shows its size when restored, and deleting it may free less space than that.',
+            deleteDownloadedModelsConfirm:
+                'Delete the downloaded models? Models are downloaded again when needed.',
+            deleteTranslationModelsConfirm:
+                'Delete the translation models? Models are downloaded again when you translate.',
+            deletePreservedSourcesConfirm:
+                'Delete the files in the source preservation area? Deleted files cannot be recovered.',
             trashedCount: '({0} in trash)',
             loadFailed: "Couldn't load storage information.",
             staleTotals:
@@ -3103,6 +3126,7 @@ export const languageEnglish = {
             loadFailed: "Could not load the data check.",
             outdated: 'The data changed after this check. Check again.',
             openFailed: "Could not open the database.",
+            upgradePending: "You can check the data after the database format is switched. Starting switches the format.",
             repairFailed: "Could not repair the data. Try again.",
             undoFailed: "Could not undo the changes. Try again.",
             previewFailed: "Could not load the repair preview.",
@@ -3548,6 +3572,15 @@ export const languageEnglish = {
                 'The store in the data folder was saved by a different version of RisuNest, so this version cannot open it, and restarting will not open it either. To keep its data, first save the original data with Save a copy. Then delete the data folder and start RisuNest again.',
             storeOpen:
                 'The local data store could not be opened. Another copy of RisuNest may still be using it, or the data folder may be unreadable. Close any other running copy, then start RisuNest again.',
+            upgradeNoSpace:
+                'At startup, RisuNest was about {0} short of the space needed to switch the database format. Free up space and start RisuNest again.',
+            upgradeNoSpaceUnknown:
+                'Not enough storage space to switch the database format. Free up storage space and start RisuNest again.',
+            upgradeFailed:
+                'The database format could not be switched. If the same error appears after restarting, save the original data with Save a copy and include the error details when you report the problem.',
+            reclaimTitle: 'Free up storage space',
+            reclaimHelp: 'You can free up storage space by deleting these items.',
+            reclaimFailed: "Couldn't delete it. Try again.",
             unknown:
                 'Startup failed before the app finished loading. The details below show what went wrong.',
             restart: 'Restart',

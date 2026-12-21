@@ -31,7 +31,7 @@ describe('offering to keep a start\'s exclusions', () => {
             title: strings.keepTitle,
             description: strings.keepDescription.replace('{0}', strings.excludeSync),
             actionLabel: strings.keepAction,
-            cancelLabel: strings.excludeTitle,
+            cancelLabel: strings.keepCancel,
         })
         expect(prompt.update).not.toHaveBeenCalled()
     })

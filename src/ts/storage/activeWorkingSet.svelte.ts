@@ -6,6 +6,8 @@ import { WindowedConversationOverlay, type WindowedRowTarget } from './windowedC
 import { replaceArrayRange } from '../arrayRange'
 import {
     ActiveConversationSession,
+    captureConversationMetadata,
+    conversationMetadataEqual,
     createConversationSessionToken,
     type ActiveConversationMutationEvent,
 } from './activeConversationSession'
@@ -38,6 +40,10 @@ import {
     type ConversationViewportSource,
 } from '../conversationViewportSource'
 import {
+    captureVariables,
+    variableMap,
+    variableEdits,
+    writeVariables,
     cloneConversationMetadata,
     createMetadataOnlySelectedConversation,
     isMetadataOnlySelectedConversation,
@@ -321,9 +327,9 @@ function matchesPublishedCharacter(
         const publishedConversation = published.chats[index]
         if (
             !publishedConversation ||
-            !isEqual(
-                cloneConversationMetadata(expectedConversation),
-                cloneConversationMetadata(publishedConversation),
+            !conversationMetadataEqual(
+                captureConversationMetadata(expectedConversation),
+                captureConversationMetadata(publishedConversation),
             )
         )
             return false
@@ -490,7 +496,7 @@ export class ActiveWorkingSet {
         let start = absoluteStartIndex
         let windowVersion = state.authority.sessionVersion
         let windowEpoch = overlay.epoch
-        const metadataBaseline = cloneConversationMetadata(chat) as Record<string, unknown>
+        const metadataBaseline = captureConversationMetadata(chat)
         const ownerCurrent = () => !released && this.selectedConversationState === state &&
             this.navigationGeneration === generation && state.navigationGeneration === generation
         const current = () => ownerCurrent() && windowEpoch === overlay.epoch &&
@@ -513,7 +519,11 @@ export class ActiveWorkingSet {
             const shell = state.conversation as unknown as Record<string, unknown>
             const fields = chat as unknown as Record<string, unknown>
             const keys = metadataKeys ?? [...new Set([...Object.keys(fields), ...Object.keys(metadataBaseline)])]
-            const changedKeys = keys.filter(key => key !== 'message' && !isEqual(metadataBaseline[key], fields[key]))
+            const variables = keys.includes('scriptstate') && variableMap(metadataBaseline.scriptstate) &&
+                variableMap(fields.scriptstate) && variableMap(shell.scriptstate)
+                ? variableEdits(metadataBaseline.scriptstate, fields.scriptstate) : null
+            const changedKeys = keys.filter(key => key !== 'message' && (key === 'scriptstate' && variables
+                ? variables.set.length || variables.delete.length : !isEqual(metadataBaseline[key], fields[key])))
             const previous = new Map(changedKeys.filter(key => Object.hasOwn(shell, key)).map(key => [key, shell[key]]))
             const owned: Record<string, unknown> = {}
             const undo: Array<() => void> = []
@@ -547,7 +557,19 @@ export class ActiveWorkingSet {
                     mutations.push({ start: 0, deleteCount: 0, messages: [], sessionVersion: version })
                 }
                 for (const key of changedKeys) {
-                    if (Object.hasOwn(fields, key)) shell[key] = owned[key] = safeStructuredClone(fields[key])
+                    if (key === 'scriptstate' && variables) {
+                        const before = captureVariables(shell) as Record<string, unknown>
+                        const state = shell.scriptstate as Record<string, unknown>
+                        writeVariables(state, variables)
+                        const updated = captureVariables(shell) as Record<string, unknown>
+                        undo.push(() => {
+                            for (const name of [...variables.delete, ...variables.set.map(([name]) => name)]) {
+                                if (Object.hasOwn(before, name)) state[name] = before[name]
+                                else delete state[name]
+                            }
+                        })
+                        owned[key] = updated
+                    } else if (Object.hasOwn(fields, key)) shell[key] = owned[key] = safeStructuredClone(fields[key])
                     else delete shell[key]
                 }
                 state.authority = { ...authority, sessionVersion: version, totalMessages: overlay.count }
@@ -567,7 +589,7 @@ export class ActiveWorkingSet {
                 throw error
             }
             for (const key of changedKeys) {
-                if (Object.hasOwn(owned, key)) metadataBaseline[key] = safeStructuredClone(owned[key])
+                if (Object.hasOwn(owned, key)) metadataBaseline[key] = key === 'scriptstate' ? captureVariables(chat) : safeStructuredClone(owned[key])
                 else delete metadataBaseline[key]
             }
             state.summary = { ...state.summary, messageCount: overlay.count,
@@ -983,7 +1005,7 @@ export class ActiveWorkingSet {
         try {
             const summary = createConversationSummaryFromMetadata(
                 state.characterId,
-                cloneConversationMetadata(state.conversation),
+                state.conversation,
                 conversationIndex,
                 state.session.totalMessages,
                 state.conversation.lastDate ??
@@ -1586,8 +1608,8 @@ export class ActiveWorkingSet {
         }
         const beforeDetail = hydrated.persistedDetail
         const afterDetail = captureCharacterDetail(normalized)
-        const beforeMetadata = hydrated.selectedMetadata.conversation
-        const afterMetadata = cloneConversationMetadata(selectedConversation)
+        const beforeMetadata = captureConversationMetadata(hydrated.selectedMetadata.conversation as Chat) as Omit<Chat, 'message'>
+        const afterMetadata = captureConversationMetadata(selectedConversation) as Omit<Chat, 'message'>
         const activationChange: WindowedConversationActivationChange = {}
         if (!isEqual({ ...beforeDetail, chatFolders: beforeDetail.chatFolders ?? [] }, afterDetail)) {
             activationChange.character = {
@@ -1595,7 +1617,7 @@ export class ActiveWorkingSet {
                 after: afterDetail,
             }
         }
-        if (!isEqual(beforeMetadata, afterMetadata)) {
+        if (!conversationMetadataEqual(beforeMetadata, afterMetadata)) {
             activationChange.conversation = {
                 before: beforeMetadata,
                 after: afterMetadata,
@@ -1850,7 +1872,7 @@ export class ActiveWorkingSet {
             previousState.conversation === currentTarget
                 ? createConversationSummaryFromMetadata(
                       characterId,
-                      cloneConversationMetadata(currentTarget),
+                      currentTarget,
                       conversationIndex,
                       previousState.authority.totalMessages,
                       previousState.summary.recentAt,
@@ -1858,7 +1880,7 @@ export class ActiveWorkingSet {
                   )
                 : createConversationSummaryFromMetadata(
                       characterId,
-                      cloneConversationMetadata(currentTarget),
+                      currentTarget,
                       conversationIndex,
                       currentTarget.message.length,
                       currentTarget.lastDate ??
@@ -1888,7 +1910,7 @@ export class ActiveWorkingSet {
                 chats[previousIndex] = createConversationSummaryStub(
                     createConversationSummaryFromMetadata(
                         characterId,
-                        cloneConversationMetadata(previousState.conversation),
+                        previousState.conversation,
                         previousIndex,
                         previousState.authority.totalMessages,
                         previousState.summary.recentAt,

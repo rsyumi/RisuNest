@@ -86,14 +86,6 @@ function holdThroughDeparture<T>(work: (expired: AbortSignal) => Promise<T>): Pr
     return work(expiry.signal).finally(() => { void Promise.resolve(hold).then(task => task.dispose()) })
 }
 
-const receivedBodyReferences = (request: LwwStageReceive) => request.changes.some(change => {
-    const [kind] = JSON.parse(change.key) as string[]
-    if (change.value.kind === 'inline') return kind === 'asset' || kind === 'inlay'
-    if (change.value.kind !== 'object' || kind === 'messages') return false
-    const descriptor = change.value.descriptor as { dependencies?: unknown[]; dependencyRoot?: unknown; relationRoot?: unknown }
-    return !!descriptor.dependencies?.length || !!descriptor.dependencyRoot || !!descriptor.relationRoot
-})
-
 function createAdapter(connectionId: string): Adapter {
     let active: BindingContext | undefined
     let bindingProgress: ExternalProgressRun | undefined
@@ -208,10 +200,10 @@ function createAdapter(connectionId: string): Adapter {
                 if (!request) { progress.finish('complete', received > 0); ran(false, 'complete'); notifySyncReceiveCompleted(); return { count: received, more: false } }
                 binding.signal.throwIfAborted()
                 progress.stage('applying')
-                await getPersistentDataRuntime().applyLwwReceive(request)
+                const result = await getPersistentDataRuntime().applyLwwReceive(request)
                 received++
                 binding.signal.throwIfAborted()
-                if (receivedBodyReferences(request)) hydrationPending = true
+                if (result.hasBodyReferences) hydrationPending = true
                 if (turnLimit !== undefined && received >= turnLimit) { progress.finish('complete', true); ran(true, 'complete'); return { count: received, more: true } }
             }
         } catch (error) {

@@ -184,6 +184,15 @@ describe('IndexedDbPersistentDataStore I/O shape', () => {
                 conversation: { id: 'conv-appended', name: 'Appended', note: '', localLore: [] },
             }],
         })
+        for (const patch of [{ set: [], delete: ['name'] }, { set: [['name', 1] as [string, unknown]], delete: [] }]) {
+            await expect(store.commit({
+                expectedRevision: append.revision,
+                conversations: [{
+                    type: 'replace-range', characterId: 'char-a', conversationId: 'conv-appended',
+                    start: 0, deleteCount: 0, messages: [], patch,
+                }],
+            })).rejects.toThrow('Conversation requires name')
+        }
         const query = () => store.queryConversations({ characterId: 'char-a', order: 'configured', limit: 10 })
         expect((await query()).items.map(({ id }) => id)).toEqual(['conv-short', 'conv-appended'])
         await store.commit({
@@ -1687,6 +1696,7 @@ describe('IndexedDbPersistentDataStore I/O shape', () => {
         )
 
         await expect(lease.readRoot()).rejects.toBeInstanceOf(SnapshotReleasedError)
+        await expect(lease.readRootSelection({ fields: ['username'] })).rejects.toBeInstanceOf(SnapshotReleasedError)
         await expect(lease.queryPresets()).rejects.toBeInstanceOf(SnapshotReleasedError)
         await expect(lease.readPreset('0')).rejects.toBeInstanceOf(SnapshotReleasedError)
         await expect(

@@ -42,7 +42,7 @@ pub(super) use replacement_source::{clear as clear_replacement_source, insert as
 pub(super) use projection::validate_received;
 pub(super) use listed_fields::project_replacement_listed_fields;
 pub(super) use projection::{
-    apply_mutations, capture_device_changes, capture_targets, is_device, preserve_local_root,
+    apply_mutations, capture_conversation_fields, capture_device_changes, capture_targets, is_device, preserve_local_root,
     refresh_orders, archive_object_hashes, archive_value,
 };
 
@@ -137,59 +137,41 @@ fn wire<T>(result: risunest_sync_wire::Result<T>) -> StoreResult<T> {
 pub(super) fn inline(value: &Value) -> StoreResult<UnitValue> {
     wire(UnitValue::inline(&serde_json::to_vec(value)?))
 }
-/// A shared value whose canonical JSON exceeds the inline bound is stored as a
-/// content object. The choice depends only on the bytes, so equal values have
-/// equal units on every device.
 pub(super) fn unit_value(db: &Connection, value: &Value) -> StoreResult<UnitValue> {
-    canonical_unit_value(db, wire(risunest_sync_wire::payload_value::encode(value))?)
+    super::value_parts::encode_bytes(db, &[], |out| {
+        Ok(risunest_sync_wire::payload_value::encode_to(value, out)?)
+    })
 }
-/// `unit_value` of the value whose `payload_value` encoding is `canonical`.
-pub(super) fn canonical_unit_value(db: &Connection, canonical: Vec<u8>) -> StoreResult<UnitValue> {
-    use base64::Engine;
-    if canonical.len() <= MAX_INLINE_UNIT_BYTES {
-        return Ok(UnitValue::Inline {
-            bytes: base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(canonical),
-        });
-    }
-    let hash = {
-        #[cfg(test)]
-        crate::persistent_store::hash_work::observe("native_large_unit_identity", canonical.len());
-        risunest_sync_wire::hash(&canonical)
-    };
-    if !super::message_pages::retained_object_present(db, &hash)? {
-        super::message_pages::put_object(db, &hash, &canonical)?;
-    }
-    wire(UnitValue::object(RecordDescriptor::content(hash)))
+pub(super) fn scriptstate_unit_value(db: &Connection, value: &Value) -> StoreResult<UnitValue> {
+    super::value_parts::encode_map(db, value)
 }
-fn large_unit_body(db: &Connection, value: &UnitValue) -> StoreResult<Option<Vec<u8>>> {
-    let UnitValue::Object { descriptor, .. } = value else {
-        return Ok(None);
-    };
-    super::message_pages::object_body(db, &descriptor.object_hash)?
-        .map(Some)
-        .ok_or_else(|| error("unit-object-body-required"))
-}
-/// Reads a unit value, resolving a large unit from its stored body. Message
-/// and archive units have their own object forms and are not read here.
+/// Message and archive units have their own object forms.
 pub(super) fn json_value_resolved(db: &Connection, value: &UnitValue) -> StoreResult<Option<Value>> {
-    match large_unit_body(db, value)? {
-        Some(body) => Ok(Some(serde_json::from_slice(&body)?)),
-        None => json_value(value),
-    }
+    if !matches!(value, UnitValue::Object { .. }) { return json_value(value); }
+    let mut body = Vec::new();
+    super::value_parts::stream_stored_db(db, value, &mut body)?;
+    Ok(Some(serde_json::from_slice(&body)?))
 }
-/// A received large unit must be the content form of a body that could not
-/// have been inline, so equal values keep equal identities across devices.
 pub(super) fn validate_large_unit(db: &Connection, value: &UnitValue) -> StoreResult<Option<Value>> {
-    let UnitValue::Object { descriptor, .. } = value else {
-        return json_value(value);
-    };
-    if *descriptor != RecordDescriptor::content(descriptor.object_hash.clone()) {
+    validate_payload(db, value, false)
+}
+pub(super) fn validate_large_unit_for_key(
+    db: &Connection, key: &UnitKey, value: &UnitValue,
+) -> StoreResult<Option<Value>> {
+    validate_payload(db, value, super::value_parts::is_scriptstate(key))
+}
+fn validate_payload(db: &Connection, value: &UnitValue, scriptstate: bool) -> StoreResult<Option<Value>> {
+    let UnitValue::Object { descriptor, .. } = value else { return json_value(value) };
+    let mut body = Vec::new();
+    let split = super::value_parts::is_parts(descriptor);
+    if !split && *descriptor != RecordDescriptor::content(descriptor.object_hash.clone()) {
         return Err(error("invalid-large-unit"));
     }
-    let body = large_unit_body(db, value)?.ok_or_else(|| error("invalid-large-unit"))?;
-    if body.len() <= MAX_INLINE_UNIT_BYTES
-        || !risunest_sync_wire::payload_value::is_canonical(&body)
-    {
+    super::value_parts::stream(value, scriptstate, &[], |hash| {
+        super::message_pages::object_body(db, hash)?.ok_or_else(|| error("unit-object-body-required"))
+    }, &mut body)?;
+    let map = split && scriptstate && body.first() == Some(&b'{');
+    if !map && (body.len() <= MAX_INLINE_UNIT_BYTES || !risunest_sync_wire::payload_value::is_canonical(&body)) {
         return Err(error("invalid-large-unit"));
     }
     Ok(Some(serde_json::from_slice(&body)?))
@@ -243,6 +225,21 @@ pub(crate) struct Change {
     pub stamp: Stamp,
     pub value: UnitValue,
 }
+impl Change {
+    pub(crate) fn compare_to(&self, stamp: &Stamp, value: &UnitValue) -> risunest_sync_wire::Result<LwwDecision> {
+        use risunest_sync_wire::library_format;
+        let decision = compare_version(stamp, value, &self.stamp, &self.value)?;
+        // A late segment from a device that has not seen the switch cannot lower the level.
+        if library_format::is_key(&self.key) {
+            match library_format::level(&self.value).cmp(&library_format::level(value)) {
+                std::cmp::Ordering::Less => return Ok(LwwDecision::KeepLocal),
+                std::cmp::Ordering::Greater => return Ok(LwwDecision::ApplyRemote),
+                std::cmp::Ordering::Equal => {}
+            }
+        }
+        Ok(decision)
+    }
+}
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct OutboxEntry {
@@ -294,6 +291,7 @@ pub(crate) struct ApplyReceive {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ApplyResult {
     pub revision: i64,
+    pub has_body_references: bool,
     pub affected_keys: Vec<UnitKey>,
     pub plugin_storage_changed_keys: Vec<UnitKey>,
     pub held_keys: Vec<UnitKey>,
@@ -462,6 +460,126 @@ impl Intent<'_> {
     }
 }
 
+/// The receipt that a completed intent with large fields keeps once the library is at schema
+/// v2: its kind, the digest of the whole intent, the small fields verbatim and a digest of each
+/// large field. A released app parses only whole intents, so a library it can open holds none.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+enum Receipt {
+    ReplacementReceipt {
+        digest: String,
+        device_revision: i64,
+        staging_id: String,
+        base_revision: i64,
+        staging_digest: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        snapshot_id: Option<String>,
+        changes: intent_rows::IntentRows,
+        source_units: Option<intent_rows::IntentRows>,
+        device_sections: Option<String>,
+        device_settings_digest: Option<String>,
+        device_changes: String,
+    },
+    NewDeviceReceipt {
+        digest: String,
+        device_revision: i64,
+        authorization_id: String,
+        staging_id: String,
+        changes: String,
+        old_writer_id: String,
+        writer_id: String,
+        new_authority: DecimalU64,
+        selection_change: super::sync_selection::BindingSelectionChange,
+    },
+    RepairReceipt {
+        digest: String,
+        keys: Vec<UnitKey>,
+        entries: String,
+    },
+}
+
+fn field_digest<T: Serialize + ?Sized>(field: &T) -> StoreResult<String> {
+    Ok(risunest_sync_wire::hash(serde_json::to_string(field)?.as_bytes()))
+}
+
+/// A stored intent: whole, or the receipt of a completed one.
+enum Stored<'a> {
+    Whole(Intent<'a>),
+    Receipt(Receipt),
+}
+
+const RECEIPT_KINDS: [&str; 3] = ["replacementReceipt", "newDeviceReceipt", "repairReceipt"];
+
+/// Reads the stored body of the intent that `digest`, the digest of its whole body, names.
+fn read_stored(body: &str, digest: &str) -> StoreResult<Stored<'static>> {
+    #[derive(Deserialize)]
+    struct Kind<'a> {
+        #[serde(borrow)]
+        kind: Cow<'a, str>,
+    }
+    if !RECEIPT_KINDS.contains(&serde_json::from_str::<Kind>(body)?.kind.as_ref()) {
+        if risunest_sync_wire::hash(body.as_bytes()) != digest { return Err(error("request-id-integrity")); }
+        return Ok(Stored::Whole(serde_json::from_str(body)?));
+    }
+    let receipt: Receipt = serde_json::from_str(body)?;
+    let (Receipt::ReplacementReceipt { digest: kept, .. }
+    | Receipt::NewDeviceReceipt { digest: kept, .. }
+    | Receipt::RepairReceipt { digest: kept, .. }) = &receipt;
+    if kept != digest { return Err(error("request-id-integrity")); }
+    Ok(Stored::Receipt(receipt))
+}
+
+fn receipt(intent: Intent<'_>, digest: &str) -> StoreResult<Option<Receipt>> {
+    let digest = digest.to_owned();
+    Ok(Some(match intent {
+        Intent::Replacement { device_revision, staging_id, base_revision, staging_digest, changes, source_units, device_sections, device_settings_digest, device_changes } => Receipt::ReplacementReceipt {
+            digest, device_revision, staging_id, base_revision, staging_digest, snapshot_id: None, changes, source_units,
+            device_sections: device_sections.as_deref().map(field_digest).transpose()?,
+            device_settings_digest,
+            device_changes: field_digest(device_changes.as_ref())?,
+        },
+        Intent::NewDevice { device_revision, authorization_id, staging_id, changes, old_writer_id, writer_id, new_authority, selection_change } => Receipt::NewDeviceReceipt {
+            digest, device_revision, authorization_id, staging_id, changes: field_digest(&changes)?, old_writer_id, writer_id, new_authority, selection_change,
+        },
+        Intent::Repair { entries } => Receipt::RepairReceipt {
+            digest, keys: entries.iter().map(|entry| entry.key.clone()).collect(), entries: field_digest(&entries)?,
+        },
+        _ => return Ok(None),
+    }))
+}
+
+/// Whether completed intents keep only their receipt: once the library is at schema v2.
+fn keeps_receipts(library: &Connection) -> StoreResult<bool> {
+    let version: u32 = library.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+    Ok(version == super::schema::V2_SCHEMA_VERSION)
+}
+
+/// Marks an intent complete, keeping only the receipt of a kind that has one when `receipts`.
+fn close_intent(tx: &Connection, request_id: &str, receipts: bool) -> StoreResult<()> {
+    if receipts {
+        let (body, digest): (String, String) = tx.query_row(
+            "SELECT body,digest FROM lww_intents WHERE request_id=?1", [request_id], |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        if let Stored::Whole(intent) = read_stored(&body, &digest)? {
+            if let Some(receipt) = receipt(intent, &digest)? {
+                if let Receipt::NewDeviceReceipt { authorization_id, .. } = &receipt {
+                    tx.execute(
+                        "DELETE FROM lww_new_device_authorizations WHERE request_id=?1 AND authorization_id=?2",
+                        params![request_id, authorization_id],
+                    )?;
+                }
+                tx.execute(
+                    "UPDATE lww_intents SET complete=1,body=?2 WHERE request_id=?1",
+                    params![request_id, serde_json::to_string(&receipt)?],
+                )?;
+                return Ok(());
+            }
+        }
+    }
+    tx.execute("UPDATE lww_intents SET complete=1 WHERE request_id=?1", [request_id])?;
+    Ok(())
+}
+
 #[cfg(test)]
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(transparent)]
@@ -623,8 +741,7 @@ pub(super) fn put_unit(
 ) -> StoreResult<()> {
     let superseded = superseded_objects(db, key, value)?;
     if !superseded.is_empty() {
-        let since = super::commands::current_time_ms()?
-            .saturating_sub(super::ASSET_GC_PRODUCT_MINIMUM_GRACE_MS - super::SUPERSEDED_OBJECT_GRACE_MS);
+        let since = super::commands::current_time_ms()?;
         super::message_pages::mark_unreferenced(db, superseded.iter().map(String::as_str), since)?;
     }
     let identity = value_identity(value)?;
@@ -650,19 +767,14 @@ pub(super) fn put_unit(
     }
     Ok(())
 }
-/// Objects the stored value of a plugin or messages key names and `value` does
-/// not. Plugin values are rewritten in whole, and a conversation's last page,
-/// manifest and descriptor on every message, so these wait a short grace
-/// instead of the one for objects whose last reference is unknown. Nothing is
-/// marked when the stored value or a tree node of either value cannot be read,
-/// since a sweep finds those objects later.
+/// Skip unreadable trees here. The sweep will check every live reference.
 fn superseded_objects(db: &Connection, key: &UnitKey, value: &UnitValue) -> StoreResult<Vec<String>> {
-    if !matches!(key.components()[0].as_str(), "plugin" | "plugin-local" | "messages") {
-        return Ok(Vec::new());
-    }
     let Ok(Some((_, previous @ UnitValue::Object { .. }))) = read_unit(db, key) else {
         return Ok(Vec::new());
     };
+    if previous == *value {
+        return Ok(Vec::new());
+    }
     let named = |value| super::message_pages::named_objects(db, value);
     let (Some(previous), Some(current)) = (named(&previous)?, named(value)?) else {
         return Ok(Vec::new());
@@ -764,6 +876,20 @@ pub(super) fn project_replacement_units(
     }
     Ok(())
 }
+/// An owner deletion removes its child units directly, without a tombstone for each child.
+fn mark_removed_units(db: &Connection, condition: &str, parameters: impl rusqlite::Params) -> StoreResult<()> {
+    let since = super::commands::current_time_ms()?;
+    let mut statement = db.prepare(&format!("SELECT value FROM lww_units WHERE ({condition}) AND json_valid(value) AND json_extract(value,'$.kind')='object'"))?;
+    let mut rows = statement.query(parameters)?;
+    while let Some(row) = rows.next()? {
+        let Ok(value) = serde_json::from_str(&row.get::<_, String>(0)?) else { continue; };
+        if let Some(hashes) = super::message_pages::named_objects(db, &value)? {
+            super::message_pages::mark_unreferenced(db, hashes.iter().map(String::as_str), since)?;
+        }
+    }
+    Ok(())
+}
+
 fn suppress_retired(db: &Connection, parent: &UnitKey) -> StoreResult<()> {
     let p = parent.components();
     let (condition,first,second)=match p[1].as_str(){
@@ -772,15 +898,16 @@ fn suppress_retired(db: &Connection, parent: &UnitKey) -> StoreResult<()> {
         "preset"|"persona"=>("json_extract(key,'$[0]')=?2 AND json_extract(key,'$[1]')=?1",p[2].as_str(),Some(p[1].as_str())),
         other=>("json_extract(key,'$[0]')='record' AND json_extract(key,'$[1]')=?2 AND json_extract(key,'$[2]')=?1",p[2].as_str(),Some(other)),
     };
-    for (table, action) in [
-        ("lww_units", "DELETE FROM lww_units"),
-        ("lww_outbox", "DELETE FROM lww_outbox"),
-        (
-            "lww_receive_rows",
-            "UPDATE lww_receive_rows SET status='done'",
-        ),
+    if second.is_some() {
+        mark_removed_units(db, condition, params![first, second])?;
+    } else {
+        mark_removed_units(db, condition, [first])?;
+    }
+    for action in [
+        "DELETE FROM lww_units",
+        "DELETE FROM lww_outbox",
+        "UPDATE lww_receive_rows SET status='done'",
     ] {
-        let _ = table;
         let sql = format!("{action} WHERE {condition}");
         if second.is_some() {
             db.execute(&sql, params![first, second])?;
@@ -837,6 +964,7 @@ pub(super) fn record_changes(
     version: &str,
 ) -> StoreResult<Vec<UnitKey>> {
     let keys: BTreeSet<_> = before.keys().chain(after.keys()).cloned().collect();
+    let publish = queued(tx, authority)?;
     let mut changed = Vec::new();
     for key in keys {
         let value = after.get(&key).cloned().unwrap_or(UnitValue::Deleted);
@@ -852,11 +980,13 @@ pub(super) fn record_changes(
             .map(|(_, v)| v)
             .or_else(|| before.get(&key).cloned())
             .unwrap_or(UnitValue::Deleted);
-        if value_identity(&prior)? == value_identity(&value)? {
+        if super::value_parts::same_content(tx, &prior, &value)? {
             continue;
         }
-        put_unit(tx, &key, stamp, &value, version, Some(authority))?;
-        ensure_publishable_parents(tx, &key, authority)?;
+        put_unit(tx, &key, stamp, &value, version, publish)?;
+        if let Some(binding) = publish {
+            ensure_publishable_parents(tx, &key, binding)?;
+        }
         if changed.last() != Some(&key) {
             changed.push(key);
         }
@@ -959,7 +1089,7 @@ pub(super) fn visit_backup_units(reader: &super::snapshot::RevisionReadLease, re
             Some((stamp,value)) => wire({
                 let stamp: Stamp = serde_json::from_str(&stamp)?;
                 let value: UnitValue = serde_json::from_str(&value)?;
-                let result=compare_version(&stamp,&value,&change.stamp,&change.value);
+                let result=change.compare_to(&stamp, &value);
                 #[cfg(test)]
                 crate::persistent_store::hash_work::comparison(&value,&change.value,&result);
                 result
@@ -998,9 +1128,10 @@ impl PersistentStore {
         let Some((stored_authority, body, digest, complete)) = row else {
             return if activated.is_some() { Err(error("request-receipt-missing")) } else { Ok(None) };
         };
-        let Intent::Replacement { staging_id: stage, base_revision, .. } = serde_json::from_str(&body)?
+        let (Stored::Whole(Intent::Replacement { staging_id: stage, base_revision, .. })
+        | Stored::Receipt(Receipt::ReplacementReceipt { staging_id: stage, base_revision, .. })) = read_stored(&body, &digest)?
             else { return Err(error("request-id-integrity")); };
-        if stored_authority != authority || stage != staging_id || risunest_sync_wire::hash(body.as_bytes()) != digest {
+        if stored_authority != authority || stage != staging_id {
             return Err(error("request-id-integrity"));
         }
         // A complete intent without an activation receipt was closed without changes and is never replayed.
@@ -1163,7 +1294,7 @@ impl PersistentStore {
         Ok(rows.collect::<Result<_, _>>()?)
     }
     /// Device units are applied inside the device store, so their large bodies
-    /// and the parts a plugin value names are copied there from the library
+    /// and their parts and reference pages are copied there from the library
     /// store where receive placed them. Returns the keys of values whose parts
     /// are missing: those are left out, never applied without their parts,
     /// while the rest of the page applies.
@@ -1173,7 +1304,9 @@ impl PersistentStore {
         'changes: for change in changes {
             let UnitValue::Object { descriptor, .. } = &change.value else { continue };
             if !projection::is_device(&change.key) { continue; }
-            for part in &descriptor.dependencies {
+            let dependencies = super::message_pages::dependency_objects(&self.connection, descriptor)?
+                .ok_or_else(|| error("invalid-large-unit"))?;
+            for part in &dependencies {
                 if !super::message_pages::retained_object_present(device, part)? {
                     let Some(body) = super::message_pages::object_body(&self.connection, part)? else {
                         missing.insert(change.key.as_str().to_owned());
@@ -1202,51 +1335,8 @@ impl PersistentStore {
     pub(crate) fn lww_put_object(&self, hash: &str, body: &[u8]) -> StoreResult<()> {
         super::message_pages::put_object(&self.connection, hash, body)
     }
-    pub(crate) fn lww_put_object_reader(&self, hash: &str, mut input: impl std::io::Read, length: u64) -> StoreResult<()> {
-        use std::io::{Read, Write};
-        use sha2::{Digest, Sha256};
-        wire(risunest_sync_wire::validate_hash(hash))?;
-        let length = i32::try_from(length).map_err(|_| error("object-size-invalid"))?;
-        let db = &self.connection;
-        db.execute_batch("SAVEPOINT lww_object_stream")?;
-        let result = (|| -> StoreResult<()> {
-            let existing: Option<i64> = db.query_row("SELECT rowid FROM message_page_objects WHERE hash=?1", [hash], |row| row.get(0)).optional()?;
-            let rowid = match existing {
-                Some(rowid) => rowid,
-                None => {
-                    db.execute("INSERT INTO message_page_objects(hash,body) VALUES(?1,zeroblob(?2))", params![hash, length])?;
-                    db.last_insert_rowid()
-                }
-            };
-            let mut output = db.blob_open(rusqlite::MAIN_DB, "message_page_objects", "body", rowid, existing.is_some())?;
-            if output.len() != length as usize { return Err(error("message object identity collision")); }
-            let mut buffer = [0; 64 * 1024];
-            let mut digest = Sha256::new(); let mut copied = 0u64;
-            loop {
-                let count = input.read(&mut buffer)?;
-                if count == 0 { break; }
-                copied += count as u64;
-                if copied > length as u64 { return Err(error("message object length mismatch")); }
-                digest.update(&buffer[..count]);
-                if existing.is_none() { output.write_all(&buffer[..count])?; }
-            }
-            #[cfg(test)] super::hash_work::observe("native_page_object_verify", copied as usize);
-            if copied != length as u64 || hex::encode(digest.finalize()) != hash { return Err(error("message object hash mismatch")); }
-            output.close()?;
-            let mut stored = db.blob_open(rusqlite::MAIN_DB, "message_page_objects", "body", rowid, true)?;
-            let mut digest = Sha256::new();
-            loop { let count = stored.read(&mut buffer)?; if count == 0 { break; } digest.update(&buffer[..count]); }
-            #[cfg(test)] super::hash_work::observe("native_page_object_verify", length as usize);
-            if hex::encode(digest.finalize()) != hash { return Err(error("message object identity collision")); }
-            stored.close()?;
-            db.execute("INSERT INTO message_page_verified_objects(hash) SELECT ?1 WHERE NOT EXISTS(SELECT 1 FROM message_page_verified_objects WHERE hash=?1)", [hash])?;
-            db.execute("DELETE FROM message_page_object_marks WHERE hash=?1", [hash])?;
-            Ok(())
-        })();
-        match result {
-            Ok(()) => { db.execute_batch("RELEASE lww_object_stream")?; Ok(()) }
-            Err(failure) => { db.execute_batch("ROLLBACK TO lww_object_stream; RELEASE lww_object_stream")?; Err(failure) }
-        }
+    pub(crate) fn lww_put_object_reader(&self, hash: &str, input: impl std::io::Read, length: u64) -> StoreResult<()> {
+        super::message_pages::put_object_reader(&self.connection, hash, input, length)
     }
     pub(crate) fn lww_put_managed_object(&mut self, hash: &str, body: &[u8]) -> StoreResult<()> {
         if {
@@ -1308,9 +1398,14 @@ impl PersistentStore {
     }
     fn intent_device_revision(&self, request_id: &str) -> StoreResult<i64> {
         let db = self.device_store()?.connection();
-        let body: Option<String> = db.query_row("SELECT body FROM lww_intents WHERE request_id=?1", [request_id], |row| row.get(0)).optional()?;
-        match body {
-            Some(body) => serde_json::from_str::<Intent>(&body)?.device_revision().ok_or_else(|| error("request-id-integrity")),
+        let row: Option<(String, String)> = db.query_row(
+            "SELECT body,digest FROM lww_intents WHERE request_id=?1", [request_id], |row| Ok((row.get(0)?, row.get(1)?)),
+        ).optional()?;
+        match row {
+            Some((body, digest)) => match read_stored(&body, &digest)? {
+                Stored::Whole(intent) => intent.device_revision().ok_or_else(|| error("request-id-integrity")),
+                Stored::Receipt(_) => Err(error("request-id-integrity")),
+            },
             None => device_revision(db),
         }
     }
@@ -1364,14 +1459,39 @@ impl PersistentStore {
         tx.commit()?;
         Ok((stamp, digest))
     }
+    /// Replaces the whole bodies that completed intents kept before the library reached schema
+    /// v2 with their receipts, up to `limit` of them, each in its own transaction. Returns
+    /// whether another batch may remain. A body that does not match its digest stays as it is.
+    pub(crate) fn lww_keep_receipts(&mut self, limit: usize) -> StoreResult<bool> {
+        if !keeps_receipts(&self.connection)? { return Ok(false); }
+        let Ok(device) = self.device_store_mut() else { return Ok(false) };
+        let mut after = String::new();
+        loop {
+            let whole: Vec<String> = device.connection().prepare(
+                "SELECT request_id FROM lww_intents WHERE complete=1 AND request_id>?2
+                 AND CASE WHEN json_valid(body) THEN json_extract(body,'$.kind') END IN ('replacement','newDevice','repair')
+                 ORDER BY request_id LIMIT ?1",
+            )?.query_map(params![limit as i64, after], |row| row.get(0))?.collect::<Result<_, _>>()?;
+            let mut replaced = false;
+            for request_id in &whole {
+                let tx = device.transaction()?;
+                match close_intent(&tx, request_id, true) {
+                    Ok(()) => { tx.commit()?; replaced = true; }
+                    Err(failure) => crate::nlog!("warn", "A completed intent keeps its whole body: {failure}"),
+                }
+            }
+            if whole.len() < limit || whole.is_empty() { return Ok(false); }
+            if replaced { return Ok(true); }
+            // A damaged page must not hide the completed intents that follow it.
+            after = whole.into_iter().last().unwrap();
+        }
+    }
     fn complete_intent(&mut self, header: &Header, keep: bool) -> StoreResult<()> {
+        let receipts = keeps_receipts(&self.connection)?;
         let tx = self.device_store_mut()?.transaction()?;
         verify(&tx, header.binding_authority)?;
         if keep {
-            tx.execute(
-                "UPDATE lww_intents SET complete=1 WHERE request_id=?1",
-                [&header.request_id],
-            )?;
+            close_intent(&tx, &header.request_id, receipts)?;
         } else {
             tx.execute("DELETE FROM lww_intents WHERE request_id=?1", [&header.request_id])?;
         }
@@ -1395,6 +1515,17 @@ impl PersistentStore {
             }
             risunest_sync_wire::hash(hash_input.as_bytes())
         };
+        let base_revision = match intent { Intent::Replacement { base_revision, .. } => Some(*base_revision), _ => None };
+        self.completed_request(header, &digest, base_revision)
+    }
+    /// The result of the completed intent whose whole body has `digest`. A replacement also
+    /// proves that it activated the revision after `base_revision`.
+    fn completed_request(
+        &self,
+        header: &Header,
+        digest: &str,
+        base_revision: Option<i64>,
+    ) -> StoreResult<Option<RevisionResult>> {
         let row: Option<(String, String, bool)> = self
             .device_store()?
             .connection()
@@ -1415,7 +1546,7 @@ impl PersistentStore {
                     |r| Ok((r.get(0)?, r.get(1)?)),
                 ).optional()?.ok_or_else(|| error("request-receipt-missing"))?;
                 if committed_digest != digest
-                    || matches!(intent, Intent::Replacement { base_revision, .. } if base_revision.checked_add(1) != Some(revision))
+                    || base_revision.is_some_and(|base_revision| base_revision.checked_add(1) != Some(revision))
                 {
                     return Err(error("request-id-integrity"));
                 }
@@ -1726,8 +1857,9 @@ impl PersistentStore {
         tx.execute("DELETE FROM lww_intent_failures WHERE request_id=?1", [request_id])?;
         tx.execute("DELETE FROM lww_intent_proofs WHERE request_id=?1", [request_id])?;
         if disposition == QuarantineDisposition::KeepReceipt {
-            tx.execute("UPDATE lww_intents SET complete=1 WHERE request_id=?1", [request_id])?;
+            close_intent(&tx, request_id, keeps_receipts(library)?)?;
         } else {
+            tx.execute("DELETE FROM lww_new_device_authorizations WHERE request_id=?1", [request_id])?;
             tx.execute("DELETE FROM lww_intents WHERE request_id=?1", [request_id])?;
         }
         tx.commit()?;
@@ -1973,6 +2105,24 @@ impl PersistentStore {
         };
         Ok((count(&self.connection)?, count(self.device_store()?.connection())?))
     }
+    /// Sync fixtures start with an existing writer at authority zero.
+    #[cfg(test)]
+    pub(crate) fn seed_previous_binding(&self) {
+        self.connection.execute(
+            "UPDATE lww_binding_identity SET library_id='prior-library',target_id='prior-target' WHERE singleton=1",
+            [],
+        ).unwrap();
+        self.note_lww_connection().unwrap();
+    }
+
+    /// Device transactions cannot read the library, so the device store keeps whether it was
+    /// ever connected and learns of the first connection here.
+    pub(super) fn note_lww_connection(&self) -> StoreResult<()> {
+        if let Ok(device) = &self.device_store {
+            device.ever_connected.store(ever_connected(&self.connection)?, std::sync::atomic::Ordering::Release);
+        }
+        Ok(())
+    }
     #[cfg(test)]
     pub(crate) fn stop_next_switch_after_library_commit(&self) {
         SWITCH_LIBRARY_COMMITTED.with(|stop| stop.set(true));
@@ -2026,13 +2176,16 @@ impl PersistentStore {
             // Only edits made after the recorded reset remain in this outbox.
             tx.execute("UPDATE lww_outbox SET authority=?2 WHERE authority=?1", params![header.binding_authority.0.to_string(), new.0.to_string()])?;
         }
+        forget_other_authorities(&tx, &new.0.to_string())?;
         tx.commit()?;
+        self.note_lww_connection()?;
         #[cfg(test)]
         if SWITCH_LIBRARY_COMMITTED.with(|stop| stop.replace(false)) {
             return Err(error("switch-stopped-after-library-commit"));
         }
         crate::server_sync::carry_operation_log(&self.repository_root, header.binding_authority, new, retain)
             .map_err(|failure| error(failure.code))?;
+        let receipts = keeps_receipts(&self.connection)?;
         let tx = self.device_store_mut()?.transaction()?;
         let active = authority(&tx)?;
         if active != header.binding_authority && active != new {
@@ -2054,13 +2207,14 @@ impl PersistentStore {
             tx.execute("DELETE FROM lww_progress", [])?;
             tx.execute("DELETE FROM lww_unpublished_proofs", [])?;
         }
-        tx.execute(
-            "UPDATE lww_intents SET complete=1 WHERE request_id=?1",
-            [&header.request_id],
-        )?;
+        forget_other_authorities(&tx, &new.0.to_string())?;
+        close_intent(&tx, &header.request_id, receipts)?;
         tx.execute("DELETE FROM lww_intent_failures WHERE request_id=?1", [&header.request_id])?;
         tx.execute("DELETE FROM lww_intent_proofs WHERE request_id=?1", [&header.request_id])?;
         tx.commit()?;
+        if let Err(error) = forget_previous_switches(&self.connection, self.device_store()?.connection(), &header.request_id) {
+            crate::nlog!("warn", "Earlier binding switch receipts stay until the next start: {error}");
+        }
         Ok(())
     }
     pub(crate) fn lww_binding_extra_content(&self) -> StoreResult<(u64, Value)> {
@@ -2234,12 +2388,7 @@ impl PersistentStore {
                 &change.key,
             )? {
                 wire({
-                    let result = compare_version(
-                        &stamp,
-                        &value,
-                        &change.stamp,
-                        &change.value,
-                    );
+                    let result = change.compare_to(&stamp, &value);
                     #[cfg(test)]
                     crate::persistent_store::hash_work::comparison(&value, &change.value, &result);
                     result
@@ -2331,9 +2480,11 @@ impl PersistentStore {
             |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
         let staged: StageReceive = serde_json::from_str(&body)?;
+        let has_body_references = staged.changes.iter().any(Change::has_body_references);
         if finished {
             return Ok(ApplyResult {
                 revision: self.revision()?,
+                has_body_references,
                 ..Default::default()
             });
         }
@@ -2345,6 +2496,7 @@ impl PersistentStore {
             waiting.as_deref(),
         )?;
         let mut result = self.apply_receive_rows(&request.generating, false, waiting.as_deref())?;
+        result.has_body_references = has_body_references;
         result.affected_keys.extend(archived);
         let tx = self.device_store_mut()?.transaction()?;
         verify(&tx, request.header.binding_authority)?;
@@ -2356,9 +2508,6 @@ impl PersistentStore {
             [&request.header.request_id],
         )?;
         tx.commit()?;
-        if finished {
-            result.revision = self.revision()?;
-        }
         Ok(result)
     }
     /// Whether an incoming `archive` change restores (`Some(true)`) or archives (`Some(false)`)
@@ -2370,12 +2519,7 @@ impl PersistentStore {
         }
         if let Some((stamp, value)) = read_unit(&self.connection, &change.key)? {
             if wire({
-                let result = compare_version(
-                    &stamp,
-                    &value,
-                    &change.stamp,
-                    &change.value,
-                );
+                let result = change.compare_to(&stamp, &value);
                 #[cfg(test)]
                 crate::persistent_store::hash_work::comparison(&value, &change.value, &result);
                 result
@@ -2612,12 +2756,7 @@ impl PersistentStore {
                 if status == "done" && (!retired || hard_delete) {
                     let decision = if let Some((stamp, value)) = read_unit(&tx, &change.key)? {
                         wire({
-                            let result = compare_version(
-                                &stamp,
-                                &value,
-                                &change.stamp,
-                                &change.value,
-                            );
+                            let result = change.compare_to(&stamp, &value);
                             #[cfg(test)]
                             crate::persistent_store::hash_work::comparison(&value, &change.value, &result);
                             result
@@ -2811,28 +2950,46 @@ impl PersistentStore {
         tx.commit()?;
         Ok(())
     }
+    /// Repairs the unpublished versions that `proof_id` proves. The caller records the proof
+    /// before each attempt, so it is deleted whatever the attempt returns.
     pub(crate) fn lww_retry_unpublished(
         &mut self,
         header: &Header,
         proof_id: &str,
         corrected: DecimalU64,
     ) -> StoreResult<ApplyResult> {
-        let existing: Option<(String, String, bool)> = self
+        let result = self.retry_unpublished(header, proof_id, corrected);
+        let forgotten = self.device_store().and_then(|device| {
+            Ok(device.connection().execute("DELETE FROM lww_unpublished_proofs WHERE proof_id=?1", [proof_id])?)
+        });
+        if let Err(error) = forgotten {
+            crate::nlog!("warn", "an unpublished proof stays until the next repair: {error}");
+        }
+        result
+    }
+    fn retry_unpublished(
+        &mut self,
+        header: &Header,
+        proof_id: &str,
+        corrected: DecimalU64,
+    ) -> StoreResult<ApplyResult> {
+        let existing: Option<(String, String, String, bool)> = self
             .device_store()?
             .connection()
             .query_row(
-                "SELECT authority,body,complete FROM lww_intents WHERE request_id=?1",
+                "SELECT authority,body,digest,complete FROM lww_intents WHERE request_id=?1",
                 [&header.request_id],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
             )
             .optional()?;
-        if let Some((authority, body, complete)) = existing {
+        if let Some((authority, body, digest, complete)) = existing {
             if authority != header.binding_authority.0.to_string() {
                 return Err(error("request-id-integrity"));
             }
-            let intent: Intent = serde_json::from_str(&body)?;
-            let Intent::Repair { entries } = intent else {
-                return Err(error("request-id-integrity"));
+            let keys: Vec<UnitKey> = match read_stored(&body, &digest)? {
+                Stored::Whole(Intent::Repair { entries }) => entries.into_iter().map(|e| e.key).collect(),
+                Stored::Receipt(Receipt::RepairReceipt { keys, .. }) => keys,
+                _ => return Err(error("request-id-integrity")),
             };
             if !complete {
                 self.lww_recover_intents()?;
@@ -2847,7 +3004,7 @@ impl PersistentStore {
             }
             return Ok(ApplyResult {
                 revision: self.revision()?,
-                affected_keys: entries.into_iter().map(|e| e.key).collect(),
+                affected_keys: keys,
                 ..Default::default()
             });
         }
@@ -2966,6 +3123,7 @@ impl PersistentStore {
         stamp: &Stamp,
         entries: &[OutboxEntry],
     ) -> StoreResult<()> {
+        let publish = queued(&self.connection, header.binding_authority)?;
         for db in [
             &mut self.connection,
             &mut self.device_store.as_mut().map_err(|e| error(e))?.connection,
@@ -3008,7 +3166,7 @@ impl PersistentStore {
                     stamp,
                     &entry.value,
                     &header.request_id,
-                    Some(header.binding_authority),
+                    publish,
                 )?;
             }
             tx.commit()?;
@@ -3028,15 +3186,17 @@ impl PersistentStore {
         let Some((authority, body, digest, complete)) = row else {
             return commit::validate_replace_commit(&self.connection, staging_id, expected_revision);
         };
-        let intent: Intent = serde_json::from_str(&body)?;
-        let Intent::Replacement {
-            staging_id: original, base_revision, staging_digest,
-            source_units: None, device_sections: None, ..
-        } = intent else { return Err(error("request-id-integrity")); };
         #[cfg(test)]
         crate::persistent_store::hash_work::observe("native_replacement_receipt", body.len());
-        if authority != current_authority.0.to_string() || original != staging_id
-            || risunest_sync_wire::hash(body.as_bytes()) != digest || base_revision < 0
+        let (Stored::Whole(Intent::Replacement {
+            staging_id: original, base_revision, staging_digest,
+            source_units: None, device_sections: None, ..
+        })
+        | Stored::Receipt(Receipt::ReplacementReceipt {
+            staging_id: original, base_revision, staging_digest,
+            source_units: None, device_sections: None, ..
+        })) = read_stored(&body, &digest)? else { return Err(error("request-id-integrity")); };
+        if authority != current_authority.0.to_string() || original != staging_id || base_revision < 0
         { return Err(error("request-id-integrity")); }
         if let Some(expected) = expected_revision {
             if expected != base_revision {
@@ -3072,6 +3232,59 @@ impl PersistentStore {
     ) -> StoreResult<RevisionResult> {
         self.lww_commit_replacement_inputs(header, staging_id, false, None)
     }
+    /// Carry the last identity field used by snapshot retries into the replacement receipt.
+    /// A stop after this commit leaves the stage available for the next sweep.
+    pub(super) fn keep_snapshot_identity(&self, stage: &str) -> StoreResult<bool> {
+        if !keeps_receipts(&self.connection)? { return Ok(false); }
+        let row: Option<(String, String, String, String, i64)> = self.connection.query_row(
+            "SELECT s.request_id,s.snapshot_id,s.authority,r.digest,r.revision FROM snapshot_restore_stages s
+             JOIN lww_requests r ON r.request_id=s.request_id AND r.activated_generation=s.stage_id AND r.revision=s.revision
+             WHERE s.stage_id=?1 AND s.state='committed'", [stage],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
+        ).optional()?;
+        let Some((request, snapshot, authority, digest, revision)) = row else { return Ok(false) };
+        let tx = self.device_store()?.connection().unchecked_transaction()?;
+        let body: String = tx.query_row(
+            "SELECT body FROM lww_intents WHERE request_id=?1 AND authority=?2 AND digest=?3 AND complete=1",
+            params![request, authority, digest], |row| row.get(0),
+        )?;
+        let mut compact = match read_stored(&body, &digest)? {
+            Stored::Whole(intent) => receipt(intent, &digest)?.ok_or_else(|| error("request-id-integrity"))?,
+            Stored::Receipt(compact) => compact,
+        };
+        let Receipt::ReplacementReceipt { staging_id, base_revision, snapshot_id, .. } = &mut compact else {
+            return Err(error("request-id-integrity"));
+        };
+        if staging_id.as_str() != stage || base_revision.checked_add(1) != Some(revision)
+            || snapshot_id.as_deref().is_some_and(|id| id != snapshot)
+        {
+            return Err(error("request-id-integrity"));
+        }
+        if snapshot_id.is_none() {
+            *snapshot_id = Some(snapshot);
+            tx.execute("UPDATE lww_intents SET body=?2 WHERE request_id=?1", params![request, serde_json::to_string(&compact)?])?;
+        }
+        tx.commit()?;
+        Ok(true)
+    }
+
+    /// A released snapshot stage is identified by its activation and its matching device receipt.
+    pub(super) fn completed_snapshot(&self, stage: &str) -> StoreResult<(String, String, String, i64)> {
+        let (request, digest, revision): (String, String, i64) = self.connection.query_row(
+            "SELECT request_id,digest,revision FROM lww_requests WHERE activated_generation=?1",
+            [stage], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )?;
+        let (authority, body): (String, String) = self.device_store()?.connection().query_row(
+            "SELECT authority,body FROM lww_intents WHERE request_id=?1 AND digest=?2 AND complete=1",
+            params![request, digest], |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        let Stored::Receipt(Receipt::ReplacementReceipt { staging_id, base_revision, snapshot_id: Some(snapshot), .. }) = read_stored(&body, &digest)? else {
+            return Err(error("request-id-integrity"));
+        };
+        if staging_id != stage || base_revision.checked_add(1) != Some(revision) { return Err(error("request-id-integrity")); }
+        Ok((request, authority, snapshot, revision))
+    }
+
     /// Commits a replacement whose source units are staged for `staging_id`.
     pub(crate) fn lww_commit_staged_replacement(
         &mut self,
@@ -3134,29 +3347,32 @@ impl PersistentStore {
             return Err(error("replacement-library-source-contains-device-units"));
         }
         let source = staged_source.then(|| replacement_source::digest(&self.connection, staging_id)).transpose()?;
-        let existing: Option<(String, String, bool)> = self
+        let existing: Option<(String, String, String, bool)> = self
             .device_store()?
             .connection()
             .query_row(
-                "SELECT authority,body,complete FROM lww_intents WHERE request_id=?1",
+                "SELECT authority,body,digest,complete FROM lww_intents WHERE request_id=?1",
                 [&header.request_id],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
             )
             .optional()?;
-        if let Some((authority, body, complete)) = existing {
+        if let Some((authority, body, digest, complete)) = existing {
             if authority != header.binding_authority.0.to_string() {
                 return Err(error("request-id-integrity"));
             }
-            let intent: Intent = serde_json::from_str(&body)?;
-            if !matches!(&intent,Intent::Replacement{staging_id:old,source_units:old_units,device_sections:old_sections,..} if old==staging_id&&*old_units==source&&old_sections.as_deref()==device_sections)
-            {
-                return Err(error("request-id-integrity"));
-            }
+            let base_revision = match read_stored(&body, &digest)? {
+                Stored::Whole(Intent::Replacement { staging_id: old, base_revision, source_units, device_sections: old_sections, .. })
+                    if old == staging_id && source_units == source && old_sections.as_deref() == device_sections => base_revision,
+                Stored::Receipt(Receipt::ReplacementReceipt { staging_id: old, base_revision, source_units, device_sections: old_sections, .. })
+                    if old == staging_id && source_units == source
+                        && old_sections == device_sections.map(field_digest).transpose()? => base_revision,
+                _ => return Err(error("request-id-integrity")),
+            };
             if !complete {
                 self.lww_recover_intents()?;
             }
             return self
-                .completed_intent(header, &intent)?
+                .completed_request(header, &digest, Some(base_revision))?
                 .ok_or_else(|| error("replacement-intent-incomplete"));
         }
         self.lww_recover_intents()?;
@@ -3234,16 +3450,18 @@ impl PersistentStore {
         self.verify_intent_device_revision(&header.request_id)?;
         verify(self.device_store()?.connection(), header.binding_authority)?;
         let result = self.finish_lww_replacement(header, staging_id, changes, stamp, digest, false)?;
+        let receipts = keeps_receipts(&self.connection)?;
+        let publish = queued(&self.connection, header.binding_authority)?;
         let tx = self.device_store_mut()?.transaction()?;
         verify(&tx, header.binding_authority)?;
         verify_device_intent_revision(&tx, &header.request_id)?;
         device_store::begin_mutation_remote(&tx)?;
         device_store::sections::restore_frozen_backup_sections(&tx, sections, stamp)?;
         for (key, value) in device_changes {
-            put_unit(&tx, key, stamp, value, &header.request_id, Some(header.binding_authority))?;
+            put_unit(&tx, key, stamp, value, &header.request_id, publish)?;
         }
         device_store::finish_mutation_remote(&tx)?;
-        tx.execute("UPDATE lww_intents SET complete=1 WHERE request_id=?1", [&header.request_id])?;
+        close_intent(&tx, &header.request_id, receipts)?;
         tx.execute("DELETE FROM lww_intent_rows WHERE request_id=?1", [&header.request_id])?;
         tx.execute("DELETE FROM lww_intent_failures WHERE request_id=?1", [&header.request_id])?;
         tx.execute("DELETE FROM lww_intent_proofs WHERE request_id=?1", [&header.request_id])?;
@@ -3259,6 +3477,23 @@ impl PersistentStore {
         let rows = FrozenRows::new(&self.repository_root)?;
         for change in changes { rows.insert(intent_rows::target_row(change)?)?; }
         self.lww_replace_target_rows(header, staging_id, &rows)
+    }
+    /// The result of the Target intent issued for `staging_id` under the request of `header`,
+    /// recovered first when unfinished, so a retry never reads the stage that activation removes.
+    pub(super) fn lww_target_receipt(&mut self, header: &Header, staging_id: &str) -> StoreResult<Option<RevisionResult>> {
+        let row: Option<(String, String, String, bool)> = self.device_store()?.connection().query_row(
+            "SELECT authority,body,digest,complete FROM lww_intents WHERE request_id=?1", [&header.request_id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        ).optional()?;
+        let Some((authority, body, digest, complete)) = row else { return Ok(None) };
+        let Stored::Whole(Intent::Target { staging_id: stage, .. }) = read_stored(&body, &digest)? else {
+            return Err(error("request-id-integrity"));
+        };
+        if authority != header.binding_authority.0.to_string() || stage != staging_id {
+            return Err(error("request-id-integrity"));
+        }
+        if !complete { self.lww_recover_intents()?; }
+        self.completed_request(header, &digest, None)?.ok_or_else(|| error("intent-quarantined")).map(Some)
     }
     pub(super) fn lww_replace_target_rows(
         &mut self, header: &Header, staging_id: &str, changes: &FrozenRows,
@@ -3348,11 +3583,12 @@ impl PersistentStore {
                 missing.extend(self.copy_device_unit_bodies(std::iter::once(&change))?);
                 Ok(())
             })?;
+            let receipts = keeps_receipts(&self.connection)?;
             let tx = self.device_store_mut()?.transaction()?;
             verify(&tx, header.binding_authority)?;
             verify_device_intent_revision(&tx, &header.request_id)?;
             reset_target_device_rows(&tx, header, changes, header.binding_authority, &missing)?;
-            tx.execute("UPDATE lww_intents SET complete=1 WHERE request_id=?1", [&header.request_id])?;
+            close_intent(&tx, &header.request_id, receipts)?;
             tx.execute("DELETE FROM lww_intent_rows WHERE request_id=?1", [&header.request_id])?;
             tx.execute("DELETE FROM lww_intent_failures WHERE request_id=?1", [&header.request_id])?;
             tx.execute("DELETE FROM lww_intent_proofs WHERE request_id=?1", [&header.request_id])?;
@@ -3423,7 +3659,7 @@ fn replacement_changes(
             .map(|(_, value)| value)
             .or_else(|| before.cloned())
             .unwrap_or(UnitValue::Deleted);
-        if prior != value {
+        if !super::value_parts::same_content(tx, &prior, &value)? {
             changes.insert(intent_rows::replacement_row(&key, &value, source_value.is_some() && staged != source_value.as_ref())?)?;
         }
         Ok(())
@@ -3520,15 +3756,14 @@ pub(crate) fn completed_device_replacement_receipt(
         |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?)),
     ).optional()?;
     let Some((authority, body, digest, complete)) = row else { return Ok(None); };
-    let intent: Intent = serde_json::from_str(&body)?;
-    let Intent::Replacement { staging_id: stage, base_revision, device_sections: Some(_), .. } = intent
+    #[cfg(test)]
+    crate::persistent_store::hash_work::observe("native_replacement_receipt", body.len());
+    let (Stored::Whole(Intent::Replacement { staging_id: stage, base_revision, device_sections: Some(_), .. })
+    | Stored::Receipt(Receipt::ReplacementReceipt { staging_id: stage, base_revision, device_sections: Some(_), .. })) = read_stored(&body, &digest)?
         else { return Err(error("request-id-integrity")); };
     if authority != header.binding_authority.0.to_string() || stage != staging_id || base_revision < 0 {
         return Err(error("request-id-integrity"));
     }
-    #[cfg(test)]
-    crate::persistent_store::hash_work::observe("native_replacement_receipt", body.len());
-    if risunest_sync_wire::hash(body.as_bytes()) != digest { return Err(error("request-id-integrity")); }
     if !complete { return Ok(None); }
     let committed: Option<(String,i64)> = library.query_row(
         "SELECT digest,revision FROM lww_requests WHERE request_id=?1", [&header.request_id],
@@ -3541,6 +3776,91 @@ pub(crate) fn completed_device_replacement_receipt(
     Ok(Some(RevisionResult { revision }))
 }
 
+/// A new selection epoch makes older switch requests stale. A stop between stores leaves
+/// ordinary library receipts for the next startup pass.
+fn forget_previous_switches(library: &Connection, device: &Connection, latest: &str) -> StoreResult<()> {
+    let tx = device.unchecked_transaction()?;
+    let earlier = tx.prepare(
+        "SELECT request_id FROM lww_intents WHERE complete=1 AND request_id<>?1
+         AND CASE WHEN json_valid(body) THEN json_extract(body,'$.kind')='switch' END",
+    )?.query_map([latest], |row| row.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+    if earlier.is_empty() { return Ok(()); }
+    for id in &earlier {
+        tx.execute("DELETE FROM lww_intents WHERE request_id=?1", [id])?;
+    }
+    tx.commit()?;
+    let tx = library.unchecked_transaction()?;
+    for id in earlier {
+        tx.execute("DELETE FROM lww_binding_switch_requests WHERE request_id=?1", [&id])?;
+        tx.execute("DELETE FROM lww_binding_switch_retained WHERE request_id=?1", [&id])?;
+        tx.execute("DELETE FROM lww_requests WHERE request_id=?1 AND activated_generation IS NULL", [&id])?;
+    }
+    tx.commit()?;
+    Ok(())
+}
+
+/// Deletes the receipts of ordinary commits that no intent, unpublished version, unfinished
+/// receive, external stage or switch request names. Replacement receipts stay, since restores
+/// read them.
+pub(super) fn forget_ordinary_requests(library: &Connection, device: &Connection) -> StoreResult<()> {
+    if let Some(latest) = library.query_row(
+        "SELECT request_id FROM lww_binding_switch_requests ORDER BY rowid DESC LIMIT 1", [], |row| row.get::<_, String>(0),
+    ).optional()? {
+        forget_previous_switches(library, device, &latest)?;
+    }
+    let named = device
+        .prepare(
+            "SELECT request_id FROM lww_intents UNION SELECT version FROM lww_outbox
+             UNION SELECT request_id FROM lww_receive_rows UNION SELECT request_id FROM lww_receive WHERE finished=0
+             UNION SELECT substr(hash,7) FROM external_lww_objects WHERE substr(hash,1,6)='stage/'",
+        )?
+        .query_map([], |row| row.get::<_, String>(0))?
+        .collect::<rusqlite::Result<BTreeSet<_>>>()?;
+    let ordinary = library
+        .prepare(
+            "SELECT request_id FROM lww_requests WHERE activated_generation IS NULL
+             AND request_id NOT IN (SELECT version FROM lww_outbox)
+             AND request_id NOT IN (SELECT request_id FROM lww_receive_rows)
+             AND request_id NOT IN (SELECT request_id FROM lww_binding_switch_requests)",
+        )?
+        .query_map([], |row| row.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let tx = library.unchecked_transaction()?;
+    for request in ordinary.iter().filter(|request| !named.contains(*request)) {
+        tx.execute("DELETE FROM lww_requests WHERE request_id=?1", [request])?;
+    }
+    tx.commit()?;
+    Ok(())
+}
+
+/// Publications and initialized scopes are read only for the current authority, so a switch
+/// keeps those of the authority it switched to, carried over or not.
+pub(super) fn forget_other_authorities(db: &Connection, current: &str) -> StoreResult<()> {
+    db.execute("DELETE FROM lww_publications WHERE authority<>?1", [current])?;
+    db.execute("DELETE FROM lww_initialization_scopes WHERE authority<>?1", [current])?;
+    Ok(())
+}
+/// Whether the library was connected to a target at least once. One that never was keeps no
+/// queue, since its first connection queues every unit.
+pub(super) fn ever_connected(library: &Connection) -> StoreResult<bool> {
+    Ok(library.query_row("SELECT library_id IS NOT NULL FROM lww_binding_identity WHERE singleton=1", [], |row| row.get(0))?)
+}
+/// The authority a library write is queued for, or none before the first connection.
+pub(super) fn queued(library: &Connection, authority: DecimalU64) -> StoreResult<Option<DecimalU64>> {
+    Ok(ever_connected(library)?.then_some(authority))
+}
+/// Deletes the queue of a library that was never connected. Nothing reads it before the first
+/// connection, which queues every unit.
+pub(super) fn forget_unconnected_queue(library: &Connection, device: Option<&Connection>) -> StoreResult<()> {
+    if ever_connected(library)? {
+        return Ok(());
+    }
+    // Each batch commits separately, including before a released library is upgraded.
+    for db in device.into_iter().chain(std::iter::once(library)) {
+        while db.execute("DELETE FROM lww_outbox WHERE rowid IN (SELECT rowid FROM lww_outbox LIMIT 512)", [])? == 512 {}
+    }
+    Ok(())
+}
 fn carry_units(db: &Connection, old: DecimalU64, new: DecimalU64) -> StoreResult<()> {
     let (old, new) = (old.0.to_string(), new.0.to_string());
     db.execute("UPDATE lww_outbox SET authority=?2 WHERE authority=?1", params![old, new])?;
@@ -3600,6 +3920,7 @@ fn reset_target_device(
 fn reset_target_device_rows(tx: &Transaction<'_>, header: &Header, received: &FrozenRows, binding: DecimalU64, missing: &BTreeSet<String>) -> StoreResult<()> {
     tx.execute("DELETE FROM hypa_embeddings", [])?;
     tx.execute("DELETE FROM plugin_device_storage", [])?;
+    mark_removed_units(tx, "1", [])?;
     tx.execute("DELETE FROM lww_units", [])?;
     tx.execute("DELETE FROM lww_outbox", [])?;
     tx.execute("DELETE FROM lww_receive_rows", [])?;
@@ -3812,20 +4133,10 @@ pub(super) fn record_archive_state(
         UnitValue::Deleted
     };
     let key = unit_key(&["archive", char_id])?;
-    put_unit(
-        tx,
-        &key,
-        context.stamp,
-        &value,
-        &context.header.request_id,
-        if context.incoming.is_some() {
-            None
-        } else {
-            Some(context.header.binding_authority)
-        },
-    )?;
-    if context.incoming.is_none() {
-        ensure_publishable_parents(tx, &key, context.header.binding_authority)?;
+    let publish = if context.incoming.is_some() { None } else { queued(tx, context.header.binding_authority)? };
+    put_unit(tx, &key, context.stamp, &value, &context.header.request_id, publish)?;
+    if let Some(binding) = publish {
+        ensure_publishable_parents(tx, &key, binding)?;
     } else if let Some(incoming) = context.incoming {
         witness_received(tx, incoming, context.header.binding_authority)?;
     }
@@ -4033,6 +4344,9 @@ impl PersistentStore {
     ) -> StoreResult<UnitStatePage> {
         validate_header(header)?;
         let page = self.lww_read_unit_state(header.binding_authority, after, limit)?;
+        if !ever_connected(&self.connection)? {
+            return Ok(page);
+        }
         for db in [
             &mut self.connection,
             &mut self.device_store.as_mut().map_err(error)?.connection,

@@ -57,17 +57,98 @@ fn trigger_sql(table: &str, event: &str, kind: &str, key1: &str, key2: &str) -> 
         ON CONFLICT(generation,kind,key1,key2) DO UPDATE SET revision=excluded.revision; END", event.to_lowercase())
 }
 
-pub(super) fn create_schema(db: &Connection) -> StoreResult<()> {
-    db.execute_batch(SCHEMA)?;
+/// An entry change names the record locator of its field, which must still exist, so a
+/// map is removed entry by entry before its field.
+fn record_entry_trigger_sql(event: &str) -> String {
+    let row = if event == "DELETE" { "OLD" } else { "NEW" };
+    format!("CREATE TRIGGER content_change_record_entries_{} AFTER {event} ON record_entries
+        WHEN EXISTS(SELECT 1 FROM content_change_context WHERE generation={row}.generation)
+        BEGIN SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM record_fields
+            WHERE generation={row}.generation AND field_id={row}.field_id)
+            THEN RAISE(ABORT, 'record entry has no field') END;
+        INSERT INTO content_changes(generation,kind,key1,key2,revision)
+        SELECT c.generation,f.family,f.key1,f.key2,c.revision FROM content_change_context c, record_fields f
+        WHERE c.singleton=1 AND f.generation={row}.generation AND f.field_id={row}.field_id
+        ON CONFLICT(generation,kind,key1,key2) DO UPDATE SET revision=excluded.revision; END", event.to_lowercase())
+}
+
+/// The typed root selector of the UI feed, published beside the logical `root` key.
+fn root_change_trigger_sql(table: &str, event: &str, columns: &str, selector: &str) -> String {
+    let row = if event == "DELETE" { "OLD" } else { "NEW" };
+    let selector = selector.replace("ROW", row);
+    format!("CREATE TRIGGER root_change_{table}_{} AFTER {event}{columns} ON {table}
+        WHEN EXISTS(SELECT 1 FROM content_change_context WHERE generation={row}.generation)
+        BEGIN INSERT INTO root_changes(generation,selector,revision)
+        SELECT generation,{selector},revision FROM content_change_context WHERE singleton=1
+        ON CONFLICT(generation,selector) DO UPDATE SET revision=excluded.revision; END", event.to_lowercase())
+}
+
+fn triggers() -> Vec<(String, String)> {
+    let mut triggers = Vec::new();
     for (table, kind, key1, key2) in super::content_locators::tracked_tables() {
         for event in ["INSERT", "UPDATE", "DELETE"] {
-            db.execute_batch(&trigger_sql(table, event, kind, key1, key2))?;
+            triggers.push((
+                format!("content_change_{table}_{}", event.to_lowercase()),
+                trigger_sql(table, event, kind, key1, key2),
+            ));
         }
+    }
+    triggers
+}
+
+pub(super) fn v2_triggers() -> Vec<(String, String)> {
+    let mut triggers = Vec::new();
+    for (table, kind, key1, key2) in super::content_locators::tracked_v2_tables() {
+        for event in ["INSERT", "UPDATE", "DELETE"] {
+            triggers.push((
+                format!("content_change_{table}_{}", event.to_lowercase()),
+                trigger_sql(table, event, kind, key1, key2),
+            ));
+        }
+    }
+    for event in ["INSERT", "UPDATE", "DELETE"] {
+        triggers.push((
+            format!("content_change_record_entries_{}", event.to_lowercase()),
+            record_entry_trigger_sql(event),
+        ));
+    }
+    for (table, columns, selector) in super::content_locators::root_selectors() {
+        for event in ["INSERT", "UPDATE", "DELETE"] {
+            let columns = if event == "UPDATE" { columns } else { "" };
+            triggers.push((
+                format!("root_change_{table}_{}", event.to_lowercase()),
+                root_change_trigger_sql(table, event, columns, selector),
+            ));
+        }
+    }
+    triggers
+}
+
+pub(super) fn create_schema(db: &Connection) -> StoreResult<()> {
+    create_with(db, triggers())
+}
+
+pub(super) fn create_v2_schema(db: &Connection) -> StoreResult<()> {
+    create_with(db, v2_triggers())
+}
+
+fn create_with(db: &Connection, triggers: Vec<(String, String)>) -> StoreResult<()> {
+    db.execute_batch(SCHEMA)?;
+    for (_, sql) in triggers {
+        db.execute_batch(&sql)?;
     }
     Ok(())
 }
 
 pub(super) fn validate_schema(db: &Connection) -> StoreResult<()> {
+    validate_with(db, triggers())
+}
+
+pub(super) fn validate_v2_schema(db: &Connection) -> StoreResult<()> {
+    validate_with(db, v2_triggers())
+}
+
+fn validate_with(db: &Connection, triggers: Vec<(String, String)>) -> StoreResult<()> {
     // Compare the complete definitions, including constraints and tracking expressions.
     let reference = Connection::open_in_memory()?;
     reference.execute_batch(SCHEMA)?;
@@ -92,19 +173,16 @@ pub(super) fn validate_schema(db: &Connection) -> StoreResult<()> {
             return Err(StoreError::SchemaMismatch { message: "Content change schema is incompatible".into() });
         }
     }
-    for (table, kind, key1, key2) in super::content_locators::tracked_tables() {
-        for event in ["INSERT", "UPDATE", "DELETE"] {
-            let name = format!("content_change_{table}_{}", event.to_lowercase());
-            let actual: Option<String> = db
-                .query_row(
-                    "SELECT sql FROM sqlite_master WHERE type='trigger' AND name=?1",
-                    [name],
-                    |r| r.get(0),
-                )
-                .optional()?;
-            if actual.as_deref() != Some(&trigger_sql(table, event, kind, key1, key2)) {
-                return Err(StoreError::SchemaMismatch { message: "Content change tracking is incompatible".into() });
-            }
+    for (name, sql) in triggers {
+        let actual: Option<String> = db
+            .query_row(
+                "SELECT sql FROM sqlite_master WHERE type='trigger' AND name=?1",
+                [name],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if actual.as_deref() != Some(&sql) {
+            return Err(StoreError::SchemaMismatch { message: "Content change tracking is incompatible".into() });
         }
     }
     Ok(())
@@ -134,6 +212,7 @@ pub(super) fn full_replacement(
     revision: i64,
 ) -> StoreResult<()> {
     tx.execute("DELETE FROM content_changes", [])?;
+    super::root_store::clear_changes(tx, generation)?;
     tx.execute("UPDATE content_change_consumers SET rebuild_required=1", [])?;
     tx.execute(
         "UPDATE content_change_floor SET generation=?1,revision=?2 WHERE singleton=1",
@@ -180,20 +259,8 @@ pub(crate) fn page(
     after_key: Option<&ContentKey>,
     limit: usize,
 ) -> StoreResult<Vec<ContentKey>> {
-    if limit == 0 || limit > 1024 || after_revision < 0 {
-        return Err(invalid("Invalid content change page"));
-    }
     let db = &lease.connection;
-    let generation = active_generation(db)?;
-    let revision = current_revision(db)?;
-    let (floor_generation, floor): (String, i64) = db.query_row(
-        "SELECT generation,revision FROM content_change_floor WHERE singleton=1",
-        [],
-        |r| Ok((r.get(0)?, r.get(1)?)),
-    )?;
-    if floor_generation != generation || after_revision < floor || after_revision > revision {
-        return Err(invalid("Content index rebuild required"));
-    }
+    let (generation, revision) = page_bounds(db, after_revision, limit)?;
     let (kind, key1, key2) = after_key
         .map(|k| (k.kind.as_str(), k.key1.as_str(), k.key2.as_str()))
         .unwrap_or(("", "", ""));
@@ -219,6 +286,48 @@ pub(crate) fn page(
         )?
         .collect::<Result<Vec<_>, _>>()?;
     Ok(keys)
+}
+
+/// The root selectors changed after `after_revision`, or `None` when more than `limit` did.
+/// Read through the lease that projects them, with the floor of `page`.
+pub(super) fn root_page(
+    lease: &super::RevisionReadLease,
+    after_revision: i64,
+    limit: usize,
+) -> StoreResult<Option<Vec<super::root_store::RootSelector>>> {
+    let db = &lease.connection;
+    let (generation, _) = page_bounds(db, after_revision, limit)?;
+    let mut selectors = Vec::new();
+    let mut after = after_revision;
+    loop {
+        let rows = super::root_store::read_changes(db, &generation, after, limit + 1 - selectors.len())?;
+        let Some(&(_, last)) = rows.last() else {
+            return Ok(Some(selectors));
+        };
+        after = last;
+        selectors.extend(rows.into_iter().map(|(selector, _)| selector));
+        if selectors.len() > limit {
+            return Ok(None);
+        }
+    }
+}
+
+/// The generation and revision a page reads, once its cursor is known to be above the floor.
+fn page_bounds(db: &Connection, after_revision: i64, limit: usize) -> StoreResult<(String, i64)> {
+    if limit == 0 || limit > 1024 || after_revision < 0 {
+        return Err(invalid("Invalid content change page"));
+    }
+    let generation = active_generation(db)?;
+    let revision = current_revision(db)?;
+    let (floor_generation, floor): (String, i64) = db.query_row(
+        "SELECT generation,revision FROM content_change_floor WHERE singleton=1",
+        [],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    if floor_generation != generation || after_revision < floor || after_revision > revision {
+        return Err(invalid("Content index rebuild required"));
+    }
+    Ok((generation, revision))
 }
 
 /// Called in the transaction that commits verified local capture references.
@@ -294,6 +403,7 @@ pub(crate) fn prune(tx: &Transaction<'_>) -> StoreResult<i64> {
         "DELETE FROM content_changes WHERE generation=?1 AND revision<=?2",
         params![generation, cutoff],
     )?;
+    super::root_store::prune_changes(tx, &generation, cutoff)?;
     tx.execute(
         "UPDATE content_change_floor SET revision=?2 WHERE singleton=1 AND generation=?1",
         params![generation, cutoff],
@@ -342,6 +452,28 @@ impl PersistentStore {
     ) -> StoreResult<Vec<ContentKey>> {
         let reader = self.working_set_reader(lease)?;
         page(reader, after_revision, after_key.as_ref(), limit)
+    }
+
+    /// The root selectors of the same window, as `["root"]`, `["field",name]` and
+    /// `["member",field,name]`, or `None` when more than `limit` changed.
+    pub(crate) fn working_set_root_changes(
+        &self,
+        lease: &str,
+        after_revision: i64,
+        limit: usize,
+    ) -> StoreResult<Option<Vec<Vec<String>>>> {
+        use super::root_store::RootSelector;
+        let reader = self.working_set_reader(lease)?;
+        Ok(root_page(reader, after_revision, limit)?.map(|selectors| {
+            selectors
+                .into_iter()
+                .map(|selector| match selector {
+                    RootSelector::Root => vec![String::from("root")],
+                    RootSelector::Field(field) => vec![String::from("field"), field],
+                    RootSelector::Member { field, member } => vec![String::from("member"), field, member],
+                })
+                .collect()
+        }))
     }
 
     /// Called only once the renderer has installed the projection for `revision`.

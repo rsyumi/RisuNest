@@ -248,9 +248,20 @@ describe('coordinator review regressions', () => {
         const database = makeDatabase()
         database.characters[0].chats = [{ id: 'chat', name: 'Chat', message: [{ role: 'user', data: 'Before' }] } as any]
         database.characters.push({ ...structuredClone(database.characters[0]), chaId: 'delete-me' })
-        database.characterOrder = ['char-a', 'delete-me']
+        database.characters.push({ ...structuredClone(database.characters[0]), chaId: 'char-c', chats: [] })
+        database.characterOrder = ['char-a', 'delete-me', 'char-c']
+        database.loadouts = [{ id: 'loadout', name: 'Loadout', lastUsed: 0, favorite: false, characterIds: ['char-a', 'delete-me'],
+            modules: [], globalVariables: {}, presetName: '', personaId: '' }]
         const { coordinator, store } = await durableHarness(database, 'char-a')
-        const commit = vi.spyOn(store, 'commit')
+        const storeCommit = store.commit.bind(store)
+        // The user reorders the list and renames the loadout while the deletion is written.
+        const commit = vi.spyOn(store, 'commit').mockImplementationOnce(async (input) => {
+            const result = await storeCommit(input)
+            database.characterOrder = ['char-c', 'delete-me', 'char-a']
+            database.loadouts[0].name = 'Renamed during the write'
+            coordinator.markPersistentDataDirty(0)
+            return result
+        })
         const entered = deferred<void>()
         const resume = deferred<void>()
         const acquire = store.acquireRevision.bind(store)
@@ -274,10 +285,13 @@ describe('coordinator review regressions', () => {
         await expect(deleting).resolves.toBe(true)
         expect((await store.readRoot()).value.username).toBe('Fixture')
         expect(database.username).toBe('Concurrent root edit')
+        expect(database.characterOrder).toEqual(['char-c', 'char-a'])
+        expect(database.loadouts[0]).toMatchObject({ name: 'Renamed during the write', characterIds: ['char-a'] })
         expect(commit.mock.calls[0][0].rootMutations).toBeUndefined()
         expect(commit.mock.calls[0][0].root).toBeUndefined()
         await coordinator.flushPendingDataLocally('preserve-concurrent-edits')
-        expect((await store.readRoot()).value.username).toBe('Concurrent root edit')
+        expect((await store.readRoot()).value).toMatchObject({ username: 'Concurrent root edit', characterOrder: ['char-c', 'char-a'],
+            loadouts: [{ name: 'Renamed during the write', characterIds: ['char-a'] }] })
         expect((await store.readConversation('char-a', 'chat'))?.value.message[0].data).toBe('Concurrent chat edit')
         expect(await store.readCharacter('delete-me')).toBeNull()
     })

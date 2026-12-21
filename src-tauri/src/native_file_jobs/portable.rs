@@ -11,7 +11,7 @@ use crate::{
     },
     local_backup::CancellationProbe,
     persistent_store::PersistentStore,
-    portable_backup::{self, Catalog, VerifiedArchive},
+    portable_backup::{self, storage_full, Catalog, VerifiedArchive},
 };
 use std::{
     fs::{self, File},
@@ -224,23 +224,21 @@ impl CancellationProbe for Probe<'_> {
         })
     }
 }
-fn storage_full(mut error: &(dyn std::error::Error + 'static)) -> bool {
-    loop {
-        if error.downcast_ref::<std::io::Error>().is_some_and(|error| error.kind() == std::io::ErrorKind::StorageFull)
-            || error.downcast_ref::<serde_json::Error>().is_some_and(|error| error.io_error_kind() == Some(std::io::ErrorKind::StorageFull))
-            || error.downcast_ref::<rusqlite::Error>().is_some_and(|error| matches!(error, rusqlite::Error::SqliteFailure(code, _) if code.code == rusqlite::ErrorCode::DiskFull)) {
-            return true;
-        }
-        match error.source() { Some(source) => error = source, None => return false }
-    }
-}
 fn error(error: impl std::fmt::Display + 'static) -> NativeJobError {
     let value = &error as &dyn std::any::Any;
+    if let Some(device) = value.downcast_ref::<DeviceBackupError>() {
+        match device.code.as_str() {
+            "device-cancelled" => return NativeJobError::new("cancelled", &device.message),
+            "local-storage-full" => return NativeJobError::new(&device.code, &device.message),
+            _ => {}
+        }
+    }
     if value.downcast_ref::<portable_backup::Error>().is_some_and(|error| matches!(error, portable_backup::Error::Cancelled))
         || value.downcast_ref::<Box<portable_backup::Error>>().is_some_and(|error| matches!(error.as_ref(), portable_backup::Error::Cancelled)) {
         return NativeJobError::new("cancelled", "Portable backup was cancelled");
     }
     let full = value.downcast_ref::<std::io::Error>().is_some_and(|error| storage_full(error))
+        || value.downcast_ref::<crate::persistent_store::StoreError>().is_some_and(|error| storage_full(error))
         || value.downcast_ref::<portable_backup::Error>().is_some_and(|error| storage_full(error))
         || value.downcast_ref::<Box<portable_backup::Error>>().is_some_and(|error| storage_full(error.as_ref()))
         || value.downcast_ref::<rusqlite::Error>().is_some_and(|error| storage_full(error));
@@ -256,13 +254,6 @@ fn error(error: impl std::fmt::Display + 'static) -> NativeJobError {
         crate::native_log::failure_text(&error)
     };
     NativeJobError::new(if full { "local-storage-full" } else { "portable-backup-failed" }, message)
-}
-fn device_error(failure: DeviceBackupError) -> NativeJobError {
-    if failure.code == "device-cancelled" {
-        NativeJobError::new("cancelled", failure.message)
-    } else {
-        error(failure)
-    }
 }
 fn portable_error(failure: portable_backup::Error) -> NativeJobError {
     match failure {
@@ -698,7 +689,7 @@ fn restore_portable_inner(
         job.set_phase(JobPhase::StagingDatabase).map_err(error)?;
         probe.stage(super::JobStage::FinalizingStaging, super::StageUnit::Items, None)?;
         let stage = store
-            .stage_portable_records(&archive.db, &probe)
+            .stage_portable_records(crate::persistent_store::portable::PortableSource::Raw(&archive.db), &probe)
             .map_err(error)?;
         let mut committed = false;
         let mut restore_inventory = None;
@@ -1134,7 +1125,7 @@ mod tests {
 
     #[test]
     fn non_cancellation_device_errors_keep_the_portable_failure_contract() {
-        let failure = device_error(DeviceBackupError {
+        let failure = error(DeviceBackupError {
             code: "device-storage-failed".into(),
             message: "synthetic storage failure".into(),
             cause: None,
@@ -1586,6 +1577,9 @@ mod tests {
     #[test]
     fn portable_disk_full_keeps_its_classification_through_wrappers() {
         let disk_full = || std::io::Error::from(std::io::ErrorKind::StorageFull);
+        assert_eq!(error(DeviceBackupError::from(disk_full())).code, "local-storage-full");
+        let sqlite = rusqlite::Error::SqliteFailure(rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_FULL), None);
+        assert_eq!(error(DeviceBackupError::from(sqlite)).code, "local-storage-full");
         let directory = tempfile::tempdir().unwrap();
         let cas = PayloadCas::new(directory.path()).unwrap();
         let bytes = vec![0; 256 * 1024];
@@ -1643,6 +1637,30 @@ mod tests {
         let mut wrapped = portable_backup::Error::Json(shape());
         assert!(!crate::native_log::failure_text(&&mut wrapped).contains(PRIVATE));
         assert!(wrapped.to_string().contains("json-shape at line 1 column"));
+    }
+
+    #[test]
+    #[ignore = "ten-run storage measurement"]
+    fn ten_run_growth_backup() {
+        let root = tempfile::tempdir().unwrap();
+        let mut store = library(root.path());
+        crate::server_sync::lww_tests::put_asset(&mut store, "assets/synthetic.png", b"synthetic backup body");
+        drop(store);
+        let jobs = root.path().join("jobs");
+        fs::create_dir(&jobs).unwrap();
+        let output = tempfile::tempdir().unwrap();
+        let destination = output.path().join("library.risunest");
+        crate::persistent_store::tests::ten_run_growth(root.path(), "backup", &[], |store, _| {
+            let revision = store.revision().unwrap();
+            let job = super::super::JobRegistry::default().create_internal(
+                super::super::JobKind::ExportPortableBackup, Some(revision), vec![], false,
+            ).unwrap();
+            let owned = super::super::create_owned_directory(&jobs, &job.id()).unwrap();
+            let result = export_portable(Some(&destination), revision, &owned, &root.path().join("handoffs"), store, &job, None, "synthetic").unwrap();
+            super::super::cleanup_one_owned_directory(&jobs, &owned, &job.id()).unwrap();
+            assert_eq!(fs::metadata(&destination).unwrap().len(), result.source_bytes);
+            assert_eq!(fs::read_dir(output.path()).unwrap().count(), 1);
+        });
     }
 
     #[test]
@@ -2016,7 +2034,7 @@ mod tests {
         let before = target_store.read_root(None).unwrap().value;
         let before_roots = rusqlite::Connection::open(target.join("persistent/persistent.sqlite"))
             .unwrap()
-            .query_row::<i64, _, _>("SELECT count(*) FROM root", [], |r| r.get(0))
+            .query_row::<i64, _, _>("SELECT count(*) FROM library_roots", [], |r| r.get(0))
             .unwrap();
         let restore = registry
             .create_internal(
@@ -2043,7 +2061,7 @@ mod tests {
         assert_eq!(failure.code, "revision-conflict");
         let db = rusqlite::Connection::open(target.join("persistent/persistent.sqlite")).unwrap();
         assert_eq!(
-            db.query_row::<i64, _, _>("SELECT count(*) FROM root", [], |r| r.get(0))
+            db.query_row::<i64, _, _>("SELECT count(*) FROM library_roots", [], |r| r.get(0))
                 .unwrap(),
             before_roots
         );

@@ -628,7 +628,7 @@ fn account_credentials_are_rejected_by_commits_and_hidden_from_native_reads() {
         assert!(matches!(store.commit(&commit), Err(StoreError::Validation { .. })));
         assert_eq!(store.revision().unwrap(), revision);
     }
-    store.connection.execute("UPDATE root SET value=json_set(value,'$.account',json('{\"token\":\"synthetic-old\"}'))", []).unwrap();
+    put_root_field(&mut store, "account", &json!({"token":"synthetic-old"}));
     assert!(store.read_root(None).unwrap().value.get("account").is_none());
     assert!(store.materialize(None).unwrap().get("account").is_none());
 }
@@ -720,7 +720,7 @@ fn conversation_catalog_honors_configured_recent_and_cursor() {
 
 #[test]
 fn conversation_catalog_extracts_only_typed_summary_fields_from_large_details() {
-    let (_directory, store, _) = open_fixture();
+    let (_directory, mut store, _) = open_fixture();
     for mut detail in [
         json!({}),
         json!({"folderId": null, "bindedPersona": null, "fmIndex": null}),
@@ -732,10 +732,11 @@ fn conversation_catalog_extracts_only_typed_summary_fields_from_large_details() 
         json!({"fmIndex": u64::MAX}),
     ] {
         detail["scriptState"] = json!({"large": "x".repeat(128 * 1024)});
-        store.connection.execute(
-            "UPDATE conversations SET detail = ?1 WHERE character_id = 'char-a' AND conversation_id = 'conv-short'",
-            [serde_json::to_string(&detail).unwrap()],
-        ).unwrap();
+        put_record_body(
+            &mut store,
+            crate::persistent_store::query::conversation_owner("char-a", "conv-short"),
+            &serde_json::to_string(&detail).unwrap(),
+        );
         let page = store.query_conversations(&ConversationQuery {
             character_id: "char-a".to_owned(), order: QueryOrder::Configured, limit: 10, cursor: None,
         }, None).unwrap();
@@ -770,6 +771,7 @@ fn conversation_catalog_includes_chat_list_metadata() {
             delete_count: 0,
             messages: Vec::new(),
             conversation: Some(Value::Object(detail.clone())),
+            patch: None,
             configured_index: None,
         },
     );
@@ -917,6 +919,7 @@ fn conversation_windows_resolve_last_and_absent_far_duplicate_anchors() {
             delete_count: 1,
             messages: vec![first],
             conversation: None,
+            patch: None,
             configured_index: None,
         },
     );
@@ -930,6 +933,7 @@ fn conversation_windows_resolve_last_and_absent_far_duplicate_anchors() {
             delete_count: 1,
             messages: vec![last],
             conversation: None,
+            patch: None,
             configured_index: None,
         },
     );
@@ -1067,6 +1071,7 @@ fn conversation_metadata_windows_exclude_bodies_and_classify_parser_work() {
             delete_count: 1,
             messages: vec![dynamic, disabled],
             conversation: None,
+            patch: None,
             configured_index: None,
         },
     );
@@ -1135,6 +1140,7 @@ fn conversation_metadata_windows_mark_only_marker_free_text_bodies_parser_inert(
             delete_count: 0,
             messages,
             conversation: None,
+            patch: None,
             configured_index: None,
         },
     );
@@ -1189,6 +1195,7 @@ fn conversation_metadata_windows_without_parser_work_keep_ids_and_disabled_flags
             delete_count: 1,
             messages: vec![dynamic, disabled, thoughts],
             conversation: None,
+            patch: None,
             configured_index: None,
         },
     );
@@ -1247,6 +1254,7 @@ fn replace_range_supports_append_insert_delete_and_conversation_lifecycle() {
             delete_count: 0,
             messages: vec![message("append")],
             conversation: None,
+            patch: None,
             configured_index: None,
         },
     );
@@ -1260,6 +1268,7 @@ fn replace_range_supports_append_insert_delete_and_conversation_lifecycle() {
             delete_count: 0,
             messages: vec![message("insert")],
             conversation: None,
+            patch: None,
             configured_index: None,
         },
     );
@@ -1273,6 +1282,7 @@ fn replace_range_supports_append_insert_delete_and_conversation_lifecycle() {
             delete_count: 1,
             messages: vec![],
             conversation: None,
+            patch: None,
             configured_index: None,
         },
     );
@@ -1300,6 +1310,7 @@ fn replace_range_supports_append_insert_delete_and_conversation_lifecycle() {
             conversation: Some(json!({
                 "id": "conv-new", "name": "New chat", "note": "", "localLore": []
             })),
+            patch: None,
             configured_index: None,
         },
     );
@@ -1345,6 +1356,7 @@ fn replace_range_creates_conversation_at_explicit_configured_position() {
                 "fmIndex": -1,
                 "unknownDetail": { "keep": false }
             })),
+            patch: None,
             configured_index: Some(0),
         },
     );
@@ -1386,6 +1398,7 @@ fn replace_range_creates_conversation_at_explicit_configured_position() {
                 conversation: Some(json!({
                     "id": "conv-branch", "name": "Collision", "note": "", "localLore": []
                 })),
+                patch: None,
                 configured_index: Some(0),
             }]),
             ..empty_working_set_commit(revision)
@@ -1434,6 +1447,7 @@ fn conversation_append_after_deletion_preserves_configured_order() {
             delete_count: 0,
             messages: vec![message("appended")],
             conversation: Some(json!({"name": "Appended"})),
+            patch: None,
             configured_index: None,
         },
     );
@@ -1470,6 +1484,7 @@ fn conversation_insert_after_deletion_uses_the_visible_position() {
             delete_count: 0,
             messages: Vec::new(),
             conversation: Some(json!({"name": "Third"})),
+            patch: None,
             configured_index: None,
         },
     );
@@ -1491,6 +1506,7 @@ fn conversation_insert_after_deletion_uses_the_visible_position() {
             delete_count: 0,
             messages: Vec::new(),
             conversation: Some(json!({"name": "Inserted"})),
+            patch: None,
             configured_index: Some(1),
         },
     );
@@ -1516,12 +1532,12 @@ fn conversation_membership_batch_captures_its_final_explicit_order() {
             ConversationMutation::ReplaceRange {
                 character_id: "char-a".into(), conversation_id: "inserted".into(),
                 start: 0, delete_count: 0, messages: vec![],
-                conversation: Some(json!({"name":"Inserted"})), configured_index: Some(0),
+                conversation: Some(json!({"name":"Inserted"})), patch: None, configured_index: Some(0),
             },
             ConversationMutation::ReplaceRange {
                 character_id: "char-a".into(), conversation_id: "appended".into(),
                 start: 0, delete_count: 0, messages: vec![],
-                conversation: Some(json!({"name":"Appended"})), configured_index: None,
+                conversation: Some(json!({"name":"Appended"})), patch: None, configured_index: None,
             },
         ]),
         ..empty_working_set_commit(1)
@@ -1540,10 +1556,10 @@ fn conversation_membership_batch_captures_its_final_explicit_order() {
 #[test]
 fn conversation_field_projection_preserves_recent_time_until_last_date_changes() {
     let (_directory, mut store, _) = open_fixture();
-    store.connection.execute(
-        "UPDATE conversations SET recent_at=123,detail=json_remove(detail,'$.lastDate') WHERE conversation_id='conv-short'",
-        [],
-    ).unwrap();
+    edit_record_body(&mut store, crate::persistent_store::query::conversation_owner("char-a", "conv-short"), |detail| {
+        detail.shift_remove("lastDate");
+    });
+    store.connection.execute("UPDATE conversations SET recent_at=123 WHERE conversation_id='conv-short'", []).unwrap();
     let edit = |field: &str, value: Option<Value>| match value {
         Some(value) => super::super::lww::UnitMutation::Set {
             key: super::super::lww::unit_key(&["conversation","char-a","conv-short",field]).unwrap(), value,
@@ -1590,6 +1606,7 @@ fn conversation_reorder_rewrites_configured_order_without_touching_messages() {
             delete_count: 0,
             messages: vec![message("appended")],
             conversation: Some(json!({"name": "Appended"})),
+            patch: None,
             configured_index: None,
         },
     );
@@ -1977,20 +1994,22 @@ fn ordinary_commit_during_a_lease_does_not_copy_any_generation_family() {
             ..empty_working_set_commit(1)
         })
         .expect("seed counted plugin record");
-    let count_records = |store: &PersistentStore| {
-        super::GENERATION_TABLES
+    let stored_generations = |store: &PersistentStore| {
+        super::GENERATION_STORAGE
             .iter()
-            .map(|(table, _)| {
+            .flat_map(|(table, _)| {
                 store
                     .connection
-                    .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
-                        row.get::<_, i64>(0)
-                    })
-                    .expect("count generation records")
+                    .prepare(&format!("SELECT DISTINCT generation FROM {table}"))
+                    .expect("prepare generation query")
+                    .query_map([], |row| row.get::<_, String>(0))
+                    .expect("list stored generations")
+                    .collect::<Result<Vec<_>, _>>()
+                    .expect("collect stored generations")
             })
-            .collect::<Vec<_>>()
+            .collect::<std::collections::BTreeSet<_>>()
     };
-    let before = count_records(&store);
+    let before = stored_generations(&store);
     let generation_before =
         super::active_generation(&store.connection).expect("read generation before leased commit");
 
@@ -2002,7 +2021,7 @@ fn ordinary_commit_during_a_lease_does_not_copy_any_generation_family() {
         })
         .expect("commit root while lease is active");
 
-    assert_eq!(count_records(&store), before);
+    assert_eq!(stored_generations(&store), before);
     assert_eq!(
         super::active_generation(&store.connection).expect("read generation after leased commit"),
         generation_before
@@ -2198,6 +2217,7 @@ fn wal_lease_keeps_every_final_record_family_and_native_export_canonical() {
                 delete_count: 0,
                 messages: vec![message("writer-message")],
                 conversation: None,
+                patch: None,
                 configured_index: None,
             }]),
             delete_character_ids: Some(vec!["char-b".to_owned()]),
@@ -2345,6 +2365,7 @@ fn revision_lease_survives_append_delete_root_change_and_staged_replace() {
                 delete_count: 0,
                 messages: vec![message("active-append")],
                 conversation: None,
+                patch: None,
                 configured_index: None,
             }]),
             delete_character_ids: Some(vec!["char-b".to_owned()]),
@@ -2756,8 +2777,9 @@ fn replace_range_updates_conversation_detail_and_preserves_recent_at_without_it(
             messages: vec![message("appended")],
             conversation: Some(json!({
                 "id": "conv-short", "name": "Renamed chat", "note": "updated",
-                "localLore": [], "lastDate": 999
+                "localLore": [], "lastDate": 999, "hypaV3Data": { "summary": "h".repeat(64 * 1024) }
             })),
+            patch: None,
             configured_index: None,
         },
     );
@@ -2793,6 +2815,17 @@ fn replace_range_updates_conversation_detail_and_preserves_recent_at_without_it(
         "updated"
     );
 
+    // An append without a record reads none: the record's extracted field is unreadable now. It
+    // changes only the count, so the listed name and recency stay as stored.
+    store
+        .connection
+        .execute(
+            "UPDATE conversations SET name='Listed', recent_at=5
+             WHERE generation=?1 AND character_id='char-a' AND conversation_id='conv-short'",
+            [active_generation(&store.connection).expect("read active generation")],
+        )
+        .expect("plant listed columns");
+    assert!(crate::persistent_store::tests::zero_overflow_pages(&store, &["record_fields"]) > 0);
     commit(
         &mut store,
         revision,
@@ -2803,6 +2836,7 @@ fn replace_range_updates_conversation_detail_and_preserves_recent_at_without_it(
             delete_count: 0,
             messages: vec![message("later")],
             conversation: None,
+            patch: None,
             configured_index: None,
         },
     );
@@ -2811,7 +2845,8 @@ fn replace_range_updates_conversation_detail_and_preserves_recent_at_without_it(
         .iter()
         .find(|item| item.id == "conv-short")
         .expect("short summary after append");
-    assert_eq!(short.recent_at, 999);
+    assert_eq!(short.name, "Listed");
+    assert_eq!(short.recent_at, 5);
     assert_eq!(short.message_count, 4);
 }
 
@@ -2837,6 +2872,7 @@ fn conversation_metadata_preserves_detail_without_decoding_messages_across_revis
             delete_count: 0,
             messages: vec![message("metadata-append")],
             conversation: Some(revised_detail.clone()),
+            patch: None,
             configured_index: None,
         },
     );
@@ -2935,6 +2971,7 @@ fn summary_recent_at_falls_back_to_message_time_then_zero() {
             delete_count: 0,
             messages: vec![message("timed")],
             conversation: Some(json!({ "name": "From message", "note": "", "localLore": [] })),
+            patch: None,
             configured_index: None,
         },
     );
@@ -2948,6 +2985,7 @@ fn summary_recent_at_falls_back_to_message_time_then_zero() {
             delete_count: 0,
             messages: vec![],
             conversation: Some(json!({ "name": "Empty", "note": "", "localLore": [] })),
+            patch: None,
             configured_index: None,
         },
     );
@@ -3016,6 +3054,7 @@ fn replace_range_clamps_out_of_bounds_indices() {
             delete_count: 5,
             messages: vec![message("tail")],
             conversation: None,
+            patch: None,
             configured_index: None,
         },
     );
@@ -3029,6 +3068,7 @@ fn replace_range_clamps_out_of_bounds_indices() {
             delete_count: 100,
             messages: vec![message("only")],
             conversation: None,
+            patch: None,
             configured_index: None,
         },
     );
@@ -3068,6 +3108,7 @@ fn revision_leases_isolate_conversation_reads() {
             delete_count: 0,
             messages: vec![message("live-only")],
             conversation: None,
+            patch: None,
             configured_index: None,
         },
     );
@@ -3155,17 +3196,18 @@ fn reopen_invalidates_runtime_and_legacy_leases_then_reclaims_inactive_generatio
             ..empty_working_set_commit(2)
         })
         .expect("fork active generation");
-    store
-        .connection
-        .execute_batch(
-            "
-            INSERT INTO root (generation, value)
-                VALUES ('revision-legacy', '{\"username\":\"Legacy pinned\"}');
-            INSERT INTO snapshot_leases (lease, generation, revision, created_at)
-                VALUES ('snapshot-legacy', 'revision-legacy', 2, 4102444800000);
-            ",
+    let legacy = store.connection.transaction().expect("begin legacy generation");
+    let legacy_root = br#"{"username":"Legacy pinned"}"#;
+    crate::persistent_store::root_store::write_root(&legacy, "revision-legacy", legacy_root)
+        .expect("seed legacy root");
+    legacy
+        .execute(
+            "INSERT INTO snapshot_leases (lease, generation, revision, created_at)
+                VALUES ('snapshot-legacy', 'revision-legacy', 2, 4102444800000)",
+            [],
         )
         .expect("seed rollback-compatible legacy lease");
+    legacy.commit().expect("commit legacy generation");
     drop(store);
 
     let mut store = PersistentStore::open(directory.path()).expect("reopen after runtime lease drop");
@@ -3186,7 +3228,7 @@ fn reopen_invalidates_runtime_and_legacy_leases_then_reclaims_inactive_generatio
     let expired_generation_rows: i64 = store
         .connection
         .query_row(
-            "SELECT COUNT(*) FROM root WHERE generation = 'revision-legacy'",
+            "SELECT COUNT(*) FROM library_roots WHERE generation = 'revision-legacy'",
             [],
             |row| row.get(0),
         )
@@ -3232,7 +3274,7 @@ fn pilot_mutated_database_supports_generation_cow_compatible_reopen_read_and_com
         compatibility
             .query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))
             .expect("read schema version"),
-        i64::from(super::schema::SCHEMA_VERSION)
+        i64::from(super::schema::V2_SCHEMA_VERSION)
     );
     assert_eq!(
         super::current_revision(&compatibility).expect("read pilot revision through COW path"),
@@ -3240,13 +3282,9 @@ fn pilot_mutated_database_supports_generation_cow_compatible_reopen_read_and_com
     );
     let source =
         super::active_generation(&compatibility).expect("read pilot generation through COW path");
-    let source_root: String = compatibility
-        .query_row(
-            "SELECT value FROM root WHERE generation = ?1",
-            [&source],
-            |row| row.get(0),
-        )
-        .expect("read pilot root through COW path");
+    let source_root = crate::persistent_store::query::root_text(&compatibility, &source)
+        .expect("read pilot root through COW path")
+        .expect("pilot root exists");
     assert_eq!(
         serde_json::from_str::<Value>(&source_root).expect("parse pilot root")["username"],
         "Pilot-mutated root"
@@ -3264,7 +3302,8 @@ fn pilot_mutated_database_supports_generation_cow_compatible_reopen_read_and_com
     let transaction = compatibility
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .expect("begin generation COW commit");
-    for (table, columns) in super::GENERATION_TABLES {
+    for (table, counted, uncounted) in super::GENERATION_BYTE_COLUMNS {
+        let columns = counted.iter().chain(uncounted.iter()).copied().collect::<Vec<_>>().join(", ");
         transaction
             .execute(
                 &format!(
@@ -3290,15 +3329,9 @@ fn pilot_mutated_database_supports_generation_cow_compatible_reopen_read_and_com
             .unwrap_or_else(|error| panic!("count target {table}: {error}"));
         assert_eq!(target_rows, source_rows, "generation COW copied {table}");
     }
-    transaction
-        .execute(
-            "UPDATE root SET value = ?2 WHERE generation = ?1",
-            params![
-                target,
-                serde_json::to_string(&json!({ "username": "Generation COW writer" }))
-                    .expect("serialize COW root")
-            ],
-        )
+    let cow_root = serde_json::to_vec(&json!({ "username": "Generation COW writer" }))
+        .expect("serialize COW root");
+    crate::persistent_store::root_store::write_root(&transaction, target, cow_root.as_slice())
         .expect("write generation COW root");
     transaction
         .execute(
@@ -3321,13 +3354,9 @@ fn pilot_mutated_database_supports_generation_cow_compatible_reopen_read_and_com
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .expect("resolve generation COW lease");
-    let leased_root: String = compatibility
-        .query_row(
-            "SELECT value FROM root WHERE generation = ?1",
-            [&leased_generation],
-            |row| row.get(0),
-        )
-        .expect("read generation COW lease");
+    let leased_root = crate::persistent_store::query::root_text(&compatibility, &leased_generation)
+        .expect("read generation COW lease")
+        .expect("leased root exists");
     assert_eq!(leased_revision, 2);
     assert_eq!(
         serde_json::from_str::<Value>(&leased_root).expect("parse leased COW root")["username"],
@@ -3449,4 +3478,250 @@ fn app_kv_accepts_only_the_two_job_marker_prefixes() {
             .expect("count app kv rows"),
         0
     );
+}
+
+/// The library and unit state after each seeded step, in the shape the released writer left
+/// it: the released rows with their logical bodies, message counts and sizes, content changes
+/// and shared units. Stamps and request identities are left out.
+fn released_step_dump(store: &PersistentStore, step: &str) -> Value {
+    use crate::persistent_store::query::{self, character_owner, conversation_owner, preset_owner};
+    let db = &store.connection;
+    let generation = active_generation(db).unwrap();
+    let rows = |sql: &str, body: &dyn Fn(&[Value]) -> Option<String>, at: Option<usize>| -> Vec<Value> {
+        let mut statement = db.prepare(sql).unwrap();
+        let count = statement.column_count();
+        let rows = statement
+            .query_map([&generation], |row| {
+                (0..count)
+                    .map(|index| {
+                        Ok(match row.get_ref(index)? {
+                            rusqlite::types::ValueRef::Null => Value::Null,
+                            rusqlite::types::ValueRef::Integer(value) => json!(value),
+                            rusqlite::types::ValueRef::Real(value) => json!(value),
+                            rusqlite::types::ValueRef::Text(text) => json!(String::from_utf8(text.to_vec()).unwrap()),
+                            rusqlite::types::ValueRef::Blob(bytes) => json!(format!("blob:{}", bytes.len())),
+                        })
+                    })
+                    .collect::<Result<Vec<_>, _>>()
+            })
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        rows.into_iter()
+            .map(|mut row| {
+                if let Some(at) = at {
+                    row[at] = body(&row).map_or(Value::Null, Value::String);
+                }
+                Value::Array(row)
+            })
+            .collect()
+    };
+    let text = |value: &Value| value.as_str().unwrap().to_owned();
+    let units = db
+        .prepare("SELECT key, value FROM lww_units ORDER BY key")
+        .unwrap()
+        .query_map([], |row| Ok(json!([row.get::<_, String>(0)?, row.get::<_, String>(1)?])))
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    json!({
+        "step": step,
+        "revision": store.revision().unwrap(),
+        "root": query::root_text(db, &generation).unwrap().map(|root| json!([root])).into_iter().collect::<Vec<_>>(),
+        "characters": rows(
+            "SELECT character_id, configured_index, recent_at, trashed, name, image, conversation_count, type,
+                creator_notes, trash_time, NULL, archived_object FROM characters WHERE generation=?1 ORDER BY character_id",
+            &|row| query::record_text(db, &generation, character_owner(&text(&row[0]))).unwrap(),
+            Some(10),
+        ),
+        "conversations": rows(
+            "SELECT character_id, conversation_id, configured_index, recent_at, name, message_count, NULL
+             FROM conversations WHERE generation=?1 ORDER BY character_id, conversation_id",
+            &|row| query::record_text(db, &generation, conversation_owner(&text(&row[0]), &text(&row[1]))).unwrap(),
+            Some(6),
+        ),
+        "presets": rows(
+            "SELECT preset_id, configured_index, name, image, NULL FROM bot_presets WHERE generation=?1 ORDER BY preset_id",
+            &|row| query::record_text(db, &generation, preset_owner(&text(&row[0]))).unwrap(),
+            Some(4),
+        ),
+        "messages": rows(
+            "SELECT character_id, conversation_id, count(*), sum(length(value)) FROM messages WHERE generation=?1
+             GROUP BY character_id, conversation_id ORDER BY 1, 2",
+            &|_| None,
+            None,
+        ),
+        "content_changes": rows(
+            "SELECT kind, key1, key2, revision FROM content_changes WHERE generation=?1 ORDER BY kind, key1, key2",
+            &|_| None,
+            None,
+        ),
+        "units": units,
+    })
+}
+
+/// One digest over the step dumps, independent of how their objects order their keys.
+fn step_dumps_digest(steps: &[Value]) -> String {
+    let mut digest = Sha256::new();
+    for step in steps {
+        for key in ["step", "revision", "root", "characters", "conversations", "presets", "messages", "content_changes", "units"] {
+            digest.update(key.as_bytes());
+            digest.update(serde_json::to_string(&step[key]).unwrap().as_bytes());
+        }
+    }
+    hex::encode(digest.finalize())
+}
+
+// The released writer's state after each step, captured at 1cc2b4728 by running the same steps,
+// with the order it dropped applied and the root change an empty mutation list no longer
+// records. Set RISUNEST_V1_GOLDEN_STEPS to that capture to compare step by step.
+const RELEASED_STEP_DUMPS: &str = "efb12f2fc3c9e17fb91b2ae05ba5aaf9c8cf58ec3de6697345ede2419a29b0a1";
+
+#[test]
+fn seeded_edits_leave_the_state_the_released_writer_left() {
+    let (_directory, mut store, database) = open_fixture();
+    let mut dumps = vec![released_step_dump(&store, "fixture")];
+    let mut step = |store: &mut PersistentStore, name: &str, input: Value| {
+        let mut input = input;
+        input["expectedRevision"] = json!(store.revision().unwrap());
+        let input: WorkingSetCommit = serde_json::from_value(input).unwrap();
+        store.commit(&input).unwrap_or_else(|error| panic!("{name}: {error:?}"));
+        dumps.push(released_step_dump(store, name));
+    };
+    step(&mut store, "root-mutations", json!({"rootMutations": [
+        {"type": "set", "key": "username", "value": "Changed"},
+        {"type": "set", "key": "zzNew", "value": {"b": 1, "a": [1, 2]}},
+        {"type": "delete", "key": "apiType"},
+        {"type": "set", "key": "formatversion", "value": 9}
+    ]}));
+    step(&mut store, "modules-whole", json!({"rootMutations": [
+        {"type": "set", "key": "modules", "value": [
+            {"id": "m1", "name": "One", "assets": [], "lorebook": []},
+            {"id": "m2", "name": "Two", "description": "d"}
+        ]}
+    ]}));
+    step(&mut store, "modules-edit", json!({"rootMutations": [
+        {"type": "set", "key": "modules", "value": [
+            {"id": "m3", "name": "Three"},
+            {"id": "m2", "name": "Two!", "description": "d"}
+        ]}
+    ]}));
+    step(&mut store, "personas-variables", json!({"rootMutations": [
+        {"type": "set", "key": "personas", "value": [
+            {"id": "p1", "name": "P1", "personaPrompt": "x", "icon": "", "note": "n"},
+            {"id": "p2", "name": "P2", "personaPrompt": "y", "icon": ""}
+        ]},
+        {"type": "set", "key": "explicitGlobalChatVariables", "value": {"toggle_a": "1", "v": "2"}},
+        {"type": "set", "key": "protectedPresetValues", "value": {"seperateModels": {"a": 1}}}
+    ]}));
+    step(&mut store, "personas-edit", json!({"rootMutations": [
+        {"type": "set", "key": "personas", "value": [
+            {"id": "p2", "name": "P2", "personaPrompt": "y2", "icon": ""},
+            {"id": "p3", "name": "P3", "personaPrompt": "z", "icon": ""}
+        ]},
+        {"type": "set", "key": "explicitGlobalChatVariables", "value": {"v": "3", "w": "4"}},
+        {"type": "delete", "key": "protectedPresetValues"}
+    ]}));
+    let mut detail = store.read_character("char-a", None).unwrap().unwrap().value;
+    detail["name"] = json!("Alpha Renamed");
+    detail["zzField"] = json!({"k": [1, 2, 3]});
+    step(&mut store, "character-detail", json!({"character": detail}));
+    let mut conversation = store.read_conversation_metadata("char-a", "conv-short", None).unwrap().unwrap().value.conversation;
+    conversation["name"] = json!("Short renamed");
+    conversation["scriptstate"] = json!({"x": 1, "y": "two"});
+    step(&mut store, "conversation-with-detail", json!({"conversations": [
+        {"type": "replace-range", "characterId": "char-a", "conversationId": "conv-short", "start": 2, "deleteCount": 0,
+         "messages": [{"role": "user", "data": "hello", "time": 5}], "conversation": conversation}
+    ]}));
+    step(&mut store, "conversation-count-only", json!({"conversations": [
+        {"type": "replace-range", "characterId": "char-a", "conversationId": "conv-long", "start": 130, "deleteCount": 0,
+         "messages": [{"role": "char", "data": "appended", "time": 6}]}
+    ]}));
+    step(&mut store, "conversation-count-only-delete", json!({"conversations": [
+        {"type": "replace-range", "characterId": "char-a", "conversationId": "conv-long", "start": 0, "deleteCount": 2,
+         "messages": []}
+    ]}));
+    let mut presets = database["botPresets"].as_array().unwrap().clone();
+    presets[1]["name"] = json!("Preset Alpha Renamed");
+    presets.remove(0);
+    presets.push(json!({"id": "preset-gamma", "name": "Preset Gamma", "mainPrompt": "g"}));
+    step(&mut store, "presets", json!({"replacePresets": presets}));
+    let current = store.read_root(None).unwrap().value;
+    let mut reordered = serde_json::Map::new();
+    for key in current.as_object().unwrap().keys().rev() {
+        reordered.insert(key.clone(), current[key].clone());
+    }
+    reordered.insert("username".to_owned(), json!("Whole"));
+    reordered.shift_remove("zzNew");
+    reordered.insert("zzWhole".to_owned(), json!([true]));
+    step(&mut store, "whole-root", json!({"root": Value::Object(reordered)}));
+    step(&mut store, "delete-character", json!({"deleteCharacterIds": ["char-c"]}));
+    let mut added = database["characters"][0].clone();
+    added["chaId"] = json!("char-d");
+    added["name"] = json!("Delta");
+    added["chats"][0]["id"] = json!("conv-delta");
+    step(&mut store, "add-character", json!({"addCharacter": added}));
+    step(&mut store, "unit-root", json!({"unitMutations": [
+        {"type": "set", "key": "[\"root\",\"username\"]", "value": "Unit"},
+        {"type": "set", "key": "[\"variable\",\"v\"]", "value": "9"},
+        {"type": "delete", "key": "[\"variable\",\"w\"]"},
+        {"type": "set", "key": "[\"record\",\"modules\",\"m2\"]", "value": {"id": "m2", "name": "Two unit", "description": "d"}},
+        {"type": "set", "key": "[\"exists\",\"modules\",\"m4\"]", "value": true},
+        {"type": "set", "key": "[\"record\",\"modules\",\"m4\"]", "value": {"id": "m4", "name": "Four"}},
+        {"type": "set", "key": "[\"persona\",\"p2\",\"name\"]", "value": "P2 unit"}
+    ]}));
+    step(&mut store, "unit-order", json!({"unitMutations": [
+        {"type": "set", "key": "[\"order\",\"modules\"]", "value": ["m4", "m2", "m3"]},
+        {"type": "delete", "key": "[\"exists\",\"persona\",\"p3\"]"}
+    ]}));
+    step(&mut store, "unit-order-applied", json!({"unitMutations": [
+        {"type": "set", "key": "[\"order\",\"modules\"]", "value": ["m4", "m2", "m3"]}
+    ]}));
+    step(&mut store, "unit-records", json!({"unitMutations": [
+        {"type": "set", "key": "[\"character\",\"char-a\",\"desc\"]", "value": "Unit description"},
+        {"type": "set", "key": "[\"character\",\"char-a\",\"lastInteraction\"]", "value": 77},
+        {"type": "set", "key": "[\"conversation\",\"char-a\",\"conv-short\",\"scriptstate\"]", "value": {"z": 3}},
+        {"type": "set", "key": "[\"preset\",\"preset-gamma\",\"mainPrompt\"]", "value": "g2"}
+    ]}));
+    step(&mut store, "unit-compact", json!({"unitMutations": [
+        {"type": "set", "key": "[\"character\",\"char-a\",\"name\"]", "value": "Alpha unit"},
+        {"type": "set", "key": "[\"character\",\"char-a\",\"creatorNotes\"]", "value": "Unit notes"},
+        {"type": "set", "key": "[\"conversation\",\"char-a\",\"conv-short\",\"note\"]", "value": "Unit note"},
+        {"type": "set", "key": "[\"preset\",\"preset-gamma\",\"name\"]", "value": "Gamma unit"}
+    ]}));
+    step(&mut store, "empty", json!({"rootMutations": []}));
+    if let Some(path) = std::env::var_os("RISUNEST_V1_GOLDEN_STEPS") {
+        let mut released: Vec<Value> = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+        let root_change = |dump: &Value| dump["content_changes"].as_array().unwrap().iter()
+            .position(|change| change[0] == "root").unwrap();
+        // An order set before a root record's presence in one commit applies and is published,
+        // where the released writer dropped it until the next step set it again. From then on
+        // the root last changed with that commit.
+        let order = released.iter().position(|dump| dump["step"] == "unit-order").unwrap();
+        for key in ["root", "units"] {
+            released[order][key] = released[order + 1][key].clone();
+        }
+        let ordered = released[order]["content_changes"][root_change(&released[order])][3].clone();
+        let reapplied = released[order + 1]["content_changes"][root_change(&released[order + 1])][3].clone();
+        for dump in &mut released[order + 1..] {
+            let at = root_change(dump);
+            if dump["content_changes"][at][3] == reapplied {
+                dump["content_changes"][at][3] = ordered.clone();
+            }
+        }
+        // An empty root mutation list does no root work, where the released writer rewrote the
+        // root and recorded a root change.
+        let empty = released.iter().position(|dump| dump["step"] == "empty").unwrap();
+        let before = released[empty - 1]["content_changes"][root_change(&released[empty - 1])][3].clone();
+        let at = root_change(&released[empty]);
+        released[empty]["content_changes"][at][3] = before;
+        eprintln!("released digest {}", step_dumps_digest(&released));
+        assert_eq!(released.len(), dumps.len());
+        for (released, live) in released.iter().zip(&dumps) {
+            for key in ["revision", "root", "characters", "conversations", "presets", "messages", "content_changes", "units"] {
+                assert_eq!(live[key], released[key], "{} {key}", live["step"]);
+            }
+        }
+    }
+    assert_eq!(step_dumps_digest(&dumps), RELEASED_STEP_DUMPS);
 }

@@ -733,6 +733,15 @@ pub(crate) trait Provider: Send + Sync {
         resume: Option<&'a ResumeState>,
         cancel: &'a Cancellation,
     ) -> ProviderFuture<'a, UploadResolution>;
+    /// Ends an upload session that will not be continued, for a provider that
+    /// keeps the uploaded parts until then. A session that is already gone, or
+    /// one the provider refuses to end, answers `Ok`.
+    fn abort_upload<'a>(
+        &'a self,
+        _repository: &'a RepositoryHandle,
+        _resume: &'a ResumeState,
+        _cancel: &'a Cancellation,
+    ) -> ProviderFuture<'a, ()> { Box::pin(async { Ok(()) }) }
     /// Presence, byte length and version of an immutable object, read from
     /// service metadata without reading its body. `known` is the locator a
     /// receipt already names; without it the object is resolved from the

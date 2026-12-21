@@ -187,7 +187,7 @@ const recoverFromTrash = (ids: string[]) => eachCharacter(ids, id => mutatePersi
     if (character.trashTime === undefined) return
     delete character.trashTime
     appendCharacterIdToOrder(root, id)
-}))
+}, { characterOrder: true }))
 
 // With a trash callback the sidebar order drops the folders this leaves empty, as moves in the catalog do.
 const removeCharacters = (ids: string[], type: 'normal' | 'permanent') => eachCharacter(ids, async id => {

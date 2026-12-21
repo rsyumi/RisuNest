@@ -622,7 +622,7 @@
         {#if picking}
             <div class="catalog-row-bar">
                 <button type="button" class="catalog-ib" aria-label={language.cancel} onclick={endSelection}><XIcon size={20} /></button>
-                <span class="catalog-ttl grow">{strings.pickForFolder}</span>
+                <span class="catalog-ttl catalog-grow">{strings.pickForFolder}</span>
                 <button type="button" class="catalog-btn pri" disabled={!selected.length} onclick={createFromPicked}>
                     <FolderPlusIcon size={16} />{strings.createWith.replace('{0}', selected.length.toLocaleString())}
                 </button>
@@ -633,7 +633,7 @@
                 <button type="button" class="catalog-ib" aria-label={strings.endSelection} onclick={endSelection}><XIcon size={20} /></button>
                 <span class="catalog-ttl">{strings.selected.replace('{0}', selected.length.toLocaleString())}</span>
                 <button type="button" class="catalog-btn" onclick={selectAll}><ListChecksIcon size={16} />{strings.selectAll}</button>
-                <span class="grow"></span>
+                <span class="catalog-grow"></span>
                 {#if !narrow}{@render actions()}{/if}
             </div>
         {:else}
@@ -645,7 +645,7 @@
                         <input type="search" bind:value={search} placeholder={language.search} autocomplete="off" aria-label={language.search} />
                     </label>
                 {:else}
-                    <span class="catalog-count grow">{summary}</span>
+                    <span class="catalog-count catalog-grow">{summary}</span>
                 {/if}
                 {#if tab === 'folders' || tab === 'all'}
                     <button type="button" class="catalog-btn" class:catalog-ib={narrow} aria-label={strings.newFolder} onclick={() => { picking = true; selected = [] }}>
@@ -665,7 +665,7 @@
                     </button>
                 {/each}
             </div>
-            <span class="grow"></span>
+            <span class="catalog-grow"></span>
             {#if !compact}<span class="catalog-count">{summary}</span>{/if}
             {#if tab === 'folders' && rootFolders.length && !query}
                 <button type="button" class="catalog-ib" aria-label={allOpen ? strings.collapseAll : strings.expandAll} title={allOpen ? strings.collapseAll : strings.expandAll}
@@ -872,7 +872,7 @@
             </button>
         </div>
         <div class="catalog-sheet-foot">
-            <span class="grow"></span>
+            <span class="catalog-grow"></span>
             <button type="button" class="catalog-btn" onclick={() => { moveSheet = null }}>{language.cancel}</button>
         </div>
     </div>
@@ -910,7 +910,7 @@
     .catalog-row-bar.wrap {
         flex-wrap: wrap;
     }
-    .grow {
+    .catalog-grow {
         flex: 1;
     }
     .catalog-ib {

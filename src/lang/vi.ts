@@ -1,5 +1,36 @@
 export const languageVietnamese = {
     risuNest: {
+        startup: {
+            upgradePreparing: 'Đang chuẩn bị chuyển đổi định dạng cơ sở dữ liệu',
+            upgrading: 'Đang chuyển đổi định dạng cơ sở dữ liệu ({0}%)',
+            upgradeVerifying: 'Đang kiểm tra cơ sở dữ liệu đã chuyển đổi ({0}%)',
+            upgradeSaving: 'Đang lưu cơ sở dữ liệu đã chuyển đổi',
+        },
+        dataHealth: {
+            upgradePending: 'Bạn có thể kiểm tra dữ liệu sau khi chuyển đổi định dạng cơ sở dữ liệu. Định dạng sẽ được chuyển đổi khi khởi động.',
+        },
+        serverSync: { localStorageFull: 'Thiết bị không đủ dung lượng lưu trữ. Hãy giải phóng dung lượng rồi thử lại.' },
+        boot: {
+            title: 'Không thể khởi động RisuNest',
+            upgradeNoSpace: 'Khi khởi động, RisuNest còn thiếu khoảng {0} dung lượng để chuyển đổi định dạng cơ sở dữ liệu. Hãy giải phóng dung lượng rồi khởi động lại RisuNest.',
+            upgradeNoSpaceUnknown: 'Không đủ dung lượng để chuyển đổi định dạng cơ sở dữ liệu. Hãy giải phóng dung lượng rồi khởi động lại RisuNest.',
+            upgradeFailed: 'Không thể chuyển đổi định dạng cơ sở dữ liệu. Nếu lỗi tương tự vẫn xuất hiện sau khi khởi động lại, hãy lưu dữ liệu gốc trước và gửi kèm chi tiết lỗi khi báo cáo sự cố.',
+            reclaimTitle: 'Giải phóng dung lượng',
+            reclaimHelp: 'Bạn có thể giải phóng dung lượng bằng cách xóa các mục bên dưới.',
+            reclaimFailed: 'Không thể xóa. Hãy thử lại.',
+            restart: 'Khởi động lại',
+        },
+        storage: {
+            downloadedModels: 'Mô hình đã tải xuống',
+            translationModels: 'Mô hình dịch',
+            preservedSources: 'Vùng lưu giữ tệp nguồn',
+            downloadedModelsHelp: 'Các mô hình đã tải xuống để chạy embedding, tóm tắt, TTS và các tính năng tương tự trên thiết bị này.',
+            translationModelsHelp: 'Các mô hình được tải xuống khi dịch với loại trình dịch là Firefox.',
+            preservedSourcesHelp: 'Các tệp được lưu riêng khi khôi phục bản sao lưu vì thư viện đã khôi phục không cần đến chúng.',
+            deleteDownloadedModelsConfirm: 'Xóa các mô hình đã tải xuống? Mô hình sẽ được tải xuống lại khi cần.',
+            deleteTranslationModelsConfirm: 'Xóa các mô hình dịch? Mô hình sẽ được tải xuống lại khi dịch.',
+            deletePreservedSourcesConfirm: 'Xóa các tệp trong vùng lưu giữ tệp nguồn? Không thể khôi phục các tệp đã xóa.',
+        },
         importDialog: {
             warningUpstreamRestoreLosses: 'Không thể khôi phục một phần dữ liệu bộ nhớ lạnh hoặc Inlay. Vui lòng kiểm tra dữ liệu đã khôi phục.',
         },

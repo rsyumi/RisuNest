@@ -251,6 +251,7 @@ impl Store {
         if create {
             fs::create_dir_all(root.parent().ok_or(Error::new("invalid-data-dir", 400))?)?;
         }
+        backup::discard_restore_stages(root);
         let root = crate::resolve_data_root(root)?;
         if create {
             fs::create_dir_all(&root)?;
@@ -378,7 +379,7 @@ impl Store {
             download_job_gate: Mutex::new(()),
             connection_gate: Mutex::new(()),
             trash_cursors: Mutex::new((0, 0)),
-            orphan_cursor: Mutex::new(maintenance::OrphanScan::default()),
+            orphan_cursor: Mutex::new(maintenance::OrphanScan::from_random_shard()),
             temporary_paths: Mutex::new(BTreeSet::new()),
             media_signer,
             heads: tokio::sync::watch::Sender::new(0),

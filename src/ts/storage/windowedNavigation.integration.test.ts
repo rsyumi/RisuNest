@@ -137,7 +137,7 @@ async function bootProductionApp(indexedDB: IDBFactory, seed?: Database) {
     if (seed) {
         const raw = factory.getRawPersistentDataStore()
         await raw.open()
-        const { database } = await preparation.prepareDatabaseForBootstrap(seed)
+        const database = await preparation.prepareDatabaseForBootstrap(seed)
         await raw.replaceFromDatabase(database, 0)
     }
     // Mirrors bootstrap's local-only persistent working-set installation.

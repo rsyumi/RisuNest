@@ -106,6 +106,41 @@ describe("portable file-job restart handoff", () => {
     expect(fixture.store.read()).toBeNull();
   });
 
+  it("saves again from the native handoff once an earlier run's iOS save reads as interrupted", async () => {
+    const fixture = resumeFixture();
+    const earlier = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+    fixture.store.write({
+      schema: "risunest.portable-export-intent/v1",
+      jobId: "synthetic-job",
+      publication: "ios-files",
+      suggestedName: "synthetic.risunest",
+      phase: "publishing",
+      requestId: earlier,
+    });
+    const acknowledged: string[] = [];
+    ios.acknowledge.mockImplementation(async (id: string) => {
+      if (id === earlier) expect(fixture.store.read()?.requestId).toBe(earlier);
+      acknowledged.push(id);
+    });
+    ios.resume.mockResolvedValueOnce(null);
+    await expect(resumePendingPortableExport(fixture.dependencies)).rejects.toMatchObject({ code: "ios-publication-unconfirmed" });
+    expect(fixture.store.read()).toMatchObject({ phase: "publishing", requestId: earlier });
+    expect(acknowledged).toEqual([]);
+
+    ios.resume.mockResolvedValueOnce({ interrupted: true });
+    let again: string | undefined;
+    ios.publish.mockImplementationOnce(async (request: { sourcePath: string; requestId: string }) => {
+      expect(request.sourcePath).toBe(result.handoffPath);
+      expect(fixture.store.read()).toMatchObject({ phase: "publishing", requestId: request.requestId });
+      again = request.requestId;
+      return { bytes: 1234 };
+    });
+    await expect(resumePendingPortableExport(fixture.dependencies)).resolves.toEqual(result);
+    expect(again).not.toBe(earlier);
+    expect(acknowledged).toEqual([earlier, again]);
+    expect(fixture.store.read()).toBeNull();
+  });
+
   it("keeps export intent outside every plugin storage prefix", () => {
     const { values, store } = intentStore();
     rememberPortableExport(

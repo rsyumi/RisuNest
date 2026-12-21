@@ -298,7 +298,7 @@ impl PersistentStore {
         for id in &presets {
             candidates.insert(("preset".to_owned(), id.clone()));
         }
-        for root in identity_rows(&tx, "SELECT value FROM root WHERE generation=?1", staging)? {
+        if let Some(root) = super::query::root_text(&tx, staging)? {
             let root = Document::parse(&root, Depth::Limited)?;
             let root = root.value().object()?;
             for (field, kind) in ROOT_RECORDS {
@@ -362,39 +362,25 @@ impl PersistentStore {
             tx.commit()?;
             return Ok(staged_source.then_some(STAGED_SOURCE));
         }
-        let rows = identity_rows(&tx, "SELECT value FROM root WHERE generation=?1", staging)?;
-        for text in rows {
-            tx.execute(
-                "UPDATE root SET value=?2 WHERE generation=?1",
-                params![staging, map.root_text(&text)?],
-            )?;
+        if let Some(text) = super::query::root_text(&tx, staging)? {
+            let remapped = map.root_text(&text)?;
+            super::root_store::write_root(&tx, staging, remapped.as_bytes())?;
         }
         for id in presets {
-            let raw: String = tx.query_row(
-                "SELECT value FROM bot_presets WHERE generation=?1 AND preset_id=?2",
-                params![staging, id],
-                |r| r.get(0),
-            )?;
+            let raw = super::query::record_body(&tx, staging, super::query::preset_owner(&id))?;
             let value = IdentityRemap::detail_text(&raw, PRESET_REMAPPED, |value| {
                 map.field(value, "id", "preset");
                 map.models(value);
             })?;
+            let remapped = map.id("preset", &id);
+            let record = remap_record(&tx, staging, super::query::preset_owner(&id), super::query::preset_owner(&remapped), &value)?;
             tx.execute(
-                "UPDATE bot_presets SET preset_id=?3,value=?4 WHERE generation=?1 AND preset_id=?2",
-                params![
-                    staging,
-                    id,
-                    map.id("preset", &id),
-                    value
-                ],
+                "UPDATE bot_presets SET preset_id=?3,compact_value=?4,external_fields=?5 WHERE generation=?1 AND preset_id=?2",
+                params![staging, id, remapped, record.compact, record.external_fields],
             )?;
         }
         for id in chars {
-            let raw: String = tx.query_row(
-                "SELECT detail FROM characters WHERE generation=?1 AND character_id=?2",
-                params![staging, id],
-                |r| r.get(0),
-            )?;
+            let raw = super::query::record_body(&tx, staging, super::query::character_owner(&id))?;
             let value = IdentityRemap::detail_text(&raw, &["chaId", "modules"], |value| map.character(value))?;
             let archive: Option<String> = tx.query_row(
                 "SELECT archived_object FROM characters WHERE generation=?1 AND character_id=?2",
@@ -408,7 +394,12 @@ impl PersistentStore {
                     Ok(serde_json::to_string(&archived)?)
                 })
                 .transpose()?;
-            tx.execute("UPDATE characters SET character_id=?3,detail=?4,archived_object=?5 WHERE generation=?1 AND character_id=?2",params![staging,id,map.id("character",&id),value,archive])?;
+            let remapped = map.id("character", &id);
+            let record = remap_record(&tx, staging, super::query::character_owner(&id), super::query::character_owner(&remapped), &value)?;
+            tx.execute(
+                "UPDATE characters SET character_id=?3,compact_detail=?4,external_fields=?5,archived_object=?6 WHERE generation=?1 AND character_id=?2",
+                params![staging, id, remapped, record.compact, record.external_fields, archive],
+            )?;
         }
         let chats = {
             let mut q = tx.prepare(
@@ -422,9 +413,20 @@ impl PersistentStore {
             rows
         };
         for (owner, id) in chats {
-            let raw: String = tx.query_row("SELECT detail FROM conversations WHERE generation=?1 AND character_id=?2 AND conversation_id=?3",params![staging,owner,id],|r|r.get(0))?;
+            let raw = super::query::record_body(&tx, staging, super::query::conversation_owner(&owner, &id))?;
             let value = IdentityRemap::detail_text(&raw, CHAT_REMAPPED, |value| map.chat(&owner, value))?;
-            tx.execute("UPDATE conversations SET character_id=?4,conversation_id=?5,detail=?6 WHERE generation=?1 AND character_id=?2 AND conversation_id=?3",params![staging,owner,id,map.id("character",&owner),map.conversation(&owner,&id),value])?;
+            let (remapped_owner, remapped) = (map.id("character", &owner), map.conversation(&owner, &id));
+            let record = remap_record(
+                &tx,
+                staging,
+                super::query::conversation_owner(&owner, &id),
+                super::query::conversation_owner(&remapped_owner, &remapped),
+                &value,
+            )?;
+            tx.execute(
+                "UPDATE conversations SET character_id=?4,conversation_id=?5,compact_detail=?6,external_fields=?7 WHERE generation=?1 AND character_id=?2 AND conversation_id=?3",
+                params![staging, owner, id, remapped_owner, remapped, record.compact, record.external_fields],
+            )?;
         }
         let message_owners = {
             let mut q = tx.prepare(
@@ -500,6 +502,21 @@ impl PersistentStore {
         tx.commit()?;
         Ok(layer)
     }
+}
+
+/// Moves a staged record's field rows to its remapped identity and stores its remapped body
+/// there. The caller renames the parent row with the returned columns.
+fn remap_record(
+    tx: &rusqlite::Transaction<'_>,
+    staging: &str,
+    from: super::record_fields::RecordOwner<'_>,
+    to: super::record_fields::RecordOwner<'_>,
+    body: &str,
+) -> StoreResult<super::record_fields::CompactRecord> {
+    if from != to {
+        super::record_fields::rekey_record(tx, staging, from, to)?;
+    }
+    super::commit::write_record_text(tx, staging, to, body.as_bytes())
 }
 
 fn identity_rows(db: &Connection, sql: &str, generation: &str) -> StoreResult<Vec<String>> {
@@ -612,6 +629,9 @@ fn remap_unit(db: &Connection, map: &IdentityRemap, key: &UnitKey, mut value: Un
         let mut archive = super::lww::archive_metadata(db, &value)?;
         archive.identity_remap.push(map.clone());
         value = super::lww::archive_value(db, &archive)?;
+    } else if super::value_parts::is_scriptstate(key) {
+        // The conversation ID belongs to the key. Its variables are opaque to remapping.
+        return Ok((map.key(key)?, value));
     } else if matches!(value, UnitValue::Inline { .. })
         || (matches!(value, UnitValue::Object { .. })
             && super::external_capture::is_large_unit(key))
@@ -743,6 +763,12 @@ mod tests {
         assert_eq!(chat["bookmarks"], json!(["message"]));
         assert_eq!(chat["bookmarkNames"], json!({"message":"kept"}));
         assert_eq!(chat["hypaV3Data"], json!({"memos":["message"]}));
+        // The extracted memory field moves with its conversation instead of staying under the old identity.
+        let generation = super::super::active_generation(&store.connection).unwrap();
+        let left: i64 = store.connection.query_row("SELECT count(*) FROM record_fields WHERE generation = ?1 AND key1 = 'char'", [&generation], |row| row.get(0)).unwrap();
+        assert_eq!(left, 0);
+        let owner = super::super::query::conversation_owner(id, chat["id"].as_str().unwrap());
+        assert_eq!(super::super::record_fields::record_fields(&store.connection, &generation, owner).unwrap().len(), 1);
     }
     #[test]
     fn remapping_stage_and_source_units_is_idempotent_before_intent_reservation() {

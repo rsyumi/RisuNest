@@ -4,20 +4,25 @@ import {
     PersistentRootModuleAppendRejectedError,
     canonicalJson,
     type PersistentConversationReplacementResult,
+    type PersistentCharacterMutationResult,
     type PersistentCharacterMutationState,
     type PersistentRootModuleAppend,
 } from './saveCoordinator'
 import type { Chat, Database, character } from './database.svelte'
-import type { AssetOwnerHead, CharacterDetail, WorkingSetCommit } from './persistentDataStore'
+import type { AssetOwnerHead, CharacterDetail, PersistentRoot, WorkingSetCommit } from './persistentDataStore'
 import { RevisionConflictError } from './persistentDataStore'
 import { createLeaseStub, createStoreStub } from './persistentDataStore.testSupport'
 import { createPluginStorageStore } from '../plugins/pluginStorageStore'
 import { createConversationSummaryStubFromChat } from './conversationResidency'
+import { projectRootSelection } from './storeSelectors'
 import {
     captureRoot,
     deferred,
     makeDatabase,
     makeStore,
+    publishRootMutations,
+    recordedDiagnostics,
+    rootSelectionReader,
     SaveCoordinator,
 } from './saveCoordinator.testSupport'
 
@@ -162,7 +167,7 @@ function makeGroupDeletionLease(database: Database, revision = 1) {
     const authoritative = structuredClone(database)
     return createLeaseStub({
         revision,
-        readRoot: vi.fn(async () => ({ revision, value: captureRoot(authoritative) })),
+        readRootSelection: rootSelectionReader(() => captureRoot(authoritative), revision),
         queryCharacters: vi.fn(async ({ trash }: { trash: boolean }) => ({
             revision,
             items: trash
@@ -188,7 +193,7 @@ function makeGroupDeletionLease(database: Database, revision = 1) {
 }
 
 function publishGroupDeletion(database: Database, state: any): void {
-    Object.assign(database, state.root)
+    publishRootMutations(database, state.rootMutations)
     for (const detail of state.relatedCharacters ?? []) {
         const live = database.characters.find((item) => item.chaId === detail.chaId)
         if (live) Object.assign(live, detail)
@@ -412,7 +417,7 @@ describe('SaveCoordinator', () => {
                 type: 'replace-range',
                 characterId: 'char-a',
                 conversationId: 'chat-b',
-                conversation: expect.objectContaining({ name: 'Resident won' }),
+                patch: { set: [['name', 'Resident won']], delete: [] },
             }),
         ])
         expect(database.characters[0].chats[0].name).toBe('A')
@@ -612,7 +617,7 @@ describe('SaveCoordinator', () => {
             type: 'replace-range',
             characterId: 'char-a',
             conversationId: 'chat-b',
-            conversation: expect.objectContaining({ name: 'Resident winner' }),
+            patch: { set: [['name', 'Resident winner']], delete: [] },
         })
         expect(coordinator.hasPendingPersistenceWork).toBe(false)
     })
@@ -649,14 +654,22 @@ describe('SaveCoordinator', () => {
 
     it('fences complete character replacement with an expected revision', async () => {
         const database = makeDatabase()
+        // A default this device filled in, which the stored root does not hold.
+        ;(database as unknown as Record<string, unknown>).deviceDefault = 'Filled locally'
         const store = createStoreStub({
-            readRoot: vi.fn(async () => ({ revision: 7, value: captureRoot(database) })),
+            readRoot: vi.fn(async () => {
+                const { deviceDefault: _deviceDefault, ...root } = captureRoot(database) as Record<string, unknown>
+                return { revision: 7, value: root as PersistentRoot }
+            }),
             readCharacter: vi.fn(async () => ({
                 revision: 7,
                 value: { type: 'character', chaId: 'char-a', name: 'Alpha' } as CharacterDetail,
             })),
             queryConversations: vi.fn(async () => ({ revision: 7, items: [] })),
-            commit: vi.fn(async () => ({ revision: 8 })),
+            commit: vi.fn(async ({ expectedRevision }) => {
+                if (expectedRevision === 7) (database.characters[0] as character).desc = 'Edited during the write'
+                return { revision: expectedRevision + 1 }
+            }),
         })
         const coordinator = new SaveCoordinator({
             store,
@@ -686,6 +699,10 @@ describe('SaveCoordinator', () => {
             expectedRevision: 7,
             replaceCharacter: expect.objectContaining({chaId:'char-a',name:'Updated'}),
         })
+
+        await coordinator.flushPendingDataLocally('after-fenced-replacement')
+        expect(store.commit).toHaveBeenCalledTimes(2)
+        expect(vi.mocked(store.commit).mock.calls[1][0].rootMutations ?? []).toEqual([])
     })
 
     it('captures a root module and its asset identities before queueing and alias reads', async () => {
@@ -694,11 +711,12 @@ describe('SaveCoordinator', () => {
         const readStarted = deferred<void>()
         const readFinished = deferred<void>()
         const release = vi.fn(async () => undefined)
+        const projected = vi.fn(async () => undefined)
         const store = createStoreStub({
             commit: vi.fn(async (_input: WorkingSetCommit) => ({ revision: 8 })),
             acquireRevision: vi.fn(async () => createLeaseStub({
                 revision: 7,
-                readRoot: vi.fn(async () => ({ revision: 7, value: captureRoot(database) })),
+                readRootSelection: async (selection) => projectRootSelection(captureRoot(database), 7, selection),
                 readAssetAliasesByKeys: vi.fn(async () => {
                     readStarted.resolve()
                     await readFinished.promise
@@ -712,7 +730,7 @@ describe('SaveCoordinator', () => {
             captureRoot: () => captureRoot(database),
             captureSelectedCharacter: () => database.characters[0],
             replaceDatabase: vi.fn(),
-            publishRootWorkingSet: (root) => Object.assign(database, root),
+            onRoutineUnitsCommitted: projected,
         })
         coordinator.initialize(7)
         const input: PersistentRootModuleAppend = {
@@ -745,10 +763,11 @@ describe('SaveCoordinator', () => {
             ],
             assetAliases: captured.assetAliases,
             assetOwnerHeads: [{
-                owner: { kind: 'root-module-assets', moduleId: database.modules?.[0]?.id ?? 'new-id' }, ...captured.ownerHead,
+                owner: { kind: 'root-module-assets', moduleId: captured.module.id }, ...captured.ownerHead,
             }],
         })
-        expect(database.modules).toEqual([captured.module])
+        // The working set receives the stored record and order, read by key.
+        expect(projected).toHaveBeenCalledExactlyOnceWith(8, ['["record","modules","captured-module"]', '["order","modules"]'])
         expect(release).toHaveBeenCalledOnce()
         await coordinator.flushPendingDataLocally('clean-captured-module')
         expect(store.commit).toHaveBeenCalledOnce()
@@ -790,12 +809,12 @@ describe('SaveCoordinator', () => {
         })
         const release = vi.fn(async () => undefined)
         const commit = vi.fn(async (_input: WorkingSetCommit) => ({ revision: 8 }))
-        const publishRootWorkingSet = vi.fn((root) => Object.assign(database, root))
+        const projected = vi.fn(async () => undefined)
         const store = createStoreStub({
             commit,
             acquireRevision: vi.fn(async () => createLeaseStub({
                 revision: 7,
-                readRoot: vi.fn(async () => ({ revision: 7, value: captureRoot(database) })),
+                readRootSelection: async (selection) => projectRootSelection(captureRoot(database), 7, selection),
                 readAssetOwnerHead,
                 readAssetAliasesByKeys: vi.fn(async () => ({ revision: 7, value: [] })),
                 release,
@@ -806,7 +825,7 @@ describe('SaveCoordinator', () => {
             captureRoot: () => captureRoot(database),
             captureSelectedCharacter: () => database.characters[0],
             replaceDatabase: () => undefined,
-            publishRootWorkingSet,
+            onRoutineUnitsCommitted: projected,
         })
         coordinator.initialize(7, database)
         const alias = {
@@ -846,29 +865,30 @@ describe('SaveCoordinator', () => {
             assetOwnerHeads: [{owner:{kind:'root-module-assets',moduleId:'new-id'},present:true,manifestHash:'3'.repeat(64),entryCount:1}],
         })
         expect(release).toHaveBeenCalledOnce()
-        expect(publishRootWorkingSet).toHaveBeenCalledOnce()
-        expect(database.modules.at(-1)).toEqual({
-            id: 'new-id',
-            name: 'Imported',
-            description: '',
-            assets: [['same', alias.key, 'PNG']],
-        })
+        expect(projected).toHaveBeenCalledExactlyOnceWith(8, ['["record","modules","new-id"]', '["order","modules"]'])
         expect(coordinator.revision).toBe(8)
     })
 
-    it('retains a concurrent live root mutation while the module commit awaits', async () => {
+    it('retains concurrent live and received root changes while the module commit awaits', async () => {
         const database = makeDatabase()
-        database.modules = []
+        // The stored module lacks a default this device filled in.
+        database.modules = [{ id: 'edited', name: 'Edited', description: '' }, { id: 'filled', name: 'Filled', description: '', lorebook: [] }]
         let resolveCommit!: (value: { revision: number }) => void
-        const commit = vi.fn(() => new Promise<{ revision: number }>((resolve) => {
-            resolveCommit = resolve
-        }))
-        const publishRootWorkingSet = vi.fn((root) => Object.assign(database, root))
+        const commit = vi.fn((_input: WorkingSetCommit) => commit.mock.calls.length > 1
+            ? Promise.resolve({ revision: 9 })
+            : new Promise<{ revision: number }>((resolve) => {
+                resolveCommit = resolve
+            }))
+        const projected = vi.fn(async () => undefined)
         const store = createStoreStub({
             commit,
             acquireRevision: vi.fn(async () => createLeaseStub({
                 revision: 7,
-                readRoot: vi.fn(async () => ({ revision: 7, value: captureRoot(database) })),
+                readRootSelection: async (selection) => {
+                    const root = structuredClone(captureRoot(database))
+                    delete root.modules![1].lorebook
+                    return projectRootSelection(root, 7, selection)
+                },
                 readAssetOwnerHead: vi.fn(async () => null),
                 readAssetAlias: vi.fn(async () => null),
                 release: vi.fn(async () => undefined),
@@ -879,7 +899,7 @@ describe('SaveCoordinator', () => {
             captureRoot: () => captureRoot(database),
             captureSelectedCharacter: () => database.characters[0],
             replaceDatabase: () => undefined,
-            publishRootWorkingSet,
+            onRoutineUnitsCommitted: projected,
         })
         coordinator.initialize(7, database)
 
@@ -890,11 +910,25 @@ describe('SaveCoordinator', () => {
         })
         await vi.waitFor(() => expect(commit).toHaveBeenCalledOnce())
         database.username = 'Concurrent username'
+        database.modules[0].name = 'Edited during the write'
+        // A receive adopted while the append waits stores a field this device did not edit.
+        database.mainPrompt = 'Received during the write'
+        coordinator.adoptAppliedUnitState(7, [{ type: 'set', key: 'mainPrompt', value: 'Received during the write' }], null, [])
         resolveCommit({ revision: 8 })
         await append
 
+        expect(projected).toHaveBeenCalledExactlyOnceWith(8, ['["record","modules","new-id"]', '["order","modules"]'])
         expect(database.username).toBe('Concurrent username')
-        expect(database.modules.at(-1)?.id).toBe('new-id')
+        expect(database.mainPrompt).toBe('Received during the write')
+        expect(database.modules[0].name).toBe('Edited during the write')
+
+        await coordinator.flushPendingDataLocally('after-module-append')
+        expect(commit).toHaveBeenCalledTimes(2)
+        expect(commit.mock.calls[1][0]).toEqual({
+            expectedRevision: 8,
+            rootMutations: [{ type: 'set', key: 'username', value: 'Concurrent username' }],
+            unitMutations: [{ key: '["record","modules","edited"]', type: 'set', value: { id: 'edited', name: 'Edited during the write', description: '' } }],
+        })
     })
 
     it('returns local module commit success before deferred official publication', async () => {
@@ -909,11 +943,12 @@ describe('SaveCoordinator', () => {
             clearTimeout: vi.fn(),
         }
         const pin = vi.fn(async () => { throw new Error('offline') })
+        const projected = vi.fn(async () => undefined)
         const store = createStoreStub({
             commit: vi.fn(async () => ({ revision: 8 })),
             acquireRevision: vi.fn(async () => createLeaseStub({
                 revision: 7,
-                readRoot: vi.fn(async () => ({ revision: 7, value: captureRoot(database) })),
+                readRootSelection: async (selection) => projectRootSelection(captureRoot(database), 7, selection),
                 readAssetOwnerHead: vi.fn(async () => null),
                 readAssetAlias: vi.fn(async () => null),
                 release: vi.fn(async () => undefined),
@@ -924,7 +959,7 @@ describe('SaveCoordinator', () => {
             captureRoot: () => captureRoot(database),
             captureSelectedCharacter: () => database.characters[0],
             replaceDatabase: () => undefined,
-            publishRootWorkingSet: (root) => Object.assign(database, root),
+            onRoutineUnitsCommitted: projected,
             officialPublisher: { pin },
             clock,
         })
@@ -937,7 +972,7 @@ describe('SaveCoordinator', () => {
         })).resolves.toBeUndefined()
 
         expect(coordinator.revision).toBe(8)
-        expect(database.modules.at(-1)?.id).toBe('new-id')
+        expect(projected).toHaveBeenCalledOnce()
         expect(pin).not.toHaveBeenCalled()
         expect(scheduled).toHaveLength(1)
     })
@@ -951,7 +986,7 @@ describe('SaveCoordinator', () => {
             name: 'root read',
             acquireRevision: async () => createLeaseStub({
                 revision: 7,
-                readRoot: vi.fn(async () => { throw new Error('root unavailable') }),
+                readRootSelection: vi.fn(async () => { throw new Error('root unavailable') }),
                 readAssetOwnerHead: vi.fn(async () => null),
                 readAssetAlias: vi.fn(async () => null),
                 release: vi.fn(async () => undefined),
@@ -961,7 +996,7 @@ describe('SaveCoordinator', () => {
             name: 'revision release',
             acquireRevision: async () => createLeaseStub({
                 revision: 7,
-                readRoot: vi.fn(async () => ({ revision: 7, value: captureRoot(makeDatabase()) })),
+                readRootSelection: async (selection) => projectRootSelection(captureRoot(makeDatabase()), 7, selection),
                 readAssetOwnerHead: vi.fn(async () => null),
                 readAssetAlias: vi.fn(async () => null),
                 release: vi.fn(async () => { throw new Error('release unavailable') }),
@@ -1016,7 +1051,7 @@ describe('SaveCoordinator', () => {
             commit: vi.fn(async () => { throw commitError }),
             acquireRevision: vi.fn(async () => createLeaseStub({
                 revision: 7,
-                readRoot: vi.fn(async () => ({ revision: 7, value: captureRoot(database) })),
+                readRootSelection: async (selection) => projectRootSelection(captureRoot(database), 7, selection),
                 readAssetOwnerHead: vi.fn(async () => null),
                 readAssetAlias: vi.fn(async () => null),
                 release: vi.fn(async () => undefined),
@@ -1052,7 +1087,7 @@ describe('SaveCoordinator', () => {
             commit: vi.fn(async () => ({ revision: 8 })),
             acquireRevision: vi.fn(async () => createLeaseStub({
                 revision: 7,
-                readRoot: vi.fn(async () => ({ revision: 7, value: captureRoot(database) })),
+                readRootSelection: async (selection) => projectRootSelection(captureRoot(database), 7, selection),
                 readAssetOwnerHead: vi.fn(async () => null),
                 readAssetAlias: vi.fn(async () => null),
                 release: vi.fn(async () => undefined),
@@ -1063,7 +1098,7 @@ describe('SaveCoordinator', () => {
             captureRoot: () => captureRoot(database),
             captureSelectedCharacter: () => database.characters[0],
             replaceDatabase: () => undefined,
-            publishRootWorkingSet: () => { throw callbackError },
+            onRoutineUnitsCommitted: async () => { throw callbackError },
         })
         coordinator.initialize(7, database)
 
@@ -1085,7 +1120,7 @@ describe('SaveCoordinator', () => {
             commit: vi.fn(async () => { throw commitError }),
             acquireRevision: vi.fn(async () => createLeaseStub({
                 revision: 7,
-                readRoot: vi.fn(async () => ({ revision: 7, value: captureRoot(database) })),
+                readRootSelection: async (selection) => projectRootSelection(captureRoot(database), 7, selection),
                 readAssetOwnerHead: vi.fn(async () => null),
                 readAssetAlias: vi.fn(async () => null),
                 release: vi.fn(async () => undefined),
@@ -1120,7 +1155,7 @@ describe('SaveCoordinator', () => {
             commit,
             acquireRevision: vi.fn(async () => createLeaseStub({
                 revision: 7,
-                readRoot: vi.fn(async () => ({ revision: 7, value: captureRoot(database) })),
+                readRootSelection: async (selection) => projectRootSelection(captureRoot(database), 7, selection),
                 readAssetOwnerHead: vi.fn(async () => null),
                 readAssetAliasesByKeys,
                 release,
@@ -1218,7 +1253,7 @@ describe('SaveCoordinator', () => {
             commit,
             acquireRevision: vi.fn(async () => createLeaseStub({
                 revision: 7,
-                readRoot: vi.fn(async () => ({ revision: 7, value: captureRoot(database) })),
+                readRootSelection: async (selection) => projectRootSelection(captureRoot(database), 7, selection),
                 readAssetOwnerHead: vi.fn(async () => null),
                 readAssetAliasesByKeys,
                 release: vi.fn(async () => undefined),
@@ -1251,7 +1286,7 @@ describe('SaveCoordinator', () => {
                 commit,
                 acquireRevision: vi.fn(async () => createLeaseStub({
                     revision: 7,
-                    readRoot: vi.fn(async () => ({ revision: 7, value: captureRoot(database) })),
+                    readRootSelection: async (selection) => projectRootSelection(captureRoot(database), 7, selection),
                     readAssetOwnerHead: vi.fn(async () => null),
                     readAssetAliasesByKeys: conflictingReadAssetAliasesByKeys,
                     release: vi.fn(async () => undefined),
@@ -1305,7 +1340,7 @@ describe('SaveCoordinator', () => {
             commit,
             acquireRevision: vi.fn(async () => createLeaseStub({
                 revision: 7,
-                readRoot: vi.fn(async () => ({ revision: 7, value: captureRoot(database) })),
+                readRootSelection: async (selection) => projectRootSelection(captureRoot(database), 7, selection),
                 readAssetOwnerHead: vi.fn(async () => null),
                 readAssetAliasesByKeys,
                 release: vi.fn(async () => undefined),
@@ -1841,10 +1876,7 @@ describe('SaveCoordinator', () => {
         const committed = deferred<{ revision: number }>()
         const store = createStoreStub({
             commit: vi.fn(() => committed.promise),
-            readRoot: vi.fn(async () => ({
-                revision: 3,
-                value: captureRoot(database),
-            })),
+            readRootSelection: async (selection) => projectRootSelection(captureRoot(database), 3, selection),
             queryPresets: vi.fn(async () => ({
                 revision: 3,
                 items: [
@@ -1858,6 +1890,7 @@ describe('SaveCoordinator', () => {
             })),
         })
         const publishPresetWorkingSet = vi.fn()
+        const { diagnostics, phases } = recordedDiagnostics()
         const coordinator = new SaveCoordinator({
             store,
             captureRoot: () => captureRoot(database),
@@ -1865,14 +1898,17 @@ describe('SaveCoordinator', () => {
             captureSelectedCharacter: () => database.characters[0],
             replaceDatabase: () => undefined,
             publishPresetWorkingSet,
+            diagnostics,
         })
         coordinator.initialize(3)
 
-        const mutation = coordinator.mutatePersistentPresets('rename', ({ root, presets }) => {
+        const mutation = coordinator.mutatePersistentPresets('change-preset', ({ root, presets }) => {
             root.botPresetsId = 1
             presets[1].name = 'Renamed'
         })
         await vi.waitFor(() => expect(store.commit).toHaveBeenCalledTimes(1))
+        // A renderer lost now leaves the write entry as the native report's last phase.
+        await vi.waitFor(() => expect(phases().at(-1)).toEqual({ operation: 'preset-activation', phase: 'write-entry', revision: 3 }))
 
         expect(store.commit).toHaveBeenCalledWith({
             expectedRevision: 3,
@@ -1889,20 +1925,22 @@ describe('SaveCoordinator', () => {
 
         expect(publishPresetWorkingSet).toHaveBeenCalledWith({
             revision: 4,
-            root: expect.objectContaining({ botPresetsId: 1 }),
+            rootMutations: [{key: 'botPresetsId', type: 'set', value: 1}],
             presets: [
                 { name: 'First', mainPrompt: '0' },
                 { name: 'Renamed', mainPrompt: '1' },
             ],
         })
         expect(coordinator.revision).toBe(4)
+        expect(phases()).toEqual(['read', 'preparation', 'write-entry', 'write-outcome', 'projection', 'settled']
+            .map((phase, index) => ({ operation: 'preset-activation', phase, revision: index < 3 ? 3 : 4 })))
     })
 
     it('does not publish an explicit preset mutation when the atomic commit fails', async () => {
         const database = makeDatabase()
         const store = createStoreStub({
             commit: vi.fn().mockRejectedValue(new Error('preset commit failed')),
-            readRoot: vi.fn(async () => ({ revision: 8, value: captureRoot(database) })),
+            readRootSelection: async (selection) => projectRootSelection(captureRoot(database), 8, selection),
             queryPresets: vi.fn(async () => ({
                 revision: 8,
                 items: [{ id: '0', configuredIndex: 0, name: 'First' }],
@@ -1913,6 +1951,7 @@ describe('SaveCoordinator', () => {
             })),
         })
         const publishPresetWorkingSet = vi.fn()
+        const { diagnostics, events, phases } = recordedDiagnostics()
         const coordinator = new SaveCoordinator({
             store,
             captureRoot: () => captureRoot(database),
@@ -1920,14 +1959,43 @@ describe('SaveCoordinator', () => {
             captureSelectedCharacter: () => database.characters[0],
             replaceDatabase: () => undefined,
             publishPresetWorkingSet,
+            diagnostics,
         })
         coordinator.initialize(8)
 
-        await expect(coordinator.mutatePersistentPresets('rename', ({ presets }) => {
+        await expect(coordinator.mutatePersistentPresets('remove-preset', ({ presets }) => {
             presets[0].name = 'Never published'
         })).rejects.toThrow('preset commit failed')
 
         expect(publishPresetWorkingSet).not.toHaveBeenCalled()
+        expect(coordinator.revision).toBe(8)
+        await vi.waitFor(() => expect(phases().at(-1)).toEqual({ operation: 'preset-deletion', phase: 'write-entry', error: 'error' }))
+        expect(JSON.stringify(events)).not.toMatch(/Never published|preset commit failed/)
+    })
+
+    it('rejects a preset operation that uses an undeclared root field without committing', async () => {
+        const database = makeDatabase()
+        const commit = vi.fn()
+        const store = createStoreStub({
+            commit,
+            readRootSelection: async (selection) => projectRootSelection(captureRoot(database), 8, selection),
+            queryPresets: vi.fn(async () => ({ revision: 8, items: [{ id: '0', configuredIndex: 0, name: 'First' }] })),
+            readPreset: vi.fn(async () => ({ revision: 8, value: { name: 'First' } as Database['botPresets'][number] })),
+        })
+        const coordinator = new SaveCoordinator({
+            store,
+            captureRoot: () => captureRoot(database),
+            capturePresets: () => null,
+            captureSelectedCharacter: () => database.characters[0],
+            replaceDatabase: () => undefined,
+        })
+        coordinator.initialize(8)
+
+        await expect(coordinator.mutatePersistentPresets('undeclared-field', ({ root }) => {
+            (root as unknown as Database).username = 'Never stored'
+        })).rejects.toThrow('undeclared root field username')
+
+        expect(commit).not.toHaveBeenCalled()
         expect(coordinator.revision).toBe(8)
     })
 
@@ -1942,7 +2010,7 @@ describe('SaveCoordinator', () => {
             }))
         const store = createStoreStub({
             commit,
-            readRoot: vi.fn(async () => ({ revision: 20, value: captureRoot(database) })),
+            readRootSelection: async (selection) => projectRootSelection(captureRoot(database), 20, selection),
             queryPresets: vi.fn(async () => ({
                 revision: 20,
                 items: [{ id: '0', configuredIndex: 0, name: 'Initial' }],
@@ -2332,24 +2400,26 @@ describe('SaveCoordinator', () => {
         }
     })
 
-    it('publishes the frozen character detail rather than a retained mutation callback value', async () => {
+    it.each([false, true])('publishes the frozen character detail and order, and leaves a live root edit to the next flush (order edited during the write=%s)', async (orderEditedDuringWrite) => {
         const database = makeDatabase()
+        database.characterOrder = ['char-a', 'unrelated']
         const commitStarted = deferred<void>()
         const commitFinished = deferred<{ revision: number }>()
         const store = createStoreStub({
-            commit: vi.fn(() => {
+            commit: vi.fn((input: WorkingSetCommit) => {
+                if (input.expectedRevision !== 4) return Promise.resolve({ revision: input.expectedRevision + 1 })
                 commitStarted.resolve()
                 return commitFinished.promise
             }),
-            readRoot: vi.fn(async () => ({ revision: 4, value: captureRoot(database) })),
+            readRootSelection: rootSelectionReader(() => captureRoot(database), 4),
             readCharacter: vi.fn(async () => ({
                 revision: 4,
                 value: { type: 'character', chaId: 'char-a', name: 'Alpha' } as CharacterDetail,
             })),
             readConversation: vi.fn(),
         })
-        const publishCharacterMutation = vi.fn((result) => {
-            Object.assign(database, result.root)
+        const publishCharacterMutation = vi.fn((result: PersistentCharacterMutationResult) => {
+            publishRootMutations(database, result.rootMutations)
             Object.assign(database.characters[0], structuredClone(result.character))
         })
         const coordinator = new SaveCoordinator({
@@ -2360,53 +2430,70 @@ describe('SaveCoordinator', () => {
             publishCharacterMutation,
         })
         coordinator.initialize(4)
-        let retained: PersistentCharacterMutationState | undefined
+        const selections = vi.spyOn(store, 'readRootSelection')
+        let retained: PersistentCharacterMutationState<true> | undefined
         const mutating = coordinator.mutatePersistentCharacterDetail(
             'char-a', 'frozen-character-detail', (state) => {
                 state.character.name = 'Committed name'
-                state.root.username = 'Committed root'
+                state.root.characterOrder = ['unrelated', 'char-a']
+                database.username = 'Live edit'
                 retained = state
             },
+            { characterOrder: true },
         )
         await commitStarted.promise
         retained!.character.name = 'Uncommitted callback edit'
-        retained!.root.username = 'Uncommitted callback root'
+        retained!.root.characterOrder.push('uncommitted')
+        if (orderEditedDuringWrite) database.characterOrder = ['unrelated']
         expect(store.commit).toHaveBeenCalledWith({
             expectedRevision: 4,
-            rootMutations: [{key: 'username', type: 'set', value: 'Committed root'}],
+            rootMutations: [{key: 'characterOrder', type: 'set', value: ['unrelated', 'char-a']}],
             unitMutations: [{key: '["character","char-a","name"]', type: 'set', value: 'Committed name'}],
         })
         commitFinished.resolve({ revision: 5 })
         await expect(mutating).resolves.toBe(true)
 
+        // An order edited during the write keeps its edit, which the next flush sends.
+        const liveOrder = orderEditedDuringWrite ? ['unrelated'] : ['unrelated', 'char-a']
         expect(publishCharacterMutation).toHaveBeenCalledWith(expect.objectContaining({
             revision: 5,
-            root: expect.objectContaining({ username: 'Committed root' }),
+            rootMutations: orderEditedDuringWrite ? [] : [{key: 'characterOrder', type: 'set', value: ['unrelated', 'char-a']}],
             character: expect.objectContaining({ name: 'Committed name' }),
         }))
         expect(database.characters[0].name).toBe('Committed name')
-        expect(database.username).toBe('Committed root')
+        expect(database).toMatchObject({ characterOrder: liveOrder, username: 'Live edit' })
         await coordinator.flushPendingDataLocally('after-frozen-character-detail')
-        expect(store.commit).toHaveBeenCalledOnce()
+        expect(vi.mocked(store.commit).mock.calls.slice(1).flatMap(([input]) => input.rootMutations ?? []))
+            .toEqual(expect.arrayContaining([
+                {key: 'username', type: 'set', value: 'Live edit'},
+                ...(orderEditedDuringWrite ? [{key: 'characterOrder', type: 'set', value: ['unrelated']}] : []),
+            ]))
+        expect(vi.mocked(store.commit).mock.calls.slice(1).flatMap(([input]) => input.rootMutations ?? [])).toHaveLength(orderEditedDuringWrite ? 2 : 1)
+        expect(selections.mock.calls).toEqual([[{ fields: ['characterOrder'] }]])
         expect(store.readConversation).not.toHaveBeenCalled()
     })
 
-    it('commits a stable-ID character detail mutation without replacing its conversations', async () => {
+    it.each(['nothing', 'the character', 'the character and order'])('commits a stable-ID character detail mutation without replacing its conversations (%s edited during the write)', async (edited) => {
+        const editedDuringWrite = edited !== 'nothing'
+        const liveOrder = edited === 'the character and order' ? ['live', 'char-a', 'unrelated'] : null
         const database = makeDatabase()
         database.characterOrder = ['char-a', 'unrelated']
+        // A default this device filled in, which the stored root does not hold.
+        const local = database as unknown as Record<string, unknown>
+        local.deviceDefault = 'Filled locally'
         const committed = deferred<{ revision: number }>()
         const store = createStoreStub({
-            commit: vi.fn(() => committed.promise),
-            readRoot: vi.fn(async () => ({
-                revision: 4,
-                value: captureRoot(database),
-            })),
+            commit: vi.fn((input: WorkingSetCommit) => input.expectedRevision === 4 ? committed.promise : Promise.resolve({ revision: input.expectedRevision + 1 })),
+            readRootSelection: rootSelectionReader(() => {
+                const { deviceDefault: _deviceDefault, ...root } = captureRoot(database) as Record<string, unknown>
+                return root
+            }, () => coordinator.revision),
             readCharacter: vi.fn(async () => ({
-                revision: 4,
+                revision: coordinator.revision,
                 value: { type: 'character', chaId: 'char-a', name: 'Alpha' } as CharacterDetail,
             })),
         })
-        const publishCharacterMutation = vi.fn()
+        const publishCharacterMutation = vi.fn((result: PersistentCharacterMutationResult) => publishRootMutations(database, result.rootMutations))
         const coordinator = new SaveCoordinator({
             store,
             captureRoot: () => captureRoot(database),
@@ -2423,6 +2510,7 @@ describe('SaveCoordinator', () => {
                 character.trashTime = 123
                 root.characterOrder = root.characterOrder.filter((entry) => entry !== 'char-a')
             },
+            { characterOrder: true },
         )
         await vi.waitFor(() => expect(store.commit).toHaveBeenCalledOnce())
 
@@ -2434,19 +2522,33 @@ describe('SaveCoordinator', () => {
         expect(vi.mocked(store.commit).mock.calls[0][0]).not.toHaveProperty('replaceCharacter')
         expect(publishCharacterMutation).not.toHaveBeenCalled()
 
+        if (editedDuringWrite) database.characters[0].desc = 'Edited during the write'
+        if (liveOrder) database.characterOrder = [...liveOrder]
         committed.resolve({ revision: 5 })
         await expect(mutation).resolves.toBe(true)
 
-        expect(publishCharacterMutation).toHaveBeenCalledWith(expect.objectContaining({
+        if (!editedDuringWrite) expect(publishCharacterMutation).toHaveBeenCalledWith(expect.objectContaining({
             revision: 5,
             characterId: 'char-a',
             kind: 'detail',
             character: expect.objectContaining({ trashTime: 123 }),
         }))
+        // An order edited during the write keeps its edit, which the next flush sends.
+        expect(database).toMatchObject({ characterOrder: liveOrder ?? ['unrelated'], deviceDefault: 'Filled locally' })
+        await coordinator.flushPendingDataLocally('after-detail-mutation')
+        expect(vi.mocked(store.commit).mock.calls.slice(1).flatMap(([input]) => input.rootMutations ?? []))
+            .toEqual(liveOrder ? [{ key: 'characterOrder', type: 'set', value: liveOrder }] : [])
+        // An order the callback reads but leaves as stored is not written.
+        await coordinator.mutatePersistentCharacterDetail('char-a', 'rename-character', ({ character }) => {
+            character.name = 'Renamed'
+        }, { characterOrder: true })
+        expect(vi.mocked(store.commit).mock.lastCall![0]).not.toHaveProperty('rootMutations')
     })
 
     it('replaces exactly one complete character from authoritative detail and conversations', async () => {
         const database = makeDatabase()
+        // A default this device filled in, which the stored root does not hold.
+        ;(database as unknown as Record<string, unknown>).deviceDefault = 'Filled locally'
         const storedChat: Chat = {
             id: 'chat-a',
             name: 'Stored chat',
@@ -2456,7 +2558,6 @@ describe('SaveCoordinator', () => {
         }
         const store = createStoreStub({
             commit: vi.fn(async ({ expectedRevision }) => ({ revision: expectedRevision + 1 })),
-            readRoot: vi.fn(async () => ({ revision: 7, value: captureRoot(database) })),
             readCharacter: vi.fn(async () => ({
                 revision: 7,
                 value: { type: 'character', chaId: 'char-a', name: 'Cold stub' } as CharacterDetail,
@@ -2499,15 +2600,19 @@ describe('SaveCoordinator', () => {
             revision: 8,
             characterId: 'char-a',
             kind: 'replace',
+            rootMutations: [],
             character: expect.objectContaining({ chats: [storedChat] }),
         }))
+        // The callback reads the target's own conversations and no root part.
+        expect(vi.mocked(store.readConversation).mock.calls.map(([characterId]) => characterId)).toEqual(['char-a'])
+        await coordinator.flushPendingDataLocally('after-replacement')
+        expect(vi.mocked(store.commit).mock.calls.slice(1).flatMap(([input]) => input.rootMutations ?? [])).toEqual([])
     })
 
     it('does not publish a stable-ID character mutation when its commit fails', async () => {
         const database = makeDatabase()
         const store = createStoreStub({
             commit: vi.fn().mockRejectedValue(new Error('character commit failed')),
-            readRoot: vi.fn(async () => ({ revision: 9, value: captureRoot(database) })),
             readCharacter: vi.fn(async () => ({
                 revision: 9,
                 value: { type: 'character', chaId: 'char-a', name: 'Alpha' } as CharacterDetail,
@@ -2554,7 +2659,7 @@ describe('SaveCoordinator', () => {
         const coordinator = new SaveCoordinator({
             store: createStoreStub({
                 acquireRevision: vi.fn(async () => lease),
-                readRoot: vi.fn(async () => ({ revision, value: captureRoot(database) })),
+                readRootSelection: rootSelectionReader(() => captureRoot(database), () => revision),
                 readCharacter: vi.fn(async () => {
                     if (!durable) return null
                     const { chats: _chats, ...detail } = durable
@@ -2617,7 +2722,7 @@ describe('SaveCoordinator', () => {
             const database = makeDatabase()
             const lease = makeGroupDeletionLease(database, failure === 'stale-lease' ? 0 : 1)
             if (failure === 'read-failure') {
-                vi.mocked(lease.readRoot).mockRejectedValueOnce(new Error('read failed'))
+                vi.spyOn(lease, 'readRootSelection').mockRejectedValueOnce(new Error('read failed'))
             }
             const commit = vi.fn()
             const coordinator = new SaveCoordinator({
@@ -2678,7 +2783,7 @@ describe('SaveCoordinator', () => {
         const database = makeDatabase()
         const lease = makeGroupDeletionLease(database)
         const primaryError = new Error('read failed')
-        vi.mocked(lease.readRoot).mockRejectedValueOnce(primaryError)
+        vi.spyOn(lease, 'readRootSelection').mockRejectedValueOnce(primaryError)
         vi.mocked(lease.release).mockRejectedValue(new Error('release unavailable'))
         const commit = vi.fn()
         const coordinator = new SaveCoordinator({
@@ -2710,7 +2815,7 @@ describe('SaveCoordinator', () => {
             const mutationGate = deferred<void>()
             const store = createStoreStub({
                 commit: vi.fn(async () => ({ revision: 11 })),
-                readRoot: vi.fn(async () => ({ revision: 10, value: captureRoot(database) })),
+                readRootSelection: rootSelectionReader(() => captureRoot(database), 10),
                 readCharacter: vi.fn(async () => ({
                     revision: 10,
                     value: { type: 'character', chaId: 'char-a', name: 'Alpha' } as CharacterDetail,
@@ -2782,7 +2887,7 @@ describe('SaveCoordinator', () => {
             }>()
             const store = createStoreStub({
                 commit: vi.fn(async () => ({ revision: 11 })),
-                readRoot: vi.fn(async () => ({ revision: 10, value: captureRoot(database) })),
+                readRootSelection: rootSelectionReader(() => captureRoot(database), 10),
                 readCharacter: vi.fn(() => characterRead.promise),
                 queryConversations: vi.fn(async () => ({ revision: 10, items: [] })),
             })
@@ -2844,7 +2949,7 @@ describe('SaveCoordinator', () => {
             }))
         const store = createStoreStub({
             commit,
-            readRoot: vi.fn(async () => ({ revision: 10, value: captureRoot(database) })),
+            readRootSelection: rootSelectionReader(() => captureRoot(database), 10),
             readCharacter: vi.fn(async () => ({
                 revision: 10,
                 value: { type: 'character', chaId: 'char-a', name: 'Alpha' } as CharacterDetail,
@@ -2915,7 +3020,7 @@ describe('SaveCoordinator', () => {
         })
         const store = createStoreStub({
             commit,
-            readRoot: vi.fn(async () => ({ revision, value: captureRoot(database) })),
+            readRootSelection: rootSelectionReader(() => captureRoot(database), () => revision),
             readCharacter: vi.fn(async () => {
                 const { chats: _chats, ...detail } = durable
                 return { revision, value: structuredClone(detail) }
@@ -2974,7 +3079,7 @@ describe('SaveCoordinator', () => {
         const commit = vi.fn().mockImplementationOnce(() => firstCommit.promise)
         const store = createStoreStub({
             commit,
-            readRoot: vi.fn(async () => ({ revision: 10, value: captureRoot(database) })),
+            readRootSelection: rootSelectionReader(() => captureRoot(database), 10),
             readCharacter: vi.fn(async () => ({
                 revision: 10,
                 value: { type: 'character', chaId: 'char-a', name: 'Alpha' } as CharacterDetail,
@@ -3025,7 +3130,7 @@ describe('SaveCoordinator', () => {
         })
         const store = createStoreStub({
             commit,
-            readRoot: vi.fn(async () => ({ revision: 10, value: captureRoot(database) })),
+            readRootSelection: rootSelectionReader(() => captureRoot(database), 10),
             readCharacter: vi.fn(async () => ({
                 revision: 10,
                 value: { type: 'character', chaId: 'char-a', name: 'Alpha' } as CharacterDetail,
@@ -3572,7 +3677,7 @@ describe('SaveCoordinator', () => {
             chats: [],
         } as Database['characters'][number]
         const store = createStoreStub({
-            readRoot: vi.fn(async () => ({ revision: 14, value: captureRoot(database) })),
+            readRootSelection: rootSelectionReader(() => captureRoot(database), 14),
             readCharacter: vi.fn(async () => null),
             commit: vi.fn(async ({ expectedRevision }) => ({ revision: expectedRevision + 1 })),
         })
@@ -3585,6 +3690,7 @@ describe('SaveCoordinator', () => {
             publishCharacterMutation,
         })
         coordinator.initialize(14)
+        const selections = vi.spyOn(store, 'readRootSelection')
 
         await expect(coordinator.upsertPersistentCompleteCharacter(
             'temp-char',
@@ -3595,6 +3701,9 @@ describe('SaveCoordinator', () => {
             },
         )).resolves.toBe(true)
 
+        // A listed creation reads only the order, which its one commit extends with the character.
+        expect(selections.mock.calls).toEqual([[{ fields: ['characterOrder'] }]])
+
         expect(store.commit).toHaveBeenCalledWith({
             expectedRevision: 14,
             rootMutations: [{key:'characterOrder', type:'set', value:['char-a', 'temp-char']}],
@@ -3602,6 +3711,7 @@ describe('SaveCoordinator', () => {
         })
         expect(publishCharacterMutation).toHaveBeenCalledWith(expect.objectContaining({
             revision: 15,
+            rootMutations: [{ type: 'set', key: 'characterOrder', value: ['char-a', 'temp-char'] }],
             characterId: 'temp-char',
             kind: 'add',
             character: added,
@@ -3610,11 +3720,15 @@ describe('SaveCoordinator', () => {
 
     it('captures character insertion and asset options before asynchronous creation', async () => {
         const database = makeDatabase()
-        database.characterOrder = ['char-a']
+        database.characterOrder = ['char-a', 'char-b']
         const store = createStoreStub({
-            readRoot: vi.fn(async () => ({ revision: 7, value: captureRoot(database) })),
+            readRootSelection: rootSelectionReader(() => captureRoot(database), 7),
             readCharacter: vi.fn(async () => null),
-            commit: vi.fn(async (_input: WorkingSetCommit) => ({ revision: 8 })),
+            commit: vi.fn(async ({ expectedRevision }: WorkingSetCommit) => {
+                // The user reorders the list while the addition is written.
+                if (expectedRevision === 7) database.characterOrder = ['char-b', 'char-a']
+                return { revision: expectedRevision + 1 }
+            }),
         })
         const coordinator = new SaveCoordinator({
             store,
@@ -3624,7 +3738,7 @@ describe('SaveCoordinator', () => {
             replaceDatabase: vi.fn(),
             publishCharacterMutation: (state) => {
                 database.characters.push(state.character as Database['characters'][number])
-                Object.assign(database, state.root)
+                publishRootMutations(database, state.rootMutations)
             },
         })
         coordinator.initialize(7)
@@ -3661,14 +3775,18 @@ describe('SaveCoordinator', () => {
 
         expect(store.commit).toHaveBeenCalledExactlyOnceWith({
             expectedRevision: 7,
-            rootMutations: [{key:'characterOrder', type:'set', value:['char-a', 'captured-char']}],
+            rootMutations: [{key:'characterOrder', type:'set', value:['char-a', 'char-b', 'captured-char']}],
             addCharacter: expect.objectContaining({ chaId: 'captured-char' }),
             assetAliases: captured.assetAliases,
             assetOwnerHeads: captured.assetOwnerHeads,
         })
-        expect(database.characterOrder).toEqual(['char-a', 'captured-char'])
+        expect(database.characterOrder).toEqual(['char-b', 'char-a', 'captured-char'])
         await coordinator.flushPendingDataLocally('clean-captured-assets')
-        expect(store.commit).toHaveBeenCalledOnce()
+        expect(store.commit).toHaveBeenCalledTimes(2)
+        expect(vi.mocked(store.commit).mock.calls[1][0]).toEqual({
+            expectedRevision: 8,
+            rootMutations: [{key:'characterOrder', type:'set', value:['char-b', 'char-a', 'captured-char']}],
+        })
     })
 
     it('commits prepared character assets and their owner head before publishing the character', async () => {
@@ -3700,8 +3818,9 @@ describe('SaveCoordinator', () => {
             entryCount: 1,
         }]
         const events: string[] = []
+        const { diagnostics, phases } = recordedDiagnostics()
         const store = createStoreStub({
-            readRoot: vi.fn(async () => ({ revision: 23, value: captureRoot(database) })),
+            readRootSelection: rootSelectionReader(() => captureRoot(database), 23),
             readCharacter: vi.fn(async () => null),
             commit: vi.fn(async () => {
                 events.push('commit')
@@ -3721,12 +3840,13 @@ describe('SaveCoordinator', () => {
             captureCharacter: (id) => database.characters.find((item) => item.chaId === id) ?? null,
             replaceDatabase: vi.fn(),
             publishCharacterMutation,
+            diagnostics,
         })
         coordinator.initialize(23)
 
         await coordinator.upsertPersistentCompleteCharacter(
             'prepared-char',
-            'prepared-native-character',
+            'native-content-import',
             () => added,
             { assetAliases, assetOwnerHeads },
         )
@@ -3743,12 +3863,15 @@ describe('SaveCoordinator', () => {
             'char-a',
             'prepared-char',
         ])
+        expect(phases()).toEqual([
+            ['read', 23], ['preparation', 23], ['write-entry', 23], ['write-outcome', 24], ['projection', 24], ['settled', 24],
+        ].map(([phase, revision]) => ({ operation: 'character-import', phase, revision, error: undefined })))
     })
 
     it('uses replacement instead of adding a duplicate complete character ID', async () => {
         const database = makeDatabase()
+        // An existing character reads no root part.
         const store = createStoreStub({
-            readRoot: vi.fn(async () => ({ revision: 15, value: captureRoot(database) })),
             readCharacter: vi.fn(async () => ({
                 revision: 15,
                 value: { type: 'character', chaId: 'char-a', name: 'Existing' } as CharacterDetail,
@@ -3781,7 +3904,7 @@ describe('SaveCoordinator', () => {
     it('does not publish an absent character when its atomic add fails', async () => {
         const database = makeDatabase()
         const store = createStoreStub({
-            readRoot: vi.fn(async () => ({ revision: 16, value: captureRoot(database) })),
+            readRootSelection: rootSelectionReader(() => captureRoot(database), 16),
             readCharacter: vi.fn(async () => null),
             commit: vi.fn().mockRejectedValue(new Error('add failed')),
         })
@@ -3810,7 +3933,7 @@ describe('SaveCoordinator', () => {
         database.characterOrder = ['char-a']
         const before = structuredClone(database)
         const store = createStoreStub({
-            readRoot: vi.fn(async () => ({ revision: 17, value: captureRoot(database) })),
+            readRootSelection: rootSelectionReader(() => captureRoot(database), 17),
             readCharacter: vi.fn(async () => null),
             commit: vi.fn().mockRejectedValue(new Error('activation failed')),
         })
@@ -3865,7 +3988,7 @@ describe('SaveCoordinator', () => {
     it('rejects an Inlay alias before prepared character activation', async () => {
         const database = makeDatabase()
         const store = createStoreStub({
-            readRoot: vi.fn(async () => ({ revision: 18, value: captureRoot(database) })),
+            readRootSelection: rootSelectionReader(() => captureRoot(database), 18),
             readCharacter: vi.fn(async () => null),
             commit: vi.fn(async () => ({ revision: 19 })),
         })
@@ -3906,7 +4029,7 @@ describe('SaveCoordinator', () => {
     it('rejects an owner head for another character before activation', async () => {
         const database = makeDatabase()
         const store = createStoreStub({
-            readRoot: vi.fn(async () => ({ revision: 20, value: captureRoot(database) })),
+            readRootSelection: rootSelectionReader(() => captureRoot(database), 20),
             readCharacter: vi.fn(async () => null),
             commit: vi.fn(async () => ({ revision: 21 })),
         })
@@ -3948,8 +4071,8 @@ describe('SaveCoordinator', () => {
     it('can add an absent sentinel without adding it to character order', async () => {
         const database = makeDatabase()
         database.characterOrder = ['char-a']
+        // An unlisted creation reads no root part.
         const store = createStoreStub({
-            readRoot: vi.fn(async () => ({ revision: 19, value: captureRoot(database) })),
             readCharacter: vi.fn(async () => null),
             commit: vi.fn(async ({ expectedRevision }) => ({ revision: expectedRevision + 1 })),
         })
@@ -3974,7 +4097,7 @@ describe('SaveCoordinator', () => {
         })
     })
 
-    it('rebases concurrent live root edits while reading complete presets', async () => {
+    it('keeps a live root edit made while reading presets for the next save', async () => {
         const database = makeDatabase()
         database.botPresetsId = 0
         const presetRead = deferred<{
@@ -3983,7 +4106,7 @@ describe('SaveCoordinator', () => {
         }>()
         const store = createStoreStub({
             commit: vi.fn(async ({ expectedRevision }) => ({ revision: expectedRevision + 1 })),
-            readRoot: vi.fn(async () => ({ revision: 6, value: captureRoot(database) })),
+            readRootSelection: async (selection) => projectRootSelection(captureRoot(database), 6, selection),
             queryPresets: vi.fn(async () => ({
                 revision: 6,
                 items: [{ id: '0', configuredIndex: 0, name: 'First' }],
@@ -3996,7 +4119,7 @@ describe('SaveCoordinator', () => {
             capturePresets: () => null,
             captureSelectedCharacter: () => database.characters[0],
             replaceDatabase: () => undefined,
-            publishPresetWorkingSet: ({ root }) => Object.assign(database, root),
+            publishPresetWorkingSet: ({ rootMutations }) => publishRootMutations(database, rootMutations),
         })
         coordinator.initialize(6)
 
@@ -4009,12 +4132,18 @@ describe('SaveCoordinator', () => {
         presetRead.resolve({ revision: 6, value: { name: 'First' } as Database['botPresets'][number] })
         await mutation
 
-        expect(store.commit).toHaveBeenCalledWith({
+        // The preset commit stores only the fields a preset operation declares.
+        expect(store.commit).toHaveBeenCalledExactlyOnceWith({
             expectedRevision: 6,
-            rootMutations: [{key: 'botPresetsId', type: 'set', value: 1}, {key: 'username', type: 'set', value: 'Concurrent root edit'}],
+            rootMutations: [{key: 'botPresetsId', type: 'set', value: 1}],
             replacePresets: [{ name: 'First' }],
         })
-        expect(database.username).toBe('Concurrent root edit')
+        expect(database).toMatchObject({ botPresetsId: 1, username: 'Concurrent root edit' })
+        await coordinator.flushPendingDataLocally('after-preset-read')
+        expect(store.commit).toHaveBeenLastCalledWith({
+            expectedRevision: 7,
+            rootMutations: [{key: 'username', type: 'set', value: 'Concurrent root edit'}],
+        })
     })
 
     it('preserves a same-field live root edit made during preset reads', async () => {
@@ -4026,7 +4155,7 @@ describe('SaveCoordinator', () => {
         }>()
         const store = createStoreStub({
             commit: vi.fn(async ({ expectedRevision }) => ({ revision: expectedRevision + 1 })),
-            readRoot: vi.fn(async () => ({ revision: 8, value: captureRoot(database) })),
+            readRootSelection: async (selection) => projectRootSelection(captureRoot(database), 8, selection),
             queryPresets: vi.fn(async () => ({
                 revision: 8,
                 items: [{ id: '0', configuredIndex: 0, name: 'First' }],
@@ -4039,12 +4168,12 @@ describe('SaveCoordinator', () => {
             capturePresets: () => null,
             captureSelectedCharacter: () => database.characters[0],
             replaceDatabase: vi.fn(),
-            publishPresetWorkingSet: ({ root }) => Object.assign(database, root),
+            publishPresetWorkingSet: ({ rootMutations }) => publishRootMutations(database, rootMutations),
         })
         coordinator.initialize(8)
 
         const mutation = coordinator.mutatePersistentPresets('switch', ({ root }) => {
-            root.mainPrompt = 'Preset prompt'
+            (root as unknown as Database).mainPrompt = 'Preset prompt'
         })
         await vi.waitFor(() => expect(store.readPreset).toHaveBeenCalledOnce())
         database.mainPrompt = 'Later live prompt'
@@ -4065,6 +4194,9 @@ describe('SaveCoordinator', () => {
     it('preserves and later flushes live root edits made while a preset commit is pending', async () => {
         const database = makeDatabase()
         database.botPresetsId = 0
+        // A default this device filled in, which the stored root does not hold.
+        const local = database as unknown as Record<string, unknown>
+        local.deviceDefault = 'Filled locally'
         const presetCommit = deferred<{ revision: number }>()
         const commit = vi.fn(({ expectedRevision }: { expectedRevision: number }) => {
             if (commit.mock.calls.length === 1) return presetCommit.promise
@@ -4072,7 +4204,10 @@ describe('SaveCoordinator', () => {
         })
         const store = createStoreStub({
             commit,
-            readRoot: vi.fn(async () => ({ revision: 6, value: captureRoot(database) })),
+            readRootSelection: async (selection) => {
+                const { deviceDefault: _deviceDefault, ...root } = captureRoot(database) as Record<string, unknown>
+                return projectRootSelection(root, 6, selection)
+            },
             queryPresets: vi.fn(async () => ({
                 revision: 6,
                 items: [{ id: '0', configuredIndex: 0, name: 'First' }],
@@ -4088,7 +4223,11 @@ describe('SaveCoordinator', () => {
             capturePresets: () => null,
             captureSelectedCharacter: () => database.characters[0],
             replaceDatabase: () => undefined,
-            publishPresetWorkingSet: ({ root }) => Object.assign(database, root),
+            publishPresetWorkingSet: ({ rootMutations }) => {
+                publishRootMutations(database, rootMutations)
+                // A mirror the published selection derives.
+                local.selectionMirror = `Mirror of ${database.botPresetsId}`
+            },
         })
         coordinator.initialize(6)
 
@@ -4104,6 +4243,8 @@ describe('SaveCoordinator', () => {
         expect(database).toMatchObject({
             botPresetsId: 1,
             username: 'Edit during preset commit',
+            deviceDefault: 'Filled locally',
+            selectionMirror: 'Mirror of 1',
         })
         expect(commit.mock.calls[0][0]).toMatchObject({
             expectedRevision: 6,
@@ -4138,7 +4279,7 @@ describe('SaveCoordinator', () => {
         })
         const store = createStoreStub({
             commit,
-            readRoot: vi.fn(async () => ({ revision: 30, value: captureRoot(database) })),
+            readRootSelection: async (selection) => projectRootSelection(captureRoot(database), 30, selection),
             queryPresets: vi.fn(async () => ({
                 revision: 30,
                 items: [{ id: '0', configuredIndex: 0, name: 'First' }],
@@ -4154,12 +4295,12 @@ describe('SaveCoordinator', () => {
             capturePresets: () => capturesCompletePresets ? database.botPresets : null,
             captureSelectedCharacter: () => database.characters[0],
             replaceDatabase: vi.fn(),
-            publishPresetWorkingSet: ({ root }) => Object.assign(database, root),
+            publishPresetWorkingSet: ({ rootMutations }) => publishRootMutations(database, rootMutations),
         })
         coordinator.initialize(30)
 
         const mutation = coordinator.mutatePersistentPresets('switch', ({ root }) => {
-            root.mainPrompt = 'preset selection'
+            (root as unknown as Database).mainPrompt = 'preset selection'
         })
         await vi.waitFor(() => expect(commit).toHaveBeenCalledOnce())
         database.mainPrompt = 'later user edit'

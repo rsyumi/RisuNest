@@ -76,6 +76,7 @@ fn ordinary_replacement_retry_returns_its_receipt_without_replacing_later_edits(
     store.replace_commit(&seed, Some(0)).unwrap();
     let stage = stage_root(&mut store, "Replacement");
     assert_eq!(store.replace_commit(&stage, Some(1)).unwrap().revision, 2);
+    assert_eq!(stored_kind(&store, &stage), "replacementReceipt");
     store.commit(&WorkingSetCommit {
         root: Some(json!({"username":"Later edit"})),
         ..empty_working_set_commit(2)
@@ -95,6 +96,36 @@ fn ordinary_replacement_retry_returns_its_receipt_without_replacing_later_edits(
     ).unwrap();
     assert!(store.replace_commit(&stage, Some(1)).is_err());
     assert_eq!(store.read_root(None).unwrap().value["username"], "Later edit");
+}
+
+fn stored_kind(store: &PersistentStore, request_id: &str) -> String {
+    store.device_store().unwrap().connection()
+        .query_row("SELECT json_extract(body,'$.kind') FROM lww_intents WHERE request_id=?1", [request_id], |row| row.get(0))
+        .unwrap()
+}
+
+#[test]
+fn completed_intents_keep_only_a_receipt_once_the_library_is_at_schema_v2() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut store = PersistentStore::open(directory.path()).unwrap();
+    store.connection.pragma_update(None, "user_version", schema::SCHEMA_VERSION).unwrap();
+    let seed = stage_root(&mut store, "Original");
+    store.replace_commit(&seed, Some(0)).unwrap();
+    let damaged = stage_root(&mut store, "Damaged");
+    store.replace_commit(&damaged, Some(1)).unwrap();
+    assert_eq!(stored_kind(&store, &seed), "replacement");
+    assert!(!store.lww_keep_receipts(16).unwrap());
+    assert_eq!(stored_kind(&store, &seed), "replacement");
+    store.device_store().unwrap().connection().execute(
+        "UPDATE lww_intents SET request_id='broken',digest=?2 WHERE request_id=?1", params![damaged, "0".repeat(64)],
+    ).unwrap();
+    store.connection.pragma_update(None, "user_version", schema::V2_SCHEMA_VERSION).unwrap();
+    assert!(store.lww_keep_receipts(1).unwrap());
+    assert_eq!(stored_kind(&store, &seed), "replacementReceipt");
+    assert_eq!(stored_kind(&store, "broken"), "replacement");
+    assert!(!store.lww_keep_receipts(16).unwrap());
+    assert_eq!(store.replace_commit(&seed, Some(0)).unwrap().revision, 1);
+    assert_eq!(store.revision().unwrap(), 2);
 }
 
 #[test]
@@ -140,8 +171,9 @@ fn ordinary_replacement_receipt_rejects_another_source_kind_even_with_matching_d
     let mut body: Value = serde_json::from_str(&body).unwrap();
     assert_eq!(body["source_units"], Value::Null);
     body["source_units"] = json!({ "rows": 0, "digest": "0".repeat(64) });
+    let digest = "1".repeat(64);
+    body["digest"] = json!(digest);
     let body = serde_json::to_string(&body).unwrap();
-    let digest = risunest_sync_wire::hash(body.as_bytes());
     store.device_store().unwrap().connection().execute(
         "UPDATE lww_intents SET body=?2,digest=?3 WHERE request_id=?1",
         params![stage, body, digest],
@@ -254,6 +286,9 @@ fn checkpoint_truncate_reports_busy_and_truncates_when_unblocked() {
 
 #[test]
 fn store_errors_serialize_to_the_command_contract() {
+    let full = StoreError::from(std::io::Error::from(std::io::ErrorKind::StorageFull));
+    assert_eq!(serde_json::to_value(&full).unwrap(),
+        json!({"code": "store-error", "kind": "localStorageFull", "message": full.to_string()}));
     assert_eq!(
         serde_json::to_value(StoreError::RevisionConflict {
             expected: 12,
@@ -403,14 +438,8 @@ fn characters_staged_in_pieces_match_characters_staged_whole() {
     for (generation, character) in staged.chain(extra.iter().map(|character| (&ordered, character))) {
         let mut detail = character.as_object().unwrap().clone();
         detail.shift_remove("chats");
-        let stored: String = store
-            .connection
-            .query_row(
-                "SELECT detail FROM characters WHERE generation = ?1 AND character_id = ?2",
-                params![generation, character["chaId"].as_str().unwrap()],
-                |row| row.get(0),
-            )
-            .unwrap();
+        let owner = crate::persistent_store::query::character_owner(character["chaId"].as_str().unwrap());
+        let stored = crate::persistent_store::query::record_text(&store.connection, generation, owner).unwrap().unwrap();
         assert_eq!(stored, serde_json::to_string(&detail).unwrap(), "{}", character["chaId"]);
     }
 
@@ -495,7 +524,8 @@ fn appended_plugin_storage_batches_stage_like_the_whole_root() {
     store.replace_add_plugin_storage_values(&pieces, &values[..1]).unwrap();
     store.replace_add_plugin_storage_values(&pieces, &values[1..]).unwrap();
     assert_same_staged_tables(&store, &whole, &pieces, &[
-        ("root", "generation"),
+        ("library_roots", "generation"),
+        ("root_fields", "field"),
         ("plugin_storage", "ordinal"),
     ]);
 
@@ -517,7 +547,8 @@ fn appended_plugin_storage_batches_stage_like_the_whole_root() {
         .replace_add_plugin_storage(&pieces, &batch(json!({ "b": "two", "c": { "x": 3 } })), Some(&batch(json!({ "c": { "plugin": "other-plugin" } }))))
         .unwrap();
     assert_same_staged_tables(&store, &whole, &pieces, &[
-        ("root", "generation"),
+        ("library_roots", "generation"),
+        ("root_fields", "field"),
         ("plugin_storage", "ordinal"),
     ]);
 }
@@ -581,6 +612,7 @@ fn database_only_replacement_drops_forwarded_aliases_that_no_staged_value_names(
         character["additionalAssets"] = additional_assets;
         store.replace_add_characters(&stage, &[character]).unwrap();
         store.replace_preserve_repositories(&stage, Some(revision)).unwrap();
+        assert_eq!(store.connection.query_row("SELECT count(*) FROM asset_alias_replacement_candidates", [], |row| row.get::<_, i64>(0)).unwrap(), 0);
         store.replace_commit(&stage, Some(revision)).unwrap();
         let surviving = aliases
             .iter()
@@ -636,16 +668,18 @@ fn database_only_replacement_keeps_character_owner_heads_only_for_unchanged_asse
     // Stored text that another writer left with repeated keys is read like a
     // parse, which keeps the last value of each.
     let active = crate::persistent_store::active_generation(&store.connection).unwrap();
-    store.connection.execute(
-        r#"UPDATE root SET value = replace(replace(value, '{"id":"kept-module"', '{"id":"stale","id":"kept-module"'),
-            '"embeddedModule":{"id":"kept-embedded"}', '"embeddedModule":{"id":"stale","id":"kept-embedded"}')
-         WHERE generation = ?1"#,
-        [&active],
+    let stored_root = |store: &PersistentStore| {
+        crate::persistent_store::query::root_text(&store.connection, &active).unwrap().unwrap()
+    };
+    let repeated_root = stored_root(&store)
+        .replace(r#"{"id":"kept-module""#, r#"{"id":"stale","id":"kept-module""#)
+        .replace(r#""embeddedModule":{"id":"kept-embedded"}"#, r#""embeddedModule":{"id":"stale","id":"kept-embedded"}"#);
+    let transaction = store.connection.transaction().unwrap();
+    crate::persistent_store::root_store::write_root(
+        &transaction, &active, repeated_root.as_bytes(),
     ).unwrap();
-    let repeated: i64 = store.connection.query_row(
-        r#"SELECT (length(value) - length(replace(value, '"stale"', ''))) / 7 FROM root WHERE generation = ?1"#,
-        [&active], |row| row.get(0)).unwrap();
-    assert_eq!(repeated, 2);
+    transaction.commit().unwrap();
+    assert_eq!(stored_root(&store).matches(r#""stale""#).count(), 2);
     let stage = store.replace_begin().unwrap().staging_id;
     store.replace_put_root(&stage, &root("after")).unwrap();
     let mut kept = character("kept", Some(json!([["a", "assets/a", "bin"]])));

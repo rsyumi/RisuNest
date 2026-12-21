@@ -4,7 +4,6 @@ import {
     applyPluginStorageMutations,
     canonicalClone,
     diffPluginStorage,
-    pluginStorageJson,
     rebaseConcurrentPluginStorage,
 } from './saveCoordinatorHelpers'
 
@@ -52,7 +51,7 @@ export function rebasePluginMutationPublication(
     // Replay original operations to preserve clear/delete/reinsert order, then
     // apply only later live changes. Unaffected keys and object identities survive.
     const laterChanges = diffPluginStorage(
-        pluginStorageJson(candidate),
+        candidate,
         rebased,
     ).flatMap((mutation): PluginStorageMutation[] =>
         mutation.type === 'clear'
@@ -70,7 +69,7 @@ export function rebasePluginMutationPublication(
     const beforeOrder = Object.fromEntries(before.keys.map((key) => [key, 0]))
     const afterOrder = Object.fromEntries(after.keys.map((key) => [key, 0]))
     for (const mutation of diffPluginStorage(
-        pluginStorageJson(before.values),
+        before.values,
         after.values,
     )) {
         if (
@@ -88,7 +87,7 @@ export function rebasePluginMutationPublication(
         )
     const ordered = applyPluginStorageMutations(
         applyPluginStorageMutations(beforeOrder, keyMutations(mutations)),
-        diffPluginStorage(pluginStorageJson(beforeOrder), afterOrder),
+        diffPluginStorage(beforeOrder, afterOrder),
     )
     const finalKeys = applyPluginStorageMutations(
         afterOrder,

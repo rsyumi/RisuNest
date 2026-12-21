@@ -508,6 +508,7 @@ fn a_claim_stamps_only_the_moved_keys_and_orders_and_misses_reserve_nothing() {
     let (_directory, mut store) = imported_store(
         json!({"first":1,"claimed":2,"shared":3,"last":4}), json!({}),
     );
+    store.seed_previous_binding();
     store.commit(&WorkingSetCommit {
         expected_revision: store.revision().unwrap(),
         plugin_storage: Some(vec![PluginStorageMutation::Set {
@@ -859,6 +860,7 @@ fn an_assignment_records_both_owners_units_and_later_owner_writes_commit() {
         ("plugin-b", "deferred", json!("b-deferred")),
         ("plugin-b", "own", json!("b-own")),
     ]);
+    store.seed_previous_binding();
     let source = |name: &str| ("plugin-a".to_owned(), name.to_owned());
 
     let before = units(&store);

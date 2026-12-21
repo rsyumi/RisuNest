@@ -1,11 +1,14 @@
 <script lang="ts">
     import { language } from 'src/lang'
+    import { bootFailureText } from 'src/ts/bootFailureClassification'
     import { diagnosticInfo, formatErrorDetails } from 'src/ts/diagnostics'
     import { alertToast } from 'src/ts/alert'
     import { isTauri, isTauriAndroid, isTauriIOS } from 'src/ts/platform'
     import { nativeRoots } from 'src/ts/storage/nativePaths'
     import { exportOriginalData } from 'src/ts/storage/rawRecoveryExport'
+    import { formatRisuNestStorageBytes } from 'src/ts/storage/risuNestStorageDashboard'
     import type { BootFailure } from 'src/ts/stores.svelte'
+    import BootStorageReclaim from './BootStorageReclaim.svelte'
 
     let { failure }: { failure: BootFailure } = $props()
 
@@ -13,13 +16,7 @@
     let dataFolder = $state('')
     let exportMessage = $state('')
 
-    const explanation = (value: BootFailure) => {
-        switch (value.kind) {
-            case 'schema-unsupported': return copy.schemaUnsupported
-            case 'store-open': return copy.storeOpen
-            default: return copy.unknown
-        }
-    }
+    const explanation = (value: BootFailure) => bootFailureText(copy, value, formatRisuNestStorageBytes)
 
     $effect(() => {
         if (failure.kind !== 'schema-unsupported' || !isTauri || isTauriAndroid || isTauriIOS) return
@@ -68,10 +65,13 @@
     }
 </script>
 
-<div class="w-full h-full overflow-y-auto bg-darkbg text-textcolor flex justify-center items-start">
+<div class="w-full h-full overflow-y-auto bg-darkbg text-textcolor flex justify-center items-start break-keep">
     <div class="w-full max-w-xl flex flex-col p-4 sm:p-6 gap-3">
         <h1 class="text-xl font-bold">{copy.title}</h1>
         <p class="text-sm text-subtext">{explanation(failure)}</p>
+        {#if failure.kind === 'upgrade-no-space' && isTauri}
+            <BootStorageReclaim />
+        {/if}
         {#if failure.kind === 'schema-unsupported' && (isTauriAndroid || isTauriIOS || dataFolder)}
             <div class="flex flex-col gap-1 text-xs text-subtext border border-darkborderc rounded-md p-3">
                 {#if isTauriAndroid}

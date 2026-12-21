@@ -521,7 +521,7 @@ fn prepare_edit(store: &PersistentStore, change: SmallChange, direction: Directi
                 "chatId":format!("synthetic-append-{direction:?}-{iteration}")});
             commit.conversations = Some(vec![ConversationMutation::ReplaceRange {
                 character_id:"synthetic-character-0".into(), conversation_id:"synthetic-conversation-0".into(),
-                start, delete_count:0, messages:vec![message.clone()], conversation:None, configured_index:None }]);
+                start, delete_count:0, messages:vec![message.clone()], conversation:None, patch:None,configured_index:None }]);
             commit.messages_changed = Some(vec![MessageLocator {
                 character_id:"synthetic-character-0".into(), conversation_id:"synthetic-conversation-0".into(), start:Some(start) }]);
             let mut expected_messages = conversation["message"].as_array().unwrap().clone();
@@ -574,7 +574,7 @@ fn prepare_sparse_fixture(store:&PersistentStore)->Result<PreparedAdditionalChan
         request_id:Some(uuid::Uuid::new_v4().to_string()),
         conversations:Some(vec![ConversationMutation::ReplaceRange {
             character_id:"synthetic-character-0".into(),conversation_id:"synthetic-conversation-0".into(),
-            start:0,delete_count:prior.len() as i64,messages:messages.clone(),conversation:None,configured_index:None}]),
+            start:0,delete_count:prior.len() as i64,messages:messages.clone(),conversation:None,patch:None,configured_index:None}]),
         messages_changed:Some(vec![MessageLocator {character_id:"synthetic-character-0".into(),
             conversation_id:"synthetic-conversation-0".into(),start:Some(0)}]),..Default::default()};
     Ok(PreparedAdditionalChange {commits:vec![commit],expected_root:Default::default(),expected_messages:Some(messages)})
@@ -654,7 +654,7 @@ pub(crate) fn prepare_additional_change(store:&PersistentStore, change:Additiona
             let mut commit = make_commit(0);
             commit.conversations=Some(vec![ConversationMutation::ReplaceRange {
                 character_id:"synthetic-character-0".into(),conversation_id:"synthetic-conversation-0".into(),
-                start:index as i64,delete_count,messages,conversation:None,configured_index:None}]);
+                start:index as i64,delete_count,messages,conversation:None,patch:None,configured_index:None}]);
             commit.messages_changed=Some(vec![MessageLocator {character_id:"synthetic-character-0".into(),
                 conversation_id:"synthetic-conversation-0".into(),start:Some(index as i64)}]);
             prepared.expected_messages=Some(expected);
@@ -1560,9 +1560,8 @@ pub(crate) fn build_native_fixture_configured<F>(store:&mut PersistentStore,plan
         let records:u64=store.connection.query_row(
             "SELECT COALESCE(SUM(length(CAST(value AS BLOB))),0) FROM messages WHERE generation=?1 AND character_id=?2",
             rusqlite::params![generation,character],|row|sql_u64(row,0)).map_err(|e|e.to_string())?;
-        let detail:u64=store.connection.query_row(
-            "SELECT length(CAST(detail AS BLOB)) FROM characters WHERE generation=?1 AND character_id=?2",
-            rusqlite::params![generation,character],|row|sql_u64(row,0)).map_err(|e|e.to_string())?;
+        let detail=u64::try_from(super::query::record_bytes(&store.connection,&generation,super::query::character_owner(character))
+            .map_err(|e|e.to_string())?).map_err(|e|e.to_string())?;
         state.observed_active_record_bytes=state.observed_active_record_bytes.checked_add(records)
             .and_then(|bytes|bytes.checked_add(detail)).ok_or("observed record size overflow")?;
         progress(&state)?;
@@ -1626,6 +1625,8 @@ pub(crate) fn collect_native_scale_certificate(store:&mut PersistentStore, plan:
                 .map_err(|e|e.to_string())?;
             rows.collect::<Result<Vec<_>,_>>().map_err(|e|e.to_string())
         };
+        let (_,character_bytes,largest_character)=super::query::character_bytes(connection,&generation,None).map_err(|e|e.to_string())?;
+        let root_bytes=super::root_store::read_header(connection,&generation).map_err(|e|e.to_string())?.map_or(0,|root|root.byte_size);
         let template_root = tempfile::tempdir().map_err(|e|e.to_string())?;
         let template = PersistentStore::open(template_root.path()).map_err(|e|e.to_string())?;
         let integrity:String = connection.query_row("PRAGMA integrity_check",[],|row|row.get(0)).map_err(|e|e.to_string())?;
@@ -1637,11 +1638,11 @@ pub(crate) fn collect_native_scale_certificate(store:&mut PersistentStore, plan:
             active_conversations:active_scalar("SELECT COUNT(*) FROM conversations WHERE generation=?1")?,
             active_messages:active_scalar("SELECT COUNT(*) FROM messages WHERE generation=?1")?,
             active_record_bytes:active_scalar("SELECT COALESCE(SUM(length(CAST(value AS BLOB))),0) FROM messages WHERE generation=?1")?
-                .checked_add(active_scalar("SELECT COALESCE(SUM(length(CAST(detail AS BLOB))),0) FROM characters WHERE generation=?1")?)
+                .checked_add(u64::try_from(character_bytes).map_err(|e|e.to_string())?)
                 .ok_or("native record byte overflow")?,
             maximum_message_bytes:active_scalar("SELECT COALESCE(MAX(length(CAST(value AS BLOB))),0) FROM messages WHERE generation=?1")?,
-            maximum_character_detail_bytes:active_scalar("SELECT COALESCE(MAX(length(CAST(detail AS BLOB))),0) FROM characters WHERE generation=?1")?,
-            maximum_root_bytes:active_scalar("SELECT COALESCE(MAX(length(CAST(value AS BLOB))),0) FROM root WHERE generation=?1")?};
+            maximum_character_detail_bytes:u64::try_from(largest_character).map_err(|e|e.to_string())?,
+            maximum_root_bytes:root_bytes};
         let aliases = store.list_asset_aliases(None).map_err(|e|e.to_string())?.value;
         if aliases.len() as u64 != plan.assets {return Err("actual fixture alias count differs from shard plan".into());}
         let aliases_by_key = aliases.iter().map(|alias|(alias.key.as_str(),alias)).collect::<std::collections::BTreeMap<_,_>>();
@@ -2166,7 +2167,7 @@ fn frozen_fixture_stages_real_native_rows_and_unique_message_ids() {
         expected_revision:reopened.revision().unwrap(),
         conversations:Some(vec![ConversationMutation::ReplaceRange {
             character_id:"synthetic-character-0".into(), conversation_id:"synthetic-conversation-0".into(),
-            start:0, delete_count:1, messages:vec![prior], conversation:None, configured_index:None }]),
+            start:0, delete_count:1, messages:vec![prior], conversation:None, patch:None,configured_index:None }]),
         messages_changed:Some(vec![MessageLocator {
             character_id:"synthetic-character-0".into(), conversation_id:"synthetic-conversation-0".into(), start:Some(0) }]),
         ..Default::default()

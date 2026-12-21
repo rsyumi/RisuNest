@@ -13,7 +13,7 @@ use crate::persistent_store::{
     lww::{
         AckEntry, ApplyResult, Change, Header, MessageLocator, OutboxEntry, Progress, StageReceive,
     },
-    PersistentStore,
+    value_parts, PersistentStore,
 };
 use risunest_sync_wire::{
     canonical,
@@ -230,12 +230,18 @@ fn now_ms() -> Result<u64> {
     .map_err(|_| SyncError::new("clock-overflow", 409))
 }
 #[cfg(test)]
-fn observe_dependency_purposes(key: &risunest_sync_wire::unit::UnitKey, hashes: &[String]) {
+fn observe_dependency_purposes(
+    key: &risunest_sync_wire::unit::UnitKey,
+    descriptor: &risunest_sync_wire::descriptor::RecordDescriptor,
+    hashes: &[String],
+) {
     use crate::asset_repository::body_io::{register_object_purpose, BodyPurpose};
-    let purpose = match key.components()[0].as_str() {
-        "messages" | "plugin-local" => BodyPurpose::Control,
-        "archive" => BodyPurpose::Asset,
-        _ => return,
+    let purpose = if value_parts::dependencies_are_controls(key, descriptor) {
+        BodyPurpose::Control
+    } else if key.components()[0] == "archive" {
+        BodyPurpose::Asset
+    } else {
+        return;
     };
     for hash in hashes {
         register_object_purpose(hash, purpose);
@@ -249,12 +255,12 @@ fn observe_descriptor_purposes(
 ) {
     use crate::asset_repository::body_io::{register_object_purpose, BodyPurpose};
     register_object_purpose(descriptor_hash, BodyPurpose::Control);
-    if matches!(key.components()[0].as_str(), "messages" | "archive")
+    if value_parts::dependencies_are_controls(key, descriptor)
         || crate::persistent_store::lww::lww_known_unit_key(key)
     {
         register_object_purpose(&descriptor.object_hash, BodyPurpose::Control);
     }
-    observe_dependency_purposes(key, &descriptor.dependencies);
+    observe_dependency_purposes(key, descriptor, &descriptor.dependencies);
     for root in [&descriptor.dependency_root, &descriptor.relation_root]
         .into_iter()
         .flatten()
@@ -1200,7 +1206,7 @@ impl LwwClient {
         for change in changes {
             let apply = if let Some(old) = unique.get(&change.key) {
                 matches!(
-                    wire_compare(&old.stamp, &old.value, &change.stamp, &change.value)?,
+                    wire_compare(old, &change)?,
                     risunest_sync_wire::unit::LwwDecision::ApplyRemote
                 )
             } else {
@@ -1407,7 +1413,7 @@ impl LwwClient {
         let cache = Cache::open(cache_root)?.with_library(store.repository_root())?;
         let check_transfer = || check(store);
         let transfer = Transfer::new(&self.client, &cache)?.with_check(&check_transfer);
-        let mut controls = BTreeSet::new();
+        let mut controls = BTreeMap::new();
         let mut large = BTreeMap::new();
         let mut remote = super::receive_hashes::ReceiveHashes::new(cache_root);
         let lane = self.client.lane();
@@ -1435,19 +1441,27 @@ impl LwwClient {
                 }
                 cache.put(&body)?;
                 store.lww_put_object(descriptor_hash, &body)?;
-                // Message pages and plugin value parts are applied from the
-                // object store, never fetched later as remote assets.
-                let stored_dependencies =
-                    matches!(change.key.components()[0].as_str(), "messages" | "plugin-local");
-                if matches!(change.key.components()[0].as_str(), "messages" | "archive") {
-                    controls.insert(descriptor.object_hash.clone());
-                } else if large_unit(&change.key) {
+                let stored_dependencies = value_parts::dependencies_are_controls(&change.key, descriptor);
+                if delta_unit(&change.key, descriptor) {
                     large.insert(descriptor.object_hash.clone(), change.key.clone());
+                } else if stored_dependencies || change.key.components()[0] == "archive" {
+                    // The list itself, like a page manifest, can exceed the
+                    // reference-page limit. The parts are individually bounded.
+                    controls.entry(descriptor.object_hash.clone()).or_insert(usize::MAX);
                 } else {
                     remote.add([descriptor.object_hash.clone()])?;
                 }
+                let dependency_limit = match change.key.components()[0].as_str() {
+                    "messages" => usize::MAX,
+                    "plugin-local" => crate::persistent_store::device_store::plugin_values::structure::PART_BYTES as usize,
+                    _ => risunest_sync_wire::value_parts::MAX_PART_BYTES,
+                };
+                let mut require_control = |hash: String| {
+                    let limit = controls.entry(hash).or_insert(dependency_limit);
+                    *limit = (*limit).min(dependency_limit);
+                };
                 if stored_dependencies {
-                    controls.extend(descriptor.dependencies.iter().cloned());
+                    descriptor.dependencies.iter().cloned().for_each(&mut require_control);
                 } else {
                     remote.add(descriptor.dependencies.iter().cloned())?;
                 }
@@ -1458,14 +1472,14 @@ impl LwwClient {
                     if stored_dependencies {
                         let dependencies = transfer.download_reference_tree(vec![(root.clone(), vec![])])?;
                         #[cfg(test)]
-                        observe_dependency_purposes(&change.key, &dependencies);
-                        controls.extend(dependencies);
+                        observe_dependency_purposes(&change.key, descriptor, &dependencies);
+                        dependencies.into_iter().for_each(&mut require_control);
                     } else {
                         let mut tree = super::receive_hashes::ReceiveHashes::new(cache_root);
                         transfer.visit_reference_dependencies(vec![(root.clone(), vec![])], |hashes| {
                             self.check()?;
                             #[cfg(test)]
-                            observe_dependency_purposes(&change.key, &hashes);
+                            observe_dependency_purposes(&change.key, descriptor, &hashes);
                             tree.add(hashes)?;
                             Ok(tree.len())
                         })?;
@@ -1514,14 +1528,15 @@ impl LwwClient {
             }
         }
         let mut required_controls = Vec::new();
-        for hash in controls {
-            if !store.lww_verified_object_present(&hash)? {
-                required_controls.push(hash);
+        for hash in controls.keys() {
+            if !store.lww_verified_object_present(hash)? {
+                required_controls.push(hash.clone());
             }
         }
         transfer.download(&required_controls, &[])?;
         for hash in required_controls {
-            let body = read_whole(&cache, &hash)?;
+            self.check()?;
+            let body = cache.read(&hash, controls[&hash])?;
             store.lww_put_object(&hash, &body)?;
         }
         let binding = store.lww_binding_authority()?;
@@ -1538,6 +1553,7 @@ impl LwwClient {
         }
         transfer.download_with_hints(&required_large, &[], &hints)?;
         for hash in required_large {
+            self.check()?;
             let mut body = cache.open_object(&hash)?.ok_or_else(|| SyncError::new("cached-object-missing", 409))?;
             let length = body.len()?;
             store.lww_put_object_reader(&hash, &mut body, length)?;
@@ -1613,18 +1629,14 @@ fn discard_cache(path: &Path) {
     let _ = std::fs::remove_dir_all(path);
 }
 
-/// A downloaded body, whole. Message pages, archive metadata and large unit
-/// bodies are published at any size; the read still checks the body against
-/// its hash.
-#[track_caller]
-fn read_whole(cache: &Cache, hash: &str) -> Result<Vec<u8>> {
-    cache.read(hash, usize::MAX)
-}
-
-/// Units the library keeps as one body, where an edit mostly repeats the body
-/// it replaces.
-fn large_unit(key: &risunest_sync_wire::unit::UnitKey) -> bool {
-    !matches!(key.components()[0].as_str(), "messages" | "archive")
+/// Only whole unit bodies use deltas. A part list can replace a whole
+/// value, which must not be copied into the cache as a base for the list.
+fn delta_unit(
+    key: &risunest_sync_wire::unit::UnitKey,
+    descriptor: &risunest_sync_wire::descriptor::RecordDescriptor,
+) -> bool {
+    !value_parts::is_parts(descriptor)
+        && !matches!(key.components()[0].as_str(), "messages" | "archive")
         && crate::persistent_store::lww::lww_known_unit_key(key)
 }
 
@@ -1684,12 +1696,7 @@ fn fit_push_page(request: &mut PushRequest, entries: &mut Vec<OutboxEntry>) -> R
 /// A journal entry after the pin is what the server applied, and the server
 /// lets a retirement replace a live existence whatever its stamp.
 fn tail_replaces(pinned: &Change, incoming: &Change) -> risunest_sync_wire::Result<bool> {
-    let decision = wire_compare(
-        &pinned.stamp,
-        &pinned.value,
-        &incoming.stamp,
-        &incoming.value,
-    )?;
+    let decision = wire_compare(pinned, incoming)?;
     Ok(decision == risunest_sync_wire::unit::LwwDecision::ApplyRemote
         || (incoming.key.components()[0] == "exists"
             && incoming.value == UnitValue::Deleted
@@ -1725,17 +1732,12 @@ fn wire_validate(value: &UnitValue) -> risunest_sync_wire::Result<()> {
     }
     result
 }
-fn wire_compare(
-    old_stamp: &risunest_sync_wire::stamp::Stamp,
-    old: &UnitValue,
-    new_stamp: &risunest_sync_wire::stamp::Stamp,
-    new: &UnitValue,
-) -> risunest_sync_wire::Result<risunest_sync_wire::unit::LwwDecision> {
-    let result = risunest_sync_wire::unit::compare_version(old_stamp, old, new_stamp, new);
+fn wire_compare(old: &Change, new: &Change) -> risunest_sync_wire::Result<risunest_sync_wire::unit::LwwDecision> {
+    let result = new.compare_to(&old.stamp, &old.value);
     #[cfg(test)]
     if result.is_ok() {
-        super::hash_metrics::identity(old);
-        super::hash_metrics::identity(new);
+        super::hash_metrics::identity(&old.value);
+        super::hash_metrics::identity(&new.value);
     } else {
         super::hash_metrics::incomplete();
     }

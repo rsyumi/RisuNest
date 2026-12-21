@@ -4,6 +4,7 @@ import {  type character, type Chat, type Database, getCurrentCharacter, getData
 import type { MultiModal, OpenAIChat } from "./process/index.svelte";
 import { supportsInlayImage } from "./process/files/inlays";
 import { risuChatParser } from "./parser/parser.svelte";
+import { hasCbsSyntax, unescapeBiasText } from "./parser/cbsSyntax";
 import { tokenizeTransformers } from "./process/transformers";
 import { globalFetch } from "./globalApi.svelte";
 import { getModelInfo, LLMTokenizer, type LLMModel } from "./model/modellist";
@@ -581,6 +582,17 @@ export class ChatTokenizer {
 export async function tokenizeNum(data:string) {
     const encoded = await encode(data)
     return encoded
+}
+
+/**
+ * Removes the result `strongBan` keeps for a bias row that is removed or changed. A row with CBS
+ * bans a different text in each chat, so its results cannot be found from the row.
+ */
+export function forgetStrongBan(text:string) {
+    const data = unescapeBiasText(text)
+    if(!hasCbsSyntax(data)){
+        localStorage.removeItem('strongBan_' + data)
+    }
 }
 
 export async function strongBan(data:string, bias:{[key:number]:number}) {

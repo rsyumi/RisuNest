@@ -163,7 +163,7 @@ fn empty_database_creates_the_whole_current_schema() {
             .connection
             .query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))
             .expect("read fresh schema version"),
-        1
+        i64::from(super::schema::V2_SCHEMA_VERSION)
     );
     assert_payload_alias_schema(&store.connection);
     assert_asset_object_schema(&store.connection);
@@ -182,7 +182,7 @@ fn existing_current_database_revalidates_on_reopen() {
             .connection
             .query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))
             .expect("read reopened schema version"),
-        1
+        i64::from(super::schema::V2_SCHEMA_VERSION)
     );
     assert_payload_alias_schema(&store.connection);
     assert_asset_object_schema(&store.connection);
@@ -244,7 +244,7 @@ fn a_broken_device_store_is_reported_without_blocking_the_library() {
         }
     );
     assert_eq!(store.connection.query_row(
-        "SELECT count(*) FROM root WHERE generation=?1", [&stage], |row| row.get::<_, i64>(0),
+        "SELECT count(*) FROM library_roots WHERE generation=?1", [&stage], |row| row.get::<_, i64>(0),
     ).unwrap(), 1);
     assert!(store.commit(&WorkingSetCommit {
         root: Some(json!({"username":"must not commit"})),
@@ -257,6 +257,7 @@ fn a_broken_device_store_is_reported_without_blocking_the_library() {
 fn a_store_written_by_another_build_reports_the_schema_mismatch_code() {
     let code = |error: &StoreError| serde_json::to_value(error).unwrap()["code"].clone();
     for change in [
+        "PRAGMA user_version = 0;",
         "PRAGMA user_version = 17;",
         "ALTER TABLE generations ADD COLUMN synthetic TEXT;",
         "ALTER TABLE lww_retired ADD COLUMN synthetic TEXT;",
@@ -275,6 +276,17 @@ fn a_store_written_by_another_build_reports_the_schema_mismatch_code() {
         assert_eq!(code(&error), "schema-mismatch", "{change}");
     }
 
+    let unknown = tempfile::tempdir().unwrap();
+    let path = database_path(unknown.path());
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch("CREATE TABLE unrelated (id INTEGER); INSERT INTO unrelated VALUES(7);").unwrap();
+    drop(db);
+    assert!(matches!(PersistentStore::open(unknown.path()), Err(StoreError::SchemaMismatch { .. })));
+    let db = rusqlite::Connection::open(&path).unwrap();
+    assert_eq!(db.query_row("SELECT id FROM unrelated", [], |r| r.get::<_, i64>(0)).unwrap(), 7);
+    assert_eq!(db.query_row("SELECT count(*) FROM sqlite_master", [], |r| r.get::<_, i64>(0)).unwrap(), 1);
+
     let directory = tempfile::tempdir().expect("create device mismatch directory");
     drop(PersistentStore::open(directory.path()).expect("create current store"));
     let device_path = directory.path().join("persistent").join(super::super::device_store::DEVICE_DATABASE_FILE);
@@ -290,7 +302,7 @@ fn a_store_written_by_another_build_reports_the_schema_mismatch_code() {
 
 #[test]
 fn unknown_schema_version_is_rejected() {
-    for version in [2_i64, 3, 4, 5, 17] {
+    for version in [3_i64, 4, 5, 17] {
         let directory = tempfile::tempdir().expect("create unknown version directory");
         let store = PersistentStore::open(directory.path()).expect("create current store");
         drop(store);

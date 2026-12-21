@@ -200,29 +200,63 @@ pub(super) fn object_body(db: &Connection, hash: &str) -> StoreResult<Option<Vec
 }
 
 pub(super) fn put_object(db: &Connection, hash: &str, body: &[u8]) -> StoreResult<()> {
+    put_object_reader(db, hash, body, body.len() as u64)
+}
+
+pub(super) fn put_object_reader(
+    db: &Connection, hash: &str, mut input: impl std::io::Read, length: u64,
+) -> StoreResult<()> {
+    use sha2::{Digest, Sha256};
+    use std::io::{Read, Write};
     risunest_sync_wire::validate_hash(hash).map_err(codec_error)?;
-    if {
-        let hash_input = body;
+    let length = i32::try_from(length).map_err(|_| codec_error("object-size-invalid"))?;
+    db.execute_batch("SAVEPOINT lww_object_stream")?;
+    let result = (|| -> StoreResult<()> {
+        let existing: Option<i64> = db.query_row(
+            "SELECT rowid FROM message_page_objects WHERE hash=?1", [hash], |row| row.get(0),
+        ).optional()?;
+        let rowid = match existing {
+            Some(rowid) => rowid,
+            None => {
+                db.execute("INSERT INTO message_page_objects(hash,body) VALUES(?1,zeroblob(?2))", params![hash, length])?;
+                db.last_insert_rowid()
+            }
+        };
+        let mut blob = db.blob_open(rusqlite::MAIN_DB, "message_page_objects", "body", rowid, existing.is_some())?;
+        if blob.len() != length as usize { return Err(codec_error("message object identity collision")); }
+        let mut buffer = [0; 32 * 1024];
+        let mut compare = [0; 32 * 1024];
+        let mut digest = Sha256::new();
+        let mut copied = 0;
+        loop {
+            let n = input.read(&mut buffer)?;
+            if n == 0 { break; }
+            copied += n;
+            if copied > length as usize { return Err(codec_error("message object length mismatch")); }
+            digest.update(&buffer[..n]);
+            if existing.is_some() {
+                blob.read_exact(&mut compare[..n])?;
+                if buffer[..n] != compare[..n] { return Err(codec_error("message object identity collision")); }
+            } else {
+                blob.write_all(&buffer[..n])?;
+            }
+        }
         #[cfg(test)]
-        crate::persistent_store::hash_work::observe("native_page_object_verify", hash_input.len());
-        risunest_sync_wire::hash(hash_input)
-    } != hash {
-        return Err(codec_error("message object hash mismatch"));
+        crate::persistent_store::hash_work::observe("native_page_object_verify", copied);
+        if copied != length as usize || hex::encode(digest.finalize()) != hash {
+            return Err(codec_error("message object hash mismatch"));
+        }
+        blob.close()?;
+        db.execute("INSERT INTO message_page_verified_objects(hash) SELECT ?1
+            WHERE NOT EXISTS(SELECT 1 FROM message_page_verified_objects WHERE hash=?1)", [hash])?;
+        db.execute("DELETE FROM message_page_object_marks WHERE hash=?1", [hash])?;
+        Ok(())
+    })();
+    if result.is_err() {
+        db.execute_batch("ROLLBACK TO lww_object_stream")?;
     }
-    let exists: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM message_page_objects WHERE hash=?1)",
-        [hash], |row| row.get(0))?;
-    if !exists {
-        db.execute("INSERT INTO message_page_objects(hash,body) VALUES(?1,?2)", params![hash, body])?;
-    }
-    if object_body(db, hash)?.as_deref() != Some(body) {
-        return Err(codec_error("message object identity collision"));
-    }
-    if !verified_object_present(db, hash)? {
-        db.execute("INSERT INTO message_page_verified_objects(hash) VALUES(?1)", [hash])?;
-    }
-    // Storing an object is a new use of it, so a pending collection stops.
-    db.execute("DELETE FROM message_page_object_marks WHERE hash=?1", [hash])?;
-    Ok(())
+    db.execute_batch("RELEASE lww_object_stream")?;
+    result
 }
 
 // Only successful hash verification certifies presence. Deleting an immutable
@@ -1439,6 +1473,7 @@ fn device_object_roots(db: &Connection, schema: &str, objects: &Connection, root
     super::device_store::plugin_values::structure::row_parts(db, schema, |hash| roots.insert(hash))?;
     for sql in [
         format!("SELECT body FROM {schema}.lww_receive WHERE finished=0"),
+        format!("SELECT body FROM {schema}.external_lww_receives"),
         format!("SELECT body FROM {schema}.lww_intents WHERE complete=0"),
         format!("SELECT entries FROM {schema}.lww_unpublished_proofs"),
     ] {
@@ -1467,21 +1502,21 @@ pub(crate) struct ObjectSweep {
     pub(crate) marked: u64,
     pub(crate) deleted: u64,
     pub(crate) deleted_bytes: u64,
+    pub(crate) more_due: bool,
     /// The pass reached the last object and starts from the first one next time.
     pub(crate) wrapped: bool,
 }
 
 /// Visits up to `limit` objects of the store that `tx` writes: first, when
-/// `expired_marks` is set, those whose mark is older than `grace_ms`, wherever
-/// they are, then those after its stored cursor. An object none of `roots`
-/// references is marked the first time and deleted once it has stayed
-/// unreferenced for `grace_ms`; a referenced object loses its mark. Deleted
+/// `expired_marks` is set, those whose mark is due, wherever they are, then
+/// those after its stored cursor. An unreferenced object is marked the first
+/// time; a referenced object loses its mark. Deleted
 /// hashes are added to `deleted`.
 pub(super) fn sweep_objects(
     tx: &Transaction<'_>,
     roots: &[&ObjectRoots],
     now_ms: i64,
-    grace_ms: i64,
+    due_through: i64,
     limit: usize,
     expired_marks: bool,
     deleted: &mut Vec<String>,
@@ -1495,16 +1530,23 @@ pub(super) fn sweep_objects(
         Ok(false)
     };
     let mut sweep = ObjectSweep::default();
-    // Without an index this reads every mark, so a pass of several batches
-    // reads them in its first batch only.
+    // Drain due marks first, then skip this unindexed scan in cursor batches.
     let expired: Vec<(String, Option<i64>)> = if expired_marks {
         let mut statement = tx.prepare(
             "SELECT m.hash,length(o.body) FROM message_page_object_marks m
             LEFT JOIN message_page_objects o ON o.hash=m.hash
             WHERE m.unreferenced_since<=?1 LIMIT ?2",
         )?;
-        let rows = statement.query_map(params![now_ms.saturating_sub(grace_ms), limit as i64], |row| Ok((row.get(0)?, row.get(1)?)))?;
-        rows.collect::<Result<_, _>>()?
+        let mut rows = statement.query(params![due_through, (limit as i64).saturating_add(1)])?;
+        let mut due = Vec::new();
+        while let Some(row) = rows.next()? {
+            if due.len() == limit {
+                sweep.more_due = true;
+                break;
+            }
+            due.push((row.get(0)?, row.get(1)?));
+        }
+        due
     } else {
         Vec::new()
     };
@@ -1549,7 +1591,7 @@ pub(super) fn sweep_objects(
                 tx.execute("INSERT INTO message_page_object_marks VALUES(?1,?2)", params![hash, now_ms])?;
                 sweep.marked += 1;
             }
-            Some(since) if now_ms.saturating_sub(*since) >= grace_ms => {
+            Some(since) if *since <= due_through => {
                 tx.execute("DELETE FROM message_page_objects WHERE hash=?1", [hash])?;
                 sweep.deleted += 1;
                 sweep.deleted_bytes += u64::try_from(*size).unwrap_or(0);
@@ -1593,15 +1635,19 @@ pub(super) fn mark_unreferenced<'a>(db: &Connection, hashes: impl IntoIterator<I
 /// of its relation tree, the same set a sweep roots for it. `None` when a tree
 /// node is missing or unreadable here, since what it names is then unknown.
 pub(super) fn named_objects(db: &Connection, value: &UnitValue) -> StoreResult<Option<std::collections::BTreeSet<String>>> {
-    use risunest_sync_wire::descriptor::ReferencePage;
-    use std::collections::BTreeSet;
-    let mut named = BTreeSet::new();
     let UnitValue::Object { descriptor_hash, descriptor } = value else {
-        return Ok(Some(named));
+        return Ok(Some(Default::default()));
     };
+    let Some(mut named) = dependency_objects(db, descriptor)? else { return Ok(None); };
     named.insert(descriptor_hash.clone());
     named.insert(descriptor.object_hash.clone());
-    named.extend(descriptor.dependencies.iter().cloned());
+    Ok(Some(named))
+}
+
+pub(super) fn dependency_objects(db: &Connection, descriptor: &RecordDescriptor) -> StoreResult<Option<std::collections::BTreeSet<String>>> {
+    use risunest_sync_wire::descriptor::ReferencePage;
+    use std::collections::BTreeSet;
+    let mut named: BTreeSet<_> = descriptor.dependencies.iter().cloned().collect();
     let mut visited = BTreeSet::new();
     for (root, relations) in [(&descriptor.dependency_root, false), (&descriptor.relation_root, true)] {
         let mut pending: Vec<String> = root.iter().cloned().collect();
@@ -1635,6 +1681,19 @@ pub(super) fn retained_object_present(db: &Connection, hash: &str) -> StoreResul
             [hash],
             |row| row.get::<_, bool>(0),
         )?)
+}
+
+/// Checks a local part index without reading any object bodies.
+pub(super) fn retained_objects_present(db: &Connection, hashes: &[&str]) -> StoreResult<bool> {
+    Ok(db.query_row(
+        "SELECT NOT EXISTS(SELECT 1 FROM json_each(?1) p
+         LEFT JOIN message_page_verified_objects v ON v.hash=p.value
+         LEFT JOIN message_page_objects o ON o.hash=p.value
+         LEFT JOIN message_page_object_marks m ON m.hash=p.value
+         WHERE v.hash IS NULL OR o.hash IS NULL OR m.hash IS NOT NULL)",
+        [serde_json::to_string(hashes)?],
+        |row| row.get(0),
+    )?)
 }
 
 /// Whether `db` holds a verified body for `hash`, clearing a mark on it first
@@ -1830,15 +1889,20 @@ mod capture_work_tests {
     }
 
     #[test]
-    fn verified_object_put_counts_both_passes_and_failed_hash_exactly() {
+    fn verified_object_put_hashes_once_and_rejects_a_colliding_row() {
         use crate::persistent_store::hash_work::{reset_hash_work, take_hash_work, DomainWork};
         let db = fixture(); let body = b"synthetic control"; let hash = risunest_sync_wire::hash(body);
         reset_hash_work();
-        put_object(&db, &hash, body).unwrap(); object_body(&db, &hash).unwrap();
-        assert!(put_object(&db, &hash, b"wrong").is_err());
+        put_object(&db, &hash, body).unwrap();
+        assert!(put_object(&db, &risunest_sync_wire::hash(b"other"), b"wrong").is_err());
         let work = take_hash_work();
-        assert_eq!(work.domains["native_page_object_verify"], DomainWork { calls: 4, bytes: (3 * body.len() + 5) as u64 });
+        assert_eq!(work.domains["native_page_object_verify"], DomainWork { calls: 2, bytes: (body.len() + 5) as u64 });
         assert!(work.incomplete.is_empty());
+        assert!(object_body(&db, &risunest_sync_wire::hash(b"other")).unwrap().is_none());
+        assert_eq!(object_body(&db, &hash).unwrap().as_deref(), Some(body.as_slice()));
+        let other = risunest_sync_wire::hash(b"other");
+        db.execute("INSERT INTO message_page_objects VALUES(?1, zeroblob(5))", [&other]).unwrap();
+        assert_eq!(put_object(&db, &other, b"other").unwrap_err().to_string(), "message object identity collision");
     }
 
     #[test]

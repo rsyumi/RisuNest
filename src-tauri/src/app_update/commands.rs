@@ -51,6 +51,112 @@ impl AppUpdateState {
     }
 }
 
+#[cfg(desktop)]
+impl AppUpdateState {
+    /// Lists, before an update of this run can start, what earlier updates of this app left:
+    /// the installer folder in the temporary directory on Windows, the staged and preserved
+    /// bundles beside the app on macOS and the replacement beside an AppImage. A build that
+    /// does not update lists nothing.
+    pub(crate) fn leftovers(&self, app: &AppHandle) -> Vec<crate::trust_boundary::OwnedEntry> {
+        if self.disabled_reason.is_some() {
+            return Vec::new();
+        }
+        let listed = platform_leftovers(app);
+        listed.unwrap_or_else(|error| {
+            crate::nlog!("warn", "Update leftovers were not listed: {error}");
+            Vec::new()
+        })
+    }
+}
+
+#[cfg(windows)]
+fn platform_leftovers(app: &AppHandle) -> std::io::Result<Vec<crate::trust_boundary::OwnedEntry>> {
+    windows_installer_folders(&std::env::temp_dir(), &app.package_info().name)
+}
+
+#[cfg(target_os = "macos")]
+fn platform_leftovers(_app: &AppHandle) -> std::io::Result<Vec<crate::trust_boundary::OwnedEntry>> {
+    let executable = std::env::current_exe()?;
+    let bundle = tauri_plugin_updater::extract_path_from_executable(&executable).map_err(std::io::Error::other)?;
+    match (bundle.parent(), executable.file_name().and_then(|name| name.to_str())) {
+        (Some(parent), Some(name)) => macos_bundle_copies(parent, name),
+        _ => Ok(Vec::new()),
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn platform_leftovers(_app: &AppHandle) -> std::io::Result<Vec<crate::trust_boundary::OwnedEntry>> {
+    let Some(image) = std::env::var_os("APPIMAGE").map(std::path::PathBuf::from) else {
+        return Ok(Vec::new());
+    };
+    match image.parent() {
+        Some(parent) => crate::trust_boundary::list_owned_entries(parent, parent, is_appimage_replacement),
+        None => Ok(Vec::new()),
+    }
+}
+
+#[cfg(desktop)]
+/// `<app>-<version>-updater-XXXXXX`, the folder the Windows updater writes its installer to.
+fn is_installer_folder(name: &str) -> bool {
+    name.rsplit_once("-updater-").is_some_and(|(head, random)| {
+        crate::trust_boundary::is_tempfile_name(random, "")
+            && head.split_once('-').is_some_and(|(app, version)| !app.is_empty() && !version.is_empty())
+    })
+}
+
+#[cfg(desktop)]
+/// The installer folders this app's updates left in `temporary`. One whose installer still
+/// runs, and so holds the installer open, is kept.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn windows_installer_folders(temporary: &std::path::Path, app_name: &str) -> std::io::Result<Vec<crate::trust_boundary::OwnedEntry>> {
+    let prefix = format!("{app_name}-");
+    let mut listed = crate::trust_boundary::list_owned_entries(temporary, temporary, is_installer_folder)?;
+    listed.retain(|entry| entry.name().strip_prefix(&prefix).is_some_and(|rest| !rest.starts_with("-")) && {
+        std::fs::read_dir(entry.path()).is_ok_and(|files| files.flatten().all(|file| {
+            let path = file.path();
+            !path.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("exe") || extension.eq_ignore_ascii_case("msi")) || unused(&path)
+        }))
+    });
+    Ok(listed)
+}
+
+#[cfg(windows)]
+fn unused(path: &std::path::Path) -> bool {
+    use std::os::windows::fs::OpenOptionsExt;
+    std::fs::OpenOptions::new().read(true).share_mode(0).open(path).is_ok()
+}
+
+#[cfg(all(desktop, not(windows)))]
+fn unused(_path: &std::path::Path) -> bool {
+    true
+}
+
+#[cfg(desktop)]
+fn is_bundle_copy(name: &str) -> bool {
+    crate::trust_boundary::is_tempfile_name(name, ".tauri_updated_app")
+        || crate::trust_boundary::is_tempfile_name(name, ".tauri_current_app")
+}
+
+#[cfg(desktop)]
+/// The staged and preserved bundles a macOS update left beside the app. Only one that holds
+/// this app's executable is this app's.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn macos_bundle_copies(parent: &std::path::Path, executable: &str) -> std::io::Result<Vec<crate::trust_boundary::OwnedEntry>> {
+    let mut listed = crate::trust_boundary::list_owned_entries(parent, parent, is_bundle_copy)?;
+    listed.retain(|entry| {
+        let bundle = if entry.name().starts_with(".tauri_current_app") { entry.path().join("current_app") } else { entry.path() };
+        bundle.join("Contents").join("MacOS").join(executable).is_file()
+    });
+    Ok(listed)
+}
+
+#[cfg(desktop)]
+/// `.risunest-update-XXXXXX.AppImage`, the replacement an AppImage update writes beside it.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn is_appimage_replacement(name: &str) -> bool {
+    name.strip_suffix(".AppImage").is_some_and(|name| crate::trust_boundary::is_tempfile_name(name, ".risunest-update-"))
+}
+
 #[derive(Clone)]
 struct UpdateHandle {
     product: VerifiedProduct,
@@ -375,20 +481,18 @@ pub(crate) async fn app_update_stage_deb(
 
 #[cfg(desktop)]
 fn stage_verified_deb(directory: &std::path::Path, file_name: &str, bytes: &[u8]) -> Result<StagedDeb, String> {
-    let stem = file_name.strip_suffix(".deb")
-        .filter(|name| !name.is_empty() && !name.contains('/') && !name.contains('\\'))
-        .ok_or("signed DEB filename is invalid")?;
-    if !directory.is_absolute() {
-        return Err("Downloads directory must be absolute".to_owned());
+    let (mut temporary, recorded) = reserve_staged_deb(directory, file_name)?;
+    let written = std::io::Write::write_all(&mut temporary, bytes).and_then(|()| temporary.as_file().sync_all());
+    if let Err(error) = written {
+        // The partial package goes first, so its record goes with it.
+        drop(temporary);
+        drop(recorded);
+        return Err(error.to_string());
     }
-    std::fs::create_dir_all(directory).map_err(|error| error.to_string())?;
-    let mut temporary = tempfile::Builder::new()
-        .prefix(&format!("{stem}-"))
-        .suffix(".deb")
-        .tempfile_in(directory)
-        .map_err(|error| error.to_string())?;
-    std::io::Write::write_all(&mut temporary, bytes).map_err(|error| error.to_string())?;
-    temporary.as_file().sync_all().map_err(|error| error.to_string())?;
+    // Never hand out a package that startup cleanup still owns.
+    if let Some(recorded) = recorded {
+        recorded.discard().map_err(|error| error.to_string())?;
+    }
     let (_file, destination) = temporary.keep().map_err(|error| error.error.to_string())?;
     let path = destination.to_string_lossy().into_owned();
     let quoted = format!("'{}'", path.replace('\'', "'\\''"));
@@ -396,6 +500,41 @@ fn stage_verified_deb(directory: &std::path::Path, file_name: &str, bytes: &[u8]
         path,
         install_command: format!("sudo apt install {quoted}"),
     })
+}
+
+/// Creates the package file in `directory`, its path recorded first so a start after a killed
+/// staging deletes the partial package.
+#[cfg(desktop)]
+fn reserve_staged_deb(
+    directory: &std::path::Path,
+    file_name: &str,
+) -> Result<(tempfile::NamedTempFile, Option<crate::persistent_store::export::destination::RecordedTemporary>), String> {
+    let stem = file_name.strip_suffix(".deb")
+        .filter(|name| !name.is_empty() && !name.contains('/') && !name.contains('\\'))
+        .ok_or("signed DEB filename is invalid")?;
+    if !directory.is_absolute() {
+        return Err("Downloads directory must be absolute".to_owned());
+    }
+    std::fs::create_dir_all(directory).map_err(|error| error.to_string())?;
+    let mut recorded = None;
+    let temporary = tempfile::Builder::new()
+        .prefix(&format!("{stem}-"))
+        .suffix(".deb")
+        .make_in(directory, |path| {
+            let record = crate::persistent_store::export::destination::RecordedTemporary::staged_package(path.to_owned())?;
+            match std::fs::OpenOptions::new().read(true).write(true).create_new(true).open(path) {
+                Ok(file) => {
+                    recorded = Some(record);
+                    Ok(file)
+                }
+                Err(error) => {
+                    let _ = record.discard();
+                    Err(error)
+                }
+            }
+        })
+        .map_err(|error| error.to_string())?;
+    Ok((temporary, recorded))
 }
 
 #[cfg(desktop)]
@@ -511,6 +650,46 @@ impl Drop for HandleOperation {
 mod tests {
     use super::*;
 
+    #[cfg(desktop)]
+    #[test]
+    fn a_start_lists_only_what_updates_of_this_app_left() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let folder = |name: &str, installer: &str| {
+            std::fs::create_dir(root.join(name)).unwrap();
+            std::fs::write(root.join(name).join(installer), b"synthetic").unwrap();
+            root.join(name).join(installer)
+        };
+        folder("RisuNest-1.2.3-updater-Ab12Cd", "RisuNest-1.2.3-installer.exe");
+        let running = folder("RisuNest-1.2.4-updater-Ef34Gh", "RisuNest-1.2.4-installer.MSI");
+        folder("Other-1.2.3-updater-Ab12Cd", "Other-1.2.3-installer.exe");
+        folder("RisuNest-1.2.3-updater-Ab12Cd7", "RisuNest-1.2.3-installer.exe");
+        let held = std::fs::File::open(&running).unwrap();
+        let names = |listed: Vec<crate::trust_boundary::OwnedEntry>| {
+            let mut names = listed.iter().map(|entry| entry.name().to_owned()).collect::<Vec<_>>();
+            names.sort();
+            names
+        };
+        let expected: &[&str] = if cfg!(windows) { &["RisuNest-1.2.3-updater-Ab12Cd"] } else { &["RisuNest-1.2.3-updater-Ab12Cd", "RisuNest-1.2.4-updater-Ef34Gh"] };
+        assert_eq!(names(windows_installer_folders(root, "RisuNest").unwrap()), expected);
+        drop(held);
+
+        for (name, inside) in [
+            (".tauri_updated_appAb12Cd", "Contents/MacOS/risunest"),
+            (".tauri_current_appEf34Gh", "current_app/Contents/MacOS/risunest"),
+            (".tauri_updated_appIj56Kl", "Contents/MacOS/other"),
+            (".tauri_current_appMn78Op", "Contents/MacOS/risunest"),
+        ] {
+            let path = root.join(name).join(inside);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, b"synthetic").unwrap();
+        }
+        assert_eq!(names(macos_bundle_copies(root, "risunest").unwrap()), [".tauri_current_appEf34Gh", ".tauri_updated_appAb12Cd"]);
+
+        assert!(is_appimage_replacement(".risunest-update-Ab12Cd.AppImage"));
+        assert!(!is_appimage_replacement(".risunest-update-Ab12Cd7.AppImage") && !is_appimage_replacement("RisuNest.AppImage"));
+    }
+
     #[test]
     fn update_commands_log_their_own_failures() {
         let app = tauri::test::mock_builder()
@@ -545,6 +724,29 @@ mod tests {
         assert_eq!(std::fs::read(&second.path).unwrap(), b"second verified package");
         assert_eq!(std::fs::read(unrelated).unwrap(), b"user file");
         assert!(first.install_command.contains("User'\\''s Downloads"));
+    }
+
+    #[cfg(desktop)]
+    #[test]
+    fn a_start_deletes_a_deb_package_only_when_its_staging_was_killed() {
+        use crate::persistent_store::export::destination;
+        let root = tempfile::tempdir().unwrap();
+        let records = root.path().join("records");
+        destination::record_temporaries_for_test(records.clone());
+        let directory = root.path().join("Downloads");
+        let staged = stage_verified_deb(&directory, "RisuNest_2.0.0.deb", b"verified package").unwrap();
+        // A killed staging leaves its partial package and the record that names it.
+        let (mut partial, recorded) = reserve_staged_deb(&directory, "RisuNest_2.0.0.deb").unwrap();
+        std::io::Write::write_all(&mut partial, b"partial").unwrap();
+        let (_file, partial) = partial.keep().unwrap();
+        std::mem::forget(recorded);
+        let unrecorded = directory.join("RisuNest_2.0.0-Ab12Cd.deb");
+        std::fs::write(&unrecorded, b"user file").unwrap();
+        destination::remove_recorded_temporaries_for_test(&records);
+        assert!(!partial.exists());
+        assert_eq!(std::fs::read(&staged.path).unwrap(), b"verified package");
+        assert_eq!(std::fs::read(&unrecorded).unwrap(), b"user file");
+        assert_eq!(std::fs::read_dir(&records).unwrap().count(), 0);
     }
 
     #[cfg(desktop)]

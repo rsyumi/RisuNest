@@ -22,6 +22,13 @@ fn revisions(store: &PersistentStore) -> Vec<i64> {
         .collect::<Result<Vec<_>, _>>().unwrap()
 }
 
+/// The UI root changes of every generation, as selector text and revision.
+fn root_changes(store: &PersistentStore) -> Vec<(String, i64)> {
+    store.connection.prepare("SELECT selector, revision FROM root_changes ORDER BY revision, selector").unwrap()
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?))).unwrap()
+        .collect::<Result<Vec<_>, _>>().unwrap()
+}
+
 fn consumers(store: &PersistentStore) -> Vec<(String, i64, bool)> {
     store.connection.prepare(
         "SELECT id,revision,rebuild_required FROM content_change_consumers ORDER BY id",
@@ -71,7 +78,8 @@ fn repeated_mutations_coalesce_without_pruning_each_write() {
     let tx = store.connection.transaction().unwrap();
     for revision in 2..=10_001 {
         changes::begin_mutation(&tx, &generation, revision, "local").unwrap();
-        tx.execute("UPDATE root SET value=?2 WHERE generation=?1", params![generation, json!({"synthetic": revision}).to_string()]).unwrap();
+        let root = json!({"synthetic": revision}).to_string();
+        crate::persistent_store::root_store::write_root(&tx, &generation, root.as_bytes()).unwrap();
         changes::finish_mutation(&tx).unwrap();
     }
     crate::persistent_store::commit::set_active(&tx, 10_001, &generation).unwrap();
@@ -137,7 +145,10 @@ fn no_consumers_or_only_an_old_generation_allow_pruning_to_current() {
     let staging = store.replace_begin().unwrap().staging_id;
     store.replace_put_root(&staging, &staged_root(&database)).unwrap();
     store.replace_put_presets(&staging, &[]).unwrap();
+    // A generation that was active before keeps the UI changes it had then.
+    store.connection.execute("INSERT INTO root_changes VALUES(?1, json_array('field', 'synthetic'), 1)", [&staging]).unwrap();
     store.replace_commit(&staging, Some(1)).unwrap();
+    assert!(root_changes(&store).is_empty(), "a full replacement clears the UI root changes with the content changes");
     assert_eq!(consumers(&store), vec![("old".into(), 1, true)]);
     assert_eq!(floor(&store), 2);
     assert_ne!(active_generation(&store.connection).unwrap(), old_generation);
@@ -212,16 +223,21 @@ fn projection_ack_prunes_only_after_success_and_preserves_other_consumers() {
 fn floor_update_failure_rolls_back_deletion_and_the_projection_cursor() {
     let (_directory, mut store, _) = open_fixture();
     store.commit_working_set_change_cursor(1).unwrap();
-    fill_changes(&mut store, 3);
+    fill_changes(&mut store, 2);
+    edit_root(&mut store, 3);
+    let field = r#"["field","synthetic"]"#.to_owned();
+    assert_eq!(root_changes(&store), vec![(field.clone(), 3)]);
     store.connection.execute_batch("CREATE TRIGGER synthetic_floor_failure BEFORE UPDATE ON content_change_floor BEGIN SELECT RAISE(ABORT,'synthetic floor failure'); END").unwrap();
     assert!(store.commit_working_set_change_cursor(3).is_err());
     assert_eq!(floor(&store), 1);
     assert_eq!(revisions(&store), vec![2, 3]);
+    assert_eq!(root_changes(&store), vec![(field, 3)]);
     assert_eq!(consumers(&store), vec![(changes::WORKING_SET_CONSUMER.into(), 1, false)]);
     store.connection.execute_batch("DROP TRIGGER synthetic_floor_failure").unwrap();
     store.commit_working_set_change_cursor(3).unwrap();
     assert_eq!(floor(&store), 3);
     assert!(revisions(&store).is_empty());
+    assert!(root_changes(&store).is_empty(), "the UI root changes follow the content change floor");
 }
 
 #[test]
@@ -235,10 +251,46 @@ fn a_pinned_index_and_body_survive_pruning_but_the_old_cursor_is_rejected() {
     let window = store.working_set_change_window(&lease).unwrap();
     assert_eq!(window.after_revision, Some(1));
     assert_eq!(store.working_set_change_page(&lease, 1, None, 128).unwrap().len(), 1);
+    assert_eq!(
+        store.working_set_root_changes(&lease, 1, 128).unwrap(),
+        Some(vec![vec![String::from("field"), String::from("synthetic")]]),
+    );
     assert_eq!(store.read_root(Some(&lease)).unwrap().value["synthetic"], json!(2));
     assert_eq!(store.commit_working_set_change_cursor(2).unwrap_err().to_string(), "Content index rebuild required");
     assert_eq!(floor(&store), 3);
     assert_eq!(consumers(&store), vec![(changes::WORKING_SET_CONSUMER.into(), 3, false)]);
+    let current = store.acquire_revision(3).unwrap().lease;
+    assert_eq!(
+        store.working_set_root_changes(&current, 1, 128).unwrap_err().to_string(),
+        "Content index rebuild required",
+        "root changes below the floor are gone, so the old cursor reads none of them",
+    );
+    store.release_revision(&current).unwrap();
+    store.release_revision(&lease).unwrap();
+}
+
+#[test]
+fn a_window_names_its_root_changes_by_whole_revision_or_none_past_the_limit() {
+    let (_directory, mut store, _) = open_fixture();
+    store.commit_working_set_change_cursor(1).unwrap();
+    edit_root(&mut store, 2);
+    store.commit(&WorkingSetCommit {
+        root_mutations: Some(["gamma", "alpha", "delta", "beta"].map(|key| RootMutation::Set {
+            key: key.into(),
+            value: json!(3),
+        }).to_vec()),
+        ..empty_working_set_commit(2)
+    }).unwrap();
+    let lease = store.acquire_revision(3).unwrap().lease;
+    let field = |name: &str| vec![String::from("field"), String::from(name)];
+    assert_eq!(
+        store.working_set_root_changes(&lease, 1, 5).unwrap(),
+        Some(vec![field("synthetic"), field("alpha"), field("beta"), field("delta"), field("gamma")]),
+    );
+    // The second revision does not fit after the first, so the window gives up instead of ending early.
+    assert_eq!(store.working_set_root_changes(&lease, 1, 3).unwrap(), None);
+    assert_eq!(store.working_set_root_changes(&lease, 2, 4).unwrap().map(|changes| changes.len()), Some(4));
+    assert_eq!(store.working_set_root_changes(&lease, 3, 4).unwrap(), Some(Vec::new()));
     store.release_revision(&lease).unwrap();
 }
 

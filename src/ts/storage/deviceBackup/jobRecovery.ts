@@ -3,6 +3,7 @@ import { portableBackupSuggestedName } from "../portableBackupName";
 import { invoke } from "@tauri-apps/api/core";
 import { isTauriIOS } from "../../platform";
 import { alertNormal, alertSelect } from "../../alert";
+import { acknowledgeIOSPublication } from "../iosFiles";
 import {
   createPortableExportIntentStore,
   portableAndroidPublicationDependencies,
@@ -34,6 +35,7 @@ async function recover(): Promise<void> {
         text.unavailable,
       );
       if (choice !== "0") return;
+      await forgetIOSReceipt(stored);
       store.clear(stored.jobId);
     }
   }
@@ -130,6 +132,7 @@ async function recover(): Promise<void> {
         if (choice === "0" && canRetry) {
           if (!published) {
             await ensureAndroidReceiptSettled(intent);
+            await forgetIOSReceipt(intent);
             // User explicitly chose another save attempt. The native archive is
             // retained and no old destination URI is replayed from backup data.
             store.write({
@@ -156,11 +159,18 @@ async function discard(
   status: PortableJobStatus,
 ): Promise<void> {
   await ensureAndroidReceiptSettled(intent);
+  await forgetIOSReceipt(intent);
   if (status.result?.handoffPath)
     await invoke("native_portable_handoff_cleanup", {
       path: status.result.handoffPath,
     });
   await invoke("native_file_job_forget", { jobId: intent.jobId });
+}
+
+/** Best effort: a receipt that stays is a small file and must not keep the job. */
+async function forgetIOSReceipt(intent: PendingPortableExport): Promise<void> {
+  if (intent.publication === "ios-files" && intent.requestId)
+    await acknowledgeIOSPublication(intent.requestId).catch(() => {});
 }
 
 async function ensureAndroidReceiptSettled(intent: PendingPortableExport): Promise<void> {

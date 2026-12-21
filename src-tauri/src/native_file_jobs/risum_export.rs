@@ -777,6 +777,26 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "ten-run storage measurement"]
+    fn ten_run_growth_export() {
+        let (directory, store, revision, _) = publication_fixture();
+        drop(store);
+        let jobs = directory.path().join("jobs");
+        fs::create_dir(&jobs).unwrap();
+        let output = TempDir::new().unwrap();
+        let destination = output.path().join("module.risum");
+        crate::persistent_store::tests::ten_run_growth(directory.path(), "export", &[], |mut store, _| {
+            let prepared = store.prepare_risu_save_export(revision).unwrap();
+            let job = JobRegistry::default().create(JobKind::ExportRisuModule).unwrap();
+            let owned = super::super::create_owned_directory(&jobs, &job.id()).unwrap();
+            export_risu_module(prepared, 0, &owned, &directory.path().join("handoffs"), Some(&destination), &job).unwrap();
+            super::super::cleanup_one_owned_directory(&jobs, &owned, &job.id()).unwrap();
+            assert!(fs::metadata(&destination).unwrap().len() > 0);
+            assert_eq!(fs::read_dir(output.path()).unwrap().count(), 1);
+        });
+    }
+
+    #[test]
     fn native_risum_writer_keeps_an_asset_whose_extension_was_never_set() {
         let (directory, mut store, revision, _) = publication_fixture_with(|key| {
             json!([["null extension", key, null], ["no extension", key]])

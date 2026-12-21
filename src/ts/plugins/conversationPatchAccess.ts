@@ -3,9 +3,11 @@ import { getGenerationOutputPhase, type GenerationOutputWrite } from '../process
 import { prepareGenerationMetadataPatch } from '../process/generationRequestPhase'
 import type { ActiveConversationSession } from '../storage/activeConversationSession'
 import type { CompleteConversationLease, SelectedConversationTarget } from '../storage/activeWorkingSet.svelte'
-import type { DataRevision, GeneratingConversation, PersistentRevisionReader } from '../storage/persistentDataStore'
+import type { DataRevision, GeneratingConversation } from '../storage/persistentDataStore'
+import type { ScopedRevisionReader } from '../storage/storeSelectors'
 import type { PreparedUnitIntent, WindowedConversationPersistenceAuthority } from '../storage/saveCoordinator'
-import { cloneConversationMetadata } from '../storage/selectedConversationLifecycle'
+import { captureConversationMetadata } from '../storage/activeConversationSession'
+import { draftVariables, variableMap, writeVariables } from '../storage/selectedConversationLifecycle'
 import {
     patchSetsMessageData,
     planLiveConversationPatch,
@@ -34,7 +36,7 @@ export interface ConversationPatchAccessDependencies {
     trackConversationPatch(target: GeneratingConversation): () => void
     commitPreparedUnitIntent(
         reason: string,
-        prepare: (reader: PersistentRevisionReader) => Promise<PreparedUnitIntent | null>,
+        prepare: (reader: ScopedRevisionReader) => Promise<PreparedUnitIntent | null>,
     ): Promise<DataRevision | null>
 }
 
@@ -135,11 +137,13 @@ export function createConversationPatchAccess(dependencies: ConversationPatchAcc
             const planned = planLiveConversationPatch(request, messages, conversation.scriptstate as Record<string, unknown> | undefined)
             if (planned.kind === 'conflict') return { status: 'conflict', conflict: planned.conflict, revision }
             if (!planned.runs.length && !planned.scriptstate) return { status: 'applied', revision }
-            const expectedMetadata = cloneConversationMetadata(conversation)
+            const expectedMetadata = captureConversationMetadata(conversation)
+            const scriptstate = draftVariables(variableMap(expectedMetadata.scriptstate) ? expectedMetadata.scriptstate : {})
+            if (planned.scriptstate) writeVariables(scriptstate, planned.scriptstate)
             session.applyOperation({
                 expectedVersion: session.version,
                 expectedMetadata,
-                metadata: planned.scriptstate ? { ...expectedMetadata, scriptstate: planned.scriptstate } : expectedMetadata,
+                metadata: planned.scriptstate ? { ...expectedMetadata, scriptstate } : expectedMetadata,
                 ranges: planned.runs.map((run) => ({
                     position: session.positionAt(run.start),
                     deleteCount: run.messages.length,

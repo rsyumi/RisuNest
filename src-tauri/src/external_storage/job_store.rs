@@ -403,6 +403,21 @@ impl JobStore {
         rows.map(|row| Self::decode(row.map_err(failure)?))
             .collect()
     }
+    /// `(connection, id)` of every job whose directory may still be read: its spool is not
+    /// released, or its row cannot be read.
+    pub fn spool_owners(&self) -> Result<Vec<(String, String)>> {
+        let mut statement = self
+            .0
+            .prepare(
+                "SELECT connection_id,id FROM external_requests
+                 WHERE CASE WHEN json_valid(value) THEN json_extract(value,'$.spoolReleased') END IS NOT 1",
+            )
+            .map_err(failure)?;
+        let rows = statement
+            .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))
+            .map_err(failure)?;
+        rows.map(|row| row.map_err(failure)).collect()
+    }
     pub fn release_spool(&self, id: &str) -> Result<()> {
         self.0.execute("UPDATE external_requests SET value=json_set(value,'$.spoolReleased',json('true')) WHERE id=?1", [id]).map_err(failure)?;
         Ok(())
@@ -515,6 +530,25 @@ impl JobStore {
             .map_err(failure)?;
         }
         tx.commit().map_err(failure)
+    }
+
+    /// The renderer list owns the result. An unreleased transfer journal
+    /// also reads its job's repository and capture when cleanup resumes.
+    pub(crate) fn receipt_owners(&self) -> Result<Vec<String>> {
+        let mut query = self.0.prepare(
+            "SELECT id FROM external_requests
+             WHERE CASE WHEN json_valid(value) THEN json_extract(value,'$.spoolReleased') END IS NOT 1
+                OR CASE WHEN json_valid(value) THEN COALESCE(json_extract(value,'$.summary.state'),'') END
+                   NOT IN ('succeeded','failed','cancelled')
+             UNION ALL SELECT id FROM (
+                 SELECT id FROM external_requests
+                 WHERE CASE WHEN json_valid(value) THEN json_extract(value,'$.summary.state') END
+                    IN ('succeeded','failed','cancelled')
+                 ORDER BY rowid DESC LIMIT ?1
+             )",
+        ).map_err(failure)?;
+        let rows = query.query_map([STATE_TERMINAL_LIMIT], |row| row.get(0)).map_err(failure)?;
+        rows.collect::<rusqlite::Result<_>>().map_err(failure)
     }
 
     /// Every live job plus a bounded recent terminal history for renderer state.

@@ -12,7 +12,7 @@ import { SqlitePersistentDataStore } from './sqlitePersistentDataStore'
 import { rendererDocument } from './rendererDocument'
 import { nativePersistentRevisionLease } from './nativePersistentExport'
 import { RevisionConflictError, SnapshotReleasedError } from './persistentDataStore'
-import { fixtureDatabase } from './tests/persistentDataFixtures'
+import { fixtureDatabase, nativeRootPageFrame } from './tests/persistentDataFixtures'
 import { PayloadTooLargeError } from './nativePersistenceValue'
 import { encodeNativeCommit, NativeCommitTransport, STAGED_REQUEST_BYTES } from './nativeCommitTransport'
 import type { botPreset, character, Database, Message } from './database.svelte'
@@ -180,7 +180,7 @@ describe('SqlitePersistentDataStore', () => {
         const owner = { kind: 'root-module-assets' as const, moduleId: 'module-0' }
 
         await store.open()
-        await store.readRoot()
+        await store.readRootSelection({ fields: ['username'], orders: ['modules'], members: { personas: ['persona'] } })
         await store.readRevision()
         await store.queryPresets()
         await store.readPreset('1')
@@ -204,7 +204,7 @@ describe('SqlitePersistentDataStore', () => {
 
         expect(mocks.invoke.mock.calls).toEqual([
             ['pds_open', { document: rendererDocument() }],
-            ['pds_read_root', {}],
+            ['pds_read_root_selection', { selection: { fields: ['username'], orders: ['modules'], members: { personas: ['persona'] } } }],
             ['pds_read_revision', {}],
             ['pds_query_presets', {}],
             ['pds_read_preset', { id: '1' }],
@@ -632,7 +632,7 @@ describe('SqlitePersistentDataStore', () => {
 
         expect(lease[nativePersistentRevisionLease]).toBe('lease-7')
 
-        await lease.readRoot()
+        await lease.readRootSelection({ fields: ['username'] })
         await lease.queryPresets()
         await lease.readPreset('0')
         await lease.queryCharacters({ order: 'configured', trash: false, limit: 10 })
@@ -640,6 +640,7 @@ describe('SqlitePersistentDataStore', () => {
         await lease.queryConversations({ characterId: 'char-a', order: 'recent', limit: 10 })
         await lease.readConversation('char-a', 'conv-long')
         await lease.readConversationMetadata('char-a', 'conv-long')
+        await lease.readConversationSelection('char-a', 'conv-long', ['note'], ['$counter'])
         await lease.readConversationWindow({
             characterId: 'char-a',
             conversationId: 'conv-long',
@@ -651,12 +652,13 @@ describe('SqlitePersistentDataStore', () => {
         await lease.readAssetAlias({ kind: 'asset', key: 'assets/pinned.bin' })
         await lease.listAssetAliases({ kind: 'asset', limit: 2 })
         await lease.readAssetOwnerHead({ kind: 'root-module-assets', moduleId: 'module-0' })
+        await lease.readWorkingSetRootChanges!(3, 256)
         await lease.release()
         await lease.release()
 
         expect(mocks.invoke.mock.calls).toEqual([
             ['pds_acquire_revision', { revision: 7, document: rendererDocument() }],
-            ['pds_read_root', { lease: 'lease-7' }],
+            ['pds_read_root_selection', { selection: { fields: ['username'] }, lease: 'lease-7' }],
             ['pds_query_presets', { lease: 'lease-7' }],
             ['pds_read_preset', { id: '0', lease: 'lease-7' }],
             [
@@ -680,6 +682,10 @@ describe('SqlitePersistentDataStore', () => {
                 { characterId: 'char-a', conversationId: 'conv-long', lease: 'lease-7' },
             ],
             [
+                'pds_read_conversation_selection',
+                { characterId: 'char-a', conversationId: 'conv-long', fields: ['note'], scriptstateKeys: ['$counter'], lease: 'lease-7' },
+            ],
+            [
                 'pds_read_conversation_window',
                 {
                     query: { characterId: 'char-a', conversationId: 'conv-long', limit: 10 },
@@ -701,16 +707,113 @@ describe('SqlitePersistentDataStore', () => {
                 'pds_read_asset_owner_head',
                 { owner: { kind: 'root-module-assets', moduleId: 'module-0' }, lease: 'lease-7' },
             ],
+            ['pds_working_set_root_changes', { lease: 'lease-7', afterRevision: 3, limit: 256 }],
             ['pds_release_revision', { lease: 'lease-7' }],
         ])
         mocks.invoke.mockClear()
         await expect(lease.readRoot()).rejects.toBeInstanceOf(SnapshotReleasedError)
+        await expect(lease.readRootSelection({ fields: ['username'] })).rejects.toBeInstanceOf(SnapshotReleasedError)
         await expect(lease.readConversationMetadata('char-a', 'conv-long')).rejects.toBeInstanceOf(
             SnapshotReleasedError,
         )
         expect(mocks.invoke).not.toHaveBeenCalled()
     })
 
+
+    it('reads the root in pages under a lease of its own and builds it as the stored text parses', async () => {
+        const [field, map, collection, member, value] = [0, 1, 2, 3, 4]
+        const pages: Record<string, ArrayBuffer> = {
+            first: nativeRootPageFrame(7, 'c1', [
+                [field, '', '""', true],
+                [field, '__proto__', '{"a":1}', true],
+                [field, 'n', 'null', true],
+                [field, '이름', '"한국어 ', false],
+            ]),
+            c1: nativeRootPageFrame(7, 'c2', [
+                [field, '이름', '\uFEFF😀', false],
+                [field, '이름', '"', true],
+                [collection, 'modules', '', true],
+                [member, '', '{"id":"모듈-1","v":"', false],
+            ]),
+            c2: nativeRootPageFrame(7, null, [
+                [member, '', 'x"}', true],
+                [member, '', '{"id":"m2"}', true],
+                [map, 'explicitGlobalChatVariables', '', true],
+                [member, '__proto__', '"v"', true],
+                [member, '2', '"two"', true],
+                [member, '1', 'null', true],
+                [collection, 'personas', '', true],
+                [map, 'protectedPresetValues', '', true],
+                [field, 'b', '[]', true],
+                [field, 'e', '{}', true],
+            ]),
+        }
+        mocks.invoke.mockImplementation(async (command: string, args: { cursor?: string }) => {
+            if (command === 'pds_read_revision') return 7
+            if (command === 'pds_acquire_revision') return { lease: 'lease-7' }
+            if (command === 'pds_read_root_page') return pages[args.cursor ?? 'first']
+            if (command === 'pds_release_revision') return undefined
+            throw new Error(`Unexpected command ${command}`)
+        })
+
+        const read = await new SqlitePersistentDataStore().readRoot()
+
+        const text = '{"":"","__proto__":{"a":1},"n":null,"이름":"한국어 \uFEFF😀","modules":[{"id":"모듈-1","v":"x"},{"id":"m2"}],'
+            + '"explicitGlobalChatVariables":{"__proto__":"v","2":"two","1":null},"personas":[],"protectedPresetValues":{},"b":[],"e":{}}'
+        expect(read.revision).toBe(7)
+        expect(JSON.stringify(read.value)).toBe(JSON.stringify(JSON.parse(text)))
+        expect(Object.getPrototypeOf(read.value)).toBe(Object.prototype)
+        expect(mocks.invoke.mock.calls).toEqual([
+            ['pds_read_revision', {}],
+            ['pds_acquire_revision', { revision: 7, document: rendererDocument() }],
+            ['pds_read_root_page', { lease: 'lease-7' }],
+            ['pds_read_root_page', { lease: 'lease-7', cursor: 'c1' }],
+            ['pds_read_root_page', { lease: 'lease-7', cursor: 'c2' }],
+            ['pds_release_revision', { lease: 'lease-7' }],
+        ])
+
+        pages.first = nativeRootPageFrame(7, 'v1', [[value, '', '[1,"한', false]])
+        pages.v1 = nativeRootPageFrame(7, null, [[value, '', '😀"]', true]])
+        await expect(new SqlitePersistentDataStore().readRoot()).resolves.toEqual({ revision: 7, value: [1, '한😀'] })
+    })
+
+    it('drops a root read when its revision moves or its lease is released', async () => {
+        let revision = 7
+        let releaseDuringPage: (() => void) | undefined
+        mocks.invoke.mockImplementation(async (command: string, args: { revision?: number, lease?: string }) => {
+            if (command === 'pds_read_revision') return revision
+            if (command === 'pds_acquire_revision') {
+                if (args.revision !== revision) throw { code: 'revision-conflict', expected: args.revision, actual: revision }
+                return { lease: `lease-${revision}` }
+            }
+            if (command === 'pds_read_root_page') {
+                releaseDuringPage?.()
+                return nativeRootPageFrame(args.lease === 'lease-8' ? 9 : 7, null, [[0, 'username', '"synthetic"', true]])
+            }
+            if (command === 'pds_release_revision') return undefined
+            throw new Error(`Unexpected command ${command}`)
+        })
+        const store = new SqlitePersistentDataStore()
+
+        // A commit lands between the revision read and the lease, then the pinned page disagrees.
+        mocks.invoke.mockImplementationOnce(async () => {
+            revision = 8
+            return 7
+        })
+        await expect(store.readRoot()).rejects.toMatchObject({ expectedRevision: 8, actualRevision: 9 })
+        expect(mocks.invoke.mock.calls.map(([command]) => command)).toEqual([
+            'pds_read_revision', 'pds_acquire_revision', 'pds_read_revision', 'pds_acquire_revision',
+            'pds_read_root_page', 'pds_release_revision',
+        ])
+
+        // A release while the last page is in flight drops the root it completes.
+        revision = 7
+        mocks.invoke.mockClear()
+        const lease = await store.acquireRevision(7)
+        releaseDuringPage = () => void lease.release()
+        await expect(lease.readRoot()).rejects.toBeInstanceOf(SnapshotReleasedError)
+        expect(mocks.invoke.mock.calls.filter(([command]) => command === 'pds_read_root_page')).toHaveLength(1)
+    })
 
     it('keeps each native revision report without warning', async () => {
         const openResult = { revision: 3 }
@@ -740,7 +843,7 @@ describe('SqlitePersistentDataStore', () => {
                 if (releaseCalls === 1) throw releaseError
                 return undefined
             }
-            if (command === 'pds_read_root') return { revision: 7, value: {} }
+            if (command === 'pds_read_root_page') return nativeRootPageFrame(7, null, [])
             throw new Error(`Unexpected command ${command}`)
         })
         const store = new SqlitePersistentDataStore()

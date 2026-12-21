@@ -414,9 +414,11 @@
         }
         sending = true
         const submittedFiles = [...submittedComposer.composer.attachments]
+        const releaseFiles = chatScreenState.holdSending(submittedFiles)
         const attempt = reserveUserGeneration(reserveChatGeneration)
         const generation = attempt instanceof Promise ? await attempt : attempt
         if (!generation) {
+            releaseFiles()
             sending = false
             return
         }
@@ -460,6 +462,7 @@
             if (!windowed || !(error instanceof PersistentMutationFencedError)) alertError(error)
         } finally {
             generation.release()
+            releaseFiles()
             sending = false
         }
     }
@@ -958,7 +961,7 @@
     function appendPostedFiles(inputOwner: ChatComposerState, results: Awaited<ReturnType<typeof postChatFile>>) {
         if (!results) return
         for (const result of results) {
-            if (result?.type === 'asset') inputOwner.attachments.push(result.data)
+            if (result?.type === 'asset') chatScreenState.attachUploaded(inputOwner, result.data, inputOwner === emptyComposer && !disposed)
             if (result?.type === 'text') inputOwner.text += `{{file::${result.name}::${result.data}}}`
         }
         if (!disposed && composer === inputOwner) updateInputSizeAll()
@@ -1693,7 +1696,7 @@
                         <div class="relative">
                             <InlayFilePreview id={file} />
                             <button class="absolute -right-1 -top-1 p-1 bg-darkbg text-textcolor rounded-md transition-colors hover:text-draculared focus:text-draculared" onclick={() => {
-                                composer.attachments.splice(i, 1)
+                                chatScreenState.removeAttachment(composer, i)
                                 updateInputSizeAll()
                             }}>
                                 <XIcon size={18} />

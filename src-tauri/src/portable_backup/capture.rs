@@ -121,7 +121,11 @@ fn capture_library_inner(
         catalog.db.execute_batch("DROP TABLE backup_payload_spool")?;
         for section in device_sections {
             crate::device_backup::write_native_section(&catalog,section,probe)
-                .map_err(|error| Error::Io(std::io::Error::other(error.to_string())))?;
+                .map_err(|error| match error.code.as_str() {
+                    "local-storage-full" => Error::Io(std::io::ErrorKind::StorageFull.into()),
+                    "device-cancelled" => Error::Cancelled,
+                    _ => Error::Io(std::io::Error::other(error.to_string())),
+                })?;
         }
         let cas = PayloadCas::new(store.repository_root())?;
         let owner_manifests = catalog.owner_manifest_hashes()?;

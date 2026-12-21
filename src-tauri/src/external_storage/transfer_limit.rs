@@ -125,6 +125,7 @@ impl Provider for LimitedProvider {
     fn supports_incomplete_cleanup(&self) -> bool { self.provider.supports_incomplete_cleanup() }
     fn cleanup_incomplete_objects<'a>(&'a self, r: &'a RepositoryHandle, j: &'a [String], cursor: Option<&'a str>, limit: usize, deleting: &'a (dyn Fn(bool) + Send + Sync), x: &'a Cancellation) -> ProviderFuture<'a, IncompleteCleanupPage> { self.provider.cleanup_incomplete_objects(r,j,cursor,limit,deleting,x) }
     fn delete_empty_container<'a>(&'a self, r: &'a RepositoryHandle, l: &'a RemoteLocator, j: &'a [String], x: &'a Cancellation) -> ProviderFuture<'a, ()> { self.provider.delete_empty_container(r,l,j,x) }
+    fn abort_upload<'a>(&'a self, r: &'a RepositoryHandle, s: &'a ResumeState, x: &'a Cancellation) -> ProviderFuture<'a, ()> { self.provider.abort_upload(r,s,x) }
     fn reconcile_upload<'a>(&'a self, r: &'a RepositoryHandle, i: &'a ObjectIntent, s: Option<&'a ResumeState>, x: &'a Cancellation) -> ProviderFuture<'a, UploadResolution> { self.provider.reconcile_upload(r,i,s,x) }
     fn lookup_metadata<'a>(&'a self, r: &'a RepositoryHandle, i: &'a ObjectIntent, l: Option<&'a RemoteLocator>, x: &'a Cancellation) -> ProviderFuture<'a, Option<ObjectReceipt>> { self.provider.lookup_metadata(r,i,l,x) }
     fn head_locator(&self, r: &RepositoryHandle) -> Result<RemoteLocator> { self.provider.head_locator(r) }

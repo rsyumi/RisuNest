@@ -4,6 +4,7 @@ import { invoke } from '@tauri-apps/api/core'
 import { nativeCommitTransport, STAGED_REQUEST_BYTES, type NativeCommitTransport } from './nativeCommitTransport'
 import { rendererDocument } from './rendererDocument'
 import { withCommitAssetExtensions } from './assetTuples'
+import { defineOwnEnumerableProperty } from './ownEnumerableProperty'
 
 import type { Chat, Database, botPreset } from './database.svelte'
 import {
@@ -15,6 +16,7 @@ import {
     SnapshotReleasedError,
     validateConversationWindowQuery,
     validatePluginStorageValueQuery,
+    validateRootSelection,
     type PluginStorageValueQuery,
     type PluginStorageValuePage,
     type ArchivePreview,
@@ -42,6 +44,10 @@ import {
     type PersistentConversationMetadata,
     type PersistentRevisionLease,
     type PersistentRoot,
+    type RootChangeSelector,
+    type RootMemberField,
+    type RootSelection,
+    type RootSelectionResult,
     type PluginStorageCatalog,
     type PluginStorageListItem,
     type PluginStorageValue,
@@ -57,6 +63,7 @@ import {
 
 const MAX_STAGED_CHARACTER_COUNT = 16
 const MAX_STAGED_ASSET_RECORDS = 512
+const ROOT_READ_ATTEMPTS = 3
 
 /** Mirrors the Rust `PersistentStoreOpenResult` returned by the `pds_open` command. */
 export interface PersistentStoreOpenResult {
@@ -66,6 +73,7 @@ export interface PersistentStoreOpenResult {
 
 interface NativeStoreError {
     code?: string
+    kind?: string
     message?: string
     expected?: number
     actual?: number
@@ -84,11 +92,12 @@ function restoreStoreError(error: unknown): unknown {
     }
     if (!nativeError || typeof nativeError !== 'object') return error
 
-    const { code, message, expected, actual } = nativeError as NativeStoreError
+    const { code, kind, message, expected, actual } = nativeError as NativeStoreError
     if (code === 'revision-conflict' && expected !== undefined && actual !== undefined) {
         return new RevisionConflictError(expected, actual)
     }
     if (code === 'snapshot-released') return new SnapshotReleasedError()
+    if (code === 'store-error' && kind === 'localStorageFull') return Object.assign(new Error(message), { code, kind })
     if ((code === 'validation' || code === 'store-error' || code === 'commit-decode' || code === 'schema-mismatch') && message !== undefined) {
         return Object.assign(new Error(message), { code })
     }
@@ -126,6 +135,98 @@ async function invokeArchiveOperation<T>(
     } finally {
         signal?.removeEventListener('abort', cancel)
     }
+}
+
+// The part kinds of a `pds_read_root_page` frame.
+const ROOT_PART_FIELD = 0
+const ROOT_PART_MAP = 1
+const ROOT_PART_COLLECTION = 2
+const ROOT_PART_MEMBER = 3
+const ROOT_PART_VALUE = 4
+
+type RootPagePart = [kind: number, name: string, length: number, done: boolean]
+
+interface RootPageHeader {
+    revision: DataRevision
+    next: string | null
+    parts: RootPagePart[]
+}
+
+const invalidRootPage = () => new Error('The native root page is malformed')
+
+function binaryResponse(response: unknown): Uint8Array {
+    if (response instanceof ArrayBuffer) return new Uint8Array(response)
+    if (response instanceof Uint8Array) return response
+    if (Array.isArray(response)) return Uint8Array.from(response as number[])
+    throw invalidRootPage()
+}
+
+/**
+ * Reads the root that a native lease pins, one bounded page at a time, and builds it as an
+ * owned object. Each value is decoded and parsed once its last fragment arrives, so no text of
+ * the whole root exists on either side. `assertReading` runs after every page and throws once
+ * the lease is being released, which drops everything read so far.
+ */
+async function readRootPages(
+    lease: string,
+    revision: DataRevision,
+    assertReading: () => void,
+): Promise<Versioned<PersistentRoot>> {
+    // A value may begin with U+FEFF after a fragment cut, so the decoder keeps it.
+    const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
+    const root: Record<string, unknown> = {}
+    // A root that is not an object arrives as one value.
+    let result: unknown = root
+    let container: Record<string, unknown> | unknown[] | null = null
+    let fragments: string[] = []
+    let cursor: string | null = null
+    do {
+        const bytes = binaryResponse(await invokeStore<unknown>(
+            'pds_read_root_page',
+            cursor === null ? { lease } : { lease, cursor },
+        ))
+        assertReading()
+        if (bytes.byteLength < 4) throw invalidRootPage()
+        const headerEnd = 4 + new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint32(0, true)
+        if (headerEnd > bytes.byteLength) throw invalidRootPage()
+        const header = JSON.parse(decoder.decode(bytes.subarray(4, headerEnd))) as RootPageHeader
+        if (header.revision !== revision) throw new RevisionConflictError(revision, header.revision)
+        let offset = headerEnd
+        for (const [kind, name, length, done] of header.parts) {
+            const end = offset + length
+            if (end > bytes.byteLength) throw invalidRootPage()
+            if (kind === ROOT_PART_MAP || kind === ROOT_PART_COLLECTION) {
+                if (fragments.length > 0) throw invalidRootPage()
+                container = kind === ROOT_PART_MAP ? {} : []
+                defineOwnEnumerableProperty(root, name, container)
+            } else if (kind === ROOT_PART_FIELD || kind === ROOT_PART_MEMBER || kind === ROOT_PART_VALUE) {
+                fragments.push(decoder.decode(bytes.subarray(offset, end)))
+                if (done) {
+                    const value: unknown = JSON.parse(fragments.length === 1 ? fragments[0] : fragments.join(''))
+                    fragments = []
+                    if (kind === ROOT_PART_VALUE) {
+                        result = value
+                    } else if (kind === ROOT_PART_FIELD) {
+                        container = null
+                        defineOwnEnumerableProperty(root, name, value)
+                    } else if (Array.isArray(container)) {
+                        container.push(value)
+                    } else if (container !== null) {
+                        defineOwnEnumerableProperty(container, name, value)
+                    } else {
+                        throw invalidRootPage()
+                    }
+                }
+            } else {
+                throw invalidRootPage()
+            }
+            offset = end
+        }
+        if (offset !== bytes.byteLength) throw invalidRootPage()
+        cursor = header.next
+    } while (cursor !== null)
+    if (fragments.length > 0) throw invalidRootPage()
+    return { revision, value: result as PersistentRoot }
 }
 
 type StageRequest = (command: string, kind: PayloadTooLargeKind, args: Record<string, unknown>) => Promise<void>
@@ -272,8 +373,30 @@ export class SqlitePersistentDataStore implements PersistentDataStore {
         this.lastOpenResult = result
     }
 
-    readRoot(): Promise<Versioned<PersistentRoot>> {
-        return invokeStore('pds_read_root', {})
+    /** The current root, read under a lease of its own. */
+    async readRoot(): Promise<Versioned<PersistentRoot>> {
+        for (let attempt = 1; ; attempt++) {
+            let lease: PersistentRevisionLease
+            try {
+                lease = await this.acquireRevision(await this.readRevision())
+            } catch (error) {
+                // A commit landed between the two reads; the next attempt pins the newer revision.
+                if (error instanceof RevisionConflictError && attempt < ROOT_READ_ATTEMPTS) continue
+                throw error
+            }
+            try {
+                return await lease.readRoot()
+            } finally {
+                await lease.release()
+            }
+        }
+    }
+
+    readRootSelection<F extends keyof PersistentRoot = never, O extends RootMemberField = never, M extends RootMemberField = never>(
+        selection: RootSelection<F, O, M>,
+    ): Promise<RootSelectionResult<F, O, M>> {
+        validateRootSelection(selection)
+        return invokeStore('pds_read_root_selection', { selection })
     }
 
     readRevision(): Promise<DataRevision> {
@@ -544,7 +667,14 @@ export class SqlitePersistentDataStore implements PersistentDataStore {
             [nativePersistentRevisionLease]: lease,
             readRoot: async () => {
                 assertActive()
-                return invokeStore('pds_read_root', { lease })
+                return readRootPages(lease, revision, () => {
+                    if (released || releasePromise) throw new SnapshotReleasedError()
+                })
+            },
+            readRootSelection: async (selection) => {
+                assertActive()
+                validateRootSelection(selection)
+                return invokeStore('pds_read_root_selection', { selection, lease })
             },
             queryPresets: async () => {
                 assertActive()
@@ -581,6 +711,14 @@ export class SqlitePersistentDataStore implements PersistentDataStore {
                     limit,
                 })
             },
+            readWorkingSetRootChanges: async (afterRevision, limit) => {
+                assertActive()
+                return invokeStore<RootChangeSelector[] | null>('pds_working_set_root_changes', {
+                    lease,
+                    afterRevision,
+                    limit,
+                })
+            },
             queryConversations: async (input) => {
                 assertActive()
                 return invokeStore('pds_query_conversations', { query: input, lease })
@@ -592,6 +730,10 @@ export class SqlitePersistentDataStore implements PersistentDataStore {
                     conversationId,
                     lease,
                 })
+            },
+            readConversationSelection: async (characterId, conversationId, fields, scriptstateKeys) => {
+                assertActive()
+                return invokeStore('pds_read_conversation_selection', { characterId, conversationId, fields, scriptstateKeys, lease })
             },
             readConversationMetadata: async (characterId, conversationId) => {
                 assertActive()

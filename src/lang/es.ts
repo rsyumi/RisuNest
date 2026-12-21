@@ -1,5 +1,36 @@
 export const languageSpanish = {
     risuNest: {
+        startup: {
+            upgradePreparing: 'Preparando el cambio de formato de la base de datos',
+            upgrading: 'Cambiando el formato de la base de datos ({0} %)',
+            upgradeVerifying: 'Verificando la base de datos convertida ({0} %)',
+            upgradeSaving: 'Guardando la base de datos convertida',
+        },
+        dataHealth: {
+            upgradePending: 'Podrás verificar los datos después de cambiar el formato de la base de datos. Al iniciar, se cambia el formato.',
+        },
+        serverSync: { localStorageFull: 'No hay suficiente espacio en este dispositivo. Libera espacio y vuelve a intentarlo.' },
+        boot: {
+            title: 'No se pudo iniciar RisuNest',
+            upgradeNoSpace: 'Al iniciar RisuNest, faltaban unos {0} de espacio para cambiar el formato de la base de datos. Libera espacio y vuelve a iniciar RisuNest.',
+            upgradeNoSpaceUnknown: 'No hay espacio suficiente para cambiar el formato de la base de datos. Libera espacio y vuelve a iniciar RisuNest.',
+            upgradeFailed: 'No se pudo cambiar el formato de la base de datos. Si el mismo error aparece después de reiniciar, guarda primero los datos originales e incluye los detalles del error al informar del problema.',
+            reclaimTitle: 'Liberar espacio',
+            reclaimHelp: 'Puedes liberar espacio eliminando estos elementos.',
+            reclaimFailed: 'No se pudo eliminar. Inténtalo de nuevo.',
+            restart: 'Reiniciar',
+        },
+        storage: {
+            downloadedModels: 'Modelos descargados',
+            translationModels: 'Modelos de traducción',
+            preservedSources: 'Área de conservación de origen',
+            downloadedModelsHelp: 'Modelos descargados para ejecutar embeddings, resúmenes, TTS y funciones similares en este dispositivo.',
+            translationModelsHelp: 'Modelos que se descargan al traducir con el tipo de traductor Firefox.',
+            preservedSourcesHelp: 'Archivos que se guardaron aparte al restaurar una copia de seguridad porque la biblioteca restaurada no los necesita.',
+            deleteDownloadedModelsConfirm: '¿Eliminar los modelos descargados? Los modelos se descargarán de nuevo cuando se necesiten.',
+            deleteTranslationModelsConfirm: '¿Eliminar los modelos de traducción? Los modelos se descargarán de nuevo al traducir.',
+            deletePreservedSourcesConfirm: '¿Eliminar los archivos del área de conservación de origen? Los archivos eliminados no se pueden recuperar.',
+        },
         importDialog: {
             warningUpstreamRestoreLosses: 'No se pudieron restaurar algunos datos del almacenamiento frío o de los inlays. Revise los datos restaurados.',
         },

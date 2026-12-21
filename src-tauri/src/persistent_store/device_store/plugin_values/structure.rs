@@ -156,15 +156,17 @@ impl io::Write for Head {
     fn flush(&mut self) -> io::Result<()> { Ok(()) }
 }
 
-/// Decodes a text object in the JSON string encoding once, returning its
-/// measures and the prefix of the text it holds.
-pub(crate) fn object_prefix(db: &Connection, hash: &str) -> StoreResult<(text_value::TextInfo, Option<StructurePrefix>)> {
-    let (rowid, length) = text_value::object_row(db, hash)?;
-    if length > text_value::MAX_VALUE_BYTES { return Err(invalid("plugin device value is too large")); }
+/// The binary dependencies come from the decoded prefix, independently of
+/// how the encoded text reached us.
+pub(crate) fn unit_prefix(
+    json: bool,
+    stream: impl FnOnce(&mut text_value::Decoder<&mut dyn io::Write>) -> StoreResult<()>,
+) -> StoreResult<(text_value::TextInfo, Option<StructurePrefix>)> {
     let mut head = Head(Vec::new());
-    let blob = db.blob_open(rusqlite::MAIN_DB, "message_page_objects", "body", rowid, true)?;
-    let info = text_value::decode(blob, &mut head, text_value::MAX_VALUE_BYTES)?;
-    Ok((info, read_prefix(&head.0[..])?))
+    let mut decoder = text_value::Decoder::new(&mut head as &mut dyn io::Write, text_value::MAX_VALUE_BYTES);
+    stream(&mut decoder)?;
+    let info = decoder.finish()?;
+    Ok((info, if json { read_prefix(&head.0[..])? } else { None }))
 }
 
 /// The parts a stored row names, or `None` for a plain row.
@@ -361,7 +363,7 @@ mod tests {
     }
 
     use crate::persistent_store::device_store::plugin_values::{admit_structure_row, PluginDeviceMutation};
-    use crate::persistent_store::{MessageObjectStore, PersistentStore, ASSET_GC_PRODUCT_MINIMUM_GRACE_MS, MESSAGE_PAGE_SWEEP_LIMIT, SUPERSEDED_OBJECT_GRACE_MS};
+    use crate::persistent_store::{MessageObjectStore, PersistentStore, MESSAGE_PAGE_SWEEP_LIMIT, SUPERSEDED_OBJECT_GRACE_MS};
 
     const OWNER: &str = "synthetic-owner";
 
@@ -454,7 +456,7 @@ mod tests {
 
     #[test]
     fn parts_stay_while_a_row_names_them_and_are_collected_after_the_grace_once_none_does() {
-        let (grace, limit, device) = (ASSET_GC_PRODUCT_MINIMUM_GRACE_MS, MESSAGE_PAGE_SWEEP_LIMIT, MessageObjectStore::Device);
+        let (grace, limit, device) = (SUPERSEDED_OBJECT_GRACE_MS, MESSAGE_PAGE_SWEEP_LIMIT, MessageObjectStore::Device);
         let (_directory, mut store) = store();
         let now = 1_900_000_000_000i64;
         let (first, second) = (b"first synthetic part".as_slice(), b"second synthetic part".as_slice());
@@ -490,8 +492,7 @@ mod tests {
         assert!(!object(&store, "message_page_objects", &orphan));
         assert!(object(&store, "message_page_objects", &second_hash));
 
-        // A part a later value no longer names waits only the short grace, and
-        // one whose row is not committed yet keeps the long one.
+        // An uploaded part waits from the first sweep that found it unreferenced.
         let clock = || crate::persistent_store::commands::current_time_ms().unwrap();
         let third = b"third synthetic part".as_slice();
         let third_hash = upload(&mut store, third);
@@ -504,7 +505,11 @@ mod tests {
         store.sweep_message_page_objects(device, after + SUPERSEDED_OBJECT_GRACE_MS, limit).unwrap();
         assert!(!object(&store, "message_page_objects", &second_hash), "a replaced part outlived the short grace");
         assert!(object(&store, "message_page_objects", &third_hash));
-        assert!(object(&store, "message_page_objects", &pending), "an uploaded part lost the long grace");
+        assert!(object(&store, "message_page_objects", &pending));
+        store.sweep_message_page_objects(device, after + 19 * 60_000, limit).unwrap();
+        let error = set(&mut store, "json", "value", text(&[&pending], b"pending synthetic part".len() as u64)).unwrap_err();
+        assert_eq!(error.to_string(), "plugin structure part is missing");
+        assert_eq!(read(&store, "value"), Some(text(&[&third_hash], third.len() as u64)));
         // A part the next value still names stays unmarked.
         let retyped = text(&[&third_hash], third.len() as u64).replace("Uint8Array", "Int8Array");
         set(&mut store, "json", "value", retyped.clone()).unwrap();

@@ -60,6 +60,13 @@ describe('RecoveryShell', () => {
         vi.clearAllMocks()
     })
 
+    /** Each summary row as its label and value. */
+    const summaryItems = (body: HTMLElement) =>
+        [...body.querySelectorAll('[data-recovery-summary-item]')].map((item) => {
+            const [label, value] = [...item.querySelectorAll(':scope > div')].map((part) => part.textContent?.trim())
+            return [label, value]
+        })
+
     async function setup(
         props: Record<string, unknown> = {},
     ): Promise<HTMLElement> {
@@ -88,17 +95,23 @@ describe('RecoveryShell', () => {
             complete: vi.fn(),
         })
         const body = await setup()
-        const summary = body.querySelector('[data-recovery-summary]')
-        expect(summary?.textContent).toContain(strings.failures.replace('{0}', '2'))
-        expect(summary?.textContent).toContain(strings.stage.replace('{0}', languageEnglish.risuNest.startup.plugins))
-        expect(summary?.textContent).toContain(
-            strings.suspect.replace('{0}', 'plugin:translator'),
-        )
+        expect(summaryItems(body)).toEqual([
+            [strings.failures, strings.failureCount.replace('{0}', '2')],
+            [strings.stage, languageEnglish.risuNest.startup.plugins],
+            [strings.suspect, 'plugin:translator'],
+            [
+                strings.lastAttempt,
+                strings.lastAttemptValue
+                    .replace('{0}', new Date(Date.UTC(2026, 8, 15, 3, 0, 0)).toLocaleString())
+                    .replace('{1}', '1.2.3'),
+            ],
+        ])
     })
 
     it.each([
         ['app-data-directories', 'storage'],
         ['persistent-storage', 'storage'],
+        ['store-upgrade', 'upgrade'],
         ['plugin-compatibility-data', 'compatibility'],
         ['persistent-database', 'data'],
         ['format-update', 'data'],
@@ -114,9 +127,8 @@ describe('RecoveryShell', () => {
             begin: vi.fn().mockResolvedValue({ consecutiveFailures: 2 }),
             complete: vi.fn(),
         })
-        const summary = (await setup()).querySelector('[data-recovery-summary]')?.textContent
-        expect(summary).toContain(strings.stage.replace('{0}', languageEnglish.risuNest.startup[label]))
-        expect(summary).not.toContain(strings.stage.replace('{0}', stage))
+        const stageItem = summaryItems(await setup()).find(([itemLabel]) => itemLabel === strings.stage)
+        expect(stageItem).toEqual([strings.stage, languageEnglish.risuNest.startup[label]])
     })
 
     it('does not show a stage it has no name for', async () => {
@@ -125,9 +137,9 @@ describe('RecoveryShell', () => {
             begin: vi.fn().mockResolvedValue({ consecutiveFailures: 2 }),
             complete: vi.fn(),
         })
-        const summary = (await setup()).querySelector('[data-recovery-summary]')?.textContent
-        expect(summary).toContain(strings.stageUnknown)
-        expect(summary).not.toContain('unknown-stage')
+        const body = await setup()
+        expect(summaryItems(body)).toContainEqual([strings.stage, strings.stageUnknown])
+        expect(body.querySelector('[data-recovery-summary]')?.textContent).not.toContain('unknown-stage')
     })
 
     it('says so when the trail was lost', async () => {
@@ -189,6 +201,29 @@ describe('RecoveryShell', () => {
         expect(maintenance.getNativeDataHealthResult).toHaveBeenCalledOnce()
         expect(find(copy.quickScan).disabled).toBe(false)
         expect(body.textContent).not.toContain(copy.openFailed)
+    })
+
+    it('leaves a library in an earlier format to the start that switches it', async () => {
+        await decideBoot({
+            begin: vi.fn().mockResolvedValue({ consecutiveFailures: 1 }),
+            complete: vi.fn(),
+        })
+        core.invoke.mockRejectedValueOnce({ code: 'upgrade-pending' })
+        const onStart = vi.fn()
+        const body = await setup({ onStart })
+        const copy = languageEnglish.risuNest.dataHealth
+        const labels = [...body.querySelectorAll('button')].map(button => button.textContent?.trim())
+        expect(body.querySelector('[data-data-health]')?.textContent).toContain(copy.upgradePending)
+        expect(body.textContent).not.toContain(copy.openFailed)
+        expect(labels).not.toContain(copy.quickScan)
+        expect(labels).not.toContain(copy.deepScan)
+        expect(labels).not.toContain(languageEnglish.retry)
+        expect(maintenance.getNativeDataHealthResult).not.toHaveBeenCalled()
+        expect(labels).toContain(strings.exportAction)
+        ;[...body.querySelectorAll('button')].find(button => button.textContent?.trim() === strings.startNormally)!.click()
+        await settle()
+        expect(onStart).toHaveBeenCalledOnce()
+        expect(core.invoke.mock.calls.filter(([command]) => command === 'pds_open')).toHaveLength(1)
     })
     it('uses the shared runtime-independent route for original data export', async () => {
         await decideBoot({

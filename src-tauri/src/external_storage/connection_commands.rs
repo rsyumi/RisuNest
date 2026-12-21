@@ -2365,7 +2365,7 @@ pub(crate) async fn external_storage_remove_connection(
     app: AppHandle,
     connection_id: String,
 ) -> Result<()> {
-    logged("external_storage_remove_connection", async move {
+    logged("external_storage_remove_connection", Box::pin(async move {
         let cleanup_state = app.state::<ConnectionCommandState>();
         let _cleanup_guard = cleanup_state.admit()?;
         let _removal = app
@@ -2385,12 +2385,13 @@ pub(crate) async fn external_storage_remove_connection(
         runtime::end_removed_connection_jobs(&root, &connection_id)?;
         let store = ConnectionStore::open(&root)?;
         let stored = store.read(&connection_id)?;
-        runtime::native_store(&app)?
-            .external_lww_forget_target(&format!(
-                "{}:{}",
-                stored.descriptor.repository_id, stored.descriptor_locator.connection_identity
-            ))
-            .map_err(runtime::local_error)?;
+        let mut pds = runtime::native_store(&app)?;
+        pds.cleanup_external_jobs();
+        pds.external_lww_forget_target(&format!(
+            "{}:{}",
+            stored.descriptor.repository_id, stored.descriptor_locator.connection_identity
+        )).map_err(runtime::local_error)?;
+        drop(pds);
         secrets::provider_vault(&root)
             .remove(&SecretRef(stored.credential_ref.clone()))
             .await?;
@@ -2416,7 +2417,7 @@ pub(crate) async fn external_storage_remove_connection(
             crate::nlog!("warn", "Removed external connection asset journals await cleanup: {error}");
         }
         Ok(())
-    }.await)
+    }).await)
 }
 
 #[tauri::command]
@@ -2711,7 +2712,7 @@ mod tests {
         let runtime = tokio::runtime::Runtime::new().unwrap();
         runtime.block_on(async {
             // A repository for sync is created at this app's format level, a backup repository without one.
-            for (strategy, level) in [(None, 1), (Some(super::super::contract::PublicationStrategy::Cas), 2)] {
+            for (strategy, level) in [(None, 1), (Some(super::super::contract::PublicationStrategy::Cas), 3)] {
                 let first_root = tempfile::tempdir().unwrap();
                 let restarted_root = tempfile::tempdir().unwrap();
                 let provider = super::super::fake::FakeProvider::new(true);

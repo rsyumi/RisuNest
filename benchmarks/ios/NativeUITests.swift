@@ -849,6 +849,18 @@ final class NativeUITests: XCTestCase {
         attachScreenshot(app, name: "05-product-chat")
     }
 
+    func testSchemaUpgradeAndRestart() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication(bundleIdentifier: "io.github.rsyumi.risunest.ios.bench")
+        for phase in ["schema-upgrade", "schema-restart"] {
+            app.launchEnvironment["RISUNEST_IOS_PHASE"] = phase
+            app.launch()
+            XCTAssertTrue(app.webViews.buttons[phase + " passed"].waitForExistence(timeout: 120))
+            app.terminate()
+            XCTAssertTrue(app.wait(for: .notRunning, timeout: 15))
+        }
+    }
+
     func testSidebarExitSavesAndReturnsToHomeScreen() throws {
         continueAfterFailure = false
         let app = XCUIApplication(bundleIdentifier: "io.github.rsyumi.risunest.ios.bench")

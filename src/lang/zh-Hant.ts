@@ -1,5 +1,36 @@
 export const languageChineseTraditional = {
     risuNest: {
+        startup: {
+            upgradePreparing: '正在準備轉換資料庫格式',
+            upgrading: '正在轉換資料庫格式 {0}%',
+            upgradeVerifying: '正在檢查轉換後的資料庫 {0}%',
+            upgradeSaving: '正在儲存轉換後的資料庫',
+        },
+        dataHealth: {
+            upgradePending: '轉換資料庫格式後即可檢查資料。啟動後會轉換格式。',
+        },
+        serverSync: { localStorageFull: '裝置儲存空間不足。請釋出空間後再試一次。' },
+        boot: {
+            title: '無法啟動 RisuNest',
+            upgradeNoSpace: '啟動時還差約 {0} 的儲存空間，無法轉換資料庫格式。請釋出空間後重新啟動 RisuNest。',
+            upgradeNoSpaceUnknown: '儲存空間不足，無法轉換資料庫格式。請釋出空間後重新啟動 RisuNest。',
+            upgradeFailed: '無法轉換資料庫格式。如果重新啟動後仍出現相同錯誤，請先儲存原始資料，並在回報問題時附上錯誤詳細資訊。',
+            reclaimTitle: '釋出儲存空間',
+            reclaimHelp: '刪除以下項目即可釋出儲存空間。',
+            reclaimFailed: '無法刪除。請再試一次。',
+            restart: '重新啟動',
+        },
+        storage: {
+            downloadedModels: '已下載的模型',
+            translationModels: '翻譯模型',
+            preservedSources: '來源檔案保留區',
+            downloadedModelsHelp: '在此裝置上執行嵌入、摘要、TTS 等功能時下載的模型。',
+            translationModelsHelp: '將翻譯器類型設為 Firefox 並進行翻譯時下載的模型。',
+            preservedSourcesHelp: '還原備份時，因還原的資料庫不需要而另外保留的檔案。',
+            deleteDownloadedModelsConfirm: '要刪除已下載的模型嗎？需要時會重新下載模型。',
+            deleteTranslationModelsConfirm: '要刪除翻譯模型嗎？翻譯時會重新下載模型。',
+            deletePreservedSourcesConfirm: '要刪除來源檔案保留區中的檔案嗎？刪除的檔案無法復原。',
+        },
         importDialog: {
             warningUpstreamRestoreLosses: '部分冷儲存或嵌入資料無法復原。請檢查復原的資料。',
         },

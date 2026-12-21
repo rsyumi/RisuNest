@@ -11,7 +11,7 @@
     import { selectCharImg } from 'src/ts/characters'
     import { alertActionConfirm, alertError, alertToast } from 'src/ts/alert'
     import { commitPreparedUnitIntent, mutatePersistentCharacterDetail, readPersistentCharacterDetail } from 'src/ts/storage/persistentDataRuntime.svelte'
-    import type { PersistentRevisionLease } from 'src/ts/storage/persistentDataStore'
+    import type { ScopedRevisionLease } from 'src/ts/storage/storeSelectors'
     import { releasePersistentRevisionLease } from 'src/ts/storage/persistentRecordIterator'
     import { getPersistentDataStore } from 'src/ts/storage/persistentDataStoreFactory'
     import { modalNavigation } from 'src/ts/ui/modalNavigation'
@@ -268,7 +268,7 @@
             progressTitle = archive ? text.zipTitle : text.download
             downloadAbort = new AbortController()
             downloading = true
-            let exportLease: PersistentRevisionLease | undefined
+            let exportLease: ScopedRevisionLease | undefined
             const captureEntries = async (revision: number) => {
                 if (exportLease) { await releasePersistentRevisionLease(exportLease); exportLease = undefined }
                 exportLease = await getPersistentDataStore().acquireRevision(revision)

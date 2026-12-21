@@ -268,13 +268,16 @@ fn capture_prepared_section(
 }
 
 fn device_error(error: crate::persistent_store::StoreError) -> ProviderError {
-    ProviderError::new(ErrorKind::Transient).caused(&error)
+    match error {
+        crate::persistent_store::StoreError::DiskFull { .. } => ProviderError::new(ErrorKind::LocalStorageFull).caused(&error),
+        _ => transient(error),
+    }
 }
 
 fn preparation_error(error: crate::persistent_store::StoreError) -> ProviderError {
     match error {
         crate::persistent_store::StoreError::Validation { .. } => corrupt(error),
-        _ => transient(error),
+        _ => device_error(error),
     }
 }
 
@@ -455,7 +458,7 @@ pub(crate) fn prepare_received_backup_sections(
         }
         prepared.push(prepare_section_source_rows(
             source,
-            SectionSpoolBuilder::new_backup(source.kind, scratch).map_err(transient)?,
+            SectionSpoolBuilder::new_backup(source.kind, scratch).map_err(device_error)?,
             false,
             cancel,
         )?);
@@ -516,6 +519,13 @@ mod scale_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn section_capture_and_preparation_report_local_storage_full() {
+        for map in [device_error, preparation_error] {
+            assert_eq!(map(std::io::Error::from(std::io::ErrorKind::StorageFull).into()).kind, ErrorKind::LocalStorageFull);
+        }
+    }
 
     #[test]
     fn ten_thousand_section_bodies_share_one_durable_file_and_exact_ranges() {

@@ -143,7 +143,7 @@ fn external_snapshot_stages_streamed_records_and_preserves_local_view_fields() {
         LogicalRecordEnvelope::Conversation {
             configured_index: 0,
             recent_at: 20,
-            detail: json!({"id":"conversation","name":"Remote conversation"}),
+            detail: json!({"id":"conversation","name":"Remote conversation","scriptstate":{"$remote":"value"}}),
             message_page_hashes: vec![page.hash],
         },
     );
@@ -175,6 +175,7 @@ fn external_snapshot_stages_streamed_records_and_preserves_local_view_fields() {
             detail: json!({
                 "chaId":"character",
                 "name":"Remote character",
+                "desc":"d".repeat(17 * 1024),
                 "chatPage":1,
                 "lastInteraction":10
             }),
@@ -211,6 +212,8 @@ fn external_snapshot_stages_streamed_records_and_preserves_local_view_fields() {
         json!([["asset", "owner.bin", "binary"]])
     );
     assert_eq!(staged["characters"][0]["name"], "Remote character");
+    assert_eq!(staged["characters"][0]["desc"], "d".repeat(17 * 1024));
+    assert_eq!(staged["characters"][0]["chats"][0]["scriptstate"], json!({"$remote":"value"}));
     // The local chat page names no restored conversation, so the first one is selected.
     assert_eq!(staged["characters"][0]["chatPage"], 0);
     assert_eq!(staged["characters"][0]["lastInteraction"], 700);

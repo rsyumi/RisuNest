@@ -6,7 +6,7 @@
     import type { AssetSection } from "src/ts/gallery/assetGallery";
     let galleryOwner = $state<{ id: string; section: AssetSection } | null>(null)
     import { language } from "../../lang";
-    import { tokenizeAccurate } from "../../ts/tokenizer";
+    import { forgetStrongBan, tokenizeAccurate } from "../../ts/tokenizer";
     import { getCurrentCharacter, type character } from "../../ts/storage/database.svelte";
     import { DBState } from 'src/ts/stores.svelte';
     import { untrack } from 'svelte';
@@ -1039,16 +1039,22 @@
             {#each (DBState.db.characters[$selectedCharID] as character).bias as bias, i}
                 <tr class="align-middle text-center">
                     <td class="font-medium truncate w-1/2">
-                        <TextInput fullh fullwidth bind:value={(DBState.db.characters[$selectedCharID] as character).bias[i][0]} placeholder="string" />
+                        <TextInput fullh fullwidth bind:value={() => bias[0], (text) => {
+                            if (bias[1] === -101) forgetStrongBan(bias[0])
+                            bias[0] = text
+                        }} placeholder="string" />
                     </td> 
                     <td class="font-medium truncate w-1/3">
-                        <NumberInput fullh fullwidth bind:value={(DBState.db.characters[$selectedCharID] as character).bias[i][1]} max={100} min={-100} />
+                        <NumberInput fullh fullwidth bind:value={() => bias[1], (value) => {
+                            if (bias[1] === -101 && value !== -101) forgetStrongBan(bias[0])
+                            bias[1] = value
+                        }} max={100} min={-100} />
                     </td>
                     <td>
                         <button class="font-medium flex justify-center items-center w-full h-full cursor-pointer hover:text-green-500" onclick={() => {
-                            {
-                                (DBState.db.characters[$selectedCharID] as character).bias.splice(i, 1)
-                            }
+                            const rows = (DBState.db.characters[$selectedCharID] as character).bias
+                            if (bias[1] === -101) forgetStrongBan(bias[0])
+                            rows.splice(i, 1)
                         }}><TrashIcon /></button>
                     </td>
                 </tr>

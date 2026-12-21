@@ -175,6 +175,7 @@ export async function exportIOSFile(request: {
                 sourcePath: request.sourcePath,
                 suggestedName: request.suggestedName,
                 requestId,
+                retained: Boolean(request.requestId),
             },
         )
         let cleanupFailed = false
@@ -192,14 +193,16 @@ export async function acknowledgeIOSPublication(id: string): Promise<void> {
     await invoke<void>('plugin:ios-native|acknowledge_publication', { id })
 }
 
+/** A finished publication, or `interrupted` when the run that started it ended before it finished. */
 export async function getIOSPublication(
     requestId: string,
-): Promise<{ bytes: number } | null> {
+): Promise<{ bytes: number } | { interrupted: true } | null> {
     await ensureDataRoot()
     const result = await invoke<{ state: string; bytes?: number }>(
         'plugin:ios-native|publication',
         { id: requestId },
     )
+    if (result.state === 'interrupted') return { interrupted: true }
     return result.state === 'succeeded' && typeof result.bytes === 'number'
         ? { bytes: result.bytes }
         : null

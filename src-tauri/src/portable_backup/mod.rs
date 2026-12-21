@@ -18,7 +18,10 @@ pub(crate) use validation::{
     registered_object_totals, scan_live_library, scan_registered_objects, validate_live_library,
     ObjectPage, ObjectTotals,
 };
-pub(crate) use restore_inventory::{PreservationReport, RestoreInventory};
+pub(crate) use restore_inventory::{
+    preserved_source_bytes, remove_set_aside_preserved_sources, set_aside_preserved_sources,
+    PreservationReport, RestoreInventory,
+};
 
 use crate::local_backup::CancellationProbe;
 use crate::persistent_store::StoreError;
@@ -102,6 +105,17 @@ impl std::error::Error for Error {
             Self::Zip(error) => Some(error), Self::Json(error) => Some(error),
             Self::Store(error) => Some(error), _ => None,
         }
+    }
+}
+pub(crate) fn storage_full(mut error: &(dyn std::error::Error + 'static)) -> bool {
+    loop {
+        if matches!(error.downcast_ref::<StoreError>(), Some(StoreError::DiskFull { .. }))
+            || error.downcast_ref::<io::Error>().is_some_and(|e| e.kind() == io::ErrorKind::StorageFull)
+            || error.downcast_ref::<serde_json::Error>().is_some_and(|e| e.io_error_kind() == Some(io::ErrorKind::StorageFull))
+            || error.downcast_ref::<rusqlite::Error>().is_some_and(|e| e.sqlite_error_code() == Some(rusqlite::ErrorCode::DiskFull)) {
+            return true;
+        }
+        match error.source() { Some(source) => error = source, None => return false }
     }
 }
 impl From<io::Error> for Error {

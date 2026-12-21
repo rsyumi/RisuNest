@@ -10,6 +10,7 @@ mod dataset_export;
 mod gallery_export;
 pub(crate) mod download_handoff;
 mod error;
+pub(crate) use error::store_error as native_store_error;
 mod jpeg_asset;
 pub mod screenshot_output;
 
@@ -1053,8 +1054,24 @@ fn is_owned_handoff_name(path: &Path) -> bool {
         || handoff_name(path, download_handoff::PREFIX, download_handoff::SUFFIX)
 }
 
+/// Copies of dropped files the renderer spools into `content-import-inbox` while an import
+/// runs. None outlives its process, so at start each belongs to one that ended.
+pub(crate) fn abandoned_inbox_copies(
+    data_root: &Path,
+) -> std::io::Result<Vec<crate::trust_boundary::OwnedEntry>> {
+    crate::trust_boundary::list_owned_entries(data_root, &data_root.join("content-import-inbox"), |name| {
+        name.split_once('.').is_some_and(|(id, extension)| {
+            crate::trust_boundary::is_uuid_name(id)
+                && !extension.is_empty()
+                && extension.bytes().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit())
+        })
+    })
+}
+
 fn cleanup_stale_handoffs(root: &Path) -> Result<(), String> {
-    cleanup_stale_handoffs_at(root, SystemTime::now(), HANDOFF_STALE_AFTER)
+    // Only Android hands a handoff to another app, whose copy can outlive this process.
+    let wait = if cfg!(target_os = "android") { HANDOFF_STALE_AFTER } else { Duration::ZERO };
+    cleanup_stale_handoffs_at(root, SystemTime::now(), wait)
 }
 
 fn cleanup_stale_handoffs_at(
@@ -1084,7 +1101,12 @@ fn cleanup_stale_handoffs_at(
             }
         };
         let path = entry.path();
-        if !is_owned_handoff_name(&path) || retained.contains(&path) {
+        // A temporary a killed write left was never handed to anyone.
+        let temporary = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(crate::trust_boundary::is_uuid_tmp_name);
+        if !(temporary || is_owned_handoff_name(&path)) || retained.contains(&path) {
             continue;
         }
         let metadata = match fs::symlink_metadata(&path) {
@@ -1100,21 +1122,23 @@ fn cleanup_stale_handoffs_at(
         };
         if !metadata.is_file()
             || crate::trust_boundary::is_link_like(&metadata)
-            || metadata
-                .modified()
-                .ok()
-                .and_then(|modified| now.duration_since(modified).ok())
-                .is_none_or(|age| age < stale_after)
+            || (!temporary
+                && !stale_after.is_zero()
+                && metadata
+                    .modified()
+                    .ok()
+                    .and_then(|modified| now.duration_since(modified).ok())
+                    .is_none_or(|age| age < stale_after))
         {
             continue;
         }
-        match fs::remove_file(&path) {
-            Ok(()) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => record_cleanup_error(
-                &mut errors,
-                format!("native handoff cannot be removed: {error}"),
-            ),
+        let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+            continue;
+        };
+        if let Err(error) = crate::trust_boundary::remove_owned_entry(&canonical_root, &canonical_root, name, |name| {
+            crate::trust_boundary::is_uuid_tmp_name(name) || is_owned_handoff_name(Path::new(name))
+        }) {
+            record_cleanup_error(&mut errors, format!("native handoff cannot be removed: {error}"));
         }
     }
     cleanup_errors_result(errors)
@@ -3162,17 +3186,6 @@ impl NativeFileJobTask {
     }
 }
 
-fn native_store_error(error: crate::persistent_store::StoreError) -> NativeJobError {
-    let code = match error {
-        crate::persistent_store::StoreError::RevisionConflict { .. } => "revision-conflict",
-        crate::persistent_store::StoreError::AssetInventoryBusy => "library-operation-busy",
-        crate::persistent_store::StoreError::CommitDecode { .. } | crate::persistent_store::StoreError::Validation { .. } => "invalid-input",
-        crate::persistent_store::StoreError::Committed { .. } | crate::persistent_store::StoreError::RawBodyUnavailable | crate::persistent_store::StoreError::CommitBusy | crate::persistent_store::StoreError::SnapshotReleased
-        | crate::persistent_store::StoreError::SchemaMismatch { .. } | crate::persistent_store::StoreError::Store { .. } => "store-error",
-    };
-    NativeJobError::new(code, error.to_string())
-}
-
 fn job_transition(
     job: &JobControl,
     transition: Result<(), String>,
@@ -3626,7 +3639,39 @@ pub(crate) fn native_snapshot_restore_bodies_start(
     binding_authority: String,
     previous_job_id: Option<String>,
 ) -> Result<NativeSnapshotBodiesStarted,NativeJobError> {
-    logged("native_snapshot_restore_bodies_start", (|| {
+    logged("native_snapshot_restore_bodies_start", start_snapshot_bodies(&app, &state, staging_id, activation_revision, binding_authority, previous_job_id))
+}
+
+/// Resume each unfinished body copy, including a copy that had already reserved its protection ID.
+pub(crate) fn resume_snapshot_bodies_later<R: tauri::Runtime>(app: &AppHandle<R>) {
+    if app.try_state::<NativeFileJobState>().is_none() { return; }
+    let app = app.clone();
+    let spawned = std::thread::Builder::new().name("snapshot-body-resume".into()).spawn(move || {
+        let state = app.state::<NativeFileJobState>();
+        let pending = match crate::persistent_store::commands::with_store_mut(app.state(), |store| store.snapshot_restores_awaiting_bodies()) {
+            Ok(pending) => pending,
+            Err(error) => { crate::nlog!("warn", "Snapshot bodies of an earlier restore were not listed: {error}"); return; }
+        };
+        for (stage, revision, authority) in pending {
+            if let Err(error) = start_snapshot_bodies(&app, &state, stage, revision.to_string(), authority, None) {
+                crate::nlog!("warn", "Snapshot bodies of an earlier restore did not start: {}", error.message);
+            }
+        }
+    });
+    if let Err(error) = spawned {
+        crate::nlog!("warn", "Snapshot bodies of an earlier restore did not start: {error}");
+    }
+}
+
+fn start_snapshot_bodies<R: tauri::Runtime>(
+    app: &AppHandle<R>,
+    state: &NativeFileJobState,
+    staging_id: String,
+    activation_revision: String,
+    binding_authority: String,
+    previous_job_id: Option<String>,
+) -> Result<NativeSnapshotBodiesStarted,NativeJobError> {
+    (|| {
         let _cleanup=state.admit_cleanup_operation()?;
         let _start=state.snapshot_body_start.lock().map_err(|_|NativeJobError::new("store-error","Snapshot body start is unavailable"))?;
         let revision:i64=activation_revision.parse().map_err(|_|NativeJobError::new("invalid-activation-receipt","Snapshot revision is invalid"))?;
@@ -3670,7 +3715,7 @@ pub(crate) fn native_snapshot_restore_bodies_start(
             #[cfg(not(test))] operation();
         });
         Ok(started)
-    })())
+    })()
 }
 
 #[tauri::command(async)]
@@ -7401,6 +7446,37 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "ten-run storage measurement"]
+    fn ten_run_growth_import() {
+        use crate::asset_repository::job_pins::{CasReleaseOutcome, DurableCasJob};
+        let directory = TempDir::new().unwrap();
+        let input = TempDir::new().unwrap();
+        let source = input.path().join("module.risum");
+        let state = NativeFileJobState::initialize(directory.path().join("native-file-jobs"));
+        crate::persistent_store::tests::ten_run_growth(directory.path(), "import", &[], |mut store, iteration| {
+            let name = format!("Synthetic module {iteration:02}");
+            fs::write(&source, risum_fixture(json!({"id":"source", "name":name}), &[])).unwrap();
+            let started = start_test_content_job(&state, &source, "module.risum");
+            let prepared = wait_for_content_job(&state, &started.job_id);
+            let mut module = serde_json::to_value(prepared.prepared_content.unwrap()).unwrap()["metadata"].take();
+            module["id"] = json!("imported-module");
+            let mut session = DurableCasJob::open(directory.path(), &started.job_id).unwrap();
+            session.seal(&mut store, 2).unwrap();
+            let input = serde_json::from_value(json!({
+                "expectedRevision":store.revision().unwrap(),
+                "unitMutations":[
+                    {"key":"[\"exists\",\"modules\",\"imported-module\"]", "type":"set", "value":true},
+                    {"key":"[\"record\",\"modules\",\"imported-module\"]", "type":"set", "value":module}
+                ]
+            })).unwrap();
+            store.commit(&input).unwrap();
+            session.release(CasReleaseOutcome::Committed).unwrap();
+            assert!(state.forget(&started.job_id).unwrap());
+            assert_eq!(store.read_root(None).unwrap().value["modules"][0]["name"], name);
+        });
+    }
+
+    #[test]
     fn content_prepare_risum_distinguishes_absent_and_present_empty_assets() {
         for (name, module, expected_present, expected_pins) in [
             ("absent.risum", json!({ "name": "Absent" }), false, 0),
@@ -9609,10 +9685,13 @@ mod tests {
         }
         let unrelated = handoffs.join(format!("user-{uuid}.bin"));
         fs::write(&unrelated, b"keep").unwrap();
+        let temporary = handoffs.join(format!("{uuid}.tmp"));
+        fs::write(&temporary, b"partial").unwrap();
         let created = SystemTime::now();
 
         cleanup_stale_handoffs_at(&handoffs, created, HANDOFF_STALE_AFTER).unwrap();
         assert!(owned.iter().all(|name| handoffs.join(name).is_file()));
+        assert!(!temporary.exists());
 
         cleanup_stale_handoffs_at(
             &handoffs,
@@ -9622,6 +9701,31 @@ mod tests {
         .unwrap();
         assert!(owned.iter().all(|name| !handoffs.join(name).exists()));
         assert!(unrelated.is_file());
+
+        // Only on Android can another app still be copying a handoff an earlier run left.
+        for name in &owned {
+            fs::write(handoffs.join(name), b"synthetic handoff").unwrap();
+        }
+        cleanup_stale_handoffs(&handoffs).unwrap();
+        assert!(owned.iter().all(|name| handoffs.join(name).exists() == cfg!(target_os = "android")));
+    }
+
+    #[test]
+    fn native_file_lifecycle_startup_removes_the_inbox_copies_of_ended_imports() {
+        let directory = TempDir::new().unwrap();
+        let inbox = directory.path().join("content-import-inbox");
+        fs::create_dir_all(&inbox).unwrap();
+        let copy = inbox.join(format!("{}.risum", Uuid::new_v4()));
+        fs::write(&copy, b"synthetic import").unwrap();
+        let unrelated = ["notes.risum".to_owned(), format!("{}.Risum", Uuid::new_v4()), format!("{}.", Uuid::new_v4())];
+        for name in &unrelated {
+            fs::write(inbox.join(name), b"keep").unwrap();
+        }
+        for entry in abandoned_inbox_copies(directory.path()).unwrap() {
+            entry.remove().unwrap();
+        }
+        assert!(!copy.exists());
+        assert!(unrelated.iter().all(|name| inbox.join(name).is_file()));
     }
 
     #[test]

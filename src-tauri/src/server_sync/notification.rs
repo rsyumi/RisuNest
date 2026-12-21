@@ -242,7 +242,7 @@ mod tests {
                         request.headers()["x-risu-library"],
                         "00000000-0000-4000-8000-000000000001"
                     );
-                    assert_eq!(request.headers()["x-risunest-library-format"], "2");
+                    assert_eq!(request.headers()["x-risunest-library-format"], "3");
                     Ok(response)
                 },
             )

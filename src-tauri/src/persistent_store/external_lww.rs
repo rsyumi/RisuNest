@@ -129,6 +129,26 @@ mod publication_write_probe {
 /// applied, kept until the first receive after its activation.
 const STAGE_PREFIX: &str = "stage/";
 
+/// Deletes the coverage of binding stages that the library neither holds nor activated.
+pub(super) fn forget_abandoned_stage_coverage(library: &rusqlite::Connection, device: &rusqlite::Connection) -> StoreResult<()> {
+    let stages = device
+        .prepare("SELECT target,hash FROM external_lww_objects WHERE substr(hash,1,length(?1))=?1")?
+        .query_map([STAGE_PREFIX], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for (target, key) in stages {
+        let receive_id = &key[STAGE_PREFIX.len()..];
+        let owned: bool = library.query_row(
+            "SELECT EXISTS(SELECT 1 FROM lww_binding_stages WHERE receive_id=?1) OR EXISTS(SELECT 1 FROM lww_requests WHERE request_id=?1)",
+            [receive_id],
+            |row| row.get(0),
+        )?;
+        if !owned {
+            device.execute("DELETE FROM external_lww_objects WHERE target=?1 AND hash=?2", params![target, key])?;
+        }
+    }
+    Ok(())
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct UploadState {
@@ -344,6 +364,52 @@ pub(crate) fn release_cas_job(
     }
 }
 impl PersistentStore {
+    /// Publication directories that no segment names, and the temporary spools that ended
+    /// processes left in the ones a segment names. Any segment that cannot be read keeps every
+    /// directory, because it may name any of them.
+    pub(super) fn external_lww_abandoned_publications(&self) -> StoreResult<Vec<crate::trust_boundary::OwnedEntry>> {
+        use crate::trust_boundary::{is_tempfile_name, is_uuid_name, list_owned_entries};
+        let mut statement = self.device_store()?.connection().prepare(
+            "SELECT CASE WHEN json_valid(metadata) THEN json_extract(metadata,'$.assetJob.jobId') ELSE '' END FROM external_lww_segments")?;
+        let named = statement.query_map([], |row| row.get::<_, Option<String>>(0))?
+            .collect::<Result<std::collections::BTreeSet<_>, _>>()?;
+        if named.contains(&Some(String::new())) {
+            return Ok(Vec::new());
+        }
+        let base = self.repository_root.join("external-storage");
+        let mut found = Vec::new();
+        for entry in list_owned_entries(&base, &base.join("lww-publications"), is_uuid_name)? {
+            if named.contains(&Some(entry.name().to_owned())) {
+                found.extend(list_owned_entries(&base, &entry.path(), |name| is_tempfile_name(name, ".tmp"))?);
+            } else {
+                found.push(entry);
+            }
+        }
+        Ok(found)
+    }
+    /// An external page owns its library bodies until the receive ends.
+    /// A device row already staged can also outlive the transfer that made it.
+    pub(super) fn visit_waiting_units(&self, mut visit: impl FnMut(
+        &rusqlite::Connection, risunest_sync_wire::unit::UnitKey, risunest_sync_wire::unit::UnitValue,
+    ) -> StoreResult<()>) -> StoreResult<()> {
+        let device = self.device_store()?.connection();
+        let mut statement = device.prepare("SELECT body FROM external_lww_receives")?;
+        let mut rows = statement.query([])?;
+        while let Some(row) = rows.next()? {
+            let page: super::lww::StageReceive = serde_json::from_str(&row.get::<_, String>(0)?)?;
+            for change in page.changes {
+                visit(&self.connection, change.key, change.value)?;
+            }
+        }
+        let mut statement = device.prepare("SELECT key,value FROM lww_receive_rows WHERE status<>'done'")?;
+        let mut rows = statement.query([])?;
+        while let Some(row) = rows.next()? {
+            let key = row.get::<_, String>(0)?.try_into().map_err(super::lww::error)?;
+            visit(device, key, serde_json::from_str(&row.get::<_, String>(1)?)?)?;
+        }
+        Ok(())
+    }
+
     pub(super) fn external_lww_active_asset_roots(&self) -> StoreResult<crate::asset_repository::migration_gc::AssetRootSet> {
         let device = self.device_store()?;
         let db = device.connection();
@@ -572,7 +638,10 @@ impl PersistentStore {
                 params![target, writer, seq, metadata],
             )?;
         }
+        tx.execute("DELETE FROM external_lww_seen WHERE target=?1", [target])?;
+        tx.execute("DELETE FROM external_lww_versions WHERE target=?1", [target])?;
         tx.execute("DELETE FROM external_lww_receives WHERE target=?1", [target])?;
+        tx.execute("DELETE FROM external_lww_objects WHERE target=?1", [target])?;
         tx.commit()?;
         // A kept segment was sent whole, so none of these files is read again.
         for job in jobs {
@@ -1439,6 +1508,32 @@ fn insert_seen(
     )?;
     Ok(())
 }
+/// A catalog, its admission inventory and every pointer still naming it expire
+/// together. Stage coverage and references since renewed by another catalog stay.
+pub(super) fn expire_proofs(db: &rusqlite::Connection, now_ms: i64) -> StoreResult<()> {
+    let cutoff = now_ms.saturating_sub(crate::external_storage::leases::CACHE_REUSE_LIMIT_MS as i64);
+    if cutoff <= 0 { return Ok(()); }
+    db.execute(
+        "WITH expired AS MATERIALIZED (
+            SELECT target,hash FROM external_lww_objects
+            WHERE (hash GLOB 'data-proof/*' OR hash GLOB 'asset-proof/*' OR hash GLOB 'asset/*')
+              AND CASE WHEN json_valid(CAST(body AS TEXT))
+                  THEN json_extract(CAST(body AS TEXT),'$.rootedAtMs') END < ?1
+         )
+         DELETE FROM external_lww_objects
+         WHERE (target,hash) IN (
+            SELECT target,hash FROM expired
+            UNION ALL SELECT target,'data/' || substr(hash,length('data-proof/')+1) FROM expired WHERE hash GLOB 'data-proof/*'
+         ) OR (EXISTS(SELECT 1 FROM expired)
+            AND (length(hash)=64 OR hash GLOB 'asset/*')
+            AND (target,CASE WHEN json_valid(CAST(body AS TEXT))
+                THEN json_extract(CAST(body AS TEXT),'$.catalogKey') END)
+                IN (SELECT target,hash FROM expired))",
+        [cutoff],
+    )?;
+    Ok(())
+}
+
 fn forget_segment(db: &rusqlite::Connection, target: &str, writer: &str, seq: &str) -> StoreResult<()> {
     db.execute("DELETE FROM external_lww_versions WHERE target=?1 AND writer=?2 AND seq=?3", params![target, writer, seq])?;
     db.execute("DELETE FROM external_lww_seen WHERE target=?1 AND writer=?2 AND seq=?3", params![target, writer, seq])?;
@@ -1513,6 +1608,13 @@ mod asset_root_tests {
                 }
                 let aged=f.now_ms()-crate::external_storage::leases::CACHE_REUSE_LIMIT_MS-1;
                 age_asset_proof(&f.a,&target,&hash,aged);
+                let now = f.now_ms() as i64;
+                f.a.sweep_message_page_objects(crate::persistent_store::MessageObjectStore::Device, now, 10).unwrap();
+                assert!(f.a.external_lww_asset_witness(&target,&hash).unwrap().is_none());
+                if let AssetReference::Catalog(catalog) = &original.reference {
+                    let key = PersistentStore::external_lww_asset_catalog_key(catalog).unwrap();
+                    assert!(f.a.external_lww_catalog_proof(&target,&key,risunest_external_storage_format::snapshot::CatalogKind::Assets).unwrap().is_none());
+                }
                 assert!(f.a.external_lww_reusable_asset(&target,&hash,f.now_ms()).unwrap().is_none());
                 assert!(f.a.external_lww_object_is_local(&hash).unwrap());
                 let before_readd=transfer.attempts.lock().unwrap().len();
@@ -1599,7 +1701,7 @@ mod asset_root_tests {
             f.a.commit(&crate::persistent_store::WorkingSetCommit{expected_revision:f.a.revision().unwrap(),
                 conversations:Some(vec![crate::persistent_store::ConversationMutation::ReplaceRange{character_id:"char".into(),conversation_id:"conv".into(),
                     start:0,delete_count:0,messages:(0..40).map(|index|serde_json::json!({"chatId":format!("synthetic-new-dependency-{index}"),"data":"x".repeat(128*1024)})).collect(),
-                    conversation:None,configured_index:None}]),..Default::default()}).unwrap();
+                    conversation:None,patch:None,configured_index:None}]),..Default::default()}).unwrap();
             small_asset(&mut f.a,"synthetic-new-packed",&vec![31;96*1024]);
             small_asset(&mut f.a,"synthetic-new-standalone",&vec![32;5*1024*1024]);
             let transfer=HeldAssetTransfer::new(f.provider.clone());
@@ -1634,7 +1736,7 @@ mod asset_root_tests {
                 f.a.commit(&crate::persistent_store::WorkingSetCommit{expected_revision:f.a.revision().unwrap(),
                     conversations:Some(vec![crate::persistent_store::ConversationMutation::ReplaceRange{character_id:"char".into(),conversation_id:"conv".into(),
                         start:40,delete_count:0,messages:vec![serde_json::json!({"chatId":"synthetic-newer-dependency","data":"newer"})],
-                        conversation:None,configured_index:None}]),..Default::default()}).unwrap();
+                        conversation:None,patch:None,configured_index:None}]),..Default::default()}).unwrap();
             }
             let outbox=f.a.lww_read_outbox(0.into(),4096).unwrap().entries;
             let result=runtime.block_on(f.sender.publish(&mut f.a,0.into(),&[],&Cancellation::default()));
@@ -1674,7 +1776,7 @@ mod asset_root_tests {
             f.a.commit(&crate::persistent_store::WorkingSetCommit{expected_revision:f.a.revision().unwrap(),
                 conversations:Some(vec![crate::persistent_store::ConversationMutation::ReplaceRange{character_id:"char".into(),conversation_id:"conv".into(),
                     start:0,delete_count:0,messages:(0..40).map(|index|serde_json::json!({"chatId":format!("synthetic-aged-{index}"),"data":"x".repeat(128*1024)})).collect(),
-                    conversation:None,configured_index:None}]),..Default::default()}).unwrap();
+                    conversation:None,patch:None,configured_index:None}]),..Default::default()}).unwrap();
             let runtime=tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
             runtime.block_on(f.publish_a());
             let receipt=runtime.block_on(f.sender.listing(&Cancellation::default())).unwrap().remove(0);
@@ -1695,6 +1797,13 @@ mod asset_root_tests {
             assert_eq!(f.a.external_lww_control_catalog_proof(&target,&proof_key).unwrap().unwrap().rooted_at_ms,Some(aged));
             assert!(f.a.external_lww_reusable_control_catalog(&target,&witness.hashes[0],now).unwrap().is_none());
             assert!(f.a.external_lww_verified_data_catalog("another-target",&catalog).unwrap().is_none());
+            f.a.sweep_message_page_objects(crate::persistent_store::MessageObjectStore::Device, now as i64 - 1, 10).unwrap();
+            assert!(f.a.external_lww_reusable_control_catalog(&target,&witness.hashes[0],now-1).unwrap().is_some());
+            f.a.sweep_message_page_objects(crate::persistent_store::MessageObjectStore::Device, now as i64, 10).unwrap();
+            assert!(f.a.external_lww_control_catalog_proof(&target,&proof_key).unwrap().is_none());
+            assert!(f.a.external_lww_data_catalog_witness(&target,&key).unwrap().is_none());
+            assert!(f.a.external_lww_reusable_control_catalog(&target,&witness.hashes[0],now).unwrap().is_none());
+            f.a.external_lww_witness_data_catalog(&target,&catalog,&witness.hashes).unwrap();
             f.a.external_lww_authorize_data_catalog(&target,&catalog,now).unwrap();
             let hash=&witness.hashes[0];
             let pointer:Vec<u8>=f.a.device_store().unwrap().connection().query_row(
@@ -1719,7 +1828,7 @@ mod asset_root_tests {
             f.a.commit(&crate::persistent_store::WorkingSetCommit{expected_revision:f.a.revision().unwrap(),
                 conversations:Some(vec![crate::persistent_store::ConversationMutation::ReplaceRange{character_id:"char".into(),conversation_id:"conv".into(),
                     start:40,delete_count:0,messages:vec![serde_json::json!({"chatId":"synthetic-aged-append","data":"append"})],
-                    conversation:None,configured_index:None}]),..Default::default()}).unwrap();
+                    conversation:None,patch:None,configured_index:None}]),..Default::default()}).unwrap();
             f.provider.fail_upload_number(f.provider.upload_count()+1,ErrorKind::Transient);
             assert!(runtime.block_on(f.sender.publish(&mut f.a,0.into(),&[],&Cancellation::default())).is_err());
             let writer=f.a.lww_clock_state().unwrap().writer_id;

@@ -1,5 +1,13 @@
 use super::*;
 
+/// Replaces the stored root of the active generation, below the commit checks.
+pub(super) fn replace_root(store: &mut PersistentStore, root: &str) {
+    edit_root(store, |transaction, generation| {
+        crate::persistent_store::root_store::write_root(transaction, generation, root.as_bytes())
+            .expect("replace root")
+    });
+}
+
 #[test]
 fn fresh_schema_adds_only_the_global_empty_asset_object_catalog() {
     let directory = tempfile::tempdir().expect("create asset catalog schema directory");
@@ -9,7 +17,7 @@ fn fresh_schema_adds_only_the_global_empty_asset_object_catalog() {
             .connection
             .query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))
             .expect("read current version"),
-        i64::from(super::schema::SCHEMA_VERSION)
+        i64::from(super::schema::V2_SCHEMA_VERSION)
     );
     assert_eq!(
         table_columns(&store.connection, "asset_objects")
@@ -26,7 +34,7 @@ fn fresh_schema_adds_only_the_global_empty_asset_object_catalog() {
             .expect("count fresh catalog"),
         0
     );
-    assert!(super::GENERATION_TABLES
+    assert!(super::GENERATION_STORAGE
         .iter()
         .all(|(table, _)| *table != "asset_objects"));
 }
@@ -58,7 +66,7 @@ fn fresh_schema_adds_exact_durable_asset_deletion_tombstones() {
             .expect("count fresh deletion tombstones"),
         0
     );
-    assert!(super::GENERATION_TABLES
+    assert!(super::GENERATION_STORAGE
         .iter()
         .all(|(table, _)| *table != "asset_object_deletions"));
 }
@@ -73,7 +81,7 @@ fn fresh_schema_adds_generation_scoped_exact_replacement_alias_provenance() {
             .connection
             .query_row("PRAGMA user_version", [], |row| row.get::<_, u32>(0))
             .unwrap(),
-        super::schema::SCHEMA_VERSION
+        super::schema::V2_SCHEMA_VERSION
     );
     assert_eq!(
         table_columns(&store.connection, "asset_alias_replacement_candidates")
@@ -88,7 +96,7 @@ fn fresh_schema_adds_generation_scoped_exact_replacement_alias_provenance() {
             "byte_size".to_owned(),
         ]
     );
-    assert!(super::GENERATION_TABLES
+    assert!(super::GENERATION_STORAGE
         .iter()
         .any(|(table, _)| *table == "asset_alias_replacement_candidates"));
 }
@@ -103,7 +111,7 @@ fn fresh_schema_adds_one_validated_asset_gc_maintenance_cursor_row() {
             .connection
             .query_row("PRAGMA user_version", [], |row| row.get::<_, u32>(0))
             .unwrap(),
-        super::schema::SCHEMA_VERSION
+        super::schema::V2_SCHEMA_VERSION
     );
     assert_eq!(
         table_columns(&store.connection, "asset_gc_maintenance_state")
@@ -123,7 +131,7 @@ fn fresh_schema_adds_one_validated_asset_gc_maintenance_cursor_row() {
             .unwrap(),
         (1, None)
     );
-    assert!(super::GENERATION_TABLES
+    assert!(super::GENERATION_STORAGE
         .iter()
         .all(|(table, _)| *table != "asset_gc_maintenance_state"));
 }
@@ -780,7 +788,17 @@ fn asset_gc_delete_page_is_bounded_and_never_enumerates_untracked_cas_entries() 
     fs::create_dir_all(sentinel.parent().unwrap()).unwrap();
     fs::write(&sentinel, b"untracked sentinel").unwrap();
 
+    use crate::persistent_store::image_geometry;
+    let hashes = [first.content_hash.clone(), second.content_hash.clone(), "a".repeat(64)];
+    image_geometry::write(directory.path(), &hashes.clone().map(|content_hash| image_geometry::ImageGeometry {
+        content_hash, width: 4, height: 3,
+    })).unwrap();
+    store.cleanup_image_geometry().unwrap();
+    assert_eq!(image_geometry::read(directory.path(), &hashes).unwrap().len(), 2);
     let first_page = store.asset_gc_delete_page(1, None, 100, 10).unwrap();
+    let retained = image_geometry::read(directory.path(), &hashes).unwrap();
+    assert_eq!(retained.len(), 1);
+    assert_ne!(retained[0].content_hash, first_page.report.deleted_hashes[0]);
 
     assert!(first_page.report.deletion_enabled);
     assert_eq!(first_page.report.deleted_hashes.len(), 1);
@@ -822,7 +840,7 @@ fn asset_gc_product_maintenance_reports_a_blocker_free_empty_executor() {
     let mut store = PersistentStore::open(directory.path()).expect("open persistent store");
 
     let page = store
-        .asset_gc_product_maintenance_page(100)
+        .asset_gc_product_maintenance_page(100, false)
         .expect("run empty product maintenance page");
 
     assert!(page.report.deletion_enabled);
@@ -846,7 +864,7 @@ fn asset_gc_product_maintenance_is_bounded_and_repeatable() {
 
     let now_ms = super::ASSET_GC_PRODUCT_MINIMUM_GRACE_MS + 1;
     let first = store
-        .asset_gc_product_maintenance_page(now_ms)
+        .asset_gc_product_maintenance_page(now_ms, false)
         .expect("run first product maintenance page");
     assert!(first.report.deletion_enabled);
     assert_eq!(
@@ -859,7 +877,7 @@ fn asset_gc_product_maintenance_is_bounded_and_repeatable() {
 
     let mut store = PersistentStore::open(directory.path()).expect("reopen bounded maintenance");
     let second = store
-        .asset_gc_product_maintenance_page(now_ms)
+        .asset_gc_product_maintenance_page(now_ms, false)
         .expect("repeat product maintenance page");
     assert!(second.report.deletion_enabled);
     assert_eq!(second.report.deleted_hashes.len(), 1);
@@ -870,7 +888,7 @@ fn asset_gc_product_maintenance_is_bounded_and_repeatable() {
     );
 
     let third = store
-        .asset_gc_product_maintenance_page(now_ms)
+        .asset_gc_product_maintenance_page(now_ms, false)
         .expect("repeat completed product maintenance");
     assert!(third.report.deletion_enabled);
     assert!(third.report.deleted_hashes.is_empty());
@@ -916,7 +934,7 @@ fn asset_gc_product_maintenance_persists_progress_past_a_rooted_first_page() {
 
     let now_ms = super::ASSET_GC_PRODUCT_MINIMUM_GRACE_MS + 1;
     let first = store
-        .asset_gc_product_maintenance_page(now_ms)
+        .asset_gc_product_maintenance_page(now_ms, false)
         .expect("run rooted first page");
     assert!(first.report.deletion_enabled);
     assert!(first.report.deleted_hashes.is_empty());
@@ -934,7 +952,7 @@ fn asset_gc_product_maintenance_persists_progress_past_a_rooted_first_page() {
 
     let mut reopened = PersistentStore::open(directory.path()).expect("reopen persistent store");
     let second = reopened
-        .asset_gc_product_maintenance_page(now_ms)
+        .asset_gc_product_maintenance_page(now_ms, false)
         .expect("run eligible second page");
     assert!(second.report.deletion_enabled);
     assert_eq!(second.report.deleted_hashes.len(), 1);
@@ -952,7 +970,7 @@ fn asset_gc_product_maintenance_persists_progress_past_a_rooted_first_page() {
     );
 
     let wrapped = reopened
-        .asset_gc_product_maintenance_page(now_ms)
+        .asset_gc_product_maintenance_page(now_ms, false)
         .expect("wrap to rooted first page");
     assert!(wrapped.report.deletion_enabled);
     assert!(wrapped.report.deleted_hashes.is_empty());
@@ -976,7 +994,7 @@ fn asset_gc_product_maintenance_resets_a_malformed_cursor_fail_closed() {
         .expect("corrupt maintenance cursor");
 
     let reset = store
-        .asset_gc_product_maintenance_page(super::ASSET_GC_PRODUCT_MINIMUM_GRACE_MS + 1)
+        .asset_gc_product_maintenance_page(super::ASSET_GC_PRODUCT_MINIMUM_GRACE_MS + 1, false)
         .expect("reset malformed cursor");
     assert!(!reset.report.deletion_enabled);
     assert_eq!(reset.report.blockers, ["asset-gc-cursor-invalid"]);
@@ -995,7 +1013,7 @@ fn asset_gc_product_maintenance_resets_a_malformed_cursor_fail_closed() {
     assert!(cas.stat_object(&prepared.content_hash).unwrap().is_some());
 
     let retried = store
-        .asset_gc_product_maintenance_page(super::ASSET_GC_PRODUCT_MINIMUM_GRACE_MS + 1)
+        .asset_gc_product_maintenance_page(super::ASSET_GC_PRODUCT_MINIMUM_GRACE_MS + 1, false)
         .expect("retry after cursor reset");
     assert_eq!(retried.report.deleted_hashes, [prepared.content_hash]);
 }
@@ -1049,7 +1067,7 @@ fn asset_gc_product_maintenance_resets_a_stale_ordering_cursor_fail_closed() {
         .unwrap();
 
     let reset = store
-        .asset_gc_product_maintenance_page(super::ASSET_GC_PRODUCT_MINIMUM_GRACE_MS + 1)
+        .asset_gc_product_maintenance_page(super::ASSET_GC_PRODUCT_MINIMUM_GRACE_MS + 1, false)
         .expect("reset stale cursor");
     assert!(!reset.report.deletion_enabled);
     assert_eq!(reset.report.blockers, ["asset-gc-cursor-stale"]);
@@ -1113,7 +1131,7 @@ fn asset_gc_product_maintenance_interruption_recovers_on_next_open() {
 
     let mut reopened = PersistentStore::open(directory.path()).expect("recover product tombstone");
     let page = reopened
-        .asset_gc_product_maintenance_page(now_ms)
+        .asset_gc_product_maintenance_page(now_ms, false)
         .expect("repeat recovered product maintenance");
     assert!(page.report.deletion_enabled);
     assert!(page.report.deleted_hashes.is_empty());
@@ -1121,7 +1139,7 @@ fn asset_gc_product_maintenance_interruption_recovers_on_next_open() {
 
     let mut reopened = PersistentStore::open(directory.path()).expect("confirm recovery absence");
     let page = reopened
-        .asset_gc_product_maintenance_page(now_ms)
+        .asset_gc_product_maintenance_page(now_ms, false)
         .expect("repeat idempotent product maintenance");
     assert!(page.report.deletion_enabled);
     assert!(page.report.deleted_hashes.is_empty());
@@ -1152,7 +1170,7 @@ fn asset_gc_product_maintenance_keeps_blockers_fail_closed() {
     .expect("begin unsealed blocker");
 
     let page = store
-        .asset_gc_product_maintenance_page(100)
+        .asset_gc_product_maintenance_page(100, false)
         .expect("run blocked product maintenance");
 
     assert!(!page.report.deletion_enabled);
@@ -1188,14 +1206,14 @@ fn asset_gc_product_maintenance_advances_blocked_pages_and_revisits_after_wrap()
     .expect("begin maintenance blocker");
 
     let first = store
-        .asset_gc_product_maintenance_page(super::ASSET_GC_PRODUCT_MINIMUM_GRACE_MS + 1)
+        .asset_gc_product_maintenance_page(super::ASSET_GC_PRODUCT_MINIMUM_GRACE_MS + 1, false)
         .expect("run blocked first page");
     assert!(!first.report.deletion_enabled);
     assert!(!first.report.blockers.is_empty());
     assert!(first.next_cursor.is_some());
 
     let second = store
-        .asset_gc_product_maintenance_page(super::ASSET_GC_PRODUCT_MINIMUM_GRACE_MS + 1)
+        .asset_gc_product_maintenance_page(super::ASSET_GC_PRODUCT_MINIMUM_GRACE_MS + 1, false)
         .expect("run blocked second page");
     assert!(!second.report.deletion_enabled);
     assert!(!second.report.blockers.is_empty());
@@ -1205,7 +1223,7 @@ fn asset_gc_product_maintenance_advances_blocked_pages_and_revisits_after_wrap()
         .expect("release maintenance blocker");
 
     let revisited = store
-        .asset_gc_product_maintenance_page(super::ASSET_GC_PRODUCT_MINIMUM_GRACE_MS + 1)
+        .asset_gc_product_maintenance_page(super::ASSET_GC_PRODUCT_MINIMUM_GRACE_MS + 1, false)
         .expect("revisit first page after wrap");
     assert!(revisited.report.deletion_enabled);
     assert_eq!(
@@ -1397,8 +1415,7 @@ fn resolved_aliases_allow_gc_but_unknown_references_and_plugins_report_blocked()
             NULL, NULL, NULL, '{}')",
         rusqlite::params![generation, portrait.content_hash, portrait.byte_size as i64],
     ).unwrap();
-    store.connection.execute("UPDATE root SET value = ?1 WHERE generation = ?2",
-        rusqlite::params![r#"{"image":"assets/portrait.bin"}"#, generation]).unwrap();
+    replace_root(&mut store, r#"{"image":"assets/portrait.bin"}"#);
     let roots = super::snapshot::collect_asset_roots(&store.connection).unwrap();
     assert!(roots.legacy_asset_keys.is_empty());
     assert!(roots.object_hashes.contains(&portrait.content_hash));
@@ -1410,15 +1427,14 @@ fn resolved_aliases_allow_gc_but_unknown_references_and_plugins_report_blocked()
         let held = cas.prepare_bytes(if plugin { b"plugin held" } else { b"unknown held" }).unwrap();
         register_gc_candidate(&mut store, &held);
         if plugin {
-            store.connection.execute("UPDATE root SET value = '{}'", []).unwrap();
+            replace_root(&mut store, "{}");
             let unresolved = json!({"image":"assets/plugin-unknown.bin"}).to_string();
             store.connection.execute(
                 "INSERT INTO plugin_storage (generation, owner, storage_key, byte_size, ordinal, value)
                  VALUES (?1, 'synthetic-plugin', 'opaque', ?2, 0, ?3)",
                 rusqlite::params![generation, unresolved.len() as i64, unresolved]).unwrap();
         } else {
-            store.connection.execute("UPDATE root SET value = ?1 WHERE generation = ?2",
-                rusqlite::params![r#"{"image":"assets/unknown.bin"}"#, generation]).unwrap();
+            replace_root(&mut store, r#"{"image":"assets/unknown.bin"}"#);
         }
         let preview = store.prepare_asset_gc_preview(100).unwrap();
         let (page, details) = store.asset_gc_preview_page_detail(&preview, 16, None, 100, 10).unwrap();
@@ -1435,12 +1451,10 @@ fn resolved_aliases_allow_gc_but_unknown_references_and_plugins_report_blocked()
 #[test]
 fn resolved_alias_in_another_generation_does_not_unblock_a_reference() {
     let directory = tempfile::tempdir().unwrap();
-    let store = PersistentStore::open(directory.path()).unwrap();
+    let mut store = PersistentStore::open(directory.path()).unwrap();
     let cas = crate::asset_repository::PayloadCas::new(directory.path()).unwrap();
     let object = cas.prepare_bytes(b"other generation asset").unwrap();
-    let generation = super::active_generation(&store.connection).unwrap();
-    store.connection.execute("UPDATE root SET value = ?1 WHERE generation = ?2",
-        rusqlite::params![r#"{"image":"assets/other.bin"}"#, generation]).unwrap();
+    replace_root(&mut store, r#"{"image":"assets/other.bin"}"#);
     store.connection.execute(
         "INSERT INTO asset_aliases (generation, logical_key, object_hash, kind, size, mime, name, ext,
             inlay_type, width, height, metadata)
@@ -1450,6 +1464,41 @@ fn resolved_alias_in_another_generation_does_not_unblock_a_reference() {
     let roots = super::snapshot::collect_asset_roots(&store.connection).unwrap();
     assert!(roots.legacy_asset_keys.contains("assets/other.bin"));
     assert!(roots.object_hashes.contains(&object.content_hash));
+}
+
+#[test]
+fn asset_roots_include_references_only_extracted_fields_and_map_entries_hold() {
+    use crate::persistent_store::record_fields::{record_fields, RecordFieldKind};
+    let directory = tempfile::tempdir().unwrap();
+    let mut store = PersistentStore::open(directory.path()).unwrap();
+    let filler = "f".repeat(crate::persistent_store::record_fields::EXTRACTION_BYTES);
+    // The character document is larger than the scan holds in memory, so its scan reads a spilled file.
+    let spilled = "f".repeat(super::snapshot::SCAN_SPOOL_BYTES);
+    replace_root(&mut store, &json!({"large": {"filler": filler, "image": "assets/root-field.bin"}}).to_string());
+    store.commit(&WorkingSetCommit {
+        add_character: Some(json!({
+            "chaId": "owner", "type": "character", "name": "Synthetic", "image": "", "desc": "",
+            "lastInteraction": 500,
+            "largeField": {"filler": spilled, "image": "assets/character-field.bin"},
+            "chats": [{"id": "owner-chat", "name": "Chat", "message": []}],
+        })),
+        ..empty_working_set_commit(store.revision().unwrap())
+    }).unwrap();
+    edit_record_body(&mut store, crate::persistent_store::query::conversation_owner("owner", "owner-chat"), |chat| {
+        chat.insert("hypaV3Data".into(), json!({"summaries": [{"text": "assets/hypa.bin"}]}));
+        chat.insert("scriptstate".into(), json!({"$portrait": "assets/state-entry.bin"}));
+    });
+    let generation = super::active_generation(&store.connection).unwrap();
+    let extracted = |owner| {
+        record_fields(&store.connection, &generation, owner).unwrap().into_iter().map(|field| (field.name, field.kind)).collect::<Vec<_>>()
+    };
+    assert!(extracted(crate::persistent_store::query::character_owner("owner")).contains(&("largeField".into(), RecordFieldKind::Json)));
+    let chat = extracted(crate::persistent_store::query::conversation_owner("owner", "owner-chat"));
+    assert!(chat.contains(&("hypaV3Data".into(), RecordFieldKind::Json)) && chat.contains(&("scriptstate".into(), RecordFieldKind::Map)));
+    let roots = super::snapshot::collect_asset_roots(&store.connection).unwrap();
+    for key in ["assets/root-field.bin", "assets/character-field.bin", "assets/hypa.bin", "assets/state-entry.bin"] {
+        assert!(roots.legacy_asset_keys.contains(key), "{key}");
+    }
 }
 
 #[test]
@@ -1735,9 +1784,9 @@ fn unused_file_cleanup_keeps_aliases_referenced_in_any_stored_form_or_held_by_an
     data_health_tests::add_character_with_owner_manifest(
         &mut store, "manifest-owner", "assets/manifest.png", "portrait.png");
     // Only the owner manifest still names this key.
-    store.connection.execute(
-        "UPDATE characters SET detail = json_remove(detail, '$.additionalAssets') WHERE character_id = 'manifest-owner'",
-        []).unwrap();
+    edit_record_body(&mut store, crate::persistent_store::query::character_owner("manifest-owner"), |detail| {
+        detail.remove("additionalAssets");
+    });
     store.connection.execute("DELETE FROM lww_units WHERE key = ?1",
         [super::super::lww::unit_key(&["character", "manifest-owner", "additionalAssets"]).unwrap().as_str()]).unwrap();
     // A newer body, so the manifest holds a different object than the alias names.
@@ -1784,12 +1833,10 @@ fn unused_file_cleanup_keeps_aliases_referenced_in_any_stored_form_or_held_by_an
     };
 
     // An asset key nothing resolves blocks the cleanup, so no alias counts as unused.
-    let generation = super::active_generation(&store.connection).unwrap();
-    store.connection.execute("UPDATE root SET value = ?1 WHERE generation = ?2",
-        rusqlite::params![r#"{"image":"assets/unknown.bin"}"#, generation]).unwrap();
+    replace_root(&mut store, r#"{"image":"assets/unknown.bin"}"#);
     assert!(store.delete_orphaned_asset_aliases(&OrphanAliasScope::Cleanup { now_ms: now }).unwrap().is_empty());
     kept(&store, &[]);
-    store.connection.execute("UPDATE root SET value = '{}' WHERE generation = ?1", [&generation]).unwrap();
+    replace_root(&mut store, "{}");
 
     let deleted = store.delete_orphaned_asset_aliases(&OrphanAliasScope::Cleanup { now_ms: now }).unwrap();
     assert_eq!(deleted.iter().map(|alias| alias.key.as_str()).collect::<Vec<_>>(), ["assets/ledger.png"]);

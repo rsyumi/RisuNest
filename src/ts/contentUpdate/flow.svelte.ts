@@ -544,7 +544,7 @@ async function foldCharacterUpdate(decision: Extract<Decision, { kind: 'update' 
         if (character.extentions) delete character.extentions[UPDATE_BASE_EXTENSION_KEY]
         removeCharacterIdFromOrder(root, incoming.chaId)
         character.trashTime = Date.now()
-    })
+    }, { characterOrder: true })
     if (!backedUp) throw new Error(language.errors.noData)
     let merged: CharacterDetail | undefined
     const updated = await mutateCharacterDetailFields(targetId, 'content-update', async ({ character }) => {
@@ -561,7 +561,7 @@ async function foldCharacterUpdate(decision: Extract<Decision, { kind: 'update' 
         await mutatePersistentCharacterDetail(incoming.chaId, 'content-update-restore', ({ root, character }) => {
             replaceDetailFields(character as unknown as Record<string, unknown>, incoming as unknown as Record<string, unknown>, characterIdentity)
             appendCharacterIdToOrder(root, incoming.chaId)
-        })
+        }, { characterOrder: true })
         throw updated instanceof Error ? updated : new Error(language.errors.noData)
     }
     const live = residentCharacter(targetId)

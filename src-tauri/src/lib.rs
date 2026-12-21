@@ -595,6 +595,14 @@ fn builder_with_main_window(
             ));
             // Before the WebView exists, so no renderer call can precede it.
             let renderer_access = app_paths::permit_renderer_access(app.handle());
+            // Android plugin registration waits for the UI thread while holding the
+            // plugin lock. The first WebView navigation needs that lock on the UI thread.
+            #[cfg(target_os = "android")]
+            let renderer_access = renderer_access.and_then(|()| {
+                app.handle()
+                    .plugin(tauri_plugin_barcode_scanner::init())
+                    .map_err(|error| format!("barcode scanner initialization failed: {error}"))
+            });
             if let Err(error) = &renderer_access {
                 let native_file_gate = app.state::<native_file_jobs::NativeFileJobState>().admission.file(true).ok();
                 let persistent_gate = app.state::<persistent_store::PersistentStoreState>().acquire_device_maintenance().ok();
@@ -623,7 +631,7 @@ fn builder_with_main_window(
                 linux_session::install(app.handle());
                 #[cfg(target_os = "macos")]
                 macos_lifecycle::install_native_quit(app.handle())?;
-                #[cfg(any(target_os = "android", target_os = "ios"))]
+                #[cfg(target_os = "ios")]
                 app.handle()
                     .plugin(tauri_plugin_barcode_scanner::init())
                     .map_err(|error| format!("barcode scanner initialization failed: {error}"))?;
@@ -658,6 +666,16 @@ fn builder_with_main_window(
                     .and_then(serde_json::Value::as_bool)
                     .unwrap_or(false);
                 app.manage(app_update::AppUpdateState::initialize(agent_build));
+                // Listed before any command of this run can update or export.
+                #[cfg(desktop)]
+                trust_boundary::remove_owned_entries_later(
+                    app.state::<app_update::AppUpdateState>().leftovers(app.handle()),
+                    "Update",
+                );
+                #[cfg(desktop)]
+                persistent_store::export::destination::remove_abandoned_temporaries(
+                    app_data_dir.join("native-file-jobs").join("destination-temporaries"),
+                );
                 let device_backup = device_backup::DeviceBackupState::initialize(
                     app_data_dir.join("device-backup"),
                 );
@@ -692,6 +710,20 @@ fn builder_with_main_window(
                         app.handle(),
                         app_data_dir.join("external-storage"),
                     );
+                    // What a process that ended left mid-transfer or mid-import, listed
+                    // before any command of this run can create one.
+                    let mut leftovers = Vec::new();
+                    for listed in [
+                        asset_repository::abandoned_staging(&app_data_dir),
+                        server_sync::residency::abandoned_spools(&app_data_dir),
+                        native_file_jobs::abandoned_inbox_copies(&app_data_dir),
+                    ] {
+                        match listed {
+                            Ok(found) => leftovers.extend(found),
+                            Err(error) => crate::nlog!("warn", "Data folder leftovers were not listed: {error}"),
+                        }
+                    }
+                    trust_boundary::remove_owned_entries_later(leftovers, "Data folder");
                 }
                 app.state::<native_media::ipc::NativeMediaIpcState>()
                     .configure(app_data_dir.join("native-media-ipc"))?;
@@ -875,7 +907,10 @@ pub fn invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Sen
         #[cfg(desktop)]
         appimage_integration::appimage_integration_register,
         persistent_store::commands::pds_storage_stats,
+        persistent_store::commands::pds_preserved_sources_usage,
+        persistent_store::commands::pds_preserved_sources_delete,
         persistent_store::commands::pds_store_compaction_at_start,
+        persistent_store::commands::pds_store_upgrade_at_start,
         persistent_store::commands::pds_store_compaction_request,
         persistent_store::commands::pds_store_compaction_offer,
         persistent_store::commands::pds_snapshot_delete,
@@ -982,7 +1017,8 @@ pub fn invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Sen
         persistent_store::commands::pds_open,
         persistent_store::commands::pds_asset_gc_maintenance,
         persistent_store::commands::pds_message_object_sweep,
-        persistent_store::commands::pds_read_root,
+        persistent_store::commands::pds_read_root_page,
+        persistent_store::commands::pds_read_root_selection,
         persistent_store::commands::pds_read_revision,
             persistent_store::commands::pds_read_library_identity,
         persistent_store::commands::pds_query_presets,
@@ -992,6 +1028,7 @@ pub fn invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Sen
         persistent_store::commands::pds_query_conversations,
         persistent_store::commands::pds_query_author_note_preset_usage,
         persistent_store::commands::pds_read_conversation,
+        persistent_store::commands::pds_read_conversation_selection,
         persistent_store::commands::pds_read_conversation_metadata,
         persistent_store::commands::pds_read_conversation_window,
         persistent_store::commands::pds_read_conversation_message_metadata_window,
@@ -1147,6 +1184,7 @@ pub fn invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Sen
         persistent_store::commands::pds_read_character_summary,
         persistent_store::commands::pds_working_set_change_window,
         persistent_store::commands::pds_working_set_change_page,
+        persistent_store::commands::pds_working_set_root_changes,
         persistent_store::commands::pds_commit_working_set_change_cursor,
     ]);
     move |invoke: tauri::ipc::Invoke<tauri::Wry>| {

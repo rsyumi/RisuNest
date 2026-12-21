@@ -15,6 +15,7 @@ pub(crate) fn repair_failure(error: crate::persistent_store::StoreError) -> Prov
     use crate::{native_log::CommandFailure, persistent_store::StoreError};
     let code = error.code();
     let reason = match &error {
+        StoreError::DiskFull { .. } => return ProviderError::new(ErrorKind::LocalStorageFull).caused(&error),
         StoreError::Validation { message } if matches!(message.as_str(),
             "intent-quarantined" | "request-id-integrity" | "accepted-clock-correction-required"
             | "unpublished-proof-incomplete" | "clock-overflow" | "binding-authority-changed") => message.as_str(),
@@ -67,6 +68,7 @@ mod tests {
     fn terminal_clock_details_keep_fixed_causes_without_empty_fields() {
         use crate::{native_log::CommandFailure, persistent_store::StoreError};
         let missing = failure("admission", "sample-missing", "");
+        assert_eq!(repair_failure(std::io::Error::from(std::io::ErrorKind::StorageFull).into()).kind, ErrorKind::LocalStorageFull);
         assert_eq!(missing.detail().as_deref(), Some("stage=admission reason=sample-missing"));
         assert_eq!(after_refresh(missing).detail().as_deref(),
             Some("stage=admission reason=sample-missing refresh_attempted=true"));

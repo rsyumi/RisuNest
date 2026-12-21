@@ -406,6 +406,18 @@ pub(crate) async fn external_storage_cancel_job(app: AppHandle, job_id: String, 
             }
             settle_cancelled(&mut job, stopped_by_app == Some(true));
             store.put(&job)?;
+            pds.cleanup_external_jobs();
+            drop(_claim);
+            let worker = state.track_worker();
+            let (handle, cancelled) = (app.clone(), job.clone());
+            tauri::async_runtime::spawn(async move {
+                let _worker = worker;
+                if let Err(error) = abort_left_uploads(&handle, &cancelled, &Cancellation::default()).await {
+                    crate::nlog!("warn", "External uploads of a cancelled job were not aborted: {error}");
+                } else {
+                    super::leftovers::reclaim_terminal_spools_later(&handle, Some(cancelled));
+                }
+            });
         }
         super::runtime_restore::discard_finished_staging(&root(&app)?, &job);
         Ok(job.summary)
@@ -735,6 +747,7 @@ fn reconcile_stopped_job<R: Runtime>(app: &AppHandle<R>, mut job: DurableJob) ->
     if let Some(result) = complete {
         settle_interrupted(&mut job, Some(result), false);
         let _ = persist_reconciled_job(&root(app)?, &before, &mut job);
+        if !before.terminal() { pds.cleanup_external_jobs(); }
         return Ok(job);
     }
     if settle_local_restore_recovery(&mut job) {
@@ -746,6 +759,7 @@ fn reconcile_stopped_job<R: Runtime>(app: &AppHandle<R>, mut job: DurableJob) ->
         if let Some(intent) = authoritative.as_ref().filter(|item| matches!(item.phase.as_str(), "stale" | "cancelled")) {
             settle_invalidated(&mut job, &intent.phase);
             let _ = persist_reconciled_job(&root(app)?, &before, &mut job);
+            if !before.terminal() { pds.cleanup_external_jobs(); }
             return Ok(job);
         }
         if job.terminal() || job.summary["state"] != "running" {
@@ -989,6 +1003,11 @@ pub(crate) fn wake_job(app: AppHandle, id: String) -> Result<()> {
         }
         drop(claim);
         if outcome_persisted {
+            if let Ok(settled) = root(&app).and_then(|root| JobStore::open(&root)?.read(&job.id)) {
+                if let Err(error) = abort_left_uploads(&app, &settled, &Cancellation::default()).await {
+                    crate::nlog!("warn", "External uploads of an ended job were not aborted: {error}");
+                }
+            }
             let cleaned = (|| -> Result<()> {
                 let root = root(&app)?;
                 if !JobStore::open(&root)?.read(&job.id)?.terminal() { return Ok(()); }
@@ -1001,11 +1020,19 @@ pub(crate) fn wake_job(app: AppHandle, id: String) -> Result<()> {
                     &mut pds,
                     &connection.descriptor.repository_id,
                 )?;
-                if matches!(cleanup, super::journal::SpoolCleanup::Removed { .. }) {
+                // A job keeps its spool unreleased while it holds an upload
+                // to abort, so the start pass tries that again.
+                if matches!(cleanup, super::journal::SpoolCleanup::Removed { .. })
+                    && super::journal::TransferJournal::left_uploads(&directory, &job.id)?.is_empty()
+                {
                     let jobs = JobStore::open(&root)?;
                     jobs.release_spool(&job.id)?;
+                    if let Err(error) = super::leftovers::remove_job_directory(&root, &job.request.connection_id, &job.id) {
+                        crate::nlog!("warn", "External job directory was not removed: {error}");
+                    }
                     jobs.prune_released()?;
                 }
+                pds.cleanup_external_jobs();
                 Ok(())
             })();
             if let Err(error) = cleaned {
@@ -1111,6 +1138,57 @@ pub(crate) fn job_directory(root: &std::path::Path, connection: &str, job: &str)
         .join(hex::encode(
             &risunest_external_storage_format::content_identity::hash(job.as_bytes())[..8],
         ))
+}
+/// Aborts the multipart uploads a terminal job left, which the provider keeps
+/// until then. A job that may still run keeps them to resume. The connection
+/// is opened only when there is one to abort.
+pub(crate) async fn abort_left_uploads<R: Runtime>(
+    app: &AppHandle<R>,
+    job: &DurableJob,
+    cancel: &Cancellation,
+) -> Result<bool> {
+    if !job.terminal() {
+        return Ok(false);
+    }
+    let directory = job_directory(&root(app)?, &job.request.connection_id, &job.id);
+    let uploads = super::journal::TransferJournal::left_uploads(&directory, &job.id)?;
+    if uploads.is_empty() {
+        return Ok(false);
+    }
+    let connected = super::connection_commands::open_connected_with_cancel(
+        app, &job.request.connection_id, cancel,
+    ).await?;
+    for (object, resume) in uploads {
+        connected.provider.abort_upload(&connected.handle, &resume, cancel).await?;
+        super::journal::TransferJournal::forget_upload(&directory, &job.id, &object)?;
+    }
+    Ok(true)
+}
+/// Aborts, after a restart, the uploads terminal jobs left, such as those of a
+/// job that was cancelled or failed just before the app was stopped.
+pub(crate) fn abort_left_uploads_later<R: Runtime>(app: &AppHandle<R>) {
+    let Some(state) = app.try_state::<JobCommandState>() else { return; };
+    let Some(root) = state.root.get().cloned() else { return; };
+    if !root.join("external-jobs.sqlite").is_file() { return; }
+    let worker = state.track_worker();
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let _worker = worker;
+        let jobs = match JobStore::open(&root).and_then(|store| store.list()) {
+            Ok(jobs) => jobs,
+            Err(error) => {
+                crate::nlog!("warn", "External jobs were not read for uploads to abort: {error}");
+                return;
+            }
+        };
+        for job in jobs {
+            match abort_left_uploads(&app, &job, &Cancellation::default()).await {
+                Ok(true) => super::leftovers::reclaim_terminal_spools_later(&app, Some(job)),
+                Ok(false) => {}
+                Err(error) => { crate::nlog!("warn", "External uploads of an ended job were not aborted: {error}"); }
+            }
+        }
+    });
 }
 fn retaining_spool_directories(root: &std::path::Path, store: &JobStore) -> Result<Vec<(String, PathBuf)>> {
     let mut directories = store.list_retaining()?.into_iter().map(|job| {
@@ -2061,6 +2139,36 @@ mod tests {
         let changed = pds.external_identity().unwrap();
         assert!(changed.revision > current.revision);
         assert!(covering_backup(&store, &pds, &request("automatic", changed.revision), &changed).unwrap().is_none());
+
+        let mut history = DurableJob::new(request("manual", changed.revision), 2, changed.clone());
+        history.request.kind = JobKind::PinHistory;
+        history.summary["state"] = json!("succeeded");
+        history.spool_released = true;
+        store.put(&history).unwrap();
+        pds.external_prepare_pin_history(&persistent_store::external_storage_state::PinHistoryIntent {
+            job_id: &history.id, connection_id: "connection", repository_id: "format-repository",
+            snapshot_id: "snapshot", snapshot_reference: "reference", point_id: &history.id,
+            logical_revision: 1, created_at_ms: 2, identity: &changed,
+        }).unwrap();
+        pds.external_finish_pin_history(&history.id, "observation").unwrap();
+        pds.prune_external_jobs(&store).unwrap();
+        assert!(pds.external_pin_history_record(&history.id).unwrap().is_some());
+        assert!(pds.external_backup_result(&finished.id).unwrap().is_some());
+        for i in 0..32 {
+            let mut next = DurableJob::new(request("manual", changed.revision), i + 3, changed.clone());
+            next.request.connection_id = "other".into();
+            next.summary["state"] = json!("succeeded");
+            next.spool_released = true;
+            store.put(&next).unwrap();
+        }
+        pds.prune_external_jobs(&store).unwrap();
+        assert!(pds.external_job(&history.id).unwrap().is_none());
+        assert!(pds.external_pin_history_record(&history.id).unwrap().is_none());
+        assert!(pds.external_job(&finished.id).unwrap().is_some(), "unreleased journal");
+        store.release_spool(&finished.id).unwrap();
+        pds.prune_external_jobs(&store).unwrap();
+        assert!(pds.external_job(&finished.id).unwrap().is_none());
+        assert!(pds.external_backup_result(&finished.id).unwrap().is_none());
     }
 
     /// Invariant 23. An empty journal must not overwrite what preparation
@@ -2495,4 +2603,64 @@ mod tests {
         assert_eq!(job_summary(root.path(), job)["completedBytes"], "123");
     }
 
+    /// The pass after a restart aborts a multipart upload a terminal job left,
+    /// through the connection's provider, and forgets it in the journal on
+    /// disk, so nothing is sent again. A job that may still run keeps its
+    /// session to resume.
+    #[test]
+    fn a_terminal_job_aborts_the_uploads_it_left_once() {
+        use crate::external_storage::{fake, journal::{JobIdentity, TransferJournal}};
+        tokio::runtime::Runtime::new().unwrap().block_on(async {
+            let directory = tempfile::tempdir().unwrap();
+            let root = directory.path();
+            let provider = std::sync::Arc::new(fake::FakeProvider::new(false));
+            let repository = fake::repository();
+            let cancel = Cancellation::default();
+            let descriptor = risunest_external_storage_format::format::Descriptor::new("library".into(), None).unwrap();
+            let locator = super::super::descriptor::upload(root, provider.as_ref(), &repository, &descriptor, &[7; 32], &cancel).await.unwrap();
+            let stored = super::super::transfer_factory_tests::save(root, "x", descriptor, locator);
+            let _installed = super::super::transfer_factory_tests::install(root, &stored.id, provider.clone());
+            let app = crate::test_app::mock_app();
+            let jobs = JobCommandState::default();
+            jobs.root.set(root.to_owned()).unwrap();
+            app.manage(jobs);
+            let session = |object: &str| ResumeData::S3Multipart(format!(
+                r#"{{"uploadId":"synthetic","key":"packs/{object}","partSize":1024,"parts":[]}}"#
+            ));
+            let mut ended = automatic_job();
+            ended.summary["state"] = json!("cancelled");
+            let mut waiting = automatic_job();
+            waiting.summary["state"] = json!("waiting");
+            let store = JobStore::open(root).unwrap();
+            let bytes = b"synthetic sealed ciphertext";
+            for (job, object) in [(&ended, "pack-a"), (&waiting, "pack-b")] {
+                store.put(job).unwrap();
+                let mut journal = TransferJournal::open(&job_directory(root, "x", &job.id), JobIdentity {
+                    job_id: job.id.clone(), connection_id: "x".into(), repository_id: repository.repository_id.clone(),
+                    capture_id: "capture".into(), capture: job.admission_identity.clone(),
+                }).unwrap();
+                std::fs::write(journal.spool_path(object), bytes).unwrap();
+                journal.register(&ObjectIntent {
+                    repository_id: repository.repository_id.clone(), job_id: job.id.clone(), object_id: object.into(),
+                    role: ObjectRole::Pack, byte_length: bytes.len() as u64, sha256: risunest_sync_wire::hash(bytes),
+                }).unwrap();
+                let resume = ResumeState { data: session(object), confirmed_offset: 0, expires_at_ms: None };
+                journal.attempted(object, Some(&resume)).unwrap();
+            }
+
+            abort_left_uploads_later(app.handle());
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+            while !app.state::<JobCommandState>().cleanup_drained().unwrap() {
+                assert!(std::time::Instant::now() < deadline, "the pass did not finish");
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            assert_eq!(provider.aborted_uploads(), [serde_json::to_string(&session("pack-a")).unwrap()]);
+            let left = |job: &DurableJob| TransferJournal::left_uploads(&job_directory(root, "x", &job.id), &job.id).unwrap().len();
+            assert_eq!((left(&ended), left(&waiting)), (0, 1));
+            for job in [&ended, &waiting] {
+                abort_left_uploads(app.handle(), job, &cancel).await.unwrap();
+            }
+            assert_eq!(provider.aborted_uploads().len(), 1);
+        });
+    }
 }

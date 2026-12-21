@@ -5,7 +5,8 @@
 use super::archive_asset_names::{self, ArchiveNames};
 use super::device_store::plugin_gc::PluginGcFence;
 use super::device_store::plugin_values::text_value;
-use super::{lww, message_pages, snapshot, PersistentStore, StoreError, StoreResult, WorkingSetCommit};
+use super::record_fields::{self, RecordFamily, RecordOwner};
+use super::{lww, message_pages, query, root_store, snapshot, PersistentStore, StoreError, StoreResult, WorkingSetCommit};
 use crate::asset_repository::migration_gc::{mark_asset_roots_with_remote, AssetGcMarks, AssetRootSet};
 use base64::Engine;
 use risunest_sync_wire::{stamp::Stamp, unit::{UnitKey, UnitValue}};
@@ -29,20 +30,10 @@ const PUBLICATION_LEDGER_SETTING: &str = "official-account.asset-ledger.v1";
 
 /// Which unreferenced aliases a run may delete.
 pub(crate) enum OrphanAliasScope<'a> {
-    /// The unused-file cleanup: any alias last written before `now_ms` less the file grace.
+    /// Connected libraries wait for other devices. Local ones keep this run's writes.
     Cleanup { now_ms: i64 },
     /// A permanent delete: the owner's keys, last written before the delete started.
     DeletedOwner { keys: &'a BTreeSet<String>, started_at_ms: i64 },
-}
-
-impl OrphanAliasScope<'_> {
-    fn deletes_now(&self, written_at_ms: u64) -> bool {
-        let written_at_ms = i64::try_from(written_at_ms).unwrap_or(i64::MAX);
-        match self {
-            Self::Cleanup { now_ms } => written_at_ms <= now_ms.saturating_sub(super::ASSET_GC_PRODUCT_MINIMUM_GRACE_MS),
-            Self::DeletedOwner { started_at_ms, .. } => written_at_ms < *started_at_ms,
-        }
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -55,6 +46,7 @@ pub(crate) struct UnreferencedAlias {
 /// The aliases one search found unreferenced.
 pub(crate) struct OrphanAliasSearch {
     revision: i64,
+    cleanup_cutoff: i64,
     /// The received rows waiting to apply that the references were read from.
     pending_fence: [u8; 32],
     /// The device plugin values the references were read from, when any were read.
@@ -73,7 +65,13 @@ impl OrphanAliasSearch {
             .iter()
             .filter(|alias| !marks.holds(&alias.object_hash))
             .cloned()
-            .partition(|alias| scope.deletes_now(alias.written_at_ms))
+            .partition(|alias| {
+                let written = i64::try_from(alias.written_at_ms).unwrap_or(i64::MAX);
+                match scope {
+                    OrphanAliasScope::Cleanup { .. } => written <= self.cleanup_cutoff,
+                    OrphanAliasScope::DeletedOwner { started_at_ms, .. } => written < *started_at_ms,
+                }
+            })
     }
 }
 
@@ -103,7 +101,14 @@ impl PersistentStore {
             .filter(|(key, _)| unreferenced_keys.contains(key))
             .map(|(key, (object_hash, written_at_ms))| UnreferencedAlias { key, object_hash, written_at_ms })
             .collect();
-        Ok(Some(OrphanAliasSearch { revision, pending_fence, device_fence, unreferenced }))
+        let cleanup_cutoff = match scope {
+            OrphanAliasScope::Cleanup { now_ms } if self.connection.query_row(
+                "SELECT library_id IS NOT NULL AND library_id<>'' FROM lww_binding_identity WHERE singleton=1",
+                [], |row| row.get::<_, bool>(0),
+            )? => now_ms.saturating_sub(super::ASSET_GC_PRODUCT_MINIMUM_GRACE_MS),
+            _ => self.opened_at_ms.saturating_sub(1),
+        };
+        Ok(Some(OrphanAliasSearch { revision, pending_fence, device_fence, unreferenced, cleanup_cutoff }))
     }
 
     /// Every cleanup root, the device plugin values included, with the aliases `search` found
@@ -257,19 +262,15 @@ impl PersistentStore {
         generation: &str,
         matcher: &mut AssetKeyMatcher,
     ) -> StoreResult<Option<PluginGcFence>> {
-        let mut readable = true;
+        let mut readable = observe_documents(&self.connection, generation, matcher)?;
         for (query, plugin) in [
-            ("SELECT value FROM root WHERE generation = ?1", false),
-            ("SELECT name, image, value FROM bot_presets WHERE generation = ?1", false),
-            ("SELECT name, image, creator_notes, detail FROM characters WHERE generation = ?1", false),
-            ("SELECT name, detail FROM conversations WHERE generation = ?1", false),
             ("SELECT value FROM messages WHERE generation = ?1", false),
             ("SELECT owner, storage_key, value FROM plugin_storage WHERE generation = ?1", true),
         ] {
             readable &= observe_text_rows(&self.connection, query, [generation], plugin, matcher)?;
         }
         readable &= self.observe_owner_manifests(generation, matcher)?;
-        readable &= observe_units(&self.connection, matcher)?;
+        readable &= observe_units(self, matcher)?;
         let device = self.device_store()?;
         readable &= observe_text_rows(
             device.connection(),
@@ -310,26 +311,7 @@ impl PersistentStore {
         };
         // Plugin-local units are device units, so their large bodies live in the device store.
         for value in objects.into_inner() {
-            let UnitValue::Object { descriptor, .. } = &value else { continue };
-            let result = (|| -> StoreResult<()> {
-                let db = device.connection();
-                let (rowid, length) = text_value::object_row(db, &descriptor.object_hash)?;
-                if length <= text_value::PART_BYTES as u64 {
-                    let body = message_pages::object_body(db, &descriptor.object_hash)?
-                        .ok_or_else(|| unreadable("plugin object body is missing"))?;
-                    let text = std::str::from_utf8(&body).map_err(|_| unreadable("plugin object is not text"))?;
-                    matcher.observe(text, true);
-                    return Ok(());
-                }
-                let input = db.blob_open(rusqlite::MAIN_DB, "message_page_objects", "body", rowid, true)?;
-                let mut output = TextWriter { stream: matcher.stream(true), held: Vec::new() };
-                let info = text_value::decode(input, &mut output, text_value::MAX_VALUE_BYTES)?;
-                if info.hash != descriptor.object_hash || !output.held.is_empty() {
-                    return Err(unreadable("plugin object hash mismatch"));
-                }
-                output.stream.finish();
-                Ok(())
-            })();
+            let result = observe_plugin_unit(device.connection(), &value, matcher);
             readable &= result.is_ok();
         }
         Ok((readable && device_readable.get()).then_some(fence))
@@ -417,64 +399,133 @@ fn observe_text_rows<P: rusqlite::Params>(
         if matcher.is_complete() {
             break;
         }
-        for column in 0..columns {
-            match row.get_ref(column)? {
-                ValueRef::Text(bytes) => match std::str::from_utf8(bytes) {
-                    Ok(text) => matcher.observe(text, plugin),
-                    Err(_) => return Ok(false),
-                },
-                ValueRef::Null => {}
-                _ => return Ok(false),
-            }
+        if !observe_columns(row, 0..columns, plugin, matcher)? {
+            return Ok(false);
         }
     }
     Ok(true)
+}
+
+/// Feeds the text `columns` of `row` to `matcher`, returning false when a value is not text.
+fn observe_columns(
+    row: &rusqlite::Row<'_>,
+    columns: std::ops::Range<usize>,
+    plugin: bool,
+    matcher: &mut AssetKeyMatcher,
+) -> StoreResult<bool> {
+    for column in columns {
+        match row.get_ref(column)? {
+            ValueRef::Text(bytes) => match std::str::from_utf8(bytes) {
+                Ok(text) => matcher.observe(text, plugin),
+                Err(_) => return Ok(false),
+            },
+            ValueRef::Null => {}
+            _ => return Ok(false),
+        }
+    }
+    Ok(true)
+}
+
+/// Feeds the logical root and every preset, character and conversation, their summary columns
+/// and logical bodies, to `matcher`, all read from one state of the database. Returns false when
+/// a value is not text or a body cannot be read.
+fn observe_documents(connection: &Connection, generation: &str, matcher: &mut AssetKeyMatcher) -> StoreResult<bool> {
+    let snapshot = connection.is_autocommit().then(|| connection.unchecked_transaction()).transpose()?;
+    let mut readable = root_store::read_header(connection, generation)?.is_none()
+        || observe_stream(matcher, |out| root_store::stream_root(connection, generation, out));
+    // The first two columns name the record; the rest are its summary columns.
+    for (family, query) in [
+        (RecordFamily::Preset, "SELECT preset_id, '', name, image FROM bot_presets WHERE generation = ?1"),
+        (
+            RecordFamily::Character,
+            "SELECT character_id, '', name, image, creator_notes FROM characters WHERE generation = ?1",
+        ),
+        (RecordFamily::Conversation, "SELECT character_id, conversation_id, name FROM conversations WHERE generation = ?1"),
+    ] {
+        let mut statement = connection.prepare(query)?;
+        let columns = statement.column_count();
+        let mut rows = statement.query([generation])?;
+        while let Some(row) = rows.next()? {
+            if !readable || matcher.is_complete() {
+                break;
+            }
+            let (key1, key2) = (row.get::<_, String>(0)?, row.get::<_, String>(1)?);
+            let owner = RecordOwner { family, key1: &key1, key2: &key2 };
+            readable = observe_columns(row, 2..columns, false, matcher)?
+                && observe_stream(matcher, |out| record_fields::stream_record(connection, generation, owner, out));
+        }
+    }
+    drop(snapshot);
+    Ok(readable)
+}
+
+/// Streams a logical value into `matcher`, returning false when it cannot be read or is not text.
+fn observe_stream<T>(matcher: &mut AssetKeyMatcher, write: impl FnOnce(&mut dyn io::Write) -> StoreResult<T>) -> bool {
+    let mut output = TextWriter { stream: matcher.stream(false), held: Vec::new() };
+    if write(&mut output).is_err() || !output.held.is_empty() {
+        return false;
+    }
+    output.stream.finish();
+    true
 }
 
 /// Units outside the projected tables can still hold a reference: stored units of kinds this
 /// version does not project, received units waiting to apply and a snapshot's original units.
 /// Alias units only name themselves, archive units have their own roots and stored message units
 /// are projected, so only the pages of message units not applied yet are read.
-fn observe_units(connection: &Connection, matcher: &mut AssetKeyMatcher) -> StoreResult<bool> {
+fn observe_units(store: &PersistentStore, matcher: &mut AssetKeyMatcher) -> StoreResult<bool> {
+    let connection = &store.connection;
     let mut unapplied_messages = 0;
+    let mut observe = |db: &Connection, key: UnitKey, value: UnitValue, projected: bool, matcher: &mut AssetKeyMatcher| -> StoreResult<bool> {
+        if matcher.is_complete() || key.as_str().starts_with("[\"asset\",") {
+            return Ok(true);
+        }
+        let plugin = key.as_str().starts_with("[\"plugin-local\",");
+        match &value {
+            UnitValue::Inline { .. } => match inline_text(&value) {
+                Some(text) => matcher.observe(&text, plugin),
+                None => return Ok(false),
+            },
+            UnitValue::Object { .. } if plugin => return Ok(observe_plugin_unit(db, &value, matcher).is_ok()),
+            UnitValue::Object { .. } if super::external_capture::has_text_control(&key, &value) => {
+                return Ok(observe_stream(matcher, |mut out| super::value_parts::stream_stored_db(db, &value, &mut out)));
+            }
+            UnitValue::Object { descriptor, .. } if !projected && key.components()[0] == "messages" => {
+                unapplied_messages += 1;
+                return Ok(unapplied_messages <= UNAPPLIED_MESSAGE_UNITS_READ
+                    && observe_message_pages(db, &descriptor.object_hash, matcher)?);
+            }
+            UnitValue::Object { .. } | UnitValue::Deleted => {}
+        }
+        Ok(true)
+    };
     for table in ["lww_units", "lww_receive_rows", "snapshot_original_units"] {
         let predicate = if table == "lww_receive_rows" { " WHERE status IN ('staged','held','deferred')" } else { "" };
         let mut statement = connection.prepare(&format!("SELECT key,value FROM {table}{predicate}"))?;
         let mut rows = statement.query([])?;
         while let Some(row) = rows.next()? {
-            if matcher.is_complete() {
-                return Ok(true);
-            }
+            if matcher.is_complete() { return Ok(true); }
             let Ok(key) = UnitKey::try_from(row.get::<_, String>(0)?) else { return Ok(false) };
-            if key.as_str().starts_with("[\"asset\",") {
-                continue;
-            }
             let Ok(value) = serde_json::from_str::<UnitValue>(&row.get::<_, String>(1)?) else { return Ok(false) };
-            match &value {
-                UnitValue::Inline { .. } => match inline_text(&value) {
-                    Some(text) => matcher.observe(&text, false),
-                    None => return Ok(false),
-                },
-                UnitValue::Object { descriptor, .. } if super::external_capture::is_large_unit(&key) => {
-                    let Some(body) = message_pages::object_body(connection, &descriptor.object_hash)? else { return Ok(false) };
-                    let Ok(text) = std::str::from_utf8(&body) else { return Ok(false) };
-                    matcher.observe(text, false);
-                }
-                UnitValue::Object { descriptor, .. }
-                    if table != "lww_units" && key.components().first().is_some_and(|kind| kind == "messages") =>
-                {
-                    unapplied_messages += 1;
-                    if unapplied_messages > UNAPPLIED_MESSAGE_UNITS_READ
-                        || !observe_message_pages(connection, &descriptor.object_hash, matcher)?
-                    {
-                        return Ok(false);
-                    }
-                }
-                UnitValue::Object { .. } | UnitValue::Deleted => {}
-            }
+            if !observe(connection, key, value, table == "lww_units", matcher)? { return Ok(false); }
         }
     }
-    Ok(true)
+    let mut readable = true;
+    store.visit_waiting_units(|db, key, value| {
+        readable &= observe(db, key, value, false, matcher)?;
+        Ok(())
+    })?;
+    Ok(readable)
+}
+
+fn observe_plugin_unit(db: &Connection, value: &UnitValue, matcher: &mut AssetKeyMatcher) -> StoreResult<()> {
+    let mut output = TextWriter { stream: matcher.stream(true), held: Vec::new() };
+    let mut decoder = text_value::Decoder::new(&mut output, text_value::MAX_VALUE_BYTES);
+    super::value_parts::stream_stored_db(db, value, &mut decoder)?;
+    decoder.finish()?;
+    if !output.held.is_empty() { return Err(unreadable("plugin object is not text")); }
+    output.stream.finish();
+    Ok(())
 }
 
 /// Message units not applied yet that one search reads page by page. More, as while a whole
@@ -758,30 +809,33 @@ impl PersistentStore {
     ) -> StoreResult<BTreeSet<String>> {
         let generation = super::active_generation(&self.connection)?;
         let mut keys = BTreeSet::new();
-        for (table, column) in [("conversations", "detail"), ("messages", "value")] {
-            let mut statement = self.connection.prepare(&format!(
-                "SELECT {column} FROM {table} WHERE generation = ?1 AND character_id = ?2"
-            ))?;
-            for character_id in character_ids {
-                let mut rows = statement.query(rusqlite::params![generation, character_id])?;
-                while let Some(row) = rows.next()? {
-                    let text = row.get::<_, String>(0)?;
-                    // Most rows name no key, so only those that might are parsed.
-                    if !text.contains(ANCHOR) {
-                        continue;
-                    }
-                    let mut pending = vec![serde_json::from_str::<serde_json::Value>(&text)?];
-                    while let Some(value) = pending.pop() {
-                        match value {
-                            serde_json::Value::String(text) => collect_owned_keys(&text, &mut keys),
-                            serde_json::Value::Array(values) => pending.extend(values),
-                            serde_json::Value::Object(values) => pending.extend(values.into_iter().map(|(_, value)| value)),
-                            _ => {}
-                        }
-                    }
-                    if keys.len() >= limit {
-                        return Ok(keys.into_iter().take(limit).collect());
-                    }
+        let mut conversations = self.connection.prepare(
+            "SELECT conversation_id FROM conversations WHERE generation = ?1 AND character_id = ?2",
+        )?;
+        for character_id in character_ids {
+            let conversation_ids = conversations
+                .query_map(rusqlite::params![generation, character_id], |row| row.get::<_, String>(0))?
+                .collect::<Result<Vec<_>, _>>()?;
+            for conversation_id in conversation_ids {
+                let owner = query::conversation_owner(character_id, &conversation_id);
+                record_fields::visit_record_values(&self.connection, &generation, owner, |_, bytes| {
+                    collect_text_owned_keys(std::str::from_utf8(bytes).map_err(|_| StoreError::Validation {
+                        message: "Invalid conversation text".into(),
+                    })?, &mut keys)
+                })?;
+                if keys.len() >= limit {
+                    return Ok(keys.into_iter().take(limit).collect());
+                }
+            }
+        }
+        let mut messages =
+            self.connection.prepare("SELECT value FROM messages WHERE generation = ?1 AND character_id = ?2")?;
+        for character_id in character_ids {
+            let mut rows = messages.query(rusqlite::params![generation, character_id])?;
+            while let Some(row) = rows.next()? {
+                collect_text_owned_keys(&row.get::<_, String>(0)?, &mut keys)?;
+                if keys.len() >= limit {
+                    return Ok(keys.into_iter().take(limit).collect());
                 }
             }
         }
@@ -843,6 +897,24 @@ fn collect_owned_keys(text: &str, keys: &mut BTreeSet<String>) {
         }
         rest = &body[end..];
     }
+}
+
+/// Adds the owned keys every string of the JSON `text` names. Most texts name no key, so only
+/// those that might are parsed.
+fn collect_text_owned_keys(text: &str, keys: &mut BTreeSet<String>) -> StoreResult<()> {
+    if !text.contains(ANCHOR) {
+        return Ok(());
+    }
+    let mut pending = vec![serde_json::from_str::<serde_json::Value>(text)?];
+    while let Some(value) = pending.pop() {
+        match value {
+            serde_json::Value::String(text) => collect_owned_keys(&text, keys),
+            serde_json::Value::Array(values) => pending.extend(values),
+            serde_json::Value::Object(values) => pending.extend(values.into_iter().map(|(_, value)| value)),
+            _ => {}
+        }
+    }
+    Ok(())
 }
 
 /// Adds the owned keys every string in `value` names, as `collect_owned_keys` finds them.
@@ -916,6 +988,70 @@ mod tests {
         let keys = ["assets/0123abcd.png", "assets/feed.webp"];
         assert_eq!(unreferenced(&keys, &[r#"{"cached":"0123abcd.png"}"#], false).len(), 2);
         assert_eq!(unreferenced(&keys, &[r#"{"cached":"0123abcd.png"}"#], true), ["assets/feed.webp"]);
+    }
+
+    /// A body read back whole names the keys its extracted fields and map entries hold, so the
+    /// cleanup finds them as it found them in the released body.
+    #[test]
+    fn keys_only_extracted_fields_and_map_entries_name_are_referenced() {
+        use super::super::record_fields::{self, RecordFieldKind};
+        use super::super::root_store::{self, RootFieldKind, RootFieldValue};
+        use super::super::{active_generation, query, PersistentStore, RootMutation, WorkingSetCommit};
+        use super::OrphanAliasScope;
+        use serde_json::json;
+
+        let directory = tempfile::tempdir().unwrap();
+        let mut store = PersistentStore::open(directory.path()).unwrap();
+        for key in ["assets/large.png", "assets/summary.png", "assets/variable.png", "assets/global.png", "assets/unused.png"] {
+            crate::server_sync::lww_tests::put_asset(&mut store, key, format!("synthetic body of {key}").as_bytes());
+        }
+        store.commit(&WorkingSetCommit {
+            expected_revision: store.revision().unwrap(),
+            add_character: Some(json!({
+                "chaId": "owner", "type": "character", "name": "Synthetic", "image": "", "lastInteraction": 500,
+                "desc": format!("{} assets/large.png", "x".repeat(record_fields::EXTRACTION_BYTES)),
+                "chats": [{
+                    "id": "chat", "name": "Chat", "message": [],
+                    "scriptstate": {"$portrait": "assets/variable.png"},
+                    "hypaV3Data": {"summaries": [{"text": "<img src=\"assets/summary.png\">"}]},
+                }],
+            })),
+            ..Default::default()
+        }).unwrap();
+        store.commit(&WorkingSetCommit {
+            expected_revision: store.revision().unwrap(),
+            root_mutations: Some(vec![RootMutation::Set {
+                key: "explicitGlobalChatVariables".into(),
+                value: json!({"portrait": "assets/global.png"}),
+            }]),
+            ..Default::default()
+        }).unwrap();
+        // Each key sits only in a field row, a map entry or a root member: the stored units that
+        // also hold the text are removed.
+        store.connection.execute(r#"DELETE FROM lww_units WHERE key NOT LIKE '["asset",%'"#, []).unwrap();
+        let generation = active_generation(&store.connection).unwrap();
+        let kinds = |owner| {
+            let mut kinds = record_fields::record_fields(&store.connection, &generation, owner).unwrap().into_iter()
+                .map(|field| (field.name, field.kind)).collect::<Vec<_>>();
+            kinds.sort_by(|left, right| left.0.cmp(&right.0));
+            kinds
+        };
+        assert_eq!(kinds(query::character_owner("owner")), [("desc".to_owned(), RecordFieldKind::Json)]);
+        assert_eq!(kinds(query::conversation_owner("owner", "chat")), [
+            ("hypaV3Data".to_owned(), RecordFieldKind::Json),
+            ("scriptstate".to_owned(), RecordFieldKind::Map),
+        ]);
+        assert!(matches!(
+            root_store::read_field(&store.connection, &generation, "explicitGlobalChatVariables").unwrap(),
+            RootFieldValue::Members { kind: RootFieldKind::Map, .. }
+        ));
+
+        let search = store.search_unreferenced_asset_aliases(&OrphanAliasScope::Cleanup { now_ms: i64::MAX }).unwrap().unwrap();
+        assert_eq!(search.unreferenced.iter().map(|alias| alias.key.as_str()).collect::<Vec<_>>(), ["assets/unused.png"]);
+        assert_eq!(
+            store.character_conversation_asset_keys(&["owner".to_owned()], 100).unwrap(),
+            std::collections::BTreeSet::from(["assets/summary.png", "assets/variable.png"].map(str::to_owned)),
+        );
     }
 
     #[test]

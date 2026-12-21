@@ -136,14 +136,19 @@ it('pulls when the bound library opens, and not again for local saves that renew
     expect(production.getServerSyncController().snapshot()).toMatchObject({ status: { bound: true }, paused: false, error: '' })
 })
 
-it('stops on a local validation failure from the native store and ignores remote hints until retry', async () => {
-    h.applyError = { code: 'validation', message: 'lww page changes a unit outside the library' }
+it.each([
+    [{ code: 'validation', message: 'lww page changes a unit outside the library' }, 'local-validation'],
+    [{ code: 'store-error', kind: 'localStorageFull', message: 'storage failure' }, 'local-storage-full'],
+] as const)('stops on %j and ignores polling and remote hints until retry', async (failure, error) => {
+    useSchedulerClock()
+    h.applyError = failure
     await production.installServerSyncProduction(); await settle()
     const stopped = pulls()
-    expect(production.getServerSyncController().snapshot()).toMatchObject({ status: { bound: true }, paused: true, error: 'local-validation' })
     h.events.get('risu-server-sync-remote-hint')!()
     await edit('edit after the failure'); await settle()
+    await vi.advanceTimersByTimeAsync(120_000)
     expect(pulls()).toBe(stopped)
+    expect(production.getServerSyncController().snapshot()).toMatchObject({ status: { bound: true }, paused: true, error })
 })
 
 it('tries again after a native storage failure instead of stopping', async () => {

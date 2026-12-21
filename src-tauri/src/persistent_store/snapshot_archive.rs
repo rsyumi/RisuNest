@@ -74,6 +74,11 @@ impl Drop for Scratch {
     }
 }
 
+/// Whether `directory` holds an archive, without creating one.
+pub(super) fn exists(directory: &Path) -> StoreResult<bool> {
+    Ok(directory.join(ARCHIVE_FILE).try_exists()?)
+}
+
 impl Archive {
     pub fn open(directory: &Path) -> StoreResult<Self> {
         let lock = lock_file(directory)?;
@@ -373,6 +378,26 @@ impl Archive {
         }
         Ok(())
     }
+}
+
+/// A killed capture or restore may leave scratch even when automatic snapshots
+/// are disabled and the archive will not otherwise be opened again.
+pub(super) fn sweep_scratch(base: &Path, directory: &Path) -> StoreResult<()> {
+    let entries = crate::trust_boundary::list_owned_entries(base, directory, is_scratch_name)?;
+    if entries.is_empty() {
+        return Ok(());
+    }
+    let lock = lock_file(directory)?;
+    if try_lock_archive(&lock)? {
+        for entry in entries {
+            if fs::symlink_metadata(entry.path()).is_ok_and(|metadata| metadata.is_file()) {
+                if let Err(error) = entry.remove() {
+                    crate::nlog!("warn", "snapshot scratch was not removed: {error}");
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 fn is_scratch_name(name: &str) -> bool {

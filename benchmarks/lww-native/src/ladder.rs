@@ -7,7 +7,6 @@ use std::{collections::{BTreeMap,BTreeSet},io::Write,path::PathBuf,sync::atomic:
 const LINE_SCHEMA:&str="risunest.lww-ladder/v1";
 const RUNG_SCHEMA:&str="risunest.lww-ladder-rung/v1";
 const ROUTINE_CHARACTER:&str="synthetic-character-0";
-const GC_GRACE_MS:i64=7*24*60*60*1_000;
 
 trait Text<T> {
     fn text(self)->Result<T,String>;
@@ -354,11 +353,12 @@ fn rung_counts(store:&PersistentStore)->Result<Value,String> {
     let catalog:(u64,u64)=connection.query_row("SELECT COUNT(*),COALESCE(SUM(byte_size),0) FROM asset_objects",[],
         |row|Ok((sql_u64(row,0)?,sql_u64(row,1)?))).text()?;
     let pages=connection.query_row("SELECT page_count*page_size FROM pragma_page_count(),pragma_page_size()",[],|row|sql_u64(row,0)).text()?;
-    Ok(json!({"characters":active("SELECT COUNT(*) FROM characters WHERE generation=?1")?,
+    let (characters,character_bytes,_)=crate::persistent_store::query::character_bytes(connection,&generation,None).text()?;
+    Ok(json!({"characters":characters,
         "conversations":active("SELECT COUNT(*) FROM conversations WHERE generation=?1")?,
         "messages":active("SELECT COUNT(*) FROM messages WHERE generation=?1")?,
         "activeRecordBytes":active("SELECT COALESCE(SUM(length(CAST(value AS BLOB))),0) FROM messages WHERE generation=?1")?
-            +active("SELECT COALESCE(SUM(length(CAST(detail AS BLOB))),0) FROM characters WHERE generation=?1")?,
+            +u64::try_from(character_bytes).text()?,
         "assetAliases":active("SELECT COUNT(*) FROM asset_aliases WHERE generation=?1")?,
         "ownerHeads":active("SELECT COUNT(*) FROM asset_owner_heads WHERE generation=?1 AND present=1")?,
         "catalogObjects":catalog.0,"catalogBytes":catalog.1,"databaseAllocatedBytes":pages}))
@@ -405,10 +405,9 @@ fn construct_rung()->Result<(),String> {
         let records:u64=store.connection.query_row(
             "SELECT COALESCE(SUM(length(CAST(value AS BLOB))),0) FROM messages WHERE generation=?1 AND character_id=?2",
             rusqlite::params![generation,character],|row|sql_u64(row,0)).text()?;
-        let detail:u64=store.connection.query_row(
-            "SELECT length(CAST(detail AS BLOB)) FROM characters WHERE generation=?1 AND character_id=?2",
-            rusqlite::params![generation,character],|row|sql_u64(row,0)).text()?;
-        observed_bytes+=records+detail;
+        let detail=crate::persistent_store::query::record_bytes(&store.connection,&generation,
+            crate::persistent_store::query::character_owner(character)).text()?;
+        observed_bytes+=records+u64::try_from(detail).text()?;
         if shards.generated_characters()%25==0 {
             eprintln!("LADDER-CONSTRUCTION characters={} assets={}/{} recordBytes={observed_bytes} elapsedMs={:.0}",
                 shards.generated_characters(),shards.assigned_assets(),assets,elapsed_ms(started));
@@ -918,7 +917,7 @@ fn maintenance_group(recorder:&Recorder,library:&Path,work:&Path,settings:&Setti
     let opened=recorder.phase("residency-status",true,|| {
         let fork=fork_library(library,&work.join("library"))?;
         let mut fork_store=PersistentStore::open(&work.join("library")).text()?;
-        // Unreferenced bodies older than the cleanup grace period, as an interrupted import leaves them.
+        // Unreferenced bodies from an earlier run, as an interrupted import leaves them.
         let started=Instant::now();
         let cas=crate::asset_repository::PayloadCas::new(fork_store.repository_root()).text()?;
         let count=(catalog(&fork_store)?.len() as u64/100).max(1);
@@ -955,7 +954,7 @@ fn maintenance_group(recorder:&Recorder,library:&Path,work:&Path,settings:&Setti
         let prepared=window.elapsed();
         let (mut cursor,mut pages,mut candidates,mut candidate_bytes,mut blockers,mut details)=(None,0u64,0u64,0u64,0u64,0u64);
         loop {
-            let (page,detail)=store.asset_gc_preview_page_detail(&preview,128,cursor.as_deref(),now,GC_GRACE_MS).text()?;
+            let (page,detail)=store.asset_gc_preview_page_detail(&preview,128,cursor.as_deref(),now,store.asset_file_grace(now,false).text()?).text()?;
             pages+=1;candidates+=page.report.potential_delete_hashes.len() as u64;candidate_bytes+=page.report.potential_delete_bytes;
             blockers+=page.report.blockers.len() as u64;details+=detail.len() as u64;
             match page.next_cursor {Some(next)=>cursor=Some(next),None=>break}
@@ -979,7 +978,7 @@ fn maintenance_group(recorder:&Recorder,library:&Path,work:&Path,settings:&Setti
         let prepared=window.elapsed();
         let (mut cursor,mut library_roots,mut pages,mut deleted,mut deleted_bytes,mut blockers)=(None,None,0u64,0u64,0u64,0u64);
         loop {
-            let page=store.asset_gc_delete_marked_page_reusing_library(&marks,&mut library_roots,1024,cursor.as_deref(),now,GC_GRACE_MS,|_|Ok(()))
+            let page=store.asset_gc_delete_marked_page_reusing_library(&marks,&mut library_roots,1024,cursor.as_deref(),now,store.asset_file_grace(now,false).text()?,|_|Ok(()))
                 .text()?;
             pages+=1;deleted+=page.report.deleted_hashes.len() as u64;deleted_bytes+=page.report.deleted_bytes;
             blockers+=page.report.blockers.len() as u64;
@@ -1006,12 +1005,17 @@ fn maintenance_group(recorder:&Recorder,library:&Path,work:&Path,settings:&Setti
         let store=store.as_mut().ok_or("library absent")?;
         // The character with the most assets, permanently deleted the way a purge deletes it.
         let generation=crate::persistent_store::active_generation(&store.connection).text()?;
-        let (owner,detail):(String,String)=store.connection.query_row(
-            "SELECT character_id,detail FROM characters WHERE generation=?1
-             ORDER BY json_array_length(detail,'$.additionalAssets') DESC LIMIT 1",
-            [&generation],|row|Ok((row.get(0)?,row.get(1)?))).text()?;
-        let detail:Value=serde_json::from_str(&detail).text()?;
-        let keys=detail["additionalAssets"].as_array().ok_or("owner assets absent")?.iter()
+        let owner:String=store.connection.query_row(
+            "SELECT owner_locator FROM asset_owner_heads WHERE generation=?1
+             AND owner_kind='character-additional-assets' AND present=1 ORDER BY entry_count DESC LIMIT 1",
+            [&generation],|row|row.get(0)).text()?;
+        let fields=crate::persistent_store::record_fields::read_fields(&store.connection,&generation,
+            crate::persistent_store::query::character_owner(&owner),&["additionalAssets"]).text()?;
+        let Some(crate::persistent_store::record_fields::FieldValue::Json(assets))=fields.first() else {
+            return Err("owner assets absent".into());
+        };
+        let assets:Value=serde_json::from_slice(assets).text()?;
+        let keys=assets.as_array().ok_or("owner assets absent")?.iter()
             .filter_map(|tuple|tuple.get(1)?.as_str()).filter(|key|key.starts_with("assets/")).map(str::to_owned)
             .collect::<BTreeSet<_>>();
         let started_at=epoch_ms();

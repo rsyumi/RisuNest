@@ -116,7 +116,7 @@ fn validate_managed_sibling(install: &Path, path: &Path) -> Result<()> {
     Ok(())
 }
 
-fn is_reparse_or_symlink(path: &Path) -> Result<bool> {
+pub(super) fn is_reparse_or_symlink(path: &Path) -> Result<bool> {
     let metadata =
         fs::symlink_metadata(path).map_err(|_| "update-transaction-invalid".to_owned())?;
     if metadata.file_type().is_symlink() {

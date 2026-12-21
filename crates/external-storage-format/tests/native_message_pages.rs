@@ -20,6 +20,11 @@ impl From<rusqlite::Error> for StoreError {
         Self::Sql(e.to_string())
     }
 }
+impl From<std::io::Error> for StoreError {
+    fn from(e: std::io::Error) -> Self {
+        Self::Sql(e.to_string())
+    }
+}
 impl From<serde_json::Error> for StoreError {
     fn from(e: serde_json::Error) -> Self {
         Self::Json(e.to_string())

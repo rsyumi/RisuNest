@@ -226,6 +226,48 @@ describe("portable export bootstrap recovery", () => {
     expect(mocks.store.clear).toHaveBeenCalledWith(job.jobId);
   });
 
+  it.each([
+    { action: "discards", listed: true, choice: "1" },
+    { action: "saves again", listed: true, choice: "0" },
+    { action: "dismisses after its job is gone", listed: false, choice: "0" },
+  ])("acknowledges the iOS receipt of a save the user $action", async ({ listed, choice }) => {
+    intent = {
+      jobId: job.jobId,
+      phase: "publishing",
+      publication: "ios-files",
+      requestId: "request-1",
+    };
+    const acknowledged: unknown[] = [];
+    mocks.invoke.mockImplementation(async (command: string, args?: { id?: string }) => {
+      if (command === "native_file_job_list") return listed ? [job] : [];
+      if (command === "native_file_job_status") return job;
+      if (command === "app_paths_roots") return { data: "/synthetic" };
+      if (command === "plugin:ios-native|acknowledge_publication") {
+        acknowledged.push(args?.id);
+        throw new Error("Synthetic acknowledgement failure");
+      }
+      if (
+        command === "native_portable_handoff_cleanup"
+        || command === "native_file_job_forget"
+      ) return undefined;
+      throw new Error(`Unexpected command: ${command}`);
+    });
+    if (listed) {
+      mocks.resume.mockRejectedValueOnce(
+        new mocks.NeedsAttention("ios-publication-unconfirmed", job.jobId),
+      );
+      if (choice === "0") mocks.resume.mockImplementationOnce(async () => {
+        intent = null;
+      });
+    }
+    mocks.alertSelect.mockResolvedValueOnce(choice);
+
+    await resumePortableExportsAfterBootstrap();
+
+    expect(acknowledged).toEqual(["request-1"]);
+    expect(intent).toBeNull();
+  });
+
   it("settles the prior Android receipt before retrying publication", async () => {
     intent = {
       jobId: job.jobId,

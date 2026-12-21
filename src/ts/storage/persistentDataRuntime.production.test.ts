@@ -14,6 +14,7 @@ import { createBrowserPluginDeviceBackend, getPluginDeviceKeyspace } from '../pl
 import { ReloadChatPointer, selectedCharID, settingsOpen } from '../stores.svelte'
 import { registerDisplayRow } from '../process/scriptVariableReads'
 import { writeAuthorNote } from '../authorNotePresets'
+import { processMultiCommand } from '../process/command'
 import { doingChat } from '../process/generationState'
 import { getRuntimePerformanceBudgets } from '../runtimePerformanceProfile'
 import {
@@ -22,10 +23,12 @@ import {
 } from '../plugins/pluginStorageStore'
 import { getV2PluginAPIs } from '../plugins/plugins.svelte'
 import type { Chat, Database, PresetSource } from './database.svelte'
-import type { PersistentDataStore, PersistentUnitMutation, WorkingSetCommit } from './persistentDataStore'
-import { createStoreStub } from './persistentDataStore.testSupport'
+import { ROOT_MEMBER_IDENTITIES, type PersistentDataStore, type PersistentRoot, type PersistentUnitMutation, type RootChangeSelector, type WorkingSetCommit } from './persistentDataStore'
+import { createLeaseStub, createStoreStub } from './persistentDataStore.testSupport'
+import { projectRootSelection } from './storeSelectors'
+import { applyTargetedWorkingSetInvalidation } from './targetedWorkingSetInvalidation'
 import { applyConversationPresetBinding, captureCurrentPreset, carryPresetBinding, carryPresetOverride, fillRootFieldDefaults, getDatabase, getEffectivePresetId, normalizeDatabaseDefaults, setDatabase, setDatabaseLite, setEffectivePresetOverride, setPreset } from './database.svelte'
-import { createPresetWorkingSetController } from './presetWorkingSetOperations'
+import { createPresetWorkingSetController, LastPresetRemovalError } from './presetWorkingSetOperations'
 import { presetEditorDBState } from './presetEditor.svelte'
 import {
     configurePersistentDataRuntime,
@@ -35,7 +38,9 @@ import {
     createCatalogCharacterStub,
     getCatalogConversationCount,
     isCatalogCharacterStub,
+    isCatalogPresetLoaded,
     isCatalogPresetWorkingSet,
+    patchWorkingSetRoot,
     projectCompleteScalableWorkingSet,
     projectPinnedScalableWorkingSet,
     projectScalableWorkingSetAtRevision,
@@ -142,6 +147,107 @@ describe('production persistent working-set publication', () => {
         expect((await reopened.readAssetOwnerHead(owner))?.value).toEqual(head)
     })
 
+    it.each([false, true])('preserves an installed chat and asset owners across a card update and reopen (write fails=%s)', async fail => {
+        vi.resetModules()
+        vi.stubGlobal('indexedDB', new IDBFactory())
+        vi.stubGlobal('IDBKeyRange', IDBKeyRange)
+        onTestFinished(() => {
+            vi.unstubAllGlobals()
+            displaySettings.apply.mockClear()
+        })
+        const stores = await import('../stores.svelte')
+        const database = await import('./database.svelte')
+        const factory = await import('./persistentDataStoreFactory')
+        const { getPersistentDataRuntime } = await import('./persistentDataRuntime.svelte')
+        const { activatePreparedNativeCharacterContent } = await import('./nativeCharacterContentActivation')
+        const { ownerManifestIdentity } = await import('./ownerManifestCodec')
+        const { contentUpdateDialog, chooseContentUpdate, reviewContentUpdate, setContentUpdateChoice } = await import('../contentUpdate/flow.svelte')
+        const { unresolvedItems } = await import('../contentUpdate/merge')
+        const initial = database.normalizeDatabaseDefaults({} as Database)
+        const store = factory.getRawPersistentDataStore()
+        await store.open()
+        await store.replaceFromDatabase(initial)
+        database.setDatabaseLite(structuredClone(initial))
+        stores.selectedCharID.set(-1)
+        const runtime = getPersistentDataRuntime()
+        await runtime.initializeActiveWorkingSet(database.getDatabase())
+
+        const manifests: string[] = []
+        const key = (version: number) => `assets/${String(version).repeat(64)}.png`
+        const asset = (version: number) => ['map', key(version), 'png']
+        const owner = (characterId: string) => ({ kind: 'character-additional-assets' as const, characterId })
+        const install = (version: number) => activatePreparedNativeCharacterContent({
+            casSessionId: 'synthetic', format: 'json-card',
+            metadata: { spec: 'chara_card_v3', spec_version: '3.0', data: {
+                name: `Luna v${version}.0`, description: `Version ${version}`, extensions: {},
+                assets: [{ name: 'map', type: 'x-risu-asset', ext: 'png', uri: '__asset:map' }],
+            } },
+            assets: [{ referenceKey: 'data.assets.0.uri', token: 'map', logicalId: key(version), objectHash: String(version).repeat(64),
+                byteSize: 4, mime: 'image/png', name: 'map', ext: 'png' }],
+        }, {
+            async prepareOwnerManifestAndSeal(bytes) {
+                const contentHash = await ownerManifestIdentity(bytes)
+                manifests.push(contentHash)
+                return { contentHash, byteSize: bytes.length, physicalKey: contentHash, deduplicated: false }
+            },
+        })
+        const id = (await install(1))!.characterId
+        const originalHead = (await store.readAssetOwnerHead(owner(id)))!.value
+        expect(originalHead).toMatchObject({ manifestHash: manifests[0], entryCount: 1 })
+        const message = { role: 'char' as const, chatId: 'reply', data: `Look at ${key(1)}` }
+        await runtime.upsertPersistentCompleteCharacter(id, 'local-edits', current => {
+            current!.desc = 'My edit'
+            current!.chats[0].message.push(message)
+            return current!
+        })
+        const chatId = (await store.queryConversations({ characterId: id, order: 'configured', limit: 2 })).items[0].id
+        const revision = runtime.revision
+        const cancelled = install(2)
+        await vi.waitFor(() => expect(contentUpdateDialog.request?.candidates[0].id).toBe(id))
+        chooseContentUpdate('cancel')
+        expect(await cancelled).toBeNull()
+        expect(runtime.revision).toBe(revision)
+        expect(manifests).toEqual([originalHead.manifestHash])
+        expect(await store.readAssetAlias({ kind: 'asset', key: key(2) })).toBeNull()
+
+        const pending = install(2)
+        await vi.waitFor(() => expect(contentUpdateDialog.request?.candidates[0].id).toBe(id))
+        await reviewContentUpdate()
+        expect(contentUpdateDialog.baseSource.kind).toBe('record')
+        const conflicts = unresolvedItems(contentUpdateDialog.plan!)
+        expect(conflicts.map(item => item.field)).toContain('desc')
+        for (const item of conflicts) setContentUpdateChoice(item.id, item.field === 'desc' ? 'mine' : 'theirs')
+        const commit = store.commit.bind(store)
+        const intercept = vi.spyOn(store, 'commit').mockImplementation(async input => {
+            if (fail && input.unitMutations?.some(unit => unit.key === JSON.stringify(['character', id, 'additionalAssets']))) {
+                throw new Error('Target write failed')
+            }
+            return commit(input)
+        })
+        chooseContentUpdate('update')
+        const result = await pending
+        intercept.mockRestore()
+        const reopened = factory.createPersistentDataStore()
+        await reopened.open()
+        const target = (await reopened.readCharacter(id))!.value
+        expect(target).toMatchObject({ desc: 'My edit', additionalAssets: [asset(fail ? 1 : 2)] })
+        expect((await reopened.queryConversations({ characterId: id, order: 'configured', limit: 2 })).items.map(item => item.id)).toEqual([chatId])
+        expect((await reopened.readConversation(id, chatId))?.value).toMatchObject({ id: chatId, message: [message] })
+        expect((await reopened.readAssetOwnerHead(owner(id)))?.value).toEqual(fail ? originalHead : undefined)
+        const others = (await reopened.queryCharacters({ order: 'configured', trash: !fail, limit: 3 })).items.filter(item => item.id !== id)
+        expect(others).toHaveLength(1)
+        const other = others[0].id
+        expect(result?.characterId).toBe(fail ? other : id)
+        expect((await reopened.readRoot()).value.characterOrder).toEqual(fail ? [id, other] : [id])
+        expect((await reopened.readCharacter(other))?.value).toMatchObject({
+            desc: fail ? 'Version 2' : 'My edit', additionalAssets: [asset(fail ? 2 : 1)],
+        })
+        expect(await reopened.readAssetOwnerHead(owner(other))).toBeNull()
+        for (const version of [1, 2]) {
+            expect((await reopened.readAssetAlias({ kind: 'asset', key: key(version) }))?.value.objectHash).toBe(String(version).repeat(64))
+        }
+    })
+
     it('keeps a failed module gallery mutation out of the working copy and later unrelated saves', async () => {
         const initial = normalizeDatabaseDefaults({} as Database)
         initial.botPresets[0].id = 'gallery-failure-preset'
@@ -213,6 +319,7 @@ describe('production persistent working-set publication', () => {
         const initial = normalizeDatabaseDefaults({} as Database)
         initial.botPresets[0].id = 'existing-preset'
         initial.personas[0].id = 'existing-persona'
+        initial.modules = [{id: 'module-a', name: 'Module', description: 'Before'}, {id: 'module-b', name: 'Other', description: ''}] as Database['modules']
         const added = {...structuredClone(initial.botPresets[0]), id: 'added-preset', name: 'Added complete preset'}
         const store = new IndexedDbPersistentDataStore(`complete-added-preset-${catalog}`, new IDBFactory(), IDBKeyRange)
         await store.open()
@@ -221,6 +328,7 @@ describe('production persistent working-set publication', () => {
         selectedCharID.set(-1)
         const runtime = createPersistentDataRuntime({store, state: createProductionStateAdapter(), prepareDatabase: async (value) => value})
         await runtime.initializeActiveWorkingSet(getDatabase())
+        const storeCommit = store.commit.bind(store)
         const commit = vi.spyOn(store, 'commit')
         const projectionReads: string[] = []
         const acquire = store.acquireRevision.bind(store)
@@ -230,18 +338,33 @@ describe('production persistent working-set publication', () => {
             vi.spyOn(lease, 'readPreset').mockImplementation((id: string) => { projectionReads.push(id); return read(id) })
             return lease
         })
-        await runtime.mutatePersistentPresets('add-complete-preset', (state) => { state.presets = [...state.presets, added] })
+        // Module edits overlap the import: one while it reads, one while its commit is written.
+        const module = getDatabase().modules[0]
+        commit.mockImplementationOnce(async (input) => {
+            const result = await storeCommit(input)
+            module.description = 'Edited during the write'
+            return result
+        })
+        await runtime.mutatePersistentPresets('add-complete-preset', (state) => {
+            module.name = 'Edited during the read'
+            state.presets = [...state.presets, added]
+        })
         expect((await store.readPreset('added-preset'))!.value).toEqual(added)
         if (!catalog) expect(getDatabase().botPresets.find((value) => value.id === added.id)).toEqual(added)
+        expect(getDatabase().modules[0]).toBe(module)
+        expect(module).toMatchObject({name: 'Edited during the read', description: 'Edited during the write'})
         await runtime.flushPendingDataLocally('added-preset-no-echo')
-        expect(commit).toHaveBeenCalledOnce()
+        expect(commit).toHaveBeenCalledTimes(2)
+        expect(commit.mock.calls[1][0]).toMatchObject({rootMutations: [], unitMutations: [{key: '["record","modules","module-a"]', type: 'set', value: {...module}}]})
+        expect((await store.readRoot()).value.modules).toEqual([{...module}, initial.modules[1]])
+        commit.mockClear()
         expect(projectionReads).toEqual(catalog ? [] : ['added-preset'])
         expect(isCatalogPresetWorkingSet(getDatabase().botPresets)).toBe(catalog)
         const liveExisting = getDatabase().botPresets.find((value) => value.id === 'existing-preset')!
         liveExisting.mainPrompt = 'Retained loaded preset edit'
         await runtime.flushPendingDataLocally('loaded-preset-after-membership')
-        expect(commit).toHaveBeenCalledTimes(2)
-        expect(commit.mock.calls[1][0].unitMutations).toEqual([{key: '["preset","existing-preset","mainPrompt"]', type: 'set', value: 'Retained loaded preset edit'}])
+        expect(commit).toHaveBeenCalledOnce()
+        expect(commit.mock.calls[0][0].unitMutations).toEqual([{key: '["preset","existing-preset","mainPrompt"]', type: 'set', value: 'Retained loaded preset edit'}])
         expect((await store.readPreset('existing-preset'))!.value.mainPrompt).toBe('Retained loaded preset edit')
     })
 
@@ -265,14 +388,14 @@ describe('production persistent working-set publication', () => {
         await runtime.flushPendingDataLocally('sparse-activated-no-op')
         expect(commit).not.toHaveBeenCalled()
         if (scope === 'metadata') await runtime.mutatePersistentCharacterDetail('sparse-owner', 'first-targeted-edit', ({character}) => { character.desc = 'Real targeted edit' })
-        if (scope === 'presets') await runtime.mutatePersistentPresets('first-targeted-preset', (state) => { state.root.username = 'Explicit root edit' })
+        if (scope === 'presets') await runtime.mutatePersistentPresets('first-targeted-preset', (state) => { state.root.currentPluginProvider = 'Explicit root edit' })
         if (scope === 'delete') await runtime.deletePersistentCharacter('sparse-owner', 'first-targeted-delete')
         if (scope === 'upsert') await runtime.upsertPersistentCompleteCharacter('new-owner', 'first-targeted-upsert', () => ({type: 'character', chaId: 'new-owner', name: 'New', chatPage: 0, chatFolders: [], chats: []}) as Database['characters'][number])
         if (scope === 'module') await runtime.appendPersistentRootModule('first-targeted-module', {module: {id: 'new-module', name: 'New module', description: ''}, assetAliases: [], ownerHead: {present: false, manifestHash: null, entryCount: 0}})
         await runtime.flushPendingDataLocally('after-targeted-edit')
         expect(commit).toHaveBeenCalledOnce()
         if (scope === 'metadata') expect(commit.mock.calls[0][0]).toMatchObject({unitMutations: [{key: '["character","sparse-owner","desc"]', type: 'set', value: 'Real targeted edit'}]})
-        expect(commit.mock.calls.flatMap(([input]) => input.rootMutations ?? []).filter((value) => value.key !== 'characterOrder')).toEqual(scope === 'presets' ? [{type: 'set', key: 'username', value: 'Explicit root edit'}] : [])
+        expect(commit.mock.calls.flatMap(([input]) => input.rootMutations ?? []).filter((value) => value.key !== 'characterOrder')).toEqual(scope === 'presets' ? [{type: 'set', key: 'currentPluginProvider', value: 'Explicit root edit'}] : [])
         expect((await store.readRoot()).value).not.toHaveProperty('translatorMaxResponse')
     })
 
@@ -374,9 +497,9 @@ describe('production persistent working-set publication', () => {
         }
     })
 
-    it.each([false, true])('retains explicit and concurrent root deltas without copying defaults (failure=%s)', async (fail) => {
+    it.each([false, true])('commits the explicit order and leaves concurrent root deltas to the next flush without copying defaults (failure=%s)', async (fail) => {
         const initial = {username: 'Before', translator: 'Before', botPresets: [{id: 'preset', name: 'Preset'}], botPresetsId: 0, personas: [{id: 'persona', name: 'Persona', prompt: ''}], selectedPersona: 0, plugins: [],
-            opaqueRoot: {before: true}, removedRoot: 'Remove', characters: [{type: 'character', chaId: 'owner', name: 'Owner', chats: []}]} as unknown as Database
+            characterOrder: ['owner'], removedRoot: 'Remove', characters: [{type: 'character', chaId: 'owner', name: 'Owner', chats: []}]} as unknown as Database
         const store = new IndexedDbPersistentDataStore(`sparse-concurrent-root-${fail}`, new IDBFactory(), IDBKeyRange)
         await store.open()
         await store.replaceFromDatabase(initial)
@@ -389,70 +512,92 @@ describe('production persistent working-set publication', () => {
         let attempts = 0
         const mutate = () => runtime.mutatePersistentCharacterDetail('owner', 'explicit-concurrent-root', async ({root, character}) => {
             const concurrent = ++attempts === 1 ? 'Concurrent edit' : 'Concurrent retry edit'
-            root.translator = 'Callback edit'
-            ;(root as unknown as Record<string, unknown>).opaqueRoot = {explicit: true}
-            ;(root as unknown as Record<string, unknown>).nullableRoot = null
+            removeCharacterIdFromOrder(root, 'owner')
             character.desc = 'Explicit detail'
             await Promise.resolve()
             getDatabase().translator = concurrent
             const live = getDatabase() as unknown as Record<string, unknown>
             delete live.removedRoot
             live.addedRoot = {concurrent: true}
-        })
+        }, { characterOrder: true })
         if (fail) {
             await expect(mutate()).rejects.toThrow('Synthetic root commit failure')
-            expect((await store.readRoot()).value).toMatchObject({username: 'Before', translator: 'Before', opaqueRoot: {before: true}, removedRoot: 'Remove'})
+            expect((await store.readRoot()).value).toMatchObject({characterOrder: ['owner'], translator: 'Before', removedRoot: 'Remove'})
             expect((await store.readCharacter('owner'))!.value).not.toHaveProperty('desc')
             await runtime.flushPendingDataLocally('retry-live-root-deltas')
-            expect((await store.readRoot()).value.translator).toBe('Concurrent edit')
+            expect((await store.readRoot()).value).toMatchObject({characterOrder: ['owner'], translator: 'Concurrent edit'})
         }
         await mutate()
         const accepted = (await store.readRoot()).value
-        expect(accepted).toMatchObject({translator: 'Callback edit', opaqueRoot: {explicit: true}, addedRoot: {concurrent: true}, nullableRoot: null})
-        expect(accepted).not.toHaveProperty('removedRoot')
+        expect(accepted).toMatchObject({characterOrder: [], translator: fail ? 'Concurrent edit' : 'Before'})
+        expect(getDatabase().characterOrder).toEqual([])
         expect(accepted).not.toHaveProperty('translatorMaxResponse')
         expect((await store.readCharacter('owner'))!.value).toMatchObject({desc: 'Explicit detail'})
         await runtime.flushPendingDataLocally('remaining-concurrent-view')
-        expect((await store.readRoot()).value.translator).toBe(fail ? 'Concurrent retry edit' : 'Concurrent edit')
+        const flushed = (await store.readRoot()).value
+        expect(flushed).toMatchObject({characterOrder: [], translator: fail ? 'Concurrent retry edit' : 'Concurrent edit', addedRoot: {concurrent: true}})
+        expect(flushed).not.toHaveProperty('removedRoot')
         const roots = commit.mock.calls.flatMap(([input]) => input.rootMutations ?? [])
-        expect(roots.map((value) => value.key).filter((key) => !['translator', 'opaqueRoot', 'removedRoot', 'addedRoot', 'nullableRoot'].includes(key))).toEqual([])
+        expect(roots.map((value) => value.key).filter((key) => !['characterOrder', 'translator', 'removedRoot', 'addedRoot'].includes(key))).toEqual([])
     })
 
-    it('observes and persists edits through a retained module after a preset operation', async () => {
+    it('observes and persists edits through a retained module during and after a preset import', async () => {
         const initial = {
-            username: 'Before', botPresets: [], botPresetsId: 0, characters: [], plugins: [],
+            username: 'Before', botPresets: [], botPresetsId: 0, plugins: [],
+            characters: [{ type: 'character', chaId: 'actor', name: 'Actor', chatPage: 0, chatFolders: [],
+                chats: [{ id: 'chat', name: 'Chat', note: '', localLore: [], message: [], scriptstate: { $hp: '1' } }] }],
             modules: [{ id: 'module', name: 'Synthetic module', description: '' }],
         } as unknown as Database
         const indexedDB = new IDBFactory()
         const store = new IndexedDbPersistentDataStore('root-publication-edit', indexedDB, IDBKeyRange)
         await store.open()
-        const { revision } = await store.replaceFromDatabase(initial)
+        await store.replaceFromDatabase(initial)
         setDatabaseLite(initial)
-        selectedCharID.set(-1)
-        const adapter = createProductionStateAdapter()
-        const coordinator = new SaveCoordinator({ store, ...adapter })
-        coordinator.initialize(revision)
-        const markDirty = vi.fn((bytes: number) => coordinator.markPersistentDataDirty(bytes))
+        selectedCharID.set(0)
+        const runtime = createPersistentDataRuntime({ store, state: createProductionStateAdapter(), prepareDatabase: async (value) => value })
+        await runtime.initializeActiveWorkingSet(getDatabase())
+        const markDirty = vi.fn((bytes: number) => runtime.markPersistentDataDirty(bytes))
         const dispose = observePersistentSaveChanges({
-            readDatabase: getDatabase, readSelectedCharacter: () => null, markDirty,
+            readDatabase: getDatabase, readSelectedCharacter: () => getDatabase().characters[0], markDirty,
         })
+        const commit = vi.spyOn(store, 'commit')
         try {
             flushSync()
             const module = getDatabase().modules[0]
-            await coordinator.mutatePersistentPresets('synthetic-preset-operation', ({ root }) => {
-                root.username = 'After'
+            await runtime.mutatePersistentPresets('import-preset', ({ root, presets }) => {
+                module.name = 'Edited during the import'
+                presets.push({ id: 'imported', name: 'Imported' } as Database['botPresets'][number])
+                root.currentPluginProvider = 'After'
             })
+            // The import stores the preset alone; the module edit stays pending.
+            expect(commit).toHaveBeenCalledOnce()
+            expect(JSON.stringify(commit.mock.calls[0][0])).not.toContain('Edited during the import')
             flushSync()
+            expect(getDatabase().modules[0]).toBe(module)
+            expect(module.name).toBe('Edited during the import')
             markDirty.mockClear()
             module.description = 'Edited after publication'
             flushSync()
             expect(markDirty).toHaveBeenCalled()
-            await coordinator.flushPendingDataLocally('synthetic-retained-editor')
+            await runtime.flushPendingDataLocally('synthetic-retained-editor')
+
+            // A script after the module edit must save its own change without writing the module again.
+            commit.mockClear()
+            await processMultiCommand('/setvar key=hp 2')
+            flushSync()
+            await runtime.flushPendingDataLocally('script-variable')
+            for (const [input] of commit.mock.calls) {
+                expect(input.root).toBeUndefined()
+                expect(input.rootMutations ?? []).toEqual([])
+                expect(input.unitMutations ?? []).toEqual([])
+            }
             const reopened = new IndexedDbPersistentDataStore('root-publication-edit', indexedDB, IDBKeyRange)
             await reopened.open()
+            expect((await reopened.readConversation('actor', 'chat'))?.value.scriptstate).toEqual({ $hp: '2' })
             expect((await reopened.readRoot()).value).toMatchObject({
-                username: 'After', modules: [{ description: 'Edited after publication' }],
+                currentPluginProvider: 'After', modules: [{ name: 'Edited during the import', description: 'Edited after publication' }],
             })
+            expect((await reopened.queryPresets()).items.map((item) => item.id)).toEqual(['imported'])
         } finally {
             dispose()
         }
@@ -472,10 +617,11 @@ describe('production persistent working-set publication', () => {
             const root = JSON.parse(JSON.stringify(capturePersistentRoot(database)))
             root.username = 'After'
             const adapter = createProductionStateAdapter()
-            if (kind === 'root') adapter.publishRootWorkingSet!(root)
-            if (kind === 'preset') adapter.publishPresetWorkingSet!({ revision: 2, root, presets: [] })
+            if (kind === 'root') patchWorkingSetRoot(database, root)
+            if (kind === 'preset') adapter.publishPresetWorkingSet!({ revision: 2, rootMutations: [{ type: 'set', key: 'username', value: 'After' }], presets: [] })
             if (kind === 'character') adapter.publishCharacterMutation!({
-                revision: 2, root, kind: 'detail', characterId: 'absent', character: null,
+                revision: 2, kind: 'detail', characterId: 'absent', character: null,
+                rootMutations: [{ type: 'set', key: 'username', value: root.username }, { type: 'set', key: 'modules', value: root.modules }],
             })
             expect(database.username).toBe('After')
             for (const [index, current] of [database.promptTemplate, database.modules, database.personas, database.globalscript].entries()) {
@@ -522,17 +668,15 @@ describe('production persistent working-set publication', () => {
             const commit = vi.fn(async ({expectedRevision}) => ({revision: expectedRevision + 1}))
             const coordinator = new SaveCoordinator({store: createStoreStub({commit}), ...adapter})
             coordinator.initialize(1)
-            const accepted = adapter.captureRoot()
-            delete accepted[field]
-            coordinator.adoptAppliedUnitState(1, accepted, null, [])
+            coordinator.adoptAppliedUnitState(1, [{type: 'delete', key: field}], null, [])
             const current = getDatabase() as unknown as Record<string, unknown>
             current[field] = field.endsWith('Values') || field === 'explicitGlobalChatVariables' ? {} : []
             const capture = adapter.canonicalCapture!
-            const root = capture.root.bind(capture)
+            const rootEntries = capture.rootEntries.bind(capture)
             let captures = 0
-            vi.spyOn(capture, 'root').mockImplementation(() => {
+            vi.spyOn(capture, 'rootEntries').mockImplementation(() => {
                 if (++captures > 12) throw new Error('Non-converging empty split-root projection')
-                return root()
+                return rootEntries()
             })
             coordinator.markPersistentDataDirty(1)
             await coordinator.flushPendingDataLocally('empty-split-root-projection')
@@ -557,9 +701,7 @@ describe('production persistent working-set publication', () => {
             const commit = vi.fn(async ({expectedRevision}) => ({revision: expectedRevision + 1}))
             const coordinator = new SaveCoordinator({store: createStoreStub({commit}), ...adapter})
             coordinator.initialize(1)
-            const accepted = adapter.captureRoot()
-            delete accepted[field]
-            coordinator.adoptAppliedUnitState(1, accepted, null, [])
+            coordinator.adoptAppliedUnitState(1, [{type: 'delete', key: field}], null, [])
             coordinator.markPersistentDataDirty(1)
             await coordinator.flushPendingDataLocally('empty-map-projection')
             expect(commit).not.toHaveBeenCalled()
@@ -594,9 +736,7 @@ describe('production persistent working-set publication', () => {
             .mockImplementation(async ({expectedRevision}) => ({revision: expectedRevision + 1}))
         const coordinator = new SaveCoordinator({store: createStoreStub({commit}), ...adapter})
         coordinator.initialize(1)
-        const accepted = adapter.captureRoot()
-        delete accepted.explicitGlobalChatVariables
-        coordinator.adoptAppliedUnitState(1, accepted, null, [])
+        coordinator.adoptAppliedUnitState(1, [{type: 'delete', key: 'explicitGlobalChatVariables'}], null, [])
         getDatabase().modules[0].description = 'Real record edit'
         coordinator.markPersistentDataDirty(1)
         await expect(coordinator.flushPendingDataLocally('mixed-empty-real-unit')).rejects.toThrow('Synthetic failure')
@@ -690,9 +830,6 @@ describe('production persistent working-set publication', () => {
             finally { inBackendCommit = false }
         })
         try {
-            const baseline = coordinator.capturePersistentBaselineRoot()
-            baseline.modules[0].name = 'Detached baseline only'
-            expect(coordinator.capturePersistentBaselineRoot().modules[0].name).toBe('Before')
             getDatabase().modules[0].name = 'After'
             runtime.markPersistentDataDirty(1)
             await runtime.flushPendingData('cached-root-adoption')
@@ -741,9 +878,9 @@ describe('production persistent working-set publication', () => {
                     return value
                 })
             } else {
-                const read = lease.readRoot.bind(lease)
-                vi.spyOn(lease, 'readRoot').mockImplementationOnce(async () => {
-                    const value = await read()
+                const read = lease.readRootSelection.bind(lease)
+                vi.spyOn(lease, 'readRootSelection').mockImplementationOnce(async (selection) => {
+                    const value = await read(selection)
                     entered()
                     await blocked
                     return value
@@ -1521,7 +1658,7 @@ describe('detail mutations of a catalog character', () => {
             character.image = 'other-image'
             character.creatorNotes = 'Edited notes'
             character.desc = 'Detail only'
-        })
+        }, { characterOrder: true })
 
     async function expectEditedCatalogCharacter(store: PersistentDataStore, runtime: Awaited<ReturnType<typeof catalogRuntime>>['runtime'], saveFailures: unknown[]) {
         const edited = getDatabase().characters.find((value) => value.chaId === 'other')!
@@ -1540,7 +1677,7 @@ describe('detail mutations of a catalog character', () => {
         await runtime.mutatePersistentCharacterDetail('trashed', 'character-restore', ({ root, character }) => {
             delete character.trashTime
             appendCharacterIdToOrder(root, 'trashed')
-        })
+        }, { characterOrder: true })
 
         const restored = getDatabase().characters.find((value) => value.chaId === 'trashed')!
         expect(restored).not.toHaveProperty('trashTime')
@@ -1662,7 +1799,7 @@ describe('detail mutations of a catalog character', () => {
             await runtime.mutatePersistentCharacterDetail('trashed', 'character-restore', ({ root, character }) => {
                 delete character.trashTime
                 appendCharacterIdToOrder(root, 'trashed')
-            })
+            }, { characterOrder: true })
 
             expect(materialized).toHaveBeenCalled()
             const resident = getDatabase().characters.filter((value) => !isCatalogCharacterStub(value)).map((value) => value.chaId)
@@ -1722,6 +1859,11 @@ describe('preset list operations', () => {
         const commit = vi.spyOn(store, 'commit')
         await runtime.flushPendingDataLocally('after-preset-list-operations')
         expect(commit).not.toHaveBeenCalled()
+
+        await controller.removePreset(1)
+        await expect(controller.removePreset(0)).rejects.toBeInstanceOf(LastPresetRemovalError)
+        expect((await store.queryPresets()).items.map(item => item.id)).toEqual(['first-preset'])
+        expect((await store.readRoot()).value.botPresetsId).toBe('first-preset')
     })
 
     it.each([true, false])('changes only the selection in a bound conversation (catalog=%s)', async (catalog) => {
@@ -1734,7 +1876,15 @@ describe('preset list operations', () => {
         initial.personas[0].id = 'persona'
         initial.characters = [{ type: 'character', chaId: 'character', name: 'Character', chatPage: 0, chatFolders: [],
             chats: [{ id: 'chat', name: 'Chat', note: '', localLore: [], message: [], promptPresetId: 'preset-b' }] }] as unknown as Database['characters']
-        const store = new IndexedDbPersistentDataStore(`preset-bound-selection-${catalog}-${crypto.randomUUID()}`, new IDBFactory(), IDBKeyRange)
+        initial.doNotChangeFallbackModels = true
+        initial.fallbackModels.model = ['protected']
+        if (catalog) {
+            const mainPrompt = 'x'.repeat(64 * 1024)
+            for (let i = 0; i < 132; i++) initial.botPresets.push({ ...initial.botPresets[0], id: `other-${i}`, name: `Other ${i}`, mainPrompt })
+        }
+        const indexedDB = new IDBFactory()
+        const connect = () => new IndexedDbPersistentDataStore('preset-bound-selection', indexedDB, IDBKeyRange)
+        const store = connect()
         await store.open()
         const {revision} = await store.replaceFromDatabase(initial)
         setDatabaseLite(catalog ? projectCompleteScalableWorkingSet(initial, 'character', revision, new Set(['character'])) : structuredClone(initial))
@@ -1746,6 +1896,7 @@ describe('preset list operations', () => {
             applyPreset: (root, preset) => setPreset(root as Database, preset),
             mutatePersistentPresets: (reason, mutate, bodies) => runtime.mutatePersistentPresets(reason, mutate, bodies),
         })
+        const presetReads = vi.spyOn(store, 'readPreset')
         // The chat lifecycle reads a bound catalog stub through the runtime this test does not install.
         await carryPresetBinding('preset-b', runtime)
         expect(getDatabase().mainPrompt).toBe('Prompt B')
@@ -1779,6 +1930,19 @@ describe('preset list operations', () => {
             dispose()
         }
         expect(getDatabase().mainPrompt).toBe('Prompt B')
+        expect(getDatabase().fallbackModels.model).toEqual(['protected'])
+        if (catalog) {
+            const catalogPresets = getDatabase().botPresets
+            expect(['preset-b', 'preset-c'].every(id => isCatalogPresetLoaded(catalogPresets, id))).toBe(true)
+            expect(catalogPresets.slice(3).every(preset => !isCatalogPresetLoaded(catalogPresets, preset.id!) && preset.mainPrompt === undefined)).toBe(true)
+            expect(presetReads.mock.calls.some(([id]) => id.startsWith('other-'))).toBe(false)
+        }
+        const reopened = connect()
+        await reopened.open()
+        expect((await reopened.readRoot()).value.botPresetsId).toBe('preset-c')
+        expect((await reopened.readConversation('character', 'chat'))?.value.promptPresetId).toBe('preset-b')
+        expect((await reopened.readPreset('preset-c'))?.value.mainPrompt).toBe('Edited C')
+        if (catalog) expect((await reopened.readPreset('other-131'))?.value.mainPrompt).toHaveLength(64 * 1024)
     })
 
     it('applies selections called back to back in the order they were called', async () => {
@@ -2325,6 +2489,19 @@ describe('received root fields without a value', () => {
         expect(saveFailures).toEqual([])
     })
 
+    it.each([
+        ['theme', () => normalizeDatabaseDefaults({} as Database).theme],
+        ['username', () => normalizeDatabaseDefaults({} as Database).username],
+        ['enableRisuaiProTools', () => true],
+    ] as const)('gives a removed %s its default without reading a member body', (field, expected) => {
+        const database = normalizeDatabaseDefaults({} as Database)
+        const unread = (value: object) => Object.defineProperty(value, 'body', { enumerable: true, get() { throw new Error('A member body was read') } })
+        Object.assign(database, { modules: [unread({ id: 'module-one' })], personas: [unread({ id: 'persona-one' })], plugins: [unread({ name: 'plugin-one' })] })
+        delete (database as unknown as Record<string, unknown>)[field]
+        fillRootFieldDefaults(database, [field])
+        expect(database[field]).toEqual(expected())
+    })
+
     it('normalizes an older string-shaped root provider while leaving unrelated fields unchanged', () => {
         const database = normalizeDatabaseDefaults({} as Database)
         Object.assign(database, {openrouterProvider: 'synthetic-provider', chatLoadInitialPages: -10, pluginCustomStorage: {synthetic: 'kept'}})
@@ -2498,5 +2675,152 @@ describe('received plugin records', () => {
         await vi.dynamicImportSettled()
 
         expect(pluginRuntime.load).not.toHaveBeenCalled()
+    })
+})
+
+describe('a targeted root refresh through the root preparation', () => {
+    // Inputs of the rules where one field's prepared value reads another, each away from its default.
+    function ruleInputs(): Record<string, unknown> {
+        return {
+            username: 'Stored user', userIcon: 'stored-icon', userNote: 'Stored note',
+            colorScheme: { ...normalizeDatabaseDefaults({} as Database).colorScheme, bgcolor: '#102030' }, colorSchemeName: 'custom',
+            aiModel: 'ollama-cloud', ollamaModel: 'stored-model', ollamaModelName: 'Stored model',
+            loreBook: [0, 1, 2].map((index) => ({ name: `Book ${index}`, data: [] })), loreBookPage: 2,
+            plugins: ['stored-plugin', 'second-plugin'].map((name) => ({ name, script: '', arguments: {}, realArg: {}, version: '3.0', customLink: [] })),
+            enableScrollToActiveChar: false, supaMemoryPrompt: 'Stored summary prompt', hypaV3Settings: { memoryTokensRatio: 0.3 },
+            antiClaudeOverload: true, translatorPrompt: 'Stored translator prompt', translatorMaxResponse: 900, translatorPresetId: 1,
+            translatorPresets: [{ name: 'First', prompt: 'First prompt', maxResponse: 500 }, { name: 'Second', prompt: 'Second prompt', maxResponse: 700 }],
+            // Members whose preparation reads only the member itself.
+            modules: [{ id: 'module-one', name: 'Module', description: '', lorebook: [{ key: 'key', comment: 'Lore', content: 'Lore content', mode: 'normal',
+                insertorder: 100, alwaysActive: false, secondkey: '', selective: false, activationPercent: 50 }] }, { id: 'module-two', name: 'Second', description: '' }],
+            explicitGlobalChatVariables: { alpha: 'one', beta: 'two' },
+            protectedPresetValues: { seperateModels: { memory: 'model' }, fallbackWhenBlankResponse: false },
+        }
+    }
+
+    function auxiliaryModelInputs(): Record<string, unknown> {
+        const { aiModel: _aiModel, ...inputs } = ruleInputs()
+        return { ...inputs, subModel: 'ollama-cloud' }
+    }
+
+    // A stored root of the current format, with values that only an older format or another field would change.
+    function preparedRoot(): Record<string, unknown> {
+        const { characters: _characters, botPresets: _botPresets, pluginCustomStorage: _storage, ...root } =
+            normalizeDatabaseDefaults(ruleInputs() as unknown as Database)
+        return {
+            ...structuredClone(root), formatversion: 5,
+            customBackground: 'legacy/assets/background.png', userIcon: 'legacy/assets/icon.png', loreBookToken: 4000,
+            antiClaudeOverload: true, antiServerOverloads: false, ollamaCloudModel: '', ollamaCloudModelName: 'Stale name',
+            // The selection names its persona by ID, as a saved root does.
+            personas: ['persona-one', 'persona-two'].map((id) => ({ id, name: id, personaPrompt: '', icon: '', note: '', largePortrait: false })),
+            selectedPersona: 'persona-two',
+            loadouts: [{ id: 'loadout-one', name: 'First' }, { id: 'loadout-two', name: 'Second' }],
+            customModels: [{ id: 'model-one', name: 'First' }, { id: 'model-two', name: 'Second' }],
+        }
+    }
+
+    function reader(root: Record<string, unknown>, revision: number) {
+        return createLeaseStub({
+            revision,
+            readRoot: async () => ({ revision, value: structuredClone(root) as PersistentRoot }),
+            readRootSelection: async (selection) => projectRootSelection(structuredClone(root) as PersistentRoot, revision, selection),
+            queryPresets: async () => ({ revision, items: [{ id: 'preset-a', configuredIndex: 0, name: 'A' }] }),
+            readPreset: async () => ({ revision, value: { id: 'preset-a', name: 'A' } as unknown as Database['botPresets'][number] }),
+            queryCharacters: async () => ({ revision, items: [] }),
+        })
+    }
+
+    const fixtures = [
+        ['a root holding only the rule inputs', ruleInputs],
+        ['a root naming the cloud model as its auxiliary model', auxiliaryModelInputs],
+        ['a prepared root', preparedRoot],
+    ] as const
+    // A default persona gets a new random ID each time a root is prepared.
+    const comparable = (value: unknown) => canonicalJson(value ?? null).replace(/[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}/g, 'uuid')
+
+    it.each(fixtures)('gives each field or member changed in %s the value the whole root prepares', async (_name, storedRoot) => {
+        const options = {
+            selectedCharacterId: null, selectedConversationId: null, activeCharacterIds: new Set<string>(),
+            prepareRoot: (root: PersistentRoot) => preparePersistentRootForWorkingSet(root, { now: 1_700_000_000_000 }),
+        }
+        const stored = storedRoot()
+        const differences: string[] = []
+        const compare = async (name: string, before: Record<string, unknown>, after: Record<string, unknown>, ...changes: RootChangeSelector[]) => {
+            const previous = await projectPinnedScalableWorkingSet(reader(before, 1), options)
+            const targeted = await applyTargetedWorkingSetInvalidation(previous, [{ kind: 'root', key1: '', key2: '' }], reader(after, 2),
+                { ...options, rootChanges: changes })
+            const full = await projectPinnedScalableWorkingSet(reader(after, 2), options)
+            if (comparable(targeted?.database) !== comparable(full)) differences.push(name)
+            for (const field of ['explicitGlobalChatVariables', 'protectedPresetValues'] as const) {
+                if (JSON.stringify(Object.keys(targeted?.database[field] ?? {})) !== JSON.stringify(Object.keys(full[field] ?? {}))) {
+                    differences.push(`${name} ${field} order`)
+                }
+            }
+        }
+        for (const field of Object.keys(stored)) {
+            const { [field]: _removed, ...removed } = stored
+            await compare(`${field} kept`, stored, stored, ['field', field])
+            await compare(`${field} removed`, stored, removed, ['field', field])
+            await compare(`${field} added`, removed, stored, ['field', field])
+        }
+        for (const [field, identity] of Object.entries(ROOT_MEMBER_IDENTITIES)) {
+            const value = stored[field]
+            if (!value || typeof value !== 'object') continue
+            const members = identity === null ? Object.keys(value) : (value as Record<string, unknown>[]).map((member) => member[identity] as string)
+            for (const member of members) {
+                const changed = structuredClone(stored)
+                if (identity === null) (changed[field] as Record<string, unknown>)[member] = 'Changed'
+                else (changed[field] as Record<string, unknown>[]).find((entry) => entry[identity] === member)!.note = 'Changed'
+                await compare(`${field} ${member} kept`, stored, stored, ['member', field, member])
+                await compare(`${field} ${member} changed`, stored, changed, ['member', field, member])
+            }
+        }
+        // A list change names the collection, and the member it adds or removes.
+        for (const [field, identity] of Object.entries(ROOT_MEMBER_IDENTITIES)) {
+            const list = stored[field]
+            if (identity === null && list && typeof list === 'object') {
+                const entries = Object.entries(list)
+                const mapped = (pairs: [string, unknown][]) => ({ ...stored, [field]: Object.fromEntries(pairs) })
+                const key = field === 'protectedPresetValues' ? 'fallbackModels' : 'added'
+                const added = mapped([...entries, [key, 'added']])
+                await compare(`${field} moved`, stored, mapped([...entries].reverse()), ['field', field])
+                await compare(`${field} added with its name`, stored, added, ['field', field], ['member', field, key])
+                await compare(`${field} added without its name`, stored, added, ['field', field])
+                await compare(`${field} removed with its name`, stored, mapped(entries.slice(1)), ['field', field], ['member', field, entries[0][0]])
+                continue
+            }
+            if (identity === null || !Array.isArray(list) || list.length === 0) continue
+            const first = list[0][identity] as string
+            const listed = (value: unknown[]) => ({ ...structuredClone(stored), [field]: value })
+            const added = [...list, { ...structuredClone(list[0]), [identity]: 'added' }]
+            await compare(`${field} moved`, stored, listed([...list].reverse()), ['field', field])
+            await compare(`${field} added with its name`, stored, listed(added), ['field', field], ['member', field, 'added'])
+            await compare(`${field} added without its name`, stored, listed(added), ['field', field])
+            await compare(`${field} removed with its name`, stored, listed(list.slice(1)), ['field', field], ['member', field, first])
+        }
+        expect(differences).toEqual([])
+    })
+
+    it.each(fixtures)('fills each field received in %s as a fill over the whole root does', (_name, storedRoot) => {
+        const stored = storedRoot()
+        // Every field takes the value a load of the whole root gives it.
+        const wholeFill = (data: Record<string, unknown>, fields: string[]) => {
+            const loaded = normalizeDatabaseDefaults({ ...structuredClone(data), characters: [], botPresets: [] } as unknown as Database) as unknown as Record<string, unknown>
+            for (const field of fields) if (loaded[field] !== undefined && loaded[field] !== null) data[field] = loaded[field]
+        }
+        const differences: string[] = []
+        const cases: [string, string[], Record<string, unknown>][] = [['every field', Object.keys(stored), stored]]
+        for (const field of Object.keys(stored)) {
+            const { [field]: _removed, ...removed } = stored
+            cases.push([`${field} kept`, [field], stored], [`${field} removed`, [field], removed])
+        }
+        for (const [name, fields, data] of cases) {
+            const expected = structuredClone(data)
+            wholeFill(expected, fields)
+            const actual = structuredClone(data)
+            fillRootFieldDefaults(actual as unknown as Database, fields)
+            if (comparable(actual) !== comparable(expected)) differences.push(name)
+        }
+        expect(differences).toEqual([])
     })
 })

@@ -2480,6 +2480,11 @@ export const languageKorean = {
         startup: {
             storage: '저장소 여는 중',
             compacting: '데이터베이스 압축 중 {0}%',
+            upgradePreparing: '데이터베이스 형식 전환 준비 중',
+            upgrading: '데이터베이스 형식 전환 중 {0}%',
+            upgradeVerifying: '전환된 데이터베이스 확인 중 {0}%',
+            upgradeSaving: '전환된 데이터베이스 저장 중',
+            upgrade: '데이터베이스 형식 전환 중',
             data: '대화 데이터 준비 중',
             compatibility: '플러그인 호환 데이터 준비 중',
             plugins: '플러그인 준비 중',
@@ -2557,6 +2562,7 @@ export const languageKorean = {
             endpoint: '서버 주소',
             libraryId: '라이브러리 ID',
             deviceId: '기기 ID',
+            localStorageFull: '기기 공간이 부족합니다. 공간을 확보한 뒤 다시 시도하세요.',
             credentialUnavailable:
                 '운영체제에서 이 기기의 인증 정보를 열 수 없습니다. 키 저장소 잠금을 해제하거나, 서버에서 이 기기를 새로 등록한 뒤 새 등록 코드를 입력하세요.',
             credentialUnavailableLinux:
@@ -2801,39 +2807,42 @@ export const languageKorean = {
         recovery: {
             title: '복구',
             chooseHelp:
-                '지난번 시작이 끝나지 않았습니다. 그대로 시작하거나, 먼저 무엇이 잘못됐는지 살펴볼 수 있습니다.',
+                '지난번 시작이 완료되지 않았습니다. 일부 기능을 끄거나 데이터를 검사한 뒤 시작할 수 있습니다.',
             recoveryHelp:
-                '지난 두 번의 시작이 끝나지 않아서, 데이터를 불러오지 않고 여기서 기다리고 있습니다.',
-            summaryTitle: '무슨 일이 있었나',
-            failures: '끝나지 않은 시작 {0}회',
-            stage: '멈춘 지점: {0}',
-            stageUnknown: '어디서 멈췄는지 기록되지 않았습니다.',
-            suspect: '불러오던 것: {0}',
-            lastAttempt: '마지막 시도 {0} (버전 {1})',
-            excludeTitle: '이번에만 끄기',
+                '시작이 연속으로 완료되지 않아 데이터를 불러오지 않았습니다. 일부 기능을 끄거나 데이터를 검사한 뒤 시작하세요.',
+            summaryTitle: '시작 기록',
+            failures: '완료되지 않은 시작',
+            failureCount: '{0}회',
+            stage: '멈춘 단계',
+            stageUnknown: '기록 없음',
+            suspect: '불러오던 항목',
+            lastAttempt: '마지막 시도',
+            lastAttemptValue: '{0} · 버전 {1}',
+            excludeTitle: '이번 시작에서 끌 기능',
             excludeHelp:
-                '이번 시작에만 적용됩니다. 나중에 확인하기 전까지는 저장되지 않습니다.',
+                '선택한 기능은 이번 시작에서만 꺼지며, 시작한 뒤 앞으로도 끌지 선택할 수 있습니다.',
             excludePlugins: '플러그인',
             excludeModules: '모듈',
-            excludeRegex: '전역 정규식',
+            excludeRegex: '글로벌 정규식',
             excludeTheme: '커스텀 CSS·테마',
             excludeSync: '동기화',
             excludeAutoUpdate: '자동 업데이트',
             excludeAccount: '계정',
             exportTitle: '원본 데이터 저장',
             exportHelp:
-                '원본 데이터베이스와 파일을 변경하지 않고 저장합니다. 이 압축 파일에는 개인 데이터가 포함되며, 현재 앱에서 복원할 수 없습니다.',
+                '원본 데이터베이스와 파일을 압축 파일로 저장합니다. 압축 파일에는 개인 데이터가 포함되며, 앱에서 복원할 수 없습니다.',
             exportAction: '사본 저장',
-            exportComplete: '원본 파일을 내보냈습니다.',
-            exportPartial: '사용 가능한 파일을 내보냈지만, 일부 원본 파일을 완전히 내보내지 못했습니다.',
-            exportCancelled: '내보내기가 취소되었습니다.',
-            exportFailed: '원본 파일을 내보내지 못했습니다.',
-            startNormally: '그대로 시작',
+            exportComplete: '원본 데이터를 저장했습니다.',
+            exportPartial: '원본 데이터를 저장했지만 일부 파일은 완전히 저장하지 못했습니다.',
+            exportCancelled: '저장을 취소했습니다.',
+            exportFailed: '원본 데이터를 저장하지 못했습니다.',
+            startNormally: '시작',
             keepTitle: '앞으로도 꺼 두시겠습니까?',
-            keepDescription: '이번 시작에서 끈 항목: {0}',
+            keepDescription: '이번 시작에서 끈 기능: {0}',
             keepAction: '앞으로도 끄기',
-            keptTitle: '앞으로도 끈 항목',
-            keptHelp: '켠 항목은 앱을 다시 시작하면 적용됩니다.',
+            keepCancel: '이번에만 끄기',
+            keptTitle: '시작할 때 끄는 기능',
+            keptHelp: '켠 기능은 앱을 다시 시작하면 적용됩니다.',
             turnOn: '켜기',
         },
         storage: {
@@ -2907,6 +2916,20 @@ export const languageKorean = {
                 '이 스냅샷을 삭제하시겠습니까? 삭제하면 이 시점으로 되돌릴 수 없습니다.',
             deleteConflictBackupConfirm:
                 '이 충돌 백업을 삭제하시겠습니까? 삭제한 충돌 백업은 복구할 수 없습니다.',
+            downloadedModels: '다운로드한 모델',
+            translationModels: '번역 모델',
+            preservedSources: '원본 보존 영역',
+            downloadedModelsHelp: '임베딩, 요약, TTS 등을 이 기기에서 실행할 때 다운로드한 모델입니다.',
+            translationModelsHelp: '번역기 타입을 Firefox로 설정해 번역할 때 다운로드한 모델입니다.',
+            preservedSourcesHelp: '백업을 복원할 때 복원한 라이브러리에 필요하지 않아 별도로 보관한 파일입니다.',
+            snapshotDeleteNote:
+                '각 스냅샷에는 복원했을 때의 크기를 표시하며, 삭제해서 확보되는 공간은 이보다 작을 수 있습니다.',
+            deleteDownloadedModelsConfirm:
+                '다운로드한 모델을 삭제하시겠습니까? 모델이 필요할 경우 다시 다운로드합니다.',
+            deleteTranslationModelsConfirm:
+                '번역 모델을 삭제하시겠습니까? 번역할 경우 모델을 다시 다운로드합니다.',
+            deletePreservedSourcesConfirm:
+                '원본 보존 영역의 파일을 삭제하시겠습니까? 삭제한 파일은 복구할 수 없습니다.',
             trashedCount: '(휴지통 {0}개)',
             loadFailed: '저장 공간 정보를 불러오지 못했습니다.',
             staleTotals:
@@ -2924,6 +2947,7 @@ export const languageKorean = {
             loadFailed: "데이터 점검 결과를 불러오지 못했습니다.",
             outdated: '검사한 뒤 데이터가 바뀌었습니다. 다시 검사해주세요.',
             openFailed: "DB를 열지 못했습니다.",
+            upgradePending: "데이터베이스 형식을 전환한 뒤 검사할 수 있습니다. 시작하면 형식을 전환합니다.",
             repairFailed: "데이터를 수정하지 못했습니다. 다시 시도해주세요.",
             undoFailed: "되돌리지 못했습니다. 다시 시도해주세요.",
             previewFailed: "수정할 내용을 불러오지 못했습니다.",
@@ -3368,6 +3392,15 @@ export const languageKorean = {
                 '데이터 폴더의 저장소가 다른 버전의 RisuNest에서 저장되어 이 버전에서 열 수 없으며, 다시 시작해도 열리지 않습니다. 저장소의 데이터를 보관하려는 경우 먼저 사본 저장으로 원본 데이터를 저장하세요. 그다음 데이터 폴더를 삭제하고 RisuNest를 다시 시작해주세요.',
             storeOpen:
                 '로컬 데이터 저장소를 열지 못했습니다. 다른 RisuNest 창이 저장소를 사용 중이거나 데이터 폴더를 읽을 수 없는 상태일 수 있습니다. 실행 중인 다른 창을 닫고 다시 시작하세요.',
+            upgradeNoSpace:
+                '시작할 때 저장 공간이 약 {0} 부족해 데이터베이스 형식을 전환하지 못했습니다. 공간을 확보한 뒤 다시 시작하세요.',
+            upgradeNoSpaceUnknown:
+                '저장 공간이 부족해 데이터베이스 형식을 전환하지 못했습니다. 저장 공간을 확보한 뒤 다시 시작하세요.',
+            upgradeFailed:
+                '데이터베이스 형식을 전환하지 못했습니다. 다시 시작해도 같은 오류가 나타나는 경우 사본 저장으로 원본 데이터를 저장하고, 문제를 신고할 때 오류 내용을 함께 보내주세요.',
+            reclaimTitle: '저장 공간 확보',
+            reclaimHelp: '아래 항목을 삭제해 저장 공간을 확보할 수 있습니다.',
+            reclaimFailed: '삭제하지 못했습니다. 다시 시도하세요.',
             unknown:
                 '앱을 불러오는 도중 시작에 실패했습니다. 아래 오류 내용을 확인하세요.',
             restart: '다시 시작',

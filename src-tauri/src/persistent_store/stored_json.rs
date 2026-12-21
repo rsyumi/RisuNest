@@ -19,6 +19,7 @@ use std::cell::Cell;
 use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::fmt;
+use std::io::{BufRead, Write};
 use std::marker::PhantomData;
 
 /// The nesting a stored text's decoder accepts.
@@ -32,7 +33,7 @@ pub(super) enum Depth {
 
 /// With serde_json's `raw_value` feature, a `Value` reads an object whose first
 /// key is this token as the JSON text that the member's string holds.
-const RAW_VALUE_TOKEN: &str = "$serde_json::private::RawValue";
+pub(super) const RAW_VALUE_TOKEN: &str = "$serde_json::private::RawValue";
 
 /// A stored JSON text that decodes as `Value`.
 pub(super) struct Document<'a> {
@@ -82,6 +83,11 @@ impl<'a> Raw<'a> {
         self.first() == b'['
     }
 
+    /// The value's text as the document holds it.
+    pub(super) fn as_text(self) -> &'a str {
+        self.0
+    }
+
     /// The string this value is, or `None` for any other value.
     pub(super) fn as_str(self) -> StoreResult<Option<Cow<'a, str>>> {
         if self.first() != b'"' {
@@ -107,8 +113,12 @@ impl<'a> Raw<'a> {
     }
 
     /// Appends what `payload_value::encode` writes for the parsed value.
-    pub(super) fn write_canonical(self, out: &mut Vec<u8>) -> StoreResult<()> {
+    pub(super) fn write_canonical(self, out: &mut dyn Write) -> StoreResult<()> {
         write(self, out, 0, Mode::Canonical)
+    }
+
+    pub(super) fn write_canonical_member(self, out: &mut dyn Write) -> StoreResult<()> {
+        write(self, out, 1, Mode::Canonical)
     }
 
     /// Appends what `serde_json::to_writer` writes for the parsed value.
@@ -132,29 +142,295 @@ impl<'a> Object<'a> {
     }
 }
 
+/// One top-level member occurrence of an object text: its decoded name and the byte range of
+/// its value token in that text.
+pub(super) struct MemberSpan<'a> {
+    pub(super) name: Cow<'a, str>,
+    pub(super) value: std::ops::Range<usize>,
+}
+
+/// Every top-level member occurrence of an object text in physical order, repeated names
+/// included, so a writer can replace value tokens and keep all other bytes. The text is
+/// checked as `Document::parse` checks it. `None` when the text is not an object or holds the
+/// raw value token, whose decoded value differs from its spelling.
+pub(super) fn member_spans(text: &str, depth: Depth) -> StoreResult<Option<Vec<MemberSpan<'_>>>> {
+    if holds_raw_value_token(text, depth)? {
+        return Ok(None);
+    }
+    checked_member_spans(text)
+}
+
+/// The member occurrences `member_spans` gives, for a text already checked as
+/// `Document::parse` checks it, with the raw value token left for the caller to judge. `None`
+/// when the text is not an object.
+pub(super) fn checked_member_spans(text: &str) -> StoreResult<Option<Vec<MemberSpan<'_>>>> {
+    let value = trim(text);
+    if value.as_bytes().first() != Some(&b'{') {
+        return Ok(None);
+    }
+    let start = text.as_ptr() as usize;
+    let spans = read(value, Spans)?
+        .into_iter()
+        .map(|(name, raw)| {
+            let offset = raw.as_ptr() as usize - start;
+            MemberSpan { name, value: offset..offset + raw.len() }
+        })
+        .collect();
+    Ok(Some(spans))
+}
+
+/// Checks a text as `Document::parse` checks it and tells whether it holds the raw value
+/// token anywhere, in which case its decoded value differs from its spelling.
+pub(super) fn holds_raw_value_token(text: &str, depth: Depth) -> StoreResult<bool> {
+    let token = Cell::new(false);
+    match read_with(text, depth, Check { token: Some(&token) }) {
+        Ok(()) => Ok(false),
+        Err(_) if token.get() => {
+            let _: Value = read_with(text, depth, PhantomData)?;
+            Ok(true)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+/// Visits stored values in postorder down to three levels below the root. Each range excludes
+/// surrounding whitespace. Compactness covers only this container's separators and key spellings.
+/// Discard the observations on failure or when a raw-value token requires serde's decoded view.
+pub(super) fn scan_reader(
+    reader: impl std::io::Read,
+    visit: &mut dyn FnMut(&[Option<&str>], u8, std::ops::Range<usize>, bool),
+) -> StoreResult<bool> {
+    scan_tokens(reader, visit, &mut |_, _| {})
+}
+
+/// A stored selector can reuse a token's decoded value instead of rereading the entire root.
+/// Only tokens within the visited levels can affect the identity or shape of a root member.
+pub(super) fn scan_tokens(
+    reader: impl std::io::Read,
+    visit: &mut dyn FnMut(&[Option<&str>], u8, std::ops::Range<usize>, bool),
+    token: &mut dyn FnMut(&[Option<&str>], Value),
+) -> StoreResult<bool> {
+    let mut scan = Scan { input: std::io::BufReader::new(reader), offset: 0, raw: false, scratch: Vec::new(), token };
+    scan.space()?;
+    scan.value(0, &[], visit)?;
+    scan.space()?;
+    if scan.peek()?.is_some() {
+        return Err(invalid_json());
+    }
+    Ok(scan.raw)
+}
+
+fn invalid_json() -> StoreError {
+    StoreError::Validation { message: "The stored text is not valid JSON".to_owned() }
+}
+
+struct Scan<'a, R> {
+    token: &'a mut dyn FnMut(&[Option<&str>], Value),
+    input: std::io::BufReader<R>,
+    offset: usize,
+    raw: bool,
+    scratch: Vec<u8>,
+}
+
+struct Scalar<'a, 'b, R>(&'a mut Scan<'b, R>);
+
+impl<R: std::io::Read> std::io::Read for Scalar<'_, '_, R> {
+    fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+        let bytes = self.0.input.fill_buf()?;
+        let limit = bytes.len().min(out.len());
+        let n = bytes[..limit].iter()
+            .position(|b| !matches!(b, b'0'..=b'9' | b'a'..=b'z' | b'E' | b'-' | b'+' | b'.'))
+            .unwrap_or(limit);
+        out[..n].copy_from_slice(&bytes[..n]);
+        self.0.input.consume(n);
+        self.0.offset += n;
+        Ok(n)
+    }
+}
+
+impl<R: std::io::Read> Scan<'_, R> {
+    fn peek(&mut self) -> StoreResult<Option<u8>> {
+        Ok(self.input.fill_buf()?.first().copied())
+    }
+
+    fn byte(&mut self) -> StoreResult<u8> {
+        let byte = self.peek()?.ok_or_else(invalid_json)?;
+        self.input.consume(1);
+        self.offset += 1;
+        Ok(byte)
+    }
+
+    fn space(&mut self) -> StoreResult<bool> {
+        let start = self.offset;
+        while matches!(self.peek()?, Some(b' ' | b'\r' | b'\t' | b'\n')) {
+            self.byte()?;
+        }
+        Ok(start != self.offset)
+    }
+
+    // Validate skipped strings in pieces, splitting only between UTF-8 characters and never
+    // between an escape and its low surrogate. A reader-backed serde string would keep it all.
+    fn string(&mut self, keep: bool) -> StoreResult<(String, bool)> {
+        if self.byte()? != b'"' {
+            return Err(invalid_json());
+        }
+        self.scratch.clear();
+        self.scratch.push(b'"');
+        let mut split = false;
+        loop {
+            let available = self.input.fill_buf()?;
+            if available.is_empty() {
+                return Err(invalid_json());
+            }
+            let count = available.iter().position(|b| matches!(b, b'"' | b'\\')).unwrap_or(available.len());
+            let delimiter = count < available.len();
+            self.scratch.extend_from_slice(&available[..count]);
+            self.input.consume(count);
+            self.offset += count;
+            if !keep && self.scratch.len() >= 8192 {
+                let end = match std::str::from_utf8(&self.scratch) {
+                    Ok(_) => self.scratch.len(),
+                    Err(error) if error.error_len().is_none() && !delimiter => error.valid_up_to(),
+                    Err(_) => return Err(invalid_json()),
+                };
+                self.scratch.insert(end, b'"');
+                serde_json::from_slice::<String>(&self.scratch[..=end]).map_err(|_| invalid_json())?;
+                let retained = self.scratch.len() - end;
+                self.scratch.copy_within(end + 1.., 1);
+                self.scratch.truncate(retained);
+                split = true;
+            }
+            if !delimiter {
+                continue;
+            }
+            let byte = self.byte()?;
+            self.scratch.push(byte);
+            if byte == b'"' {
+                break;
+            }
+            if byte == b'\\' {
+                let escape = self.byte()?;
+                self.scratch.push(escape);
+                if escape == b'u' {
+                    let start = self.scratch.len();
+                    for _ in 0..4 {
+                        let digit = self.byte()?;
+                        self.scratch.push(digit);
+                    }
+                    if matches!(self.scratch[start], b'd' | b'D')
+                        && matches!(self.scratch[start + 1], b'8' | b'9' | b'a' | b'A' | b'b' | b'B')
+                    {
+                        for _ in 0..6 {
+                            let next = self.byte()?;
+                            self.scratch.push(next);
+                        }
+                    }
+                }
+            }
+        }
+        let text = serde_json::from_slice::<String>(&self.scratch).map_err(|_| invalid_json())?;
+        let compact = !keep || serde_json::to_vec(&text)? == self.scratch;
+        Ok((if split { String::new() } else { text }, compact))
+    }
+
+    fn value(
+        &mut self,
+        depth: usize,
+        path: &[Option<&str>],
+        visit: &mut dyn FnMut(&[Option<&str>], u8, std::ops::Range<usize>, bool),
+    ) -> StoreResult<()> {
+        let start = self.offset;
+        let lead = self.peek()?.ok_or_else(invalid_json)?;
+        let mut compact = true;
+        match lead {
+            b'{' | b'[' => {
+                if depth >= 127 {
+                    return Err(invalid_json());
+                }
+                self.byte()?;
+                let close = if lead == b'{' { b'}' } else { b']' };
+                compact &= !self.space()?;
+                if self.peek()? == Some(close) {
+                    self.byte()?;
+                } else {
+                    let mut first = true;
+                    loop {
+                        let key = if lead == b'{' {
+                            let (key, spelling) = self.string(depth < 3)?;
+                            compact &= spelling;
+                            compact &= !self.space()?;
+                            if self.byte()? != b':' {
+                                return Err(invalid_json());
+                            }
+                            compact &= !self.space()?;
+                            Some(key)
+                        } else {
+                            None
+                        };
+                        let raw = first && key.as_deref() == Some(RAW_VALUE_TOKEN);
+                        if raw {
+                            let (inner, _) = self.string(true)?;
+                            let value = serde_json::from_str::<Value>(&inner).map_err(|_| invalid_json())?;
+                            if depth <= 3 {
+                                (self.token)(path, value);
+                            }
+                            self.raw = true;
+                        } else if depth < 3 {
+                            let mut next = [None; 3];
+                            next[..depth].copy_from_slice(path);
+                            next[depth] = key.as_deref();
+                            self.value(depth + 1, &next[..=depth], visit)?;
+                        } else {
+                            self.value(depth + 1, &[], visit)?;
+                        }
+                        compact &= !self.space()?;
+                        match self.byte()? {
+                            byte if byte == close => break,
+                            b',' if !raw => compact &= !self.space()?,
+                            _ => return Err(invalid_json()),
+                        }
+                        first = false;
+                    }
+                }
+            }
+            b'"' => { self.string(false)?; }
+            b'-' | b'0'..=b'9' | b'n' | b't' | b'f' => {
+                // Leave the delimiter in the buffer even when serde peeks past a number.
+                serde_json::from_reader::<_, Value>(Scalar(self))
+                    .map_err(|error| if error.is_io() { StoreError::from(error) } else { invalid_json() })?;
+            }
+            _ => return Err(invalid_json()),
+        }
+        if depth <= 3 {
+            visit(path, lead, start..self.offset, compact);
+        }
+        Ok(())
+    }
+}
+
 /// Appends what `payload_value::encode` writes for an object of `members`,
 /// whose keys must be distinct.
-pub(super) fn write_canonical_object<'k, 'r>(members: impl IntoIterator<Item = (&'k str, Raw<'r>)>, out: &mut Vec<u8>) -> StoreResult<()> {
-    canonical_members(members.into_iter().collect(), out, 0, Mode::Canonical)
+pub(super) fn write_canonical_object<'k, 'r>(members: impl IntoIterator<Item = (&'k str, Raw<'r>)>, out: &mut dyn Write) -> StoreResult<()> {
+    write_members(members.into_iter().collect(), out, 0, Mode::Canonical)
 }
 
 /// Appends what serde_json writes for an object of `members`, whose keys must
 /// be distinct, with each member's value written by `write_member`.
-pub(super) fn write_json_object<K: AsRef<str>, V>(
+pub(super) fn write_json_object<K: AsRef<str>, V, W: Write + ?Sized>(
     members: impl IntoIterator<Item = (K, V)>,
-    out: &mut Vec<u8>,
-    mut write_member: impl FnMut(&str, V, &mut Vec<u8>) -> StoreResult<()>,
+    out: &mut W,
+    mut write_member: impl FnMut(&str, V, &mut W) -> StoreResult<()>,
 ) -> StoreResult<()> {
-    out.push(b'{');
+    out.write_all(b"{")?;
     for (index, (key, value)) in members.into_iter().enumerate() {
         if index > 0 {
-            out.push(b',');
+            out.write_all(b",")?;
         }
         serde_json::to_writer(&mut *out, key.as_ref())?;
-        out.push(b':');
+        out.write_all(b":")?;
         write_member(key.as_ref(), value, out)?;
     }
-    out.push(b'}');
+    out.write_all(b"}")?;
     Ok(())
 }
 
@@ -217,70 +493,58 @@ enum Mode {
     Strict,
 }
 
-#[derive(Default)]
-enum Abort {
-    #[default]
-    None,
-    /// An object's keys are not strictly ascending.
-    Unordered,
-    Failed(StoreError),
+/// Check before writing: bytes already stored in a part cannot be rewound.
+/// A converted binary's keys are already ordered, so it needs no member table.
+struct Ordered;
+
+impl<'de> DeserializeSeed<'de> for Ordered {
+    type Value = bool;
+    fn deserialize<D: serde::Deserializer<'de>>(self, decoder: D) -> Result<bool, D::Error> {
+        decoder.deserialize_map(self)
+    }
 }
 
-/// Writes `value` in one pass when every object in it has strictly ascending
-/// keys, as a converted binary has; otherwise it writes the members of the
-/// outermost object or array one at a time, each in a pass of its own.
-fn write(value: Raw<'_>, out: &mut Vec<u8>, depth: usize, mode: Mode) -> StoreResult<()> {
+impl<'de> Visitor<'de> for Ordered {
+    type Value = bool;
+    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("an object")
+    }
+    fn visit_map<A: MapAccess<'de>>(self, mut entries: A) -> Result<bool, A::Error> {
+        let mut previous: Option<Cow<'de, str>> = None;
+        let mut ordered = true;
+        while let Some(key) = entries.next_key_seed(Key)? {
+            if previous.as_ref().is_some_and(|p| payload_value::key_order(p, &key) != Ordering::Less) {
+                ordered = false;
+            }
+            entries.next_value::<de::IgnoredAny>()?;
+            previous = Some(key);
+        }
+        Ok(ordered)
+    }
+}
+
+fn write(value: Raw<'_>, out: &mut dyn Write, depth: usize, mode: Mode) -> StoreResult<()> {
     if value.first() == b'"' && !value.0.contains('\\') {
-        // A string without escapes is already written as serde_json writes it.
-        out.extend_from_slice(value.0.as_bytes());
+        out.write_all(value.0.as_bytes())?;
         return Ok(());
     }
-    let start = out.len();
-    let abort = Cell::new(Abort::None);
-    match read(value.0, Inline { out: &mut *out, depth, mode, abort: &abort }) {
-        Ok(()) => return Ok(()),
-        Err(error) => match abort.take() {
-            Abort::None => return Err(error),
-            Abort::Failed(failure) => return Err(failure),
-            Abort::Unordered => out.truncate(start),
-        },
-    }
-    if value.first() == b'{' {
-        let object = read(value.0, Members { distinct: mode == Mode::Strict })?;
-        let members: Vec<_> = object.members().collect();
-        if mode == Mode::Json {
-            return write_json_object(members, out, |_, member, out| write(member, out, depth + 1, mode));
-        }
-        canonical_members(members, out, depth, mode)
-    } else {
-        out.push(b'[');
-        for (index, element) in value.elements()?.into_iter().flatten().enumerate() {
-            if index > 0 {
-                out.push(b',');
-            }
-            write(element, out, depth + 1, mode)?;
-        }
-        out.push(b']');
-        Ok(())
-    }
-}
-
-fn canonical_members(mut members: Vec<(&str, Raw<'_>)>, out: &mut Vec<u8>, depth: usize, mode: Mode) -> StoreResult<()> {
-    if depth >= payload_value::DEPTH_LIMIT {
+    if mode != Mode::Json && depth >= payload_value::DEPTH_LIMIT && matches!(value.first(), b'{' | b'[') {
         return Err(invalid_payload());
     }
-    members.sort_by(|a, b| payload_value::key_order(a.0, b.0));
-    out.push(b'{');
-    for (index, (key, member)) in members.into_iter().enumerate() {
-        if index > 0 {
-            out.push(b',');
-        }
-        serde_json::to_writer(&mut *out, key)?;
-        out.push(b':');
-        write(member, out, depth + 1, mode)?;
+    if value.first() == b'{' && !read(value.0, Ordered)? {
+        let object = read(value.0, Members { distinct: mode == Mode::Strict })?;
+        return write_members(object.members().collect(), out, depth, mode);
     }
-    out.push(b'}');
-    Ok(())
+    let failure = Cell::new(None);
+    read(value.0, Inline { out, depth, mode, failure: &failure })
+        .map_err(|error| failure.take().unwrap_or(error))
+}
+
+fn write_members(mut members: Vec<(&str, Raw<'_>)>, out: &mut dyn Write, depth: usize, mode: Mode) -> StoreResult<()> {
+    if mode != Mode::Json {
+        members.sort_by(|a, b| payload_value::key_order(a.0, b.0));
+    }
+    write_json_object(members, out, |_, member, out| write(member, out, depth + 1, mode))
 }
 
 /// Checks a text as a parse would. With `token`, it stops at and notes an object
@@ -337,40 +601,34 @@ impl<'de> Visitor<'de> for Check<'_> {
     }
 }
 
-/// Writes one value, stopping with `Abort::Unordered` at an object whose keys
-/// are not strictly ascending in `payload_value::key_order`. Ascending keys are
-/// distinct, so a parse keeps them in text order, and they are already in the
-/// order an encoding sorts them into.
+/// Streams arrays and objects whose keys are already distinct and ordered.
 struct Inline<'o, 'c> {
-    out: &'o mut Vec<u8>,
+    out: &'o mut dyn Write,
     depth: usize,
     mode: Mode,
-    abort: &'c Cell<Abort>,
+    failure: &'c Cell<Option<StoreError>>,
 }
 
 impl Inline<'_, '_> {
-    fn fail<E: de::Error>(&self, abort: Abort) -> E {
-        self.abort.set(abort);
+    fn fail<E: de::Error>(&self, error: impl Into<StoreError>) -> E {
+        self.failure.set(Some(error.into()));
         E::custom("stored JSON write stopped")
     }
 
-    fn number<E: de::Error>(self, number: f64, json: impl serde::Serialize) -> Result<(), E> {
+    fn bytes<E: de::Error>(&mut self, bytes: &[u8]) -> Result<(), E> {
+        self.out.write_all(bytes).map_err(|error| self.fail(error))
+    }
+
+    fn number<E: de::Error>(mut self, number: f64, json: impl serde::Serialize) -> Result<(), E> {
         match self.mode {
-            Mode::Canonical | Mode::Strict => payload_value::write_number(number, &mut *self.out)
-                .map_err(|error| self.fail(Abort::Failed(lww::error(error)))),
-            Mode::Json => serde_json::to_writer(&mut *self.out, &json).map_err(|error| self.fail(Abort::Failed(error.into()))),
+            Mode::Canonical | Mode::Strict => payload_value::write_number(number, &mut self.out)
+                .map_err(|error| self.fail(lww::error(error))),
+            Mode::Json => serde_json::to_writer(&mut *self.out, &json).map_err(|error| self.fail(error)),
         }
     }
 
-    fn nested(&mut self) -> Inline<'_, '_> {
-        Inline { out: &mut *self.out, depth: self.depth + 1, mode: self.mode, abort: self.abort }
-    }
-
-    fn enter<E: de::Error>(&self) -> Result<(), E> {
-        if self.mode != Mode::Json && self.depth >= payload_value::DEPTH_LIMIT {
-            return Err(self.fail(Abort::Failed(invalid_payload())));
-        }
-        Ok(())
+    fn member<E: de::Error>(&mut self, value: &RawValue) -> Result<(), E> {
+        write(Raw(value.get()), self.out, self.depth + 1, self.mode).map_err(|error| self.fail(error))
     }
 }
 
@@ -386,13 +644,11 @@ impl<'de> Visitor<'de> for Inline<'_, '_> {
     fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str("a JSON value")
     }
-    fn visit_bool<E: de::Error>(self, value: bool) -> Result<(), E> {
-        self.out.extend_from_slice(if value { b"true" } else { b"false" });
-        Ok(())
+    fn visit_bool<E: de::Error>(mut self, value: bool) -> Result<(), E> {
+        self.bytes(if value { b"true" } else { b"false" })
     }
-    fn visit_unit<E: de::Error>(self) -> Result<(), E> {
-        self.out.extend_from_slice(b"null");
-        Ok(())
+    fn visit_unit<E: de::Error>(mut self) -> Result<(), E> {
+        self.bytes(b"null")
     }
     fn visit_i64<E: de::Error>(self, value: i64) -> Result<(), E> {
         self.number(value as f64, value)
@@ -404,44 +660,29 @@ impl<'de> Visitor<'de> for Inline<'_, '_> {
         self.number(value, value)
     }
     fn visit_str<E: de::Error>(self, value: &str) -> Result<(), E> {
-        serde_json::to_writer(&mut *self.out, value).map_err(|error| self.fail(Abort::Failed(error.into())))
+        serde_json::to_writer(&mut *self.out, value).map_err(|error| self.fail(error))
     }
     fn visit_seq<A: SeqAccess<'de>>(mut self, mut values: A) -> Result<(), A::Error> {
-        self.enter()?;
-        self.out.push(b'[');
+        self.bytes(b"[")?;
         let mut first = true;
-        loop {
-            let length = self.out.len();
-            if !first {
-                self.out.push(b',');
-            }
-            if values.next_element_seed(self.nested())?.is_none() {
-                self.out.truncate(length);
-                break;
-            }
+        while let Some(value) = values.next_element::<&'de RawValue>()? {
+            if !first { self.bytes(b",")?; }
+            self.member(value)?;
             first = false;
         }
-        self.out.push(b']');
-        Ok(())
+        self.bytes(b"]")
     }
     fn visit_map<A: MapAccess<'de>>(mut self, mut entries: A) -> Result<(), A::Error> {
-        self.enter()?;
-        self.out.push(b'{');
-        let mut previous: Option<Cow<'de, str>> = None;
+        self.bytes(b"{")?;
+        let mut first = true;
         while let Some(key) = entries.next_key_seed(Key)? {
-            if let Some(previous) = &previous {
-                if payload_value::key_order(previous, &key) != Ordering::Less {
-                    return Err(self.fail(Abort::Unordered));
-                }
-                self.out.push(b',');
-            }
-            serde_json::to_writer(&mut *self.out, key.as_ref()).map_err(|error| self.fail(Abort::Failed(error.into())))?;
-            self.out.push(b':');
-            entries.next_value_seed(self.nested())?;
-            previous = Some(key);
+            if !first { self.bytes(b",")?; }
+            serde_json::to_writer(&mut *self.out, key.as_ref()).map_err(|error| self.fail(error))?;
+            self.bytes(b":")?;
+            self.member(entries.next_value::<&'de RawValue>()?)?;
+            first = false;
         }
-        self.out.push(b'}');
-        Ok(())
+        self.bytes(b"}")
     }
 }
 
@@ -512,6 +753,31 @@ impl<'de> Visitor<'de> for Members {
     }
 }
 
+/// Reads every member occurrence of an object in text order, repeated keys included, with
+/// the text of its value.
+struct Spans;
+
+impl<'de> DeserializeSeed<'de> for Spans {
+    type Value = Vec<(Cow<'de, str>, &'de str)>;
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
+        deserializer.deserialize_map(self)
+    }
+}
+
+impl<'de> Visitor<'de> for Spans {
+    type Value = Vec<(Cow<'de, str>, &'de str)>;
+    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("an object")
+    }
+    fn visit_map<A: MapAccess<'de>>(self, mut entries: A) -> Result<Self::Value, A::Error> {
+        let mut members = Vec::new();
+        while let Some(key) = entries.next_key_seed(Key)? {
+            members.push((key, entries.next_value::<&'de RawValue>()?.get()));
+        }
+        Ok(members)
+    }
+}
+
 struct Elements;
 
 impl<'de> DeserializeSeed<'de> for Elements {
@@ -533,6 +799,44 @@ impl<'de> Visitor<'de> for Elements {
         }
         Ok(elements)
     }
+}
+
+/// Check the reassembled document while its original row is still available.
+pub(super) fn verify_source(
+    reader: &mut (impl std::io::Read + std::io::Seek),
+    emit: impl FnOnce(&mut dyn Write) -> StoreResult<()>,
+) -> StoreResult<()> {
+    use std::io::{self, BufRead, BufReader};
+
+    struct Compare<R>(BufReader<R>, bool);
+
+    impl<R: io::Read> Write for Compare<R> {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            if self.1 || bytes.is_empty() {
+                return Ok(bytes.len());
+            }
+            let expected = self.0.fill_buf()?;
+            let n = expected.len().min(bytes.len());
+            if n == 0 || expected[..n] != bytes[..n] {
+                self.1 = true;
+                return Ok(bytes.len());
+            }
+            self.0.consume(n);
+            Ok(n)
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    reader.rewind()?;
+    let mut compare = Compare(BufReader::with_capacity(64 * 1024, reader), false);
+    emit(&mut compare)?;
+    if compare.1 || !compare.0.fill_buf()?.is_empty() {
+        return Err(StoreError::Validation { message: "Stored bytes differ from the source".to_owned() });
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -576,8 +880,37 @@ mod tests {
     }
 
     fn assert_same(text: &str) {
+        let expected = holds_raw_value_token(text, Depth::Limited).ok();
+        assert_eq!(scan_reader(text.as_bytes(), &mut |_, _, _, _| {}).ok(), expected, "{text}");
         for depth in [Depth::Limited, Depth::Unlimited] {
             assert_eq!(written(text, depth), parsed(text, depth), "{depth:?} {text}");
+        }
+    }
+
+    #[test]
+    fn streamed_member_ranges_keep_occurrences_and_local_spelling() {
+        let source = br#" {"p":[{"id": "m"} ],"\u0070":{"k":[ 1 ]}} "#;
+        let mut parts = Vec::new();
+        assert!(!scan_reader(&source[..], &mut |path, lead, range, compact| {
+            assert_eq!(lead, source[range.start]);
+            parts.push((path.iter().map(|name| name.unwrap_or("[]")).collect::<Vec<_>>().join("."), &source[range], compact));
+        }).unwrap());
+        assert_eq!(parts, [
+            ("p.[].id".into(), &br#""m""#[..], true),
+            ("p.[]".into(), br#"{"id": "m"}"#, false),
+            ("p".into(), br#"[{"id": "m"} ]"#, false),
+            ("p.k.[]".into(), b"1", true),
+            ("p.k".into(), b"[ 1 ]", false),
+            ("p".into(), br#"{"k":[ 1 ]}"#, true),
+            ("".into(), br#"{"p":[{"id": "m"} ],"\u0070":{"k":[ 1 ]}}"#, false),
+        ]);
+        for suffix in [r#"\ud83d\ude00"#, "한", r#"\ud800"#, r#"\u001z"#] {
+            let text = format!(r#""{}{suffix}{}""#, "x".repeat(8189), "y".repeat(8192));
+            let expected = holds_raw_value_token(&text, Depth::Limited).ok();
+            assert_eq!(scan_reader(text.as_bytes(), &mut |_, _, _, _| {}).ok(), expected, "{suffix}");
+        }
+        for invalid in [b"\"\xff\"".as_slice(), b"{} \x0b", br#"{"a":1e400}"#] {
+            assert!(matches!(scan_reader(invalid, &mut |_, _, _, _| {}), Err(StoreError::Validation { .. })));
         }
     }
 
@@ -751,6 +1084,62 @@ mod tests {
             let mut text = String::new();
             generator.value(0, &mut text);
             assert_canonicalizes(&text);
+        }
+    }
+
+    /// What `member_spans` must return for `text`: the parse's error, `None` where the parse
+    /// sees no object or decodes the raw value token, otherwise every occurrence in order.
+    fn assert_spans(text: &str) {
+        for depth in [Depth::Limited, Depth::Unlimited] {
+            let spans = member_spans(text, depth);
+            let document = match Document::parse(text, depth) {
+                Ok(document) => document,
+                Err(_) => {
+                    assert!(spans.is_err(), "{depth:?} {text}");
+                    continue;
+                }
+            };
+            let object = document.value().object().unwrap();
+            let Some(spans) = spans.unwrap() else {
+                assert!(object.is_none() || matches!(document.text, Cow::Owned(_)), "{depth:?} {text}");
+                continue;
+            };
+            assert!(matches!(document.text, Cow::Borrowed(_)), "{depth:?} {text}");
+            let mut end = 0;
+            let mut last: Vec<(String, &str)> = Vec::new();
+            for span in &spans {
+                assert!(span.value.start >= end && text[end..span.value.start].trim_end().ends_with(':'), "{text}");
+                end = span.value.end;
+                let value = &text[span.value.clone()];
+                match last.iter_mut().find(|(name, _)| *name == span.name) {
+                    Some(member) => member.1 = value,
+                    None => last.push((span.name.to_string(), value)),
+                }
+            }
+            let parsed: Vec<(String, &str)> = object.unwrap().members().map(|(name, raw)| (name.to_owned(), raw.0)).collect();
+            assert_eq!(last, parsed, "{depth:?} {text}");
+        }
+    }
+
+    #[test]
+    fn member_spans_locate_every_occurrence_the_parse_reads() {
+        let mut texts = edge_texts();
+        texts.extend([
+            "\t{ \"a\" :\n1 ,\"\\u0061\":[ 2 ] , \"\":{\"x\":null} }\r\n".to_owned(),
+            r#"{"\u0000":"\u001F","\u001f":0,"a\"b":"\ud83d\ude00"}"#.to_owned(),
+            r#"{"b":{"$serde_json::private::RawValue":"1"}}"#.to_owned(),
+            r#"{"a":1e400}"#.to_owned(),
+            r#"{"a":"\ud800"}"#.to_owned(),
+            format!("{{\"a\":{}}}", nested(128, "[", "]")),
+        ]);
+        for text in &texts {
+            assert_spans(text);
+        }
+        let mut generator = Generator(0x5ba7);
+        for _ in 0..3000 {
+            let mut text = String::new();
+            generator.value(0, &mut text);
+            assert_spans(&text);
         }
     }
 

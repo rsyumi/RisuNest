@@ -124,7 +124,7 @@ const productionCharacterStore: RisunestCharacterStore = {
                 if (character.trashTime !== undefined) return
                 from = trashCharacterFromOrder(root, id, database().characters)
                 if (from) character.trashTime = Date.now()
-            })
+            }, { characterOrder: true })
         }
         return from ? { status: 'applied', from } : { status: 'not-found' }
     }),
@@ -143,7 +143,7 @@ const productionCharacterStore: RisunestCharacterStore = {
                 root.characterOrder = repairCharacterOrder(root.characterOrder ?? [], active)
                 at = placeCharacter(root.characterOrder, id, to)
                 delete character.trashTime
-            })
+            }, { characterOrder: true })
         }
         return at ? { status: 'applied', at } : { status: 'not-found' }
     }),

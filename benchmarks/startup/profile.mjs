@@ -8,6 +8,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { buildBenchmarkConfig } from '../phase3/tauri-cdp.mjs'
 import { connect, delay, instrumentation, waitForInteractive } from './cdp.mjs'
+import { readNativeRoot } from '../support/nativeRoot.mjs'
 import { sanitizeMetrics } from './metrics.mjs'
 import { observeWal, readWindowsMemory } from './host-metrics.mjs'
 import { runOnPrivateDesktop } from './background.mjs'
@@ -311,7 +312,7 @@ async function main() {
             elapsedVisibleAfterStartup: !!document.querySelector('.loading-progress > [aria-live="off"]'),
             interaction: window.__startupMetrics?.interaction,
             firstRevision: window.__startupMetrics?.firstRevision,
-            lastRevision: (await window.__TAURI_INTERNALS__.invoke('pds_read_root')).revision,
+            lastRevision: await window.__TAURI_INTERNALS__.invoke('pds_read_revision'),
             usedHeapBytes: performance.memory?.usedJSHeapSize ?? null,
             sampledPeakHeapBytes: window.__startupMetrics?.peakHeapBytes,
             maxMediaInFlight: window.__startupMetrics?.maxMediaInFlight,
@@ -467,7 +468,7 @@ async function main() {
             const modeResult = await client.evaluate(`(async () => {
                 try {
                 const invoke = window.__TAURI_INTERNALS__.invoke;
-                const current = await invoke('pds_read_root');
+                const current = await (${readNativeRoot})(invoke);
                 current.value.plugins[0].enabled = ${scenario.mode !== 'scalable'};
                 await invoke('pds_commit', {commit: {expectedRevision: current.revision, root: current.value}, assetAliases: []});
                 return {success: true};

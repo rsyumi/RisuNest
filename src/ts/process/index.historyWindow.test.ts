@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { safeStructuredClone } from '../safeStructuredClone'
 
 const mocks = vi.hoisted(() => ({
     diagnosticEvents: [] as Record<string, unknown>[],
@@ -256,7 +257,7 @@ function installWindowed(stored: Message[], conversation: Partial<Chat> = {}) {
                 stored.splice(absoluteStartIndex + localStart, deleteCount, ...structuredClone(replacement))
                 chat.message.splice(localStart, deleteCount, ...structuredClone(replacement))
                 const { message: _message, ...metadata } = chat
-                Object.assign(owner.chats[0], structuredClone(metadata))
+                Object.assign(owner.chats[0], safeStructuredClone(metadata))
                 mutations.push({ start: absoluteStartIndex + localStart, deleteCount, messages: structuredClone(replacement) })
                 return true
             },

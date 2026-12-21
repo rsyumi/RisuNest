@@ -253,12 +253,11 @@ impl PersistentStore {
             characters.insert(id, hash.clone());
             aliases.insert(alias, hash);
         }
-        let order: Option<String> = self.connection.query_row(
-            "SELECT CASE WHEN json_type(value, '$.characterOrder')='array'
-             THEN json_extract(value, '$.characterOrder') END FROM root WHERE generation=?1", [&generation], |row| row.get(0),
-        ).optional()?.flatten();
-        let order: Vec<serde_json::Value> = order.map(|order| serde_json::from_str(&order)).transpose()
-            .map_err(|_| SyncError::new("invalid-character-order", 409))?.unwrap_or_default();
+        let order = match super::root_store::read_header(&self.connection, &generation)? {
+            Some(_) => super::query::read_root_fields(&self.connection, &generation, &["characterOrder"])?.remove("characterOrder"),
+            None => None,
+        };
+        let order = match order { Some(serde_json::Value::Array(order)) => order, _ => Vec::new() };
         let mut display = Vec::new();
         let mut folder_alias = self.connection.prepare_cached(
             "SELECT object_hash FROM asset_aliases WHERE generation=?1 AND kind='asset' AND logical_key=?2",
@@ -407,6 +406,7 @@ impl PersistentStore {
         crate::external_storage::lww_residency::remove_connection_sources(&self.repository_root, connection_id, |orphans| {
             let rows = self.connection.unchecked_transaction().map_err(std::io::Error::other)?;
             let sizes = cas.stat_objects(orphans.iter().map(String::as_str))?;
+            let mut deleted = Vec::new();
             for (hash, size) in orphans.iter().zip(sizes) {
                 if size.is_some() {
                     continue;
@@ -417,23 +417,33 @@ impl PersistentStore {
                     }
                 }
                 rows.execute("DELETE FROM asset_objects WHERE object_hash=?1", [hash]).map_err(std::io::Error::other)?;
+                deleted.push(hash.to_owned());
             }
-            rows.commit().map_err(std::io::Error::other)
+            rows.commit().map_err(std::io::Error::other)?;
+            super::image_geometry::forget(&self.repository_root, &deleted);
+            Ok(())
         })
         .map_err(|error| SyncError { cause: Some(format!("{:?}", error.kind)), ..SyncError::new("local-storage", 503) })
     }
     pub(crate) fn selected_character_asset_hashes(&self, character_id: &str) -> super::StoreResult<Vec<String>> {
         let generation = super::active_generation(&self.connection)?;
         let mut roots = crate::asset_repository::migration_gc::AssetRootSet::default();
-        for query in [
-            "SELECT detail FROM characters WHERE generation=?1 AND character_id=?2",
-            "SELECT detail FROM conversations WHERE generation=?1 AND character_id=?2",
-            "SELECT value FROM messages WHERE generation=?1 AND character_id=?2",
-        ] {
-            let mut statement = self.connection.prepare(query)?;
-            let rows = statement.query_map(rusqlite::params![generation, character_id], |row| row.get::<_,String>(0))?;
-            for row in rows { super::snapshot::observe_json_value(&serde_json::from_str(&row?)?, None, &mut roots); }
+        let mut observe = |key: Option<&str>, bytes: &[u8]| -> super::StoreResult<()> {
+            super::snapshot::observe_json_value(&serde_json::from_slice(bytes)?, key, &mut roots);
+            Ok(())
+        };
+        let character = super::query::character_owner(character_id);
+        if super::query::record_exists(&self.connection, &generation, character)? {
+            super::record_fields::visit_record_values(&self.connection, &generation, character, &mut observe)?;
         }
+        let conversation_ids = self.connection.prepare("SELECT conversation_id FROM conversations WHERE generation=?1 AND character_id=?2")?
+            .query_map(rusqlite::params![generation, character_id], |row| row.get::<_,String>(0))?.collect::<std::result::Result<Vec<_>,_>>()?;
+        for conversation_id in conversation_ids {
+            let owner = super::query::conversation_owner(character_id, &conversation_id);
+            super::record_fields::visit_record_values(&self.connection, &generation, owner, &mut observe)?;
+        }
+        let mut messages = self.connection.prepare("SELECT value FROM messages WHERE generation=?1 AND character_id=?2")?;
+        for row in messages.query_map(rusqlite::params![generation, character_id], |row| row.get::<_,String>(0))? { observe(None, row?.as_bytes())?; }
         let image: Option<String> = self.connection.query_row(
             "SELECT image FROM characters WHERE generation=?1 AND character_id=?2",
             rusqlite::params![generation, character_id], |row| row.get(0),
@@ -1155,6 +1165,7 @@ impl PersistentStore {
                         return Ok(());
                     }
                     let mut objects = Vec::new();
+                    let mut deleted = Vec::new();
                     let sizes = cas.stat_objects(hashes.iter().map(String::as_str))?;
                     let rows = self.connection.unchecked_transaction()?;
                     for (hash, size) in hashes.into_iter().zip(sizes) {
@@ -1169,10 +1180,12 @@ impl PersistentStore {
                                 "DELETE FROM asset_objects WHERE object_hash=?1",
                                 [&hash],
                             )?;
+                            deleted.push(hash);
                         }
                         objects.push(object);
                     }
                     rows.commit()?;
+                    super::image_geometry::forget(&self.repository_root, &deleted);
                     objects
                 };
                 if objects.is_empty() {

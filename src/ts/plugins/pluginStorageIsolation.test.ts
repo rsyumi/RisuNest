@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import type { PersistentRoot, PluginStorageMutation, PluginStorageValueQuery } from '../storage/persistentDataStore'
+import type { PluginStorageMutation, PluginStorageValueQuery } from '../storage/persistentDataStore'
 import { createLeaseStub, createStoreStub } from '../storage/persistentDataStore.testSupport'
 import { createPluginStorageStore } from './pluginStorageStore'
 import { applyPluginDatabaseUpdate } from './pluginDatabaseAccess'
@@ -18,7 +18,7 @@ function sharedStore(initial: readonly Row[]) {
     const committed: PluginStorageMutation[] = []
     const store = createStoreStub({
         open: vi.fn(async () => undefined),
-        readRoot: vi.fn(async () => ({ revision: 1, value: {} as PersistentRoot })),
+        readRevision: vi.fn(async () => 1),
         queryPluginStorage: vi.fn(async () => ({
             revision: 1,
             items: rows.map((row) => ({

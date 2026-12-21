@@ -34,6 +34,15 @@ fn assert_received(store: &PersistentStore, segment: &Value, catalog: &Value) {
     assert!(root["NAIImgUrl"] == *catalog);
 }
 
+fn assert_future_split_unit(store: &PersistentStore, (key, value): (UnitKey, UnitValue)) {
+    let page = store.lww_read_unit_state(store.lww_binding_authority().unwrap(), None, 1000).unwrap();
+    assert_eq!(page.entries.iter().find(|entry| entry.key == key).unwrap().value, value);
+    let UnitValue::Object { descriptor, .. } = value else { panic!() };
+    for hash in std::iter::once(&descriptor.object_hash).chain(&descriptor.dependencies) {
+        assert!(store.lww_verified_object_present(hash).unwrap(), "missing future unit control {hash}");
+    }
+}
+
 #[test]
 fn large_units_publish_and_receive_through_segments_and_data_catalogs() {
     for repository_id in super::lww_tests::representative_repository_ids() {
@@ -51,6 +60,7 @@ fn compaction_captures_large_unit_bodies_before_segments_retire() {
     for repository_id in super::lww_tests::representative_repository_ids() {
         run(async {
             let (mut f, segment, catalog) = large_fixture(&repository_id);
+            let future = f.a.seed_future_split_unit();
             f.publish_a().await;
             let job = tempfile::tempdir().unwrap();
             let writer = f.a.lww_clock_state().unwrap().writer_id;
@@ -62,6 +72,7 @@ fn compaction_captures_large_unit_bodies_before_segments_retire() {
             }
             assert!(f.receive_b().await > 0);
             assert_received(&f.b, &segment, &catalog);
+            assert_future_split_unit(&f.b, future);
         });
     }
 }
@@ -172,13 +183,17 @@ fn restore_original_backup(populate: impl FnOnce(&mut PersistentStore)) -> (temp
 #[test]
 fn original_backup_restores_a_large_unit_above_the_metadata_bound() {
     let large = json!("x".repeat(risunest_sync_wire::MAX_METADATA_BYTES));
+    let mut future = None;
     let (_destination, store) = restore_original_backup(|source| {
+        source.seed_previous_binding();
+        future = Some(source.seed_future_split_unit());
         set(source, &["root", "additionalPrompt"], large.clone());
         let key = UnitKey::new(&["root", "additionalPrompt"]).unwrap();
         assert!(source.lww_read_outbox(0.into(), 100).unwrap().entries.iter()
             .any(|entry| entry.key == key && matches!(entry.value, UnitValue::Object { .. })));
     });
     assert!(store.read_root(None).unwrap().value["additionalPrompt"] == large);
+    assert_future_split_unit(&store, future.unwrap());
 }
 
 #[test]

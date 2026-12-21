@@ -57,6 +57,7 @@ vi.mock('src/ts/process/transformers', async () => (await import('../process/tes
 vi.mock('src/ts/process/memory/hanuraiMemory', async () => (await import('../process/tests/sendChatTestHarness')).hanuraiMemoryModule())
 vi.mock('src/ts/process/memory/hypav2', async () => (await import('../process/tests/sendChatTestHarness')).hypav2Module())
 vi.mock('src/ts/process/memory/hypav3', () => ({
+    createHypaV3Preset: (name: string, settings: Record<string, unknown>) => ({ name, settings }),
     getCurrentHypaV3Preset: () => ({ settings: {
         preserveOrphanedMemory: false, useExperimentalImpl: false,
         recentMemoryRatio: 0, similarMemoryRatio: 0, queryChatCount: 1,
@@ -189,7 +190,7 @@ function createAccess(flushPendingData = flushPendingDataLocally): PluginDatabas
         reportIdentityReplacementRejected: vi.fn(),
         getNavigationGeneration: getPersistentNavigationGeneration,
         readPluginStorageSnapshot: async () => ({}),
-        snapshot: <T>(value: T) => JSON.parse(JSON.stringify(value)) as T,
+        snapshot: <T>(value: T) => value === undefined ? value : JSON.parse(JSON.stringify(value)) as T,
     })
 }
 
@@ -616,8 +617,9 @@ describe.each<Mode>(['history-limit', 'complete', 'standard-hypa'])('public chat
 
 
 describe('public writes to the complete streaming conversation', () => {
-    async function setup(edit?: SetterCase, hasSibling = false, triggerReplacesList = false) {
+    async function setup(edit?: SetterCase, hasSibling = false, triggerReplacesList = false, prepare?: (initial: Database) => void) {
         const initial = database()
+        prepare?.(initial)
         const chat = initial.characters[0].chats[0]
         chat.message = [
             { role: 'user', data: 'first', chatId: 'a' },
@@ -672,6 +674,36 @@ describe('public writes to the complete streaming conversation', () => {
             }, { timeout: 3000 })
         } finally {
             await unmount(settings)
+            fixture.access.closeReadBaselines()
+        }
+    })
+
+    it('answers a whole-database read with the settings a subset read returns after a mirrored setting is written', async () => {
+        const keys = ['characters', 'modules', 'personas', 'plugins', 'pluginCustomStorage', 'maxContext', 'maxResponse', 'temperature', 'selectedPersona', 'moduleIntergration']
+        const settings = keys.filter(key => key !== 'characters' && key !== 'pluginCustomStorage')
+        const fixture = await setup('database', false, false, initial => {
+            initial.botPresets = [{ name: 'Preset A', id: 'preset-a', maxContext: 8_192, maxResponse: 128 } as unknown as Database['botPresets'][number]]
+            initial.personas = [{ id: 'persona-a', name: 'A', personaPrompt: '', icon: '' }, { id: 'persona-b', name: 'B', personaPrompt: '', icon: '' }]
+            initial.selectedPersona = 1
+            initial.modules = [{ id: 'module-a', name: 'Module A', description: '', lorebook: [] }] as unknown as Database['modules']
+        })
+        try {
+            // The write goes to the selected preset; the stored root keeps the value it had.
+            await fixture.access.setDatabaseLite({ maxContext: 4_321 }, keys)
+            await fixture.runtime.flushPendingDataLocally('mirrored-setting')
+            const subset = await fixture.access.getDatabaseSnapshot(settings, keys)
+            expect(subset).toMatchObject({ maxContext: 4_321, selectedPersona: 1, modules: [{ id: 'module-a' }] })
+            const whole: Record<string, unknown> = {}
+            const reader = (await fixture.access.getDatabaseSnapshotStream('all', keys)).getReader()
+            for (let next = await reader.read(); !next.done; next = await reader.read()) {
+                for (const chunk of next.value.type === 'batch' ? next.value.chunks : [next.value]) {
+                    if (chunk.type === 'set') whole[chunk.key] = chunk.value
+                    if (chunk.type === 'arrayStart') whole[chunk.key] = []
+                    if (chunk.type === 'arrayPush') (whole[chunk.key] as unknown[]).push(chunk.value)
+                }
+            }
+            expect(Object.fromEntries(settings.map(key => [key, whole[key]]))).toEqual(subset)
+        } finally {
             fixture.access.closeReadBaselines()
         }
     })

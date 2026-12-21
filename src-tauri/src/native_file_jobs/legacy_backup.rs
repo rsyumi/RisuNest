@@ -708,6 +708,7 @@ fn io_job_error(error: io::Error) -> NativeJobError {
 
 fn store_job_error(error: crate::persistent_store::StoreError) -> NativeJobError {
     let code = match &error {
+        crate::persistent_store::StoreError::DiskFull { .. } => "local-storage-full",
         crate::persistent_store::StoreError::RevisionConflict { .. } => "revision-conflict",
         crate::persistent_store::StoreError::Validation { .. } => "invalid-source",
         _ => "store-error",
@@ -1425,6 +1426,11 @@ mod tests {
             let staged = prepare_cold_with_limit(&entry, &NeverCancelled, &UnexpectedRead, limit).unwrap();
             assert_eq!(staged, Err(restore::ColdPayloadUnavailable::TooLarge));
         }
+    }
+
+    #[test]
+    fn legacy_export_reports_local_storage_full() {
+        assert_eq!(store_job_error(io::Error::from(io::ErrorKind::StorageFull).into()).code, "local-storage-full");
     }
 
     #[test]

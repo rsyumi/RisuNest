@@ -25,7 +25,7 @@ export function lazyAppBoundaries(): Plugin {
             const owner = importer?.replaceAll('\\', '/')
             if (!owner?.startsWith(`${root}/src/`) || !(owner === `${root}/src/App.svelte` || [...retained].some(file => owner.endsWith(`/${file}`)))) return null
             if (!(source.startsWith('.') || source.startsWith('src/') || source.replaceAll('\\', '/').startsWith(`${root}/src/`))) return null
-            if (/appLock\/(?:input|appLock\.svelte)$/.test(source) || /(?:syncExitProduction|diagnostics|pluginReloadActivity)$/.test(source)) return null
+            if (/appLock\/(?:input|appLock\.svelte)$/.test(source) || /(?:syncExitProduction|diagnostics|pluginReloadActivity|bootFailureClassification)$/.test(source)) return null
             const file = source.split('/').at(-1)!
             const route = lazyScreens.get(file)
             if (route) return `\0lazy-app-${route}`

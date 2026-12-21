@@ -109,25 +109,21 @@ fn export_compatible_local_backup_with_limit(
         .map_err(store_job_error)?;
         let mut projector = Projector::new(target)?;
         let reference_root = parse(
-            reader
-                .connection
-                .query_row(
-                    "SELECT value FROM root WHERE generation=?1",
-                    [&reader.target.generation],
-                    |row| row.get(0),
-                )
-                .map_err(sql)?,
+            export::root_text(&reader.connection, &reader.target.generation).map_err(store_job_error)?,
         )?;
         projector.set_personas(&reference_root)?;
         if target == CompatibilityTarget::PocketRisu {
             let mut statement = reader
                 .connection
-                .prepare("SELECT value FROM bot_presets WHERE generation=?1")
+                .prepare("SELECT preset_id FROM bot_presets WHERE generation=?1")
                 .map_err(sql)?;
             let mut rows = statement.query([&reader.target.generation]).map_err(sql)?;
             let mut names = HashSet::new();
             while let Some(row) = rows.next().map_err(sql)? {
-                if let Some(name) = parse(row.get(0).map_err(sql)?)?
+                let preset_id: String = row.get(0).map_err(sql)?;
+                let text = export::preset_text(&reader.connection, &reader.target.generation, &preset_id)
+                    .map_err(store_job_error)?;
+                if let Some(name) = parse(text)?
                     .get("name")
                     .and_then(Value::as_str)
                 {
@@ -418,7 +414,7 @@ fn write_database(
         "SELECT count(*) FROM characters WHERE generation=?1 AND archived_object IS NOT NULL",
         &[generation])?;
     projector.losses.add("archived-characters", archived);
-    let mut statement=connection.prepare("SELECT character_id,detail FROM characters WHERE generation=?1 AND archived_object IS NULL ORDER BY configured_index ASC").map_err(sql)?;
+    let mut statement=connection.prepare("SELECT character_id FROM characters WHERE generation=?1 AND archived_object IS NULL ORDER BY configured_index ASC").map_err(sql)?;
     let mut rows = statement.query([generation]).map_err(sql)?;
     while let Some(row) = rows.next().map_err(sql)? {
         check_cancelled(cancel).map_err(local_backup_error)?;
@@ -433,15 +429,7 @@ fn write_database(
         "SELECT count(*) FROM bot_presets WHERE generation=?1",
         &[generation],
     )?;
-    let mut root = parse(
-        connection
-            .query_row(
-                "SELECT value FROM root WHERE generation=?1",
-                [generation],
-                |r| r.get(0),
-            )
-            .map_err(sql)?,
-    )?;
+    let mut root = parse(export::root_text(connection, generation).map_err(store_job_error)?)?;
     let author_notes = author_note::preset_texts(&root);
     export::derive_identity_root(connection, generation, object(&mut root)?)
         .map_err(store_job_error)?;
@@ -471,15 +459,7 @@ fn write_database(
     let mut conversations = 0;
     for id in &ids {
         check_cancelled(cancel).map_err(local_backup_error)?;
-        let mut character = parse(
-            connection
-                .query_row(
-                    "SELECT detail FROM characters WHERE generation=?1 AND character_id=?2",
-                    params![generation, id],
-                    |r| r.get(0),
-                )
-                .map_err(sql)?,
-        )?;
+        let mut character = parse(export::character_text(connection, generation, id).map_err(store_job_error)?)?;
         owner
             .project_character(id, object(&mut character)?)
             .map_err(store_job_error)?;
@@ -499,14 +479,14 @@ fn write_database(
         write_pairs(&mut writer, &character)?;
         string(&mut writer, "chats")?;
         array_header(&mut writer, chats)?;
-        let mut statement=connection.prepare("SELECT conversation_id,detail FROM conversations WHERE generation=?1 AND character_id=?2 ORDER BY configured_index ASC").map_err(sql)?;
+        let mut statement=connection.prepare("SELECT conversation_id FROM conversations WHERE generation=?1 AND character_id=?2 ORDER BY configured_index ASC").map_err(sql)?;
         let mut rows = statement.query(params![generation, id]).map_err(sql)?;
         let mut actual = 0;
         while let Some(row) = rows.next().map_err(sql)? {
             check_cancelled(cancel).map_err(local_backup_error)?;
             let before = projector.losses.0.clone();
             let chat_id: String = row.get(0).map_err(sql)?;
-            let mut chat = parse(row.get(1).map_err(sql)?)?;
+            let mut chat = parse(export::conversation_text(connection, generation, id, &chat_id).map_err(store_job_error)?)?;
             author_note::materialize(&mut chat, &author_notes);
             let recovery = object(&mut chat)?.remove("rerollRecovery");
             object(&mut chat)?.remove("message");
@@ -546,13 +526,14 @@ fn write_database(
     string(&mut writer, "botPresets")?;
     array_header(&mut writer, preset_count)?;
     let mut statement = connection
-        .prepare("SELECT value FROM bot_presets WHERE generation=?1 ORDER BY configured_index ASC")
+        .prepare("SELECT preset_id FROM bot_presets WHERE generation=?1 ORDER BY configured_index ASC")
         .map_err(sql)?;
     let mut rows = statement.query([generation]).map_err(sql)?;
     let mut actual = 0;
     while let Some(row) = rows.next().map_err(sql)? {
         check_cancelled(cancel).map_err(local_backup_error)?;
-        let mut value = parse(row.get(0).map_err(sql)?)?;
+        let preset_id: String = row.get(0).map_err(sql)?;
+        let mut value = parse(export::preset_text(connection, generation, &preset_id).map_err(store_job_error)?)?;
         rewrite_assets(&mut value, assets);
         let preset_owner = FailureOwner { kind: "preset", name: name_of(&value), character: None };
         let value = projector.project("botPreset", &value).map_err(|error| error.owned_by(&preset_owner))?;
@@ -941,6 +922,48 @@ mod tests {
     use super::*;
     use crate::native_file_jobs::{JobKind, JobRegistry};
     use serde_json::json;
+
+    /// What the v1 store wrote for `export_identity_library`, one `<export> <length> <sha-256>`
+    /// line per export.
+    const V1_STORE_EXPORTS: &str = "\
+compatible risuai 2191 7e211e09db61a7622a8d67a7c1787b1c98ce1b7bbfc73f20c4dc4fa12a7404cf\n\
+compatible pocket-risu 2452 0cf25f5d182e6ef1615a307507f78fd491d9ba2fece1790fba8313a0981727a4\n\
+dataset 62484 5a030a52a6ba412ff9d06630733170d0c512f45e4111f9803cafabe7da115e97";
+
+    #[test]
+    fn compatible_and_dataset_bytes_match_the_v1_store() {
+        use sha2::Digest;
+        let directory = tempfile::tempdir().unwrap();
+        let (store, revision) = crate::persistent_store::export::export_identity_library(directory.path());
+        drop(store);
+        let mut exports = Vec::new();
+        for (name, target) in [("risuai", CompatibilityTarget::RisuAi), ("pocket-risu", CompatibilityTarget::PocketRisu)] {
+            let owned = directory.path().join(format!("owned-{name}"));
+            let handoff = directory.path().join(format!("handoff-{name}"));
+            std::fs::create_dir(&owned).unwrap();
+            std::fs::create_dir(&handoff).unwrap();
+            let output = directory.path().join(format!("{name}.bin"));
+            let job = JobRegistry::default().create(JobKind::ExportCompatibleLocalBackup).unwrap();
+            let store = PersistentStore::open(directory.path()).unwrap();
+            export_compatible_local_backup(target, Some(&output), revision, &owned, &handoff, store, &job).unwrap();
+            exports.push((format!("compatible {name}"), std::fs::read(&output).unwrap()));
+        }
+        let mut store = PersistentStore::open(directory.path()).unwrap();
+        let prepared = store.prepare_risu_save_export(revision).unwrap();
+        let owned = directory.path().join("owned-dataset");
+        std::fs::create_dir(&owned).unwrap();
+        let output = directory.path().join("dataset.json");
+        let job = JobRegistry::default().create(JobKind::ExportDataset).unwrap();
+        let handoff = directory.path().join("handoff-dataset");
+        crate::native_file_jobs::dataset_export::export_dataset(prepared, &owned, &handoff, Some(&output), &job).unwrap();
+        exports.push(("dataset".to_owned(), std::fs::read(&output).unwrap()));
+        let digests = exports
+            .iter()
+            .map(|(name, bytes)| format!("{name} {} {}", bytes.len(), hex::encode(sha2::Sha256::digest(bytes))))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert_eq!(digests, V1_STORE_EXPORTS);
+    }
 
     fn decode(path: &Path) -> Value {
         let bytes = std::fs::read(path).unwrap();

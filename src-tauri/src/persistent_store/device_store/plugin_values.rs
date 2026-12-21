@@ -337,7 +337,7 @@ impl DeviceStore {
         }).collect::<StoreResult<Vec<_>>>()?;
         let staged_keys = staged.iter().map(|staged| staged.as_ref().map(|staged| (staged.space.clone(), staged.key.clone()))).collect::<Vec<_>>();
         let epoch = self.plugin_read_epoch.clone();
-        let transaction = self.transaction()?;
+        let (transaction, publishes) = self.local_transaction()?;
         let mut written = std::collections::BTreeSet::new();
         for (mutation, staged) in mutations.iter().zip(&staged) {
             let (space, key) = match mutation {
@@ -445,7 +445,7 @@ impl DeviceStore {
         }).collect::<std::collections::BTreeSet<_>>() {
             admit_structure_row(&transaction, owner, space, key, text_value::MAX_VALUE_BYTES)?;
         }
-        finish_mutation(&transaction)?;
+        finish_mutation(&transaction, publishes)?;
         let observed = written.into_iter().map(|(space, key)| {
             let sequence = remote_sequence(&transaction, &epoch, owner, &space, &key)?;
             Ok(PluginDeviceObservation { space, key, sequence })

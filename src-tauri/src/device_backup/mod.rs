@@ -60,10 +60,7 @@ impl From<rusqlite::Error> for DeviceBackupError {
     fn from(failure: rusqlite::Error) -> Self {
         DeviceBackupError {
             cause: Some(crate::native_log::sqlite_failure(&failure)),
-            ..error(
-                "device-storage-failed",
-                "Device maintenance SQLite operation failed",
-            )
+            ..storage_error(failure, "Device maintenance SQLite operation failed")
         }
     }
 }
@@ -72,12 +69,13 @@ impl From<std::io::Error> for DeviceBackupError {
     fn from(failure: std::io::Error) -> Self {
         DeviceBackupError {
             cause: Some(format!("{:?}: {}", failure.kind(), crate::native_log::io_failure(&failure))),
-            ..error(
-                "device-storage-failed",
-                "Device maintenance filesystem operation failed",
-            )
+            ..storage_error(failure, "Device maintenance filesystem operation failed")
         }
     }
+}
+
+fn storage_error(failure: impl std::error::Error + 'static, message: &str) -> DeviceBackupError {
+    error(if crate::portable_backup::storage_full(&failure) { "local-storage-full" } else { "device-storage-failed" }, message)
 }
 
 fn error(code: &str, message: &str) -> DeviceBackupError {
@@ -133,6 +131,15 @@ pub(crate) struct Session {
     pub(crate) stage_id: Option<String>,
     pub(crate) action: String,
     pub(crate) failure_code: Option<String>,
+}
+
+impl Session {
+    /// Whether entry resumes this restore on the library, which opens the library before the
+    /// app starts.
+    pub(crate) fn resumes_library(&self) -> bool {
+        self.profile == "native-portable"
+            && matches!(self.phase.as_str(), "prepared" | "applying-device" | "committing-library")
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -353,6 +360,11 @@ impl DeviceBackupState {
         Ok(active_session(self.lock()?.connection.as_ref().unwrap())?.is_some())
     }
 
+    pub(crate) fn resumes_library(&self) -> Result<bool> {
+        Ok(active_session(self.lock()?.connection.as_ref().unwrap())?
+            .is_some_and(|session| session.resumes_library()))
+    }
+
     pub(crate) fn owns_native_restore_job(&self, job_id: &str) -> Result<bool> {
         Ok(active_session(self.lock()?.connection.as_ref().unwrap())?
             .is_some_and(|session| session.includes_library && session.job_id == job_id))
@@ -401,7 +413,7 @@ impl DeviceBackupState {
         for unit in units {
             let (key,value)=unit.map_err(|failure| match failure {
                 crate::persistent_store::StoreError::Validation{..} => error("device-metadata-invalid","Replacement unit is invalid"),
-                _ => error("device-storage-failed","Replacement unit could not be read"),
+                _ => storage_error(failure, "Replacement unit could not be read"),
             })?;
             transaction.execute("INSERT INTO replacement_units VALUES(?1,?2,?3)",params![id,String::from(key),serde_json::to_string(&value).map_err(|_|error("device-metadata-invalid","Replacement unit could not be encoded"))?])?;
         }
@@ -727,7 +739,7 @@ fn reclaim_free_pages(connection: &Connection) -> Result<()> {
         if before == 0 {
             return Ok(());
         }
-        connection.execute_batch("PRAGMA incremental_vacuum(4096)")?;
+        crate::sqlite_open::free_pages(connection, crate::sqlite_open::FREE_PAGES_PER_PASS)?;
         let after: i64 = connection.query_row("PRAGMA freelist_count", [], |row| row.get(0))?;
         require(
             after < before,

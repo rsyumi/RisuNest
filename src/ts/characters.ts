@@ -1010,6 +1010,7 @@ export async function removeConfirmedCharacter(
                     } else removeCharacterIdFromOrder(root, targetId)
                     character.trashTime = Date.now()
                 },
+                { characterOrder: true },
             )
         } else {
             changed = await deletePersistentCharacter(

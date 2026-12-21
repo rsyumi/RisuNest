@@ -1,5 +1,6 @@
 import '../androidNativeControl'
 import { invoke } from '@tauri-apps/api/core'
+import { listen } from '@tauri-apps/api/event'
 import { relaunch } from '../desktopRelaunch'
 import { isTauriIOS, isTauriMobile } from '../platform'
 import { NativeFileJobError, runNativeSnapshotRestore, type NativeFileJobStatus, type NativeSnapshotBodiesStarted, type NativeSnapshotBodyResult, type NativeSnapshotRestoreActivation } from './nativeFileJobs'
@@ -131,6 +132,15 @@ export function listNativePersistentSnapshots(): Promise<NativeSnapshotInfo[]> {
 
 export function getNativePersistentStorageStats(): Promise<NativePersistentStorageStats> {
     return invoke('pds_storage_stats')
+}
+
+/** Bytes of the source files that earlier restores kept in the source preservation area. */
+export function getNativePreservedSourceBytes(): Promise<number> {
+    return invoke('pds_preserved_sources_usage')
+}
+
+export function deleteNativePreservedSources(): Promise<void> {
+    return invoke('pds_preserved_sources_delete')
 }
 
 export function deleteNativePersistentSnapshot(id: string): Promise<void> {
@@ -368,26 +378,43 @@ export async function createPeriodicNativeSnapshotIfDue(
     return invoke<NativeSnapshotCreated>('pds_snapshot_create', { reason: 'periodic', keepCount: settings.snapshotKeepCount })
 }
 
-export function sweepNativeMessageObjects(): Promise<void> {
-    return invoke('pds_message_object_sweep')
-}
-
-export function schedulePeriodicNativeSnapshot(): void {
-    const run = () => {
-        void createPeriodicNativeSnapshotIfDue()
-            .catch((error) => {
-                console.error('Periodic native snapshot failed', error)
-            })
-            .then(() => sweepNativeMessageObjects())
-            .catch((error) => {
-                console.error('Periodic native object sweep failed', error)
-            })
-    }
+function whenIdle(run: () => void): void {
     if (typeof globalThis.requestIdleCallback === 'function') {
         globalThis.requestIdleCallback(run)
     } else {
         globalThis.setTimeout(run, 0)
     }
+}
+
+export function schedulePeriodicNativeSnapshot(): void {
+    let queued = false
+    const sweep = async () => {
+        try {
+            const more = await invoke<boolean | null>('pds_message_object_sweep')
+            if (more === true) requestSweep()
+            if (more === null) globalThis.setTimeout(requestSweep, 1000)
+        } catch (error) {
+            console.error('Periodic native object sweep failed', error)
+        }
+    }
+    function requestSweep() {
+        if (queued) return
+        queued = true
+        whenIdle(() => {
+            queued = false
+            void sweep()
+        })
+    }
+    const run = () => {
+        void createPeriodicNativeSnapshotIfDue()
+            .catch((error) => {
+                console.error('Periodic native snapshot failed', error)
+            })
+            .then(sweep)
+    }
+    void listen('pds-retired-purge-complete', requestSweep)
+        .catch(error => console.error('Native object sweep listener failed', error))
+    whenIdle(run)
     globalThis.setInterval(run, PERIODIC_SNAPSHOT_CHECK_INTERVAL_MS)
 }
 

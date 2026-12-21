@@ -3,17 +3,20 @@
 //! written to the live generation until that activation, so a refused repair leaves no trace.
 
 use super::lww::{Header, MessageLocator, UnitMutation};
-use super::portable::TABLES;
+use super::portable::{PortableTable, TABLES};
+use super::query::{self, character_owner, conversation_owner, preset_owner};
+use super::record_fields::{self, RecordFamily, RecordOwner};
+use super::stored_json::{self, Depth};
 use super::{
-    snapshot, ConversationMutation, PersistentStore, PluginStorageMutation, RevisionResult,
-    StoreError, StoreResult, WorkingSetCommit,
+    root_store, snapshot, ConversationMutation, PersistentStore, PluginStorageMutation, RevisionResult,
+    RootMutation, StoreError, StoreResult, WorkingSetCommit, GENERATION_STORAGE, LOGICAL_V1_TABLES,
 };
 use crate::data_health::journal::{Journal, RecordChange};
-use crate::data_health::repair::{root_entry, RepairAction, RepairCandidate};
+use crate::data_health::repair::{root_collection, root_entry, RepairAction, RepairCandidate};
 use crate::data_health::Owner;
 use risunest_sync_wire::stamp::Stamp;
-use rusqlite::{types::ValueRef, Connection, TransactionBehavior};
-use serde_json::{json, Value};
+use rusqlite::{types::ValueRef, Connection, OptionalExtension, Transaction, TransactionBehavior};
+use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// One step of a JSON path the reference graph emits, such as `$.enabledModules[0]`.
@@ -205,15 +208,33 @@ fn validation(message: impl Into<String>) -> StoreError {
     }
 }
 
-/// Copies the active generation into the staging generation. The staging rows are what the
-/// repair edits, so the live generation stays untouched until the activation.
+/// The columns a stored table holds besides `generation`, quoted, in table order.
+fn stored_columns(connection: &Connection, table: &str) -> StoreResult<Vec<String>> {
+    let mut statement = connection.prepare(&format!("PRAGMA table_info({table})"))?;
+    let names = statement
+        .query_map([], |row| row.get::<_, String>(1))?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(names
+        .into_iter()
+        .filter(|name| name != "generation")
+        .map(|name| format!("\"{name}\""))
+        .collect())
+}
+
+/// Copies the rows that hold the released tables from the active generation into the staging
+/// generation. The staging rows are what the repair edits, so the live generation stays
+/// untouched until the activation.
 fn copy_generation(transaction: &Connection, active: &str, staging: &str) -> StoreResult<()> {
-    for table in TABLES {
+    let released = |table: &str| {
+        LOGICAL_V1_TABLES.iter().any(|logical| {
+            logical.sources.contains(&table) && TABLES.iter().any(|portable| portable.name == logical.name)
+        })
+    };
+    for &(table, _) in GENERATION_STORAGE.iter().filter(|(table, _)| released(table)) {
+        let columns = stored_columns(transaction, table)?.join(", ");
         transaction.execute(
             &format!(
-                "INSERT OR REPLACE INTO {name} (generation, {columns}) SELECT ?1, {columns} FROM {name} WHERE generation=?2",
-                name = table.name,
-                columns = table.column_list(),
+                "INSERT OR REPLACE INTO {table} (generation, {columns}) SELECT ?1, {columns} FROM {table} WHERE generation=?2"
             ),
             rusqlite::params![staging, active],
         )?;
@@ -221,9 +242,194 @@ fn copy_generation(transaction: &Connection, active: &str, staging: &str) -> Sto
     Ok(())
 }
 
-/// Applies every reference removal that belongs to one record, last path first so an earlier
-/// removal never shifts the element a later one names.
+/// Applies the removals and cuts of one record to its value, last path first so an earlier
+/// removal never shifts the element a later one names. `lead` comes before every path.
+fn remove_references(value: &mut Value, lead: &[Step], edits: Vec<(Vec<Step>, Option<u64>)>) {
+    let mut tokens: BTreeMap<Vec<Step>, BTreeSet<u64>> = BTreeMap::new();
+    let mut paths = Vec::new();
+    for (steps, token) in edits {
+        // Removing an empty path leaves a record alone, so it must not remove the entry either.
+        if steps.is_empty() && token.is_none() {
+            continue;
+        }
+        let steps: Vec<Step> = lead.iter().cloned().chain(steps).collect();
+        match token {
+            Some(token) => {
+                tokens.entry(steps).or_default().insert(token);
+            }
+            None => paths.push(steps),
+        }
+    }
+    // A cut keeps its text in place, so every cut runs before a removal can shift an element.
+    for (steps, tokens) in &tokens {
+        cut_tokens(value, steps, tokens);
+    }
+    paths.sort();
+    paths.dedup();
+    for steps in paths.into_iter().rev() {
+        remove_at(value, &steps);
+    }
+}
+
+/// The top-level fields the paths start at.
+fn first_keys(edits: &[(Vec<Step>, Option<u64>)]) -> BTreeSet<String> {
+    edits
+        .iter()
+        .filter_map(|(steps, _)| match steps.first() {
+            Some(Step::Key(key)) => Some(key.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The record family and released body column of a table whose rows hold a split record.
+fn record_table(table: &str) -> Option<(RecordFamily, &'static str)> {
+    match table {
+        "bot_presets" => Some((RecordFamily::Preset, "value")),
+        "characters" => Some((RecordFamily::Character, "detail")),
+        "conversations" => Some((RecordFamily::Conversation, "detail")),
+        _ => None,
+    }
+}
+
+fn record_owner(family: RecordFamily, identity: &[String]) -> StoreResult<RecordOwner<'_>> {
+    match (family, identity) {
+        (RecordFamily::Preset, [id]) => Ok(preset_owner(id)),
+        (RecordFamily::Character, [id]) => Ok(character_owner(id)),
+        (RecordFamily::Conversation, [character, conversation]) => Ok(conversation_owner(character, conversation)),
+        _ => Err(validation("the record identity does not name one record")),
+    }
+}
+
+/// Applies every reference removal that belongs to one record.
 fn drop_references(
+    transaction: &Transaction<'_>,
+    staging: &str,
+    located: &Located,
+    edits: Vec<(Vec<Step>, Option<u64>)>,
+) -> StoreResult<()> {
+    if located.table == "root" {
+        return drop_root_references(transaction, staging, located.entry.as_ref(), edits);
+    }
+    match record_table(located.table) {
+        Some((family, _)) => drop_record_references(transaction, staging, record_owner(family, &located.key)?, edits),
+        None => drop_row_references(transaction, staging, located, edits),
+    }
+}
+
+/// Removes references from the root. Only the fields the paths start at are read and written.
+fn drop_root_references(
+    transaction: &Transaction<'_>,
+    staging: &str,
+    entry: Option<&Owner>,
+    edits: Vec<(Vec<Step>, Option<u64>)>,
+) -> StoreResult<()> {
+    if root_store::read_header(transaction, staging)?.is_none() || !query::root_is_object(transaction, staging)? {
+        return Ok(());
+    }
+    let fields = match entry {
+        Some(owner) => root_collection(&owner.kind).map(|(collection, _)| collection.to_owned()).into_iter().collect(),
+        None => first_keys(&edits),
+    };
+    let names: Vec<&str> = fields.iter().map(String::as_str).collect();
+    let mut partial = Value::Object(query::read_root_fields(transaction, staging, &names)?);
+    let before = partial.clone();
+    // An owner inside the root is found again by its identity, so an entry that moved since the
+    // diagnosis is still the one edited, and an identity no single entry carries refuses the
+    // repair rather than edit another entry.
+    let lead = match entry {
+        Some(owner) => {
+            let (collection, index) = root_entry(&partial, owner).ok_or_else(|| {
+                validation(format!("the {} the diagnosis named is no longer one entry", owner.kind))
+            })?;
+            vec![Step::Key(collection.to_owned()), Step::Index(index)]
+        }
+        None => Vec::new(),
+    };
+    remove_references(&mut partial, &lead, edits);
+    for name in names {
+        match partial.get(name) {
+            value if value == before.get(name) => {}
+            Some(value) => {
+                root_store::set_field(transaction, staging, name, &serde_json::to_vec(value)?)?;
+            }
+            None => {
+                root_store::delete_field(transaction, staging, name)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Removes references from one stored record. A field kept in the compact body is written with
+/// its whole record, as the released repair wrote it; any other field is read and written alone.
+fn drop_record_references(
+    transaction: &Transaction<'_>,
+    staging: &str,
+    owner: RecordOwner<'_>,
+    edits: Vec<(Vec<Step>, Option<u64>)>,
+) -> StoreResult<()> {
+    if !query::record_exists(transaction, staging, owner)? {
+        return Ok(());
+    }
+    let fields = first_keys(&edits);
+    if fields.iter().any(|field| record_fields::compact_only(owner.family, field)) {
+        let Ok(mut value) = serde_json::from_str::<Value>(&query::record_body(transaction, staging, owner)?) else {
+            return Ok(());
+        };
+        let before = value.clone();
+        remove_references(&mut value, &[], edits);
+        if value != before {
+            write_record_body(transaction, staging, owner, &serde_json::to_string(&value)?)?;
+        }
+        return Ok(());
+    }
+    let mut partial = Map::new();
+    for field in &fields {
+        let mut value = Vec::new();
+        if record_fields::stream_field(transaction, staging, owner, field, &mut value)?.is_some() {
+            partial.insert(field.clone(), serde_json::from_slice(&value)?);
+        }
+    }
+    let mut partial = Value::Object(partial);
+    let before = partial.clone();
+    remove_references(&mut partial, &[], edits);
+    for field in &fields {
+        if partial.get(field) != before.get(field) {
+            let value = partial.get(field).map(serde_json::to_vec).transpose()?;
+            record_fields::write_field(transaction, staging, owner, field, value.as_deref())?;
+        }
+    }
+    Ok(())
+}
+
+/// Writes a whole body into an existing record. `listed` also rewrites the columns the released
+/// repair took from the body.
+fn write_record_body(
+    transaction: &Transaction<'_>,
+    generation: &str,
+    owner: RecordOwner<'_>,
+    text: &str,
+) -> StoreResult<()> {
+    let record = super::commit::write_record_text(transaction, generation, owner, text.as_bytes())?;
+    let (table, column) = owner.family.parent();
+    let (key, columns) = match owner.family {
+        RecordFamily::Preset => (
+            "preset_id=?2",
+            ", name=COALESCE(json_extract(?4, '$.name'), ''), image=json_extract(?4, '$.image')",
+        ),
+        RecordFamily::Character => ("character_id=?2", ", image=json_extract(?4, '$.image')"),
+        RecordFamily::Conversation => ("character_id=?2 AND conversation_id=?3", ""),
+    };
+    transaction.execute(
+        &format!("UPDATE {table} SET {column}=?5, external_fields=?6{columns} WHERE generation=?1 AND {key}"),
+        rusqlite::params![generation, owner.key1, owner.key2, text, record.compact, record.external_fields],
+    )?;
+    Ok(())
+}
+
+/// Removes references from a row that keeps its JSON in one column: a message or a plugin value.
+fn drop_row_references(
     transaction: &Connection,
     staging: &str,
     located: &Located,
@@ -255,48 +461,11 @@ fn drop_references(
     let Ok(mut value) = serde_json::from_str::<Value>(&serialized) else {
         return Ok(());
     };
-    // An owner inside the root is found again by its identity, so an entry that moved since the
-    // diagnosis is still the one edited, and an identity no single entry carries refuses the
-    // repair rather than edit another entry.
-    let entry = match &located.entry {
-        Some(owner) => {
-            let (collection, index) = root_entry(&value, owner).ok_or_else(|| {
-                validation(format!("the {} the diagnosis named is no longer one entry", owner.kind))
-            })?;
-            vec![Step::Key(collection.to_owned()), Step::Index(index)]
-        }
-        None => Vec::new(),
-    };
-    let mut tokens: BTreeMap<Vec<Step>, BTreeSet<u64>> = BTreeMap::new();
-    let mut paths = Vec::new();
-    for (steps, token) in edits {
-        // Removing an empty path leaves a record alone, so it must not remove the entry either.
-        if steps.is_empty() && token.is_none() {
-            continue;
-        }
-        let steps: Vec<Step> = entry.iter().cloned().chain(steps).collect();
-        match token {
-            Some(token) => {
-                tokens.entry(steps).or_default().insert(token);
-            }
-            None => paths.push(steps),
-        }
-    }
-    // A cut keeps its text in place, so every cut runs before a removal can shift an element.
-    for (steps, tokens) in &tokens {
-        cut_tokens(&mut value, steps, tokens);
-    }
-    paths.sort();
-    paths.dedup();
-    for steps in paths.into_iter().rev() {
-        remove_at(&mut value, &steps);
-    }
+    remove_references(&mut value, &[], edits);
     let updated = serde_json::to_string(&value)?;
     let value_parameter = located.key.len() + 2;
     let derived = match located.table {
         "plugin_storage" => format!(", byte_size=length(CAST(?{value_parameter} AS BLOB))"),
-        "bot_presets" => format!(", name=COALESCE(json_extract(?{value_parameter}, '$.name'), ''), image=json_extract(?{value_parameter}, '$.image')"),
-        "characters" => format!(", image=json_extract(?{value_parameter}, '$.image')"),
         _ => String::new(),
     };
     transaction.execute(
@@ -322,14 +491,6 @@ fn release_changed_owner_heads(
     root_entries: bool,
     characters: &BTreeSet<String>,
 ) -> StoreResult<()> {
-    let record = |sql: &str, generation: &str, key: &[&str]| -> StoreResult<Option<Value>> {
-        let serialized: Option<String> = rusqlite::OptionalExtension::optional(transaction.query_row(
-            sql,
-            rusqlite::params_from_iter(std::iter::once(generation).chain(key.iter().copied())),
-            |row| row.get(0),
-        ))?;
-        Ok(serialized.and_then(|serialized| serde_json::from_str(&serialized).ok()))
-    };
     let release = |kind: &str, locator: &str| -> StoreResult<()> {
         transaction.execute(
             "DELETE FROM asset_owner_heads WHERE generation=?1 AND owner_kind=?2 AND owner_locator=?3",
@@ -338,25 +499,36 @@ fn release_changed_owner_heads(
         Ok(())
     };
     for character_id in characters {
-        let detail = |generation| {
-            record(
-                "SELECT detail FROM characters WHERE generation=?1 AND character_id=?2",
-                generation,
-                &[character_id.as_str()],
-            )
+        let assets = |generation: &str| -> StoreResult<Option<Option<Value>>> {
+            let owner = character_owner(character_id);
+            if !query::record_exists(transaction, generation, owner)? {
+                return Ok(None);
+            }
+            let mut value = Vec::new();
+            Ok(Some(
+                match record_fields::stream_field(transaction, generation, owner, "additionalAssets", &mut value)? {
+                    Some(_) => serde_json::from_slice(&value).ok(),
+                    None => None,
+                },
+            ))
         };
-        let (Some(old), Some(new)) = (detail(active)?, detail(staging)?) else {
+        let (Some(old), Some(new)) = (assets(active)?, assets(staging)?) else {
             continue;
         };
-        if old.get("additionalAssets") != new.get("additionalAssets") {
+        if old != new {
             release("character-additional-assets", character_id)?;
         }
     }
     if !root_entries {
         return Ok(());
     }
-    let root = |generation| record("SELECT value FROM root WHERE generation=?1", generation, &[]);
-    let (Some(before), Some(after)) = (root(active)?, root(staging)?) else {
+    let parents = |generation: &str| -> StoreResult<Option<Value>> {
+        if root_store::read_header(transaction, generation)?.is_none() || !query::root_is_object(transaction, generation)? {
+            return Ok(None);
+        }
+        Ok(Some(Value::Object(query::read_root_fields(transaction, generation, &["modules", "personas"])?)))
+    };
+    let (Some(before), Some(after)) = (parents(active)?, parents(staging)?) else {
         return Ok(());
     };
     let heads = transaction
@@ -382,13 +554,14 @@ fn release_changed_owner_heads(
 
 /// Recomputes the derived columns, counts and orders of one table. Every value it writes is
 /// derived from a record the table already holds, so the change adds nothing and loses nothing.
-fn normalize(transaction: &Connection, staging: &str, table: &str) -> StoreResult<()> {
+fn normalize(transaction: &Transaction<'_>, staging: &str, table: &str) -> StoreResult<()> {
     match table {
         "root" => {
-            transaction.execute(
-                "UPDATE root SET value=json_remove(value, '$.characters', '$.botPresets', '$.pluginCustomStorage', '$.pluginStorageMeta') WHERE generation=?1 AND json_valid(value)",
-                [staging],
-            )?;
+            if root_store::read_header(transaction, staging)?.is_some() && query::root_is_object(transaction, staging)? {
+                for field in ["characters", "botPresets", "pluginCustomStorage", "pluginStorageMeta"] {
+                    root_store::delete_field(transaction, staging, field)?;
+                }
+            }
         }
         "characters" => {
             transaction.execute(
@@ -493,21 +666,23 @@ fn reindex_messages(transaction: &Connection, staging: &str) -> StoreResult<()> 
 }
 
 /// Rewrites the columns a record's own JSON determines, so the projection agrees with the record.
+/// The fields they come from stay in the compact body, which SQL reads as the record's JSON.
 fn derive_json_columns(transaction: &Connection, staging: &str, table: &str) -> StoreResult<()> {
-    let (column, fields): (&str, &[(&str, &str)]) = match table {
-        "characters" => (
-            "detail",
-            &[
-                ("name", "$.name"),
-                ("image", "$.image"),
-                ("type", "$.type"),
-                ("creator_notes", "$.creatorNotes"),
-            ],
-        ),
-        "conversations" => ("detail", &[("name", "$.name")]),
-        "bot_presets" => ("value", &[("name", "$.name"), ("image", "$.image")]),
+    let fields: &[(&str, &str)] = match table {
+        "characters" => &[
+            ("name", "$.name"),
+            ("image", "$.image"),
+            ("type", "$.type"),
+            ("creator_notes", "$.creatorNotes"),
+        ],
+        "conversations" => &[("name", "$.name")],
+        "bot_presets" => &[("name", "$.name"), ("image", "$.image")],
         _ => return Ok(()),
     };
+    let Some((family, _)) = record_table(table) else {
+        return Ok(());
+    };
+    let (_, column) = family.parent();
     for (target, pointer) in fields {
         transaction.execute(
             &format!(
@@ -519,48 +694,64 @@ fn derive_json_columns(transaction: &Connection, staging: &str, table: &str) -> 
     Ok(())
 }
 
-/// Keeps one record of a table that must hold exactly one. The kept record is the first by the
-/// table's own order, so the choice does not depend on how the rows were written.
-fn keep_single(transaction: &Connection, staging: &str, table: &str) -> StoreResult<()> {
-    let names: &[&str] = match table {
-        "root" => &["root"],
-        _ => return Err(validation(format!("{table} is not a single-record table"))),
-    };
-    for name in names {
-        transaction.execute(
-            &format!(
-                "DELETE FROM {name} WHERE generation=?1 AND rowid NOT IN (SELECT min(rowid) FROM {name} WHERE generation=?1)"
-            ),
-            [staging],
-        )?;
+/// Keeps one record of a table that must hold exactly one. A generation keeps its root under its
+/// own key, so it never holds a second one.
+fn keep_single(table: &str) -> StoreResult<()> {
+    match table {
+        "root" => Ok(()),
+        _ => Err(validation(format!("{table} is not a single-record table"))),
     }
-    Ok(())
 }
 
 /// Gives orphans an owner again by restoring the missing container as a trashed record, so
 /// nothing is deleted and the reader can decide what to do with it in the ordinary screens.
-fn recover_orphans(transaction: &Connection, staging: &str, table: &str, now_ms: i64) -> StoreResult<()> {
+fn recover_orphans(transaction: &Transaction<'_>, staging: &str, table: &str, now_ms: i64) -> StoreResult<()> {
     match table {
         "conversations" => {
-            transaction.execute(
-                "INSERT INTO characters (generation, character_id, configured_index, recent_at, trashed, name, image, conversation_count, type, creator_notes, trash_time, detail)
-                 SELECT ?1, c.character_id, 0, 0, 1, c.character_id, NULL, 0, 'character', NULL, ?2,
-                        json_object('chaId', c.character_id, 'name', c.character_id, 'type', 'character', 'trashTime', ?2, 'chatPage', 0)
-                 FROM (SELECT DISTINCT character_id FROM conversations WHERE generation=?1) c
-                 WHERE NOT EXISTS(SELECT 1 FROM characters p WHERE p.generation=?1 AND p.character_id=c.character_id)",
-                rusqlite::params![staging, now_ms],
-            )?;
+            let characters = transaction
+                .prepare(
+                    "SELECT DISTINCT character_id FROM conversations c WHERE c.generation=?1
+                     AND NOT EXISTS(SELECT 1 FROM characters p WHERE p.generation=?1 AND p.character_id=c.character_id)",
+                )?
+                .query_map([staging], |row| row.get::<_, String>(0))?
+                .collect::<Result<Vec<_>, _>>()?;
+            for character_id in characters {
+                let detail: String = transaction.query_row(
+                    "SELECT json_object('chaId', ?1, 'name', ?1, 'type', 'character', 'trashTime', ?2, 'chatPage', 0)",
+                    rusqlite::params![character_id, now_ms],
+                    |row| row.get(0),
+                )?;
+                let record = super::commit::write_record_text(transaction, staging, character_owner(&character_id), detail.as_bytes())?;
+                transaction.execute(
+                    "INSERT INTO characters (generation, character_id, configured_index, recent_at, trashed, name, image, conversation_count, type, creator_notes, trash_time, compact_detail, external_fields)
+                     VALUES (?1, ?2, 0, 0, 1, ?2, NULL, 0, 'character', NULL, ?3, ?4, ?5)",
+                    rusqlite::params![staging, character_id, now_ms, record.compact, record.external_fields],
+                )?;
+            }
             normalize(transaction, staging, "characters")?;
         }
         "messages" => {
-            transaction.execute(
-                "INSERT INTO conversations (generation, character_id, conversation_id, configured_index, recent_at, name, message_count, detail)
-                 SELECT ?1, m.character_id, m.conversation_id, 0, 0, m.conversation_id, 0,
-                        json_object('id', m.conversation_id, 'name', m.conversation_id)
-                 FROM (SELECT DISTINCT character_id, conversation_id FROM messages WHERE generation=?1) m
-                 WHERE NOT EXISTS(SELECT 1 FROM conversations c WHERE c.generation=?1 AND c.character_id=m.character_id AND c.conversation_id=m.conversation_id)",
-                [staging],
-            )?;
+            let conversations = transaction
+                .prepare(
+                    "SELECT DISTINCT character_id, conversation_id FROM messages m WHERE m.generation=?1
+                     AND NOT EXISTS(SELECT 1 FROM conversations c WHERE c.generation=?1 AND c.character_id=m.character_id AND c.conversation_id=m.conversation_id)",
+                )?
+                .query_map([staging], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))?
+                .collect::<Result<Vec<_>, _>>()?;
+            for (character_id, conversation_id) in conversations {
+                let detail: String = transaction.query_row(
+                    "SELECT json_object('id', ?1, 'name', ?1)",
+                    [&conversation_id],
+                    |row| row.get(0),
+                )?;
+                let owner = conversation_owner(&character_id, &conversation_id);
+                let record = super::commit::write_record_text(transaction, staging, owner, detail.as_bytes())?;
+                transaction.execute(
+                    "INSERT INTO conversations (generation, character_id, conversation_id, configured_index, recent_at, name, message_count, compact_detail, external_fields)
+                     VALUES (?1, ?2, ?3, 0, 0, ?3, 0, ?4, ?5)",
+                    rusqlite::params![staging, character_id, conversation_id, record.compact, record.external_fields],
+                )?;
+            }
             recover_orphans(transaction, staging, "conversations", now_ms)?;
             normalize(transaction, staging, "conversations")?;
         }
@@ -571,27 +762,58 @@ fn recover_orphans(transaction: &Connection, staging: &str, table: &str, now_ms:
 
 /// Gives the embedded module of the one persona that carries `persona_id` the id activation would
 /// give it when it has none the root can name it by.
-fn assign_embedded_module_id(transaction: &Connection, staging: &str, persona_id: &str) -> StoreResult<()> {
-    let serialized: Option<String> = rusqlite::OptionalExtension::optional(transaction.query_row(
-        "SELECT value FROM root WHERE generation=?1 AND json_valid(value)",
-        [staging],
-        |row| row.get(0),
-    ))?;
-    let Some(mut root) = serialized.and_then(|serialized| serde_json::from_str::<Value>(&serialized).ok()) else {
+fn assign_embedded_module_id(transaction: &Transaction<'_>, staging: &str, persona_id: &str) -> StoreResult<()> {
+    if root_store::read_header(transaction, staging)?.is_none() || !query::root_is_object(transaction, staging)? {
         return Ok(());
-    };
+    }
+    let mut personas = Value::Object(query::read_root_fields(transaction, staging, &["personas"])?);
     let owner = Owner { kind: "persona".to_owned(), id: persona_id.to_owned() };
-    let (collection, index) = root_entry(&root, &owner)
+    let (collection, index) = root_entry(&personas, &owner)
         .ok_or_else(|| validation("the persona the diagnosis named is no longer one entry"))?;
-    let Some(module) = root[collection][index].get_mut("embeddedModule") else {
+    let Some(module) = personas[collection][index].get_mut("embeddedModule") else {
         return Ok(());
     };
     if super::record_projection::assign_embedded_module_id(module, Some(persona_id)) {
-        transaction.execute(
-            "UPDATE root SET value=?2 WHERE generation=?1",
-            rusqlite::params![staging, serde_json::to_string(&root)?],
-        )?;
+        root_store::set_field(transaction, staging, collection, &serde_json::to_vec(&personas[collection])?)?;
     }
+    Ok(())
+}
+
+/// Sets one root field when the root is an object, as the released `json_set` did.
+fn set_root_field(transaction: &Transaction<'_>, staging: &str, field: &str, value: &Value) -> StoreResult<()> {
+    if root_store::read_header(transaction, staging)?.is_some() && query::root_is_object(transaction, staging)? {
+        root_store::set_field(transaction, staging, field, &serde_json::to_vec(value)?)?;
+    }
+    Ok(())
+}
+
+/// The id of the first persona when it is a nonempty string.
+fn first_persona_id(transaction: &Connection, staging: &str) -> StoreResult<Option<String>> {
+    if root_store::read_header(transaction, staging)?.is_none() || !query::root_is_object(transaction, staging)? {
+        return Ok(None);
+    }
+    let personas = query::read_root_fields(transaction, staging, &["personas"])?;
+    Ok(personas
+        .get("personas")
+        .and_then(|personas| personas.get(0))
+        .and_then(|persona| persona.get("id"))
+        .and_then(Value::as_str)
+        .filter(|id| !id.is_empty())
+        .map(str::to_owned))
+}
+
+/// Selects the first conversation of a character that has one.
+fn select_first_conversation(transaction: &Transaction<'_>, staging: &str, character_id: &str) -> StoreResult<()> {
+    let owner = character_owner(character_id);
+    let has_conversation: bool = transaction.query_row(
+        "SELECT EXISTS(SELECT 1 FROM conversations WHERE generation=?1 AND character_id=?2)",
+        rusqlite::params![staging, character_id],
+        |row| row.get(0),
+    )?;
+    if !has_conversation || !query::record_exists(transaction, staging, owner)? {
+        return Ok(());
+    }
+    super::record_fields::write_catalog_fields(transaction, staging, owner, [("chatPage", Some(b"0".as_slice()))])?;
     Ok(())
 }
 
@@ -671,15 +893,19 @@ fn identity_of(table: &super::portable::PortableTable, row: &Row) -> Vec<String>
         .collect()
 }
 
-/// Reads what one generation holds and the other does not, for every table. Running it both
-/// ways gives the before and after image of every record a repair changed.
+/// Records a repair may have written in ways no parent row shows: the root and record bodies.
+type Touched = BTreeSet<(&'static str, Vec<String>)>;
+
+/// Reads what one generation holds and the other does not, for every released table whose rows
+/// are stored as they are. Running it both ways gives the before and after image of every such
+/// row a repair changed.
 fn differing_rows(
     connection: &Connection,
     generation: &str,
     other: &str,
-) -> StoreResult<Vec<(&'static super::portable::PortableTable, Row)>> {
+) -> StoreResult<Vec<(&'static PortableTable, Row)>> {
     let mut rows = Vec::new();
-    for table in TABLES {
+    for table in TABLES.iter().filter(|table| table.name != "root" && record_table(table.name).is_none()) {
         let columns = table.column_list();
         let mut statement = connection.prepare(&format!(
             "SELECT {columns} FROM {name} WHERE generation=?1
@@ -694,11 +920,36 @@ fn differing_rows(
     Ok(rows)
 }
 
+/// The records whose parent row differs between two generations, either way.
+fn differing_parents(connection: &Connection, active: &str, staging: &str) -> StoreResult<Touched> {
+    let mut records = Touched::new();
+    for table in TABLES.iter().filter(|table| record_table(table.name).is_some()) {
+        let columns = stored_columns(connection, table.name)?.join(", ");
+        let identity = identity_columns(table.name);
+        let key = identity.iter().map(|column| format!("\"{column}\"")).collect::<Vec<_>>().join(", ");
+        for (generation, other) in [(active, staging), (staging, active)] {
+            let mut statement = connection.prepare(&format!(
+                "SELECT {key} FROM (SELECT {columns} FROM {name} WHERE generation=?1
+                 EXCEPT SELECT {columns} FROM {name} WHERE generation=?2)",
+                name = table.name,
+            ))?;
+            let mut cursor = statement.query(rusqlite::params![generation, other])?;
+            while let Some(row) = cursor.next()? {
+                records.insert((table.name, read_row(row, identity.len())?.into_iter().flatten().collect()));
+            }
+        }
+    }
+    Ok(records)
+}
+
 /// Every record the staged generation changed, with both images. This is what an undo replays.
+/// The root and the record bodies are compared where `touched` names them; a record whose parent
+/// row differs is compared too.
 fn record_changes(
     connection: &Connection,
     active: &str,
     staging: &str,
+    touched: &Touched,
 ) -> StoreResult<Vec<RecordChange>> {
     let mut changes: BTreeMap<(String, Vec<String>), RecordChange> = BTreeMap::new();
     for (table, row) in differing_rows(connection, active, staging)? {
@@ -724,6 +975,22 @@ fn record_changes(
                 after: None,
             })
             .after = Some(row);
+    }
+    let mut records = differing_parents(connection, active, staging)?;
+    records.extend(touched.iter().cloned());
+    for (name, identity) in records {
+        let table = TABLES
+            .iter()
+            .find(|table| table.name == name)
+            .ok_or_else(|| validation("unknown repair record table"))?;
+        let before = stored_row(connection, table, active, &identity)?;
+        let after = stored_row(connection, table, staging, &identity)?;
+        if before != after {
+            changes.insert(
+                (name.to_owned(), identity.clone()),
+                RecordChange { table: name.to_owned(), identity, before, after },
+            );
+        }
     }
     Ok(changes.into_values().collect())
 }
@@ -764,8 +1031,28 @@ struct RepairTargets {
     repaged: BTreeSet<(String, String)>,
 }
 
+/// The top-level root fields whose text differs between the two images of a root change, or
+/// `None` when an image cannot be read member by member and the whole root is captured.
+fn changed_root_fields(change: &RecordChange) -> Option<BTreeSet<String>> {
+    let mut images = Vec::new();
+    for row in [&change.before, &change.after] {
+        let text = row.as_ref().and_then(|row| row.first()).and_then(|value| value.as_deref());
+        let members: BTreeMap<String, &str> = match text {
+            None => BTreeMap::new(),
+            Some(text) => match stored_json::member_spans(text, Depth::Limited) {
+                Ok(Some(spans)) => spans.into_iter().map(|span| (span.name.into_owned(), &text[span.value])).collect(),
+                _ => return None,
+            },
+        };
+        images.push(members);
+    }
+    let (before, after) = (&images[0], &images[1]);
+    Some(before.keys().chain(after.keys()).filter(|key| before.get(*key) != after.get(*key)).cloned().collect())
+}
+
 fn repair_targets(records: &[RecordChange]) -> StoreResult<RepairTargets> {
     let mut targets = WorkingSetCommit::default();
+    let mut root_fields = BTreeSet::new();
     let mut whole_characters = BTreeSet::new();
     let mut characters = BTreeSet::new();
     let mut conversations = BTreeSet::new();
@@ -775,7 +1062,10 @@ fn repair_targets(records: &[RecordChange]) -> StoreResult<RepairTargets> {
     for change in records {
         let whole = change.before.is_none() || change.after.is_none();
         match (change.table.as_str(), change.identity.as_slice()) {
-            ("root", []) => targets.root = Some(json!({})),
+            ("root", []) => match changed_root_fields(change) {
+                Some(fields) => root_fields.extend(fields),
+                None => targets.root = Some(json!({})),
+            },
             ("bot_presets", [_]) => targets.replace_presets = Some(Vec::new()),
             ("characters", [id]) if whole => {
                 whole_characters.insert(id.clone());
@@ -802,6 +1092,9 @@ fn repair_targets(records: &[RecordChange]) -> StoreResult<RepairTargets> {
             (table, _) => return Err(validation(format!("{table} records cannot be repaired"))),
         }
     }
+    if !root_fields.is_empty() {
+        targets.root_mutations = Some(root_fields.into_iter().map(|key| RootMutation::Delete { key }).collect());
+    }
     let conversation_orders = characters
         .iter()
         .chain(conversations.iter().chain(&repaged).map(|(character, _)| character))
@@ -816,7 +1109,7 @@ fn repair_targets(records: &[RecordChange]) -> StoreResult<RepairTargets> {
     );
     targets.delete_character_ids = Some(whole_characters.into_iter().collect());
     // An empty range names a conversation whose messages the repair left alone, so its stored
-    // pages are kept.
+    // pages are kept, and its record names the fields to capture.
     targets.conversations = Some(
         conversations
             .difference(&repaged)
@@ -826,7 +1119,8 @@ fn repair_targets(records: &[RecordChange]) -> StoreResult<RepairTargets> {
                 start: 0,
                 delete_count: 0,
                 messages: Vec::new(),
-                conversation: None,
+                conversation: Some(json!({})),
+                patch: None,
                 configured_index: None,
             })
             .collect(),
@@ -961,11 +1255,15 @@ impl PersistentStore {
         copy_generation(&transaction, &active, staging)?;
         let mut root_entries = false;
         let mut characters = BTreeSet::new();
+        let mut touched = Touched::new();
         for ((kind, id), paths) in edits {
             let located = locate(&kind, &id)
                 .ok_or_else(|| validation(format!("{kind} records cannot be edited by a repair")))?;
             root_entries |= located.entry.is_some();
             drop_references(&transaction, staging, &located, paths)?;
+            if located.table == "root" || record_table(located.table).is_some() {
+                touched.insert((located.table, located.key.clone()));
+            }
             if located.table == "characters" {
                 characters.insert(id);
             }
@@ -974,30 +1272,31 @@ impl PersistentStore {
         for candidate in candidates {
             match &candidate.action {
                 RepairAction::SelectFirstConversation { character_id } => {
-                    transaction.execute(
-                        "UPDATE characters SET detail=json_set(detail,'$.chatPage',0) WHERE generation=?1 AND character_id=?2
-                         AND EXISTS(SELECT 1 FROM conversations WHERE generation=?1 AND character_id=?2)",
-                        rusqlite::params![staging, character_id],
-                    )?;
+                    select_first_conversation(&transaction, staging, character_id)?;
+                    touched.insert(("characters", vec![character_id.clone()]));
                 }
                 RepairAction::SelectFirstPreset => {
-                    transaction.execute(
-                        "UPDATE root SET value=json_set(value,'$.botPresetsId',
-                            (SELECT preset_id FROM bot_presets WHERE generation=?1 ORDER BY configured_index, preset_id LIMIT 1))
-                         WHERE generation=?1 AND json_valid(value) AND EXISTS(SELECT 1 FROM bot_presets WHERE generation=?1)",
-                        [staging],
-                    )?;
+                    let first: Option<String> = transaction
+                        .query_row(
+                            "SELECT preset_id FROM bot_presets WHERE generation=?1 ORDER BY configured_index, preset_id LIMIT 1",
+                            [staging],
+                            |row| row.get(0),
+                        )
+                        .optional()?;
+                    if let Some(first) = first {
+                        set_root_field(&transaction, staging, "botPresetsId", &Value::String(first))?;
+                    }
+                    touched.insert(("root", Vec::new()));
                 }
                 RepairAction::SelectFirstPersona => {
-                    transaction.execute(
-                        "UPDATE root SET value=json_set(value,'$.selectedPersona',json_extract(value,'$.personas[0].id'))
-                         WHERE generation=?1 AND json_valid(value) AND json_type(value,'$.personas[0].id')='text'
-                         AND json_extract(value,'$.personas[0].id')<>''",
-                        [staging],
-                    )?;
+                    if let Some(id) = first_persona_id(&transaction, staging)? {
+                        set_root_field(&transaction, staging, "selectedPersona", &Value::String(id))?;
+                    }
+                    touched.insert(("root", Vec::new()));
                 }
                 RepairAction::AssignEmbeddedModuleId { persona_id } => {
-                    assign_embedded_module_id(&transaction, staging, persona_id)?
+                    assign_embedded_module_id(&transaction, staging, persona_id)?;
+                    touched.insert(("root", Vec::new()));
                 }
                 RepairAction::DropReference { .. } => {}
                 RepairAction::DropAlias { kind, key } => {
@@ -1007,17 +1306,18 @@ impl PersistentStore {
                     adopt_stored_payload(&transaction, &cas, staging, kind, key)?
                 }
                 RepairAction::NormalizeRecords { table } => {
-                    normalize(&transaction, staging, table)?
+                    normalize(&transaction, staging, table)?;
+                    if table == "root" {
+                        touched.insert(("root", Vec::new()));
+                    }
                 }
-                RepairAction::KeepSingleRecord { table } => {
-                    keep_single(&transaction, staging, table)?
-                }
+                RepairAction::KeepSingleRecord { table } => keep_single(table)?,
                 RepairAction::RecoverOrphans { table } => {
                     recover_orphans(&transaction, staging, table, now_ms)?
                 }
             }
         }
-        let records = record_changes(&transaction, &active, staging)?;
+        let records = record_changes(&transaction, &active, staging, &touched)?;
         let released = released_objects(&transaction, &active, staging)?;
         transaction.commit()?;
 
@@ -1083,10 +1383,12 @@ impl PersistentStore {
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         copy_generation(&transaction, &active, staging)?;
+        let mut touched = Touched::new();
         for change in &journal.records {
             let Some(table) = TABLES.iter().find(|table| table.name == change.table) else {
                 continue;
             };
+            touched.insert((table.name, change.identity.clone()));
             let stored = stored_row(&transaction, table, staging, &change.identity)?;
             if stored != change.after {
                 skipped.push(format!("{}:{}", change.table, change.identity.join("/")));
@@ -1097,7 +1399,7 @@ impl PersistentStore {
                 None => delete_row(&transaction, table, staging, &change.identity)?,
             }
         }
-        let records = record_changes(&transaction, &active, staging)?;
+        let records = record_changes(&transaction, &active, staging, &touched)?;
         transaction.commit()?;
         // An undo restores a state the store already held, which the backup gate may well have
         // refused: that is why it was repaired. The activation contract inside the commit is the
@@ -1159,34 +1461,65 @@ impl PersistentStore {
     }
 }
 
-/// The row a table currently holds under one identity, or nothing when it holds none.
+/// The released row a table holds under one identity, or nothing when it holds none. The root
+/// and a record are read back into the row the released tables held.
 fn stored_row(
-    transaction: &Connection,
-    table: &super::portable::PortableTable,
-    staging: &str,
+    connection: &Connection,
+    table: &PortableTable,
+    generation: &str,
     identity: &[String],
 ) -> StoreResult<Option<Row>> {
-    let mut statement = transaction.prepare(&format!(
-        "SELECT {} FROM {} WHERE generation=?1{}",
-        table.column_list(),
-        table.name,
-        where_identity(table.name)
-    ))?;
-    let mut rows = statement.query(rusqlite::params_from_iter(
-        std::iter::once(staging.to_owned()).chain(identity.iter().cloned()),
-    ))?;
-    match rows.next()? {
-        Some(row) => Ok(Some(read_row(row, table.columns.len())?)),
-        None => Ok(None),
+    if table.name == "root" {
+        return Ok(query::root_text(connection, generation)?.map(|text| vec![Some(text)]));
     }
+    let body = record_table(table.name);
+    let columns = table
+        .columns
+        .iter()
+        .map(|(name, _)| match body {
+            Some((_, column)) if *name == column => "NULL".to_owned(),
+            _ => format!("\"{name}\""),
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    let row = {
+        let mut statement = connection.prepare(&format!(
+            "SELECT {columns} FROM {} WHERE generation=?1{}",
+            table.name,
+            where_identity(table.name)
+        ))?;
+        let mut rows = statement.query(rusqlite::params_from_iter(
+            std::iter::once(generation.to_owned()).chain(identity.iter().cloned()),
+        ))?;
+        match rows.next()? {
+            Some(row) => read_row(row, table.columns.len())?,
+            None => return Ok(None),
+        }
+    };
+    let mut row = row;
+    if let Some((family, column)) = body {
+        let index = table
+            .columns
+            .iter()
+            .position(|(name, _)| *name == column)
+            .ok_or_else(|| validation("a record table has no body column"))?;
+        row[index] = Some(query::record_body(connection, generation, record_owner(family, identity)?)?);
+    }
+    Ok(Some(row))
 }
 
 fn delete_row(
-    transaction: &Connection,
-    table: &super::portable::PortableTable,
+    transaction: &Transaction<'_>,
+    table: &PortableTable,
     staging: &str,
     identity: &[String],
 ) -> StoreResult<()> {
+    if table.name == "root" {
+        return Err(validation("a repair cannot remove the root"));
+    }
+    if let Some((family, _)) = record_table(table.name) {
+        record_fields::delete_record(transaction, staging, record_owner(family, identity)?)?;
+    }
     transaction.execute(
         &format!(
             "DELETE FROM {} WHERE generation=?1{}",
@@ -1200,33 +1533,62 @@ fn delete_row(
     Ok(())
 }
 
-/// Writes one stored image back, keeping the storage class each column declares.
+/// Writes one released row back, keeping the storage class each column declares. The root and a
+/// record's body are stored through their own writers.
 fn write_row(
-    transaction: &Connection,
-    table: &super::portable::PortableTable,
+    transaction: &Transaction<'_>,
+    table: &PortableTable,
     staging: &str,
     row: &Row,
 ) -> StoreResult<()> {
-    let placeholders = (0..table.columns.len())
+    if table.name == "root" {
+        let text = row
+            .first()
+            .and_then(Option::as_deref)
+            .ok_or_else(|| validation("a repaired root has no value"))?;
+        return root_store::write_root(transaction, staging, text.as_bytes());
+    }
+    let body = record_table(table.name);
+    let mut columns = Vec::new();
+    let mut parameters: Vec<rusqlite::types::Value> = vec![staging.to_owned().into()];
+    for ((name, declaration), value) in table.columns.iter().zip(row) {
+        match body {
+            Some((family, column)) if *name == column => {
+                let text = value.as_deref().ok_or_else(|| validation("a repaired record has no body"))?;
+                let identity = identity_of(table, row);
+                let record = super::commit::write_record_text(
+                    transaction,
+                    staging,
+                    record_owner(family, &identity)?,
+                    text.as_bytes(),
+                )?;
+                columns.push(format!("\"{}\"", family.parent().1));
+                parameters.push(record.compact.into());
+                columns.push("\"external_fields\"".to_owned());
+                parameters.push(record.external_fields.into());
+            }
+            _ => {
+                columns.push(format!("\"{name}\""));
+                parameters.push(match value {
+                    None => rusqlite::types::Value::Null,
+                    Some(value) if *declaration == "INTEGER" => value
+                        .parse::<i64>()
+                        .map(rusqlite::types::Value::Integer)
+                        .unwrap_or_else(|_| value.clone().into()),
+                    Some(value) => value.clone().into(),
+                });
+            }
+        }
+    }
+    let placeholders = (0..columns.len())
         .map(|index| format!("?{}", index + 2))
         .collect::<Vec<_>>()
         .join(", ");
-    let mut parameters: Vec<rusqlite::types::Value> = vec![staging.to_owned().into()];
-    for ((_, declaration), value) in table.columns.iter().zip(row) {
-        parameters.push(match value {
-            None => rusqlite::types::Value::Null,
-            Some(value) if *declaration == "INTEGER" => value
-                .parse::<i64>()
-                .map(rusqlite::types::Value::Integer)
-                .unwrap_or_else(|_| value.clone().into()),
-            Some(value) => value.clone().into(),
-        });
-    }
     transaction.execute(
         &format!(
             "INSERT OR REPLACE INTO {} (generation, {}) VALUES (?1, {placeholders})",
             table.name,
-            table.column_list(),
+            columns.join(", "),
         ),
         rusqlite::params_from_iter(parameters),
     )?;

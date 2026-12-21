@@ -27,10 +27,18 @@ class CacheDB {
         });
     }
 
+    private transaction(db: IDBDatabase, mode: IDBTransactionMode): IDBTransaction {
+        try {
+            return db.transaction(this.storeName, mode);
+        } finally {
+            // Closing waits for the transaction, including an aborted one.
+            db.close();
+        }
+    }
+
     async load(url: string, checksum: string): Promise<ArrayBuffer | null> {
-        const db = await this.getDB();
+        const transaction = this.transaction(await this.getDB(), "readonly");
         return new Promise((resolve, reject) => {
-            const transaction = db.transaction(this.storeName, "readonly");
             const store = transaction.objectStore(this.storeName);
             const request = store.get(url);
 
@@ -48,9 +56,8 @@ class CacheDB {
     }
 
     async save(url: string, checksum: string, buffer: ArrayBuffer): Promise<void> {
-        const db = await this.getDB();
+        const transaction = this.transaction(await this.getDB(), "readwrite");
         return new Promise((resolve, reject) => {
-            const transaction = db.transaction(this.storeName, "readwrite");
             const store = transaction.objectStore(this.storeName);
             const request = store.put({ url, checksum, buffer });
 
@@ -60,13 +67,29 @@ class CacheDB {
     }
 
     async clear(): Promise<void> {
-        const db = await this.getDB();
+        const transaction = this.transaction(await this.getDB(), "readwrite");
         return new Promise((resolve, reject) => {
-            const transaction = db.transaction(this.storeName, "readwrite");
             const store = transaction.objectStore(this.storeName);
             const request = store.clear();
 
             request.onsuccess = () => resolve();
+            request.onerror = () => reject(request.error);
+        });
+    }
+
+    async size(): Promise<number> {
+        const transaction = this.transaction(await this.getDB(), "readonly");
+        return new Promise((resolve, reject) => {
+            const request = transaction.objectStore(this.storeName).openCursor();
+            let bytes = 0;
+            transaction.onabort = () => reject(transaction.error);
+            transaction.oncomplete = () => resolve(bytes);
+            request.onsuccess = () => {
+                const cursor = request.result;
+                if (!cursor) return;
+                bytes += cursor.value.buffer?.byteLength ?? 0;
+                cursor.continue();
+            };
             request.onerror = () => reject(request.error);
         });
     }
@@ -139,6 +162,13 @@ export async function bergamotTranslate(text:string, from:string, to:string, htm
             text: text, html: html,
         });
     }
+}
+
+// Cache Size, without creating the database before a model was downloaded
+export async function cacheSize(): Promise<number> {
+    const databases = await indexedDB.databases?.();
+    if (databases && !databases.some((database) => database.name === "firefox-translations-models")) return 0;
+    return new CacheDB("firefox-translations-models").size();
 }
 
 // Clear Cache

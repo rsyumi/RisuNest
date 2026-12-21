@@ -2069,23 +2069,76 @@ pub(crate) async fn revalidate_catalog(
     Ok(())
 }
 
+// A reused catalog also contains controls that an edit replaced. Once the
+// incoming reference pages are available, leave those obsolete bodies alone.
+fn selected_controls(
+    changes:&[crate::persistent_store::lww::Change],store:&crate::persistent_store::PersistentStore,
+) -> Result<Option<BTreeSet<String>>> {
+    use risunest_sync_wire::unit::UnitValue;
+    let mut selected=BTreeSet::new();
+    for change in changes {
+        let UnitValue::Object {descriptor,..}=&change.value else {continue};
+        selected.insert(descriptor.object_hash.clone());
+        selected.extend(descriptor.dependencies.iter().cloned());
+        if let Some(root)=&descriptor.dependency_root {
+            let mut missing=false;
+            let result=risunest_sync_wire::descriptor::try_visit_reference_tree::<crate::persistent_store::StoreError>(
+                root,false,|hash| {
+                    if let Some(size)=store.external_lww_verified_control_size(hash)? {
+                        if size>risunest_sync_wire::MAX_METADATA_BYTES as u64 {
+                            return Err(risunest_sync_wire::WireError("reference-page-too-large").into());
+                        }
+                        if let Some(bytes)=store.lww_object_body(hash)? {return Ok(bytes);}
+                    }
+                    missing=true;
+                    Err(risunest_sync_wire::WireError("object-missing").into())
+                },|hash,_| {selected.insert(hash.into());Ok(())},
+            );
+            if missing {return Ok(None);}
+            result.map_err(corrupt)?;
+        }
+    }
+    Ok(Some(selected))
+}
+
 pub(crate) async fn admit_data_catalogs(
-    catalogs:&[wire::StoredObject],store:&mut crate::persistent_store::PersistentStore,target:&str,root_key:&[u8;32],record_into:Option<&Path>,
+    catalogs:&[wire::StoredObject],received:Option<&[crate::persistent_store::lww::Change]>,
+    store:&mut crate::persistent_store::PersistentStore,target:&str,root_key:&[u8;32],record_into:Option<&Path>,
     provider:&dyn Provider,repository:&RepositoryHandle,cancel:&Cancellation,
 ) -> Result<Vec<String>> {
     if catalogs.is_empty() {return Ok(Vec::new());}
     let format_repository_id=super::lww_segment::format_repository_id(&repository.repository_id);
     let stage=super::leftovers::managed_scratch(store.repository_root(),"data-catalogs-")?;
     let mut hashes=BTreeSet::new();let mut roots=BTreeMap::new();
-    for (index,catalog) in catalogs.iter().enumerate() {
+    let mut selected=None;
+    let has_parts=received.is_some_and(|changes|changes.iter().any(|change|
+        super::lww_engine::requires_control_catalog(&change.key,&change.value)));
+    // New controls are appended after reused roots, including a changed
+    // dependency tree. Process that catalog first.
+    for (index,catalog) in catalogs.iter().enumerate().rev() {
         cancel.check()?;
         if catalog.header.repository_id!=format_repository_id || catalog.header.role!=wire::ObjectRole::Catalog {return Err(corrupt("control catalog scope differs"));}
         if let Some(previous)=roots.insert(catalog.header.object_id.clone(),catalog.clone()) {
             if previous!=*catalog {return Err(corrupt("control catalog identity differs"));}continue;
         }
+        if selected.is_none() {
+            selected=match received {
+                // The publisher has already frozen and checked every body.
+                // A retry after proof expiry still needs the catalog metadata.
+                None=>Some(BTreeSet::new()),
+                Some(changes) if has_parts=>selected_controls(changes,store)?,
+                Some(_)=>None,
+            };
+        }
+        let wanted=|hash:&str| selected.as_ref().is_none_or(|set|set.contains(hash));
         if let Some(known)=store.external_lww_verified_data_catalog(target,catalog).map_err(corrupt)? {
+            if received.is_none() {continue;}
             let mut complete=true;
-            for hash in &known {if !store.lww_keep_verified_object(hash).map_err(corrupt)? {complete=false;break;}}
+            for hash in &known {
+                if !wanted(hash) {continue;}
+                let present=if has_parts {store.lww_verified_object_present(hash)} else {store.lww_keep_verified_object(hash)};
+                if !present.map_err(corrupt)? {complete=false;break;}
+            }
             if complete {hashes.extend(known);continue;}
         }
         let remote=RemoteObject::from_stored(catalog,repository)?;
@@ -2096,6 +2149,7 @@ pub(crate) async fn admit_data_catalogs(
         for entry in entries {
             if entry.kind!=wire::CatalogEntryKind::Object {return Err(corrupt("control catalog contains unit records"));}
             let hash=hex::encode(entry.content_sha256);required.insert(hash.clone());
+            if !wanted(&hash) {continue;}
             if let Some(size)=store.external_lww_verified_control_size(&hash).map_err(corrupt)? {
                 if size!=entry.byte_length {return Err(corrupt("known control body length differs"));}
             } else {missing.push(entry);}

@@ -220,6 +220,45 @@ mod tests {
         job
     }
 
+    fn measure_restores(cancel: bool) {
+        let (root, mut store) = local();
+        put_asset(&mut store, "assets/synthetic.png", b"synthetic snapshot body");
+        let snapshot = store.snapshot_create("synthetic-body-phase").unwrap();
+        drop(store);
+        let (name, receipts): (_, &[&str]) = if cancel {
+            ("cancel restore", &[])
+        } else {
+            ("restore", &["library.lww_requests", "device.lww_intents"])
+        };
+        crate::persistent_store::tests::ten_run_growth(root.path(), name, receipts, |mut store, _| {
+            let revision = store.revision().unwrap();
+            let stage = store.snapshot_restore_stage(&snapshot.id, &uuid::Uuid::new_v4().to_string()).unwrap();
+            if cancel {
+                store.snapshot_restore_abort(&stage.staging_id).unwrap();
+                assert_eq!(store.revision().unwrap(), revision);
+            } else {
+                let authority = store.lww_binding_authority().unwrap();
+                let receipt = store.snapshot_restore_activate(&stage.staging_id, revision, authority.clone()).unwrap();
+                let plan = store.snapshot_restore_body_plan(&stage.staging_id, receipt.revision, &authority.0.to_string()).unwrap();
+                let result = run(&mut store, &plan, &job(&plan), root.path()).unwrap();
+                assert!(result.all_bodies_local && result.settled);
+                assert_eq!(receipt.revision, revision + 1);
+            }
+        });
+    }
+
+    #[test]
+    #[ignore = "ten-run storage measurement"]
+    fn ten_run_growth_snapshot_restore() {
+        measure_restores(false);
+    }
+
+    #[test]
+    #[ignore = "ten-run storage measurement"]
+    fn ten_run_growth_cancel_restore() {
+        measure_restores(true);
+    }
+
     #[test]
     fn snapshot_body_retry_requires_an_explicit_terminal_owner() {
         for state in [JobState::Running, JobState::Succeeded, JobState::Failed, JobState::Cancelled] {
@@ -272,6 +311,42 @@ mod tests {
         store.lww_apply_receive(&ApplyReceive {header:header.clone(),generating:vec![]}).unwrap();
         store.lww_finish_receive(&header).unwrap();
         (activated(store),hash,bytes)
+    }
+
+    #[test]
+    fn first_open_resumes_a_snapshot_body_copy_with_a_reserved_job() {
+        use crate::persistent_store::commands::{open_for_renderer, PersistentStoreState};
+        use super::super::NativeFileJobState;
+        use tauri::Manager;
+        let (root,mut store)=local();
+        let (plan,hash,bytes)=cached_plan(&mut store);
+        assert!(plan.source.exists());
+        drop(store);
+        let root=root.path();
+        let app=crate::test_app::mock_app();
+        app.manage(crate::app_paths::AppPaths {
+            data:root.to_owned(), data_entry:root.to_owned(), webview:None,
+            logs:root.join("logs"),cache:root.join("cache"),cleanup_control:root.join("cleanup"),
+            tauri_derived:Vec::new(),install:None,integration:None,
+        });
+        app.manage(PersistentStoreState::unopened_without_purge());
+        app.manage(NativeFileJobState::initialize(root.join("native-file-jobs")));
+        open_for_renderer(app.handle(), &app.state(), None).unwrap();
+        let jobs=app.state::<NativeFileJobState>();
+        let deadline=std::time::Instant::now()+std::time::Duration::from_secs(10);
+        loop {
+            if let Some(job)=jobs.list().unwrap().into_iter().find(|job|job.snapshot_staging_id.as_deref()==Some(&plan.stage_id) && job.state.is_terminal()) {
+                assert_eq!(job.state,JobState::Succeeded);
+                assert_eq!(job.activation_revision,Some(plan.revision));
+                break;
+            }
+            assert!(std::time::Instant::now()<deadline,"snapshot body copy did not settle");
+            std::thread::yield_now();
+        }
+        let store=app.state::<PersistentStoreState>().take_test_store();
+        assert!(store.portable_object_present(&hash,bytes.len() as u64).unwrap());
+        assert!(store.snapshot_restores_awaiting_bodies().unwrap().is_empty());
+        assert!(!plan.source.exists());
     }
 
     #[test]
@@ -418,6 +493,11 @@ mod tests {
         assert_eq!(result.locally_present,1);
         assert_eq!(store.revision().unwrap(),foreground_revision);
         assert!(!plan.source.exists());
+        // Once the copy finishes, the replacement receipt alone answers a later status check.
+        assert!(store.snapshot_restore_leftovers().unwrap().0.is_empty());
+        store.validate_snapshot_body_receipt(&plan.stage_id,plan.revision,&plan.authority).unwrap();
+        assert!(store.snapshot_restore_body_plan(&plan.stage_id,plan.revision,&plan.authority).unwrap().objects.is_empty());
+        assert!(store.snapshot_restores_awaiting_bodies().unwrap().is_empty());
     }
 
     #[test]

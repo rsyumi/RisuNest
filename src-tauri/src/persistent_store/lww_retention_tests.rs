@@ -371,7 +371,7 @@ fn discarding_quarantine_is_atomic_identity_checked_and_preserves_committed_reco
 
 #[test]
 fn discarded_intent_roots_expire_only_after_grace_and_shared_bodies_remain() {
-    use crate::persistent_store::{message_pages, MessageObjectStore, ASSET_GC_PRODUCT_MINIMUM_GRACE_MS};
+    use crate::persistent_store::{message_pages, MessageObjectStore, SUPERSEDED_OBJECT_GRACE_MS};
     let (_dir, mut store) = store();
     let unique = risunest_sync_wire::hash(b"synthetic-only-quarantine");
     let shared = risunest_sync_wire::hash(b"synthetic-shared-quarantine");
@@ -398,7 +398,7 @@ fn discarded_intent_roots_expire_only_after_grace_and_shared_bodies_remain() {
         assert!(message_pages::object_body(db, &unique).unwrap().is_some());
     }
     for target in [MessageObjectStore::Library, MessageObjectStore::Device] {
-        store.sweep_message_page_objects(target, now + ASSET_GC_PRODUCT_MINIMUM_GRACE_MS, 256).unwrap();
+        store.sweep_message_page_objects(target, now + SUPERSEDED_OBJECT_GRACE_MS, 256).unwrap();
     }
     for db in [&store.connection, store.device_store().unwrap().connection()] {
         assert!(message_pages::object_body(db, &unique).unwrap().is_none());
@@ -528,10 +528,229 @@ fn quarantine_classification_checks_repair_versions_in_both_stores() {
     }
 }
 
-fn interrupted_binding(new_device: bool) -> (tempfile::TempDir, PersistentStore, Header, String) {
+fn interrupted_database(root: &std::path::Path, name: &str) -> rusqlite::Connection {
+    crate::sqlite_open::open(root.join("persistent").join(name)).unwrap()
+}
+
+fn replacement_issued(root: &std::path::Path, request: &str) -> bool {
+    let device = interrupted_database(root, device_store::DEVICE_DATABASE_FILE);
+    device.query_row("SELECT EXISTS(SELECT 1 FROM lww_intents WHERE request_id=?1)", [request], |r| r.get(0)).unwrap()
+}
+
+// Run the same opening, file recovery and bounded generation purge after every
+// cut. No stage or unfinished intent in these fixtures has another owner.
+fn finish_start(root: &std::path::Path) -> PersistentStore {
+    let mut store = PersistentStore::open(root).unwrap();
+    crate::external_storage::leftovers::remove_at_startup(root);
+    assert!(!root.join("external-storage").join("scratch").exists());
+    crate::test_process::kill_point();
+    for entry in store.start_leftovers() {
+        entry.remove().unwrap();
+        crate::test_process::kill_point();
+    }
+    while store.purge_retired_batch(8).unwrap() {}
+    let active = active_generation(&store.connection).unwrap();
+    assert_eq!(library_count(&store, "SELECT count(*) FROM generations"), 1);
+    assert_eq!(store.connection.query_row("SELECT state FROM generations WHERE id=?1", [&active], |r| r.get::<_, String>(0)).unwrap(), "active");
+    for table in ["lww_binding_stages", "lww_binding_sources", "lww_binding_source_units",
+        "replacement_source_units", "snapshot_restore_payloads", "snapshot_restore_body_jobs"] {
+        assert_eq!(library_count(&store, &format!("SELECT count(*) FROM {table}")), 0, "{table}");
+    }
+    assert_eq!(library_count(&store, "SELECT count(*) FROM snapshot_restore_stages WHERE state!='committed'"), 0);
+    assert!(store.snapshot_restore_leftovers().unwrap().1.is_empty());
+    assert_eq!(device_count(&store, "SELECT count(*) FROM lww_intents WHERE complete=0"), 0);
+    assert_eq!(device_count(&store, "SELECT count(*) FROM lww_intent_rows"), 0);
+    store
+}
+
+fn seed_language(root: &std::path::Path) {
+    let mut store = PersistentStore::open(root).unwrap();
+    save(&mut store, vec![mutation(&["root", "language"], serde_json::json!("ko"))]);
+}
+
+#[test]
+fn process_kill_during_switch_and_binding_preserves_the_issued_replacement() {
+    kill_binding(concat!(module_path!(), "::process_kill_during_switch_and_binding_preserves_the_issued_replacement"), false);
+}
+
+#[test]
+fn process_kill_during_new_device_binding_keeps_the_reserved_writer() {
+    kill_binding(concat!(module_path!(), "::process_kill_during_new_device_binding_keeps_the_reserved_writer"), true);
+}
+
+fn kill_binding(test: &str, new_device: bool) {
+    crate::test_process::kill_after_each_commit(
+        test,
+        seed_language,
+        |root| {
+            let mut store = PersistentStore::open(root).unwrap();
+            let (header, stage, changes, authorization) = prepare_binding(&mut store, new_device);
+            std::fs::write(root.join("request"), &header.request_id).unwrap();
+            if let Some(id) = authorization {
+                store.lww_replace_target_as_new_device(&header, &stage, &id).unwrap();
+            } else {
+                store.lww_replace_target(&header, &stage, &changes).unwrap();
+            }
+        },
+        |root, killed| {
+            let request = std::fs::read_to_string(root.join("request")).unwrap_or_default();
+            let issued = replacement_issued(root, &request);
+            assert!(killed || issued);
+            // A registration can own a stage before the replacement intent exists.
+            if new_device && !issued {
+                let registration: Option<(String, String, String, String)> = interrupted_database(root, device_store::DEVICE_DATABASE_FILE)
+                    .query_row("SELECT authorization_id,request_id,staging_id,writer_id FROM lww_new_device_authorizations",
+                        [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).optional().unwrap();
+                if let Some((id, request_id, stage, writer)) = registration {
+                    let mut store = PersistentStore::open(root).unwrap();
+                    assert_eq!(store.read_root(None).unwrap().value["language"], "ko");
+                    let header = Header { binding_authority: 0.into(), request_id };
+                    assert_eq!(store.authorize_lww_new_device(&id).unwrap().writer_id, writer);
+                    store.lww_replace_target_as_new_device(&header, &stage, &id).unwrap();
+                    drop(store);
+                    assert_eq!(finish_start(root).lww_clock_state().unwrap().writer_id, writer);
+                    return;
+                }
+            }
+            let store = finish_start(root);
+            assert_eq!(store.read_root(None).unwrap().value["language"], if issued { "en" } else { "ko" });
+            if issued {
+                assert_eq!(store.lww_activated_receipt(&request).unwrap().unwrap().1, active_generation(&store.connection).unwrap());
+            }
+        },
+    );
+}
+
+#[test]
+fn process_kill_during_device_replacement_keeps_library_and_device_together() {
+    let request = "synthetic-device-restore";
+    crate::test_process::kill_after_each_commit(
+        concat!(module_path!(), "::process_kill_during_device_replacement_keeps_library_and_device_together"),
+        |root| {
+            seed_language(root);
+            let mut store = PersistentStore::open(root).unwrap();
+            store.device_store_mut().unwrap().set_section_participating(device_store::Section::LocalPlugins, true).unwrap();
+            write_restore_device_fixture(&mut store, "before");
+        },
+        |root| {
+            let mut store = PersistentStore::open(root).unwrap();
+            let stage = restore_stage(&mut store, "restored");
+            let sections = full_device_backup(Some("restored"));
+            let header = Header { binding_authority: 0.into(), request_id: request.into() };
+            store.lww_commit_replacement_with_device_sections(&header, &stage, None, &sections.iter().collect::<Vec<_>>()).unwrap();
+        },
+        |root, killed| {
+            let issued = replacement_issued(root, request);
+            assert!(killed || issued);
+            let store = finish_start(root);
+            assert_device_restore_label(&store, if issued { "restored" } else { "before" });
+            assert_eq!(store.read_root(None).unwrap().value["language"], if issued { "restored" } else { "ko" });
+        },
+    );
+}
+
+fn seed_snapshot(root: &std::path::Path) {
+    seed_language(root);
+    let mut store = PersistentStore::open(root).unwrap();
+    store.snapshot_create("synthetic").unwrap();
+    save(&mut store, vec![mutation(&["root", "language"], serde_json::json!("en"))]);
+}
+
+#[test]
+fn process_kill_during_snapshot_activation_closes_the_stage_on_restart() {
+    let request = "synthetic-restore";
+    let mut saw_unclosed = false;
+    crate::test_process::kill_after_each_commit(
+        concat!(module_path!(), "::process_kill_during_snapshot_activation_closes_the_stage_on_restart"),
+        seed_snapshot,
+        |root| {
+            let mut store = PersistentStore::open(root).unwrap();
+            let snapshot = store.snapshot_list().unwrap().remove(0);
+            let stage = store.snapshot_restore_stage(&snapshot.id, request).unwrap();
+            store.snapshot_restore_activate(&stage.staging_id, store.revision().unwrap(), store.lww_binding_authority().unwrap()).unwrap();
+        },
+        |root, killed| {
+            let issued = replacement_issued(root, request);
+            saw_unclosed |= killed && interrupted_database(root, crate::persistent_store::DATABASE_FILE).query_row(
+                "SELECT EXISTS(SELECT 1 FROM snapshot_restore_stages s JOIN generations g ON g.id=s.stage_id
+                 WHERE s.state='staged' AND g.state='active')", [], |r| r.get::<_, bool>(0)).unwrap();
+            if !killed {
+                assert!(saw_unclosed && issued);
+            }
+            let store = finish_start(root);
+            assert_eq!(store.read_root(None).unwrap().value["language"], if issued { "ko" } else { "en" });
+            assert_eq!(store.snapshot_list().unwrap().len(), 1);
+            let active = active_generation(&store.connection).unwrap();
+            assert_eq!(store.lww_activated_receipt(request).unwrap(), issued.then_some((store.revision().unwrap(), active)));
+        },
+    );
+}
+
+#[test]
+fn process_kill_during_start_cleanup_resumes_both_abandoned_stages() {
+    crate::test_process::kill_after_each_commit(
+        concat!(module_path!(), "::process_kill_during_start_cleanup_resumes_both_abandoned_stages"),
+        |root| {
+            seed_snapshot(root);
+            let mut store = PersistentStore::open(root).unwrap();
+            let snapshot = store.snapshot_list().unwrap().remove(0);
+            store.snapshot_restore_stage(&snapshot.id, "abandoned").unwrap();
+            new_device_stage(&mut store);
+        },
+        |root| { finish_start(root); },
+        |root, _| {
+            let store = finish_start(root);
+            assert_eq!(store.read_root(None).unwrap().value["language"], "en");
+            assert_eq!(library_count(&store, "SELECT count(*) FROM lww_binding_inspections"), 0);
+            assert_eq!(store.snapshot_list().unwrap().len(), 1);
+        },
+    );
+}
+
+#[test]
+fn process_kill_during_object_sweep_preserves_quarantined_bodies_in_both_stores() {
+    use crate::persistent_store::{message_pages, MessageObjectStore};
+    let kept = b"pending-intent";
+    let orphan = b"abandoned-download";
+    let keep_hash = risunest_sync_wire::hash(kept);
+    let orphan_hash = risunest_sync_wire::hash(orphan);
+    let sweep = |root: &std::path::Path| {
+        let mut store = PersistentStore::open(root).unwrap();
+        for now in [1_900_000_000_000, 1_901_000_000_000] {
+            for target in [MessageObjectStore::Library, MessageObjectStore::Device] {
+                store.sweep_message_page_objects(target, now, 256).unwrap();
+            }
+        }
+        store
+    };
+    crate::test_process::kill_after_each_commit(
+        concat!(module_path!(), "::process_kill_during_object_sweep_preserves_quarantined_bodies_in_both_stores"),
+        |root| {
+            seed_language(root);
+            let mut store = PersistentStore::open(root).unwrap();
+            for db in [&store.connection, store.device_store().unwrap().connection()] {
+                message_pages::put_object(db, &keep_hash, kept).unwrap();
+                message_pages::put_object(db, &orphan_hash, orphan).unwrap();
+            }
+            let value = UnitValue::object(risunest_sync_wire::descriptor::RecordDescriptor::content(keep_hash.clone())).unwrap();
+            quarantine_fixture(&mut store, "keep", &value);
+        },
+        |root| { sweep(root); },
+        |root, _| {
+            let store = sweep(root);
+            assert_eq!(store.read_root(None).unwrap().value["language"], "ko");
+            assert_eq!(store.lww_quarantined_intents().unwrap().len(), 1);
+            for db in [&store.connection, store.device_store().unwrap().connection()] {
+                assert_eq!(message_pages::object_body(db, &keep_hash).unwrap().as_deref(), Some(kept.as_slice()));
+                assert!(message_pages::object_body(db, &orphan_hash).unwrap().is_none());
+            }
+        },
+    );
+}
+
+fn prepare_binding(store: &mut PersistentStore, new_device: bool) -> (Header, String, Vec<Change>, Option<String>) {
     use crate::persistent_store::sync_selection::{SwitchBindingRequest, SyncTarget};
-    let (dir, mut store) = store();
-    let (mut header, stage, changes) = new_device_stage(&mut store);
+    let (mut header, stage, changes) = new_device_stage(store);
     let authorization = if new_device {
         let prepared = store.prepare_lww_new_device(&header, &stage).unwrap();
         store.authorize_lww_new_device(&prepared.authorization_id).unwrap();
@@ -547,6 +766,12 @@ fn interrupted_binding(new_device: bool) -> (tempfile::TempDir, PersistentStore,
         header.binding_authority = switched.target_authority;
         None
     };
+    (header, stage, changes, authorization)
+}
+
+fn interrupted_binding(new_device: bool) -> (tempfile::TempDir, PersistentStore, Header, String) {
+    let (dir, mut store) = store();
+    let (header, stage, changes, authorization) = prepare_binding(&mut store, new_device);
     store.device_store().unwrap().connection().execute_batch("CREATE TEMP TRIGGER fail_device_completion BEFORE UPDATE OF complete ON lww_intents BEGIN SELECT RAISE(ABORT,'synthetic-device-completion'); END").unwrap();
     let failed = if let Some(authorization) = authorization {
         store.lww_replace_target_as_new_device(&header, &stage, &authorization).map(|_| ())

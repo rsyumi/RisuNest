@@ -5,11 +5,27 @@ use rusqlite::{Connection, OpenFlags, Result};
 use std::path::Path;
 
 pub(crate) fn open(path: impl AsRef<Path>) -> Result<Connection> {
-    Connection::open(sqlite_path(path.as_ref()))
+    let connection = Connection::open(sqlite_path(path.as_ref()))?;
+    #[cfg(test)]
+    crate::test_process::watch_commits(&connection);
+    Ok(connection)
 }
 
 pub(crate) fn open_with_flags(path: impl AsRef<Path>, flags: OpenFlags) -> Result<Connection> {
     Connection::open_with_flags(sqlite_path(path.as_ref()), flags)
+}
+
+/// Free pages one pass of `free_pages` returns to the file system.
+pub(crate) const FREE_PAGES_PER_PASS: u32 = 4096;
+
+/// Returns up to `limit` free pages of an incrementally vacuumed database to
+/// the file system. The pragma frees one page per step, so it runs until it
+/// ends.
+pub(crate) fn free_pages(connection: &Connection, limit: u32) -> Result<()> {
+    let mut vacuum = connection.prepare(&format!("PRAGMA incremental_vacuum({limit})"))?;
+    let mut steps = vacuum.query([])?;
+    while steps.next()?.is_some() {}
+    Ok(())
 }
 
 /// SQLite's Windows VFS treats a path starting with `\\` as a network share and

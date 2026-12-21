@@ -30,9 +30,46 @@ fn cold_backup_restores_exact_objects_under_a_new_epoch_and_rejects_corruption()
     );
     store.push(&device, &request).unwrap();
     let original_head = store.head().unwrap();
+    // A stage that a killed backup left in the folder goes with the next
+    // backup there, and a finished backup under a stage's name stays unless
+    // it is the stage of this destination, left by a backup killed before it
+    // took the name.
+    let killed = directory.path().join(".risunest-backup-killed");
+    std::fs::create_dir_all(killed.join("objects")).unwrap();
+    std::fs::write(killed.join("metadata.sqlite"), b"partial").unwrap();
+    let finished = directory.path().join(".risunest-backup-finished");
+    std::fs::create_dir(&finished).unwrap();
+    std::fs::write(finished.join("backup.json"), b"{}").unwrap();
+    let own = directory.path().join(".risunest-backup-backup");
+    std::fs::create_dir(&own).unwrap();
+    std::fs::write(own.join("backup.json"), b"{}").unwrap();
     let manifest = store.backup(&backup).unwrap();
     assert_eq!(manifest.head, original_head);
+    assert!(!killed.exists() && finished.join("backup.json").exists());
+    assert!(!own.exists());
+    assert!(!directory.path().join(".risunest-backup.lock").exists());
     assert!(store.backup(&backup).is_err());
+    // One backup at a time builds in a folder, and a stage's name is never a
+    // destination.
+    let held = std::fs::File::create(directory.path().join(".risunest-backup.lock")).unwrap();
+    held.try_lock().unwrap();
+    assert_eq!(
+        store
+            .backup(&directory.path().join("third"))
+            .err()
+            .unwrap()
+            .code,
+        "backup-in-progress"
+    );
+    drop(held);
+    assert_eq!(
+        store
+            .backup(&directory.path().join(".risunest-restore-third"))
+            .err()
+            .unwrap()
+            .code,
+        "invalid-backup-path"
+    );
     let restored = Store::restore_backup(&backup, &restored).unwrap();
     assert_eq!(restored.get_object(&digest).unwrap(), bytes);
     assert_eq!(restored.get_object(&published_digest).unwrap(), published);
@@ -115,7 +152,9 @@ fn backup_rejects_equal_length_inline_corruption_before_completion_marker() {
         store.backup(&backup).err().unwrap().code,
         "corrupt-backup-object"
     );
-    assert!(!backup.join("backup.json").exists());
+    // The failed backup leaves no partial copy behind.
+    assert!(!backup.exists());
+    assert!(!dir.path().join(".risunest-backup-backup").exists());
 }
 
 #[test]
@@ -131,15 +170,76 @@ fn failed_restore_after_staging_does_not_publish_a_destination() {
     )
     .unwrap();
     let destination = dir.path().join("restored");
+    let stage = dir.path().join(".risunest-restore-restored");
     assert!(Store::restore_backup(&backup, &destination).is_err());
     assert!(!destination.exists());
+    assert!(!stage.exists());
+    // A link at a stage's name is refused and left in place.
+    let outside = dir.path().join("outside");
+    std::fs::create_dir(&outside).unwrap();
+    let linked = dir.path().join(".risunest-restore-linked");
+    common::link_directory(&linked, &outside);
+    let refused = Store::restore_backup(&backup, &dir.path().join("linked"));
+    assert_eq!(
+        refused.err().map(|error| error.code),
+        Some("unsafe-storage-path")
+    );
+    assert!(std::fs::symlink_metadata(&linked).is_ok());
+    // A backup published under the stage's name before such names were
+    // refused is never taken for a stage.
+    let named = dir.path().join(".risunest-restore-named");
+    let published = dir.path().join("published");
+    store.backup(&published).unwrap();
+    std::fs::rename(&published, &named).unwrap();
+    let refused = Store::restore_backup(&named, &dir.path().join("named"));
+    assert_eq!(
+        refused.err().map(|error| error.code),
+        Some("invalid-backup-path")
+    );
+    assert!(named.join("backup.json").exists());
     manifest.objects = 0.into();
     std::fs::write(
         backup.join("backup.json"),
         risunest_sync_wire::canonical::encode(&manifest).unwrap(),
     )
     .unwrap();
+    // Stages that killed restores left in the folder go with the next restore
+    // there, also the randomly named ones of released servers. While another
+    // restore holds them, a restore fails and leaves them.
+    std::fs::create_dir_all(stage.join("objects")).unwrap();
+    std::fs::write(stage.join("metadata.sqlite"), b"partial").unwrap();
+    let released = dir.path().join(".risunest-restore-Ab12Cd");
+    std::fs::create_dir_all(released.join("objects")).unwrap();
+    let lock = dir.path().join(".risunest-restore.lock");
+    let held = std::fs::File::create(&lock).unwrap();
+    held.try_lock().unwrap();
+    assert_eq!(
+        Store::restore_backup(&backup, &destination)
+            .err()
+            .map(|error| error.code),
+        Some("restore-in-progress")
+    );
+    assert!(stage.exists() && released.exists());
+    drop(held);
     assert!(Store::restore_backup(&backup, &destination).is_ok());
+    assert!(!stage.exists() && !released.exists() && !lock.exists());
+    assert!(named.join("backup.json").exists());
+    assert!(std::fs::symlink_metadata(&linked).is_ok());
+    // The folder a restore reads is never taken for a stage, even when it is
+    // not a backup.
+    let source = dir.path().join(".risunest-restore-source");
+    std::fs::create_dir(&source).unwrap();
+    std::fs::write(source.join("notes"), b"kept").unwrap();
+    assert!(Store::restore_backup(&source, &dir.path().join("other")).is_err());
+    assert!(source.join("notes").exists());
+    // The stages that killed restores left beside a store go at its next
+    // start, also the randomly named ones of released servers.
+    std::fs::create_dir_all(stage.join("objects")).unwrap();
+    drop(Store::open(&destination).unwrap());
+    assert!(!stage.exists() && !lock.exists());
+    std::fs::create_dir_all(released.join("objects")).unwrap();
+    drop(Store::open(&destination).unwrap());
+    assert!(!released.exists() && !lock.exists());
 }
 
 #[test]

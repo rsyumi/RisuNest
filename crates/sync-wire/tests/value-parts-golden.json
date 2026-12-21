@@ -1,0 +1,649 @@
+{
+  "maps": [
+    {
+      "name": "tiny entries and keys in UTF-8 byte order",
+      "wholeValueOrderDiffers": true,
+      "entries": [
+        {"count": 3000, "prefix": "t", "value": {"ascii": 24}},
+        ["!", {"json": 1}],
+        ["10", {"json": true}],
+        ["9", {"json": null}],
+        ["~", {"json": {"10": [1, 2.5, "x"], "9": "nested keys keep the order of whole values"}}],
+        ["é", {"json": "composed"}],
+        ["가", {"hangul": 40}],
+        ["가나", {"json": "한글 값"}],
+        ["\ue000", {"json": "private use"}],
+        ["😀", {"json": "outside the basic plane"}]
+      ],
+      "list": {"byteLength": "102318", "entryCount": "3009", "schema": "risunest.value-parts/v1", "shape": "map", "parts": [
+        {"byteLength": "42559", "entryCount": "1254", "hash": "7aa5d971b878bab96e04a48904b27fb30eda932201416b39db2ce6bd99e01fd7"},
+        {"byteLength": "37570", "entryCount": "1105", "hash": "29cd4374483098e4555b176a232843f0e77715dc9954129b98c5f38e69debf00"},
+        {"byteLength": "22189", "entryCount": "650", "hash": "aca8faf5fee59726e0319192798e45e2f0b7988d860b60f648e3088dedddaae4"}
+      ]},
+      "edits": [
+        {
+          "name": "insert at the start: the empty key",
+          "set": [["", {"json": "empty key"}]],
+          "list": {"byteLength": "102333", "entryCount": "3010", "schema": "risunest.value-parts/v1", "shape": "map", "parts": [
+            {"byteLength": "42574", "entryCount": "1255", "hash": "e0e8cb3dffa5312f05b5a32b25bb70088d793adf393194a0e5708f219dc0d0a3"},
+            {"byteLength": "37570", "entryCount": "1105", "hash": "29cd4374483098e4555b176a232843f0e77715dc9954129b98c5f38e69debf00"},
+            {"byteLength": "22189", "entryCount": "650", "hash": "aca8faf5fee59726e0319192798e45e2f0b7988d860b60f648e3088dedddaae4"}
+          ]}
+        },
+        {
+          "name": "update at the start",
+          "set": [["!", {"json": 2}]],
+          "list": {"byteLength": "102318", "entryCount": "3009", "schema": "risunest.value-parts/v1", "shape": "map", "parts": [
+            {"byteLength": "42559", "entryCount": "1254", "hash": "a3a601d305e72bee5ed365397e9c7045dc641de1234ad33ebbc0e4bd98ca75de"},
+            {"byteLength": "37570", "entryCount": "1105", "hash": "29cd4374483098e4555b176a232843f0e77715dc9954129b98c5f38e69debf00"},
+            {"byteLength": "22189", "entryCount": "650", "hash": "aca8faf5fee59726e0319192798e45e2f0b7988d860b60f648e3088dedddaae4"}
+          ]}
+        },
+        {
+          "name": "delete at the start",
+          "delete": ["!"],
+          "list": {"byteLength": "102312", "entryCount": "3008", "schema": "risunest.value-parts/v1", "shape": "map", "parts": [
+            {"byteLength": "42553", "entryCount": "1253", "hash": "2d140a8ad90b207e66315de605ffd7f8204a78031a44bf8bcfa3371d8ab7f05a"},
+            {"byteLength": "37570", "entryCount": "1105", "hash": "29cd4374483098e4555b176a232843f0e77715dc9954129b98c5f38e69debf00"},
+            {"byteLength": "22189", "entryCount": "650", "hash": "aca8faf5fee59726e0319192798e45e2f0b7988d860b60f648e3088dedddaae4"}
+          ]}
+        },
+        {
+          "name": "insert in the middle",
+          "set": [["t01500x", {"ascii": 30}]],
+          "list": {"byteLength": "102359", "entryCount": "3010", "schema": "risunest.value-parts/v1", "shape": "map", "parts": [
+            {"byteLength": "42559", "entryCount": "1254", "hash": "7aa5d971b878bab96e04a48904b27fb30eda932201416b39db2ce6bd99e01fd7"},
+            {"byteLength": "37611", "entryCount": "1106", "hash": "8e712f893f5984157f67bd5b2fb927b5b64baa36c9d5dc5877deff696ed171bd"},
+            {"byteLength": "22189", "entryCount": "650", "hash": "aca8faf5fee59726e0319192798e45e2f0b7988d860b60f648e3088dedddaae4"}
+          ]}
+        },
+        {
+          "name": "update in the middle",
+          "set": [["t01500", {"ascii": 40, "seed": "2"}]],
+          "list": {"byteLength": "102334", "entryCount": "3009", "schema": "risunest.value-parts/v1", "shape": "map", "parts": [
+            {"byteLength": "42559", "entryCount": "1254", "hash": "7aa5d971b878bab96e04a48904b27fb30eda932201416b39db2ce6bd99e01fd7"},
+            {"byteLength": "37586", "entryCount": "1105", "hash": "c73a0be41f98692880f59612ba341c15576d61a2732ceeaea27c1a940547b772"},
+            {"byteLength": "22189", "entryCount": "650", "hash": "aca8faf5fee59726e0319192798e45e2f0b7988d860b60f648e3088dedddaae4"}
+          ]}
+        },
+        {
+          "name": "delete in the middle",
+          "delete": ["t01500"],
+          "list": {"byteLength": "102284", "entryCount": "3008", "schema": "risunest.value-parts/v1", "shape": "map", "parts": [
+            {"byteLength": "42559", "entryCount": "1254", "hash": "7aa5d971b878bab96e04a48904b27fb30eda932201416b39db2ce6bd99e01fd7"},
+            {"byteLength": "37536", "entryCount": "1104", "hash": "72a8931e343a3d8785635f369c7887adefa75351eb4e3884ca6f25ed56cc0adf"},
+            {"byteLength": "22189", "entryCount": "650", "hash": "aca8faf5fee59726e0319192798e45e2f0b7988d860b60f648e3088dedddaae4"}
+          ]}
+        },
+        {
+          "name": "insert at the end",
+          "set": [["😀😀", {"json": "new last"}]],
+          "list": {"byteLength": "102340", "entryCount": "3010", "schema": "risunest.value-parts/v1", "shape": "map", "parts": [
+            {"byteLength": "42559", "entryCount": "1254", "hash": "7aa5d971b878bab96e04a48904b27fb30eda932201416b39db2ce6bd99e01fd7"},
+            {"byteLength": "37570", "entryCount": "1105", "hash": "29cd4374483098e4555b176a232843f0e77715dc9954129b98c5f38e69debf00"},
+            {"byteLength": "22211", "entryCount": "651", "hash": "d336e359053a40bb02d81e8e4579aad8e19135faea757387d73dc3b675776087"}
+          ]}
+        },
+        {
+          "name": "update at the end",
+          "set": [["😀", {"json": "changed"}]],
+          "list": {"byteLength": "102302", "entryCount": "3009", "schema": "risunest.value-parts/v1", "shape": "map", "parts": [
+            {"byteLength": "42559", "entryCount": "1254", "hash": "7aa5d971b878bab96e04a48904b27fb30eda932201416b39db2ce6bd99e01fd7"},
+            {"byteLength": "37570", "entryCount": "1105", "hash": "29cd4374483098e4555b176a232843f0e77715dc9954129b98c5f38e69debf00"},
+            {"byteLength": "22173", "entryCount": "650", "hash": "d2e75deeae8bef596705571f9a037a264e272517be296a9e488ac01dc19d0615"}
+          ]}
+        },
+        {
+          "name": "delete at the end",
+          "delete": ["😀"],
+          "list": {"byteLength": "102285", "entryCount": "3008", "schema": "risunest.value-parts/v1", "shape": "map", "parts": [
+            {"byteLength": "42559", "entryCount": "1254", "hash": "7aa5d971b878bab96e04a48904b27fb30eda932201416b39db2ce6bd99e01fd7"},
+            {"byteLength": "37570", "entryCount": "1105", "hash": "29cd4374483098e4555b176a232843f0e77715dc9954129b98c5f38e69debf00"},
+            {"byteLength": "22156", "entryCount": "649", "hash": "97daceee2aa861a68bb0f3142b1b7af516eca6cbfbd0083131cab913cde472ee"}
+          ]}
+        },
+        {
+          "name": "several keys set and deleted in one save",
+          "set": [["t00010", {"ascii": 50, "seed": "2"}], ["t02000", {"json": 0}], ["가", {"hangul": 41, "seed": "2"}], ["t02500a", {"json": [1]}]],
+          "delete": ["t00500", "t02999", "9"],
+          "list": {"byteLength": "102261", "entryCount": "3007", "schema": "risunest.value-parts/v1", "shape": "map", "parts": [
+            {"byteLength": "42542", "entryCount": "1252", "hash": "d7a0efed372aa0004a94a805f8a9941a55c602ddf4d4e282160a692b1bcd3dd2"},
+            {"byteLength": "37547", "entryCount": "1105", "hash": "02a23f5106c470569b7b55c05f5f27c1b5ede9cb992ba2ceff9dc131de0e7510"},
+            {"byteLength": "22172", "entryCount": "650", "hash": "5d2fb70ee4fff1b2669f98cadccdf0536d1dcdcc7f72d05fa282d9b740622c14"}
+          ]}
+        }
+      ]
+    },
+    {
+      "name": "about 10 KiB per key with entries above the part limit, the last one closing the map",
+      "entries": [
+        {"count": 40, "prefix": "k", "value": {"ascii": 10000}},
+        ["k00020x", {"hangul": 60000}],
+        ["z", {"hangul": 50000}]
+      ],
+      "list": {"byteLength": "730421", "entryCount": "42", "schema": "risunest.value-parts/v1", "shape": "map", "parts": [
+        {"byteLength": "40040", "entryCount": "4", "hash": "de6b9b0da78bc599570dfe3352898e47740c85270da97737753e7077d9aa0e4b"},
+        {"byteLength": "50050", "entryCount": "5", "hash": "e23a9575422d3cc7425105484a26757c2aa2d3fcbc6046b4b3494e1ad472356d"},
+        {"byteLength": "120120", "entryCount": "12", "hash": "c1e55fc3905edbc41b2e8f1c85f1ac41c5116ac88d7433d1ae7e9fe9c93a65b4"},
+        {"byteLength": "34087", "entryCount": "1", "hash": "884c26f88dac9f87154e1cc4f9ae1d0204825462cd042b49ddb1ad2e2cd7a7ca"},
+        {"byteLength": "47581", "entryCount": "0", "hash": "4ecfd62124e729cf6c0578dd73f670cc3dba3e0ea3ad8b393c8e9f2305902c22"},
+        {"byteLength": "43207", "entryCount": "0", "hash": "cce617ff3f9ab7dbb0dc95df5dcc19131d96bff246dbfc986b38c48d910b0163"},
+        {"byteLength": "45762", "entryCount": "0", "hash": "56ba0ebb93e7948cdbd2214de45a34f9b46f816a2b7e8ac0cb9403236ae76b0c"},
+        {"byteLength": "9376", "entryCount": "0", "hash": "4693fe889be94292333008fffbe5147c4fb65e61e59b32f6431f0337a881d91f"},
+        {"byteLength": "40040", "entryCount": "4", "hash": "ef6d878b796fb37e72d8418d8a8932b52b843c8f7bdc8460f0da3292186d0dd0"},
+        {"byteLength": "40040", "entryCount": "4", "hash": "59321257333eea63a05ac7fa105f0c1647da5c40b950f0aa8dedf0fe0ea0dc12"},
+        {"byteLength": "60060", "entryCount": "6", "hash": "bf7c5c1be47029dc71b4e7a0b94d8799d065b41cf7cb20f7b3b4a643ae05d5f0"},
+        {"byteLength": "50050", "entryCount": "5", "hash": "4f755b38ea860a239db762b31593a30409c06cce293f1388200609849c7f499b"},
+        {"byteLength": "34345", "entryCount": "1", "hash": "00b84ed169b7166ca6e2696f788011892ef8a829b69dbdd6d5e53c39d4bb4e49"},
+        {"byteLength": "34762", "entryCount": "0", "hash": "35bc929a05f4ecebb9ccb1b9a620b168f1b3174e47459c7d7d846aa9fb3eb2a9"},
+        {"byteLength": "54393", "entryCount": "0", "hash": "dcdaa389155484c12b17a810a7aca009d1b8341941339ff41bf79a57a00119e7"},
+        {"byteLength": "26508", "entryCount": "0", "hash": "ccc9a72a8ffcd7057dadbd728dbb5d005ed1adf98056a098c546e2d68861c9dc"}
+      ]},
+      "edits": [
+        {
+          "name": "insert at the start",
+          "set": [["a", {"ascii": 5000}]],
+          "list": {"byteLength": "735426", "entryCount": "43", "schema": "risunest.value-parts/v1", "shape": "map", "parts": [
+            {"byteLength": "35035", "entryCount": "4", "hash": "a80600e8426a8d00787104ddbb9aef8adae60f4c9729df4c4c2f09788ea52067"},
+            {"byteLength": "60060", "entryCount": "6", "hash": "9c9ba353cc0e657fdf9d0341a2e2dd301eff949540881ef0f92df248cbcc8320"},
+            {"byteLength": "120120", "entryCount": "12", "hash": "c1e55fc3905edbc41b2e8f1c85f1ac41c5116ac88d7433d1ae7e9fe9c93a65b4"},
+            {"byteLength": "34087", "entryCount": "1", "hash": "884c26f88dac9f87154e1cc4f9ae1d0204825462cd042b49ddb1ad2e2cd7a7ca"},
+            {"byteLength": "47581", "entryCount": "0", "hash": "4ecfd62124e729cf6c0578dd73f670cc3dba3e0ea3ad8b393c8e9f2305902c22"},
+            {"byteLength": "43207", "entryCount": "0", "hash": "cce617ff3f9ab7dbb0dc95df5dcc19131d96bff246dbfc986b38c48d910b0163"},
+            {"byteLength": "45762", "entryCount": "0", "hash": "56ba0ebb93e7948cdbd2214de45a34f9b46f816a2b7e8ac0cb9403236ae76b0c"},
+            {"byteLength": "9376", "entryCount": "0", "hash": "4693fe889be94292333008fffbe5147c4fb65e61e59b32f6431f0337a881d91f"},
+            {"byteLength": "40040", "entryCount": "4", "hash": "ef6d878b796fb37e72d8418d8a8932b52b843c8f7bdc8460f0da3292186d0dd0"},
+            {"byteLength": "40040", "entryCount": "4", "hash": "59321257333eea63a05ac7fa105f0c1647da5c40b950f0aa8dedf0fe0ea0dc12"},
+            {"byteLength": "60060", "entryCount": "6", "hash": "bf7c5c1be47029dc71b4e7a0b94d8799d065b41cf7cb20f7b3b4a643ae05d5f0"},
+            {"byteLength": "50050", "entryCount": "5", "hash": "4f755b38ea860a239db762b31593a30409c06cce293f1388200609849c7f499b"},
+            {"byteLength": "34345", "entryCount": "1", "hash": "00b84ed169b7166ca6e2696f788011892ef8a829b69dbdd6d5e53c39d4bb4e49"},
+            {"byteLength": "34762", "entryCount": "0", "hash": "35bc929a05f4ecebb9ccb1b9a620b168f1b3174e47459c7d7d846aa9fb3eb2a9"},
+            {"byteLength": "54393", "entryCount": "0", "hash": "dcdaa389155484c12b17a810a7aca009d1b8341941339ff41bf79a57a00119e7"},
+            {"byteLength": "26508", "entryCount": "0", "hash": "ccc9a72a8ffcd7057dadbd728dbb5d005ed1adf98056a098c546e2d68861c9dc"}
+          ]}
+        },
+        {
+          "name": "update at the start",
+          "set": [["k00000", {"ascii": 12000, "seed": "2"}]],
+          "list": {"byteLength": "732421", "entryCount": "42", "schema": "risunest.value-parts/v1", "shape": "map", "parts": [
+            {"byteLength": "42040", "entryCount": "4", "hash": "e5f3d7f3fea70a5280f45971506296a4324fa8f77bcb66964d9874401f82c2a2"},
+            {"byteLength": "50050", "entryCount": "5", "hash": "e23a9575422d3cc7425105484a26757c2aa2d3fcbc6046b4b3494e1ad472356d"},
+            {"byteLength": "120120", "entryCount": "12", "hash": "c1e55fc3905edbc41b2e8f1c85f1ac41c5116ac88d7433d1ae7e9fe9c93a65b4"},
+            {"byteLength": "34087", "entryCount": "1", "hash": "884c26f88dac9f87154e1cc4f9ae1d0204825462cd042b49ddb1ad2e2cd7a7ca"},
+            {"byteLength": "47581", "entryCount": "0", "hash": "4ecfd62124e729cf6c0578dd73f670cc3dba3e0ea3ad8b393c8e9f2305902c22"},
+            {"byteLength": "43207", "entryCount": "0", "hash": "cce617ff3f9ab7dbb0dc95df5dcc19131d96bff246dbfc986b38c48d910b0163"},
+            {"byteLength": "45762", "entryCount": "0", "hash": "56ba0ebb93e7948cdbd2214de45a34f9b46f816a2b7e8ac0cb9403236ae76b0c"},
+            {"byteLength": "9376", "entryCount": "0", "hash": "4693fe889be94292333008fffbe5147c4fb65e61e59b32f6431f0337a881d91f"},
+            {"byteLength": "40040", "entryCount": "4", "hash": "ef6d878b796fb37e72d8418d8a8932b52b843c8f7bdc8460f0da3292186d0dd0"},
+            {"byteLength": "40040", "entryCount": "4", "hash": "59321257333eea63a05ac7fa105f0c1647da5c40b950f0aa8dedf0fe0ea0dc12"},
+            {"byteLength": "60060", "entryCount": "6", "hash": "bf7c5c1be47029dc71b4e7a0b94d8799d065b41cf7cb20f7b3b4a643ae05d5f0"},
+            {"byteLength": "50050", "entryCount": "5", "hash": "4f755b38ea860a239db762b31593a30409c06cce293f1388200609849c7f499b"},
+            {"byteLength": "34345", "entryCount": "1", "hash": "00b84ed169b7166ca6e2696f788011892ef8a829b69dbdd6d5e53c39d4bb4e49"},
+            {"byteLength": "34762", "entryCount": "0", "hash": "35bc929a05f4ecebb9ccb1b9a620b168f1b3174e47459c7d7d846aa9fb3eb2a9"},
+            {"byteLength": "54393", "entryCount": "0", "hash": "dcdaa389155484c12b17a810a7aca009d1b8341941339ff41bf79a57a00119e7"},
+            {"byteLength": "26508", "entryCount": "0", "hash": "ccc9a72a8ffcd7057dadbd728dbb5d005ed1adf98056a098c546e2d68861c9dc"}
+          ]}
+        },
+        {
+          "name": "delete at the start",
+          "delete": ["k00000"],
+          "list": {"byteLength": "720411", "entryCount": "41", "schema": "risunest.value-parts/v1", "shape": "map", "parts": [
+            {"byteLength": "50050", "entryCount": "5", "hash": "e49e7d92a2350a80786227bd23b5f19cc4348dafdf3e0ad7dabb620d23640e8c"},
+            {"byteLength": "130130", "entryCount": "13", "hash": "af16f9a49bae52a15a9dafbffb49971c944123d3fe62aacbb38cae79ac7ccc5c"},
+            {"byteLength": "20020", "entryCount": "2", "hash": "c63c63035ace5c77937be97e8caa796a59bdd1cd02c2f4c0990131f4ca84c363"},
+            {"byteLength": "34087", "entryCount": "1", "hash": "884c26f88dac9f87154e1cc4f9ae1d0204825462cd042b49ddb1ad2e2cd7a7ca"},
+            {"byteLength": "47581", "entryCount": "0", "hash": "4ecfd62124e729cf6c0578dd73f670cc3dba3e0ea3ad8b393c8e9f2305902c22"},
+            {"byteLength": "43207", "entryCount": "0", "hash": "cce617ff3f9ab7dbb0dc95df5dcc19131d96bff246dbfc986b38c48d910b0163"},
+            {"byteLength": "45762", "entryCount": "0", "hash": "56ba0ebb93e7948cdbd2214de45a34f9b46f816a2b7e8ac0cb9403236ae76b0c"},
+            {"byteLength": "9376", "entryCount": "0", "hash": "4693fe889be94292333008fffbe5147c4fb65e61e59b32f6431f0337a881d91f"},
+            {"byteLength": "40040", "entryCount": "4", "hash": "ef6d878b796fb37e72d8418d8a8932b52b843c8f7bdc8460f0da3292186d0dd0"},
+            {"byteLength": "40040", "entryCount": "4", "hash": "59321257333eea63a05ac7fa105f0c1647da5c40b950f0aa8dedf0fe0ea0dc12"},
+            {"byteLength": "60060", "entryCount": "6", "hash": "bf7c5c1be47029dc71b4e7a0b94d8799d065b41cf7cb20f7b3b4a643ae05d5f0"},
+            {"byteLength": "50050", "entryCount": "5", "hash": "4f755b38ea860a239db762b31593a30409c06cce293f1388200609849c7f499b"},
+            {"byteLength": "34345", "entryCount": "1", "hash": "00b84ed169b7166ca6e2696f788011892ef8a829b69dbdd6d5e53c39d4bb4e49"},
+            {"byteLength": "34762", "entryCount": "0", "hash": "35bc929a05f4ecebb9ccb1b9a620b168f1b3174e47459c7d7d846aa9fb3eb2a9"},
+            {"byteLength": "54393", "entryCount": "0", "hash": "dcdaa389155484c12b17a810a7aca009d1b8341941339ff41bf79a57a00119e7"},
+            {"byteLength": "26508", "entryCount": "0", "hash": "ccc9a72a8ffcd7057dadbd728dbb5d005ed1adf98056a098c546e2d68861c9dc"}
+          ]}
+        },
+        {
+          "name": "insert right after an entry above the limit",
+          "set": [["k00020y", {"ascii": 3000}]],
+          "list": {"byteLength": "733432", "entryCount": "43", "schema": "risunest.value-parts/v1", "shape": "map", "parts": [
+            {"byteLength": "40040", "entryCount": "4", "hash": "de6b9b0da78bc599570dfe3352898e47740c85270da97737753e7077d9aa0e4b"},
+            {"byteLength": "50050", "entryCount": "5", "hash": "e23a9575422d3cc7425105484a26757c2aa2d3fcbc6046b4b3494e1ad472356d"},
+            {"byteLength": "120120", "entryCount": "12", "hash": "c1e55fc3905edbc41b2e8f1c85f1ac41c5116ac88d7433d1ae7e9fe9c93a65b4"},
+            {"byteLength": "34087", "entryCount": "1", "hash": "884c26f88dac9f87154e1cc4f9ae1d0204825462cd042b49ddb1ad2e2cd7a7ca"},
+            {"byteLength": "47581", "entryCount": "0", "hash": "4ecfd62124e729cf6c0578dd73f670cc3dba3e0ea3ad8b393c8e9f2305902c22"},
+            {"byteLength": "43207", "entryCount": "0", "hash": "cce617ff3f9ab7dbb0dc95df5dcc19131d96bff246dbfc986b38c48d910b0163"},
+            {"byteLength": "45762", "entryCount": "0", "hash": "56ba0ebb93e7948cdbd2214de45a34f9b46f816a2b7e8ac0cb9403236ae76b0c"},
+            {"byteLength": "9376", "entryCount": "0", "hash": "4693fe889be94292333008fffbe5147c4fb65e61e59b32f6431f0337a881d91f"},
+            {"byteLength": "43051", "entryCount": "5", "hash": "afc8144927ea1328d1efbc37b1cfd4e6b691ba0702603deb639a861b204e47fe"},
+            {"byteLength": "40040", "entryCount": "4", "hash": "59321257333eea63a05ac7fa105f0c1647da5c40b950f0aa8dedf0fe0ea0dc12"},
+            {"byteLength": "60060", "entryCount": "6", "hash": "bf7c5c1be47029dc71b4e7a0b94d8799d065b41cf7cb20f7b3b4a643ae05d5f0"},
+            {"byteLength": "50050", "entryCount": "5", "hash": "4f755b38ea860a239db762b31593a30409c06cce293f1388200609849c7f499b"},
+            {"byteLength": "34345", "entryCount": "1", "hash": "00b84ed169b7166ca6e2696f788011892ef8a829b69dbdd6d5e53c39d4bb4e49"},
+            {"byteLength": "34762", "entryCount": "0", "hash": "35bc929a05f4ecebb9ccb1b9a620b168f1b3174e47459c7d7d846aa9fb3eb2a9"},
+            {"byteLength": "54393", "entryCount": "0", "hash": "dcdaa389155484c12b17a810a7aca009d1b8341941339ff41bf79a57a00119e7"},
+            {"byteLength": "26508", "entryCount": "0", "hash": "ccc9a72a8ffcd7057dadbd728dbb5d005ed1adf98056a098c546e2d68861c9dc"}
+          ]}
+        },
+        {
+          "name": "update an entry above the limit",
+          "set": [["k00020x", {"hangul": 59000, "seed": "2"}]],
+          "list": {"byteLength": "727421", "entryCount": "42", "schema": "risunest.value-parts/v1", "shape": "map", "parts": [
+            {"byteLength": "40040", "entryCount": "4", "hash": "de6b9b0da78bc599570dfe3352898e47740c85270da97737753e7077d9aa0e4b"},
+            {"byteLength": "50050", "entryCount": "5", "hash": "e23a9575422d3cc7425105484a26757c2aa2d3fcbc6046b4b3494e1ad472356d"},
+            {"byteLength": "120120", "entryCount": "12", "hash": "c1e55fc3905edbc41b2e8f1c85f1ac41c5116ac88d7433d1ae7e9fe9c93a65b4"},
+            {"byteLength": "57234", "entryCount": "1", "hash": "2aba1afcd55652bf5b2e7825b098b6a9a9c647cc7905296e6f22d48d25d4ca5a"},
+            {"byteLength": "69290", "entryCount": "0", "hash": "62215e183fbc988ed03ca79cd273353e5ab0bf764747c10d18ccfe3854f8e2d5"},
+            {"byteLength": "50489", "entryCount": "0", "hash": "4a094712a8b8af028d2e02e08dee2602909db2e6fab245c3f96aac652c99c1dc"},
+            {"byteLength": "40040", "entryCount": "4", "hash": "ef6d878b796fb37e72d8418d8a8932b52b843c8f7bdc8460f0da3292186d0dd0"},
+            {"byteLength": "40040", "entryCount": "4", "hash": "59321257333eea63a05ac7fa105f0c1647da5c40b950f0aa8dedf0fe0ea0dc12"},
+            {"byteLength": "60060", "entryCount": "6", "hash": "bf7c5c1be47029dc71b4e7a0b94d8799d065b41cf7cb20f7b3b4a643ae05d5f0"},
+            {"byteLength": "50050", "entryCount": "5", "hash": "4f755b38ea860a239db762b31593a30409c06cce293f1388200609849c7f499b"},
+            {"byteLength": "34345", "entryCount": "1", "hash": "00b84ed169b7166ca6e2696f788011892ef8a829b69dbdd6d5e53c39d4bb4e49"},
+            {"byteLength": "34762", "entryCount": "0", "hash": "35bc929a05f4ecebb9ccb1b9a620b168f1b3174e47459c7d7d846aa9fb3eb2a9"},
+            {"byteLength": "54393", "entryCount": "0", "hash": "dcdaa389155484c12b17a810a7aca009d1b8341941339ff41bf79a57a00119e7"},
+            {"byteLength": "26508", "entryCount": "0", "hash": "ccc9a72a8ffcd7057dadbd728dbb5d005ed1adf98056a098c546e2d68861c9dc"}
+          ]}
+        },
+        {
+          "name": "delete the entry before one above the limit",
+          "delete": ["k00020"],
+          "list": {"byteLength": "720411", "entryCount": "41", "schema": "risunest.value-parts/v1", "shape": "map", "parts": [
+            {"byteLength": "40040", "entryCount": "4", "hash": "de6b9b0da78bc599570dfe3352898e47740c85270da97737753e7077d9aa0e4b"},
+            {"byteLength": "50050", "entryCount": "5", "hash": "e23a9575422d3cc7425105484a26757c2aa2d3fcbc6046b4b3494e1ad472356d"},
+            {"byteLength": "110110", "entryCount": "11", "hash": "c90db3e15ecf70f1fa22b3022e109e7d122e95ea6a6caab541b42ac35dbd7f00"},
+            {"byteLength": "34087", "entryCount": "1", "hash": "884c26f88dac9f87154e1cc4f9ae1d0204825462cd042b49ddb1ad2e2cd7a7ca"},
+            {"byteLength": "47581", "entryCount": "0", "hash": "4ecfd62124e729cf6c0578dd73f670cc3dba3e0ea3ad8b393c8e9f2305902c22"},
+            {"byteLength": "43207", "entryCount": "0", "hash": "cce617ff3f9ab7dbb0dc95df5dcc19131d96bff246dbfc986b38c48d910b0163"},
+            {"byteLength": "45762", "entryCount": "0", "hash": "56ba0ebb93e7948cdbd2214de45a34f9b46f816a2b7e8ac0cb9403236ae76b0c"},
+            {"byteLength": "9376", "entryCount": "0", "hash": "4693fe889be94292333008fffbe5147c4fb65e61e59b32f6431f0337a881d91f"},
+            {"byteLength": "40040", "entryCount": "4", "hash": "ef6d878b796fb37e72d8418d8a8932b52b843c8f7bdc8460f0da3292186d0dd0"},
+            {"byteLength": "40040", "entryCount": "4", "hash": "59321257333eea63a05ac7fa105f0c1647da5c40b950f0aa8dedf0fe0ea0dc12"},
+            {"byteLength": "60060", "entryCount": "6", "hash": "bf7c5c1be47029dc71b4e7a0b94d8799d065b41cf7cb20f7b3b4a643ae05d5f0"},
+            {"byteLength": "50050", "entryCount": "5", "hash": "4f755b38ea860a239db762b31593a30409c06cce293f1388200609849c7f499b"},
+            {"byteLength": "34345", "entryCount": "1", "hash": "00b84ed169b7166ca6e2696f788011892ef8a829b69dbdd6d5e53c39d4bb4e49"},
+            {"byteLength": "34762", "entryCount": "0", "hash": "35bc929a05f4ecebb9ccb1b9a620b168f1b3174e47459c7d7d846aa9fb3eb2a9"},
+            {"byteLength": "54393", "entryCount": "0", "hash": "dcdaa389155484c12b17a810a7aca009d1b8341941339ff41bf79a57a00119e7"},
+            {"byteLength": "26508", "entryCount": "0", "hash": "ccc9a72a8ffcd7057dadbd728dbb5d005ed1adf98056a098c546e2d68861c9dc"}
+          ]}
+        },
+        {
+          "name": "delete an entry above the limit",
+          "delete": ["k00020x"],
+          "list": {"byteLength": "550408", "entryCount": "41", "schema": "risunest.value-parts/v1", "shape": "map", "parts": [
+            {"byteLength": "40040", "entryCount": "4", "hash": "de6b9b0da78bc599570dfe3352898e47740c85270da97737753e7077d9aa0e4b"},
+            {"byteLength": "50050", "entryCount": "5", "hash": "e23a9575422d3cc7425105484a26757c2aa2d3fcbc6046b4b3494e1ad472356d"},
+            {"byteLength": "130130", "entryCount": "13", "hash": "9429388c75408bb221524dcb5abd1be6842450b720d91bde1ac8075b2f16aab1"},
+            {"byteLength": "50050", "entryCount": "5", "hash": "f921b0bc70b0fd14fbdc0e2562cd7429ef263b38153b17c9b7c4e53f708c6315"},
+            {"byteLength": "40040", "entryCount": "4", "hash": "3a14ab429e81b7e6dad7b4d2a79d866e54f51106f870b71d024f2c3c36eb559f"},
+            {"byteLength": "40040", "entryCount": "4", "hash": "432834a9f33dfac84389270c1679972f94809bd0e102d0a06a5e12a539ba9a43"},
+            {"byteLength": "50050", "entryCount": "5", "hash": "4f755b38ea860a239db762b31593a30409c06cce293f1388200609849c7f499b"},
+            {"byteLength": "34345", "entryCount": "1", "hash": "00b84ed169b7166ca6e2696f788011892ef8a829b69dbdd6d5e53c39d4bb4e49"},
+            {"byteLength": "34762", "entryCount": "0", "hash": "35bc929a05f4ecebb9ccb1b9a620b168f1b3174e47459c7d7d846aa9fb3eb2a9"},
+            {"byteLength": "54393", "entryCount": "0", "hash": "dcdaa389155484c12b17a810a7aca009d1b8341941339ff41bf79a57a00119e7"},
+            {"byteLength": "26508", "entryCount": "0", "hash": "ccc9a72a8ffcd7057dadbd728dbb5d005ed1adf98056a098c546e2d68861c9dc"}
+          ]}
+        },
+        {
+          "name": "shrink an entry below the part limit",
+          "set": [["k00020x", {"ascii": 1000, "seed": "2"}]],
+          "list": {"byteLength": "551419", "entryCount": "42", "schema": "risunest.value-parts/v1", "shape": "map", "parts": [
+            {"byteLength": "40040", "entryCount": "4", "hash": "de6b9b0da78bc599570dfe3352898e47740c85270da97737753e7077d9aa0e4b"},
+            {"byteLength": "50050", "entryCount": "5", "hash": "e23a9575422d3cc7425105484a26757c2aa2d3fcbc6046b4b3494e1ad472356d"},
+            {"byteLength": "121131", "entryCount": "13", "hash": "7a526485583617423f46e2b6efdaae26f65ff57d06d37818d7a449a5baf9e089"},
+            {"byteLength": "40040", "entryCount": "4", "hash": "ef6d878b796fb37e72d8418d8a8932b52b843c8f7bdc8460f0da3292186d0dd0"},
+            {"byteLength": "40040", "entryCount": "4", "hash": "59321257333eea63a05ac7fa105f0c1647da5c40b950f0aa8dedf0fe0ea0dc12"},
+            {"byteLength": "60060", "entryCount": "6", "hash": "bf7c5c1be47029dc71b4e7a0b94d8799d065b41cf7cb20f7b3b4a643ae05d5f0"},
+            {"byteLength": "50050", "entryCount": "5", "hash": "4f755b38ea860a239db762b31593a30409c06cce293f1388200609849c7f499b"},
+            {"byteLength": "34345", "entryCount": "1", "hash": "00b84ed169b7166ca6e2696f788011892ef8a829b69dbdd6d5e53c39d4bb4e49"},
+            {"byteLength": "34762", "entryCount": "0", "hash": "35bc929a05f4ecebb9ccb1b9a620b168f1b3174e47459c7d7d846aa9fb3eb2a9"},
+            {"byteLength": "54393", "entryCount": "0", "hash": "dcdaa389155484c12b17a810a7aca009d1b8341941339ff41bf79a57a00119e7"},
+            {"byteLength": "26508", "entryCount": "0", "hash": "ccc9a72a8ffcd7057dadbd728dbb5d005ed1adf98056a098c546e2d68861c9dc"}
+          ]}
+        },
+        {
+          "name": "grow an entry above the part limit",
+          "set": [["k00010", {"hangul": 50000, "seed": "2"}]],
+          "list": {"byteLength": "870423", "entryCount": "42", "schema": "risunest.value-parts/v1", "shape": "map", "parts": [
+            {"byteLength": "40040", "entryCount": "4", "hash": "de6b9b0da78bc599570dfe3352898e47740c85270da97737753e7077d9aa0e4b"},
+            {"byteLength": "50050", "entryCount": "5", "hash": "e23a9575422d3cc7425105484a26757c2aa2d3fcbc6046b4b3494e1ad472356d"},
+            {"byteLength": "10010", "entryCount": "1", "hash": "047ac2682fde3638ae486ca92f8e924895661f9d52f552a66099c0568960305e"},
+            {"byteLength": "123632", "entryCount": "1", "hash": "7c7fc4f335501397fc31c07dce1151c23679f0628c80419701febf062534b881"},
+            {"byteLength": "26380", "entryCount": "0", "hash": "078549604084902e689603f1d7ab74110542ce500a577053dfe256dc115c1241"},
+            {"byteLength": "100100", "entryCount": "10", "hash": "4ecf985587cb0667b1363741bedd954f4753dbe4552fe84eaf80880d622cde43"},
+            {"byteLength": "34087", "entryCount": "1", "hash": "884c26f88dac9f87154e1cc4f9ae1d0204825462cd042b49ddb1ad2e2cd7a7ca"},
+            {"byteLength": "47581", "entryCount": "0", "hash": "4ecfd62124e729cf6c0578dd73f670cc3dba3e0ea3ad8b393c8e9f2305902c22"},
+            {"byteLength": "43207", "entryCount": "0", "hash": "cce617ff3f9ab7dbb0dc95df5dcc19131d96bff246dbfc986b38c48d910b0163"},
+            {"byteLength": "45762", "entryCount": "0", "hash": "56ba0ebb93e7948cdbd2214de45a34f9b46f816a2b7e8ac0cb9403236ae76b0c"},
+            {"byteLength": "9376", "entryCount": "0", "hash": "4693fe889be94292333008fffbe5147c4fb65e61e59b32f6431f0337a881d91f"},
+            {"byteLength": "40040", "entryCount": "4", "hash": "ef6d878b796fb37e72d8418d8a8932b52b843c8f7bdc8460f0da3292186d0dd0"},
+            {"byteLength": "40040", "entryCount": "4", "hash": "59321257333eea63a05ac7fa105f0c1647da5c40b950f0aa8dedf0fe0ea0dc12"},
+            {"byteLength": "60060", "entryCount": "6", "hash": "bf7c5c1be47029dc71b4e7a0b94d8799d065b41cf7cb20f7b3b4a643ae05d5f0"},
+            {"byteLength": "50050", "entryCount": "5", "hash": "4f755b38ea860a239db762b31593a30409c06cce293f1388200609849c7f499b"},
+            {"byteLength": "34345", "entryCount": "1", "hash": "00b84ed169b7166ca6e2696f788011892ef8a829b69dbdd6d5e53c39d4bb4e49"},
+            {"byteLength": "34762", "entryCount": "0", "hash": "35bc929a05f4ecebb9ccb1b9a620b168f1b3174e47459c7d7d846aa9fb3eb2a9"},
+            {"byteLength": "54393", "entryCount": "0", "hash": "dcdaa389155484c12b17a810a7aca009d1b8341941339ff41bf79a57a00119e7"},
+            {"byteLength": "26508", "entryCount": "0", "hash": "ccc9a72a8ffcd7057dadbd728dbb5d005ed1adf98056a098c546e2d68861c9dc"}
+          ]}
+        },
+        {
+          "name": "insert at the end",
+          "set": [["zz", {"ascii": 200}]],
+          "list": {"byteLength": "730627", "entryCount": "43", "schema": "risunest.value-parts/v1", "shape": "map", "parts": [
+            {"byteLength": "40040", "entryCount": "4", "hash": "de6b9b0da78bc599570dfe3352898e47740c85270da97737753e7077d9aa0e4b"},
+            {"byteLength": "50050", "entryCount": "5", "hash": "e23a9575422d3cc7425105484a26757c2aa2d3fcbc6046b4b3494e1ad472356d"},
+            {"byteLength": "120120", "entryCount": "12", "hash": "c1e55fc3905edbc41b2e8f1c85f1ac41c5116ac88d7433d1ae7e9fe9c93a65b4"},
+            {"byteLength": "34087", "entryCount": "1", "hash": "884c26f88dac9f87154e1cc4f9ae1d0204825462cd042b49ddb1ad2e2cd7a7ca"},
+            {"byteLength": "47581", "entryCount": "0", "hash": "4ecfd62124e729cf6c0578dd73f670cc3dba3e0ea3ad8b393c8e9f2305902c22"},
+            {"byteLength": "43207", "entryCount": "0", "hash": "cce617ff3f9ab7dbb0dc95df5dcc19131d96bff246dbfc986b38c48d910b0163"},
+            {"byteLength": "45762", "entryCount": "0", "hash": "56ba0ebb93e7948cdbd2214de45a34f9b46f816a2b7e8ac0cb9403236ae76b0c"},
+            {"byteLength": "9376", "entryCount": "0", "hash": "4693fe889be94292333008fffbe5147c4fb65e61e59b32f6431f0337a881d91f"},
+            {"byteLength": "40040", "entryCount": "4", "hash": "ef6d878b796fb37e72d8418d8a8932b52b843c8f7bdc8460f0da3292186d0dd0"},
+            {"byteLength": "40040", "entryCount": "4", "hash": "59321257333eea63a05ac7fa105f0c1647da5c40b950f0aa8dedf0fe0ea0dc12"},
+            {"byteLength": "60060", "entryCount": "6", "hash": "bf7c5c1be47029dc71b4e7a0b94d8799d065b41cf7cb20f7b3b4a643ae05d5f0"},
+            {"byteLength": "50050", "entryCount": "5", "hash": "4f755b38ea860a239db762b31593a30409c06cce293f1388200609849c7f499b"},
+            {"byteLength": "34345", "entryCount": "1", "hash": "00b84ed169b7166ca6e2696f788011892ef8a829b69dbdd6d5e53c39d4bb4e49"},
+            {"byteLength": "34762", "entryCount": "0", "hash": "35bc929a05f4ecebb9ccb1b9a620b168f1b3174e47459c7d7d846aa9fb3eb2a9"},
+            {"byteLength": "54393", "entryCount": "0", "hash": "dcdaa389155484c12b17a810a7aca009d1b8341941339ff41bf79a57a00119e7"},
+            {"byteLength": "26507", "entryCount": "0", "hash": "18080c72830a80cd757178abefbc663fa043b625ef02b720569ff5d10b42132c"},
+            {"byteLength": "207", "entryCount": "1", "hash": "998e971329c8099a86c00bb59fd3987cbec14b9c2e3dfd1d91350902c6f1983e"}
+          ]}
+        },
+        {
+          "name": "update the last entry, above the limit",
+          "set": [["z", {"hangul": 50001, "seed": "2"}]],
+          "list": {"byteLength": "730424", "entryCount": "42", "schema": "risunest.value-parts/v1", "shape": "map", "parts": [
+            {"byteLength": "40040", "entryCount": "4", "hash": "de6b9b0da78bc599570dfe3352898e47740c85270da97737753e7077d9aa0e4b"},
+            {"byteLength": "50050", "entryCount": "5", "hash": "e23a9575422d3cc7425105484a26757c2aa2d3fcbc6046b4b3494e1ad472356d"},
+            {"byteLength": "120120", "entryCount": "12", "hash": "c1e55fc3905edbc41b2e8f1c85f1ac41c5116ac88d7433d1ae7e9fe9c93a65b4"},
+            {"byteLength": "34087", "entryCount": "1", "hash": "884c26f88dac9f87154e1cc4f9ae1d0204825462cd042b49ddb1ad2e2cd7a7ca"},
+            {"byteLength": "47581", "entryCount": "0", "hash": "4ecfd62124e729cf6c0578dd73f670cc3dba3e0ea3ad8b393c8e9f2305902c22"},
+            {"byteLength": "43207", "entryCount": "0", "hash": "cce617ff3f9ab7dbb0dc95df5dcc19131d96bff246dbfc986b38c48d910b0163"},
+            {"byteLength": "45762", "entryCount": "0", "hash": "56ba0ebb93e7948cdbd2214de45a34f9b46f816a2b7e8ac0cb9403236ae76b0c"},
+            {"byteLength": "9376", "entryCount": "0", "hash": "4693fe889be94292333008fffbe5147c4fb65e61e59b32f6431f0337a881d91f"},
+            {"byteLength": "40040", "entryCount": "4", "hash": "ef6d878b796fb37e72d8418d8a8932b52b843c8f7bdc8460f0da3292186d0dd0"},
+            {"byteLength": "40040", "entryCount": "4", "hash": "59321257333eea63a05ac7fa105f0c1647da5c40b950f0aa8dedf0fe0ea0dc12"},
+            {"byteLength": "60060", "entryCount": "6", "hash": "bf7c5c1be47029dc71b4e7a0b94d8799d065b41cf7cb20f7b3b4a643ae05d5f0"},
+            {"byteLength": "50050", "entryCount": "5", "hash": "4f755b38ea860a239db762b31593a30409c06cce293f1388200609849c7f499b"},
+            {"byteLength": "56644", "entryCount": "1", "hash": "3b2c1cff13a9a8b377a0c5ae1e2a9a9981194c7386f367cca37bc27dd86eaced"},
+            {"byteLength": "44489", "entryCount": "0", "hash": "1f369b10bae513cc74f2e672a04cfb53e52c37ac067a0749b08f1d7d989cd4d2"},
+            {"byteLength": "35231", "entryCount": "0", "hash": "27a936e0c2bacc6c8867936ce0ebbd49d500e824f6fed0a822d86832cb222491"},
+            {"byteLength": "13647", "entryCount": "0", "hash": "8047a348b334d533131dd2699cb9dcb8a677b73fb2755064f14bd68a849e1f0e"}
+          ]}
+        },
+        {
+          "name": "delete the last entry, above the limit",
+          "delete": ["z"],
+          "list": {"byteLength": "580414", "entryCount": "41", "schema": "risunest.value-parts/v1", "shape": "map", "parts": [
+            {"byteLength": "40040", "entryCount": "4", "hash": "de6b9b0da78bc599570dfe3352898e47740c85270da97737753e7077d9aa0e4b"},
+            {"byteLength": "50050", "entryCount": "5", "hash": "e23a9575422d3cc7425105484a26757c2aa2d3fcbc6046b4b3494e1ad472356d"},
+            {"byteLength": "120120", "entryCount": "12", "hash": "c1e55fc3905edbc41b2e8f1c85f1ac41c5116ac88d7433d1ae7e9fe9c93a65b4"},
+            {"byteLength": "34087", "entryCount": "1", "hash": "884c26f88dac9f87154e1cc4f9ae1d0204825462cd042b49ddb1ad2e2cd7a7ca"},
+            {"byteLength": "47581", "entryCount": "0", "hash": "4ecfd62124e729cf6c0578dd73f670cc3dba3e0ea3ad8b393c8e9f2305902c22"},
+            {"byteLength": "43207", "entryCount": "0", "hash": "cce617ff3f9ab7dbb0dc95df5dcc19131d96bff246dbfc986b38c48d910b0163"},
+            {"byteLength": "45762", "entryCount": "0", "hash": "56ba0ebb93e7948cdbd2214de45a34f9b46f816a2b7e8ac0cb9403236ae76b0c"},
+            {"byteLength": "9376", "entryCount": "0", "hash": "4693fe889be94292333008fffbe5147c4fb65e61e59b32f6431f0337a881d91f"},
+            {"byteLength": "40040", "entryCount": "4", "hash": "ef6d878b796fb37e72d8418d8a8932b52b843c8f7bdc8460f0da3292186d0dd0"},
+            {"byteLength": "40040", "entryCount": "4", "hash": "59321257333eea63a05ac7fa105f0c1647da5c40b950f0aa8dedf0fe0ea0dc12"},
+            {"byteLength": "60060", "entryCount": "6", "hash": "bf7c5c1be47029dc71b4e7a0b94d8799d065b41cf7cb20f7b3b4a643ae05d5f0"},
+            {"byteLength": "50051", "entryCount": "5", "hash": "0cfa86a6082f62650f65fbb7287f10209a8773ed771cfa0c68620f8a3e84d243"}
+          ]}
+        },
+        {
+          "name": "several keys set and deleted in one save",
+          "set": [["k00005", {"ascii": 9000, "seed": "2"}], ["k00030", {"ascii": 11000, "seed": "2"}], ["m", {"ascii": 500}]],
+          "delete": ["k00010", "k00035"],
+          "list": {"byteLength": "710906", "entryCount": "41", "schema": "risunest.value-parts/v1", "shape": "map", "parts": [
+            {"byteLength": "40040", "entryCount": "4", "hash": "de6b9b0da78bc599570dfe3352898e47740c85270da97737753e7077d9aa0e4b"},
+            {"byteLength": "49050", "entryCount": "5", "hash": "336069c3df54e8f999d6b4d1bf216fc62e45bd6d11fbea624a3ec6d1596dd5ca"},
+            {"byteLength": "110110", "entryCount": "11", "hash": "a296dfda0654f835ac49ca7f0dae1535a937b97e99f8184edb621b158e5bd31b"},
+            {"byteLength": "34087", "entryCount": "1", "hash": "884c26f88dac9f87154e1cc4f9ae1d0204825462cd042b49ddb1ad2e2cd7a7ca"},
+            {"byteLength": "47581", "entryCount": "0", "hash": "4ecfd62124e729cf6c0578dd73f670cc3dba3e0ea3ad8b393c8e9f2305902c22"},
+            {"byteLength": "43207", "entryCount": "0", "hash": "cce617ff3f9ab7dbb0dc95df5dcc19131d96bff246dbfc986b38c48d910b0163"},
+            {"byteLength": "45762", "entryCount": "0", "hash": "56ba0ebb93e7948cdbd2214de45a34f9b46f816a2b7e8ac0cb9403236ae76b0c"},
+            {"byteLength": "9376", "entryCount": "0", "hash": "4693fe889be94292333008fffbe5147c4fb65e61e59b32f6431f0337a881d91f"},
+            {"byteLength": "40040", "entryCount": "4", "hash": "ef6d878b796fb37e72d8418d8a8932b52b843c8f7bdc8460f0da3292186d0dd0"},
+            {"byteLength": "40040", "entryCount": "4", "hash": "59321257333eea63a05ac7fa105f0c1647da5c40b950f0aa8dedf0fe0ea0dc12"},
+            {"byteLength": "61060", "entryCount": "6", "hash": "22e144f750ab2f25f5fbf10848cc5eb78d5e3a766890cf730076bc349a577d5d"},
+            {"byteLength": "40040", "entryCount": "4", "hash": "f8a9603315de4638d27f7560a3c189e5c2d6fbb9a0672ffae831f8d3b5fc3bce"},
+            {"byteLength": "505", "entryCount": "1", "hash": "486e4addf3557a7e0a53c0a0050a6f0ae4b19f9c539f256d9de64052961f9363"},
+            {"byteLength": "34345", "entryCount": "1", "hash": "00b84ed169b7166ca6e2696f788011892ef8a829b69dbdd6d5e53c39d4bb4e49"},
+            {"byteLength": "34762", "entryCount": "0", "hash": "35bc929a05f4ecebb9ccb1b9a620b168f1b3174e47459c7d7d846aa9fb3eb2a9"},
+            {"byteLength": "54393", "entryCount": "0", "hash": "dcdaa389155484c12b17a810a7aca009d1b8341941339ff41bf79a57a00119e7"},
+            {"byteLength": "26508", "entryCount": "0", "hash": "ccc9a72a8ffcd7057dadbd728dbb5d005ed1adf98056a098c546e2d68861c9dc"}
+          ]}
+        }
+      ]
+    },
+    {
+      "name": "key rule: an entry as long as its key value does not close the part",
+      "comment": "SHA-256 of \"cut\" starts 378bfce5cda2599a, so its value is 0x599a = 22938. a, cut, d and e fill one part; e closes it.",
+      "entries": [
+        ["a", {"ascii": 19995}],
+        ["cut", {"ascii": 22931}],
+        ["d", {"ascii": 95}],
+        ["e", {"ascii": 59995}],
+        ["f", {"ascii": 25}]
+      ],
+      "handParts": {"head": [103038, 31], "tail": []},
+      "list": {"byteLength": "103069", "entryCount": "5", "schema": "risunest.value-parts/v1", "shape": "map", "parts": [
+        {"byteLength": "103038", "entryCount": "4", "hash": "862e8db45564ab4c3232f7a563ce03a82336253aca67cb2cca2a1c959382dc92"},
+        {"byteLength": "31", "entryCount": "1", "hash": "52e808efedc92321a72d8fe3721fde86926592fe73a4c1687e628f86327fdf94"}
+      ]},
+      "edits": [
+        {
+          "name": "shrink below the row limit",
+          "delete": ["e"],
+          "list": {"byteLength": "43069", "entryCount": "4", "schema": "risunest.value-parts/v1", "shape": "map", "parts": [
+            {"byteLength": "43069", "entryCount": "4", "hash": "e1242813075e7dd9e52eb6f758fbd76cca5a0b2422860494dfd28d8ba1d926c6"}
+          ]}
+        },
+        {
+          "name": "empty the map",
+          "delete": ["a", "cut", "d", "e", "f"],
+          "error": "value-parts-empty-map"
+        }
+      ]
+    },
+    {
+      "name": "key rule: one byte longer closes the part",
+      "entries": [
+        ["a", {"ascii": 19995}],
+        ["cut", {"ascii": 22932}],
+        ["d", {"ascii": 95}],
+        ["e", {"ascii": 59995}],
+        ["f", {"ascii": 25}]
+      ],
+      "handParts": {"head": [42939, 60100, 31], "tail": []},
+      "list": {"byteLength": "103070", "entryCount": "5", "schema": "risunest.value-parts/v1", "shape": "map", "parts": [
+        {"byteLength": "42939", "entryCount": "2", "hash": "a3730387226d33e449eec8ac04c7b6c72174baf0abe561f037dce632729ea530"},
+        {"byteLength": "60100", "entryCount": "2", "hash": "6d444bdadf59dc8d23fdbf68a8c10275a66179fe126bc68bbe19ae961a8bb2a1"},
+        {"byteLength": "31", "entryCount": "1", "hash": "52e808efedc92321a72d8fe3721fde86926592fe73a4c1687e628f86327fdf94"}
+      ]},
+      "edits": [
+        {
+          "name": "update the entry that closes the part",
+          "set": [["cut", {"ascii": 22931, "seed": "2"}]],
+          "list": {"byteLength": "103069", "entryCount": "5", "schema": "risunest.value-parts/v1", "shape": "map", "parts": [
+            {"byteLength": "103038", "entryCount": "4", "hash": "495ed443bb2d40d0bd29930e408e263765670df082e1bf08a84f4df94433edb4"},
+            {"byteLength": "31", "entryCount": "1", "hash": "52e808efedc92321a72d8fe3721fde86926592fe73a4c1687e628f86327fdf94"}
+          ]}
+        }
+      ]
+    },
+    {
+      "name": "entries that end exactly at the part limit",
+      "comment": "a is 131071 bytes and fills a part. b is 131072 bytes and is cut by bytes. c, d and e end exactly at the limit. f, g and h would pass it by one byte, so h starts a part.",
+      "entries": [
+        ["a", {"ascii": 131066}],
+        ["b", {"ascii": 131067}],
+        ["c", {"ascii": 95}],
+        ["d", {"ascii": 29995}],
+        ["e", {"ascii": 100966}],
+        ["f", {"ascii": 95}],
+        ["g", {"ascii": 29995}],
+        ["h", {"ascii": 100967}],
+        ["i", {"ascii": 35}]
+      ],
+      "handParts": {"head": [131071], "tail": [131071, 30100, 100972, 41]},
+      "list": {"byteLength": "524327", "entryCount": "9", "schema": "risunest.value-parts/v1", "shape": "map", "parts": [
+        {"byteLength": "131071", "entryCount": "1", "hash": "e0af3df2e6250fff9c7387e648f3138fa5d76dd0f75dea62ba10fb166156f363"},
+        {"byteLength": "112044", "entryCount": "1", "hash": "d9b76f7003a17b7b2e1017708b599063a6a1f28eb9f851606473cd7c9a550247"},
+        {"byteLength": "19028", "entryCount": "0", "hash": "9c148cf70af07dfcdc6ed87c230a351c6453d5d1d9f9af6090c7b9de7a0d6cd2"},
+        {"byteLength": "131071", "entryCount": "3", "hash": "21fd657dc1ffa1c7ddf3d88c298ee1d51f2ebf3806d7b9390d3d90bd1354ebfe"},
+        {"byteLength": "30100", "entryCount": "2", "hash": "bf5c9d81518d831efca40e5a931c683442808d5c158bbe6d3c57707813a02823"},
+        {"byteLength": "100972", "entryCount": "1", "hash": "72bd602858ce061c4f1e98f6dbff4f440f4fb4c7f34d659cd76d97a408edc27c"},
+        {"byteLength": "41", "entryCount": "1", "hash": "a38b2c1c98c446ebc9de09b3a0e647b04792c2fa982a0f987fa0fa737b61408a"}
+      ]},
+      "edits": [
+        {
+          "name": "one byte more before the limit",
+          "set": [["c", {"ascii": 96}]],
+          "list": {"byteLength": "524328", "entryCount": "9", "schema": "risunest.value-parts/v1", "shape": "map", "parts": [
+            {"byteLength": "131071", "entryCount": "1", "hash": "e0af3df2e6250fff9c7387e648f3138fa5d76dd0f75dea62ba10fb166156f363"},
+            {"byteLength": "112044", "entryCount": "1", "hash": "d9b76f7003a17b7b2e1017708b599063a6a1f28eb9f851606473cd7c9a550247"},
+            {"byteLength": "19028", "entryCount": "0", "hash": "9c148cf70af07dfcdc6ed87c230a351c6453d5d1d9f9af6090c7b9de7a0d6cd2"},
+            {"byteLength": "30101", "entryCount": "2", "hash": "9950bd6a7d9f9bbc053e3d4877e7e1b576f0ad8a0faf10e437e0bf8283243236"},
+            {"byteLength": "100971", "entryCount": "1", "hash": "bbfcd2f0bfe89da070c73a5f4802803d5a940caabe356fc5043254527c45ee73"},
+            {"byteLength": "30100", "entryCount": "2", "hash": "bf5c9d81518d831efca40e5a931c683442808d5c158bbe6d3c57707813a02823"},
+            {"byteLength": "100972", "entryCount": "1", "hash": "72bd602858ce061c4f1e98f6dbff4f440f4fb4c7f34d659cd76d97a408edc27c"},
+            {"byteLength": "41", "entryCount": "1", "hash": "a38b2c1c98c446ebc9de09b3a0e647b04792c2fa982a0f987fa0fa737b61408a"}
+          ]}
+        },
+        {
+          "name": "one byte less before the limit",
+          "set": [["g", {"ascii": 29994}]],
+          "list": {"byteLength": "524326", "entryCount": "9", "schema": "risunest.value-parts/v1", "shape": "map", "parts": [
+            {"byteLength": "131071", "entryCount": "1", "hash": "e0af3df2e6250fff9c7387e648f3138fa5d76dd0f75dea62ba10fb166156f363"},
+            {"byteLength": "112044", "entryCount": "1", "hash": "d9b76f7003a17b7b2e1017708b599063a6a1f28eb9f851606473cd7c9a550247"},
+            {"byteLength": "19028", "entryCount": "0", "hash": "9c148cf70af07dfcdc6ed87c230a351c6453d5d1d9f9af6090c7b9de7a0d6cd2"},
+            {"byteLength": "131071", "entryCount": "3", "hash": "21fd657dc1ffa1c7ddf3d88c298ee1d51f2ebf3806d7b9390d3d90bd1354ebfe"},
+            {"byteLength": "131071", "entryCount": "3", "hash": "fe3fc26af5f1ec04b533a448570c3d8030401c25240527568f8fa7f2abab978e"},
+            {"byteLength": "41", "entryCount": "1", "hash": "a38b2c1c98c446ebc9de09b3a0e647b04792c2fa982a0f987fa0fa737b61408a"}
+          ]}
+        },
+        {
+          "name": "shrink the entry after a size cut so that it fits",
+          "set": [["h", {"ascii": 100966, "seed": "2"}]],
+          "list": {"byteLength": "524326", "entryCount": "9", "schema": "risunest.value-parts/v1", "shape": "map", "parts": [
+            {"byteLength": "131071", "entryCount": "1", "hash": "e0af3df2e6250fff9c7387e648f3138fa5d76dd0f75dea62ba10fb166156f363"},
+            {"byteLength": "112044", "entryCount": "1", "hash": "d9b76f7003a17b7b2e1017708b599063a6a1f28eb9f851606473cd7c9a550247"},
+            {"byteLength": "19028", "entryCount": "0", "hash": "9c148cf70af07dfcdc6ed87c230a351c6453d5d1d9f9af6090c7b9de7a0d6cd2"},
+            {"byteLength": "131071", "entryCount": "3", "hash": "21fd657dc1ffa1c7ddf3d88c298ee1d51f2ebf3806d7b9390d3d90bd1354ebfe"},
+            {"byteLength": "131071", "entryCount": "3", "hash": "24ae1757a07be99921def77e847f4497b7ec8a9414dd22998223616624213141"},
+            {"byteLength": "41", "entryCount": "1", "hash": "a38b2c1c98c446ebc9de09b3a0e647b04792c2fa982a0f987fa0fa737b61408a"}
+          ]}
+        },
+        {
+          "name": "delete the first entry, which filled its part",
+          "delete": ["a"],
+          "list": {"byteLength": "393256", "entryCount": "8", "schema": "risunest.value-parts/v1", "shape": "map", "parts": [
+            {"byteLength": "112044", "entryCount": "1", "hash": "86ee0de1220f2faffa90a18baf39591b2f935eec798f55b46898656b4a74ee67"},
+            {"byteLength": "19028", "entryCount": "0", "hash": "9c148cf70af07dfcdc6ed87c230a351c6453d5d1d9f9af6090c7b9de7a0d6cd2"},
+            {"byteLength": "131071", "entryCount": "3", "hash": "21fd657dc1ffa1c7ddf3d88c298ee1d51f2ebf3806d7b9390d3d90bd1354ebfe"},
+            {"byteLength": "30100", "entryCount": "2", "hash": "bf5c9d81518d831efca40e5a931c683442808d5c158bbe6d3c57707813a02823"},
+            {"byteLength": "100972", "entryCount": "1", "hash": "72bd602858ce061c4f1e98f6dbff4f440f4fb4c7f34d659cd76d97a408edc27c"},
+            {"byteLength": "41", "entryCount": "1", "hash": "a38b2c1c98c446ebc9de09b3a0e647b04792c2fa982a0f987fa0fa737b61408a"}
+          ]}
+        },
+        {
+          "name": "insert at the start before an entry that fills its part",
+          "set": [["0", {"json": 0}]],
+          "list": {"byteLength": "524333", "entryCount": "10", "schema": "risunest.value-parts/v1", "shape": "map", "parts": [
+            {"byteLength": "6", "entryCount": "1", "hash": "7d774f8eefd269cc4b66a716a3820038c143bb0c1e7f156dacfe738ade5389e5"},
+            {"byteLength": "131071", "entryCount": "1", "hash": "1ee002cc12e632740c6c2efc807de578e48c4f3b7f9bac8481b5e0f08c9c7239"},
+            {"byteLength": "112044", "entryCount": "1", "hash": "d9b76f7003a17b7b2e1017708b599063a6a1f28eb9f851606473cd7c9a550247"},
+            {"byteLength": "19028", "entryCount": "0", "hash": "9c148cf70af07dfcdc6ed87c230a351c6453d5d1d9f9af6090c7b9de7a0d6cd2"},
+            {"byteLength": "131071", "entryCount": "3", "hash": "21fd657dc1ffa1c7ddf3d88c298ee1d51f2ebf3806d7b9390d3d90bd1354ebfe"},
+            {"byteLength": "30100", "entryCount": "2", "hash": "bf5c9d81518d831efca40e5a931c683442808d5c158bbe6d3c57707813a02823"},
+            {"byteLength": "100972", "entryCount": "1", "hash": "72bd602858ce061c4f1e98f6dbff4f440f4fb4c7f34d659cd76d97a408edc27c"},
+            {"byteLength": "41", "entryCount": "1", "hash": "a38b2c1c98c446ebc9de09b3a0e647b04792c2fa982a0f987fa0fa737b61408a"}
+          ]}
+        },
+        {
+          "name": "delete everything after an entry above the limit",
+          "delete": ["c", "d", "e", "f", "g", "h", "i"],
+          "list": {"byteLength": "262144", "entryCount": "2", "schema": "risunest.value-parts/v1", "shape": "map", "parts": [
+            {"byteLength": "131071", "entryCount": "1", "hash": "e0af3df2e6250fff9c7387e648f3138fa5d76dd0f75dea62ba10fb166156f363"},
+            {"byteLength": "112044", "entryCount": "1", "hash": "d9b76f7003a17b7b2e1017708b599063a6a1f28eb9f851606473cd7c9a550247"},
+            {"byteLength": "19029", "entryCount": "0", "hash": "eebe46adac48df8b948e33a3b066d865bba727d085e3d694753aee3f66dfef79"}
+          ]}
+        },
+        {
+          "name": "an entry above the limit ends at a cut and the brace joins its last part",
+          "set": [["zz", {"count": 262134, "repeat": "x"}]],
+          "list": {"byteLength": "786469", "entryCount": "10", "schema": "risunest.value-parts/v1", "shape": "map", "parts": [
+            {"byteLength": "131071", "entryCount": "1", "hash": "e0af3df2e6250fff9c7387e648f3138fa5d76dd0f75dea62ba10fb166156f363"},
+            {"byteLength": "112044", "entryCount": "1", "hash": "d9b76f7003a17b7b2e1017708b599063a6a1f28eb9f851606473cd7c9a550247"},
+            {"byteLength": "19028", "entryCount": "0", "hash": "9c148cf70af07dfcdc6ed87c230a351c6453d5d1d9f9af6090c7b9de7a0d6cd2"},
+            {"byteLength": "131071", "entryCount": "3", "hash": "21fd657dc1ffa1c7ddf3d88c298ee1d51f2ebf3806d7b9390d3d90bd1354ebfe"},
+            {"byteLength": "30100", "entryCount": "2", "hash": "bf5c9d81518d831efca40e5a931c683442808d5c158bbe6d3c57707813a02823"},
+            {"byteLength": "100972", "entryCount": "1", "hash": "72bd602858ce061c4f1e98f6dbff4f440f4fb4c7f34d659cd76d97a408edc27c"},
+            {"byteLength": "40", "entryCount": "1", "hash": "80564b38ef66940fd31192b07bb117c72c015a84c9033ea73f58c30bf52c7c07"},
+            {"byteLength": "131071", "entryCount": "1", "hash": "14a29de0b25f01b102c7339842c643e63bf7fab2d970a5f45e254192c635f764"},
+            {"byteLength": "131072", "entryCount": "0", "hash": "e8ba064df27126f71ca11d8bc788b9d60e0597485bcfb2b9113f84d909aaac59"}
+          ]}
+        },
+        {
+          "name": "an entry above the limit ends at a cut before another entry",
+          "set": [["zy", {"count": 262134, "repeat": "x"}], ["zz", {"json": 1}]],
+          "list": {"byteLength": "786476", "entryCount": "11", "schema": "risunest.value-parts/v1", "shape": "map", "parts": [
+            {"byteLength": "131071", "entryCount": "1", "hash": "e0af3df2e6250fff9c7387e648f3138fa5d76dd0f75dea62ba10fb166156f363"},
+            {"byteLength": "112044", "entryCount": "1", "hash": "d9b76f7003a17b7b2e1017708b599063a6a1f28eb9f851606473cd7c9a550247"},
+            {"byteLength": "19028", "entryCount": "0", "hash": "9c148cf70af07dfcdc6ed87c230a351c6453d5d1d9f9af6090c7b9de7a0d6cd2"},
+            {"byteLength": "131071", "entryCount": "3", "hash": "21fd657dc1ffa1c7ddf3d88c298ee1d51f2ebf3806d7b9390d3d90bd1354ebfe"},
+            {"byteLength": "30100", "entryCount": "2", "hash": "bf5c9d81518d831efca40e5a931c683442808d5c158bbe6d3c57707813a02823"},
+            {"byteLength": "100972", "entryCount": "1", "hash": "72bd602858ce061c4f1e98f6dbff4f440f4fb4c7f34d659cd76d97a408edc27c"},
+            {"byteLength": "40", "entryCount": "1", "hash": "80564b38ef66940fd31192b07bb117c72c015a84c9033ea73f58c30bf52c7c07"},
+            {"byteLength": "131071", "entryCount": "1", "hash": "86447325cf72b45f53b78d314e829a7e27c3eb699732b0d564f9ce90340a179b"},
+            {"byteLength": "131071", "entryCount": "0", "hash": "b8e1642b5138f8189b06454a2a90e8a2611e1735ebe87d9e11425fac4a0d90b0"},
+            {"byteLength": "8", "entryCount": "1", "hash": "4180bba3e0fd353829bad8d9cf7831df84ea81289d12f77eb18329e9dcdea5d7"}
+          ]}
+        }
+      ]
+    },
+    {
+      "name": "empty map",
+      "entries": [],
+      "error": "value-parts-empty-map"
+    }
+  ],
+  "bytes": [
+    {
+      "name": "Korean text, cut inside characters",
+      "cutInsideCharacter": true,
+      "value": {"hangul": 300000},
+      "list": {"byteLength": "900002", "contentHash": "608a135e18f1a07de7937b82e64a186c4772f64f7e4b650b71838f70f4fabab8", "schema": "risunest.value-parts/v1", "shape": "bytes", "parts": [
+        {"byteLength": "43042", "hash": "42bb1aa98be2edbf1223c2de9f7150a2ef99d3d9add1b8534b4cffd7ee10f68c"},
+        {"byteLength": "56550", "hash": "a62451ca04a6060b231a4e71d836b63a39e843ce405692030ed2661ab4f37f9a"},
+        {"byteLength": "35207", "hash": "cca30706da951659dda4c275d0f4a84f7e6ebd50314382e99f12f92164fc5ba6"},
+        {"byteLength": "80444", "hash": "f3075ae8001aba2736807597373a912305a3788b31cac9ac6e9375d54c108ab8"},
+        {"byteLength": "57179", "hash": "458963c6ccb3a3a565e8ba18cdbba8c701bcade22501f14597356f54d159aab8"},
+        {"byteLength": "51595", "hash": "e49c428ebe988f7034abe77ee30e5539acde6bc0e4076a908d28dd4da36f64e5"},
+        {"byteLength": "58994", "hash": "2b8fedf0135c9e34b23b5eee3eeb90edbcec3d019f223ba4deb5c2adb8efd6cb"},
+        {"byteLength": "55694", "hash": "2b90a20757c2ed23f7535d960bfae286ed0d26e74c3098c584140f050fa33c2c"},
+        {"byteLength": "114821", "hash": "cba5fb19980a1634808923fe31684e736b40eb74bcb68e3656ed2b980ad9ddfb"},
+        {"byteLength": "49620", "hash": "27265fe7970042e2edead170358a746d8b0e3470755c033edd9ea6d24f26a77b"},
+        {"byteLength": "47708", "hash": "5952d6714aaa43a348138346180cb2dab80a71005a674c36dfb7935ef235bd40"},
+        {"byteLength": "48547", "hash": "1473d7a5c886c63d45351b3db45673ed6319f7b6bc15f1bd91c576ff1e22912e"},
+        {"byteLength": "59033", "hash": "7e7f1df086bed7cd16b96e2da7e1b582097854bfa0a23116202969f7f00112cd"},
+        {"byteLength": "76480", "hash": "21d887f92bc1b279ee58424ac73a27ddae38634f987793d23bda77243f3a3b74"},
+        {"byteLength": "45734", "hash": "9ee60d93694bb1109d4c17d6026e6a97b28ab8ca35276c864c3573247a0ed478"},
+        {"byteLength": "19354", "hash": "cfc83af5e0b19c3e9a80a08dfc7b3ed632e30aeec6b29012828d89519a06878b"}
+      ]}
+    },
+    {
+      "name": "repeated bytes, cut at the maximum",
+      "value": {"count": 399998, "repeat": "x"},
+      "list": {"byteLength": "400000", "contentHash": "480abe59cb2fbfa52c966dec4491dd5bc247657b72239e39edb6820748dfec47", "schema": "risunest.value-parts/v1", "shape": "bytes", "parts": [
+        {"byteLength": "131072", "hash": "dd490143e1618da366e8eea122c320ebcf226044e66d9ed3822867c140f25f29"},
+        {"byteLength": "131072", "hash": "15601535eca4a38b7e31ad6494861121cb9f84ccf55d4beb6a707d4f7a87813d"},
+        {"byteLength": "131072", "hash": "15601535eca4a38b7e31ad6494861121cb9f84ccf55d4beb6a707d4f7a87813d"},
+        {"byteLength": "6784", "hash": "e111bafabfaf5cfb6515a78b5b694662b196cd1e0690b6fa8900b707c858b4e6"}
+      ]}
+    }
+  ]
+}

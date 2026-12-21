@@ -1,4 +1,5 @@
 import { beforeEach, expect, test, vi } from 'vitest'
+import { safeStructuredClone } from '../safeStructuredClone'
 import { ActiveConversationSession } from '../storage/activeConversationSession'
 import type { Chat, character } from '../storage/database.svelte'
 import { DBState, selectedCharID } from '../stores.svelte'
@@ -134,7 +135,7 @@ test.each(['success', 'streaming'] as const)(
             const listeners = vi.fn(async () => {
                 if (action !== 'metadata') return
                 session.acknowledgePersisted(session.sessionToken, session.version, 20)
-                const persisted = structuredClone(chat)
+                const persisted = safeStructuredClone(chat)
                 Object.assign(persisted.message[2], { __translation: 'record' })
                 expect(session.adoptPersistedMetadata(persisted, 21)).toBe(true)
             })

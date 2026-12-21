@@ -354,20 +354,21 @@ fn write_payload_to(
 ) -> StoreResult<ArchivePayloadMetadata> {
     let mut writer = ArchiveSizeWriter { inner: writer, bytes: 0, limit: max_decoded_bytes };
     ensure_not_cancelled(is_cancelled)?;
-    let row: Option<(String, String, Option<String>)> = connection
+    let row: Option<(String, Option<String>)> = connection
         .query_row(
-            "SELECT detail, type, archived_object FROM characters
+            "SELECT type, archived_object FROM characters
              WHERE generation = ?1 AND character_id = ?2",
             params![generation, character_id],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .optional()?;
-    let Some((detail, character_type, archived_object)) = row else {
+    let Some((character_type, archived_object)) = row else {
         return validation(format!("Character {character_id} does not exist"));
     };
     if archived_object.is_some() {
         return Err(archived_error(character_id));
     }
+    let detail = super::query::record_body(connection, generation, super::query::character_owner(character_id))?;
     let detail_value: Value = serde_json::from_str(&detail)?;
     let detail_value=if shared{super::lww::shared_archive_character(detail_value)}else{detail_value};
     let name = detail_value
@@ -385,7 +386,7 @@ fn write_payload_to(
     writer.write_all(br#","conversations":["#)?;
 
     let mut statement = connection.prepare(
-        "SELECT conversation_id, configured_index, recent_at, name, message_count, detail
+        "SELECT conversation_id, configured_index, recent_at, name, message_count
          FROM conversations WHERE generation = ?1 AND character_id = ?2
          ORDER BY configured_index ASC",
     )?;
@@ -399,7 +400,11 @@ fn write_payload_to(
         let recent_at = if shared{0}else{row.get::<_, i64>(2)?};
         let conversation_name = row.get::<_, String>(3)?;
         let message_count = row.get::<_, i64>(4)?;
-        let conversation_detail = row.get::<_, String>(5)?;
+        let conversation_detail = super::query::record_body(
+            connection,
+            generation,
+            super::query::conversation_owner(character_id, &conversation_id),
+        )?;
         let conversation_detail: Value = serde_json::from_str(&conversation_detail)?;
         let conversation_detail=if shared{super::lww::shared_archive_conversation(conversation_detail)}else{conversation_detail};
 
@@ -1109,15 +1114,21 @@ pub(super) fn archive_character_with_limit(
         |transaction, generation, ()| {
             ensure_not_cancelled(is_cancelled)?;
             super::commit::delete_character_contents(transaction, generation, character_id)?;
-            let updated = transaction.execute(
-                "UPDATE characters
-                 SET detail = ?3, archived_object = ?4, conversation_count = 0
-                 WHERE generation = ?1 AND character_id = ?2",
-                params![generation, character_id, marker, encoded],
-            )?;
-            if updated != 1 {
+            if !super::query::record_exists(transaction, generation, super::query::character_owner(character_id))? {
                 return validation(format!("Character {character_id} does not exist"));
             }
+            let record = super::commit::write_record_text(
+                transaction,
+                generation,
+                super::query::character_owner(character_id),
+                marker.as_bytes(),
+            )?;
+            transaction.execute(
+                "UPDATE characters
+                 SET compact_detail = ?3, external_fields = ?4, archived_object = ?5, conversation_count = 0
+                 WHERE generation = ?1 AND character_id = ?2",
+                params![generation, character_id, record.compact, record.external_fields, encoded],
+            )?;
             super::lww::record_archive_state(transaction,generation,character_id,context,false)?;
             Ok(())
         },
@@ -1202,53 +1213,105 @@ pub(super) fn restore_character_with_cancellation_lww(
             },
             |transaction, generation, ()| {
                 ensure_not_cancelled(is_cancelled)?;
-                let inserted_conversations = transaction.execute(
-                    "INSERT INTO conversations (
-                        generation, character_id, conversation_id, configured_index, recent_at,
-                        name, message_count, detail
-                     )
-                     SELECT ?1, ?2, conversation_id, configured_index, recent_at,
-                            name, message_count, detail
-                     FROM archive_restore.archive_restore_conversations
-                     ",
-                    params![generation, character_id],
-                )?;
-                if inserted_conversations as i64 != payload.conversation_count {
+                // Row by row: a bulk copy into the triggered library tables would buffer every
+                // staged row in a temporary B-tree first.
+                let mut inserted_conversations = 0_i64;
+                {
+                    let mut staged = transaction.prepare(
+                        "SELECT ordinal, conversation_id, configured_index, recent_at, name, message_count, detail
+                         FROM archive_restore.archive_restore_conversations ORDER BY ordinal",
+                    )?;
+                    let mut rows = staged.query([])?;
+                    while let Some(row) = rows.next()? {
+                        ensure_not_cancelled(is_cancelled)?;
+                        let conversation_id: String = row.get(1)?;
+                        let detail: String = row.get(6)?;
+                        let record = super::commit::write_record_text(
+                            transaction,
+                            generation,
+                            super::query::conversation_owner(character_id, &conversation_id),
+                            detail.as_bytes(),
+                        )?;
+                        transaction
+                            .prepare_cached(
+                                "INSERT INTO conversations (
+                                    generation, character_id, conversation_id, configured_index, recent_at,
+                                    name, message_count, compact_detail, external_fields
+                                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                            )?
+                            .execute(params![
+                                generation,
+                                character_id,
+                                conversation_id,
+                                row.get::<_, i64>(2)?,
+                                row.get::<_, i64>(3)?,
+                                row.get::<_, String>(4)?,
+                                row.get::<_, i64>(5)?,
+                                record.compact,
+                                record.external_fields,
+                            ])?;
+                        inserted_conversations += 1;
+                    }
+                }
+                if inserted_conversations != payload.conversation_count {
                     return validation("archived character conversation staging is incomplete");
                 }
                 ensure_not_cancelled(is_cancelled)?;
-                let inserted_messages = transaction.execute(
-                    "INSERT INTO messages (
-                        generation, character_id, conversation_id, message_index,
-                        message_id, value
-                     )
-                     SELECT ?1, ?2, conversations.conversation_id, messages.message_index,
-                            messages.message_id, messages.value
-                     FROM archive_restore.archive_restore_messages AS messages
-                     JOIN archive_restore.archive_restore_conversations AS conversations
-                       ON conversations.ordinal = messages.conversation_ordinal
-                     ",
-                    params![generation, character_id],
-                )?;
-                if inserted_messages as i64 != payload.message_count {
+                let mut inserted_messages = 0_i64;
+                {
+                    let mut staged = transaction.prepare(
+                        "SELECT conversations.conversation_id, messages.message_index, messages.message_id, messages.value
+                         FROM archive_restore.archive_restore_messages AS messages
+                         JOIN archive_restore.archive_restore_conversations AS conversations
+                           ON conversations.ordinal = messages.conversation_ordinal
+                         ORDER BY messages.conversation_ordinal, messages.message_index",
+                    )?;
+                    let mut insert = transaction.prepare(
+                        "INSERT INTO messages (
+                            generation, character_id, conversation_id, message_index, message_id, value
+                         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                    )?;
+                    let mut rows = staged.query([])?;
+                    while let Some(row) = rows.next()? {
+                        ensure_not_cancelled(is_cancelled)?;
+                        insert.execute(params![
+                            generation,
+                            character_id,
+                            row.get::<_, String>(0)?,
+                            row.get::<_, i64>(1)?,
+                            row.get::<_, Option<String>>(2)?,
+                            row.get::<_, String>(3)?,
+                        ])?;
+                        inserted_messages += 1;
+                    }
+                }
+                if inserted_messages != payload.message_count {
                     return validation("archived character message staging is incomplete");
                 }
                 ensure_not_cancelled(is_cancelled)?;
-                let updated = transaction.execute(
+                if !super::query::record_exists(transaction, generation, super::query::character_owner(character_id))? {
+                    return validation(format!("Character {character_id} does not exist"));
+                }
+                let record = super::commit::write_record_text(
+                    transaction,
+                    generation,
+                    super::query::character_owner(character_id),
+                    detail.as_bytes(),
+                )?;
+                transaction.execute(
                     "UPDATE characters
-                     SET detail = ?3, archived_object = NULL, conversation_count = ?4, recent_at = ?5
+                     SET compact_detail = ?3, external_fields = ?4, archived_object = NULL,
+                         conversation_count = ?5, recent_at = ?6
                      WHERE generation = ?1 AND character_id = ?2",
                     params![
                         generation,
                         character_id,
-                        detail,
+                        record.compact,
+                        record.external_fields,
                         payload.conversation_count,
                         recent_at,
                     ],
                 )?;
-                if updated != 1 {
-                    return validation(format!("Character {character_id} does not exist"));
-                }
                 transaction.execute_batch(
                     "DROP TABLE archive_restore.archive_restore_messages;
                      DROP TABLE archive_restore.archive_restore_conversations;",

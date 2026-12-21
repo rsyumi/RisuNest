@@ -857,15 +857,7 @@ pub(super) fn count_affected_conversations(
         serde_json::from_str::<Value>(&text)
             .map_err(|_| invalid_source("snapshot record JSON is invalid"))
     };
-    let mut root = parse_json(
-        connection
-            .query_row(
-                "SELECT value FROM root WHERE generation=?1",
-                [&target.generation],
-                |row| row.get(0),
-            )
-            .map_err(sql_error)?,
-    )?;
+    let mut root = parse_json(export::root_text(connection, &target.generation).map_err(store_job_error)?)?;
     let mut global = ImpactCodes::new();
     // Module/persona ownership depends on runtime activation and cannot be inferred
     // from an owner inventory alone. Avoid a fabricated count for these categories.
@@ -884,12 +876,14 @@ pub(super) fn count_affected_conversations(
     }
     index.assets(&root, &mut global);
     let mut presets = connection
-        .prepare("SELECT value FROM bot_presets WHERE generation=?1")
+        .prepare("SELECT preset_id FROM bot_presets WHERE generation=?1")
         .map_err(sql_error)?;
     let mut preset_rows = presets.query([&target.generation]).map_err(sql_error)?;
     while let Some(row) = preset_rows.next().map_err(sql_error)? {
         check_cancelled(cancel).map_err(local_backup_error)?;
-        index.assets(&parse_json(row.get(0).map_err(sql_error)?)?, &mut unknown);
+        let preset_id: String = row.get(0).map_err(sql_error)?;
+        let preset = export::preset_text(connection, &target.generation, &preset_id).map_err(store_job_error)?;
+        index.assets(&parse_json(preset)?, &mut unknown);
     }
     let mut plugin_storage = connection
         .prepare("SELECT value FROM plugin_storage WHERE generation=?1")
@@ -916,12 +910,14 @@ pub(super) fn count_affected_conversations(
             unknown.insert(code.clone());
         }
     }
-    let mut characters = connection.prepare("SELECT character_id,detail FROM characters WHERE generation=?1 ORDER BY configured_index").map_err(sql_error)?;
+    let mut characters = connection.prepare("SELECT character_id FROM characters WHERE generation=?1 ORDER BY configured_index").map_err(sql_error)?;
     let mut rows = characters.query([&target.generation]).map_err(sql_error)?;
     while let Some(row) = rows.next().map_err(sql_error)? {
         check_cancelled(cancel).map_err(local_backup_error)?;
         let character_id: String = row.get(0).map_err(sql_error)?;
-        let character = parse_json(row.get(1).map_err(sql_error)?)?;
+        let character = parse_json(
+            export::character_text(connection, &target.generation, &character_id).map_err(store_job_error)?,
+        )?;
         let mut shared = global.clone();
         let owner = AssetOwnerLocator::CharacterAdditionalAssets {
             character_id: character_id.clone(),
@@ -941,7 +937,7 @@ pub(super) fn count_affected_conversations(
                     .insert((character_id.clone(), conversation_id.clone()));
             }
         };
-        let mut statement = connection.prepare("SELECT conversation_id,detail FROM conversations WHERE generation=?1 AND character_id=?2 ORDER BY configured_index").map_err(sql_error)?;
+        let mut statement = connection.prepare("SELECT conversation_id FROM conversations WHERE generation=?1 AND character_id=?2 ORDER BY configured_index").map_err(sql_error)?;
         let mut chats = statement
             .query(rusqlite::params![&target.generation, &character_id])
             .map_err(sql_error)?;
@@ -954,8 +950,10 @@ pub(super) fn count_affected_conversations(
             {
                 found.extend(codes.iter().cloned());
             }
+            let conversation = export::conversation_text(connection, &target.generation, &character_id, &conversation_id)
+                .map_err(store_job_error)?;
             index.value(
-                &parse_json(row.get(1).map_err(sql_error)?)?,
+                &parse_json(conversation)?,
                 &mut found,
                 &mut HashSet::new(),
                 cancel,
@@ -1412,66 +1410,41 @@ mod tests {
             .owner_replacement_keys
             .insert(owner.clone(), vec!["assets/owner.png".into()]);
         prepared.owner_playback_unverified.insert(owner);
-        let connection = rusqlite::Connection::open_in_memory().unwrap();
-        connection.execute_batch("CREATE TABLE root(generation TEXT,value TEXT); CREATE TABLE bot_presets(generation TEXT,value TEXT); CREATE TABLE plugin_storage(generation TEXT,value TEXT); CREATE TABLE characters(generation TEXT,character_id TEXT,detail TEXT,configured_index INTEGER); CREATE TABLE conversations(generation TEXT,character_id TEXT,conversation_id TEXT,detail TEXT,configured_index INTEGER); CREATE TABLE messages(generation TEXT,character_id TEXT,conversation_id TEXT,value TEXT,message_index INTEGER);").unwrap();
-        connection
-            .execute("INSERT INTO root VALUES('leased','{}')", [])
+        let directory = tempfile::tempdir().unwrap();
+        let mut store = crate::persistent_store::PersistentStore::open(directory.path()).unwrap();
+        let staging = store.replace_begin().unwrap().staging_id;
+        store.replace_put_root(&staging, &serde_json::json!({})).unwrap();
+        store.replace_put_presets(&staging, &[]).unwrap();
+        store
+            .replace_add_characters(
+                &staging,
+                &[
+                    serde_json::json!({"chaId":"c1","type":"character","name":"One","image":"assets/bad.png","chats":[
+                        {"id":"a","name":"A","message":[{"role":"char","data":"{{inlay::bad/id}}"},{"role":"char","data":"{{inlay::bad/id}}"}]},
+                        {"id":"b","name":"B","message":[{"role":"char","data":"\u{ef01}COLDSTORAGE\u{ef01}outer-raw"}]}
+                    ]}),
+                    serde_json::json!({"chaId":"c3","type":"character","name":"Three","chats":[
+                        {"id":"a","name":"A","message":[{"role":"char","data":"bare bad/id and unused are not references","responseVariants":{"candidates":[{"messages":[{"role":"char","data":"{{inlay::bad/id}}"}]}]}}]}
+                    ]}),
+                ],
+            )
             .unwrap();
-        for (id, detail) in [
-            ("c1", serde_json::json!({"image":"assets/bad.png"})),
-            ("c3", serde_json::json!({})),
-        ] {
-            connection
-                .execute(
-                    "INSERT INTO characters VALUES('leased',?1,?2,0)",
-                    rusqlite::params![id, detail.to_string()],
-                )
+        let revision = store.replace_commit(&staging, Some(0)).unwrap().revision;
+        let count = |revision: i64,
+                     prepared: &mut PreparedAttachments,
+                     inventory: &export::PinnedLegacyBackupInventory| {
+            let connection = rusqlite::Connection::open(
+                directory.path().join("persistent").join(crate::persistent_store::DATABASE_FILE),
+            )
+            .unwrap();
+            let target = crate::persistent_store::ReadTarget {
+                revision,
+                generation: crate::persistent_store::active_generation(&connection).unwrap(),
+            };
+            count_affected_conversations(prepared, &connection, &target, inventory, &crate::local_backup::NeverCancelled)
                 .unwrap();
-        }
-        for (character, chat, messages) in [
-            (
-                "c1",
-                "a",
-                serde_json::json!([{"role":"char","data":"{{inlay::bad/id}}"},{"role":"char","data":"{{inlay::bad/id}}"}]),
-            ),
-            (
-                "c1",
-                "b",
-                serde_json::json!([{"role":"char","data":"\u{ef01}COLDSTORAGE\u{ef01}outer-raw"}]),
-            ),
-            (
-                "c3",
-                "a",
-                serde_json::json!([{"role":"char","data":"bare bad/id and unused are not references","responseVariants":{"candidates":[{"messages":[{"role":"char","data":"{{inlay::bad/id}}"}]}]}}]),
-            ),
-        ] {
-            connection
-                .execute(
-                    "INSERT INTO conversations VALUES('leased',?1,?2,'{}',0)",
-                    rusqlite::params![character, chat],
-                )
-                .unwrap();
-            for (ordinal, message) in messages.as_array().unwrap().iter().enumerate() {
-                connection
-                    .execute(
-                        "INSERT INTO messages VALUES('leased',?1,?2,?3,?4)",
-                        rusqlite::params![character, chat, message.to_string(), ordinal as i64],
-                    )
-                    .unwrap();
-            }
-        }
-        let target = crate::persistent_store::ReadTarget {
-            revision: 1,
-            generation: "leased".into(),
         };
-        count_affected_conversations(
-            &mut prepared,
-            &connection,
-            &target,
-            &inventory,
-            &crate::local_backup::NeverCancelled,
-        )
-        .unwrap();
+        count(revision, &mut prepared, &inventory);
         for code in [
             "inlay-ids-remapped",
             "inlay-codec-playback-unverified",
@@ -1508,23 +1481,18 @@ mod tests {
             "createdAt":456,"charId":"c1","chatId":"b",
             "pocketRisu":{"createdAt":123,"charId":"missing","chatId":"missing"},
         });
-        count_affected_conversations(&mut prepared, &connection, &target, &inventory, &crate::local_backup::NeverCancelled).unwrap();
+        count(revision, &mut prepared, &inventory);
         assert_eq!(prepared.affected_conversations["converted-inlay-provenance"], Some(3));
 
-        connection
-            .execute(
-                "INSERT INTO bot_presets VALUES('leased',?1)",
-                [serde_json::json!({"image":"assets/bad.png"}).to_string()],
-            )
-            .unwrap();
-        count_affected_conversations(
-            &mut prepared,
-            &connection,
-            &target,
-            &inventory,
-            &crate::local_backup::NeverCancelled,
-        )
-        .unwrap();
+        let revision = store
+            .commit(&crate::persistent_store::WorkingSetCommit {
+                expected_revision: revision,
+                replace_presets: Some(vec![serde_json::json!({"id":"preset","name":"Preset","image":"assets/bad.png"})]),
+                ..Default::default()
+            })
+            .unwrap()
+            .revision;
+        count(revision, &mut prepared, &inventory);
         assert_eq!(
             prepared.affected_conversations["asset-paths-remapped"],
             None

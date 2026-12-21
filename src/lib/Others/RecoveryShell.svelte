@@ -51,7 +51,8 @@
     }
 
     // Nothing has opened the store, because opening it is part of the start this shell replaced.
-    // The data check needs it and nothing else here does, so it opens it and stops there.
+    // The data check needs it and nothing else here does, so it opens it and stops there. A library
+    // in an earlier format refuses: only the start switches it, where the progress shows.
     let opened: Promise<void> | null = null
     const openStore = (): Promise<void> => {
         opened ??= invoke<unknown>('pds_open', { document: rendererDocument() }).then(() => undefined).catch(error => { opened = null; throw error })
@@ -75,6 +76,7 @@
     const stageLabels: Partial<Record<BootStage, string>> = {
         'app-data-directories': startup.storage,
         'persistent-storage': startup.storage,
+        'store-upgrade': startup.upgrade,
         'plugin-compatibility-data': startup.compatibility,
         'persistent-database': startup.data,
         'format-update': startup.data,
@@ -88,53 +90,33 @@
 
     interface SummaryLine {
         key: string
-        /** The message around the recorded value, so only the value breaks. */
-        prefix: string
-        suffix: string
-        value?: string
-    }
-
-    const plain = (key: string, text: string): SummaryLine => ({
-        key,
-        prefix: text,
-        suffix: '',
-    })
-    const around = (key: string, template: string, value: string): SummaryLine => {
-        const [prefix, suffix = ''] = template.split('{0}')
-        return { key, prefix, suffix, value }
+        label: string
+        value: string
     }
 
     let summary = $derived.by(() => {
         const stageLabel = recovery.trail.stage ? stageLabels[recovery.trail.stage as BootStage] : undefined
+        const failures = (recovery.decision?.consecutiveFailures ?? 0).toLocaleString()
         const lines: SummaryLine[] = [
-            plain(
-                'failures',
-                strings.failures.replace(
-                    '{0}',
-                    (recovery.decision?.consecutiveFailures ?? 0).toLocaleString(),
-                ),
-            ),
-            stageLabel
-                ? around('stage', strings.stage, stageLabel)
-                : plain('stage', strings.stageUnknown),
+            { key: 'failures', label: strings.failures, value: strings.failureCount.replace('{0}', failures) },
+            { key: 'stage', label: strings.stage, value: stageLabel ?? strings.stageUnknown },
         ]
         if (recovery.trail.suspect)
-            lines.push(around('suspect', strings.suspect, recovery.trail.suspect))
+            lines.push({ key: 'suspect', label: strings.suspect, value: recovery.trail.suspect })
         const previous = recovery.decision?.previous
         if (previous)
-            lines.push(
-                plain(
-                    'lastAttempt',
-                    strings.lastAttempt
-                        .replace('{0}', new Date(previous.startedAt).toLocaleString())
-                        .replace('{1}', previous.appVersion),
-                ),
-            )
+            lines.push({
+                key: 'lastAttempt',
+                label: strings.lastAttempt,
+                value: strings.lastAttemptValue
+                    .replace('{0}', new Date(previous.startedAt).toLocaleString())
+                    .replace('{1}', previous.appVersion),
+            })
         return lines
     })
 </script>
 
-<div data-recovery-shell class="h-full w-full overflow-y-auto bg-darkbg text-textcolor">
+<div data-recovery-shell class="h-full w-full overflow-y-auto bg-darkbg text-textcolor break-keep">
     <div class="mx-auto flex w-full max-w-3xl flex-col p-4 sm:p-6">
         <header>
             <h1 class="text-2xl font-bold">{strings.title}</h1>
@@ -145,10 +127,9 @@
 
         <SettingGroup title={strings.summaryTitle} panelProps={{ 'data-recovery-summary': '' }}>
             {#each summary as line (line.key)}
-                <SettingRow>
-                    {#snippet below()}
-                        <p class="text-[15px]">{line.prefix}{#if line.value}<span class="break-all">{line.value}</span>{/if}{line.suffix}</p>
-                    {/snippet}
+                <SettingRow label={line.label} data-recovery-summary-item={line.key}>
+                    <!-- A recorded name such as a plugin id has no spaces to break at. -->
+                    <span class="text-sm text-subtext tabular-nums {line.key === 'suspect' ? 'break-all' : ''}">{line.value}</span>
                 </SettingRow>
             {/each}
         </SettingGroup>

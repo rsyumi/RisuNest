@@ -4175,6 +4175,8 @@ mod tests {
 
     #[test]
     fn local_file_and_envelope_errors_keep_their_remediation_kind() {
+        let full = std::io::Error::from(std::io::ErrorKind::StorageFull);
+        assert_eq!(crate::external_storage::lww_engine::store_error(full.into()).kind, ErrorKind::LocalStorageFull);
         for (cause, expected) in [
             (std::io::ErrorKind::StorageFull, ErrorKind::LocalStorageFull),
             (std::io::ErrorKind::PermissionDenied, ErrorKind::LocalPermissionDenied),
@@ -5593,14 +5595,14 @@ mod tests {
             let completed=package_and_upload_control_catalog(vec![AssetCatalogSource{content_hash:page.hash.clone(),byte_length:page.size,source:ObjectSource::File(source)}],
                 root.path(),&root.path().join("data-cache"),&key,limits(256*1024),&mut transfer,&provider,&repository,&PhaseProgress::silent(),&Cancellation::default(),None).await.unwrap();
             let mut store=crate::persistent_store::PersistentStore::open(destination.path()).unwrap();
-            let hashes=snapshot_restore::admit_data_catalogs(&[completed.catalog.clone()],&mut store,"synthetic-controls",&key,None,&provider,&repository,&Cancellation::default()).await.unwrap();
+            let hashes=snapshot_restore::admit_data_catalogs(&[completed.catalog.clone()],Some(&[]),&mut store,"synthetic-controls",&key,None,&provider,&repository,&Cancellation::default()).await.unwrap();
             assert_eq!(hashes,vec![page.hash.clone()]);assert_eq!(store.lww_object_body(&page.hash).unwrap().unwrap(),page.bytes);
             let reads=provider.read_count();
-            assert_eq!(snapshot_restore::admit_data_catalogs(&[completed.catalog.clone()],&mut store,"synthetic-controls",&key,None,&provider,&repository,&Cancellation::default()).await.unwrap(),hashes);
+            assert_eq!(snapshot_restore::admit_data_catalogs(&[completed.catalog.clone()],Some(&[]),&mut store,"synthetic-controls",&key,None,&provider,&repository,&Cancellation::default()).await.unwrap(),hashes);
             assert_eq!(provider.read_count(),reads,"an exact verified root with local controls needs no remote reads");
             let pack_reads=completed.referenced.iter().filter(|object|object.role==ObjectRole::Pack).map(|object|
                 (object.receipt.locator.object.clone(),provider.read_attempts(&object.receipt.locator.object))).collect::<BTreeMap<_,_>>();
-            assert_eq!(snapshot_restore::admit_data_catalogs(&[completed.catalog.clone()],&mut store,"fresh-catalog-target",&key,None,&provider,&repository,&Cancellation::default()).await.unwrap(),hashes);
+            assert_eq!(snapshot_restore::admit_data_catalogs(&[completed.catalog.clone()],Some(&[]),&mut store,"fresh-catalog-target",&key,None,&provider,&repository,&Cancellation::default()).await.unwrap(),hashes);
             assert!(provider.read_count()>reads,"an unknown root authenticates its metadata");
             for (name,reads) in pack_reads {assert_eq!(provider.read_attempts(&name),reads,"known controls are removed before pack turnover");}
             let remote=RemoteObject::from_stored(&completed.catalog,&repository).unwrap();
@@ -5639,7 +5641,7 @@ mod tests {
             let completed=package_and_upload_control_catalog(sources,root.path(),&root.path().join("cache"),&key,limits(256*1024),&mut transfer,&provider,&repository,&PhaseProgress::silent(),&Cancellation::default(),None).await.unwrap();
             let mut store=crate::persistent_store::PersistentStore::open(destination.path()).unwrap();
             let joined_cache=destination.path().join("joined-cache");
-            snapshot_restore::admit_data_catalogs(&[completed.catalog],&mut store,"large-metadata",&key,Some(&joined_cache),&provider,&repository,&Cancellation::default()).await.unwrap();
+            snapshot_restore::admit_data_catalogs(&[completed.catalog],Some(&[]),&mut store,"large-metadata",&key,Some(&joined_cache),&provider,&repository,&Cancellation::default()).await.unwrap();
             for hash in &large {assert_eq!(store.lww_object_body(hash).unwrap().unwrap(),bodies[hash]);}
             let before=provider.uploaded_ids().into_iter().filter(|id|id.starts_with("pack-")).collect::<Vec<_>>();
             let sources=large.iter().map(|hash|AssetCatalogSource {content_hash:hash.clone(),byte_length:bodies[hash].len() as u64,source:ObjectSource::File(root.path().join(hash))}).collect();

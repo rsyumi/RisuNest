@@ -21,8 +21,14 @@ import {
 import { createCatalogPresetWorkingSet } from './workingSetCatalog'
 import {
     applyPluginStorageMutations,
+    canonicalClone,
+    canonicalJson,
+    canonicalValuesEqual,
     orderPluginStorageKeys,
     PluginStorageBaseline,
+    PluginStorageCaptureCache,
+    pluginStorageJson,
+    rebaseConcurrentLiveDelta,
     rebaseConcurrentPluginStorage,
 } from './saveCoordinatorHelpers'
 import {
@@ -326,7 +332,7 @@ describe('key-scoped plugin storage publication', () => {
             first: { z: 1, a: 2 },
             second: false,
         }
-        const baseline = new PluginStorageBaseline(JSON.stringify(storage))
+        const baseline = new PluginStorageBaseline(new PluginStorageCaptureCache().capture(storage))
         for (const mutations of [
             [
                 { type: 'delete', owner: UNOWNED_PLUGIN_OWNER, key: 'first' },
@@ -340,7 +346,9 @@ describe('key-scoped plugin storage publication', () => {
         ] as PluginStorageMutation[][]) {
             baseline.apply(mutations)
             storage = applyPluginStorageMutations(storage, mutations)
-            expect(baseline.json).toBe(JSON.stringify(storage))
+            const capture = new PluginStorageCaptureCache().capture(storage)
+            expect(baseline.diff(capture)).toEqual([])
+            expect(baseline.matches(capture)).toBe(true)
         }
     })
     it.each(['insert', 'reinsert'] as const)(
@@ -692,6 +700,363 @@ describe('V3 plugin storage values', () => {
             expect(await session.getItem(key)).toEqual(expected)
             expect((await store.readPluginStorage('synthetic-plugin', key))?.value).toEqual(expected)
             expect(await reloaded.getItem(key)).toEqual(expected)
+        }
+    })
+})
+
+// Mapping keeps the subclass, whose hook the serializer calls.
+class Tagged extends Array<unknown> {
+    toJSON() { return 'tagged' }
+}
+
+describe('canonical clone and equality', () => {
+    type InputForm = 'plain' | 'proxy' | 'state'
+    type Outcome = { value: unknown } | { error: unknown }
+
+    interface CanonicalInput {
+        value: unknown
+        /** Getter, trap and hook calls in order. */
+        reads: string[]
+        /** Containers a result must not share. */
+        containers: Set<object>
+    }
+
+    function seededRandom(seed: number): () => number {
+        let state = seed >>> 0
+        return () => {
+            state = (state + 0x6d2b79f5) >>> 0
+            let value = Math.imul(state ^ (state >>> 15), 1 | state)
+            value = (value + Math.imul(value ^ (value >>> 7), 61 | value)) ^ value
+            return ((value ^ (value >>> 14)) >>> 0) / 4294967296
+        }
+    }
+
+    const texts = ['', 'text', '\ud800', '🙂', '"\\\n', 'long '.repeat(32)]
+    const keyPool = ['a', 'b', 'B', '', '2', '10', '__proto__', 'constructor', 'é', 'toJSON']
+    const hole = Symbol('hole')
+
+    /**
+     * Builds one value from a seed as plain data, behind logging proxies or as `$state`. A
+     * variant seed swaps leaves, key order and accessors for ones with the same canonical
+     * JSON, and sometimes changes a string or adds an omitted key. Inputs that share `reads`
+     * log into it under their `side`.
+     */
+    function canonicalInput(
+        seed: number, form: InputForm,
+        { variantSeed, reads = [], side = '' }: { variantSeed?: number; reads?: string[]; side?: string } = {},
+    ): CanonicalInput {
+        const random = seededRandom(seed)
+        const variant = variantSeed === undefined ? undefined : seededRandom(variantSeed)
+        // Every build draws the base choice, so a variant keeps the same structure.
+        const vary = (count: number) => {
+            const base = Math.floor(random() * count)
+            return variant ? Math.floor(variant() * count) : base
+        }
+        const pick = <T,>(values: readonly T[]): T => values[Math.floor(random() * values.length)]
+        const log = (entry: string) => reads.push(`${side}${entry}`)
+        const containers = new Set<object>()
+        const reusable: object[] = []
+        let ids = 0
+        const own = <T extends object>(container: T): T => {
+            containers.add(container)
+            if (form !== 'proxy') return container
+            const id = ids++
+            const read = (trap: string, key: PropertyKey) => log(`${trap} ${id} ${String(key)}`)
+            const proxy = new Proxy(container, {
+                get: (target, key, receiver) => (read('get', key), Reflect.get(target, key, receiver)),
+                has: (target, key) => (read('has', key), Reflect.has(target, key)),
+                ownKeys: (target) => (read('ownKeys', ''), Reflect.ownKeys(target)),
+                getOwnPropertyDescriptor: (target, key) =>
+                    (read('describe', key), Reflect.getOwnPropertyDescriptor(target, key)),
+            })
+            containers.add(proxy)
+            return proxy
+        }
+        const hooked = () => {
+            const id = ids++
+            return Object.assign(() => id, {
+                toJSON: (key: string) => (log(`hook ${id} ${key}`), 'hooked'),
+            })
+        }
+        // Reads the canonical copy it is called on, which must still hold every unencoded entry.
+        function inspect(this: Record<string, unknown>, key: string) {
+            log(`toJSON ${key}`)
+            return Object.keys(this).map((name) => [name, Object.is(this[name], -0) ? '-0' : typeof this[name]])
+        }
+        const leaf = (inArray: boolean): unknown => {
+            const choice = random()
+            if (choice < 0.2) {
+                const text = pick(texts)
+                return variant && variant() < 0.1 ? `${text}!` : text
+            }
+            if (choice < 0.3) return [0, -0][vary(2)]
+            if (choice < 0.4) return [null, NaN, Infinity, -Infinity][vary(4)]
+            if (choice < 0.5) return pick([true, false, 1.5, -2, 2 ** 53])
+            if (choice < 0.62) {
+                return inArray
+                    ? [null, undefined, Symbol('entry'), () => 0][vary(4)]
+                    : [undefined, Symbol('entry'), () => 0][vary(3)]
+            }
+            if (choice < 0.72) {
+                return own([{}, new Date(0), new Number(4), new Map([[1, 2]]), Object.create(null)][vary(5)])
+            }
+            if (choice < 0.8) return ['hooked', hooked()][vary(2)]
+            if (choice < 0.805) return BigInt(1)
+            return pick(texts)
+        }
+        const node = (depth: number, inArray: boolean): unknown => {
+            const choice = random()
+            if (depth >= 3 || choice < 0.4) return leaf(inArray)
+            if (choice < 0.48 && reusable.length) return pick(reusable)
+            if (choice < 0.72) {
+                const values: unknown[] = []
+                values.length = Math.floor(random() * 5)
+                for (let index = 0; index < values.length; index++) {
+                    if (random() < 0.15) {
+                        const entry = [hole, undefined, null, Symbol('slot')][vary(4)]
+                        if (entry !== hole) values[index] = entry
+                    } else values[index] = node(depth + 1, true)
+                }
+                if (variant && variant() < 0.05) values.push(null)
+                const result = own(values)
+                reusable.push(result)
+                return result
+            }
+            const pool = [...keyPool]
+            const entries: [key: string, value: unknown, accessor: boolean][] = []
+            for (let count = Math.floor(random() * 5); count > 0; count--) {
+                const key = pool.splice(Math.floor(random() * pool.length), 1)[0]
+                const value = key === 'toJSON' && random() < 0.5 ? inspect : node(depth + 1, false)
+                entries.push([key, value, random() < 0.2])
+            }
+            if (variant && variant() < 0.2) {
+                entries.push(['extra', [undefined, Symbol('extra'), () => 0, null][Math.floor(variant() * 4)], false])
+            }
+            for (let index = entries.length - 1; variant && index > 0; index--) {
+                const other = Math.floor(variant() * (index + 1))
+                ;[entries[index], entries[other]] = [entries[other], entries[index]]
+            }
+            const record: Record<string, unknown> = {}
+            for (const [key, value, accessor] of entries) {
+                const id = ids++
+                Object.defineProperty(record, key, accessor !== (variant !== undefined && variant() < 0.2)
+                    ? { enumerable: true, configurable: true, get: () => (log(`getter ${id}`), value) }
+                    : { enumerable: true, configurable: true, writable: true, value })
+            }
+            const result = own(record)
+            reusable.push(result)
+            return result
+        }
+        const value = node(0, false)
+        if (form !== 'state') return { value, reads, containers }
+        const holder = $state({ value })
+        return { value: holder.value, reads, containers }
+    }
+
+    function settle(run: () => unknown): Outcome {
+        try {
+            return { value: run() }
+        } catch (error) {
+            return { error }
+        }
+    }
+
+    function expectSameJson(actual: unknown, expected: unknown, path: string): void {
+        if (expected === null || typeof expected !== 'object') {
+            expect(Object.is(actual, expected), `${path}: ${String(actual)}`).toBe(true)
+            return
+        }
+        expect(actual !== null && typeof actual === 'object', path).toBe(true)
+        const object = actual as Record<string, unknown>
+        if (Array.isArray(expected)) {
+            expect(Object.getPrototypeOf(object), path).toBe(Array.prototype)
+            expect(Reflect.ownKeys(object), path).toEqual([...Object.keys(expected), 'length'])
+        } else {
+            expect(Object.getPrototypeOf(object), path).toBe(Object.prototype)
+            expect(Reflect.ownKeys(object), path).toEqual(Object.keys(expected))
+        }
+        for (const key of Object.keys(expected)) {
+            expect(Object.getOwnPropertyDescriptor(object, key), `${path}.${key}`).toMatchObject({
+                writable: true, enumerable: true, configurable: true,
+            })
+            expectSameJson(object[key], (expected as Record<string, unknown>)[key], `${path}.${key}`)
+        }
+    }
+
+    function expectSameOutcome(actual: Outcome, expected: Outcome, label: string): void {
+        if ('error' in expected) {
+            expect(actual, label).toHaveProperty('error')
+            const error = (actual as { error: Error }).error
+            expect(error.constructor, label).toBe((expected.error as Error).constructor)
+            expect(error.message, label).toBe((expected.error as Error).message)
+            return
+        }
+        expect('error' in actual ? actual.error : undefined, label).toBeUndefined()
+        expectSameJson((actual as { value: unknown }).value, expected.value, label)
+    }
+
+    function expectDetached(result: unknown, input: CanonicalInput, label: string): void {
+        const shared = new Set<object>(input.containers)
+        const collect = (value: unknown) => {
+            if (!value || typeof value !== 'object' || shared.has(value)) return
+            shared.add(value)
+            for (const key of Object.keys(value)) collect((value as Record<string, unknown>)[key])
+        }
+        // A `$state` input hands out the proxies created while it was read.
+        collect(input.value)
+        const seen = new Set<object>()
+        const visit = (value: unknown) => {
+            if (!value || typeof value !== 'object') return
+            expect(shared.has(value) || seen.has(value), label).toBe(false)
+            seen.add(value)
+            for (const key of Object.keys(value)) visit((value as Record<string, unknown>)[key])
+        }
+        visit(result)
+    }
+
+    it('matches the JSON round trip and the wrapper comparison for random inputs', () => {
+        const stringify = vi.spyOn(JSON, 'stringify')
+        // Each outcome by whether the serializer ran, so both paths stay exercised.
+        const paths: Record<string, number> = {}
+        const count = (operation: string, outcome: Outcome) => {
+            const result = 'error' in outcome ? 'error' : operation === 'equal' ? String(outcome.value) : 'value'
+            const path = `${operation} ${stringify.mock.calls.length ? 'serializer' : 'structural'} ${result}`
+            paths[path] = (paths[path] ?? 0) + 1
+        }
+        try {
+            for (let seed = 1; seed <= 300; seed++) {
+                for (const form of ['plain', 'proxy', 'state'] as const) {
+                    const label = `seed ${seed} ${form}`
+                    const oracle = canonicalInput(seed, form)
+                    const expected = settle(() => JSON.parse(canonicalJson(oracle.value)))
+                    const subject = canonicalInput(seed, form)
+                    stringify.mockClear()
+                    const actual = settle(() => canonicalClone(subject.value))
+                    count('clone', actual)
+                    expectSameOutcome(actual, expected, label)
+                    expect(subject.reads, label).toEqual(oracle.reads)
+                    if ('value' in actual) expectDetached(actual.value, subject, label)
+
+                    // One log per comparison also records which side is read first.
+                    const pair = (reads: string[]) => [
+                        canonicalInput(seed, form, { reads, side: 'left ' }),
+                        canonicalInput(seed, form, { reads, side: 'right ', variantSeed: seed * 31 }),
+                    ]
+                    const [oracleReads, reads]: string[][] = [[], []]
+                    const [leftOracle, rightOracle] = pair(oracleReads)
+                    const [left, right] = pair(reads)
+                    const equalExpected = settle(() =>
+                        canonicalJson({ value: leftOracle.value }) === canonicalJson({ value: rightOracle.value }))
+                    stringify.mockClear()
+                    const equalActual = settle(() => canonicalValuesEqual(left.value, right.value))
+                    count('equal', equalActual)
+                    expectSameOutcome(equalActual, equalExpected, `${label} equality`)
+                    expect(reads, label).toEqual(oracleReads)
+
+                    const storageOracle = canonicalInput(seed, form)
+                    const storage = canonicalInput(seed, form)
+                    if (!storage.value || typeof storage.value !== 'object') continue
+                    stringify.mockClear()
+                    const storageActual = settle(() => applyPluginStorageMutations(storage.value as Record<string, unknown>, []))
+                    count('storage', storageActual)
+                    expectSameOutcome(storageActual,
+                        settle(() => JSON.parse(pluginStorageJson(storageOracle.value as Record<string, unknown>))),
+                        `${label} plugin storage`)
+                    expect(storage.reads, label).toEqual(storageOracle.reads)
+                    if ('value' in storageActual) expectDetached(storageActual.value, storage, label)
+                }
+            }
+        } finally {
+            stringify.mockRestore()
+        }
+        for (const path of [
+            'clone structural value', 'clone serializer value', 'clone serializer error',
+            'equal structural true', 'equal structural false', 'equal serializer true', 'equal serializer false',
+            'equal serializer error', 'storage structural value', 'storage serializer value', 'storage serializer error',
+        ]) expect(paths[path], path).toBeGreaterThan(0)
+    })
+
+    it('keeps serializer errors and hook output for exceptional inputs', () => {
+        const cyclic: Record<string, unknown> = { a: 'text' }
+        cyclic.self = cyclic
+        const revoked = Proxy.revocable<unknown[]>([], {})
+        revoked.revoke()
+        const values: unknown[] = [
+            undefined, Symbol('top'), () => 1, BigInt(1), { nested: [BigInt(2)] }, cyclic, revoked.proxy,
+            { get value() { throw new SyntaxError('synthetic getter failure') } },
+            { toJSON: () => undefined }, Object.assign(() => 1, { toJSON: () => 'hooked' }), -0, NaN, '\ud800',
+            { list: Tagged.from([1, 2]) },
+        ]
+        for (const [index, value] of values.entries()) {
+            expectSameOutcome(settle(() => canonicalClone(value)),
+                settle(() => JSON.parse(canonicalJson(value))), `clone ${index}`)
+            expectSameOutcome(settle(() => canonicalValuesEqual(value, null)),
+                settle(() => canonicalJson({ value }) === canonicalJson({ value: null })), `equality ${index}`)
+        }
+        const pairs: [unknown, unknown][] = [
+            [{}, []], [[1], { 0: 1 }], [[1], [1, null]], [{ a: 1 }, { a: 1, zzz: null }],
+            // The left side is encoded, and fails, before the right side is read.
+            [{ big: BigInt(1) }, { get value() { throw new SyntaxError('synthetic getter failure') } }],
+        ]
+        for (const [index, [left, right]] of [...pairs, ...pairs.map(([left, right]) => [right, left])].entries()) {
+            expectSameOutcome(settle(() => canonicalValuesEqual(left, right)),
+                settle(() => canonicalJson({ value: left }) === canonicalJson({ value: right })), `pair ${index}`)
+        }
+        // An inherited hook runs on every copied container.
+        Object.defineProperty(Array.prototype, 'toJSON', {
+            configurable: true,
+            value(this: unknown[]) { return this.length },
+        })
+        const outcomes: Outcome[] = []
+        try {
+            const value = { list: [1, [2]] }
+            outcomes.push(
+                settle(() => canonicalClone(value)), settle(() => JSON.parse(canonicalJson(value))),
+                settle(() => canonicalValuesEqual(value, { list: [3, 4] })),
+                settle(() => canonicalJson({ value }) === canonicalJson({ value: { list: [3, 4] } })),
+            )
+        } finally {
+            delete (Array.prototype as { toJSON?: unknown }).toJSON
+        }
+        expectSameOutcome(outcomes[0], outcomes[1], 'inherited hook clone')
+        expectSameOutcome(outcomes[2], outcomes[3], 'inherited hook equality')
+    })
+
+    it('rebases an edit onto a reorder of entries without identities, matching copies by canonical value', () => {
+        const base = [{ text: 'a', nested: { x: 1, y: [2] } }, { text: 'b' }, { text: 'c' }, 'd', 1]
+        // A reorder whose copies list their keys in another order.
+        const live = [{ text: 'c' }, { nested: { y: [2], x: 1 }, text: 'a' }, { text: 'b' }, 'd', 1]
+        const candidate = [{ text: 'a', nested: { x: 1, y: [2] } }, { text: 'b edited' }, { text: 'c' }, 'd', 1]
+        expect(rebaseConcurrentLiveDelta(base, live, candidate)).toEqual([
+            { text: 'c' }, { nested: { y: [2], x: 1 }, text: 'a' }, { text: 'b edited' }, 'd', 1,
+        ])
+    })
+
+    it('copies and compares plain and $state values without encoding them', () => {
+        const payload = 'synthetic payload '.repeat(256 * 1024)
+        const state = $state({ root: {
+            text: payload, list: [payload, -0, NaN, undefined, Symbol('entry'), null, , true], nested: { b: 1, a: [true] },
+        } })
+        const stringify = vi.spyOn(JSON, 'stringify')
+        const parse = vi.spyOn(JSON, 'parse')
+        try {
+            const clone = canonicalClone(state.root)
+            const storage = applyPluginStorageMutations(state.root, [])
+            const equal = canonicalValuesEqual(state.root, clone) && canonicalValuesEqual(storage, clone)
+            const different = canonicalValuesEqual(state.root, { ...clone, text: payload.slice(1) })
+            expect(stringify).not.toHaveBeenCalled()
+            expect(parse).not.toHaveBeenCalled()
+            canonicalClone({ hooked: Object.assign(() => 1, { toJSON: () => 'hooked' }) })
+            expect(stringify).toHaveBeenCalledOnce()
+
+            expect([equal, different]).toEqual([true, false])
+            expectSameJson(clone, JSON.parse(canonicalJson(state.root)), 'clone')
+            expectSameJson(storage, JSON.parse(pluginStorageJson(state.root)), 'storage')
+            clone.nested.a.push(false)
+            expect(state.root.nested.a).toEqual([true])
+        } finally {
+            stringify.mockRestore()
+            parse.mockRestore()
         }
     })
 })

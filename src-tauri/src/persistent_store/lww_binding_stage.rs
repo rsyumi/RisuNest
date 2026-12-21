@@ -2,13 +2,16 @@ use super::{
     error, is_device, parent_status, projection, put_unit, validate_header, verify, wire, Change,
     DecimalU64, Header, PersistentStore, StoreResult, UnitKey, UnitValue,
 };
-use crate::persistent_store::{message_pages, schema, GENERATION_TABLES};
+use crate::persistent_store::{
+    message_pages, portable::PortableSource, query, record_fields, schema, GenerationRows, GENERATION_STORAGE,
+    LOGICAL_V1_TABLES,
+};
 use risunest_sync_wire::{
     canonical,
     descriptor::{ReferencePage, MAX_DESCRIPTOR_REFERENCES, MAX_TREE_DEPTH},
     MAX_METADATA_BYTES,
 };
-use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
+use rusqlite::{params, types::ValueRef, Connection, OptionalExtension, Transaction, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeSet, io::Write, path::Path};
@@ -90,6 +93,8 @@ impl<'c> ScratchBatches<'c> {
         let page_size: i64 = db.query_row("PRAGMA page_size", [], |row| row.get(0))?;
         // A commit checkpoints once the WAL holds a batch, so later batches reuse its start.
         db.pragma_update(None, "wal_autocheckpoint", (scratch_batch_limits().1 / page_size).max(1))?;
+        #[cfg(test)]
+        crate::test_process::watch_commits(db);
         let mut batches = Self { db, tx: None, page_size, pages: 0, rows: 0, rewritten_bytes: 0 };
         batches.open()?;
         Ok(batches)
@@ -170,16 +175,30 @@ fn status_digest(statuses: &[(&str, &str)]) -> StoreResult<String> {
     Ok(hex::encode(writer.0.finalize()))
 }
 
-fn catalog_columns(db: &Connection, table: &str) -> StoreResult<Vec<String>> {
-    let mut stmt = db.prepare(&format!("PRAGMA table_info({table})"))?;
-    let names = stmt.query_map([], |row| row.get::<_, String>(1))?.collect::<Result<Vec<_>, _>>()?;
-    Ok(names.into_iter().filter(|name| name != "generation").collect())
-}
-
 pub(in crate::persistent_store) fn catalog_digest(db: &Connection, staging_id: &str) -> StoreResult<String> {
     catalog_digest_observed(db, staging_id, &mut || Ok(()))
 }
 
+/// One stored value in the proof's typed form.
+struct CatalogValue<'a>(ValueRef<'a>);
+
+impl Serialize for CatalogValue<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self.0 {
+            ValueRef::Null => serializer.serialize_unit(),
+            ValueRef::Integer(value) => ("integer", value).serialize(serializer),
+            ValueRef::Real(value) => ("real", value).serialize(serializer),
+            ValueRef::Text(value) => ("text", std::str::from_utf8(value).map_err(serde::ser::Error::custom)?).serialize(serializer),
+            ValueRef::Blob(value) => {
+                use base64::Engine;
+                ("blob", base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(value)).serialize(serializer)
+            }
+        }
+    }
+}
+
+/// The proof of a staged generation: each released table with its columns, then its rows in key
+/// order, each as an array of typed values. Record and root rows carry their logical bodies.
 pub(in crate::persistent_store) fn catalog_digest_observed(db: &Connection, staging_id: &str, observe: &mut dyn FnMut() -> StoreResult<()>) -> StoreResult<String> {
     let mut writer = HashWriter(Sha256::new(), #[cfg(test)] "binding_catalog_proof");
     #[cfg(test)]
@@ -187,39 +206,34 @@ pub(in crate::persistent_store) fn catalog_digest_observed(db: &Connection, stag
     writer.0.update(b"risunest.lww-binding-catalog/v1\0");
     #[cfg(test)]
     crate::persistent_store::hash_work::update("binding_catalog_proof", b"risunest.lww-binding-catalog/v1\0".len());
-    for &(table, _) in GENERATION_TABLES {
-        let columns = catalog_columns(db, table)?;
-        serde_json::to_writer(&mut writer, &(table, &columns))?;
-        let columns_sql = columns.join(",");
-        let order = {
-            let mut stmt = db.prepare(&format!("PRAGMA table_info({table})"))?;
-            let columns = stmt.query_map([], |row| Ok((row.get::<_,String>(1)?,row.get::<_,u32>(5)?)))?.collect::<Result<Vec<_>,_>>()?;
-            let mut keys = columns.into_iter().filter(|(name,position)| name != "generation" && *position > 0).collect::<Vec<_>>();
-            keys.sort_by_key(|(_,position)| *position);
-            if keys.is_empty() { String::new() } else { format!(" ORDER BY {}",keys.into_iter().map(|(name,_)| name).collect::<Vec<_>>().join(",")) }
-        };
-        let mut stmt = db.prepare(&format!("SELECT {columns_sql} FROM {table} WHERE generation=?1{order}"))?;
-        let mut rows = stmt.query([staging_id])?;
-        while let Some(row) = rows.next()? {
-            let mut values = Vec::with_capacity(columns.len());
-            for index in 0..columns.len() {
-                use rusqlite::types::Value;
-                values.push(match row.get::<_, Value>(index)? {
-                    Value::Null => serde_json::Value::Null,
-                    Value::Integer(value) => serde_json::json!(["integer",value]),
-                    Value::Real(value) => serde_json::json!(["real",value]),
-                    Value::Text(value) => serde_json::json!(["text",value]),
-                    Value::Blob(value) => {
-                        use base64::Engine;
-                        serde_json::json!(["blob",base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(value)])
-                    }
-                });
-            }
-            serde_json::to_writer(&mut writer, &values)?;
+    let source = PortableSource::Generation(db, staging_id);
+    for table in LOGICAL_V1_TABLES {
+        serde_json::to_writer(&mut writer, &(table.name, table.columns))?;
+        source.visit(table.name, table.columns, &table.key.join(","), &mut |values| {
+            serde_json::to_writer(&mut writer, &values.iter().map(|value| CatalogValue(*value)).collect::<Vec<_>>())?;
             observe()?;
-        }
+            Ok(true)
+        })?;
     }
     Ok(hex::encode(writer.0.finalize()))
+}
+
+/// Columns of the split layout that hold values large enough to copy through incremental I/O.
+const LARGE_COLUMNS: &[(&str, &str)] = &[
+    ("library_roots", "raw_value"),
+    ("root_fields", "value"),
+    ("root_members", "value"),
+    ("record_fields", "payload"),
+    ("record_entries", "value"),
+];
+
+/// Values above this many bytes are copied through incremental I/O instead of being bound.
+const INLINE_BYTES: i64 = 64 * 1024;
+
+fn catalog_columns(db: &Connection, table: &str) -> StoreResult<Vec<String>> {
+    let mut stmt = db.prepare(&format!("PRAGMA table_info({table})"))?;
+    let names = stmt.query_map([], |row| row.get::<_, String>(1))?.collect::<Result<Vec<_>, _>>()?;
+    Ok(names.into_iter().filter(|name| name != "generation").collect())
 }
 
 fn binding_copy_insert_sql(table: &str, columns: &[String]) -> String {
@@ -227,21 +241,41 @@ fn binding_copy_insert_sql(table: &str, columns: &[String]) -> String {
     format!("INSERT INTO {table}(generation,{}) VALUES ({placeholders})", columns.join(","))
 }
 
-fn copy_binding_table_observed(tx: &Transaction<'_>, table: &str, staging_id: &str, observe: &mut dyn FnMut() -> StoreResult<()>) -> StoreResult<()> {
+fn copy_binding_table_observed(tx: &Transaction<'_>, table: &'static str, staging_id: &str, observe: &mut dyn FnMut() -> StoreResult<()>) -> StoreResult<()> {
     let columns = catalog_columns(tx, table)?;
+    let large = LARGE_COLUMNS.iter().find(|(name, _)| *name == table).map(|(_, column)| *column);
+    let large_index = large.and_then(|large| columns.iter().position(|column| column == large));
+    // A large BLOB is left out of the row and copied after it, so no value is read whole.
+    let selected = columns.iter().map(|column| match large {
+        Some(large) if large == column => format!("CASE WHEN typeof({column})='blob' AND length({column})>{INLINE_BYTES} THEN NULL ELSE {column} END"),
+        _ => column.clone(),
+    }).collect::<Vec<_>>();
+    let large_length = large.map_or("NULL".to_owned(), |column| format!("CASE WHEN typeof({column})='blob' AND length({column})>{INLINE_BYTES} THEN length({column}) END"));
     let mut select = tx.prepare(&format!(
-        "SELECT {} FROM binding_incoming.{table} WHERE generation='incoming'", columns.join(",")
+        "SELECT {}, rowid, {large_length} FROM binding_incoming.{table} WHERE generation='incoming'", selected.join(",")
     ))?;
     let mut insert = tx.prepare(&binding_copy_insert_sql(table, &columns))?;
     let mut rows = select.query([])?;
     // INSERT SELECT on a triggered table buffers every source row in a temporary B-tree.
     // Android forces that B-tree into memory; single-row VALUES retains triggers and rollback.
     while let Some(row) = rows.next()? {
+        let length: Option<i64> = row.get(columns.len() + 1)?;
         insert.raw_bind_parameter(1, staging_id)?;
         for index in 0..columns.len() {
-            insert.raw_bind_parameter(index + 2, rusqlite::types::ToSqlOutput::Borrowed(row.get_ref(index)?))?;
+            match length {
+                Some(length) if Some(index) == large_index => {
+                    let length = i32::try_from(length).map_err(|_| error("binding-value-too-large"))?;
+                    insert.raw_bind_parameter(index + 2, rusqlite::blob::ZeroBlob(length))?
+                }
+                _ => insert.raw_bind_parameter(index + 2, rusqlite::types::ToSqlOutput::Borrowed(row.get_ref(index)?))?,
+            }
         }
         insert.raw_execute()?;
+        if let (Some(length), Some(column)) = (length, large) {
+            let source_row: i64 = row.get(columns.len())?;
+            let mut source = tx.blob_open("binding_incoming", table, column, source_row, true)?;
+            record_fields::fill_blob(tx, table, column, tx.last_insert_rowid(), &mut source, length as u64)?;
+        }
         observe()?;
     }
     Ok(())
@@ -346,7 +380,10 @@ impl PersistentStore {
             schema::initialize(&mut isolated)?;
             // A failed stage discards the scratch, so its batch commits need no sync.
             isolated.pragma_update(None, "synchronous", "OFF")?;
-            isolated.execute_batch("INSERT INTO meta VALUES('activeGeneration','\"incoming\"'),('currentRevision','0'); INSERT INTO root VALUES('incoming','{}');")?;
+            isolated.execute_batch("INSERT INTO meta VALUES('activeGeneration','\"incoming\"'),('currentRevision','0');")?;
+            let seed = isolated.transaction()?;
+            crate::persistent_store::root_store::write_root(&seed, "incoming", b"{}")?;
+            seed.commit()?;
             let mut controls = ScratchBatches::begin(&isolated)?;
             changes.visit(false, |key, stamp, value, _| {
                 let change = Change { key, stamp: stamp.ok_or_else(|| error("request-id-integrity"))?, value };
@@ -364,20 +401,29 @@ impl PersistentStore {
             let id = format!("staging-{}", uuid::Uuid::new_v4());
             let autocheckpoint: i64 = self.connection.query_row("PRAGMA wal_autocheckpoint", [], |row| row.get(0))?;
             self.connection.pragma_update(None, "wal_autocheckpoint", 0)?;
+            #[cfg(test)]
+            crate::test_process::watch_commits(&self.connection);
             let copied = (|| -> StoreResult<()> {
                 self.connection.execute("ATTACH DATABASE ?1 AS binding_incoming", [path.to_string_lossy().as_ref()])?;
                 let copied = (|| -> StoreResult<()> {
                     let tx = self.connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
                     super::commit::begin_generation(&tx, &id)?;
                     let mut rows = 0;
-                    for &(table, _) in GENERATION_TABLES {
+                    let copied = || GENERATION_STORAGE.iter().filter(|(_, rows)| *rows != GenerationRows::History);
+                    for &(table, _) in copied() {
                         rows += tx.query_row(&format!("SELECT count(*) FROM binding_incoming.{table} WHERE generation='incoming'"), [], |row| row.get::<_,i64>(0))? as u64;
                     }
                     progress.begin("copy", Some(rows))?;
-                    for &(table, _) in GENERATION_TABLES {
+                    for &(table, _) in copied() {
                         copy_binding_table_observed(&tx, table, &id, &mut || progress.advance())?;
                     }
-                    progress.begin("check", Some(rows))?;
+                    // The proof visits one released row per stored root, record and row.
+                    let mut checked = 0;
+                    for table in LOGICAL_V1_TABLES {
+                        let stored = if table.name == "root" { "library_roots" } else { table.name };
+                        checked += tx.query_row(&format!("SELECT count(*) FROM {stored} WHERE generation=?1"), [&id], |row| row.get::<_,i64>(0))? as u64;
+                    }
+                    progress.begin("check", Some(checked))?;
                     let catalog_digest = catalog_digest_observed(&tx, &id, &mut || progress.advance())?;
                     tx.execute("INSERT INTO lww_binding_sources VALUES(?1,?2,?3,?4,?5,?6,?7,?8)", params![header.request_id,id,header.binding_authority.0.to_string(),inspection_id,digest,admitted_upper_ms.0.to_string(),statuses,catalog_digest])?;
                     tx.execute("INSERT INTO lww_binding_source_units SELECT ?1,key,stamp,value,status FROM binding_incoming.lww_binding_source_units WHERE staging_id='incoming'", [&id])?;
@@ -395,6 +441,8 @@ impl PersistentStore {
                 self.connection.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")
             } else { Ok(()) };
             let restored = self.connection.pragma_update(None, "wal_autocheckpoint", autocheckpoint);
+            #[cfg(test)]
+            crate::test_process::watch_commits(&self.connection);
             copied?;
             removed?;
             checkpoint?;
@@ -427,7 +475,7 @@ fn project_source(db: &Connection, root: &Path, changes: &super::FrozenRows, ver
         if pending_detail.as_ref().map(|(id, _)| id) != character.as_ref() {
             if let Some((_, detail)) = pending_detail.take() {
                 super::commit::put_character_detail(tx, "incoming", &detail)?;
-                let bytes: i64 = tx.query_row("SELECT length(CAST(detail AS BLOB)) FROM characters WHERE generation='incoming' AND character_id=?1", [detail["chaId"].as_str().unwrap()], |row| row.get(0))?;
+                let bytes = query::record_bytes(tx, "incoming", query::character_owner(detail["chaId"].as_str().unwrap()))?;
                 batches.written(bytes)?;
             }
         }
@@ -447,7 +495,7 @@ fn project_source(db: &Connection, root: &Path, changes: &super::FrozenRows, ver
                     projection::apply(tx, "incoming", &key, &value)?;
                     let p = key.components();
                     if p[0] == "exists" && p[1] == "conversation" {
-                        let bytes: i64 = tx.query_row("SELECT COALESCE(length(CAST(detail AS BLOB)),0) FROM characters WHERE generation='incoming' AND character_id=?1", [&p[2]], |row| row.get(0)).optional()?.unwrap_or(0);
+                        let bytes = query::record_bytes(tx, "incoming", query::character_owner(&p[2]))?;
                         batches.written(bytes)?;
                     }
                 }
@@ -458,7 +506,7 @@ fn project_source(db: &Connection, root: &Path, changes: &super::FrozenRows, ver
     }
     if let Some((_, detail)) = pending_detail {
         super::commit::put_character_detail(batches.tx(), "incoming", &detail)?;
-        let bytes: i64 = batches.tx().query_row("SELECT length(CAST(detail AS BLOB)) FROM characters WHERE generation='incoming' AND character_id=?1", [detail["chaId"].as_str().unwrap()], |row| row.get(0))?;
+        let bytes = query::record_bytes(batches.tx(), "incoming", query::character_owner(detail["chaId"].as_str().unwrap()))?;
         batches.written(bytes)?;
     }
     let affected = super::FrozenRows::new(root)?;
@@ -474,10 +522,13 @@ fn project_source(db: &Connection, root: &Path, changes: &super::FrozenRows, ver
     // Order scopes are known only after this pass, so it reports time rather than work.
     affected.visit_order_scopes(&mut |key| {
         if let Some(key) = key {
-            projection::refresh_orders_charged(db, "incoming", &[key], Some(&mut |bytes| {
-                batches.written(bytes)?;
+            // Root writes need the batch transaction, so the scope is charged once it is done.
+            let mut charged = 0;
+            projection::refresh_orders_charged(batches.tx(), "incoming", &[key], Some(&mut |bytes| {
+                charged += bytes;
                 progress.poll()
             }))?;
+            batches.written(charged)?;
         }
         progress.poll()
     })?;
@@ -509,7 +560,15 @@ fn copy_controls(source: &Connection, target: &Connection, change: &Change, obse
             }.map_err(error)?;
             for page in manifest.pages { copy_required_object(source, target, &page.hash)?; observe()?; }
         }
-        _ => { copy_required_object(source, target, &descriptor.object_hash)?; }
+        "archive" => { copy_required_object(source, target, &descriptor.object_hash)?; }
+        _ => {
+            // Copy exactly the controls the validator reads. A plugin's raw binary
+            // parts are admitted later, when its device row is applied.
+            crate::persistent_store::value_parts::stream_stored(&change.value, |hash| {
+                observe()?;
+                copy_required_object(source, target, hash)
+            }, &mut std::io::sink())?;
+        }
     }
     Ok(())
 }

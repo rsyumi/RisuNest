@@ -1,5 +1,36 @@
 export const languageChinese = {
     risuNest: {
+        startup: {
+            upgradePreparing: '正在准备转换数据库格式',
+            upgrading: '正在转换数据库格式 {0}%',
+            upgradeVerifying: '正在检查转换后的数据库 {0}%',
+            upgradeSaving: '正在保存转换后的数据库',
+        },
+        dataHealth: {
+            upgradePending: '转换数据库格式后即可检查数据。启动后会转换格式。',
+        },
+        serverSync: { localStorageFull: '设备存储空间不足。请释放空间后重试。' },
+        boot: {
+            title: 'RisuNest 无法启动',
+            upgradeNoSpace: '启动时还差约 {0} 的存储空间，无法转换数据库格式。请释放空间后重新启动 RisuNest。',
+            upgradeNoSpaceUnknown: '存储空间不足，无法转换数据库格式。请释放空间后重新启动 RisuNest。',
+            upgradeFailed: '无法转换数据库格式。如果重新启动后仍出现相同错误，请先保存原始数据，并在报告问题时附上错误详情。',
+            reclaimTitle: '释放存储空间',
+            reclaimHelp: '删除以下项目即可释放存储空间。',
+            reclaimFailed: '无法删除。请重试。',
+            restart: '重新启动',
+        },
+        storage: {
+            downloadedModels: '已下载的模型',
+            translationModels: '翻译模型',
+            preservedSources: '源文件保留区',
+            downloadedModelsHelp: '在此设备上运行嵌入、摘要、TTS 等功能时下载的模型。',
+            translationModelsHelp: '将翻译器类型设为 Firefox 并进行翻译时下载的模型。',
+            preservedSourcesHelp: '恢复备份时，因恢复的资料库不需要而单独保留的文件。',
+            deleteDownloadedModelsConfirm: '要删除已下载的模型吗？需要时会重新下载模型。',
+            deleteTranslationModelsConfirm: '要删除翻译模型吗？翻译时会重新下载模型。',
+            deletePreservedSourcesConfirm: '要删除源文件保留区中的文件吗？删除的文件无法恢复。',
+        },
         importDialog: {
             warningUpstreamRestoreLosses: '部分冷存储或内嵌数据无法恢复。请检查恢复的数据。',
         },

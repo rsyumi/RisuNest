@@ -198,7 +198,24 @@ pub(super) fn scan(mut input: impl Read + Seek, roots: &mut AssetRootSet) -> Sto
     Ok(())
 }
 
+/// Scans a stored JSON document without building its values. Returns false, having scanned
+/// nothing, when the document is not JSON.
+pub(super) fn scan_json_document(mut input: impl Read + Seek, roots: &mut AssetRootSet) -> StoreResult<bool> {
+    if serde_json::from_reader::<_, serde::de::IgnoredAny>(BufReader::new(&mut input)).is_err() {
+        return Ok(false);
+    }
+    input.seek(SeekFrom::Start(0))?;
+    json_value(&mut BufReader::new(input), roots, 0, 0)?;
+    Ok(true)
+}
+
 pub(super) fn scan_encoded(input: impl Read, roots: &mut AssetRootSet, limit: u64) -> StoreResult<text_value::TextInfo> {
+    scan_output(roots, |out| Ok(text_value::decode(input, out, limit)?))
+}
+
+pub(super) fn scan_output<T>(
+    roots: &mut AssetRootSet, write: impl FnOnce(&mut dyn io::Write) -> StoreResult<T>,
+) -> StoreResult<T> {
     struct Output<'a> { scan: TextRoots<'a>, pending: Vec<u8> }
     impl io::Write for Output<'_> {
         fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
@@ -214,7 +231,7 @@ pub(super) fn scan_encoded(input: impl Read, roots: &mut AssetRootSet, limit: u6
         fn flush(&mut self) -> io::Result<()> { if self.pending.is_empty() { Ok(()) } else { Err(invalid()) } }
     }
     let mut output = Output { scan: TextRoots::new(roots, 0), pending: vec![] };
-    let info = text_value::decode(input, &mut output, limit)?;
+    let info = write(&mut output)?;
     output.scan.finish(); Ok(info)
 }
 

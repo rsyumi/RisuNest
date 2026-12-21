@@ -3,6 +3,7 @@ vi.mock('../platform', async () => (await import('../platform.testSupport')).pla
 import type { Database } from './database.svelte'
 import { capturePersistentRoot } from './persistentDataRuntime'
 import { createPersistenceCanonicalCapture } from './reactivePersistenceCapture.svelte'
+import { canonicalJson } from './saveCoordinatorHelpers'
 import { patchWorkingSetRoot } from './workingSetCatalog'
 import { SaveCoordinator, makeStore } from './saveCoordinator.testSupport'
 
@@ -18,7 +19,7 @@ describe('native account root boundary', () => {
         expect(capturePersistentRoot(value)).not.toHaveProperty('account')
         const capture = createPersistenceCanonicalCapture({ root: () => value,
             pluginStorage: () => null, presets: () => [], character: () => null })
-        expect(capture.root()).not.toContain('synthetic-secret')
+        expect(canonicalJson(Object.fromEntries(capture.rootEntries()))).not.toContain('synthetic-secret')
     })
 
     it('retains the device account and equal nested root identities on foreign root publication', () => {
