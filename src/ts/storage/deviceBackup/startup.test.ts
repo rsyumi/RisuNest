@@ -329,12 +329,19 @@ describe("device maintenance bootstrap ordering", () => {
 
   type BootCopy = typeof import("../../../lang/en").languageEnglish.risuNest.boot;
   const shortfall = 3 * 1024 ** 3;
+  type Shown = { text: string; heading?: string; button: string };
   it.each([
     ["a lack of space", { kind: "no-space", shortfallBytes: shortfall },
-      (boot: BootCopy, format: (bytes: number) => string) => boot.upgradeNoSpace.replace("{0}", format(shortfall))],
-    ["another window holding the library", { kind: "busy" }, (boot: BootCopy) => boot.storeOpen],
-    ["a failed switch", { kind: "failed", message: "synthetic" }, (boot: BootCopy) => boot.upgradeFailed],
-  ])("explains %s for the switch as the boot failure panel does", async (_case, result, explanation) => {
+      (boot: BootCopy, format: (bytes: number) => string): Shown =>
+        ({ text: boot.upgradeNoSpace.replace("{0}", format(shortfall)), heading: boot.title, button: boot.restart })],
+    ["another window holding the library", { kind: "busy" },
+      (boot: BootCopy): Shown => ({ text: boot.storeOpen, heading: boot.title, button: boot.restart })],
+    // The boot text of a failed switch names controls this panel does not have.
+    ["a failed switch", { kind: "failed", message: "synthetic" }, (): Shown => ({
+      text: "Device storage recovery could not finish. Normal app startup is blocked. Retry recovery to continue.",
+      button: "Retry recovery",
+    })],
+  ])("offers a retry after %s during the format switch", async (_case, result, explanation) => {
     const reload = vi.fn();
     state.invoke.mockImplementation((command: string) => {
       if (command === "native_startup_status") return Promise.resolve();
@@ -346,14 +353,15 @@ describe("device maintenance bootstrap ordering", () => {
     const { deviceMaintenanceBeforeBootstrap } = await import("./entry");
     void deviceMaintenanceBeforeBootstrap({ reload });
 
+    const shown = explanation(boot, formatRisuNestStorageBytes);
     const panel = await vi.waitFor(() => {
       const found = document.querySelector("main[role=\"status\"]");
-      expect(found?.querySelector("p")?.textContent).toBe(explanation(boot, formatRisuNestStorageBytes));
+      expect(found?.querySelector("p")?.textContent).toBe(shown.text);
       return found as HTMLElement;
     });
-    expect(panel.querySelector("h1")?.textContent).toBe(boot.title);
+    if (shown.heading) expect(panel.querySelector("h1")?.textContent).toBe(shown.heading);
     const restart = panel.querySelector("button") as HTMLButtonElement;
-    expect(restart.textContent).toBe(boot.restart);
+    expect(restart.textContent).toBe(shown.button);
     restart.click();
     expect(reload).toHaveBeenCalledOnce();
     expect(state.invoke).not.toHaveBeenCalledWith("native_device_backup_bootstrap");

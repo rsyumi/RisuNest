@@ -136,7 +136,8 @@ export async function deviceMaintenanceBeforeBootstrap(
     latest = undefined;
     const failure = classifyBootFailure(error);
     try {
-      if (!isStoreUpgradeRefusal(error)) throw error;
+      // This panel offers only a retry, so a failed switch keeps the recovery's own message.
+      if (!isStoreUpgradeRefusal(error) || failure.kind === "upgrade-failed") throw error;
       const [{ boot }, { formatRisuNestStorageBytes }] = await Promise.all([
         (copy ??= loadCopy(ko)),
         import("../risuNestStorageDashboard"),
