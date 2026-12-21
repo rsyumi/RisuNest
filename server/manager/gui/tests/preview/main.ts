@@ -41,7 +41,25 @@ const status: Status = {
   ],
   defaultRegistryUrl: "https://registry.example.com",
 };
+const backupFolder = "C:\\Synthetic\\RisuNestSyncBackups";
+const backupTime = Math.floor(Date.now() / 1000);
+const backups: Awaited<ReturnType<Backend["backups"]>> = {
+  settings: { schema: 1, enabled: true, folder: null, intervalHours: 24, maxCount: 7, maxBytes: null },
+  state: "idle", folder: backupFolder, defaultFolder: backupFolder, libraryId: "sample",
+  last: { time: backupTime, result: "ok" }, nextDue: backupTime + 86400,
+  sizeBytes: 1740000000, freeBytes: 255550554112, otherSnapshots: [],
+  snapshots: Array.from({ length: 7 }, (_, index) => ({
+    set: "sample", id: String(index), path: backupFolder + "\\" + index,
+    createdAt: backupTime - index * 86400, bytes: 1400000000 - index * 10000000,
+    trigger: index === 1 ? "manual" : "scheduled",
+  })),
+};
 const backend: Backend = {
+  backups: async () => structuredClone(backups),
+  backup: async () => null,
+  hasBackups: async () => true,
+  pickFolder: async () => backupFolder,
+  inspectBackup: async path => ({ path, libraryId: "another", createdAt: backupTime }),
   status: async () => structuredClone(status),
   platformStatus: async () => ({
     startup: { registered: true, enabled: true, actionMatches: true },

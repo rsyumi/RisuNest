@@ -1,4 +1,10 @@
-//! Cold administration backup. The final manifest is the completion marker.
+//! Standalone backups and shared snapshot sets. The manifest publishes a backup.
+mod catalog;
+mod client;
+pub use client::{request, Action};
+mod online;
+mod replace;
+mod settings;
 use super::{
     objects::{check_path, sync_directory},
     Store,
@@ -6,11 +12,18 @@ use super::{
 #[cfg(all(test, feature = "source-observer"))]
 use crate::source_observer::small_object_store;
 use crate::{Error, Result};
+use catalog::*;
+pub use catalog::{has_backups, inspect_backup, remove_backups};
+pub use online::take_snapshot;
+pub use online::{BackupProgress, Trigger};
+pub(super) use replace::recover;
 #[cfg(not(all(test, feature = "source-observer")))]
 use risunest_small_object_store as small_object_store;
 use risunest_sync_wire::{canonical, RemoteHead, Sequence};
 use rusqlite::{Connection, OpenFlags};
 use serde::{Deserialize, Serialize};
+pub(crate) use settings::newest;
+pub use settings::{change, list, offline, BackupList, BackupSettings, Change};
 use sha2::{Digest, Sha256};
 use std::{
     ffi::OsString,
@@ -59,10 +72,14 @@ fn copy_exact(source: &Path, target: &Path, expected: Option<&str>) -> Result<St
     Ok(digest)
 }
 fn file_hash(path: &Path) -> Result<String> {
+    hash_checked(path, &|| Ok(()))
+}
+fn hash_checked(path: &Path, check: &dyn Fn() -> Result<()>) -> Result<String> {
     let mut file = File::open(path)?;
     let mut digest = Sha256::new();
     let mut buffer = [0; 64 * 1024];
     loop {
+        check()?;
         let n = file.read(&mut buffer)?;
         if n == 0 {
             break;
@@ -101,7 +118,7 @@ fn copy_objects(db: &Connection, source: &Path, target: &Path) -> Result<u64> {
         }
         let from = source.join("objects").join(&hash[..2]).join(&hash);
         let to = target.join("objects").join(&hash[..2]).join(&hash);
-        if fs::metadata(&from)?.len() != size as u64 {
+        if fs::metadata(&from).map(|m| m.len()).ok() != Some(size as u64) {
             return Err(Error::new("corrupt-backup-object", 409));
         }
         copy_exact(&from, &to, Some(&hash))?;
@@ -109,13 +126,14 @@ fn copy_objects(db: &Connection, source: &Path, target: &Path) -> Result<u64> {
     sync_directory(&target.join("objects"))?;
     Ok(count)
 }
-fn verify_inline(db: &Connection) -> Result<()> {
+fn verify_inline(db: &Connection, check: &dyn Fn() -> Result<()>) -> Result<()> {
     let mut query =
         db.prepare("SELECT hash,size FROM objects WHERE storage='inline' ORDER BY hash")?;
     let mut rows = query.query([])?;
     while let Some(row) = rows.next()? {
         let hash: String = row.get(0)?;
         let size: i64 = row.get(1)?;
+        check()?;
         let body = small_object_store::read(db, &hash, super::objects::SMALL_OBJECT_BYTES)
             .map_err(|_| Error::new("corrupt-backup-object", 409))?
             .ok_or(Error::new("corrupt-backup-object", 409))?;
@@ -293,7 +311,7 @@ impl Store {
             drop(_gate);
             let snapshot =
                 Connection::open_with_flags(&metadata, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-            verify_inline(&snapshot)?;
+            verify_inline(&snapshot, &|| Ok(()))?;
             drop(snapshot);
             let manifest = BackupManifest {
                 schema: "risunest-sync-backup-v1".into(),
@@ -342,21 +360,15 @@ impl Store {
         }
         let stages = StageLock::take(parent, "restore", "restore-in-progress")?;
         stages.discard_stages(source, None);
-        let marker = source.join("backup.json");
-        check_path(&marker)?;
-        if fs::metadata(&marker)?.len() > risunest_sync_wire::MAX_METADATA_BYTES as u64 {
-            return Err(Error::new("invalid-backup", 409));
-        }
-        let manifest: BackupManifest =
-            canonical::decode(&fs::read(marker)?, risunest_sync_wire::MAX_METADATA_BYTES)?;
-        if manifest.schema != "risunest-sync-backup-v1" {
-            return Err(Error::new("invalid-backup", 409));
-        }
-        manifest.head.validate()?;
-        risunest_sync_wire::validate_hash(&manifest.metadata_hash)?;
+        let (manifest, objects, v2) = read_source(source)?;
+        let _set_lock = if v2.is_some() {
+            Some(lock_set(&objects)?)
+        } else {
+            None
+        };
         let source_db = source.join("metadata.sqlite");
         check_path(&source_db)?;
-        if file_hash(&source_db)? != manifest.metadata_hash {
+        if file_hash(&source_db).ok().as_ref() != Some(&manifest.metadata_hash) {
             return Err(Error::new("corrupt-backup-metadata", 409));
         }
         let db = Connection::open_with_flags(&source_db, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
@@ -373,8 +385,21 @@ impl Store {
         let published = (|| -> Result<()> {
             fs::create_dir(staged.join("objects"))?;
             fs::create_dir(staged.join("staging"))?;
-            let count = copy_objects(&db, source, &staged)?;
-            if Sequence::from(count) != manifest.objects {
+            verify_inline(&db, &|| Ok(()))?;
+            let count = copy_objects(&db, &objects, &staged)?;
+            if let Some(snapshot) = v2 {
+                let (files, bytes): (i64, i64) = db.query_row(
+                    "SELECT count(*),coalesce(sum(size),0) FROM objects WHERE storage='file'",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )?;
+                if files as u64 != snapshot.objects
+                    || bytes as u64 != snapshot.object_bytes
+                    || fs::metadata(&source_db)?.len() != snapshot.metadata_bytes
+                {
+                    return Err(Error::new("corrupt-backup-metadata", 409));
+                }
+            } else if Sequence::from(count) != manifest.objects {
                 return Err(Error::new("corrupt-backup-metadata", 409));
             }
             copy_exact(

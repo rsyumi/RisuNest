@@ -84,6 +84,16 @@ beforeEach(() => {
     trayStartup: vi.fn(async () => {}),
     updatePolicy: vi.fn(async () => {}),
     updateCheck: vi.fn(async () => ({ result: "current" })),
+    backups: vi.fn(async () => ({
+      settings: { schema: 1, enabled: false, folder: null, intervalHours: 24, maxCount: 7, maxBytes: null },
+      state: "idle" as const, folder: "/backups", defaultFolder: "/backups", libraryId: "sample",
+      sizeBytes: 500, freeBytes: 100000, otherSnapshots: [],
+      snapshots: [{ set: "sample", id: "first", path: "/backups/first", createdAt: 1800000000, bytes: 400, trigger: "manual" as const }],
+    })),
+    backup: vi.fn(async () => null),
+    pickFolder: vi.fn(async () => "/picked"),
+    hasBackups: vi.fn(async () => true),
+    inspectBackup: vi.fn(async (path) => ({ path, libraryId: "other", createdAt: 1800000000 })),
     uninstall: vi.fn(async () => {}),
     requestId: vi.fn(async () => "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"),
     qr: vi.fn(async () => '<svg aria-label="synthetic-qr"></svg>'),
@@ -116,7 +126,7 @@ function button(text: string) {
   expect(result).toBeDefined();
   return result!;
 }
-function pageButton(page: "overview" | "devices" | "connection" | "settings") {
+function pageButton(page: "overview" | "devices" | "connection" | "backup" | "settings") {
   return target.querySelector<HTMLButtonElement>(`nav button[data-page="${page}"]`)!;
 }
 function banner() {
@@ -664,7 +674,7 @@ it("preserves server data unless deletion is explicitly selected and confirmatio
   const confirmation = [...dialog.querySelectorAll("button")].find(b => b.textContent?.trim() === "제거")!;
   confirmation.click();
   await settle();
-  expect(backend.uninstall).toHaveBeenCalledWith(false);
+  expect(backend.uninstall).toHaveBeenCalledWith(false, false);
 });
 
 it("passes the explicit data deletion choice and keeps removal errors visible", async () => {
@@ -677,10 +687,13 @@ it("passes the explicit data deletion choice and keeps removal errors visible", 
   const dialog = target.querySelector("dialog")!;
   const checkbox = dialog.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
   checkbox.click();
+  const backups = dialog.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')[1];
+  expect(backups.checked).toBe(false);
+  backups.click();
   await settle();
   [...dialog.querySelectorAll("button")].find(b => b.textContent?.trim() === "제거")!.click();
   await settle();
-  expect(backend.uninstall).toHaveBeenCalledWith(true);
+  expect(backend.uninstall).toHaveBeenCalledWith(true, true);
   expect(dialog.hasAttribute("open")).toBe(true);
 });
 
@@ -794,7 +807,7 @@ it.each([true, false])("still offers removal when the data directory link cannot
   const dialog = target.querySelector("dialog")!;
   [...dialog.querySelectorAll("button")].find(b => b.textContent?.trim() === "제거")!.click();
   await settle();
-  expect(backend.uninstall).toHaveBeenCalledWith(false);
+  expect(backend.uninstall).toHaveBeenCalledWith(false, false);
 });
 
 it("shows the last successful device sync and refreshes it without inventing a missing history", async () => {
@@ -888,4 +901,61 @@ it.each(["failed", "completed"])("keeps the diagnostic code for an unknown %s up
   expect(target.querySelector("code")?.textContent).toBe("synthetic-unknown-reason");
   expect(target.querySelector("code")?.closest("p")?.classList.contains("warning")).toBe(true);
   expect(target.textContent).toContain(`RisuNest Sync · ${syncVersion}`);
+});
+
+it("keeps restore available offline and requires new consent for a different source", async () => {
+  vi.mocked(backend.status).mockRejectedValue("daemon-unavailable");
+  await open();
+  pageButton("backup").click();
+  await settle();
+  expect(button("지금 백업").disabled).toBe(true);
+  expect(button("삭제").disabled).toBe(false);
+  button("복원").click();
+  await settle();
+  const restoreButton = () => target.querySelector<HTMLButtonElement>("dialog[open] .primary")!;
+  expect(restoreButton().disabled).toBe(true);
+  target.querySelector<HTMLInputElement>("dialog[open] input")!.click();
+  await settle();
+  expect(restoreButton().disabled).toBe(false);
+  button("취소").click();
+  await settle();
+  button("다른 위치의 백업 복원").click();
+  await settle();
+  expect(target.querySelector("dialog[open]")?.textContent).toContain("다른 라이브러리의 백업입니다.");
+  expect(restoreButton().disabled).toBe(true);
+  target.querySelector<HTMLInputElement>("dialog[open] input")!.click();
+  await settle();
+  restoreButton().click();
+  await settle();
+  expect(backend.backup).toHaveBeenCalledWith("restore", { path: "/picked", confirmed: true });
+});
+
+it("keeps unsaved backup fields separate from the immediate switch and confirms pruning", async () => {
+  await open();
+  pageButton("backup").click();
+  await settle();
+  button("폴더 선택").click();
+  await settle();
+  const path = target.querySelector<HTMLInputElement>("#backup-folder")!;
+  expect(path.value).toBe("/picked");
+  target.querySelector<HTMLInputElement>('[aria-label="자동 백업"]')!.click();
+  await settle();
+  expect(backend.backup).toHaveBeenCalledWith("change", expect.objectContaining({settings:expect.objectContaining({enabled:true,folder:null})}));
+  expect(path.value).toBe("/picked");
+  pageButton("settings").click();
+  await settle();
+  expect(target.querySelector("dialog[open]")?.textContent).toContain("페이지를 이동하시겠습니까?");
+  button("취소").click();
+  await settle();
+  const count = target.querySelector<HTMLInputElement>('input[max="1000"]')!;
+  count.value = "1";
+  count.dispatchEvent(new Event("input", { bubbles: true }));
+  await settle();
+  vi.mocked(backend.backup).mockResolvedValueOnce({deleteCount: 3});
+  count.closest("form")!.dispatchEvent(new Event("submit",{cancelable:true}));
+  await settle();
+  expect(target.querySelector("dialog[open]")?.textContent).toContain("오래된 백업 3개");
+  button("저장").click();
+  await settle();
+  expect(backend.backup).toHaveBeenLastCalledWith("change", expect.objectContaining({confirmed:3, settings:expect.objectContaining({maxCount:1,folder:"/picked"})}));
 });

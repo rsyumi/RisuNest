@@ -284,3 +284,289 @@ fn restore_failure_after_metadata_copy_never_exposes_the_old_epoch() {
     let restored = Store::restore_backup(&backup, &destination).unwrap();
     assert_ne!(restored.head().unwrap().epoch, manifest.head.epoch);
 }
+
+use risunest_sync_server::store::backup::{self, take_snapshot, BackupSettings, Change, Trigger};
+use std::{cell::Cell, fs};
+
+fn push(store: &Store, device: &risunest_sync_server::store::Device, n: u64) {
+    store
+        .push(
+            device,
+            &common::request(
+                store,
+                common::WRITER_A,
+                &format!("backup-{n}"),
+                vec![common::inline(
+                    "key",
+                    common::WRITER_A,
+                    n,
+                    &format!("value-{n}"),
+                )],
+            ),
+        )
+        .unwrap();
+}
+fn snapshot(store: &Store, settings: &BackupSettings) -> Option<String> {
+    take_snapshot(store, settings, Trigger::Manual, &|| Ok(()), &|_| {})
+        .unwrap()
+        .0
+}
+#[test]
+fn online_snapshots_share_files_but_restore_distinct_pushes() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("data");
+    let store = Store::init(&root).unwrap();
+    let credential = store.add_device().unwrap();
+    let device = store
+        .authenticate(&credential.library_id, &credential.token)
+        .unwrap();
+    let settings = BackupSettings::default();
+    let set = settings
+        .folder_for(&root)
+        .unwrap()
+        .join(&credential.library_id);
+    let body = vec![17; 192 * 1024];
+    for bytes in [body.as_slice(), b"inline"] {
+        store.put_object(&device, &hash(bytes), bytes).unwrap();
+    }
+    push(&store, &device, 1);
+    let first = store.head().unwrap();
+    let pushed = Cell::new(false);
+    let (id, _) = take_snapshot(&store, &settings, Trigger::Scheduled, &|| Ok(()), &|p| {
+        if p.phase == Some("files") && !pushed.replace(true) {
+            assert_eq!(
+                take_snapshot(&store, &settings, Trigger::Manual, &|| Ok(()), &|_| {})
+                    .unwrap_err()
+                    .code,
+                "backup-in-progress"
+            );
+            push(&store, &device, 2);
+        }
+    })
+    .unwrap();
+    let second = store.head().unwrap();
+    assert!(second.seq > first.seq);
+    let (next, _) = take_snapshot(&store, &settings, Trigger::Manual, &|| Ok(()), &|p| {
+        if p.phase == Some("files") {
+            assert_eq!(p.total, 0)
+        }
+    })
+    .unwrap();
+    assert!(snapshot(&store, &settings).is_none());
+    let file = set
+        .join("objects")
+        .join(&hash(&body)[..2])
+        .join(hash(&body));
+    let first_path = set.join("snapshots").join(id.unwrap());
+    let second_path = set.join("snapshots").join(next.unwrap());
+    for (i, path, head) in [(1, &first_path, &first), (2, &second_path, &second)] {
+        let dest = dir.path().join(format!("restored{i}"));
+        let restored = Store::restore_backup(path, &dest).unwrap();
+        let db = rusqlite::Connection::open(dest.join("metadata.sqlite")).unwrap();
+        let value: String = db
+            .query_row(
+                "SELECT body FROM units WHERE key=?1",
+                [common::inline("key", common::WRITER_A, 1, "").key.as_str()],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&value).unwrap(),
+            serde_json::to_value(common::inline(
+                "key",
+                common::WRITER_A,
+                i,
+                &format!("value-{i}")
+            ))
+            .unwrap()
+        );
+        assert_eq!(restored.head().unwrap().seq, head.seq);
+        assert_ne!(restored.head().unwrap().epoch, head.epoch);
+        assert!(restored
+            .authenticate(&credential.library_id, &credential.token)
+            .is_err());
+        assert_eq!(restored.get_object(&hash(&body)).unwrap(), body);
+        assert_eq!(restored.get_object(&hash(b"inline")).unwrap(), b"inline");
+    }
+    let tightened = BackupSettings {
+        max_count: Some(1),
+        ..settings.clone()
+    };
+    push(&store, &device, 3);
+    fs::remove_file(
+        root.join("objects")
+            .join(&hash(&body)[..2])
+            .join(hash(&body)),
+    )
+    .unwrap();
+    assert_eq!(
+        take_snapshot(&store, &tightened, Trigger::Manual, &|| Ok(()), &|_| {})
+            .unwrap_err()
+            .code,
+        "backup-source-object-missing"
+    );
+    let save = |confirmed| {
+        backup::change(
+            &root,
+            Some(&credential.library_id),
+            Change::Settings {
+                settings: tightened.clone(),
+                confirmed,
+            },
+        )
+        .unwrap()
+    };
+    assert_eq!(save(None)["deleteCount"], 1);
+    assert!(first_path.exists());
+    fs::write(first_path.join("user-file"), "keep").unwrap();
+    save(Some(1));
+    assert!(!first_path.join("backup.json").exists() && second_path.exists() && file.exists());
+    assert_eq!(fs::read(first_path.join("user-file")).unwrap(), b"keep");
+    drop(store);
+    fs::write(root.join("connection-state"), "synthetic").unwrap();
+    fs::write(root.join("network.json"), "synthetic").unwrap();
+    fs::create_dir(root.join("manager-update")).unwrap();
+    fs::write(root.join("metadata.sqlite"), "broken").unwrap();
+    fs::write(&file, vec![5; body.len()]).unwrap();
+    assert!(Store::restore_in_place(&second_path, &root).is_err());
+    assert_eq!(fs::read(root.join("metadata.sqlite")).unwrap(), b"broken");
+    fs::write(file, &body).unwrap();
+    let head = Store::restore_in_place(&second_path, &root).unwrap();
+    assert_eq!(head.seq, second.seq);
+    assert_eq!(BackupSettings::load(&root).unwrap(), tightened);
+    for name in ["connection-state", "network.json"] {
+        assert_eq!(fs::read(root.join(name)).unwrap(), b"synthetic");
+    }
+    assert!(root.join("manager-update").is_dir());
+    assert_eq!(Store::open(&root).unwrap().head().unwrap(), head);
+}
+#[test]
+fn limits_cancellation_collection_and_uninstall_protect_unowned_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("data");
+    let store = Store::init(&root).unwrap();
+    let device = common::device(&store);
+    let id = store.head().unwrap().library_id;
+    let settings = BackupSettings::default();
+    assert_eq!(settings, BackupSettings::load(&root).unwrap());
+    assert!(!settings.enabled);
+    for path in [&root, dir.path(), &root.join("inside")] {
+        assert_eq!(
+            BackupSettings {
+                folder: Some(path.into()),
+                ..settings.clone()
+            }
+            .folder_for(&root)
+            .unwrap_err()
+            .code,
+            "backup-folder-overlaps-data"
+        );
+    }
+    let folder = settings.folder_for(&root).unwrap();
+    let set = folder.join(&id);
+    let body = vec![72; 200 * 1024];
+    store.put_object(&device, &hash(&body), &body).unwrap();
+    let cancelled = Cell::new(false);
+    let result = take_snapshot(
+        &store,
+        &settings,
+        Trigger::Manual,
+        &|| {
+            if cancelled.get() {
+                Err(risunest_sync_server::Error::new("cancel", 409))
+            } else {
+                Ok(())
+            }
+        },
+        &|p| {
+            if p.phase == Some("files") && p.copied > 0 {
+                cancelled.set(true)
+            }
+        },
+    );
+    assert!(result.is_err());
+    assert!(backup::list(&root, Some(id.clone()))
+        .unwrap()
+        .snapshots
+        .is_empty());
+    let first = snapshot(&store, &settings).unwrap();
+    assert!(!fs::read_dir(&set).unwrap().any(|e| e
+        .unwrap()
+        .file_name()
+        .to_string_lossy()
+        .starts_with(".risunest-backup-")));
+    push(&store, &device, 1);
+    let tiny = BackupSettings {
+        max_bytes: Some(1),
+        max_count: None,
+        ..settings.clone()
+    };
+    let (second, warning) =
+        take_snapshot(&store, &tiny, Trigger::Manual, &|| Ok(()), &|_| {}).unwrap();
+    assert_eq!(warning, Some("backup-larger-than-limit"));
+    assert!(!set.join("snapshots").join(first).exists());
+    let second = set.join("snapshots").join(second.unwrap());
+    let extra = set.join("user.txt");
+    fs::write(&extra, "keep").unwrap();
+    let orphan = hash(b"unused");
+    let shard = set.join("objects").join(&orphan[..2]);
+    fs::create_dir_all(&shard).unwrap();
+    fs::write(shard.join(&orphan), "unused").unwrap();
+    fs::write(second.join("metadata.sqlite"), "broken").unwrap();
+    assert_eq!(
+        take_snapshot(&store, &settings, Trigger::Manual, &|| Ok(()), &|_| {})
+            .unwrap()
+            .1,
+        Some("backup-snapshot-unreadable")
+    );
+    assert!(shard.join(orphan).exists());
+    assert_eq!(
+        backup::remove_backups(&root).unwrap_err().code,
+        "removal-unowned-backup-files"
+    );
+    assert!(extra.exists() && second.exists());
+    fs::remove_file(extra).unwrap();
+    fs::write(folder.join("other"), "keep").unwrap();
+    backup::remove_backups(&root).unwrap();
+    assert!(!set.exists() && folder.join("other").exists());
+}
+
+#[test]
+fn in_place_v1_and_removal_of_default_and_custom_sets_across_libraries() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("server");
+    let version_one = temp.path().join("standalone");
+    let first = Store::init(&root).unwrap();
+    let old = first.backup(&version_one).unwrap();
+    let settings = BackupSettings::default();
+    let default = settings.folder_for(&root).unwrap();
+    snapshot(&first, &settings);
+    drop(first);
+    let other = Store::init(&temp.path().join("other")).unwrap();
+    let custom = temp.path().join("chosen");
+    let chosen = BackupSettings {
+        folder: Some(custom.clone()),
+        ..settings
+    };
+    snapshot(&other, &chosen);
+    fs::write(custom.join("keep"), "unrelated").unwrap();
+    backup::offline(
+        &root,
+        Some(Change::Settings {
+            settings: chosen,
+            confirmed: None,
+        }),
+    )
+    .unwrap();
+    let status = backup::offline(&root, None).unwrap();
+    assert_eq!(status["count"], 0);
+    assert_eq!(status["otherSnapshots"].as_array().unwrap().len(), 1);
+    let restored = Store::restore_in_place(&version_one, &root).unwrap();
+    assert_eq!(restored.library_id, old.head.library_id);
+    assert_ne!(restored.epoch, old.head.epoch);
+    assert!(backup::has_backups(&root).unwrap());
+    backup::remove_backups(&root).unwrap();
+    assert!(!backup::has_backups(&root).unwrap());
+    assert!(!default.exists());
+    assert!(custom.join("keep").is_file() && version_one.join("backup.json").is_file());
+}

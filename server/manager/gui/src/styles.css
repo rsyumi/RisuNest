@@ -916,3 +916,56 @@ dialog.qr-dialog {
     transition: none !important;
   }
 }
+
+.field-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  margin-top: 12px;
+}
+.backup-status {
+  border-top: 1px solid var(--darkborderc);
+  padding: 4px 20px 12px;
+}
+.backup-status dl {
+  margin: 0;
+}
+.backup-status dd {
+  color: var(--textcolor);
+}
+.backup-progress {
+  padding: 16px 20px 0;
+}
+.backup-progress p {
+  margin-top: 4px;
+}
+.progress {
+  height: 6px;
+  border-radius: 3px;
+  background: var(--input);
+  overflow: hidden;
+  margin-top: 10px;
+}
+.progress span {
+  display: block;
+  height: 100%;
+  background: var(--accent);
+}
+.pill.warn {
+  background: #f8ecd6;
+  color: #9a6a1f;
+}
+@media (prefers-color-scheme: dark) {
+  .pill.warn {
+    background: #4a3b20;
+    color: #e8c27a;
+  }
+}
+@media (max-width: 760px) {
+  .field-grid {
+    grid-template-columns: 1fr;
+  }
+}
+label.check + label.check {
+  margin-top: 10px;
+}

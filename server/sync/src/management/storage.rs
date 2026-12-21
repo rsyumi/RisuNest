@@ -99,7 +99,7 @@ pub fn measure(root: &Path) -> Result<StorageUsage> {
 }
 
 #[cfg(windows)]
-fn available(path: &Path) -> Option<u64> {
+pub(crate) fn available(path: &Path) -> Option<u64> {
     use std::os::windows::ffi::OsStrExt;
     let name: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
     let mut bytes = 0;
@@ -114,7 +114,7 @@ fn available(path: &Path) -> Option<u64> {
     (ok != 0).then_some(bytes)
 }
 #[cfg(unix)]
-fn available(path: &Path) -> Option<u64> {
+pub(crate) fn available(path: &Path) -> Option<u64> {
     use std::os::unix::ffi::OsStrExt;
     let path = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
     let mut stat = std::mem::MaybeUninit::<libc::statvfs>::uninit();

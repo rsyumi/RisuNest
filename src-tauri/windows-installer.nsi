@@ -484,6 +484,28 @@ Function un.ConfirmShow ; Add add a `Delete app data` check box
   IntOp $7 $7 / 96
   System::Call 'user32::CreateWindowEx(i r3, w "${__NSD_CheckBox_CLASS}", w "$(deleteAppData)", i ${__NSD_CheckBox_STYLE}, i r4, i r5, i r6, i r7, p r1, i0, i0, i0) i .s'
   Pop $DeleteAppDataCheckbox
+  !ifdef RISUNEST_SYNC_BACKUPS
+    StrCpy $R9 "$LOCALAPPDATA\RisuNestSyncData"
+    ReadEnvStr $R8 RISUNEST_SYNC_UNINSTALL_DATA_DIR
+    ${If} $R8 != ""
+      StrCpy $R9 $R8
+    ${EndIf}
+    nsExec::ExecToStack '"$INSTDIR\risunest-sync-manager.exe" --data-dir "$R9" installer has-backups'
+    Pop $R8
+    Pop $R9
+    StrCpy $R9 $R9 3
+    ${If} $R8 == "0"
+    ${AndIf} $R9 == "yes"
+      IntOp $5 $5 + $7
+      System::Call 'user32::CreateWindowEx(i r3, w "${__NSD_CheckBox_CLASS}", w "$(SyncDeleteBackups)", i ${__NSD_CheckBox_STYLE}, i r4, i r5, i r6, i r7, p r1, i0, i0, i0) i .s'
+      Pop $SyncBackupCheckbox
+      SendMessage $HWNDPARENT ${WM_GETFONT} 0 0 $R8
+      SendMessage $SyncBackupCheckbox ${WM_SETFONT} $R8 1
+      ${If} $SyncBackupState = 1
+        SendMessage $SyncBackupCheckbox ${BM_SETCHECK} ${BST_CHECKED} 0
+      ${EndIf}
+    ${EndIf}
+  !endif
   SendMessage $HWNDPARENT ${WM_GETFONT} 0 0 $1
   SendMessage $DeleteAppDataCheckbox ${WM_SETFONT} $1 1
   ; /DELETEAPPDATA preselects the option; the user's final choice on this page decides.
@@ -493,6 +515,13 @@ Function un.ConfirmShow ; Add add a `Delete app data` check box
 FunctionEnd
 !define MUI_PAGE_CUSTOMFUNCTION_LEAVE un.ConfirmLeave
 Function un.ConfirmLeave
+  !ifdef RISUNEST_SYNC_BACKUPS
+    ${If} $SyncBackupCheckbox != ""
+      SendMessage $SyncBackupCheckbox ${BM_GETCHECK} 0 0 $SyncBackupState
+    ${Else}
+      StrCpy $SyncBackupState 0
+    ${EndIf}
+  !endif
   SendMessage $DeleteAppDataCheckbox ${BM_GETCHECK} 0 0 $DeleteAppDataCheckboxState
 FunctionEnd
 !define MUI_PAGE_CUSTOMFUNCTION_PRE un.SkipIfPassive
@@ -964,6 +993,14 @@ Function un.onInit
     StrCpy $UpdateMode 1
   ${EndIf}
 
+  !ifdef RISUNEST_SYNC_BACKUPS
+    ClearErrors
+    ${GetOptions} $CMDLINE "/DELETEBACKUPS" $SyncBackupState
+    ${IfNot} ${Errors}
+      StrCpy $SyncBackupState 1
+    ${EndIf}
+    ClearErrors
+  !endif
   ${GetOptions} $CMDLINE "/DELETEAPPDATA" $DeleteAppDataCheckboxState
   ${IfNot} ${Errors}
     StrCpy $DeleteAppDataCheckboxState 1
