@@ -13,7 +13,7 @@ const persistence = vi.hoisted(() => ({
 vi.mock('@lucide/svelte', () => Object.fromEntries([
     'ArrowLeft', 'MenuIcon', 'ShellIcon', 'Settings', 'ListIcon', 'LayoutGridIcon',
     'FolderIcon', 'FolderOpenIcon', 'HomeIcon', 'WrenchIcon', 'User2Icon',
-    'DownloadIcon', 'PencilIcon', 'HardDriveUploadIcon', 'TrashIcon', 'SplitIcon', 'FolderPlusIcon', 'BookmarkCheckIcon',
+    'DownloadIcon', 'PencilIcon', 'HardDriveUploadIcon', 'TrashIcon', 'SplitIcon', 'FolderPlusIcon', 'BookmarkCheckIcon', 'MaximizeIcon', 'MinimizeIcon',
     'PackageIcon', 'ChevronRightIcon',
 ].map((name) => [name, () => {}])))
 

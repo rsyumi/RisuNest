@@ -50,6 +50,7 @@
     import { v4 } from "uuid";
     import { checkCharOrder } from "src/ts/globalApi.svelte";
     import SideChatList from "./SideChatList.svelte";
+    import { chatListExpansion } from "./chatListExpansion.svelte";
 
   import { sideBarSize } from "src/ts/gui/guisize";
   import DevTool from "./DevTool.svelte";
@@ -106,6 +107,13 @@
   const width = $derived(80 + (columns - 1) * 72)
   const compact = $derived(!DBState.db.menuSideBar && columns > 1 && $DynamicGUI && viewport < width + 240 + 48)
   const showDetail = $derived(compact && detail)
+  const stripWidth = $derived(DBState.db.menuSideBar || columns === 1 ? '5rem' : `${width}px`)
+  // The widths of the panel's w-96, w-110, w-124 and w-138 classes.
+  const panelWidth = $derived(['24rem', '27.5rem', '31rem', '34.5rem'][$sideBarSize] ?? '24rem')
+  function backToCharacterList() {
+    detail = false
+    chatListExpansion.expanded = false
+  }
   const drag = createSidebarDrag(() => columns, (from, to) => {
     const order = DBState.db.characterOrder
     const next = moveSidebarItem(order, from, to, data => ({
@@ -122,8 +130,13 @@
     if (!$sideBarStore || hidden) {
       detail = false
       menuMode = 0
+      chatListExpansion.expanded = false
     }
     if (!$sideBarStore || hidden || $sideBarClosing || showDetail) drag.cancel()
+  })
+
+  $effect(() => {
+    if (wideChatList) drag.cancel()
   })
 
   $effect(() => {
@@ -186,6 +199,10 @@
   }
 
   let { openGrid = () => {}, hidden = false }: Props = $props();
+  // On narrow screens the expanded chat list also takes the strip's place.
+  const wideChatList = $derived($DynamicGUI && chatListExpansion.expanded && !hidden && (!compact || detail))
+  // The panel's open and close animations run to and from this width too.
+  const wideWidth = $derived(wideChatList ? `calc(${panelWidth} + ${stripWidth})` : undefined)
 
   sideBarClosing.set(false)
 
@@ -305,8 +322,8 @@
   class:editMode
   class:risu-sub-sidebar={$sideBarClosing}
   class:risu-sub-sidebar-close={$sideBarClosing}
-  class:hidden={hidden}
-  class:flex={!hidden}
+  class:hidden={hidden || wideChatList}
+  class:flex={!hidden && !wideChatList}
 >
 <button
   class="flex items-center justify-center py-2 flex-col gap-1 w-full mt-4"
@@ -376,13 +393,13 @@
 {:else}
 <div
   class="character-strip h-full flex-col items-center bg-bgcolor text-textcolor shadow-lg relative rs-sidebar"
-  style:--strip-width={columns === 1 ? '5rem' : `${width}px`}
+  style:--strip-width={stripWidth}
   onanimationend={finishClosing}
   class:editMode
   class:risu-sub-sidebar={$sideBarClosing}
   class:risu-sub-sidebar-close={$sideBarClosing}
-  class:hidden={hidden || showDetail}
-  class:flex={!hidden && !showDetail}
+  class:hidden={hidden || showDetail || wideChatList}
+  class:flex={!hidden && !showDetail && !wideChatList}
 >
   {#snippet menuButtons()}
     <div class="flex shrink-0 gap-2 mt-2 text-white" class:mb-2={DBState.db.hamburgerButtonBottom}>
@@ -604,12 +621,14 @@
   class:dynamic-sidebar={$DynamicGUI}
   class:hidden={hidden || (compact && !detail)}
   class:flex={!hidden && (!compact || detail)}
+  style:width={wideWidth}
+  style:--sidebar-size={wideWidth}
   onanimationend={finishClosing}
-  use:backNavigationLayer={{ enabled: showDetail && $sideBarStore && !hidden, close: () => {detail = false}, leaveEscape: () => true }}
+  use:backNavigationLayer={{ enabled: (showDetail || wideChatList) && $sideBarStore && !hidden, close: backToCharacterList, leaveEscape: () => true }}
 >
-  {#if showDetail}
+  {#if showDetail || wideChatList}
     <div class="sticky -top-6 z-10 -mt-6 mb-6 flex min-h-11 w-full items-center justify-between border-b border-selected bg-darkbg">
-      <button class="flex min-h-11 items-center gap-1" onclick={() => {detail = false}}>
+      <button class="flex min-h-11 items-center gap-1" onclick={backToCharacterList}>
         <ChevronLeft size={18} />{language.risuNest.ui.characterList}
       </button>
       <button class="flex size-11 items-center justify-center" aria-label={language.close} onclick={() => {$sideBarClosing = true}}>

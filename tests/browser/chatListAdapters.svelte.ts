@@ -15,6 +15,10 @@ export const isWorkingSetCharacterStub = () => false
 // The app saves the edited list; the fixture only has to show it.
 export const editSelectedChatList = async (_characterId: string, _reason: string, edit: (character: character) => string | null | false) =>
     edit(DBState.db.characters[0] as character) !== false
+// What the user answers in the chat options and input dialogs, in order.
+export const dialogAnswers: unknown[] = []
+export const alertChatOptions = async () => dialogAnswers.shift() as number
+export const alertInput = async () => dialogAnswers.shift() as string
 export const changeChatTo = async (id: string) => {
     const selected = DBState.db.characters[0] as character
     selected.chatPage = selected.chats.findIndex(chat => chat.id === id)

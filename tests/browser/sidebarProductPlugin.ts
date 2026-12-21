@@ -11,7 +11,7 @@ export function sidebarProductBoundaries(): Plugin {
             if (owner?.endsWith('/src/lib/SideBars/SidebarAppControls.svelte') && /(lang|gui\/appControls)$/.test(source)) return stubbed(this, adapter, source, importer!, options)
             if (!owner?.endsWith('/src/lib/SideBars/Sidebar.svelte')) return null
             if (/(stores\.svelte|database\.svelte|characters|lang|util|globalApi\.svelte|folderManager\.svelte|guisize|workingSetNavigation)$/.test(source)) return stubbed(this, adapter, source, importer!, options)
-            if (/\.svelte$/.test(source) && !/(stores|database)\.svelte$/.test(source)) {
+            if (/\.svelte$/.test(source) && !/(stores|database|chatListExpansion)\.svelte$/.test(source)) {
                 return /(Sidebar(Avatar|Indicator|AppControls)|BarIcon|FolderIconFace|BaseRoundedButton)\.svelte$/.test(source) ? null : resolve(import.meta.dirname, 'Empty.svelte').replaceAll('\\', '/')
             }
             return null

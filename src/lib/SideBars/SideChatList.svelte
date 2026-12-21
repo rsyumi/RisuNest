@@ -1,8 +1,8 @@
 <script lang="ts">
-    import { tick } from "svelte";
+    import { onDestroy, tick } from "svelte";
     import { v4 } from "uuid";
     import type Sortable from 'sortablejs';
-    import { DownloadIcon, PencilIcon, HardDriveUploadIcon, MenuIcon, TrashIcon, SplitIcon, FolderPlusIcon, BookmarkCheckIcon } from "@lucide/svelte";
+    import { DownloadIcon, PencilIcon, HardDriveUploadIcon, MenuIcon, TrashIcon, SplitIcon, FolderPlusIcon, BookmarkCheckIcon, MaximizeIcon, MinimizeIcon } from "@lucide/svelte";
 
     import type { character } from "src/ts/storage/database.svelte";
     import { DBState } from 'src/ts/stores.svelte';
@@ -13,7 +13,7 @@
     import TextInput from "../UI/GUI/TextInput.svelte";
 
     import { addNewChat, duplicateChat, editSelectedChatList as applyChatListEdit, exportChat, importChat, exportAllChats, removeChat } from "src/ts/characters";
-    import { alertChatOptions, alertConfirm, alertError, alertNormal, alertSelect, alertStore } from "src/ts/alert";
+    import { alertChatOptions, alertConfirm, alertError, alertInput, alertNormal, alertSelect, alertStore } from "src/ts/alert";
     import { sortableOptions } from "src/ts/util";
     import { abandonSortDrag, watchSortDrag } from "src/ts/sortableOptions";
 
@@ -25,6 +25,7 @@
     import { changeChatTo } from "src/ts/globalApi.svelte";
     import { isWorkingSetCharacterStub } from "src/ts/storage/workingSetCatalog";
     import { indexSideChatListRows, moveDroppedChatToFolderTop, orderChatsByDroppedRows, orderFoldersByDroppedIds, type DroppedChatRow } from "./sideChatListRows";
+    import { chatListExpansion } from "./chatListExpansion.svelte";
 
     interface Props {
         chara: character;
@@ -85,6 +86,87 @@
             return null
         })
     }
+
+    async function openChatOptions(chatId: string) {
+        const option = await alertChatOptions()
+        const index = chara.chats.findIndex((candidate) => candidate.id === chatId)
+        const chat = chara.chats[index]
+        if (!chat) return
+        switch (option) {
+            case 0:
+                await duplicateChat(chara.chaId, chat.id)
+                break
+            case 1:
+                if (chatBindingBlockedByGeneration()) break
+                if (chat.bindedPersona) {
+                    if (await alertConfirm(language.doYouWantToUnbindCurrentPersona)) {
+                        await bindPersona(chat, -1)
+                        await saveChatBinding()
+                        alertNormal(language.personaUnbindedSuccess)
+                    }
+                } else if (await alertConfirm(language.doYouWantToBindCurrentPersona)) {
+                    await bindPersona(chat, DBState.db.selectedPersona)
+                    await saveChatBinding()
+                    alertNormal(language.personaBindedSuccess)
+                }
+                break
+            case 2: {
+                const name = (await alertInput(language.risuNest.chatList.rename, [], chat.name))?.trim()
+                if (name && name !== chat.name) await renameChat(chara.chaId, chat.id, name)
+                break
+            }
+            case 3:
+                await exportChat(index)
+                break
+        }
+    }
+
+    let toolbarEle: HTMLDivElement = $state()
+    let expandedListHeight = $state<number | null>(null)
+    let expandLabel = $derived(chatListExpansion.expanded ? language.risuNest.chatList.collapse : language.risuNest.chatList.expand)
+
+    function scrollContainerOf(element: HTMLElement): HTMLElement | null {
+        for (let parent = element.parentElement; parent; parent = parent.parentElement) {
+            const { overflowY } = getComputedStyle(parent)
+            if (overflowY === 'auto' || overflowY === 'scroll') return parent
+        }
+        return null
+    }
+
+    // The expanded list keeps itself and the toolbar under it within the visible part of the panel.
+    function measureExpandedList(list: HTMLElement, toolbar: HTMLElement, scroller: HTMLElement | null) {
+        const listBox = list.getBoundingClientRect()
+        const viewTop = scroller ? scroller.getBoundingClientRect().top + scroller.clientTop : 0
+        const scrolled = scroller ? scroller.scrollTop : window.scrollY
+        const visible = scroller ? scroller.clientHeight : document.documentElement.clientHeight
+        const below = toolbar.getBoundingClientRect().bottom - listBox.bottom
+        expandedListHeight = Math.floor(visible - (listBox.top - viewTop + scrolled) - below - 12)
+    }
+
+    async function toggleChatListExpansion() {
+        chatListExpansion.expanded = !chatListExpansion.expanded
+        if (!chatListExpansion.expanded || !listEle) return
+        await tick()
+        const scroller = scrollContainerOf(listEle)
+        if (scroller) scroller.scrollTop = 0
+    }
+
+    $effect(() => {
+        if (!chatListExpansion.expanded || !listEle || !toolbarEle) return
+        const list = listEle
+        const toolbar = toolbarEle
+        const scroller = scrollContainerOf(list)
+        const measure = () => measureExpandedList(list, toolbar, scroller)
+        const observer = new ResizeObserver(measure)
+        observer.observe(scroller ?? document.documentElement)
+        void tick().then(measure)
+        return () => observer.disconnect()
+    })
+
+    // Wherever the list is shown next, it opens collapsed.
+    onDestroy(() => {
+        chatListExpansion.expanded = false
+    })
 
     function folderIdOf(element: Element | null | undefined): string | null {
         const folder = element?.closest('[data-risu-chat-folder-idx]')
@@ -282,7 +364,8 @@
     }}>{language.newChat}</Button>
 
     {#key sorted}
-    <div class="risu-chat-list flex flex-col mt-2 overflow-y-auto max-h-80 shrink-0" class:risu-chat-dragging={chatDragging} class:risu-chat-header-drop={headerFolderId !== null && !slotTopsHeaderFolder} bind:this={listEle}>
+    <div class="risu-chat-list flex flex-col mt-2 overflow-y-auto max-h-80 shrink-0" class:risu-chat-dragging={chatDragging} class:risu-chat-header-drop={headerFolderId !== null && !slotTopsHeaderFolder} bind:this={listEle}
+        style:max-height={chatListExpansion.expanded && expandedListHeight !== null ? `max(20rem, ${expandedListHeight}px)` : undefined}>
         <!-- folder div -->
         <div class="flex flex-col" bind:this={folderEles}>
             <!-- chat folder -->
@@ -397,57 +480,11 @@
                                 if(e.key === 'Enter'){
                                     e.currentTarget.click()
                                 }
-                            }} class="text-textcolor2 hover:text-green-500 mr-1 cursor-pointer" onclick={async (e) => {
+                            }} class="text-textcolor2 hover:text-green-500 mr-1 cursor-pointer" aria-label={language.chatOptions} onclick={(e) => {
                                 e.stopPropagation()
-                                const option = await alertChatOptions()
-                                switch(option){
-                                    case 0:{
-                                        await duplicateChat(chara.chaId, chat.id)
-                                        break
-                                    }
-                                    case 1:{
-                                        if(chatBindingBlockedByGeneration()) break
-                                        if(chat.bindedPersona){
-                                            const confirm = await alertConfirm(language.doYouWantToUnbindCurrentPersona)
-                                            if(confirm){
-                                                await bindPersona(chat, -1)
-                                                await saveChatBinding()
-                                                alertNormal(language.personaUnbindedSuccess)
-                                            }
-                                        }
-                                        else{
-                                            const confirm = await alertConfirm(language.doYouWantToBindCurrentPersona)
-                                            if(confirm){
-                                                await bindPersona(chat, DBState.db.selectedPersona)
-                                                await saveChatBinding()
-                                                alertNormal(language.personaBindedSuccess)
-                                            }
-                                        }
-                                        break
-                                    }
-                                }
+                                void openChatOptions(chat.id)
                             }}>
                                 <MenuIcon size={18}/>
-                            </div>
-                            <div role="button" tabindex="0" onkeydown={(e) => {
-                                if(e.key === 'Enter'){
-                                    e.currentTarget.click()
-                                }
-                            }} class="text-textcolor2 hover:text-green-500 mr-1 cursor-pointer" onclick={(e) => {
-                                e.stopPropagation()
-                                editMode = !editMode
-                            }}>
-                                <PencilIcon size={18}/>
-                            </div>
-                            <div role="button" tabindex="0" onkeydown={(e) => {
-                                if(e.key === 'Enter'){
-                                    e.currentTarget.click()
-                                }
-                            }} class="text-textcolor2 hover:text-green-500 mr-1 cursor-pointer" onclick={async (e) => {
-                                e.stopPropagation()
-                                exportChat(chatIndex)
-                            }}>
-                                <DownloadIcon size={18}/>
                             </div>
                             <div role="button" tabindex="0" onkeydown={(e) => {
                                 if(e.key === 'Enter'){
@@ -495,58 +532,11 @@
                         if(e.key === 'Enter'){
                             e.currentTarget.click()
                         }
-                    }} class="text-textcolor2 hover:text-green-500 mr-1 cursor-pointer" onclick={async (e) => {
+                    }} class="text-textcolor2 hover:text-green-500 mr-1 cursor-pointer" aria-label={language.chatOptions} onclick={(e) => {
                         e.stopPropagation()
-                        const option = await alertChatOptions()
-                        switch(option){
-                            case 0:{
-                                await duplicateChat(chara.chaId, chat.id)
-                                break
-                            }
-                            case 1:{
-                                const chat = chara.chats[i]
-                                if(chatBindingBlockedByGeneration()) break
-                                if(chat.bindedPersona){
-                                    const confirm = await alertConfirm(language.doYouWantToUnbindCurrentPersona)
-                                    if(confirm){
-                                        await bindPersona(chat, -1)
-                                                await saveChatBinding()
-                                        alertNormal(language.personaUnbindedSuccess)
-                                    }
-                                }
-                                else{
-                                    const confirm = await alertConfirm(language.doYouWantToBindCurrentPersona)
-                                    if(confirm){
-                                        await bindPersona(chat, DBState.db.selectedPersona)
-                                                await saveChatBinding()
-                                        alertNormal(language.personaBindedSuccess)
-                                    }
-                                }
-                                break
-                            }
-                        }
+                        void openChatOptions(chat.id)
                     }}>
                         <MenuIcon size={18}/>
-                    </div>
-                    <div role="button" tabindex="0" onkeydown={(e) => {
-                        if(e.key === 'Enter'){
-                            e.currentTarget.click()
-                        }
-                    }} class="text-textcolor2 hover:text-green-500 mr-1 cursor-pointer" onclick={(e) => {
-                        e.stopPropagation()
-                        editMode = !editMode
-                    }}>
-                        <PencilIcon size={18}/>
-                    </div>
-                    <div role="button" tabindex="0" onkeydown={(e) => {
-                        if(e.key === 'Enter'){
-                            e.currentTarget.click()
-                        }
-                    }} class="text-textcolor2 hover:text-green-500 mr-1 cursor-pointer" onclick={async (e) => {
-                        e.stopPropagation()
-                        exportChat(i)
-                    }}>
-                        <DownloadIcon size={18}/>
                     </div>
                     <div role="button" tabindex="0" onkeydown={(e) => {
                         if(e.key === 'Enter'){
@@ -573,7 +563,7 @@
     {/key}
 
     <div class="border-t border-selected mt-2">
-        <div class="flex mt-2 ml-2 items-center">
+        <div class="flex mt-2 ml-2 items-center" bind:this={toolbarEle}>
             <button class="text-textcolor2 hover:text-green-500 mr-2 cursor-pointer" onclick={() => {
                 exportAllChats()
             }}>
@@ -601,6 +591,14 @@
                 $bookmarkListOpen = true;
             }}>
                 <BookmarkCheckIcon size={18}/>
+            </button>
+            <button class="text-textcolor2 hover:text-green-500 mr-2 cursor-pointer" title={expandLabel} aria-label={expandLabel}
+                aria-expanded={chatListExpansion.expanded} onclick={toggleChatListExpansion}>
+                {#if chatListExpansion.expanded}
+                    <MinimizeIcon size={18}/>
+                {:else}
+                    <MaximizeIcon size={18}/>
+                {/if}
             </button>
             <button class="ml-auto text-textcolor2 hover:text-green-500 mr-2 cursor-pointer" onclick={() => {
                 void editSelectedChatList(chara.chaId, 'create-chat-folder', (character) => {

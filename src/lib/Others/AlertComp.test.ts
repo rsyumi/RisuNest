@@ -87,6 +87,21 @@ describe('AlertComp branch view', () => {
         expect(JSON.parse(get(alertStore).msg)).toEqual({ type: '', type2: 'png' })
     })
 
+    it.each([
+        [language.createCopy, '0'],
+        [language.bindPersona, '1'],
+        [language.risuNest.chatList.rename, '2'],
+        [language.risuNest.chatList.export, '3'],
+    ])('returns the chat option the chat list acts on for %s', async (label, option) => {
+        alertStore.set({ type: 'chatOptions', msg: language.chatOptions })
+        const target = document.createElement('div')
+        document.body.append(target)
+        mounted = mount(AlertComp, { target })
+        await tick()
+        ;[...target.querySelectorAll('button')].find(button => button.textContent?.trim() === label)!.click()
+        expect(get(alertStore)).toMatchObject({ type: 'none', msg: option })
+    })
+
     it('shows and copies diagnostics for an error without a stack', async () => {
         const writeText = vi.fn(async () => {})
         Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } })

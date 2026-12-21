@@ -2921,6 +2921,12 @@ export const languageEnglish = {
             syncStatusUi: 'Show sync UI',
             syncStatusUiHelp: 'Shows the sync status icon, and a notice when sync stops, the sync server is unavailable, or plugins are waiting for sync.',
         },
+        chatList: {
+            expand: 'Expand',
+            collapse: 'Collapse',
+            rename: 'Rename',
+            export: 'Export',
+        },
         textEditor: {
             open: 'Edit in popup',
             close: 'Close',
