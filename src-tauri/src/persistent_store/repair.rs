@@ -802,8 +802,7 @@ fn first_persona_id(transaction: &Connection, staging: &str) -> StoreResult<Opti
         .map(str::to_owned))
 }
 
-/// Selects the first conversation of a character that has one. The field stays in the compact
-/// body, so the record is written whole, through `json_set` as the released repair wrote it.
+/// Selects the first conversation of a character that has one.
 fn select_first_conversation(transaction: &Transaction<'_>, staging: &str, character_id: &str) -> StoreResult<()> {
     let owner = character_owner(character_id);
     let has_conversation: bool = transaction.query_row(

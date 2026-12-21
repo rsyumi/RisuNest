@@ -929,28 +929,30 @@ pub(super) fn read_character(
     id: &str,
     target: &ReadTarget,
 ) -> StoreResult<Option<Versioned<Value>>> {
-    let archived_object: Option<Option<String>> = connection
-        .query_row(
-            "SELECT archived_object FROM characters
-             WHERE generation = ?1 AND character_id = ?2",
-            params![target.generation, id],
-            |row| row.get(0),
-        )
-        .optional()?;
-    let Some(archived_object) = archived_object else {
-        return Ok(None);
-    };
-    // Failing is safer than handing back the marker that stands in for the
-    // archived detail.
-    if archived_object.is_some() {
-        return Err(super::archive::archived_error(id));
-    }
-    let detail = record_text(connection, &target.generation, character_owner(id))?
-        .ok_or_else(|| StoreError::Store { message: "The character record is missing".to_owned() })?;
-    Ok(Some(Versioned {
-        revision: target.revision,
-        value: serde_json::from_str(&detail)?,
-    }))
+    one_snapshot(connection, || {
+        let archived_object: Option<Option<String>> = connection
+            .query_row(
+                "SELECT archived_object FROM characters
+                 WHERE generation = ?1 AND character_id = ?2",
+                params![target.generation, id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let Some(archived_object) = archived_object else {
+            return Ok(None);
+        };
+        // Failing is safer than handing back the marker that stands in for the
+        // archived detail.
+        if archived_object.is_some() {
+            return Err(super::archive::archived_error(id));
+        }
+        let detail = record_text(connection, &target.generation, character_owner(id))?
+            .ok_or_else(|| StoreError::Store { message: "The character record is missing".to_owned() })?;
+        Ok(Some(Versioned {
+            revision: target.revision,
+            value: serde_json::from_str(&detail)?,
+        }))
+    })
 }
 
 pub(super) fn query_author_note_preset_usage(
@@ -1168,37 +1170,39 @@ pub(super) fn read_conversation_metadata(
     conversation_id: &str,
     target: &ReadTarget,
 ) -> StoreResult<Option<Versioned<super::PersistentConversationMetadata>>> {
-    let total_messages: Option<i64> = connection
-        .query_row(
-            "SELECT message_count FROM conversations WHERE generation = ?1 AND character_id = ?2 AND conversation_id = ?3",
-            params![target.generation, character_id, conversation_id],
-            |row| row.get(0),
-        )
-        .optional()?;
-    let Some(total_messages) = total_messages else {
-        return Ok(None);
-    };
-    let detail = record_text(connection, &target.generation, conversation_owner(character_id, conversation_id))?
-        .ok_or_else(|| StoreError::Store { message: "The conversation record is missing".to_owned() })?;
-    if !(0..=JAVASCRIPT_MAX_SAFE_INTEGER).contains(&total_messages) {
-        return Err(StoreError::Validation {
-            message: "conversation message count must be a nonnegative safe integer".to_owned(),
-        });
-    }
-    let mut conversation = into_object(
-        serde_json::from_str(&detail)?,
-        "Conversation detail must be an object",
-    )?;
-    conversation.remove("message");
-    Ok(Some(Versioned {
-        revision: target.revision,
-        value: super::PersistentConversationMetadata {
-            character_id: character_id.to_owned(),
-            conversation_id: conversation_id.to_owned(),
-            conversation: Value::Object(conversation),
-            total_messages,
-        },
-    }))
+    one_snapshot(connection, || {
+        let total_messages: Option<i64> = connection
+            .query_row(
+                "SELECT message_count FROM conversations WHERE generation = ?1 AND character_id = ?2 AND conversation_id = ?3",
+                params![target.generation, character_id, conversation_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let Some(total_messages) = total_messages else {
+            return Ok(None);
+        };
+        let detail = record_text(connection, &target.generation, conversation_owner(character_id, conversation_id))?
+            .ok_or_else(|| StoreError::Store { message: "The conversation record is missing".to_owned() })?;
+        if !(0..=JAVASCRIPT_MAX_SAFE_INTEGER).contains(&total_messages) {
+            return Err(StoreError::Validation {
+                message: "conversation message count must be a nonnegative safe integer".to_owned(),
+            });
+        }
+        let mut conversation = into_object(
+            serde_json::from_str(&detail)?,
+            "Conversation detail must be an object",
+        )?;
+        conversation.remove("message");
+        Ok(Some(Versioned {
+            revision: target.revision,
+            value: super::PersistentConversationMetadata {
+                character_id: character_id.to_owned(),
+                conversation_id: conversation_id.to_owned(),
+                conversation: Value::Object(conversation),
+                total_messages,
+            },
+        }))
+    })
 }
 
 pub(super) fn read_conversation_window(
