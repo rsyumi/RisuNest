@@ -7,8 +7,10 @@ import {
     sidebarPositions,
     withoutCatalogCharacters,
     type CatalogCharacter,
+    type CatalogDrop,
     type CharacterOrder,
 } from './characterCatalog'
+import { moveSidebarItem } from './sidebarDrop'
 
 const f = (id: string, data: string[], name = id): folder => ({ id, name, data, color: 'red' })
 let created = 0
@@ -143,3 +145,34 @@ describe('moveCatalogItems', () => {
         expect(next[0]).toMatchObject({ id: 'F', color: 'red', data: ['b', 'c', 'a'] })
     })
 })
+
+describe('moveCatalogItems and the sidebar', () => {
+    it('moves any one character or folder the way a sidebar drag does', () => {
+        const order = (): CharacterOrder => ['a', f('F', ['b', 'c']), 'd', f('G', ['e']), 'h']
+        const make = (data: string[]): folder => ({ id: 'new', name: 'New Folder', data, color: '' })
+        const items: { type: 'normal' | 'folder', id: string, parent?: string }[] = [
+            ...['a', 'd', 'h'].map(id => ({ type: 'normal' as const, id })),
+            ...[['b', 'F'], ['c', 'F'], ['e', 'G']].map(([id, parent]) => ({ type: 'normal' as const, id, parent })),
+            ...['F', 'G'].map(id => ({ type: 'folder' as const, id })),
+        ]
+        const position = (item: typeof items[number]) => ({ item: { type: item.type, id: item.id, slot: 0 }, parent: item.parent })
+        let compared = 0
+        for (const from of items) {
+            for (const to of items) {
+                for (const side of ['before', 'after', 'centre'] as const) {
+                    const parent = to.parent
+                    // The catalog offers a centre drop only on root entries, and a drop on the folder a character is in does nothing.
+                    if (side === 'centre' && (parent || from.parent === to.id)) continue
+                    const drop: CatalogDrop = side !== 'centre' ? { type: side, id: to.id, parent }
+                        : to.type === 'folder' ? { type: 'into' as const, folder: to.id } : { type: 'group' as const, id: to.id }
+                    const moving = from.type === 'folder' ? { kind: 'folder' as const, id: from.id } : { kind: 'character' as const, ids: [from.id] }
+                    expect(shape(moveCatalogItems(order(), moving, drop, make)), `${from.id} ${side} ${to.id}`)
+                        .toEqual(shape(moveSidebarItem(order(), position(from), { ...position(to), side }, make)))
+                    compared++
+                }
+            }
+        }
+        expect(compared).toBeGreaterThan(150)
+    })
+})
+

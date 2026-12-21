@@ -5,9 +5,11 @@ import type { folder } from 'src/ts/storage/database.svelte'
 import { DBState, MobileSearch } from 'src/ts/stores.svelte'
 import { readRepresentativeImagePriority } from 'src/ts/ui/representativeImagePriority'
 import { catalogView, hideCatalogToast } from 'src/ts/gui/characterCatalogActions.svelte'
-import { alertCheckboxConfirm } from 'src/ts/alert'
+import { alertActionConfirm, alertCheckboxConfirm } from 'src/ts/alert'
+import { deleteFolderFromManager, folderManager } from 'src/ts/gui/folderManager.svelte'
 import { changeChar, getCharImage } from 'src/ts/characters'
 import { getCatalogConversationCount } from 'src/ts/storage/workingSetCatalog'
+import { archiveCharactersWithConfirmation, restoreArchivedCharacters } from 'src/ts/storage/characterArchive'
 import CharacterCatalog from './CharacterCatalog.svelte'
 
 vi.mock('src/ts/stores.svelte', async () => {
@@ -20,13 +22,24 @@ vi.mock('src/ts/characters', () => ({
     addCharacter: vi.fn(),
     changeChar: vi.fn(async () => true),
     getCharImage: vi.fn(async () => ''),
-    // Stands in for the persisted removal: the real sidebar order change, then the trash mark.
+    // Stands in for the persisted removal with the same sidebar order changes: a trash callback takes the
+    // slot-aware path, no callback only drops the ID, and a permanent removal drops the character.
     removeConfirmedCharacter: vi.fn(async (id: string, type: string, onTrash?: (from: unknown) => void) => {
-        const { trashCharacterFromOrder } = await import('src/ts/storage/characterOrderMutation')
+        const { removeCharacterIdFromOrder, trashCharacterFromOrder } = await import('src/ts/storage/characterOrderMutation')
         const db = DBState.db
         const character = db.characters.find(entry => entry.chaId === id)
-        if (!character || type !== 'normal') return 'missing' as const
-        const from = trashCharacterFromOrder(db as never, id, db.characters)
+        if (!character) return 'missing' as const
+        if (type !== 'normal') {
+            removeCharacterIdFromOrder(db as never, id)
+            db.characters = db.characters.filter(entry => entry.chaId !== id)
+            return 'removed' as const
+        }
+        let from: unknown
+        if (onTrash) {
+            if (character.trashTime !== undefined) return 'missing' as const
+            from = trashCharacterFromOrder(db as never, id, db.characters)
+            if (!from) return 'missing' as const
+        } else removeCharacterIdFromOrder(db as never, id)
         character.trashTime = Date.now()
         if (from) onTrash?.(from)
         return 'removed' as const
@@ -57,11 +70,12 @@ vi.mock('src/ts/util', () => ({ getCharacterIndexObject: () => ({}) }) satisfies
 vi.mock('src/ts/storage/workingSetCatalog', () => ({
     getCatalogConversationCount: vi.fn((character: { chats: unknown[] }) => character.chats.length),
 }) satisfies Partial<typeof import('src/ts/storage/workingSetCatalog')>)
+const archiveState = vi.hoisted(() => ({ available: false, archived: new Set<string>() }))
 vi.mock('src/ts/storage/characterArchive', () => ({
-    archiveIsAvailable: () => false,
+    archiveIsAvailable: () => archiveState.available,
     archivedAt: () => undefined,
     archivedConversationCount: () => 0,
-    characterIsArchived: () => false,
+    characterIsArchived: (target: { chaId: string }) => archiveState.archived.has(target.chaId),
     formatArchivedAt: () => '',
     archiveCharactersWithConfirmation: vi.fn(async () => []),
     restoreArchivedCharacters: vi.fn(async () => []),
@@ -107,14 +121,19 @@ const ids = () => [...document.querySelectorAll('[data-catalog-item]')].map(elem
 const item = (id: string) => document.querySelector<HTMLElement>(`[data-catalog-item][data-catalog-id="${id}"]`)!
 const button = (text: string) => [...document.querySelectorAll<HTMLButtonElement>('button')].find(element => element.textContent?.trim() === text)!
 const tab = (label: string) => [...document.querySelectorAll<HTMLButtonElement>('.catalog-tab')].find(element => element.textContent?.startsWith(label))!
-const pointer = (target: EventTarget, type: string, pointerType: string) =>
-    target.dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, pointerId: 1, pointerType, button: 0, clientX: 10, clientY: 10 }))
+const pointer = (target: EventTarget, type: string, pointerType: string, clientX = 10, clientY = 10) =>
+    target.dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, pointerId: 1, pointerType, button: 0, clientX, clientY }))
+const toast = () => document.querySelector('.catalog-toast span')?.textContent
 const order = () => (DBState.db.characterOrder as (string | folder)[]).map(entry => typeof entry === 'string' ? entry : `${entry.id}[${entry.data.join(',')}]`)
 
 afterEach(async () => {
     if (mounted) await unmount(mounted)
     mounted = null
     hideCatalogToast()
+    archiveState.available = false
+    archiveState.archived = new Set()
+    folderManager.folderId = null
+    folderManager.draft = null
     Object.assign(catalogView, { tab: 'folders', layout: 'grid', size: 'medium', sort: 'recent', openFolders: [] })
     MobileSearch.set('')
     DBState.db.characters = []
@@ -294,5 +313,128 @@ describe('CharacterCatalog', () => {
         await vi.waitFor(() => expect(document.querySelector('.catalog-toast span')?.textContent).toBe(strings.undone))
         expect(order()).toEqual(['a', 'F[b,c]', 'd'])
         expect(DBState.db.characters.filter(entry => entry.trashTime !== undefined)).toEqual([])
+    })
+
+    it('drags every selected character into a folder tile once the centre arms', async () => {
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+        DBState.db.characters = ['a', 'b', 'c'].map(id => character(id, id.toUpperCase(), 0))
+        DBState.db.characterOrder = ['a', folderOf('F', 'Fantasy', ['b']), 'c']
+        show()
+        await tick()
+        document.querySelector<HTMLButtonElement>(`[aria-label="${language.select}"]`)!.click()
+        await tick()
+        item('a').querySelector<HTMLButtonElement>('[role="checkbox"]')!.click()
+        item('c').querySelector<HTMLButtonElement>('[role="checkbox"]')!.click()
+        await tick()
+
+        const tile = item('F')
+        tile.getBoundingClientRect = () => ({ left: 0, top: 0, right: 100, bottom: 100, width: 100, height: 100, x: 0, y: 0, toJSON() {} }) as DOMRect
+        vi.spyOn(document, 'elementFromPoint').mockReturnValue(tile)
+        pointer(item('c'), 'pointerdown', 'mouse', 10, 10)
+        pointer(window, 'pointermove', 'mouse', 50, 45)
+        await tick()
+        expect(document.querySelector('.catalog-hint')?.textContent).toBe(strings.putInto.replace('{0}', 'Fantasy'))
+        vi.advanceTimersByTime(150)
+        pointer(window, 'pointerup', 'mouse', 50, 45)
+        await tick()
+
+        expect(order()).toEqual(['F[b,a,c]'])
+        expect(toast()).toBe(strings.movedInto.replace('{0}', 'Fantasy'))
+        expect(document.querySelector('.catalog-ttl')).toBeNull()
+    })
+
+    it('makes a new folder from characters picked after choosing new folder', async () => {
+        DBState.db.characters = ['a', 'b', 'c'].map(id => character(id, id.toUpperCase(), 0))
+        DBState.db.characterOrder = ['b', 'a', 'c']
+        show()
+        await tick()
+
+        document.querySelector<HTMLButtonElement>(`[aria-label="${strings.newFolder}"]`)!.click()
+        await tick()
+        expect(document.querySelector('.catalog-ttl')?.textContent).toBe(strings.pickForFolder)
+        item('c').click()
+        item('a').click()
+        await tick()
+        expect(changeChar).not.toHaveBeenCalled()
+        button(strings.createWith.replace('{0}', '2')).click()
+        await tick()
+
+        // The folder takes the place of the first picked character in sidebar order and opens.
+        const [first, created] = DBState.db.characterOrder as (string | folder)[]
+        expect(first).toBe('b')
+        expect(created).toMatchObject({ name: language.risuNest.folderManager.defaultName, data: ['a', 'c'] })
+        expect(DBState.db.characterOrder).toHaveLength(2)
+        expect(toast()).toBe(strings.folderCreated)
+        expect(ids()).toEqual(['b', (created as folder).id, 'a', 'c'])
+    })
+
+    it('deletes a trashed character permanently after its own confirmation', async () => {
+        DBState.db.characters = [character('a', 'Alpha', 0), character('t', 'Gone', 0, { trashTime: Date.now() })]
+        DBState.db.characterOrder = ['a']
+        catalogView.tab = 'trash'
+        show()
+        await tick()
+        expect(ids()).toEqual(['t'])
+
+        item('t').dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }))
+        await tick()
+        button(strings.deletePermanently).click()
+        await vi.waitFor(() => expect(toast()).toBe(strings.deleted.replace('{0}', '1')))
+
+        expect(alertCheckboxConfirm).toHaveBeenCalledWith(expect.objectContaining({
+            title: language.removeConfirm + 'Gone',
+            description: language.checkboxConfirmation.characterDeletionDescription,
+        }))
+        expect(DBState.db.characters.map(entry => entry.chaId)).toEqual(['a'])
+        expect(document.querySelector('.catalog-toast button')).toBeNull()
+    })
+
+    it('offers undo after the folder manager deletes a folder it opened from the catalog', async () => {
+        vi.mocked(alertActionConfirm).mockResolvedValueOnce(true)
+        DBState.db.characters = ['a', 'b'].map(id => character(id, id.toUpperCase(), 0))
+        DBState.db.characterOrder = [folderOf('F', 'Fantasy', ['a', 'b'])]
+        show()
+        await tick()
+
+        item('F').dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }))
+        await tick()
+        button(language.risuNest.folderManager.dialog).click()
+        await tick()
+        expect(folderManager.folderId).toBe('F')
+        await deleteFolderFromManager()
+        await tick()
+
+        expect(order()).toEqual(['a', 'b'])
+        expect(toast()).toBe(strings.folderDeleted)
+        button(strings.undo).click()
+        await tick()
+        expect(order()).toEqual(['F[a,b]'])
+    })
+
+    it('archives from the menu with undo where archiving exists, and asks to restore an archived character instead of opening it', async () => {
+        const archiveText = language.risuNest.archive
+        archiveState.available = true
+        archiveState.archived = new Set(['b'])
+        vi.mocked(archiveCharactersWithConfirmation).mockResolvedValueOnce(['a'])
+        vi.mocked(restoreArchivedCharacters).mockResolvedValue([])
+        DBState.db.characters = ['a', 'b'].map(id => character(id, id.toUpperCase(), 0))
+        DBState.db.characterOrder = ['a', 'b']
+        show()
+        await tick()
+        expect(tab(archiveText.tab).textContent).toBe(`${archiveText.tab}1`)
+
+        item('a').dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }))
+        await tick()
+        button(archiveText.action).click()
+        await vi.waitFor(() => expect(toast()).toBe(strings.archived.replace('{0}', '1')))
+        expect(archiveCharactersWithConfirmation).toHaveBeenCalledWith(['a'], true)
+        vi.mocked(restoreArchivedCharacters).mockResolvedValueOnce(['a'])
+        button(strings.undo).click()
+        await vi.waitFor(() => expect(toast()).toBe(strings.undone))
+        expect(restoreArchivedCharacters).toHaveBeenLastCalledWith(['a'], false)
+
+        item('b').click()
+        await vi.waitFor(() => expect(restoreArchivedCharacters).toHaveBeenLastCalledWith(['b'], true))
+        expect(changeChar).not.toHaveBeenCalled()
     })
 })
