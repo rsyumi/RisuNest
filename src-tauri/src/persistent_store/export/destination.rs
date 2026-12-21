@@ -315,7 +315,7 @@ fn write_desktop_destination_with_commit_kind<F: DestinationFileSystem>(
         Ok(file) => file,
         Err(source) => {
             // A file already at the name is not this export's.
-            recorded.discard();
+            let _ = recorded.discard();
             let _ = file_system.close_source(source_file);
             return Err(io_error("create destination temporary file", source));
         }
@@ -550,10 +550,11 @@ impl RecordedTemporary {
 
     /// Drops the record when the file at the path was never created by this writer, or is
     /// complete and no longer temporary.
-    pub(crate) fn discard(mut self) {
+    pub(crate) fn discard(mut self) -> io::Result<()> {
         if let Some(record) = self.record.take() {
-            let _ = fs::remove_file(record);
+            fs::remove_file(record)?;
         }
+        Ok(())
     }
 }
 

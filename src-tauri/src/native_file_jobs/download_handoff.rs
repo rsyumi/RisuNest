@@ -147,7 +147,7 @@ pub(crate) fn write_destination(
     let temporary = crate::persistent_store::export::destination::RecordedTemporary::new(&destination)
         .map_err(|_| failed.to_owned())?;
     let Ok(mut file) = OpenOptions::new().write(true).create_new(true).open(&temporary.path) else {
-        temporary.discard();
+        let _ = temporary.discard();
         return Err(failed.to_owned());
     };
     let written = (|| {
