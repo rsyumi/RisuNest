@@ -346,14 +346,25 @@ test('an expanded chat list takes the place of the strip in a drawer, and the ch
     const back = page.getByRole('button', { name: languageEnglish.risuNest.ui.characterList })
     const setExpanded = (expanded: boolean) => page.evaluate(value => { (window as any).chatListExpansion.expanded = value }, expanded)
     const expanded = () => page.evaluate(() => (window as any).chatListExpansion.expanded as boolean)
-    // The panel opens with a width animation; measure it once that ends.
+    // The panel and strip open with a width animation, and a resize reaches the sidebar a moment later;
+    // measure once nothing animates and two readings agree.
     const width = async (target: Locator) => {
-        await target.evaluate(node => Promise.all(node.getAnimations().map(animation => animation.finished)))
-        return (await target.boundingBox())!.width
+        let last = -1
+        await expect.poll(async () => {
+            const next = await target.evaluate(node => node.getAnimations().length ? -1 : node.getBoundingClientRect().width)
+            const settled = next > 0 && next === last
+            last = next
+            return settled
+        }).toBe(true)
+        return last
     }
-    // A phone, where the strip squeezes the panel, and a portrait tablet, where it does not.
-    for (const viewport of [375, 800]) {
+    // A phone, where the strip squeezes the panel, then a portrait tablet with two columns and with the menu strip.
+    for (const [viewport, sidebarColumns, menuSideBar] of [[375, 1, false], [800, 2, false], [800, 2, true]] as const) {
         await page.setViewportSize({ width: viewport, height: 812 })
+        await page.evaluate(([columns, menu]) => {
+            (window as any).updateDeviceSettings({ sidebarColumns: columns })
+            ;(window as any).sidebarModel.db.menuSideBar = menu
+        }, [sidebarColumns, menuSideBar] as const)
         await expect(strip).toBeVisible()
         const collapsed = await width(panel)
         const stripWidth = await width(strip)

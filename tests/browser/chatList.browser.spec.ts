@@ -303,3 +303,10 @@ test('the expand button lets the list fill the height above its toolbar, and col
     await expect(collapse).toBeVisible()
     await expect.poll(height).toBe(320)
 })
+
+test('renaming from the chat options renames the chat whose menu was opened', async ({ page }) => {
+    await open(page)
+    await page.evaluate(() => { (window as any).chatListDialogAnswers.push(2, '  Renamed chat  ') })
+    await chat(page, 'Chat 2').getByRole('button', { name: languageEnglish.chatOptions, exact: true }).click()
+    await expect.poll(async () => (await listed(page)).outside).toEqual(['Chat 1', 'Renamed chat', 'Chat 3'])
+})
