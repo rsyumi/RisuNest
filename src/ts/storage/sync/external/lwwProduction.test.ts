@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { trackAbortListeners, withoutAbortSignalAny } from '../../../../../tests/support/abortSignalAny'
 import { SyncPausedError, type BindingContext, type SyncBindingTransport } from '../bindingFlow'
 import type { ExternalStorageState } from './types'
+import { SqlitePersistentDataStore } from '../../sqlitePersistentDataStore'
 const fixture = vi.hoisted(() => ({
     native: true, os: 'windows' as 'windows' | 'android' | 'ios',
     invoke: vi.fn(), listen: vi.fn(), state: vi.fn(), apply: vi.fn(), flush: vi.fn(), outbox: vi.fn(), storageMutation: vi.fn(), resumeCurrent: vi.fn(), download: vi.fn(),
@@ -51,6 +52,24 @@ afterEach(() => { dispose?.(); dispose = undefined; vi.useRealTimers() })
 const settle = async () => { for (let i = 0; i < 20; i++) await Promise.resolve() }
 const assetPage = (requestId = 'asset-page') => ({ header: { bindingAuthority: '4', requestId }, changes: [{ key: '["asset","synthetic-image"]', value: { kind: 'inline', value: { objectHash: 'synthetic-hash' } } }] })
 describe('external sync asset downloads', () => {
+    it('stops receiving pages when staging one fills the local store', async () => {
+        const sqlite = new SqlitePersistentDataStore()
+        fixture.apply.mockImplementation(request => sqlite.lwwStageReceive(request))
+        let pages = 0
+        fixture.invoke.mockImplementation(async command => {
+            if (command === 'external_lww_receive') return assetPage(String(++pages))
+            if (command === 'pds_lww_stage_receive') throw { code: 'store-error', kind: 'localStorageFull', message: 'storage failure' }
+            return { segments: '0', more: false }
+        })
+        let failures: ReadonlyMap<string, unknown> = new Map()
+        const unsubscribe = subscribeExternalLwwFailures(value => { failures = value })
+        try {
+            dispose = await installExternalLwwAdapters(state()); await settle()
+            await vi.advanceTimersByTimeAsync(120_000)
+            expect(pages).toBe(1)
+            expect(failures.get('sync')).toMatchObject({ kind: 'localStorageFull' })
+        } finally { unsubscribe() }
+    })
     it('waits for external assets before file work and keeps them stopped across picker visibility changes', async () => {
         const admission = await import('../../libraryFileOperation')
         let finish!: () => void

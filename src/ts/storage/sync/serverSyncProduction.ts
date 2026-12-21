@@ -412,6 +412,9 @@ const failures = (value: unknown): unknown[] => value instanceof AggregateError 
 // failure stops sync until retry, a busy or unavailable store is tried again.
 const localApplyFailure = (value: unknown): unknown => {
     const code = serverSyncErrorCode(value)
+    if (code === 'store-error' && (value as { kind?: string }).kind === 'localStorageFull') {
+        return Object.assign(new Error('local-storage-full', { cause: value }), { code: 'local-storage-full', status: 507, retryable: false })
+    }
     if (code === 'cancelled' || integrityCodes.includes(code) || (value instanceof Error && value.name === 'AbortError')) return value
     const local = value instanceof RevisionConflictError ? 'local-revision-changed'
         : code === 'commit-busy' || (value instanceof Error && ['PersistentMutationFencedError', 'SelectedConversationTransitionInProgressError'].includes(value.name)) ? 'library-operation-busy'

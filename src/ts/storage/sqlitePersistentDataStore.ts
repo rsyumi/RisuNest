@@ -73,6 +73,7 @@ export interface PersistentStoreOpenResult {
 
 interface NativeStoreError {
     code?: string
+    kind?: string
     message?: string
     expected?: number
     actual?: number
@@ -91,11 +92,12 @@ function restoreStoreError(error: unknown): unknown {
     }
     if (!nativeError || typeof nativeError !== 'object') return error
 
-    const { code, message, expected, actual } = nativeError as NativeStoreError
+    const { code, kind, message, expected, actual } = nativeError as NativeStoreError
     if (code === 'revision-conflict' && expected !== undefined && actual !== undefined) {
         return new RevisionConflictError(expected, actual)
     }
     if (code === 'snapshot-released') return new SnapshotReleasedError()
+    if (code === 'store-error' && kind === 'localStorageFull') return Object.assign(new Error(message), { code, kind })
     if ((code === 'validation' || code === 'store-error' || code === 'commit-decode' || code === 'schema-mismatch') && message !== undefined) {
         return Object.assign(new Error(message), { code })
     }

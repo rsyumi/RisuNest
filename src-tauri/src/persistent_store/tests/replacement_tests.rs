@@ -286,6 +286,9 @@ fn checkpoint_truncate_reports_busy_and_truncates_when_unblocked() {
 
 #[test]
 fn store_errors_serialize_to_the_command_contract() {
+    let full = StoreError::from(std::io::Error::from(std::io::ErrorKind::StorageFull));
+    assert_eq!(serde_json::to_value(&full).unwrap(),
+        json!({"code": "store-error", "kind": "localStorageFull", "message": full.to_string()}));
     assert_eq!(
         serde_json::to_value(StoreError::RevisionConflict {
             expected: 12,

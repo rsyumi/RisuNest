@@ -2493,6 +2493,7 @@ export const languageKorean = {
             endpoint: '서버 주소',
             libraryId: '라이브러리 ID',
             deviceId: '기기 ID',
+            localStorageFull: '기기 공간이 부족합니다. 공간을 확보한 뒤 다시 시도하세요.',
             credentialUnavailable:
                 '운영체제에서 이 기기의 인증 정보를 열 수 없습니다. 키 저장소 잠금을 해제하거나, 서버에서 이 기기를 새로 등록한 뒤 새 등록 코드를 입력하세요.',
             credentialUnavailableLinux:

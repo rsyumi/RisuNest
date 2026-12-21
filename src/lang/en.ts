@@ -2673,6 +2673,7 @@ export const languageEnglish = {
             endpoint: 'Server address',
             libraryId: 'Library ID',
             deviceId: 'Device ID',
+            localStorageFull: 'This device is out of space. Free space and try again.',
             credentialUnavailable:
                 'The operating system could not open this device’s credentials. Unlock its key storage, or register this device again on the server and enter the new registration code.',
             credentialUnavailableLinux:

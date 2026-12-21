@@ -54,6 +54,9 @@ it('shows a stop once until its cause changes or a sync succeeds', async () => {
     await show(server({ error: 'server-unreachable' }))
     expect(notice()).toBeNull()
 
+    await show(stopped('local-storage-full'))
+    expect(notice()?.textContent).toContain(externalStorageStrings('en').localStorageFull)
+
     await show(stopped('clock-skew'))
     expect(notice()?.getAttribute('role')).toBe('alert')
     expect(notice()?.querySelector('p')?.textContent).toBe(language.risuNest.serverSync.blocked)

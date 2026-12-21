@@ -16,6 +16,7 @@ export function formatLevelLabel(code: string): string | undefined {
 export function serverSyncErrorMessage(error: unknown, onboarding = false, bound = true): string {
     const copy = language.risuNest.serverSync
     const token = typeof error === 'object' && error && 'code' in error ? String(error.code) : ''
+    if (token === 'local-storage-full') return copy.localStorageFull
     if (['clock-skew', 'incoming-clock-skew', 'accepted-clock-correction-required'].includes(token)) return language.lwwSync.clockBlocked
     if (token === 'writer-collision' && !bound) return language.lwwSync.writerCollisionNotConnected
     if (writerRecoveryCodes.includes(token)) return language.lwwSync.writerCollision
