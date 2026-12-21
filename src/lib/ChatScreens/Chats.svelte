@@ -2757,6 +2757,7 @@
         let changed = false
         let heightChange = 0
         let containerRect: DOMRect | undefined
+        let remeasuredRows: Set<HTMLElement> | undefined
         for (const entry of entries) {
             const element = entry.target as HTMLElement
             if (element === scrollContainer) {
@@ -2765,7 +2766,8 @@
                 if (width !== containerWidth || height !== containerHeight) changed = true
                 if (width !== containerWidth) {
                     // Retain old gap estimates while mounted rows report their new flow sizes.
-                    for (const row of mountedElements.values()) {
+                    remeasuredRows = new Set(mountedElements.values())
+                    for (const row of remeasuredRows) {
                         row.dataset.chatMeasuringContent = 'true'
                         resizeObserver?.unobserve(row)
                         resizeObserver?.observe(row, { box: 'border-box' })
@@ -2775,6 +2777,8 @@
                 containerHeight = height
                 continue
             }
+            // Its entry here comes from a layout that did not lay out its content yet; the renewed observation reports it.
+            if (remeasuredRows?.has(element)) continue
             const key = element.dataset.chatRenderKey
             const box = entry.borderBoxSize?.[0]
             const vertical = box && /^(vertical|sideways)/.test(getComputedStyle(element).writingMode)
@@ -2788,8 +2792,9 @@
             if (measuringContent && element.dataset.chatMountPending !== 'true')
                 delete element.dataset.chatMeasuringContent
             if (Math.abs((measuredHeights.get(key) ?? 0) - height) < 0.5) continue
-            // Skipped content has a placeholder size, not the content's height.
-            if (!measuringContent && hasSkippedAutoContent(element)) continue
+            // Skipped content has a placeholder size, not the content's height. Authored
+            // important styles can keep content skipped while the row measures it.
+            if (hasSkippedAutoContent(element)) continue
             const previousHeight = measuredHeights.get(key)
             if (!measuringContent && previousHeight !== undefined && scrollContainer) {
                 containerRect ??= scrollContainer.getBoundingClientRect()

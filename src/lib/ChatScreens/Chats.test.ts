@@ -86,11 +86,15 @@ class TestResizeObserver {
     }
 
     emit(target: Element, height: number) {
-        this.callback([{
+        this.emitBatch([target, height])
+    }
+
+    emitBatch(...sizes: [Element, number][]) {
+        this.callback(sizes.map(([target, height]) => ({
             target,
             borderBoxSize: [{ blockSize: height, inlineSize: 500 }],
             contentRect: { height } as DOMRectReadOnly,
-        } as unknown as ResizeObserverEntry], this as unknown as ResizeObserver)
+        }) as unknown as ResizeObserverEntry), this as unknown as ResizeObserver)
     }
 }
 
@@ -4164,13 +4168,24 @@ describe('Chats imperative mount lifecycle', () => {
 
         const scrollParent = target.querySelector<HTMLElement>('.scroll-parent')!
         Object.defineProperty(scrollParent, 'clientWidth', { configurable: true, value: 640 })
-        observer.emit(scrollParent, 800)
+        // The rows report the new width together with the container, from a layout that still skipped their content.
+        observer.emitBatch([scrollParent, 800], [row, 530])
         expect(row.dataset.chatMeasuringContent).toBe('true')
+        // The next layout lays the content out at the new width.
+        Reflect.deleteProperty(content, 'checkVisibility')
+        observer.emit(row, 1_200)
+        expect(row.dataset.chatMeasuringContent).toBeUndefined()
+
+        // Authored important styles keep the content skipped while the row measures it.
+        content.checkVisibility = (options?: CheckVisibilityOptions) => !options?.contentVisibilityAuto
+        Object.defineProperty(scrollParent, 'clientWidth', { configurable: true, value: 600 })
+        observer.emit(scrollParent, 800)
+        observer.emit(row, 530)
 
         await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()))
         await (mounted as HarnessInstance).jumpToLatestMessage()
         expect([...target.querySelectorAll<HTMLElement>('[data-chat-gap]')].map((gap) => gap.style.height))
-            .toEqual([`${137 * 256 + 744}px`])
+            .toEqual([`${137 * 256 + 944}px`])
     })
 
     test('disconnects the shared observer and releases mounted rows on teardown', async () => {

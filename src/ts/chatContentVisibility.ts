@@ -10,6 +10,11 @@ export function hasSkippedAutoContent(root: Element): boolean {
     while (node) {
         if (!node.checkVisibility({ contentVisibilityAuto: true })) {
             if (node.checkVisibility()) return true
+            // display: contents has no box of its own, but its children do.
+            if (getComputedStyle(node).display === 'contents') {
+                node = walker.nextNode() as Element | null
+                continue
+            }
             // Hidden for another reason (display: none, a closed details element,
             // content-visibility: hidden): nothing below it can be skipped content.
             let next = walker.nextSibling()

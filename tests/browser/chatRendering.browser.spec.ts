@@ -103,12 +103,14 @@ test('rows measuring their content lay out content-visibility: auto content and 
             plain: row('near-plain', body(10)),
             rendered: row('near-rendered', `<article class="authored-cv">${body(10)}</article>`),
             hidden: row('near-hidden', `<details><summary>s</summary>${body(10)}</details><div style="display:none">${body(5)}</div><div hidden="until-found">${body(5)}</div><div style="content-visibility:hidden">${body(5)}</div>`),
+            contents: row('near-contents', `<div style="display:contents">${body(5)}</div>`),
         }
         const far = {
             measured: row('far-measured', `<article class="authored-cv">${body(80)}</article><img style="content-visibility:auto">`, true),
             unmeasured: row('far-unmeasured', `<article class="authored-cv">${body(80)}</article>`),
+            wrapped: row('far-wrapped', `<div style="display:contents"><article class="authored-cv">${body(80)}</article></div>`),
         }
-        scroller.append(near.plain, near.rendered, near.hidden, spacer(12000), far.measured, spacer(6000), far.unmeasured)
+        scroller.append(near.plain, near.rendered, near.hidden, near.contents, spacer(12000), far.measured, spacer(6000), far.unmeasured, spacer(6000), far.wrapped)
         await frames(3)
         const height = (element: HTMLElement) => element.getBoundingClientRect().height
         const measuring = height(far.measured)
@@ -127,7 +129,7 @@ test('rows measuring their content lay out content-visibility: auto content and 
     expect(result.authoredImage).toBe('auto')
     expect(result.afterWindow).toBe(1600)
     expect(result.unmeasured).toBe(500)
-    expect(result.skipped).toEqual({ plain: false, rendered: false, hidden: false, measured: true, unmeasured: true })
+    expect(result.skipped).toEqual({ plain: false, rendered: false, hidden: false, contents: false, measured: true, unmeasured: true, wrapped: true })
 })
 
 test('cached, authored, responsive and unsupported images retain their own sizing', async ({ page }) => {
