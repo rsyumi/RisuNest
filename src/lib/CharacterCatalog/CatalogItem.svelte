@@ -235,7 +235,7 @@
         white-space: normal;
         line-height: 1.35;
     }
-    :global(.catalog-size-small) .catalog-mt {
+    :global(.catalog-size-small) .catalog-cell .catalog-mt {
         display: none;
     }
     :global(.catalog-size-small) .catalog-cell .catalog-nm {
@@ -356,15 +356,18 @@
         background: rgba(0, 0, 0, 0.35);
         color: transparent;
         opacity: 0;
-        transition: opacity 0.12s;
+        visibility: hidden;
+        transition: opacity 0.12s, visibility 0.12s;
     }
     @media (hover: hover) {
         .catalog-cell:hover .catalog-check {
             opacity: 1;
+            visibility: visible;
         }
     }
     .catalog-selecting .catalog-check {
         opacity: 1;
+        visibility: visible;
     }
     .catalog-selected .catalog-check {
         background: var(--risu-theme-borderc);

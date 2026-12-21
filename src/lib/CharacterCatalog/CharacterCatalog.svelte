@@ -55,7 +55,6 @@
     import { isPlaygroundCharacter } from 'src/ts/playgroundCharacter'
     import { archivedAt, archivedConversationCount, archiveIsAvailable, characterIsArchived, formatArchivedAt } from 'src/ts/storage/characterArchive'
     import type { folder } from 'src/ts/storage/database.svelte'
-    import { trashRetentionMs } from 'src/ts/storage/trashRetention'
     import { getCatalogConversationCount } from 'src/ts/storage/workingSetCatalog'
     import { DBState, MobileSearch } from 'src/ts/stores.svelte'
     import { backNavigationLayer, modalNavigation } from 'src/ts/ui/modalNavigation'
@@ -162,22 +161,18 @@
         if (tab === 'folders') {
             const items = folderView(order, rows.listed, query)
             const entries: Entry[] = []
-            const characters: Row[] = []
             let frames: FrameEntry[] = []
             let units = 0
             let folders = 0
             items.forEach((item, index) => {
                 const column = index % columns
                 if (item.kind === 'character') {
-                    const character = rows.listed.get(item.id)!
-                    entries.push({ kind: 'character', key: item.id, character })
-                    characters.push(character)
+                    entries.push({ kind: 'character', key: item.id, character: rows.listed.get(item.id)! })
                 } else {
                     folders++
                     const members = item.members.map(id => rows.listed.get(id)!)
                     const open = isOpen(item.id)
                     entries.push({ kind: 'folder', key: `folder:${item.id}`, folder: item.folder, members, total: item.total, open, column })
-                    characters.push(...members)
                     if (open) frames.push({ kind: 'frame', key: `frame:${item.id}`, folder: item.folder, members, column })
                     units += open ? members.length : 0
                 }
@@ -187,6 +182,8 @@
                     frames = []
                 }
             })
+            // Selection follows the cards on screen, in screen order, so closed folders keep their characters out of it.
+            const characters = entries.flatMap(entry => entry.kind === 'character' ? [entry.character] : entry.kind === 'frame' ? entry.members : [])
             return { entries, characters, units, folders }
         }
         const source = tab === 'all' ? rows.listed.values() : tab === 'archive' ? rows.archived : rows.trash
@@ -381,6 +378,7 @@
     const dragCount = $derived(dragMoving?.kind === 'character' ? dragMoving.ids.length : 1)
     const dragFolder = $derived(dragView.item?.kind === 'folder' ? order.find((entry): entry is folder => typeof entry !== 'string' && entry.id === dragView.item!.id) ?? null : null)
     const dragRow = $derived(dragView.item?.kind === 'character' ? rows.listed.get(dragView.item.id) ?? null : null)
+    const docked = $derived(dragging && dragView.item?.kind === 'character')
     const dragInFolder = $derived(dragMoving?.kind === 'character' && dragMoving.ids.some(id => owners.has(id)))
     const rootFolders = $derived(order.filter((entry): entry is folder => typeof entry !== 'string' && entry.data.some(id => rows.listed.has(id))))
 
@@ -513,20 +511,12 @@
         const unit = steps.find(([limit]) => diff < limit)?.[1] ?? 'year'
         return agoFormatter.format(-Math.floor(diff / sizes[unit]), unit)
     }
-    function purgeText(trashTime: number) {
-        const left = trashTime + trashRetentionMs - Date.now()
-        const day = 86400000
-        if (left >= day) return strings.purgeInDays.replace('{0}', String(Math.ceil(left / day)))
-        return strings.purgeInHours.replace('{0}', String(Math.max(1, Math.ceil(left / 3600000))))
-    }
     const selectionHasActive = $derived(selectedRows.some(row => !row.archived))
     const selectionHasArchived = $derived(selectedRows.some(row => row.archived))
 </script>
 
 {#snippet characterMeta(row: Row)}
-    {#if row.trashTime}
-        <span>{purgeText(row.trashTime)}</span>
-    {:else if row.archived && tab === 'archive'}
+    {#if row.archived && tab === 'archive'}
         <span>{archiveText.archivedAt.replace('{0}', String(row.archivedChats)).replace('{1}', formatArchivedAt(row.archivedAt))}</span>
     {:else if row.archived}
         <span>{archiveText.listedAs}</span>
@@ -551,7 +541,7 @@
         image={row.image}
         archived={row.archived}
         tag={tag ? look(tag) : null}
-        wrapMeta={!!row.trashTime || (row.archived && tab === 'archive')}
+        wrapMeta={row.archived && tab === 'archive'}
         faceSize={cellWidth}
         selectable={!dragging}
         selecting={selecting || picking}
@@ -638,7 +628,8 @@
                 </button>
             </div>
         {:else if selecting}
-            <div class="catalog-row-bar" use:backNavigationLayer={{ close: endSelection }}>
+            <!-- Escape during a drag cancels the drag, not the selection. -->
+            <div class="catalog-row-bar wrap" use:backNavigationLayer={{ close: endSelection, leaveEscape: () => !!dragView.item }}>
                 <button type="button" class="catalog-ib" aria-label={strings.endSelection} onclick={endSelection}><XIcon size={20} /></button>
                 <span class="catalog-ttl">{strings.selected.replace('{0}', selected.length.toLocaleString())}</span>
                 <button type="button" class="catalog-btn" onclick={selectAll}><ListChecksIcon size={16} />{strings.selectAll}</button>
@@ -738,8 +729,8 @@
         <button type="button" class="catalog-fab" aria-label={language.addCharacter} onclick={() => addCharacter()}><PlusIcon size={24} /></button>
     {/if}
 
-    <div class="catalog-dock" class:on={dragging && dragView.item?.kind === 'character'} aria-hidden={!dragging}>
-        <div class="catalog-dock-row" data-catalog-dock-row>
+    <div class="catalog-dock" class:on={docked} aria-hidden={!docked}>
+        {#if docked}<div class="catalog-dock-row" data-catalog-dock-row>
             {#if dragInFolder}
                 <div class="catalog-chip" class:hot={dragView.target && !('bad' in dragView.target) && dragView.target.drop.type === 'out'} data-catalog-dock="out">
                     <span class="catalog-chip-plain"><FolderOutputIcon size={18} /></span><span>{strings.outOfFolder}</span>
@@ -749,7 +740,7 @@
             <div class="catalog-chip" class:hot={dragView.target && !('bad' in dragView.target) && dragView.target.drop.type === 'newFolder'} data-catalog-dock="newFolder">
                 <span class="catalog-chip-plain"><FolderPlusIcon size={18} /></span><span>{strings.newFolder}</span>
             </div>
-        </div>
+        </div>{/if}
     </div>
 
     {#if catalogToast.message && !dragging && catalogToast.current()}

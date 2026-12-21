@@ -57,10 +57,7 @@ export function sidebarPositions(order: CharacterOrder): Map<string, number> {
     return positions
 }
 
-/**
- * The folder tab: sidebar entries of listed characters. With a query, characters must match it and a folder stays when
- * its name or a member matches; a folder whose name matches keeps all its members.
- */
+/** The folder tab: sidebar entries of listed characters. With a query, only matching characters stay, in their folders. */
 export function folderView(order: CharacterOrder, listed: ReadonlyMap<string, CatalogCharacter>, search: string): CatalogRootItem[] {
     const query = normalizeCatalogSearch(search)
     const items: CatalogRootItem[] = []
@@ -71,10 +68,8 @@ export function folderView(order: CharacterOrder, listed: ReadonlyMap<string, Ca
             continue
         }
         const present = entry.data.filter(id => listed.has(id))
-        if (!present.length) continue
-        const named = !!query && matches(entry.name, query)
-        const members = query && !named ? present.filter(id => matches(listed.get(id)!.name, query)) : present
-        if (query && !members.length) continue
+        const members = present.filter(id => matches(listed.get(id)!.name, query))
+        if (!members.length) continue
         items.push({ kind: 'folder', id: entry.id, folder: entry, members, total: present.length })
     }
     return items

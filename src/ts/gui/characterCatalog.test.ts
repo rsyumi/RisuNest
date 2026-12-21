@@ -29,11 +29,10 @@ describe('folderView', () => {
             .toEqual(['a', 'F:bc', 'd'])
     })
 
-    it('keeps a folder with only its matching characters, or all of them when its own name matches', () => {
+    it('keeps a folder with only its matching characters, and not for a match on its own name', () => {
         expect(folderView(order, listed, 'ca').map(item => item.kind === 'folder' ? `${item.id}:${item.members.join('')}/${item.total}` : item.id))
             .toEqual(['F:c/2'])
-        expect(folderView(order, listed, 'fant').map(item => item.kind === 'folder' ? `${item.id}:${item.members.join('')}` : item.id))
-            .toEqual(['F:bc'])
+        expect(folderView(order, listed, 'fant')).toEqual([])
         expect(folderView(order, listed, 'D A N').map(item => item.id)).toEqual(['d'])
     })
 })
@@ -175,4 +174,3 @@ describe('moveCatalogItems and the sidebar', () => {
         expect(compared).toBeGreaterThan(150)
     })
 })
-

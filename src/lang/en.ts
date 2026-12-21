@@ -2226,8 +2226,6 @@ export const languageEnglish = {
             deleteManyDescription: 'The selected characters and all their chats are deleted permanently and cannot be recovered.',
             archiveManyTitle: 'Archive {0} characters?',
             restoreManyTitle: 'Restore {0} characters?',
-            purgeInDays: 'Deleted in {0} days',
-            purgeInHours: 'Deleted in {0} hours',
         },
         appLock: {
             title: 'App lock',

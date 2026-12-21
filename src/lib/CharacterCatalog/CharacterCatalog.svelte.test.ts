@@ -5,9 +5,9 @@ import type { folder } from 'src/ts/storage/database.svelte'
 import { DBState, MobileSearch } from 'src/ts/stores.svelte'
 import { readRepresentativeImagePriority } from 'src/ts/ui/representativeImagePriority'
 import { catalogView, hideCatalogToast } from 'src/ts/gui/characterCatalogActions.svelte'
-import { alertActionConfirm, alertCheckboxConfirm } from 'src/ts/alert'
-import { deleteFolderFromManager, folderManager } from 'src/ts/gui/folderManager.svelte'
-import { changeChar, getCharImage } from 'src/ts/characters'
+import { alertActionConfirm, alertCheckboxConfirm, alertError } from 'src/ts/alert'
+import { closeFolderManager, deleteFolderFromManager, folderManager } from 'src/ts/gui/folderManager.svelte'
+import { changeChar, getCharImage, removeConfirmedCharacter } from 'src/ts/characters'
 import { getCatalogConversationCount } from 'src/ts/storage/workingSetCatalog'
 import { archiveCharactersWithConfirmation, restoreArchivedCharacters } from 'src/ts/storage/characterArchive'
 import CharacterCatalog from './CharacterCatalog.svelte'
@@ -315,6 +315,34 @@ describe('CharacterCatalog', () => {
         expect(DBState.db.characters.filter(entry => entry.trashTime !== undefined)).toEqual([])
     })
 
+    it('offers undo for what was trashed before a failure, and keeps an order change made elsewhere meanwhile', async () => {
+        const trashOne = vi.mocked(removeConfirmedCharacter).getMockImplementation()!
+        vi.mocked(removeConfirmedCharacter)
+            .mockImplementationOnce(async (...args) => {
+                const outcome = await trashOne(...args)
+                DBState.db.characterOrder = ['b', 'd', 'c']
+                return outcome
+            })
+            .mockRejectedValueOnce(new Error('synthetic save failure'))
+        DBState.db.characters = ['a', 'b', 'c', 'd'].map(id => character(id, id.toUpperCase(), 0))
+        DBState.db.characterOrder = ['a', 'b', 'c', 'd']
+        show()
+        await tick()
+        document.querySelector<HTMLButtonElement>(`[aria-label="${language.select}"]`)!.click()
+        await tick()
+        item('a').querySelector<HTMLButtonElement>('[role="checkbox"]')!.click()
+        item('b').querySelector<HTMLButtonElement>('[role="checkbox"]')!.click()
+        await tick()
+        button(language.remove).click()
+
+        await vi.waitFor(() => expect(toast()).toBe(strings.trashed.replace('{0}', '1')))
+        expect(alertError).toHaveBeenCalledOnce()
+        expect(order()).toEqual(['b', 'd', 'c'])
+        button(strings.undo).click()
+        await vi.waitFor(() => expect(toast()).toBe(strings.undone))
+        expect(order()).toEqual(['b', 'd', 'c', 'a'])
+    })
+
     it('drags every selected character into a folder tile once the centre arms', async () => {
         vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
         DBState.db.characters = ['a', 'b', 'c'].map(id => character(id, id.toUpperCase(), 0))
@@ -324,8 +352,11 @@ describe('CharacterCatalog', () => {
         document.querySelector<HTMLButtonElement>(`[aria-label="${language.select}"]`)!.click()
         await tick()
         item('a').querySelector<HTMLButtonElement>('[role="checkbox"]')!.click()
-        item('c').querySelector<HTMLButtonElement>('[role="checkbox"]')!.click()
+        // A range leaves out the characters of the closed folder between its ends.
+        item('c').querySelector('[role="checkbox"]')!.dispatchEvent(new MouseEvent('click', { bubbles: true, shiftKey: true }))
         await tick()
+        expect(document.querySelector('.catalog-ttl')?.textContent).toBe(strings.selected.replace('{0}', '2'))
+        expect(document.querySelector('[data-catalog-dock]')).toBeNull()
 
         const tile = item('F')
         tile.getBoundingClientRect = () => ({ left: 0, top: 0, right: 100, bottom: 100, width: 100, height: 100, x: 0, y: 0, toJSON() {} }) as DOMRect
@@ -334,6 +365,7 @@ describe('CharacterCatalog', () => {
         pointer(window, 'pointermove', 'mouse', 50, 45)
         await tick()
         expect(document.querySelector('.catalog-hint')?.textContent).toBe(strings.putInto.replace('{0}', 'Fantasy'))
+        expect(document.querySelector('[data-catalog-dock="into"]')).not.toBeNull()
         vi.advanceTimersByTime(150)
         pointer(window, 'pointerup', 'mouse', 50, 45)
         await tick()
@@ -389,26 +421,34 @@ describe('CharacterCatalog', () => {
         expect(document.querySelector('.catalog-toast button')).toBeNull()
     })
 
-    it('offers undo after the folder manager deletes a folder it opened from the catalog', async () => {
+    it('offers undo for what the folder manager deletes, and not for an order change made elsewhere while it is open', async () => {
         vi.mocked(alertActionConfirm).mockResolvedValueOnce(true)
-        DBState.db.characters = ['a', 'b'].map(id => character(id, id.toUpperCase(), 0))
-        DBState.db.characterOrder = [folderOf('F', 'Fantasy', ['a', 'b'])]
+        DBState.db.characters = ['a', 'b', 'c'].map(id => character(id, id.toUpperCase(), 0))
+        DBState.db.characterOrder = [folderOf('F', 'Fantasy', ['a', 'b']), 'c']
         show()
         await tick()
+        const manage = async () => {
+            item('F').dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }))
+            await tick()
+            button(language.risuNest.folderManager.dialog).click()
+            await tick()
+            expect(folderManager.folderId).toBe('F')
+        }
 
-        item('F').dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }))
+        await manage()
+        DBState.db.characterOrder = ['c', folderOf('F', 'Fantasy', ['a', 'b'])]
+        closeFolderManager()
         await tick()
-        button(language.risuNest.folderManager.dialog).click()
-        await tick()
-        expect(folderManager.folderId).toBe('F')
+        expect(toast()).toBeUndefined()
+
+        await manage()
         await deleteFolderFromManager()
         await tick()
-
-        expect(order()).toEqual(['a', 'b'])
+        expect(order()).toEqual(['c', 'a', 'b'])
         expect(toast()).toBe(strings.folderDeleted)
         button(strings.undo).click()
         await tick()
-        expect(order()).toEqual(['F[a,b]'])
+        expect(order()).toEqual(['c', 'F[a,b]'])
     })
 
     it('archives from the menu with undo where archiving exists, and asks to restore an archived character instead of opening it', async () => {

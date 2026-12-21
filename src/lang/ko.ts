@@ -2047,8 +2047,6 @@ export const languageKorean = {
             deleteManyDescription: '선택한 캐릭터와 모든 채팅이 영구적으로 삭제되며, 되돌릴 수 없습니다.',
             archiveManyTitle: '캐릭터 {0}개를 보관하시겠습니까?',
             restoreManyTitle: '캐릭터 {0}개를 복원하시겠습니까?',
-            purgeInDays: '{0}일 후 영구 삭제',
-            purgeInHours: '{0}시간 후 영구 삭제',
         },
         appLock: {
             title: '앱 잠금',

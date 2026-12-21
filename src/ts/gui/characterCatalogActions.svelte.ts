@@ -7,7 +7,7 @@ import { checkCharOrder } from '../globalApi.svelte'
 import { doingChat } from '../process/index.svelte'
 import { backgroundErrorMessage } from '../storage/backgroundErrorMessage'
 import { archiveCharactersWithConfirmation, restoreArchivedCharacters } from '../storage/characterArchive'
-import { appendCharacterIdToOrder } from '../storage/characterOrderMutation'
+import { activeCharacterIds, appendCharacterIdToOrder, repairCharacterOrder } from '../storage/characterOrderMutation'
 import type { folder } from '../storage/database.svelte'
 import { mutatePersistentCharacterDetail } from '../storage/persistentDataRuntime.svelte'
 import { DBState } from '../stores.svelte'
@@ -67,6 +67,7 @@ export function currentCatalogOrder(): CharacterOrder {
 }
 const orderKey = (order: CharacterOrder) => JSON.stringify(order)
 const orderIs = (order: CharacterOrder) => orderKey(currentCatalogOrder()) === orderKey(order)
+const findIn = (order: CharacterOrder, id: string) => order.find((entry): entry is folder => typeof entry !== 'string' && entry.id === id)
 
 function writeOrder(next: CharacterOrder) {
     DBState.db.characterOrder = next
@@ -108,7 +109,7 @@ export function moveCatalog(moving: CatalogMoving, drop: CatalogDrop, anchorOf?:
         return true
     }
     if (drop.type === 'into') {
-        const target = next.find((entry): entry is folder => typeof entry !== 'string' && entry.id === drop.folder)
+        const target = findIn(next, drop.folder)
         undoableOrder(strings.movedInto.replace('{0}', target?.name ?? ''), before)
     } else if (drop.type === 'out') {
         undoableOrder(strings.movedOut, before)
@@ -118,23 +119,26 @@ export function moveCatalog(moving: CatalogMoving, drop: CatalogDrop, anchorOf?:
     return true
 }
 
-let managerBefore: { folderId: string, order: CharacterOrder } | null = null
+let managerBefore: folder | null = null
 
 /** Opens the folder manager and offers undo for what it saves or deletes. */
 export function openCatalogFolderManager(folderId: string, anchor: { top: number, right: number }) {
-    managerBefore = { folderId, order: currentCatalogOrder() }
+    managerBefore = findIn(currentCatalogOrder(), folderId) ?? null
     openFolderManager(folderId, anchor)
     if (folderManager.folderId !== folderId) managerBefore = null
 }
 
-/** Call from an effect that reads `folderManager.folderId`. */
+/** Call from an effect that reads `folderManager.folderId`. Undo restores only that folder, as it was when opened. */
 export function settleCatalogFolderManager() {
-    if (!managerBefore || folderManager.folderId === managerBefore.folderId) return
-    const { folderId, order } = managerBefore
+    const entry = managerBefore
+    if (!entry || folderManager.folderId === entry.id) return
     managerBefore = null
-    if (orderIs(order)) return
-    const removed = !currentCatalogOrder().some(entry => typeof entry !== 'string' && entry.id === folderId)
-    undoableOrder(removed ? text().folderDeleted : text().folderEdited, order)
+    const order = currentCatalogOrder()
+    const now = findIn(order, entry.id)
+    const restored = now ? order.map(item => item === now ? { ...entry, data: now.data } : item) : withoutCatalogCharacters(order, entry.data)
+    // A deleted folder left its characters where it was.
+    if (!now) restored.splice(Math.max(0, order.findIndex(item => typeof item === 'string' && entry.data.includes(item))), 0, entry)
+    if (orderKey(restored) !== orderKey(order)) undoableOrder(now ? text().folderEdited : text().folderDeleted, restored)
 }
 
 function generating(): boolean {
@@ -160,92 +164,71 @@ async function confirmRemoval(ids: string[], names: string[], permanent: boolean
     return result.confirmed
 }
 
-async function recoverFromTrash(ids: string[]): Promise<string[]> {
-    const recovered: string[] = []
-    for (const id of ids) {
-        const changed = await mutatePersistentCharacterDetail(id, 'character-restore', ({ root, character }) => {
-            if (character.trashTime === undefined) return
-            delete character.trashTime
-            appendCharacterIdToOrder(root, id)
-        })
-        if (changed) recovered.push(id)
-    }
-    return recovered
-}
-
-async function moveToTrash(ids: string[]): Promise<string[]> {
-    const trashed: string[] = []
-    for (const id of ids) {
-        // With a trash callback the sidebar order drops the folders this leaves empty, as moves in the catalog do.
-        const outcome = await removeConfirmedCharacter(id, 'normal', () => {})
-        if (outcome === 'blocked') {
-            generating()
-            break
-        }
-        if (outcome === 'removed') trashed.push(id)
-    }
-    return trashed
-}
-
-async function guarded(run: () => Promise<void>) {
+/** Applies `step` to each character in turn and resolves the ones it changed, stopping at 'stop' or a failure. */
+async function eachCharacter(ids: string[], step: (id: string) => Promise<boolean | 'stop'>): Promise<string[]> {
+    const done: string[] = []
     try {
-        await run()
+        for (const id of ids) {
+            const result = await step(id)
+            if (result === 'stop') break
+            if (result) done.push(id)
+        }
     } catch (error) {
         alertError(backgroundErrorMessage(error))
     }
+    return done
 }
+
+const recoverFromTrash = (ids: string[]) => eachCharacter(ids, id => mutatePersistentCharacterDetail(id, 'character-restore', ({ root, character }) => {
+    if (character.trashTime === undefined) return
+    delete character.trashTime
+    appendCharacterIdToOrder(root, id)
+}))
+
+// With a trash callback the sidebar order drops the folders this leaves empty, as moves in the catalog do.
+const removeCharacters = (ids: string[], type: 'normal' | 'permanent') => eachCharacter(ids, async id => {
+    const outcome = await removeConfirmedCharacter(id, type, type === 'normal' ? () => {} : undefined)
+    if (outcome !== 'blocked') return outcome === 'removed'
+    generating()
+    return 'stop'
+})
 
 /** Moves characters to the trash after one confirmation; undo puts them back where they were. */
-export function trashCatalogCharacters(ids: string[], names: string[]) {
-    return guarded(async () => {
-        if (!ids.length || generating() || !await confirmRemoval(ids, names, false)) return
-        const before = currentCatalogOrder()
-        const trashed = await moveToTrash(ids)
-        if (!trashed.length) return
-        const after = withoutCatalogCharacters(currentCatalogOrder(), trashed)
-        showCatalogToast(count(text().trashed, trashed.length), [{
-            label: text().undo,
-            run: () => guarded(async () => {
-                const recovered = await recoverFromTrash(trashed)
-                // Recovered characters come back at the end; their former places are restored while nothing else changed.
-                if (orderKey(withoutCatalogCharacters(currentCatalogOrder(), recovered)) === orderKey(after)) {
-                    writeOrder(withoutCatalogCharacters(before, trashed.filter(id => !recovered.includes(id))))
-                }
-                showCatalogToast(text().undone)
-            }),
-        }])
-    })
-}
-
-export function recoverCatalogCharacters(ids: string[]) {
-    return guarded(async () => {
-        if (!ids.length) return
-        const recovered = await recoverFromTrash(ids)
-        if (!recovered.length) return
-        showCatalogToast(count(text().recovered, recovered.length), [{
-            label: text().undo,
-            run: () => guarded(async () => {
-                await moveToTrash(recovered)
-                showCatalogToast(text().undone)
-            }),
-        }])
-    })
-}
-
-export function deleteCatalogCharacters(ids: string[], names: string[]) {
-    return guarded(async () => {
-        if (!ids.length || generating() || !await confirmRemoval(ids, names, true)) return
-        let deleted = 0
-        for (const id of ids) {
-            const outcome = await removeConfirmedCharacter(id, 'permanent')
-            if (outcome === 'blocked') {
-                generating()
-                break
+export async function trashCatalogCharacters(ids: string[], names: string[]) {
+    if (!ids.length || generating() || !await confirmRemoval(ids, names, false)) return
+    const before = currentCatalogOrder()
+    const trashed = await removeCharacters(ids, 'normal')
+    if (!trashed.length) return
+    // What trashing alone leaves; any other change to the order keeps the recovered characters at the end.
+    const after = repairCharacterOrder(before, activeCharacterIds(DBState.db.characters))
+    showCatalogToast(count(text().trashed, trashed.length), [{
+        label: text().undo,
+        run: async () => {
+            const recovered = await recoverFromTrash(trashed)
+            if (!recovered.length) return
+            if (orderKey(withoutCatalogCharacters(currentCatalogOrder(), recovered)) === orderKey(after)) {
+                writeOrder(withoutCatalogCharacters(before, trashed.filter(id => !recovered.includes(id))))
             }
-            if (outcome === 'removed') deleted++
-        }
-        if (deleted) showCatalogToast(count(text().deleted, deleted))
-    })
+            showCatalogToast(text().undone)
+        },
+    }])
+}
+
+export async function recoverCatalogCharacters(ids: string[]) {
+    const recovered = await recoverFromTrash(ids)
+    if (!recovered.length) return
+    showCatalogToast(count(text().recovered, recovered.length), [{
+        label: text().undo,
+        run: async () => {
+            if ((await removeCharacters(recovered, 'normal')).length) showCatalogToast(text().undone)
+        },
+    }])
+}
+
+export async function deleteCatalogCharacters(ids: string[], names: string[]) {
+    if (!ids.length || generating() || !await confirmRemoval(ids, names, true)) return
+    const deleted = await removeCharacters(ids, 'permanent')
+    if (deleted.length) showCatalogToast(count(text().deleted, deleted.length))
 }
 
 export async function archiveCatalogCharacters(ids: string[], confirm = true) {
