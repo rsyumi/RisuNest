@@ -406,7 +406,7 @@ impl Diagnostics {
                     StoreError::CommitDecode { .. } => "commit-decode",
                     StoreError::Committed { .. } => "committed", StoreError::Validation { .. } => "validation",
                     StoreError::SchemaMismatch { .. } => "schema-mismatch", StoreError::UpgradePending => "upgrade-pending",
-                    StoreError::Store { .. } => "store-error",
+                    StoreError::DiskFull { .. } | StoreError::Store { .. } => "store-error",
                 };
                 let revision = if let StoreError::Committed { revision, .. } = error { Some(*revision) } else { committed_revision };
                 (revision, if revision.is_some() { "committed-error" } else { "failed" }, Some(code))

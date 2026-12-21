@@ -753,7 +753,7 @@ fn store_error(error: StoreError) -> NativeJobError {
         }
         StoreError::CommitDecode { .. } | StoreError::Validation { .. } => NativeJobError::new("invalid-input", error.to_string()),
         StoreError::AssetInventoryBusy => NativeJobError::new("library-operation-busy", error.to_string()),
-        StoreError::Store { .. } => NativeJobError::new("transport-failed", error.to_string()),
+        StoreError::DiskFull { .. } | StoreError::Store { .. } => NativeJobError::new("transport-failed", error.to_string()),
     }
 }
 

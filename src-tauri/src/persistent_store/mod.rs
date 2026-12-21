@@ -325,6 +325,8 @@ pub(crate) enum StoreError {
     /// The library is in the released layout. Only the start opens it, after converting it.
     UpgradePending,
     #[serde(rename = "store-error")]
+    DiskFull { message: String },
+    #[serde(rename = "store-error")]
     Store {
         message: String,
     },
@@ -346,7 +348,7 @@ impl std::fmt::Display for StoreError {
             Self::CommitBusy => formatter.write_str("previous commit is still finishing"),
             Self::AssetInventoryBusy => formatter.write_str("asset inventory is held by another library operation"),
             Self::UpgradePending => formatter.write_str("the library is converted by the next start"),
-            Self::Committed { message, .. } | Self::CommitDecode { message } | Self::Validation { message } | Self::SchemaMismatch { message } | Self::Store { message } => formatter.write_str(message),
+            Self::Committed { message, .. } | Self::CommitDecode { message } | Self::Validation { message } | Self::SchemaMismatch { message } | Self::DiskFull { message } | Self::Store { message } => formatter.write_str(message),
         }
     }
 }
@@ -366,7 +368,7 @@ impl crate::native_log::CommandFailure for StoreError {
             Self::Validation { .. } => "validation",
             Self::SchemaMismatch { .. } => "schema-mismatch",
             Self::UpgradePending => "upgrade-pending",
-            Self::Store { .. } => "store-error",
+            Self::DiskFull { .. } | Self::Store { .. } => "store-error",
         }
         .into()
     }
@@ -389,17 +391,17 @@ impl crate::native_log::CommandFailure for StoreError {
 
 impl From<rusqlite::Error> for StoreError {
     fn from(error: rusqlite::Error) -> Self {
-        Self::Store {
-            message: crate::native_log::sqlite_failure(&error),
-        }
+        let message = crate::native_log::sqlite_failure(&error);
+        if error.sqlite_error_code() == Some(rusqlite::ErrorCode::DiskFull) { Self::DiskFull { message } }
+        else { Self::Store { message } }
     }
 }
 
 impl From<std::io::Error> for StoreError {
     fn from(error: std::io::Error) -> Self {
-        Self::Store {
-            message: crate::native_log::io_failure(&error),
-        }
+        let message = crate::native_log::io_failure(&error);
+        if error.kind() == std::io::ErrorKind::StorageFull { Self::DiskFull { message } }
+        else { Self::Store { message } }
     }
 }
 

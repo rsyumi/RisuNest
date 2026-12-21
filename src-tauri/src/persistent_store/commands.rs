@@ -1206,14 +1206,14 @@ fn upgrade_store_at_start<S: Fn(&Path) -> std::io::Result<u64>>(
     if store.is_some() {
         return Ok(None);
     }
+    let database = app_data_dir.join("persistent").join(super::DATABASE_FILE);
+    if !super::upgrade_v2::pending(&database)? { return Ok(None); }
+    // Device recovery already holds exclusive file admission for its entire session.
+    let permit = operation_guard.map(|_| upgrade.admission.file(true))
+        .transpose().map_err(|_| StoreError::AssetInventoryBusy)?;
+    let repository = (upgrade.repository_lock)()?.ok_or(StoreError::AssetInventoryBusy)?;
     let retained_stage = crate::device_backup::active_native_portable_stage(app_data_dir)
         .map_err(|failure| StoreError::Validation { message: failure.to_string() })?;
-    let permit = upgrade.admission.file(true).ok();
-    let repository = (upgrade.repository_lock)()?;
-    let database = app_data_dir.join("persistent").join(super::DATABASE_FILE);
-    if (permit.is_none() || repository.is_none()) && super::upgrade_v2::pending(&database)? {
-        return Err(StoreError::AssetInventoryBusy);
-    }
     // A phase change goes out at once, progress within a phase at the interval.
     let mut sent: Option<(UpgradePhase, std::time::Instant)> = None;
     let upgraded = upgrade_library(
@@ -3664,7 +3664,9 @@ mod tests {
         assert_eq!(version(), super::super::schema::SCHEMA_VERSION);
         // Device recovery runs it while its maintenance holds the renderer gate.
         let maintenance = state.acquire_device_maintenance().unwrap();
+        let startup = admission.file(true).unwrap();
         assert!(matches!(upgrade(&state, &|_| Ok(0), hour, &ignored), Some(StartUpgrade::NoSpace { shortfall_bytes: Some(bytes) }) if bytes > 0));
+        drop(startup);
         drop(maintenance);
         assert_eq!(version(), super::super::schema::SCHEMA_VERSION);
 

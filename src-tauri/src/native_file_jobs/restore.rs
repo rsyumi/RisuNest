@@ -3337,7 +3337,7 @@ pub(super) fn store_error(error: StoreError) -> NativeJobError {
         StoreError::Validation { message } if message == "binding-authority-changed" => {
             NativeJobError::new("revision-conflict", message)
         }
-        StoreError::Committed { message, .. } | StoreError::CommitDecode { message } | StoreError::Validation { message } | StoreError::SchemaMismatch { message } | StoreError::Store { message } => {
+        StoreError::Committed { message, .. } | StoreError::CommitDecode { message } | StoreError::Validation { message } | StoreError::SchemaMismatch { message } | StoreError::DiskFull { message } | StoreError::Store { message } => {
             NativeJobError::new("store-error", message)
         }
     }
