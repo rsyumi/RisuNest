@@ -315,14 +315,10 @@ describe('CharacterCatalog', () => {
         expect(DBState.db.characters.filter(entry => entry.trashTime !== undefined)).toEqual([])
     })
 
-    it('offers undo for what was trashed before a failure, and keeps an order change made elsewhere meanwhile', async () => {
+    it('offers undo for what was trashed before a failure, and withdraws it once the order changes elsewhere', async () => {
         const trashOne = vi.mocked(removeConfirmedCharacter).getMockImplementation()!
         vi.mocked(removeConfirmedCharacter)
-            .mockImplementationOnce(async (...args) => {
-                const outcome = await trashOne(...args)
-                DBState.db.characterOrder = ['b', 'd', 'c']
-                return outcome
-            })
+            .mockImplementationOnce(trashOne)
             .mockRejectedValueOnce(new Error('synthetic save failure'))
         DBState.db.characters = ['a', 'b', 'c', 'd'].map(id => character(id, id.toUpperCase(), 0))
         DBState.db.characterOrder = ['a', 'b', 'c', 'd']
@@ -337,10 +333,10 @@ describe('CharacterCatalog', () => {
 
         await vi.waitFor(() => expect(toast()).toBe(strings.trashed.replace('{0}', '1')))
         expect(alertError).toHaveBeenCalledOnce()
-        expect(order()).toEqual(['b', 'd', 'c'])
-        button(strings.undo).click()
-        await vi.waitFor(() => expect(toast()).toBe(strings.undone))
-        expect(order()).toEqual(['b', 'd', 'c', 'a'])
+        expect(order()).toEqual(['b', 'c', 'd'])
+        DBState.db.characterOrder = ['b', 'd', 'c']
+        await tick()
+        expect(toast()).toBeUndefined()
     })
 
     it('drags every selected character into a folder tile once the centre arms', async () => {
@@ -437,6 +433,7 @@ describe('CharacterCatalog', () => {
 
         await manage()
         DBState.db.characterOrder = ['c', folderOf('F', 'Fantasy', ['a', 'b'])]
+        await tick()
         closeFolderManager()
         await tick()
         expect(toast()).toBeUndefined()
@@ -444,6 +441,7 @@ describe('CharacterCatalog', () => {
         await manage()
         folderManager.draft!.name = 'Renamed'
         DBState.db.characterOrder = [folderOf('F', 'Fantasy', ['a']), 'b', 'c']
+        await tick()
         await saveFolderManager()
         await tick()
         expect(toast()).toBe(strings.folderEdited)

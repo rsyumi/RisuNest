@@ -7,13 +7,12 @@ import { checkCharOrder } from '../globalApi.svelte'
 import { doingChat } from '../process/index.svelte'
 import { backgroundErrorMessage } from '../storage/backgroundErrorMessage'
 import { archiveCharactersWithConfirmation, restoreArchivedCharacters } from '../storage/characterArchive'
-import { activeCharacterIds, appendCharacterIdToOrder, repairCharacterOrder } from '../storage/characterOrderMutation'
+import { appendCharacterIdToOrder } from '../storage/characterOrderMutation'
 import type { folder } from '../storage/database.svelte'
 import { mutatePersistentCharacterDetail } from '../storage/persistentDataRuntime.svelte'
 import { DBState } from '../stores.svelte'
 import {
     moveCatalogItems,
-    withoutCatalogCharacters,
     type CatalogDrop,
     type CatalogMoving,
     type CatalogSort,
@@ -78,13 +77,16 @@ export function newCatalogFolder(data: string[]): folder {
     return { name: language.risuNest.folderManager.defaultName, data, color: '', id: v4() }
 }
 
-/** Offers undo for an order change while the order is still the one the change produced. */
-function undoableOrder(message: string, before: CharacterOrder, extra: ToastAction[] = []) {
+/**
+ * Offers undo for an order change while the order is still the one the change produced. Undo first runs `restore`,
+ * which resolves the characters it brought back, and stops when it brings none back.
+ */
+function undoableOrder(message: string, before: CharacterOrder, extra: ToastAction[] = [], restore?: () => Promise<string[]>) {
     const after = currentCatalogOrder()
     showCatalogToast(message, [...extra, {
         label: text().undo,
-        run: () => {
-            if (!orderIs(after)) return
+        run: async () => {
+            if (!orderIs(after) || (restore && !(await restore()).length)) return
             writeOrder(before)
             showCatalogToast(text().undone)
         },
@@ -119,26 +121,28 @@ export function moveCatalog(moving: CatalogMoving, drop: CatalogDrop, anchorOf?:
     return true
 }
 
-let managerBefore: folder | null = null
+let managed: { id: string, before: CharacterOrder } | null = null
 
 /** Opens the folder manager and offers undo for what it saves or deletes. */
 export function openCatalogFolderManager(folderId: string, anchor: { top: number, right: number }) {
-    managerBefore = findIn(currentCatalogOrder(), folderId) ?? null
     openFolderManager(folderId, anchor)
-    if (folderManager.folderId !== folderId) managerBefore = null
+    managed = folderManager.folderId === folderId ? { id: folderId, before: currentCatalogOrder() } : null
 }
 
-/** Call from an effect that reads `folderManager.folderId`. Undo restores only that folder, as it was when opened. */
+/**
+ * Call from an effect that reads `folderManager.folderId`. While the manager is open this follows the order, so undo
+ * restores the order as it was just before the manager saved or deleted.
+ */
 export function settleCatalogFolderManager() {
-    const entry = managerBefore
-    if (!entry || folderManager.folderId === entry.id) return
-    managerBefore = null
+    if (!managed) return
     const order = currentCatalogOrder()
-    const now = findIn(order, entry.id)
-    const restored = now ? order.map(item => item === now ? { ...entry, data: now.data } : item) : withoutCatalogCharacters(order, entry.data)
-    // A deleted folder left its characters where it was.
-    if (!now) restored.splice(Math.max(0, order.findIndex(item => typeof item === 'string' && entry.data.includes(item))), 0, entry)
-    if (orderKey(restored) !== orderKey(order)) undoableOrder(now ? text().folderEdited : text().folderDeleted, restored)
+    if (folderManager.folderId === managed.id) {
+        managed.before = order
+        return
+    }
+    const { id, before } = managed
+    managed = null
+    if (orderKey(order) !== orderKey(before)) undoableOrder(findIn(order, id) ? text().folderEdited : text().folderDeleted, before)
 }
 
 function generating(): boolean {
@@ -198,20 +202,7 @@ export async function trashCatalogCharacters(ids: string[], names: string[]) {
     if (!ids.length || generating() || !await confirmRemoval(ids, names, false)) return
     const before = currentCatalogOrder()
     const trashed = await removeCharacters(ids, 'normal')
-    if (!trashed.length) return
-    // What trashing alone leaves; any other change to the order keeps the recovered characters at the end.
-    const after = repairCharacterOrder(before, activeCharacterIds(DBState.db.characters))
-    showCatalogToast(count(text().trashed, trashed.length), [{
-        label: text().undo,
-        run: async () => {
-            const recovered = await recoverFromTrash(trashed)
-            if (!recovered.length) return
-            if (orderKey(withoutCatalogCharacters(currentCatalogOrder(), recovered)) === orderKey(after)) {
-                writeOrder(withoutCatalogCharacters(before, trashed.filter(id => !recovered.includes(id))))
-            }
-            showCatalogToast(text().undone)
-        },
-    }])
+    if (trashed.length) undoableOrder(count(text().trashed, trashed.length), before, [], () => recoverFromTrash(trashed))
 }
 
 export async function recoverCatalogCharacters(ids: string[]) {

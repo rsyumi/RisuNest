@@ -5,7 +5,6 @@ import {
     moveCatalogItems,
     sortedCharacters,
     sidebarPositions,
-    withoutCatalogCharacters,
     type CatalogCharacter,
     type CatalogDrop,
     type CharacterOrder,
@@ -29,10 +28,11 @@ describe('folderView', () => {
             .toEqual(['a', 'F:bc', 'd'])
     })
 
-    it('keeps a folder with only its matching characters, and not for a match on its own name', () => {
+    it('keeps a folder with only its matching characters, or all of them when its own name matches', () => {
         expect(folderView(order, listed, 'ca').map(item => item.kind === 'folder' ? `${item.id}:${item.members.join('')}/${item.total}` : item.id))
             .toEqual(['F:c/2'])
-        expect(folderView(order, listed, 'fant')).toEqual([])
+        expect(folderView(order, listed, 'fant').map(item => item.kind === 'folder' ? `${item.id}:${item.members.join('')}` : item.id))
+            .toEqual(['F:bc'])
         expect(folderView(order, listed, 'D A N').map(item => item.id)).toEqual(['d'])
     })
 })
@@ -128,12 +128,6 @@ describe('moveCatalogItems', () => {
         expect(moveCatalogItems(order, { kind: 'folder', id: 'G' }, { type: 'before', id: 'b', parent: 'F' }, create)).toBe(order)
         expect(moveCatalogItems(order, { kind: 'folder', id: 'G' }, { type: 'into', folder: 'F' }, create)).toBe(order)
         expect(moveCatalogItems(order, { kind: 'folder', id: 'F' }, { type: 'after', id: 'a' }, create)).toBe(order)
-    })
-
-    it('removes characters with the folders they empty and keeps a folder that was already empty', () => {
-        const order: CharacterOrder = ['a', f('F', ['b', 'c']), f('E', []), f('G', ['e'])]
-        expect(shape(withoutCatalogCharacters(order, ['a', 'c', 'e']))).toEqual(['F[b]', 'E[]'])
-        expect(withoutCatalogCharacters(order, ['x'])).toEqual(order)
     })
 
     it('keeps folder appearance fields and leaves the input untouched', () => {

@@ -57,7 +57,10 @@ export function sidebarPositions(order: CharacterOrder): Map<string, number> {
     return positions
 }
 
-/** The folder tab: sidebar entries of listed characters. With a query, only matching characters stay, in their folders. */
+/**
+ * The folder tab: sidebar entries of listed characters. With a query, matching characters stay in their folders, and a
+ * folder whose name matches keeps all its characters.
+ */
 export function folderView(order: CharacterOrder, listed: ReadonlyMap<string, CatalogCharacter>, search: string): CatalogRootItem[] {
     const query = normalizeCatalogSearch(search)
     const items: CatalogRootItem[] = []
@@ -68,7 +71,7 @@ export function folderView(order: CharacterOrder, listed: ReadonlyMap<string, Ca
             continue
         }
         const present = entry.data.filter(id => listed.has(id))
-        const members = present.filter(id => matches(listed.get(id)!.name, query))
+        const members = matches(entry.name, query) ? present : present.filter(id => matches(listed.get(id)!.name, query))
         if (!members.length) continue
         items.push({ kind: 'folder', id: entry.id, folder: entry, members, total: present.length })
     }
@@ -198,20 +201,4 @@ export function moveCatalogItems(
     // Only the folders this move empties go away; a folder that was already empty stays.
     const result = list.filter((entry): entry is string | folder => entry !== anchor && (!isFolder(entry) || entry.data.length > 0 || !leaving.has(entry.id)))
     return sameCatalogOrder(order, result) ? order : result
-}
-
-/** The order without these characters and without the folders they leave empty. */
-export function withoutCatalogCharacters(order: CharacterOrder, ids: readonly string[]): CharacterOrder {
-    const gone = new Set(ids)
-    const next: CharacterOrder = []
-    for (const entry of order) {
-        if (!isFolder(entry)) {
-            if (!gone.has(entry)) next.push(entry)
-            continue
-        }
-        const data = entry.data.filter(id => !gone.has(id))
-        if (data.length === entry.data.length) next.push(entry)
-        else if (data.length) next.push({ ...entry, data })
-    }
-    return next
 }
