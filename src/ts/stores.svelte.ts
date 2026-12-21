@@ -28,7 +28,7 @@ export const loadedStore = writable(false)
  * loading spinner.
  */
 export type BootFailure = {
-    kind: 'schema-unsupported' | 'store-open' | 'upgrade-no-space' | 'unknown'
+    kind: 'schema-unsupported' | 'store-open' | 'upgrade-no-space' | 'upgrade-failed' | 'unknown'
     message: string
     stage?: string
     /** Set for `upgrade-no-space`, or null when the shortfall is not known. */

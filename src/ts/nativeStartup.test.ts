@@ -6,7 +6,7 @@ const core = vi.hoisted(() => ({
 vi.mock('@tauri-apps/api/core', () => ({ invoke: core.invoke, Channel: class { onmessage = (_value: unknown) => {} } }))
 
 import { language } from 'src/lang'
-import { classifyBootFailure } from './bootFailureClassification'
+import { classifyBootFailure, isStoreUpgradeRefusal } from './bootFailureClassification'
 import { checkNativeStartupStatus, storeUpgradeText, upgradeStoreAtStart } from './nativeStartup'
 
 const GiB = 1024 ** 3
@@ -58,8 +58,25 @@ describe('store upgrade at start', () => {
         expect(classifyBootFailure(failure, 'persistent-storage')).toMatchObject({
             kind: 'upgrade-no-space', stage: 'persistent-storage', shortfallBytes: 2 * GiB,
         })
-        core.invoke.mockRejectedValueOnce(new Error('synthetic'))
-        await expect(upgradeStoreAtStart(() => {})).rejects.toThrow('synthetic')
+        const refusal = async (result: () => Promise<unknown>) => {
+            core.invoke.mockImplementationOnce(result)
+            const error = await upgradeStoreAtStart(() => {}).then(() => null, (caught: unknown) => caught)
+            return { refusal: isStoreUpgradeRefusal(error), kind: classifyBootFailure(error, 'persistent-storage').kind }
+        }
+        // Another window holding the library, as a refusal or as a file operation that holds it.
+        await expect(refusal(async () => ({ kind: 'busy' }))).resolves.toEqual({ refusal: true, kind: 'store-open' })
+        await expect(refusal(async () => { throw { code: 'library-operation-busy' } }))
+            .resolves.toEqual({ refusal: true, kind: 'store-open' })
+        core.invoke.mockResolvedValueOnce({ kind: 'failed', message: 'an unfinished change is still applying' })
+        const failed = await upgradeStoreAtStart(() => {}).then(() => null, (error: unknown) => error)
+        expect(classifyBootFailure(failed, 'persistent-storage')).toEqual({
+            kind: 'upgrade-failed', stage: 'persistent-storage', message: 'an unfinished change is still applying',
+        })
+        expect(isStoreUpgradeRefusal(failed)).toBe(true)
+        // Any other rejection is not a refused upgrade, so it still counts as a start that stopped.
+        await expect(refusal(async () => { throw new Error('synthetic') })).resolves.toEqual({ refusal: false, kind: 'store-open' })
+        await expect(refusal(async () => { throw { code: 'store-error', message: 'synthetic' } }))
+            .resolves.toEqual({ refusal: false, kind: 'store-open' })
         core.invoke.mockResolvedValueOnce(null)
         await expect(upgradeStoreAtStart(() => {}, true)).resolves.toBe(false)
         expect(core.invoke).toHaveBeenLastCalledWith('pds_store_upgrade_at_start', expect.objectContaining({ deviceRecovery: true }))

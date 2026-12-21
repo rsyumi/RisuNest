@@ -82,6 +82,8 @@ pub(crate) enum Upgrade {
     /// The volume lacks space; the library stays in the released layout. The shortfall is known
     /// only when the estimate before the conversion found it.
     NoSpace { shortfall_bytes: Option<u64> },
+    /// Another connection, in this process or another, has the library open; nothing changed.
+    Busy,
 }
 
 pub(crate) struct UpgradeContext<'a> {
@@ -106,7 +108,9 @@ pub(crate) fn upgrade_library(
     let Some(_upgrade) = released(database_path)? else {
         return Ok(Upgrade::NotNeeded);
     };
-    let (mut connection, version) = open_exclusive(database_path)?;
+    let Some((mut connection, version)) = open_exclusive(database_path)? else {
+        return Ok(Upgrade::Busy);
+    };
     if version != schema::SCHEMA_VERSION {
         return Ok(Upgrade::NotNeeded);
     }
@@ -177,35 +181,34 @@ fn stored_version(connection: &Connection) -> StoreResult<u32> {
 }
 
 /// A connection without shared memory that takes the database file exclusively at its first
-/// read and keeps it until it closes, with the stored schema version.
-fn open_exclusive(database_path: &Path) -> StoreResult<(Connection, u32)> {
-    fn owned<T>(result: rusqlite::Result<T>) -> StoreResult<T> {
-        match result {
-            Err(error) if matches!(error.sqlite_error_code(), Some(ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked)) => {
-                Err(StoreError::Store {
-                    message: "Another RisuNest window or app has the library open, so it was not updated".to_owned(),
-                })
-            }
-            result => Ok(result?),
-        }
-    }
+/// read and keeps it until it closes, with the stored schema version. `None` while another
+/// connection has the file open.
+fn open_exclusive(database_path: &Path) -> StoreResult<Option<(Connection, u32)>> {
     let connection = crate::sqlite_open::open(database_path)?;
     // `cache_size` reads the schema, which is the first read.
-    owned(connection.execute_batch(&format!(
-        "PRAGMA locking_mode = EXCLUSIVE;
-         PRAGMA busy_timeout = {BUSY_TIMEOUT_MS};
-         PRAGMA cache_size = -{CACHE_KIB};
-         PRAGMA temp_store = MEMORY;
-         PRAGMA foreign_keys = OFF;
-         PRAGMA journal_size_limit = 67108864;"
-    )))?;
-    let mode: String = owned(connection.query_row("PRAGMA journal_mode = WAL", [], |row| row.get(0)))?;
+    let opened = (|| -> rusqlite::Result<(String, u32)> {
+        connection.execute_batch(&format!(
+            "PRAGMA locking_mode = EXCLUSIVE;
+             PRAGMA busy_timeout = {BUSY_TIMEOUT_MS};
+             PRAGMA cache_size = -{CACHE_KIB};
+             PRAGMA temp_store = MEMORY;
+             PRAGMA foreign_keys = OFF;
+             PRAGMA journal_size_limit = 67108864;"
+        ))?;
+        let mode = connection.query_row("PRAGMA journal_mode = WAL", [], |row| row.get(0))?;
+        Ok((mode, connection.query_row("PRAGMA user_version", [], |row| row.get(0))?))
+    })();
+    let (mode, version) = match opened {
+        Err(error) if matches!(error.sqlite_error_code(), Some(ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked)) => {
+            return Ok(None);
+        }
+        result => result?,
+    };
     if !mode.eq_ignore_ascii_case("wal") {
         return Err(StoreError::Store { message: format!("The library could not use the write-ahead log ({mode})") });
     }
-    let version = owned(connection.query_row("PRAGMA user_version", [], |row| row.get(0)))?;
     connection.execute_batch("PRAGMA synchronous = FULL")?;
-    Ok((connection, version))
+    Ok(Some((connection, version)))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1500,8 +1503,7 @@ mod tests {
         let other = Connection::open(&path).unwrap();
         let _: i64 = other.query_row("SELECT COUNT(*) FROM characters", [], |row| row.get(0)).unwrap();
         let before = dump(&path);
-        let error = upgrade(&path, &mut |_| Ok(())).unwrap_err();
-        assert!(error.to_string().contains("has the library open"), "{error}");
+        assert_eq!(upgrade(&path, &mut |_| Ok(())).unwrap(), Upgrade::Busy);
         assert_eq!(dump(&path), before);
         drop(other);
         assert_eq!(upgrade(&path, &mut |_| Ok(())).unwrap(), Upgrade::Upgraded);

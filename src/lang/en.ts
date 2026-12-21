@@ -3020,6 +3020,11 @@ export const languageEnglish = {
             downloadedModels: 'Downloaded models',
             translationModels: 'Translation models',
             preservedSources: 'Source preservation area',
+            downloadedModelsHelp: 'Models downloaded to run embedding, summarization, TTS and similar features on this device.',
+            translationModelsHelp: 'Models downloaded when you translate with the translator type set to Firefox.',
+            preservedSourcesHelp: 'Files kept separately when you restored a backup because the restored library does not need them.',
+            snapshotDeleteNote:
+                'Each snapshot shows its size when restored, and deleting it may free less space than that.',
             deleteDownloadedModelsConfirm:
                 'Delete the downloaded models? Models are downloaded again when needed.',
             deleteTranslationModelsConfirm:
@@ -3493,6 +3498,11 @@ export const languageEnglish = {
                 'Not enough storage space to switch the database format. Free up at least {0} and start RisuNest again.',
             upgradeNoSpaceUnknown:
                 'Not enough storage space to switch the database format. Free up storage space and start RisuNest again.',
+            upgradeFailed:
+                'The database format could not be switched. If the same error appears after restarting, save the original data with Save a copy and include the error details when you report the problem.',
+            reclaimTitle: 'Free up storage space',
+            reclaimHelp: 'You can free up storage space by deleting these items.',
+            reclaimFailed: "Couldn't delete it. Try again.",
             unknown:
                 'Startup failed before the app finished loading. The details below show what went wrong.',
             restart: 'Restart',

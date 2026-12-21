@@ -327,13 +327,18 @@ describe("device maintenance bootstrap ordering", () => {
     ]);
   });
 
-  it("explains a lack of space for the switch as the boot failure panel does", async () => {
+  type BootCopy = typeof import("../../../lang/en").languageEnglish.risuNest.boot;
+  const shortfall = 3 * 1024 ** 3;
+  it.each([
+    ["a lack of space", { kind: "no-space", shortfallBytes: shortfall },
+      (boot: BootCopy, format: (bytes: number) => string) => boot.upgradeNoSpace.replace("{0}", format(shortfall))],
+    ["another window holding the library", { kind: "busy" }, (boot: BootCopy) => boot.storeOpen],
+    ["a failed switch", { kind: "failed", message: "synthetic" }, (boot: BootCopy) => boot.upgradeFailed],
+  ])("explains %s for the switch as the boot failure panel does", async (_case, result, explanation) => {
     const reload = vi.fn();
-    const shortfall = 3 * 1024 ** 3;
     state.invoke.mockImplementation((command: string) => {
       if (command === "native_startup_status") return Promise.resolve();
-      if (command === "pds_store_upgrade_at_start")
-        return Promise.resolve({ kind: "no-space", shortfallBytes: shortfall });
+      if (command === "pds_store_upgrade_at_start") return Promise.resolve(result);
       throw new Error(`Unexpected command: ${command}`);
     });
     const boot = (await import("../../../lang/en")).languageEnglish.risuNest.boot;
@@ -343,9 +348,7 @@ describe("device maintenance bootstrap ordering", () => {
 
     const panel = await vi.waitFor(() => {
       const found = document.querySelector("main[role=\"status\"]");
-      expect(found?.querySelector("p")?.textContent).toBe(
-        boot.upgradeNoSpace.replace("{0}", formatRisuNestStorageBytes(shortfall)),
-      );
+      expect(found?.querySelector("p")?.textContent).toBe(explanation(boot, formatRisuNestStorageBytes));
       return found as HTMLElement;
     });
     expect(panel.querySelector("h1")?.textContent).toBe(boot.title);

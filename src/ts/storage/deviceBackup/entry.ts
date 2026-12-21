@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import { classifyBootFailure } from "../../bootFailureClassification";
+import { bootFailureText, classifyBootFailure, isStoreUpgradeRefusal } from "../../bootFailureClassification";
 import {
   checkNativeStartupStatus,
   storeUpgradeText,
@@ -136,21 +136,14 @@ export async function deviceMaintenanceBeforeBootstrap(
     latest = undefined;
     const failure = classifyBootFailure(error);
     try {
-      if (failure.kind !== "upgrade-no-space") throw error;
+      if (!isStoreUpgradeRefusal(error)) throw error;
       const [{ boot }, { formatRisuNestStorageBytes }] = await Promise.all([
         (copy ??= loadCopy(ko)),
         import("../risuNestStorageDashboard"),
       ]);
       // Normal startup waits for the recovery, so this panel gives the boot failure panel's explanation.
       panel().heading.textContent = boot.title;
-      offerRetry(
-        panel(),
-        typeof failure.shortfallBytes === "number"
-          ? boot.upgradeNoSpace.replace("{0}", formatRisuNestStorageBytes(failure.shortfallBytes))
-          : boot.upgradeNoSpaceUnknown,
-        boot.restart,
-        reload,
-      );
+      offerRetry(panel(), bootFailureText(boot, failure, formatRisuNestStorageBytes), boot.restart, reload);
     } catch {
       offerRetry(
         panel(),

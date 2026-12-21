@@ -2841,6 +2841,11 @@ export const languageKorean = {
             downloadedModels: '다운로드한 모델',
             translationModels: '번역 모델',
             preservedSources: '원본 보존 영역',
+            downloadedModelsHelp: '임베딩, 요약, TTS 등을 이 기기에서 실행할 때 다운로드한 모델입니다.',
+            translationModelsHelp: '번역기 타입을 Firefox로 설정해 번역할 때 다운로드한 모델입니다.',
+            preservedSourcesHelp: '백업을 복원할 때 복원한 라이브러리에 필요하지 않아 별도로 보관한 파일입니다.',
+            snapshotDeleteNote:
+                '각 스냅샷에는 복원했을 때의 크기를 표시하며, 삭제해서 확보되는 공간은 이보다 작을 수 있습니다.',
             deleteDownloadedModelsConfirm:
                 '다운로드한 모델을 삭제하시겠습니까? 모델이 필요할 경우 다시 다운로드합니다.',
             deleteTranslationModelsConfirm:
@@ -3313,6 +3318,11 @@ export const languageKorean = {
                 '저장 공간이 부족해 데이터베이스 형식을 전환하지 못했습니다. {0} 이상 확보한 뒤 다시 시작하세요.',
             upgradeNoSpaceUnknown:
                 '저장 공간이 부족해 데이터베이스 형식을 전환하지 못했습니다. 저장 공간을 확보한 뒤 다시 시작하세요.',
+            upgradeFailed:
+                '데이터베이스 형식을 전환하지 못했습니다. 다시 시작해도 같은 오류가 나타나는 경우 사본 저장으로 원본 데이터를 저장하고, 문제를 신고할 때 오류 내용을 함께 보내주세요.',
+            reclaimTitle: '저장 공간 확보',
+            reclaimHelp: '아래 항목을 삭제해 저장 공간을 확보할 수 있습니다.',
+            reclaimFailed: '삭제하지 못했습니다. 다시 시도하세요.',
             unknown:
                 '앱을 불러오는 도중 시작에 실패했습니다. 아래 오류 내용을 확인하세요.',
             restart: '다시 시작',

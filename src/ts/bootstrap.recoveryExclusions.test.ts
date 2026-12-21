@@ -465,21 +465,25 @@ describe('store compaction at start', () => {
         await vi.waitFor(() => expect(showStoreCompactionNotice).toHaveBeenCalledExactlyOnceWith(result))
     })
 
-    it('opens nothing after an upgrade that lacked space and shows the shortfall panel', async () => {
+    // A refusal before the first progress report leaves the stage at opening storage.
+    it.each([
+        ['lacked space', true, { code: 'upgrade-no-space', shortfallBytes: 4096 },
+            { kind: 'upgrade-no-space', stage: 'store-upgrade', shortfallBytes: 4096 }],
+        ['another window kept out', false, { code: 'upgrade-busy' }, { kind: 'store-open', stage: 'persistent-storage' }],
+        ['failed', false, { code: 'upgrade-failed' }, { kind: 'upgrade-failed', stage: 'persistent-storage' }],
+    ] as const)('opens nothing after an upgrade that %s and ends the start', async (_case, reported, code, expected) => {
         const { finishBoot } = await import('./storage/recoveryMode.svelte')
         vi.mocked(finishBoot).mockClear()
         vi.mocked(upgradeStoreAtStart).mockImplementationOnce(async (show) => {
-            show({ phase: 'preflight', done: 0, total: 0 })
-            throw Object.assign(new Error('no space'), { code: 'upgrade-no-space', shortfallBytes: 4096 })
+            if (reported) show({ phase: 'preflight', done: 0, total: 0 })
+            throw Object.assign(new Error('refused'), code)
         })
         await loadData()
         expect(compactRequestedStoreAtStart).not.toHaveBeenCalled()
         expect(initializePersistentStorage).not.toHaveBeenCalled()
-        expect(bootFailure.set).toHaveBeenLastCalledWith({
-            kind: 'upgrade-no-space', message: 'no space', stage: 'store-upgrade', shortfallBytes: 4096,
-        })
+        expect(bootFailure.set).toHaveBeenLastCalledWith({ message: 'refused', ...expected })
         expect(finishBoot).toHaveBeenCalledOnce()
-        expect(startup.stages.mock.calls.flat().at(-1)).toBe('store-upgrade')
+        expect(startup.stages.mock.calls.flat().at(-1)).toBe(expected.stage)
         expect(alertError).not.toHaveBeenCalled()
     })
 
@@ -490,9 +494,13 @@ describe('store compaction at start', () => {
             return true
         })
         vi.mocked(initializePersistentStorage).mockRejectedValueOnce(new Error('synthetic open'))
+        const { finishBoot } = await import('./storage/recoveryMode.svelte')
+        vi.mocked(finishBoot).mockClear()
         await loadData()
         expect(startup.stages.mock.calls.flat()).toEqual(['app-data-directories', 'persistent-storage', 'store-upgrade', 'persistent-storage'])
         expect(bootFailure.set).toHaveBeenLastCalledWith({ kind: 'store-open', message: 'synthetic open', stage: 'persistent-storage' })
+        // A store that would not open still counts as a start that stopped.
+        expect(finishBoot).not.toHaveBeenCalled()
     })
 })
 

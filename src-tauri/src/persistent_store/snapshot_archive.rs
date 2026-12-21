@@ -74,6 +74,11 @@ impl Drop for Scratch {
     }
 }
 
+/// Whether `directory` holds an archive, without creating one.
+pub(super) fn exists(directory: &Path) -> StoreResult<bool> {
+    Ok(directory.join(ARCHIVE_FILE).try_exists()?)
+}
+
 impl Archive {
     pub fn open(directory: &Path) -> StoreResult<Self> {
         let lock = lock_file(directory)?;

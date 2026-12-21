@@ -218,13 +218,13 @@ fn archive_waits_leave_the_store_and_the_async_worker_to_other_commands() {
     let (sent, handle) = (started_sent.clone(), app.handle().clone());
     let list = runtime.spawn(async move {
         sent.send("list").unwrap();
-        pds_snapshot_list(handle.state())
+        pds_snapshot_list(handle.clone(), handle.state())
     });
     let list_started = started.recv_timeout(Duration::from_secs(5));
     let handle = app.handle().clone();
     let delete = runtime.spawn(async move {
         started_sent.send("delete").unwrap();
-        pds_snapshot_delete(handle.state(), snapshot.id)
+        pds_snapshot_delete(handle.clone(), handle.state(), snapshot.id)
     });
     // Each task starts on a worker only after the one before it gave its worker up. A blocked
     // worker also stops the runtime's timers, so the test waits on plain channels.
@@ -242,7 +242,7 @@ fn archive_waits_leave_the_store_and_the_async_worker_to_other_commands() {
     assert!(waiting);
     runtime.block_on(list).unwrap().unwrap();
     runtime.block_on(delete).unwrap().unwrap();
-    assert!(pds_snapshot_list(app.state()).unwrap().is_empty());
+    assert!(pds_snapshot_list(app.handle().clone(), app.state()).unwrap().is_empty());
 }
 
 #[test]

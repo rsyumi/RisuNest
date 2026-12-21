@@ -9,6 +9,8 @@
     import SettingProgress from '../RisuNest/SettingProgress.svelte'
     import SettingToggle from '../RisuNest/SettingToggle.svelte'
     import NumberInput from 'src/lib/UI/GUI/NumberInput.svelte'
+    import KeptStorageRows from '../RisuNest/KeptStorageRows.svelte'
+    import type { KeptStorageKind } from 'src/ts/storage/keptStorage'
     import {
         getDeviceSettings,
         MAX_SNAPSHOT_KEEP_COUNT,
@@ -22,10 +24,8 @@
     import {
         createNativePersistentSnapshot,
         deleteNativePersistentSnapshot,
-        deleteNativePreservedSources,
         executeNativePersistentAssetGc,
         getNativePersistentStorageStats,
-        getNativePreservedSourceBytes,
         listNativePersistentSnapshots,
         previewNativePersistentAssetGc,
         restoreNativePersistentSnapshot,
@@ -40,9 +40,8 @@
     import type { NativeAssetGcCandidate } from 'src/ts/storage/nativePersistentMaintenance'
     import {
         createRisuNestStorageDashboard,
-        deleteDownloadedModels,
-        downloadedModelBytes,
         formatRisuNestStorageBytes,
+        snapshotReasonLabel,
         storageDashboardRollup,
         storageOffDeviceParts,
         type RisuNestStorageCardId,
@@ -91,7 +90,16 @@
         .replace('{0}', formatCount(count))
         .replace('{1}', formatRisuNestStorageBytes(bytes))
     const cardBytes = (id: RisuNestStorageCardId): number => rollup?.cards.find((card) => card.id === id)?.bytes ?? 0
-    let totalBytes = $derived(cardBytes('total'))
+    // Kept data the reader deletes by hand is part of what the app stores.
+    let keptBytes = $state<Partial<Record<KeptStorageKind, number>>>({})
+    let keptRows: KeptStorageRows | undefined = $state()
+    let totalBytes = $derived(cardBytes('total') + Object.values(keptBytes).reduce((sum: number, bytes) => sum + (bytes ?? 0), 0))
+    // Darker shades of the database, record and snapshot colors, visible on both themes.
+    const keptSegments: { id: KeptStorageKind; label: string; color: string }[] = [
+        { id: 'models', label: language.risuNest.storage.downloadedModels, color: 'bg-secondary-600' },
+        { id: 'translationModels', label: language.risuNest.storage.translationModels, color: 'bg-primary-700' },
+        { id: 'preservedSources', label: language.risuNest.storage.preservedSources, color: 'bg-success-600' },
+    ]
     // Built as one string so the separators keep their spaces.
     let offDeviceNote = $derived(
         view.residency
@@ -142,6 +150,10 @@
                       bytes: rollup.conflictBackupBytes,
                       color: 'bg-danger-400',
                   },
+                  // Kept data shows only while it holds something, like its rows.
+                  ...keptSegments
+                      .map((segment) => ({ ...segment, bytes: keptBytes[segment.id] ?? 0 }))
+                      .filter((segment) => segment.bytes > 0),
               ]
             : [],
     )
@@ -150,13 +162,7 @@
     const listNoteClass = 'px-4 py-2 text-sm text-subtext'
     const listEmptyClass = 'border-t border-darkborderc/55 py-2 pr-4 pl-10 text-sm text-subtext'
 
-    function snapshotReason(reason: string): string {
-        const reasons = strings.snapshotReasons
-        if (reason === 'manual') return reasons.manual
-        if (reason === 'periodic') return reasons.periodic
-        if (reason === "data-health-repair") return reasons.dataHealthRepair
-        return ""
-    }
+    const snapshotReason = (reason: string): string => snapshotReasonLabel(strings.snapshotReasons, reason)
 
     // Another operation holding the library refused the action; it works once that operation ends.
     const refusedAsBusy = (error: unknown): boolean =>
@@ -278,32 +284,10 @@
         try { await dashboard.createSnapshot() } catch (error) { await showStorageFailure(error) }
     }
 
-    // Never deleted automatically: a model download can be large and preserved sources may be the only copy.
-    type KeptKind = 'models' | 'translationModels' | 'preservedSources'
-    const translator = () => import('src/ts/translator/bergamotTranslator')
-    const keptKinds: { kind: KeptKind; label: string; confirm: string; measure(): Promise<number>; remove(): Promise<void> }[] = [
-        { kind: 'models', label: strings.downloadedModels, confirm: strings.deleteDownloadedModelsConfirm, measure: downloadedModelBytes, remove: deleteDownloadedModels },
-        { kind: 'translationModels', label: strings.translationModels, confirm: strings.deleteTranslationModelsConfirm, measure: async () => (await translator()).cacheSize(), remove: async () => (await translator()).clearCache() },
-        { kind: 'preservedSources', label: strings.preservedSources, confirm: strings.deletePreservedSourcesConfirm, measure: getNativePreservedSourceBytes, remove: deleteNativePreservedSources },
-    ]
-    let keptBytes = $state<Partial<Record<KeptKind, number>>>({})
-    let deletingKind = $state<KeptKind | null>(null)
-
-    async function measureKept(entry: (typeof keptKinds)[number]): Promise<void> {
-        try { keptBytes[entry.kind] = await entry.measure() } catch { keptBytes[entry.kind] = 0 }
-    }
-
+    // The kept rows measure themselves when they mount.
     function refresh(): void {
         void dashboard.load()
-        for (const entry of keptKinds) void measureKept(entry)
-    }
-
-    async function deleteKept(entry: (typeof keptKinds)[number]): Promise<void> {
-        if (deletingKind || !await alertConfirm(entry.confirm)) return
-        deletingKind = entry.kind
-        try { await entry.remove() } catch (error) { showActionError(error) }
-        await measureKept(entry)
-        deletingKind = null
+        void keptRows?.refresh()
     }
 
     const initialSettings = getDeviceSettings()
@@ -336,7 +320,7 @@
     }
 
     const unsubscribe = dashboard.subscribe((next) => { view = next })
-    onMount(refresh)
+    onMount(() => { void dashboard.load() })
     onDestroy(() => {
         unsubscribe()
         unsubscribeSettings()
@@ -374,7 +358,7 @@
             <div class="flex flex-wrap items-end justify-between gap-x-6 gap-y-2">
                 <div>
                     <div class="text-xs text-subtext">{strings.total}</div>
-                    <div class="text-[1.7rem] leading-tight font-bold tabular-nums">{formatRisuNestStorageBytes(totalBytes)}</div>
+                    <div data-storage-total class="text-[1.7rem] leading-tight font-bold tabular-nums">{formatRisuNestStorageBytes(totalBytes)}</div>
                 </div>
                 <p class="text-sm text-subtext">
                     {strings.counts
@@ -472,6 +456,7 @@
             {/if}
         </details>
         {/if}
+    <KeptStorageRows bind:this={keptRows} onmeasure={(bytes) => { keptBytes = bytes }} onerror={(error) => showActionError(error)} />
 
     <SettingRow inline data-storage-setting="automatic-snapshots" label={strings.automaticSnapshots} help={strings.automaticSnapshotsHelp}>
         <SettingToggle checked={automaticSnapshots} onchange={setAutomaticSnapshots} label={strings.automaticSnapshots} />
@@ -561,12 +546,4 @@
             <SettingButton variant="secondary" busy={requestingCompaction} disabled={view.stats.databaseReclaimableBytes === 0} onclick={compactDatabase}>{strings.compact}</SettingButton>
         </SettingRow>
     {/if}
-    {#each keptKinds as entry (entry.kind)}
-        {#if (keptBytes[entry.kind] ?? 0) > 0}
-            <SettingRow data-storage-kept={entry.kind} label={entry.label}>
-                <span class="text-sm text-subtext tabular-nums">{formatRisuNestStorageBytes(keptBytes[entry.kind] ?? 0)}</span>
-                <SettingButton variant="secondary" busy={deletingKind === entry.kind} disabled={deletingKind !== null} onclick={() => deleteKept(entry)}>{language.remove}</SettingButton>
-            </SettingRow>
-        {/if}
-    {/each}
 </SettingGroup>

@@ -81,6 +81,11 @@ pub(super) type StoreResult<T> = Result<T, StoreError>;
 
 pub(crate) const DATABASE_FILE: &str = "persistent.sqlite";
 
+/// Where the snapshot archive of the library under `app_data_dir` lives.
+pub(crate) fn snapshots_directory(app_data_dir: &Path) -> PathBuf {
+    app_data_dir.join("persistent").join("snapshots")
+}
+
 pub(super) const CONVERSATION_RANGE_MAX_LIMIT: i64 = 4_096;
 pub(super) const JAVASCRIPT_MAX_SAFE_INTEGER: i64 = 9_007_199_254_740_991;
 pub(crate) const ASSET_GC_PRODUCT_PAGE_LIMIT: i64 = 128;
@@ -1975,7 +1980,7 @@ impl PersistentStore {
             .map_err(|failure| StoreError::Validation {
                 message: failure.to_string(),
             })?;
-        let snapshots_dir = persistent_dir.join("snapshots");
+        let snapshots_dir = snapshots_directory(app_data_dir);
         std::fs::create_dir_all(&snapshots_dir)?;
 
         let mut connection = crate::sqlite_open::open(&database_path)?;

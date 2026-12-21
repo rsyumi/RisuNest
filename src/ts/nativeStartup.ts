@@ -1,6 +1,6 @@
 import { Channel, invoke } from '@tauri-apps/api/core'
 import type { languageEnglish } from 'src/lang/en'
-import { storeUpgradeNoSpaceCode } from './bootFailureClassification'
+import { storeUpgradeBusyCode, storeUpgradeFailedCode, storeUpgradeNoSpaceCode } from './bootFailureClassification'
 import { isTauri } from './platform'
 
 type NativeStartupInvoke = (command: string) => Promise<unknown>
@@ -30,7 +30,11 @@ export interface StoreUpgradeProgress {
     total: number
 }
 
-type StoreUpgradeResult = { kind: 'upgraded' } | { kind: 'no-space'; shortfallBytes: number | null }
+type StoreUpgradeResult =
+    | { kind: 'upgraded' }
+    | { kind: 'no-space'; shortfallBytes: number | null }
+    | { kind: 'busy' }
+    | { kind: 'failed'; message: string }
 
 /** The loading text of a step. The figure stays below 100 until the phase ends. */
 export function storeUpgradeText(
@@ -56,12 +60,25 @@ export async function upgradeStoreAtStart(
 ): Promise<boolean> {
     const progress = new Channel<StoreUpgradeProgress>()
     progress.onmessage = show
-    const result = await invoke<StoreUpgradeResult | null>('pds_store_upgrade_at_start', { progress, deviceRecovery })
+    let result: StoreUpgradeResult | null
+    try {
+        result = await invoke<StoreUpgradeResult | null>('pds_store_upgrade_at_start', { progress, deviceRecovery })
+    } catch (error) {
+        // A file operation that holds the library keeps the switch out like another window does.
+        if ((error as { code?: unknown } | null)?.code !== 'library-operation-busy') throw error
+        result = { kind: 'busy' }
+    }
     if (result?.kind === 'no-space') {
         throw Object.assign(new Error('Not enough storage space to switch the database format'), {
             code: storeUpgradeNoSpaceCode,
             shortfallBytes: result.shortfallBytes,
         })
     }
+    if (result?.kind === 'busy') {
+        throw Object.assign(new Error('Another RisuNest window or app has the library open, so it was not updated'), {
+            code: storeUpgradeBusyCode,
+        })
+    }
+    if (result?.kind === 'failed') throw Object.assign(new Error(result.message), { code: storeUpgradeFailedCode })
     return result?.kind === 'upgraded'
 }

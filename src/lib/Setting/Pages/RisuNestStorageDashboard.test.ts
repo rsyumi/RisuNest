@@ -624,8 +624,17 @@ describe('RisuNestStorageDashboard', () => {
         // Stored response sizes by cache name and URL, behind a CacheStorage that creates a cache on open.
         const cached: Record<string, Record<string, number>> = {
             'webllm/model': { 'https://models.invalid/params_shard_0.bin': 2048 },
-            tfCache: { 'https://models.invalid/onnx/model.onnx': 1024 },
+            tfCache: {
+                'https://models.invalid/onnx/model.onnx': 1024,
+                'https://models.invalid/onnx/model_quantized.onnx': 8192,
+                'https://models.invalid/onnx/tokenizer.json': 1024,
+            },
             'unrelated-cache': { 'https://models.invalid/other.bin': 512 },
+        }
+        // A stored response that records its length counts by it, unless it was decoded on download.
+        const headers: Record<string, Record<string, string>> = {
+            'https://models.invalid/onnx/model_quantized.onnx': { 'content-length': '8192' },
+            'https://models.invalid/onnx/tokenizer.json': { 'content-length': '100', 'content-encoding': 'gzip' },
         }
         vi.stubGlobal('caches', {
             keys: async () => Object.keys(cached),
@@ -635,7 +644,11 @@ describe('RisuNestStorageDashboard', () => {
                     keys: async () => Object.keys(entries).map((url) => new Request(url)),
                     match: async (request: Request) => {
                         if (!(request.url in entries)) return
-                        const response = new Response(new Uint8Array(entries[request.url]))
+                        const recorded = headers[request.url] ?? {}
+                        const body = recorded['content-length'] && !recorded['content-encoding']
+                            ? new ReadableStream({ pull: (controller) => controller.error(new Error('Recorded length only')) })
+                            : new Uint8Array(entries[request.url])
+                        const response = new Response(body, { headers: recorded })
                         response.blob = async () => { throw new Error('Cannot materialize a model shard') }
                         return response
                     },
@@ -657,18 +670,26 @@ describe('RisuNestStorageDashboard', () => {
         alerts.alertConfirm.mockResolvedValue(true)
         const target = setup()
         const row = (kind: string) => target.querySelector<HTMLElement>(`[data-storage-kept="${kind}"]`)
+        const legend = (label: string) => [...target.querySelectorAll<HTMLElement>('[data-storage-legend] > li')]
+            .find((item) => item.textContent?.includes(label))?.textContent?.replace(/\s+/g, ' ').trim()
+        const total = () => target.querySelector('[data-storage-total]')?.textContent
 
         await vi.waitFor(() => expect(row('translationModels')?.textContent).toContain('4.0 KiB'))
-        await vi.waitFor(() => expect(row('models')?.textContent).toContain('3.0 KiB'))
+        await vi.waitFor(() => expect(row('models')?.textContent).toContain('12.0 KiB'))
         expect(row('models')?.textContent).toContain(strings.downloadedModels)
+        expect(row('models')?.textContent).toContain(strings.downloadedModelsHelp)
         expect(row('translationModels')?.textContent).toContain(strings.translationModels)
         expect(row('preservedSources')).toBeNull()
+        expect(legend(strings.downloadedModels)).toBe(`${strings.downloadedModels} 12.0 KiB`)
+        expect(legend(strings.translationModels)).toBe(`${strings.translationModels} 4.0 KiB`)
+        expect(legend(strings.preservedSources)).toBeUndefined()
 
         row('models')!.querySelector('button')!.click()
 
         await vi.waitFor(() => expect(row('models')).toBeNull())
         expect(alerts.alertConfirm).toHaveBeenCalledExactlyOnceWith(strings.deleteDownloadedModelsConfirm)
         expect(cached).toEqual({ 'webllm/model': {}, tfCache: {}, 'unrelated-cache': { 'https://models.invalid/other.bin': 512 } })
+        expect(legend(strings.downloadedModels)).toBeUndefined()
         expect(row('translationModels')).not.toBeNull()
 
         row('translationModels')!.querySelector('button')!.click()
@@ -676,10 +697,14 @@ describe('RisuNestStorageDashboard', () => {
         await vi.waitFor(() => expect(row('translationModels')).toBeNull())
         expect(alerts.alertConfirm).toHaveBeenLastCalledWith(strings.deleteTranslationModelsConfirm)
 
-        maintenance.getNativePreservedSourceBytes.mockResolvedValueOnce(5 * 1024)
+        expect(total()).toBe('5.0 MiB')
+        maintenance.getNativePreservedSourceBytes.mockResolvedValueOnce(5 * 1024 * 1024)
         exact(target, strings.refresh)!.click()
-        await vi.waitFor(() => expect(row('preservedSources')?.textContent).toContain('5.0 KiB'))
+        await vi.waitFor(() => expect(row('preservedSources')?.textContent).toContain('5.0 MiB'))
         expect(row('preservedSources')?.textContent).toContain(strings.preservedSources)
+        // The total counts what the area holds.
+        expect(total()).toBe('10.0 MiB')
+        expect(legend(strings.preservedSources)).toBe(`${strings.preservedSources} 5.0 MiB`)
         expect(row('models')).toBeNull()
         expect(row('translationModels')).toBeNull()
 
@@ -688,5 +713,6 @@ describe('RisuNestStorageDashboard', () => {
         await vi.waitFor(() => expect(row('preservedSources')).toBeNull())
         expect(alerts.alertConfirm).toHaveBeenLastCalledWith(strings.deletePreservedSourcesConfirm)
         expect(maintenance.deleteNativePreservedSources).toHaveBeenCalledOnce()
+        expect(total()).toBe('5.0 MiB')
     })
 })

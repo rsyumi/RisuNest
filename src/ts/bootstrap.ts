@@ -1,5 +1,5 @@
 import { initializeAppLock } from './appLock/appLock.svelte'
-import { classifyBootFailure, type BootStage } from './bootFailureClassification'
+import { classifyBootFailure, isStoreUpgradeRefusal, type BootStage } from './bootFailureClassification'
 import {
     writeFile,
     readFile,
@@ -1018,7 +1018,7 @@ export async function loadData() {
         console.error('RisuNest startup failed', error)
         const failure = classifyBootFailure(error, stage)
         // A refused or rolled-back upgrade can be retried without crash recovery.
-        if (failure.kind === 'upgrade-no-space') await finishBoot()
+        if (isStoreUpgradeRefusal(error)) await finishBoot()
         bootFailure.set(failure)
         // The classified store failures are explained by the startup panel, so
         // an extra error modal on top of it would only get in the way. Anything
