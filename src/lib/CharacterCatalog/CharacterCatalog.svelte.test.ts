@@ -315,10 +315,14 @@ describe('CharacterCatalog', () => {
         expect(DBState.db.characters.filter(entry => entry.trashTime !== undefined)).toEqual([])
     })
 
-    it('offers undo for what was trashed before a failure, and withdraws it once the order changes elsewhere', async () => {
+    it('reports what was trashed before a failure, without an undo that would revert an order change made meanwhile', async () => {
         const trashOne = vi.mocked(removeConfirmedCharacter).getMockImplementation()!
         vi.mocked(removeConfirmedCharacter)
-            .mockImplementationOnce(trashOne)
+            .mockImplementationOnce(async (...args) => {
+                const outcome = await trashOne(...args)
+                DBState.db.characterOrder = ['b', 'd', 'c']
+                return outcome
+            })
             .mockRejectedValueOnce(new Error('synthetic save failure'))
         DBState.db.characters = ['a', 'b', 'c', 'd'].map(id => character(id, id.toUpperCase(), 0))
         DBState.db.characterOrder = ['a', 'b', 'c', 'd']
@@ -333,13 +337,11 @@ describe('CharacterCatalog', () => {
 
         await vi.waitFor(() => expect(toast()).toBe(strings.trashed.replace('{0}', '1')))
         expect(alertError).toHaveBeenCalledOnce()
-        expect(order()).toEqual(['b', 'c', 'd'])
-        DBState.db.characterOrder = ['b', 'd', 'c']
-        await tick()
-        expect(toast()).toBeUndefined()
+        expect(order()).toEqual(['b', 'd', 'c'])
+        expect(button(strings.undo)).toBeUndefined()
     })
 
-    it('drags every selected character into a folder tile once the centre arms', async () => {
+    it('drags every selected character into a folder tile once the centre arms, with undo until the order changes elsewhere', async () => {
         vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
         DBState.db.characters = ['a', 'b', 'c'].map(id => character(id, id.toUpperCase(), 0))
         DBState.db.characterOrder = ['a', folderOf('F', 'Fantasy', ['b']), 'c']
@@ -369,6 +371,9 @@ describe('CharacterCatalog', () => {
         expect(order()).toEqual(['F[b,a,c]'])
         expect(toast()).toBe(strings.movedInto.replace('{0}', 'Fantasy'))
         expect(document.querySelector('.catalog-ttl')).toBeNull()
+        DBState.db.characterOrder = [folderOf('F', 'Fantasy', ['a', 'b', 'c'])]
+        await tick()
+        expect(toast()).toBeUndefined()
     })
 
     it('makes a new folder from characters picked after choosing new folder', async () => {

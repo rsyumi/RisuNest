@@ -7,7 +7,7 @@ import { checkCharOrder } from '../globalApi.svelte'
 import { doingChat } from '../process/index.svelte'
 import { backgroundErrorMessage } from '../storage/backgroundErrorMessage'
 import { archiveCharactersWithConfirmation, restoreArchivedCharacters } from '../storage/characterArchive'
-import { appendCharacterIdToOrder } from '../storage/characterOrderMutation'
+import { activeCharacterIds, appendCharacterIdToOrder, repairCharacterOrder } from '../storage/characterOrderMutation'
 import type { folder } from '../storage/database.svelte'
 import { mutatePersistentCharacterDetail } from '../storage/persistentDataRuntime.svelte'
 import { DBState } from '../stores.svelte'
@@ -202,7 +202,11 @@ export async function trashCatalogCharacters(ids: string[], names: string[]) {
     if (!ids.length || generating() || !await confirmRemoval(ids, names, false)) return
     const before = currentCatalogOrder()
     const trashed = await removeCharacters(ids, 'normal')
-    if (trashed.length) undoableOrder(count(text().trashed, trashed.length), before, [], () => recoverFromTrash(trashed))
+    if (!trashed.length) return
+    const message = count(text().trashed, trashed.length)
+    // Undo would also revert an order change made while trashing, so it is offered only for the order trashing alone leaves.
+    if (orderIs(repairCharacterOrder(before, activeCharacterIds(DBState.db.characters)))) undoableOrder(message, before, [], () => recoverFromTrash(trashed))
+    else showCatalogToast(message)
 }
 
 export async function recoverCatalogCharacters(ids: string[]) {
