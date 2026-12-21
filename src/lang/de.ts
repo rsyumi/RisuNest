@@ -7,7 +7,7 @@ export const languageGerman = {
             upgradeSaving: 'Umgestellte Datenbank wird gespeichert',
         },
         dataHealth: {
-            upgradePending: 'Die Daten können nach der Umstellung des Datenbankformats geprüft werden. Starten Sie die App dazu normal.',
+            upgradePending: 'Die Daten können nach der Umstellung des Datenbankformats geprüft werden. Beim Start wird das Format umgestellt.',
         },
         boot: {
             title: 'RisuNest konnte nicht gestartet werden',

@@ -7,7 +7,7 @@ export const languageChineseTraditional = {
             upgradeSaving: '正在儲存轉換後的資料庫',
         },
         dataHealth: {
-            upgradePending: '轉換資料庫格式後即可檢查資料。請選擇正常啟動以轉換格式。',
+            upgradePending: '轉換資料庫格式後即可檢查資料。啟動後會轉換格式。',
         },
         boot: {
             title: '無法啟動 RisuNest',

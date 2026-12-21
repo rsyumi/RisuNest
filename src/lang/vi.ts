@@ -7,7 +7,7 @@ export const languageVietnamese = {
             upgradeSaving: 'Đang lưu cơ sở dữ liệu đã chuyển đổi',
         },
         dataHealth: {
-            upgradePending: 'Bạn có thể kiểm tra dữ liệu sau khi chuyển đổi định dạng cơ sở dữ liệu. Hãy khởi động bình thường để chuyển đổi.',
+            upgradePending: 'Bạn có thể kiểm tra dữ liệu sau khi chuyển đổi định dạng cơ sở dữ liệu. Định dạng sẽ được chuyển đổi khi khởi động.',
         },
         boot: {
             title: 'Không thể khởi động RisuNest',

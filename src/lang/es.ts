@@ -7,7 +7,7 @@ export const languageSpanish = {
             upgradeSaving: 'Guardando la base de datos convertida',
         },
         dataHealth: {
-            upgradePending: 'Podrás verificar los datos después de cambiar el formato de la base de datos. Inicia la aplicación normalmente para cambiarlo.',
+            upgradePending: 'Podrás verificar los datos después de cambiar el formato de la base de datos. Al iniciar, se cambia el formato.',
         },
         boot: {
             title: 'No se pudo iniciar RisuNest',

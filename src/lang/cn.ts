@@ -7,7 +7,7 @@ export const languageChinese = {
             upgradeSaving: '正在保存转换后的数据库',
         },
         dataHealth: {
-            upgradePending: '转换数据库格式后即可检查数据。请选择正常启动以转换格式。',
+            upgradePending: '转换数据库格式后即可检查数据。启动后会转换格式。',
         },
         boot: {
             title: 'RisuNest 无法启动',
