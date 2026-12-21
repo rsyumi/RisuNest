@@ -2789,12 +2789,14 @@
             const index = Number(element.dataset.chatViewportIndex)
             if (!Number.isInteger(index) || index < 0) continue
             const measuringContent = element.dataset.chatMeasuringContent === 'true'
+            const unchanged = Math.abs((measuredHeights.get(key) ?? 0) - height) < 0.5
+            // Skipped content has a placeholder size, not the content's height. Authored important
+            // styles can keep content skipped while the row measures it. Checked before the
+            // measurement ends, since the browser skips far content again as soon as it does.
+            const skipped = !unchanged && hasSkippedAutoContent(element)
             if (measuringContent && element.dataset.chatMountPending !== 'true')
                 delete element.dataset.chatMeasuringContent
-            if (Math.abs((measuredHeights.get(key) ?? 0) - height) < 0.5) continue
-            // Skipped content has a placeholder size, not the content's height. Authored
-            // important styles can keep content skipped while the row measures it.
-            if (hasSkippedAutoContent(element)) continue
+            if (unchanged || skipped) continue
             const previousHeight = measuredHeights.get(key)
             if (!measuringContent && previousHeight !== undefined && scrollContainer) {
                 containerRect ??= scrollContainer.getBoundingClientRect()

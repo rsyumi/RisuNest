@@ -4158,12 +4158,14 @@ describe('Chats imperative mount lifecycle', () => {
         const content = probeElements(target).find((element) => element.dataset.message === 'message-0')!
         const row = content.closest<HTMLElement>('[data-chat-render-key]')!
         const observer = TestResizeObserver.instances[0]
+        // Far from the viewport, the browser skips the row's content unless the row measures it.
+        content.checkVisibility = (options?: CheckVisibilityOptions) =>
+            row.dataset.chatMeasuringContent === 'true' || !options?.contentVisibilityAuto
         expect(row.dataset.chatMeasuringContent).toBe('true')
         observer.emit(row, 1_000)
         expect(row.dataset.chatMeasuringContent).toBeUndefined()
 
         // The browser now skips the row's content and reports its placeholder size.
-        content.checkVisibility = (options?: CheckVisibilityOptions) => !options?.contentVisibilityAuto
         observer.emit(row, 530)
 
         const scrollParent = target.querySelector<HTMLElement>('.scroll-parent')!
@@ -4172,7 +4174,6 @@ describe('Chats imperative mount lifecycle', () => {
         observer.emitBatch([scrollParent, 800], [row, 530])
         expect(row.dataset.chatMeasuringContent).toBe('true')
         // The next layout lays the content out at the new width.
-        Reflect.deleteProperty(content, 'checkVisibility')
         observer.emit(row, 1_200)
         expect(row.dataset.chatMeasuringContent).toBeUndefined()
 
