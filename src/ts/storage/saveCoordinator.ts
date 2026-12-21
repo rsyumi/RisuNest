@@ -4348,10 +4348,13 @@ export class SaveCoordinator {
         }
         baseline.shell = withSelectedMetadata(baseline.shell, stored)
         baseline.shellCanonical = shellCanonical(baseline.shell)
-        const activation = this.pendingWindowedActivationChange?.change.conversation
-        if (activation) {
-            activation.after = mergeWindowedMetadata(activation.before, activation.after, stored)
-            activation.before = stored
+        const change = this.pendingWindowedActivationChange?.change
+        if (change?.conversation) {
+            const { before, after } = change.conversation
+            const rebased = mergeWindowedMetadata(before, after, stored)
+            if (conversationPatch(stored, rebased)) change.conversation = { before: stored, after: rebased }
+            else if (change.character) delete change.conversation
+            else this.pendingWindowedActivationChange = null
         }
         const list = this.pendingWindowedChatListChange
         if (list) {
@@ -4421,6 +4424,8 @@ export class SaveCoordinator {
                             sessionToken: authority.sessionToken, sessionVersion: authority.sessionVersion, revision: durable } : null
                     if (overlay.persistedVersion === this.dependencies.captureSelectedConversationAuthority?.()?.sessionVersion) this.windowedDirtySince = undefined
                     if (changed && this.dependencies.officialPublisher) this.deferPublication(durable)
+                    const activation = this.pendingWindowedActivationChange?.change.conversation
+                    if (activation && metadataChanged) activation.after = mergeWindowedMetadata(expectedMetadata, localMetadata, activation.after)
                     this.installWindowedMetadata(baseline, metadata, 'local')
                     if (patch) this.dependencies.onLiveUnitsCommitted?.(conversationPatchKeys(conversations))
                     await this.prepareWindowedRevision(durable)
@@ -4693,7 +4698,7 @@ export class SaveCoordinator {
                 'pending evidence belongs to another conversation or session',
             )
         }
-        let projectedShell = { ...baseline.shell, chats: baseline.shell.chats.map((conversation) => ({ ...conversation })) }
+        let projectedShell = { ...baseline.shell, chats: [...baseline.shell.chats] }
         const mutations: ConversationMutation[] = []
         const unitMutations: PersistentUnitMutation[] = []
         const activation = this.pendingWindowedActivationChange
@@ -4843,6 +4848,7 @@ export class SaveCoordinator {
             )
         }
 
+        let projectedMetadata = projectedMatches[0]
         let expectedVersion = baseline.authority.persistedSessionVersion
         let messageCount = persisted.value.totalMessages
         for (const pendingMutation of relevantPending) {
@@ -4855,7 +4861,7 @@ export class SaveCoordinator {
                     'mutation versions are not a contiguous prefix',
                 )
             }
-            const patch = conversationPatch(projectedMatches[0], event.conversation)
+            const patch = conversationPatch(projectedMetadata, event.conversation)
             for (const range of event.mutations) {
                 if (range.completeOwner) {
                     throw new WindowedConversationRequiresCompatibilityError(
@@ -4880,16 +4886,10 @@ export class SaveCoordinator {
                     ...(patch && range === event.mutations.at(-1) && { patch }),
                 })
             }
-            const target = projectedMatches[0] as Record<string, unknown>
-            const metadata = event.conversation as Record<string, unknown>
-            for (const key of Object.keys(target)) {
-                if (!Object.hasOwn(metadata, key)) delete target[key]
-            }
-            for (const key of Object.keys(metadata)) {
-                if (key !== 'message') target[key] = metadata[key]
-            }
+            projectedMetadata = event.conversation as WindowedMetadata
             expectedVersion = event.sessionVersion
         }
+        projectedShell = withSelectedMetadata(projectedShell, projectedMetadata)
         if (
             expectedVersion !== authority.sessionVersion ||
             messageCount !== authority.totalMessages ||

@@ -38,8 +38,10 @@ describe('working-set catalog', () => {
         } as unknown as Database
         const { characters, botPresets, pluginCustomStorage, pluginStorageMeta } = database
         patchWorkingSetRoot(database, {
+            selectedPersona: 'second', personas: [{ id: 'first' }, { id: 'second' }],
             username: 'After', promptTemplate: [{ type: 'plain', text: 'After' }],
         } as any)
+        expect(database.selectedPersona).toBe(1)
         expect(database.username).toBe('After')
         expect(database.promptTemplate[0]).toMatchObject({ text: 'After' })
         expect(Object.hasOwn(database, 'userNote')).toBe(false)

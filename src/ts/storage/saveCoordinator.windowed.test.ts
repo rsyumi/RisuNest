@@ -1509,6 +1509,24 @@ describe('SaveCoordinator', () => {
             return { harness, overlay, store, other, revision }
         }
 
+        it.each(['synced', 'reverted'])('allows switching after an activation edit is %s', async (action) => {
+            const { harness, other, revision } = await makeDurableWindowedHarness([])
+            const { coordinator } = harness
+            const before = { id: 'two', name: 'Two', localLore: [], note: '' }
+            harness.projectedConversation.note = 'normalized'
+            expect(coordinator.adoptWindowedSelectedConversation(revision, coordinator.mutationGeneration,
+                harness.selected(), harness.authority()!, { conversation: { before, after: { ...before, note: 'normalized' } } })).toBe(true)
+            if (action === 'synced') {
+                const head = await other.commit({ expectedRevision: revision, unitMutations: [
+                    { type: 'set', key: JSON.stringify(['conversation', 'char-a', 'two', 'note']), value: 'normalized' },
+                ] })
+                await coordinator.adoptObservedRevision(head.revision)
+            } else harness.projectedConversation.note = ''
+            await coordinator.flushPendingDataLocally('switch')
+            expect(coordinator.revision).toBe(revision + Number(action === 'synced'))
+            expect(coordinator.runSelectedConversationTransition(() => true)).toBe(true)
+        })
+
         it.each([1, 4096])('saves a turn without reading or sending %i unrelated chat variables', async count => {
             let enumerations = 0
             const variables = new Proxy({

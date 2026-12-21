@@ -41,7 +41,7 @@ export function patchWorkingSetRoot(target: Database, root: PersistentRoot): voi
         if (isTauri && key === 'account') continue
         let value = rootRecord[key]
         if (key === 'botPresetsId' && typeof value === 'string') value = Math.max(0, target.botPresets.findIndex((preset) => preset?.['id'] === value))
-        if (key === 'selectedPersona' && typeof value === 'string') value = Math.max(0, target.personas?.findIndex((persona) => persona.id === value) ?? 0)
+        if (key === 'selectedPersona' && typeof value === 'string') value = Math.max(0, root.personas?.findIndex((persona) => persona.id === value) ?? 0)
         const current = targetRecord[key]
         if (current === value) continue
         // A map's key order is part of the projection, even when all its values are unchanged.
