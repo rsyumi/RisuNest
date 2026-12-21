@@ -20,7 +20,7 @@ vi.mock('./persistentDataRuntime.svelte', () => ({ getPersistentDataRuntime: () 
     capturePersistentMutationToken: harness.capture, acquireDestructiveReplacementFence: harness.acquire,
 }) }))
 import { language } from 'src/lang'
-import { archiveCharacterWithConfirmation, restoreArchivedCharacterWithConfirmation } from './characterArchive'
+import { archiveCharactersWithConfirmation, archiveCharacterWithConfirmation, restoreArchivedCharacters, restoreArchivedCharacterWithConfirmation } from './characterArchive'
 import type { Database } from './database.svelte'
 import { IndexedDbPersistentDataStore } from './indexedDbPersistentDataStore'
 import { capturePersistentPluginStorage, capturePersistentPresets, capturePersistentRoot, createPersistentDataRuntime } from './persistentDataRuntime'
@@ -129,6 +129,51 @@ describe('character archive ownership', () => {
                 expect(harness.error).toHaveBeenCalledWith(archiveText)
             }
         } finally { log.mockRestore() }
+    })
+})
+
+describe('several characters', () => {
+    it('archives the ones not yet archived after one confirmation of their summed chats and stops at the first failure', async () => {
+        const previews: Record<string, object> = {
+            'char-a': { archived: false, conversationCount: 2, messageCount: 3 },
+            'char-b': { archived: true, conversationCount: 9, messageCount: 9 },
+            'char-c': { archived: false, conversationCount: 1, messageCount: 4 },
+            'char-d': { archived: false, conversationCount: 1, messageCount: 1 },
+            'char-e': { archived: false, conversationCount: 1, messageCount: 1 },
+        }
+        harness.preview.mockImplementation(async (id: string) => previews[id])
+        harness.archive.mockImplementation(async (id: string) => {
+            if (id === 'char-d') throw new Error('synthetic archive error')
+            return { revision: 8 }
+        })
+        const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+        try {
+            expect(await archiveCharactersWithConfirmation(['char-a', 'char-b', 'char-c', 'char-d', 'char-e'])).toEqual(['char-a', 'char-c'])
+        } finally { log.mockRestore() }
+
+        const strings = language.risuNest.archive
+        expect(harness.confirm).toHaveBeenCalledOnce()
+        const [message] = harness.confirm.mock.calls[0] as [string]
+        expect(message.startsWith(language.risuNest.catalog.archiveManyTitle.replace('{0}', '4'))).toBe(true)
+        expect(message).toContain(strings.confirmCounts.replace('{0}', '5').replace('{1}', '9'))
+        expect(harness.archive.mock.calls.map(([id]) => id)).toEqual(['char-a', 'char-c', 'char-d'])
+        expect(harness.clearSelection).toHaveBeenCalledOnce()
+        expect(harness.error).toHaveBeenCalledWith(strings.archiveFailed)
+    })
+
+    it('archives and restores without asking when undo calls them', async () => {
+        expect(await archiveCharactersWithConfirmation(['char-a'], false)).toEqual(['char-a'])
+        expect(await restoreArchivedCharacters(['char-a', 'char-b'], false)).toEqual(['char-a', 'char-b'])
+        expect(harness.confirm).not.toHaveBeenCalled()
+        expect(harness.restore.mock.calls.map(([id]) => id)).toEqual(['char-a', 'char-b'])
+    })
+
+    it('restores nothing when its one confirmation is declined', async () => {
+        harness.confirm.mockResolvedValue(false)
+        expect(await restoreArchivedCharacters(['char-a', 'char-b'])).toEqual([])
+        expect(harness.confirm).toHaveBeenCalledOnce()
+        expect((harness.confirm.mock.calls[0] as [string])[0].startsWith(language.risuNest.catalog.restoreManyTitle.replace('{0}', '2'))).toBe(true)
+        expect(harness.restore).not.toHaveBeenCalled()
     })
 })
 

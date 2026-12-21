@@ -1,7 +1,6 @@
 <script lang="ts">
     import { MobileGUIStack, MobileSideBar, selectedCharID } from "src/ts/stores.svelte";
     import RealmMain from "../UI/Realm/RealmMain.svelte";
-    import MobileCharacters from "./MobileCharacters.svelte";
     import ChatScreen from "../ChatScreens/ChatScreen.svelte";
     import CharConfig from "../SideBars/CharConfig.svelte";
     import SelectedConversationEditor from "../SideBars/SelectedConversationEditor.svelte";
@@ -19,10 +18,13 @@
 
     let settingsPromise: Promise<typeof import('../Setting/Settings.svelte')> | undefined
     let settingsRetry = $state(0)
+    let catalogPromise: Promise<typeof import('../CharacterCatalog/CharacterCatalog.svelte')> | undefined
+    let catalogRetry = $state(0)
     const hasSelectedCharacter = $derived($selectedCharID >= 0 && !!DBState.db.characters[$selectedCharID])
     const chatScreenVisible = $derived($MobileSideBar === 0 && hasSelectedCharacter)
 
     const loadSettings = (_retry: number) => settingsPromise ??= import('../Setting/Settings.svelte')
+    const loadCatalog = (_retry: number) => catalogPromise ??= import('../CharacterCatalog/CharacterCatalog.svelte')
 
     $effect(() => {
         if ($MobileGUIStack !== 2) settingsPromise = undefined
@@ -67,7 +69,16 @@
     {:else if $MobileGUIStack === 0}
         <RealmMain />
     {:else if $MobileGUIStack === 1}
-        <MobileCharacters />
+        {#await loadCatalog(catalogRetry)}
+            <div class="w-full h-full flex items-center justify-center text-textcolor">
+                <LoadingIndicator label={language.loading} />
+            </div>
+        {:then module}
+            {@const CharacterCatalog = module.default}
+            <CharacterCatalog compact />
+        {:catch}
+            <LazyScreenError message={language.risuNest.lazy.screen} onRetry={() => { catalogPromise = undefined; catalogRetry += 1 }} backLabel={language.goback} onBack={() => { catalogPromise = undefined; $MobileGUIStack = 0 }} />
+        {/await}
     {:else if $MobileGUIStack === 2}
         {#await loadSettings(settingsRetry)}
             <div class="w-full h-full flex items-center justify-center text-textcolor">
