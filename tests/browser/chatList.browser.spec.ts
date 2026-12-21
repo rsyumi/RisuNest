@@ -1,6 +1,7 @@
 import { test, expect } from './fixture'
 import { devices, type Locator, type Page } from '@playwright/test'
 import { touchHoldMs } from '../../src/ts/gui/touchHold'
+import { languageEnglish } from '../../src/lang/en'
 
 type Point = { x: number, y: number }
 
@@ -276,4 +277,29 @@ test('a chat dragged by mouse is let go when the list is rebuilt under it, and t
     await expect.poll(async () => (await listed(page)).outside).toEqual(['Chat 1', 'Chat 3', 'Chat 2'])
     // The release reached no list that was already gone.
     expect(errors).toEqual([])
+})
+
+test('the expand button lets the list fill the height above its toolbar, and collapses it again', async ({ page }) => {
+    await page.setViewportSize({ width: 400, height: 800 })
+    await open(page, '?chats=40')
+    const list = page.locator('.risu-chat-list')
+    const expand = page.getByRole('button', { name: languageEnglish.risuNest.chatList.expand, exact: true })
+    const collapse = page.getByRole('button', { name: languageEnglish.risuNest.chatList.collapse, exact: true })
+    const height = async () => Math.round((await list.boundingBox())!.height)
+    const bottom = async (button: Locator) => { const box = (await button.boundingBox())!; return box.y + box.height }
+    expect(await height()).toBe(320)
+    await expand.click()
+    await expect(collapse).toHaveAttribute('aria-expanded', 'true')
+    await expect.poll(height).toBeGreaterThan(320)
+    // The toolbar stays on screen, close to its bottom edge.
+    expect(await bottom(collapse)).toBeLessThanOrEqual(800)
+    expect(await bottom(collapse)).toBeGreaterThan(760)
+    await collapse.click()
+    await expect(expand).toHaveAttribute('aria-expanded', 'false')
+    await expect.poll(height).toBe(320)
+    // On a screen too short for it, the expanded list keeps the collapsed height.
+    await page.setViewportSize({ width: 400, height: 300 })
+    await expand.click()
+    await expect(collapse).toBeVisible()
+    await expect.poll(height).toBe(320)
 })

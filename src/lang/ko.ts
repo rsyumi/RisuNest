@@ -2666,6 +2666,12 @@ export const languageKorean = {
             syncStatusUi: '동기화 UI 표시',
             syncStatusUiHelp: '동기화 상태 아이콘을 표시하며, 동기화가 멈추거나 동기화 서버를 사용할 수 없거나 플러그인이 동기화를 기다리는 경우 알림을 표시합니다.',
         },
+        chatList: {
+            expand: '펼치기',
+            collapse: '접기',
+            rename: '이름 변경',
+            export: '내보내기',
+        },
         textEditor: {
             open: '팝업창에서 수정',
             close: '닫기',

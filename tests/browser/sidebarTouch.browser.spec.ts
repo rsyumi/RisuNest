@@ -338,6 +338,55 @@ test('a narrow drawer opens detail on selection, and returns to the same grid', 
     expect((await centre(bot)).y).toBe((await centre(page.locator('[data-sidebar-drag-id="bot-1"]'))).y)
 })
 
+test('an expanded chat list takes the place of the strip in a drawer, and the character list row brings the strip back', async ({ page }) => {
+    await page.goto('/sidebarTouch.html?product&drawer')
+    await expect(page.locator('[data-sidebar-drag-id="bot-1"]')).toBeVisible()
+    const strip = page.locator('.rs-sidebar')
+    const panel = page.locator('.setting-area')
+    const back = page.getByRole('button', { name: languageEnglish.risuNest.ui.characterList })
+    const setExpanded = (expanded: boolean) => page.evaluate(value => { (window as any).chatListExpansion.expanded = value }, expanded)
+    const expanded = () => page.evaluate(() => (window as any).chatListExpansion.expanded as boolean)
+    // The panel opens with a width animation; measure it once that ends.
+    const width = async (target: Locator) => {
+        await target.evaluate(node => Promise.all(node.getAnimations().map(animation => animation.finished)))
+        return (await target.boundingBox())!.width
+    }
+    // A phone, where the strip squeezes the panel, and a portrait tablet, where it does not.
+    for (const viewport of [375, 800]) {
+        await page.setViewportSize({ width: viewport, height: 812 })
+        await expect(strip).toBeVisible()
+        const collapsed = await width(panel)
+        const stripWidth = await width(strip)
+        await setExpanded(true)
+        await expect(strip).toBeHidden()
+        expect(await width(panel)).toBeCloseTo(collapsed + stripWidth, 0)
+        await back.tap()
+        await expect(strip).toBeVisible()
+        expect(await expanded()).toBe(false)
+        expect(await width(panel)).toBeCloseTo(collapsed, 0)
+    }
+    // Closing the drawer collapses the list too.
+    await setExpanded(true)
+    await expect(strip).toBeHidden()
+    await page.evaluate(() => (window as any).sideBarStore.set(false))
+    await page.evaluate(() => (window as any).sideBarStore.set(true))
+    await expect(strip).toBeVisible()
+    expect(await expanded()).toBe(false)
+})
+
+test('an expanded chat list beside a wide screen keeps the strip', async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 812 })
+    await page.goto('/sidebarTouch.html?product')
+    await expect(page.locator('[data-sidebar-drag-id="bot-1"]')).toBeVisible()
+    const panel = page.locator('.setting-area')
+    await panel.evaluate(node => Promise.all(node.getAnimations().map(animation => animation.finished)))
+    const collapsed = (await panel.boundingBox())!.width
+    await page.evaluate(() => { (window as any).chatListExpansion.expanded = true })
+    await expect(page.getByRole('button', { name: languageEnglish.risuNest.ui.characterList })).toBeHidden()
+    await expect(page.locator('.rs-sidebar')).toBeVisible()
+    expect((await panel.boundingBox())!.width).toBe(collapsed)
+})
+
 test('a narrow drawer can show the current Playground and restore open quick settings', async ({ page }) => {
     await page.goto('/sidebarTouch.html?product&drawer')
     await expect(page.locator('[data-sidebar-drag-id="bot-1"]')).toBeVisible()
