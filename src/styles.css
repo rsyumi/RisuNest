@@ -18,6 +18,17 @@ body > iframe[data-app-lock-covered] {
   overflow-anchor: none;
 }
 
+/* The chat corrects its own position while a scrollbar press holds rows. */
+[data-chat-scroll-anchoring="off"] {
+  overflow-anchor: none !important;
+}
+
+/* Images keep authored values: image size reservations defer to authored containment. */
+.chat-message-container[data-chat-measuring-content="true"],
+.chat-message-container[data-chat-measuring-content="true"] *:not([hidden], img) {
+  content-visibility: visible !important;
+}
+
 @plugin '@tailwindcss/typography';
 
 @theme {

@@ -78,6 +78,60 @@ test('replacing tall rows with gaps preserves range, retained controls and their
     expect(result.focus).toBe(true)
 })
 
+test('rows measuring their content lay out content-visibility: auto content and keep its size when it is skipped', async ({ page }) => {
+    await page.goto('/chatRendering.html')
+    const result = await page.evaluate(async () => {
+        const frames = async (count: number) => { for (let i = 0; i < count; i++) await new Promise<void>(resolve => requestAnimationFrame(() => resolve())) }
+        const style = document.createElement('style')
+        style.textContent = '.authored-cv { content-visibility:auto; contain-intrinsic-block-size:auto 500px; min-block-size:250px; contain:layout style paint }'
+        document.head.append(style)
+        const body = (lines: number) => '<p style="margin:0;height:20px">line</p>'.repeat(lines)
+        document.querySelector('#fixture')!.innerHTML = '<div id="scroller" style="height:800px;width:600px;overflow:auto;display:flex;flex-direction:column-reverse"></div>'
+        const scroller = document.querySelector<HTMLElement>('#scroller')!
+        const row = (id: string, html: string, measuring = false) => {
+            const element = document.createElement('div')
+            element.id = id
+            element.className = 'chat-message-container'
+            element.style.flex = 'none'
+            if (measuring) element.dataset.chatMeasuringContent = 'true'
+            element.innerHTML = html
+            return element
+        }
+        const spacer = (height: number) => Object.assign(document.createElement('div'), { style: `flex:none;height:${height}px` })
+        // Column-reverse: the first children sit at the bottom, in view; the rest are far above it.
+        const near = {
+            plain: row('near-plain', body(10)),
+            rendered: row('near-rendered', `<article class="authored-cv">${body(10)}</article>`),
+            hidden: row('near-hidden', `<details><summary>s</summary>${body(10)}</details><div style="display:none">${body(5)}</div><div hidden="until-found">${body(5)}</div><div style="content-visibility:hidden">${body(5)}</div>`),
+            contents: row('near-contents', `<div style="display:contents">${body(5)}</div>`),
+        }
+        const far = {
+            measured: row('far-measured', `<article class="authored-cv">${body(80)}</article><img style="content-visibility:auto">`, true),
+            unmeasured: row('far-unmeasured', `<article class="authored-cv">${body(80)}</article>`),
+            wrapped: row('far-wrapped', `<div style="display:contents"><article class="authored-cv">${body(80)}</article></div>`),
+        }
+        scroller.append(near.plain, near.rendered, near.hidden, near.contents, spacer(12000), far.measured, spacer(6000), far.unmeasured, spacer(6000), far.wrapped)
+        await frames(3)
+        const height = (element: HTMLElement) => element.getBoundingClientRect().height
+        const measuring = height(far.measured)
+        const authoredImage = getComputedStyle(far.measured.querySelector('img')!).contentVisibility
+        delete far.measured.dataset.chatMeasuringContent
+        await frames(3)
+        return {
+            measuring,
+            authoredImage,
+            afterWindow: height(far.measured),
+            unmeasured: height(far.unmeasured),
+            skipped: Object.fromEntries([...Object.entries(near), ...Object.entries(far)].map(([name, element]) => [name, window.chatRendering.hasSkippedAutoContent(element)])),
+        }
+    })
+    expect(result.measuring).toBe(1600)
+    expect(result.authoredImage).toBe('auto')
+    expect(result.afterWindow).toBe(1600)
+    expect(result.unmeasured).toBe(500)
+    expect(result.skipped).toEqual({ plain: false, rendered: false, hidden: false, contents: false, measured: true, unmeasured: true, wrapped: true })
+})
+
 test('cached, authored, responsive and unsupported images retain their own sizing', async ({ page }) => {
     await page.goto('/chatRendering.html')
     const results = await page.evaluate(async () => {
