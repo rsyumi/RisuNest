@@ -1,6 +1,7 @@
 import { advancePluginStorageRemoteChanges, type PluginStorageWriteCheck } from './pluginStorageProtection'
 const PLUGIN_ACCESS_OWNER = 'test-plugin'
 import { describe, expect, it, vi } from 'vitest'
+import { safeStructuredClone } from '../safeStructuredClone'
 import type { Database } from '../storage/database.svelte'
 import type {
     CharacterPage,
@@ -680,8 +681,8 @@ describe('plugin database access', () => {
             revision: 4, totalMessages: 3, rowBudget: 1,
         })
         try {
-            const project = createProductionPluginChatOutputProjector(structuredClone, () => ({
-                chat: createMetadataOnlySelectedConversation(chat), source, messageIndex: 1,
+            const project = createProductionPluginChatOutputProjector(safeStructuredClone, () => ({
+                chat: createMetadataOnlySelectedConversation({ ...chat, scriptstate: { $key: 'value' } }), source, messageIndex: 1,
                 adoptRevision: async () => { throw new Error('unexpected revision') },
             }))
             const event = await project({
@@ -689,6 +690,7 @@ describe('plugin database access', () => {
                 liveConversation: { ...chat, message: [chat.message[1]] }, windowStart: 1, history: 'full',
             })
             expect(event.messageIndex).toBe(1)
+            expect(structuredClone(event).chat.scriptstate).toEqual({ $key: 'value' })
             expect(event.chat.message).toEqual([first, ...chat.message.slice(1)])
             expect(event.char.chats[0].message).toEqual(event.chat.message)
         } finally {

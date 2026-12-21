@@ -1842,8 +1842,7 @@ export function createProductionPluginChatOutputProjector(
             // Snapshot the row overlay and the reply's index in the same turn as its metadata.
             effective = owner?.source?.captureProjectedReader?.({ readConversationWindow: query => lease.readConversationWindow(query) })
             count = view?.totalMessages ?? 0
-            chat = effective ? { ...cloneConversationMetadata(owner.chat), message: [] } as Chat
-                : snapshot(owner?.chat ?? input.liveConversation)
+            chat = snapshot(effective ? { ...owner.chat, message: [] } : owner?.chat ?? input.liveConversation)
             if (!effective) {
                 lease = await acquireCurrentRevisionWithRetry(
                     revision => persistentStore.acquireRevision(revision), () => readCurrentRevision(persistentStore))
