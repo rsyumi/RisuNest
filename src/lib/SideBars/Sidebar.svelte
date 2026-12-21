@@ -201,6 +201,8 @@
   let { openGrid = () => {}, hidden = false }: Props = $props();
   // On narrow screens the expanded chat list also takes the strip's place.
   const wideChatList = $derived($DynamicGUI && chatListExpansion.expanded && !hidden && (!compact || detail))
+  // The panel's open and close animations run to and from this width too.
+  const wideWidth = $derived(wideChatList ? `calc(${panelWidth} + ${stripWidth})` : undefined)
 
   sideBarClosing.set(false)
 
@@ -619,7 +621,8 @@
   class:dynamic-sidebar={$DynamicGUI}
   class:hidden={hidden || (compact && !detail)}
   class:flex={!hidden && (!compact || detail)}
-  style:width={wideChatList ? `calc(${panelWidth} + ${stripWidth})` : undefined}
+  style:width={wideWidth}
+  style:--sidebar-size={wideWidth}
   onanimationend={finishClosing}
   use:backNavigationLayer={{ enabled: (showDetail || wideChatList) && $sideBarStore && !hidden, close: backToCharacterList, leaveEscape: () => true }}
 >

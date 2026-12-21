@@ -376,10 +376,30 @@ test('an expanded chat list takes the place of the strip in a drawer, and the ch
         expect(await expanded()).toBe(false)
         expect(await width(panel)).toBeCloseTo(collapsed, 0)
     }
-    // Closing the drawer collapses the list too.
+    // Closing the drawer starts from the expanded width, and collapses the list.
+    await page.evaluate(() => { (window as any).sidebarModel.db.menuSideBar = false })
     await setExpanded(true)
     await expect(strip).toBeHidden()
-    await page.evaluate(() => (window as any).sideBarStore.set(false))
+    const wide = await width(panel)
+    // A slow animation speed keeps the close animation running while it is read.
+    await page.evaluate(() => document.documentElement.style.setProperty('--risu-animation-speed', '60s'))
+    await page.getByRole('button', { name: languageEnglish.close, exact: true }).click()
+    const closingFrom = await panel.evaluate(async node => {
+        const closing = () => node.getAnimations().find(animation => (animation as CSSAnimation).animationName.endsWith('sidebar-transition-close'))
+        while (!closing()) await new Promise(resolve => setTimeout(resolve))
+        closing()!.pause()
+        closing()!.currentTime = 0
+        return node.getBoundingClientRect().width
+    })
+    expect(closingFrom).toBeCloseTo(wide, 0)
+    await page.evaluate(() => document.documentElement.style.setProperty('--risu-animation-speed', '0.2s'))
+    await panel.evaluate(node => node.getAnimations().forEach(animation => animation.finish()))
+    // The drawer closes once its animation ends.
+    await expect.poll(() => page.evaluate(() => {
+        let open: boolean | undefined
+        ;(window as any).sideBarStore.subscribe((value: boolean) => { open = value })()
+        return open
+    })).toBe(false)
     await page.evaluate(() => (window as any).sideBarStore.set(true))
     await expect(strip).toBeVisible()
     expect(await expanded()).toBe(false)
