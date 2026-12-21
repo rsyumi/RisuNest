@@ -7,14 +7,15 @@ use super::NativeJobError;
 use crate::persistent_store::export::destination::DestinationWriteError;
 use crate::persistent_store::StoreError;
 
-pub(super) fn store_error(error: StoreError) -> NativeJobError {
+pub(crate) fn store_error(error: StoreError) -> NativeJobError {
     match error {
         StoreError::RevisionConflict { .. } => {
             NativeJobError::new("revision-conflict", error.to_string())
         }
         StoreError::AssetInventoryBusy => NativeJobError::new("library-operation-busy", error.to_string()),
         StoreError::Validation { .. } | StoreError::CommitDecode { .. } => invalid_input(error.to_string()),
-        StoreError::Committed { .. } | StoreError::SnapshotReleased | StoreError::RawBodyUnavailable | StoreError::CommitBusy | StoreError::SchemaMismatch { .. } | StoreError::UpgradePending | StoreError::DiskFull { .. } | StoreError::Store { .. } => {
+        StoreError::DiskFull { message } => NativeJobError::new("local-storage-full", message),
+        StoreError::Committed { .. } | StoreError::SnapshotReleased | StoreError::RawBodyUnavailable | StoreError::CommitBusy | StoreError::SchemaMismatch { .. } | StoreError::UpgradePending | StoreError::Store { .. } => {
             NativeJobError::new("store-error", error.to_string())
         }
     }
@@ -99,6 +100,9 @@ mod tests {
 
     #[test]
     fn full_storage_is_distinct_from_other_io_failures() {
+        for map in [store_error, super::super::restore::store_error] {
+            assert_eq!(map(std::io::Error::from(std::io::ErrorKind::StorageFull).into()).code, "local-storage-full");
+        }
         assert_eq!(io_error(std::io::ErrorKind::StorageFull.into()).code, "storage-full");
         assert_eq!(io_error(std::io::ErrorKind::PermissionDenied.into()).code, "io-error");
         let error = destination_error_with(

@@ -3329,17 +3329,14 @@ pub(super) fn store_error(error: StoreError) -> NativeJobError {
         StoreError::SnapshotReleased => {
             NativeJobError::new("store-error", "persistent snapshot was released")
         }
-        StoreError::RawBodyUnavailable | StoreError::CommitBusy | StoreError::UpgradePending => {
-            NativeJobError::new("store-error", error.to_string())
-        }
-        StoreError::AssetInventoryBusy => NativeJobError::new("library-operation-busy", error.to_string()),
         // A sync binding switch before activation refuses the commit like a concurrent revision.
         StoreError::Validation { message } if message == "binding-authority-changed" => {
             NativeJobError::new("revision-conflict", message)
         }
-        StoreError::Committed { message, .. } | StoreError::CommitDecode { message } | StoreError::Validation { message } | StoreError::SchemaMismatch { message } | StoreError::DiskFull { message } | StoreError::Store { message } => {
+        StoreError::CommitDecode { message } | StoreError::Validation { message } => {
             NativeJobError::new("store-error", message)
         }
+        error => super::error::store_error(error),
     }
 }
 

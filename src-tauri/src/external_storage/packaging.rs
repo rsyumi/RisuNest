@@ -4175,6 +4175,8 @@ mod tests {
 
     #[test]
     fn local_file_and_envelope_errors_keep_their_remediation_kind() {
+        let full = std::io::Error::from(std::io::ErrorKind::StorageFull);
+        assert_eq!(crate::external_storage::lww_engine::store_error(full.into()).kind, ErrorKind::LocalStorageFull);
         for (cause, expected) in [
             (std::io::ErrorKind::StorageFull, ErrorKind::LocalStorageFull),
             (std::io::ErrorKind::PermissionDenied, ErrorKind::LocalPermissionDenied),

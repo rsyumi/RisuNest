@@ -259,6 +259,7 @@ fn corrupt() -> ProviderError {
 
 fn pds_error(error: StoreError) -> ProviderError {
     match error {
+        StoreError::DiskFull { .. } => ProviderError::new(ErrorKind::LocalStorageFull).caused(&error),
         StoreError::RevisionConflict { .. } => ProviderError::new(ErrorKind::PreconditionFailed),
         StoreError::Validation { message } => {
             crate::nlog!("warn", "external restore rejected by the store: {message}");

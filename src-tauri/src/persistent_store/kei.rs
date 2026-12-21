@@ -744,16 +744,8 @@ fn job_error(message: impl AsRef<str>) -> NativeJobError {
 
 fn store_error(error: StoreError) -> NativeJobError {
     match error {
-        StoreError::RevisionConflict { .. } => {
-            NativeJobError::new("revision-conflict", error.to_string())
-        }
-        StoreError::Committed { .. } | StoreError::RawBodyUnavailable | StoreError::CommitBusy
-        | StoreError::SnapshotReleased | StoreError::SchemaMismatch { .. } | StoreError::UpgradePending => {
-            NativeJobError::new("store-error", error.to_string())
-        }
-        StoreError::CommitDecode { .. } | StoreError::Validation { .. } => NativeJobError::new("invalid-input", error.to_string()),
-        StoreError::AssetInventoryBusy => NativeJobError::new("library-operation-busy", error.to_string()),
-        StoreError::DiskFull { .. } | StoreError::Store { .. } => NativeJobError::new("transport-failed", error.to_string()),
+        StoreError::Store { message } => NativeJobError::new("transport-failed", message),
+        error => crate::native_file_jobs::native_store_error(error),
     }
 }
 

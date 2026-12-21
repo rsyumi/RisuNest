@@ -10,6 +10,7 @@ mod dataset_export;
 mod gallery_export;
 pub(crate) mod download_handoff;
 mod error;
+pub(crate) use error::store_error as native_store_error;
 mod jpeg_asset;
 pub mod screenshot_output;
 
@@ -3183,18 +3184,6 @@ impl NativeFileJobTask {
             Self::RestoreOfficialAssets { .. } | Self::PublishOfficialAssets { .. } => None,
         }
     }
-}
-
-fn native_store_error(error: crate::persistent_store::StoreError) -> NativeJobError {
-    let code = match error {
-        crate::persistent_store::StoreError::RevisionConflict { .. } => "revision-conflict",
-        crate::persistent_store::StoreError::AssetInventoryBusy => "library-operation-busy",
-        crate::persistent_store::StoreError::CommitDecode { .. } | crate::persistent_store::StoreError::Validation { .. } => "invalid-input",
-        crate::persistent_store::StoreError::Committed { .. } | crate::persistent_store::StoreError::RawBodyUnavailable | crate::persistent_store::StoreError::CommitBusy | crate::persistent_store::StoreError::SnapshotReleased
-        | crate::persistent_store::StoreError::SchemaMismatch { .. } | crate::persistent_store::StoreError::UpgradePending
-        | crate::persistent_store::StoreError::DiskFull { .. } | crate::persistent_store::StoreError::Store { .. } => "store-error",
-    };
-    NativeJobError::new(code, error.to_string())
 }
 
 fn job_transition(

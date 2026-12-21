@@ -708,6 +708,7 @@ fn io_job_error(error: io::Error) -> NativeJobError {
 
 fn store_job_error(error: crate::persistent_store::StoreError) -> NativeJobError {
     let code = match &error {
+        crate::persistent_store::StoreError::DiskFull { .. } => "local-storage-full",
         crate::persistent_store::StoreError::RevisionConflict { .. } => "revision-conflict",
         crate::persistent_store::StoreError::Validation { .. } => "invalid-source",
         _ => "store-error",

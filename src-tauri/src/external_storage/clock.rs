@@ -15,6 +15,7 @@ pub(crate) fn repair_failure(error: crate::persistent_store::StoreError) -> Prov
     use crate::{native_log::CommandFailure, persistent_store::StoreError};
     let code = error.code();
     let reason = match &error {
+        StoreError::DiskFull { .. } => return ProviderError::new(ErrorKind::LocalStorageFull).caused(&error),
         StoreError::Validation { message } if matches!(message.as_str(),
             "intent-quarantined" | "request-id-integrity" | "accepted-clock-correction-required"
             | "unpublished-proof-incomplete" | "clock-overflow" | "binding-authority-changed") => message.as_str(),
