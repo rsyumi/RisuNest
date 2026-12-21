@@ -60,10 +60,7 @@ impl From<rusqlite::Error> for DeviceBackupError {
     fn from(failure: rusqlite::Error) -> Self {
         DeviceBackupError {
             cause: Some(crate::native_log::sqlite_failure(&failure)),
-            ..error(
-                "device-storage-failed",
-                "Device maintenance SQLite operation failed",
-            )
+            ..storage_error(failure, "Device maintenance SQLite operation failed")
         }
     }
 }
@@ -72,12 +69,13 @@ impl From<std::io::Error> for DeviceBackupError {
     fn from(failure: std::io::Error) -> Self {
         DeviceBackupError {
             cause: Some(format!("{:?}: {}", failure.kind(), crate::native_log::io_failure(&failure))),
-            ..error(
-                "device-storage-failed",
-                "Device maintenance filesystem operation failed",
-            )
+            ..storage_error(failure, "Device maintenance filesystem operation failed")
         }
     }
+}
+
+fn storage_error(failure: impl std::error::Error + 'static, message: &str) -> DeviceBackupError {
+    error(if crate::portable_backup::storage_full(&failure) { "local-storage-full" } else { "device-storage-failed" }, message)
 }
 
 fn error(code: &str, message: &str) -> DeviceBackupError {
@@ -415,7 +413,7 @@ impl DeviceBackupState {
         for unit in units {
             let (key,value)=unit.map_err(|failure| match failure {
                 crate::persistent_store::StoreError::Validation{..} => error("device-metadata-invalid","Replacement unit is invalid"),
-                _ => error("device-storage-failed","Replacement unit could not be read"),
+                _ => storage_error(failure, "Replacement unit could not be read"),
             })?;
             transaction.execute("INSERT INTO replacement_units VALUES(?1,?2,?3)",params![id,String::from(key),serde_json::to_string(&value).map_err(|_|error("device-metadata-invalid","Replacement unit could not be encoded"))?])?;
         }

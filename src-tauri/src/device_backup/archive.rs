@@ -274,10 +274,7 @@ fn device_store_error(failure: StoreError) -> DeviceBackupError {
             "device-metadata-invalid",
             "Native backup section material is invalid",
         ),
-        _ => error(
-            "device-storage-failed",
-            "Native backup section storage failed",
-        ),
+        _ => storage_error(failure, "Native backup section storage failed"),
     }
 }
 
@@ -297,10 +294,8 @@ fn archive_error(error: crate::portable_backup::Error) -> DeviceBackupError {
         crate::portable_backup::Error::Cancelled => {
             super::error("device-cancelled", "Device archive operation was cancelled")
         }
-        _ => super::error(
-            "device-archive-failed",
-            "Device archive verification or copying failed",
-        ),
+        _ => super::error(if crate::portable_backup::storage_full(&error) { "local-storage-full" } else { "device-archive-failed" },
+            "Device archive verification or copying failed"),
     }
 }
 
