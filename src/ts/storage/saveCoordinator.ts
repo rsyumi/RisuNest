@@ -3,6 +3,7 @@ import type { PluginStorageWriteCheck } from '../plugins/pluginStorageProtection
 import type { ConversationRowsRewrite } from '../conversationViewportSource'
 import { captureMaterializedCharacter, diffMaterializedCharacter, diffRecordCollection, recordCollections, diffFields } from './persistentUnitCapture'
 import { isTauri } from '../platform'
+import { trashRetentionMs } from './trashRetention'
 import { Mutex } from '../mutex'
 import { diffRootMutations } from './rootMutation'
 import type { PersistenceCanonicalCapture } from './reactivePersistenceCapture.svelte'
@@ -2398,7 +2399,7 @@ export class SaveCoordinator {
     }
 
     async expirePersistentTrash(now = Date.now()): Promise<number> {
-        const cutoff = now - 3 * 24 * 60 * 60 * 1000
+        const cutoff = now - trashRetentionMs
         const expired: string[] = []
         const revision = this.revision
         let cursor: string | undefined
