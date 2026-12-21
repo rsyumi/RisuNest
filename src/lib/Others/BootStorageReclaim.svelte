@@ -8,7 +8,7 @@
     import SettingGroup from 'src/lib/Setting/RisuNest/SettingGroup.svelte'
     import SettingRow from 'src/lib/Setting/RisuNest/SettingRow.svelte'
     import KeptStorageRows from 'src/lib/Setting/RisuNest/KeptStorageRows.svelte'
-    import type { KeptStorageKind } from 'src/ts/storage/keptStorage'
+    import { storageDeleteFailure, type KeptStorageKind } from 'src/ts/storage/keptStorage'
     import {
         deleteNativePersistentSnapshot,
         listNativePersistentSnapshots,
@@ -23,7 +23,7 @@
     let deleting = $state<string | null>(null)
     let holdsAnything = $derived(snapshots.length > 0 || Object.values(kept).some((bytes) => (bytes ?? 0) > 0))
 
-    const showFailure = () => alertError(boot.reclaimFailed)
+    const showFailure = (error: unknown) => alertError(storageDeleteFailure(error, boot.reclaimFailed))
 
     async function loadSnapshots(): Promise<void> {
         try { snapshots = await listNativePersistentSnapshots() } catch { snapshots = [] }
@@ -32,7 +32,7 @@
     async function deleteSnapshot(id: string): Promise<void> {
         if (deleting || !await alertConfirm(strings.deleteSnapshotConfirm)) return
         deleting = id
-        try { await deleteNativePersistentSnapshot(id) } catch { showFailure() }
+        try { await deleteNativePersistentSnapshot(id) } catch (error) { showFailure(error) }
         await loadSnapshots()
         deleting = null
     }

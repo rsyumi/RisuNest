@@ -167,11 +167,18 @@ describe('BootFailurePanel', () => {
         snapshotRows()[0].querySelector('button')!.click()
         await vi.waitFor(() => expect(alerts.alertConfirm).toHaveBeenCalledTimes(3))
         expect(snapshots).toHaveLength(1)
+        expect(alerts.alertError).not.toHaveBeenCalled()
+
+        for (const [kind, message] of [['localStorageFull', languageEnglish.risuNest.serverSync.localStorageFull], [undefined, boot.reclaimFailed]]) {
+            core.invoke.mockRejectedValueOnce({ code: 'store-error', kind })
+            snapshotRows()[0].querySelector('button')!.click()
+            await vi.waitFor(() => expect(alerts.alertError).toHaveBeenLastCalledWith(message))
+            expect(snapshotRows()).toHaveLength(1)
+        }
 
         snapshotRows()[0].querySelector('button')!.click()
         await vi.waitFor(() => expect(snapshotRows()).toHaveLength(0))
         expect(group.closest('.hidden')).not.toBeNull()
-        expect(alerts.alertError).not.toHaveBeenCalled()
     })
 
     it('names the export button in the message for a store from another version', async () => {

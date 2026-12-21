@@ -708,11 +708,15 @@ describe('RisuNestStorageDashboard', () => {
         expect(row('models')).toBeNull()
         expect(row('translationModels')).toBeNull()
 
+        maintenance.deleteNativePreservedSources.mockRejectedValueOnce({ code: 'store-error', kind: 'localStorageFull' })
+        maintenance.getNativePreservedSourceBytes.mockResolvedValueOnce(5 * 1024 * 1024)
+        row('preservedSources')!.querySelector('button')!.click()
+        await vi.waitFor(() => expect(alerts.alertError).toHaveBeenCalledWith(languageEnglish.risuNest.serverSync.localStorageFull))
+        expect(total()).toBe('10.0 MiB')
         row('preservedSources')!.querySelector('button')!.click()
 
         await vi.waitFor(() => expect(row('preservedSources')).toBeNull())
         expect(alerts.alertConfirm).toHaveBeenLastCalledWith(strings.deletePreservedSourcesConfirm)
-        expect(maintenance.deleteNativePreservedSources).toHaveBeenCalledOnce()
         expect(total()).toBe('5.0 MiB')
     })
 })

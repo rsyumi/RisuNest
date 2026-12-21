@@ -10,7 +10,7 @@
     import SettingToggle from '../RisuNest/SettingToggle.svelte'
     import NumberInput from 'src/lib/UI/GUI/NumberInput.svelte'
     import KeptStorageRows from '../RisuNest/KeptStorageRows.svelte'
-    import type { KeptStorageKind } from 'src/ts/storage/keptStorage'
+    import { storageDeleteFailure, type KeptStorageKind } from 'src/ts/storage/keptStorage'
     import {
         getDeviceSettings,
         MAX_SNAPSHOT_KEEP_COUNT,
@@ -236,9 +236,11 @@
         try { await dashboard.executeGc() } catch (error) { showActionError(error) }
     }
 
+    const showDeleteError = (error: unknown) => showActionError(error, storageDeleteFailure(error, strings.actionFailed))
+
     async function deleteSnapshot(path: string): Promise<void> {
         if (!await alertConfirm(strings.deleteSnapshotConfirm)) return
-        try { await dashboard.deleteSnapshot(path) } catch (error) { showActionError(error) }
+        try { await dashboard.deleteSnapshot(path) } catch (error) { showDeleteError(error) }
     }
 
     async function restoreSnapshot(id: string): Promise<void> {
@@ -456,7 +458,7 @@
             {/if}
         </details>
         {/if}
-    <KeptStorageRows bind:this={keptRows} onmeasure={(bytes) => { keptBytes = bytes }} onerror={(error) => showActionError(error)} />
+    <KeptStorageRows bind:this={keptRows} onmeasure={(bytes) => { keptBytes = bytes }} onerror={showDeleteError} />
 
     <SettingRow inline data-storage-setting="automatic-snapshots" label={strings.automaticSnapshots} help={strings.automaticSnapshotsHelp}>
         <SettingToggle checked={automaticSnapshots} onchange={setAutomaticSnapshots} label={strings.automaticSnapshots} />

@@ -4,6 +4,10 @@ import { deleteDownloadedModels, downloadedModelBytes } from './risuNestStorageD
 
 export type KeptStorageKind = 'models' | 'translationModels' | 'preservedSources'
 
+export function storageDeleteFailure(error: unknown, fallback: string): string {
+    return (error as { kind?: unknown } | null)?.kind === 'localStorageFull' ? language.risuNest.serverSync.localStorageFull : fallback
+}
+
 export interface KeptStorageEntry {
     kind: KeptStorageKind
     label: string

@@ -9,9 +9,10 @@ export const languageChineseTraditional = {
         dataHealth: {
             upgradePending: '轉換資料庫格式後即可檢查資料。啟動後會轉換格式。',
         },
+        serverSync: { localStorageFull: '裝置儲存空間不足。請釋出空間後再試一次。' },
         boot: {
             title: '無法啟動 RisuNest',
-            upgradeNoSpace: '儲存空間不足，無法轉換資料庫格式。請至少釋出 {0} 的空間，然後重新啟動 RisuNest。',
+            upgradeNoSpace: '啟動時還差約 {0} 的儲存空間，無法轉換資料庫格式。請釋出空間後重新啟動 RisuNest。',
             upgradeNoSpaceUnknown: '儲存空間不足，無法轉換資料庫格式。請釋出空間後重新啟動 RisuNest。',
             upgradeFailed: '無法轉換資料庫格式。如果重新啟動後仍出現相同錯誤，請先儲存原始資料，並在回報問題時附上錯誤詳細資訊。',
             reclaimTitle: '釋出儲存空間',

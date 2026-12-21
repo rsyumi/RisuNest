@@ -9,9 +9,10 @@ export const languageVietnamese = {
         dataHealth: {
             upgradePending: 'Bạn có thể kiểm tra dữ liệu sau khi chuyển đổi định dạng cơ sở dữ liệu. Định dạng sẽ được chuyển đổi khi khởi động.',
         },
+        serverSync: { localStorageFull: 'Thiết bị không đủ dung lượng lưu trữ. Hãy giải phóng dung lượng rồi thử lại.' },
         boot: {
             title: 'Không thể khởi động RisuNest',
-            upgradeNoSpace: 'Không đủ dung lượng để chuyển đổi định dạng cơ sở dữ liệu. Hãy giải phóng ít nhất {0} rồi khởi động lại RisuNest.',
+            upgradeNoSpace: 'Khi khởi động, RisuNest còn thiếu khoảng {0} dung lượng để chuyển đổi định dạng cơ sở dữ liệu. Hãy giải phóng dung lượng rồi khởi động lại RisuNest.',
             upgradeNoSpaceUnknown: 'Không đủ dung lượng để chuyển đổi định dạng cơ sở dữ liệu. Hãy giải phóng dung lượng rồi khởi động lại RisuNest.',
             upgradeFailed: 'Không thể chuyển đổi định dạng cơ sở dữ liệu. Nếu lỗi tương tự vẫn xuất hiện sau khi khởi động lại, hãy lưu dữ liệu gốc trước và gửi kèm chi tiết lỗi khi báo cáo sự cố.',
             reclaimTitle: 'Giải phóng dung lượng',

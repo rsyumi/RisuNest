@@ -9,9 +9,10 @@ export const languageSpanish = {
         dataHealth: {
             upgradePending: 'Podrás verificar los datos después de cambiar el formato de la base de datos. Al iniciar, se cambia el formato.',
         },
+        serverSync: { localStorageFull: 'No hay suficiente espacio en este dispositivo. Libera espacio y vuelve a intentarlo.' },
         boot: {
             title: 'No se pudo iniciar RisuNest',
-            upgradeNoSpace: 'No hay espacio suficiente para cambiar el formato de la base de datos. Libera al menos {0} y vuelve a iniciar RisuNest.',
+            upgradeNoSpace: 'Al iniciar RisuNest, faltaban unos {0} de espacio para cambiar el formato de la base de datos. Libera espacio y vuelve a iniciar RisuNest.',
             upgradeNoSpaceUnknown: 'No hay espacio suficiente para cambiar el formato de la base de datos. Libera espacio y vuelve a iniciar RisuNest.',
             upgradeFailed: 'No se pudo cambiar el formato de la base de datos. Si el mismo error aparece después de reiniciar, guarda primero los datos originales e incluye los detalles del error al informar del problema.',
             reclaimTitle: 'Liberar espacio',

@@ -9,9 +9,10 @@ export const languageGerman = {
         dataHealth: {
             upgradePending: 'Die Daten können nach der Umstellung des Datenbankformats geprüft werden. Beim Start wird das Format umgestellt.',
         },
+        serverSync: { localStorageFull: 'Auf diesem Gerät ist zu wenig Speicherplatz verfügbar. Geben Sie Speicherplatz frei und versuchen Sie es erneut.' },
         boot: {
             title: 'RisuNest konnte nicht gestartet werden',
-            upgradeNoSpace: 'Zu wenig Speicherplatz für die Umstellung des Datenbankformats. Geben Sie mindestens {0} frei und starten Sie RisuNest erneut.',
+            upgradeNoSpace: 'Beim Start fehlten etwa {0} Speicherplatz für die Umstellung des Datenbankformats. Geben Sie Speicherplatz frei und starten Sie RisuNest erneut.',
             upgradeNoSpaceUnknown: 'Zu wenig Speicherplatz für die Umstellung des Datenbankformats. Geben Sie Speicherplatz frei und starten Sie RisuNest erneut.',
             upgradeFailed: 'Das Datenbankformat konnte nicht umgestellt werden. Wenn nach dem Neustart derselbe Fehler erscheint, sichern Sie zuerst die Originaldaten und fügen Sie die Fehlerdetails bei, wenn Sie das Problem melden.',
             reclaimTitle: 'Speicherplatz freigeben',
