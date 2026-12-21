@@ -6,7 +6,7 @@ import { DBState, MobileSearch } from 'src/ts/stores.svelte'
 import { readRepresentativeImagePriority } from 'src/ts/ui/representativeImagePriority'
 import { catalogView, hideCatalogToast } from 'src/ts/gui/characterCatalogActions.svelte'
 import { alertActionConfirm, alertCheckboxConfirm, alertError } from 'src/ts/alert'
-import { closeFolderManager, deleteFolderFromManager, folderManager } from 'src/ts/gui/folderManager.svelte'
+import { closeFolderManager, deleteFolderFromManager, folderManager, saveFolderManager } from 'src/ts/gui/folderManager.svelte'
 import { changeChar, getCharImage, removeConfirmedCharacter } from 'src/ts/characters'
 import { getCatalogConversationCount } from 'src/ts/storage/workingSetCatalog'
 import { archiveCharactersWithConfirmation, restoreArchivedCharacters } from 'src/ts/storage/characterArchive'
@@ -421,7 +421,7 @@ describe('CharacterCatalog', () => {
         expect(document.querySelector('.catalog-toast button')).toBeNull()
     })
 
-    it('offers undo for what the folder manager deletes, and not for an order change made elsewhere while it is open', async () => {
+    it('offers undo for what the folder manager saves or deletes, and not for an order change made elsewhere while it is open', async () => {
         vi.mocked(alertActionConfirm).mockResolvedValueOnce(true)
         DBState.db.characters = ['a', 'b', 'c'].map(id => character(id, id.toUpperCase(), 0))
         DBState.db.characterOrder = [folderOf('F', 'Fantasy', ['a', 'b']), 'c']
@@ -440,6 +440,17 @@ describe('CharacterCatalog', () => {
         closeFolderManager()
         await tick()
         expect(toast()).toBeUndefined()
+
+        await manage()
+        folderManager.draft!.name = 'Renamed'
+        DBState.db.characterOrder = [folderOf('F', 'Fantasy', ['a']), 'b', 'c']
+        await saveFolderManager()
+        await tick()
+        expect(toast()).toBe(strings.folderEdited)
+        button(strings.undo).click()
+        await tick()
+        expect(DBState.db.characterOrder).toEqual([folderOf('F', 'Fantasy', ['a']), 'b', 'c'])
+        DBState.db.characterOrder = ['c', folderOf('F', 'Fantasy', ['a', 'b'])]
 
         await manage()
         await deleteFolderFromManager()
