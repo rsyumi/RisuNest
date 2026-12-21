@@ -1429,6 +1429,11 @@ mod tests {
     }
 
     #[test]
+    fn legacy_export_reports_local_storage_full() {
+        assert_eq!(store_job_error(io::Error::from(io::ErrorKind::StorageFull).into()).code, "local-storage-full");
+    }
+
+    #[test]
     fn cancellation_reader_uses_a_non_retryable_error_for_exact_reads() {
         struct AlwaysCancelled;
         impl CancellationProbe for AlwaysCancelled {

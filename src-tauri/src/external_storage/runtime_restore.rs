@@ -1115,6 +1115,11 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn restore_reports_local_storage_full() {
+        assert_eq!(pds_error(std::io::Error::from(std::io::ErrorKind::StorageFull).into()).kind, ErrorKind::LocalStorageFull);
+    }
+
+    #[test]
     fn original_control_admission_certifies_held_manifest_and_rejects_missing_tree_before_install() {
         use risunest_sync_wire::{descriptor::RecordDescriptor,unit::{UnitKey,UnitValue}};
         let directory=tempfile::tempdir().unwrap();
