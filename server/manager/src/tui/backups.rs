@@ -197,7 +197,12 @@ pub(super) async fn menu_loop(data: &DataDir, exe: &Path) -> Result<()> {
             Some("failed") => " · 실패",
             _ => "",
         };
-        let mut title = format!("백업\n마지막 백업: {}{}", time(&last["time"]), outcome);
+        let latest = &status["snapshots"][0]["createdAt"];
+        let mut title = if last.is_null() && latest.is_number() {
+            format!("백업\n마지막 백업: {} · 완료", time(latest))
+        } else {
+            format!("백업\n마지막 백업: {}{}", time(&last["time"]), outcome)
+        };
         let running = status["serverRunning"] == true;
         if running {
             title.push_str(&format!(

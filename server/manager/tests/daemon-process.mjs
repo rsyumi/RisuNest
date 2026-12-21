@@ -94,6 +94,7 @@ try {
   const offline = cli([], "6\n0\n0\n");
   assert(offline.includes("백업 목록") && offline.includes("다른 위치의 백업 복원"));
   assert(!offline.includes("지금 백업"));
+  assert.match(offline, /마지막 백업: .*완료/);
   const [snapshot] = JSON.parse(cli(["backup", "list"])).snapshots;
   cli(["backup", "restore", snapshot.path, "--yes"]);
   cli(["backup", "delete", snapshot.set, snapshot.id]);
