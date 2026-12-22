@@ -88,9 +88,11 @@ let legacyEvents: ReadableStreamDefaultController<Uint8Array>
 let validToken: string
 let refreshes: Record<string, object>
 let legacyRefusal: { calls: number, status: number }
+/** Milliseconds until the ordinary server answers. */
+let latency: number
 
 /** A legacy event-stream server, an ordinary one, and one behind a login. */
-async function serve(url: string, options: { method: string, headers: Record<string, string>, body?: string }) {
+async function serve(url: string, options: { method: string, headers: Record<string, string>, body?: string, signal?: AbortSignal }) {
     requests.push(url)
     const { host, pathname } = new URL(url)
     if (host === 'legacy.invalid') {
@@ -108,7 +110,8 @@ async function serve(url: string, options: { method: string, headers: Record<str
         if (result) emit(`event: message\ndata: ${JSON.stringify(result)}\n\n`)
         return new Response('', { status: 202 })
     }
-    if (host.startsWith('silent')) return new Promise<never>(() => {})
+    if (host.startsWith('silent')) return new Promise<never>((_, reject) => options.signal?.addEventListener('abort', () => reject(options.signal!.reason)))
+    if (host === 'other.invalid' && latency) await new Promise(resolve => setTimeout(resolve, latency))
     if (pathname === '/token') {
         const refreshed = refreshes[new URLSearchParams(options.body).get('refresh_token')!]
         return refreshed ? json(refreshed) : json({ error: 'invalid_grant' }, 400)
@@ -154,6 +157,7 @@ beforeEach(() => {
     validToken = 'none'
     refreshes = {}
     legacyRefusal = { calls: 0, status: 0 }
+    latency = 0
     install = { seconds: 0, starts: 0, running: 0, unread: 0, exit: () => {} }
     mocks.startLocal.mockReset().mockImplementation(startLocal)
 })
@@ -220,6 +224,32 @@ it.each([true, false])('waits only for a while for servers that do not answer (l
     expect(names((await timed(getTools())).value!)).toEqual(['lookup', 'other'])
 })
 
+it('uses a server that takes a moment beside one that does not answer', async () => {
+    const silent = 'https://silent.invalid/mcp'
+    mocks.configured = [silent, other]
+    mocks.db.modules = [{ name: 'Silent', mcp: { url: silent } }, { name: 'Other', mcp: { url: other } }]
+    latency = 100
+    const { getTools, callTool } = await import('./mcp')
+    expect(names((await timed(getTools())).value!)).toEqual(['other'])
+    expect(mocks.toasts).toEqual([(await import('src/lang')).language.mcpToolsUnavailable('Silent')])
+    expect((await timed(callTool('other', {}))).value).toEqual([{ type: 'text', text: 'other answered' }])
+})
+
+it('connects for a message when the person who waits for the same server leaves', async () => {
+    mocks.configured = [other]
+    latency = 1500
+    const { getTools, inspectMCPs } = await import('./mcp')
+    const person = new AbortController()
+    const refresh = inspectMCPs(person.signal)
+    await vi.advanceTimersByTimeAsync(100)
+    const send = getTools()
+    await vi.advanceTimersByTimeAsync(400)
+    person.abort()
+    expect(names((await timed(send)).value!)).toEqual(['other'])
+    expect((await refresh).tools).toEqual([])
+    expect(mocks.toasts).toEqual([])
+})
+
 it('ends the wait for a silent server when the request is stopped', async () => {
     mocks.configured = ['https://silent.invalid/mcp']
     const { getTools } = await import('./mcp')
@@ -279,6 +309,31 @@ it('asks for one login after the other', async () => {
     await vi.waitFor(() => expect(mocks.openURL).toHaveBeenCalledTimes(2))
     close(new Error('closed'))
     await refresh
+})
+
+it('opens no login after the person cancelled it, and the next one does not wait for it', async () => {
+    mocks.configured = [guarded]
+    let person = new AbortController()
+    let loginServer: 'silent' | 'cancelled' | 'up' = 'silent'
+    vi.mocked(fetchNative).mockImplementation(async (url, options) => {
+        if (loginServer === 'silent' && url.includes('.well-known')) return serve('https://silent.invalid', options as never)
+        if (!url.endsWith('/register')) return serve(url, options as never) as never
+        if (loginServer === 'cancelled') person.abort()
+        return json({ client_id: 'client', client_secret: 'secret' }, 201) as never
+    })
+    mocks.input.mockRejectedValue(new Error('closed'))
+    const { inspectMCPs } = await import('./mcp')
+    setTimeout(() => person.abort(), 1000)
+    expect((await timed(inspectMCPs(person.signal))).seconds).toBe(1)
+
+    person = new AbortController()
+    loginServer = 'cancelled'
+    await timed(inspectMCPs(person.signal))
+    expect(person.signal.aborted).toBe(true)
+    loginServer = 'up'
+    // This login starts after the cancelled one has ended.
+    await timed(inspectMCPs())
+    expect(mocks.openURL).toHaveBeenCalledOnce()
 })
 
 it('logs in again with the refresh token stored last and keeps the one that replaces it', async () => {

@@ -33,7 +33,7 @@ const PAUSE_MS = 30_000;
 const START_LIMIT_MS = 300_000;
 
 /** The attempt that runs for a server. Everything else that needs the server waits for it. */
-const attempts = new Map<string, { work: Promise<void>, asked: boolean, stop: AbortController }>();
+const attempts = new Map<string, { work: Promise<void>, asked: boolean, stop: AbortController, signal?: AbortSignal }>();
 const failures = new Map<string, { retryAt: number, error: unknown }>();
 /** The tool names each server listed last, to tell a lost tool from one that never existed. */
 const listedTools = new Map<string, string[]>();
@@ -220,9 +220,12 @@ async function openMCP(mcp:string, asked:boolean, ended: AbortSignal): Promise<M
 /** Connects one server. `asked` tells that a person waits for it, who can log in. */
 async function connectMCP(mcp:string, asked:boolean, signal?:AbortSignal): Promise<void> {
     for(let running = attempts.get(mcp); running; running = attempts.get(mcp)) {
-        // An attempt for a message cannot log in, so the person's own one follows it.
-        if(!asked || running.asked) return running.work;
-        await running.work.catch(() => {});
+        try {
+            await running.work;
+        } catch (error) {
+            // An attempt for a message cannot log in, and one that the person cancelled tells nothing about the server.
+            if((!asked || running.asked) && !running.signal?.aborted) throw error;
+        }
     }
     signal?.throwIfAborted();
     const client = MCPs[mcp];
@@ -243,7 +246,7 @@ async function connectMCP(mcp:string, asked:boolean, signal?:AbortSignal): Promi
             signal?.removeEventListener('abort', end);
         }
     })();
-    attempts.set(mcp, { work, asked, stop });
+    attempts.set(mcp, { work, asked, stop, signal });
     return work;
 }
 
@@ -261,8 +264,8 @@ async function createInternalMCP(mcp:string): Promise<MCPClientLike|undefined> {
 /**
  * Connects the MCP servers of the enabled modules at the same time. A server that cannot be reached is left out, so that
  * it does not stop a message. Only `person`, a user looking at the servers, and a server in `additionalMCPs`, which the
- * user is adding, may open a login and wait longer than a message does. `failure` is the error of one of these that runs
- * on this device and did not start.
+ * user is adding, may open a login and wait longer than a message does. Each entry of `opened` resolves once its server
+ * is connected or left out, with the error that such a user has to see. `timeLeft` limits the wait for a list of tools.
  */
 async function connectMCPs({ additionalMCPs = [], person = false, signal, tool }: {
     additionalMCPs?: string[], person?: boolean, signal?: AbortSignal, tool?: string
@@ -288,7 +291,7 @@ async function connectMCPs({ additionalMCPs = [], person = false, signal, tool }
 
     const isAsked = (mcp:string) => person || additionalMCPs.includes(mcp);
     const servers:string[] = [];
-    let failure: unknown;
+    const opened = new Map<string, Promise<unknown>>();
     // These can ask the user for something, so they take turns and have no limit.
     for(const mcp of [...enabled, ...callOnly]) {
         const clients = callOnly.includes(mcp) ? callOnlyMCPs : MCPs;
@@ -301,7 +304,7 @@ async function connectMCPs({ additionalMCPs = [], person = false, signal, tool }
                 await client.checkHandshake();
             } catch (error) {
                 if(!person) throw error;
-                failure ??= error;
+                opened.set(mcp, Promise.resolve(error));
             }
             continue;
         }
@@ -314,7 +317,7 @@ async function connectMCPs({ additionalMCPs = [], person = false, signal, tool }
     }
 
     const deadline = Date.now() + MESSAGE_LIMIT_MS;
-    await Promise.all(servers.map(async mcp => {
+    const open = async (mcp:string): Promise<unknown> => {
         const asked = isAsked(mcp);
         const connected = connectMCP(mcp, asked, asked ? signal : undefined);
         try {
@@ -323,14 +326,22 @@ async function connectMCPs({ additionalMCPs = [], person = false, signal, tool }
         } catch (error) {
             // The attempt remembers its own end, but a local server can still be starting.
             if(error instanceof MCPTimeoutError) rememberFailure(mcp, error);
-            if(asked && error instanceof LocalMCPError) failure ??= error;
+            if(asked && error instanceof LocalMCPError) return error;
         }
-    }));
-    return { enabled, callOnly, deadline, failure };
+    };
+    for(const mcp of servers) opened.set(mcp, open(mcp));
+    return { enabled, callOnly, opened, timeLeft: () => person ? MESSAGE_LIMIT_MS : deadline - Date.now() };
+}
+
+type Connections = Awaited<ReturnType<typeof connectMCPs>>;
+
+/** Waits for every server and gives the first error to show. */
+async function allOpened({ opened }: Connections) {
+    return (await Promise.all(opened.values())).find(error => error !== undefined);
 }
 
 export async function initializeMCPs() {
-    await connectMCPs({});
+    await allOpened(await connectMCPs({}));
 }
 
 /** Tells once per outage which enabled servers a message goes without. */
@@ -352,11 +363,11 @@ function announceOutages() {
 }
 
 /** The tools of one client, or none while its server cannot be reached. */
-async function reachableTools(key:string, client:MCPClient|MCPClientLike|undefined, deadline:number, dispatch?: OutputPluginDispatch):Promise<MCPTool[]> {
-    if(!client || !isDue(key)) return [];
+async function reachableTools(key:string, client:MCPClient|MCPClientLike|undefined, limit:number, dispatch?: OutputPluginDispatch, tool?:string):Promise<MCPTool[]> {
+    if(!client || !isDue(key, tool)) return [];
     try {
         const tools = await (client instanceof MCPClient
-            ? withinLimit(client.getToolList(), deadline - Date.now())
+            ? withinLimit(client.getToolList(), limit)
             : client.getToolList(dispatch));
         dispatch?.signal.throwIfAborted();
         failures.delete(key);
@@ -374,14 +385,30 @@ async function reachableTools(key:string, client:MCPClient|MCPClientLike|undefin
     }
 }
 
-async function listTools(enabled:string[], deadline:number, dispatch?: OutputPluginDispatch):Promise<MCPToolWithURL[]> {
-    const list = async (key:string) => (await reachableTools(key, MCPs[key], deadline, dispatch)).map(tool => ({ ...tool, mcpURL: key }));
-    const lists = new Map<string, MCPToolWithURL[]>();
-    await Promise.all(enabled.filter(key => MCPs[key] instanceof MCPClient).map(async key => { lists.set(key, await list(key)) }));
+/** Lists each server as soon as it is connected, so that a silent one does not use up the time of the others. */
+function listServers({ enabled, opened, timeLeft }: Connections, dispatch?: OutputPluginDispatch, tool?:string) {
+    const lists = new Map<string, Promise<MCPTool[]>>();
     for(const key of enabled) {
-        if(!lists.has(key)) lists.set(key, await list(key));
+        if(!opened.has(key) && !(MCPs[key] instanceof MCPClient)) continue;
+        const list = (async () => {
+            await opened.get(key);
+            return reachableTools(key, MCPs[key], timeLeft(), dispatch, tool);
+        })();
+        // A call that found its tool does not wait for the other lists.
+        list.catch(() => {});
+        lists.set(key, list);
     }
-    return enabled.flatMap(key => lists.get(key));
+    return lists;
+}
+
+async function listTools(connections: Connections, dispatch?: OutputPluginDispatch):Promise<MCPToolWithURL[]> {
+    const lists = listServers(connections, dispatch);
+    const tools:MCPToolWithURL[] = [];
+    for(const key of connections.enabled) {
+        const list = await (lists.get(key) ?? reachableTools(key, MCPs[key], connections.timeLeft(), dispatch));
+        tools.push(...list.map(tool => ({ ...tool, mcpURL: key })));
+    }
+    return tools;
 }
 
 function connectedMeta(enabled:string[]) {
@@ -395,36 +422,38 @@ function connectedMeta(enabled:string[]) {
 export async function getMCPTools(dispatch?: OutputPluginDispatch, signal = dispatch?.signal) {
     signal?.throwIfAborted();
     const lookup = async () => {
-        const { enabled, deadline } = await connectMCPs({});
+        const connections = await connectMCPs({});
         dispatch?.signal.throwIfAborted();
-        return listTools(enabled, deadline, dispatch);
+        return listTools(connections, dispatch);
     };
     return signal ? untilAborted(lookup(), signal) : lookup();
 }
 
 /** Connects the servers for a user who looks at them. One that does not start does not hide those that work. */
 export async function inspectMCPs(signal?:AbortSignal) {
-    const { enabled, failure } = await connectMCPs({ person: true, signal });
-    return { meta: connectedMeta(enabled), tools: await listTools(enabled, Date.now() + MESSAGE_LIMIT_MS), failure };
+    const connections = await connectMCPs({ person: true, signal });
+    const tools = await listTools(connections);
+    return { meta: connectedMeta(connections.enabled), tools, failure: await allOpened(connections) };
 }
 
 export async function getMCPMeta(additionalMCPs?:string[], signal?:AbortSignal) {
-    const { enabled, failure } = await connectMCPs({ additionalMCPs, signal });
+    const connections = await connectMCPs({ additionalMCPs, signal });
+    const failure = await allOpened(connections);
     if(failure) throw failure;
-    return connectedMeta(enabled);
+    return connectedMeta(connections.enabled);
 }
 
 export async function callMCPTool(methodName:string, args:any, dispatch?: OutputPluginDispatch):Promise<RPCToolCallContent[]> {
     dispatch?.signal.throwIfAborted();
     const connecting = connectMCPs({ tool: methodName });
-    const { enabled, callOnly, deadline } = await (dispatch ? untilAborted(connecting, dispatch.signal) : connecting);
-    for(const key of [...enabled, ...callOnly]) {
-        if(!isDue(key, methodName)) continue;
-        const client = MCPs[key] ?? callOnlyMCPs[key];
-        const tools = await reachableTools(key, client, deadline, dispatch);
+    const connections = await (dispatch ? untilAborted(connecting, dispatch.signal) : connecting);
+    const lists = listServers(connections, dispatch, methodName);
+    for(const key of [...connections.enabled, ...connections.callOnly]) {
+        const listing = lists.get(key) ?? reachableTools(key, MCPs[key] ?? callOnlyMCPs[key], connections.timeLeft(), dispatch, methodName);
+        const tools = await (dispatch ? untilAborted(listing, dispatch.signal) : listing);
         const tool = tools.find(t => t.name === methodName);
         if(tool) {
-            return await client.callTool(methodName, args, dispatch);
+            return await (MCPs[key] ?? callOnlyMCPs[key]).callTool(methodName, args, dispatch);
         }
     }
     for(const [key, { error }] of failures) {

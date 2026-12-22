@@ -666,7 +666,12 @@ export class MCPClient{
         const refreshTokenData = await this.getRefreshToken?.()
         if(!refreshTokenData?.refreshToken) return false
 
+        return this.untilDestroyed(signal => this.requestAccessToken(refreshTokenData, signal))
+    }
+
+    private async requestAccessToken(refreshTokenData:Awaited<ReturnType<MCPClient['getRefreshToken']>>, signal:AbortSignal):Promise<boolean>{
         const tokenResponse = await fetchNative(refreshTokenData.tokenUrl, {
+            signal,
             method: "POST",
             headers: {
                 "Content-Type": "application/x-www-form-urlencoded"
@@ -690,12 +695,27 @@ export class MCPClient{
         return true
     }
 
-    async oauthLogin(){
+    /** Runs the requests of a login, which end when the client is destroyed. */
+    private async untilDestroyed<T>(work:(signal:AbortSignal) => Promise<T>):Promise<T>{
         if(this.destroyed) throw new Error('MCP client stopped')
+        const abortController = new AbortController()
+        this.openRequests.add(abortController)
+        try {
+            return await work(abortController.signal)
+        } finally {
+            this.openRequests.delete(abortController)
+        }
+    }
 
+    async oauthLogin(){
+        await this.untilDestroyed(signal => this.authorize(signal))
+    }
+
+    private async authorize(signal:AbortSignal){
         const OauthDiscovery = new URL(this.url)
         OauthDiscovery.pathname = "/.well-known/oauth-authorization-server"
         const oauthResponse = await fetchNative(OauthDiscovery.toString(), {
+            signal,
             method: "GET",
             headers: {
                 "Accept": "application/json"
@@ -716,6 +736,7 @@ export class MCPClient{
         const redirectURL = "https://account.sionyw.com/oauthhelper" //Just a placeholder, should be replaced with actual redirect URL
 
         const registerResponse = await fetchNative(discoveryURLS.registration_endpoint, {
+            signal,
             method: "POST",
             headers: {
                 "Content-Type": "application/json",
@@ -749,10 +770,13 @@ export class MCPClient{
         authUrl.searchParams.set("code_challenge", code_challenge)
         authUrl.searchParams.set("code_challenge_method", "S256")
 
+        signal.throwIfAborted()
         openURL(authUrl.toString())
         const code = await alertInput("Input Authorization Code")
+        signal.throwIfAborted()
 
         const authHelperResponse = await fetchNative("https://account.sionyw.com/oauthhelper/api", {
+            signal,
             method: "POST",
             body: JSON.stringify({
                 code: code,
@@ -771,6 +795,7 @@ export class MCPClient{
         const payload = authHelperResponseJson.payload
 
         const tokenResponse = await fetchNative(discoveryURLS.token_endpoint, {
+            signal,
             method: "POST",
             headers: {
                 "Content-Type": "application/x-www-form-urlencoded"
