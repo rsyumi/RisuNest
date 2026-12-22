@@ -23,7 +23,45 @@ const callOnlyMCPUrls = [
     'internal:risuai',
 ]
 
-export async function initializeMCPs(additionalMCPs?:string[]) {
+// While a server is down it holds one message up for at most this long, and later messages do not wait for it at all.
+const CONNECTION_LIMIT_MS = 10_000;
+const FIRST_RETRY_MS = 30_000;
+const LAST_RETRY_MS = 600_000;
+const failures = new Map<string, { retryAt: number, pause: number, error: unknown }>();
+/** The tool names each server listed last, to tell a lost tool from one that never existed. */
+const listedTools = new Map<string, string[]>();
+
+function recentFailure(mcp:string) {
+    const failure = failures.get(mcp);
+    return failure && Date.now() < failure.retryAt ? failure : undefined;
+}
+
+function rememberFailure(mcp:string, error:unknown) {
+    const previous = failures.get(mcp);
+    const pause = previous ? Math.min(previous.pause * 2, LAST_RETRY_MS) : FIRST_RETRY_MS;
+    failures.set(mcp, { retryAt: Date.now() + pause, pause, error });
+}
+
+async function withinLimit<T>(work: T|Promise<T>, expired: () => void): Promise<T> {
+    let timer: ReturnType<typeof setTimeout>;
+    try {
+        return await Promise.race([work, new Promise<never>((_, reject) => {
+            timer = setTimeout(() => {
+                reject(new Error('MCP server did not answer in time'));
+                expired();
+            }, CONNECTION_LIMIT_MS);
+        })]);
+    } finally {
+        clearTimeout(timer);
+    }
+}
+
+/**
+ * Connects the MCP servers of the enabled modules. A server that cannot be reached is left out, so that it does not
+ * stop a message. Only `person`, a user looking at the servers, and a server in `additionalMCPs`, which the user is
+ * adding, may open a login, wait without a limit and report a local server that does not start.
+ */
+export async function initializeMCPs(additionalMCPs?:string[], person = false) {
     for (const clients of [MCPs, callOnlyMCPs]) {
         for (const key of Object.keys(clients)) {
             if (key.startsWith('plugin:') && clients[key] !== registeredCustomPluginMCPs.get(key)) {
@@ -48,7 +86,16 @@ export async function initializeMCPs(additionalMCPs?:string[]) {
         }
     }
     for(const mcp of mcpUrls) {
-        if(!MCPs[mcp]) {
+        const asked = person || !!additionalMCPs?.includes(mcp);
+        if(asked) {
+            failures.delete(mcp);
+            const client = MCPs[mcp];
+            if(client instanceof MCPClient && !client.initialized) {
+                client.destroy();
+                delete MCPs[mcp];
+            }
+        }
+        if(!MCPs[mcp] && !recentFailure(mcp)) {
 
             let mcpUrl = mcp;
 
@@ -193,7 +240,8 @@ export async function initializeMCPs(additionalMCPs?:string[]) {
                             throw new Error('MCP did not respond');
                         }
 
-                        await client.checkHandshake();
+                        if(asked) await client.checkHandshake();
+                        else await withinLimit(client.checkHandshake(), () => {});
                         MCPs[mcp] = client;
                         continue
                     }
@@ -203,19 +251,23 @@ export async function initializeMCPs(additionalMCPs?:string[]) {
                 }                   
                 catch (error) {
                     stopProcess?.();
-                    throw new Error(`Failed to initialize stdio MCP: ${error}`, { cause: error });
+                    const failure = new Error(`Failed to initialize stdio MCP: ${error}`, { cause: error });
+                    if(asked) throw failure;
+                    console.error(failure);
+                    rememberFailure(mcp, failure);
+                    continue;
                 }
             }
 
             const registerRefresh:typeof MCPClient.prototype.registerRefreshToken = (arg) => {
-                DBState.db.authRefreshes.push({
-                    url: mcp,
-                    ...arg
-                })
+                DBState.db.authRefreshes = [
+                    ...DBState.db.authRefreshes.filter(refresh => refresh.url !== mcp),
+                    { url: mcp, ...arg },
+                ]
             }
 
             const getRefresh:typeof MCPClient.prototype.getRefreshToken = async () => {
-                return DBState.db.authRefreshes.find(refresh => refresh.url === mcp);
+                return DBState.db.authRefreshes.findLast(refresh => refresh.url === mcp);
             }
 
             try {
@@ -230,10 +282,14 @@ export async function initializeMCPs(additionalMCPs?:string[]) {
                 const mcpClient = new MCPClient(mcpUrl);
                 mcpClient.registerRefreshToken = registerRefresh;
                 mcpClient.getRefreshToken = getRefresh;
-                await mcpClient.checkHandshake()
+                mcpClient.mayLogin = asked;
+                if(asked) await mcpClient.checkHandshake()
+                else await withinLimit(mcpClient.checkHandshake(), () => mcpClient.destroy())
+                mcpClient.mayLogin = false;
                 MCPs[mcp] = mcpClient;
             } catch (error) {
                 console.error(`MCP: Failed to initialize MCP at ${mcp}:`, error);
+                rememberFailure(mcp, error);
             }
         }
     }
@@ -244,6 +300,9 @@ export async function initializeMCPs(additionalMCPs?:string[]) {
             delete MCPs[key];
         }
     }
+    for(const key of failures.keys()) {
+        if(!mcpUrls.includes(key)) failures.delete(key);
+    }
 
     for(const mcp of callOnlyMCPUrlsThatIsNotInDefault) {
         if(MCPs[mcp]) {
@@ -253,14 +312,32 @@ export async function initializeMCPs(additionalMCPs?:string[]) {
     }
 }
 
+/** The tools of one client, or none while its server cannot be reached. */
+async function reachableTools(key:string, client:MCPClient|MCPClientLike, dispatch?: OutputPluginDispatch):Promise<MCPTool[]> {
+    if(recentFailure(key)) return [];
+    try {
+        const tools = await (client instanceof MCPClient
+            ? withinLimit(client.getToolList(), () => { if(!client.initialized) client.destroy() })
+            : client.getToolList(dispatch));
+        dispatch?.signal.throwIfAborted();
+        failures.delete(key);
+        listedTools.set(key, tools.map(tool => tool.name));
+        return tools;
+    } catch (error) {
+        dispatch?.signal.throwIfAborted();
+        console.error(`MCP: Failed to list the tools of ${key}:`, error);
+        if(client instanceof MCPClient) rememberFailure(key, error);
+        return [];
+    }
+}
+
 export async function getMCPTools(additionalMCPs?:string[], dispatch?: OutputPluginDispatch) {
     dispatch?.signal.throwIfAborted();
     await initializeMCPs(additionalMCPs);
     dispatch?.signal.throwIfAborted();
     const tools:MCPToolWithURL[] = [];
     for(const key of Object.keys(MCPs)) {
-        const list = await MCPs[key].getToolList(dispatch);
-        dispatch?.signal.throwIfAborted();
+        const list = await reachableTools(key, MCPs[key], dispatch);
         const t = list.map(tool => {
             return {
                 ...tool,
@@ -288,12 +365,18 @@ export async function callMCPTool(methodName:string, args:any, dispatch?: Output
     dispatch?.signal.throwIfAborted();
     const combinedMCPs = {...MCPs, ...callOnlyMCPs};
     for(const key of Object.keys(combinedMCPs)) {
-        const tools = await combinedMCPs[key].getToolList(dispatch);
-        dispatch?.signal.throwIfAborted();
+        const tools = await reachableTools(key, combinedMCPs[key], dispatch);
         const tool = tools.find(t => t.name === methodName);
         if(tool) {
             return await combinedMCPs[key].callTool(methodName, args, dispatch);
         }
+    }
+    for(const [key, { error }] of failures) {
+        if(!listedTools.get(key)?.includes(methodName)) continue;
+        return [{
+            type: 'text',
+            text: `Error calling ${methodName}: ${error}`
+        }]
     }
     return  [{
         type: 'text',

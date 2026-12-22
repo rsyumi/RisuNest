@@ -10,7 +10,7 @@
     let toolInputs:{[key:string]:string}= $state({});
 
     async function refresh() {
-        await initializeMCPs()
+        await initializeMCPs(undefined, true)
         metadatas = JSON.stringify(await getMCPMeta(), null, 4);
         tools = await getMCPTools()
     }

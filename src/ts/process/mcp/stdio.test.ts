@@ -248,6 +248,25 @@ describe('desktop MCP stdio framing', () => {
         expect(kill).toHaveBeenCalledOnce()
     })
 
+    it('leaves out a local server that does not start and does not start it again for the next message', async () => {
+        const url = 'stdio:{"command":"node","args":["synthetic.js"]}'
+        mocks.configured = [url]
+        mocks.confirm.mockResolvedValue(true)
+        mocks.spawn.mockRejectedValue(new Error('Synthetic start failure'))
+        vi.spyOn(console, 'error').mockImplementation(() => undefined)
+        const { getTools, getMCPMeta, MCPs } = await import('./mcp')
+        const other = { checkHandshake: async () => ({}), getToolList: async () => [{ name: 'other' }], destroy() {} }
+        for (let message = 0; message < 2; message++) {
+            MCPs['internal:risuai'] = other as never
+            mocks.configured = ['internal:risuai', url]
+            expect((await getTools()).map(tool => tool.name)).toEqual(['other'])
+        }
+        expect(mocks.spawn).toHaveBeenCalledOnce()
+
+        await expect(getMCPMeta([url])).rejects.toThrow('Synthetic start failure')
+        expect(mocks.spawn).toHaveBeenCalledTimes(2)
+    })
+
     it.each(['spawn ENOENT', 'No such file or directory (os error 2)', 'The system cannot find the file specified.'])
     ('explains an unavailable executable without trying another command: %s', async detail => {
         const cause = new Error(detail)

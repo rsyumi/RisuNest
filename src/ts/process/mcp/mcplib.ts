@@ -86,6 +86,8 @@ export class MCPClient{
     /** Resolves when the event stream that carries the answers of `sseEndpoint` ends. */
     sseEndpointClosed: Promise<void>|null = null
     accessToken:string|null = null
+    /** Whether connecting may ask the user to log in. */
+    mayLogin:boolean = false
     sseResponses:Record<string, JsonRPC> = {}
     sseIdDone:Set<string|number> = new Set()
     protocolVersion:'2025-03-26' | '2024-11-05' = '2025-03-26'
@@ -251,7 +253,8 @@ export class MCPClient{
     async request(method:string, params?:any, options:{
         notifications?:boolean,
         initMethod?:'init' | 'none',
-        id?: string|number
+        id?: string|number,
+        reconnected?: boolean
     } = {}):Promise<RPCRequestResult>{
         options ??= {}
         const initMethod = options.initMethod || 'none'
@@ -410,12 +413,14 @@ export class MCPClient{
                 return responsePromise
             }
             
-            if(
+            if(!options.reconnected && (
                 (this.sessionId && response.status === 404) ||
                 (this.accessToken && response.status === 401)
-            ){
+            )){
                 this.destroy()
-                return this.request(method, params, options)
+                // A new session or access token comes from a new handshake.
+                if(initMethod === 'none' && !options.notifications) await this.handshake()
+                return this.request(method, params, { ...options, reconnected: true })
             }
 
             const contentType = response.headers.get('Content-Type') || ''
@@ -503,7 +508,8 @@ export class MCPClient{
         }
     }
     
-    async handshake(){
+    /** `refreshed` tells that the access token in use came from the stored refresh token. */
+    async handshake(refreshed = false){
 
         console.log("MCP Handshake", this.url, this.mcpClientObjectId)
         this.protocolVersion = '2025-03-26' //default to latest version
@@ -605,8 +611,9 @@ export class MCPClient{
         }
 
         if(http.status === 401){
-            await this.oauthLogin()
-            return this.handshake()
+            const renewed = !refreshed && await this.refreshAccessToken()
+            if(!renewed) await this.oauthLogin()
+            return this.handshake(renewed)
         }
 
         if(d?.result?.serverInfo){
@@ -634,31 +641,37 @@ export class MCPClient{
         }
     }
 
-    async oauthLogin(){
+    /** Resolves true when the stored refresh token gave a new access token. */
+    async refreshAccessToken():Promise<boolean>{
+        const refreshTokenData = await this.getRefreshToken?.()
+        if(!refreshTokenData?.refreshToken) return false
 
-        if(this.getRefreshToken){
-            const refreshTokenData = await this.getRefreshToken()
-            if(refreshTokenData){
-                //get access token using refresh token
-                const tokenResponse = await fetchNative(refreshTokenData.tokenUrl, {
-                    method: "POST",
-                    headers: {
-                        "Content-Type": "application/x-www-form-urlencoded"
-                    },
-                    body: (new URLSearchParams({
-                        grant_type: "refresh_token",
-                        refresh_token: refreshTokenData.refreshToken,
-                        client_id: refreshTokenData.clientId,
-                        client_secret: refreshTokenData.clientSecret
-                    })).toString()
-                })
-                if(tokenResponse.status !== 200){
-                    const tokenData = await tokenResponse.json()
-                    this.accessToken = tokenData.access_token
-                    return
-                }
-            }
+        const tokenResponse = await fetchNative(refreshTokenData.tokenUrl, {
+            method: "POST",
+            headers: {
+                "Content-Type": "application/x-www-form-urlencoded"
+            },
+            body: (new URLSearchParams({
+                grant_type: "refresh_token",
+                refresh_token: refreshTokenData.refreshToken,
+                client_id: refreshTokenData.clientId,
+                client_secret: refreshTokenData.clientSecret
+            })).toString()
+        })
+        if(tokenResponse.status !== 200) return false
+        const tokenData = await tokenResponse.json()
+        if(!tokenData.access_token) return false
+        // A server may replace the refresh token at each use.
+        if(tokenData.refresh_token && tokenData.refresh_token !== refreshTokenData.refreshToken){
+            const { clientId, clientSecret, tokenUrl } = refreshTokenData
+            this.registerRefreshToken?.({ clientId, clientSecret, tokenUrl, refreshToken: tokenData.refresh_token })
         }
+        this.accessToken = tokenData.access_token
+        return true
+    }
+
+    async oauthLogin(){
+        if(!this.mayLogin) throw new Error('The MCP server requires a login')
 
         const OauthDiscovery = new URL(this.url)
         OauthDiscovery.pathname = "/.well-known/oauth-authorization-server"
@@ -850,24 +863,34 @@ export class MCPClient{
     }
 
     async callTool(toolName:string, args:any):Promise<RPCToolCallContent[]>{
-        await this.checkHandshake()
-        if(!this.serverInfo.capabilities?.tools){
-            throw new Error("MCP Server does not support tools")
-        }
+        let response:RPCRequestResult
+        try {
+            await this.checkHandshake()
+            if(!this.serverInfo.capabilities?.tools){
+                throw new Error("MCP Server does not support tools")
+            }
 
-        const response = await this.request("tools/call", {
-            name: toolName,
-            arguments: args
-        })
-
-        if(response.rpc.error){
+            response = await this.request("tools/call", {
+                name: toolName,
+                arguments: args
+            })
+        } catch (error) {
+            // The model answers without the result of a server that stopped.
             return [{
                 type: 'text',
-                text: `Error calling ${toolName}: ${JSON.stringify(response.rpc.error)}`
+                text: `Error calling ${toolName}: ${error}`
+            }]
+        }
+
+        const content = response.rpc?.result?.content
+        if(response.rpc?.error || !content){
+            return [{
+                type: 'text',
+                text: `Error calling ${toolName}: ${JSON.stringify(response.rpc?.error ?? { code: response.http.status, message: 'No result' })}`
             }]
         } 
 
-        return response.rpc?.result?.content
+        return content
     }
 
     destroy(){
