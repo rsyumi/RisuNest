@@ -1465,11 +1465,13 @@ describe('selected conversation lifecycle', () => {
 
         async function createMovingRuntime() {
             const { store, runtime, selected } = await createWindowedEditRuntime({ otherChat: otherChat() })
-            const move = (change: string, beforeCommit = () => {}): Promise<void> => {
+            const move = (change: string, beforeCommit = () => {}, afterCommit = () => {}): Promise<void> => {
                 const [conversationId, start] = change === 'a receive that adds a row above' ? ['chat-a', 2] as const : ['chat-b', 0] as const
-                const commit = () => {
+                const commit = async () => {
                     beforeCommit()
-                    return insertMessage(store, conversationId, start, received())
+                    const committed = await insertMessage(store, conversationId, start, received())
+                    afterCommit()
+                    return committed
                 }
                 return change === 'a storage-only write'
                     ? runtime.runStorageOnlyMutation(async () => (await commit()).revision)
@@ -1545,6 +1547,19 @@ describe('selected conversation lifecycle', () => {
             expect(controller!.editorRow!()?.message).toEqual(edited)
             controller!.release()
 
+            expect(await storedMessages()).toEqual(makeChat(20).message.map((message, index) => index === 5 ? edited : message))
+        })
+
+        it.each(['a receive that adds a row above', 'a storage-only write'])('prepares an editor opened after %s was stored and before it is installed', async (change) => {
+            const { runtime, move, storedMessages } = await createMovingRuntime()
+            let opened: ReturnType<typeof runtime.captureWindowedMessageMutation> | undefined
+            await move(change, undefined, () => {
+                opened = runtime.captureWindowedMessageMutation(runtime.captureSelectedConversationTarget()!, 5, five)
+            })
+            const controller = await opened
+
+            expect(controller?.applyRange(0, 1, [edited], 'edit')).toBe(true)
+            controller!.release()
             expect(await storedMessages()).toEqual(makeChat(20).message.map((message, index) => index === 5 ? edited : message))
         })
 
