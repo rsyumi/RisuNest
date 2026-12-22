@@ -326,6 +326,8 @@ export const languageSpanish = {
     generationInterruptedInBackground: "Se interrumpió la generación de la respuesta en segundo plano.",
     generationConversationChanged: "No se pudo aplicar la respuesta porque la conversación cambió mientras se generaba. Vuelve a intentarlo.",
     mcpDesktopOnly: "El MCP local está disponible en la aplicación de escritorio.",
+    mcpToolsUnavailable: (name) => `Las herramientas del MCP «${name}» no están disponibles.`,
+    mcpLoginRequired: (name) => `Las herramientas del MCP «${name}» no están disponibles. Vuelve a iniciar sesión.`,
     screenshotPreparationFailed: "No se pudo preparar la captura de pantalla. Reduce el rango de turnos y vuelve a intentarlo.",
     characterSelectionFailed: "No se pudo seleccionar el personaje. Vuelve a intentarlo.",
     navigationBlockedWhileEditingPaused: "No se puede seleccionar el personaje porque la edición está en pausa temporalmente.",

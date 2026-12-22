@@ -3,15 +3,22 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 type Refresh = { url: string, clientId: string, clientSecret: string, refreshToken: string, tokenUrl: string }
 const mocks = vi.hoisted(() => ({
     configured: [] as string[],
-    db: { authRefreshes: [] as Refresh[] },
+    db: { authRefreshes: [] as Refresh[], modules: [] as { name: string, mcp: { url: string } }[] },
+    status: 'none',
+    toasts: [] as string[],
     input: vi.fn(),
     openURL: vi.fn(),
 }))
 vi.mock(import('src/ts/globalApi.svelte'), () => ({ fetchNative: vi.fn(), openURL: mocks.openURL }))
 vi.mock('src/ts/storage/database.svelte', () => ({ getDatabase: () => mocks.db, getCurrentChat: () => undefined }))
-vi.mock('src/ts/stores.svelte', () => ({ DBState: { db: mocks.db } }))
+vi.mock('src/ts/stores.svelte', async () => ({
+    DBState: { db: mocks.db },
+    alertStore: (await import('svelte/store')).readable({}, set => set({ type: mocks.status, msg: '' })),
+}))
 vi.mock('../modules', () => ({ getModuleMcps: () => [...mocks.configured] }))
-vi.mock('src/ts/alert', () => ({ alertError: vi.fn(), alertInput: mocks.input, alertConfirm: vi.fn(), alertNormal: vi.fn() }))
+vi.mock('src/ts/alert', () => ({ alertError: vi.fn(), alertInput: mocks.input, alertConfirm: vi.fn(), alertNormal: vi.fn(),
+    alertToast: (text: string) => { mocks.toasts.push(text) },
+}))
 vi.mock('src/ts/util', () => ({ sleep: async () => {} }))
 vi.mock('./pluginmcp', () => ({ registeredCustomPluginMCPs: new Map() }))
 vi.mock('./risuaccess', () => ({ RisuAccessClient: class {
@@ -80,6 +87,9 @@ beforeEach(() => {
     vi.mocked(fetchNative).mockReset().mockImplementation(serve as never)
     mocks.openURL.mockReset()
     mocks.db.authRefreshes = []
+    mocks.db.modules = [{ name: 'Library', mcp: { url: legacy } }, { name: 'Vault', mcp: { url: guarded } }]
+    mocks.status = 'none'
+    mocks.toasts = []
     requests = []
     legacyState = 'up'
     validToken = 'none'
@@ -103,10 +113,34 @@ it('sends without a server that went away and takes it back later', async () => 
     expect(names(await getTools())).toEqual(['other'])
     expect(requests.slice(tried).filter(url => url.startsWith(legacy))).toEqual([])
 
+    vi.setSystemTime(Date.now() + 5 * 60_000)
+    expect(names(await getTools())).toEqual(['other'])
+    const { language } = await import('src/lang')
+    expect(mocks.toasts).toEqual([language.mcpToolsUnavailable('Library')])
+
     legacyState = 'up'
     vi.setSystemTime(Date.now() + 5 * 60_000)
     expect(names(await getTools())).toEqual(['lookup', 'other'])
     expect(await callTool('lookup', {})).toEqual([{ type: 'text', text: 'lookup answered' }])
+    expect(mocks.toasts).toHaveLength(1)
+
+    legacyState = 'down'
+    legacyEvents.close()
+    await vi.advanceTimersByTimeAsync(0)
+    await getTools()
+    expect(mocks.toasts).toEqual([language.mcpToolsUnavailable('Library'), language.mcpToolsUnavailable('Library')])
+})
+
+it('tells about a lost server once the progress of a running task is gone', async () => {
+    mocks.configured = [legacy]
+    legacyState = 'down'
+    mocks.status = 'wait'
+    const { getTools } = await import('./mcp')
+    await getTools()
+    expect(mocks.toasts).toEqual([])
+    mocks.status = 'none'
+    await getTools()
+    expect(mocks.toasts).toEqual([(await import('src/lang')).language.mcpToolsUnavailable('Library')])
 })
 
 it.each([true, false])('waits only for a while for a server that does not answer (listed before: %s)', async (listed) => {
@@ -147,6 +181,7 @@ it('asks for a login only when a person opens the servers', async () => {
     expect(names(await getTools())).toEqual(['other'])
     expect(names(await getTools())).toEqual(['other'])
     expect(mocks.openURL).not.toHaveBeenCalled()
+    expect(mocks.toasts).toEqual([(await import('src/lang')).language.mcpLoginRequired('Vault')])
 
     vi.mocked(fetchNative).mockImplementation(async (url, options) => url.endsWith('/register')
         ? json({ client_id: 'client', client_secret: 'secret' }, 201) as never

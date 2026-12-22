@@ -1834,6 +1834,8 @@ export const languageJapanese = {
     generationInterruptedInBackground: "バックグラウンドでの応答生成が中断されました。",
     generationConversationChanged: "応答の生成中に会話が変更されたため、応答を反映できませんでした。もう一度お試しください。",
     mcpDesktopOnly: "ローカルMCPはデスクトップアプリで利用できます。",
+    mcpToolsUnavailable: (name) => `MCP「${name}」のツールを利用できません。`,
+    mcpLoginRequired: (name) => `MCP「${name}」のツールを利用できません。再ログインしてください。`,
     screenshotPreparationFailed: "スクリーンショットを準備できませんでした。範囲を狭めてもう一度お試しください。",
     lwwSync: {
         concurrentEditNotice: "複数のデバイスで同じ項目を同時に編集すると、最後の変更が保持されます。編集内容やメッセージが失われる場合があるため、複数のデバイスを同時に使用しないでください。",

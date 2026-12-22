@@ -15,15 +15,19 @@ const mocks = vi.hoisted(() => ({
     desktop: true,
 }))
 vi.mock('src/ts/storage/database.svelte', () => ({ getDatabase: () => mocks.database, getCurrentChat: vi.fn() }))
-vi.mock('src/ts/stores.svelte', () => ({ DBState: { db: {} } }))
+vi.mock('src/ts/stores.svelte', async () => ({
+    DBState: { db: {} },
+    alertStore: (await import('svelte/store')).writable({ type: 'none', msg: '' }),
+}))
 vi.mock('../modules', () => ({ getModuleMcps: () => [...mocks.configured] }))
-vi.mock('src/ts/alert', () => ({ alertError: mocks.error, alertInput: mocks.input, alertConfirm: mocks.confirm, alertNormal: vi.fn() }))
+vi.mock('src/ts/alert', () => ({ alertError: mocks.error, alertInput: mocks.input, alertConfirm: mocks.confirm, alertNormal: vi.fn(), alertToast: vi.fn() }))
 vi.mock('src/ts/platform', async () => (await import('src/ts/platform.testSupport')).platformModule(() => ({ runtime: mocks.desktop ? 'tauri' : 'web', os: 'windows' })))
 vi.mock('src/ts/util', () => ({ sleep: async () => {} }))
 vi.mock(import('src/ts/globalApi.svelte'), () => ({ fetchNative: vi.fn(), openURL: vi.fn() }))
 vi.mock('./pluginmcp', () => ({ registeredCustomPluginMCPs: new Map() }))
 vi.mock('@tauri-apps/plugin-shell', () => ({ Command: { create: mocks.create } }))
 vi.mock('./mcplib', () => ({
+    MCPLoginRequiredError: class extends Error {},
     MCPClient: class {
         serverInfo = { serverInfo: { name: 'Synthetic MCP', version: '1' } }
         customTransport?: { send(message: unknown): Promise<void> }

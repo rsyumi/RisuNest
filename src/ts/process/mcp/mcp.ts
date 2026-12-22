@@ -1,11 +1,12 @@
 import type { OutputPluginDispatch } from "../request/request";
 import { approveLocalMCP, forgetLocalMCPApproval } from './stdioApproval';
 import { getCurrentChat, getDatabase } from "src/ts/storage/database.svelte";
-import { MCPClient, type JsonRPC, type MCPTool, type RPCToolCallContent } from "./mcplib";
-import { DBState } from "src/ts/stores.svelte";
+import { MCPClient, MCPLoginRequiredError, type JsonRPC, type MCPTool, type RPCToolCallContent } from "./mcplib";
+import { alertStore, DBState } from "src/ts/stores.svelte";
 import { getModuleMcps } from "../modules";
-import { alertError, alertInput, alertNormal } from "src/ts/alert";
+import { alertError, alertInput, alertNormal, alertToast } from "src/ts/alert";
 import { language } from 'src/lang';
+import { get } from 'svelte/store';
 import { v4 } from "uuid";
 import type { MCPClientLike } from "./internalmcp";
 import { isTauriDesktop } from "src/ts/platform"
@@ -30,15 +31,17 @@ const LAST_RETRY_MS = 600_000;
 const failures = new Map<string, { retryAt: number, pause: number, error: unknown }>();
 /** The tool names each server listed last, to tell a lost tool from one that never existed. */
 const listedTools = new Map<string, string[]>();
+/** The servers whose loss was shown and that have not worked since. */
+const announcedOutages = new Set<string>();
 
 function recentFailure(mcp:string) {
     const failure = failures.get(mcp);
     return failure && Date.now() < failure.retryAt ? failure : undefined;
 }
 
-function rememberFailure(mcp:string, error:unknown) {
+function rememberFailure(mcp:string, error:unknown, retryLater = true) {
     const previous = failures.get(mcp);
-    const pause = previous ? Math.min(previous.pause * 2, LAST_RETRY_MS) : FIRST_RETRY_MS;
+    const pause = !retryLater ? 0 : previous ? Math.min(previous.pause * 2, LAST_RETRY_MS) : FIRST_RETRY_MS;
     failures.set(mcp, { retryAt: Date.now() + pause, pause, error });
 }
 
@@ -312,6 +315,24 @@ export async function initializeMCPs(additionalMCPs?:string[], person = false) {
     }
 }
 
+/** Tells once per outage which enabled servers a message goes without. */
+function announceOutages() {
+    const { type } = get(alertStore);
+    // A toast would take the place of a running task's progress, so a later message tells it.
+    if(type === 'wait' || type === 'progress') return;
+    const notices:string[] = [];
+    for(const mcp of new Set(getModuleMcps())) {
+        const failure = failures.get(mcp);
+        if(!failure || announcedOutages.has(mcp)) continue;
+        announcedOutages.add(mcp);
+        const name = getDatabase().modules.find(module => module.mcp?.url === mcp)?.name || 'MCP';
+        notices.push(failure.error instanceof MCPLoginRequiredError
+            ? language.mcpLoginRequired(name)
+            : language.mcpToolsUnavailable(name));
+    }
+    if(notices.length > 0) alertToast(notices.join(' '));
+}
+
 /** The tools of one client, or none while its server cannot be reached. */
 async function reachableTools(key:string, client:MCPClient|MCPClientLike, dispatch?: OutputPluginDispatch):Promise<MCPTool[]> {
     if(recentFailure(key)) return [];
@@ -321,12 +342,13 @@ async function reachableTools(key:string, client:MCPClient|MCPClientLike, dispat
             : client.getToolList(dispatch));
         dispatch?.signal.throwIfAborted();
         failures.delete(key);
+        announcedOutages.delete(key);
         listedTools.set(key, tools.map(tool => tool.name));
         return tools;
     } catch (error) {
         dispatch?.signal.throwIfAborted();
         console.error(`MCP: Failed to list the tools of ${key}:`, error);
-        if(client instanceof MCPClient) rememberFailure(key, error);
+        rememberFailure(key, error, client instanceof MCPClient);
         return [];
     }
 }
@@ -386,7 +408,9 @@ export async function callMCPTool(methodName:string, args:any, dispatch?: Output
 
 //Currently just a wrapper for getMCPTools, but can be extended later for more than MCPs
 export async function getTools(dispatch?: OutputPluginDispatch){
-    return await getMCPTools(undefined, dispatch);
+    const tools = await getMCPTools(undefined, dispatch);
+    announceOutages();
+    return tools;
 }
 
 //Currently just a wrapper for callMCPTool, but can be extended later for more than MCPs

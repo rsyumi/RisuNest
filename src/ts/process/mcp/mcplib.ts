@@ -77,6 +77,10 @@ export abstract class MCPToolHandler {
     abstract handle(toolName: string, args: any): Promise<RPCToolCallContent[] | null>;
 }
 
+export class MCPLoginRequiredError extends Error {
+    constructor() { super('The MCP server requires a login') }
+}
+
 export class MCPClient{
     mcpClientObjectId:string = v4()
     sessionId:string|null = null
@@ -671,7 +675,7 @@ export class MCPClient{
     }
 
     async oauthLogin(){
-        if(!this.mayLogin) throw new Error('The MCP server requires a login')
+        if(!this.mayLogin) throw new MCPLoginRequiredError()
 
         const OauthDiscovery = new URL(this.url)
         OauthDiscovery.pathname = "/.well-known/oauth-authorization-server"
