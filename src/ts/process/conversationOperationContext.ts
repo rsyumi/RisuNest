@@ -35,6 +35,30 @@ export interface ConversationOperationCommit {
 
 export type ConversationCommitObserver = (commit: ConversationOperationCommit) => void
 
+/** Runs a write to the conversation of `session` and reports what it committed. */
+export function reportConversationWrite<T>(
+    session: ActiveConversationSession | null,
+    onCommitted: ConversationCommitObserver | undefined,
+    write: () => T,
+): T {
+    if (!session || !onCommitted) return write()
+    const baseVersion = session.version
+    const oldest = session.generationInvalidationVersion
+    const result = write()
+    const version = session.version
+    if (version !== baseVersion) onCommitted({
+        follows: (current, previousVersion, chat) =>
+            current === session &&
+            previousVersion !== null &&
+            previousVersion >= oldest &&
+            previousVersion <= baseVersion &&
+            session.isActive &&
+            session.version === version &&
+            session.materializeCompatibilityArray() === chat.message,
+    })
+    return result
+}
+
 export interface ConversationOperationCommitOptions {
     origin?: 'display'
     /** Chat variables written with the operation, applied over the session's current values. */
@@ -170,7 +194,7 @@ export class ConversationOperationContext {
     constructor(
         private readonly session: ActiveConversationSession,
         private readonly sourceChat: Chat,
-        private readonly onCommitted?: ConversationCommitObserver,
+        readonly onCommitted?: ConversationCommitObserver,
     ) {
         if (session.materializeCompatibilityArray() !== sourceChat.message) {
             throw new Error(
@@ -576,6 +600,14 @@ export class ConversationOperationContext {
         } finally {
             this.release()
         }
+    }
+
+    /** Reports what a command of this operation's script writes to the stored conversation, as a commit reports its own change. */
+    reportWrite(write: () => void): void {
+        const preCommitVersion = this.session.version
+        const continuation = this.session.generationInvalidationVersion
+        write()
+        if (this.session.version !== preCommitVersion) this.reportCommit(preCommitVersion, continuation)
     }
 
     /**
