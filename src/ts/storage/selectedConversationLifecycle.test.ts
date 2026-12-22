@@ -1,7 +1,7 @@
 import 'fake-indexeddb/auto'
 import { describe, expect, it, vi } from 'vitest'
 import { ActiveWorkingSet, SelectedConversationPromotionStaleError } from './activeWorkingSet.svelte'
-import type { Chat, Database, character } from './database.svelte'
+import type { Chat, Database, Message, character } from './database.svelte'
 import type {
     ConversationWindowQuery,
     PersistentDataStore,
@@ -1316,41 +1316,8 @@ describe('selected conversation lifecycle', () => {
         })
         await runtime.initializeActiveWorkingSet(workingCopy)
         expect(runtime.getSelectedConversationMode()).toBe('windowed')
-        const native = store as PersistentDataStore
-        native.lwwStageReceive = async () => undefined
-        native.lwwFinishReceive = async () => undefined
-        native.lwwApplyReceive = async () => {
-            const current = await store.readRoot()
-            const committed = await store.commit({
-                expectedRevision: current.revision,
-                conversations: [{
-                    type: 'replace-range',
-                    characterId: 'char-a',
-                    conversationId: 'chat-a',
-                    start: 20,
-                    deleteCount: 0,
-                    messages: [{ role: 'char', data: 'remote tail', chatId: 'remote-tail' }],
-                }],
-            })
-            return {
-                ...committed,
-                affectedKeys: [JSON.stringify(['messages', 'char-a', 'chat-a'])],
-                heldKeys: [],
-                deferredKeys: [],
-            }
-        }
-
-        await runtime.applyLwwReceive({
-            bindingAuthority: 'remote',
-            requestId: crypto.randomUUID(),
-            changes: [{
-                key: JSON.stringify(['messages', 'char-a', 'chat-a']),
-                stamp: { physicalMs: '1', logical: '0', writerId: 'remote' },
-                value: { kind: 'deleted' },
-            }],
-            progress: { kind: 'server', cursor: '1' },
-            admittedTimeUpperMs: '100',
-        })
+        await receive(runtime, store, 'chat-a', () =>
+            insertMessage(store, 'chat-a', 20, { role: 'char', data: 'remote tail', chatId: 'remote-tail' }))
 
         expect(runtime.getSelectedConversationMode()).toBe('windowed')
         const source = runtime.getActiveConversationViewportSource()!
@@ -1362,14 +1329,57 @@ describe('selected conversation lifecycle', () => {
         expect(runtime.getSelectedConversationMode()).toBe('windowed')
     })
 
+    async function insertMessage(
+        store: IndexedDbPersistentDataStore,
+        conversationId: string,
+        start: number,
+        message: Message,
+    ) {
+        const { revision } = await store.readRoot()
+        return store.commit({
+            expectedRevision: revision,
+            conversations: [{
+                type: 'replace-range', characterId: 'char-a', conversationId, start, deleteCount: 0, messages: [message],
+            }],
+        })
+    }
+
+    async function receive(
+        runtime: PersistentDataRuntime,
+        store: IndexedDbPersistentDataStore,
+        conversationId: string,
+        commit: () => ReturnType<typeof insertMessage>,
+    ): Promise<void> {
+        const key = JSON.stringify(['messages', 'char-a', conversationId])
+        const native = store as PersistentDataStore
+        native.lwwStageReceive = async () => undefined
+        native.lwwFinishReceive = async () => undefined
+        native.lwwApplyReceive = async () => ({
+            ...await commit(), affectedKeys: [key], heldKeys: [], deferredKeys: [],
+        })
+        await runtime.applyLwwReceive({
+            bindingAuthority: 'remote',
+            requestId: crypto.randomUUID(),
+            changes: [{
+                key,
+                stamp: { physicalMs: '1', logical: '0', writerId: 'remote' },
+                value: { kind: 'deleted' },
+            }],
+            progress: { kind: 'server', cursor: '1' },
+            admittedTimeUpperMs: '100',
+        })
+    }
+
     async function createWindowedEditRuntime(options: {
         clock?: SaveCoordinatorClock
+        otherChat?: Chat
         onLocalSaveFailure?: (error: unknown | null) => void
     } = {}) {
         const database = {
             username: 'Direct edit fixture',
             characters: [makeCharacter(makeChat(20))],
         } as unknown as Database
+        if (options.otherChat) database.characters[0].chats.push(options.otherChat)
         let workingCopy = structuredClone(database)
         const store = new IndexedDbPersistentDataStore(
             `selected-direct-edit-${crypto.randomUUID()}`,
@@ -1444,6 +1454,137 @@ describe('selected conversation lifecycle', () => {
         expect(selected().chats[0].note).toBe('direct note')
         expect(selected().chats[0].message[5]).toMatchObject({ data: 'edited five' })
         lease.release()
+    })
+
+    describe('while a newer revision is installed', () => {
+        const otherChat = (): Chat => ({ ...makeChat(2), id: 'chat-b' })
+        const five: Message = { role: 'char', data: 'message-5', chatId: 'message-5' }
+        const edited: Message = { ...five, data: 'edited five' }
+        const received = (): Message => ({ role: 'user', data: 'received', chatId: crypto.randomUUID() })
+
+        async function createMovingRuntime() {
+            const { store, runtime, selected } = await createWindowedEditRuntime({ otherChat: otherChat() })
+            const move = (change: string, beforeCommit = () => {}): Promise<void> => {
+                const [conversationId, start] = change === 'a receive that adds a row above' ? ['chat-a', 2] as const : ['chat-b', 0] as const
+                const commit = () => {
+                    beforeCommit()
+                    return insertMessage(store, conversationId, start, received())
+                }
+                return change === 'a storage-only write'
+                    ? runtime.runStorageOnlyMutation(async () => (await commit()).revision)
+                    : receive(runtime, store, conversationId, commit)
+            }
+            const storedMessages = async () => {
+                await runtime.flushPendingDataLocally('after-moves')
+                return (await store.readConversation('char-a', 'chat-a'))!.value.message.filter((message) => message.data !== 'received')
+            }
+            return { store, runtime, selected, move, storedMessages }
+        }
+
+        /**
+         * Runs `during` once `moving` has installed its rows, and gives the lease it read them with back afterwards.
+         * The lookup of an editor opened by `open` reads the rows before that and ends after it.
+         */
+        async function duringInstallation<T>(
+            { store, runtime }: Awaited<ReturnType<typeof createMovingRuntime>>,
+            moving: () => Promise<void>,
+            during: () => Promise<T>,
+            open?: () => Promise<T>,
+        ): Promise<T> {
+            const { overlay } = runtime.captureSelectedConversationAuthority()!
+            const acquire = store.acquireRevision.bind(store)
+            const installed = deferred<void>()
+            const finish = deferred<void>()
+            let editor = open !== undefined
+            const acquisitions = vi.spyOn(store, 'acquireRevision').mockImplementation(async (revision) => {
+                const opening = editor
+                editor = false
+                const newer = overlay!.revision < revision
+                const lease = await acquire(revision)
+                let reads = 0
+                return Object.assign(Object.create(lease), {
+                    async readConversationWindow(query: Parameters<typeof lease.readConversationWindow>[0]) {
+                        const window = await lease.readConversationWindow(query)
+                        if (opening && ++reads === 2) await installed.promise
+                        return window
+                    },
+                    async release() {
+                        if (newer && overlay!.revision === revision) {
+                            installed.resolve()
+                            await finish.promise
+                        }
+                        return lease.release()
+                    },
+                })
+            })
+            const opened = open?.()
+            const moved = moving()
+            await installed.promise
+            try {
+                return await (opened ?? during())
+            } finally {
+                finish.resolve()
+                await moved
+                acquisitions.mockRestore()
+            }
+        }
+
+        it.each(['a receive in another chat', 'a receive that adds a row above', 'a storage-only write'].flatMap((change) =>
+            ['at once', 'while the next change arrives', 'after the next change'].map((saved) => [change, saved] as const)),
+        )('stores an edit of a message whose editor opened during %s and saved %s', async (change, saved) => {
+            const fixture = await createMovingRuntime()
+            const { runtime, move, storedMessages } = fixture
+            const open = () => runtime.captureWindowedMessageMutation(runtime.captureSelectedConversationTarget()!, 5, five)
+            const controller = await duringInstallation(fixture, () => move(change), open, open)
+            const save = () => expect(controller?.applyRange(0, 1, [edited], 'edit')).toBe(true)
+
+            if (saved === 'at once') save()
+            await move(change, saved === 'while the next change arrives' ? save : undefined)
+            if (saved === 'after the next change') save()
+            expect(controller!.editorRow!()?.message).toEqual(edited)
+            controller!.release()
+
+            expect(await storedMessages()).toEqual(makeChat(20).message.map((message, index) => index === 5 ? edited : message))
+        })
+
+        it('writes to the row a message is shown at before the installation has finished', async () => {
+            const fixture = await createMovingRuntime()
+            const { runtime, move, storedMessages } = fixture
+            const source = runtime.getActiveConversationViewportSource()!
+            const shown = async () => {
+                await source.ensureRange({ startIndex: 0, limit: 21, reason: 'viewport' })
+                const { totalMessages, rowAt } = source.snapshot()
+                return Array.from({ length: totalMessages }, (_, index) => rowAt(index)!.message as Message)
+            }
+            await shown()
+
+            await duringInstallation(fixture, () => move('a receive that adds a row above'), async () => {
+                const messages = await shown()
+                const index = messages.findIndex((message) => message.chatId === 'message-5')
+                const controller = runtime.captureWindowedConversationMutationController(
+                    runtime.captureSelectedConversationTarget()!, { ...makeChat(0), message: messages.slice(index) }, index)
+                expect(controller?.applyRange(0, 1, [edited], 'edit')).toBe(true)
+                controller!.release()
+            })
+
+            expect(await storedMessages()).toEqual(makeChat(20).message.map((message, index) => index === 5 ? edited : message))
+        })
+
+        it('loads the complete chat with the message that was shown when a row is added above it', async () => {
+            const { runtime, selected, move } = await createMovingRuntime()
+            const operations = createSelectedConversationOperations({
+                captureSelectedConversationTarget: () => runtime.captureSelectedConversationTarget(),
+                acquireCompleteConversation: (reason, target) => runtime.acquireCompleteConversation(reason, target),
+                captureCurrent: () => ({ character: selected(), conversation: selected().chats[0] }),
+                getCurrentSession: () => runtime.getActiveConversationSession(),
+                getCurrentViewportSource: () => runtime.getActiveConversationViewportSource(),
+            })
+            const moving = move('a receive that adds a row above')
+            const acquired = await operations.acquireCompleteMessageTarget(5, 'remove-message', five)
+            await moving
+            expect(acquired?.target).toMatchObject({ absoluteIndex: 6, message: five })
+            acquired!.release()
+        })
     })
 
     it('opens the complete chat when the save before it writes a direct edit whole', async () => {

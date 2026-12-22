@@ -2135,7 +2135,13 @@
                     void draft.intent.windowedEditor.controller.then(settled, settled)
                     continue
                 }
-                if (position === null) { discardEditorDraft(currentCharacter.chaId, conversationId, draft); continue }
+                if (position === null) {
+                    // The editor has no row to follow any more. The message can still be there under its ID.
+                    draft.intent.windowedEditor.release()
+                    draft.intent = undefined
+                    relocateEditorDraft(conversationId, draft)
+                    continue
+                }
                 draft.index = position
             }
             const key = currentMessageKey(draft.index, sourceSnapshot)
@@ -2196,8 +2202,14 @@
             const indices = (messages ?? []).flatMap((message, index) => message.chatId === messageId ? [index] : [])
             lookup = Promise.resolve(indices.length === 1 ? { absoluteIndex: indices[0], message: messages![indices[0]] } : null)
         }
+        const before = activeViewportSource?.snapshot()
         // Settles after the current reconcile, which is still running.
-        void lookup.then(settle, () => settle(null))
+        void lookup.then(settle, () => {
+            relocatingDrafts.delete(draft)
+            const after = activeViewportSource?.snapshot()
+            // The rows moved during the lookup. Otherwise the draft waits for the next change of the rows.
+            if (!destroyed && (after?.version !== before?.version || after?.storeRevision !== before?.storeRevision)) reconcileViewport()
+        })
     }
 
     function retainScreenAnchor(): void {

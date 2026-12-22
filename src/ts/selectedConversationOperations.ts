@@ -88,9 +88,11 @@ export interface SelectedConversationOperations {
         reason: string,
         operation: (context: CompleteSelectedConversationContext) => T | Promise<T>,
     ): Promise<T | null>
+    /** `shown` is the message the caller acts on. It is followed when loading the conversation moves it. */
     acquireCompleteMessageTarget(
         absoluteIndex: number,
         reason: string,
+        shown?: Readonly<Message>,
     ): Promise<AcquiredCompleteMessageTarget | null>
     captureMessageEditIntent(
         input: CaptureSelectedConversationMessageEditIntentInput,
@@ -104,6 +106,7 @@ export interface SelectedConversationOperations {
         reason: string,
     ): Promise<AcquiredMessageMutationTarget | null>
     /** The only message carrying `messageId`; null when it is missing, repeated or the selection moved. */
+    /** Rejects when the conversation changed during the lookup, so null always means there is no such message. */
     findUniqueMessage(messageId: string): Promise<{ absoluteIndex: number; message: Readonly<Message> } | null>
 }
 
@@ -173,10 +176,11 @@ export function createSelectedConversationOperations(
         async acquireCompleteMessageTarget(
             absoluteIndex,
             reason,
+            shown,
         ): Promise<AcquiredCompleteMessageTarget | null> {
             const selection = dependencies.captureSelectedConversationTarget()
             if (!selection) return null
-            return acquireCompleteMessageTarget(selection, absoluteIndex, reason)
+            return acquireCompleteMessageTarget(selection, absoluteIndex, reason, shown)
         },
 
         captureMessageEditIntent(input): SelectedConversationMessageEditIntent | null {
@@ -267,20 +271,28 @@ export function createSelectedConversationOperations(
                 throw new SelectedConversationPromotionStaleError()
             }
             const editor = intent.windowedEditor
-            const controller = editor ? await editor.controller :
-                await dependencies.captureWindowedMessageMutation?.(selection, intent.absoluteIndex, intent.messageEvidence)
+            const prepare = () => dependencies.captureWindowedMessageMutation?.(selection, intent.absoluteIndex, intent.messageEvidence)
+            let owned = !editor
+            const controller = await (editor ? editor.controller.catch(() => {
+                // A preparation that failed when the editor opened must not refuse every later save.
+                if (editor.location() !== intent.absoluteIndex) return null
+                owned = true
+                return prepare()
+            }) : prepare())
             if (controller) {
+                const release = () => { if (owned) controller.release() }
                 const current = dependencies.captureCurrent()
-                if (!current || !controller.isCurrent()) { if (!editor) controller.release(); return null }
+                if (!current || !controller.isCurrent()) { release(); return null }
                 const row = controller.editorRow?.() ?? { absoluteIndex: intent.absoluteIndex, message: controller.chat.message[0] }
                 return { target: { ...current, kind: 'windowed' as const, session: null, locator: null,
-                    ...row, controller }, release: () => { if (!editor) controller.release() } }
+                    ...row, controller }, release }
             }
             if (editor && editor.location() !== intent.absoluteIndex) return null
             const acquired = await acquireCompleteMessageTarget(
                 selection,
                 intent.absoluteIndex,
                 reason,
+                intent.messageEvidence,
             )
             if (!acquired) return null
             let matchesEvidence = false
@@ -309,26 +321,27 @@ export function createSelectedConversationOperations(
             }
             const first = await queryChatMessageTargetsByIdsWithStatus(context, [messageId], 'first')
             const last = await queryChatMessageTargetsByIdsWithStatus(context, [messageId], 'last')
+            if (first.status !== 'current' || last.status !== 'current') throw new SelectedConversationPromotionStaleError()
             const found = first.targets[0]
-            if (
-                first.status !== 'current' || last.status !== 'current' ||
-                !found || last.targets[0]?.absoluteIndex !== found.absoluteIndex
-            ) return null
+            if (!found || last.targets[0]?.absoluteIndex !== found.absoluteIndex) return null
             return { absoluteIndex: found.absoluteIndex, message: found.message }
         },
     }
 
     async function acquireCompleteMessageTarget(
         selection: SelectedConversationTarget,
-        absoluteIndex: number,
+        shownIndex: number,
         reason: string,
+        shown?: Readonly<Message>,
     ): Promise<AcquiredCompleteMessageTarget | null> {
-            if (!Number.isSafeInteger(absoluteIndex) || absoluteIndex < 0) return null
+            if (!Number.isSafeInteger(shownIndex) || shownIndex < 0) return null
             const started = await startCompleteConversation(
                 reason,
                 (_context, { character, conversation, session }) => {
-                    if (absoluteIndex >= session.totalMessages) return null
+                    const totalMessages = session.totalMessages
                     try {
+                        const absoluteIndex = shown ? locateShownMessage(session, shownIndex, shown) : shownIndex
+                        if (absoluteIndex === null || absoluteIndex >= totalMessages) return null
                         const locator = session.locate(absoluteIndex)
                         return {
                             kind: 'session' as const,
@@ -356,6 +369,22 @@ export function createSelectedConversationOperations(
                 release,
             }
     }
+}
+
+/** Loading the conversation can install a newer revision, which can add or remove rows above the shown one. */
+function locateShownMessage(
+    session: ActiveConversationSession,
+    shownIndex: number,
+    shown: Readonly<Message>,
+): number | null {
+    if (shown.chatId) {
+        const first = session.findMessageTargetsByIds([shown.chatId], 'first')[0]
+        const last = session.findMessageTargetsByIds([shown.chatId], 'last')[0]
+        if (!first) return null
+        if (first.absoluteIndex === last?.absoluteIndex) return first.absoluteIndex
+    }
+    return shownIndex < session.totalMessages &&
+        isEqual(session.readMessage(session.locate(shownIndex)), shown) ? shownIndex : null
 }
 
 function captureExactCompleteAuthority(

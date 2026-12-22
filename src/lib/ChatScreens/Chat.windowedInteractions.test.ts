@@ -1,7 +1,10 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest'
 import { get } from 'svelte/store'
-import { bootChatInteractionApp, interactionCharacterId, interactionConversationId } from './chatInteractionApp.testSupport'
+import {
+    bootChatInteractionApp, interactionCharacterId, interactionConversationId, interactionSiblingId,
+} from './chatInteractionApp.testSupport'
+import type { Message } from 'src/ts/storage/database.svelte'
 
 let app: Awaited<ReturnType<typeof bootChatInteractionApp>> | undefined
 let mounted: Record<string, any> | undefined
@@ -109,9 +112,12 @@ afterEach(async () => {
     editWaiters = []
 })
 
-async function mountSurface(surface: 'desktop' | 'mobile' | 'bookmark') {
+async function mountSurface(
+    surface: 'desktop' | 'mobile' | 'bookmark',
+    options?: Parameters<typeof bootChatInteractionApp>[0],
+) {
     recordEditsOfNextBoot()
-    app = await bootChatInteractionApp()
+    app = await bootChatInteractionApp(options)
     expect(app.runtime.getSelectedConversationMode()).toBe('windowed')
     const { default: Harness } = await import('./ChatInteractionSurfaces.test.svelte')
     mounted = app.svelte.mount(Harness, { target, props: { surface } })
@@ -479,4 +485,97 @@ it('applies delayed folder color and deletion by identity after persisted folder
     expect((await current.raw.readConversationMetadata(interactionCharacterId, interactionConversationId))?.value.conversation.folderId).toBeNull()
     expect(current.completeLeases).not.toHaveBeenCalled()
     expect(current.fullReads).toEqual([])
+}, 60_000)
+
+it.each([
+    ['a receive', 'before the next one'], ['a receive', 'during the next one'], ['a receive', 'after the next one'],
+    ['a storage-only write', 'before the next one'], ['a storage-only write', 'during the next one'], ['a storage-only write', 'after the next one'],
+] as const)('stores the text of a message editor opened while %s is installed and saved %s', async (change, saved) => {
+    const messages = (prefix: string, length: number): Message[] => Array.from({ length }, (_, index) => ({
+        role: index % 2 ? 'char' : 'user', data: `${prefix} ${index}`, chatId: `${prefix}-${index}`,
+    }))
+    const { runtime, raw } = await mountSurface('bookmark', {
+        realChat: true, messages: messages('open', 10), sibling: messages('other', 2), root: { risunestChatEditPopup: false },
+    })
+    const row = () => target.querySelector('.default-chat-screen [data-chat-id="open-5"]')?.closest('[data-chat-render-key]')
+    const editor = () => row()?.querySelector<HTMLTextAreaElement>('.message-edit-area') ?? null
+    const editButton = () => row()?.querySelector<HTMLButtonElement>('.button-icon-edit') ?? null
+    await vi.waitFor(() => expect(editButton()).not.toBeNull(), { timeout: 5000 })
+
+    const store = runtime.store
+    const append = async (beforeCommit?: () => Promise<void>) => {
+        await beforeCommit?.()
+        const { revision } = await raw.readRoot()
+        return raw.commit({ expectedRevision: revision, conversations: [{
+            type: 'replace-range', characterId: interactionCharacterId, conversationId: interactionSiblingId, start: 0, deleteCount: 0,
+            messages: [{ role: 'user', data: 'added', chatId: crypto.randomUUID() }],
+        }] })
+    }
+    const move = async (beforeCommit?: () => Promise<void>) => {
+        if (change === 'a storage-only write') return runtime.runStorageOnlyMutation(async () => (await append(beforeCommit)).revision)
+        const key = JSON.stringify(['messages', interactionCharacterId, interactionSiblingId])
+        store.lwwStageReceive = store.lwwFinishReceive = async () => undefined
+        store.lwwApplyReceive = async () => ({ ...await append(beforeCommit), affectedKeys: [key], heldKeys: [], deferredKeys: [] })
+        await runtime.applyLwwReceive({
+            bindingAuthority: 'remote', requestId: crypto.randomUUID(), progress: { kind: 'server', cursor: '1' }, admittedTimeUpperMs: '100',
+            changes: [{ key, stamp: { physicalMs: '1', logical: '0', writerId: 'remote' }, value: { kind: 'deleted' } }],
+        })
+    }
+
+    // The editor looks its row up before the first change is installed and hears of it afterwards,
+    // and the installation gives its lease back only after the editor is ready.
+    const { overlay } = runtime.captureSelectedConversationAuthority()!
+    const installed = Promise.withResolvers<void>()
+    const finish = Promise.withResolvers<void>()
+    // The fixture spies on this method already, and a second spy would replace the first.
+    const acquire = store.acquireRevision
+    let opening = false
+    store.acquireRevision = async (revision) => {
+        const forEditor = opening
+        const newer = overlay!.revision < revision
+        const lease = await acquire.call(store, revision)
+        let reads = 0
+        return Object.assign(Object.create(lease), {
+            async readConversationWindow(query: Parameters<typeof lease.readConversationWindow>[0]) {
+                const window = await lease.readConversationWindow(query)
+                if (forEditor && ++reads === 2) await installed.promise
+                return window
+            },
+            async release() {
+                if (newer && overlay!.revision === revision) {
+                    installed.resolve()
+                    await finish.promise
+                }
+                return lease.release()
+            },
+        })
+    }
+    const preparations = vi.spyOn(runtime, 'captureWindowedMessageMutation')
+    opening = true
+    editButton()!.click()
+    opening = false
+    const moving = move()
+    await preparations.mock.results[0].value.catch(() => null)
+    finish.resolve()
+    await moving
+    store.acquireRevision = acquire
+
+    await vi.waitFor(() => expect(editor()).not.toBeNull())
+    editor()!.value = 'typed text'
+    editor()!.dispatchEvent(new Event('input', { bubbles: true }))
+    const save = async () => {
+        editButton()!.click()
+        await vi.waitFor(() => expect(editor()).toBeNull())
+    }
+    if (saved === 'before the next one') await save()
+    await move(saved === 'during the next one' ? save : undefined)
+    if (saved === 'after the next one') {
+        await vi.waitFor(() => expect(editor()?.value).toBe('typed text'))
+        await save()
+    }
+    await runtime.flushPendingData('editor-saved')
+
+    await vi.waitFor(() => expect(row()?.querySelector('.chattext')?.textContent?.trim()).toBe('typed text'))
+    expect((await raw.readConversation(interactionCharacterId, interactionConversationId))!.value.message.map((message) => message.data))
+        .toEqual(messages('open', 10).map((message, index) => index === 5 ? 'typed text' : message.data))
 }, 60_000)

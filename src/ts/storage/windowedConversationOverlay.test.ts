@@ -146,6 +146,76 @@ describe('windowed conversation overlay', () => {
         expect(await messages()).toEqual([empty,missing,a,row('b','remote'),c])
     })
 
+    it.each(['before', 'during', 'after'] as const)('moves an edited row whose ID is proved %s the installation of a newer revision', async (proof) => {
+        const [a,b,c,x] = ['a','b','c','x'].map((id) => row(id))
+        const { overlay, local, plan, save, rewrite, messages } = await fixture(a,b,c)
+        const installed = await local.acquireRevision(overlay.revision)
+        const target = overlay.bind(1,b)
+        if (proof === 'before') await overlay.prove(target, installed)
+        await overlay.prove(overlay.bind(2,c), installed)
+        await rewrite(x,a,b,c)
+        const received = await local.acquireRevision((await local.readRoot()).revision)
+        const reached = Promise.withResolvers<void>()
+        const resume = Promise.withResolvers<void>()
+        const installing = overlay.rebase({
+            revision: received.revision,
+            async readConversationWindow(query) {
+                // The edited row was already visited when the row after it is looked up.
+                if (query.anchorMessageId === 'c') { reached.resolve(); await resume.promise }
+                return received.readConversationWindow(query)
+            },
+        }, 4)
+        await reached.promise
+        if (proof === 'during') await overlay.prove(target, installed)
+        overlay.applyRange(1,[b],[row('b','typed')],1)
+        resume.resolve()
+        expect(await installing).toBe(true)
+        expect(overlay.locate(target)).toBe(2)
+        const later = overlay.bind(1,a)
+        expect(await overlay.prove(later, installed)).toBe(false)
+        expect(await overlay.prove(later, received)).toBe(true)
+        await save(await plan())
+        expect(await messages()).toEqual([x,a,row('b','typed'),c])
+        await installed.release()
+        await received.release()
+    })
+
+    it('moves a row bound at any turn of an installation', async () => {
+        const [a,b,x] = ['a','b','x'].map((id) => row(id))
+        for (let bound = true, turns = 0; bound; turns++) {
+            const { overlay, local, rewrite } = await fixture(a,b)
+            await rewrite(x,a,b)
+            const reader = await local.acquireRevision((await local.readRoot()).revision)
+            const installing = overlay.rebase(reader, 3)
+            for (let turn = 0; turn < turns; turn++) await null
+            bound = overlay.revision < reader.revision
+            const target = overlay.bind(bound ? 1 : 2, b)
+            await installing
+            expect({ turns, index: overlay.locate(target) }).toEqual({ turns, index: 2 })
+            await reader.release()
+        }
+    })
+
+    it('keeps the edit of a row without an ID while its place holds the same message', async () => {
+        const [a,b,c,x] = ['a','b','c','x'].map((id) => row(id))
+        const unnamed: Message = { role: 'user', data: 'no ID' }
+        const { overlay, plan, save, rewrite, rebase, messages } = await fixture(a,unnamed,b)
+        const target = overlay.bind(1,unnamed)
+        overlay.applyRange(1,[unnamed],[{ ...unnamed, data: 'typed' }],1)
+        overlay.release(target)
+        await rewrite(a,unnamed,b,c)
+        await rebase()
+        expect(overlay.row(1)).toMatchObject({ message: { data: 'typed' } })
+        await save(await plan())
+        expect(await messages()).toEqual([a,expect.objectContaining({ data: 'typed' }),b,c])
+
+        const other = await fixture(a,unnamed,b)
+        const moved = other.overlay.bind(1,unnamed)
+        await other.rewrite(x,a,unnamed,b)
+        await other.rebase()
+        expect(other.overlay.locate(moved)).toBeNull()
+    })
+
     it('saves explicit ID rewrites atomically and follows dependent edits and handles across acknowledgement', async () => {
         const [a,b,c] = ['a','b','c'].map((id) => row(id))
         const { overlay, plan, save, rewrite, rebase, messages } = await fixture(a,b)

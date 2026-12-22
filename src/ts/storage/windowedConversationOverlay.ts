@@ -1,3 +1,4 @@
+import isEqual from 'lodash/isEqual'
 import { v4 } from 'uuid'
 import type { Message } from './database.svelte'
 import { RevisionConflictError, type ConversationMutation, type PersistentRevisionReader } from './persistentDataStore'
@@ -14,6 +15,8 @@ function usableId(id: unknown): id is string {
 export interface WindowedRowTarget { readonly key: number }
 type Target = WindowedRowTarget
 interface Binding { index: number; id?: string; unique: boolean; checked?: boolean; unknownId?: boolean; body?: Message }
+/** A lookup in the installed revision found the ID on another row as well. */
+const repeated = (binding: Binding) => binding.checked === true && !binding.unique
 interface Output { target: Target; message: Message; previous?: Target }
 interface Edit {
     sequence: number
@@ -392,8 +395,10 @@ export class WindowedConversationOverlay {
             return existing
         }
         const target = { key: ++this.nextKey }
-        this.bindings.set(target, { index: slot.stored, id: usableId(message?.chatId) ? message.chatId : undefined,
-            unknownId: !message, unique: false })
+        const id = usableId(message?.chatId) ? message.chatId : undefined
+        this.bindings.set(target, { index: slot.stored, id, unknownId: !message, unique: false,
+            // Only its content can tell this row from another one in a newer revision.
+            body: message && !id ? safeStructuredClone(message) : undefined })
         byIndex?.set(slot.stored, target)
         return target
     }
@@ -420,7 +425,7 @@ export class WindowedConversationOverlay {
         else {
             this.held.delete(target)
             const binding = this.bindings.get(target)
-            if (binding) delete binding.body
+            if (binding?.id) delete binding.body
             this.prune()
         }
     }
@@ -468,15 +473,27 @@ export class WindowedConversationOverlay {
         return count === 1 ? found : null
     }
 
-    async prove(target: Target, reader: Reader): Promise<void> {
+    /** Looks the row's ID up once. False when the reader's revision does not show the installed rows. */
+    async prove(target: Target, reader: Reader): Promise<boolean> {
         const binding = this.bindings.get(target)
-        if (reader.revision !== this.revision || !binding?.id || binding.unique || binding.checked) return
+        if (!binding?.id || binding.unique || binding.checked) return true
+        if (reader.revision !== this.revision) return false
         const hit = await this.occurrence(reader, binding.id)
-        if (reader.revision === this.revision && this.bindings.get(target) === binding) {
-            binding.unique = hit.kind === 'unique' && hit.index === binding.index
-            binding.checked = true
-            if (binding.unique && hit.kind === 'unique' && this.held.has(target)) binding.body = hit.message
-        }
+        // Revisions that leave these rows alone keep their bindings; every other one replaces them.
+        if (this.bindings.get(target) !== binding) return false
+        binding.unique = hit.kind === 'unique' && hit.index === binding.index
+        binding.checked = true
+        if (binding.unique && hit.kind === 'unique' && this.held.has(target)) binding.body = hit.message
+        return true
+    }
+
+    private async storedRow(reader: Reader, index: number): Promise<Message | null> {
+        const window = await reader.readConversationWindow({
+            characterId: this.characterId, conversationId: this.conversationId, startIndex: index, limit: 1,
+        })
+        if (window && window.revision !== reader.revision) throw new RevisionConflictError(reader.revision, window.revision)
+        return window && window.value.characterId === this.characterId && window.value.conversationId === this.conversationId &&
+            window.value.startIndex === index && window.value.messages.length === 1 ? window.value.messages[0] : null
     }
 
     private refresh(structural = false) {
@@ -653,22 +670,17 @@ export class WindowedConversationOverlay {
         const bindings = new Map<Target, Binding>()
         const visited = new Set<Target>()
         const known = this.revision === reader.revision
+        const waiting = (target: Target, binding: Binding) => !visited.has(target) && (known || !binding.unknownId)
         // A chunk can introduce another target while the first lookup is pending.
         const collect = async () => {
             for (const [target, binding] of this.bindings) {
-                if (visited.has(target)) continue
+                if (!waiting(target, binding)) continue
                 visited.add(target)
                 if (known) {
                     if (binding.unknownId) {
-                        const window = await reader.readConversationWindow({
-                            characterId: this.characterId, conversationId: this.conversationId, startIndex: binding.index, limit: 1,
-                        })
-                        if (window && window.revision !== reader.revision) throw new RevisionConflictError(reader.revision, window.revision)
-                        if (!window || window.value.characterId !== this.characterId || window.value.conversationId !== this.conversationId ||
-                            window.value.startIndex !== binding.index || window.value.messages.length !== 1) {
-                            throw new Error('Windowed conversation insertion anchor is missing from its captured revision')
-                        }
-                        const id = window.value.messages[0].chatId
+                        const message = await this.storedRow(reader, binding.index)
+                        if (!message) throw new Error('Windowed conversation insertion anchor is missing from its captured revision')
+                        const id = message.chatId
                         binding.id = usableId(id) ? id : undefined
                         binding.unknownId = false
                     }
@@ -681,11 +693,15 @@ export class WindowedConversationOverlay {
                     }
                     bindings.set(target, binding)
                 }
-                else if (binding.unique && binding.id) {
+                // An edit or an open editor can name a row before the row's ID was looked up.
+                else if (binding.id) {
                     const hit = await lookup(binding.id)
                     if (hit.kind === 'unique') bindings.set(target, {
                         id: binding.id, index: hit.index, unique: true, body: this.held.has(target) ? hit.message : undefined,
                     })
+                } else if (binding.body && binding.index < count &&
+                    isEqual(await this.storedRow(reader, binding.index), binding.body)) {
+                    bindings.set(target, { index: binding.index, unique: false, body: binding.body })
                 }
             }
             if (!known) for (const [target, id] of this.unresolved) {
@@ -710,7 +726,8 @@ export class WindowedConversationOverlay {
         }
         await collectIntroduced(entries)
         await collect()
-        return { bindings, occurrences, collect, collectIntroduced,
+        const complete = () => [...this.bindings].every(([target, binding]) => !waiting(target, binding))
+        return { bindings, occurrences, collect, collectIntroduced, complete,
             evaluate: (edits: readonly Edit[]) => evaluate(count, bindings, edits, occurrences) }
     }
 
@@ -726,9 +743,17 @@ export class WindowedConversationOverlay {
         }
     }
 
-    async rebase(reader: Reader, storedCount: number): Promise<boolean> {
+    /**
+     * Moves every row, open editor and unsaved edit to the reader's revision. `installed` runs in the
+     * same turn, so nothing can pair a row index of the old revision with the rows of the new one.
+     */
+    async rebase(reader: Reader, storedCount: number, installed?: () => void): Promise<boolean> {
         if (!this.accepting || reader.revision < this.revision || reader.revision < this.preparingRevision) return false
-        if (reader.revision === this.revision) return this.storedCount === storedCount
+        if (reader.revision === this.revision) {
+            if (this.storedCount !== storedCount) return false
+            installed?.()
+            return true
+        }
         this.preparingRevision = reader.revision
         const generation = ++this.generation
         const prepared = await this.prepare(reader, storedCount, this.entries)
@@ -738,11 +763,13 @@ export class WindowedConversationOverlay {
             await prepared.collectIntroduced(this.entries)
             await prepared.collect()
             if (!this.accepting || generation !== this.generation || reader.revision < this.revision) return false
-        } while (this.version !== version)
+        } while (this.version !== version || !prepared.complete())
+        // The unique row of the new revision can be the other one of a pair that shared this ID.
+        for (const [target, binding] of this.bindings) if (repeated(binding)) prepared.bindings.delete(target)
         const evaluated = prepared.evaluate(this.entries)
         if (this.freezes.size) {
             for (const [target, binding] of this.bindings) {
-                if (!prepared.bindings.has(target) && binding.id && binding.unique) this.unresolved.set(target, binding.id)
+                if (!prepared.bindings.has(target) && binding.id && !repeated(binding)) this.unresolved.set(target, binding.id)
             }
             this.hidden = new Set(this.entries.filter((entry) => !evaluated.kept.has(entry.sequence)).map((entry) => entry.sequence))
         } else {
@@ -756,6 +783,7 @@ export class WindowedConversationOverlay {
         this.storedCount = storedCount
         this.refresh(true)
         this.prune()
+        installed?.()
         return true
     }
 

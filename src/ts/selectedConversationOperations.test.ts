@@ -421,6 +421,26 @@ describe('selected conversation complete-operation gateway', () => {
         expect(harness.current.conversation.message[1].data).toBe('external')
     })
 
+    it('prepares an editor again on save when its first preparation failed', async () => {
+        const harness = makeHarness()
+        harness.setSession(null)
+        const release = vi.fn()
+        const captureWindowedMessageMutation = vi.fn()
+            .mockRejectedValueOnce(new Error('read failed'))
+            .mockResolvedValue({
+                chat: { ...harness.current.conversation, message: [{ role: 'char', data: 'one' }] },
+                isCurrent: () => true, release,
+            })
+        const operations = createSelectedConversationOperations({ ...harness.dependencies, captureWindowedMessageMutation })
+        const intent = operations.captureMessageEditIntent({ absoluteIndex: 1, sourceToken: 'persistent-source', sourceVersion: 3, rowKey: 'persistent-source|3|1' as ConversationViewportKey, message: { role: 'char', data: 'one' } })!
+
+        const acquired = await operations.acquireCompleteMessageTargetForIntent(intent, 'save')
+
+        expect(acquired?.target).toMatchObject({ kind: 'windowed', absoluteIndex: 1, message: { data: 'one' } })
+        acquired!.release()
+        expect(release).toHaveBeenCalledOnce()
+    })
+
     it('rebinds unchanged draft evidence after an insertion shifts its address', () => {
         const harness = makeHarness()
         const input = { absoluteIndex: 1, sourceToken: 'persistent-source', sourceVersion: 3, rowKey: 'persistent-source|3|1' as ConversationViewportKey, message: { role: 'char' as const, data: 'one' } }
@@ -485,6 +505,22 @@ describe('selected conversation complete-operation gateway', () => {
         expect(found?.absoluteIndex ?? null).toBe(expected)
         if (expected !== null) expect(found?.message).toEqual(messages[expected])
         await expect(harness.operations.findUniqueMessage('target')).resolves.toBeNull()
+    })
+
+    it.each([
+        ['follows the shown message to its new place', ['zero', 'added', 'one', 'two'], 'one', 2],
+        ['keeps the place of a repeated ID that still holds the shown message', ['zero', 'one', 'one'], 'one', 1],
+        ['refuses a shown message that is gone', ['zero', 'two'], 'one', null],
+        ['refuses a moved message without an ID', ['zero', 'added', undefined], undefined, null],
+    ] as const)('%s once the complete conversation is loaded', async (_case, ids, shownId, expected) => {
+        const message = (id: string | undefined): Message => ({ role: 'char', data: `text ${id}`, ...(id && { chatId: id }) })
+        const harness = makeHarness({ current: makeCurrent('character-a', 'conversation-a', ids.map(message)) })
+
+        const acquired = await harness.operations.acquireCompleteMessageTarget(1, 'remove-message', message(shownId))
+
+        expect(acquired?.target.absoluteIndex ?? null).toBe(expected)
+        acquired?.release()
+        expect(harness.defaultLease.release).toHaveBeenCalledOnce()
     })
 
     it('does not retarget an edit intent after the selected conversation changes', async () => {
