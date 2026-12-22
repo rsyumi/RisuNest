@@ -1500,7 +1500,7 @@ describe('live display script ordering', () => {
         }
     })
 
-    it('rejects a display whose chat changed before its @@inject was written, so that the screen repeats it', async () => {
+    it('rejects a display whose chat changed before its @@inject was written, and writes it when the screen repeats it', async () => {
         const f = fixture()
         f.char.customscript = [{ ...makeScript(' secret$', '@@inject'), type: 'editdisplay' }]
         mocks.state.replayParser = (source) => {
@@ -1508,9 +1508,10 @@ describe('live display script ordering', () => {
             return source
         }
         try {
-            await expect(f.run('shown secret')).rejects.toThrow(ConversationSessionStaleError)
+            const display = () => processScriptFull(f.char, 'shown secret', 'editdisplay', 0, {}, { regexWorker: false })
+            await expect(display()).rejects.toThrow(ConversationSessionStaleError)
             expect(f.chat.message[0].data).toBe('x')
-            expect((await f.run('shown secret')).data).toBe('shown')
+            expect((await display()).data).toBe('shown')
             expect(f.chat.message[0].data).toBe('shown secret')
         } finally {
             mocks.state.replayParser = null
@@ -1736,15 +1737,17 @@ describe('regex history actions over a history window', () => {
         expect(store[950].data).toBe('m950+')
     })
 
-    it('hides what a display @@inject rule matched when the window refuses the write', async () => {
+    it('hides what a display @@inject rule matched when the window refuses the write, and writes it with the next display', async () => {
         const { store, char, controller } = windowedCharacter([{ ...makeScript(' secret$', '@@inject'), type: 'editdisplay' }])
-        vi.spyOn(controller, 'applyRange').mockReturnValue(false)
+        vi.spyOn(controller, 'applyRange').mockReturnValueOnce(false)
         const logged = vi.spyOn(console, 'error').mockImplementation(() => {})
         try {
-            const result = await processScriptFull(char, 'shown secret', 'editdisplay', 950, {}, { cache: 'bypass', regexWorker: false })
-            expect(result.data).toBe('shown')
+            const display = () => processScriptFull(char, 'shown secret', 'editdisplay', 950, {}, { regexWorker: false })
+            expect((await display()).data).toBe('shown')
             expect(logged).toHaveBeenCalledOnce()
             expect(store).toEqual(historyMessages(1000))
+            expect((await display()).data).toBe('shown')
+            expect(store[950].data).toBe('shown secret')
         } finally { logged.mockRestore() }
     })
 
