@@ -1983,6 +1983,7 @@ conversationResources: GenerationConversationResources):Promise<boolean> {
             chatRole: msg.role,
         }, {
             promptOperationScope: promptScriptOperationScope ?? undefined,
+            promptInjectIndex: historyWindow ? undefined : entry.absoluteIndex,
             regexGeneration: abortSignal,
             regexScope: reservation.regexScope,
         })).data
