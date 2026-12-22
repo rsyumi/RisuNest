@@ -1,11 +1,12 @@
 <script lang="ts">
+    import { currentLocale, language } from 'src/lang';
     import { DBState } from 'src/ts/stores.svelte';
     import { openURL } from "src/ts/globalApi.svelte";
     import { ColorSchemeTypeStore } from "src/ts/gui/colorscheme";
     import { anniversaryYears, getSpecialDay, ordinal } from "src/ts/ui/specialDay";
 
     const today = new Date()
-    const specialDay = getSpecialDay(today, DBState.db.language)
+    const specialDay = $derived(getSpecialDay(today, DBState.db.language))
     const years = anniversaryYears(today)
 
     // Nest mark from src-tauri/icon-src/logo.svg: back rim (lip) and front wall (bowl).
@@ -109,15 +110,15 @@
         <!-- svelte-ignore a11y_click_events_have_key_events -->
         <span class="text-base text-textcolor2 hover:text-textcolor cursor-pointer transition" role="button" tabindex="-1" onclick={() => {
             openURL('https://github.com/rsyumi/RisuNest')
-        }}>Happy <span class="font-semibold">{ordinal(years)}</span> Anniversary!</span>
+        }}>{language.dialogs.anniversary.replace('{0}', currentLocale() === 'en' ? ordinal(years) : String(years))}</span>
     </h1>
 {/if}
 {#if clicks >= 5}
     <div class="bg-black w-full p-3 mt-4 mb-4 rounded-md max-w-2xl" id="minigame-div">
-        <span class="font-semibold text-lg">Score: {score}</span><br>
-        <span class="font-semibold text-lg">Time: {time.toFixed(0)}</span>
+        <span class="font-semibold text-lg">{language.dialogs.score}: {score}</span><br>
+        <span class="font-semibold text-lg">{language.dialogs.time}: {time.toFixed(0)}</span>
         <!-- svelte-ignore a11y_click_events_have_key_events -->
-        <svg class="h-14 w-14 cursor-pointer" viewBox="-75 -130 150 150" role="button" tabindex="-1" aria-label="santa hat"
+        <svg class="h-14 w-14 cursor-pointer" viewBox="-75 -130 150 150" role="button" tabindex="-1" aria-label={language.dialogs.santaHat}
             style:margin-left={hatPosition + 'px'}
             class:grayscale={!miniGameStart}
             onclick={async () => {

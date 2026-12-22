@@ -143,7 +143,7 @@ describe('AlertComp branch view', () => {
         alertStore.set({ type: 'ask', msg: 'Synthetic confirmation' })
         mounted = mount(AlertComp, { target })
         await tick()
-        const confirm = [...target.querySelectorAll<HTMLButtonElement>('button')].find(button => button.textContent === 'YES')!
+        const confirm = [...target.querySelectorAll<HTMLButtonElement>('button')].find(button => button.textContent === language.dialogs.yes)!
         confirm.focus()
         let settlements = 0
         const unsubscribe = alertStore.subscribe(value => { if (value.type === 'none') settlements++ })

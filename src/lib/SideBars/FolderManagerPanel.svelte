@@ -39,7 +39,7 @@
 
     type Picker = 'solid' | 'start' | 'end' | 'text'
 
-    const text = language.risuNest.folderManager
+    const text = $derived(language.risuNest.folderManager)
     const swatchClass: Record<FolderPresetColor, string> = {
         default: 'bg-darkbg', red: 'bg-red-700/50', yellow: 'bg-yellow-700/50', green: 'bg-green-700/50',
         blue: 'bg-blue-700/50', indigo: 'bg-indigo-700/50', purple: 'bg-purple-700/50', pink: 'bg-pink-700/50',

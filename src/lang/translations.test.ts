@@ -1,13 +1,14 @@
 import { expect, it } from 'vitest'
-import { languageChinese } from './cn'
+import { languageChinese } from './zh-Hans'
 import { languageGerman } from './de'
 import { languageEnglish } from './en'
 import { languageSpanish } from './es'
+import { languageJapanese } from './ja'
 import { languageKorean } from './ko'
 import { languageVietnamese } from './vi'
 import { languageChineseTraditional } from './zh-Hant'
 
-const otherLanguages = [languageChinese, languageChineseTraditional, languageGerman, languageSpanish, languageVietnamese]
+const otherLanguages = [languageJapanese, languageChinese, languageChineseTraditional, languageGerman, languageSpanish, languageVietnamese]
 
 function leaves(value: unknown, prefix = ''): Map<string, unknown> {
     const result = new Map<string, unknown>()

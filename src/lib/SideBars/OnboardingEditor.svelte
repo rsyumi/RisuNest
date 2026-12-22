@@ -93,7 +93,7 @@
                     <div class="flex gap-2 flex-wrap">
                         <div class="flex flex-col flex-1 min-w-32">
                             <span class="text-xs text-textcolor2 mb-1">{language.onboardingVarName}</span>
-                            <TextInput size="sm" fullwidth bind:value={question.varName} placeholder="varname" />
+                            <TextInput size="sm" fullwidth bind:value={question.varName} placeholder={language.varName} />
                         </div>
                         <div class="flex flex-col flex-1 min-w-32">
                             <span class="text-xs text-textcolor2 mb-1">{language.type}</span>

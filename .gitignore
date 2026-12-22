@@ -50,6 +50,7 @@ __pycache__/
 dist.zip
 /scripts/*
 !/scripts/release/
+!/scripts/lang/
 !/scripts/exportPersistentFixture.ts
 !/scripts/phase3AndroidSmoke.mjs
 !/scripts/phase3AndroidSmoke.test.ts

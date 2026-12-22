@@ -3,7 +3,7 @@
     import SettingGroup from '../RisuNest/SettingGroup.svelte'
     import PluginDataManager from '../RisuNest/PluginDataManager.svelte'
 
-    const strings = language.risuNest.pluginData
+    const strings = $derived(language.risuNest.pluginData)
 </script>
 
 <SettingGroup

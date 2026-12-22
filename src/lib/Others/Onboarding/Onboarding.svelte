@@ -24,7 +24,7 @@
     } from '@lucide/svelte'
 
     import { changeLanguage, language } from 'src/lang'
-    import { UI_LANGUAGES, uiLanguageFor } from 'src/lang/uiLanguages'
+    import { UI_LANGUAGES, storedLanguage, uiLanguageFor } from 'src/lang/uiLanguages'
     import { alertConfirm, alertError, alertNormal, openRisuAccountLogin } from 'src/ts/alert'
     import { restoreNativeOfficialAccountBackup } from 'src/ts/storage/sync/nativeOfficialAccountOperations'
     import { NativeAccountLoginError } from 'src/ts/storage/sync/nativeOfficialAccountFlow'
@@ -103,19 +103,13 @@
     import { onboardingHold } from './onboardingGate'
     import { observeOnboardingWeave } from './onboardingWeave'
 
-    // `language` is a plain module binding, so a change has to be announced for
-    // the markup to read the new strings.
-    let languageRevision = $state(0)
-    const strings = $derived.by(() => {
-        void languageRevision
-        return language
-    })
+    const strings = language
     const t = $derived(strings.risuNest.onboarding)
 
     {
         const initialLanguage = uiLanguageFor(navigator.language)
         changeLanguage(initialLanguage)
-        DBState.db.language = initialLanguage
+        DBState.db.language = storedLanguage(initialLanguage)
     }
 
     let flow = $state(INITIAL_ONBOARDING_FLOW)
@@ -249,9 +243,8 @@
     }
 
     function setLanguage(value: string): void {
-        DBState.db.language = value
-        changeLanguage(value)
-        languageRevision += 1
+        DBState.db.language = storedLanguage(uiLanguageFor(value))
+        void changeLanguage(value)
     }
 
     /** Where the library on this device is synced, or `undefined` when that cannot be read. */
@@ -871,7 +864,7 @@
                                     <span class="sr-only">{t.language}</span>
                                     <select
                                         class="risu-select"
-                                        value={DBState.db.language}
+                                        value={uiLanguageFor(DBState.db.language)}
                                         onchange={(event) =>
                                             setLanguage(
                                                 event.currentTarget.value,

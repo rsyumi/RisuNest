@@ -25,7 +25,7 @@ const controlTypes: ReadonlySet<SettingItem['type']> = new Set([
 
 /** Choices a control offers that start an action instead of setting the value, per key. */
 export const risunestSettingActionChoices: Readonly<Record<string, readonly unknown[]>> = {
-    // Exports a translation file, then sets the language back to English.
+    // A legacy action value must never be persisted by a plugin.
     language: ['translang'],
 }
 

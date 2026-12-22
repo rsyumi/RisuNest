@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { earlyStrings } from "../../../lang/early";
 
 const state = vi.hoisted(() => ({ invoke: vi.fn(), normalStarted: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({
@@ -242,8 +243,8 @@ describe("device maintenance bootstrap ordering", () => {
     expect(state.normalStarted).not.toHaveBeenCalled();
   });
 
-  it("shows the retry panel in Korean on a Korean device", async () => {
-    vi.spyOn(navigator, "language", "get").mockReturnValue("ko-KR");
+  it.each(["ko", "de", "es", "vi", "ja", "zh-Hans", "zh-Hant"] as const)("shows the retry panel in %s", async (locale) => {
+    vi.spyOn(navigator, "language", "get").mockReturnValue(locale);
     state.invoke.mockImplementation((command: string) => {
       if (command === "native_startup_status") return Promise.resolve();
       if (command === "pds_store_upgrade_at_start") return Promise.resolve(null);
@@ -261,10 +262,10 @@ describe("device maintenance bootstrap ordering", () => {
       expect(found).not.toBeNull();
       return found as HTMLElement;
     });
-    // The panel runs before the language module loads, so its text has no language key.
-    for (const selector of ["h1", "p", "button"]) {
-      expect(panel.querySelector(selector)?.textContent, selector).toMatch(/[가-힣]/);
-    }
+    const copy = earlyStrings[locale];
+    expect(panel.querySelector("h1")?.textContent).toBe(copy.backup);
+    expect(panel.querySelector("p")?.textContent).toBe(copy.recovery);
+    expect(panel.querySelector("button")?.textContent).toBe(copy.retryRecovery);
   });
 
   it("reloads native completion directly instead of requesting clone recovery", async () => {
@@ -338,8 +339,8 @@ describe("device maintenance bootstrap ordering", () => {
       (boot: BootCopy): Shown => ({ text: boot.storeOpen, heading: boot.title, button: boot.restart })],
     // The boot text of a failed switch names controls this panel does not have.
     ["a failed switch", { kind: "failed", message: "synthetic" }, (): Shown => ({
-      text: "Device storage recovery could not finish. Normal app startup is blocked. Retry recovery to continue.",
-      button: "Retry recovery",
+      text: earlyStrings.en.recovery,
+      button: earlyStrings.en.retryRecovery,
     })],
   ])("offers a retry after %s during the format switch", async (_case, result, explanation) => {
     const reload = vi.fn();

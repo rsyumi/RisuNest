@@ -77,14 +77,14 @@
               )
             : null,
     )
-    const strings = language.risuNest.storage
-    const syncText = language.risuNest.serverSync
-    const syncLabels = syncText.management
-    const offDeviceLabels: Record<StorageOffDevicePart, string> = {
+    const strings = $derived(language.risuNest.storage)
+    const syncText = $derived(language.risuNest.serverSync)
+    const syncLabels = $derived(syncText.management)
+    const offDeviceLabels: Record<StorageOffDevicePart, string> = $derived({
         server: syncText.residency.remoteOnly,
         external: syncText.residency.externalOnly,
         unavailable: syncText.residency.unavailable,
-    }
+    })
     const formatCount = (value: number): string => value.toLocaleString()
     const listSummary = (count: number, bytes: number): string => strings.listSummary
         .replace('{0}', formatCount(count))
@@ -192,19 +192,19 @@
         action.startsWith('export-server-backup:') ||
         action.startsWith('delete-server-backup:')))
 
-    const gcStates: Record<NativeAssetGcCandidate['state'], string> = {
+    const gcStates: Record<NativeAssetGcCandidate['state'], string> = $derived({
         deletable: strings.gcStateDeletable,
         recent: strings.gcStateRecent,
         held: strings.gcStateHeld,
         blocked: strings.gcBlocked,
-    }
-    const gcHolders: Record<string, string> = {
+    })
+    const gcHolders: Record<string, string> = $derived({
         snapshot: strings.gcHeldSnapshot,
         repair: strings.gcHeldRepair,
         remote: strings.gcHeldRemote,
         migration: strings.gcHeldMigration,
         job: strings.gcHeldJob,
-    }
+    })
     // A kept file with no named holder is one the library itself still uses.
     const gcReason = (candidate: NativeAssetGcCandidate): string =>
         candidate.state === 'held'

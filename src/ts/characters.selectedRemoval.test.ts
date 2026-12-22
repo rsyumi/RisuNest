@@ -1,3 +1,4 @@
+import { languageEnglish } from 'src/lang/en'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { PersistentDataStore } from './storage/persistentDataStore'
 import { openProductionLibrary } from './storage/tests/productionLibraryFixture'
@@ -167,7 +168,7 @@ describe('leaving a selected character with the real chat view open', { timeout:
                 return unmount(body)
             })
             await tick()
-            await vi.waitFor(() => expect(target.querySelector('input[placeholder="Character Name"]')).not.toBeNull())
+            await vi.waitFor(() => expect(target.querySelector(`input[placeholder="${languageEnglish.editorText.charName}"]`)).not.toBeNull())
         } else {
             const { default: ChatScreen } = await import('src/lib/ChatScreens/ChatScreen.svelte')
             const screen = mount(ChatScreen, { target })
@@ -233,7 +234,7 @@ describe('leaving a selected character with the real chat view open', { timeout:
             const sidebar = mount(Sidebar, { target })
             state.cleanup.push(() => unmount(sidebar))
         }
-        const editor = () => target.querySelector('input[placeholder="Character Name"]')
+        const editor = () => target.querySelector(`input[placeholder="${languageEnglish.editorText.charName}"]`)
         const hasButton = (label: string) => [...target.querySelectorAll('button')].some(button => button.textContent?.trim() === label)
         await vi.waitFor(() => expect(editor()).not.toBeNull())
         expect(hasButton(language.Chat)).toBe(true)
@@ -394,7 +395,7 @@ describe('leaving a selected character with the real chat view open', { timeout:
         expect((await opened.store.readCharacter(opened.selected.chaId))?.value.trashTime).toBeUndefined()
         expect(opened.selectedIndex()).toBe(0)
         expect(opened.mobileSideBar()).toBe(2)
-        await vi.waitFor(() => expect(opened.target.querySelector<HTMLInputElement>('input[placeholder="Character Name"]')?.value)
+        await vi.waitFor(() => expect(opened.target.querySelector<HTMLInputElement>(`input[placeholder="${languageEnglish.editorText.charName}"]`)?.value)
             .toBe(opened.selected.name))
     })
 
@@ -406,6 +407,6 @@ describe('leaving a selected character with the real chat view open', { timeout:
 
         expect(opened.selectedIndex()).toBe(-1)
         expect(opened.mobileSideBar()).toBe(0)
-        expect(opened.target.querySelector('input[placeholder="Character Name"]')).toBeNull()
+        expect(opened.target.querySelector(`input[placeholder="${languageEnglish.editorText.charName}"]`)).toBeNull()
     })
 })

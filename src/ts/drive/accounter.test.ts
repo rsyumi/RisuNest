@@ -125,7 +125,7 @@ it.each([
     ['ko', '계정 백업의 일부 데이터를 가져오지 못해 복원하지 않았습니다.'],
     ['en', 'The account backup was not restored because some data could not be retrieved.'],
 ])('shows the unavailable account backup alert in %s without rejecting', async (locale, message) => {
-    changeLanguage(locale)
+    await changeLanguage(locale)
     serveColdBackup()
     f.readCold.mockResolvedValue({ kind: 'missing' })
 

@@ -1,9 +1,11 @@
+import { loadLanguage } from 'src/lang'
 import { describe, expect, it } from 'vitest'
 import { externalConnectionFolder, externalConnectionPlace, externalConnectionTitle, externalErrorMessage, externalFolderErrorKind, externalStorageStrings } from './strings'
 import { languageEnglish } from 'src/lang/en'
 import { languageKorean } from 'src/lang/ko'
 import { SyncPausedError } from 'src/ts/storage/sync/bindingFlow'
 
+await loadLanguage('ko')
 const strings = externalStorageStrings('en')
 
 describe('the connection title and place', () => {

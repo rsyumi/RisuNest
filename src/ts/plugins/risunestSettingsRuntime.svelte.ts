@@ -1,3 +1,4 @@
+import { storedLanguage } from 'src/lang/uiLanguages'
 import { alertError } from '../alert'
 import { safeStructuredClone } from '../safeStructuredClone'
 import { DBState } from '../stores.svelte'
@@ -94,6 +95,8 @@ export const productionRisunestSettingsDependencies: RisunestSettingsDependencie
         return values
     },
     async commitRootValues(reason, values) {
+        values = values.map(([key, value]) =>
+            [key, key === 'language' && typeof value === 'string' ? storedLanguage(value) : value] as const)
         const colors = values.some(([key]) => key === 'colorSchemeName' || key === 'customColorScheme')
             ? await import('../gui/colorscheme') : null
         let committed: readonly (readonly [string, unknown])[] = values

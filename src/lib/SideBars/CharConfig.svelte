@@ -282,7 +282,7 @@
 
 {#if $CharConfigSubMenu === 0}
     {#if licensed !== 'private'}
-        <TextInput size="xl" marginBottom placeholder="Character Name" bind:value={DBState.db.characters[$selectedCharID].name} />
+        <TextInput size="xl" marginBottom placeholder={language.editorText.charName} bind:value={DBState.db.characters[$selectedCharID].name} />
         <span class="text-textcolor">{language.description} <Help key="charDesc"/></span>
         <TextAreaInput highlight margin="both" autocomplete="off" bind:value={(DBState.db.characters[$selectedCharID] as character).desc}></TextAreaInput>
         <span class="text-textcolor2 mb-6 text-sm">{tokens.desc} {language.tokens}</span>
@@ -300,7 +300,7 @@
 
     {/if}
 {:else if licensed === 'private'}
-    <span>You are not allowed</span>
+    <span>{language.editorText.denied}</span>
     {(() => {
         $CharConfigSubMenu = 0
     })()}
@@ -471,7 +471,7 @@
                         <PlusIcon />
                     </button>
                 {:else}
-                    <span>Loading...</span>
+                    <span>{language.loading}</span>
                 {/if}
             </div>
 
@@ -554,7 +554,7 @@
                     </tr>
                     {#if (!DBState.db.characters[$selectedCharID].additionalAssets) || DBState.db.characters[$selectedCharID].additionalAssets.length === 0}
                         <tr>
-                            <td class="text-textcolor2"> No Assets</td>
+                            <td class="text-textcolor2"> {language.editorText.noAssets}</td>
                         </tr>
                     {:else}
                         {#each DBState.db.characters[$selectedCharID].additionalAssets as assets, i}
@@ -732,32 +732,32 @@
 
         {#if DBState.db.characters[$selectedCharID].ttsMode === 'webspeech'}
             {#if !speechSynthesis}
-                <span class="text-textcolor">Web Speech isn't supported in your browser or OS</span>
+                <span class="text-textcolor">{language.editorText.speech}</span>
             {:else}
                 <span class="text-textcolor">{language.Speech}</span>
                 <SelectInput className="mb-4 mt-2" bind:value={(DBState.db.characters[$selectedCharID] as character).ttsSpeech}>
-                    <OptionInput value="">Auto</OptionInput>
+                    <OptionInput value="">{language.editorText.auto}</OptionInput>
                     {#each getWebSpeechTTSVoices() as voice}
                         <OptionInput value={voice}>{voice}</OptionInput>
                     {/each}
                 </SelectInput>
                 {#if (DBState.db.characters[$selectedCharID] as character).ttsSpeech !== ''}
-                    <span class="text-red-400 text-sm">If you do not set it to Auto, it may not work properly when importing from another OS or browser.</span>
+                    <span class="text-red-400 text-sm">{language.editorText.autoHint}</span>
                 {/if}
             {/if}
         {:else if DBState.db.characters[$selectedCharID].ttsMode === 'elevenlab'}
-            <span class="text-sm mb-2 text-textcolor2">Please set the ElevenLabs API key in "global Settings → Bot Settings → Others → ElevenLabs API key"</span>
+            <span class="text-sm mb-2 text-textcolor2">{language.editorText.eleven}</span>
             {#await getElevenTTSVoices() then voices}
                 <span class="text-textcolor">{language.Speech}</span>
                 <SelectInput className="mb-4 mt-2" bind:value={(DBState.db.characters[$selectedCharID] as character).ttsSpeech}>
-                    <OptionInput value="">Unset</OptionInput>
+                    <OptionInput value="">{language.editorText.unset}</OptionInput>
                         {#each voices as voice}
                             <OptionInput value={voice.voice_id}>{voice.name}</OptionInput>
                         {/each}
                 </SelectInput>
             {/await}
          {:else if DBState.db.characters[$selectedCharID].ttsMode === 'VOICEVOX'}
-                <span class="text-textcolor">Speaker</span>
+                <span class="text-textcolor">{language.editorText.speaker}</span>
                 <SelectInput className="mb-4 mt-2" bind:value={DBState.db.characters[$selectedCharID].voicevoxConfig.speaker}>
                     {#await getVOICEVOXVoices() then voices}
                         {#each voices as voice}
@@ -766,30 +766,30 @@
                     {/await}
                 </SelectInput>
                 {#if DBState.db.characters[$selectedCharID].voicevoxConfig.speaker}
-                <span class="text=neutral-200">Style</span>
+                <span class="text=neutral-200">{language.editorText.style}</span>
                 <SelectInput className="mb-4 mt-2" bind:value={DBState.db.characters[$selectedCharID].ttsSpeech}>
                 {#each JSON.parse(DBState.db.characters[$selectedCharID].voicevoxConfig.speaker) as styles}
                         <OptionInput value={styles.id} selected={DBState.db.characters[$selectedCharID].ttsSpeech === styles.id}>{styles.name}</OptionInput>
                 {/each}
                 </SelectInput>
                 {/if}
-                <span class="text-textcolor">Speed scale</span>
+                <span class="text-textcolor">{language.editorText.speedScale}</span>
                 <NumberInput size={"sm"} marginBottom bind:value={DBState.db.characters[$selectedCharID].voicevoxConfig.SPEED_SCALE}/>
 
-                <span class="text-textcolor">Pitch scale</span>
+                <span class="text-textcolor">{language.editorText.pitch}</span>
                 <NumberInput size={"sm"} marginBottom bind:value={DBState.db.characters[$selectedCharID].voicevoxConfig.PITCH_SCALE}/>
 
-                <span class="text-textcolor">Volume scale</span>
+                <span class="text-textcolor">{language.editorText.volumeScale}</span>
                 <NumberInput size={"sm"} marginBottom bind:value={DBState.db.characters[$selectedCharID].voicevoxConfig.VOLUME_SCALE}/>
 
-                <span class="text-textcolor">Intonation scale</span>
+                <span class="text-textcolor">{language.editorText.intonation}</span>
                 <NumberInput size={"sm"} marginBottom bind:value={DBState.db.characters[$selectedCharID].voicevoxConfig.INTONATION_SCALE}/>
-                <span class="text-sm mb-2 text-textcolor2">To use VOICEVOX, you need to run a colab and put the localtunnel URL in "Settings → Other Bots". https://colab.research.google.com/drive/1tyeXJSklNfjW-aZJAib1JfgOMFarAwze</span>
+                <span class="text-sm mb-2 text-textcolor2">{language.editorText.vox} https://colab.research.google.com/drive/1tyeXJSklNfjW-aZJAib1JfgOMFarAwze</span>
         {:else if DBState.db.characters[$selectedCharID].ttsMode === 'novelai' && ttsConfigReady}
-            <span class="text-textcolor">Custom Voice Seed</span>
+            <span class="text-textcolor">{language.editorText.seed}</span>
             <Check bind:check={DBState.db.characters[$selectedCharID].naittsConfig.customvoice}/>
             {#if !DBState.db.characters[$selectedCharID].naittsConfig.customvoice}
-                <span class="text-textcolor">Voice</span>
+                <span class="text-textcolor">{language.editorText.voice}</span>
                 <SelectInput className="mb-4 mt-2" bind:value={DBState.db.characters[$selectedCharID].naittsConfig.voice}>
                     {#await getNovelAIVoices() then voices}
                         {#each voices as voiceGroup}
@@ -802,19 +802,19 @@
                     {/await}
                 </SelectInput>
             {:else}
-                <span class="text-textcolor">Voice</span>
+                <span class="text-textcolor">{language.editorText.voice}</span>
                 <TextInput size={"sm"} bind:value={DBState.db.characters[$selectedCharID].naittsConfig.voice}/>
             {/if}
-            <span class="text-textcolor">Version</span>
+            <span class="text-textcolor">{language.editorText.version}</span>
             <SelectInput className="mb-4 mt-2" bind:value={DBState.db.characters[$selectedCharID].naittsConfig.version}>
                 <OptionInput value="v1">v1</OptionInput>
                 <OptionInput value="v2">v2</OptionInput>
             </SelectInput>
         {:else if DBState.db.characters[$selectedCharID].ttsMode === 'openai' && ttsConfigReady}
-            <span class="text-textcolor">Voice</span>
+            <span class="text-textcolor">{language.editorText.voice}</span>
             {#if !DBState.db.characters[$selectedCharID].oaiTTSConfig?.enabled}
                 <SelectInput className="mb-4 mt-2" bind:value={DBState.db.characters[$selectedCharID].oaiVoice}>
-                    <OptionInput value="">Unset</OptionInput>
+                    <OptionInput value="">{language.editorText.unset}</OptionInput>
                     {#each oaiVoices as voice}
                         <OptionInput value={voice}>{voice}</OptionInput>
                     {/each}
@@ -825,26 +825,26 @@
                     placeholder={DBState.db.characters[$selectedCharID].oaiVoice || 'alloy'} />
             {/if}
 
-            <span class="text-textcolor">Advanced (OpenAI-compatible endpoint)</span>
+            <span class="text-textcolor">{language.editorText.advanced}</span>
             <Check bind:check={DBState.db.characters[$selectedCharID].oaiTTSConfig.enabled} />
 
             {#if DBState.db.characters[$selectedCharID].oaiTTSConfig?.enabled}
-                <span class="text-textcolor">Base URL</span>
+                <span class="text-textcolor">{language.editorText.base}</span>
                 <TextInput className="mb-4 mt-2"
                     bind:value={DBState.db.characters[$selectedCharID].oaiTTSConfig.baseURL}
                     placeholder="https://api.openai.com/v1" />
 
-                <span class="text-textcolor">API Key (overrides global)</span>
+                <span class="text-textcolor">{language.editorText.override}</span>
                 <TextInput className="mb-4 mt-2" hideText={DBState.db.hideApiKey}
                     bind:value={DBState.db.characters[$selectedCharID].oaiTTSConfig.apiKey}
-                    placeholder="Leave empty to use global OpenAI API key" />
+                    placeholder={language.editorText.emptyKey} />
 
-                <span class="text-textcolor">Model</span>
+                <span class="text-textcolor">{language.model}</span>
                 <TextInput className="mb-4 mt-2"
                     bind:value={DBState.db.characters[$selectedCharID].oaiTTSConfig.model}
                     placeholder="tts-1" />
 
-                <span class="text-textcolor">Response Format</span>
+                <span class="text-textcolor">{language.editorText.format}</span>
                 <SelectInput className="mb-4 mt-2"
                     bind:value={DBState.db.characters[$selectedCharID].oaiTTSConfig.format}>
                     <OptionInput value="mp3">mp3</OptionInput>
@@ -856,16 +856,16 @@
                 </SelectInput>
             {/if}
         {:else if DBState.db.characters[$selectedCharID].ttsMode === 'huggingface'}
-            <span class="text-textcolor">Model</span>
+            <span class="text-textcolor">{language.model}</span>
             <TextInput className="mb-4 mt-2" bind:value={DBState.db.characters[$selectedCharID].hfTTS.model} />
 
-            <span class="text-textcolor">Language</span>
+            <span class="text-textcolor">{language.language}</span>
             <TextInput className="mb-4 mt-2" bind:value={DBState.db.characters[$selectedCharID].hfTTS.language} placeholder="en" />
         {:else if DBState.db.characters[$selectedCharID].ttsMode === 'vits'}
             {#if DBState.db.characters[$selectedCharID].vits}
-                <span class="text-textcolor">{DBState.db.characters[$selectedCharID].vits.name ?? 'Unnamed VitsModel'}</span>
+                <span class="text-textcolor">{DBState.db.characters[$selectedCharID].vits.name ?? language.editorText.vits}</span>
             {:else}
-                <span class="text-textcolor">No Model</span>
+                <span class="text-textcolor">{language.editorText.noModel}</span>
             {/if}
             <Button onclick={async () => {
                 const characterId = DBState.db.characters[$selectedCharID].chaId
@@ -875,23 +875,23 @@
                 })
             }}>{language.selectModel}</Button>
         {:else if DBState.db.characters[$selectedCharID].ttsMode === 'gptsovits' && ttsConfigReady}
-            <span class="text-textcolor">Volume</span>
+            <span class="text-textcolor">{language.editorText.volume}</span>
             <SliderInput min={0.0} max={1.0} step={0.01} fixed={2} bind:value={DBState.db.characters[$selectedCharID].gptSoVitsConfig.volume}/>
             <span class="text-textcolor">URL</span>
             <TextInput className="mb-4 mt-2" bind:value={DBState.db.characters[$selectedCharID].gptSoVitsConfig.url}/>
 
-            <span class="text-textcolor">Use Auto Path</span>
+            <span class="text-textcolor">{language.editorText.autoPath}</span>
             <Check bind:check={DBState.db.characters[$selectedCharID].gptSoVitsConfig.use_auto_path}/>
 
             {#if !DBState.db.characters[$selectedCharID].gptSoVitsConfig.use_auto_path}
-                <span class="text-textcolor">Reference Audio Path (e.g. C:/Users/user/Downloads/GPT-SoVITS-v2-240821)</span>
+                <span class="text-textcolor">{language.editorText.path} (C:/Users/user/Downloads/GPT-SoVITS-v2-240821)</span>
                 <TextInput className="mb-4 mt-2" bind:value={DBState.db.characters[$selectedCharID].gptSoVitsConfig.ref_audio_path}/>
             {/if}
 
-            <span class="text-textcolor">Use Long Audio</span>
+            <span class="text-textcolor">{language.editorText.long}</span>
             <Check bind:check={DBState.db.characters[$selectedCharID].gptSoVitsConfig.use_long_audio}/>
 
-            <span class="text-textcolor">Reference Audio Data (3~10s audio file)</span>
+            <span class="text-textcolor">{language.editorText.reference}</span>
             <Button onclick={async () => {
                 const characterId = DBState.db.characters[$selectedCharID].chaId
                 const audio = await selectSingleFile([
@@ -919,73 +919,73 @@
                     {DBState.db.characters[$selectedCharID].gptSoVitsConfig.ref_audio_data.fileName}
                 {/if}
             </Button>
-            <span class="text-textcolor">Text Language</span>
+            <span class="text-textcolor">{language.editorText.textLang}</span>
             <SelectInput className="mb-4 mt-2" bind:value={DBState.db.characters[$selectedCharID].gptSoVitsConfig.text_lang}>
-                <OptionInput value="auto">Multi-language Mixed</OptionInput>
-                <OptionInput value="auto_yue">Multi-language Mixed (Cantonese)</OptionInput>
-                <OptionInput value="en">English</OptionInput>
-                <OptionInput value="zh">Chinese-English Mixed</OptionInput>
-                <OptionInput value="ja">Japanese-English Mixed</OptionInput>
-                <OptionInput value="yue">Cantonese-English Mixed</OptionInput>
-                <OptionInput value="ko">Korean-English Mixed</OptionInput>
-                <OptionInput value="all_zh">Chinese</OptionInput>
-                <OptionInput value="all_ja">Japanese</OptionInput>
-                <OptionInput value="all_yue">Cantonese</OptionInput>
-                <OptionInput value="all_ko">Korean</OptionInput>
+                <OptionInput value="auto">{language.editorText.mixed}</OptionInput>
+                <OptionInput value="auto_yue">{language.editorText.mixed} ({language.editorText.cantonese})</OptionInput>
+                <OptionInput value="en">{language.editorText.english}</OptionInput>
+                <OptionInput value="zh">{language.editorText.chinese} + {language.editorText.english}</OptionInput>
+                <OptionInput value="ja">{language.editorText.japanese} + {language.editorText.english}</OptionInput>
+                <OptionInput value="yue">{language.editorText.cantonese} + {language.editorText.english}</OptionInput>
+                <OptionInput value="ko">{language.editorText.korean} + {language.editorText.english}</OptionInput>
+                <OptionInput value="all_zh">{language.editorText.chinese}</OptionInput>
+                <OptionInput value="all_ja">{language.editorText.japanese}</OptionInput>
+                <OptionInput value="all_yue">{language.editorText.cantonese}</OptionInput>
+                <OptionInput value="all_ko">{language.editorText.korean}</OptionInput>
             </SelectInput>
 
             {#if !DBState.db.characters[$selectedCharID].gptSoVitsConfig.use_long_audio}
-                <span class="text-textcolor">Use Reference Audio Script</span>
+                <span class="text-textcolor">{language.editorText.useScript}</span>
                 <Check bind:check={DBState.db.characters[$selectedCharID].gptSoVitsConfig.use_prompt}/>
             {/if}
 
             {#if DBState.db.characters[$selectedCharID].gptSoVitsConfig.use_prompt && !DBState.db.characters[$selectedCharID].gptSoVitsConfig.use_long_audio}
-                <span class="text-textcolor">Reference Audio Script</span>
+                <span class="text-textcolor">{language.editorText.script}</span>
                 <TextAreaInput className="mb-4 mt-2" bind:value={DBState.db.characters[$selectedCharID].gptSoVitsConfig.prompt}/>
             {/if}
 
-            <span class="text-textcolor">Reference Audio Language</span>
+            <span class="text-textcolor">{language.editorText.audioLang}</span>
             <SelectInput className="mb-4 mt-2" bind:value={DBState.db.characters[$selectedCharID].gptSoVitsConfig.prompt_lang}>
-                <OptionInput value="auto">Multi-language Mixed</OptionInput>
-                <OptionInput value="auto_yue">Multi-language Mixed (Cantonese)</OptionInput>
-                <OptionInput value="en">English</OptionInput>
-                <OptionInput value="zh">Chinese-English Mixed</OptionInput>
-                <OptionInput value="ja">Japanese-English Mixed</OptionInput>
-                <OptionInput value="yue">Cantonese-English Mixed</OptionInput>
-                <OptionInput value="ko">Korean-English Mixed</OptionInput>
-                <OptionInput value="all_zh">Chinese</OptionInput>
-                <OptionInput value="all_ja">Japanese</OptionInput>
-                <OptionInput value="all_yue">Cantonese</OptionInput>
-                <OptionInput value="all_ko">Korean</OptionInput>
+                <OptionInput value="auto">{language.editorText.mixed}</OptionInput>
+                <OptionInput value="auto_yue">{language.editorText.mixed} ({language.editorText.cantonese})</OptionInput>
+                <OptionInput value="en">{language.editorText.english}</OptionInput>
+                <OptionInput value="zh">{language.editorText.chinese} + {language.editorText.english}</OptionInput>
+                <OptionInput value="ja">{language.editorText.japanese} + {language.editorText.english}</OptionInput>
+                <OptionInput value="yue">{language.editorText.cantonese} + {language.editorText.english}</OptionInput>
+                <OptionInput value="ko">{language.editorText.korean} + {language.editorText.english}</OptionInput>
+                <OptionInput value="all_zh">{language.editorText.chinese}</OptionInput>
+                <OptionInput value="all_ja">{language.editorText.japanese}</OptionInput>
+                <OptionInput value="all_yue">{language.editorText.cantonese}</OptionInput>
+                <OptionInput value="all_ko">{language.editorText.korean}</OptionInput>
             </SelectInput>
             <span class="text-textcolor">Top P</span>
             <SliderInput min={0.0} max={1.0} step={0.05} fixed={2} bind:value={DBState.db.characters[$selectedCharID].gptSoVitsConfig.top_p}/>
 
-            <span class="text-textcolor">Temperature</span>
+            <span class="text-textcolor">{language.temperature}</span>
             <SliderInput min={0.0} max={1.0} step={0.05} fixed={2} bind:value={DBState.db.characters[$selectedCharID].gptSoVitsConfig.temperature}/>
 
-            <span class="text-textcolor">Speed</span>
+            <span class="text-textcolor">{language.editorText.speed}</span>
             <SliderInput min={0.6} max={1.65} step={0.05} fixed={2} bind:value={DBState.db.characters[$selectedCharID].gptSoVitsConfig.speed}/>
 
             <span class="text-textcolor">Top K</span>
             <SliderInput min={1} max={100} step={1} bind:value={DBState.db.characters[$selectedCharID].gptSoVitsConfig.top_k}/>
 
-            <span class="text-textcolor">Text Split Method</span>
+            <span class="text-textcolor">{language.editorText.split}</span>
             <SelectInput className="mb-4 mt-2" bind:value={DBState.db.characters[$selectedCharID].gptSoVitsConfig.text_split_method}>
-                <OptionInput value="cut0">Cut 0 (No splitting)</OptionInput>
-                <OptionInput value="cut1">Cut 1 (Split every 4 sentences)</OptionInput>
-                <OptionInput value="cut2">Cut 2 (Split every 50 characters)</OptionInput>
-                <OptionInput value="cut3">Cut 3 (Split by Chinese periods)</OptionInput>
-                <OptionInput value="cut4">Cut 4 (Split by English periods)</OptionInput>
-                <OptionInput value="cut5">Cut 5 (Split by various punctuation marks)</OptionInput>
+                <OptionInput value="cut0">Cut 0 ({language.editorText.cut0})</OptionInput>
+                <OptionInput value="cut1">Cut 1 ({language.editorText.cut1})</OptionInput>
+                <OptionInput value="cut2">Cut 2 ({language.editorText.cut2})</OptionInput>
+                <OptionInput value="cut3">Cut 3 ({language.editorText.cut3})</OptionInput>
+                <OptionInput value="cut4">Cut 4 ({language.editorText.cut4})</OptionInput>
+                <OptionInput value="cut5">Cut 5 ({language.editorText.cut5})</OptionInput>
             </SelectInput>        
         {:else if DBState.db.characters[$selectedCharID].ttsMode === 'fishspeech' && ttsConfigReady}
             {#await getFishSpeechModels()}
-                <span class="text-textcolor">Loading...</span>
+                <span class="text-textcolor">{language.loading}</span>
             {:then}
-                <span class="text-textcolor">Model</span>
+                <span class="text-textcolor">{language.model}</span>
                 <SelectInput className="mb-4 mt-2" bind:value={DBState.db.characters[$selectedCharID].fishSpeechConfig.model._id}>
-                    <OptionInput value="">Not selected</OptionInput>
+                    <OptionInput value="">{language.editorText.unselected}</OptionInput>
                     {#each fishSpeechModels as model}
                         <OptionInput value={model._id}>
                             <div class="flex items-center">
@@ -996,13 +996,13 @@
                     {/each}
                 </SelectInput>
             {:catch}
-                <span class="text-textcolor">An error occurred while fetching the models.</span>
+                <span class="text-textcolor">{language.editorText.modelError}</span>
             {/await}
 
-            <span class="text-textcolor">Chunk Length</span>
+            <span class="text-textcolor">{language.editorText.chunk}</span>
             <NumberInput className="mb-4 mt-2" bind:value={DBState.db.characters[$selectedCharID].fishSpeechConfig.chunk_length}/>
 
-            <span class="mt-2 text-textcolor">Normalize</span>
+            <span class="mt-2 text-textcolor">{language.editorText.normalize}</span>
             <Check className="mb-4 mt-2" bind:check={DBState.db.characters[$selectedCharID].fishSpeechConfig.normalize}/>
         {/if}
         {#if DBState.db.characters[$selectedCharID].ttsMode}
@@ -1014,13 +1014,13 @@
     {#if !$MobileGUI}
         <h2 class="mb-2 text-2xl font-bold mt-2">{language.advancedSettings}</h2>
     {/if}
-        <span class="text-textcolor mt-2">Bias <Help key="bias"/></span>
+        <span class="text-textcolor mt-2">{language.editorText.bias} <Help key="bias"/></span>
         <div class="w-full max-w-full border border-selected rounded-md p-2 mb-2">
 
         <table class="w-full max-w-full tabler mt-2">
             <tbody>
             <tr>
-                <th class="font-medium w-1/2">Bias</th>
+                <th class="font-medium w-1/2">{language.editorText.bias}</th>
                 <th class="font-medium w-1/3">{language.value}</th>
                 <th>
                     <button class="font-medium cursor-pointer hover:text-green-500" onclick={() => {
@@ -1042,7 +1042,7 @@
                         <TextInput fullh fullwidth bind:value={() => bias[0], (text) => {
                             if (bias[1] === -101) forgetStrongBan(bias[0])
                             bias[0] = text
-                        }} placeholder="string" />
+                        }} placeholder={language.editorText.string} />
                     </td> 
                     <td class="font-medium truncate w-1/3">
                         <NumberInput fullh fullwidth bind:value={() => bias[1], (value) => {

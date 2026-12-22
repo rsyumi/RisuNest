@@ -3,7 +3,7 @@
     import { language } from 'src/lang'
 
     let { loading }: { loading: boolean } = $props()
-    const copy = language.risuNest.pluginStartup
+    const copy = $derived(language.risuNest.pluginStartup)
 
     // The activity listener sees the wake key first. Keep it away from document shortcuts.
     onMount(() => {

@@ -27,6 +27,8 @@ describe('getSpecialDay', () => {
         expect(getSpecialDay(at(2024, 9, 17), 'ko')).toBe('harvestMoon')
         expect(getSpecialDay(at(2025, 10, 6), 'ko')).toBe('harvestMoon')
         expect(getSpecialDay(at(2026, 9, 25), 'zh')).toBe('harvestMoon')
+        expect(getSpecialDay(at(2026, 9, 25), 'cn')).toBe('harvestMoon')
+        expect(getSpecialDay(at(2026, 9, 25), 'zh-Hans')).toBe('harvestMoon')
         expect(getSpecialDay(at(2026, 9, 25), 'zh-Hant')).toBe('harvestMoon')
         expect(getSpecialDay(at(2026, 9, 25), 'en')).toBeNull()
         expect(getSpecialDay(at(2026, 9, 16), 'ko')).toBeNull()

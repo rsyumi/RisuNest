@@ -150,7 +150,7 @@ it('uses the language loaded after the app mounted', async () => {
     vi.useFakeTimers()
     pluginStartupState.set({ phase: 'waiting', since: Date.now() })
     await render()
-    changeLanguage('ko')
+    await changeLanguage('ko')
     await vi.advanceTimersByTimeAsync(1000); await domSettled()
     expect(document.querySelector('[role="status"]')?.textContent).toBe(languageKorean.risuNest.pluginStartup.waiting)
     expect(labels()).toEqual([languageKorean.close, languageKorean.risuNest.pluginStartup.loadNow])

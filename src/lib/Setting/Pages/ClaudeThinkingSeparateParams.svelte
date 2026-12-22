@@ -35,11 +35,11 @@
     let hasXHighEffort = $derived(modelInfo.flags.includes(LLMFlags.claudeXHighEffort))
 
     let adaptiveThinkingEffortOptions = $derived([
-        { value: 'low', label: 'Low' },
-        { value: 'medium', label: 'Medium' },
-        { value: 'high', label: 'High' },
-        ...(hasXHighEffort ? [{ value: 'xhigh', label: 'XHigh' }] : []),
-        { value: 'max', label: 'Max' },
+        { value: 'low', label: language.modelSettings.low },
+        { value: 'medium', label: language.modelSettings.medium },
+        { value: 'high', label: language.modelSettings.high },
+        ...(hasXHighEffort ? [{ value: 'xhigh', label: language.modelSettings.xhigh }] : []),
+        { value: 'max', label: language.modelSettings.max },
     ])
 
     $effect(() => {
@@ -49,18 +49,18 @@
     })
 </script>
 
-<span class="text-textcolor">{language.thinkingType ?? 'Thinking Mode'}</span>
+<span class="text-textcolor">{language.thinkingType}</span>
 <SelectInput bind:value={value.thinking_type}>
-    <OptionInput value="off">Off</OptionInput>
-    <OptionInput value="budget">Budget (Manual Tokens)</OptionInput>
-    <OptionInput value="adaptive">Adaptive</OptionInput>
+    <OptionInput value="off">{language.modelSettings.off}</OptionInput>
+    <OptionInput value="budget">{language.modelSettings.budget}</OptionInput>
+    <OptionInput value="adaptive">{language.modelSettings.adaptive}</OptionInput>
 </SelectInput>
 {#if value.thinking_type === 'budget'}
     <span class="text-textcolor">{language.thinkingTokens}</span>
     <SliderInput min={0} max={64000} marginBottom step={200} fixed={0} bind:value={value.thinking_tokens} disableable/>
 {/if}
 {#if value.thinking_type === 'adaptive'}
-    <span class="text-textcolor">{language.adaptiveThinkingEffort ?? 'Adaptive Thinking Effort'}</span>
+    <span class="text-textcolor">{language.adaptiveThinkingEffort}</span>
     <SelectInput bind:value={value.adaptive_thinking_effort}>
         {#each adaptiveThinkingEffortOptions as option}
             <OptionInput value={option.value}>{option.label}</OptionInput>
@@ -68,16 +68,16 @@
     </SelectInput>
 {/if}
 {#if value.deepseek_thinking_type !== undefined}
-    <span class="text-textcolor">DeepSeek Thinking Mode</span>
+    <span class="text-textcolor">DeepSeek {language.thinkingType}</span>
     <SelectInput bind:value={value.deepseek_thinking_type}>
-        <OptionInput value="off">Off</OptionInput>
-        <OptionInput value="enabled">Enabled</OptionInput>
+        <OptionInput value="off">{language.modelSettings.off}</OptionInput>
+        <OptionInput value="enabled">{language.modelSettings.on}</OptionInput>
     </SelectInput>
 {/if}
 {#if value.deepseek_thinking_type === 'enabled'}
-    <span class="text-textcolor">DeepSeek Reasoning Effort</span>
+    <span class="text-textcolor">{language.modelSettings.effort}</span>
     <SelectInput bind:value={value.deepseek_reasoning_effort}>
-        <OptionInput value="high">High</OptionInput>
-        <OptionInput value="max">Max</OptionInput>
+        <OptionInput value="high">{language.modelSettings.high}</OptionInput>
+        <OptionInput value="max">{language.modelSettings.max}</OptionInput>
     </SelectInput>
 {/if}

@@ -202,7 +202,7 @@
     </div>
     <div class="flex grow flex-col p-2 max-w-full">
         <span class="text-sm text-textcolor2">{language.name}</span>
-        <TextInput marginBottom size="lg" placeholder="User" bind:value={() => DBState.db.username, (value) => {
+        <TextInput marginBottom size="lg" placeholder={language.user} bind:value={() => DBState.db.username, (value) => {
             DBState.db.username = value
             saveUserPersona()
         }}/>

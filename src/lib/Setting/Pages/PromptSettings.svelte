@@ -383,7 +383,7 @@
 {/if}
 {#if warns.length > 0 && subMenu === 0}
     <div class="text-red-500 flex flex-col items-start p-2 rounded-md border-red-500 border mt-4">
-        <h2 class="text-xl font-bold">Warning</h2>
+        <h2 class="text-xl font-bold">{language.modelSettings.warning}</h2>
         <div class="border-b border-b-red-500 mt-1 mb-2 w-full"></div>
         {#each warns as warn}
             <span class="ml-4">{warn}</span>
@@ -418,7 +418,7 @@
     {/if}
     <div class="contain isolate w-full max-w-full mt-2 flex flex-col px-3 rounded-md" use:htmlTouchDrag bind:this={promptListDom}>
         {#if DBState.db.promptTemplate.length === 0}
-                <div class="text-textcolor2">No Format</div>
+                <div class="text-textcolor2">{language.modelSettings.noFormat}</div>
         {/if}
         {#if searchShown?.size === 0}
             <div class="text-textcolor2 text-sm py-2">{language.risuNest.promptSearch.noMatch}</div>
@@ -500,9 +500,9 @@
     <DependentOptions parentOn={DBState.db.promptSettings.sendName}>
         <span class="text-textcolor mt-4">{language.namedMessageRole} <Help key="namedMessageRole"/></span>
         <SelectInput bind:value={DBState.db.namedMessageRole}>
-            <OptionInput value="user">User</OptionInput>
-            <OptionInput value="system">System</OptionInput>
-            <OptionInput value="assistant">assistant</OptionInput>
+            <OptionInput value="user">{language.user}</OptionInput>
+            <OptionInput value="system">{language.modelSettings.system}</OptionInput>
+            <OptionInput value="assistant">{language.modelSettings.assistant}</OptionInput>
         </SelectInput>
         <span class="text-textcolor mt-4">{language.messageNameFormat} <Help key='messageNameFormat' /></span>
         <TextAreaInput placeholder={`<{{char}}\'s Message>\n{{slot}}\n</{{char}}\'s Message>`} bind:value={DBState.db.messageNameTemplate}/>
@@ -522,8 +522,8 @@
     <TextAreaInput bind:value={DBState.db.systemContentReplacement}/>
     <span class="text-textcolor mt-4">{language.systemRoleReplacement} <Help key="systemRoleReplacement"/></span>
     <SelectInput bind:value={DBState.db.systemRoleReplacement}>
-        <OptionInput value="user">User</OptionInput>
-        <OptionInput value="assistant">assistant</OptionInput>
+        <OptionInput value="user">{language.user}</OptionInput>
+        <OptionInput value="assistant">{language.modelSettings.assistant}</OptionInput>
     </SelectInput>
     <span class="text-textcolor mt-4">{language.defaultVariables} <Help key='defaultVariables' /></span>
     <TextAreaInput bind:value={DBState.db.templateDefaultVariables}/>

@@ -254,7 +254,7 @@
     } catch (error) {
       console.error('Re-summarize Failed:', error);
       bulkResummaryState = null;
-      await alertNormalWait(`Re-summarize Failed: ${error.message || error}`, 'error');
+      await alertNormalWait(`${language.dialogs.resummaryFailed} ${error.message || error}`, 'error');
     }
   }
 
@@ -318,7 +318,7 @@
     } catch (error) {
       console.error('Re-summarize Retry Failed:', error);
       bulkResummaryState = null;
-      await alertNormalWait(`Re-summarize Retry Failed: ${error.message || error}`, 'error');
+      await alertNormalWait(`${language.dialogs.retryFailed} ${error.message || error}`, 'error');
     }
   }
 
@@ -338,14 +338,14 @@
     }
 
     bulkResummaryState.isTranslating = true;
-    bulkResummaryState.translation = "Loading...";
+    bulkResummaryState.translation = language.loading;
 
     try {
       const result = await translateHTML(bulkResummaryState.result, false, "", -1, regenerate);
       
       bulkResummaryState.translation = result;
     } catch (error) {
-      bulkResummaryState.translation = `Translation failed: ${error}`;
+      bulkResummaryState.translation = `${language.dialogs.translationFailed} ${error}`;
     } finally {
       bulkResummaryState.isTranslating = false;
     }
@@ -603,21 +603,21 @@
       if (chat.hypaV3Data?.summaries?.length > 0) {
         return {
           success: false,
-          error: "HypaV3 data already exists.",
+          error: language.dialogs.v3Exists,
         };
       }
 
       if (!hypaV2Data) {
         return {
           success: false,
-          error: "HypaV2 data not found.",
+          error: language.dialogs.v2Missing,
         };
       }
 
       if (hypaV2Data.mainChunks.length === 0) {
         return {
           success: false,
-          error: "No main chunks found.",
+          error: language.dialogs.missingChunks,
         };
       }
 
@@ -627,14 +627,14 @@
         if (!Array.isArray(mainChunk.chatMemos)) {
           return {
             success: false,
-            error: `Chunk ${i}'s chatMemos is not an array.`,
+            error: language.dialogs.invalidMemos.replace('{0}', String(i)),
           };
         }
 
         if (mainChunk.chatMemos.length === 0) {
           return {
             success: false,
-            error: `Chunk ${i}'s chatMemos is empty.`,
+            error: language.dialogs.emptyMemos.replace('{0}', String(i)),
           };
         }
       }
@@ -655,7 +655,7 @@
     } catch (error) {
       return {
         success: false,
-        error: `Error occurred: ${error.message}`,
+        error: `${language.error}: ${error.message}`,
       };
     }
   }

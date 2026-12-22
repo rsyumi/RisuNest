@@ -29,7 +29,7 @@
 
     import { inlayOptimizationController as optimization } from 'src/ts/process/files/inlayOptimizationController.svelte'
 
-    const strings = language.risuNest.inlay
+    const strings = $derived(language.risuNest.inlay)
     let assets: InlayBlobMetadata[] | null = $state(null)
     let loading = $state(false)
     let loadFailed = $state(false)

@@ -13,7 +13,7 @@
     import { exportMayLeavePartialFile } from 'src/ts/storage/nativeExportFile'
     import { isPageHidden } from 'src/ts/pageVisibility'
 
-    const t = language.risuNest.networkLog
+    const t = $derived(language.risuNest.networkLog)
     const budgets = [128, 256, 512, 1024, 2048, 4096, 8192]
     let settings = $state<NetworkLogSettings | null>(null)
     let listing = $state<NetworkLogListing | null>(null)

@@ -37,10 +37,10 @@
         finally { clearingHypa = false }
     }
 
-    const strings = language.risuNest.localData
-    const rows: { section: LocalDataSection; label: string; help: string }[] = [
+    const strings = $derived(language.risuNest.localData)
+    const rows: { section: LocalDataSection; label: string; help: string }[] = $derived([
         { section: 'local-plugins', label: strings.pluginTitle, help: strings.pluginDescription },
-    ]
+    ])
 
     let chosen = $state<Record<LocalDataSection, boolean>>({ hypa: true, 'local-plugins': false })
     let confirmed: Record<LocalDataSection, boolean> = { hypa: true, 'local-plugins': false }

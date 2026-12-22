@@ -75,7 +75,7 @@
 {/if}
 <span class="text-textcolor">Top K</span>
 <SliderInput min={0} max={100} marginBottom step={1} bind:value={value.top_k} disableable/>
-<span class="text-textcolor">{'Repetition Penalty'}</span>
+<span class="text-textcolor">{language.dialogs.repetition}</span>
 <SliderInput min={0} max={2} marginBottom step={0.01} fixed={2} bind:value={value.repetition_penalty} disableable/>
 <span class="text-textcolor">Min P</span>
 <SliderInput min={0} max={1} marginBottom step={0.01} fixed={2} bind:value={value.min_p} disableable/>
@@ -89,7 +89,7 @@
 <SliderInput min={0} max={200} marginBottom step={0.01} fixed={2} bind:value={value.presence_penalty} disableable/>
 <ClaudeThinkingSeparateParams bind:value={value} {paramKey} />
 {#if hasReasoningEffort}
-<span class="text-textcolor">Reasoning Effort</span>
+<span class="text-textcolor">{language.dialogs.reasoning}</span>
 <SegmentedControl bind:value={value.reasoning_effort} options={reasoningEffortOptions} />
 {/if}
 {#if hasVerbosity}

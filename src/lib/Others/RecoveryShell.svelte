@@ -59,9 +59,9 @@
         return opened
     }
 
-    const strings = language.risuNest.recovery
+    const strings = $derived(language.risuNest.recovery)
     const recovery = recoveryState()
-    const exclusionLabels: Record<RecoveryExclusion, string> = {
+    const exclusionLabels: Record<RecoveryExclusion, string> = $derived({
         plugins: strings.excludePlugins,
         modules: strings.excludeModules,
         regex: strings.excludeRegex,
@@ -69,11 +69,11 @@
         sync: strings.excludeSync,
         autoUpdate: strings.excludeAutoUpdate,
         account: strings.excludeAccount,
-    }
+    })
 
-    const startup = language.risuNest.startup
+    const startup = $derived(language.risuNest.startup)
     /** The loading text the start showed at each recorded stage. */
-    const stageLabels: Partial<Record<BootStage, string>> = {
+    const stageLabels: Partial<Record<BootStage, string>> = $derived({
         'app-data-directories': startup.storage,
         'persistent-storage': startup.storage,
         'store-upgrade': startup.upgrade,
@@ -86,7 +86,7 @@
         'service-worker': startup.serviceWorker,
         plugins: startup.plugins,
         'ui-state': startup.ui,
-    }
+    })
 
     interface SummaryLine {
         key: string

@@ -1,3 +1,4 @@
+import { loadLanguage } from './index'
 import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
@@ -32,7 +33,7 @@ function checkboxDescriptions() {
         const aliases = new Map<string, (locale: 'ko' | 'en') => unknown>([
             ['language', (locale) => locale === 'ko' ? languageKorean : languageEnglish],
         ])
-        for (const match of source.matchAll(/const (\w+) = language((?:\.\w+)+)/g)) {
+        for (const match of source.matchAll(/const (\w+) = (?:\$derived\()?language((?:\.\w+)+)/g)) {
             const path = match[2].slice(1).split('.')
             aliases.set(match[1], (locale) => resolvePath(locale === 'ko' ? languageKorean : languageEnglish, path))
         }
@@ -63,6 +64,8 @@ function checkboxDescriptions() {
     }
     return sites
 }
+
+await loadLanguage('ko')
 
 describe('checkbox confirmation copy', () => {
     it('gives every checkbox dialog a statement for its description', () => {
