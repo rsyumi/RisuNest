@@ -16,7 +16,7 @@ use crate::persistent_store::{
 #[cfg(test)]
 use base64::Engine as _;
 use base64::{engine::general_purpose::STANDARD, write::EncoderWriter};
-use image::ImageEncoder;
+use image::{metadata::Orientation, ImageDecoder, ImageEncoder};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::cell::RefCell;
@@ -166,16 +166,19 @@ fn prepare_png_portrait(
     let mut reader = image::ImageReader::new(Cursor::new(bytes.as_slice()))
         .with_guessed_format()
         .map_err(|error| invalid_input(format!("character portrait is invalid: {error}")))?;
-    reader.format().ok_or_else(|| invalid_input("character portrait format is unsupported"))?;
+    let format = reader.format().ok_or_else(|| invalid_input("character portrait format is unsupported"))?;
+    // WebP metadata is allocated at its declared size before the decoder reads it.
+    let has_metadata = format != image::ImageFormat::WebP
+        || !crate::native_media::webp_declares_past_end(&mut Cursor::new(bytes.as_slice())).unwrap_or(true);
     let mut image_limits = image::Limits::default();
     image_limits.max_image_width = Some(limits.max_dimension);
     image_limits.max_image_height = Some(limits.max_dimension);
     image_limits.max_alloc = Some(limits.max_alloc);
     reader.limits(image_limits);
-    let decoder = reader
+    let mut decoder = reader
         .into_decoder()
         .map_err(portrait_decode_error)?;
-    let (width, height) = image::ImageDecoder::dimensions(&decoder);
+    let (width, height) = decoder.dimensions();
     if width == 0 || height == 0 { return Err(invalid_input("character portrait dimensions are invalid")); }
     if width > limits.max_dimension
         || height > limits.max_dimension
@@ -183,18 +186,31 @@ fn prepare_png_portrait(
     {
         return Err(NativeJobError::too_large("card", "character portrait dimensions exceed the PNG limit"));
     }
-    let decoded = image::DynamicImage::from_decoder(decoder)
+    let (orientation, icc) = if has_metadata {
+        (decoder.orientation().unwrap_or(Orientation::NoTransforms), decoder.icc_profile().ok().flatten())
+    } else {
+        (Orientation::NoTransforms, None)
+    };
+    let mut decoded = image::DynamicImage::from_decoder(decoder)
         .map_err(portrait_decode_error)?;
     if is_cancelled() {
         return Err(cancelled("PNG export cancelled before portrait encoding"));
     }
-    let rgba = decoded.to_rgba8();
+    decoded.apply_orientation(orientation);
+    // A PNG of RGB pixels can only carry a profile for that color space.
+    let icc = icc.filter(|profile| decoded.color().has_color() && profile.get(16..20) == Some(b"RGB "));
+    let rgba = decoded.into_rgba8();
     let mut png = Vec::new();
-    image::codecs::png::PngEncoder::new(&mut png)
+    let mut encoder = image::codecs::png::PngEncoder::new(&mut png);
+    if let Some(profile) = icc {
+        encoder.set_icc_profile(profile)
+            .map_err(|error| invalid_input(format!("character portrait cannot be encoded: {error}")))?;
+    }
+    encoder
         .write_image(
             rgba.as_raw(),
-            width,
-            height,
+            rgba.width(),
+            rgba.height(),
             image::ExtendedColorType::Rgba8,
         )
         .map_err(|error| invalid_input(format!("character portrait cannot be encoded: {error}")))?;
@@ -935,6 +951,24 @@ mod tests {
         let png = prepare_png_portrait(webp, PngExportLimits::default(), || false).unwrap();
         assert_eq!(&png[..8], b"\x89PNG\r\n\x1a\n");
         assert!(parse_chunks(&png).is_ok());
+    }
+
+    #[test]
+    fn a_reencoded_portrait_stays_upright_and_keeps_its_color_profile() {
+        let picture = image::RgbImage::from_fn(24, 16, |x, y| image::Rgb([(x * 10) as u8, (y * 15) as u8, 90]));
+        let mut profile = vec![0; 132];
+        profile[16..20].copy_from_slice(b"RGB ");
+        let mut jpeg = Vec::new();
+        let mut encoder = image::codecs::jpeg::JpegEncoder::new(&mut jpeg);
+        encoder.set_icc_profile(profile.clone()).unwrap();
+        encoder.write_image(picture.as_raw(), 24, 16, image::ExtendedColorType::Rgb8).unwrap();
+        let upright = image::imageops::rotate90(&image::load_from_memory(&jpeg).unwrap().into_rgb8());
+        let portrait = crate::native_media::tests::with_exif_orientation(jpeg, 6);
+
+        let png = prepare_png_portrait(portrait, PngExportLimits::default(), || false).unwrap();
+        assert_eq!(image::load_from_memory(&png).unwrap().into_rgb8(), upright);
+        let mut decoder = image::codecs::png::PngDecoder::new(Cursor::new(png.as_slice())).unwrap();
+        assert_eq!(decoder.icc_profile().unwrap(), Some(profile));
     }
 
     #[test]

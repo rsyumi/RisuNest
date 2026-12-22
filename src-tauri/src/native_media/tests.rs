@@ -928,7 +928,7 @@ fn original_inlay_ignores_max_dimension_and_preserves_oriented_jpeg_bytes() {
 }
 
 
-fn with_exif_orientation(jpeg: Vec<u8>, orientation: u8) -> Vec<u8> {
+pub(crate) fn with_exif_orientation(jpeg: Vec<u8>, orientation: u8) -> Vec<u8> {
     assert!(jpeg.starts_with(&[0xff, 0xd8]));
     let mut exif = b"Exif\0\0II\x2a\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0".to_vec();
     exif.extend_from_slice(&[orientation, 0, 0, 0, 0, 0, 0, 0]);
