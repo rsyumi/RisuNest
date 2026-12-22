@@ -101,6 +101,7 @@ export async function initializeMCPs(additionalMCPs?:string[]) {
             }
             if(mcp.startsWith('stdio:')){
                 const MCPJSON = mcp.slice('stdio:'.length);
+                let stopProcess: (() => void) | undefined;
                 try {
                     const MCPData = JSON.parse(MCPJSON);
                     if(MCPData.url) {
@@ -139,10 +140,20 @@ export async function initializeMCPs(additionalMCPs?:string[]) {
                                 console.error('Failed to parse MCP JSON:', error);
                             }
                         }))
-                        const child = await spawnMCPProcess(command, () => cmd.spawn());
-
+                        const stopped = new AbortController();
                         const client = new MCPClient(mcp);
+                        cmd.on('close', () => {
+                            stopped.abort();
+                            if (MCPs[mcp] === client) delete MCPs[mcp];
+                        });
+                        const child = await spawnMCPProcess(command, () => cmd.spawn());
+                        stopProcess = () => {
+                            stopped.abort();
+                            void Promise.resolve(child.kill()).catch((error) => console.error('Failed to stop the local MCP:', error));
+                        };
+
                         client.customTransport = {
+                            signal: stopped.signal,
                             send: async (data) => {
                                 console.log('Sending data to MCP:', data);
                                 await writeMCPMessage(child, data)
@@ -156,7 +167,7 @@ export async function initializeMCPs(additionalMCPs?:string[]) {
                         }
 
                         client.onDestroy = () => {
-                            child.kill();
+                            stopProcess?.();
                             for(const listener of listeners) {
                                 client.customTransport?.removeListener(listener);
                             }
@@ -173,7 +184,7 @@ export async function initializeMCPs(additionalMCPs?:string[]) {
                                 method: "ping"
                             })
                             await sleep(1000)
-                            if(gotPong){
+                            if(gotPong || stopped.signal.aborted){
                                 break;
                             }
                         }
@@ -191,6 +202,7 @@ export async function initializeMCPs(additionalMCPs?:string[]) {
                     }
                 }                   
                 catch (error) {
+                    stopProcess?.();
                     throw new Error(`Failed to initialize stdio MCP: ${error}`, { cause: error });
                 }
             }

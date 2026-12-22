@@ -4,6 +4,7 @@ import { spawnMCPProcess, writeMCPMessage } from './stdio'
 const mocks = vi.hoisted(() => ({
     configured: [] as string[],
     stdout: undefined as undefined | ((line: string) => void),
+    close: undefined as undefined | (() => void),
     write: vi.fn(),
     spawn: vi.fn(),
     create: vi.fn(),
@@ -19,6 +20,7 @@ vi.mock('../modules', () => ({ getModuleMcps: () => [...mocks.configured] }))
 vi.mock('src/ts/alert', () => ({ alertError: mocks.error, alertInput: mocks.input, alertConfirm: mocks.confirm, alertNormal: vi.fn() }))
 vi.mock('src/ts/platform', async () => (await import('src/ts/platform.testSupport')).platformModule(() => ({ runtime: mocks.desktop ? 'tauri' : 'web', os: 'windows' })))
 vi.mock('src/ts/util', () => ({ sleep: async () => {} }))
+vi.mock(import('src/ts/globalApi.svelte'), () => ({ fetchNative: vi.fn(), openURL: vi.fn() }))
 vi.mock('./pluginmcp', () => ({ registeredCustomPluginMCPs: new Map() }))
 vi.mock('@tauri-apps/plugin-shell', () => ({ Command: { create: mocks.create } }))
 vi.mock('./mcplib', () => ({
@@ -43,6 +45,7 @@ describe('desktop MCP stdio framing', () => {
         mocks.desktop = true
         mocks.confirm.mockResolvedValue(false)
         mocks.create.mockImplementation(() => ({
+            on: (_event: 'close', listener: () => void) => { mocks.close = listener },
             stdout: { on: (_event: string, listener: (line: string) => void) => { mocks.stdout = listener } },
             spawn: mocks.spawn,
         }))
@@ -179,6 +182,70 @@ describe('desktop MCP stdio framing', () => {
         expect(unread).toBe('')
         expect(mocks.create).toHaveBeenCalledWith('node', ['synthetic.js'], { env: configuration.env })
         expect(mocks.spawn).toHaveBeenCalledOnce()
+    })
+
+    // The registry test double above has no protocol, so these run the real client over the started process.
+    async function startLocalMCP(answer: (message: { id?: string, method: string }) => object | undefined) {
+        const entry = 'stdio:{"command":"node","args":["local.js"]}'
+        mocks.confirm.mockResolvedValue(true)
+        mocks.write.mockImplementation(async (line: string) => {
+            const message = JSON.parse(line)
+            const result = message.method === 'ping' ? {} : answer(message)
+            if (result) mocks.stdout?.(JSON.stringify({ jsonrpc: '2.0', id: message.id, result }))
+        })
+        const { getMCPMeta, MCPs } = await import('./mcp')
+        const { MCPClient } = await vi.importActual<typeof import('./mcplib')>('./mcplib')
+        const start = async () => {
+            MCPs['internal:risuai'] = { checkHandshake: async () => ({}) } as never
+            await getMCPMeta([entry])
+            const client = new MCPClient(entry)
+            client.customTransport = (MCPs[entry] as InstanceType<typeof MCPClient>).customTransport
+            return client
+        }
+        return { entry, MCPs, start }
+    }
+
+    it('completes the handshake with a server that sends nothing after it', async () => {
+        const { start } = await startLocalMCP(message => message.method === 'initialize'
+            ? { protocolVersion: '2025-03-26', capabilities: {}, serverInfo: { name: 'Local', version: '1' } } : undefined)
+        const client = await start()
+        let connected: unknown
+        void client.handshake().then(info => { connected = info })
+
+        await vi.waitFor(() => expect(connected).toMatchObject({ serverInfo: { name: 'Local' } }))
+    })
+
+    it('ends a pending request when the local process exits and starts it again for the next use', async () => {
+        const { start, MCPs, entry } = await startLocalMCP(() => undefined)
+        const client = await start()
+        let failure: unknown
+        void client.request('tools/call').catch(error => { failure = error })
+        mocks.close?.()
+
+        await vi.waitFor(() => expect(String(failure)).toContain('MCP client stopped'))
+        expect(MCPs[entry]).toBeUndefined()
+        await start()
+        expect(mocks.spawn).toHaveBeenCalledTimes(2)
+    })
+
+    it('ends a request that cannot be written to the local process', async () => {
+        const { start } = await startLocalMCP(() => undefined)
+        const client = await start()
+        mocks.write.mockRejectedValueOnce(new Error('synthetic closed pipe'))
+        let failure: unknown
+        void client.request('tools/call').catch(error => { failure = error })
+
+        await vi.waitFor(() => expect(String(failure)).toContain('Failed to send stdio MCP request'))
+    })
+
+    it('stops a local process that does not answer while it starts', async () => {
+        const kill = vi.fn()
+        mocks.spawn.mockResolvedValue({ write: mocks.write, kill })
+        const { start } = await startLocalMCP(() => undefined)
+        mocks.write.mockImplementation(async () => {})
+
+        await expect(start()).rejects.toThrow('MCP did not respond')
+        expect(kill).toHaveBeenCalledOnce()
     })
 
     it.each(['spawn ENOENT', 'No such file or directory (os error 2)', 'The system cannot find the file specified.'])
