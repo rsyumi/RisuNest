@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { LLMFlags, LLMFormat, LLMProvider, LLMTokenizer } from 'src/ts/model/types'
 import { fetchNative } from 'src/ts/globalApi.svelte'
-import { callTool } from '../../mcp/mcp'
+import { callTool, decodeToolCall } from '../../mcp/mcp'
 import { requestOpenAI, requestOpenAIResponseAPI } from './requests'
 import * as responses from './responses'
 import type { ResponsesInternals } from '../../../../../tests/support/responsesInternals'
@@ -771,4 +771,28 @@ describe('OpenAI Responses API helpers', () => {
             process.off('unhandledRejection', onUnhandledRejection)
         }
     })
+})
+
+// The conversation keeps the arguments as Claude and Gemini gave them, an object behind a state proxy.
+it.each([
+    ['Chat Completions', () => requestOpenAI(toolHistoryArg()), (body: any) => body.messages[1].tool_calls[0].function.arguments],
+    ['Responses', () => requestOpenAIResponseAPI(toolHistoryArg()), (body: any) => body.input[1].arguments],
+])('sends %s the arguments of an earlier call from another provider as text', async (_name, send, read) => {
+    vi.mocked(decodeToolCall).mockResolvedValue({
+        call: { id: 'call-1', name: 'lookup', arg: new Proxy({ query: 'old' }, {}) },
+        response: [{ type: 'text', text: 'Old fact.' }],
+    })
+
+    const response = await send()
+
+    expect(read(JSON.parse(response.result as string).body)).toBe('{"query":"old"}')
+})
+
+const toolHistoryArg = () => baseArg({
+    previewBody: true,
+    formated: [
+        { role: 'user', content: 'Find it.' },
+        { role: 'assistant', content: '<tool_call>call-1\uf100lookup</tool_call>\n\nFound it.' },
+        { role: 'user', content: 'Again.' },
+    ],
 })

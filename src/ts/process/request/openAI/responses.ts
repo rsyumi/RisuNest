@@ -8,6 +8,7 @@ import { NANOGPT_RESPONSES_ENDPOINT, NANOGPT_SUBSCRIPTION_RESPONSES_ENDPOINT } f
 
 import { extractJSON, getOpenAIJSONSchema } from "../../templates/jsonSchema"
 import { callTool, decodeToolCall, encodeToolCall } from "../../mcp/mcp"
+import { toolArgumentsText } from "../../mcp/toolArguments"
 import type { RequestDataArgumentExtended, requestDataResponse, StreamResponseChunk } from '../request'
 import { applyAdditionalParameters, applyParameters, getAdditionalParameters, isReasoningCapabilityParameter } from '../shared'
 
@@ -52,7 +53,7 @@ async function decodeRememberedToolCallsForResponses(text:string):Promise<Respon
                 type: 'function_call',
                 call_id: decoded.call.id,
                 name: decoded.call.name,
-                arguments: decoded.call.arg,
+                arguments: toolArgumentsText(decoded.call.arg),
                 status: 'completed'
             })
             items.push({

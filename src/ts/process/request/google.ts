@@ -6,6 +6,7 @@ import { v4 } from "uuid"
 import { newInlayMetadata, saveInlayedSignature, setInlayAsset, writeInlayImage, type InlaySignature } from "../files/inlays"
 import { extractJSON, getGeneralJSONSchema } from "../templates/jsonSchema"
 import { callTool, decodeToolCall, encodeToolCall } from "../mcp/mcp"
+import { toolArgumentsObject } from "../mcp/toolArguments"
 import { alertError } from "src/ts/alert";
 import { addFetchLog } from "src/ts/globalApi.svelte"
 import type { RequestDataArgumentExtended, requestDataResponse, StreamResponseChunk } from './request'
@@ -215,7 +216,7 @@ export async function requestGoogleCloudVertex(arg:RequestDataArgumentExtended):
                                 parts: [{
                                     functionCall: {
                                         name: segment.call.call.name,
-                                        args: segment.call.call.arg
+                                        args: toolArgumentsObject(segment.call.call.arg)
                                     }
                                 }]
                             })

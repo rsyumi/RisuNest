@@ -11,6 +11,7 @@ import { v4 } from "uuid"
 import type { MultiModal } from "../index.svelte"
 import { extractJSON } from "../templates/jsonSchema"
 import { callTool, decodeToolCall, encodeToolCall } from "../mcp/mcp"
+import { toolArgumentsObject } from "../mcp/toolArguments"
 import type { RequestDataArgumentExtended, requestDataResponse, StreamResponseChunk } from './request'
 import { applyAdditionalParameters, applyParameters, getAdditionalParameters } from './shared'
 
@@ -284,7 +285,7 @@ export async function requestClaude(arg:RequestDataArgumentExtended):Promise<req
                                 type: 'tool_use',
                                 id: parsed.call.id,
                                 name: parsed.call.name,
-                                input: parsed.call.arg
+                                input: toolArgumentsObject(parsed.call.arg)
                             }
                             const toolResponse:Claude3ToolResponseBlock = {
                                 type: 'tool_result',
