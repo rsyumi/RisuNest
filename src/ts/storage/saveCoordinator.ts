@@ -53,6 +53,7 @@ import {
     getConversationSummaryStub,
     isConversationSummaryStub,
 } from './conversationResidency'
+import { restoreStreamingConversationState } from './streamingConversationRegistry'
 import { readPinnedConversationSummaries } from './workingSetCatalog'
 import { defineOwnEnumerableProperty } from './ownEnumerableProperty'
 import { captureVariables, variableMap, variableEdits, draftVariables, writeVariables, isMetadataOnlySelectedConversation } from './selectedConversationLifecycle'
@@ -4336,6 +4337,11 @@ export class SaveCoordinator {
         const localCommit = origin === 'local'
         const old = baseline.shell.chats.find((chat) => chat.id === stored.id)
         if (!old) return
+        // A closed app can leave a streaming flag saved. This document's own replies decide the state.
+        if (origin === 'remote') {
+            stored = { ...stored }
+            restoreStreamingConversationState(stored as Chat)
+        }
         const resident = this.dependencies.captureSelectedCharacter()?.chats.find((chat) => chat.id === stored.id)
         if (resident) {
             const local = cloneOwnPropertiesExcept(resident as unknown as Record<string, unknown>, 'message') as WindowedMetadata
