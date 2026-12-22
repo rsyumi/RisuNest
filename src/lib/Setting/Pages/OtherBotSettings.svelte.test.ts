@@ -94,4 +94,19 @@ describe('WaveSpeed settings', () => {
         await selectModel(draw.model_id)
         expect(config.loras).toBeUndefined()
     })
+
+    it('drops the reference image only for a model that takes no image', async () => {
+        const reference = {
+            reference_mode: 'character', reference_image: 'assets/synthetic.png', reference_base64image: 'AP8=',
+        }
+        const config = await openSettings('')
+        await loadModels()
+
+        await selectModel(edit.model_id)
+        expect(config).toMatchObject(reference)
+        await selectModel(draw.model_id)
+        expect(config).toMatchObject({
+            reference_mode: '', reference_image: undefined, reference_base64image: undefined,
+        })
+    })
 })

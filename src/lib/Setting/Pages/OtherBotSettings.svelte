@@ -187,7 +187,7 @@
         const selectedModel = wavespeedModels.find(m => m.model_id === DBState.db.wavespeedImage.model);
 
         // Reset reference_mode for text-to-image models
-        if (selectedModel?.supportsImageInput) {
+        if (selectedModel && !selectedModel.supportsImageInput) {
             DBState.db.wavespeedImage.reference_mode = '';
             DBState.db.wavespeedImage.reference_image = undefined;
             DBState.db.wavespeedImage.reference_base64image = undefined;
