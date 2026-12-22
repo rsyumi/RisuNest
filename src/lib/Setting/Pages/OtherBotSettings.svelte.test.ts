@@ -11,6 +11,7 @@ import OtherBotSettings from './OtherBotSettings.svelte'
 
 const edit = { model_id: 'a/edit', name: 'Zoom', base_price: 0.1, type: 'image-to-image', loras: true }
 const draw = { model_id: 'z/draw', name: 'Draw', base_price: 0.02, type: 'text-to-image', loras: false }
+const unpriced = { model_id: 'm/unpriced', name: 'Mist', type: 'text-to-image', loras: false }
 const saved = [1, 2, 3, 4].map((i) => ({ path: `owner/lora-${i}`, scale: i / 10 }))
 
 function button(label: string) {
@@ -64,7 +65,7 @@ beforeEach(() => {
     } as Database)
     vi.stubGlobal('fetch', async () => Response.json({
         code: 200,
-        data: [edit, draw].map(({ loras, ...model }) => ({
+        data: [edit, unpriced, draw].map(({ loras, ...model }) => ({
             ...model,
             api_schema: { api_schemas: [{ request_schema: { properties: loras ? { loras: {} } : {} } }] },
         })),
@@ -93,6 +94,16 @@ describe('WaveSpeed settings', () => {
         expect(config.loras).toHaveLength(saved.length)
         await selectModel(draw.model_id)
         expect(config.loras).toBeUndefined()
+    })
+
+    it('lists models by name and shows a price only when there is one', async () => {
+        await openSettings('')
+        await loadModels()
+
+        const labels = [draw, unpriced, edit].map((model) => option(model.model_id)!)
+        expect([...labels[0].closest('select')!.options].slice(-3)).toEqual(labels)
+        expect(labels[0].textContent).toContain('0.02')
+        expect(labels[1].textContent).not.toMatch(/price|undefined/)
     })
 
     it('drops the reference image only for a model that takes no image', async () => {

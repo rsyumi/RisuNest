@@ -83,7 +83,7 @@
     interface WavespeedModel {
         model_id: string;
         name: string;
-        base_price: number;
+        base_price?: number;
         supportsImageInput: boolean;
         supportsLoras: boolean;
     }
@@ -169,7 +169,7 @@
                       supportsLoras: supportsLoras,
                   };
               })
-              .sort((a, b) => a.name.localeCompare(b.model_id));
+              .sort((a, b) => a.name.localeCompare(b.name));
 
             wavespeedModels = filteredModels;
             alertNormal(`Successfully loaded ${filteredModels.length} models`);
@@ -206,7 +206,8 @@
     function getModelDisplayName(model: WavespeedModel): string {
         const imageInputIcon = model.supportsImageInput ? '✓' : '✗';
         const loraIcon = model.supportsLoras ? '✓' : '✗';
-        return `${model.name} (price: ${model.base_price}) [${imageInputIcon} Image] [${loraIcon} LoRA]`;
+        const price = model.base_price == null ? '' : ` (price: ${model.base_price})`;
+        return `${model.name}${price} [${imageInputIcon} Image] [${loraIcon} LoRA]`;
     }
 
     /**
