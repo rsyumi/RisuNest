@@ -752,7 +752,7 @@ export function characterFormatUpdate(indexOrCharacter:number|character, arg:{
         VOLUME_SCALE: 1
     }
     if(cha.postHistoryInstructions){
-        cha.chats[cha.chatPage].note += "\n" + cha.postHistoryInstructions
+        cha.chats[cha.chatPage].note = (cha.chats[cha.chatPage].note ?? '') + "\n" + cha.postHistoryInstructions
         cha.chats[cha.chatPage].note = cha.chats[cha.chatPage].note.trim()
         cha.postHistoryInstructions = null
     }
