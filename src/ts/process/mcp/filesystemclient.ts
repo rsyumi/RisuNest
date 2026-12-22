@@ -667,6 +667,16 @@ export class FileSystemClient extends MCPClientLike {
             }];
         }
 
+        // Paths that differ only in letter case name one file on Windows and macOS, and deleting the source would lose it.
+        const normalized = (path: string) => path.split('/').filter(part => part.length > 0).join('/').toLowerCase();
+        if (normalized(source) === normalized(destination)
+            && await this.getFileHandle(destination).then(() => true, () => false)) {
+            return [{
+                type: 'text',
+                text: `Error: ${source} and ${destination} are the same file, so it was not moved`
+            }];
+        }
+
         // Copy the file first
         await this.copyFile(source, destination);
         
