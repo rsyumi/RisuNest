@@ -1,7 +1,7 @@
 import { refuseGenerationWhilePluginsWait } from '../plugins/pluginStartupRefusal'
 import { resolvePinnedConversationPosition } from '../plugins/pinnedConversationPosition'
 import { registerGeneratingConversation } from '../storage/generatingConversationRegistry'
-import { isGenerationRequestPhaseOpen, openGenerationRequestPhase } from './generationRequestPhase'
+import { openGenerationRequestPhase } from './generationRequestPhase'
 import { rerollRows } from '../responseVariants'
 import { noteGenerationMessage, noteGenerationStarted } from './generationEnd'
 import { boundedGenerationFallbackReason } from './boundedGenerationAdmission'
@@ -384,6 +384,9 @@ function sameConversationTarget(
         && left.navigationGeneration === right.navigationGeneration
 }
 
+/** Sends whose answer is not in the chat yet. It joins the chat as it is then, or reports itself that it has no place. */
+const waitingAnswers = new WeakSet<AbortSignal>()
+
 /**
  * Loads the newest part of the selected conversation for one generation and
  * returns a controller that writes it back by absolute position, whether the
@@ -434,8 +437,7 @@ function createGenerationHistoryController(
             if (!isTargetCurrent() || signal.aborted) return
             const output = getGenerationOutputPhase(target)
             if (output) output.loseOutput()
-            // The answer of a waiting request takes the conversation as it is when it arrives.
-            else if (!isGenerationRequestPhaseOpen(target)) alertError(language.generationConversationChanged)
+            else if (!waitingAnswers.has(signal)) alertError(language.generationConversationChanged)
         },
     }
     return createHistoryWindowController(environment, chat, start, initial)
@@ -2757,6 +2759,7 @@ conversationResources: GenerationConversationResources):Promise<boolean> {
     const continuedMessageId = arg.continue ? requestSourceMessages.at(-1)?.chatId : undefined
     const holdsContinuedMessage = (chat: Chat) => continuedMessageId !== undefined
         && chat.message.filter(message => message.chatId === continuedMessageId).length === 1
+    const requestWindowIds = new Set(boundedChat?.message.map(message => message.chatId))
     const requestRerollRows = JSON.stringify(rerollRows(requestSourceConversation))
     let requestSourceSession = getActiveConversationSession()
     let requestSourceSessionVersion = requestSourceSession?.version
@@ -2791,8 +2794,9 @@ conversationResources: GenerationConversationResources):Promise<boolean> {
         currentChar = nowChatroom
         currentChat = nowChatroom.chats[selectedChat]
         if (historyWindow) {
-            // Another writer promotes storage, but output scripts keep the admitted absolute window.
-            const start = Math.min(historyWindow.start, currentChat.message.length)
+            // Another writer promotes storage, but output scripts keep the admitted window, also when rows before it came or went.
+            const first = currentChat.message.findIndex(message => message.chatId && requestWindowIds.has(message.chatId))
+            const start = first >= 0 ? first : Math.min(historyWindow.start, currentChat.message.length)
             const chat = { ...cloneConversationMetadata(currentChat), message: safeStructuredClone(currentChat.message.slice(start)) } as Chat
             attachHistoryWindow(chat, start)
             const initial = captureSessionHistoryWindowController(
@@ -2826,7 +2830,7 @@ conversationResources: GenerationConversationResources):Promise<boolean> {
             || target.conversationId !== requestSourceConversation.id) return false
         requestSourceLost = false
         const controller = conversationResources.windowedController
-        if (getActiveConversationSession() || !controller?.isOwnerCurrent?.() || !await controller.refreshWindow?.()) {
+        if (getActiveConversationSession() || !controller?.isOwnerCurrent?.() || !await controller.refreshWindow?.() || !hasAnswerPlace()) {
             let lease: CompleteConversationLease
             try {
                 lease = await acquireCompleteConversation('generation-answer', target)
@@ -2914,6 +2918,7 @@ conversationResources: GenerationConversationResources):Promise<boolean> {
     })
     let req: Awaited<ReturnType<typeof requestChatData>>
     lifecycle.enterDiagnosticPhase('awaiting-provider')
+    waitingAnswers.add(abortSignal)
     try {
         req = await requestChatData({
             formated: formated,
@@ -3001,8 +3006,14 @@ conversationResources: GenerationConversationResources):Promise<boolean> {
             prepareOutputPosition: historyWindow?.controller.refreshWindow
                 && ((absoluteIndex) => historyWindow!.controller.refreshWindow!(absoluteIndex)),
             onLostOutput: () => alertError(language.generationConversationChanged),
-            prepareAppend: () => isRequestSourceReady() || followRequestSource(),
-            onConversationCommit: arg.onConversationCommit,
+            prepareAppend: async () => isRequestSourceReady() || await followRequestSource() && hasAnswerPlace(),
+            onConversationCommit: (commit) => {
+                // What the response's own scripts write is no change of another writer.
+                if (requestSourceSession && commit.follows(requestSourceSession, requestSourceSessionVersion!, requestSourceConversation)) {
+                    requestSourceSessionVersion = requestSourceSession.version
+                }
+                arg.onConversationCommit?.(commit)
+            },
             getTargetChat: () => boundedChat
                 ?? DBState.db.characters[selectedChar]?.chats[selectedChat],
             isOwnerCurrent: () =>
@@ -3085,6 +3096,7 @@ conversationResources: GenerationConversationResources):Promise<boolean> {
             flush: () => flushPendingDataLocallyForCheckpoint('generation-checkpoint'),
         },
     })
+    waitingAnswers.delete(abortSignal)
     if (!responseApplication) {
         lifecycle.diagnosticOutcome = abortSignal.aborted ? 'aborted' : req.type === 'fail' ? 'failed' : 'stale'
         return false

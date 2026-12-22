@@ -105,6 +105,9 @@ export function trackRerollOutput(chat: Chat, message: Message, index?: number, 
     const recovery = chat.rerollRecovery
     if (recovery?.phase === 'generating' && message.chatId) {
         if (!recovery.firstOutput && Object.keys(recovery.outputs).length === 0) {
+            // Rows that came or went before the anchor since the reroll began have moved the start.
+            const anchor = uniqueMessageIndex(chat.message, recovery.anchorId)
+            if (anchor >= 0) recovery.startIndex = toAbsoluteIndex(chat, anchor + 1)
             const position = index ?? toAbsoluteIndex(chat, chat.message.length)
             recovery.firstOutput = { id: message.chatId, offset: Math.max(0, position - recovery.startIndex) }
         } else if (previousId && previousId !== message.chatId && recovery.firstOutput?.id === previousId) {

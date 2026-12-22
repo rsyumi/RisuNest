@@ -1717,7 +1717,8 @@ describe('a windowed send through the production runtime', () => {
             await current.runtime.flushPendingData('answered')
             expect(backgroundErrors).toEqual([])
             expect(requestChatData).toHaveBeenCalledOnce()
-            return { sent, stored: (await reopen()).message.slice(990).map(message => message.data), alerts: current.alertError.mock.calls.flat() }
+            const { message } = await reopen()
+            return { sent, stored: message.slice(message.length > 900 ? 990 : -10).map(row => row.data), alerts: current.alertError.mock.calls.flat() }
         }
 
         const last = Array.from({ length: 10 }, (_, index) => `m${990 + index}`)
@@ -1842,6 +1843,39 @@ describe('a windowed send through the production runtime', () => {
             return { completed, stored, former: await read(), alerts: current.alertError.mock.calls.flat() }
         }
 
+        it('keeps a new candidate apart from messages that come or go while it is generated', async () => {
+            const { language } = await import('../../lang')
+            const { pluginV2 } = await import('../plugins/plugins.svelte')
+            const insert = (session: Session) => void session.replaceRange(session.positionAt(990), 0, [{ role: 'user', data: 'inserted', chatId: 'inserted' }])
+            const remove = (session: Session) => void session.delete(session.locate(990))
+            const whileScriptRuns = async (change: (session: Session) => void) => {
+                const script = async () => { pluginV2.editoutput.delete(script); await changeConversation(change); return null }
+                pluginV2.editoutput.add(script)
+                return await rerollDuring(async () => undefined)
+            }
+            for (const during of [(change: (session: Session) => void) => rerollDuring(() => changeConversation(change)), whileScriptRuns]) {
+                expect(await during(insert)).toEqual({ completed: true, alerts: [],
+                    stored: ['inserted', ...last.slice(0, 9), 'answer'], former: ['inserted', ...last] })
+                expect(await during(remove)).toEqual({ completed: true, alerts: [],
+                    stored: ['m988', 'm989', ...last.slice(1, 9), 'answer'], former: ['m988', 'm989', ...last.slice(1)] })
+                expect(await during(append)).toEqual({ completed: false, alerts: [language.generationConversationChanged],
+                    stored: [...last, 'added'], former: [...last, 'added'] })
+            }
+        })
+
+        it('counts a message of the output script to the new candidate', async () => {
+            expect(await rerollDuring(async () => undefined, { configure: (seed) => {
+                seed.characters[0].triggerscript = [{ comment: '', type: 'manual', conditions: [], effect: [{ type: 'triggerlua',
+                    code: `listenEdit('editOutput', function(id, data) addChat(id, 'user', 'own') return data end)` }] }] as never
+            } })).toEqual({ completed: true, alerts: [], stored: [...last.slice(0, 9), 'own', 'answer'], former: ['m989', ...last] })
+        })
+
+        it('continues the message when the loaded messages before it are gone', async () => {
+            const removeMany = (session: Session) => void session.replaceRange(session.positionAt(800), 150, [])
+            expect(await answerAfter(() => changeConversation(removeMany), { continue: true }))
+                .toEqual({ sent: true, stored: [...last.slice(0, 9), 'm999 answer'], alerts: [] })
+        })
+
         it('completes a reroll that continues by itself or starts with a message of a trigger', async () => {
             const write = () => changeConversation(edit(990, 'edited'))
             const rows = ['edited', ...last.slice(1)]
@@ -1860,6 +1894,16 @@ describe('a windowed send through the production runtime', () => {
                 .toEqual({ completed: false, stored: ['m999'], former: ['m999'], alerts })
             const rows = ['m988', 'm989', ...last.slice(0, 8), 'm999']
             expect(await rerollDuring(() => changeConversation(removeLast))).toEqual({ completed: false, stored: rows, former: rows, alerts })
+        })
+
+        if (windowed) it('continues the message after another window added more than the loaded messages', async () => {
+            const { openSelectedHistoryWindow } = await import('./index.svelte')
+            const rows = Array.from({ length: 120 }, (_, index) => ({ role: 'user', data: `added${index}`, chatId: `added${index}` }) as const)
+            expect(await answerAfter(async () => {
+                const window = (await openSelectedHistoryWindow())!
+                window.controller.applyRange(window.chat.message.length, 0, rows, 'append')
+                window.release()
+            }, { continue: true })).toEqual({ sent: true, stored: [...last.slice(0, 9), 'm999 answer', ...rows.map(row => row.data)], alerts: [] })
         })
 
         if (windowed) it('follows a change that another window writes', async () => {
