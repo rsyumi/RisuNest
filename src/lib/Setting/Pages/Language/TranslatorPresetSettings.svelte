@@ -119,11 +119,11 @@
                 }
 
                 const preset = presets[DBState.db.translatorPresetId];
-                await downloadFile(
+                const saved = await downloadFile(
                     getTranslatorPresetDownloadName(preset.name),
                     await encodeTranslatorPresetFile(preset)
                 );
-                alertNormal(language.successExport);
+                if (saved) alertNormal(language.successExport);
             } catch (error) {
                 alertError(`${error}`);
             }

@@ -6,7 +6,7 @@ import { materializeAuthorNote } from './authorNotePresets'
 import DOMPurify from 'dompurify'
 import { get, writable } from "svelte/store";
 import { saveImage, type character, type Chat, defaultSdDataFunc, type loreBook, getDatabase, getCharacterByIndex, setCharacterByIndex } from "./storage/database.svelte";
-import { alertAddCharacter, alertCheckboxConfirm, alertError, alertNormal, alertSelect, alertStore, alertToast, alertWait } from "./alert";
+import { alertAddCharacter, alertCheckboxConfirm, alertClear, alertError, alertNormal, alertSelect, alertStore, alertToast, alertWait } from "./alert";
 import { language } from "../lang";
 import { isArchivedCharacter } from "./storage/workingSetCatalog";
 import { fillLorebookText } from "./storage/lorebookText";
@@ -311,6 +311,7 @@ export async function exportChat(page:number){
         await task?.dispose()
     }
     try {
+        let saved = false
 
         const mode = await alertSelect(['Export as JSON', "Export as TXT", "Export as HTML File", "Export as HTML Embed"])
         const doTranslate = (mode === '2' || mode === '3') ? (await alertSelect([language.translateContent, language.doNotTranslate])) === '0' : false
@@ -352,7 +353,7 @@ export async function exportChat(page:number){
                 folders: folders
             }), 'utf-8')
     
-            await downloadFile(`${char.name}_${date}_chat`.replace(/[<>:"/\\|?*\.\,]/g, "") + '.json', stringl)
+            saved = await downloadFile(`${char.name}_${date}_chat`.replace(/[<>:"/\\|?*\.\,]/g, "") + '.json', stringl)
     
         }
         else if(mode === '2'){
@@ -423,7 +424,7 @@ export async function exportChat(page:number){
 
 
             await endTranslation()
-            await downloadFile(`${char.name}_${date}_chat`.replace(/[<>:"/\\|?*\.\,]/g, "") + '.html', Buffer.from(doc, 'utf-8'))
+            saved = await downloadFile(`${char.name}_${date}_chat`.replace(/[<>:"/\\|?*\.\,]/g, "") + '.html', Buffer.from(doc, 'utf-8'))
         }
         else if(mode === '3'){
             //create a html table
@@ -478,10 +479,11 @@ export async function exportChat(page:number){
 
             stringl = `--${char.name}\n${greeting}\n\n` + stringl
 
-            await downloadFile(`${char.name}_${date}_chat`.replace(/[<>:"/\\|?*\.\,]/g, "") + '.txt', Buffer.from(stringl, 'utf-8'))
+            saved = await downloadFile(`${char.name}_${date}_chat`.replace(/[<>:"/\\|?*\.\,]/g, "") + '.txt', Buffer.from(stringl, 'utf-8'))
 
         }
-        alertNormal(language.successExport)
+        if (saved) alertNormal(language.successExport)
+        else alertClear()
     } catch (error) {
         alertError(error)
     } finally {
@@ -674,8 +676,8 @@ export async function exportAllChats() {
             data: allChats,
             folders: allFolders
         }), 'utf-8')
-        await downloadFile(`${char.name}_all_chats_${date}`.replace(/[<>:"/\\|?*.,]/g, "") + '.json', stringl)
-        alertNormal(language.successExport)
+        const saved = await downloadFile(`${char.name}_all_chats_${date}`.replace(/[<>:"/\\|?*.,]/g, "") + '.json', stringl)
+        if (saved) alertNormal(language.successExport)
     } catch (error) {
         alertError(error)
     }

@@ -3,18 +3,21 @@ import { deriveEffectivePersonaMirrors } from './storage/effectiveIdentityState'
 import { DBState } from './stores.svelte'
 import { selectSingleFile } from './util'
 import { saveImage } from './storage/database.svelte'
-import { changeUserPersona, selectUserImg } from './persona'
+import { downloadFile, readImage } from './globalApi.svelte'
+import { alertClear, alertNormal } from './alert'
+import { language } from 'src/lang'
+import { changeUserPersona, exportUserPersona, selectUserImg } from './persona'
 
 vi.mock('./stores.svelte', () => ({ DBState: { db: {} } }))
-vi.mock('./util', () => ({ selectSingleFile: vi.fn() }))
+vi.mock('./util', () => ({ selectSingleFile: vi.fn(), sleep: async () => {} }))
 vi.mock('./storage/database.svelte', async () => {
     const identity = await import('./storage/effectiveIdentityState')
-    return { saveImage: vi.fn(), flushEffectivePersonaEdits: identity.flushEffectivePersonaEdits, deriveEffectivePersonaMirrors: identity.deriveEffectivePersonaMirrors }
+    return { getDatabase: () => DBState.db, saveImage: vi.fn(), flushEffectivePersonaEdits: identity.flushEffectivePersonaEdits, deriveEffectivePersonaMirrors: identity.deriveEffectivePersonaMirrors }
 })
-vi.mock('./alert', () => ({}))
-vi.mock('./globalApi.svelte', () => ({}))
-vi.mock('./process/files/inlays', () => ({}))
-vi.mock('./pngChunk', () => ({}))
+vi.mock('./alert', () => ({ alertClear: vi.fn(), alertError: vi.fn(), alertNormal: vi.fn(), alertStore: { set: vi.fn() } }))
+vi.mock('./globalApi.svelte', () => ({ downloadFile: vi.fn(), readImage: vi.fn() }))
+vi.mock('./process/files/inlays', () => ({ reencodeImage: async (data: Uint8Array) => data }))
+vi.mock('./pngChunk', () => ({ PngChunk: { write: async (data: Uint8Array) => data } }))
 
 beforeEach(() => {
     vi.mocked(saveImage).mockResolvedValue('assets/new-icon.png')
@@ -27,6 +30,16 @@ beforeEach(() => {
         characters: [{ chatPage: 0, chats: [{ bindedPersona: 'persona-a' }] }],
     } as any
     deriveEffectivePersonaMirrors(DBState.db)
+})
+
+it.each([true, false])('says an exported persona was saved only when it was (%s)', async (saved) => {
+    vi.mocked(readImage).mockResolvedValue(new Uint8Array([1]))
+    vi.mocked(downloadFile).mockResolvedValue(saved)
+    vi.mocked(alertNormal).mockClear()
+    vi.mocked(alertClear).mockClear()
+    await exportUserPersona()
+    expect(vi.mocked(alertNormal).mock.calls).toEqual(saved ? [[language.successExport]] : [])
+    expect(alertClear).toHaveBeenCalledTimes(saved ? 0 : 1)
 })
 
 describe('persona image edits', () => {

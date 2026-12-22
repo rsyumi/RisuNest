@@ -38,7 +38,9 @@ const mocks = vi.hoisted(() => ({
     alertSelect: vi.fn(async () => '0'),
     presentAlert: vi.fn((_alert: { type: string, msg: string, onSelect?(index: number): void }) => {}),
     alertAddCharacter: vi.fn(async () => 'createfromScratch'),
+    alertClear: vi.fn(),
     alertError: vi.fn(),
+    alertNormal: vi.fn(),
     alertToast: vi.fn(),
     changeChatTo: vi.fn(async (_idOrIndex?: string | number) => true),
     downloadFile: vi.fn(),
@@ -69,7 +71,8 @@ vi.mock('./alert', () => ({
     alertCheckboxConfirm: async (options: unknown) => ({ confirmed: await mocks.alertConfirm(options), checked: true }),
     alertError: mocks.alertError,
     alertToast: mocks.alertToast,
-    alertNormal: vi.fn(),
+    alertClear: mocks.alertClear,
+    alertNormal: mocks.alertNormal,
     alertSelect: mocks.alertSelect,
     alertStore: { set: mocks.presentAlert },
     alertWait: vi.fn(),
@@ -1617,6 +1620,29 @@ describe('chat list operations', () => {
         const exported = await vi.waitFor(() => Buffer.from(mocks.downloadFile.mock.calls[0][1]).toString())
         expect(exported).toContain('chosen greeting')
         expect(exported).not.toContain('default greeting')
+    })
+
+    it.each([true, false])('says an exported chat was saved only when it was (%s)', async (saved) => {
+        const character = buildCharacter()
+        mocks.database.characters.push(character)
+        selectedCharID.set(0)
+        mocks.readPersistentConversation.mockResolvedValue({ ...character.chats[0], fmIndex: -1 })
+        mocks.readPersistentCompleteCharacter.mockResolvedValue(character)
+        for (const mode of ['0', '1', '2']) {
+            mocks.alertNormal.mockClear()
+            mocks.alertClear.mockClear()
+            mocks.alertSelect.mockResolvedValueOnce(mode)
+            if (mode === '2') mocks.alertSelect.mockResolvedValueOnce('1').mockResolvedValueOnce('0')
+            mocks.downloadFile.mockResolvedValueOnce(saved)
+            await exportChat(0)
+            expect(mocks.alertNormal.mock.calls, mode).toEqual(saved ? [[language.successExport]] : [])
+            // The progress of an HTML export goes away with a cancelled save.
+            expect(mocks.alertClear, mode).toHaveBeenCalledTimes(saved ? 0 : 1)
+        }
+        mocks.alertNormal.mockClear()
+        mocks.downloadFile.mockResolvedValueOnce(saved)
+        await exportAllChats()
+        expect(mocks.alertNormal.mock.calls).toEqual(saved ? [[language.successExport]] : [])
     })
 
     it('imports the chat of its own HTML export with an empty note and entity text', async () => {
