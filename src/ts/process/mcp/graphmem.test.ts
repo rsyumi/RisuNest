@@ -25,7 +25,14 @@ vi.mock('../../stores.svelte', async () => {
         ScriptDisplayRefreshPointer: writable(0),
     }
 })
-vi.mock('../memory/hypamemory', () => ({ HypaProcesser: class {} }))
+vi.mock('../memory/hypamemory', () => ({
+    HypaProcesser: class {
+        texts: string[] = []
+        async embedDocuments(texts: string[]) { return texts.map(() => [1]) }
+        async addText(texts: string[]) { this.texts.push(...texts) }
+        async similaritySearch(query: string) { return this.texts.filter(text => text.includes(query)) }
+    },
+}))
 
 import { GraphMemClient } from './graphmem'
 
@@ -55,5 +62,28 @@ it.each([undefined, 'null', '{}', '1', '[]', JSON.stringify([existingMemory])])(
     expect(JSON.parse(session.readChatVariable('graphmem_graph') as string)).toEqual([
         ...(stored === JSON.stringify([existingMemory]) ? [existingMemory] : []),
         { name: 'place', summary: 'synthetic', connections: [] },
+    ])
+})
+
+it('reads the entries that match a query and the entries they connect to', async () => {
+    const harbor = { name: 'old harbor', summary: 'closed at night', connections: ['lighthouse'] }
+    const lighthouse = { name: 'lighthouse', summary: 'has a broken lamp', connections: [] as string[] }
+    const market = { name: 'market', summary: 'opens at dawn', connections: [] as string[] }
+    const conversation = {
+        id: 'conversation', message: [],
+        scriptstate: { $graphmem_graph: JSON.stringify([harbor, lighthouse, market]) },
+    } as unknown as Chat
+    live.database = {
+        characters: [{ chaId: 'character', chatPage: 0, chats: [conversation], defaultVariables: '' }],
+        templateDefaultVariables: '',
+    } as unknown as Database
+    live.session = new ActiveConversationSession({
+        characterId: 'character', conversationId: 'conversation', conversation, storeRevision: 0,
+    })
+
+    const [content] = await new GraphMemClient().callTool('readMemory', { query: ['harbor'] })
+
+    expect(JSON.parse((content as { text: string }).text)).toEqual([
+        { queryTerm: 'harbor', entries: [harbor, lighthouse] },
     ])
 })
