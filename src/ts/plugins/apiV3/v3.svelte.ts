@@ -829,8 +829,9 @@ async function askPluginPermissions(context: PluginPermissionContext, epoch: num
         for (const permission of granted) {
             if (!isCurrent()) return
             try {
-                await store.grant(pluginHash, permission)
+                // The grant goes last, so changed code never holds one beside the time its earlier version was approved.
                 if (periodicPermissions.has(permission)) await store.recordGrant(context.name, permission, grantedAt)
+                await store.grant(pluginHash, permission)
             } catch (error) {
                 failures.set(permission, error)
                 if (permission !== requested) console.error(`Could not store the ${permission} permission of ${context.name}`, error)

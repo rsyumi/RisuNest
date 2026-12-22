@@ -428,6 +428,19 @@ describe('Plugin v3 runtime consent and ownership', () => {
         expect(alertConfirm).toHaveBeenCalledExactlyOnceWith(language.mainDomAccessConsent.replace('{}', 'owner'))
     })
 
+    it('asks again after an update whose grant is only partly stored', async () => {
+        const first = await start()
+        expect(await first.requestPluginPermission('db')).toBe(true)
+        await loadV3Plugins([])
+
+        const next = await start('owner', 'changed')
+        vi.spyOn(getPluginPermissionStore(), 'recordGrant').mockRejectedValueOnce(new Error('save failed'))
+        await expect(next.requestPluginPermission('db')).rejects.toThrow('save failed')
+        vi.mocked(alertConfirm).mockResolvedValueOnce(false)
+        expect(await next.requestPluginPermission('db')).toBe(false)
+        expect(alertConfirm).toHaveBeenCalledTimes(3)
+    })
+
     it('answers a call made while the prompt that lists its permission is open', async () => {
         const api = await start('owner', 'risuai.getDatabase(); risuai.getRootDocument()')
         let answer!: (allowed: boolean[]) => void
