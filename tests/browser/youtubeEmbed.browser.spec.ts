@@ -83,7 +83,9 @@ test('updates the existing frame on fragment navigation and stops playback for i
 })
 
 test('rejects malformed and foreign destinations before creating any child frame', async ({ page }) => {
+    await page.addInitScript(() => Object.defineProperty(navigator, 'language', { value: 'zh-Hant-CN' }))
     const { requests, unexpected, wrapper } = await mount(page, 'http://www.youtube.com/embed/video')
+    await expect(wrapper.locator('#error')).toHaveText('請檢查 YouTube 網址。')
     await expect(wrapper.locator('#error')).toBeVisible()
     const frame = page.frames().find(frame => frame.url().startsWith(YOUTUBE_EMBED_PAGE_URL))!
     for (const hash of [

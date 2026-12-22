@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest'
 import { mount, tick, unmount } from 'svelte'
-import { language } from 'src/lang'
+import { language, changeLanguage } from 'src/lang'
 import type { PlatformShape } from 'src/ts/platform.testSupport'
 
 const boundary = vi.hoisted(() => ({
@@ -38,6 +38,18 @@ it('offers refresh but no exit in a browser tab', () => {
     boundary.platform = { runtime: 'web', os: 'windows' }
     expect(render('dropdown').names).toEqual([text.refresh])
     expect(render('column').names).toEqual([text.refresh])
+})
+
+it('updates the open menu when the language changes', async () => {
+    const { buttons } = render('column')
+    try {
+        await changeLanguage('ja')
+        await tick()
+        expect(buttons[0].textContent?.trim()).toBe(language.risuNest.appMenu.refresh)
+        expect(buttons[0].textContent?.trim()).not.toBe(text.refresh)
+    } finally {
+        await changeLanguage('en')
+    }
 })
 
 it('closes the menu and reaches the app for each item in the desktop app', async () => {

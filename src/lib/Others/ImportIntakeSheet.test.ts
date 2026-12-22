@@ -202,8 +202,8 @@ describe('import sheet', () => {
         expect(decided()).toBeNull()
     })
 
-    it('uses the language chosen after the app started', () => {
-        changeLanguage('ko')
+    it('uses the language chosen after the app started', async () => {
+        await changeLanguage('ko')
         try {
             expect(language.risuNest.importIntake.importAction).not.toBe(intake.importAction)
             open({ items: [character, plugin, lorebook], lorebookCharacter: selected })

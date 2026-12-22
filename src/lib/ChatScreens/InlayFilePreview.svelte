@@ -111,17 +111,17 @@
                 <span class="w-full break-all">{id}</span>
             </div>
         {:else if descriptor?.type === 'image'}
-            <img src={source?.url} alt="Inlay" class="w-full h-full object-contain border border-darkborderc">
+            <img src={source?.url} alt={language.dialogs.inlay} class="w-full h-full object-contain border border-darkborderc">
         {:else if descriptor?.type === 'video'}
             <video controls class="w-full h-full border border-darkborderc" onplay={markPlaying} onpause={markStopped} onended={markStopped}>
                 <source use:loadMediaSource={source?.url} type={descriptor.mime} />
                 <track kind="captions" />
-                Your browser does not support the video tag.
+                {language.dialogs.video}
             </video>
         {:else if descriptor?.type === 'audio'}
             <audio controls class="w-full max-h-24 border border-darkborderc" onplay={markPlaying} onpause={markStopped} onended={markStopped}>
                 <source use:loadMediaSource={source?.url} type={descriptor.mime} />
-                Your browser does not support the audio tag.
+                {language.dialogs.audio}
             </audio>
         {:else if descriptor}
             <div class="max-w-24 max-h-24 truncate" title={id}>{id}</div>

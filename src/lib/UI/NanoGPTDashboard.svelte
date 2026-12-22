@@ -119,7 +119,7 @@
                         </div>
                         <div class="flex justify-between text-xs">
                             <span class="text-textcolor2"><span class="text-textcolor">{fmtTokens(w.used)}</span> {language.nanoGPTUsedLabel}</span>
-                            <span class="text-textcolor2"><span class="text-textcolor">{fmtTokens(w.remaining)}</span> {language.nanoGPTRemainingLabel}</span>
+                            <span class="text-textcolor2">{language.nanoGPTRemaining(fmtTokens(w.remaining))}</span>
                         </div>
                     </div>
                 {/if}
@@ -136,7 +136,7 @@
                         </div>
                         <div class="flex justify-between text-xs">
                             <span class="text-textcolor2"><span class="text-textcolor">{fmtTokens(d.used)}</span> {language.nanoGPTUsedLabel}</span>
-                            <span class="text-textcolor2"><span class="text-textcolor">{fmtTokens(d.remaining)}</span> {language.nanoGPTRemainingLabel}</span>
+                            <span class="text-textcolor2">{language.nanoGPTRemaining(fmtTokens(d.remaining))}</span>
                         </div>
                     </div>
                 {/if}
@@ -153,7 +153,7 @@
                         </div>
                         <div class="flex justify-between text-xs">
                             <span class="text-textcolor2"><span class="text-textcolor">{String(img.used)}</span> {language.nanoGPTUsedLabel}</span>
-                            <span class="text-textcolor2"><span class="text-textcolor">{String(img.remaining)}</span> {language.nanoGPTRemainingLabel}</span>
+                            <span class="text-textcolor2">{language.nanoGPTRemaining(String(img.remaining))}</span>
                         </div>
                     </div>
                 {/if}

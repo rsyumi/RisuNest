@@ -22,7 +22,7 @@
 
     let { values, pluginNames, remembered = null, onchoose }: Props = $props()
 
-    const strings = language.risuNest.pluginData.import
+    const strings = $derived(language.risuNest.pluginData.import)
     let automatic = $state(untrack(() => remembered?.automatic ?? true))
     let assignments: { owner: string; items: PluginDataItem[] }[] = $state([])
 

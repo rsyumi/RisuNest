@@ -6,7 +6,7 @@ const mocks = vi.hoisted(() => ({
     updateColorScheme: vi.fn(),
     updateTextThemeAndCSS: vi.fn(),
     exclusions: [] as string[],
-    database: { animationSpeed: 0.25, heightMode: 'dvh', sideBarSize: 2, textAreaSize: 3, textAreaTextSize: 4 },
+    database: { language: 'en', animationSpeed: 0.25, heightMode: 'dvh', sideBarSize: 2, textAreaSize: 3, textAreaTextSize: 4 },
 }))
 
 vi.mock('../storage/database.svelte', () => ({ getDatabase: () => mocks.database }))
@@ -33,6 +33,19 @@ describe('received display settings', () => {
         textAreaSize.set(0)
         sideBarSize.set(0)
         textAreaTextSize.set(0)
+    })
+
+    it('switches the running UI when another device changes the language', async () => {
+        const { changeLanguage, language, loadLanguage } = await import('src/lang')
+        try {
+            mocks.database.language = 'cn'
+            await applyReceivedDisplaySettings(new Set(['language']))
+            expect(language.UiLanguage).toBe((await loadLanguage('zh-Hans')).UiLanguage)
+            expect(document.documentElement.lang).toBe('zh-Hans')
+        } finally {
+            mocks.database.language = 'en'
+            await changeLanguage('en')
+        }
     })
 
     it('applies animation, height and all GUI sizes from the installed database while the theme is excluded', async () => {

@@ -102,8 +102,9 @@ describe('WaveSpeed settings', () => {
 
         const labels = [draw, unpriced, edit].map((model) => option(model.model_id)!)
         expect([...labels[0].closest('select')!.options].slice(-3)).toEqual(labels)
-        expect(labels[0].textContent).toContain('0.02')
-        expect(labels[1].textContent).not.toMatch(/price|undefined/)
+        expect(labels[0].textContent).toContain(`${language.modelSettings.price}: 0.02`)
+        expect(labels[1].textContent).not.toContain(language.modelSettings.price)
+        expect(labels[1].textContent).not.toContain('undefined')
     })
 
     it('drops the reference image only for a model that takes no image', async () => {

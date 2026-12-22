@@ -51,16 +51,16 @@
         onselectionchange,
     }: Props = $props()
 
-    const strings = language.risuNest.pluginData
-    const assignStrings = strings.assign
+    const strings = $derived(language.risuNest.pluginData)
+    const assignStrings = $derived(strings.assign)
     const searchIds = {
         key: `plugin-data-key-${crypto.randomUUID()}`,
         value: `plugin-data-value-${crypto.randomUUID()}`,
     }
-    const scopeOptions: { value: PluginDataScope; label: string }[] = [
+    const scopeOptions = $derived<{ value: PluginDataScope; label: string }[]>([
         { value: 'library', label: strings.scopeAllDevices },
         { value: 'device', label: strings.scopeThisDevice },
-    ]
+    ])
 
     let scope: PluginDataScope = $state('library')
     /** Whether this device takes the plugin section into synchronization. */

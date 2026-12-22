@@ -10,6 +10,7 @@
     import { asBuffer, selectFileByDom, selectSingleFile, sleep } from "src/ts/util";
     import { alertError, alertSelect } from "src/ts/alert";
     import { risuChatParser } from "src/ts/parser/parser.svelte";
+    import { uiLanguageFor } from "src/lang/uiLanguages";
     import { AppendableBuffer, downloadFile, getLanguageCodes } from "src/ts/globalApi.svelte";
     import SelectInput from "../UI/GUI/SelectInput.svelte";
     import OptionInput from "../UI/GUI/OptionInput.svelte";
@@ -21,7 +22,7 @@
     let LLMModePrompt ="Transcribe and create a caption and timestamp of it, according to the user's audio or video input. inside a markdown code block. (prefix ```webvtt / postfix ```)\n\nFormat\n```\n[TIME] CONTENT\n```\n\nExample\n```\n[00:00] Hildy!\n[00:01] How are you?\n[00:03] Tell me, is the lord of the universe in?\n[00:07] Somebody must've stolen the crown jewels\n```\n\nStep 2. Generate another subtitle, this time, as a translation to {{slot}}, with same format with Step 1., using step 1 as ref.\n\n The translation must be in natural {{slot}}.\n\n Now, start (Hint: media length is {{slot::time}})"
     let WhisperModePrompt = "```\n{{slot::data}}\n``` Translate the following WEBVTT to natural {{slot}}, with keeping the timestamp and header, inside a markdown code block. (prefix ``` / postfix ```)"
 
-    let selLang = $state(DBState.db.language)
+    let selLang = $state<string>(uiLanguageFor(DBState.db.language))
     let prompt = $state(LLMModePrompt)
     let modelInfo = $derived(getModelInfo(DBState.db.aiModel))
     let outputText = $state('')
@@ -32,7 +33,7 @@
     let sourceLang:string|null = $state(null)    
 
     async function runLLMMode() {
-        outputText = 'Loading...\n\n'
+        outputText = language.loading + '\n\n'
 
         const file = await selectSingleFile([
             'mp3', 'ogg', 'wav', 'flac',
@@ -129,7 +130,7 @@
     }
 
     async function runWhisperMode() {
-        outputText = 'Loading...\n\n'
+        outputText = language.loading + '\n\n'
 
         const files = await selectFileByDom([
             'mp3', 'ogg', 'wav', 'flac',
@@ -169,12 +170,12 @@
                 }
             })
             if(isNaN(duration)){
-                alertError('This video does not have a duration')
+                alertError(language.editorText.duration)
                 outputText = ''
                 return
             }
 
-            outputText = 'Converting video to audio...\n\n'
+            outputText = language.editorText.converting + '\n\n'
             const audioContext = new AudioContext()
             const audioBuffer = await audioContext.decodeAudioData(await file.arrayBuffer())
 
@@ -195,7 +196,7 @@
             for(let pointer = 0; pointer < leftInt16.length; pointer += 1152){
                 enc.append(mp3encoder.encodeBuffer(leftInt16.subarray(pointer, pointer + 1152), rightInt16.subarray(pointer, pointer + 1152)))
                 if(pointer % 115200 === 0){
-                    outputText = `Converting  video to audio... ${(pointer / leftInt16.length * 100).toFixed(2)}%\n`
+                    outputText = `${language.editorText.converting} ${(pointer / leftInt16.length * 100).toFixed(2)}%\n`
                     await sleep(1)
                 }
             }
@@ -205,7 +206,7 @@
                 type: 'audio/mp3'
             })
 
-            outputText = 'Transcribing audio...\n\n'
+            outputText = language.editorText.transcribing + '\n\n'
             requestFile = file2
         }
         else{
@@ -258,9 +259,9 @@
                     }
                 }
                 
-                outputText = ('Transcribing... (This may take a while. Do not close the tab.)')
+                outputText = language.editorText.transcribing + ' ' + language.editorText.keepTab
                 if(device !== 'webgpu'){
-                    outputText += `\nYour browser or OS do not support WebGPU, so the transcription may be slower.`
+                    outputText += `\n${language.editorText.slow}`
                 }
                 await sleep(10)
                 const res1 = await transcriber(combined, {
@@ -449,7 +450,7 @@
     <SelectInput value={sourceLang ?? 'auto'} onchange={(e) => {
         sourceLang = e.currentTarget.value === 'auto' ? null : e.currentTarget.value
     }}>
-        <OptionInput value="auto">Auto</OptionInput>
+        <OptionInput value="auto">{language.editorText.auto}</OptionInput>
         {#each getLanguageCodes() as lang}
             <OptionInput value={lang.code}>{lang.name}</OptionInput>
         {/each}
@@ -474,7 +475,7 @@
 }}>
     <OptionInput value="llm">LLM</OptionInput>
     <OptionInput value="whisper">Whisper</OptionInput>
-    <OptionInput value="whisperLocal">Whisper Local</OptionInput>
+    <OptionInput value="whisperLocal">Whisper ({language.editorText.local})</OptionInput>
 </SelectInput>
 
 {#if !(modelInfo.flags.includes(LLMFlags.hasAudioInput) && modelInfo.flags.includes(LLMFlags.hasVideoInput)) && mode === 'llm'}

@@ -34,7 +34,7 @@
 
     let { connectTarget = connectServerSync, tone = 'settings' }: Props = $props()
 
-    const copy = language.risuNest.serverSync
+    const copy = $derived(language.risuNest.serverSync)
     /** How long disconnecting waits for the file check before it asks without the check's answer. */
     const SERVER_ONLY_CHECK_MS = 3_000
     const controller = getServerSyncController()

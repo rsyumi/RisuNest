@@ -10,6 +10,7 @@ export interface AndroidControlMessagePort {
 }
 
 interface AndroidLifecycleControl {
+    setAppLocale?(locale: string): void
     onFlushComplete?(token: string): void
     onFlushHold?(token: string): void
     exitListenerReady?(ready: boolean): void
@@ -118,6 +119,7 @@ function installAndroidNativeControl(): void {
         discard: path => control.request('files.discard', path),
     }
     window.RisuLifecycleBridge = {
+        setAppLocale: (locale) => control.notify('lifecycle.setAppLocale', locale),
         onFlushComplete: (token) => control.notify('lifecycle.onFlushComplete', token),
         onFlushHold: (token) => control.notify('lifecycle.onFlushHold', token),
         exitListenerReady: (ready) => control.notify('lifecycle.exitListenerReady', String(ready)),

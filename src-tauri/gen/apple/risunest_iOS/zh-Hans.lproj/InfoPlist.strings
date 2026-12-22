@@ -1,0 +1,3 @@
+"NSFaceIDUsageDescription" = "RisuNest 使用面容 ID 解锁应用。";
+"NSCameraUsageDescription" = "RisuNest 会扫描你选择的二维码以建立连接。";
+"NSLocalNetworkUsageDescription" = "RisuNest 会连接到你选择的本地 AI 提供商或 RisuNest 同步服务器。";

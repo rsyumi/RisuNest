@@ -1,9 +1,11 @@
+import { loadLanguage } from 'src/lang'
 import { describe, expect, it } from 'vitest'
 import { externalConnectionFolder, externalConnectionPlace, externalConnectionTitle, externalErrorMessage, externalFolderErrorKind, externalStorageStrings } from './strings'
 import { languageEnglish } from 'src/lang/en'
 import { languageKorean } from 'src/lang/ko'
 import { SyncPausedError } from 'src/ts/storage/sync/bindingFlow'
 
+await loadLanguage('ko')
 const strings = externalStorageStrings('en')
 
 describe('the connection title and place', () => {
@@ -38,7 +40,7 @@ describe('the connection title and place', () => {
 describe('the storage usage copy', () => {
     it('names the repository data this device knows of without calling it a lower bound', () => {
         expect(externalStorageStrings('ko')).toMatchObject({ uploadedLowerBound: '이 기기에서 확인한 저장소 데이터', files: '파일 {0}개' })
-        expect(strings).toMatchObject({ uploadedLowerBound: 'Repository data known to this device', files: '{0} files' })
+        expect(strings).toMatchObject({ uploadedLowerBound: 'Repository data known to this device', files: 'Files ({0})' })
     })
 
     it('says only what cleanup removes under the retention settings', () => {

@@ -19,7 +19,7 @@ let mounted: ReturnType<typeof mount>
 let urls = 0
 let decodes: Map<string, ReturnType<typeof deferred<void>>>
 const drawn = new WeakMap<HTMLCanvasElement, string>()
-const messages = language.risuNest.imageTranslation
+const messages = language.editorText
 
 const button = (label: string) => [...document.querySelectorAll('button')].find(item => item.textContent!.trim() === label)!
 const canvas = () => document.querySelector('canvas')!

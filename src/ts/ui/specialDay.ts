@@ -2,7 +2,7 @@ export type SpecialDay = 'christmas' | 'newYear' | 'aprilFool' | 'anniversary' |
 
 export const RISUNEST_RELEASE_DATE = { year: 2026, month: 10, day: 11 } as const
 
-const HARVEST_MOON_LANGUAGES = new Set(['ko', 'zh', 'zh-Hant'])
+const HARVEST_MOON_LANGUAGES = new Set(['ko', 'cn', 'zh', 'zh-Hans', 'zh-Hant'])
 
 let lunarFormatter: Intl.DateTimeFormat | null | undefined
 

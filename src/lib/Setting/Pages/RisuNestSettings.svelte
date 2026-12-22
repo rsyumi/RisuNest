@@ -34,14 +34,14 @@
     import LocalDataReset from '../RisuNest/LocalDataReset.svelte'
     import RisuNestStartupExclusions from './RisuNestStartupExclusions.svelte'
 
-    const tabLabels: Record<RisuNestSettingsTab, string> = {
+    const tabLabels: Record<RisuNestSettingsTab, string> = $derived({
         settings: language.risuNest.tabs.settings,
         storage: language.risuNest.tabs.storage,
         attachments: galleryText().attachmentTab,
         sync: language.risuNest.tabs.sync,
         'plugin-data': language.risuNest.tabs.pluginData,
         'network-logs': language.risuNest.tabs.networkLogs,
-    }
+    })
 
     const visibleTabs = RISUNEST_SETTINGS_TABS.filter(tab => isTauri || tab !== 'network-logs')
 

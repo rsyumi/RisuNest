@@ -406,14 +406,14 @@
             <span>{formatSize(asset.size)}</span>
           </div>
 
-          <Button disabled={optimizing} onclick={() => deleteAsset(asset.key, asset.name)} styled="danger" size="sm">Delete</Button>
+          <Button disabled={optimizing} onclick={() => deleteAsset(asset.key, asset.name)} styled="danger" size="sm">{language.editorText.delete}</Button>
       </div>
     {/each}
   </div>
 
   {#if hasMore}
     <div bind:this={loadMoreSentinel} class="h-12 flex items-center justify-center text-textcolor2 text-sm">
-      Loading...
+      {language.loading}
     </div>
   {/if}
 {/if}

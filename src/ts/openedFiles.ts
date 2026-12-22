@@ -1,5 +1,6 @@
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
+import { language } from '../lang'
 import { alertError } from './alert'
 import { isTauriAndroid, isTauriDesktop, isTauriIOS } from 'src/ts/platform'
 import { discardIOSFile } from './storage/iosFiles'
@@ -60,7 +61,7 @@ export async function settleOpenedFilesAfter(files: OpenedFile[], delivery: () =
         await delivery()
     } catch (error) {
         const names = files.map(file => typeof file === 'string' ? file : file.name)
-        alertError(`Failed to open the selected files: ${names.join(', ')}\n${error}`)
+        alertError(`${language.fileMessages.openFailed}\n${names.join(', ')}\n${error}`)
     } finally {
         for (const file of files) if (typeof file === 'string') await settleOpenedFile(file)
     }
@@ -76,7 +77,7 @@ async function settleOpenedFile(file: string): Promise<void> {
         }
     }
     if (isTauriIOS) await discardIOSFile(file).catch(() => {
-        alertError('The imported temporary file could not be removed.')
+        alertError(language.fileMessages.removeTemporaryFailed)
     })
 }
 
@@ -135,7 +136,7 @@ async function drainIOSOpenedFiles(accepted: boolean): Promise<void> {
         // A file that could not be prepared stays in its opening, so a backup opened with it is refused.
         await consumeOpenedFiles(files.map(file => file.path ?? { name: file.name ?? '', code: file.code ?? 'source-copy-failed' }), accepted)
     } catch (error) {
-        alertError(`Failed to receive the selected file: ${error}`)
+        alertError(`${language.fileMessages.receiveFailed}\n${error}`)
     }
 }
 

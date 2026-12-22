@@ -1,3 +1,4 @@
+import { uiLanguageFor } from 'src/lang/uiLanguages'
 import { FetchBodyPreview, previewFetchRequest } from './network/boundedFetchPreview'
 import { observeProviderRequest } from './network/providerDiagnostics'
 import {
@@ -1585,7 +1586,7 @@ export function getLanguageCodes() {
         return {
             code: v.code.toLocaleLowerCase(),
             name: new Intl.DisplayNames([
-                DBState.db.language === 'cn' ? 'zh' : DBState.db.language
+                uiLanguageFor(DBState.db.language)
             ], {
                 type: 'language',
                 fallback: 'none'

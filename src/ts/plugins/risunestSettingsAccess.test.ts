@@ -108,8 +108,7 @@ describe('settings by key', { timeout: 60_000 }, () => {
             help: lang.language.help.gptVisionQuality,
             options: [{ value: 'low', label: 'Low' }, { value: 'high', label: 'High' }],
         })
-        // The language list holds languages only, not the entry that exports a translation file.
-        expect(item('language')?.options?.map((option) => option.value)).toEqual(['en', 'ko'])
+        expect(item('language')?.options?.map((option) => option.value)).toEqual(['ko', 'en', 'ja', 'cn', 'zh-Hant', 'de', 'es', 'vi'])
         expect(item('risunestInlayFormat')?.options).toEqual([
             { value: 'webp', label: lang.language.risuNest.inlay.formatWebp },
             { value: 'png', label: lang.language.risuNest.inlay.formatPng },
@@ -123,14 +122,14 @@ describe('settings by key', { timeout: 60_000 }, () => {
         expect(item('botPresetsId')).toEqual({ key: 'botPresetsId', type: 'number', nullable: false, writable: false })
 
         // Text follows the app's current language.
-        lang.changeLanguage('ko')
+        await lang.changeLanguage('ko')
         const korean = await settings.listSettingKeys()
         expect(korean.items.find((value) => value.key === 'loreBookDepth')?.label).toBe(lang.language.loreBookDepth)
         expect(lang.language.loreBookDepth).not.toBe(item('loreBookDepth')?.label)
     })
 
     it('does what the settings screen does after a change, such as switching the language', async () => {
-        const { settings, lang } = await openSettings('settings-effects')
+        const { settings, lang, stored } = await openSettings('settings-effects')
         const label = async () => (await settings.listSettingKeys()).items.find((value) => value.key === 'loreBookDepth')?.label
         const english = await label()
 
@@ -139,6 +138,29 @@ describe('settings by key', { timeout: 60_000 }, () => {
         expect(await label()).toBe(lang.language.loreBookDepth)
         expect(lang.language.loreBookDepth).not.toBe(english)
         expect(document.documentElement.style.getPropertyValue('--sidebar-size')).toBe('32rem')
+
+        await expect(settings.writeSettings({ language: 'zh-Hans' })).resolves.toEqual({ status: 'applied' })
+        expect((await stored()).language).toBe('cn')
+        expect(lang.currentLocale()).toBe('zh-Hans')
+
+        const { mount, tick, unmount } = await import('svelte')
+        const { default: LanguageSettings } = await import('src/lib/Setting/Pages/LanguageSettings.svelte')
+        const target = document.createElement('div')
+        document.body.append(target)
+        const page = mount(LanguageSettings, { target })
+        try {
+            await tick()
+            const select = target.querySelector('select')!
+            expect(select.value).toBe('cn')
+            expect([...select.options].map(option => option.value)).toEqual(['ko', 'en', 'ja', 'cn', 'zh-Hant', 'de', 'es', 'vi'])
+            await expect(settings.writeSettings({ language: 'de' })).resolves.toEqual({ status: 'applied' })
+            await tick()
+            expect(select.value).toBe('de')
+            expect(select.getAttribute('aria-label')).toBe(lang.language.UiLanguage)
+        } finally {
+            await unmount(page)
+            target.remove()
+        }
     })
 
     it('changes the colors with the scheme name and with the custom colors, as the settings screen does', async () => {
@@ -304,7 +326,9 @@ describe('settings by key', { timeout: 60_000 }, () => {
         await expect(settings.writeSettings(JSON.parse('{"__proto__": 1}'))).resolves.toEqual({ status: 'rejected', reason: 'unavailable', key: '__proto__' })
         await expect(settings.writeSettings({ constructor: 1 })).resolves.toEqual({ status: 'rejected', reason: 'unavailable', key: 'constructor' })
         await expect(settings.writeSettings({ loreBookDepth: 3, colorSchemeName: 'missing-scheme' })).resolves.toEqual({ status: 'rejected', reason: 'value', key: 'colorSchemeName' })
-        await expect(settings.writeSettings({ loreBookDepth: 3, language: 'translang' })).resolves.toEqual({ status: 'rejected', reason: 'value', key: 'language' })
+        for (const language of ['translang', 'unknown', '', 'fr']) {
+            await expect(settings.writeSettings({ loreBookDepth: 3, language })).resolves.toEqual({ status: 'rejected', reason: 'value', key: 'language' })
+        }
         // A place in the persona list that holds no persona.
         for (const selectedPersona of [99, -1, 0.5]) {
             await expect(settings.writeSettings({ loreBookDepth: 3, selectedPersona })).resolves.toEqual({ status: 'rejected', reason: 'value', key: 'selectedPersona' })

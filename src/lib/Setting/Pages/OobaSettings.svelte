@@ -17,11 +17,11 @@
     let { instructionMode = false }: Props = $props();
 </script>
 
-<Accordion name="Ooba Settings" styled>
+<Accordion name={language.modelSettings.ooba} styled>
     {#if instructionMode}
         <ChatFormatSettings />
     {:else}
-        <span class="text-textcolor">Ooba Mode</span>
+        <span class="text-textcolor">{language.modelSettings.mode}</span>
         <SelectInput className="mt-2 mb-4" bind:value={DBState.db.reverseProxyOobaArgs.mode}>
             <OptionInput value="instruct">Instruct</OptionInput>
             <OptionInput value="chat">Chat</OptionInput>
@@ -30,23 +30,23 @@
         <!-- name1 = user | name2 = bot --->
 
         {#if DBState.db.reverseProxyOobaArgs.mode === 'instruct'}
-            <span class="text-textcolor">user prefix</span>
+            <span class="text-textcolor">{language.modelSettings.userPrefix}</span>
             <OptionalInput marginBottom={true} bind:value={DBState.db.reverseProxyOobaArgs.name1_instruct} />
-            <span class="text-textcolor">bot prefix</span>
+            <span class="text-textcolor">{language.modelSettings.botPrefix}</span>
             <OptionalInput marginBottom={true} bind:value={DBState.db.reverseProxyOobaArgs.name2_instruct} />
-            <span class="text-textcolor">system prefix</span>
+            <span class="text-textcolor">{language.modelSettings.systemPrefix}</span>
             <OptionalInput marginBottom={true} bind:value={DBState.db.reverseProxyOobaArgs.context_instruct} />
-            <span class="text-textcolor">system message</span>
+            <span class="text-textcolor">{language.modelSettings.systemMessage}</span>
             <OptionalInput marginBottom={true} bind:value={DBState.db.reverseProxyOobaArgs.system_message} />
         {/if}
         {#if DBState.db.reverseProxyOobaArgs.mode === 'chat' || DBState.db.reverseProxyOobaArgs.mode === 'chat-instruct'}
-            <span class="text-textcolor">user prefix</span>
+            <span class="text-textcolor">{language.modelSettings.userPrefix}</span>
             <OptionalInput marginBottom={true} bind:value={DBState.db.reverseProxyOobaArgs.name1} />
-            <span class="text-textcolor">bot prefix</span>
+            <span class="text-textcolor">{language.modelSettings.botPrefix}</span>
             <OptionalInput marginBottom={true} bind:value={DBState.db.reverseProxyOobaArgs.name2} />
-            <span class="text-textcolor">system prefix</span>
+            <span class="text-textcolor">{language.modelSettings.systemPrefix}</span>
             <OptionalInput marginBottom={true} bind:value={DBState.db.reverseProxyOobaArgs.context} />
-            <span class="text-textcolor">start message</span>
+            <span class="text-textcolor">{language.modelSettings.start}</span>
             <OptionalInput marginBottom={true} bind:value={DBState.db.reverseProxyOobaArgs.greeting} />
         {/if}
         {#if DBState.db.reverseProxyOobaArgs.mode === 'chat-instruct'}
@@ -54,7 +54,7 @@
             <OptionalInput marginBottom={true} bind:value={DBState.db.reverseProxyOobaArgs.chat_instruct_command} />
         {/if}
     {/if}
-    <span class="text-textcolor">tokenizer</span>
+    <span class="text-textcolor">{language.tokenizer}</span>
     <OptionalInput marginBottom={true} bind:value={DBState.db.reverseProxyOobaArgs.tokenizer} />
     <span class="text-textcolor">min_p</span>
     <OptionalInput marginBottom={true} bind:value={DBState.db.reverseProxyOobaArgs.min_p} numberMode />

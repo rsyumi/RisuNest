@@ -1,4 +1,5 @@
 <script lang="ts">
+    import { language } from "src/lang";
   import { PlusIcon } from '@lucide/svelte'
   import Sortable from 'sortablejs'
   import type { triggerscript } from 'src/ts/storage/database.svelte'
@@ -84,7 +85,7 @@
     bind:this={ele}
   >
     {#if value.length === 0}
-      <div class="text-textcolor2">No Scripts</div>
+      <div class="text-textcolor2">{language.editorText.noScripts}</div>
     {/if}
     {#each value as triggerscript, i (triggerscript)}
       <TriggerData

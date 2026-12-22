@@ -70,7 +70,7 @@
                     onclick={() => {
                         openOptions = false
                     }}
-                    title="Back"
+                    title={language.goback}
                 >
                     <ArrowLeft size={20} />
                 </button>

@@ -20,7 +20,7 @@
     import Undo2Icon from '@lucide/svelte/icons/undo-2'
     import XIcon from '@lucide/svelte/icons/x'
     import { onDestroy } from 'svelte'
-    import { language } from 'src/lang'
+    import { currentLocale, language } from 'src/lang'
     import { addCharacter, changeChar } from 'src/ts/characters'
     import {
         folderOfCharacters,
@@ -71,8 +71,8 @@
 
     let { endGrid = () => {}, compact = false }: Props = $props()
 
-    const strings = language.risuNest.catalog
-    const archiveText = language.risuNest.archive
+    const strings = $derived(language.risuNest.catalog)
+    const archiveText = $derived(language.risuNest.archive)
     const pageSize = 48
     const gap = 8
     const minCell = { small: 76, medium: 112, large: 156 }
@@ -82,7 +82,7 @@
     }
     const archiveAvailable = archiveIsAvailable()
     const supportsAutomaticLoading = typeof IntersectionObserver !== 'undefined'
-    const agoFormatter = new Intl.RelativeTimeFormat(navigator.languages, { style: 'short' })
+    const agoFormatter = $derived(new Intl.RelativeTimeFormat(currentLocale(), { style: 'short' }))
 
     const imagePriority = new RepresentativeImageList()
     onDestroy(() => {
@@ -489,7 +489,7 @@
     const movingAllIn = (ids: string[], folderId: string) => ids.length > 0 && ids.every(id => owners.get(id)?.id === folderId)
 
     function hasRow(entry: Entry): entry is CharacterEntry { return entry.kind === 'character' }
-    const sortLabels: Record<CatalogSort, string> = { recent: strings.sortRecent, name: strings.sortName, chats: strings.sortChats, sidebar: strings.sortSidebar }
+    const sortLabels: Record<CatalogSort, string> = $derived({ recent: strings.sortRecent, name: strings.sortName, chats: strings.sortChats, sidebar: strings.sortSidebar })
     const tabs = $derived<{ id: CatalogTab, label: string, count: number }[]>([
         { id: 'folders', label: strings.folders, count: rows.listed.size },
         { id: 'all', label: strings.all, count: rows.listed.size },

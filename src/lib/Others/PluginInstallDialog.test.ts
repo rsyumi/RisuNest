@@ -187,7 +187,7 @@ describe('plugin install dialog', () => {
         await tick()
         button(language.cancel).click()
         await tick()
-        changeLanguage('ko')
+        await changeLanguage('ko')
         try {
             expect(language.risuNest.importIntake.pluginInstallTitle).not.toBe(copy.pluginInstallTitle)
             void requestPluginInstall(pluginItem('second.js', declared))

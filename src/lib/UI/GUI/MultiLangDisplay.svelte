@@ -2,6 +2,7 @@
     import { ColorSchemeTypeStore } from "src/ts/gui/colorscheme";
     import DeferredMarkdown from "../DeferredMarkdown.svelte";
     import { parseMultilangString, toLangName } from "src/ts/util";
+    import { contentLanguage } from "src/lang/uiLanguages";
     import { DBState } from "src/ts/stores.svelte";
 
     interface Props {
@@ -12,13 +13,7 @@
     let { value, markdown = false }: Props = $props();
     let valueObject: {[code:string]:string} = $derived(parseMultilangString(value))
 
-    let userLang = $derived(DBState.db.language)
-
-    let defaultLang = $derived.by(() => {
-        if(valueObject[userLang] !== undefined) return userLang
-        if(valueObject["en"] !== undefined) return "en"
-        return "xx"
-    })
+    const defaultLang = $derived(contentLanguage(valueObject, DBState.db.language))
 
     let selectedLang = $state("")
     let markdownRoot = $state<HTMLElement>()
@@ -28,7 +23,7 @@
 
     let sortedLangs = $derived.by(() => {
         const keys = Object.keys(valueObject)
-        const prioritized = keys.find(k => k === userLang)
+        const prioritized = keys.find(k => k === defaultLang)
         if(!prioritized) return { priority: null, rest: keys }
         return {
             priority: prioritized,

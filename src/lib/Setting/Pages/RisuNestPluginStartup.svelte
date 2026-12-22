@@ -9,7 +9,7 @@
     let checked = $state(delayPluginLoadingUntilSync())
     let idle = $state(pausePluginReloadWhileIdle())
     let busy = $state(false)
-    const copy = language.risuNest.pluginStartup
+    const copy = $derived(language.risuNest.pluginStartup)
     async function change(save: (value: boolean) => Promise<void>, value: boolean) {
         busy = true
         try { await save(value) }

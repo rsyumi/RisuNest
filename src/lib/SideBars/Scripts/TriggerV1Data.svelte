@@ -42,7 +42,7 @@
                 onClose()
             }
         }}>
-            <span>{value.comment.length === 0 ? 'Unnamed Trigger' : value.comment}</span>
+            <span>{value.comment.length === 0 ? language.editorText.unnamedTrigger : value.comment}</span>
         </button>
         <button class="valuer" onclick={async () => {
             const d = await alertConfirm(language.removeConfirm + value.comment)
@@ -68,8 +68,8 @@
                 <OptionInput value="manual">{language.triggerManual}</OptionInput>
             </SelectInput>
             
-            <span class="text-textcolor mt-4">Conditions
-                <button aria-labelledby="Add Conditions" class="float-right text-textcolor2 hover:text-green-500" onclick={() => {
+            <span class="text-textcolor mt-4">{language.condition}
+                <button aria-label={language.editorText.addCondition} class="float-right text-textcolor2 hover:text-green-500" onclick={() => {
                     value.conditions.push({
                         type: 'value',
                         value: '',
@@ -89,7 +89,7 @@
                         <hr class="border-selected my-4" />
                     {/if}
                     <span class="text-textcolor2 text-sm">{language.type}
-                        <button aria-labelledby="Add Conditions" class="float-right text-textcolor2 hover:text-green-500" onclick={() => {
+                        <button aria-label={language.editorText.removeCondition} class="float-right text-textcolor2 hover:text-green-500" onclick={() => {
                             value.conditions.splice(i, 1)
                             value.conditions = value.conditions
         
@@ -166,8 +166,8 @@
                 {/each}
             </div>
 
-            <span class="text-textcolor mt-4">Effects
-                <button aria-labelledby="Add Effects" class="float-right text-textcolor2 hover:text-green-500" onclick={() => {
+            <span class="text-textcolor mt-4">{language.editorText.effects}
+                <button aria-label={language.editorText.addEffect} class="float-right text-textcolor2 hover:text-green-500" onclick={() => {
                     if(value.type === 'start'){
                         value.effect.push({
                             type: 'systemprompt',
@@ -197,7 +197,7 @@
                         <hr class="border-selected my-4" />
                     {/if}
                     <span class="text-textcolor2 text-sm">{language.type}
-                        <button aria-labelledby="Add Conditions" class="float-right text-textcolor2 hover:text-green-500" onclick={() => {
+                        <button aria-label={language.editorText.removeEffect} class="float-right text-textcolor2 hover:text-green-500" onclick={() => {
                             value.effect.splice(i, 1)
                             value.effect = value.effect
         

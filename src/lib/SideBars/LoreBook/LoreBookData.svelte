@@ -89,7 +89,7 @@
         if(book.mode === 'child'){
             const value = getCurrentCharacter()?.globalLore.find(e => e.id === book.id)
             if(value){
-                return value.comment.length === 0 ? value.key.length === 0 ? "Unnamed Lore" : value.key : value.comment
+                return value.comment.length === 0 ? value.key.length === 0 ? language.editorText.unnamedLore : value.key : value.comment
             }
         }
     }
@@ -126,9 +126,9 @@
                 {/if}
             {/if}
             {#if value.mode === 'folder'}
-                <span>{value.comment.length === 0 ? "Unnamed Folder" : value.comment}</span>
+                <span>{value.comment.length === 0 ? language.editorText.folder : value.comment}</span>
             {:else}
-                <span>{value.comment.length === 0 ? value.key.length === 0 ? "Unnamed Lore" : value.key : value.comment}</span>
+                <span>{value.comment.length === 0 ? value.key.length === 0 ? language.editorText.unnamedLore : value.key : value.comment}</span>
             {/if}
         </button>
         <button
@@ -153,7 +153,7 @@
             {/if}
         </button>
         <button class="valuer" onclick={async () => {
-            const title = language.removeConfirm + (value.comment || 'Unnamed Folder');
+            const title = language.removeConfirm + (value.comment || (value.mode === 'folder' ? language.editorText.folder : language.dialogs.unnamedLoreEntry));
             const confirmed = value.mode === 'folder' && externalLoreBooks.some(e => e.folder === value.key)
                 ? (await alertCheckboxConfirm({
                     title,

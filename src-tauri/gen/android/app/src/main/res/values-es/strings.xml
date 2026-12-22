@@ -1,0 +1,25 @@
+<resources>
+    <string name="press_back_again_to_exit">Pulsa Atrás otra vez para salir</string>
+    <string name="renderer_recovery_warning">El proceso de renderizado de Android WebView se detuvo en la sesión anterior. Se volvieron a abrir los datos guardados, pero es posible que tengas que volver a introducir los últimos cambios sin guardar.</string>
+    <string name="webview_provider_missing">Android System WebView no está disponible. Instálalo o actívalo antes de usar la aplicación.</string>
+    <string name="webview_provider_outdated">La versión %1$s de Android System WebView es demasiado antigua para esta aplicación. Actualiza a la versión %2$d o posterior.</string>
+    <string name="webview_provider_unknown_version">No se pudo determinar la versión del proveedor %1$s de Android System WebView. Actualízalo antes de usar la aplicación.</string>
+    <string name="generation_notification_channel">Tareas en segundo plano</string>
+    <string name="generation_notification_title">Generando</string>
+    <string name="generation_notification_text">La IA está generando contenido.</string>
+    <string name="background_notification_title">Tareas en curso</string>
+    <string name="background_backup">Creando copia de seguridad</string>
+    <string name="background_restore">Restaurando</string>
+    <string name="background_sync">Sincronizando</string>
+    <string name="background_import">Importando</string>
+    <string name="background_export">Exportando</string>
+    <string name="background_maintenance">Limpiando</string>
+    <string name="background_running_title">En segundo plano</string>
+    <string name="background_running_text">RisuNest sigue ejecutándose en segundo plano.</string>
+    <string name="exit_still_saving">Guardado pendiente</string>
+    <string name="exit_without_saving_warning">Si sales ahora, podrías perder los cambios sin guardar.</string>
+    <string name="exit_wait">Esperar</string>
+    <string name="exit_now">Salir</string>
+    <string name="completion_notification_channel">Generación de respuesta completada</string>
+    <string name="opened_file_prepare_failed">No se pudo importar el archivo seleccionado. Vuelve a abrirlo.</string>
+</resources>

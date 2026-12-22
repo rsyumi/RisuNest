@@ -47,7 +47,7 @@
 
     let queryInput: HTMLInputElement | undefined = $state()
     const errorId = $props.id()
-    const text = language.risuNest.promptSearch
+    const text = $derived(language.risuNest.promptSearch)
     const iconButton = 'flex items-center justify-center rounded-md text-textcolor2 hover:text-textcolor hover:bg-selected transition-colors'
     const input = 'border peer rounded-md shadow-xs text-textcolor bg-transparent focus:ring-2 focus:outline-hidden transition-colors duration-200'
 

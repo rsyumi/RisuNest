@@ -1,4 +1,5 @@
 <script lang="ts">
+    import { language } from 'src/lang';
     import { DBState } from 'src/ts/stores.svelte';
     import {
         changeColorSchemeType,
@@ -10,17 +11,17 @@
     import OptionInput from 'src/lib/UI/GUI/OptionInput.svelte';
     import { DownloadIcon, HardDriveUploadIcon } from '@lucide/svelte';
 
-    const colors = [
-        ['bgcolor', 'Background'],
-        ['darkbg', 'Dark Background'],
-        ['borderc', 'Color 1'],
-        ['selected', 'Color 2'],
-        ['draculared', 'Color 3'],
-        ['darkBorderc', 'Color 4'],
-        ['darkbutton', 'Color 5'],
-        ['textcolor', 'Text Color'],
-        ['textcolor2', 'Text Color 2'],
-    ] as const;
+    const colors = $derived([
+        ['bgcolor', language.dialogs.paletteBackground],
+        ['darkbg', language.dialogs.paletteDark],
+        ['borderc', language.dialogs.paletteColor.replace('{0}', '1')],
+        ['selected', language.dialogs.paletteColor.replace('{0}', '2')],
+        ['draculared', language.dialogs.paletteColor.replace('{0}', '3')],
+        ['darkBorderc', language.dialogs.paletteColor.replace('{0}', '4')],
+        ['darkbutton', language.dialogs.paletteColor.replace('{0}', '5')],
+        ['textcolor', language.dialogs.paletteText],
+        ['textcolor2', language.dialogs.paletteTextAlt],
+    ] as const);
 </script>
 
 {#if DBState.db.colorSchemeName === 'custom'}
@@ -32,8 +33,8 @@
                 changeColorSchemeType((e.target as HTMLInputElement).value as 'light' | 'dark');
             }}
         >
-            <OptionInput value="light">Light</OptionInput>
-            <OptionInput value="dark">Dark</OptionInput>
+            <OptionInput value="light">{language.dialogs.lightScheme}</OptionInput>
+            <OptionInput value="dark">{language.dialogs.darkScheme}</OptionInput>
         </SelectInput>
 
         {#each colors as color}
@@ -52,12 +53,14 @@
         <div class="grow flex justify-end">
             <button
                 class="text-textcolor2 hover:text-green-500 mr-2 cursor-pointer"
+                aria-label={language.export}
                 onclick={() => exportColorScheme()}
             >
                 <DownloadIcon size={18} />
             </button>
             <button
                 class="text-textcolor2 hover:text-green-500 cursor-pointer"
+                aria-label={language.import}
                 onclick={() => importColorScheme()}
             >
                 <HardDriveUploadIcon size={18} />

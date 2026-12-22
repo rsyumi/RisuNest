@@ -23,6 +23,8 @@
 		DE1173C4B9B0099F6102F517 /* QuartzCore.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = F534E788D22F4409FCBD0482 /* QuartzCore.framework */; };
 		DFBFF9BD499B9781FBB3DFF9 /* RisuNestLiveActivity.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3BAF8ACFBCDB173E792E4932 /* RisuNestLiveActivity.swift */; };
 		E8455595D35D26E2276ABD84 /* main.mm in Sources */ = {isa = PBXBuildFile; fileRef = 69317F9B3F15B24818E22F18 /* main.mm */; };
+		08014917F664813E81DCDE44 /* Localizable.strings in Resources */ = {isa = PBXBuildFile; fileRef = B29ED6BDFC068E6F0BB40CD3 /* Localizable.strings */; };
+		B88033C5B51B05E68C41441D /* InfoPlist.strings in Resources */ = {isa = PBXBuildFile; fileRef = 62D1BEE70B06DBDFD2970C81 /* InfoPlist.strings */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -228,6 +230,22 @@
 		FC418ED0100FDFB85261C6C6 /* server_sync_retained_fixture_tests.rs */ = {isa = PBXFileReference; path = server_sync_retained_fixture_tests.rs; sourceTree = "<group>"; };
 		FCB55C35BF619A24A2FA0AF7 /* owner_manifest_codec.rs */ = {isa = PBXFileReference; path = owner_manifest_codec.rs; sourceTree = "<group>"; };
 		FE383EE65F44F65B954A8B6D /* restore.rs */ = {isa = PBXFileReference; path = restore.rs; sourceTree = "<group>"; };
+		1B84718C9382C3B60F02F5DD /* en */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = "en"; path = "en.lproj/Localizable.strings"; sourceTree = "<group>"; };
+		B0C1C7D4DEB63D87AD97634F /* ko */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = "ko"; path = "ko.lproj/Localizable.strings"; sourceTree = "<group>"; };
+		45570A411451B1EE65A7BA72 /* de */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = "de"; path = "de.lproj/Localizable.strings"; sourceTree = "<group>"; };
+		87FB4F0C8B5C318C5ECC194C /* es */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = "es"; path = "es.lproj/Localizable.strings"; sourceTree = "<group>"; };
+		53806BDD686A16A1AFE27BA6 /* vi */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = "vi"; path = "vi.lproj/Localizable.strings"; sourceTree = "<group>"; };
+		CB72A24F442BB8519BE30F0C /* ja */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = "ja"; path = "ja.lproj/Localizable.strings"; sourceTree = "<group>"; };
+		AFA8F607E4E5A0E0373754A6 /* zh-Hans */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = "zh-Hans"; path = "zh-Hans.lproj/Localizable.strings"; sourceTree = "<group>"; };
+		A4C58F8A0D59B32B1B6C65DF /* zh-Hant */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = "zh-Hant"; path = "zh-Hant.lproj/Localizable.strings"; sourceTree = "<group>"; };
+		546083B9C5CAD0DDE55412D4 /* en */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = "en"; path = "en.lproj/InfoPlist.strings"; sourceTree = "<group>"; };
+		F8AC51508B920AF0B852127F /* ko */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = "ko"; path = "ko.lproj/InfoPlist.strings"; sourceTree = "<group>"; };
+		116C17E1BE5C6D5C75357DB8 /* de */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = "de"; path = "de.lproj/InfoPlist.strings"; sourceTree = "<group>"; };
+		73206D4F2D0BA4BF3A739F6D /* es */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = "es"; path = "es.lproj/InfoPlist.strings"; sourceTree = "<group>"; };
+		8F39591727D66C76E08D1D0E /* vi */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = "vi"; path = "vi.lproj/InfoPlist.strings"; sourceTree = "<group>"; };
+		BD87692B60F5F4ABFC96E58E /* ja */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = "ja"; path = "ja.lproj/InfoPlist.strings"; sourceTree = "<group>"; };
+		BC8EBFD66DC7262C9B09ED06 /* zh-Hans */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = "zh-Hans"; path = "zh-Hans.lproj/InfoPlist.strings"; sourceTree = "<group>"; };
+		DB0765AD46081572109FF556 /* zh-Hant */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = "zh-Hant"; path = "zh-Hant.lproj/InfoPlist.strings"; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -417,6 +435,8 @@
 			isa = PBXGroup;
 			children = (
 				9BE936C655636F6BA58DE636 /* Info.plist */,
+				62D1BEE70B06DBDFD2970C81 /* InfoPlist.strings */,
+				B29ED6BDFC068E6F0BB40CD3 /* Localizable.strings */,
 				D0BFA73A39A343EF5E154BDC /* risunest_iOS.entitlements */,
 			);
 			path = risunest_iOS;
@@ -758,6 +778,13 @@
 			knownRegions = (
 				Base,
 				en,
+				"ko",
+				"de",
+				"es",
+				"vi",
+				"ja",
+				"zh-Hans",
+				"zh-Hant",
 			);
 			mainGroup = 3BD5F9E039ADD196B4D8AD77;
 			minimizedProjectReferenceProxies = 1;
@@ -779,6 +806,8 @@
 			files = (
 				D403BA552EBD1F39FFB84D0C /* Assets.xcassets in Resources */,
 				97BD9BF3CB94732B24F44FA2 /* LaunchScreen.storyboard in Resources */,
+				B88033C5B51B05E68C41441D /* InfoPlist.strings in Resources */,
+				08014917F664813E81DCDE44 /* Localizable.strings in Resources */,
 				911FE373150FA314D3281B39 /* assets in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -844,6 +873,39 @@
 			targetProxy = 4A7FCC5CBC905C9E6C024339 /* PBXContainerItemProxy */;
 		};
 /* End PBXTargetDependency section */
+
+/* Begin PBXVariantGroup section */
+		B29ED6BDFC068E6F0BB40CD3 /* Localizable.strings */ = {
+			isa = PBXVariantGroup;
+			children = (
+				1B84718C9382C3B60F02F5DD /* en */,
+				B0C1C7D4DEB63D87AD97634F /* ko */,
+				45570A411451B1EE65A7BA72 /* de */,
+				87FB4F0C8B5C318C5ECC194C /* es */,
+				53806BDD686A16A1AFE27BA6 /* vi */,
+				CB72A24F442BB8519BE30F0C /* ja */,
+				AFA8F607E4E5A0E0373754A6 /* zh-Hans */,
+				A4C58F8A0D59B32B1B6C65DF /* zh-Hant */,
+			);
+			name = Localizable.strings;
+			sourceTree = "<group>";
+		};
+		62D1BEE70B06DBDFD2970C81 /* InfoPlist.strings */ = {
+			isa = PBXVariantGroup;
+			children = (
+				546083B9C5CAD0DDE55412D4 /* en */,
+				F8AC51508B920AF0B852127F /* ko */,
+				116C17E1BE5C6D5C75357DB8 /* de */,
+				73206D4F2D0BA4BF3A739F6D /* es */,
+				8F39591727D66C76E08D1D0E /* vi */,
+				BD87692B60F5F4ABFC96E58E /* ja */,
+				BC8EBFD66DC7262C9B09ED06 /* zh-Hans */,
+				DB0765AD46081572109FF556 /* zh-Hant */,
+			);
+			name = InfoPlist.strings;
+			sourceTree = "<group>";
+		};
+/* End PBXVariantGroup section */
 
 /* Begin XCBuildConfiguration section */
 		105B8FF9E409F614764D9725 /* release */ = {

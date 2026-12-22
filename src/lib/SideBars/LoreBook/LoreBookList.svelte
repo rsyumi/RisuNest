@@ -370,7 +370,7 @@
         {:else if externalLoreBooks}
             {@const lastVisibleItem = pageRows.at(-1)?.book}
             {#if externalLoreBooks.length === 0}
-                <span class="text-textcolor2">No Lorebook</span>
+                <span class="text-textcolor2">{language.editorText.lore}</span>
             {:else}
                 {#each pageRows as { book, i } (book)}
                     {#if (!showFolder && !book.folder) || (showFolder === book.folder)}
@@ -414,7 +414,7 @@
         {:else if submenu === 0}
             {@const lastVisibleItem = pageRows.at(-1)?.book}
             {#if DBState.db.characters[$selectedCharID].globalLore.length === 0}
-                <span class="text-textcolor2">No Lorebook</span>
+                <span class="text-textcolor2">{language.editorText.lore}</span>
             {:else}
                 {#each pageRows as { book, i } (book)}
                     {#if (!showFolder && !book.folder) || (showFolder === book.folder)}
@@ -456,7 +456,7 @@
         {:else if submenu === 1}
             {@const lastVisibleItem = pageRows.at(-1)?.book}
             {#if DBState.db.characters[$selectedCharID].chats[DBState.db.characters[$selectedCharID].chatPage].localLore.length === 0}
-                <span class="text-textcolor2">No Lorebook</span>
+                <span class="text-textcolor2">{language.editorText.lore}</span>
             {:else}
                 {#each pageRows as { book, i } (book)}
                     {#if (!showFolder && !book.folder) || (showFolder === book.folder)}

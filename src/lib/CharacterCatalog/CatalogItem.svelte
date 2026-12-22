@@ -54,7 +54,7 @@
         toggle, menu,
     }: Props = $props()
 
-    const strings = language.risuNest.catalog
+    const strings = $derived(language.risuNest.catalog)
     const extra = $derived(Math.max(0, total - preview.length))
 
     function keydown(event: KeyboardEvent & { currentTarget: HTMLElement }) {

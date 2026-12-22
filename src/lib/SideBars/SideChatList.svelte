@@ -461,7 +461,7 @@
                 </button>
                 <!-- chats in folder -->
                 <!-- An empty folder keeps no child element, so its whole area takes a dropped chat. -->
-                <div data-risu-chat-empty-label="Empty" class="risu-chat flex flex-col w-full text-textcolor border-solid border-0 border-darkborderc p-2 cursor-pointer rounded-md {folder.folded ? 'hidden' : ''}">
+                <div data-risu-chat-empty-label={language.editorText.empty} class="risu-chat flex flex-col w-full text-textcolor border-solid border-0 border-darkborderc p-2 cursor-pointer rounded-md {folder.folded ? 'hidden' : ''}">
                     {#each folderRow.chats as chatRow (chatRow.chat.id)}
                     {@const chat = chatRow.chat}
                     {@const chatIndex = chatRow.index}

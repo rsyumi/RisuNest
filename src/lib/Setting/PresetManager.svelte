@@ -47,7 +47,7 @@
     let { close, mode = 'select', boundId, chatPresetId, onBind }: PresetManagerProps = $props()
 
     type NamedPreset = botPreset & { name: string }
-    const text = language.risuNest.presetList
+    const text = $derived(language.risuNest.presetList)
 
     let query = $state('')
     let needle = $derived(query.trim().toLocaleLowerCase())

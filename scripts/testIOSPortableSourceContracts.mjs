@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -22,6 +23,7 @@ writeFileSync(source, sourceContents.replace(sourceClass, `${sourceClass}
                          "Portable source dropped with unfinished cleanup")
         }`))
 copyFileSync(new URL('../crates/tauri-plugin-ios-native/ios/Tests/PortableSourceCustodyTests.swift', import.meta.url), join(tests, 'PortableSourceCustodyTests.swift'))
+copyFileSync(new URL('../crates/tauri-plugin-ios-native/ios/Sources/AppLocalization.swift', import.meta.url), join(sources, 'AppLocalization.swift'))
 const fileState = join(sources, 'NativeFileState.swift')
 copyFileSync(new URL('../crates/tauri-plugin-ios-native/ios/Sources/NativeFileState.swift', import.meta.url), fileState)
 copyFileSync(new URL('../crates/tauri-plugin-ios-native/ios/Tests/NativeFileStateTests.swift', import.meta.url), join(tests, 'NativeFileStateTests.swift'))
@@ -47,6 +49,7 @@ let package = Package(
 `)
 function run(filter, fails = false, cleanupInvariant = false) {
     const result = spawnSync('swift', ['test', '--package-path', root, '--filter', filter], {
+        env: { ...process.env, RISUNEST_IOS_RESOURCES: fileURLToPath(new URL('../src-tauri/gen/apple/risunest_iOS/', import.meta.url)) },
         encoding: 'utf8', timeout: 300_000, maxBuffer: 8 * 1024 * 1024,
     })
     const output = (result.stdout ?? '') + (result.stderr ?? '')
@@ -71,6 +74,7 @@ try {
     run('BackgroundWorkTextTests')
     const originalWorkText = readFileSync(workText, 'utf8')
     for (const [before, after, test] of [
+        ['leftAt: Date?, bundle: Bundle = AppLocalization.bundle', 'leftAt: Date?, bundle: Bundle = .main', 'testTaskAndFileMessagesFollowTheCurrentAppLanguage'],
         ['if keepRunning { return', 'if keepRunning && work.isEmpty { return', 'testKeepingTheAppRunningShowsOnlyThatWithTheTimeSinceLeavingEvenWhileWorkRuns'],
         ['since: leftAt) }', 'since: nil) }', 'testKeepingTheAppRunningShowsOnlyThatWithTheTimeSinceLeavingEvenWhileWorkRuns'],
         ['held.map(\\.startedAt).min()', 'held.map(\\.startedAt).max()', 'testOneKindOfWorkShowsItsLabelAndTheTimeSinceTheEarliestTaskBegan'],

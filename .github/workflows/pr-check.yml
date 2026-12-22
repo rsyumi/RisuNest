@@ -45,6 +45,9 @@ jobs:
       - name: install dependencies
         run: pnpm install --frozen-lockfile
 
+      - name: Check app translations
+        run: pnpm lang:check
+
       - name: Run svelte-check
         run: pnpm check
 
