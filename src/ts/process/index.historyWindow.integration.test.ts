@@ -1971,7 +1971,7 @@ describe('a windowed send through the production runtime', () => {
                 const access = createStreamingPluginAccess(current.runtime)
                 const context = { pluginName: 'fixture', signal: new AbortController().signal }
                 const chat = (await access.getChatFromIndex(0, 0, context))!
-                chat.message.push({ role: 'user', data: 'plugin', chatId: 'plugin' })
+                chat.message.push({ role: 'char', data: 'plugin', chatId: 'plugin', isComment: true })
                 try { await access.setChatToIndex(0, 0, chat, context) } finally { access.closeReadBaselines() }
             }
             pluginV2.chatOutput.add(listener)
@@ -1980,7 +1980,7 @@ describe('a windowed send through the production runtime', () => {
                 expect(await rerollDuring(async () => undefined, { configure: (seed) => {
                     seed.characters[0].triggerscript = [{ comment: '', type: 'manual', conditions: [], effect: [{ type: 'triggerlua',
                         code: `function onOutput(id) removeChat(id, 990) end` }] }] as never
-                } })).toMatchObject({ completed: true, alerts: [], stored: [...rows, 'answer', 'plugin'] })
+                } })).toEqual({ completed: true, alerts: [], stored: [...rows, 'answer', 'plugin'], former: [...rows, 'm999', 'plugin'] })
             } finally {
                 pluginV2.chatOutput.delete(listener)
             }
