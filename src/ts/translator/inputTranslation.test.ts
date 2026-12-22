@@ -91,6 +91,51 @@ describe('translation error ownership', () => {
     })
 })
 
+describe('DeepLX HTML translation', () => {
+    beforeEach(() => {
+        f.translatorType = 'deeplX'
+    })
+
+    it('batches combined paragraphs and their line breaks without waiting on the first sentence', async () => {
+        const context = liveRowContext()
+        context.scriptContext.parserContext.database.combineTranslation = true
+        f.fetch.mockResolvedValue({ ok: true, data: { data: '하나■둘■<b>셋</b>' } })
+        const html = '<p>one</p><p>two<br>three</p><p translate="no">four</p>'
+        const result = await translateHTML(html, false, '', 0, false, context)
+        const body = new DOMParser().parseFromString(result, 'text/html').body
+        expect(body.innerHTML).toBe('<p>하나</p><p><span>둘</span><br><span>&lt;b&gt;셋&lt;/b&gt;</span><br></p><p translate="no">four</p>')
+        expect(f.fetch.mock.calls.map(([, init]) => init.body.text)).toEqual(['one■two■three'])
+    })
+
+    it('keeps short inline nodes in order across the ordinary concurrency limit and the batch boundary', async () => {
+        const words = Array.from({ length: 13 }, (_, i) => 'word' + i)
+        const tail = 'z'.repeat(5000)
+        const spans = (values: string[]) => values.map(value => '<span>' + value + '</span>').join('')
+        f.fetch.mockResolvedValueOnce({ ok: true, data: { data: words.join('■').toUpperCase() } })
+            .mockResolvedValueOnce({ ok: true, data: { data: '끝' } })
+        const result = await translateHTML(spans([...words, tail]), false, '', -1, false, liveRowContext())
+        expect(result).toBe(spans([...words.map(word => word.toUpperCase()), '끝']))
+        expect(f.fetch.mock.calls.map(([, init]) => init.body.text)).toEqual([words.join('■'), tail])
+    })
+
+    it('uses individual translations exactly once when the service adds a separator', async () => {
+        f.fetch.mockResolvedValueOnce({ ok: true, data: { data: '가■나■다' } })
+            .mockResolvedValueOnce({ ok: true, data: { data: '가■나' } })
+            .mockResolvedValueOnce({ ok: true, data: { data: '다' } })
+        const result = await translateHTML('<p>alpha</p><p>beta</p>', false, '', 0, false, liveRowContext())
+        expect(result).toBe('<p>가■나</p><p>다</p>')
+        expect(f.fetch.mock.calls.map(([, init]) => init.body.text)).toEqual(['alpha■beta', 'alpha', 'beta'])
+    })
+
+    it('propagates a failed intermediate batch before sending the next one', async () => {
+        f.fetch.mockRejectedValueOnce(new Error('synthetic batch failure'))
+        const first = 'x'.repeat(5000)
+        await expect(translateHTML('<p>' + first + '</p><p>last</p>', false, '', -1, false, liveRowContext()))
+            .rejects.toThrow('synthetic batch failure')
+        expect(f.fetch.mock.calls.map(([, init]) => init.body.text)).toEqual([first])
+    })
+})
+
 describe('live chat rows', () => {
     it('reuses a translation made for the same live row text', async () => {
         f.fetch.mockResolvedValue({ ok: true, data: { translations: [{ text: 'Live translated' }] } })
