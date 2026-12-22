@@ -7,6 +7,7 @@ import {
     type CompleteConversationLease,
     type SelectedConversationTarget,
 } from './storage/activeWorkingSet.svelte'
+import { createMetadataOnlySelectedConversation } from './storage/selectedConversationLifecycle'
 import {
     createSelectedConversationOperations,
     type SelectedConversationOperationsDependencies,
@@ -521,6 +522,34 @@ describe('selected conversation complete-operation gateway', () => {
         expect(acquired?.target.absoluteIndex ?? null).toBe(expected)
         acquired?.release()
         expect(harness.defaultLease.release).toHaveBeenCalledOnce()
+    })
+
+    it('saves an edit on its message when loading the complete conversation moved it', async () => {
+        const one: Message = { role: 'char', data: 'one', chatId: 'one' }
+        const harness = makeHarness({ current: makeCurrent('character-a', 'conversation-a', [
+            { role: 'user', data: 'zero', chatId: 'zero' }, { role: 'user', data: 'added', chatId: 'added' }, one,
+        ]) })
+        const rowKey = 'persistent-source|3|1' as ConversationViewportKey
+        harness.setViewportRow({ key: rowKey, absoluteIndex: 1, message: one, sourceVersion: 3 })
+        const intent = harness.operations.captureMessageEditIntent({
+            absoluteIndex: 1, sourceToken: 'persistent-source', sourceVersion: 3, rowKey, message: one,
+        })!
+
+        const acquired = await harness.operations.acquireCompleteMessageTargetForIntent(intent, 'save')
+
+        expect(acquired?.target).toMatchObject({ absoluteIndex: 2, message: one })
+        acquired!.release()
+    })
+
+    it('rejects a lookup by id while the conversation is changing', async () => {
+        const current = makeCurrent()
+        const conversation = createMetadataOnlySelectedConversation(current.conversation)
+        const harness = makeHarness({ current: { ...current, conversation }, selection: null })
+        const operations = createSelectedConversationOperations({
+            ...harness.dependencies, getCurrentSession: () => null, acquirePersistentRevision: vi.fn(),
+        })
+
+        await expect(operations.findUniqueMessage('target')).rejects.toBeInstanceOf(SelectedConversationPromotionStaleError)
     })
 
     it('does not retarget an edit intent after the selected conversation changes', async () => {
