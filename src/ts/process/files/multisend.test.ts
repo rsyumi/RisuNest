@@ -21,6 +21,7 @@ const mocks = vi.hoisted(() => ({
     postInlayAsset: vi.fn(),
     InlayInputTooLargeError: class InlayInputTooLargeError extends Error {},
     alertError: vi.fn(),
+    alertNormal: vi.fn(),
     platform: { runtime: 'web', os: 'windows' } as PlatformShape,
     pickRewritableIOSFile: vi.fn(async (_name: string) => false),
     rewriteIOSFile: vi.fn(async (_text: string) => {}),
@@ -64,7 +65,7 @@ vi.mock('./inlays', () => ({
     postInlayAsset: mocks.postInlayAsset,
     InlayInputTooLargeError: mocks.InlayInputTooLargeError,
 }))
-vi.mock('src/ts/alert', () => ({ alertError: mocks.alertError }))
+vi.mock('src/ts/alert', () => ({ alertError: mocks.alertError, alertNormal: mocks.alertNormal }))
 vi.mock('src/ts/storage/persistentDataRuntime.svelte', () => ({
     captureSelectedConversationTarget: () => mocks.selectedTarget,
     acquireCompleteConversation: mocks.acquireCompleteConversation,
@@ -332,6 +333,7 @@ describe('postChatFile PO save destination', () => {
         })
         mocks.sendChat.mockReset().mockImplementation(replyTranslated)
         mocks.downloadFile.mockClear()
+        mocks.alertNormal.mockReset()
         mocks.pickRewritableIOSFile.mockReset()
         mocks.rewriteIOSFile.mockReset()
         vi.mocked(save).mockReset()
@@ -397,6 +399,10 @@ describe('postChatFile PO save destination', () => {
             ['stop', stop],
             ['a missing reply', async () => false],
             ['a failed request', async () => { throw failure }],
+            ['an error shown in the chat', async () => {
+                await replyTranslated()
+                return false
+            }],
         ]
 
         it.each(ends)('keeps the finished messages after %s', async (_end, second) => {
@@ -436,6 +442,14 @@ describe('postChatFile PO save destination', () => {
         const next = reserveGeneration()
         expect(next).not.toBeNull()
         next?.release()
+    })
+
+    it.each([['', false], ['\nmsgid "last"\nmsgstr ""\n\n', true]])('says how far a long file was translated (%j)', async (rest, cut) => {
+        const head = '#: ref\n'.repeat(102)
+        await postChatFile({ name: 'input.po', data: new TextEncoder().encode(head + rest) })
+
+        expect(mocks.downloadFile.mock.calls).toEqual([['translated.po', head]])
+        expect(mocks.alertNormal.mock.calls).toEqual(cut ? [[language.fileMessages.poLinesTranslated(102, 105)]] : [])
     })
 
     it('saves the finished file once on the web', async () => {
