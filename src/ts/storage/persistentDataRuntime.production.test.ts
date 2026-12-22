@@ -23,7 +23,7 @@ import {
 } from '../plugins/pluginStorageStore'
 import { getV2PluginAPIs } from '../plugins/plugins.svelte'
 import type { Chat, Database, PresetSource } from './database.svelte'
-import { ROOT_MEMBER_IDENTITIES, type PersistentDataStore, type PersistentRoot, type PersistentUnitMutation, type RootChangeSelector, type WorkingSetCommit } from './persistentDataStore'
+import { ROOT_MEMBER_IDENTITIES, type ConversationMutation, type PersistentDataStore, type PersistentRoot, type PersistentUnitMutation, type RootChangeSelector, type WorkingSetCommit } from './persistentDataStore'
 import { createLeaseStub, createStoreStub } from './persistentDataStore.testSupport'
 import { projectRootSelection } from './storeSelectors'
 import { applyTargetedWorkingSetInvalidation } from './targetedWorkingSetInvalidation'
@@ -1446,13 +1446,14 @@ describe('received removal of the selected character or conversation', () => {
     const chat = (id: string) => ({ id, name: id, note: '', localLore: [], message: [{ role: 'char', data: `${id} message`, chatId: `${id}-message` }] })
     const character = (chaId: string, chats: string[]) => ({ type: 'character', chaId, name: chaId, chatPage: 0, chatFolders: [], chats: chats.map(chat) })
 
-    async function receiveRuntime(windowed: boolean, selected: number, chatPage = 0, conversations = ['b-chat-1', 'b-chat-2']) {
+    async function receiveRuntime(windowed: boolean, selected: number, chatPage = 0, conversations = ['b-chat-1', 'b-chat-2'], content: object = {}) {
         workingSetResidency.setEvictionAllowed(windowed)
         const initial = normalizeDatabaseDefaults({} as Database)
         initial.botPresets[0].id = 'preset'
         initial.personas[0].id = 'persona'
         initial.characters = [character('char-a', ['a-chat']), character('char-b', conversations)] as unknown as Database['characters']
         initial.characters[1].chatPage = chatPage
+        for (const value of initial.characters[1].chats) Object.assign(value, structuredClone(content))
         const store = new IndexedDbPersistentDataStore(`received-selection-removal-${crypto.randomUUID()}`, new IDBFactory(), IDBKeyRange) as PersistentDataStore
         await store.open()
         const { revision } = await store.replaceFromDatabase(initial)
@@ -1476,15 +1477,16 @@ describe('received removal of the selected character or conversation', () => {
             atProjection.push({ selected: get(selectedCharID), character: current?.chaId, conversation: current?.chats[current.chatPage ?? 0]?.id })
             deriveMirrors()
         }
-        const receive = async (units: (string | PersistentUnitMutation)[]) => {
+        const receive = async (units: (string | PersistentUnitMutation)[], messages: ConversationMutation[] = []) => {
             const mutations = units.map((unit): PersistentUnitMutation => typeof unit === 'string' ? { key: unit, type: 'delete' } : unit)
             store.lwwStageReceive = async () => undefined
             store.lwwFinishReceive = async () => undefined
             store.lwwApplyReceive = async () => {
-                const result = mutations.length === 0
+                const result = mutations.length + messages.length === 0
                     ? { revision: runtime.revision }
-                    : await store.commit({ expectedRevision: runtime.revision, unitMutations: mutations })
-                return { ...result, affectedKeys: mutations.map((value) => value.key), heldKeys: [], deferredKeys: [] }
+                    : await store.commit({ expectedRevision: runtime.revision, unitMutations: mutations, conversations: messages })
+                const messageKeys = messages.map((value) => JSON.stringify(['messages', value.characterId, 'conversationId' in value ? value.conversationId : '']))
+                return { ...result, affectedKeys: [...mutations.map((value) => value.key), ...messageKeys], heldKeys: [], deferredKeys: [] }
             }
             await runtime.applyLwwReceive({ bindingAuthority: '1', requestId: crypto.randomUUID(), changes: [], progress: { kind: 'server', cursor: '1' }, admittedTimeUpperMs: '100' })
         }
@@ -1549,6 +1551,56 @@ describe('received removal of the selected character or conversation', () => {
         expect(runtime.getSelectedConversationMode()).toBe(windowed ? 'windowed' : 'complete')
         await runtime.flushPendingDataLocally('after-conversation-order')
         expect(saveFailures).toEqual([])
+    })
+
+    it.each([true, false])('keeps the content of a conversation another writer adds (windowed=%s)', async (windowed) => {
+        const { store, runtime, receive, saveFailures } = await receiveRuntime(windowed, 1)
+        const added = {
+            name: 'Added', note: 'Added note', localLore: [{ key: 'word', secondkey: '', comment: '', content: 'Added lore' }], modules: ['module-a'],
+            scriptstate: { $hp: '7' }, supaMemoryData: 'Added memory', savedToggleValues: { toggle: '1' }, lastDate: 1_700_000_000_000,
+        }
+        const message = { role: 'char', data: 'Added message', chatId: 'added-message' } as const
+        await receive([
+            { key: '["exists","conversation","char-b","added"]', type: 'set', value: true },
+            ...Object.entries(added).map(([field, value]) => ({ key: JSON.stringify(['conversation', 'char-b', 'added', field]), type: 'set' as const, value })),
+        ], [{ type: 'replace-range', characterId: 'char-b', conversationId: 'added', start: 0, deleteCount: 0, messages: [message] }])
+        runtime.markPersistentDataDirty(1)
+        await runtime.flushPendingDataLocally('after-added-conversation')
+
+        expect(saveFailures).toEqual([])
+        expect((await store.readConversation('char-b', 'added'))!.value).toMatchObject({ ...added, message: [message] })
+        await runtime.activateConversation('added')
+        expect(getDatabase().characters[1].chats[getDatabase().characters[1].chatPage]).toMatchObject({ id: 'added', ...added })
+        await runtime.flushPendingDataLocally('after-opening-added-conversation')
+        expect(saveFailures).toEqual([])
+        expect((await store.readConversation('char-b', 'added'))!.value).toMatchObject({ ...added, message: [message] })
+    })
+
+    it('opens a conversation that received messages while it was closed', async () => {
+        const { store, runtime, receive } = await receiveRuntime(true, 1)
+        await receive([], [{ type: 'replace-range', characterId: 'char-b', conversationId: 'b-chat-2', start: 1, deleteCount: 0,
+            messages: [{ role: 'user', data: 'Received message', chatId: 'received-message' }] }])
+
+        expect(await runtime.activateConversation('b-chat-2')).toBe(true)
+        expect(runtime.captureSelectedConversationTarget()).toMatchObject({ characterId: 'char-b', conversationId: 'b-chat-2' })
+        expect((await store.readConversation('char-b', 'b-chat-2'))!.value.message).toHaveLength(2)
+    })
+
+    it('keeps the content of closed conversations when a character stays loaded after leaving it', async () => {
+        const { store, runtime, saveFailures } = await receiveRuntime(true, 1, 0, ['b-chat-1', 'b-chat-2'], { note: 'Stored note', modules: ['module-a'] })
+        expect(await runtime.activateCharacter('char-a')).toBe(true)
+        expect(await runtime.activateCharacter('char-b')).toBe(true)
+        const left = getDatabase().characters[1]
+        // A conversation that still streams keeps its character loaded.
+        left.chats[0].isStreaming = true
+        expect(await runtime.activateCharacter('char-a')).toBe(true)
+        expect(getDatabase().characters[1].chats).toHaveLength(2)
+        getDatabase().characters[1].chats[1].name = 'Renamed'
+        runtime.markPersistentDataDirty(1)
+        await runtime.flushPendingDataLocally('after-leaving-loaded-character')
+
+        expect(saveFailures).toEqual([])
+        expect((await store.readConversationMetadata('char-b', 'b-chat-2'))!.value.conversation).toMatchObject({ name: 'Renamed', note: 'Stored note', modules: ['module-a'] })
     })
 
     it.each([true, false])('opens the first remaining conversation when the open one is removed (windowed=%s)', async (windowed) => {

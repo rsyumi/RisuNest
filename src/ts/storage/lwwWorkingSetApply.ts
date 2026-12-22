@@ -4,7 +4,7 @@ import { createConversationSummaryStub, createConversationSummaryFromMetadata } 
 import type { Chat, Database, botPreset, character } from './database.svelte'
 import type { PersistentRevisionReader, PersistentRoot } from './persistentDataStore'
 import { canonicalClone, canonicalValuesEqual } from './saveCoordinatorHelpers'
-import { captureMaterializedCharacter, CHARACTER_SHARED_FIELDS, CONVERSATION_SHARED_FIELDS } from './persistentUnitCapture'
+import { captureMaterializedCharacter, captureMaterializedConversation, CHARACTER_SHARED_FIELDS, CONVERSATION_SHARED_FIELDS } from './persistentUnitCapture'
 import { getCatalogCountMetadata, isWorkingSetCharacterStub, patchCatalogCharacterField } from './workingSetCatalog'
 import { defineOwnEnumerableProperty } from './ownEnumerableProperty'
 import { rootDraft, type RootEntries } from './entryBaselines'
@@ -364,7 +364,8 @@ export async function applyLwwWorkingSetUnits(
             if (live && before && conversationMetadata && !live.chats.some((value) => value.id === metadataField)) {
                 const stub = createConversationSummaryStub(createConversationSummaryFromMetadata(field, conversationMetadata.value.conversation, live.chats.length, conversationMetadata.value.totalMessages, 0))
                 live.chats.push(stub)
-                before.chats.push({ ...conversationMetadata.value.conversation } as Chat)
+                // The baseline holds the summary too, or the next save stores its empty fields over the chat.
+                before.chats.push(captureMaterializedConversation(stub))
             }
             if (live && before && !conversationMetadata) {
                 live.chats = live.chats.filter((value) => value.id !== metadataField)

@@ -1864,11 +1864,11 @@ export class ActiveWorkingSet {
             characterId,
             id,
             revision,
-            retainedCatalogSummary ?? undefined,
         )
-        const retainedSummary =
-            retainedCatalogSummary ??
-            (previousState?.kind === 'windowed' &&
+        const retainedSummary = retainedCatalogSummary
+            // Another writer can add messages to a chat that is not open.
+            ? { ...retainedCatalogSummary, messageCount: metadata.totalMessages }
+            : (previousState?.kind === 'windowed' &&
             previousState.conversation === currentTarget
                 ? createConversationSummaryFromMetadata(
                       characterId,

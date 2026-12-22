@@ -1,7 +1,7 @@
 import type { WindowedConversationOverlay } from './windowedConversationOverlay'
 import type { PluginStorageWriteCheck } from '../plugins/pluginStorageProtection'
 import type { ConversationRowsRewrite } from '../conversationViewportSource'
-import { conversationPatch, captureMaterializedCharacter, diffMaterializedCharacter, diffFields } from './persistentUnitCapture'
+import { conversationPatch, captureMaterializedCharacter, captureMaterializedConversation, diffMaterializedCharacter, diffFields } from './persistentUnitCapture'
 import { isTauri } from '../platform'
 import { Mutex } from '../mutex'
 import { diffRootMutations } from './rootMutation'
@@ -48,7 +48,9 @@ import { replaceArrayRange } from '../arrayRange'
 import { appendCharacterIdToOrder, removeCharacterIdFromOrder } from './characterOrderMutation'
 import {
     reconcileConversationSummaries,
+    createConversationSummaryStub,
     createConversationSummaryStubFromChat,
+    getConversationSummaryStub,
     isConversationSummaryStub,
 } from './conversationResidency'
 import { readPinnedConversationSummaries } from './workingSetCatalog'
@@ -5499,7 +5501,14 @@ export class SaveCoordinator {
                     const stored = Object.hasOwn(chat, 'message')
                         ? await this.dependencies.store.readConversation(value.chaId, chat.id)
                         : await this.dependencies.store.readConversationMetadata(value.chaId, chat.id)
-                    if (stored) previous.chats.push('conversation' in stored.value ? stored.value.conversation as Chat : stored.value as Chat)
+                    if (!stored) continue
+                    const conversation = ('conversation' in stored.value ? stored.value.conversation : stored.value) as Chat
+                    const summary = getConversationSummaryStub(value.chats.find((candidate) => candidate.id === chat.id) ?? chat)
+                    // A summary lacks the chat's own content, so only the fields it shows can have changed.
+                    previous.chats.push(summary ? captureMaterializedConversation(createConversationSummaryStub({
+                        ...summary, name: conversation.name, folderId: conversation.folderId,
+                        bindedPersona: conversation.bindedPersona, fmIndex: conversation.fmIndex,
+                    })) : conversation)
                 }
             }
             const changes = diffMaterializedCharacter(previous, current)

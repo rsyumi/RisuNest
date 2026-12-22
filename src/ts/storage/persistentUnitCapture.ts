@@ -41,18 +41,22 @@ export function conversationPatch(before: { scriptstate?: unknown }, after: { sc
     return patch.set.length || patch.delete.length || patch.scriptstate ? patch : undefined
 }
 
+/** What a save compares a chat of the page with. A summary holds none of the chat's own content. */
+export function captureMaterializedConversation(chat: Chat): Chat {
+    const withoutMessages = isConversationSummaryStub(chat) || !Object.prototype.propertyIsEnumerable.call(chat, 'message')
+    if (requiresWholeObjectCapture(chat, withoutMessages ? new Set(['message']) : undefined)) return canonicalClone(chat)
+    return Object.fromEntries(Object.keys(chat)
+        .filter((key) => chat[key] !== undefined && (key !== 'message' || !withoutMessages))
+        .map((key) => [key, key === 'message'
+            ? chat.message.map((message, index) => captureEntryValue(String(index), message))
+            : key === 'scriptstate' ? captureVariables(chat) : canonicalClone(chat[key])])) as Chat
+}
+
 export function captureMaterializedCharacter(value: CompleteCharacter): CompleteCharacter {
     if (requiresWholeObjectCapture(value)) return canonicalClone(value)
     const result = Object.fromEntries(Object.keys(value).filter((key) => key !== 'chats' && value[key] !== undefined)
         .map((key) => [key, canonicalClone(value[key])])) as CompleteCharacter
-    result.chats = value.chats.map((chat) => requiresWholeObjectCapture(chat,
-        isConversationSummaryStub(chat) || !Object.prototype.propertyIsEnumerable.call(chat, 'message') ? new Set(['message']) : undefined)
-        ? canonicalClone(chat) : Object.fromEntries(Object.keys(chat)
-        .filter((key) => chat[key] !== undefined && (key !== 'message' || (!isConversationSummaryStub(chat)
-            && Object.prototype.propertyIsEnumerable.call(chat, 'message'))))
-        .map((key) => [key, key === 'message'
-            ? chat.message.map((message, index) => captureEntryValue(String(index), message))
-            : key === 'scriptstate' ? captureVariables(chat) : canonicalClone(chat[key])])) as Chat)
+    result.chats = value.chats.map(captureMaterializedConversation)
     return result
 }
 
