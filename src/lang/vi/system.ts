@@ -333,6 +333,54 @@ export const system = {
         hypaClearConfirm: "Xóa bộ nhớ đệm embedding Hypa? Bộ nhớ đệm cũng sẽ bị xóa trên các thiết bị đã đồng bộ. Embedding sẽ được tạo lại khi cần.",
         hypaClearFailed: "Không thể xóa bộ nhớ đệm embedding Hypa.",
     },
+    pluginPermissions: {
+        title: "Yêu cầu quyền của plugin",
+        description: "Chọn các quyền bạn muốn cấp cho plugin sau. Các quyền không được cấp sẽ bị từ chối cho đến khi plugin chạy lại.",
+        denyAll: "Từ chối tất cả",
+        allowSelected: "Cho phép quyền đã chọn",
+        items: {
+            db: {
+                label: "Đọc toàn bộ cơ sở dữ liệu",
+                description: "Đọc tất cả dữ liệu, bao gồm nhân vật, cuộc trò chuyện và cài đặt. Thông tin nhạy cảm có thể bị lộ.",
+            },
+            dbWrite: {
+                label: "Sửa đổi cơ sở dữ liệu",
+                description: "Sửa đổi dữ liệu, bao gồm nhân vật, cuộc trò chuyện, mô-đun và cài đặt.",
+            },
+            mainDom: {
+                label: "Truy cập giao diện ứng dụng",
+                description: "Đọc và thay đổi DOM của giao diện ứng dụng. Thông tin nhạy cảm có thể bị lộ.",
+            },
+            replacer: {
+                label: "Thay thế nội dung trò chuyện",
+                description: "Thay đổi nội dung của cuộc trò chuyện và yêu cầu. Nội dung cuộc trò chuyện có thể bị làm sai lệch.",
+            },
+            provider: {
+                label: "Cung cấp mô hình",
+                description: "Xử lý yêu cầu gửi đến các mô hình do plugin thêm vào. Plugin có thể gọi API dù bạn không yêu cầu.",
+            },
+            sendChat: {
+                label: "Gửi tin nhắn trò chuyện",
+                description: "Gửi tin nhắn thay bạn. AI sẽ phản hồi các tin nhắn được gửi.",
+            },
+            inlay: {
+                label: "Truy cập Inlay",
+                description: "Đọc, tạo và sửa Inlay.",
+            },
+            hostTools: {
+                label: "Gọi công cụ",
+                description: "Gọi công cụ, bao gồm MCP. Plugin có thể đọc hoặc thay đổi dữ liệu.",
+            },
+            screenCapture: {
+                label: "Chụp màn hình ứng dụng",
+                description: "Chụp nội dung hiển thị trên màn hình, kể cả giao diện của các plugin khác và văn bản bạn đã nhập. Thông tin nhạy cảm có thể bị lộ.",
+            },
+            fetchLogs: {
+                label: "Đọc nhật ký",
+                description: "Đọc nhật ký yêu cầu và nhật ký ứng dụng. Thông tin nhạy cảm có thể bị lộ.",
+            },
+        },
+    },
     plugins: {
         unsupportedApiVersionInstall: "Không hỗ trợ API plugin phiên bản {version}. Hãy cài đặt phiên bản plugin đã cập nhật lên API 3.0.",
         unsupportedApiVersionLoad: "Các plugin sau không chạy vì sử dụng phiên bản API plugin không được hỗ trợ. Hãy cài đặt phiên bản đã cập nhật lên API 3.0.\n\n{plugins}",

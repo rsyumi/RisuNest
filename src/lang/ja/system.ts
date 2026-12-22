@@ -333,6 +333,54 @@ export const system = {
         hypaClearConfirm: "Hypa埋め込みキャッシュを削除しますか？同期済みのデバイスからもキャッシュが削除され、必要に応じて埋め込みが再生成されます。",
         hypaClearFailed: "Hypa埋め込みキャッシュを削除できませんでした。",
     },
+    pluginPermissions: {
+        title: "プラグインの権限リクエスト",
+        description: "次のプラグインに許可する権限を選択してください。許可しない権限は、プラグインが再度実行されるまで拒否されます。",
+        denyAll: "すべて拒否",
+        allowSelected: "選択した権限を許可",
+        items: {
+            db: {
+                label: "データベース全体の読み取り",
+                description: "キャラクター、チャット、設定を含むすべてのデータを読み取ります。機密情報が漏れるおそれがあります。",
+            },
+            dbWrite: {
+                label: "データベースの変更",
+                description: "キャラクター、チャット、モジュール、設定を含むデータを変更します。",
+            },
+            mainDom: {
+                label: "アプリ画面へのアクセス",
+                description: "アプリ画面のDOMを読み取り、変更します。機密情報が漏れるおそれがあります。",
+            },
+            replacer: {
+                label: "チャット内容の置き換え",
+                description: "チャットとリクエストの内容を変更します。会話の内容が改ざんされるおそれがあります。",
+            },
+            provider: {
+                label: "モデルの提供",
+                description: "プラグインが追加したモデルへのリクエストを処理します。ユーザーがリクエストしていないAPI呼び出しが行われる場合があります。",
+            },
+            sendChat: {
+                label: "チャットメッセージの送信",
+                description: "ユーザーに代わってメッセージを送信します。送信したメッセージにはAIが応答します。",
+            },
+            inlay: {
+                label: "インレイへのアクセス",
+                description: "インレイの読み取り、作成、変更を行います。",
+            },
+            hostTools: {
+                label: "ツールの呼び出し",
+                description: "MCPを含むツールを呼び出します。データを読み取ったり変更したりする場合があります。",
+            },
+            screenCapture: {
+                label: "アプリ画面のキャプチャ",
+                description: "他のプラグインの画面や入力したテキストを含め、画面に表示されている内容をキャプチャします。機密情報が漏れるおそれがあります。",
+            },
+            fetchLogs: {
+                label: "ログの読み取り",
+                description: "リクエストログとアプリのログを読み取ります。機密情報が漏れるおそれがあります。",
+            },
+        },
+    },
     plugins: {
         unsupportedApiVersionInstall: "プラグインAPI {version}には対応していません。API 3.0に対応したバージョンをインストールしてください。",
         unsupportedApiVersionLoad: "以下のプラグインは、サポート対象外のプラグインAPIバージョンを使用しているため実行されませんでした。API 3.0に対応したバージョンをインストールしてください。\n\n{plugins}",

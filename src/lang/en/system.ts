@@ -349,7 +349,7 @@ export const system = {
             },
             mainDom: {
                 label: "Access the app screen",
-                description: "Reads and changes the main Document. This may expose sensitive information.",
+                description: "Reads and changes the app screen's DOM. This may expose sensitive information.",
             },
             replacer: {
                 label: "Replace chat content",

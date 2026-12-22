@@ -356,7 +356,7 @@ export const system = {
                 description: "채팅과 요청 내용을 바꿉니다. 대화 내용이 조작될 수 있습니다.",
             },
             provider: {
-                label: "모델 사용",
+                label: "모델 제공",
                 description: "플러그인이 추가한 모델의 요청을 처리합니다. 사용자가 요청하지 않은 API 호출이 일어날 수 있습니다.",
             },
             sendChat: {
