@@ -3280,7 +3280,8 @@ conversationResources: GenerationConversationResources):Promise<boolean> {
                     }
                     if(!emotionSelected){
                         for(const emo of currentEmotion){
-                            if(emotion.includes(comparable(emo[0]))){
+                            const name = comparable(emo[0])
+                            if(name && emotion.includes(name)){
                                 const emos:[string, string,number] = [emo[0], emo[1], Date.now()]
                                 tempEmotion.push(emos)
                                 charemotions[currentChar.chaId] = tempEmotion
