@@ -956,7 +956,8 @@ mod tests {
     #[test]
     fn a_reencoded_portrait_stays_upright_and_keeps_its_color_profile() {
         let picture = image::RgbImage::from_fn(24, 16, |x, y| image::Rgb([(x * 10) as u8, (y * 15) as u8, 90]));
-        let mut profile = vec![0; 132];
+        // Larger than one JPEG segment, and it does not compress.
+        let mut profile: Vec<u8> = (0..300_000_u32).map(|i| (i.wrapping_mul(2_654_435_761) >> 24) as u8).collect();
         profile[16..20].copy_from_slice(b"RGB ");
         let mut jpeg = Vec::new();
         let mut encoder = image::codecs::jpeg::JpegEncoder::new(&mut jpeg);
