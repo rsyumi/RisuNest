@@ -22,8 +22,12 @@ vi.mock('src/ts/stores.svelte', async () => ({
 vi.mock('../modules', () => ({ getModuleMcps: () => [...mocks.configured] }))
 vi.mock('src/ts/alert', () => ({ alertError: mocks.error, alertInput: mocks.input, alertConfirm: mocks.confirm, alertNormal: vi.fn(), alertToast: vi.fn() }))
 vi.mock('src/ts/platform', async () => (await import('src/ts/platform.testSupport')).platformModule(() => ({ runtime: mocks.desktop ? 'tauri' : 'web', os: 'windows' })))
-vi.mock('src/ts/util', () => ({ sleep: async () => {} }))
+vi.mock('src/ts/util', () => ({ sleep: (ms: number) => new Promise(resolve => setTimeout(resolve, ms)) }))
 vi.mock(import('src/ts/globalApi.svelte'), () => ({ fetchNative: vi.fn(), openURL: vi.fn() }))
+vi.mock('./risuaccess', () => ({ RisuAccessClient: class {
+    async checkHandshake() {}
+    async getToolList() { return [] }
+} }))
 vi.mock('./pluginmcp', () => ({ registeredCustomPluginMCPs: new Map() }))
 vi.mock('@tauri-apps/plugin-shell', () => ({ Command: { create: mocks.create } }))
 vi.mock('./mcplib', () => ({
@@ -31,10 +35,15 @@ vi.mock('./mcplib', () => ({
     MCPClient: class {
         serverInfo = { serverInfo: { name: 'Synthetic MCP', version: '1' } }
         customTransport?: { send(message: unknown): Promise<void> }
+        initialized = false
+        onDestroy?: () => void
         async checkHandshake() {
             await this.customTransport?.send({ jsonrpc: '2.0', id: 'init', method: 'initialize' })
+            this.initialized = true
             return {}
         }
+        async getToolList() { return [{ name: 'local' }] }
+        destroy() { this.onDestroy?.() }
     },
 }))
 
@@ -77,8 +86,7 @@ describe('desktop MCP stdio framing', () => {
             const message = JSON.parse(line)
             if (message.method === 'ping') mocks.stdout?.(JSON.stringify({ jsonrpc: '2.0', id: message.id, result: {} }))
         })
-        const { importMCPModule, initializeMCPs, MCPs } = await import('./mcp')
-        MCPs['internal:risuai'] = { checkHandshake: async () => ({}) } as never
+        const { importMCPModule, initializeMCPs } = await import('./mcp')
         await importMCPModule()
         expect(mocks.error).not.toHaveBeenCalled()
         expect(mocks.confirm).toHaveBeenCalledOnce()
@@ -87,7 +95,6 @@ describe('desktop MCP stdio framing', () => {
         expect(mocks.database.modules).toEqual([expect.objectContaining({ mcp: { url } })])
 
         mocks.configured = [url]
-        MCPs['internal:risuai'] = { checkHandshake: async () => ({}) } as never
         await initializeMCPs()
         expect(mocks.confirm).toHaveBeenCalledOnce()
         expect(mocks.spawn).toHaveBeenCalledOnce()
@@ -97,8 +104,7 @@ describe('desktop MCP stdio framing', () => {
         mocks.input.mockResolvedValue('stdio:{"command":"node","args":["synthetic.js"]}')
         mocks.confirm.mockResolvedValue(true)
         mocks.spawn.mockRejectedValue(new Error('Synthetic start failure'))
-        const { importMCPModule, MCPs } = await import('./mcp')
-        MCPs['internal:risuai'] = { checkHandshake: async () => ({}) } as never
+        const { importMCPModule } = await import('./mcp')
         await importMCPModule()
         expect(mocks.confirm).toHaveBeenCalledOnce()
         expect(mocks.database.modules).toEqual([])
@@ -107,8 +113,7 @@ describe('desktop MCP stdio framing', () => {
 
     it.each(['https://synthetic.invalid/mcp', 'stdio:{"url":"https://synthetic.invalid/mcp"}'])('registers %s without a local process confirmation', async url => {
         mocks.input.mockResolvedValue(url)
-        const { importMCPModule, MCPs } = await import('./mcp')
-        MCPs['internal:risuai'] = { checkHandshake: async () => ({}) } as never
+        const { importMCPModule } = await import('./mcp')
         await importMCPModule()
         expect(mocks.confirm).not.toHaveBeenCalled()
         expect(mocks.spawn).not.toHaveBeenCalled()
@@ -129,18 +134,15 @@ describe('desktop MCP stdio framing', () => {
 
     it('rejects local MCP runtime initialization outside desktop with localized copy', async () => {
         mocks.desktop = false
-        const { getMCPMeta, MCPs } = await import('./mcp')
-        MCPs['internal:risuai'] = { checkHandshake: async () => ({}) } as never
+        const { getMCPMeta } = await import('./mcp')
         await expect(getMCPMeta(['stdio:{"command":"node","args":[]}'])).rejects.toThrow((await import('src/lang')).language.mcpDesktopOnly)
         expect(mocks.spawn).not.toHaveBeenCalled()
     })
 
     it('requires local approval for a module arriving in the working set and remembers a decline for this session', async () => {
         mocks.configured = ['stdio:{"command":"node","args":["remote.js"]}']
-        const { initializeMCPs, MCPs } = await import('./mcp')
-        MCPs['internal:risuai'] = { checkHandshake: async () => ({}) } as never
+        const { initializeMCPs } = await import('./mcp')
         await initializeMCPs()
-        MCPs['internal:risuai'] = { checkHandshake: async () => ({}) } as never
         await initializeMCPs()
         expect(mocks.confirm).toHaveBeenCalledOnce()
         expect(mocks.spawn).not.toHaveBeenCalled()
@@ -176,7 +178,6 @@ describe('desktop MCP stdio framing', () => {
             }
         })
         const { initializeMCPs, MCPs } = await import('./mcp')
-        MCPs['internal:risuai'] = { checkHandshake: async () => ({}) } as never
         await initializeMCPs()
         const normal = {
             jsonrpc: '2.0' as const, id: 'normal', method: 'tools/list', params: { text: 'one\ntwo' },
@@ -200,7 +201,6 @@ describe('desktop MCP stdio framing', () => {
         const { getMCPMeta, MCPs } = await import('./mcp')
         const { MCPClient } = await vi.importActual<typeof import('./mcplib')>('./mcplib')
         const start = async () => {
-            MCPs['internal:risuai'] = { checkHandshake: async () => ({}) } as never
             await getMCPMeta([entry])
             const client = new MCPClient(entry)
             client.customTransport = (MCPs[entry] as InstanceType<typeof MCPClient>).customTransport
@@ -242,17 +242,7 @@ describe('desktop MCP stdio framing', () => {
         await vi.waitFor(() => expect(String(failure)).toContain('Failed to send stdio MCP request'))
     })
 
-    it('stops a local process that does not answer while it starts', async () => {
-        const kill = vi.fn()
-        mocks.spawn.mockResolvedValue({ write: mocks.write, kill })
-        const { start } = await startLocalMCP(() => undefined)
-        mocks.write.mockImplementation(async () => {})
-
-        await expect(start()).rejects.toThrow('MCP did not respond')
-        expect(kill).toHaveBeenCalledOnce()
-    })
-
-    it('leaves out a local server that does not start and does not start it again for the next message', async () => {
+    it('leaves out a local server that does not start and uses it once it does', async () => {
         const url = 'stdio:{"command":"node","args":["synthetic.js"]}'
         mocks.configured = [url]
         mocks.confirm.mockResolvedValue(true)
@@ -260,15 +250,16 @@ describe('desktop MCP stdio framing', () => {
         vi.spyOn(console, 'error').mockImplementation(() => undefined)
         const { getTools, getMCPMeta, MCPs } = await import('./mcp')
         const other = { checkHandshake: async () => ({}), getToolList: async () => [{ name: 'other' }], destroy() {} }
-        for (let message = 0; message < 2; message++) {
-            MCPs['internal:risuai'] = other as never
-            mocks.configured = ['internal:risuai', url]
-            expect((await getTools()).map(tool => tool.name)).toEqual(['other'])
-        }
-        expect(mocks.spawn).toHaveBeenCalledOnce()
-
+        MCPs['internal:dice'] = other as never
+        mocks.configured = ['internal:dice', url]
         await expect(getMCPMeta([url])).rejects.toThrow('Synthetic start failure')
-        expect(mocks.spawn).toHaveBeenCalledTimes(2)
+        expect((await getTools()).map(tool => tool.name)).toEqual(['other'])
+
+        mocks.spawn.mockResolvedValue({ write: mocks.write, kill: vi.fn() })
+        mocks.write.mockImplementation(async (line: string) => {
+            mocks.stdout?.(JSON.stringify({ jsonrpc: '2.0', id: JSON.parse(line).id, result: {} }))
+        })
+        expect((await getTools()).map(tool => tool.name)).toEqual(['other', 'local'])
     })
 
     it.each(['spawn ENOENT', 'No such file or directory (os error 2)', 'The system cannot find the file specified.'])

@@ -13,7 +13,8 @@ vi.mock('src/ts/stores.svelte', () => {
 vi.mock('src/ts/process/modules', () => ({}))
 vi.mock('src/ts/gui/tooltip', () => ({ tooltip: () => {} }))
 vi.mock('src/ts/alert', () => ({ alertConfirm: vi.fn(async () => true) }))
-vi.mock('src/ts/process/mcp/mcp', () => ({}))
+const mcp = vi.hoisted(() => ({ importMCPModule: vi.fn() }))
+vi.mock('src/ts/process/mcp/mcp', () => mcp)
 vi.mock('src/ts/interchangeability', () => ({}))
 vi.mock('src/ts/characters', () => ({}))
 vi.mock('src/lib/SideBars/LoreBook/LoreBookList.svelte', () => ({ default: () => {} }))
@@ -192,4 +193,21 @@ it('drops the approval of a local MCP command once no remaining module runs it',
     expect(singleKey).not.toBe(sharedKey)
     await remove('Shared B')
     await vi.waitFor(() => expect(getDeviceMarkers().getItem('mcpStdioApprovals')).toBeNull())
+})
+
+it.each(['the same button', 'leaving the page'])('stops the start of a tool server with %s', async (way) => {
+    let stopped: AbortSignal
+    mcp.importMCPModule.mockImplementation((signal: AbortSignal) => {
+        stopped = signal
+        return new Promise<void>(resolve => signal.addEventListener('abort', () => resolve()))
+    })
+    instance = mount(ModuleSettings, { target: document.body })
+    const button = [...document.querySelectorAll('button')].at(-2)!
+    button.click()
+    await tick()
+    expect(stopped!.aborted).toBe(false)
+    if (way === 'leaving the page') await unmount(instance)
+    else document.querySelector<HTMLButtonElement>(`button[aria-label="${languageEnglish.cancel}"]`)!.click()
+    expect(stopped!.aborted).toBe(true)
+    if (way === 'leaving the page') instance = undefined as never
 })

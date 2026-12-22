@@ -231,7 +231,13 @@ async function requestChatDataUnderHold(arg:requestDataArgument, model:ModelMode
     const beforePlugin = arg.pluginDispatch?.beforePlugin
     const db = getDatabase()
     const fallBackModels:string[] = safeStructuredClone(db?.fallbackModels?.[model] ?? [])
-    const tools = arg.tools ?? (await getTools(arg.pluginDispatch))
+    let tools = arg.tools
+    try {
+        tools ??= await getTools(arg.pluginDispatch, abortSignal ?? undefined)
+    } catch (error) {
+        if(beforePlugin || !abortSignal?.aborted) throw error
+        return { type: 'fail', result: 'Aborted' }
+    }
     fallBackModels.push('')
     let da:requestDataResponse
 

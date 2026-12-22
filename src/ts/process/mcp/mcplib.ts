@@ -81,6 +81,9 @@ export class MCPLoginRequiredError extends Error {
     constructor() { super('The MCP server requires a login') }
 }
 
+/** Logins ask for a code, so one follows another. */
+let lastLogin: Promise<unknown> = Promise.resolve()
+
 export class MCPClient{
     mcpClientObjectId:string = v4()
     sessionId:string|null = null
@@ -92,6 +95,10 @@ export class MCPClient{
     accessToken:string|null = null
     /** Whether connecting may ask the user to log in. */
     mayLogin:boolean = false
+    /** The handshake that runs. Two at once would use a refresh token twice. */
+    private connecting: Promise<MCPClient['serverInfo']>|null = null
+    private destroyed:boolean = false
+    private openRequests:Set<AbortController> = new Set()
     sseResponses:Record<string, JsonRPC> = {}
     sseIdDone:Set<string|number> = new Set()
     protocolVersion:'2025-03-26' | '2024-11-05' = '2025-03-26'
@@ -264,7 +271,7 @@ export class MCPClient{
         const initMethod = options.initMethod || 'none'
         let httpStatus = 500
         const url = this.sseEndpoint ?? this.url
-
+        const { sessionId, accessToken, sseEndpoint } = this
 
         const body = method === 'response' ? {
             jsonrpc: "2.0",
@@ -330,6 +337,8 @@ export class MCPClient{
             })
         }
 
+        const abortController = new AbortController()
+        this.openRequests.add(abortController)
         try {
 
             const headers:Record<string, string> = !this.sseEndpoint ? {
@@ -348,7 +357,6 @@ export class MCPClient{
                 headers['Authorization'] = `Bearer ${this.accessToken}`
             }
 
-            const abortController = new AbortController()
             const requestParams = {
                 body: JSON.stringify(body),
                 method:  "POST",
@@ -413,18 +421,17 @@ export class MCPClient{
             }
 
 
+            const refused = ((sessionId || sseEndpoint) && response.status === 404) || (accessToken && response.status === 401)
+            if(refused && !options.reconnected && !(sseEndpoint && initMethod !== 'none')){
+                // Another request may already have started over.
+                if(this.sessionId === sessionId && this.accessToken === accessToken && this.sseEndpoint === sseEndpoint) this.reset()
+                // A new session or access token comes from a new handshake.
+                if(initMethod === 'none' && !options.notifications) await this.checkHandshake()
+                return await this.request(method, params, { ...options, reconnected: true })
+            }
+
             if(responsePromise){
                 return responsePromise
-            }
-            
-            if(!options.reconnected && (
-                (this.sessionId && response.status === 404) ||
-                (this.accessToken && response.status === 401)
-            )){
-                this.destroy()
-                // A new session or access token comes from a new handshake.
-                if(initMethod === 'none' && !options.notifications) await this.handshake()
-                return this.request(method, params, { ...options, reconnected: true })
             }
 
             const contentType = response.headers.get('Content-Type') || ''
@@ -484,6 +491,8 @@ export class MCPClient{
                     headers: {}
                 }
             }
+        } finally {
+            this.openRequests.delete(abortController)
         }
     }
     
@@ -508,13 +517,14 @@ export class MCPClient{
             return this.serverInfo
         }
         else{
-            return this.handshake()
+            return this.connecting ??= this.handshake().finally(() => { this.connecting = null })
         }
     }
     
     /** `refreshed` tells that the access token in use came from the stored refresh token. */
     async handshake(refreshed = false){
 
+        if(this.destroyed) throw new Error('MCP client stopped')
         console.log("MCP Handshake", this.url, this.mcpClientObjectId)
         this.protocolVersion = '2025-03-26' //default to latest version
         let {rpc:d,http} = await this.request('initialize', {
@@ -545,11 +555,12 @@ export class MCPClient{
             }
 
             const abortController = new AbortController()
+            this.openRequests.add(abortController)
             const connection = await fetchNative(this.url, {
                 method: "GET",
                 headers: headers,
                 signal: abortController.signal
-            })
+            }).finally(() => this.openRequests.delete(abortController))
 
             if(connection.status !== 200){
                 throw new Error(`Failed to connect to MCP server: ${connection.status} ${connection.statusText}`)
@@ -616,7 +627,12 @@ export class MCPClient{
 
         if(http.status === 401){
             const renewed = !refreshed && await this.refreshAccessToken()
-            if(!renewed) await this.oauthLogin()
+            if(!renewed){
+                if(!this.mayLogin) throw new MCPLoginRequiredError()
+                const login = lastLogin.catch(() => {}).then(() => this.oauthLogin())
+                lastLogin = login
+                await login
+            }
             return this.handshake(renewed)
         }
 
@@ -675,7 +691,7 @@ export class MCPClient{
     }
 
     async oauthLogin(){
-        if(!this.mayLogin) throw new MCPLoginRequiredError()
+        if(this.destroyed) throw new Error('MCP client stopped')
 
         const OauthDiscovery = new URL(this.url)
         OauthDiscovery.pathname = "/.well-known/oauth-authorization-server"
@@ -897,7 +913,8 @@ export class MCPClient{
         return content
     }
 
-    destroy(){
+    /** Forgets the session, so that the next use connects again. */
+    private reset(){
         this.initialized = false
         this.sessionId = null
         this.accessToken = null
@@ -909,6 +926,12 @@ export class MCPClient{
         }
         this.sseIdDone.clear()
         this.sses = []
+    }
+
+    destroy(){
+        this.destroyed = true
+        this.reset()
+        for(const request of this.openRequests) request.abort()
         this.onDestroy?.()
     }
 

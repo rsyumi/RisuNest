@@ -2,7 +2,8 @@ import { configurePluginStartup, pluginStartupState } from 'src/ts/plugins/plugi
 import { language } from 'src/lang'
 import { LLMFormat } from "src/ts/model/types";
 import { beforeEach, expect, it, onTestFinished, vi } from "vitest";
-import { requestChatDataMain } from "./request";
+import { getTools } from "../mcp/mcp";
+import { requestChatData, requestChatDataMain } from "./request";
 
 const mocks = vi.hoisted(() => ({
   format: 15,
@@ -353,3 +354,13 @@ class SyntheticSocket {
     this.onmessage?.({ data: JSON.stringify(value) });
   }
 }
+
+it("ends a request that is stopped while it waits for the tool servers", async () => {
+  vi.mocked(getTools).mockImplementationOnce((_dispatch, signal) =>
+    new Promise((_, reject) => signal?.addEventListener("abort", () => reject(signal.reason), { once: true })));
+  const caller = new AbortController();
+  const response = requestChatData({ formated: [{ role: "user", content: "synthetic" }], bias: {} }, "model", caller.signal);
+  setTimeout(() => caller.abort());
+  await expect(response).resolves.toEqual({ type: "fail", result: "Aborted" });
+  expect(mocks.fetch).not.toHaveBeenCalled();
+});

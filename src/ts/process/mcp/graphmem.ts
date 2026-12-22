@@ -4,6 +4,9 @@ import { MCPClientLike } from "./internalmcp";
 import type { MCPTool, RPCToolCallContent } from "./mcplib";
 import { HypaProcesser } from "../memory/hypamemory";
 
+/** A reading that follows many connections would otherwise return most of a large graph. */
+const MAX_ENTRIES_PER_TERM = 30;
+
 type GraphIndex = {
     name: string;
     summary: string;
@@ -159,8 +162,8 @@ export class GraphMemClient extends MCPClientLike {
             let found = search_depth > 0 ? await search(query[i]) : [];
             for(let depth = 1; found.length > 0; depth++){
                 const newEntries = found.filter(entry => !currentEntries.has(entry));
-                for(const entry of newEntries) currentEntries.add(entry);
-                if(depth >= search_depth) break;
+                for(const entry of newEntries.slice(0, MAX_ENTRIES_PER_TERM - currentEntries.size)) currentEntries.add(entry);
+                if(depth >= search_depth || currentEntries.size === MAX_ENTRIES_PER_TERM) break;
 
                 found = [];
                 for(const connection of new Set(newEntries.flatMap(e => e.connections ?? []))){

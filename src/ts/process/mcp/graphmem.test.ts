@@ -104,3 +104,27 @@ it.each([
     // Every embedded text is paid for.
     expect(live.embedded).toHaveLength(new Set(live.embedded).size)
 })
+
+it('keeps the closest entries of a term whose connections reach far', async () => {
+    const graph = [
+        ...Array.from({ length: 60 }, (_, i) => ({ name: `ship ${i}`, summary: 'synthetic', connections: [] })),
+        { name: 'harbor', summary: 'synthetic', connections: Array.from({ length: 60 }, (_, i) => `ship ${i}`) },
+    ]
+    const conversation = {
+        id: 'conversation', message: [],
+        scriptstate: { $graphmem_graph: JSON.stringify(graph) },
+    } as unknown as Chat
+    live.database = {
+        characters: [{ chaId: 'character', chatPage: 0, chats: [conversation], defaultVariables: '' }],
+        templateDefaultVariables: '',
+    } as unknown as Database
+    live.session = new ActiveConversationSession({
+        characterId: 'character', conversationId: 'conversation', conversation, storeRevision: 0,
+    })
+
+    const [content] = await new GraphMemClient().callTool('readMemory', { query: ['harbor'] })
+
+    const [{ entries }]: { entries: typeof graph }[] = JSON.parse((content as { text: string }).text)
+    expect(entries).toHaveLength(30)
+    expect(entries.slice(0, 3).map(({ name }) => name)).toEqual(['harbor', 'ship 0', 'ship 1'])
+})
