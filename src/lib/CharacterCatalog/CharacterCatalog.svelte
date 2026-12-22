@@ -20,7 +20,7 @@
     import Undo2Icon from '@lucide/svelte/icons/undo-2'
     import XIcon from '@lucide/svelte/icons/x'
     import { onDestroy } from 'svelte'
-    import { language } from 'src/lang'
+    import { currentLocale, language } from 'src/lang'
     import { addCharacter, changeChar } from 'src/ts/characters'
     import {
         folderOfCharacters,
@@ -82,7 +82,7 @@
     }
     const archiveAvailable = archiveIsAvailable()
     const supportsAutomaticLoading = typeof IntersectionObserver !== 'undefined'
-    const agoFormatter = new Intl.RelativeTimeFormat(navigator.languages, { style: 'short' })
+    const agoFormatter = $derived(new Intl.RelativeTimeFormat(currentLocale(), { style: 'short' }))
 
     const imagePriority = new RepresentativeImageList()
     onDestroy(() => {

@@ -5,7 +5,6 @@
  */
 
 import type { SettingItem } from './types';
-import { language } from "src/lang";
 
 export const accessibilitySettingsItems: SettingItem[] = [
     // Header
@@ -159,12 +158,12 @@ export const accessibilitySettingsItems: SettingItem[] = [
         condition: (ctx) => ctx.db.autoScrollToNewMessage && !ctx.db.alwaysScrollToNewMessage,
         options: {
             selectOptions: [
-                { value: 'bottom-center', label: language.newMessageButtonBottomCenter },
-                { value: 'bottom-right', label: language.newMessageButtonBottomRight },
-                { value: 'bottom-left', label: language.newMessageButtonBottomLeft },
-                { value: 'floating-circle', label: language.newMessageButtonFloatingCircle },
-                { value: 'right-center', label: language.newMessageButtonRightCenter },
-                { value: 'top-bar', label: language.newMessageButtonTopBar }
+                { value: 'bottom-center', labelKey: 'newMessageButtonBottomCenter' },
+                { value: 'bottom-right', labelKey: 'newMessageButtonBottomRight' },
+                { value: 'bottom-left', labelKey: 'newMessageButtonBottomLeft' },
+                { value: 'floating-circle', labelKey: 'newMessageButtonFloatingCircle' },
+                { value: 'right-center', labelKey: 'newMessageButtonRightCenter' },
+                { value: 'top-bar', labelKey: 'newMessageButtonTopBar' }
             ]
         }
     },

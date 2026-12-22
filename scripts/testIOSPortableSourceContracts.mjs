@@ -23,6 +23,7 @@ writeFileSync(source, sourceContents.replace(sourceClass, `${sourceClass}
                          "Portable source dropped with unfinished cleanup")
         }`))
 copyFileSync(new URL('../crates/tauri-plugin-ios-native/ios/Tests/PortableSourceCustodyTests.swift', import.meta.url), join(tests, 'PortableSourceCustodyTests.swift'))
+copyFileSync(new URL('../crates/tauri-plugin-ios-native/ios/Sources/AppLocalization.swift', import.meta.url), join(sources, 'AppLocalization.swift'))
 const fileState = join(sources, 'NativeFileState.swift')
 copyFileSync(new URL('../crates/tauri-plugin-ios-native/ios/Sources/NativeFileState.swift', import.meta.url), fileState)
 copyFileSync(new URL('../crates/tauri-plugin-ios-native/ios/Tests/NativeFileStateTests.swift', import.meta.url), join(tests, 'NativeFileStateTests.swift'))
@@ -73,6 +74,7 @@ try {
     run('BackgroundWorkTextTests')
     const originalWorkText = readFileSync(workText, 'utf8')
     for (const [before, after, test] of [
+        ['leftAt: Date?, bundle: Bundle = AppLocalization.bundle', 'leftAt: Date?, bundle: Bundle = .main', 'testTaskAndFileMessagesFollowTheCurrentAppLanguage'],
         ['if keepRunning { return', 'if keepRunning && work.isEmpty { return', 'testKeepingTheAppRunningShowsOnlyThatWithTheTimeSinceLeavingEvenWhileWorkRuns'],
         ['since: leftAt) }', 'since: nil) }', 'testKeepingTheAppRunningShowsOnlyThatWithTheTimeSinceLeavingEvenWhileWorkRuns'],
         ['held.map(\\.startedAt).min()', 'held.map(\\.startedAt).max()', 'testOneKindOfWorkShowsItsLabelAndTheTimeSinceTheEarliestTaskBegan'],

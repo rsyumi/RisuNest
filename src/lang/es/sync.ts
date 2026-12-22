@@ -10,7 +10,7 @@ export const sync = {
         reviewTitle: "Comprobar servidor",
         connectHint: "Al conectarte, se descargará la biblioteca del servidor de sincronización en este dispositivo. Si la biblioteca es grande, puede tardar un poco.",
         connectRowHelp: "Pega el código de registro generado en el servidor. Cada dispositivo necesita su propio código de registro.",
-        enterCode: "Ingresa el código de registro",
+        enterCode: "Introduce el código de registro",
         residency: {
             title: "Almacenamiento de recursos",
             description: "Si guardas todos los recursos en este dispositivo, se cargarán más rápido, pero la sincronización tardará más y se usará más espacio. Si los cargas desde el servidor cuando los necesites, ahorrarás espacio. Se conservará en este dispositivo el icono actual de cada personaje que no esté en la papelera.",
@@ -70,7 +70,7 @@ export const sync = {
         downloadThenDisconnect: "Descargar y desconectar",
         downloadFailedKeptConnection: "No se pudieron descargar los archivos, por lo que se mantuvo la conexión. Vuelve a intentarlo o desconéctate sin descargarlos.",
         syncNow: "Sincronizar ahora",
-        disconnected: "Sin conexión",
+        disconnected: "No conectado",
         ready: "Conectado",
         lastSuccess: "Última sincronización",
         running: "Sincronizando",

@@ -167,7 +167,7 @@ export const library = {
     },
     presetBinding: {
         label: "프리셋 바인딩",
-        missing: "바인딩한 프리셋 없음 · 현재 프리셋 사용",
+        missing: "바인딩한 프리셋을 찾을 수 없음 · 현재 프리셋 사용",
         saveFailed: "프리셋 바인딩을 저장하지 못했습니다.",
     },
     moduleScope: {

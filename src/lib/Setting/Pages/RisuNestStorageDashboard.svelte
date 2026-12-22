@@ -95,11 +95,11 @@
     let keptRows: KeptStorageRows | undefined = $state()
     let totalBytes = $derived(cardBytes('total') + Object.values(keptBytes).reduce((sum: number, bytes) => sum + (bytes ?? 0), 0))
     // Darker shades of the database, record and snapshot colors, visible on both themes.
-    const keptSegments: { id: KeptStorageKind; label: string; color: string }[] = [
+    const keptSegments: { id: KeptStorageKind; label: string; color: string }[] = $derived([
         { id: 'models', label: language.risuNest.storage.downloadedModels, color: 'bg-secondary-600' },
         { id: 'translationModels', label: language.risuNest.storage.translationModels, color: 'bg-primary-700' },
         { id: 'preservedSources', label: language.risuNest.storage.preservedSources, color: 'bg-success-600' },
-    ]
+    ])
     // Built as one string so the separators keep their spaces.
     let offDeviceNote = $derived(
         view.residency

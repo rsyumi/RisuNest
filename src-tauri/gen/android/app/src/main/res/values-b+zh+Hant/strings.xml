@@ -1,6 +1,6 @@
 <resources>
     <string name="press_back_again_to_exit">再按一次返回鍵即可結束</string>
-    <string name="renderer_recovery_warning">上次工作階段中，Android WebView 算繪程序已停止運作。已重新開啟儲存的資料，但你可能需要重新輸入最近尚未儲存的變更。</string>
+    <string name="renderer_recovery_warning">上次工作階段中，Android WebView 算繪程序已停止運作。已重新開啟儲存的資料，但您可能需要重新輸入最近尚未儲存的變更。</string>
     <string name="webview_provider_missing">無法使用 Android 系統 WebView。請先安裝或啟用，再使用這個應用程式。</string>
     <string name="webview_provider_outdated">Android 系統 WebView %1$s 版本過舊，無法執行這個應用程式。請更新至 %2$d 以上版本。</string>
     <string name="webview_provider_unknown_version">無法確認 Android 系統 WebView 提供程式 %1$s 的版本。請先更新該提供程式，再使用這個應用程式。</string>

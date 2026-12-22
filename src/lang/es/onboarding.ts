@@ -11,7 +11,7 @@ export const onboarding = {
         back: "Atrás",
         home: {
             title: "Elige cómo empezar.",
-            lead: "Si empiezas ahora, podrás restaurar y sincronizar los datos en cualquier momento desde los ajustes.",
+            lead: "Si empiezas ahora, podrás restaurar y sincronizar los datos en cualquier momento desde la configuración.",
             freshTitle: "Empezar ahora",
             freshDesc: "Empieza sin ajustes previos. Elige esta opción si prefieres configurar la aplicación por tu cuenta.",
             importTitle: "Importar desde un archivo de copia de seguridad",
@@ -42,8 +42,8 @@ export const onboarding = {
         },
         hub: {
             title: "Conexión al servidor de sincronización",
-            lead: "En «Registro de dispositivos» del servidor de sincronización, genera un código de registro para este dispositivo y pégalo a continuación.",
-            leadScan: "En «Registro de dispositivos» del servidor de sincronización, genera un código de registro para este dispositivo y escanea el código QR o pega el código de registro a continuación.",
+            lead: "En el servidor de sincronización, pulsa «기기 등록» para generar un código de registro para este dispositivo. Pégalo a continuación.",
+            leadScan: "En el servidor de sincronización, pulsa «기기 등록» para generar un código de registro para este dispositivo. Escanea el código QR o pega el código de registro a continuación.",
         },
         external: {
             title: "Conectar almacenamiento externo",
@@ -51,11 +51,11 @@ export const onboarding = {
             stepKey: "Introduce el servicio y la ubicación del almacenamiento o importa los ajustes de conexión.",
             stepCode: "Introduce la clave de recuperación que guardaste.",
             stepPick: "Comprueba el servicio y la carpeta, inicia sesión y conéctate.",
-            unsupported: "El almacenamiento externo está disponible en las aplicaciones de Android y de escritorio.",
+            unsupported: "El almacenamiento externo está disponible en las aplicaciones para Android, iOS y escritorio.",
             syncingLead: "No cierres la aplicación hasta que termine la operación.",
             restoreTitle: "Seleccionar copia de seguridad",
             restoreLead: "Estas son las copias de seguridad del almacenamiento, de la más reciente a la más antigua. Selecciona la que quieras restaurar.",
-            restoreEmpty: "Este almacenamiento aún no tiene copias de seguridad. Puedes empezar ahora y crear una copia desde los ajustes.",
+            restoreEmpty: "Este almacenamiento aún no tiene copias de seguridad. Puedes empezar ahora y crear una copia desde la configuración.",
             restoreMore: "Ver más copias anteriores",
             restore: "Restaurar y empezar",
             restoreNote: "Todos los datos de RisuNest en este dispositivo se reemplazarán por los de la copia de seguridad.",

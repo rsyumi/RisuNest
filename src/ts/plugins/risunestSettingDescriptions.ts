@@ -23,17 +23,11 @@ const controlTypes: ReadonlySet<SettingItem['type']> = new Set([
     'check', 'text', 'number', 'textarea', 'slider', 'select', 'segmented', 'color',
 ])
 
-/** Choices a control offers that start an action instead of setting the value, per key. */
-export const risunestSettingActionChoices: Readonly<Record<string, readonly unknown[]>> = {
-    // A legacy action value must never be persisted by a plugin.
-    language: ['translang'],
-}
-
 function nonEmptyText(value: unknown): string | undefined {
     return typeof value === 'string' && value.length > 0 ? value : undefined
 }
 
-function describeItem(key: string, item: SettingItem, resolver: RisunestSettingTextResolver): RisunestSettingDescription {
+function describeItem(item: SettingItem, resolver: RisunestSettingTextResolver): RisunestSettingDescription {
     const description: RisunestSettingDescription = {}
     const label = nonEmptyText(resolver.label(item))
     if (label) description.label = label
@@ -49,10 +43,8 @@ function describeItem(key: string, item: SettingItem, resolver: RisunestSettingT
     const choices = item.type === 'select' ? item.options?.selectOptions
         : item.type === 'segmented' ? item.options?.segmentOptions
             : undefined
-    const actions = Object.hasOwn(risunestSettingActionChoices, key) ? risunestSettingActionChoices[key] : []
-    const values = choices?.filter((choice) => !actions.includes(choice.value))
-    if (values?.length) {
-        description.options = values.map((choice) => {
+    if (choices?.length) {
+        description.options = choices.map((choice) => {
             const translated = choice.labelKey ? resolver.text(choice.labelKey) : undefined
             const optionLabel = nonEmptyText(translated) ?? nonEmptyText(choice.label)
             return optionLabel === undefined ? { value: choice.value } : { value: choice.value, label: optionLabel }
@@ -77,7 +69,7 @@ export function describeSettingItems(
             const key = item.bindKey
             if (typeof key === 'string' && keys.has(key) && !descriptions.has(key) && controlTypes.has(item.type)
                 && item.bindPath === undefined && !item.getValue && !item.setValue) {
-                descriptions.set(key, describeItem(key, item, resolver))
+                descriptions.set(key, describeItem(item, resolver))
             }
             if (item.options?.children) visit(item.options.children)
         }

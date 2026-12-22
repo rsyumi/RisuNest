@@ -53,6 +53,7 @@
     "barcode-scanner:allow-check-permissions",
     "barcode-scanner:allow-request-permissions",
     "ios-native:allow-state",
+    "ios-native:allow-set-locale",
     "ios-native:allow-begin",
     "ios-native:allow-end",
     "ios-native:allow-request-notifications",

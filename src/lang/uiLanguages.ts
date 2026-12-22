@@ -27,3 +27,17 @@ export function uiLanguageFor(locale: string | undefined): UiLocale {
 export function storedLanguage(locale: string): string {
     return locale === 'zh-Hans' ? 'cn' : locale
 }
+
+/** Prefer a script-specific translation, then the generic ISO language for multilingual content. */
+export function contentLanguage(entries: Record<string, string>, code: string): string {
+    if (Object.hasOwn(entries, code)) return code
+    const locale = uiLanguageFor(code)
+    if (Object.hasOwn(entries, locale)) return locale
+    if (locale === 'zh-Hans' || locale === 'zh-Hant') {
+        const matching = Object.keys(entries).find(key =>
+            (key === 'cn' || /^zh[-_]/i.test(key)) && uiLanguageFor(key) === locale)
+        if (matching) return matching
+        if (Object.hasOwn(entries, 'zh')) return 'zh'
+    }
+    return Object.hasOwn(entries, 'en') ? 'en' : 'xx'
+}

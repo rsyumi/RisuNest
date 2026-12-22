@@ -43,20 +43,20 @@
         modelInfo.parameters.includes('reasoning_effort_xhigh')
     )
     let hasVerbosity = $derived(modelInfo.parameters.includes('verbosity'))
-    const verbosityOptions = [
-        { value: 0, label: 'Low' },
-        { value: 1, label: 'Medium' },
-        { value: 2, label: 'High' },
-    ]
+    let verbosityOptions = $derived([
+        { value: 0, label: language.modelSettings.low },
+        { value: 1, label: language.modelSettings.medium },
+        { value: 2, label: language.modelSettings.high },
+    ])
     let reasoningEffortOptions = $derived([
         ...(!modelInfo.parameters.includes('reasoning_effort_min_medium') ? [{
             value: -1,
-            label: modelInfo.parameters.includes('reasoning_effort_none') ? 'None' : 'Minimal',
+            label: modelInfo.parameters.includes('reasoning_effort_none') ? language.none : language.parameterLabels.minimal,
         }] : []),
-        ...(!modelInfo.parameters.includes('reasoning_effort_min_medium') ? [{ value: 0, label: 'Low' }] : []),
-        { value: 1, label: 'Medium' },
-        { value: 2, label: 'High' },
-        ...(modelInfo.parameters.includes('reasoning_effort_xhigh') ? [{ value: 3, label: 'XHigh' }] : []),
+        ...(!modelInfo.parameters.includes('reasoning_effort_min_medium') ? [{ value: 0, label: language.modelSettings.low }] : []),
+        { value: 1, label: language.modelSettings.medium },
+        { value: 2, label: language.modelSettings.high },
+        ...(modelInfo.parameters.includes('reasoning_effort_xhigh') ? [{ value: 3, label: language.modelSettings.xhigh }] : []),
     ])
 
     $effect(() => {
@@ -81,7 +81,7 @@
 <SliderInput min={0} max={1} marginBottom step={0.01} fixed={2} bind:value={value.min_p} disableable/>
 <span class="text-textcolor">Top A</span>
 <SliderInput min={0} max={1} marginBottom step={0.01} fixed={2} bind:value={value.top_a} disableable/>
-<span class="text-textcolor">Top P</span>
+<span class="text-textcolor">{language.topP}</span>
 <SliderInput min={0} max={1} marginBottom step={0.01} fixed={2} bind:value={value.top_p} disableable/>
 <span class="text-textcolor">{language.frequencyPenalty}</span>
 <SliderInput min={0} max={200} marginBottom step={0.01} fixed={2} bind:value={value.frequency_penalty} disableable/>
@@ -93,7 +93,7 @@
 <SegmentedControl bind:value={value.reasoning_effort} options={reasoningEffortOptions} />
 {/if}
 {#if hasVerbosity}
-<span class="text-textcolor">{'Verbosity'}</span>
+<span class="text-textcolor">{language.parameterLabels.verbosity}</span>
 <SegmentedControl bind:value={value.verbosity} options={verbosityOptions} />
 {/if}
 

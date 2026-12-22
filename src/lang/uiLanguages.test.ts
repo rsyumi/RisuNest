@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest'
-import { UI_LANGUAGES, storedLanguage, uiLanguageFor } from './uiLanguages'
+import { contentLanguage, UI_LANGUAGES, storedLanguage, uiLanguageFor } from './uiLanguages'
 import { changeLanguage, currentLocale, language, loadLanguage } from './index'
 
 it.each([
@@ -33,4 +33,13 @@ it('loads every saved language and exports other dictionaries without changing t
     } finally {
         await changeLanguage('en')
     }
+})
+
+it('matches saved Chinese locales to content without losing the preferred script', () => {
+    const entries = { zh: 'Chinese', 'zh-TW': 'Traditional', cn: 'Simplified', en: 'English' }
+    expect(contentLanguage(entries, 'zh-Hant')).toBe('zh-TW')
+    expect(contentLanguage(entries, 'zh-Hans')).toBe('cn')
+    expect(contentLanguage({ zh: 'Chinese', en: 'English' }, 'cn')).toBe('zh')
+    expect(contentLanguage({ zh: 'Chinese', en: 'English' }, 'zh-Hant')).toBe('zh')
+    expect(contentLanguage(entries, 'de')).toBe('en')
 })

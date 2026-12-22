@@ -105,7 +105,7 @@ export const penaltyParameterItems: SettingItem[] = [
     {
         id: 'params.topP',
         type: 'slider',
-        fallbackLabel: 'Top P',
+        labelKey: 'topP',
         bindKey: 'top_p',
         condition: (ctx) => ctx.modelInfo.parameters.includes('top_p'),
         options: {
@@ -135,9 +135,9 @@ export const modelSpecificParameterItems: SettingItem[] = [
             ctx.modelInfo.flags.includes(LLMFlags.claudeAdaptiveThinking),
         options: {
             segmentOptions: [
-                { value: 'off', label: 'Off' },
-                { value: 'budget', label: 'Budget (Manual Tokens)', condition: (ctx) => ctx.modelInfo.flags.includes(LLMFlags.claudeThinking) },
-                { value: 'adaptive', label: 'Adaptive', condition: (ctx) => ctx.modelInfo.flags.includes(LLMFlags.claudeAdaptiveThinking) },
+                { value: 'off', labelKey: 'modelSettings.off' },
+                { value: 'budget', labelKey: 'modelSettings.budget', condition: (ctx) => ctx.modelInfo.flags.includes(LLMFlags.claudeThinking) },
+                { value: 'adaptive', labelKey: 'modelSettings.adaptive', condition: (ctx) => ctx.modelInfo.flags.includes(LLMFlags.claudeAdaptiveThinking) },
             ]
         },
         keywords: ['thinking', 'type', 'mode', 'adaptive', 'budget'],
@@ -145,14 +145,14 @@ export const modelSpecificParameterItems: SettingItem[] = [
     {
         id: 'params.deepseekThinkingType',
         type: 'segmented',
-        fallbackLabel: 'Thinking Mode',
+        labelKey: 'thinkingType',
         bindKey: 'deepseekThinkingType',
         condition: (ctx) =>
             ctx.modelInfo.flags.includes(LLMFlags.deepSeekThinkingToggle),
         options: {
             segmentOptions: [
-                { value: 'off', label: 'Off' },
-                { value: 'enabled', label: 'Enabled' },
+                { value: 'off', labelKey: 'modelSettings.off' },
+                { value: 'enabled', labelKey: 'modelSettings.on' },
             ]
         },
         keywords: ['thinking', 'type', 'mode', 'deepseek', 'reasoning'],
@@ -183,11 +183,11 @@ export const modelSpecificParameterItems: SettingItem[] = [
             resolveClaudeThinkingType(ctx.modelInfo.flags, ctx.db.thinkingType) === 'adaptive',
         options: {
             segmentOptions: [
-                { value: 'low', label: 'Low' },
-                { value: 'medium', label: 'Medium' },
-                { value: 'high', label: 'High' },
-                { value: 'xhigh', label: 'XHigh', condition: (ctx) => ctx.modelInfo.flags.includes(LLMFlags.claudeXHighEffort) },
-                { value: 'max', label: 'Max' },
+                { value: 'low', labelKey: 'modelSettings.low' },
+                { value: 'medium', labelKey: 'modelSettings.medium' },
+                { value: 'high', labelKey: 'modelSettings.high' },
+                { value: 'xhigh', labelKey: 'modelSettings.xhigh', condition: (ctx) => ctx.modelInfo.flags.includes(LLMFlags.claudeXHighEffort) },
+                { value: 'max', labelKey: 'modelSettings.max' },
             ]
         },
         keywords: ['adaptive', 'thinking', 'effort'],
@@ -195,15 +195,15 @@ export const modelSpecificParameterItems: SettingItem[] = [
     {
         id: 'params.deepseekReasoningEffort',
         type: 'segmented',
-        fallbackLabel: 'Reasoning Effort',
+        labelKey: 'modelSettings.effort',
         bindKey: 'deepseekReasoningEffort',
         condition: (ctx) =>
             ctx.modelInfo.flags.includes(LLMFlags.deepSeekThinkingToggle) &&
             ctx.db.deepseekThinkingType === 'enabled',
         options: {
             segmentOptions: [
-                { value: 'high', label: 'High' },
-                { value: 'max', label: 'Max' },
+                { value: 'high', labelKey: 'modelSettings.high' },
+                { value: 'max', labelKey: 'modelSettings.max' },
             ]
         },
         keywords: ['deepseek', 'reasoning', 'effort'],
@@ -255,7 +255,7 @@ export const modelSpecificParameterItems: SettingItem[] = [
     {
         id: 'params.repetitionPenalty',
         type: 'slider',
-        fallbackLabel: 'Repetition penalty',
+        labelKey: 'dialogs.repetition',
         bindKey: 'repetition_penalty',
         condition: (ctx) => ctx.modelInfo.parameters.includes('repetition_penalty'),
         options: {
@@ -270,7 +270,7 @@ export const modelSpecificParameterItems: SettingItem[] = [
     {
         id: 'params.reasoningEffort',
         type: 'segmented',
-        fallbackLabel: 'Reasoning Effort',
+        labelKey: 'dialogs.reasoning',
         bindKey: 'reasoningEffort',
         condition: (ctx) =>
             ctx.modelInfo.parameters.includes('reasoning_effort') ||
@@ -279,12 +279,12 @@ export const modelSpecificParameterItems: SettingItem[] = [
             ctx.modelInfo.parameters.includes('reasoning_effort_xhigh'),
         options: {
             segmentOptions: [
-                { value: -1, label: 'Minimal', condition: (ctx) => !ctx.modelInfo.parameters.includes('reasoning_effort_none') && !ctx.modelInfo.parameters.includes('reasoning_effort_min_medium') },
-                { value: -1, label: 'None', condition: (ctx) => ctx.modelInfo.parameters.includes('reasoning_effort_none') },
-                { value: 0, label: 'Low', condition: (ctx) => !ctx.modelInfo.parameters.includes('reasoning_effort_min_medium') },
-                { value: 1, label: 'Medium' },
-                { value: 2, label: 'High' },
-                { value: 3, label: 'XHigh', condition: (ctx) => ctx.modelInfo.parameters.includes('reasoning_effort_xhigh') },
+                { value: -1, labelKey: 'parameterLabels.minimal', condition: (ctx) => !ctx.modelInfo.parameters.includes('reasoning_effort_none') && !ctx.modelInfo.parameters.includes('reasoning_effort_min_medium') },
+                { value: -1, labelKey: 'none', condition: (ctx) => ctx.modelInfo.parameters.includes('reasoning_effort_none') },
+                { value: 0, labelKey: 'modelSettings.low', condition: (ctx) => !ctx.modelInfo.parameters.includes('reasoning_effort_min_medium') },
+                { value: 1, labelKey: 'modelSettings.medium' },
+                { value: 2, labelKey: 'modelSettings.high' },
+                { value: 3, labelKey: 'modelSettings.xhigh', condition: (ctx) => ctx.modelInfo.parameters.includes('reasoning_effort_xhigh') },
             ]
         },
         keywords: ['reasoning', 'effort', 'xhigh'],
@@ -292,14 +292,14 @@ export const modelSpecificParameterItems: SettingItem[] = [
     {
         id: 'params.verbosity',
         type: 'segmented',
-        fallbackLabel: 'Verbosity',
+        labelKey: 'parameterLabels.verbosity',
         bindKey: 'verbosity',
         condition: (ctx) => ctx.modelInfo.parameters.includes('verbosity'),
         options: {
             segmentOptions: [
-                { value: 0, label: 'Low' },
-                { value: 1, label: 'Medium' },
-                { value: 2, label: 'High' },
+                { value: 0, labelKey: 'modelSettings.low' },
+                { value: 1, labelKey: 'modelSettings.medium' },
+                { value: 2, labelKey: 'modelSettings.high' },
             ]
         },
         keywords: ['verbosity', 'length'],

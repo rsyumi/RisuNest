@@ -212,6 +212,7 @@ jobs:
           key: release-pnpm-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml') }}
           restore-keys: release-pnpm-${{ runner.os }}-${{ runner.arch }}-
       - run: pnpm install --frozen-lockfile
+      - run: pnpm lang:check
       - run: pnpm check
       - run: pnpm check:tests
       - run: pnpm test

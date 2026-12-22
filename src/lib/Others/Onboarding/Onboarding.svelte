@@ -23,7 +23,7 @@
         X as XIcon,
     } from '@lucide/svelte'
 
-    import { changeLanguage, language } from 'src/lang'
+    import { changeLanguage, currentLocale, displayedLocale, language } from 'src/lang'
     import { UI_LANGUAGES, storedLanguage, uiLanguageFor } from 'src/lang/uiLanguages'
     import { alertConfirm, alertError, alertNormal, openRisuAccountLogin } from 'src/ts/alert'
     import { restoreNativeOfficialAccountBackup } from 'src/ts/storage/sync/nativeOfficialAccountOperations'
@@ -244,7 +244,10 @@
 
     function setLanguage(value: string): void {
         DBState.db.language = storedLanguage(uiLanguageFor(value))
-        void changeLanguage(value)
+        void changeLanguage(value, () => {
+            DBState.db.language = storedLanguage(currentLocale())
+            void alertError(language.dialogs.languageUnavailable)
+        })
     }
 
     /** Where the library on this device is synced, or `undefined` when that cannot be read. */
@@ -864,7 +867,7 @@
                                     <span class="sr-only">{t.language}</span>
                                     <select
                                         class="risu-select"
-                                        value={uiLanguageFor(DBState.db.language)}
+                                        value={displayedLocale(DBState.db.language)}
                                         onchange={(event) =>
                                             setLanguage(
                                                 event.currentTarget.value,

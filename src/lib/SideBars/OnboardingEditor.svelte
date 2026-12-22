@@ -17,10 +17,10 @@
     const char = $derived(DBState.db.characters[$selectedCharID] as character)
     let showPreview = $state(false)
 
-    const modeOptions = [
+    const modeOptions = $derived([
         { value: 'form', label: language.onboardingModeForm },
         { value: 'html', label: language.onboardingModeHTML },
-    ]
+    ])
 
     function moveQuestion(index: number, direction: -1 | 1){
         const questions = char.onboarding.questions

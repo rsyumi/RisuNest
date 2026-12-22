@@ -1,6 +1,7 @@
 fn main() {
     tauri_plugin::Builder::new(&[
         "state",
+        "set_locale",
         "begin",
         "end",
         "request_notifications",

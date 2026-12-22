@@ -18,12 +18,16 @@ internal object CompletionNotifications {
     return channel == null || channel.importance != NotificationManagerCompat.IMPORTANCE_NONE
   }
 
+  fun localeChanged(context: Context) {
+    context.renameExistingChannel(CHANNEL, R.string.completion_notification_channel)
+  }
+
   fun post(context: Context, body: String): Boolean {
     if (!enabled(context)) return false
     val manager = NotificationManagerCompat.from(context)
     manager.createNotificationChannel(
       NotificationChannelCompat.Builder(CHANNEL, NotificationManagerCompat.IMPORTANCE_DEFAULT)
-        .setName(context.getString(R.string.completion_notification_channel)).build(),
+        .setName(context.appStrings.getString(R.string.completion_notification_channel)).build(),
     )
     val open = PendingIntent.getActivity(context, ID,
       Intent(context, MainActivity::class.java).addFlags(

@@ -116,7 +116,7 @@
 {#if clicks >= 5}
     <div class="bg-black w-full p-3 mt-4 mb-4 rounded-md max-w-2xl" id="minigame-div">
         <span class="font-semibold text-lg">{language.dialogs.score}: {score}</span><br>
-        <span class="font-semibold text-lg">{language.dialogs.time}: {time.toFixed(0)}</span>
+        <span class="font-semibold text-lg">{language.dialogs.remainingTime}: {time.toFixed(0)}</span>
         <!-- svelte-ignore a11y_click_events_have_key_events -->
         <svg class="h-14 w-14 cursor-pointer" viewBox="-75 -130 150 150" role="button" tabindex="-1" aria-label={language.dialogs.santaHat}
             style:margin-left={hatPosition + 'px'}

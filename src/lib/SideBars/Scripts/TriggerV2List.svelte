@@ -2375,7 +2375,7 @@
             >
                 {#if selectedTriggerIndices.length > 1 && selectMode === 0}
                     <div class="text-textcolor2 text-xs border-b border-darkborderc pb-2 mb-2">
-                        {selectedTriggerIndices.length} selected
+                        {language.editorOptions.selected.replace('{0}', String(selectedTriggerIndices.length))}
                     </div>
                 {/if}
                 
@@ -2541,7 +2541,7 @@
                                         
                                         const dragElement = document.createElement('div')
                                         if (isMultipleSelected() && isTriggerSelected(i)) {
-                                            dragElement.textContent = `${selectedTriggerIndices.length} triggers selected`
+                                            dragElement.textContent = language.editorOptions.selectedTriggers.replace('{0}', String(selectedTriggerIndices.length))
                                         } else {
                                             dragElement.textContent = trigger?.comment || language.editorText.unnamedTrigger
                                         }

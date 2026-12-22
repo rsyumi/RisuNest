@@ -636,8 +636,8 @@ class GenerationForegroundService : Service() {
           BackgroundNotificationIcon.DOWNLOAD -> android.R.drawable.stat_sys_download
           BackgroundNotificationIcon.CHAT -> android.R.drawable.stat_notify_chat
         })
-        .setContentTitle(getString(if (content.running) R.string.background_running_title else R.string.generation_notification_title))
-        .setContentText(getString(if (content.running) R.string.background_running_text else R.string.generation_notification_text))
+        .setContentTitle(appStrings.getString(if (content.running) R.string.background_running_title else R.string.generation_notification_title))
+        .setContentText(appStrings.getString(if (content.running) R.string.background_running_text else R.string.generation_notification_text))
         .setContentIntent(openAppIntent)
         .setOngoing(true)
         .setOnlyAlertOnce(true)
@@ -645,9 +645,9 @@ class GenerationForegroundService : Service() {
       builder.setForegroundServiceBehavior(androidx.core.app.NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
     }
     if (content.lines.isNotEmpty()) {
-      val generation = if (content.generation) listOf(getString(R.string.generation_notification_title)) else emptyList()
+      val generation = if (content.generation) listOf(appStrings.getString(R.string.generation_notification_title)) else emptyList()
       val lines = generation + content.lines.map { line ->
-        val title = getString(when (line.kind) {
+        val title = appStrings.getString(when (line.kind) {
           "backup" -> R.string.background_backup
           "restore" -> R.string.background_restore
           "sync" -> R.string.background_sync
@@ -657,7 +657,7 @@ class GenerationForegroundService : Service() {
         })
         if (line.percent >= 0) "$title ${line.percent}%" else title
       }
-      builder.setContentTitle(getString(R.string.background_notification_title))
+      builder.setContentTitle(appStrings.getString(R.string.background_notification_title))
         .setContentText(lines.joinToString(" · "))
         .setStyle(androidx.core.app.NotificationCompat.InboxStyle().also { style -> lines.forEach { style.addLine(it) } })
         .setProgress(100, maxOf(0, content.percent), content.percent < 0)
@@ -676,7 +676,7 @@ class GenerationForegroundService : Service() {
         GENERATION_FOREGROUND_CHANNEL,
         NotificationManagerCompat.IMPORTANCE_LOW,
       )
-        .setName(getString(R.string.generation_notification_channel))
+        .setName(appStrings.getString(R.string.generation_notification_channel))
         .build(),
     )
   }
@@ -691,6 +691,11 @@ class GenerationForegroundService : Service() {
     ) { held -> heldObserver?.invoke(held) }
     private val keepRunning = KeepRunningHold(background)
     private var instance: GenerationForegroundService? = null
+
+    internal fun localeChanged(context: Context) {
+      context.renameExistingChannel(GENERATION_FOREGROUND_CHANNEL, R.string.generation_notification_channel)
+      instance?.refreshNotification()
+    }
 
     /** [observer] hears at once and on every change whether the page holds background work. */
     internal fun observeHeld(observer: (Boolean) -> Unit) {

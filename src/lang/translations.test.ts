@@ -1,3 +1,4 @@
+import { tokens } from '../../scripts/lang/tokens.mjs'
 import { expect, it } from 'vitest'
 import { languageChinese } from './zh-Hans'
 import { languageGerman } from './de'
@@ -67,4 +68,17 @@ it('names values without a particle placeholder in owned Korean text', () => {
     for (const [path, text] of koreanTexts()) {
         if (/\((으|이|을|를|은|는|과|와|가)\)|[을은이과와]\([를는가와과]\)/.test(text)) expect(inherited.has(path), path).toBe(true)
     }
+})
+
+it('protects the commands in translated examples while allowing localized argument names', () => {
+    for (const [key, source, target] of [
+        ['help.additionalPrompt', '{{char}}', '{{캐릭터}}'],
+        ['help.translatorPrompt', '{{slot::content}}', '{{solt::content}}'],
+        ['help.translatorPrompt', '{{slot::tnote}}', '{{slot::번역}}'],
+        ['help.triggerLLMPrompt', '@@role user', '@@role usuario'],
+        ['help.emotion', 'neutral', 'trung tính'],
+    ]) {
+        expect(tokens(key, target)).not.toBe(tokens(key, source))
+    }
+    expect(tokens('help.additionalAssets', '{{audio::<에셋 이름>}}')).toBe(tokens('help.additionalAssets', '{{audio::<asset name>}}'))
 })

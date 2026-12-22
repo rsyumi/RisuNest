@@ -19,14 +19,14 @@
     const relatedLinkIconClass =
       "h-40 w-40 md:h-44 md:w-44 origin-right -rotate-12 opacity-[0.12] transition-all duration-500 group-hover:scale-105 group-hover:opacity-[0.22]";
 
-    const relatedLinks: RelatedLink[] = [
+    const relatedLinks: RelatedLink[] = $derived([
       {
         title: "GitHub",
         description: language.dialogs.source,
         href: "https://github.com/rsyumi/RisuNest",
         logoIcon: "source"
       }
-    ];
+    ]);
 </script>
 <div class="h-full w-full flex flex-col overflow-y-auto items-center">
     {#if !$OpenRealmStore}

@@ -11,7 +11,7 @@ export const onboarding = {
         back: "Quay lại",
         home: {
             title: "Hãy chọn cách bắt đầu.",
-            lead: "Nếu bắt đầu ngay, bạn vẫn có thể khôi phục và đồng bộ bất cứ lúc nào trong phần Cài đặt.",
+            lead: "Nếu bắt đầu ngay, bạn vẫn có thể khôi phục và đồng bộ bất cứ lúc nào trong phần “Cài đặt”.",
             freshTitle: "Bắt đầu ngay",
             freshDesc: "Bắt đầu ngay với cấu hình trống. Hãy chọn mục này nếu bạn muốn tự thiết lập.",
             importTitle: "Nhập từ tệp sao lưu",
@@ -42,8 +42,8 @@ export const onboarding = {
         },
         hub: {
             title: "Kết nối với máy chủ đồng bộ",
-            lead: "Trong mục Đăng ký thiết bị trên máy chủ đồng bộ, hãy tạo mã đăng ký cho thiết bị này rồi dán vào bên dưới.",
-            leadScan: "Trong mục Đăng ký thiết bị trên máy chủ đồng bộ, hãy tạo mã đăng ký cho thiết bị này rồi quét mã QR hoặc dán mã đăng ký vào bên dưới.",
+            lead: "Trên máy chủ đồng bộ, hãy nhấn “기기 등록” để tạo mã đăng ký cho thiết bị này rồi dán mã vào bên dưới.",
+            leadScan: "Trên máy chủ đồng bộ, hãy nhấn “기기 등록” để tạo mã đăng ký cho thiết bị này rồi quét mã QR hoặc dán mã đăng ký vào bên dưới.",
         },
         external: {
             title: "Kết nối kho lưu trữ ngoài",
@@ -51,11 +51,11 @@ export const onboarding = {
             stepKey: "Nhập dịch vụ và vị trí kho lưu trữ hoặc nhập từ cấu hình kết nối.",
             stepCode: "Nhập khóa khôi phục đã lưu.",
             stepPick: "Kiểm tra dịch vụ và thư mục rồi đăng nhập và kết nối.",
-            unsupported: "Bạn có thể dùng kho lưu trữ ngoài trên ứng dụng Android và máy tính.",
+            unsupported: "Bạn có thể dùng kho lưu trữ ngoài trên ứng dụng Android, iOS và máy tính.",
             syncingLead: "Vui lòng không đóng ứng dụng cho đến khi hoàn tất.",
             restoreTitle: "Chọn bản sao lưu",
             restoreLead: "Các bản sao lưu trong kho được sắp xếp từ mới đến cũ. Hãy chọn bản sao lưu cần khôi phục.",
-            restoreEmpty: "Kho lưu trữ này chưa có bản sao lưu nào. Bạn có thể bắt đầu ngay rồi sao lưu trong phần Cài đặt.",
+            restoreEmpty: "Kho lưu trữ này chưa có bản sao lưu nào. Bạn có thể bắt đầu ngay rồi sao lưu trong phần “Cài đặt”.",
             restoreMore: "Xem thêm bản sao lưu cũ",
             restore: "Khôi phục và bắt đầu",
             restoreNote: "Toàn bộ nội dung trên thiết bị này sẽ được thay thế bằng nội dung bản sao lưu.",

@@ -1,6 +1,6 @@
 <script lang="ts">
     import { onDestroy, onMount, tick } from 'svelte'
-    import { language } from 'src/lang'
+    import { currentLocale, language } from 'src/lang'
     import { alertMd, alertStore } from 'src/ts/alertQueue'
     import { loadDiagnosticInfo, formatDiagnosticLog } from 'src/ts/diagnostics'
     import { consoleLog, type ConsoleLogEntry } from 'src/ts/consoleLog'
@@ -70,7 +70,7 @@
                 const entryDay = date.toDateString()
                 if (entryDay !== day) {
                     day = entryDay
-                    rows.push({ kind: 'date', key: `date-${index}`, label: date.toLocaleDateString(undefined, { year: 'numeric', month: 'long', day: 'numeric', weekday: 'short' }) })
+                    rows.push({ kind: 'date', key: `date-${index}`, label: date.toLocaleDateString(currentLocale(), { year: 'numeric', month: 'long', day: 'numeric', weekday: 'short' }) })
                 }
             }
             rows.push({ kind: entry.target === NATIVE_LOG_RUN_START_TARGET && entry.level ? 'run' : 'entry', key: `entry-${index}`, entry })
@@ -363,7 +363,7 @@
     function savedRange() {
         const times = savedEntries.filter((entry) => entry.level).map((entry) => entry.tsMs)
         if (times.length === 0) return ''
-        const day = (tsMs: number) => new Date(tsMs).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })
+        const day = (tsMs: number) => new Date(tsMs).toLocaleDateString(currentLocale(), { month: 'short', day: 'numeric' })
         const oldest = Math.min(...times)
         const newest = Math.max(...times)
         const start = `${day(oldest)} ${clockTime(oldest, false)}`

@@ -26,7 +26,7 @@ enum LiveActivityTiming {
 enum BackgroundWorkText {
     static let kinds = ["generation", "backup", "restore", "sync", "import", "export", "maintenance"]
 
-    static func label(_ kind: String, bundle: Bundle = .main) -> String? {
+    static func label(_ kind: String, bundle: Bundle = AppLocalization.bundle) -> String? {
         switch kind {
         case "generation": return NSLocalizedString("Generating a response", bundle: bundle, comment: "")
         case "backup": return NSLocalizedString("Backing up", bundle: bundle, comment: "")
@@ -42,7 +42,7 @@ enum BackgroundWorkText {
     /// iOS refuses updates while only the audio keeps the app running, so what shows away from the screen is what
     /// was sent before leaving and has to stay true until the activity ends. Always keeping the app running outlasts
     /// any work, so it shows only that; otherwise the activity ends with the work and names it.
-    static func liveActivity(work: [BackgroundWork], keepRunning: Bool, leftAt: Date?, bundle: Bundle = .main) -> LiveActivityText? {
+    static func liveActivity(work: [BackgroundWork], keepRunning: Bool, leftAt: Date?, bundle: Bundle = AppLocalization.bundle) -> LiveActivityText? {
         if keepRunning { return LiveActivityText(title: NSLocalizedString("Running in background", bundle: bundle, comment: ""), since: leftAt) }
         let held = work.filter { label($0.kind, bundle: bundle) != nil }
         let labels = kinds.filter { kind in held.contains { $0.kind == kind } }.compactMap { label($0, bundle: bundle) }

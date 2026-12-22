@@ -884,7 +884,7 @@
             <Check bind:check={DBState.db.characters[$selectedCharID].gptSoVitsConfig.use_auto_path}/>
 
             {#if !DBState.db.characters[$selectedCharID].gptSoVitsConfig.use_auto_path}
-                <span class="text-textcolor">{language.editorText.path} (C:/Users/user/Downloads/GPT-SoVITS-v2-240821)</span>
+                <span class="text-textcolor">{language.editorText.path}</span>
                 <TextInput className="mb-4 mt-2" bind:value={DBState.db.characters[$selectedCharID].gptSoVitsConfig.ref_audio_path}/>
             {/if}
 

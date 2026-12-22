@@ -1094,7 +1094,7 @@ class MainActivity : TauriActivity(), RendererRecoveryHost {
         dispatchLifecycleFlush(EXIT_REASON)
         Toast.makeText(
           this,
-          R.string.press_back_again_to_exit,
+          appStrings.getString(R.string.press_back_again_to_exit),
           Toast.LENGTH_SHORT,
         ).show()
       }
@@ -1295,14 +1295,14 @@ class MainActivity : TauriActivity(), RendererRecoveryHost {
     if (exitListenerReady && !acknowledged) {
       if (exitWaitDialog != null) return
       exitWaitDialog = AlertDialog.Builder(this)
-        .setTitle(R.string.exit_still_saving)
-        .setMessage(R.string.exit_without_saving_warning)
+        .setTitle(appStrings.getString(R.string.exit_still_saving))
+        .setMessage(appStrings.getString(R.string.exit_without_saving_warning))
         .setCancelable(false)
-        .setNegativeButton(R.string.exit_wait) { _, _ ->
+        .setNegativeButton(appStrings.getString(R.string.exit_wait)) { _, _ ->
           exitWaitDialog = null
           mainHandler.postDelayed({ finishForExitFlush(token) }, EXIT_FLUSH_TIMEOUT_MILLIS)
         }
-        .setPositiveButton(R.string.exit_now) { _, _ ->
+        .setPositiveButton(appStrings.getString(R.string.exit_now)) { _, _ ->
           exitWaitDialog = null
           if (exitFlushGate.shouldFinish(token)) finishForUserExit()
         }
@@ -1351,6 +1351,7 @@ class MainActivity : TauriActivity(), RendererRecoveryHost {
       "files.pick" -> fileSelection.pick(args[0].toBooleanStrict())
       "files.discard" -> withContext(Dispatchers.IO) { fileSelection.discard(args[0]) }
       "lifecycle.onFrontendReady" -> onFrontendReady()
+      "lifecycle.setAppLocale" -> setAppLocale(args[0])
       "lifecycle.acknowledgeOpenedFile" -> withContext(Dispatchers.IO) { acknowledgeLegacyOpenedFile(args[0]) }
       "lifecycle.exitListenerReady" -> { exitListenerReady = args[0] == "true" }
       "lifecycle.onFlushComplete" -> lifecycleCommands.onFlushComplete(args[0])
@@ -2665,7 +2666,7 @@ class MainActivity : TauriActivity(), RendererRecoveryHost {
         if (spooled.all { it.failures.isEmpty() } && legacyFiles.all { it is OpenedFileEntry.Copied }) {
           markOpenedIntentStaged(openedIntent, uris)
         } else {
-          Toast.makeText(this@MainActivity, R.string.opened_file_prepare_failed, Toast.LENGTH_LONG).show()
+          Toast.makeText(this@MainActivity, appStrings.getString(R.string.opened_file_prepare_failed), Toast.LENGTH_LONG).show()
         }
         ready.await()
         if (!copyContext.isActive || lifecycleWebView !== webView) return@launch
@@ -2790,7 +2791,7 @@ class MainActivity : TauriActivity(), RendererRecoveryHost {
           copyLegacyOpenedFiles(uris, openedIntent?.action, reservation)
         }
         if (openedFiles.all { it is OpenedFileEntry.Copied }) markOpenedIntentStaged(openedIntent, uris)
-        else Toast.makeText(this@MainActivity, R.string.opened_file_prepare_failed, Toast.LENGTH_LONG).show()
+        else Toast.makeText(this@MainActivity, appStrings.getString(R.string.opened_file_prepare_failed), Toast.LENGTH_LONG).show()
         if (openedFiles.isEmpty()) return@launch
         ready.await()
         if (lifecycleWebView !== webView) return@launch
@@ -2868,7 +2869,7 @@ class MainActivity : TauriActivity(), RendererRecoveryHost {
 
   private fun showRendererRecoveryWarning() {
     if (rendererRecoveryMarker.consume()) {
-      Toast.makeText(this, R.string.renderer_recovery_warning, Toast.LENGTH_LONG).show()
+      Toast.makeText(this, appStrings.getString(R.string.renderer_recovery_warning), Toast.LENGTH_LONG).show()
     }
   }
 
@@ -2886,13 +2887,13 @@ class MainActivity : TauriActivity(), RendererRecoveryHost {
 
     val warning = when (decision.status) {
       WebViewProviderStatus.SUPPORTED -> null
-      WebViewProviderStatus.MISSING -> getString(R.string.webview_provider_missing)
-      WebViewProviderStatus.OUTDATED -> getString(
+      WebViewProviderStatus.MISSING -> appStrings.getString(R.string.webview_provider_missing)
+      WebViewProviderStatus.OUTDATED -> appStrings.getString(
         R.string.webview_provider_outdated,
         provider?.versionName ?: "unknown",
         MINIMUM_WEBVIEW_MAJOR,
       )
-      WebViewProviderStatus.UNKNOWN_VERSION -> getString(
+      WebViewProviderStatus.UNKNOWN_VERSION -> appStrings.getString(
         R.string.webview_provider_unknown_version,
         provider?.packageName ?: "unknown",
       )

@@ -1,3 +1,3 @@
 "NSFaceIDUsageDescription" = "RisuNest 使用 Face ID 解鎖 App。";
-"NSCameraUsageDescription" = "掃描你選擇的 QR 碼以連接 RisuNest。";
-"NSLocalNetworkUsageDescription" = "連線至你選擇的本機 AI 供應商或 RisuNest 同步伺服器。";
+"NSCameraUsageDescription" = "RisuNest 會掃描您選擇的 QR Code 以建立連線。";
+"NSLocalNetworkUsageDescription" = "RisuNest 會連線至您選擇的本機 AI 供應商或 RisuNest 同步伺服器。";

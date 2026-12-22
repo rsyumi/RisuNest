@@ -30,7 +30,7 @@
     import { blockMatches, buildMatcher, fieldText, matchLine, replaceAllInBlocks, replaceOneInBlock, undoWrites, type PromptFieldChange, type PromptFieldMatch, type PromptFieldWrite, type PromptSearchField, type TextRange } from "src/ts/process/promptSearch";
     import { isCompositionKey, shortcutModifier } from "src/ts/hotkeyModifier";
 
-    let warns: string[] = $state([])
+    const warns = $derived(templateCheck(DBState.db, language))
     let tokens = $state(0)
     let extokens = $state(0)
     let draggedIndex = $state(-1)
@@ -67,9 +67,6 @@
         }
     }
 
-    $effect.pre(() => {
-    warns = templateCheck(DBState.db)
-  });
   $effect.pre(() => {
     // The count reads blocks across awaits, so every counted field is read here for the count to follow it.
     for (const prompt of DBState.db.promptTemplate) void [prompt.type, (prompt as { text?: string }).text, (prompt as { innerFormat?: string }).innerFormat]
@@ -579,16 +576,16 @@
         <Accordion name={language.model} styled>
             {@render fallbackModelList('model')}
         </Accordion>
-        <Accordion name={"Memory"} styled>
+        <Accordion name={language.axModelMemory} styled>
             {@render fallbackModelList('memory')}
         </Accordion>
-        <Accordion name={"Translations"} styled>
+        <Accordion name={language.axModelTranslate} styled>
             {@render fallbackModelList('translate')}
         </Accordion>
-        <Accordion name={"Emotion"} styled>
+        <Accordion name={language.axModelEmotion} styled>
             {@render fallbackModelList('emotion')}
         </Accordion>
-        <Accordion name={"OtherAx"} styled>
+        <Accordion name={language.axModelOther} styled>
             {@render fallbackModelList('otherAx')}
         </Accordion>
     </Accordion>

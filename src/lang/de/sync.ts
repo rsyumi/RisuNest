@@ -44,7 +44,7 @@ export const sync = {
             cache: "Temporäre Dateien",
             protected: "Weiterhin benötigte Dateien",
             reclaimable: "Kann bereinigt werden",
-            clean: "Nicht benötigte temporäre Dateien entfernen",
+            clean: "Temporäre Dateien bereinigen",
             ledger: "Aufzeichnungen zur Asset-Speicherung",
             ledgerHelp: "Diese Aufzeichnungen werden für die gewählte Art der Asset-Speicherung benötigt.",
             blockedReasons: {
@@ -85,7 +85,7 @@ export const sync = {
         elapsed: "Verstrichene Zeit",
         remaining: "Verbleibende Zeit",
         count: "{0}",
-        itemsCount: "{0} Elemente",
+        itemsCount: "Elemente: {0}",
         activity: {
             enumerating: "Elemente werden geprüft",
             preparing: "Änderungen auf diesem Gerät werden vorbereitet",

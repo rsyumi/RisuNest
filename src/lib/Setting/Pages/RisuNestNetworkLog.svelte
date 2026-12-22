@@ -1,6 +1,6 @@
 <script lang="ts">
     import { onMount } from 'svelte'
-    import { language } from 'src/lang'
+    import { currentLocale, language } from 'src/lang'
     import { Copy, Download, Bookmark, Trash2, Search, RefreshCw, ChevronDown } from '@lucide/svelte'
     import SettingGroup from '../RisuNest/SettingGroup.svelte'
     import SettingRow from '../RisuNest/SettingRow.svelte'
@@ -227,7 +227,7 @@
             {#each group as item (item.id)}
             <button class="request-row w-full border-b border-darkborderc/50 px-3 py-3 text-left last:border-b-0" class:request-selected={selected === item.id} onclick={() => select(item.id)} aria-pressed={selected === item.id}>
                 <span class="row-main flex min-w-0 items-center gap-2"><span class="method shrink-0 text-[11px] font-semibold">{item.method}</span><span class="min-w-0 flex-1 truncate text-sm">{item.url}</span><span class="shrink-0 font-mono text-xs" class:text-draculared={item.state === 'error' || (item.status ?? 0) >= 400}>{item.status ?? (item.state === 'active' ? '…' : '×')}</span>{#if item.retained}<Bookmark size={12} class="shrink-0 text-subtext"/>{/if}</span>
-                <span class="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-subtext"><time>{new Date(item.startedAt).toLocaleTimeString()}</time><span>{item.source}</span><span>{item.elapsedMs.toLocaleString()} ms</span><span>{logSize(item.capturedBytes)}</span>{#if item.streamKind}<span>{item.streamKind === 'sse' ? 'SSE' : 'WebSocket'}</span>{/if}{#if item.incomplete}<span>{t.partial}</span>{/if}</span>
+                <span class="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-subtext"><time>{new Date(item.startedAt).toLocaleTimeString(currentLocale())}</time><span>{item.source}</span><span>{item.elapsedMs.toLocaleString()} ms</span><span>{logSize(item.capturedBytes)}</span>{#if item.streamKind}<span>{item.streamKind === 'sse' ? 'SSE' : 'WebSocket'}</span>{/if}{#if item.incomplete}<span>{t.partial}</span>{/if}</span>
             </button>
             {/each}
             </div>
@@ -269,7 +269,7 @@
                     </div>
                 </div>
                 {#if tab === 'events' && detail.streamKind === 'sse'}
-                    <div class="divide-y divide-darkborderc/50">{#each sseEvents as event, index}<details class="event-row px-4 py-2"><summary class="flex flex-wrap cursor-pointer gap-2 text-xs"><span class="text-subtext">#{sequence + index}</span>{#if arrivals[index] != null}<time class="text-subtext" title={new Date(detail.startedAt + arrivals[index]!).toISOString()}>{new Date(detail.startedAt + arrivals[index]!).toLocaleTimeString(undefined, { hour12: false })}.{String((detail.startedAt + arrivals[index]!) % 1000).padStart(3, '0')}</time>{/if}<span class="font-mono">{event.event}</span>{#if event.id}<span>{event.id}</span>{/if}{#if !event.complete || event.partial}<span class="text-subtext">{t.fragment}</span>{/if}</summary><pre class="code mt-2">{event.data || event.raw}</pre><details class="mt-2 text-xs text-subtext"><summary class="cursor-pointer">{t.raw}</summary><pre class="code mt-2">{event.raw}</pre></details></details>{:else}<p class="p-4 text-sm text-subtext">{t.missingEvents}</p>{/each}</div>
+                    <div class="divide-y divide-darkborderc/50">{#each sseEvents as event, index}<details class="event-row px-4 py-2"><summary class="flex flex-wrap cursor-pointer gap-2 text-xs"><span class="text-subtext">#{sequence + index}</span>{#if arrivals[index] != null}<time class="text-subtext" title={new Date(detail.startedAt + arrivals[index]!).toISOString()}>{new Date(detail.startedAt + arrivals[index]!).toLocaleTimeString(currentLocale(), { hour12: false })}.{String((detail.startedAt + arrivals[index]!) % 1000).padStart(3, '0')}</time>{/if}<span class="font-mono">{event.event}</span>{#if event.id}<span>{event.id}</span>{/if}{#if !event.complete || event.partial}<span class="text-subtext">{t.fragment}</span>{/if}</summary><pre class="code mt-2">{event.data || event.raw}</pre><details class="mt-2 text-xs text-subtext"><summary class="cursor-pointer">{t.raw}</summary><pre class="code mt-2">{event.raw}</pre></details></details>{:else}<p class="p-4 text-sm text-subtext">{t.missingEvents}</p>{/each}</div>
                 {:else if tab === 'events' && detail.streamKind === 'websocket'}
                     <div class="divide-y divide-darkborderc/50">{#each observations as item}<button class="flex w-full justify-between rounded-none px-4 py-2 text-xs" onclick={() => openMessage(item)}><span class="flex gap-3"><span class="text-subtext">{item.elapsedMs.toLocaleString()} ms</span><span>{item.side === 'request' ? t.sent : t.received}</span><span class="font-mono">{item.kind}</span></span><span>{logSize(item.length)}</span></button>{:else}<p class="p-4 text-sm text-subtext">{t.missingEvents}</p>{/each}</div>
                     {#if message}<div class="border-t border-darkborderc p-4"><h4 class="mb-2 text-xs text-subtext">{message.kind} · {logSize(message.length)}</h4><pre class="code">{messageBody?.text ?? t.loading}</pre></div>{/if}

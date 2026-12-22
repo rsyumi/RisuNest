@@ -6,8 +6,8 @@
 
 import type { SettingContext, SettingItem } from './types';
 import { isTauri } from '../platform';
-import { changeLanguage, currentLocale, language, loadLanguage } from 'src/lang';
-import { UI_LANGUAGES, storedLanguage, uiLanguageFor } from 'src/lang/uiLanguages';
+import { changeLanguage, currentLocale, displayedLocale, language, loadLanguage } from 'src/lang';
+import { UI_LANGUAGES, storedLanguage } from 'src/lang/uiLanguages';
 import { alertNormal, alertSelect, alertConfirm, alertError, alertWait } from '../alert';
 import { downloadFile } from '../globalApi.svelte';
 import { selectFileByDom } from '../util';
@@ -40,9 +40,13 @@ export const languageSettingsItems: SettingItem[] = [
         classes: 'mt-4',
         options: {
             selectOptions: UI_LANGUAGES.map(({ value, label }) => ({ value: storedLanguage(value), label })),
-            selectValue: code => storedLanguage(uiLanguageFor(code)),
+            selectValue: code => storedLanguage(displayedLocale(code)),
         },
-        onChange: (val) => changeLanguage(val),
+        onChange: (val, { db }) => changeLanguage(val, () => {
+            if (db.language !== val) return;
+            db.language = storedLanguage(currentLocale());
+            void alertError(language.dialogs.languageUnavailable);
+        }),
     },
     {
         id: 'lang.exportUiLanguage',

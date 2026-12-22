@@ -219,20 +219,20 @@
 
 // UI option lists
 // -----------------------------------------------------------------------------
-     const diffOptions = [
+     const diffOptions = $derived([
         { value: 'line', label: language.dialogs.line },
         { value: 'intraline', label: language.dialogs.intraline },
-    ] as const
+    ] as const)
 
-    const formatOptions = [
+    const formatOptions = $derived([
         { value: 'raw', label: language.dialogs.raw },
         { value: 'card', label: language.dialogs.card },
-    ] as const
+    ] as const)
 
-    const viewOptions = [
+    const viewOptions = $derived([
         { value: 'unified', label: language.dialogs.unified },
         { value: 'split', label: language.dialogs.split },
-    ] as const
+    ] as const)
 
 // Inputs
 // -----------------------------------------------------------------------------

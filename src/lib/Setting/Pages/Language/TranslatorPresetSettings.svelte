@@ -62,13 +62,13 @@
             const presets = DBState.db.translatorPresets;
 
             if (presets.length === 0) {
-                alertError("There must be at least one preset.");
+                alertError(language.modelSettings.required);
                 return;
             }
 
             const id = DBState.db.translatorPresetId;
             const preset = presets[id];
-            const newName = await alertInput(`Enter new name for ${preset.name}`, [], preset.name);
+            const newName = await alertInput(language.modelSettings.rename.replace('{name}', () => preset.name), [], preset.name);
 
             if (!newName || newName.trim().length === 0) return;
 
@@ -86,7 +86,7 @@
             const presets = DBState.db.translatorPresets;
 
             if (presets.length <= 1) {
-                alertError("There must be at least one preset.");
+                alertError(language.modelSettings.required);
                 return;
             }
 
@@ -114,7 +114,7 @@
                 const presets = DBState.db.translatorPresets;
 
                 if (presets.length === 0) {
-                    alertError("There must be at least one preset.");
+                    alertError(language.modelSettings.required);
                     return;
                 }
 

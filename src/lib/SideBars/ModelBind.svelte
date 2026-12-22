@@ -5,12 +5,12 @@
     import ModelList from '../UI/ModelList.svelte'
     import SwitchInput from '../UI/GUI/SwitchInput.svelte'
     let expanded = $state(false)
-    const auxModels = [
+    const auxModels = $derived([
         ['memory', language.axModelMemory],
         ['translate', language.axModelTranslate],
         ['emotion', language.axModelEmotion],
         ['otherAx', language.axModelOther],
-    ] as const
+    ] as const)
 </script>
 
 <div class="flex flex-col gap-1 w-full">

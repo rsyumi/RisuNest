@@ -5,6 +5,9 @@ import { interfaceText } from './en/interfaceText'
 import { storage } from './en/storage'
 import { onboarding } from './en/onboarding'
 import { externalStorage } from './en/externalStorage'
+import { fileMessages } from './en/fileMessages'
+import { editorOptions } from './en/editorOptions'
+import { parameters as parameterLabels } from './en/parameters'
 import { dialogs } from './en/dialogs'
 import { editor } from './en/editor'
 import { modelSettings } from './en/modelSettings'
@@ -152,7 +155,7 @@ export const languageEnglish = {
     pluginModelUnavailable: 'The selected plugin model is unavailable.',
     noPluginModels: 'No plugin models registered.',
     inheritPersona: 'Use current persona',
-    missingBoundPersona: 'Persona unavailable, using current persona',
+    missingBoundPersona: 'Bound persona not found. Using the current persona.',
     personaBinding: 'Persona binding',
     toggleBinding: 'Toggle binding',
     bindToggles: 'Bind the current toggle values to this chat',
@@ -269,8 +272,8 @@ export const languageEnglish = {
         presensePenalty: "Higher values reduce repetition across the entire context. Very high values may make the character's replies sound unnatural.",
         sdProvider: "Provider for image generation.",
         msgSound: "Plays *ding* sound when character responses",
-        charDesc: "A description of the character.",
-        charFirstMessage: "The character's first message.",
+        charDesc: "Describe the character to guide how they respond.",
+        charFirstMessage: "Write the character's opening message to set the tone for their replies.",
         charNote: "This prompt strongly influences the model and applies only to this chat. It is also called memory.",
         toggleNsfw: "Toggles jailbreak prompt on and off.",
         lorebook: "A dictionary you create for the AI. The AI sees an entry only when an activation key appears in the context.",
@@ -282,7 +285,7 @@ export const languageEnglish = {
             "Shows an image based on the emotion detected in the character's response. Use words such as *joy*, *happy* or *fear* as emotion names. If you add an emotion named **neutral**, it becomes the default. You need at least 3 images for this feature to work properly.",
         imggen: "After analyzing the chat, apply the prompt to {{slot}}.",
         regexScript:
-            "Regex Script is a custom regex that replaces string that matches IN to OUT.\n\nThere four type options." +
+            "A regex script replaces text matching IN with OUT. To switch to an existing character emotion such as happy, use `@@emo happy` in OUT.\n\nThere are four script types." +
             "\n\n- **Modify Input** modifies user's input" +
             "\n\n- **Modify Output** modifies character's output" +
             "\n\n- **Modify Request Data** modifies current chat data when sent." +
@@ -316,7 +319,7 @@ export const languageEnglish = {
         personality: "A brief description about character's personality. \n\n**It is not recommended to use this option. Describe it in character description instead.**",
         scenario: "A brief description about character's scenario. \n\n**It is not recommended to use this option. Describe it in character description instead.**",
         utilityBot: "When activated, it ignores main prompt, jailbreak and other prompts. Used for bot made for utility, not for roleplay.",
-        loreSelective: "If Selective mode is toggled, both Activation Key and Secondary key should have a match to activate the lore.",
+        loreSelective: "When Selective is on, at least one activation key and one secondary key must match for the entry to activate.",
         loreRandomActivation:
             "If Use Probability Condition is enabled, if the lore's other conditions are all met, the lore will be activated with a set probability which is set by 'Probability' each time a chat is sent.",
         additionalAssets:
@@ -411,7 +414,7 @@ export const languageEnglish = {
         namespace:
             "Namespace is a unique identifier for the module. It is used to prevent conflicts between modules, and for interaction of presets, other modules and etc. If you are not sure what to put, leave it blank.",
         moduleIntergration:
-            "You can enable modules by putting the module namespace in the module intergartion sections. if you want to enable multiple modules, you can seperate them by comma. for example, `module1,module2,module3`. This is for advanced users, who wants to vary the use of modules by presets.",
+            "Enter module namespaces or IDs to enable those modules with this preset. Separate multiple entries with commas, for example `module1,module2,module3`.",
         customCSS: "Custom CSS for styling. you can also disable/enable it by pressing (Ctrl + .) if something goes wrong.",
         betaMobileGUI: "If enabled, it will use beta mobile GUI on small (less than 800px) screens. Requires refresh.",
         enableScrollToActiveChar: "If enabled, pressing the hotkey or holding Ctrl while dragging a character will scroll to the currently active character. Folders will be opened automatically if closed.",
@@ -439,12 +442,12 @@ export const languageEnglish = {
         namedMessageRole: "Role applied to messages when including names.",
         chatHTML:
             "A HTML that would be inserted as each chat.\n\nYou can use CBS and special tags.\n- `<risutextbox>`: a textbox that would be used to render text\n- `<risuicon>`: an icon for user or assistant\n- `<risubuttons>`: icon buttons for chat edit, translations and etc.\n- `<risugeninfo>`: generation information button.",
-        systemContentReplacement: "The prompt format that replaces system prompt if the model doesn't support system prompt.",
+        systemContentReplacement: "For models that do not support system prompts, enter the replacement format here. Use {{slot}} where the original system prompt should appear.",
         systemRoleReplacement: "The role that replaces system role if the model doesn't support system role.",
         summarizationPrompt:
-            "The prompt used for summarization. Leave it blank to use the default. In ChatML, use {{slot}} for the chat data.",
+            "Enter a prompt for summarizing chats, or leave it blank to use the default. You can also write the prompt in ChatML and use {{slot}} for the chat history.",
         translatorPrompt:
-            "The prompt used for translation. Leave it blank to use the default. In ChatML, use {{slot}} for the target language, {{slot::content}} for the text and {{slot::tnote}} for the translator's note.",
+            "Enter a translation prompt, or leave it blank to use the default. Use {{slot}} for the target language and {{slot::tnote}} for the translator's note. You can also write the prompt in ChatML and use {{slot::content}} for the text to translate.",
         translateBeforeHTMLFormatting:
             "Translates text before running regex scripts and formatting HTML. This may use fewer tokens but can break the formatting.",
         autoTranslateCachedOnly: "If enabled with Auto Translation option on, it will automatically translate only the messages that the user has translated previously.",
@@ -474,7 +477,7 @@ export const languageEnglish = {
         openRouterProviderIgnore:
             "Providers on this list are skipped. If all providers are skipped, the request fails. See https://openrouter.ai/docs/guides/routing/provider-selection#ignoring-providers",
         additionalPrompt:
-            "Text that gets appended to the Main Prompt when Prompt Preprocess is enabled. Default is 'The assistant must act as {{char}}. user is {{user}}.' This helps set up basic roleplay context.",
+            "Enable “Use Prompt Preprocess” to add this text to the end of the main prompt. The default is 'The assistant must act as {{char}}. user is {{user}}.'",
         hideAllImagesDesc: "Hides bot icons, bot image assets, and RisuRealm cover images.",
         embedding:
             "Embedding model is used for similarity search across multiple features:\n\n" +
@@ -718,20 +721,20 @@ export const languageEnglish = {
         v2SetArrayVar: "Set Array Variable",
         v2SetArrayVarDesc: "Set Value at Index {{index}} in Array Variable {{var}} to {{value}}",
         v2PushArrayVar: "Add to Array Variable",
-        v2PushArrayVarDesc: "Append {{value}} to the end of array {{var}}",
-        v2PopArrayVar: "Remove and return the last value in an array",
+        v2PushArrayVarDesc: "Add {{value}} to the end of Array Variable {{var}}",
+        v2PopArrayVar: "Remove and Get Last Value from Array Variable",
         v2PopArrayVarDesc: "Remove last value from Array Variable {{var}} => {{outputVar}}",
-        v2ShiftArrayVar: "Remove and return the first value in an array",
+        v2ShiftArrayVar: "Remove and Get First Value from Array Variable",
         v2ShiftArrayVarDesc: "Remove first value from Array Variable {{var}} => {{outputVar}}",
         v2UnshiftArrayVar: "Add to Array Variable as first value",
         v2UnshiftArrayVarDesc: "Add {{value}} as first value of Array Variable {{var}}",
-        v2SpliceArrayVar: "Add to Array Variable in Index",
-        v2SpliceArrayVarDesc: "Add {{item}} as {{start}} value of Array Variable {{var}}",
+        v2SpliceArrayVar: "Insert Value at Index in Array Variable",
+        v2SpliceArrayVarDesc: "Insert {{item}} at index {{start}} in Array Variable {{var}}",
         v2SliceArrayVar: "Slice Array Variable",
         v2SliceArrayVarDesc: "Slice Array Variable {{var}} from {{start}} to {{end}} => {{outputVar}}",
         v2GetIndexOfValueInArrayVar: "Get Index of Value in Array Variable",
         v2GetIndexOfValueInArrayVarDesc: "Get Index of {{value}} in Array Variable {{var}} => {{outputVar}}",
-        v2RemoveIndexFromArrayVar: "Remove the value at an array index",
+        v2RemoveIndexFromArrayVar: "Remove Value at Index from Array Variable",
         v2RemoveIndexFromArrayVarDesc: "Remove Value at Index {{index}} from Array Variable {{var}}",
         v2JoinArrayVar: "Join Array",
         v2JoinArrayVarDesc: "Join Array {{var}} with {{delimiter}} => {{outputVar}}",
@@ -928,7 +931,7 @@ export const languageEnglish = {
     maxResponseSize: "Max Response Size",
     temperature: "Temperature",
     frequencyPenalty: "Frequency Penalty",
-    presensePenalty: "Presense Penalty",
+    presensePenalty: "Presence Penalty",
     advancedSettings: "Advanced Settings",
     advancedSettingsWarn: "Warn: If you don't know what the option does, don't change it!",
     formatingOrder: "Formatting Order",
@@ -963,7 +966,7 @@ export const languageEnglish = {
     exportConfirm: "Do you want to export this?",
     insertOrder: "Insertion Order",
     activationKeys: "Activation keys",
-    activationKeysInfo: "Comma seperated",
+    activationKeysInfo: "Separate keys with commas",
     prompt: "Prompt",
     loreBookDepth: "Lorebook Search Depth",
     loreBookToken: "Lorebook Max Tokens",
@@ -1070,7 +1073,7 @@ export const languageEnglish = {
     currentImageGeneration: "Current Image Generation Data",
     promptPreprocess: "Use Prompt Preprocess",
     SwipeRegenerate: "Use Swipe for Regeneration",
-    instantRemove: "Also delete all later messages",
+    instantRemove: "When deleting a message, ask whether to delete all later messages too",
     instantRemoveConfirm: "Delete only this message? If you choose No, all later messages will also be deleted.",
     textColor: "Text Color",
     classicRisu: "Classic Risu",
@@ -1136,7 +1139,7 @@ export const languageEnglish = {
     globalRegexScript: "Global Regex",
     accessibility: "Accessibility",
     sendWithEnter: "Send with Enter (when off, use Shift + Enter)",
-    fixedChatTextarea: "Fixed at the bottom of the chat window(When unchecked, Shift + Enter changes to send a message.)",
+    fixedChatTextarea: "Keep the message box at the bottom of the chat",
     clickToEdit: "Click Text to Edit",
     enableBlockPartialEdit: "Enable Block Partial Edit (Hover to edit individual blocks)",
     enableDragPartialEdit: "Enable Drag Partial Edit (Select text to edit)",
@@ -1297,7 +1300,7 @@ export const languageEnglish = {
     donatorPatreonDesc: "For default, it will not be shown in the list for privacy. If you want to show your nickname, go to RisuNest's patreon page and press the link button.",
     useNamePrefix: "Use Name Prefix",
     textAdventureNAI: "Run as Text Adventure",
-    appendNameNAI: "Append Name on NAI",
+    appendNameNAI: "Prepend Speaker Names in NovelAI",
     customStopWords: "Custom Stop Words",
     defaultPrompt: "Default Prompt",
     additionalText: "Additional Description",
@@ -1398,7 +1401,7 @@ export const languageEnglish = {
     updateRealm: "Update to RisuRealm",
     updateRealmDesc: "You are trying to update your character to RisuRealm. this will update your character to RisuRealm, and you can't revert it back.",
     antiClaudeOverload: "Anti-Claude Overload",
-    activeTabChange: "Current tab is inactivated since other tab is active. To activate this tab, click OK",
+    activeTabChange: "Another tab is active. Dismiss this message to reload and activate this tab.",
     maxSupaChunkSize: "Max SupaMemory Chunk Size",
     addCharacter: "Add Character",
     importFromRealm: "Choose from RisuRealm",
@@ -1508,7 +1511,7 @@ export const languageEnglish = {
     doNotTranslate: "Do Not Translate",
     includePersonaName: "Include Persona Name",
     hidePersonaName: "Hide Persona Name",
-    triggerSwitchWarn: "If you change the trigger type, current triggers will be lost. Do you want to continue?",
+    triggerSwitchWarn: "Changing the trigger type will delete all current triggers. Continue?",
     codeMode: "Code",
     blockMode: "Block",
     helpBlock: "Help",
@@ -1910,7 +1913,7 @@ export const languageEnglish = {
         selectMatch: "Select which block to edit",
         selectDeleteMatch: "Select which block to delete",
         matchesFound: "matches found",
-        lineNumber: (line: number) => `Line ~${line}`,
+        lineNumber: (line: number) => `Around line ${line}`,
         saveShortcut: "Save (Ctrl+Enter)",
         cancelShortcut: "Cancel (Esc)",
         save: "Save",
@@ -1997,6 +2000,10 @@ export const languageEnglish = {
         ...onboarding,
     },
     externalStorage,
+    ok: "OK",
+    parameterLabels,
+    fileMessages,
+    editorOptions,
     dialogs,
     editorText: editor,
     modelSettings,
@@ -2019,7 +2026,7 @@ export const languageEnglish = {
         replaceAction: "Replace",
         cancelAction: "Cancel",
         clockBlocked: "Sync stopped because the device and remote times differ. Correct the time and try again.",
-        writerCollision: "Sync stopped because another device uses the same identity. Register a new device on the sync server, enter the new registration code, then press Connect as new device.",
+        writerCollision: "Sync stopped because another device uses the same identity. On the sync server, select 기기 등록 (Register device) to get a new code. Enter the code and select Connect as new device.",
         writerCollisionNotConnected: "This device was connected with another registration code. Press Connect as new device.",
         unitTooLarge: "Sync stopped because an item on this device is too large to send to the server. Make the large item smaller and try again.",
         newDeviceAction: "Connect as new device",
@@ -2035,8 +2042,8 @@ export const languageEnglish = {
         downloadFailedNotConnected: "The files could not be downloaded, so the connection was not made. Try again, or connect without downloading.",
         previousStorageUnavailable: "Files kept only on the server or external storage used before could not be fetched, so sync stopped. Try again when it can be reached.",
         registrationRevoked: "This device's registration was removed on the server, so it cannot sync. Register this device again on the server, then enter the new registration code.",
-        registrationUsed: "This registration code was already used, so this device cannot connect with it. Register a new device on the sync server, then enter the new registration code.",
-        registrationUsedOnboarding: "This registration code was already used, so this device cannot connect with it. Register a new device on the sync server, then enter the new registration code.",
+        registrationUsed: "This registration code has already been used. On the sync server, select 기기 등록 (Register device) to get a new code, then enter it here.",
+        registrationUsedOnboarding: "This registration code has already been used. On the sync server, select 기기 등록 (Register device) to get a new code, then enter it here.",
         bindingIncomplete: "The connection was not completed. Press Connect and sync to finish it.",
         formatSwitchRequired: "Data format switch required",
         formatSwitchRequiredHelp: "Sync on this device is paused until you switch. Update every other device to the latest version, then switch the data format.",

@@ -21,6 +21,7 @@ import {
     readBackupAsset,
     readLocalBackupAsset,
     scanPinnedBackupRecords,
+    type BackupAssetLabel,
     type PinnedBackupReferences,
     writeBackupAsset,
 } from "./backupAssets";
@@ -152,6 +153,54 @@ function getBasename(data:string){
     return lasts
 }
 
+function backupAssetName(label: BackupAssetLabel): string {
+    switch (label.kind) {
+        case 'characterIcon': return language.charIcon
+        case 'emotionImage': return label.name || language.emotionImage
+        case 'asset': return label.name || language.fileMessages.unknownAsset
+        case 'userIcon': return language.userIcon
+        case 'background': return language.useCustomBackground
+        default: return language.fileMessages[label.kind]
+    }
+}
+
+function describeBackupAsset(label: BackupAssetLabel): string {
+    const name = backupAssetName(label)
+    return label.owner ? `${name} (${label.owner})` : name
+}
+
+function reportBackupProgress(
+    stage: string,
+    current: number,
+    total: number,
+    missing: string[],
+    labels: PinnedBackupReferences['assetLabels'],
+) {
+    let message = `${stage} (${current} / ${total})`
+    if (missing.length > 0) {
+        const skipped = missing.map(key => {
+            const label = labels.get(key)
+            return label ? describeBackupAsset(label) : key
+        })
+        message += `\n${language.fileMessages.skipped} · ${skipped.join(', ')}`
+    }
+    alertWait(message)
+}
+
+function reportBackupResult(saved: string, missing: string[], labels: PinnedBackupReferences['assetLabels']) {
+    if (!missing.length) {
+        alertNormal(saved)
+        return
+    }
+    let message = `${saved} ${language.fileMessages.missingFiles}\n\n`
+    for (const key of missing) {
+        const label = labels.get(key)
+        const name = label ? describeBackupAsset(label) : language.fileMessages.unknownAsset
+        message += `* **${name}**  \n  *${language.risuNest.importIntake.detailFile} · ${key}*\n`
+    }
+    alertMd(message)
+}
+
 export async function SaveLocalBackup(){
     return saveLocalBackupWithWebView()
 }
@@ -160,7 +209,7 @@ export async function SaveLocalBackup(){
 async function saveLocalBackupWithWebView(){
     if (!isTauri) await forageStorage.Init()
     const blobStore = await resolveBlobStore()
-    alertWait("Saving local backup...")
+    alertWait(language.fileMessages.savingBackup)
     return runWithMobileBackgroundTask('backup', () => withFlushedRisuSaveExport(
         getPersistentDataRuntime(),
         'local-backup',
@@ -173,9 +222,9 @@ async function saveLocalBackupSnapshot(blobStore: BlobStore, pinned: PinnedRisuS
     const references = accumulator.finish()
 
     const writer = new LocalWriter()
-    const r = await writer.init('RisuNest Backup', ['bin'], 'risu-backup.bin')
+    const r = await writer.init(language.risuNest.importIntake.kindBackupLocal, ['bin'], 'risu-backup.bin')
     if(!r){
-        alertError('Failed')
+        alertNormal(language.risuNest.importDialog.resultExportCancelled)
         return
     }
 
@@ -192,15 +241,7 @@ async function saveLocalBackupSnapshot(blobStore: BlobStore, pinned: PinnedRisuS
     const writtenAssetNames = new Set<string>()
     for(let i=0;i<backupAssetKeys.length;i++){
         const key = backupAssetKeys[i]
-        let message = `Saving local Backup... (${i + 1} / ${backupAssetKeys.length})`
-        if (missingAssets.length > 0) {
-            const skippedItems = missingAssets.map(key => {
-                const assetInfo = assetMap.get(key);
-                return assetInfo ? `'${assetInfo.assetName}' from ${assetInfo.charName}` : `'${key}'`;
-            }).join(', ');
-            message += `\n(Skipping... ${skippedItems})`;
-        }
-        alertWait(message)
+        reportBackupProgress(language.fileMessages.savingBackup, i + 1, backupAssetKeys.length, missingAssets, assetMap)
 
         let data = await blobStore.read(key)
         let readRemotely = false
@@ -230,7 +271,7 @@ async function saveLocalBackupSnapshot(blobStore: BlobStore, pinned: PinnedRisuS
     const inlays = await collectReferencedBackupInlays(blobStore, references.inlayKeys)
     for(let i=0;i<inlays.length;i++){
         const metadata = inlays[i]
-        alertWait(`Saving local Backup inlays... (${i + 1} / ${inlays.length})`)
+        alertWait(`${language.fileMessages.savingAttachments} (${i + 1} / ${inlays.length})`)
         const data = await blobStore.read(metadata.key)
         if (data === null) {
             missingAssets.push(metadata.key)
@@ -242,7 +283,7 @@ async function saveLocalBackupSnapshot(blobStore: BlobStore, pinned: PinnedRisuS
         )
     }
 
-    alertWait(`Saving local Backup... (Saving database)`)
+    alertWait(language.fileMessages.savingDatabase)
 
     if(forageStorage.isAccount && location.origin.endsWith('risuai.xyz')){
         const dbData = await pinned.collectBytes({ omitAccount: true })
@@ -257,20 +298,7 @@ async function saveLocalBackupSnapshot(blobStore: BlobStore, pinned: PinnedRisuS
 
     await writer.close()
 
-    if (missingAssets.length > 0) {
-        let message = 'Backup Successful, but the following assets were missing and skipped:\n\n'
-        for (const key of missingAssets) {
-            const assetInfo = assetMap.get(key)
-            if (assetInfo) {
-                message += `* **${assetInfo.assetName}** (from *${assetInfo.charName}*)  \n  *File: ${key}*\n`
-            } else {
-                message += `* **Unknown Asset**  \n  *File: ${key}*\n`
-            }
-        }
-        alertMd(message)
-    } else {
-        alertNormal('Success')
-    }
+    reportBackupResult(language.risuNest.backup.localBackupSaved, missingAssets, assetMap)
 }
 
 /**
@@ -295,7 +323,7 @@ export async function SavePartialLocalBackup(){
         requireChecked: true,
     })).confirmed) return
 
-    alertWait("Saving partial local backup...")
+    alertWait(language.fileMessages.savingPartialBackup)
     return withFlushedRisuSaveExport(
         getPersistentDataRuntime(),
         'partial-local-backup',
@@ -308,9 +336,9 @@ async function savePartialLocalBackupSnapshot(blobStore: BlobStore, pinned: Pinn
     const references = accumulator.finish()
 
     const writer = new LocalWriter()
-    const r = await writer.init('RisuNest Backup', ['bin'], 'risu-partial-backup.bin')
+    const r = await writer.init(language.risuNest.importIntake.kindBackupLocal, ['bin'], 'risu-partial-backup.bin')
     if(!r){
-        alertError('Failed')
+        alertNormal(language.risuNest.importDialog.resultExportCancelled)
         return
     }
     // The destination is chosen, so the picker never holds the background task.
@@ -332,15 +360,7 @@ async function writePartialLocalBackup(
         task.signal?.throwIfAborted()
         task.progress(measuredTaskPercent(i, assetKeys.length))
         const key = assetKeys[i]
-        let message = `Saving partial local backup... (${i + 1} / ${assetKeys.length})`
-        if (missingAssets.length > 0) {
-            const skippedItems = missingAssets.map(key => {
-                const assetInfo = assetMap.get(key);
-                return assetInfo ? `'${assetInfo.assetName}' from ${assetInfo.charName}` : `'${key}'`;
-            }).join(', ');
-            message += `\n(Skipping... ${skippedItems})`;
-        }
-        alertWait(message)
+        reportBackupProgress(language.fileMessages.savingPartialBackup, i + 1, assetKeys.length, missingAssets, assetMap)
 
         let data = await readLocalBackupAsset(blobStore, key)
         let readRemotely = false
@@ -358,24 +378,11 @@ async function writePartialLocalBackup(
         }
     }
 
-    alertWait(`Saving partial local backup... (Saving database)`) 
+    alertWait(language.fileMessages.savingDatabase)
     await writePinnedLocalBackupDatabase(writer, pinned)
     await writer.close()
 
-    if (missingAssets.length > 0) {
-        let message = 'Partial backup successful, but the following profile images were missing and skipped:\n\n'
-        for (const key of missingAssets) {
-            const assetInfo = assetMap.get(key)
-            if (assetInfo) {
-                message += `* **${assetInfo.assetName}** (from *${assetInfo.charName}*)  \n  *File: ${key}*\n`
-            } else {
-                message += `* **Unknown Asset**  \n  *File: ${key}*\n`
-            }
-        }
-        alertMd(message)
-    } else {
-        alertNormal('Success')
-    }
+    reportBackupResult(language.fileMessages.partialBackupSaved, missingAssets, assetMap)
 }
 
 export function LoadLocalBackup(confirmationTitle = language.backupLoadConfirm): Promise<void> {

@@ -110,6 +110,7 @@ describe('AlertComp branch view', () => {
         document.body.append(target)
         mounted = mount(AlertComp, { target })
         await tick()
+        expect([...target.querySelectorAll('button')].map(button => button.textContent?.trim())).toContain(language.ok)
         ;[...target.querySelectorAll('button')].find(button => button.textContent?.includes(language.showErrorDetails))!.click()
         await tick()
         const report = target.querySelector('pre.stack-trace')!.textContent!

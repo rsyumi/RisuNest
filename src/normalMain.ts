@@ -8,7 +8,7 @@ import App from "./App.svelte";
 import { installAppLockInput } from "./ts/appLock/input";
 import { initializeAppLock } from "./ts/appLock/appLock.svelte";
 import { invoke } from "@tauri-apps/api/core";
-import { isTauri } from "./ts/platform";
+import { isTauri, isTauriAndroid, isTauriIOS } from "./ts/platform";
 import { loadData } from "./ts/bootstrap";
 import { initHotkey } from "./ts/hotkey";
 import { preLoadCheck } from "./preload";
@@ -16,7 +16,7 @@ import { mount } from "svelte";
 import { yieldToUi } from "./ts/ui/yieldToUi";
 import { decideBoot } from "./ts/storage/recoveryMode.svelte";
 import { recoveryStart } from "./ts/stores.svelte";
-import { changeLanguage } from "./lang";
+import { changeLanguage, onUiLanguageChange } from "./lang";
 import { installNativeWebviewHandling } from "./ts/nativeWebviewStartup";
 
 installAppLockInput();
@@ -24,6 +24,15 @@ installNativeWebviewHandling();
 preLoadCheck();
 // The library's language setting has not loaded, so the start follows the device's until it does.
 await changeLanguage(navigator.language);
+if (isTauriAndroid) {
+  onUiLanguageChange(locale => window.RisuLifecycleBridge?.setAppLocale?.(locale));
+} else if (isTauriIOS) {
+  onUiLanguageChange(locale => {
+    void invoke("plugin:ios-native|set_locale", { locale }).catch(error =>
+      console.error("Could not set native app language", error),
+    );
+  });
+}
 const app = mount(App, {
   target: document.getElementById("app"),
 });

@@ -1,3 +1,3 @@
 "NSFaceIDUsageDescription" = "RisuNest verwendet Face ID zum Entsperren der App.";
-"NSCameraUsageDescription" = "Scanne den gewünschten QR-Code, um RisuNest zu verbinden.";
-"NSLocalNetworkUsageDescription" = "Verbindung mit einem lokalen KI-Anbieter oder RisuNest-Synchronisierungsserver deiner Wahl herstellen.";
+"NSCameraUsageDescription" = "RisuNest scannt den von Ihnen ausgewählten QR-Code, um eine Verbindung herzustellen.";
+"NSLocalNetworkUsageDescription" = "RisuNest stellt eine Verbindung zu einem lokalen KI-Anbieter oder RisuNest-Synchronisierungsserver Ihrer Wahl her.";

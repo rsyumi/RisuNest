@@ -385,7 +385,7 @@
                         type: 'none',
                         msg: ''
                     })
-                }}>{language.confirm}</Button>
+                }}>{language.ok}</Button>
             {:else if $alertStore.type === 'input'}
                 <TextInput value={$alertStore.defaultValue} id="alert-input" autocomplete="off" marginTop list="alert-input-list" />
                 <Button className="mt-4" onclick={() => {
@@ -394,7 +394,7 @@
                         //@ts-expect-error 'value' doesn't exist on Element, but target is HTMLInputElement here
                         msg: document.querySelector('#alert-input')?.value
                     })
-                }}>{language.confirm}</Button>
+                }}>{language.ok}</Button>
                 {#if $alertStore.datalist}
                     <datalist id="alert-input-list">
                         {#each $alertStore.datalist as item}

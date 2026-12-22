@@ -1,14 +1,14 @@
 <resources>
     <string name="press_back_again_to_exit">Zum Beenden erneut „Zurück“ drücken</string>
-    <string name="renderer_recovery_warning">In der letzten Sitzung wurde der Android WebView-Renderer beendet. Die gespeicherten Daten wurden erneut geöffnet. Möglicherweise müssen Sie die letzten ungespeicherten Änderungen erneut eingeben.</string>
+    <string name="renderer_recovery_warning">In der letzten Sitzung wurde der Android-WebView-Renderer beendet. Die gespeicherten Daten wurden erneut geöffnet. Möglicherweise müssen Sie die letzten ungespeicherten Änderungen erneut eingeben.</string>
     <string name="webview_provider_missing">Android System WebView ist nicht verfügbar. Installieren oder aktivieren Sie die Komponente, bevor Sie die App verwenden.</string>
     <string name="webview_provider_outdated">Android System WebView %1$s ist für diese App zu alt. Aktualisieren Sie die Komponente auf Version %2$d oder höher.</string>
-    <string name="webview_provider_unknown_version">Die Version des Android System WebView-Anbieters %1$s konnte nicht ermittelt werden. Aktualisieren Sie den Anbieter, bevor Sie die App verwenden.</string>
+    <string name="webview_provider_unknown_version">Die Version des Android-System-WebView-Anbieters %1$s konnte nicht ermittelt werden. Aktualisieren Sie den Anbieter, bevor Sie die App verwenden.</string>
     <string name="generation_notification_channel">Hintergrundaufgaben</string>
     <string name="generation_notification_title">Generierung läuft</string>
     <string name="generation_notification_text">Die KI generiert gerade Inhalte.</string>
     <string name="background_notification_title">Aufgaben laufen</string>
-    <string name="background_backup">Sicherung läuft</string>
+    <string name="background_backup">Backup wird erstellt</string>
     <string name="background_restore">Wiederherstellung läuft</string>
     <string name="background_sync">Synchronisierung läuft</string>
     <string name="background_import">Import läuft</string>

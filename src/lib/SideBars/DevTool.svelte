@@ -289,7 +289,7 @@
     <span>{language.type}</span>
     <SelectInput bind:value={previewMode}>
         <OptionInput value="chat">{language.Chat}</OptionInput>
-        <OptionInput value="instruct">{language.editorText.instruction}</OptionInput>
+        <OptionInput value="instruct">Instruct</OptionInput>
     </SelectInput>
     {#if previewMode === 'instruct'}
         <span>{language.editorText.instructType}</span>

@@ -3,7 +3,7 @@
     import ErrorDetails from './ErrorDetails.svelte'
     import SettingButton from 'src/lib/Setting/RisuNest/SettingButton.svelte'
     import SettingProgress from 'src/lib/Setting/RisuNest/SettingProgress.svelte'
-    import { language } from 'src/lang'
+    import { currentLocale, language } from 'src/lang'
     import { getDatabase } from 'src/ts/storage/database.svelte'
     import { openURL } from 'src/ts/globalApi.svelte'
     import { appUpdateState } from 'src/ts/update/state.svelte'
@@ -66,7 +66,7 @@
             <header>
                 <h2 id="app-update-title" class="text-lg font-bold">{text.dialogTitle}</h2>
                 {#if $appUpdateState.update}
-                    <p class="mt-1 text-sm text-subtext">{$appUpdateState.environment?.currentVersion ?? ''} → {$appUpdateState.update.version} · {new Date($appUpdateState.update.pubDate).toLocaleDateString()}</p>
+                    <p class="mt-1 text-sm text-subtext">{$appUpdateState.environment?.currentVersion ?? ''} → {$appUpdateState.update.version} · {new Date($appUpdateState.update.pubDate).toLocaleDateString(currentLocale())}</p>
                 {/if}
             </header>
 

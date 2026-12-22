@@ -1,10 +1,10 @@
-import { storedLanguage } from 'src/lang/uiLanguages'
+import { storedLanguage, UI_LANGUAGES } from 'src/lang/uiLanguages'
 import { alertError } from '../alert'
 import { safeStructuredClone } from '../safeStructuredClone'
 import { DBState } from '../stores.svelte'
 import { commitPreparedUnitIntent, flushPendingDataLocally } from '../storage/persistentDataRuntime.svelte'
 import { readRootSelection } from '../storage/storeSelectors'
-import { loadRisunestSettingDescriptions, risunestSettingActionChoices } from './risunestSettingDescriptions'
+import { loadRisunestSettingDescriptions } from './risunestSettingDescriptions'
 import type { RisunestSettingsDependencies } from './risunestSettingsAccess'
 
 // The app side of the settings methods. Reads use the working copy the settings screens bind,
@@ -74,8 +74,8 @@ function colorSchemeFollowing(values: readonly (readonly [string, unknown])[], s
 
 export const productionRisunestSettingsDependencies: RisunestSettingsDependencies = {
     async findUnknownValue(values) {
-        const action = values.find(([key, value]) => Object.hasOwn(risunestSettingActionChoices, key) && risunestSettingActionChoices[key].includes(value))
-        if (action) return action[0]
+        const locale = values.find(([key]) => key === 'language')
+        if (locale && locale[1] !== 'cn' && !UI_LANGUAGES.some(({ value }) => value === locale[1])) return 'language'
         // A persona is selected by its place in the list, so the place has to hold one.
         const persona = values.find(([key]) => key === 'selectedPersona')
         if (persona && !DBState.db.personas[persona[1] as number]?.id) return 'selectedPersona'
@@ -95,6 +95,8 @@ export const productionRisunestSettingsDependencies: RisunestSettingsDependencie
         return values
     },
     async commitRootValues(reason, values) {
+        const selected = values.find(([key]) => key === 'language')
+        if (selected) await (await import('src/lang')).loadLanguage(selected[1] as string)
         values = values.map(([key, value]) =>
             [key, key === 'language' && typeof value === 'string' ? storedLanguage(value) : value] as const)
         const colors = values.some(([key]) => key === 'colorSchemeName' || key === 'customColorScheme')

@@ -62,7 +62,7 @@ interface Props {
         }
     }
 
-    const flags = [
+    const flags = $derived([
         //Vanila JS flags
         [language.editorText.global, 'g'],
         [language.editorText.ignore, 'i'],
@@ -76,7 +76,7 @@ interface Props {
         [language.editorText.repeat, '<repeat_back>'],
         [language.editorText.parse, '<cbs>'],
         [language.editorText.newline, '<no_end_nl>'],
-    ]
+    ])
 
     let open = $state(false)
 </script>

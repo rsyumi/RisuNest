@@ -2,7 +2,7 @@ import Foundation
 
 enum NativeFileStateError: LocalizedError {
     case publicationPending
-    var errorDescription: String? { NSLocalizedString("Publication has not completed", comment: "") }
+    var errorDescription: String? { NSLocalizedString("Publication has not completed", bundle: AppLocalization.bundle, comment: "") }
 }
 
 struct NativeFileState {

@@ -167,7 +167,7 @@ export const library = {
     },
     presetBinding: {
         label: "Preset binding",
-        missing: "Preset unavailable, using current preset",
+        missing: "Bound preset not found. Using the current preset.",
         saveFailed: "Could not save the preset binding.",
     },
     moduleScope: {

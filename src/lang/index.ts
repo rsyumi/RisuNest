@@ -18,6 +18,14 @@ const loaders: Record<Exclude<UiLocale, 'en'>, () => Promise<Language>> = {
 const loaded = new Map<UiLocale, Language>([['en', languageEnglish]])
 let active: UiLocale = 'en'
 let requested: UiLocale = active
+let unavailable: UiLocale | undefined
+let updateNativeLocale: ((locale: UiLocale) => void) | undefined
+
+export function onUiLanguageChange(update: (locale: UiLocale) => void) {
+    updateNativeLocale = update
+    update(active)
+}
+
 let notify: (() => void) | undefined
 const subscribe = createSubscriber(update => {
     notify = update
@@ -51,7 +59,15 @@ export async function loadLanguage(code: string): Promise<Language> {
     return loaded.get(locale)!
 }
 
-export async function changeLanguage(code: string): Promise<void> {
+// Keep a saved preference on a temporary startup failure, but show the actual fallback
+// in the selector so the user can retry the same language.
+export function displayedLocale(code: string): UiLocale {
+    const locale = uiLanguageFor(code)
+    subscribe()
+    return unavailable === locale ? active : locale
+}
+
+export async function changeLanguage(code: string, onFailure?: () => void): Promise<void> {
     const locale = uiLanguageFor(code)
     requested = locale
     let next = locale
@@ -59,13 +75,19 @@ export async function changeLanguage(code: string): Promise<void> {
         try {
             await loadLanguage(locale)
         } catch (error) {
+            if (requested !== locale) return
             console.error('Could not load UI language', locale, error)
+            if (onFailure) return onFailure()
             next = 'en'
         }
     }
     if (requested !== locale) return
     if (typeof document !== 'undefined') document.documentElement.lang = next
-    if (active === next) return
+    const failed = locale === next ? undefined : locale
+    const changed = active !== next
+    if (!changed && unavailable === failed) return
+    unavailable = failed
     active = next
     notify?.()
+    if (changed) updateNativeLocale?.(next)
 }

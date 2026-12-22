@@ -26,7 +26,7 @@
     import { onDestroy, onMount, settled as domSettled, untrack } from "svelte"
     import { type Unsubscriber } from "svelte/store"
     import { v4 as uuidv4 } from 'uuid'
-    import { language } from "../../lang"
+    import { currentLocale, language } from "../../lang"
     import { alertCheckboxConfirm, alertClear, alertConfirm, alertError, alertInput, alertNormal, alertRequestData, alertWait, alertToast } from "../../ts/alert"
     import { conversationMutationBlockedByGeneration } from 'src/ts/chatBindings.svelte'
     import { ParseMarkdown, type CbsConditions, type simpleCharacterArgument } from "../../ts/parser/parser.svelte"
@@ -1936,7 +1936,7 @@
                     <p class="text-gray-800">{@render textBox()}</p>
                     {#if presentedTime}
                         <span class="text-xs text-textcolor2 mt-1 block">
-                            {new Intl.DateTimeFormat(undefined, {
+                            {new Intl.DateTimeFormat(currentLocale(), {
                                 hour: '2-digit',
                                 minute: '2-digit',
                                 second: '2-digit',

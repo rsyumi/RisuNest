@@ -108,7 +108,6 @@ describe('settings by key', { timeout: 60_000 }, () => {
             help: lang.language.help.gptVisionQuality,
             options: [{ value: 'low', label: 'Low' }, { value: 'high', label: 'High' }],
         })
-        // The language list holds languages only, not the entry that exports a translation file.
         expect(item('language')?.options?.map((option) => option.value)).toEqual(['ko', 'en', 'ja', 'cn', 'zh-Hant', 'de', 'es', 'vi'])
         expect(item('risunestInlayFormat')?.options).toEqual([
             { value: 'webp', label: lang.language.risuNest.inlay.formatWebp },
@@ -327,7 +326,9 @@ describe('settings by key', { timeout: 60_000 }, () => {
         await expect(settings.writeSettings(JSON.parse('{"__proto__": 1}'))).resolves.toEqual({ status: 'rejected', reason: 'unavailable', key: '__proto__' })
         await expect(settings.writeSettings({ constructor: 1 })).resolves.toEqual({ status: 'rejected', reason: 'unavailable', key: 'constructor' })
         await expect(settings.writeSettings({ loreBookDepth: 3, colorSchemeName: 'missing-scheme' })).resolves.toEqual({ status: 'rejected', reason: 'value', key: 'colorSchemeName' })
-        await expect(settings.writeSettings({ loreBookDepth: 3, language: 'translang' })).resolves.toEqual({ status: 'rejected', reason: 'value', key: 'language' })
+        for (const language of ['translang', 'unknown', '', 'fr']) {
+            await expect(settings.writeSettings({ loreBookDepth: 3, language })).resolves.toEqual({ status: 'rejected', reason: 'value', key: 'language' })
+        }
         // A place in the persona list that holds no persona.
         for (const selectedPersona of [99, -1, 0.5]) {
             await expect(settings.writeSettings({ loreBookDepth: 3, selectedPersona })).resolves.toEqual({ status: 'rejected', reason: 'value', key: 'selectedPersona' })

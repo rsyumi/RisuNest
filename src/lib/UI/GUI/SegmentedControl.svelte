@@ -44,7 +44,15 @@
         indicatorStyle = `transform: translateX(${x}px); width: ${width}px;`;
     }
 
-    // Re-calculate indicator when activeIndex changes or on mount
+    // Translated labels, font loading and layout changes can resize any segment.
+    $effect(() => {
+        if (!containerRef || typeof ResizeObserver === 'undefined') return;
+        void options;
+        const observer = new ResizeObserver(updateIndicator);
+        for (const button of containerRef.querySelectorAll('[data-segment-btn]')) observer.observe(button);
+        return () => observer.disconnect();
+    });
+
     $effect(() => {
         void activeIndex;
         tick().then(() => {
@@ -100,6 +108,8 @@
         position: relative;
         display: inline-flex;
         width: fit-content;
+        min-width: 0;
+        max-width: 100%;
         align-items: center;
         border-radius: 0.5rem;
         background-color: var(--risu-theme-darkbg);
@@ -137,7 +147,9 @@
         font-weight: 500;
         border-radius: 0.375rem;
         cursor: pointer;
-        white-space: nowrap;
+        min-width: 0;
+        white-space: normal;
+        overflow-wrap: anywhere;
         transition: color 0.2s ease;
         line-height: 1.4;
     }

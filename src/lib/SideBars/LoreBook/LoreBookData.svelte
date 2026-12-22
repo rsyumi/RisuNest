@@ -153,7 +153,7 @@
             {/if}
         </button>
         <button class="valuer" onclick={async () => {
-            const title = language.removeConfirm + (value.comment || language.editorText.folder);
+            const title = language.removeConfirm + (value.comment || (value.mode === 'folder' ? language.editorText.folder : language.dialogs.unnamedLoreEntry));
             const confirmed = value.mode === 'folder' && externalLoreBooks.some(e => e.folder === value.key)
                 ? (await alertCheckboxConfirm({
                     title,

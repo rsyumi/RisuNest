@@ -1,5 +1,5 @@
 <script lang="ts">
-    import { language } from "src/lang";
+    import { currentLocale, language } from "src/lang";
     import {
         XIcon,
         StarIcon,
@@ -23,12 +23,12 @@
         persona: true,
     });
 
-    const loadOptionLabels: Record<LoadoutApplyOption, string> = {
+    const loadOptionLabels: Record<LoadoutApplyOption, string> = $derived({
         modules: language.modules,
         globalVariables: language.dialogs.globalVariables,
         preset: language.dialogs.preset,
         persona: language.persona,
-    };
+    });
 
     let saveName = $state('');
 
@@ -77,7 +77,7 @@
 
     function formatDate(ts: number): string {
         const d = new Date(ts);
-        return d.toLocaleDateString(undefined, {
+        return d.toLocaleDateString(currentLocale(), {
             month: "short",
             day: "numeric",
             hour: "2-digit",

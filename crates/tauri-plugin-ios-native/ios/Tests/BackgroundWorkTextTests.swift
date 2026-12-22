@@ -5,11 +5,14 @@ import XCTest
 final class BackgroundWorkTextTests: XCTestCase {
     private let left = Date(timeIntervalSince1970: 1_000)
 
-    private func strings(_ language: String) -> Bundle {
-        let resources = ProcessInfo.processInfo.environment["RISUNEST_IOS_RESOURCES"].map { URL(fileURLWithPath: $0) }
+    private var resources: URL {
+        ProcessInfo.processInfo.environment["RISUNEST_IOS_RESOURCES"].map { URL(fileURLWithPath: $0) }
             ?? URL(fileURLWithPath: #filePath).deletingLastPathComponent()
                 .appendingPathComponent("../../../../src-tauri/gen/apple/risunest_iOS")
-        return Bundle(url: resources.appendingPathComponent("\(language).lproj"))!
+    }
+
+    private func strings(_ language: String) -> Bundle {
+        Bundle(url: resources.appendingPathComponent("\(language).lproj"))!
     }
 
     private func work(_ kind: String, at offset: TimeInterval) -> BackgroundWork {
@@ -38,14 +41,23 @@ final class BackgroundWorkTextTests: XCTestCase {
         XCTAssertEqual(
             BackgroundWorkText.liveActivity(work: [work("restore", at: 0)], keepRunning: false, leftAt: nil, bundle: strings("ko")),
             LiveActivityText(title: "복원 중", since: left))
+        XCTAssertNil(BackgroundWorkText.liveActivity(work: [work("unknown", at: 0)], keepRunning: false, leftAt: nil, bundle: strings("en")))
+    }
+
+    func testTaskAndFileMessagesFollowTheCurrentAppLanguage() {
+        defer { AppLocalization.select("") }
+        let generation = work("generation", at: 0)
         for (language, title) in [
+            ("ko", "응답 생성 중"), ("en", "Generating a response"),
             ("de", "Antwort wird generiert"), ("es", "Generando una respuesta"), ("vi", "Đang tạo phản hồi"),
             ("ja", "応答を生成中"), ("zh-Hans", "正在生成回复"), ("zh-Hant", "正在產生回覆"),
         ] {
-            XCTAssertEqual(BackgroundWorkText.liveActivity(work: [work("generation", at: 0)], keepRunning: false,
-                                                          leftAt: nil, bundle: strings(language))?.title, title)
+            AppLocalization.select(language, resources: resources)
+            XCTAssertEqual(BackgroundWorkText.label(generation.kind), title)
+            XCTAssertEqual(BackgroundWorkText.liveActivity(work: [generation], keepRunning: false, leftAt: nil)?.title, title)
+            XCTAssertEqual(NativeFileStateError.publicationPending.errorDescription,
+                           strings(language).localizedString(forKey: "Publication has not completed", value: nil, table: nil))
         }
-        XCTAssertNil(BackgroundWorkText.liveActivity(work: [work("unknown", at: 0)], keepRunning: false, leftAt: nil, bundle: strings("en")))
     }
 
     func testSeveralKindsShowOneTitleAndTheTimeSinceTheEarliestTaskBegan() {
