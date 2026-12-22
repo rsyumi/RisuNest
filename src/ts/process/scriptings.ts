@@ -16,7 +16,7 @@ import { alertSelect, alertError, alertInput, alertNormal, alertConfirm, type al
 import { alertStore } from '../alertQueue';
 import { HypaProcesser } from "./memory/hypamemory";
 import { generateAIImage, type ImageGenerationOptions } from "./stableDiff";
-import { writeInlayImage, getInlayAsset } from "./files/inlays";
+import { newInlayMetadata, writeInlayImage, getInlayAsset } from "./files/inlays";
 import type { OpenAIChat, MultiModal } from "./index.svelte";
 import type { requestDataResponse, StreamResponseChunk } from "./request/request";
 import { v4 } from "uuid";
@@ -780,6 +780,7 @@ export async function runScripted(code:string, arg:{
                     return 'Error: Image orientation must be landscape or portrait, received ' + orientation
                 }
 
+                const metadata = newInlayMetadata()
                 const gen = await generateAIImage(
                     value,
                     ScriptingEngineState.operationCharacter as character,
@@ -792,7 +793,7 @@ export async function runScripted(code:string, arg:{
                 }
                 const imgHTML = new Image()
                 imgHTML.src = gen
-                const inlay = await writeInlayImage(imgHTML)
+                const inlay = await writeInlayImage(imgHTML, { metadata })
                 return `{{inlay::${inlay}}}`
             })
 

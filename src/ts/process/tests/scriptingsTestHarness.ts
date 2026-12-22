@@ -102,7 +102,7 @@ export function modulesModule() {
 }
 
 export function inlaysModule() {
-    return { getInlayAsset: vi.fn(), writeInlayImage: vi.fn() } satisfies Partial<typeof import('../files/inlays')>
+    return { getInlayAsset: vi.fn(), newInlayMetadata: vi.fn(() => ({})), writeInlayImage: vi.fn() } satisfies Partial<typeof import('../files/inlays')>
 }
 
 export function lorebookModule() {

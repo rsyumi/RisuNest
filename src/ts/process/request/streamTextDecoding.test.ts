@@ -28,6 +28,7 @@ vi.mock("src/ts/util", () => ({
   sleep: vi.fn(),
 }));
 vi.mock("../files/inlays", () => ({
+  newInlayMetadata: () => ({}),
   saveInlayedSignature: vi.fn(),
   setInlayAsset: vi.fn(),
   writeInlayImage: vi.fn(),
