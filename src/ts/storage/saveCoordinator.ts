@@ -4265,6 +4265,9 @@ export class SaveCoordinator {
         const authority = baseline?.authority
         const overlay = authority?.overlay
         if (!baseline || !authority || !overlay || revision < overlay.revision) return
+        // The working set still names the old revision and its row positions until this runs, so it
+        // follows the installed rows without a wait in between.
+        const publish = () => this.publishWindowedRevision(baseline, authority, overlay, revision)
         if (overlay.revision < revision || this.pendingWindowedMetadata?.revision === revision) {
             const install = async (pinned: PersistentRevisionReader) => {
                 this.assertReadRevision(revision, pinned.revision)
@@ -4289,15 +4292,22 @@ export class SaveCoordinator {
                     return
                 }
                 this.assertReadRevision(revision, metadata.revision)
-                if (this.windowedCharacterBaseline !== baseline ||
-                    !await overlay.rebase(pinned, metadata.value.totalMessages) ||
-                    this.windowedCharacterBaseline !== baseline) return
-                this.installWindowedMetadata(baseline, metadata.value.conversation, 'remote', queued)
-                this.pendingWindowedMetadata = undefined
+                if (this.windowedCharacterBaseline !== baseline) return
+                await overlay.rebase(pinned, metadata.value.totalMessages, () => {
+                    if (this.windowedCharacterBaseline !== baseline) return
+                    this.installWindowedMetadata(baseline, metadata.value.conversation, 'remote', queued)
+                    this.pendingWindowedMetadata = undefined
+                    publish()
+                })
             }
             if (reader) await install(reader)
             else await withPersistentRevisionLease(await this.dependencies.store.acquireRevision(revision), install)
         }
+        publish()
+    }
+
+    private publishWindowedRevision(baseline: WindowedSelectedCharacterCapture, authority: WindowedConversationPersistenceAuthority,
+        overlay: WindowedConversationOverlay, revision: DataRevision): void {
         if (this.windowedCharacterBaseline !== baseline || overlay.revision !== revision) return
         this.currentRevision = revision
         const live = this.dependencies.captureSelectedConversationAuthority?.()

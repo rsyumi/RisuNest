@@ -4,10 +4,13 @@ import type { Database, Message, character } from 'src/ts/storage/database.svelt
 
 export const interactionCharacterId = 'synthetic-interaction-owner'
 export const interactionConversationId = 'synthetic-interaction-chat'
+export const interactionSiblingId = 'synthetic-sibling-chat'
 
 export async function bootChatInteractionApp(options: {
+    /** Mounts the message component instead of its probe. */
     realChat?: boolean
     messages?: Message[]
+    sibling?: Message[]
     root?: Partial<Database>
     customscript?: character['customscript']
 } = {}) {
@@ -45,7 +48,8 @@ export async function bootChatInteractionApp(options: {
         emotionImages: [], additionalAssets: [], globalLore: [], customscript: options.customscript ?? [], triggerscript: [],
         chatFolders: [{ id: 'folder-a', name: 'Folder A', folded: false }, { id: 'folder-b', name: 'Folder B', folded: false }],
         chats: [{ id: interactionConversationId, name: 'Synthetic selected chat', folderId: 'folder-a',
-            note: '', localLore: [], bookmarks: ['interaction-123'], bookmarkNames: {}, message: messages }],
+            note: '', localLore: [], bookmarks: ['interaction-123'], bookmarkNames: {}, message: messages },
+            ...(options.sibling ? [{ id: interactionSiblingId, name: 'Synthetic sibling', note: '', localLore: [], message: options.sibling }] : [])],
     } as unknown as character
     const raw = factory.getRawPersistentDataStore()
     await raw.open()

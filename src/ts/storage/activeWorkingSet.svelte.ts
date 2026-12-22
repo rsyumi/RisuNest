@@ -1,6 +1,7 @@
 import type { Chat, Database, Message, character } from './database.svelte'
 import type { CommittedApplyOutcome } from './persistentDataRuntime'
 import { safeStructuredClone } from '../safeStructuredClone'
+import { holdsShownText } from '../shownMessage'
 import type { ConversationOperationCommit } from '../process/conversationOperationContext'
 import { WindowedConversationOverlay, type WindowedRowTarget } from './windowedConversationOverlay'
 import { replaceArrayRange } from '../arrayRange'
@@ -57,6 +58,7 @@ type CompleteCharacter = character
 const CONVERSATION_HYDRATION_CONCURRENCY = 8
 const WINDOWED_PUBLISH_SETTLE_ATTEMPTS = 8
 const WINDOWED_CHARACTER_ACTIVATION_RETRIES = 3
+const WINDOWED_ROW_READ_ATTEMPTS = 8
 
 class MissingCharacterError extends Error {}
 
@@ -210,9 +212,11 @@ export interface WindowedConversationMutationController {
     isOwnerCurrent?(): boolean
     adoptRewrittenRows?(rewritten: readonly ConversationRowsRewrite[]): void
     editorRow?(): { absoluteIndex: number; message: Message } | null
+    /** The ID of the edited message belonged to no other message, so it finds the message whatever its text is. */
+    readonly soleId?: boolean
     adoptSessionCommit?(commit: ConversationOperationCommit, localIndex: number, messageId: string): number | null
     bindTarget?(localIndex: number): WindowedConversationWriteTarget | null
-    prepareTarget?(localIndex: number, reader?: PersistentRevisionReader): Promise<boolean>
+    prepareTarget?(localIndex: number): Promise<boolean>
     refreshWindow?(anchorIndex?: number): Promise<boolean>
     applyAbsoluteRanges?(ranges: readonly WindowedConversationRowEdit[]): boolean
     /** Changes when a message is inserted, removed or moved. */
@@ -490,6 +494,7 @@ export class ActiveWorkingSet {
         ) return null
         const state = initialState
         const { store, coordinator } = this.dependencies
+        const readInstalledRows = this.readInstalledRows.bind(this)
         const overlay = state.authority.overlay!
         const generation = state.navigationGeneration
         const capturedTargets = new Set<WindowedRowTarget>()
@@ -641,22 +646,12 @@ export class ActiveWorkingSet {
                 const message = overlay.readTarget(editorTarget)
                 return absoluteIndex !== null && message ? { absoluteIndex, message } : null
             },
-            async prepareTarget(localIndex, pinned) {
+            async prepareTarget(localIndex) {
                 const target = bind(localIndex)
                 if (!target) return false
-                const revision = state.authority.storeRevision
-                try {
-                    if (pinned) await overlay.prove(target, pinned)
-                    else {
-                        const reader = await store.acquireRevision(revision)
-                        try { await overlay.prove(target, reader) } finally { await reader.release() }
-                    }
-                    return ownerCurrent() && state.authority.storeRevision === revision && overlay.locate(target) !== null
-                } catch (error) {
-                    if (!(error instanceof RevisionConflictError) || !coordinator.adoptObservedRevision) throw error
-                    await coordinator.adoptObservedRevision(error.actualRevision)
-                    return false
-                }
+                const proved = await readInstalledRows(overlay, current, async (reader) =>
+                    await overlay.prove(target, reader) || undefined)
+                return proved === true && current() && overlay.locate(target) !== null
             },
             bindTarget(localIndex) {
                 const target = bind(localIndex)
@@ -831,44 +826,84 @@ export class ActiveWorkingSet {
         const state = this.selectedConversationState
         if (state?.kind !== 'windowed' || !this.matchesTarget(state, target) ||
             !Number.isSafeInteger(absoluteIndex) || absoluteIndex < 0 || absoluteIndex >= state.authority.totalMessages) return null
-        const version = state.authority.sessionVersion
-        const reader = await this.dependencies.store.acquireRevision(target.storeRevision)
+        const overlay = state.authority.overlay!
+        // Held before the first read, so a revision installed during the reads moves it with its row.
+        const held = overlay.bind(absoluteIndex, evidence)
+        const heldIndex = () => this.selectedConversationState === state &&
+            state.navigationGeneration === this.navigationGeneration ? overlay.locate(held) : null
         try {
-            const projected = state.viewportSource.captureProjectedReader(reader)
-            const read = (startIndex: number, limit: number) => projected.readConversationWindow({
-                characterId: state.characterId, conversationId: state.conversationId, startIndex, limit,
-            })
-            const row = await read(absoluteIndex, 1)
-            if (!row || row.revision !== target.storeRevision || !isEqual(row.value.messages[0], evidence)) return null
-            // A later response carrier can own this row. Its entire variant is edited together.
-            let cursor = absoluteIndex
-            let stopped = false
-            while (cursor < state.authority.totalMessages && !stopped) {
-                const page = await read(cursor, 64)
-                if (!page || page.value.messages.length === 0) return null
-                for (const [index, message] of page.value.messages.entries()) {
-                    const end = cursor + index
-                    if (end > absoluteIndex && message.role === 'user' && !message.isComment) { stopped = true; break }
-                    const variants = message.responseVariants
-                    const selected = variants?.candidates.find((candidate) => candidate.id === variants.selectedId)
-                    if (selected && absoluteIndex >= end - selected.messages.length + 1 && end !== absoluteIndex) return null
+            const editable = await this.readInstalledRows(overlay, () => heldIndex() !== null, async (reader) => {
+                const version = state.authority.sessionVersion
+                // Asked first: the revision the row was shown at can be replaced during the reads below.
+                if (!await overlay.prove(held, reader)) return undefined
+                const index = heldIndex()
+                if (index === null) return undefined
+                const count = overlay.count
+                const projected = state.viewportSource.captureProjectedReader(reader)
+                const read = async (startIndex: number, limit: number) => (await projected.readConversationWindow({
+                    characterId: state.characterId, conversationId: state.conversationId, startIndex, limit,
+                }))?.value.messages ?? []
+                const [row] = await read(index, 1)
+                // Another row that carried the same ID can be the only one left with it.
+                if (!row || !(held.soleId ? row.chatId === evidence.chatId : holdsShownText(row, evidence))) return false
+                // A later response carrier can own this row. Its entire variant is edited together.
+                let cursor = index
+                let stopped = false
+                while (cursor < count && !stopped) {
+                    const page = await read(cursor, 64)
+                    if (page.length === 0) return false
+                    for (const [offset, message] of page.entries()) {
+                        const end = cursor + offset
+                        if (end > index && message.role === 'user' && !message.isComment) { stopped = true; break }
+                        const variants = message.responseVariants
+                        const selected = variants?.candidates.find((candidate) => candidate.id === variants.selectedId)
+                        if (selected && index >= end - selected.messages.length + 1 && end !== index) return false
+                    }
+                    cursor += page.length
                 }
-                cursor += page.value.messages.length
-            }
-            if (this.selectedConversationState !== state || !this.matchesTarget(state, target) || state.authority.sessionVersion !== version) return null
-            const chat = { ...cloneConversationMetadata(state.conversation), message: safeStructuredClone(row.value.messages) } as Chat
-            const controller = this.captureWindowedConversationMutationController(target, chat, absoluteIndex, true)
-            try {
-                if (controller && await controller.prepareTarget!(0, reader)) return controller
-                controller?.release()
-                return null
-            } catch (error) {
-                controller?.release()
-                throw error
-            }
+                return await overlay.prove(held, reader) && state.authority.sessionVersion === version || undefined
+            })
+            const index = heldIndex()
+            const message = overlay.readTarget(held)
+            const current = this.captureSelectedConversationTarget()
+            if (!editable || index === null || !message || !current) return null
+            const chat = { ...cloneConversationMetadata(state.conversation), message: [safeStructuredClone(message)] } as Chat
+            const controller = this.captureWindowedConversationMutationController(current, chat, index, true)
+            controller?.bindTarget!(0)
+            return controller && Object.assign(controller, { soleId: held.soleId === true })
         } finally {
-            await reader.release()
+            overlay.release(held)
         }
+    }
+
+    /**
+     * Runs `read` with a lease of the revision whose rows the open conversation shows, again on the
+     * next one when `read` returns undefined or a newer revision ends the lease. Null when
+     * `isCurrent` ends or no attempt returned a value.
+     */
+    private async readInstalledRows<T>(
+        overlay: WindowedConversationOverlay,
+        isCurrent: () => boolean,
+        read: (reader: PersistentRevisionReader) => Promise<T | undefined>,
+    ): Promise<T | null> {
+        const { store, coordinator } = this.dependencies
+        for (let attempt = 0; attempt < WINDOWED_ROW_READ_ATTEMPTS && isCurrent(); attempt++) {
+            const revision = overlay.revision
+            try {
+                const reader = await store.acquireRevision(revision)
+                try {
+                    if (overlay.revision !== revision || !isCurrent()) continue
+                    const value = await read(reader)
+                    if (value !== undefined) return value
+                } finally {
+                    await reader.release()
+                }
+            } catch (error) {
+                if (!(error instanceof RevisionConflictError) || !coordinator.adoptObservedRevision) throw error
+                await coordinator.adoptObservedRevision(error.actualRevision)
+            }
+        }
+        return null
     }
 
     /**

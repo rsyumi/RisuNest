@@ -1,5 +1,5 @@
-import isEqual from 'lodash/isEqual'
 import type { SelectedConversationMessageEditIntent } from './selectedConversationOperations'
+import { holdsShownText } from './shownMessage'
 import type { Message } from './storage/database.svelte'
 import { closeTextEditorPopup, type TextEditorPopupRequest } from './gui/textEditorPopup.svelte'
 
@@ -23,6 +23,8 @@ export interface ChatEditorDraft {
     index: number
     /** The message as it was when the edit began. */
     evidence: Readonly<Message>
+    /** Whether the ID alone finds the message, also once its text has changed. */
+    soleId?: boolean
     caret?: readonly [number, number]
     popup?: ChatEditorPopup
     translationKey?: string
@@ -48,7 +50,7 @@ export function pendingEditorDrafts(characterId: string, conversationId: string)
 
 export function editorDraftMatches(draft: ChatEditorDraft, index: number, message: Readonly<Message>): boolean {
     const editor = draft.intent?.windowedEditor
-    return editor ? editor.location() === index : draft.index === index && isEqual(message, draft.evidence)
+    return editor ? editor.location() === index : draft.index === index && holdsShownText(message, draft.evidence)
 }
 
 /** Removes and returns the draft whose message is exactly the one now at `index`. */
