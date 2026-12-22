@@ -1,9 +1,9 @@
 import { expect, it, vi } from 'vitest'
-import type { requestDataArgument, requestDataResponse } from '../request/request'
+import type { requestDataResponse } from '../request/request'
 
 vi.mock('../request/request', () => ({
     // Like the provider route, a caller that does not ask for one reply can get a list of choices.
-    requestChatData: async (arg: requestDataArgument): Promise<requestDataResponse> => arg.noMultiGen
+    requestChatData: async (arg: { noMultiGen?: boolean }): Promise<requestDataResponse> => arg.noMultiGen
         ? { type: 'success', result: 'one reply' }
         : { type: 'multiline', result: [['char', 'one reply'], ['char', 'other reply']] },
 }))

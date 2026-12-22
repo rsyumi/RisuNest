@@ -706,10 +706,10 @@ describe('sendChat generation durability control flow', () => {
         const character = harness.DBState.db.characters[0]
         character.viewScreen = 'emotion'
         character.emotionImages = [['other', 'asset-a'], [name, 'asset-b']]
-        harness.requestChatData.mockImplementationOnce(async () => success('Kept response') as never)
-            .mockImplementationOnce(async (request: { noMultiGen?: boolean }) => (request.noMultiGen
+        harness.requestChatData.mockImplementationOnce(async () => success('Kept response'))
+            .mockImplementationOnce(async (...[request]: { noMultiGen?: boolean }[]) => request.noMultiGen
                 ? success(` ${name}\n`)
-                : { type: 'multiline', result: [['char', name], ['char', 'other']] }) as never)
+                : { type: 'multiline', result: [['char', name], ['char', 'other']] })
 
         await expect(sendChat()).resolves.toBe(true)
 

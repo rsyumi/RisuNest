@@ -8,7 +8,7 @@ const mocks = vi.hoisted(() => ({
     DBState: { db: { language: 'en', aiModel: 'synthetic', openAIKey: 'synthetic-key', useStreaming: true } },
 }))
 vi.mock('src/ts/util', () => ({
-    selectSingleFile: mocks.selectSingleFile, selectFileByDom: mocks.selectFileByDom, asBuffer: (data: Uint8Array) => data as never, sleep: async () => {},
+    selectSingleFile: mocks.selectSingleFile, selectFileByDom: mocks.selectFileByDom, asBuffer: vi.fn(), sleep: async () => {},
 }) satisfies Partial<typeof import('src/ts/util')>)
 vi.mock('src/ts/process/request/request', () => ({ requestChatData: mocks.requestChatData }))
 vi.mock('src/ts/alert', () => ({ alertError: mocks.alertError, alertSelect: vi.fn() }))
