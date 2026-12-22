@@ -11,6 +11,7 @@ vi.mock('../gui/receivedDisplaySettings', () => ({ applyReceivedDisplaySettings:
 const pluginRuntime = vi.hoisted(() => ({ load: vi.fn(async () => undefined) }))
 vi.mock('../plugins/plugins.svelte', async (importOriginal) => ({ ...await importOriginal<typeof import('../plugins/plugins.svelte')>(), requestPluginReloadAfterSync: pluginRuntime.load }))
 import { createConversationPatchAccess } from '../plugins/conversationPatchAccess'
+import { normalizeConversationContextInput } from '../plugins/conversationContext'
 import { createPluginDatabaseAccess } from '../plugins/pluginDatabaseAccess'
 import { safeStructuredClone } from '../safeStructuredClone'
 import { createBrowserPluginDeviceBackend, getPluginDeviceKeyspace } from '../plugins/pluginDeviceKeyspace'
@@ -1861,26 +1862,61 @@ describe('received changes around the selected character or conversation', () =>
         expect(saveFailures).toEqual([])
     })
 
+    const pluginAccess = ({ store, runtime }: Pick<Awaited<ReturnType<typeof receiveRuntime>>, 'store' | 'runtime'>) => createPluginDatabaseAccess({
+        owner: { name: 'synthetic', source: 'plugin' } as never, store,
+        flushPendingData: (reason) => runtime.flushPendingDataLocally(reason),
+        getCompatibilityDatabase: getDatabase,
+        getSelectedCharacterId: () => 'new',
+        captureSelectedConversationTarget: () => runtime.captureSelectedConversationTarget(),
+        acquireCompleteConversation: (reason, target) => runtime.acquireCompleteConversation(reason, target),
+        refreshSelectedConversationAfterReplacement: (target, session) => runtime.refreshSelectedConversationAfterReplacement(target, session),
+        getPersistentRevision: () => runtime.revision,
+        commitPersistentUnitIntent: (reason, units, conversations, messages) => runtime.commitPersistentUnitIntent(reason, units, conversations, messages),
+        reportIdentityReplacementRejected: () => undefined,
+        getNavigationGeneration: () => runtime.getNavigationGeneration(),
+        readPluginStorageSnapshot: async () => ({}),
+        getStorageAuthorityEpoch: () => runtime.getStorageAuthorityEpoch(),
+        assertPersistentMutationAllowed: (epoch) => runtime.assertPersistentMutationAllowed(epoch),
+        snapshot: safeStructuredClone,
+    })
+
+    it.each([true, false])('gives a plugin the first chat of an open character without storing it (windowed=%s)', async (windowed) => {
+        const { runtime, store, live, save, storedChats, saveFailures } = await openHalfReceived(windowed, [])
+        await save()
+        const access = pluginAccess({ runtime, store }), context = { pluginName: 'synthetic', signal: new AbortController().signal }
+        const id = live().chats[0].id!, chat = { id, name: 'Chat 1', note: '', message: [], localLore: [], fmIndex: -1 }
+        const index = getDatabase().characters.findIndex((value) => value.chaId === 'new')
+        const read = (await access.getCurrentCharacter(context))!
+        expect(read.chats).toEqual([chat])
+        expect(await access.getChatFromIndex(index, 0, context)).toEqual(chat)
+        expect((await access.queryConversations({ characterId: 'new' })).items).toMatchObject([{ id, name: 'Chat 1', messageCount: 0 }])
+        expect(await access.queryConversationMessages({ characterId: 'new', conversationId: id, limit: 5 })).toMatchObject({ messages: [], totalMessages: 0 })
+        expect(await access.queryConversationMessages({ characterId: 'new', conversationId: 'other', limit: 5 })).toBeNull()
+        expect(await access.readConversationContext(normalizeConversationContextInput({ characterId: 'new', conversationId: id, messages: { limit: 5 } }), { allowPrivate: true }))
+            .toMatchObject({ messages: { messages: [], totalMessages: 0 } })
+        const streamed: Array<{ type: string; value?: unknown }> = []
+        for await (const chunk of (await access.getFullObjectSnapshotStream({}, context))!.value as any) streamed.push(...(chunk.type === 'batch' ? chunk.chunks : [chunk]))
+        expect(streamed.find((chunk) => chunk.type === 'conversationStart')?.value).toMatchObject({ id, fmIndex: -1 })
+        await save()
+        expect(await storedChats()).toEqual([])
+
+        await access.setCurrentCharacter({ ...read, chats: [{ ...read.chats[0], note: 'Written by a plugin' }] }, context)
+        expect(await storedChats()).toEqual([id])
+        expect((await store.readConversation('new', id))!.value).toMatchObject({ name: 'Chat 1', note: 'Written by a plugin' })
+        expect(live().chats).toMatchObject([{ id, note: 'Written by a plugin' }])
+        expect(saveFailures).toEqual([])
+    })
+
+    it('gives a plugin no chat of a character that was deleted before its first chat was stored', async () => {
+        const { runtime, store, save } = await openHalfReceived(false, [])
+        await save()
+        await runtime.deletePersistentCharacter('new', 'delete')
+        expect((await pluginAccess({ runtime, store }).queryConversations({ characterId: 'new' })).items).toEqual([])
+    })
+
     it('gives an export, a tool and a plugin the defaults of an open character', async () => {
         const { store, runtime, stored, saveFailures } = await openHalfReceived(true, ['new-chat'])
-        const createAccess = () => createPluginDatabaseAccess({
-            owner: { name: 'synthetic', source: 'plugin' } as never, store,
-            flushPendingData: (reason) => runtime.flushPendingDataLocally(reason),
-            getCompatibilityDatabase: getDatabase,
-            getSelectedCharacterId: () => 'new',
-            captureSelectedConversationTarget: () => runtime.captureSelectedConversationTarget(),
-            acquireCompleteConversation: (reason, target) => runtime.acquireCompleteConversation(reason, target),
-            refreshSelectedConversationAfterReplacement: (target, session) => runtime.refreshSelectedConversationAfterReplacement(target, session),
-            getPersistentRevision: () => runtime.revision,
-            commitPersistentUnitIntent: (reason, units, conversations, messages) => runtime.commitPersistentUnitIntent(reason, units, conversations, messages),
-            reportIdentityReplacementRejected: () => undefined,
-            getNavigationGeneration: () => runtime.getNavigationGeneration(),
-            readPluginStorageSnapshot: async () => ({}),
-            getStorageAuthorityEpoch: () => runtime.getStorageAuthorityEpoch(),
-            assertPersistentMutationAllowed: (epoch) => runtime.assertPersistentMutationAllowed(epoch),
-            snapshot: safeStructuredClone,
-        })
-        const access = createAccess()
+        const access = pluginAccess({ store, runtime })
         const context = { pluginName: 'synthetic', signal: new AbortController().signal }
         const detail = { desc: '', globalLore: [], creation_date: expect.any(Number) }, chat = { fmIndex: -1, localLore: [] }
         const read = (await access.getCurrentCharacter(context))!
@@ -1896,7 +1932,7 @@ describe('received changes around the selected character or conversation', () =>
         // A plugin that writes a character it did not read itself is compared with the stored one.
         expect(await runtime.activateCharacter('char-a')).toBe(true)
         const index = getDatabase().characters.findIndex((value) => value.chaId === 'new')
-        await createAccess().setCharacterToIndex(index, { ...structuredClone(read), personality: 'Written later' }, context)
+        await pluginAccess({ store, runtime }).setCharacterToIndex(index, { ...structuredClone(read), personality: 'Written later' }, context)
         expect(await stored()).toMatchObject({ personality: 'Written later' })
         expect(await stored()).not.toHaveProperty('desc')
         expect((await store.readConversationMetadata('new', 'new-chat'))!.value.conversation).not.toHaveProperty('fmIndex')

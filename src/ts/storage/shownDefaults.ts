@@ -1,7 +1,7 @@
 import type { Chat, character } from './database.svelte'
-import type { CharacterDetail, PersistentRevisionReader, PersistentUnitMutation } from './persistentDataStore'
+import type { CharacterDetail, ConversationPage, ConversationQuery, ConversationWindow, ConversationWindowQuery, PersistentRevisionReader, PersistentUnitMutation, Versioned } from './persistentDataStore'
 import { canonicalClone, canonicalValuesEqual } from './saveCoordinatorHelpers'
-import { isConversationSummaryStub } from './conversationResidency'
+import { createConversationSummaryFromMetadata, isConversationSummaryStub } from './conversationResidency'
 
 // Opening a character shows a default for every field its record lacks. A sync delivers a record in
 // pages, so the field may only be missing until the next one, and a stored default would be newer
@@ -81,8 +81,37 @@ export function withShownConversationDefaults<T extends Pick<Partial<Chat>, 'fmI
     return { ...conversation, fmIndex: conversation.fmIndex ?? shown.greeting, localLore: conversation.localLore ?? [] }
 }
 
+const createFirstChat = (id: string): Chat => ({ message: [], note: '', name: 'Chat 1', localLore: [], id })
+
+type ChatReader = Pick<PersistentRevisionReader, 'readCharacterSummary' | 'queryConversations' | 'readConversationWindow'>
+
+/** The chat opening created for a character, while the store has none for it. */
+async function readUnusedFirstChat(reader: ChatReader, characterId: string, conversationId = unusedFirstChats.get(characterId)): Promise<Versioned<Chat> | null> {
+    if (conversationId === undefined || conversationId !== unusedFirstChats.get(characterId)) return null
+    const { revision, items } = await reader.queryConversations({ characterId, order: 'configured', limit: 1 })
+    if (items.length > 0 || !await reader.readCharacterSummary(characterId)) return null
+    return { revision, value: withShownConversationDefaults(characterId, createFirstChat(conversationId)) }
+}
+
+/** The chats of a character for callers outside the page, with the one opening created while it is not stored. */
+export async function queryShownConversations(reader: ChatReader, input: ConversationQuery): Promise<ConversationPage> {
+    const page = await reader.queryConversations(input)
+    const first = page.items.length > 0 || input.cursor !== undefined ? null : await readUnusedFirstChat(reader, input.characterId)
+    return first ? { ...page, items: [createConversationSummaryFromMetadata(input.characterId, first.value, 0, 0, 0)] } : page
+}
+
+export async function readShownConversationWindow(reader: ChatReader, input: ConversationWindowQuery): Promise<Versioned<ConversationWindow> | null> {
+    const found = await reader.readConversationWindow(input)
+    if (found || input.anchorMessageId !== undefined) return found
+    const { characterId, conversationId } = input
+    const first = await readUnusedFirstChat(reader, characterId, conversationId)
+    return first && { revision: first.revision, value: {
+        characterId, conversationId, messages: [], startIndex: 0, endIndex: 0, totalMessages: 0, hasMoreBefore: false, hasMoreAfter: false,
+    } }
+}
+
 /** A reader for callers outside the page, which gives them an opened character as the page shows it. */
-export function readingShownDefaults<Reader extends Pick<PersistentRevisionReader, 'readCharacter' | 'readConversation' | 'readConversationMetadata'>>(reader: Reader): Reader {
+export function readingShownDefaults<Reader extends ChatReader & Pick<PersistentRevisionReader, 'readCharacter' | 'readConversation' | 'readConversationMetadata'>>(reader: Reader): Reader {
     return {
         ...reader,
         async readCharacter(id) {
@@ -92,12 +121,18 @@ export function readingShownDefaults<Reader extends Pick<PersistentRevisionReade
         },
         async readConversation(characterId, conversationId) {
             const found = await reader.readConversation(characterId, conversationId)
-            return found && { ...found, value: withShownConversationDefaults(characterId, found.value) }
+            return found ? { ...found, value: withShownConversationDefaults(characterId, found.value) } : readUnusedFirstChat(reader, characterId, conversationId)
         },
         async readConversationMetadata(characterId, conversationId) {
             const found = await reader.readConversationMetadata(characterId, conversationId)
-            return found && { ...found, value: { ...found.value, conversation: withShownConversationDefaults(characterId, found.value.conversation) } }
+            if (found) return { ...found, value: { ...found.value, conversation: withShownConversationDefaults(characterId, found.value.conversation) } }
+            const first = await readUnusedFirstChat(reader, characterId, conversationId)
+            if (!first) return null
+            const { message: _message, ...conversation } = first.value
+            return { revision: first.revision, value: { characterId, conversationId, conversation, totalMessages: 0 } }
         },
+        queryConversations: (input) => queryShownConversations(reader, input),
+        readConversationWindow: (input) => readShownConversationWindow(reader, input),
     }
 }
 
@@ -107,7 +142,7 @@ export function restoreShownDefaults(character: character): void {
     fillShownDetail(character)
     const firstChat = unusedFirstChats.get(character.chaId)
     if (firstChat !== undefined && character.chats.length === 0) {
-        character.chats.push({ message: [], note: '', name: 'Chat 1', localLore: [], id: firstChat })
+        character.chats.push(createFirstChat(firstChat))
     }
     for (const chat of character.chats) {
         if (isConversationSummaryStub(chat)) continue

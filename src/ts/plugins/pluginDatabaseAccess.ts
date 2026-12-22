@@ -49,7 +49,7 @@ import {
 } from '../storage/persistentRecordIterator'
 import { defineOwnEnumerableProperty } from '../storage/ownEnumerableProperty'
 import { isConversationSummaryStub } from '../storage/conversationResidency'
-import { readingShownDefaults } from '../storage/shownDefaults'
+import { queryShownConversations, readingShownDefaults, readShownConversationWindow } from '../storage/shownDefaults'
 import { resolveLifecyclePluginStorageOwner, toPluginStorageJsonValue } from './pluginStorageStore'
 import type { PluginStorageMeta } from './pluginOwner'
 import { attachPluginReadProvenance, PluginReadBaselineError, PluginReadBaselines, collectPluginReadProvenance, type PluginReadProvenance } from './pluginReadBaselines'
@@ -1409,7 +1409,7 @@ export function createPluginDatabaseAccess(
                 PLUGIN_SUMMARY_QUERY_MAX_LIMIT,
             )
             await prepareQuery()
-            return dependencies.store.queryConversations({
+            return queryShownConversations(dependencies.store, {
                 characterId: input.characterId,
                 order: input.order ?? 'configured',
                 limit,
@@ -1428,7 +1428,7 @@ export function createPluginDatabaseAccess(
 
             await prepareQuery(input.signal)
             throwIfQueryAborted(input.signal)
-            const result = await dependencies.store.readConversationWindow(query)
+            const result = await readShownConversationWindow(dependencies.store, query)
             throwIfQueryAborted(input.signal)
             return result ? { ...result.value, revision: result.revision } : null
         },
