@@ -373,41 +373,50 @@ describe('postChatFile PO save destination', () => {
         expect(mocks.downloadFile).not.toHaveBeenCalled()
     })
 
-    it('keeps the finished messages in the Android file when the run stops partway', async () => {
-        mocks.platform = { runtime: 'tauri', os: 'android' }
-        vi.mocked(save).mockResolvedValue('content://synthetic/translated.po')
+    describe.each<[string, PlatformShape]>([
+        ['Android', { runtime: 'tauri', os: 'android' }],
+        ['web', { runtime: 'web', os: 'windows' }],
+    ])('of a run that ends early (%s)', (_name, platform) => {
         const failure = new Error('provider failed')
-        mocks.sendChat.mockImplementationOnce(replyTranslated).mockRejectedValueOnce(failure)
-
-        await expect(postChatFile({ name: 'input.po', data: input })).rejects.toBe(failure)
-
-        expect(vi.mocked(writeFile).mock.calls.map(([, data]) => decode(data))).toEqual([afterFirst])
-    })
-
-    it('stops at an entry without a reply instead of saving its own text as the translation', async () => {
-        mocks.platform = { runtime: 'tauri', os: 'windows' }
-        vi.mocked(save).mockResolvedValue('/synthetic/translated.po')
-        mocks.sendChat.mockResolvedValueOnce(false)
-
-        await postChatFile({ name: 'input.po', data: input })
-
-        expect(mocks.sendChat).toHaveBeenCalledTimes(1)
-        expect(writeFile).not.toHaveBeenCalled()
-    })
-
-    it('stops the run when the user presses stop', async () => {
-        mocks.platform = { runtime: 'tauri', os: 'windows' }
-        vi.mocked(save).mockResolvedValue('/synthetic/translated.po')
-        mocks.sendChat.mockImplementationOnce(async (arg) => {
+        const stop = async (arg?: { signal?: AbortSignal }) => {
             get(generationCancellation)?.()
             expect(arg?.signal?.aborted).toBe(true)
             return replyTranslated()
+        }
+        const saved = () => [
+            ...vi.mocked(writeFile).mock.calls.map(([, data]) => decode(data)),
+            ...(mocks.downloadFile.mock.calls as unknown[][]).map(([, text]) => text),
+        ]
+
+        beforeEach(() => {
+            mocks.platform = platform
+            vi.mocked(save).mockResolvedValue('content://synthetic/translated.po')
         })
 
-        await postChatFile({ name: 'input.po', data: input })
+        const ends: [string, typeof stop][] = [
+            ['stop', stop],
+            ['a missing reply', async () => false],
+            ['a failed request', async () => { throw failure }],
+        ]
 
-        expect(mocks.sendChat).toHaveBeenCalledTimes(1)
-        expect(writeFile).not.toHaveBeenCalled()
+        it.each(ends)('keeps the finished messages after %s', async (_end, second) => {
+            mocks.sendChat.mockImplementationOnce(replyTranslated).mockImplementationOnce(second)
+
+            await postChatFile({ name: 'input.po', data: input }).catch(error => expect(error).toBe(failure))
+
+            expect(mocks.sendChat).toHaveBeenCalledTimes(2)
+            expect(saved()).toEqual([afterFirst])
+            expect(get(doingChat)).toBe(false)
+        })
+
+        it.each(ends)('saves nothing for %s at the first message', async (_end, first) => {
+            mocks.sendChat.mockImplementationOnce(first)
+
+            await postChatFile({ name: 'input.po', data: input }).catch(error => expect(error).toBe(failure))
+
+            expect(mocks.sendChat).toHaveBeenCalledOnce()
+            expect(saved()).toEqual([])
+        })
     })
 
     it.each<[string, PlatformShape, () => void]>([

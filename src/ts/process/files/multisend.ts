@@ -7,7 +7,7 @@ import { reserveUserGeneration } from '../userGeneration';
 import { HypaProcesser } from '../memory/hypamemory';
 import { BufferToText as BufferToText, selectMultipleFile } from 'src/ts/util';
 import { InlayInputTooLargeError, postInlayAsset } from './inlays';
-import { openPoSaveTarget } from './poSaveTarget';
+import { openPoSaveTarget, type PoSaveTarget } from './poSaveTarget';
 import { alertError } from 'src/ts/alert';
 import { language } from 'src/lang';
 import {
@@ -34,6 +34,7 @@ async function sendPofile(arg:sendFileArg){
     const reservation = attempt instanceof Promise ? await attempt : attempt
     if (!reservation) return
     let completeLease: CompleteConversationLease | null = null
+    let saveTarget: PoSaveTarget | null = null
     try {
     const target = captureSelectedConversationTarget()
     if (target) completeLease = await acquireCompleteConversation('po-multisend', target)
@@ -75,7 +76,7 @@ async function sendPofile(arg:sendFileArg){
         mutationTarget = refreshedTarget
         return true
     }
-    const saveTarget = await openPoSaveTarget('translated.po')
+    saveTarget = await openPoSaveTarget('translated.po')
     if (!saveTarget) return
     const lines = arg.file.split('\n')
     for(let i=0;i<lines.length;i++){
@@ -161,6 +162,7 @@ async function sendPofile(arg:sendFileArg){
     } finally {
         completeLease?.release()
         reservation.release()
+        await saveTarget?.close()
     }
 }
 
