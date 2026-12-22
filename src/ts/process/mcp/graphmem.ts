@@ -135,7 +135,19 @@ export class GraphMemClient extends MCPClientLike {
         }
 
         const processer = new HypaProcesser();
-        await processer.addText(graph.map(g => g.name));
+        await processer.addText([...new Set(graph.map(g => g.name))]);
+
+        const named = (name: string) => graph.filter(g => g.name === name);
+        const searches = new Map<string, GraphIndex[]>();
+        const search = async (term: string) => {
+            let entries = searches.get(term);
+            if(!entries){
+                // The search ranks every entry, so only the closest names belong to the answer.
+                entries = (await processer.similaritySearch(term)).slice(0, 3).flatMap(named);
+                searches.set(term, entries);
+            }
+            return entries;
+        };
 
         let results: {
             queryTerm: string;
@@ -143,24 +155,21 @@ export class GraphMemClient extends MCPClientLike {
         }[] = [];
         for(let i=0;i<query.length;i++){
             
-            let currentEntries: GraphIndex[] = [];
-            let toSearch: string[] = [query[i]];
-            for(let depth = 0; depth < search_depth; depth++){
-                const newEntries: GraphIndex[] = [];
-                for(const searchTerm of toSearch){
-                    const searched = await processer.similaritySearch(searchTerm);
-                    for(const entry of searched){
-                        const found = graph.find(g => g.name === entry);
-                        if(found && !currentEntries.includes(found)){
-                            newEntries.push(found);
-                        }
-                    }
+            const currentEntries = new Set<GraphIndex>();
+            let found = search_depth > 0 ? await search(query[i]) : [];
+            for(let depth = 1; found.length > 0; depth++){
+                const newEntries = found.filter(entry => !currentEntries.has(entry));
+                for(const entry of newEntries) currentEntries.add(entry);
+                if(depth >= search_depth) break;
+
+                found = [];
+                for(const connection of new Set(newEntries.flatMap(e => e.connections ?? []))){
+                    const connected = named(connection);
+                    found.push(...(connected.length > 0 ? connected : await search(connection)));
                 }
-                currentEntries = currentEntries.concat(newEntries);
-                toSearch = newEntries.flatMap(e => e.connections);
             }
 
-            results.push({ queryTerm: query[i], entries: currentEntries });
+            results.push({ queryTerm: query[i], entries: [...currentEntries] });
         }
 
         return [{ type: 'text', text: JSON.stringify(results, null, 2) }];
