@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 type Refresh = { url: string, clientId: string, clientSecret: string, refreshToken: string, tokenUrl: string }
@@ -145,6 +146,9 @@ beforeEach(() => {
     vi.spyOn(console, 'log').mockImplementation(() => undefined)
     vi.spyOn(console, 'warn').mockImplementation(() => undefined)
     vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    // The real one works on another thread, and the fake clock would run ahead of it.
+    vi.spyOn(crypto.subtle, 'digest').mockImplementation(async (_, data) =>
+        new Uint8Array(createHash('sha256').update(data as Uint8Array).digest()).buffer)
     vi.mocked(fetchNative).mockReset().mockImplementation(serve as never)
     mocks.openURL.mockReset()
     mocks.configured = []
@@ -424,9 +428,11 @@ it('adds a local server whose first start installs it', async () => {
 })
 
 it('leaves a local server that is still starting alone and uses it once it answers', async () => {
-    mocks.configured = [local, other]
     install.seconds = 60
     const { getTools } = await import('./mcp')
+    // Vitest does not finish two first imports of a mocked module at the same time.
+    await getTools()
+    mocks.configured = [local, other]
     const first = await timed(Promise.all([getTools(), getTools()]))
     expect(first.value!.map(names)).toEqual([['other'], ['other']])
     expect(first.seconds).toBeLessThan(15)
