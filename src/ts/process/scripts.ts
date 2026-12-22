@@ -926,9 +926,7 @@ async function applyScriptRegex(
         ...scripts.filter((script) => script.type === mode && script.flag?.includes('<cbs>')).map((script) => script.in),
     ].join('\n'))
     data = parseCbs(data)
-    // A history-dependent replacement can change with the session even for the same input and index,
-    // and a pass that writes has to write again.
-    const useResultCache = options.cache !== 'bypass' && conversationAccess === 'none'
+    const useResultCache = options.cache !== 'bypass' && !retryableRead
     const hash = useResultCache
         ? generateScriptCacheKey(scripts, data, mode, chatID, cbsConditions, parseCbs)
         : undefined
@@ -939,9 +937,14 @@ async function applyScriptRegex(
             }
         }
     }
+    /** The same text at the same place again. Its emotions were recorded then. */
+    let repeated = false
     if(hash !== undefined){
         const cached = getScriptCache(hash)
-        if(cached !== undefined){
+        repeated = cached !== undefined
+        // A history-dependent replacement can change with the session even for the same input and index,
+        // and a pass that writes has to write again.
+        if(cached !== undefined && conversationAccess === 'none'){
             for(const key of cached.reads){
                 options.variableReads?.note(key)
             }
@@ -993,7 +996,7 @@ async function applyScriptRegex(
                 if(await regex('test')){
                     if(outScript.startsWith('@@emo ')){
                         const emoName = script.out.substring(6).trim()
-                        if(char.type !== 'simple'){
+                        if(char.type !== 'simple' && !repeated){
                             for(const emo of char.emotionImages){
                                 if(emo[0] === emoName){
                                     const emos:[string, string,number] = [emo[0], emo[1], Date.now()]

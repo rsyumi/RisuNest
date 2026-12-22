@@ -78,7 +78,7 @@ const { createScriptDisplayRefreshBatch, rebuildScriptDisplayRow, requestScriptD
 const { waitForDisplayRendersIdle } = await import('./displayRenderActivity')
 const { DisplayReadRecord, registerDisplayRow } = await import('./scriptVariableReads')
 const { getChatVar, getGlobalChatVar } = await import('../parser/chatVar.svelte')
-const { ReloadChatPointer, ScriptDisplayRebuildPointer, ScriptDisplayRefreshPointer } = await import('../stores.svelte')
+const { CharEmotion, ReloadChatPointer, ScriptDisplayRebuildPointer, ScriptDisplayRefreshPointer } = await import('../stores.svelte')
 const { runTrigger } = await import('./triggers')
 const { installDisplayRecovery, isDisplayRecoveryMarked } = await import('../displayRecovery.svelte')
 const { recoveryStore } = await import('../displayRecovery.testSupport')
@@ -431,13 +431,17 @@ test('keeps global variable dependencies when regex output is cached', async () 
 })
 
 test.each(['editdisplay', 'editprocess'] as const)('reads the history again for the same text after a new message (%s)', async (type) => {
-    const { char, chat } = installConversation([{ ...statusPanel, type }])
+    const { char, chat } = installConversation([{ ...statusPanel, type }, { ...statusPanel, type, in: '^turn (2)', out: '@@emo happy' }])
+    char.emotionImages = [['happy', 'happy.png']]
+    CharEmotion.set({})
     const session = live.session as ActiveConversationSession
     const pass = async (index: number) => (await processScriptFull(char, chat.message[index].data, type, index, {}, { regexWorker: false })).data
     expect(await pass(2)).toBe('turn 2 <b>HP 10</b>')
     session.append({ role: 'char', data: 'turn 3 [상태창]', chatId: 'turn-3' })
     expect(await pass(2)).toBe('turn 2 ')
     expect(await pass(3)).toBe('turn 3 <b>HP 10</b>')
+    // The picture stays with the row that was shown last for the first time.
+    expect(get(CharEmotion)[char.chaId]).toHaveLength(1)
 })
 
 test('writes an @@inject again when the message has its earlier text again', async () => {
