@@ -119,6 +119,48 @@ fn superseded_receives(device: &Connection) -> StoreResult<Vec<String>> {
     Ok(superseded)
 }
 
+type ReceiveRow = (String, String, String, String, String);
+fn receive_rows(db: &Connection, sql: &str, params: impl rusqlite::Params) -> StoreResult<Vec<ReceiveRow>> {
+    let mut statement = db.prepare_cached(sql)?;
+    let rows = statement.query_map(params, |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?
+        .collect::<Result<_, _>>()?;
+    Ok(rows)
+}
+/// The rows that just arrived and the held rows of every record that they create or delete, in key order.
+fn arriving_receive_rows(db: &Connection) -> StoreResult<Vec<ReceiveRow>> {
+    let mut rows = receive_rows(db, "SELECT request_id,key,stamp,value,status FROM lww_receive_rows WHERE status='staged' ORDER BY key", [])?;
+    let mut released = BTreeMap::new();
+    for (_, key, ..) in &rows {
+        let key: UnitKey = wire(key.clone().try_into())?;
+        for (from, to) in child_key_ranges(&key)? {
+            for row in receive_rows(db, "SELECT request_id,key,stamp,value,status FROM lww_receive_rows WHERE status='held' AND key>=?1 AND key<?2", [from, to])? {
+                released.insert((row.1.clone(), row.0.clone()), row);
+            }
+        }
+    }
+    rows.extend(released.into_values());
+    rows.sort_by(|a, b| a.1.cmp(&b.1));
+    Ok(rows)
+}
+/// The key ranges of the units that wait for the record that `key` creates or deletes, the counterpart of `parent_keys`.
+fn child_key_ranges(key: &UnitKey) -> StoreResult<Vec<(String, String)>> {
+    let c = key.components();
+    let p: Vec<&str> = c.iter().map(String::as_str).collect();
+    if p[0] != "exists" { return Ok(Vec::new()); }
+    let owners = match p[1] {
+        "character" => vec![vec!["archive", p[2]], vec!["character", p[2]], vec!["conversation", p[2]], vec!["messages", p[2]],
+            vec!["exists", "conversation", p[2]], vec!["order", "conversations", p[2]]],
+        "conversation" => vec![vec!["conversation", p[2], p[3]], vec!["messages", p[2], p[3]]],
+        "preset" | "persona" => vec![vec![p[1], p[2]]],
+        kind => vec![vec!["record", kind, p[2]]],
+    };
+    owners.into_iter().map(|owner| {
+        // A key of this owner ends here or continues with a comma, and '^' is the character after ']'.
+        let owner = serde_json::to_string(&owner)?;
+        let stem = &owner[..owner.len() - 1];
+        Ok((format!("{stem},"), format!("{stem}^")))
+    }).collect()
+}
 /// The receive rows a deferred drain applies again.
 pub(super) const DRAIN_ROWS_SQL: &str = "SELECT request_id,key,stamp,value,status FROM lww_receive_rows WHERE status IN ('staged','held','deferred') ORDER BY key";
 /// Replays of one intent that may fail before recovery sets it aside.
@@ -2567,10 +2609,15 @@ impl PersistentStore {
         waiting_for_custody: Option<&str>,
     ) -> StoreResult<Vec<UnitKey>> {
         self.lww_recover_intents()?;
+        let status = if self.held_rows_waiting.as_ref() == Some(&super::sync_selection::identity(&self.connection)?) {
+            "status='staged'"
+        } else {
+            "status IN ('staged','held')"
+        };
         let pending = {
-            let mut statement = self.connection.prepare(
-                "SELECT request_id,key,stamp,value FROM lww_receive_rows WHERE status IN ('staged','held') AND json_extract(key,'$[0]')='archive' ORDER BY key",
-            )?;
+            let mut statement = self.connection.prepare(&format!(
+                "SELECT request_id,key,stamp,value FROM lww_receive_rows WHERE {status} AND json_extract(key,'$[0]')='archive' ORDER BY key",
+            ))?;
             let rows = statement.query_map([], |r| {
                 Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?))
             })?;
@@ -2667,6 +2714,8 @@ impl PersistentStore {
     ) -> StoreResult<ApplyResult> {
         let current_authority = self.lww_binding_authority()?;
         let mut result = ApplyResult::default();
+        let held_rows_waiting = self.held_rows_waiting.take();
+        let mut still_waiting = None;
         for db in [
             &mut self.connection,
             &mut self.device_store.as_mut().map_err(|e| error(e))?.connection,
@@ -2680,20 +2729,18 @@ impl PersistentStore {
             } else {
                 active_generation(&tx)?
             };
+            // Another receive's rows that wait for their bodies are passed over, so nothing is known about them.
+            let mut all_waiting = !device && waiting_for_custody.is_none();
             let mut changes: Vec<(String, Change, String)> = {
-                let mut s=tx.prepare(if drain {DRAIN_ROWS_SQL}else{"SELECT request_id,key,stamp,value,status FROM lww_receive_rows WHERE status IN ('staged','held') ORDER BY key"})?;
-                let rows = s.query_map([], |r| {
-                    Ok((
-                        r.get::<_, String>(0)?,
-                        r.get::<_, String>(1)?,
-                        r.get::<_, String>(2)?,
-                        r.get::<_, String>(3)?,
-                        r.get::<_, String>(4)?,
-                    ))
-                })?;
+                let rows = if drain {
+                    receive_rows(&tx, DRAIN_ROWS_SQL, [])?
+                } else if !device && held_rows_waiting.is_some() && held_rows_waiting == Some(super::sync_selection::identity(&tx)?) {
+                    arriving_receive_rows(&tx)?
+                } else {
+                    receive_rows(&tx, "SELECT request_id,key,stamp,value,status FROM lww_receive_rows WHERE status IN ('staged','held') ORDER BY key", [])?
+                };
                 let mut v = Vec::new();
-                for row in rows {
-                    let (id, key, stamp, value, status) = row?;
+                for (id, key, stamp, value, status) in rows {
                     if waiting_for_custody == Some(id.as_str()) { continue; }
                     v.push((
                         id,
@@ -2769,6 +2816,7 @@ impl PersistentStore {
                         && matches!(change.value, UnitValue::Deleted)
                             == super::archive::is_archived(&tx, &generation, &c[1])?
                     {
+                        all_waiting &= !was_unprojected;
                         continue;
                     }
                     let new_retirement = hard_delete
@@ -2811,6 +2859,7 @@ impl PersistentStore {
             }
             // Rows that stay held or deferred change nothing, so the revision stays.
             if !worked {
+                if all_waiting { still_waiting = Some(super::sync_selection::identity(&tx)?); }
                 continue;
             }
             if device {
@@ -2824,8 +2873,10 @@ impl PersistentStore {
                 super::content_change_index::finish_mutation(&tx)?;
                 commit::set_active(&tx, revision, &generation)?;
             }
+            if all_waiting { still_waiting = Some(super::sync_selection::identity(&tx)?); }
             tx.commit()?;
         }
+        self.held_rows_waiting = still_waiting;
         result.revision = self.revision()?;
         Ok(result)
     }
@@ -2891,17 +2942,16 @@ impl PersistentStore {
         if superseded.is_empty() {
             return Ok(());
         }
-        let mut proofs = BTreeSet::new();
-        for db in [&self.connection, self.device_store()?.connection()] {
-            let mut statement = db.prepare(
-                "SELECT DISTINCT request_id FROM lww_receive_rows WHERE status IN ('held','deferred')",
-            )?;
-            for request_id in statement.query_map([], |r| r.get::<_, String>(0))? {
-                proofs.insert(request_id?);
-            }
-        }
         let device = self.device_store()?.connection();
-        for request_id in superseded.iter().filter(|id| !proofs.contains(*id)) {
+        for request_id in &superseded {
+            let mut waits = false;
+            for db in [&self.connection, device] {
+                // `+status` keeps the search on the rows of this one receive.
+                waits = waits || db.prepare_cached(
+                    "SELECT EXISTS(SELECT 1 FROM lww_receive_rows WHERE request_id=?1 AND +status IN ('held','deferred'))",
+                )?.query_row([request_id], |r| r.get(0))?;
+            }
+            if waits { continue; }
             device.execute(
                 "DELETE FROM lww_receive WHERE request_id=?1 AND finished=1",
                 [request_id],
