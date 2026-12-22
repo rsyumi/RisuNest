@@ -323,6 +323,7 @@ export async function exportChat(page:number){
         const chat = await readPersistentConversation(char.chaId, chatId, 'export-chat')
         if (!chat) throw new Error('Chat was not found')
         const date = new Date().toJSON();
+        const greeting = (chat.fmIndex === -1 ? undefined : char.alternateGreetings?.[chat.fmIndex ?? 0]) ?? char.firstMessage
         const htmlChatParse = async (v:string) => {
             v = parseMarkdownSafe(v)
 
@@ -410,9 +411,7 @@ export async function exportChat(page:number){
                         <div class="container">
                             <div class="chat">
                                 <h2>${escapeHtmlText(char.name)}</h2>
-                                <div>${await htmlChatParse(
-                                    chat.fmIndex === -1 ? char.firstMessage : char.alternateGreetings?.[chat.fmIndex ?? 0]
-                                )}</div>
+                                <div>${await htmlChatParse(greeting)}</div>
                             </div>
                             ${chatContentHTML}
                         </div>
@@ -448,7 +447,7 @@ export async function exportChat(page:number){
                     </tr>
                     <tr>
                         <td>${escapeHtmlText(char.name)}</td>
-                        <td>${await htmlChatParse(char.firstMessage)}</td>
+                        <td>${await htmlChatParse(greeting)}</td>
                     </tr>
                     ${chatContentHTML}
                 </table>
@@ -477,7 +476,7 @@ export async function exportChat(page:number){
                 }
             }).join('\n\n')
 
-            stringl = `--${char.name}\n${char.firstMessage}\n\n` + stringl
+            stringl = `--${char.name}\n${greeting}\n\n` + stringl
 
             await downloadFile(`${char.name}_${date}_chat`.replace(/[<>:"/\\|?*\.\,]/g, "") + '.txt', Buffer.from(stringl, 'utf-8'))
 

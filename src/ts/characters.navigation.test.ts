@@ -1597,6 +1597,28 @@ describe('chat list operations', () => {
         expect(exported).not.toContain('<b>A')
     })
 
+    it.each(['1', '2', '3'])('exports the greeting the chat uses in mode %s', async (mode) => {
+        const character = buildCharacter()
+        character.firstMessage = 'default greeting'
+        character.alternateGreetings = ['other greeting', 'chosen greeting']
+        mocks.database.characters.push(character)
+        selectedCharID.set(0)
+        mocks.readPersistentConversation.mockResolvedValue({ ...character.chats[0], fmIndex: 1 })
+        mocks.alertSelect.mockResolvedValueOnce(mode)
+        if (mode !== '1') mocks.alertSelect.mockResolvedValueOnce('1').mockResolvedValueOnce('0')
+        mocks.downloadFile.mockResolvedValueOnce(true)
+
+        await exportChat(0)
+        if (mode === '3') {
+            const offer = mocks.presentAlert.mock.lastCall![0]
+            offer.onSelect!(offer.msg.split('||').findIndex(choice => choice.endsWith('(.html)')))
+        }
+
+        const exported = await vi.waitFor(() => Buffer.from(mocks.downloadFile.mock.calls[0][1]).toString())
+        expect(exported).toContain('chosen greeting')
+        expect(exported).not.toContain('default greeting')
+    })
+
     it('imports the chat of its own HTML export with an empty note and entity text', async () => {
         const character = buildSelectedCharacter()
         const chat = { ...character.chats[0], fmIndex: -1, name: '', note: '', localLore: [],
