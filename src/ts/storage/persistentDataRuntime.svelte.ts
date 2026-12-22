@@ -287,7 +287,6 @@ export function createProductionStateAdapter(options: {
                 get(selectedCharID),
                 (index) => selectedCharID.set(index),
             )
-            restoreResidentDefaults(state.characterId)
             if (target && session)
                 productionRuntime?.refreshSelectedConversationAfterReplacement(target, session)
             const selectedCharacterId = database.characters[get(selectedCharID)]?.chaId ?? null
