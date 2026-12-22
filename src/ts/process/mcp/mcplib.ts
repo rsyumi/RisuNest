@@ -83,6 +83,8 @@ export class MCPClient{
     initialized:boolean = false
     url:string
     sseEndpoint:string
+    /** Resolves when the event stream that carries the answers of `sseEndpoint` ends. */
+    sseEndpointClosed: Promise<void>|null = null
     accessToken:string|null = null
     sseResponses:Record<string, JsonRPC> = {}
     sseIdDone:Set<string|number> = new Set()
@@ -153,7 +155,7 @@ export class MCPClient{
             const {done, value} = await reader.read()
             if(done) break
 
-            buffer += decoder.decode(value, {stream: true})
+            buffer = (buffer + decoder.decode(value, {stream: true})).replace(/\r\n/g, "\n")
 
             let parts = buffer.split("\n\n")
             buffer = parts.pop() || ""
@@ -224,6 +226,26 @@ export class MCPClient{
                 }
             }
         }        
+    }
+
+    /** Waits for the answer to a request on the event streams, until the stream that carries it ends. */
+    private sseAnswer(id:string|number, closed:Promise<void>, http:RPCRequestResult['http']){
+        return new Promise<RPCRequestResult>((resolve) => {
+            const settle = (rpc:JsonRPC) => {
+                document.removeEventListener("mcp-sse", sseListener)
+                resolve({ rpc, http })
+            }
+            const sseListener = (event:CustomEvent<SseEventDetail>) => {
+                if(event.detail.mcpClientObjectId !== this.mcpClientObjectId) return
+                if(event.detail.data.id === id) settle(event.detail.data)
+            }
+            document.addEventListener("mcp-sse", sseListener)
+            void closed.then(() => settle({
+                jsonrpc: "2.0",
+                id,
+                error: { code: -32000, message: "Connection closed" }
+            }))
+        })
     }
 
     async request(method:string, params?:any, options:{
@@ -338,22 +360,9 @@ export class MCPClient{
 
             let responsePromise:Promise<RPCRequestResult> | null = null
             if(this.sseEndpoint && !options.notifications){
-                responsePromise = new Promise<RPCRequestResult>((resolve) => {
-                    const sseListener = (event:CustomEvent<SseEventDetail>) => {
-                        if(event.detail.mcpClientObjectId !== this.mcpClientObjectId) return
-                        const data = event.detail.data
-                        if(data.id === body.id){
-                            document.removeEventListener("mcp-sse", sseListener)
-                            resolve({
-                                rpc: data,
-                                http: {
-                                    status: 200,
-                                    headers: {}
-                                }
-                            })
-                        }
-                    }
-                    document.addEventListener("mcp-sse", sseListener)
+                responsePromise = this.sseAnswer(body.id, this.sseEndpointClosed ?? new Promise(() => {}), {
+                    status: 200,
+                    headers: {}
                 })
             }
 
@@ -410,31 +419,18 @@ export class MCPClient{
             }
 
             const contentType = response.headers.get('Content-Type') || ''
-        
+
+            if(response.headers.has('Mcp-Session-Id') && initMethod !== 'none'){
+                this.sessionId = response.headers.get('Mcp-Session-Id')
+            }
 
             if(contentType.includes('text/event-stream')){
-
-                this.connectSSE(response.body, abortController)
-
-
-                const v = new Promise<RPCRequestResult>((resolve) => {
-                    const sseListener = (event:CustomEvent<SseEventDetail>) => {
-                        if(event.detail.mcpClientObjectId !== this.mcpClientObjectId) return
-                        const data = event.detail.data
-                        if(data.id === body.id){
-                            document.removeEventListener("mcp-sse", sseListener)
-                            resolve({
-                                rpc: data,
-                                http: {
-                                    status: response.status,
-                                    headers: Object.fromEntries(response.headers.entries())
-                                }
-                            })
-                        }
-                    }
-                    document.addEventListener("mcp-sse", sseListener)
+                const closed = this.connectSSE(response.body, abortController)
+                    .catch((error) => console.error("MCP event stream failed", error))
+                return this.sseAnswer(body.id, closed, {
+                    status: response.status,
+                    headers: Object.fromEntries(response.headers.entries())
                 })
-                return v
             }
 
             if(!contentType.includes('application/json')){
@@ -457,9 +453,6 @@ export class MCPClient{
                 }
             }
 
-            if(response.headers.has('Mcp-Session-Id') && initMethod !== 'none'){
-                this.sessionId = response.headers.get('Mcp-Session-Id')
-            }
             return {
                 rpc: await response.json(),
                 http: {
@@ -541,18 +534,29 @@ export class MCPClient{
                 headers['Authorization'] = `Bearer ${this.accessToken}`
             }
 
+            const abortController = new AbortController()
             const connection = await fetchNative(this.url, {
                 method: "GET",
-                headers: headers
+                headers: headers,
+                signal: abortController.signal
             })
 
             if(connection.status !== 200){
                 throw new Error(`Failed to connect to MCP server: ${connection.status} ${connection.statusText}`)
             }
 
-            this.connectSSE(connection.body)
+            const closed = this.connectSSE(connection.body, abortController)
+                .catch((error) => console.error("MCP event stream failed", error))
+            this.sseEndpointClosed = closed
+            void closed.then(() => {
+                if(this.sseEndpointClosed !== closed) return
+                // The next use connects again.
+                this.sseEndpointClosed = null
+                this.sseEndpoint = null
+                this.initialized = false
+            })
 
-            const connectionResult = await (new Promise<RPCRequestResult>((resolve) => {
+            const connectionResult = await (new Promise<RPCRequestResult>((resolve, reject) => {
                 const sseListener = (event:CustomEvent<SseEventDetail>) => {
                     if(event.detail.mcpClientObjectId !== this.mcpClientObjectId) return
                     const data = event.detail.data
@@ -568,6 +572,10 @@ export class MCPClient{
                     }
                 }
                 document.addEventListener("mcp-sse", sseListener)
+                void closed.then(() => {
+                    document.removeEventListener("mcp-sse", sseListener)
+                    reject(new Error("MCP server closed the event stream"))
+                })
             }))
 
             const endpoint = connectionResult.rpc.result.endpoint
@@ -867,6 +875,7 @@ export class MCPClient{
         this.sessionId = null
         this.accessToken = null
         this.sseEndpoint = null
+        this.sseEndpointClosed = null
         this.sseResponses = {}
         for(const sse of this.sses){
             sse.abortController?.abort()
