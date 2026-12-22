@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="referrer" content="strict-origin-when-cross-origin">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; frame-src https://www.youtube.com https://www.youtube-nocookie.com; style-src 'sha256-6MHUsfSg+iyOnll+B8tJ4qasZqeQnsfm4bwp9e/5aN0='; script-src 'sha256-ddG0QVWfmt9s14H8DiS1Je1FChom4DF/gTSScVyvR14='">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; frame-src https://www.youtube.com https://www.youtube-nocookie.com; style-src 'sha256-6MHUsfSg+iyOnll+B8tJ4qasZqeQnsfm4bwp9e/5aN0='; script-src 'sha256-3nwSoW2IHNyexbE7kZRPBa9H2YpAFZm1vBEZod26XPc='">
   <title>YouTube</title>
   <style>
     html, body { width: 100%; height: 100%; margin: 0; overflow: hidden; }
@@ -38,10 +38,22 @@
         frame.src = source.href;
         document.body.append(frame);
       } catch {
-        if (navigator.language.toLowerCase().startsWith('ko')) {
-          document.documentElement.lang = 'ko';
-          error.textContent = 'YouTube 주소를 확인해주세요.';
-        }
+        const messages = {
+          ko: 'YouTube 주소를 확인해주세요.',
+          en: 'Check the YouTube URL.',
+          ja: 'YouTube の URL を確認してください。',
+          'zh-Hans': '请检查 YouTube 网址。',
+          'zh-Hant': '請檢查 YouTube 網址。',
+          de: 'Überprüfen Sie die YouTube-URL.',
+          es: 'Comprueba la URL de YouTube.',
+          vi: 'Hãy kiểm tra URL YouTube.'
+        };
+        const [primary, variant] = navigator.language.toLowerCase().split(/[-_]/);
+        const locale = primary === 'zh'
+          ? (['hant', 'tw', 'hk', 'mo'].includes(variant) ? 'zh-Hant' : 'zh-Hans')
+          : primary === 'cn' ? 'zh-Hans' : primary;
+        document.documentElement.lang = Object.hasOwn(messages, locale) ? locale : 'en';
+        error.textContent = messages[document.documentElement.lang];
         error.hidden = false;
       }
     }
