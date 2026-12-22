@@ -2989,6 +2989,12 @@ conversationResources: GenerationConversationResources):Promise<boolean> {
         lifecycle.onProgress?.(3)
     }
     
+    // The next send opens its own window. A change of the chat during that send is no loss of this answer.
+    const releaseHistoryWindow = () => {
+        conversationResources.unbindWindowedController?.()
+        conversationResources.windowedController?.release()
+    }
+
     const responseApplication = await applyGenerationResponse({
         diagnostics: lifecycle.diagnostics,
         response: req,
@@ -3136,6 +3142,7 @@ conversationResources: GenerationConversationResources):Promise<boolean> {
     if(needsAutoContinue){
         await acknowledgeCompletedGeneration()
         await responseApplication.release()
+        releaseHistoryWindow()
         return await sendChat({
             chatAdditonalTokens: arg.chatAdditonalTokens,
             continue: true,
@@ -3205,6 +3212,7 @@ conversationResources: GenerationConversationResources):Promise<boolean> {
 
         await acknowledgeCompletedGeneration()
         await responseApplication.release()
+        releaseHistoryWindow()
         return await sendChat({
             signal: abortSignal,
             historyLimit: arg.historyLimit,

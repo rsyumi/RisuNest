@@ -204,6 +204,11 @@ export function rerollAfterPluginRanges(
     return { ...recovery, startIndex: start, followingIds: [...following] }
 }
 
+/** A message and its record can come from the store with their fields in another order. */
+function sameStoredMessage(left: Message, right: Message): boolean {
+    return isEqual(JSON.parse(JSON.stringify(left)), JSON.parse(JSON.stringify(right)))
+}
+
 export function recoverRerollMessages(chat: Chat): Message[] {
     const recovery = chat.rerollRecovery
     if (!recovery || recovery.phase === 'prepared') return chat.message
@@ -223,7 +228,7 @@ export function recoverRerollMessages(chat: Chat): Message[] {
     if (start < 0) return chat.message
     const retained = chat.message.slice(start).filter((message) => {
         const owned = message.chatId ? recovery.outputs[message.chatId] : undefined
-        return !owned || JSON.stringify(message) !== JSON.stringify(owned)
+        return !owned || !sameStoredMessage(message, owned)
     })
     return [...chat.message.slice(0, start), ...safeStructuredClone(recovery.original), ...retained]
 }

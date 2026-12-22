@@ -1932,6 +1932,27 @@ describe('a windowed send through the production runtime', () => {
             }
         })
 
+        it('restores one former response when a reroll that continues by itself loses its place', async () => {
+            const { language } = await import('../../lang')
+            const configure = (seed: Database) => { seed.autoContinueMinTokens = 15 }
+            expect(await rerollDuring(() => changeConversation(append), { request: 2, configure })).toEqual({ completed: false,
+                stored: [...last, 'added'], former: [...last, 'added'], alerts: [language.generationConversationChanged] })
+            const { runLuaInteractionTrigger } = await import('./scriptings')
+            const { setCurrentChat } = await import('../storage/database.svelte')
+            const press = async () => {
+                const lease = await current.runtime.acquireCompleteConversation('manual-chat-trigger', current.runtime.captureSelectedConversationTarget()!)
+                const result = await runLuaInteractionTrigger('button', DBState.db.characters[0] as character, 'go')
+                setCurrentChat(result!.chat)
+                lease.release()
+            }
+            expect(await rerollDuring(press, { request: 2, configure: (seed) => {
+                configure(seed)
+                seed.characters[0].triggerscript = [{ comment: '', type: 'manual', conditions: [], effect: [{ type: 'triggerlua',
+                    code: `function onButtonClick(id, data) insertChat(id, 990, 'user', 'inserted') end` }] }] as never
+            } })).toEqual({ completed: true,
+                stored: ['inserted', ...last.slice(0, 9), 'answer more'], former: ['inserted', ...last], alerts: [] })
+        })
+
         it('counts a message of the output script to the new candidate', async () => {
             expect(await rerollDuring(async () => undefined, { configure: (seed) => {
                 seed.characters[0].triggerscript = [{ comment: '', type: 'manual', conditions: [], effect: [{ type: 'triggerlua',
