@@ -318,6 +318,109 @@ describe('selected conversation live parser projection', () => {
         h.source.dispose()
     })
 
+    describe.each(['row', 'later pass of a row', 'greeting', 'later pass of a greeting'] as const)('a %s that reads a revision the page has not adopted yet', (reader) => {
+        async function readAhead() {
+            const h = await cachedHarness({}, 7, 1)
+            const listeners = new Set<Parameters<NonNullable<typeof h.dependencies.runtime.subscribeActiveConversationViewportSource>>[0]>()
+            h.dependencies.runtime.subscribeActiveConversationViewportSource = (listener) => {
+                listeners.add(listener)
+                return () => { listeners.delete(listener) }
+            }
+            const far = '{{previouschatlog::0}}'
+            const later = reader.startsWith('later')
+            const prepare = async (input: { signal?: AbortSignal, onStale?: () => void }) => {
+                if (reader.endsWith('greeting')) {
+                    return (await h.resolver.acquireConversationStart!({ greeting: later ? 'plain' : far, totalMessages: 8, ...input }))!.projection!
+                }
+                h.dependencies.parserSource = () => later ? '' : far
+                const projection = await h.resolver.resolve({ row: h.source.snapshot().rowAt(7)!, totalMessages: 8, ...input })
+                if (projection.kind !== 'bounded') throw new Error('Expected bounded projection')
+                return projection
+            }
+            const controller = new AbortController()
+            const onStale = vi.fn()
+            const input = { signal: controller.signal, onStale }
+            const retained = later ? await prepare(input) : null
+            const pass = async (projection: Awaited<ReturnType<typeof prepare>> | null, options: typeof input | {}) => projection
+                ? await projection.context.parserContext.prepareHistory!(far, reader.endsWith('greeting') ? -1 : 7, false)
+                : (await prepare(options)).context.parserContext.historyAccess!
+            let stored = 5
+            h.reads.mockImplementation(async (query) => ({ ...(await h.readWindow(query))!, revision: stored }))
+            return {
+                commit: () => { stored++ },
+                controller, onStale, listeners,
+                read: () => pass(retained, input),
+                readFresh: async () => pass(later ? await prepare({}) : null, {}),
+                adopt() {
+                    h.target.storeRevision = stored
+                    h.source.advanceUnchangedRevision(stored)
+                    for (const listener of [...listeners]) listener(h.source)
+                },
+            }
+        }
+
+        test('is prepared again once the page has it', async () => {
+            const h = await readAhead()
+            const settled = vi.fn()
+            const read = h.read().catch(settled)
+            await vi.waitFor(() => expect(h.listeners.size).toBe(1))
+            // Another change of the page does not bring the revision.
+            for (const listener of [...h.listeners]) listener(null)
+            await new Promise((resolve) => setTimeout(resolve))
+            expect(settled).not.toHaveBeenCalled()
+            expect(h.onStale).not.toHaveBeenCalled()
+            h.adopt()
+            await read
+            expect(settled).toHaveBeenCalledOnce()
+            await vi.waitFor(() => expect(h.onStale).toHaveBeenCalledOnce())
+            expect(h.listeners.size).toBe(0)
+            expect((await h.readFresh()).row(0)?.data).toBe('message-0')
+        })
+
+        test('ends quietly when its conversation is left', async () => {
+            const h = await readAhead()
+            const read = expect(h.read()).rejects.toThrow()
+            await vi.waitFor(() => expect(h.listeners.size).toBe(1))
+            h.controller.abort()
+            await read
+            h.adopt()
+            await new Promise((resolve) => setTimeout(resolve))
+            expect(h.onStale).not.toHaveBeenCalled()
+            expect(h.listeners.size).toBe(0)
+        })
+
+        test('fails after a while, and is prepared again when the page follows later', async () => {
+            const h = await readAhead()
+            vi.useFakeTimers()
+            try {
+                const read = expect(h.read()).rejects.toThrow('Conversation revision changed')
+                await vi.advanceTimersByTimeAsync(5_000)
+                await read
+                // Neither the next pass nor another reader waits again while the page stays where it is.
+                if (reader.startsWith('later')) await expect(h.read()).rejects.toThrow('Conversation revision changed')
+                const other = expect(h.readFresh()).rejects.toThrow('Conversation revision changed')
+                await vi.advanceTimersByTimeAsync(0)
+                await other
+                expect(h.onStale).not.toHaveBeenCalled()
+                h.adopt()
+                await vi.advanceTimersByTimeAsync(0)
+                expect(h.onStale).toHaveBeenCalledOnce()
+                expect(h.listeners.size).toBe(0)
+                // The next commit is waited for again.
+                h.commit()
+                const settled = vi.fn()
+                const next = h.readFresh().catch(settled)
+                await vi.advanceTimersByTimeAsync(1_000)
+                expect(settled).not.toHaveBeenCalled()
+                h.adopt()
+                await next
+                expect(settled).toHaveBeenCalledOnce()
+            } finally {
+                vi.useRealTimers()
+            }
+        })
+    })
+
     test('notifies a revision advance during an in-flight row resolve before rejecting it', async () => {
         const h = await cachedHarness({}, 7, 1)
         h.dependencies.parserSource = () => '{{previouschatlog::0}}'
