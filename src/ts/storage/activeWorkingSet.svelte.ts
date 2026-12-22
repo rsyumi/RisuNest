@@ -1942,7 +1942,7 @@ export class ActiveWorkingSet {
                       characterId,
                       currentTarget,
                       conversationIndex,
-                      currentTarget.message.length,
+                      metadata.totalMessages,
                       currentTarget.lastDate ??
                           currentTarget.message.at(-1)?.time ??
                           0,

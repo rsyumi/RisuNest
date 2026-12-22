@@ -645,6 +645,8 @@ it('does not start generation when input processing finishes after Stop', async 
     finishTrigger()
     await vi.waitFor(() => expect(document.querySelector<HTMLButtonElement>('.button-icon-send')?.disabled).toBe(false))
     expect(mocks.generate).not.toHaveBeenCalled()
+    expect(DBState.db.characters[0].chats[0].message).toEqual([])
+    expect(document.querySelector<HTMLTextAreaElement>('textarea.input-text')!.value).toBe('Cancelled input')
 })
 
 it.each([false, true])('uses the current raw input on translation failure (reverse: %s) and alerts once per streak', async (reverse) => {

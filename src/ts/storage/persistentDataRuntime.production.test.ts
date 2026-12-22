@@ -1554,6 +1554,25 @@ describe('received changes around the selected character or conversation', () =>
         expect(saveFailures).toEqual([])
     })
 
+    it.each(['receive', 'write'] as const)('keeps a saved streaming flag off the open conversation after a %s', async route => {
+        const saved = route === 'receive'
+        const { store, runtime, receive, saveFailures } = await receiveRuntime(true, 0, 0, undefined, { isStreaming: saved })
+        expect(await runtime.activateCharacter('char-b')).toBe(true)
+        const unit = (field: string, value: unknown): PersistentUnitMutation => ({ key: JSON.stringify(['conversation', 'char-b', 'b-chat-1', field]), type: 'set', value })
+        if (saved) await receive([unit('note', 'New note')])
+        else await runtime.commitPersistentUnitIntent('plugin-setChatToIndex', [unit('note', 'New note'), unit('isStreaming', true)])
+        expect((await store.readConversationMetadata('char-b', 'b-chat-1'))!.value.conversation.isStreaming).toBe(true)
+        const { note, isStreaming } = getDatabase().characters[1].chats[0]
+        expect({ note, isStreaming }).toEqual({ note: 'New note', isStreaming: false })
+        expect(await runtime.activateConversation('b-chat-2')).toBe(true)
+        expect(await runtime.activateConversation('b-chat-1')).toBe(true)
+        expect(await runtime.activateCharacter('char-a')).toBe(true)
+        expect(isCatalogCharacterStub(getDatabase().characters[1])).toBe(true)
+        await runtime.flushPendingDataLocally('left-flagged-conversation')
+        expect(saveFailures).toEqual([])
+        expect((await store.readConversation('char-b', 'b-chat-1'))!.value.message.map(message => message.data)).toEqual(['b-chat-1 message'])
+    })
+
     it.each([true, false])('keeps the content of a conversation another writer adds (windowed=%s)', async (windowed) => {
         const { store, runtime, receive, saveFailures } = await receiveRuntime(windowed, 1)
         const added = {

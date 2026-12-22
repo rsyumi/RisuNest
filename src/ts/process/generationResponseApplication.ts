@@ -42,6 +42,8 @@ export interface GenerationResponseOperationContext {
     isOwnerCurrent(): boolean
     prepareOutputPosition?(absoluteIndex: number): Promise<boolean>
     onLostOutput?(): void
+    /** Receives what the response and its scripts write, and no other writer's change. */
+    onConversationCommit?: ConversationCommitObserver
     publishTargetChat(chat: Chat): void
     invalidateSession(): void
     incrementReloadKeys(): void
@@ -120,6 +122,7 @@ export async function applyGenerationResponse(
             getCurrentSession: options.operation.getCurrentSession,
             chat: generationChat,
             getCurrentChat: options.operation.getTargetChat,
+            onCommitted: options.operation.onConversationCommit,
             isOwnerCurrent,
         })
         : null
@@ -151,6 +154,8 @@ export async function applyGenerationResponse(
         // The receipt proves that this callback committed from our captured version.
         // An unrelated mutation still leaves the old locator invalid.
         getOutputTarget()?.acceptCommit(commit)
+        // A receipt that maps positions can bring another writer's rows, which only the reply follows.
+        if (!commit.mapSessionIndex) options.operation.onConversationCommit?.(commit)
     }
     let outputPhase: ReturnType<typeof openGenerationOutputPhase> | undefined
     const startOutput = (phase: 'streaming' | 'processing') => {
@@ -231,6 +236,7 @@ export async function applyGenerationResponse(
                     getCurrentSession: options.operation.getCurrentSession,
                     chat: published,
                     getCurrentChat: options.operation.getTargetChat,
+                    onCommitted: options.operation.onConversationCommit,
                     isOwnerCurrent,
                     messageId: outputMessageId,
                 }) : null
@@ -265,6 +271,7 @@ export async function applyGenerationResponse(
                 getCurrentSession: options.operation.getCurrentSession,
                 chat: targetChat,
                 getCurrentChat: options.operation.getTargetChat,
+                onCommitted: options.operation.onConversationCommit,
                 isOwnerCurrent,
                 ...(options.continueGeneration ? { continueLast: true } : {
                     append: {
@@ -456,6 +463,7 @@ export async function applyGenerationResponse(
                         getCurrentSession: options.operation.getCurrentSession,
                         chat: operationChat,
                         getCurrentChat: options.operation.getTargetChat,
+                        onCommitted: options.operation.onConversationCommit,
                         isOwnerCurrent,
                         continueLast: true,
                     })
@@ -523,6 +531,7 @@ export async function applyGenerationResponse(
                                 getCurrentSession: options.operation.getCurrentSession,
                                 chat: operationChat,
                                 getCurrentChat: options.operation.getTargetChat,
+                                onCommitted: options.operation.onConversationCommit,
                                 isOwnerCurrent,
                                 append: {
                                     role: message[0],
@@ -591,6 +600,7 @@ export async function applyGenerationResponse(
                         getCurrentSession: options.operation.getCurrentSession,
                         chat: operationChat,
                         getCurrentChat: options.operation.getTargetChat,
+                        onCommitted: options.operation.onConversationCommit,
                         isOwnerCurrent,
                         append: {
                             role: message[0],

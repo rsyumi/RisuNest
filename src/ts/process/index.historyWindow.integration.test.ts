@@ -38,6 +38,7 @@ const current = vi.hoisted(() => ({
     snapshots: ['answer'],
     pluginApi: null as OutputRequestPlugin | null,
     windowed: true,
+    limited: null as boolean | null,
 }))
 
 vi.mock('../storage/persistentDataRuntime.svelte', async (importOriginal) => ({
@@ -68,7 +69,7 @@ vi.mock('../storage/persistentDataRuntime.svelte', async (importOriginal) => ({
     refreshSelectedConversationAfterReplacement: (...args: Parameters<typeof current.runtime.refreshSelectedConversationAfterReplacement>) => current.runtime.refreshSelectedConversationAfterReplacement(...args),
 }))
 vi.mock('../storage/persistentDataStoreFactory', async () => (await import('./tests/sendChatTestHarness')).persistentDataStoreFactoryModule(() => current.store))
-vi.mock('../storage/deviceSettings', async (importOriginal) => (await import('./tests/sendChatTestHarness')).historyWindowDeviceSettingsModule(importOriginal, () => current.windowed))
+vi.mock('../storage/deviceSettings', async (importOriginal) => (await import('./tests/sendChatTestHarness')).historyWindowDeviceSettingsModule(importOriginal, () => current.limited ?? current.windowed))
 vi.mock('../iosNative', async () => (await import('./tests/sendChatTestHarness')).iosNativeModule())
 vi.mock('../tokenizer', async () => (await import('./tests/sendChatTestHarness')).tokenizerModule({
     // Every message costs ten tokens in the window walk.
@@ -302,11 +303,17 @@ async function bootWindowedConversation(
     } }
 }
 
+function requestedMessages(): string[][] {
+    return vi.mocked(requestChatData).mock.calls.map(([argument]) =>
+        (argument.formated as { content: string }[]).map(message => message.content))
+}
+
 let restoreFetch: (() => void) | null = null
 
 beforeEach(() => {
     vi.mocked(requestChatData).mockReset()
     current.windowed = true
+    current.limited = null
 })
 
 afterEach(async () => {
@@ -1328,6 +1335,306 @@ describe('a windowed send through the production runtime', () => {
             pluginV2.chatOutput.delete(output)
             current.snapshots = ['answer']
         }
+    })
+
+    describe.each([true, false])('a slash command of a trigger (windowed %s)', windowed => {
+        it.each([
+            ['output', '/send added', ['m999', 'answer', 'added']],
+            ['output', '/sendas first | /sendas second', ['answer', 'first', 'second']],
+            ['output', '/comment added', ['m998', 'm999', 'answer<Comment>\nadded\n</Comment>']],
+            ['output', '/del 2', ['m999', 'answer']],
+            ['output', '/trigger inner', ['m999', 'answer', 'nested']],
+            ['start', '/send added', ['m999', 'added', 'answer']],
+            ['start', '/trigger inner', ['m999', 'nested', 'answer']],
+        ])('writes its messages and completes the send (%s %s)', async (type, command, expected) => {
+            current.windowed = windowed
+            current.alertError.mockClear()
+            const { reopen, backgroundErrors } = await bootWindowedConversation(storedMessages(), (seed) => {
+                seed.hypaV3Presets = []
+                seed.characters[0].customscript = []
+                seed.characters[0].triggerscript = [
+                    { comment: '', type, conditions: [], effect: [{ type: 'command', value: command }] },
+                    { comment: 'inner', type: 'manual', conditions: [], effect: [{ type: 'impersonate', role: 'char', value: 'nested' }] },
+                ] as never
+            })
+            const { sendChat } = await import('./index.svelte')
+            vi.spyOn(console, 'log').mockImplementation(() => undefined)
+
+            await expect(sendChat({ historyLimit: windowed })).resolves.toBe(true)
+            await current.runtime.flushPendingData('trigger-command')
+
+            expect(current.runtime.getSelectedConversationMode()).toBe(windowed ? 'windowed' : 'complete')
+            expect((await reopen()).message.slice(-expected.length).map(message => message.data)).toEqual(expected)
+            expect(current.alertError).not.toHaveBeenCalled()
+            expect(backgroundErrors).toEqual([])
+        })
+    })
+
+    it.each([
+        ['/del 0', ['greeting'], ['m899', 'answer']],
+        ['/cut 5', ['greeting'], ['m899', 'answer']],
+        ['/cut 3-6', ['greeting'], ['m899', 'answer']],
+    ])('sends the greeting when a start trigger removes every loaded message (%s)', async (command, request, expected) => {
+        current.alertError.mockClear()
+        const { reopen } = await bootWindowedConversation(storedMessages(), (seed) => {
+            seed.hypaV3Presets = []
+            seed.characters[0].customscript = []
+            seed.characters[0].triggerscript = [
+                { comment: '', type: 'start', conditions: [], effect: [{ type: 'command', value: command }] },
+            ] as never
+        })
+        const { sendChat } = await import('./index.svelte')
+        vi.spyOn(console, 'log').mockImplementation(() => undefined)
+
+        await expect(sendChat({ historyLimit: true })).resolves.toBe(true)
+        await current.runtime.flushPendingData('trigger-command')
+
+        expect(requestedMessages()).toEqual([request])
+        expect((await reopen()).message.slice(-expected.length).map(message => message.data)).toEqual(expected)
+        expect(current.alertError).not.toHaveBeenCalled()
+    })
+
+    describe.each([
+        ['windowed', true, true],
+        ['completely loaded with limited history', false, true],
+        ['without a limit', false, false],
+    ] as const)('an input trigger (%s)', (_, windowed, limited) => {
+        async function bootInputTrigger(effect: object[], configure?: (seed: Database) => void) {
+            current.windowed = windowed
+            current.limited = limited
+            current.alertError.mockClear()
+            vi.spyOn(console, 'log').mockImplementation(() => undefined)
+            const booted = await bootWindowedConversation(storedMessages(), (seed) => {
+                seed.hypaV3Presets = []
+                seed.characters[0].customscript = []
+                seed.characters[0].triggerscript = [
+                    { comment: '', type: 'input', conditions: [], effect },
+                    { comment: 'inner', type: 'manual', conditions: [], effect: [say('nested')] },
+                    { comment: 'sender', type: 'manual', conditions: [], effect: [command('/multisend x'), say('nested')] },
+                ] as never
+                configure?.(seed)
+            })
+            const { openSelectedHistoryWindow, sendChat } = await import('./index.svelte')
+            const { reserveGeneration } = await import('./generationState')
+            const { runTrigger } = await import('./triggers')
+            const { appendDefaultChatInput } = await import('../../lib/ChatScreens/defaultChatInput')
+            const { captureConversationMutationTarget, isConversationMutationTargetCurrent } = await import('../conversationMutations')
+            const abort = new AbortController()
+            const reservation = reserveGeneration(() => abort.abort())!
+            const generation = { signal: abort.signal, reservation }
+            const owner = () => DBState.db.characters[0] as character
+            const appendToWindow = async () => {
+                const window = (await openSelectedHistoryWindow({ register: true, signal: abort.signal }))!
+                try {
+                    await runTrigger(owner(), 'input', { chat: window.chat, historyWindow: window.controller, generation })
+                    return !abort.signal.aborted
+                        && window.controller.applyRange(window.chat.message.length, 0, [typed()], 'append')
+                } finally {
+                    window.release()
+                }
+            }
+            const appendToConversation = () => {
+                const selected = () => [owner(), owner().chats[0], current.runtime.getActiveConversationSession()] as const
+                return appendDefaultChatInput({
+                    target: captureConversationMutationTarget(...selected()),
+                    runInputTrigger: onConversationCommit =>
+                        runTrigger(owner(), 'input', { chat: owner().chats[0], onConversationCommit, generation }),
+                    processInput: async () => 'typed',
+                    isTargetCurrent: target => !abort.signal.aborted && isConversationMutationTargetCurrent(target, ...selected()),
+                    createMessage: typed,
+                })
+            }
+            // The steps of the chat screen: the trigger, the typed message and its send.
+            const send = async () => {
+                try {
+                    if (!await (limited ? appendToWindow() : appendToConversation())) return false
+                    await expect(sendChat({ historyLimit: true, signal: abort.signal }, reservation)).resolves.toBe(true)
+                    return true
+                } finally {
+                    reservation.release()
+                    await current.runtime.flushPendingData('input-trigger')
+                }
+            }
+            return { ...booted, send, abort, stored: async () => (await booted.reopen()).message.map(message => message.data) }
+        }
+        const typed = () => ({ role: 'user', data: 'typed', chatId: 'typed' }) as Message
+        const command = (value: string) => ({ type: 'command', value })
+        const say = (value: string) => ({ type: 'impersonate', role: 'char', value })
+        const listen = (code: string) => (seed: Database) => void seed.characters[0].triggerscript.push(
+            { comment: '', type: 'start', conditions: [], effect: [{ type: 'triggerlua', code }] } as never)
+
+        it.each([
+            ['its own message', [command('/multisend x'), say('after')],
+                [['m999', 'x'], ['x', 'answer', 'after', 'typed']], ['m999', 'x', 'answer', 'after', 'typed', 'answer']],
+            ['two messages', [command('/input q | /multisend')],
+                [['m999', 'one'], ['one', 'answer', 'two'], ['two', 'answer', 'typed']], ['m999', 'one', 'answer', 'two', 'answer', 'typed', 'answer']],
+            ['a message of a nested trigger', [{ type: 'runtrigger', value: 'sender' }, say('after')],
+                [['m999', 'x'], ['x', 'answer', 'nested', 'after', 'typed']], ['m999', 'x', 'answer', 'nested', 'after', 'typed', 'answer']],
+        ])('sends %s with /multisend', async (_name, effects, requests, expected) => {
+            vi.mocked((await import('../alert')).alertInput).mockResolvedValue('one|||two')
+            const { send, stored } = await bootInputTrigger(effects)
+            await send()
+
+            const sent = requestedMessages()
+            expect(sent.map((messages, index) => messages.slice(-requests[index].length))).toEqual(requests)
+            const messages = await stored()
+            expect(messages.slice(-expected.length)).toEqual(expected)
+            expect(messages).toHaveLength(MESSAGES + expected.length - 1)
+            expect(current.alertError).not.toHaveBeenCalled()
+        })
+
+        it('lets the scripts of the /multisend send use the stored conversation', async () => {
+            const { send, stored } = await bootInputTrigger([command('/multisend x'), say('after')], listen(`
+                listenEdit('editOutput', function(id, value)
+                    if getChat(id, 999).data == 'm999' then
+                        setChat(id, 999, 'row 1000 is ' .. getChat(id, 1000).data)
+                    end
+                    return value
+                end)
+            `))
+            await send()
+
+            const expected = ['m998', 'row 1000 is x', 'x', 'answer', 'after', 'typed', 'answer']
+            expect((await stored()).slice(-expected.length)).toEqual(expected)
+        })
+
+        it('clears the whole conversation before /multisend sends', async () => {
+            vi.mocked((await import('../alert')).alertInput).mockResolvedValue('clear|||x')
+            const { send, stored } = await bootInputTrigger([command('/input q | /multisend')])
+            await send()
+
+            expect(requestedMessages()).toEqual([['greeting', 'x'], ['greeting', 'x', 'answer', 'typed']])
+            expect(await stored()).toEqual(['x', 'answer', 'typed', 'answer'])
+        })
+
+        if (limited) it('sends the messages before /multisend with it', async () => {
+            const { send, stored } = await bootInputTrigger([say('before'), command('/multisend x')])
+            expect(await send()).toBe(true)
+
+            expect(requestedMessages()[0].slice(-3)).toEqual(['m999', 'before', 'x'])
+            expect((await stored()).slice(MESSAGES)).toEqual(['before', 'x', 'answer', 'typed', 'answer'])
+        })
+
+        if (limited) it('sends nothing when the messages before /multisend cannot be stored', async () => {
+            const { send, stored } = await bootInputTrigger([
+                { type: 'cutchat', start: '0', end: '-1' }, command('/input q | /multisend x'),
+            ])
+            vi.mocked((await import('../alert')).alertInput).mockImplementation(async () => {
+                const target = current.runtime.captureSelectedConversationTarget()!
+                const other = { ...DBState.db.characters[0].chats[0], message: [] } as Chat
+                const writer = current.runtime.captureWindowedConversationMutationController(target, other, MESSAGES)
+                const message = { role: 'user', data: 'from elsewhere', chatId: 'elsewhere' } as Message
+                if (writer) writer.applyRange(0, 0, [message], 'append')
+                else current.runtime.getActiveConversationSession()!.append(message)
+                writer?.release()
+                return ''
+            })
+            const { language } = await import('../../lang')
+            await expect(send()).rejects.toThrow(language.chatConversationActionFailed)
+
+            expect(requestedMessages()).toEqual([])
+            expect((await stored()).slice(-2)).toEqual(['m999', 'from elsewhere'])
+        })
+
+        it('ends without an error and keeps the message when Stop ends the send of /multisend', async () => {
+            const { send, abort, stored } = await bootInputTrigger([command('/multisend x'), say('after')])
+            vi.mocked(requestChatData).mockImplementation(async () => {
+                abort.abort()
+                return { type: 'fail', result: 'stopped' } as never
+            })
+            expect(await send()).toBe(false)
+
+            expect(requestedMessages().map(messages => messages.slice(-2))).toEqual([['m999', 'x']])
+            expect((await stored()).slice(-2)).toEqual(['m999', 'x'])
+            expect(current.alertError).not.toHaveBeenCalled()
+        })
+
+        it.each<[string, (seed: Database) => void, (string | Error)[]]>([
+            ['a start trigger', seed => void seed.characters[0].triggerscript.push(
+                { comment: '', type: 'start', conditions: [], effect: [say('started')] } as never), ['answer']],
+            ['a request listener', listen(`
+                listenEdit('editRequest', function(id, value) setChat(id, 1, 'request') return value end)
+            `), ['answer']],
+            ['missing message ids', (seed) => {
+                delete seed.characters[0].chats[0].message[5].chatId
+            }, ['answer']],
+            ['parsed messages', (seed) => {
+                seed.characters[0].chats[0].message[995].data = 'text {{random::a}}'
+            }, ['answer']],
+            ['a prompt regex', (seed) => {
+                seed.characters[0].customscript = [
+                    { comment: '', in: 'm998', out: 'edited', type: 'editprocess' },
+                    { comment: '', in: 'edited', out: '@@inject', type: 'editprocess' },
+                ]
+            }, ['answer']],
+            ['a continued reply', (seed) => { seed.autoContinueChat = true }, ['part', ' of it.', 'answer.']],
+            ['an error in the chat', (seed) => { seed.inlayErrorResponse = true }, [new Error('provider error'), 'answer']],
+        ])('sends the typed message when the send of /multisend also writes %s', async (_name, configure, answers) => {
+            const { send, stored } = await bootInputTrigger([command('/multisend x')], configure)
+            for (const answer of answers) vi.mocked(requestChatData).mockImplementationOnce(async () => (
+                typeof answer === 'string' ? { type: 'success', result: answer } : { type: 'fail', result: answer.message }) as never)
+
+            expect(await send()).toBe(true)
+            const messages = await stored()
+            expect(messages.filter(data => data === 'x' || data === 'typed')).toEqual(['x', 'typed'])
+            expect(requestedMessages().at(-1)).toContain('typed')
+        })
+
+        // A window follows another writer's change. A complete conversation keeps the text in the composer.
+        it('keeps a change of another connection before the send of /multisend stores its final text', async () => {
+            const { send, stored, connect } = await bootInputTrigger([command('/multisend x')])
+            const { pluginV2 } = await import('../plugins/plugins.svelte')
+            const change = vi.fn(async () => {
+                pluginV2.editoutput.delete(change)
+                await current.runtime.flushPendingData('before-change')
+                const remote = await connect()
+                const { revision, value } = (await remote.readConversation('character-a', 'chat-a'))!
+                await remote.commit({ expectedRevision: revision, conversations: [{
+                    type: 'replace-range', characterId: 'character-a', conversationId: 'chat-a', start: 990, deleteCount: 1,
+                    messages: [{ ...value.message[990], data: 'changed' }],
+                }] })
+                await current.runtime.flushPendingData('after-change')
+                return null
+            })
+            pluginV2.editoutput.add(change)
+
+            expect(await send()).toBe(limited)
+            expect(change).toHaveBeenCalledOnce()
+            const messages = await stored()
+            expect(messages[990]).toBe('changed')
+            expect(messages.slice(MESSAGES)).toEqual(limited ? ['x', 'answer', 'typed', 'answer'] : ['x', 'answer'])
+        })
+
+        if (!limited) it('keeps the typed text in the composer when the user edits a message while /multisend builds its prompt', async () => {
+            const { send, stored } = await bootInputTrigger([command('/multisend x')])
+            const { chatProcessStage } = await import('./index.svelte')
+            const session = current.runtime.getActiveConversationSession()!
+            let edited = false
+            const unsubscribe = chatProcessStage.subscribe((stage) => {
+                if (stage !== 3 || edited) return
+                edited = true
+                session.edit(session.locate(990), { ...session.readRange(990, 1).messages[0], data: 'changed' })
+            })
+
+            expect(await send().finally(unsubscribe)).toBe(false)
+            const messages = await stored()
+            expect(messages[990]).toBe('changed')
+            expect(messages.slice(MESSAGES)).toEqual(['x', 'answer'])
+        })
+
+        it.each([
+            ['/trigger', [command('/trigger inner'), say('after')], ['m999', 'nested', 'after', 'typed', 'answer']],
+            ['runtrigger', [{ type: 'runtrigger', value: 'inner' }, say('after')], ['m999', 'nested', 'after', 'typed', 'answer']],
+            ['v2RunTrigger', [{ type: 'v2RunTrigger', target: 'inner', indent: 0 }, say('after')], ['m999', 'nested', 'after', 'typed', 'answer']],
+            ['/cut', [command('/cut 5'), say('after')], [limited ? 'm899' : 'm5', 'after', 'typed', 'answer']],
+            ['/del', [command('/del 500'), say('after')], ['m999', 'after', 'typed', 'answer']],
+        ])('stores what %s and a later effect write', async (_name, effects, expected) => {
+            const { send, stored } = await bootInputTrigger(effects)
+            await send()
+
+            expect(requestedMessages().map(messages => messages.slice(1 - expected.length))).toEqual([expected.slice(0, -1)])
+            expect((await stored()).slice(-expected.length)).toEqual(expected)
+        })
     })
 
     it('gives output listeners the whole conversation and the absolute output index', async () => {
