@@ -514,7 +514,7 @@ async function mountMovingChat() {
         }] })
     }
     return {
-        runtime, raw, store, row, messages: messages('open', 10),
+        runtime, store, row, messages: messages('open', 10),
         storageOnlyWrite: (beforeCommit?: () => Promise<void>) =>
             runtime.runStorageOnlyMutation(async () => (await add(interactionSiblingId, beforeCommit)).revision),
         async receive(conversationId: string, beforeCommit?: () => Promise<void>) {
@@ -526,27 +526,31 @@ async function mountMovingChat() {
                 changes: [{ key, stamp: { physicalMs: '1', logical: '0', writerId: 'remote' }, value: { kind: 'deleted' } }],
             })
         },
-        stored: async () => (await raw.readConversation(interactionCharacterId, interactionConversationId))!.value.message.map((message) => message.data),
+        // A row also leaves the screen while its list is rebuilt, so only the stored messages tell that an action has ended.
+        storesMessages: (expected: string[]) => vi.waitFor(async () => {
+            await runtime.flushPendingData('message-action')
+            const { value } = (await raw.readConversation(interactionCharacterId, interactionConversationId))!
+            expect(value.message.map((message) => message.data)).toEqual(expected)
+        }, { timeout: 5000 }),
     }
 }
 
 it('deletes the pressed message when a received message is added above it', async () => {
-    const { runtime, row, receive, messages, stored } = await mountMovingChat()
+    const { row, receive, messages, storesMessages } = await mountMovingChat()
 
     const receiving = receive(interactionConversationId)
     row()!.querySelector<HTMLButtonElement>('.button-icon-remove')!.click()
     await receiving
-    await vi.waitFor(() => expect(row()).toBeUndefined())
-    await runtime.flushPendingData('message-removed')
 
-    expect(await stored()).toEqual(['added', ...messages.map((message) => message.data).filter((data) => data !== 'open 5')])
+    await storesMessages(['added', ...messages.map((message) => message.data).filter((data) => data !== 'open 5')])
+    await vi.waitFor(() => expect(row()).toBeUndefined())
 }, 60_000)
 
 it.each([
     ['a receive', 'before the next one'], ['a receive', 'during the next one'], ['a receive', 'after the next one'],
     ['a storage-only write', 'before the next one'], ['a storage-only write', 'during the next one'], ['a storage-only write', 'after the next one'],
 ] as const)('stores the text of a message editor opened while %s is installed and saved %s', async (change, saved) => {
-    const { runtime, store, row, storageOnlyWrite, receive, messages, stored } = await mountMovingChat()
+    const { runtime, store, row, storageOnlyWrite, receive, messages, storesMessages } = await mountMovingChat()
     const editor = () => row()?.querySelector<HTMLTextAreaElement>('.message-edit-area') ?? null
     const editButton = () => row()?.querySelector<HTMLButtonElement>('.button-icon-edit') ?? null
     const move = (beforeCommit?: () => Promise<void>) =>
@@ -603,8 +607,7 @@ it.each([
         await vi.waitFor(() => expect(editor()?.value).toBe('typed text'))
         await save()
     }
-    await runtime.flushPendingData('editor-saved')
 
+    await storesMessages(messages.map((message, index) => index === 5 ? 'typed text' : message.data))
     await vi.waitFor(() => expect(row()?.querySelector('.chattext')?.textContent?.trim()).toBe('typed text'))
-    expect(await stored()).toEqual(messages.map((message, index) => index === 5 ? 'typed text' : message.data))
 }, 60_000)
