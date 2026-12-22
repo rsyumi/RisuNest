@@ -200,6 +200,34 @@ describe('SaveCoordinator', () => {
         expect(coordinator.revision).toBe(4)
     })
 
+    it('settles a flush when a loaded preset record was removed from the store elsewhere', async () => {
+        const database = makeDatabase()
+        let presetRecords: Record<string, unknown>[] = []
+        // A bounded read count stands in for a flush that never settles.
+        const readPreset = vi.fn(async () => {
+            if (readPreset.mock.calls.length > 4) throw new Error('The flush did not settle')
+            return null
+        })
+        const commit = vi.fn(async ({ expectedRevision }) => ({ revision: expectedRevision + 1 }))
+        const coordinator = new SaveCoordinator({
+            store: Object.assign(makeStore(commit), { readPreset }),
+            captureRoot: () => captureRoot(database),
+            capturePresetRecords: () => presetRecords as never,
+            captureSelectedCharacter: () => database.characters[0],
+            replaceDatabase: () => undefined,
+        })
+        coordinator.initialize(1)
+        presetRecords = [{ id: 'removed-preset', name: 'Loaded before removal' }]
+        database.username = 'Saved'
+        coordinator.markPersistentDataDirty(1)
+
+        await coordinator.flushPendingData('test')
+
+        expect(commit).toHaveBeenCalledOnce()
+        expect(committedChanges(commit.mock.calls[0][0]).rootChanges).toEqual({ username: 'Saved' })
+        expect(coordinator.hasPendingPersistenceWork).toBe(false)
+    })
+
     it('SaveCoordinator flush does not traverse inactive characters', async () => {
         const database = makeDatabase()
         const inactive = makeDatabase().characters[0]
