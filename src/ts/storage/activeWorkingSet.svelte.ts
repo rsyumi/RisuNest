@@ -1724,7 +1724,7 @@ export class ActiveWorkingSet {
         if (existing?.generation === this.navigationGeneration)
             return existing.promise
         const generation = this.fenceNavigation()
-        const pending = this.activateWindowedConversationOnce(
+        const pending = this.activateWindowedConversation(
             characterId,
             id,
             generation,
@@ -1808,11 +1808,25 @@ export class ActiveWorkingSet {
         return true
     }
 
-    private async activateWindowedConversationOnce(
+    private async activateWindowedConversation(
         characterId: string,
         id: string,
         generation: number,
     ): Promise<boolean> {
+        for (let attempt = 0; attempt <= WINDOWED_CHARACTER_ACTIVATION_RETRIES; attempt++) {
+            // Background persistence can move the revision under this activation;
+            // it then reads again unless a newer navigation started.
+            const activated = await this.activateWindowedConversationOnce(characterId, id, generation)
+            if (activated !== 'retry') return activated
+        }
+        return false
+    }
+
+    private async activateWindowedConversationOnce(
+        characterId: string,
+        id: string,
+        generation: number,
+    ): Promise<boolean | 'retry'> {
         const previousActiveIds = new Set(this.activeIds)
         await this.dependencies.coordinator.flushPendingData(
             'activate-conversation',
@@ -1831,14 +1845,12 @@ export class ActiveWorkingSet {
                 characterId,
                 id,
             )
-        if (
-            (await this.settleBeforeWindowedPublish(
-                generation,
-                revision,
-                mutationGeneration,
-            )) !== true
+        const settled = await this.settleBeforeWindowedPublish(
+            generation,
+            revision,
+            mutationGeneration,
         )
-            return false
+        if (settled !== true) return settled
         if (
             characterId !== this.dependencies.getSelectedCharacterId() ||
             !this.isCurrentWindowedActivation(
