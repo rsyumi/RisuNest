@@ -784,6 +784,43 @@ describe('PersistentConversationViewportSource', () => {
         expect(listener).toHaveBeenCalledTimes(2)
     })
 
+    it.each([
+        { change: 'a commit elsewhere is adopted', stored: 7, adopt: true },
+        { change: 'a commit elsewhere is adopted after the read saw it', stored: 8, adopt: true },
+        { change: 'one of its rows is edited', stored: 7, adopt: false },
+        { change: 'one of its unloaded rows is rewritten', stored: 7, adopt: true, rewritten: true },
+    ])('publishes the rows of a read during which $change', async ({ stored, adopt, rewritten }) => {
+        const messages = [message('zero', 'zero'), message('one', 'one')]
+        const pending = deferred<Versioned<ConversationWindow> | null>()
+        let revision = 7
+        const readConversationWindow = vi.fn(async ({ startIndex = 0, limit = 1 }: ConversationWindowQuery): Promise<Versioned<ConversationWindow> | null> =>
+            ({ revision, value: persistentWindow(startIndex, messages.slice(startIndex, startIndex + limit), 2) }))
+        const source = new EditableViewportFixture({ reader: { readConversationWindow }, characterId: 'character-a',
+            conversationId: 'conversation-a', revision, totalMessages: 2, rowBudget: 8 })
+        if (!adopt) await source.ensureRange({ startIndex: 0, limit: 1, reason: 'viewport' })
+        readConversationWindow.mockImplementationOnce(() => pending.promise)
+        const load = source.ensureRange({ startIndex: 0, limit: 2, reason: 'viewport' })
+        const read = { revision: stored, value: persistentWindow(0, [...messages], 2) }
+        if (stored === 8) {
+            revision = 8
+            pending.resolve(read)
+            await load
+            expect(source.snapshot().rowAt(0)).toBeUndefined()
+        }
+        if (rewritten) {
+            revision = 8
+            messages[1] = message('one', 'rewritten')
+            source.edits.advanceUntouched(7, 8)
+            source.installProjection(8, 2, false, [{ start: 1, messages: [messages[1]] }])
+        } else if (adopt) source.advanceUnchangedRevision(8)
+        else source.applyOptimisticRange(0, 1, [message('zero', 'edited')])
+        pending.resolve(read)
+        await load
+        await vi.waitFor(() => expect([0, 1].map(index => source.snapshot().rowAt(index)?.message.data))
+            .toEqual([adopt ? 'zero' : 'edited', rewritten ? 'rewritten' : 'one']))
+        source.dispose()
+    })
+
     it('retains pinned rows beyond the budget and evicts least-recent unpinned rows', async () => {
         const readConversationWindow = vi.fn(async (input: ConversationWindowQuery) => {
             const endIndex = Math.min(6, input.startIndex! + input.limit!)

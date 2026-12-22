@@ -510,6 +510,8 @@ implements ConversationViewportSource {
     private nextPinId = 0
     private disposed = false
     private latestPair: Promise<number[]> | null = null
+    // Ranges read from a store revision that this source had not adopted yet.
+    private aheadRanges: ConversationViewportRangeRequest[] = []
 
     constructor(options: PersistentConversationViewportSourceOptions) {
         if (typeof options.characterId !== 'string' || options.characterId.length === 0) {
@@ -650,6 +652,10 @@ implements ConversationViewportSource {
         this.currentRevision = revision
         this.persistedTotalMessages = storedCount
         this.totalMessages = this.overlay?.count ?? storedCount
+        const aheadRanges = this.aheadRanges.splice(0)
+        if (!structureChanged) {
+            for (const range of aheadRanges) void this.ensureRange(range).catch(() => this.notifyListeners())
+        }
         if (!structureChanged && previousCount === this.totalMessages && previousStoredCount === storedCount && !rewritten.length) return
         this.latestPair = null
         if (structureChanged) {
@@ -705,14 +711,8 @@ implements ConversationViewportSource {
             })
             return this.latestPair = lookup
         }
-        const revision = this.currentRevision
-        const epoch = this.epoch
-        // A later revision that stores a different count also changes the windows this lookup checks.
         const expectedTotal = this.overlay ? this.totalMessages : this.persistedTotalMessages
-        const persistedTotalMessages = this.persistedTotalMessages
-        const sameConversationRevision = (value: number | undefined) => !this.disposed && epoch === this.epoch &&
-            persistedTotalMessages === this.persistedTotalMessages &&
-            value !== undefined && value >= revision && value <= this.currentRevision
+        const sameConversationRevision = this.captureRevisionCheck()
         const reader = this.captureProjectedReader(this.reader, sameConversationRevision)
         const lookup = scanLatestMessagePair(this.totalMessages, async (start, limit, found) => {
             const query = { characterId: this.characterId, conversationId: this.conversationId, startIndex: start, limit }
@@ -772,6 +772,17 @@ implements ConversationViewportSource {
         return this.latestPair = lookup
     }
 
+    // A commit that leaves the conversation alone only moves the revision, so a read from
+    // any revision up to the adopted one still holds. A different stored count changes the window.
+    private captureRevisionCheck(): (value: number | undefined) => boolean {
+        const revision = this.currentRevision
+        const epoch = this.epoch
+        const persistedTotalMessages = this.persistedTotalMessages
+        return value => !this.disposed && epoch === this.epoch &&
+            persistedTotalMessages === this.persistedTotalMessages &&
+            value !== undefined && value >= revision && value <= this.currentRevision
+    }
+
     async ensureRange(input: ConversationViewportRangeRequest): Promise<void> {
         this.assertUsable()
         if (input.signal?.aborted) return
@@ -783,57 +794,56 @@ implements ConversationViewportSource {
         }
         validateConversationWindowQuery(query)
         const epoch = this.epoch
-        const revision = this.currentRevision
-        const historyVersion = this.historyVersion
-        const expectedTotal = this.overlay ? this.totalMessages : this.persistedTotalMessages
-        let result: Versioned<ConversationWindow> | null
-        try {
-            result = await this.captureProjectedReader(this.reader).readConversationWindow(query)
-        } catch (error) {
-            if (error instanceof DOMException && error.name === 'AbortError') return
-            throw error
+        // A new epoch makes listeners ask for its rows. Within one epoch they take a request
+        // for answered, so a read that a change overtook starts again here.
+        for (;;) {
+            const revision = this.currentRevision
+            const historyVersion = this.historyVersion
+            const expectedTotal = this.overlay ? this.totalMessages : this.persistedTotalMessages
+            const sameConversationRevision = this.captureRevisionCheck()
+            let result: Versioned<ConversationWindow> | null | undefined
+            try {
+                result = await this.captureProjectedReader(this.reader, sameConversationRevision).readConversationWindow(query)
+            } catch (error) {
+                if (!(error instanceof DOMException) || error.name !== 'AbortError') throw error
+            }
+            if (input.signal?.aborted || this.disposed || epoch !== this.epoch) return
+            if (!result || !sameConversationRevision(result.revision)) {
+                if (revision !== this.currentRevision || !sameConversationRevision(revision)) continue
+                if (result === null) throw new Error(`Conversation ${this.conversationId} was not found`)
+                this.aheadRanges.push(input)
+                return
+            }
+            const window = result.value
+            const expectedStartIndex = Math.min(expectedTotal, input.startIndex)
+            const expectedEndIndex = Math.min(
+                expectedTotal,
+                expectedStartIndex + input.limit,
+            )
+            if (
+                window.characterId !== this.characterId ||
+                window.conversationId !== this.conversationId ||
+                window.startIndex !== expectedStartIndex ||
+                window.endIndex !== expectedEndIndex ||
+                window.totalMessages !== expectedTotal ||
+                window.messages.length !== expectedEndIndex - expectedStartIndex
+            ) {
+                throw new Error(`Conversation ${this.conversationId} returned a mismatched window`)
+            }
+            let missing = false
+            for (let offset = 0; offset < window.messages.length; offset++) {
+                const absoluteIndex = window.startIndex + offset
+                // The change that touched this row during the read left its newer message here.
+                if (historyVersion !== this.historyVersion && this.rangeChangedSince(historyVersion, absoluteIndex, 1)) {
+                    missing ||= !this.rows.has(absoluteIndex)
+                    continue
+                }
+                this.cacheRow(absoluteIndex, window.messages[offset])
+            }
+            this.evictUnpinnedRows()
+            this.notifyListeners()
+            if (!missing) return
         }
-        if (
-            input.signal?.aborted ||
-            this.disposed ||
-            epoch !== this.epoch ||
-            (historyVersion !== this.historyVersion && this.rangeChangedSince(historyVersion, input.startIndex, input.limit)) ||
-            revision !== this.currentRevision
-        ) return
-        if (!result) throw new Error(`Conversation ${this.conversationId} was not found`)
-        if (result.revision !== revision) return
-        const window = result.value
-        const expectedStartIndex = Math.min(expectedTotal, input.startIndex)
-        const expectedEndIndex = Math.min(
-            expectedTotal,
-            expectedStartIndex + input.limit,
-        )
-        if (
-            window.characterId !== this.characterId ||
-            window.conversationId !== this.conversationId ||
-            window.startIndex !== expectedStartIndex ||
-            window.endIndex !== expectedEndIndex ||
-            window.totalMessages !== expectedTotal ||
-            window.messages.length !== expectedEndIndex - expectedStartIndex
-        ) {
-            throw new Error(`Conversation ${this.conversationId} returned a mismatched window`)
-        }
-        for (let offset = 0; offset < window.messages.length; offset++) {
-            const absoluteIndex = window.startIndex + offset
-            const key = this.keyAt(epoch, this.totalMessages, absoluteIndex)
-            if (key === undefined) continue
-            this.rows.set(absoluteIndex, {
-                row: {
-                    key,
-                    absoluteIndex,
-                    message: window.messages[offset],
-                    sourceVersion: epoch,
-                },
-                lastUsed: ++this.accessClock,
-            })
-        }
-        this.evictUnpinnedRows()
-        this.notifyListeners()
     }
 
     private rangeChangedSince(version: number, start: number, limit: number): boolean {
