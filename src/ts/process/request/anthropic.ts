@@ -551,7 +551,7 @@ export async function requestClaude(arg:RequestDataArgumentExtended):Promise<req
         if(arg.extractJson && db.jsonSchemaEnabled){
             return {
                 type: 'success',
-                result: extractJSON(resText, db.jsonSchema)
+                result: extractJSON(resText, arg.extractJson)
             }
         }
         return {
@@ -1208,7 +1208,7 @@ async function requestClaudeHTTP(replacerURL:string, headers:{[key:string]:strin
     if(arg.extractJson && db.jsonSchemaEnabled){
         return {
             type: 'success',
-            result: arg.additionalOutput + extractJSON(resText, db.jsonSchema)
+            result: arg.additionalOutput + extractJSON(resText, arg.extractJson)
         }
     }
     return {
