@@ -1,5 +1,5 @@
 import type { Chat, character } from './database.svelte'
-import type { CharacterDetail, ConversationPage, ConversationQuery, ConversationWindow, ConversationWindowQuery, PersistentRevisionReader, PersistentUnitMutation, Versioned } from './persistentDataStore'
+import type { CharacterDetail, ConversationPage, ConversationQuery, ConversationWindow, ConversationWindowQuery, PersistentRevisionReader, PersistentUnitMutation, Versioned, WholeMessageIntent } from './persistentDataStore'
 import { canonicalClone, canonicalValuesEqual } from './saveCoordinatorHelpers'
 import { createConversationSummaryFromMetadata, isConversationSummaryStub } from './conversationResidency'
 
@@ -230,10 +230,10 @@ export async function createdFirstChatUnits(
  * Fits a write to what the store holds. The removal of a default that was only shown is left out. A chat opening
  * created is stored with the write, or left out where the character's own chats replaced it and no message would be lost.
  */
-export async function fitWriteToStore<Messages extends { characterId: string; conversationId: string }>(
+export async function fitWriteToStore(
     reader: Pick<ChatReader, 'readCharacter' | 'readCharacterSummary' | 'queryConversations'> & Pick<PersistentRevisionReader, 'readConversationMetadata'>,
-    units: PersistentUnitMutation[], messages: Messages[],
-): Promise<{ units: PersistentUnitMutation[]; messages: Messages[] }> {
+    units: PersistentUnitMutation[], messages: WholeMessageIntent[],
+): Promise<{ units: PersistentUnitMutation[]; messages: WholeMessageIntent[] }> {
     const written = new Map(units.map(({ key, type }) => [key, type]))
     const reads = new Map<string, Promise<object | undefined>>()
     const readStored = (characterId: string, conversationId?: string) => {
@@ -243,7 +243,7 @@ export async function fitWriteToStore<Messages extends { characterId: string; co
             : reader.readConversationMetadata(characterId, conversationId).then((found) => found?.value.conversation))
         return reads.get(key)!
     }
-    const kept: { units: PersistentUnitMutation[]; messages: Messages[] } = { units: [], messages: [] }
+    const kept: { units: PersistentUnitMutation[]; messages: WholeMessageIntent[] } = { units: [], messages: [] }
     const replaced = new Set<string>(), created = new Set<string>()
     const targets = new Map(messages.map(({ characterId, conversationId }) => [conversationId, characterId]))
     for (const { key } of units) {
@@ -253,7 +253,7 @@ export async function fitWriteToStore<Messages extends { characterId: string; co
     for (const [conversationId, characterId] of targets) {
         if (!createdFirstChats.has(conversationId) || written.get(JSON.stringify(['exists', 'conversation', characterId, conversationId])) === 'set' ||
             await readStored(characterId, conversationId) || !await readStored(characterId)) continue
-        const creation = await createdFirstChatUnits(reader, characterId, conversationId, messages.some((target) => target.conversationId === conversationId))
+        const creation = await createdFirstChatUnits(reader, characterId, conversationId, messages.some((target) => target.conversationId === conversationId && target.messages.length > 0))
         if (!creation) { replaced.add(conversationId); continue }
         created.add(conversationId)
         kept.units.push(...creation.filter(({ key }) => !written.has(key)))

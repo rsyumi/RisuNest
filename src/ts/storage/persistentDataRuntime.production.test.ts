@@ -2081,7 +2081,10 @@ describe('received changes around the selected character or conversation', () =>
         expect(await storedChats()).toEqual(['new-chat'])
         // A message is never lost, so the chat is stored beside the received one.
         const id = read.chats[0].id!, message = [{ role: 'user' as const, data: 'Late message' }]
-        await runtime.commitPersistentUnitIntent('plugin-write', [], [], [{ characterId: 'new', conversationId: id, messages: message }])
+        const write = (messages: typeof message) => runtime.commitPersistentUnitIntent('plugin-write', [], [], [{ characterId: 'new', conversationId: id, messages }])
+        await write([])
+        expect(await storedChats()).toEqual(['new-chat'])
+        await write(message)
         expect((await storedChats()).sort()).toEqual([id, 'new-chat'].sort())
         expect((await store.readConversation('new', id))!.value).toMatchObject({ name: 'Chat 1', note: '', message })
         await save()
