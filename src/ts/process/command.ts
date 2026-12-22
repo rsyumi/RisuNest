@@ -256,7 +256,11 @@ async function processCommand(
                 if(clearMode) windowChat?.writeMessages()
                 write(target => clearMode ? resetConversationWithMessage(target, message) : appendConversationMessage(target, message))
                 if (!refreshMutationTarget()) return false
-                if (generation) await sendChat({ signal: generation.signal }, generation.reservation)
+                // The caller of the trigger follows what the send writes, but nobody else's change.
+                if (generation) await sendChat({
+                    signal: generation.signal,
+                    onConversationCommit: conversationOperation?.onCommitted,
+                }, generation.reservation)
                 else await sendChat()
                 if (!refreshMutationTarget()) return false
             }

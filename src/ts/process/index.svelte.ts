@@ -73,6 +73,7 @@ import {
 } from '../storage/persistentDataRuntime.svelte'
 import { getPersistentDataStore } from '../storage/persistentDataStoreFactory'
 import { ensureCurrentConversationMessageIds, writeConversationMetadata } from '../conversationMutations'
+import { reportConversationWrite, type ConversationCommitObserver } from './conversationOperationContext'
 import { RevisionConflictError } from '../storage/persistentDataStore'
 import { PersistentMutationFencedError } from '../storage/saveCoordinator'
 import { requireCurrentConversationSession } from '../storage/activeConversationSession'
@@ -770,6 +771,8 @@ export async function sendChat(arg:{
     previewPrompt?:boolean
     /** A chat-screen send, which may load only recent messages when the device option is on. */
     historyLimit?:boolean
+    /** Receives what the send itself writes to the complete conversation. */
+    onConversationCommit?:ConversationCommitObserver
 } = {}, inheritedReservation?: GenerationReservation):Promise<boolean> {
     if (refuseGenerationWhilePluginsWait()) return false
     const authorityEpoch = getPersistentStorageAuthorityEpoch()
@@ -971,12 +974,15 @@ async function sendChatInternal(arg:{
     preview?:boolean
     previewPrompt?:boolean
     historyLimit?:boolean
+    onConversationCommit?:ConversationCommitObserver
 }, lifecycle: GenerationCompletionLifecycle, reservation: GenerationReservation,
 conversationResources: GenerationConversationResources):Promise<boolean> {
 
     if (!lifecycle.isTargetCurrent()) return false
     chatProcessStage.set(0)
     const abortSignal = arg.signal ?? (new AbortController()).signal
+    const ownWrite = <T>(write: () => T) =>
+        reportConversationWrite(getActiveConversationSession(), arg.onConversationCommit, write)
     
     // NOTE: `throwError()` can be called before these are populated (e.g. HypaV3 early validation errors).
     // Keep them declared up-front to avoid TDZ ReferenceErrors in production builds.
@@ -1018,14 +1024,14 @@ conversationResources: GenerationConversationResources):Promise<boolean> {
         if (!lifecycle.isTargetCurrent()) throw new PersistentMutationFencedError()
         const controller = conversationResources.windowedController
         if (controller?.chat !== chat) {
-            return runCurrentChatParserPass({
+            return ownWrite(() => runCurrentChatParserPass({
                 chat,
                 database: DBState.db,
                 ownerCharacterId: nowChatroom.chaId,
                 parserCharacter: currentChar,
                 session: controller ? null : getActiveConversationSession(),
                 parser: risuChatParser,
-            })
+            }))
         }
         // The window is parsed in order without copying it, and the rows the parser changed are
         // written as one range, so a stale controller publishes none of them.
@@ -1085,7 +1091,7 @@ conversationResources: GenerationConversationResources):Promise<boolean> {
                 m.generationInfo = generationInfo
             }
             const session = getActiveConversationSession()
-            const applied = applyGenerationErrorResponse({
+            const applied = ownWrite(() => applyGenerationErrorResponse({
                 windowedController: boundedChat ? conversationResources.windowedController : null,
                 session,
                 getCurrentSession: getActiveConversationSession,
@@ -1105,7 +1111,7 @@ conversationResources: GenerationConversationResources):Promise<boolean> {
                 isOwnerCurrent: () => get(selectedCharID) === sc,
                 suffix,
                 appendMessage: m,
-            })
+            }))
             if (applied) noteGenerationMessage(lifecycle.generationTarget, chatRoom.message.at(-1)?.chatId)
             else alertError(error)
             return
@@ -1312,12 +1318,12 @@ conversationResources: GenerationConversationResources):Promise<boolean> {
         )
     ) return preparationFailed(lifecycle, 'conversation-changed')
     if (!boundedChat) {
-        ensureCurrentConversationMessageIds(
+        ownWrite(() => ensureCurrentConversationMessageIds(
             nowChatroom,
             selectedConversation,
             activeSession,
             v4,
-        )
+        ))
     }
     
     let promptInfo: MessagePresetInfo = {}
@@ -1909,7 +1915,7 @@ conversationResources: GenerationConversationResources):Promise<boolean> {
     }
     bindGenerationRegexOwner(reservation, nowChatroom.chaId, currentChat.id)
     const triggerWindowCurrent = historyWindow && captureHistoryWindowSource(historyWindow.controller)
-    const triggerResult = await runTrigger(currentChar, 'start', {chat: currentChat, regexScope: reservation.regexScope, regexGeneration: abortSignal})
+    const triggerResult = await runTrigger(currentChar, 'start', {chat: currentChat, regexScope: reservation.regexScope, regexGeneration: abortSignal, onConversationCommit: arg.onConversationCommit})
     if(triggerResult){
         if (historyWindow) {
             if (!triggerWindowCurrent?.() || !writeHistoryWindowChat(historyWindow.controller, triggerResult.chat)) {
@@ -2180,7 +2186,7 @@ conversationResources: GenerationConversationResources):Promise<boolean> {
         chats.push(chat)
         currentTokens += await tokenizer.tokenizeChat(chat)
     }
-    promptScriptOperationScope?.finish()
+    ownWrite(() => promptScriptOperationScope?.finish())
     promptScriptOperationScope = null
     } catch (error) {
         promptScriptOperationScope?.finishAfterError()
@@ -2215,7 +2221,7 @@ conversationResources: GenerationConversationResources):Promise<boolean> {
     
     // A session-owned chat records memory state through its session, so the save covers it.
     const writeChatMetadata = (chat: Chat, values: Partial<Omit<Chat, 'message'>>) =>
-        writeConversationMetadata(nowChatroom, chat, getActiveConversationSession(), values)
+        ownWrite(() => writeConversationMetadata(nowChatroom, chat, getActiveConversationSession(), values))
     const writeMemoryMetadata = (values: Partial<Omit<Chat, 'message'>>) => {
         writeChatMetadata(currentChat, values)
         writeChatMetadata(DBState.db.characters[selectedChar].chats[selectedChat], values)
@@ -2672,10 +2678,10 @@ conversationResources: GenerationConversationResources):Promise<boolean> {
         })
     }
 
-    formated = await runLuaEditTrigger(currentChar, 'editRequest', formated)
+    formated = await runLuaEditTrigger(currentChar, 'editRequest', formated, undefined, undefined, arg.onConversationCommit)
 
     if(DBState.db.promptInfoInsideChat && DBState.db.promptTextInfoInsideChat){
-        promptBodyformatedForChatStore = await runLuaEditTrigger(currentChar, 'editRequest', promptBodyformatedForChatStore)
+        promptBodyformatedForChatStore = await runLuaEditTrigger(currentChar, 'editRequest', promptBodyformatedForChatStore, undefined, undefined, arg.onConversationCommit)
         promptInfo.promptText = promptBodyformatedForChatStore
     }
 
@@ -2945,6 +2951,7 @@ conversationResources: GenerationConversationResources):Promise<boolean> {
             getCurrentSession: getActiveConversationSession,
             prepareOutputPosition: historyWindow?.controller.refreshWindow,
             onLostOutput: () => alertError(language.generationConversationChanged),
+            onConversationCommit: arg.onConversationCommit,
             getTargetChat: () => boundedChat
                 ?? DBState.db.characters[selectedChar]?.chats[selectedChat],
             isOwnerCurrent: () =>
@@ -3067,6 +3074,7 @@ conversationResources: GenerationConversationResources):Promise<boolean> {
             signal: abortSignal,
             usedContinueTokens: resultTokens,
             historyLimit: arg.historyLimit,
+            onConversationCommit: arg.onConversationCommit,
         }, reservation)
     }
 
@@ -3132,6 +3140,7 @@ conversationResources: GenerationConversationResources):Promise<boolean> {
         return await sendChat({
             signal: abortSignal,
             historyLimit: arg.historyLimit,
+            onConversationCommit: arg.onConversationCommit,
         }, reservation)
     }
 

@@ -1,6 +1,10 @@
 import { trackRerollOutput } from '../responseVariants'
 import { safeStructuredClone } from '../safeStructuredClone'
-import type { ConversationOperationCommit } from './conversationOperationContext'
+import {
+    reportConversationWrite,
+    type ConversationCommitObserver,
+    type ConversationOperationCommit,
+} from './conversationOperationContext'
 import type { Chat, Message } from '../storage/database.svelte'
 import {
     captureConversationMetadata,
@@ -21,6 +25,8 @@ interface GenerationConversationOperationOptions {
     continueLast?: boolean
     messageId?: string
     onFallbackMutation?(): void
+    /** Receives what the operation itself writes to the session. */
+    onCommitted?: ConversationCommitObserver
     windowedController?: WindowedConversationMutationController | null
 }
 
@@ -285,7 +291,7 @@ function captureSessionOperation(
     try {
         if (options.append !== undefined) {
             trackRerollOutput(options.chat, options.append, session.totalMessages)
-            locator = session.append(options.append)
+            locator = reportConversationWrite(session, options.onCommitted, () => session.append(options.append!))
         } else if (options.continueLast) {
             if (session.totalMessages === 0) {
                 throw new RangeError('Cannot continue an empty conversation')
@@ -342,7 +348,7 @@ function captureSessionOperation(
         commitMessage(message) {
             if (!operation.isOwned()) return false
             trackRerollOutput(options.chat, message, operation.absoluteIndex, currentMessageId)
-            locator = session.edit(locator, message)
+            locator = reportConversationWrite(session, options.onCommitted, () => session.edit(locator, message))
             currentMessageId = message.chatId
             return true
         },
@@ -369,7 +375,7 @@ function captureSessionOperation(
         commitMetadata(values) {
             const owned = operation.isOwned()
             // This commit moves no message, so the owned target keeps its position.
-            if (commitSessionMetadata(options, values) && owned) {
+            if (reportConversationWrite(session, options.onCommitted, () => commitSessionMetadata(options, values)) && owned) {
                 locator = session.locate(locator.absoluteIndex)
             }
         },
