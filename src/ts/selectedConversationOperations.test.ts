@@ -453,6 +453,27 @@ describe('selected conversation complete-operation gateway', () => {
         expect(rebound.messageEvidence).toBe(intent.messageEvidence)
     })
 
+    it('rebinds a prepared editor once the complete conversation shows its message', async () => {
+        const harness = makeHarness()
+        const { session } = harness.current
+        harness.setSession(null)
+        const release = vi.fn()
+        const operations = createSelectedConversationOperations({ ...harness.dependencies,
+            captureWindowedMessageMutation: vi.fn().mockResolvedValue({ isCurrent: () => true, release }) })
+        const input = { absoluteIndex: 1, sourceToken: 'persistent-source', sourceVersion: 3, rowKey: 'persistent-source|3|1' as ConversationViewportKey, message: { role: 'char' as const, data: 'one' } }
+        const intent = operations.captureMessageEditIntent(input)!
+        await intent.windowedEditor!.controller
+        expect(operations.rebindMessageEditIntent(intent, input)).toBe(intent)
+        expect(release).not.toHaveBeenCalled()
+
+        harness.setSession(session)
+        const rebound = operations.rebindMessageEditIntent(intent, input)
+
+        expect(rebound.windowedEditor).toBeUndefined()
+        expect(rebound.messageEvidence).toBe(intent.messageEvidence)
+        expect(release).toHaveBeenCalledOnce()
+    })
+
     it('promotes an edit intent after a committed refresh started a new navigation generation', async () => {
         const current = makeCurrent()
         const harness = makeHarness({

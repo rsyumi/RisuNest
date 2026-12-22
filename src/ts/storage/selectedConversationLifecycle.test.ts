@@ -1561,15 +1561,17 @@ describe('selected conversation lifecycle', () => {
             ['its message moved with a new text', 'during the ID lookup', 2, [received(), { ...five, data: 'text from elsewhere' }], 'saved'],
             ['its message moved with a new text', 'after the ID lookup', 3, [received(), { ...five, data: 'text from elsewhere' }], 'saved'],
             ['only another message with the same ID was left', 'during the ID lookup', 2, [], 'refused'],
+            ['only another message with the same ID was left', 'before the ID lookup', null, [], 'refused'],
         ] as const)('decides an editor opened while %s by its ID and its text (%s)', async (_change, _moment, heldRead, replacement, outcome) => {
             const messages = makeChat(20).message
-            if (outcome === 'refused') messages[12] = { ...messages[12], chatId: five.chatId }
+            if (outcome === 'refused') messages[6] = { ...messages[6], chatId: five.chatId }
             const fixture = await createMovingRuntime(messages)
             const { store, runtime } = fixture
             const open = () => runtime.captureWindowedMessageMutation(runtime.captureSelectedConversationTarget()!, 5, five)
 
             const controller = await duringInstallation(fixture,
-                () => receive(runtime, store, 'chat-a', () => replaceRows(store, 'chat-a', 5, 1, replacement)), open, open, heldRead)
+                () => receive(runtime, store, 'chat-a', () => replaceRows(store, 'chat-a', 5, 1, replacement)),
+                open, heldRead === null ? undefined : open, heldRead ?? undefined)
             controller?.applyRange(0, 1, [edited], 'edit')
             controller?.release()
             await runtime.flushPendingDataLocally('after-moves')

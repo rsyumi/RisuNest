@@ -840,26 +840,24 @@ export class ActiveWorkingSet {
                 if (index === null) return undefined
                 const count = overlay.count
                 const projected = state.viewportSource.captureProjectedReader(reader)
-                // Rows read across an installation belong to two revisions and prove nothing.
-                const refused = () => overlay.revision === reader.revision ? false : undefined
                 const read = async (startIndex: number, limit: number) => (await projected.readConversationWindow({
                     characterId: state.characterId, conversationId: state.conversationId, startIndex, limit,
                 }))?.value.messages ?? []
                 const [row] = await read(index, 1)
                 // Another row that carried the same ID can be the only one left with it.
-                if (!row || !(held.soleId ? row.chatId === evidence.chatId : holdsShownText(row, evidence))) return refused()
+                if (!row || !(held.soleId ? row.chatId === evidence.chatId : holdsShownText(row, evidence))) return false
                 // A later response carrier can own this row. Its entire variant is edited together.
                 let cursor = index
                 let stopped = false
                 while (cursor < count && !stopped) {
                     const page = await read(cursor, 64)
-                    if (page.length === 0) return refused()
+                    if (page.length === 0) return false
                     for (const [offset, message] of page.entries()) {
                         const end = cursor + offset
                         if (end > index && message.role === 'user' && !message.isComment) { stopped = true; break }
                         const variants = message.responseVariants
                         const selected = variants?.candidates.find((candidate) => candidate.id === variants.selectedId)
-                        if (selected && index >= end - selected.messages.length + 1 && end !== index) return refused()
+                        if (selected && index >= end - selected.messages.length + 1 && end !== index) return false
                     }
                     cursor += page.length
                 }
