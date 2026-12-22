@@ -1,5 +1,5 @@
 import type { Chat, character } from './database.svelte'
-import type { CharacterDetail, PersistentRevisionReader } from './persistentDataStore'
+import type { CharacterDetail, PersistentRevisionReader, PersistentUnitMutation } from './persistentDataStore'
 import { canonicalClone, canonicalValuesEqual } from './saveCoordinatorHelpers'
 import { isConversationSummaryStub } from './conversationResidency'
 
@@ -124,7 +124,15 @@ export function isUnusedFirstChat(characterId: string, chats: readonly Chat[]): 
 }
 
 /** Has the next save store the chat created on opening, for an operation that needs it stored. */
-export function storeFirstChat(characterId?: string): void {
-    if (characterId === undefined) unusedFirstChats.clear()
-    else unusedFirstChats.delete(characterId)
+export function storeFirstChat(characterId: string): void {
+    unusedFirstChats.delete(characterId)
+}
+
+/** The same for every character whose chats these units write. */
+export function storeWrittenFirstChats(units: readonly PersistentUnitMutation[]): void {
+    for (const { key } of units) {
+        const [kind, name, id] = JSON.parse(key)
+        if (kind === 'conversation') unusedFirstChats.delete(name)
+        else if (kind === 'exists' && name === 'conversation' || kind === 'order' && name === 'conversations') unusedFirstChats.delete(id)
+    }
 }

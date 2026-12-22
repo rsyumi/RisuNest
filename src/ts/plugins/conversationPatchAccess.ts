@@ -8,6 +8,7 @@ import type { ScopedRevisionReader } from '../storage/storeSelectors'
 import type { PreparedUnitIntent, WindowedConversationPersistenceAuthority } from '../storage/saveCoordinator'
 import { captureConversationMetadata } from '../storage/activeConversationSession'
 import { draftVariables, variableMap, writeVariables } from '../storage/selectedConversationLifecycle'
+import { storeFirstChat } from '../storage/shownDefaults'
 import {
     patchSetsMessageData,
     planLiveConversationPatch,
@@ -60,6 +61,7 @@ export function createConversationPatchAccess(dependencies: ConversationPatchAcc
         duringRequest = false,
     ): Promise<ConversationPatchResult> {
         const attempt: { outcome?: ConversationPatchResult; adopt?: (revision: DataRevision) => Promise<void> } = {}
+        storeFirstChat(request.characterId)
         const revision = await dependencies.commitPreparedUnitIntent(PATCH_REASON, async (reader) => {
             // Runs after pending writes are flushed, with no other write in between until the commit lands.
             if (!admitted()) {

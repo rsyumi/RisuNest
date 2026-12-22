@@ -1,7 +1,7 @@
 import type { WindowedConversationOverlay } from './windowedConversationOverlay'
 import type { PluginStorageWriteCheck } from '../plugins/pluginStorageProtection'
 import type { ConversationRowsRewrite } from '../conversationViewportSource'
-import { fillShownDetail, hasShownDefaults, omitShownDefaults, restoreShownDefaults, storeFirstChat, withShownConversationDefaults } from './shownDefaults'
+import { fillShownDetail, hasShownDefaults, omitShownDefaults, restoreShownDefaults, storeFirstChat, storeWrittenFirstChats, withShownConversationDefaults } from './shownDefaults'
 import { conversationPatch, captureMaterializedCharacter, captureMaterializedConversation, diffMaterializedCharacter, diffFields } from './persistentUnitCapture'
 import { isTauri } from '../platform'
 import { Mutex } from '../mutex'
@@ -5980,7 +5980,8 @@ export class SaveCoordinator {
         const ranges = canonicalClone([...conversations])
         const messages = canonicalClone([...wholeMessages])
         return this.enqueue(async () => {
-            storeFirstChat()
+            storeWrittenFirstChats(mutations)
+            for (const { characterId } of [...ranges, ...messages]) storeFirstChat(characterId)
             await this.flushForWrite(reason, check?.saveFailed)
             if (!mutations.length && !ranges.length && !messages.length) return this.revision
             return (await this.commitUnitIntentAttempts(async (revision) => {
@@ -6007,7 +6008,6 @@ export class SaveCoordinator {
     commitPreparedUnitIntent(reason: string, prepare: (revision: DataRevision) => Promise<PreparedUnitIntent | null>, onCommitted?: (revision: DataRevision) => Promise<void>, flushAfterCommit = false, lifecycle?: PreparedUnitPublicationLifecycle): Promise<DataRevision | null> {
         this.assertPersistentMutationAllowed()
         return this.enqueue(async () => {
-            storeFirstChat()
             const flush = () => this.flushForWrite(reason, lifecycle?.saveFailed)
             await flush()
             let accepted: PreparedUnitIntent | null = null
