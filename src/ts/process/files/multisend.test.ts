@@ -437,6 +437,21 @@ describe('postChatFile PO save destination', () => {
     })
 })
 
+describe('postChatFile text', () => {
+    it('attaches the matching lines after they are embedded', async () => {
+        const stored: string[] = []
+        mocks.embedding.addText = async (texts) => {
+            await Promise.resolve()
+            stored.push(...texts)
+        }
+        mocks.embedding.similaritySearch = async () => [...stored]
+
+        const [result] = await postChatFile({ name: 'notes.txt', data: new TextEncoder().encode('tide table\nharbor log\n') })
+
+        expect(atob((result as { data: string }).data)).toBe('<File>\n\ntide table\nharbor log\n</File>\n')
+    })
+})
+
 describe('postChatFile attachment errors', () => {
     beforeEach(() => {
         mocks.dbState.db = createDatabase()
