@@ -239,6 +239,32 @@ it('keeps completed summaries and stops subsequent requests when a deferred summ
     expect(room.hypaV3Data).toBeUndefined()
 })
 
+it.each([
+    { maxChatsPerSummary: 1.5, queryChatCount: 1.5, summarized: [['m0', 'm1'], ['m2', 'm3']] },
+    { maxChatsPerSummary: 0, queryChatCount: 1, summarized: [['m0'], ['m1'], ['m2']] },
+    { maxChatsPerSummary: null, queryChatCount: 1, summarized: [['m0'], ['m1'], ['m2']] },
+])('summarizes whole messages with $maxChatsPerSummary per summary and $queryChatCount kept', async ({ summarized, ...counts }) => {
+    const preset = createHypaV3Preset('Counts', {
+        summarizationModel: 'subModel', memoryTokensRatio: 0.2, extraSummarizationRatio: 0,
+        recentMemoryRatio: 1, similarMemoryRatio: 0, preserveOrphanedMemory: false,
+    })
+    Object.assign(preset.settings, counts)
+    setDatabaseLite({ maxResponse: 128, hypaModel: 'MiniLM', hypaV3PresetId: 0, hypaV3Presets: [preset] } as never)
+    let logged = 0
+    vi.spyOn(console, 'log').mockImplementation(() => {
+        if (++logged > 200) throw new Error('No progress')
+    })
+    const chats = Array.from({ length: 6 }, (_, i) => ({ role: i % 2 ? 'assistant' : 'user', content: `${i}`.repeat(99), memo: `m${i}` })) as any[]
+
+    const result = await hypaMemoryV3(chats, tokenTotal(chats), 400,
+        { id: 'counts', message: [] } as unknown as Chat,
+        { type: 'character', chaId: 'owner', name: 'Owner' } as character, tokenizer([]))
+
+    expect(result.error).toBeUndefined()
+    expect(result.memory!.summaries.map((summary) => summary.chatMemos)).toEqual(summarized)
+    expect(result.chats.slice(1)).toEqual(chats.slice(summarized.flat().length))
+})
+
 it.each([false, true])('retains failed summary diagnostics in the error log (experimental: %s)', async (useExperimentalImpl) => {
     const { requestChatData } = await import('../request/request')
     const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined)
