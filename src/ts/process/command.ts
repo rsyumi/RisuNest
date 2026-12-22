@@ -11,7 +11,7 @@ import { runTrigger } from "./triggers";
 import { setSelectedChatVariable } from './selectedChatVariables'
 import { getActiveConversationSession } from '../storage/persistentDataRuntime.svelte'
 import type { ConversationOperationContext } from './conversationOperationContext'
-import type { OutputScriptConversation } from './outputScriptConversation'
+import type { OutputScriptConversation, ScriptHistoryWindow } from './outputScriptConversation'
 import type { GenerationReservation } from './generationState'
 import { ConversationSessionInactiveError } from '../storage/activeConversationSession'
 import {
@@ -36,6 +36,10 @@ export interface CommandWindowChat {
     /** The copy to remove messages from. */
     writeMessages(): Chat
     adopt(chat: Chat): void
+    /** The draft a trigger run by this command shares, when the copy is one. */
+    readonly window?: ScriptHistoryWindow
+    /** Stores the copy, runs the step on the stored conversation and reads the copy again. */
+    runOnStoredConversation<T>(step: () => Promise<T>): Promise<T>
 }
 
 export async function processMultiCommand(
@@ -130,6 +134,11 @@ async function processCommand(
         return true
     }
     let {commandName, arg, namedArg} = commandParser(command, pipe)
+
+    // A nested send reads the stored conversation, so its messages must not stay in the copy.
+    if (commandName === 'multisend' && generation && windowChat) {
+        return windowChat.runOnStoredConversation(() => processCommand(command, pipe, undefined, generation))
+    }
 
     if(!arg){
         arg = pipe
@@ -292,6 +301,7 @@ async function processCommand(
                 manualName: arg,
                 conversationOperation: outputConversation ? undefined : conversationOperation,
                 outputConversation,
+                window: windowChat?.window,
                 generation,
             });
 

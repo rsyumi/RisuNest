@@ -649,20 +649,50 @@ export async function openSelectedHistoryWindow(options: {
         window = null
     }
     if (!window) return null
-    const unregister = options.register
+    const { chat, controller } = window
+    const register = (shell: Chat | null) => options.register
         ? registerActiveHistoryWindow({
-            characterId: window.characterId,
-            conversationId: window.conversationId,
-            shell: window.shell,
-            controller: window.controller,
+            characterId: target.characterId,
+            conversationId: target.conversationId,
+            shell,
+            controller,
         })
         : null
+    let unregister = register(window.shell)
+    controller.runOnStoredConversation = async (step) => {
+        const failure = (error?: unknown) => {
+            if (error && !(error instanceof SelectedConversationPromotionStaleError
+                || error instanceof PersistentMutationFencedError)) return error
+            return isTargetCurrent() ? new Error(language.chatConversationActionFailed) : new PersistentMutationFencedError()
+        }
+        // Scripts of the step read the conversation itself.
+        unregister?.()
+        unregister = null
+        const lease = await acquireCompleteConversation('history-window-command', captureSelectedConversationTarget())
+            .catch((error) => { throw failure(error) })
+        try {
+            const result = await step()
+            const current = isTargetCurrent() ? captureSelectedConversationTarget() : null
+            // Stop ends the step, but it must not turn the reload into an error.
+            const next = current && await prepareGenerationHistoryWindow(
+                current, 'none', isTargetCurrent, new AbortController().signal, options.tailStart,
+            ).catch((error) => { throw failure(error) })
+            if (!next) throw failure()
+            next.controller.release()
+            // The controller reports a conversation it cannot hold.
+            if (!controller.reload!(next.chat, next.start)) throw new PersistentMutationFencedError()
+            unregister = register(next.shell)
+            return result
+        } finally {
+            lease.release()
+        }
+    }
     return {
-        chat: window.chat,
-        controller: window.controller,
+        chat,
+        controller,
         release() {
             unregister?.()
-            window.controller.release()
+            controller.release()
         },
     }
 }
@@ -1845,7 +1875,7 @@ conversationResources: GenerationConversationResources):Promise<boolean> {
     const greetingOutsideWindow = historyWindow !== null
         && historyWindow.start > 0
         && !historyWindow.endedAtAllBefore
-    if(!greetingHistorySelection.resetByAllBefore && !greetingOutsideWindow){
+    const addGreeting = async () => {
         const firstMsg = currentChat.fmIndex === -1 ? nowChatroom.firstMessage : nowChatroom.alternateGreetings[currentChat.fmIndex]
 
         const chat:OpenAIChat = {
@@ -1862,7 +1892,10 @@ conversationResources: GenerationConversationResources):Promise<boolean> {
         chats.push(chat)
         currentTokens += await tokenizer.tokenizeChat(chat)
     }
-    
+    if(!greetingHistorySelection.resetByAllBefore && !greetingOutsideWindow){
+        await addGreeting()
+    }
+
     const triggerSession = getActiveConversationSession()
     const triggerSessionSnapshot = triggerSession?.matchesConversation(nowChatroom.chaId, currentChat) === true
         ? {
@@ -1901,6 +1934,8 @@ conversationResources: GenerationConversationResources):Promise<boolean> {
         if(triggerResult.stopSending){
             return preparationFailed(lifecycle, 'trigger-stop')
         }
+        // The trigger removed every loaded message, so nothing stands in for the greeting.
+        if (greetingOutsideWindow && !currentChat.message.length) await addGreeting()
     }
 
     const requiresLivePromptCompatibility = (pluginV2.editprocess?.size ?? 0) > 0

@@ -12,7 +12,7 @@ import { tokenize } from "../tokenizer";
 import { getModuleTriggers } from "./modules";
 import { get } from "svelte/store";
 import { ReloadGUIPointer, CurrentTriggerIdStore, DBState } from "../stores.svelte";
-import { processMultiCommand, type CommandGeneration } from "./command";
+import { processMultiCommand, type CommandGeneration, type CommandWindowChat } from "./command";
 import { parseKeyValue, sleep } from "../util";
 import { alertError, alertInput, alertNormal, alertSelect } from "../alert";
 import type { OpenAIChat } from "./index.svelte";
@@ -31,6 +31,7 @@ import { noteChatVariableRead } from './scriptVariableReads';
 import { effectiveAuthorNote } from '../authorNotePresets';
 import { peekActiveConversationSession } from "../storage/persistentDataRuntime.svelte";
 import { runSerializedUserTrigger } from './conversationUserTrigger';
+import { PersistentMutationFencedError } from '../storage/saveCoordinator';
 import { getHistoryMessage, getHistoryWindowStart, historyLength, inheritHistoryWindow, sliceHistory } from './historyWindowIndex';
 import type { HistoryWindowController } from './historyWindowController';
 import { OutputScriptConversation, ScriptHistoryWindow, requestScriptChatData } from './outputScriptConversation';
@@ -1124,6 +1125,8 @@ interface RunTriggerArguments {
     access?: ScriptConversationAccess
     onConversationCommit?: ConversationCommitObserver
     historyWindow?: HistoryWindowController
+    /** The draft of the history window, shared with a trigger this trigger runs. */
+    window?: ScriptHistoryWindow
     outputConversation?: OutputScriptConversation
     generation?: CommandGeneration
     regexGeneration?: object
@@ -1135,7 +1138,7 @@ export async function runTrigger(
     mode: triggerMode,
     arg: RunTriggerArguments,
 ) {
-    if (mode === 'manual' && !arg.displayMode && !arg.conversationOperation && !arg.access && !arg.outputConversation) {
+    if (mode === 'manual' && !arg.displayMode && !arg.conversationOperation && !arg.access && !arg.window && !arg.outputConversation) {
         return runSerializedUserTrigger(char.chaId, arg.chat, () =>
             runTriggerImpl(char, mode, arg),
         )
@@ -1158,7 +1161,7 @@ async function runTriggerImpl(char: character, mode: triggerMode, arg: RunTrigge
     if (char.triggerscript.length === 0 && moduleTriggers.length === 0) {
         return null
     }
-    const window = arg.outputConversation?.window ?? (arg.historyWindow ? new ScriptHistoryWindow(arg.historyWindow, arg.onConversationCommit) : null)
+    const window = arg.outputConversation?.window ?? arg.window ?? (arg.historyWindow ? new ScriptHistoryWindow(arg.historyWindow, arg.onConversationCommit) : null)
     let access = arg.outputConversation?.access ?? arg.access ?? null
     let ownsAccess = false
     if (!access && !window && !arg.displayMode && !arg.conversationOperation) {
@@ -1276,7 +1279,18 @@ async function runTriggerImpl(char: character, mode: triggerMode, arg: RunTrigge
         adoptChat(operation.chat)
         return operation
     }
-    const windowChat = { read: () => chat, writeMessages: writableMessages, adopt: adoptChat }
+    const windowChat: CommandWindowChat = {
+        read: () => chat,
+        writeMessages: writableMessages,
+        adopt: adoptChat,
+        window: window ?? undefined,
+        async runOnStoredConversation(step) {
+            if (!window) throw new PersistentMutationFencedError()
+            const result = await window.runOnStoredConversation(step)
+            adoptChat(window.read())
+            return result
+        },
+    }
     const runCommand = async (value: string) => {
         await processMultiCommand(value, commandOperation(), arg.generation, outputConversation,
             getHistoryWindowStart(chat) === null ? undefined : windowChat)
@@ -1616,6 +1630,7 @@ async function runTriggerImpl(char: character, mode: triggerMode, arg: RunTrigge
                             manualName: effect.value,
                             conversationOperation,
                             access: access ?? undefined,
+                            window: window ?? undefined,
                             outputConversation,
                             generation: arg.generation,
                             regexScope: arg.regexScope,
@@ -2031,6 +2046,7 @@ async function runTriggerImpl(char: character, mode: triggerMode, arg: RunTrigge
                             manualName: effect.target,
                             conversationOperation,
                             access: access ?? undefined,
+                            window: window ?? undefined,
                             outputConversation,
                             generation: arg.generation,
                             regexScope: arg.regexScope,

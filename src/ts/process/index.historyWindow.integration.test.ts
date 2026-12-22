@@ -302,6 +302,11 @@ async function bootWindowedConversation(
     } }
 }
 
+function requestedMessages(): string[][] {
+    return vi.mocked(requestChatData).mock.calls.map(([argument]) =>
+        (argument.formated as { content: string }[]).map(message => message.content))
+}
+
 let restoreFetch: (() => void) | null = null
 
 beforeEach(() => {
@@ -1360,6 +1365,170 @@ describe('a windowed send through the production runtime', () => {
             expect((await reopen()).message.slice(-expected.length).map(message => message.data)).toEqual(expected)
             expect(current.alertError).not.toHaveBeenCalled()
             expect(backgroundErrors).toEqual([])
+        })
+    })
+
+    it.each([
+        ['/del 0', ['greeting'], ['m899', 'answer']],
+        ['/cut 5', ['greeting'], ['m899', 'answer']],
+        ['/cut 3-6', ['greeting'], ['m899', 'answer']],
+    ])('sends the greeting when a start trigger removes every loaded message (%s)', async (command, request, expected) => {
+        current.alertError.mockClear()
+        const { reopen } = await bootWindowedConversation(storedMessages(), (seed) => {
+            seed.hypaV3Presets = []
+            seed.characters[0].customscript = []
+            seed.characters[0].triggerscript = [
+                { comment: '', type: 'start', conditions: [], effect: [{ type: 'command', value: command }] },
+            ] as never
+        })
+        const { sendChat } = await import('./index.svelte')
+        vi.spyOn(console, 'log').mockImplementation(() => undefined)
+
+        await expect(sendChat({ historyLimit: true })).resolves.toBe(true)
+        await current.runtime.flushPendingData('trigger-command')
+
+        expect(requestedMessages()).toEqual([request])
+        expect((await reopen()).message.slice(-expected.length).map(message => message.data)).toEqual(expected)
+        expect(current.alertError).not.toHaveBeenCalled()
+    })
+
+    describe.each([['windowed', true], ['completely loaded', false]] as const)('an input trigger with limited history (%s)', (_, windowed) => {
+        async function bootInputTrigger(effect: object[], ...others: object[]) {
+            current.windowed = windowed
+            current.alertError.mockClear()
+            vi.spyOn(console, 'log').mockImplementation(() => undefined)
+            const booted = await bootWindowedConversation(storedMessages(), (seed) => {
+                seed.hypaV3Presets = []
+                seed.characters[0].customscript = []
+                seed.characters[0].triggerscript = [
+                    { comment: '', type: 'input', conditions: [], effect },
+                    { comment: 'inner', type: 'manual', conditions: [], effect: [say('nested')] },
+                    { comment: 'sender', type: 'manual', conditions: [], effect: [command('/multisend x'), say('nested')] },
+                    ...others,
+                ] as never
+            })
+            const { openSelectedHistoryWindow, sendChat } = await import('./index.svelte')
+            const { reserveGeneration } = await import('./generationState')
+            const { runTrigger } = await import('./triggers')
+            const abort = new AbortController()
+            const reservation = reserveGeneration(() => abort.abort())!
+            // The steps of the chat screen: the trigger, the typed message and its send.
+            const send = async () => {
+                try {
+                    const window = (await openSelectedHistoryWindow({ register: true, signal: abort.signal }))!
+                    try {
+                        await runTrigger(DBState.db.characters[0] as character, 'input', {
+                            chat: window.chat, historyWindow: window.controller, generation: { signal: abort.signal, reservation },
+                        })
+                        if (abort.signal.aborted) return
+                        const typed = { role: 'user', data: 'typed', chatId: 'typed' } as Message
+                        expect(window.controller.applyRange(window.chat.message.length, 0, [typed], 'append')).toBe(true)
+                    } finally {
+                        window.release()
+                    }
+                    await expect(sendChat({ historyLimit: true, signal: abort.signal }, reservation)).resolves.toBe(true)
+                } finally {
+                    reservation.release()
+                    await current.runtime.flushPendingData('input-trigger')
+                }
+            }
+            return { send, abort, stored: async () => (await booted.reopen()).message.map(message => message.data) }
+        }
+        const command = (value: string) => ({ type: 'command', value })
+        const say = (value: string) => ({ type: 'impersonate', role: 'char', value })
+
+        it.each([
+            ['its own message', [say('before'), command('/multisend x'), say('after')],
+                [['m999', 'before', 'x'], ['x', 'answer', 'after', 'typed']], ['m999', 'before', 'x', 'answer', 'after', 'typed', 'answer']],
+            ['two messages', [command('/input q | /multisend')],
+                [['m999', 'one'], ['one', 'answer', 'two'], ['two', 'answer', 'typed']], ['m999', 'one', 'answer', 'two', 'answer', 'typed', 'answer']],
+            ['a message of a nested trigger', [{ type: 'runtrigger', value: 'sender' }, say('after')],
+                [['m999', 'x'], ['x', 'answer', 'nested', 'after', 'typed']], ['m999', 'x', 'answer', 'nested', 'after', 'typed', 'answer']],
+        ])('sends %s with /multisend', async (_name, effects, requests, expected) => {
+            vi.mocked((await import('../alert')).alertInput).mockResolvedValue('one|||two')
+            const { send, stored } = await bootInputTrigger(effects)
+            await send()
+
+            const sent = requestedMessages()
+            expect(sent.map((messages, index) => messages.slice(-requests[index].length))).toEqual(requests)
+            const messages = await stored()
+            expect(messages.slice(-expected.length)).toEqual(expected)
+            expect(messages).toHaveLength(MESSAGES + expected.length - 1)
+            expect(current.alertError).not.toHaveBeenCalled()
+        })
+
+        it('lets the scripts of the /multisend send use the stored conversation', async () => {
+            const { send, stored } = await bootInputTrigger([say('before'), command('/multisend x'), say('after')], {
+                comment: '', type: 'start', conditions: [], effect: [{ type: 'triggerlua', code: `
+                    listenEdit('editOutput', function(id, value)
+                        if getChat(id, 1000).data == 'before' then
+                            setChat(id, 1000, 'row 1001 is ' .. getChat(id, 1001).data)
+                        end
+                        return value
+                    end)
+                ` }],
+            })
+            await send()
+
+            const expected = ['m999', 'row 1001 is x', 'x', 'answer', 'after', 'typed', 'answer']
+            expect((await stored()).slice(-expected.length)).toEqual(expected)
+        })
+
+        it('clears the whole conversation before /multisend sends', async () => {
+            vi.mocked((await import('../alert')).alertInput).mockResolvedValue('clear|||x')
+            const { send, stored } = await bootInputTrigger([command('/input q | /multisend')])
+            await send()
+
+            expect(requestedMessages()).toEqual([['greeting', 'x'], ['greeting', 'x', 'answer', 'typed']])
+            expect(await stored()).toEqual(['x', 'answer', 'typed', 'answer'])
+        })
+
+        it('sends nothing when the messages before /multisend cannot be stored', async () => {
+            const { send, stored } = await bootInputTrigger([
+                { type: 'cutchat', start: '0', end: '-1' }, command('/input q | /multisend x'),
+            ])
+            vi.mocked((await import('../alert')).alertInput).mockImplementation(async () => {
+                const target = current.runtime.captureSelectedConversationTarget()!
+                const other = { ...DBState.db.characters[0].chats[0], message: [] } as Chat
+                const writer = current.runtime.captureWindowedConversationMutationController(target, other, MESSAGES)
+                const message = { role: 'user', data: 'from elsewhere', chatId: 'elsewhere' } as Message
+                if (writer) writer.applyRange(0, 0, [message], 'append')
+                else current.runtime.getActiveConversationSession()!.append(message)
+                writer?.release()
+                return ''
+            })
+            const { language } = await import('../../lang')
+            await expect(send()).rejects.toThrow(language.chatConversationActionFailed)
+
+            expect(requestedMessages()).toEqual([])
+            expect((await stored()).slice(-2)).toEqual(['m999', 'from elsewhere'])
+        })
+
+        it('ends without an error and keeps the message when Stop ends the send of /multisend', async () => {
+            const { send, abort, stored } = await bootInputTrigger([command('/multisend x'), say('after')])
+            vi.mocked(requestChatData).mockImplementation(async () => {
+                abort.abort()
+                return { type: 'fail', result: 'stopped' } as never
+            })
+            await send()
+
+            expect(requestedMessages().map(messages => messages.slice(-2))).toEqual([['m999', 'x']])
+            expect((await stored()).slice(-2)).toEqual(['m999', 'x'])
+            expect(current.alertError).not.toHaveBeenCalled()
+        })
+
+        it.each([
+            ['/trigger', [command('/trigger inner'), say('after')], ['m999', 'nested', 'after', 'typed', 'answer']],
+            ['runtrigger', [{ type: 'runtrigger', value: 'inner' }, say('after')], ['m999', 'nested', 'after', 'typed', 'answer']],
+            ['v2RunTrigger', [{ type: 'v2RunTrigger', target: 'inner', indent: 0 }, say('after')], ['m999', 'nested', 'after', 'typed', 'answer']],
+            ['/cut', [command('/cut 5'), say('after')], ['m899', 'after', 'typed', 'answer']],
+            ['/del', [command('/del 500'), say('after')], ['m999', 'after', 'typed', 'answer']],
+        ])('stores what %s and a later effect write', async (_name, effects, expected) => {
+            const { send, stored } = await bootInputTrigger(effects)
+            await send()
+
+            expect(requestedMessages().map(messages => messages.slice(1 - expected.length))).toEqual([expected.slice(0, -1)])
+            expect((await stored()).slice(-expected.length)).toEqual(expected)
         })
     })
 
