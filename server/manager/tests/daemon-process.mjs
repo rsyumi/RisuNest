@@ -1,5 +1,5 @@
 import { spawn, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync } from "node:fs";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { resolve, join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import assert from "node:assert/strict";
@@ -67,6 +67,10 @@ try {
     "Closing TUI leaves daemon alive",
   );
   assert(cli([], "6\n0\n0\n").includes("지금 백업"));
+  writeFileSync(join(root, "backup-settings.json"), "{");
+  const damaged = JSON.parse(cli(["backup", "status"]));
+  assert.equal(damaged.warning, "backup-settings-damaged");
+  assert.equal(damaged.settings.enabled, false);
   cli(["backup", "settings", "--max-count", "2", "--interval-hours", "48"]);
   assert.equal(JSON.parse(cli(["backup", "status"])).settings.intervalHours, 48);
   cli(["backup", "now"]);

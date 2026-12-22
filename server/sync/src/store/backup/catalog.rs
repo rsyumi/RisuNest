@@ -182,7 +182,7 @@ pub(super) fn read_source(path: &Path) -> Result<(BackupManifest, PathBuf, Optio
 }
 pub fn inspect_backup(path: &Path) -> Result<Value> {
     if !path.is_absolute() {
-        return Err(invalid());
+        return Err(Error::new("absolute-backup-dir-required", 400));
     }
     let (manifest, _, snapshot) = read_source(path)?;
     let time = snapshot.map(|s| s.created_at).or_else(|| {
@@ -436,20 +436,26 @@ pub(super) fn plan(
     };
     let mut unused = objects(set, false, check)?;
     let snapshots = entries(set)?;
+    let max_bytes = limits.and_then(|l| l.max_bytes);
+    let snapshot_bytes = |dir: &Path| -> Result<u64> {
+        let mut bytes = 0;
+        for name in [MARKER, DB] {
+            let path = dir.join(name);
+            check_path(&path)?;
+            if let Ok(meta) = fs::metadata(path) {
+                bytes += meta.len();
+            }
+        }
+        Ok(bytes)
+    };
     let mut bytes = 0u64;
-    if limits.and_then(|l| l.max_bytes).is_some() {
+    if max_bytes.is_some() {
         // Start with bytes that deleting even the entire known inventory
         // would not free (including files supplied by the user).
         bytes = measured_size(set, check)?.saturating_sub(unused.values().sum());
         for entry in &snapshots {
             check()?;
-            for name in [MARKER, DB] {
-                let path = entry.path.join(name);
-                check_path(&path)?;
-                if let Ok(meta) = fs::metadata(path) {
-                    bytes = bytes.saturating_sub(meta.len());
-                }
-            }
+            bytes = bytes.saturating_sub(snapshot_bytes(&entry.path)?);
         }
     }
     let mut over = false;
@@ -491,16 +497,18 @@ pub(super) fn plan(
             }
             Ok(cost)
         })();
-        let Ok(cost) = result else {
-            check()?;
-            return Ok(Plan {
-                delete: vec![],
-                unused: vec![],
-                warning: Some(UNREADABLE),
-            });
-        };
-        bytes += cost;
-        if limits.and_then(|v| v.max_bytes).is_some_and(|n| bytes > n) {
+        // Count all remaining objects while the unreadable snapshot is kept.
+        // If it is pruned, the newer snapshots still determine what to collect.
+        match result {
+            Ok(cost) => bytes += cost,
+            Err(_) => {
+                check()?;
+                if max_bytes.is_some() {
+                    bytes += snapshot_bytes(&entry.path)? + unused.values().sum::<u64>();
+                }
+            }
+        }
+        if max_bytes.is_some_and(|n| bytes > n) {
             over = true;
             if index > 0 {
                 plan.delete.push(entry.path);
@@ -508,8 +516,13 @@ pub(super) fn plan(
             }
             plan.warning = Some(LARGE);
         }
-        for hash in added {
-            unused.remove(&hash);
+        if result.is_err() {
+            plan.warning = Some(UNREADABLE);
+            unused.clear();
+        } else {
+            for hash in added {
+                unused.remove(&hash);
+            }
         }
     }
     for hash in unused.into_keys() {

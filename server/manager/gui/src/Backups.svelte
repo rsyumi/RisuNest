@@ -196,10 +196,10 @@
         <div class="field-grid">
           <label>백업 간격(시간)<input type="number" required min="1" max="720" bind:value={hours} /></label>
           <label>최대 개수<input type="number" min="1" max="1000" placeholder="제한 없음" bind:value={count} /></label>
-          <label>최대 용량(GiB)<input type="number" min="0" step="any" placeholder="제한 없음" bind:value={gib} /></label>
+          <label>최대 용량(GiB)<input type="number" min={1 / unit} step="any" placeholder="제한 없음" bind:value={gib} /></label>
         </div>
         <p>백업이 최대 개수나 최대 용량을 넘을 경우 오래된 백업부터 삭제합니다.</p>
-        <div class="actions"><button type="submit" disabled={!changed}>자동 백업 설정 저장</button></div>
+        <div class="actions"><button type="submit" disabled={!changed && data.warning !== "backup-settings-damaged"}>자동 백업 설정 저장</button></div>
       </div>
     </fieldset>
   </form>
@@ -246,7 +246,8 @@
       {#if confirmation.source.libraryId !== data?.libraryId}
         <p>다른 라이브러리의 백업입니다. 복원하면 서버의 라이브러리가 이 백업의 라이브러리로 바뀝니다.</p>
       {/if}
-      <p>등록된 모든 기기의 등록이 해제됩니다. 각 기기를 다시 등록하면 기기의 데이터가 서버 데이터로 교체되며, 백업 이후 변경한 내용은 사라집니다. 백업이 필요한 경우 먼저 지금 백업을 실행하세요.</p>
+      <p>등록된 모든 기기의 등록이 해제됩니다. 각 기기를 다시 등록하면 기기의 데이터가 서버 데이터로 교체되며, 백업 이후 변경한 내용은 사라집니다.</p>
+      <p>백업이 필요한 경우 먼저 지금 백업을 실행하세요.</p>
       <label class="check"><input type="checkbox" bind:checked={consent} disabled={busy} /> 모든 기기를 다시 등록해야 하는 것을 이해했습니다.</label>
     {:else if confirmation.kind === "delete"}
       <h2>이 백업을 삭제하시겠습니까?</h2>

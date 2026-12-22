@@ -3,6 +3,7 @@ use crate::management::storage::available;
 use serde_json::{json, Value};
 
 const SETTINGS: &str = "backup-settings.json";
+const DAMAGED: &str = "backup-settings-damaged";
 #[derive(Clone, Serialize, Deserialize, Debug, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct BackupSettings {
@@ -35,10 +36,23 @@ impl BackupSettings {
         if !path.try_exists()? {
             return Ok(Self::default());
         }
-        let settings: Self =
-            serde_json::from_slice(&fs::read(path)?).map_err(|_| invalid_settings())?;
-        settings.validate()?;
+        let damaged = || Error::new(DAMAGED, 409);
+        let value: Value = serde_json::from_slice(&fs::read(path)?).map_err(|_| damaged())?;
+        if value["schema"].as_u64().is_some_and(|v| v > 1) {
+            return Err(Error::new("backup-unsupported", 409));
+        }
+        let settings: Self = serde_json::from_value(value).map_err(|_| damaged())?;
+        settings.validate().map_err(|_| damaged())?;
         Ok(settings)
+    }
+    // Offer a fresh draft only for malformed contents. Runs and removal
+    // must never silently switch to a different backup directory.
+    pub fn for_edit(root: &Path) -> Result<(Self, Option<&'static str>)> {
+        match Self::load(root) {
+            Ok(settings) => Ok((settings, None)),
+            Err(e) if e.code == DAMAGED => Ok((Self::default(), Some(DAMAGED))),
+            Err(e) => Err(e),
+        }
     }
     pub fn validate(&self) -> Result<()> {
         if self.schema != 1
@@ -68,10 +82,12 @@ impl BackupSettings {
     }
     pub fn folder_for(&self, root: &Path) -> Result<PathBuf> {
         let path = self.selected(root)?;
-        if !path.is_absolute()
-            || path
-                .components()
-                .any(|p| matches!(p, std::path::Component::ParentDir))
+        if !path.is_absolute() {
+            return Err(Error::new("absolute-backup-dir-required", 400));
+        }
+        if path
+            .components()
+            .any(|p| matches!(p, std::path::Component::ParentDir))
         {
             return Err(Error::new("unsafe-storage-path", 400));
         }
@@ -168,7 +184,7 @@ pub struct BackupList {
     pub warning: Option<&'static str>,
 }
 pub fn list(root: &Path, id: Option<String>) -> Result<BackupList> {
-    let settings = BackupSettings::load(root)?;
+    let (settings, warning) = BackupSettings::for_edit(root)?;
     let folder = settings.selected(root)?;
     let mut result = BackupList {
         settings,
@@ -190,6 +206,7 @@ pub fn list(root: &Path, id: Option<String>) -> Result<BackupList> {
         });
         result.size_bytes = None;
     }
+    result.warning = warning.or(result.warning);
     result.count = result.snapshots.len();
     Ok(result)
 }
@@ -258,12 +275,12 @@ pub enum Change {
     },
 }
 pub fn change(root: &Path, current: Option<&str>, action: Change) -> Result<Value> {
-    let old = BackupSettings::load(root)?;
     let warning = match action {
         Change::Settings {
             settings,
             confirmed,
         } => {
+            let (old, _) = BackupSettings::for_edit(root)?;
             settings.validate()?;
             let folder = settings.folder_for(root)?;
             private_dir(&folder)?;
@@ -301,7 +318,7 @@ pub fn change(root: &Path, current: Option<&str>, action: Change) -> Result<Valu
             {
                 return Err(missing());
             }
-            let path = old.folder_for(root)?.join(&set);
+            let path = BackupSettings::load(root)?.folder_for(root)?.join(&set);
             if set_id(&path)? != set {
                 return Err(missing());
             }
@@ -320,12 +337,11 @@ pub fn change(root: &Path, current: Option<&str>, action: Change) -> Result<Valu
 
 pub fn offline(root: &Path, action: Option<Change>) -> Result<Value> {
     let root = crate::resolve_data_root(root)?;
-    let _owner = super::super::lock_root(&root)?;
-    let id = current_id(&root);
     if let Some(action) = action {
-        return change(&root, id.as_deref(), action);
+        let _owner = super::super::lock_root(&root)?;
+        return change(&root, current_id(&root).as_deref(), action);
     }
-    let mut value = json!(list(&root, id)?);
+    let mut value = json!(list(&root, current_id(&root))?);
     value["state"] = json!("idle");
     value["serverRunning"] = json!(false);
     Ok(value)

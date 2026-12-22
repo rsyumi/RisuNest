@@ -46,8 +46,8 @@ pub async fn cli(data: &DataDir, server: &Path, args: &[&str]) -> Result<()> {
         ["status"] | ["list"] => Action::Status,
         ["now"] => Action::Run,
         ["settings", options @ ..] => {
-            let settings = BackupSettings::load(root)
-                .and_then(|s| s.options(options))
+            let settings = BackupSettings::for_edit(root)
+                .and_then(|(s, _)| s.options(options))
                 .map_err(|e| e.code.to_owned())?;
             Action::Edit(Change::Settings {
                 settings,

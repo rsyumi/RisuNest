@@ -196,6 +196,9 @@ export function message(error: unknown): string {
       ? error.split(":")[0]
       : "management-request-failed";
   const known: Record<string, string> = {
+    "server-updating": "서버 업데이트가 끝난 뒤 다시 시도하세요.",
+    "absolute-backup-dir-required": "백업 폴더의 절대 경로를 입력하세요.",
+    "backup-settings-damaged": "백업 설정을 읽을 수 없어 기본값을 표시합니다. 백업 폴더와 설정을 확인한 뒤 저장하세요.",
     "backup-in-progress": "백업이 진행 중입니다. 끝난 뒤 다시 시도하세요.",
     "backup-folder-unavailable": "백업 폴더를 사용할 수 없습니다. 폴더 경로와 드라이브 연결을 확인하세요.",
     "backup-folder-overlaps-data": "서버 데이터 폴더 안이나 서버 데이터 폴더를 포함하는 폴더는 백업 폴더로 사용할 수 없습니다.",

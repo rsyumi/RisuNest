@@ -561,7 +561,7 @@ dd {
 .device-row:last-child {
   border: 0;
 }
-.device-row > div {
+.device-row > div:not(.actions) {
   min-width: 0;
   flex: 1;
 }
@@ -936,9 +936,6 @@ dialog.qr-dialog {
 .backup-progress {
   padding: 16px 20px 0;
 }
-.backup-progress p {
-  margin-top: 4px;
-}
 .progress {
   height: 6px;
   border-radius: 3px;
@@ -950,16 +947,6 @@ dialog.qr-dialog {
   display: block;
   height: 100%;
   background: var(--accent);
-}
-.pill.warn {
-  background: #f8ecd6;
-  color: #9a6a1f;
-}
-@media (prefers-color-scheme: dark) {
-  .pill.warn {
-    background: #4a3b20;
-    color: #e8c27a;
-  }
 }
 @media (max-width: 760px) {
   .field-grid {

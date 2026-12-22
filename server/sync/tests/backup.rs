@@ -505,26 +505,56 @@ fn limits_cancellation_collection_and_uninstall_protect_unowned_files() {
         take_snapshot(&store, &tiny, Trigger::Manual, &|| Ok(()), &|_| {}).unwrap();
     assert_eq!(warning, Some("backup-larger-than-limit"));
     assert!(!set.join("snapshots").join(first).exists());
-    let second = set.join("snapshots").join(second.unwrap());
+    let snapshots = set.join("snapshots");
+    let second = snapshots.join(second.unwrap());
+    push(&store, &device, 2);
+    let third = snapshots.join(snapshot(&store, &settings).unwrap());
     let extra = set.join("user.txt");
     fs::write(&extra, "keep").unwrap();
     let orphan = hash(b"unused");
     let shard = set.join("objects").join(&orphan[..2]);
     fs::create_dir_all(&shard).unwrap();
     fs::write(shard.join(&orphan), "unused").unwrap();
-    fs::write(second.join("metadata.sqlite"), "broken").unwrap();
+    fs::write(third.join("metadata.sqlite"), "broken").unwrap();
     assert_eq!(
         take_snapshot(&store, &settings, Trigger::Manual, &|| Ok(()), &|_| {})
             .unwrap()
             .1,
         Some("backup-snapshot-unreadable")
     );
-    assert!(shard.join(orphan).exists());
+    push(&store, &device, 3);
+    let two = BackupSettings {
+        max_count: Some(2),
+        ..settings.clone()
+    };
+    let newest = snapshots.join(snapshot(&store, &two).unwrap());
+    assert!(!second.exists() && third.exists() && shard.join(&orphan).exists());
+
+    // Keeping the unreadable snapshot also keeps the orphan, so even one
+    // byte below the actual size requires dropping the older snapshot.
+    let size = backup::list(&root, Some(id.clone()))
+        .unwrap()
+        .size_bytes
+        .unwrap();
+    let save = |bytes, confirmed| {
+        let mut settings = tiny.clone();
+        settings.max_bytes = Some(bytes);
+        let action = Change::Settings {
+            settings,
+            confirmed,
+        };
+        backup::change(&root, Some(&id), action).unwrap()
+    };
+    assert_eq!(save(size, None)["warning"], "backup-snapshot-unreadable");
+    assert_eq!(save(size - 1, None)["deleteCount"], 1);
+    assert!(third.exists() && shard.join(&orphan).exists());
+    save(size - 1, Some(1));
+    assert!(!third.exists() && !shard.join(orphan).exists());
     assert_eq!(
         backup::remove_backups(&root).unwrap_err().code,
         "removal-unowned-backup-files"
     );
-    assert!(extra.exists() && second.exists());
+    assert!(extra.exists() && newest.exists());
     fs::remove_file(extra).unwrap();
     fs::write(folder.join("other"), "keep").unwrap();
     backup::remove_backups(&root).unwrap();
@@ -541,7 +571,6 @@ fn in_place_v1_and_removal_of_default_and_custom_sets_across_libraries() {
     let settings = BackupSettings::default();
     let default = settings.folder_for(&root).unwrap();
     snapshot(&first, &settings);
-    drop(first);
     let other = Store::init(&temp.path().join("other")).unwrap();
     let custom = temp.path().join("chosen");
     let chosen = BackupSettings {
@@ -550,14 +579,17 @@ fn in_place_v1_and_removal_of_default_and_custom_sets_across_libraries() {
     };
     snapshot(&other, &chosen);
     fs::write(custom.join("keep"), "unrelated").unwrap();
-    backup::offline(
-        &root,
-        Some(Change::Settings {
-            settings: chosen,
-            confirmed: None,
-        }),
-    )
-    .unwrap();
+    let edit = Some(Change::Settings {
+        settings: chosen,
+        confirmed: None,
+    });
+    assert_eq!(backup::offline(&root, None).unwrap()["count"], 1);
+    assert_eq!(
+        backup::offline(&root, edit.clone()).unwrap_err().code,
+        "data-dir-busy"
+    );
+    drop(first);
+    backup::offline(&root, edit).unwrap();
     let status = backup::offline(&root, None).unwrap();
     assert_eq!(status["count"], 0);
     assert_eq!(status["otherSnapshots"].as_array().unwrap().len(), 1);

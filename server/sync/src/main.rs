@@ -161,8 +161,9 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
             Some("status") => Action::Status,
             Some("now") => Action::Run,
             Some("configure") => {
-                let settings = BackupSettings::load(&data_dir)?
-                    .options(&options.iter().map(String::as_str).collect::<Vec<_>>())?;
+                let (current, _) = BackupSettings::for_edit(&data_dir)?;
+                let settings =
+                    current.options(&options.iter().map(String::as_str).collect::<Vec<_>>())?;
                 Action::Edit(Change::Settings {
                     settings,
                     confirmed: Some(usize::MAX),

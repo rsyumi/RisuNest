@@ -62,7 +62,7 @@ struct Run<'a> {
     progress: &'a dyn Fn(BackupProgress),
 }
 impl Run<'_> {
-    fn copy(&self) -> Result<String> {
+    fn copy(&self, newest: Option<String>) -> Result<String> {
         let source = super::super::sqlite_path(&self.store.root.join("metadata.sqlite"));
         let mut reader = Connection::open_with_flags(source, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         let tx = reader.transaction()?;
@@ -73,11 +73,14 @@ impl Run<'_> {
             ..Default::default()
         });
         let stem = name(created_at)?;
-        let mut id = stem.clone();
+        // Retention may have freed a lower suffix in this same second.
+        let mut id = newest
+            .filter(|id| id.starts_with(&stem))
+            .unwrap_or_else(|| stem.clone());
         let snapshots = self.set.join("snapshots");
-        let mut n = 1;
+        let mut n = snapshot_number(&id).ok_or_else(unavailable)?;
         while snapshots.join(&id).try_exists()? {
-            n += 1;
+            n = n.checked_add(1).ok_or_else(unavailable)?;
             id = format!("{stem}-{n}");
         }
         let pages: u64 = tx.query_row("PRAGMA page_count", [], |r| r.get::<_, i64>(0))? as u64;
@@ -219,8 +222,12 @@ pub fn take_snapshot(
     })?;
     check()?;
     cleanup(&set)?;
-    let newest = entries(&set)?.into_iter().next().and_then(|e| e.snapshot);
-    if newest.is_some_and(|s| s.head.epoch == head.epoch && s.head.seq == head.seq) {
+    let newest = entries(&set)?.into_iter().next();
+    if newest
+        .as_ref()
+        .and_then(|e| e.snapshot.as_ref())
+        .is_some_and(|s| s.head.epoch == head.epoch && s.head.seq == head.seq)
+    {
         let warning = plan(&set, None, check)?.apply(&set, check)?;
         return Ok((None, warning));
     }
@@ -233,7 +240,7 @@ pub fn take_snapshot(
         check,
         progress,
     }
-    .copy();
+    .copy(newest.map(|e| e.id));
     let collection = if check().is_ok() {
         if result.is_err() {
             let _ = cleanup(&set);

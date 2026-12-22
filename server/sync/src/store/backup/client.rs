@@ -1,5 +1,4 @@
-//! Shared by the server CLI and manager. Only a free owner lock permits
-//! local administration. Never retry a POST after a transport failure.
+//! Only local edits take the owner lock. Never retry a failed POST.
 use super::*;
 use crate::management::discovery::Discovery;
 use serde_json::{json, Value};
@@ -10,20 +9,28 @@ pub enum Action {
     Edit(Change),
 }
 pub async fn request(root: &Path, action: Action) -> std::result::Result<Value, String> {
-    if !matches!(action, Action::Run) {
-        let change = match &action {
-            Action::Edit(change) => Some(change.clone()),
-            _ => None,
-        };
+    let local = |change| {
         let path = root.to_owned();
-        match tokio::task::spawn_blocking(move || offline(&path, change))
+        tokio::task::spawn_blocking(move || offline(&path, change).map_err(|e| e.code.to_owned()))
+    };
+    if let Action::Edit(change) = &action {
+        match local(Some(change.clone()))
             .await
             .map_err(|_| "management-operation-failed")?
         {
-            Err(e) if e.code == "data-dir-busy" => (),
-            result => return result.map_err(|e| e.code.to_owned()),
+            Err(e) if e == "data-dir-busy" => (),
+            result => return result,
         }
     }
+    let status = matches!(action, Action::Status);
+    match online(root, action).await {
+        Err(e) if status && e == "backup-server-stopped" => local(None)
+            .await
+            .map_err(|_| "management-operation-failed")?,
+        result => result,
+    }
+}
+async fn online(root: &Path, action: Action) -> std::result::Result<Value, String> {
     let locator = Discovery::load(root).map_err(|_| "backup-server-stopped")?;
     let client = reqwest::Client::builder()
         .no_proxy()
