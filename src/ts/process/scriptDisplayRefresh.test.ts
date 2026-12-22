@@ -430,6 +430,29 @@ test('keeps global variable dependencies when regex output is cached', async () 
     expect(await refreshedRows({ all: true })).toEqual([0])
 })
 
+test.each(['editdisplay', 'editprocess'] as const)('reads the history again for the same text after a new message (%s)', async (type) => {
+    const { char, chat } = installConversation([{ ...statusPanel, type }])
+    const session = live.session as ActiveConversationSession
+    const pass = async (index: number) => (await processScriptFull(char, chat.message[index].data, type, index, {}, { regexWorker: false })).data
+    expect(await pass(2)).toBe('turn 2 <b>HP 10</b>')
+    session.append({ role: 'char', data: 'turn 3 [상태창]', chatId: 'turn-3' })
+    expect(await pass(2)).toBe('turn 2 ')
+    expect(await pass(3)).toBe('turn 3 <b>HP 10</b>')
+})
+
+test('writes an @@inject again when the message has its earlier text again', async () => {
+    const { char, chat } = installConversation([
+        { ...statusPanel, in: 'draft', out: 'final' },
+        { ...statusPanel, in: ' final$', out: '@@inject' },
+    ])
+    const session = live.session as ActiveConversationSession
+    for (let i = 0; i < 2; i++) {
+        session.edit(session.locate(2), { ...chat.message[2], data: 'turn 2 draft' })
+        expect((await processScriptFull(char, chat.message[2].data, 'editdisplay', 2, {}, { regexWorker: false })).data).toBe('turn 2')
+        expect(chat.message[2].data).toBe('turn 2 final')
+    }
+})
+
 test('compiled display reads preserve defaults, context updates and conditional dependencies', async () => {
     const { InMemoryWorker } = await import('../../../tests/support/regexWorker')
     const workerModule = await import('./regexWorkerClient')
