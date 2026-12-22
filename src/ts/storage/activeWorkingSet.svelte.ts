@@ -1937,8 +1937,8 @@ export class ActiveWorkingSet {
                       conversationIndex,
                       metadata.totalMessages,
                       currentTarget.lastDate ??
-                          currentTarget.message.at(-1)?.time ??
-                          0,
+                          (isMetadataOnlySelectedConversation(currentTarget)
+                              ? 0 : currentTarget.message.at(-1)?.time ?? 0),
                   ))
         const shell = createMetadataOnlySelectedConversation(
             metadata.conversation,
