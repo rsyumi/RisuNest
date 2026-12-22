@@ -2192,6 +2192,10 @@ export const languageKorean = {
             requestRefused: '플러그인을 불러온 뒤 다시 시도해주세요.',
             reloadOnInput: '플러그인을 다시 불러오려면 화면을 클릭하세요.',
         },
+        imageTranslation: {
+            selectImage: '이미지를 먼저 선택하세요.',
+            selectArea: '번역할 영역을 선택하세요.',
+        },
         syncStatus: {
             menuLabel: '동기화',
             saving: '저장 중',

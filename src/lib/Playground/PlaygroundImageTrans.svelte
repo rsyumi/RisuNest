@@ -1,10 +1,12 @@
 <script lang="ts">
+    import { onDestroy } from "svelte";
     import { imageAliases } from "src/ts/media/imageFormats"
     import { language } from "src/lang";
     import TextInput from "../UI/GUI/TextInput.svelte";
     import TextAreaInput from "../UI/GUI/TextAreaInput.svelte";
     import Button from "../UI/GUI/Button.svelte";
     import { jsonOutputTrimmer, selectSingleFile } from "src/ts/util";
+    import { buildImageTranslationRequest } from "src/ts/process/request/imageTranslation";
     import { requestChatData } from "src/ts/process/request/request";
     import { alertError } from "src/ts/alert";
     import SelectInput from "../UI/GUI/SelectInput.svelte";
@@ -20,38 +22,62 @@
     let prompt = $state(autoPrompt);
     let canvas: HTMLCanvasElement;
     let ctx: CanvasRenderingContext2D;
-    let inputImage: HTMLImageElement;
+    let inputImage: HTMLImageElement | undefined = $state.raw();
     let output = $state('')
     let loading = $state(false);
     let aspectRatio = 1;
     let fontFamily = $state('Arial');
 
-    async function selectFile(){
-        const file = await selectSingleFile(imageAliases, { image: true });
-        if (!file){
-            loading = false;
-            return;
-        };
+    // The decode or translation of the current image and mode. A new image or mode ends the previous one.
+    let work = new AbortController();
+    function startWork(){
+        work.abort();
+        work = new AbortController();
+        return work.signal;
+    }
+    onDestroy(() => work.abort());
 
-        if(!ctx){
-            ctx = canvas.getContext('2d');
-        }
-        const img = new Image();
-        inputImage = img;
-        //@ts-expect-error Uint8Array buffer type (ArrayBufferLike) is incompatible with BlobPart's ArrayBuffer
-        const blob = new Blob([file.data]);
-        await withObjectUrl(blob, async (url) => {
-            img.src = url;
-            await img.decode();
+    /** Whether the picked image is the one now shown. */
+    async function selectFile(){
+        let signal: AbortSignal | undefined;
+        try {
+            const file = await selectSingleFile(imageAliases, { image: true });
+            if (!file || !canvas){
+                return false;
+            }
+
+            signal = startWork();
+            if(!ctx){
+                ctx = canvas.getContext('2d');
+            }
+            const img = new Image();
+            //@ts-expect-error Uint8Array buffer type (ArrayBufferLike) is incompatible with BlobPart's ArrayBuffer
+            const blob = new Blob([file.data]);
+            await withObjectUrl(blob, async (url) => {
+                img.src = url;
+                await img.decode();
+            });
+            if(signal.aborted){
+                return false;
+            }
             aspectRatio = img.width / img.height;
             canvas.width = img.width;
             canvas.height = img.height;
 
             ctx.clearRect(0, 0, canvas.width, canvas.height);
             ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-        });
 
-        output = ''
+            inputImage = img;
+            output = ''
+            selection.style.cssText = '';
+            selectionPointer = null;
+            return true;
+        } catch (error) {
+            if(!signal?.aborted){
+                alertError(error as Error);
+            }
+            return false;
+        }
     }
 
     async function imageTranslate(type:number = 0) {
@@ -59,20 +85,30 @@
             return;
         }
         loading = true;
+        const requestMode = mode;
+        let signal: AbortSignal | undefined;
         try {
-            if(mode === 'auto'){
-            await selectFile()
+            if(requestMode === 'auto' && !await selectFile()){
+                return;
             }
+            if(mode !== requestMode){
+                return;
+            }
+            signal = work.signal;
 
             let data:string = ''
 
             let [x_min, y_min, x_max, y_max] = [0, 0, 1, 1];
-            if(mode === 'auto'){
+            if(requestMode === 'auto'){
                 data = canvas.toDataURL('image/png');
             }
             else{
                 if(!inputImage){
-                    return alertError('Please select an image first');
+                    return alertError(language.risuNest.imageTranslation.selectImage);
+                }
+                const selectionRect = selection.getBoundingClientRect();
+                if(!selectionRect.width || !selectionRect.height){
+                    return alertError(language.risuNest.imageTranslation.selectArea);
                 }
                 const slicedCanvas = document.createElement('canvas');
                 slicedCanvas.width = canvas.width;
@@ -81,7 +117,6 @@
                 if(!slicedCtx){
                     return alertError('Failed to create canvas context');
                 }
-                const selectionRect = selection.getBoundingClientRect();
                 const canvasRect = canvas.getBoundingClientRect();
                 x_min = (selectionRect.left - canvasRect.left) / canvas.width;
                 y_min = (selectionRect.top - canvasRect.top) / canvas.height;
@@ -93,90 +128,10 @@
                 data = slicedCanvas.toDataURL('image/png');
             }
 
-            const schema = mode === 'auto' ? {
-                "$schema": "https://json-schema.org/draft/2020-12/schema",
-                "additionalProperties": false,
-                "type": "ARRAY",
-                "items": {
-                    "type": "object",
-                    "additionalProperties": false,
-                    "properties": {
-                        "y_min": {
-                            "type": "number"
-                        },
-                        "x_min": {
-                            "type": "number"
-                        },
-                        "y_max": {
-                            "type": "number"
-                        },
-                        "x_max": {
-                            "type": "number"
-                        },
-                        "bg_hex_color": {
-                            "type": "string"
-                        },
-                        "text_hex_color": {
-                            "type": "string"
-                        },
-                        "content": {
-                            "type": "string"
-                        },
-                        "translation": {
-                            "type": "string"
-                        }
-                    },
-                    "required": [
-                        "y_min",
-                        "x_min",
-                        "y_max",
-                        "x_max",
-                        "content",
-                        "translation",
-                        "bg_hex_color",
-                        "text_hex_color"
-                    ]
-                },
-            } : { //auto
-                '$schema': 'https://json-schema.org/draft/2020-12/schema',
-                'type': 'object',
-                'additionalProperties': false,
-                'properties': {
-                    'content': {
-                        'type': 'string'
-                    },
-                    'translation': {
-                        'type': 'string'
-                    },
-                    "bg_hex_color": {
-                        "type": "string"
-                    },
-                    "text_hex_color": {
-                        "type": "string"
-                    },
-                },
-                "required": [
-                    'content',
-                    'translation',
-                    'bg_hex_color',
-                    'text_hex_color'
-                ]
+            const d = await requestChatData(buildImageTranslationRequest(requestMode, prompt, selLang, data), 'translate', signal)
+            if(signal.aborted){
+                return;
             }
-    
-
-            const d = await requestChatData({
-                formated: [{
-                    role: 'user',
-                    content: prompt.replace('{{slot}}', selLang),
-                    multimodals: [{
-                        type: 'image',
-                        base64: data,
-                    }],
-                }],
-                bias: {},
-                noMultiGen: true,
-                schema: JSON.stringify(schema)
-            }, 'translate')
 
             if(d.type === 'streaming' || d.type === 'multiline'){
                 loading = false;
@@ -184,21 +139,14 @@
             }
 
             if(d.type !== 'success'){
-                alertError(d.result)
+                return alertError(d.result)
             }
 
-            if(mode === 'manual'){
-                let outputObj:any[] = []
+            if(requestMode === 'manual'){
                 console.log(d.result)
                 console.log(jsonOutputTrimmer(d.result))
                 const resultParsed = JSON.parse(jsonOutputTrimmer(d.result));
-                if(output){
-                    try {
-                    outputObj = JSON.parse(output);                        
-                    } catch (error) {
-                    
-                    }
-                }
+                const outputObj = parseOutput();
                 outputObj.push({
                     x_min: x_min,
                     y_min: y_min,
@@ -214,7 +162,6 @@
                 console.log(outputObj)
                 output = JSON.stringify(outputObj, null, 2);
                 loading = false;
-                render();
                 return;
             }
             else{
@@ -222,16 +169,26 @@
                 output = d.result
                 output = JSON.stringify(JSON.parse(jsonOutputTrimmer(d.result)), null, 2);
                 loading = false;
-                render()
             }
 
         } catch (error) {
-            alertError(JSON.stringify(error))
+            if(!signal?.aborted){
+                alertError(error as Error)
+            }
         } finally {
             loading = false;
         }
     }
 
+    // The text stays editable, so it can be empty or unfinished JSON.
+    function parseOutput():any[] {
+        try {
+            const data = JSON.parse(output);
+            return Array.isArray(data) ? data : [];
+        } catch {
+            return [];
+        }
+    }
 
     async function render() {
         if(!inputImage){
@@ -244,9 +201,10 @@
         ctx.clearRect(0, 0, canvas.width, canvas.height);
         ctx.drawImage(inputImage, 0, 0, canvas.width, canvas.height);
 
-        const data = JSON.parse(output);
-
-        for (const item of data) {
+        for (const item of parseOutput()) {
+            if(typeof item?.translation !== 'string'){
+                continue
+            }
             let [x_min, y_min, x_max, y_max] = [item.x_min, item.y_min, item.x_max, item.y_max];
 
             if(x_min <= 1){
@@ -329,6 +287,10 @@
         } else {
             prompt = manualPrompt;
         }
+        startWork();
+    });
+
+    $effect(() => {
         render();
     });
 

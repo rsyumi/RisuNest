@@ -2371,6 +2371,10 @@ export const languageEnglish = {
             requestRefused: 'Try again after plugins load.',
             reloadOnInput: 'Click the screen to reload plugins.',
         },
+        imageTranslation: {
+            selectImage: 'Select an image first.',
+            selectArea: 'Select the area to translate.',
+        },
         syncStatus: {
             menuLabel: 'Sync',
             saving: 'Saving',
