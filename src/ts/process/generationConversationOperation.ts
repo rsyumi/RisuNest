@@ -168,11 +168,24 @@ function captureWindowedOperation(
     let currentMessageId = chat.message[localIndex]?.chatId
     let target = chat.message[localIndex]
     let stable = controller.bindTarget?.(localIndex) ?? null
+    /** A complete load ends the handle of the windowed row; the reply is then the row with its ID in the loaded chat. */
+    const followLoad = () => {
+        if (released || !stable || stable.absoluteIndex !== null || !controller.isCurrent()) return
+        const index = uniqueMessageIndex(chat.message, currentMessageId)
+        if (index < 0) return
+        stable = controller.bindTarget?.(index) ?? null
+        localIndex = index
+        target = chat.message[index]
+    }
     const operation: GenerationConversationOperation = {
-        get absoluteIndex() { return stable ? stable.absoluteIndex ?? -1 : controller.absoluteStartIndex + localIndex },
+        get absoluteIndex() {
+            followLoad()
+            return stable ? stable.absoluteIndex ?? -1 : controller.absoluteStartIndex + localIndex
+        },
         get messageId() { return currentMessageId },
         usesFullArrayFallback: false,
         isOwned() {
+            followLoad()
             if (stable) {
                 const index = stable.absoluteIndex
                 if (released || options.isOwnerCurrent?.() === false || index === null) return false
