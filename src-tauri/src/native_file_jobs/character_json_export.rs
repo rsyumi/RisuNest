@@ -120,7 +120,6 @@ mod tests {
                 ["first", shared.key.clone(), "BIN"],
                 ["second", shared.key.clone(), "bIn"]
             ],
-            "emotionImages": [],
             "triggerscript": [{"comment": "trigger"}],
             "customscript": [{"comment": "regex"}],
             "chats": []
@@ -941,7 +940,8 @@ fn expected_card_assets(character: &Map<String, Value>) -> Result<Vec<Value>, Na
             }));
         }
     }
-    if let Some(emotions) = character.get("emotionImages") {
+    // An absent or null list is an empty one, and the portrait icon does not depend on it.
+    if let Some(emotions) = character.get("emotionImages").filter(|value| !value.is_null()) {
         for tuple in emotions
             .as_array()
             .ok_or_else(|| invalid_input("pinned character emotionImages must be an array"))?
@@ -956,13 +956,13 @@ fn expected_card_assets(character: &Map<String, Value>) -> Result<Vec<Value>, Na
                 "ext": "png",
             }));
         }
-        assets.push(json!({
-            "type": "icon",
-            "uri": "ccdefault:",
-            "name": "main",
-            "ext": "png",
-        }));
     }
+    assets.push(json!({
+        "type": "icon",
+        "uri": "ccdefault:",
+        "name": "main",
+        "ext": "png",
+    }));
     Ok(assets)
 }
 
