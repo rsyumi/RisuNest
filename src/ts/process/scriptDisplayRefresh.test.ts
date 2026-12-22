@@ -417,17 +417,41 @@ test.each(['chat', 'global'])('records the reads of a row rendered from a projec
     expect(await refreshedRows({ keys: ['other'] })).toEqual(source === 'global' ? [2] : [])
 })
 
-test('keeps global variable dependencies when regex output is cached', async () => {
-    const { char, chat } = installConversation([{
-        ...statusPanel,
-        out: '<b>Global {{getglobalvar::hp}}</b>',
-    }])
-    live.database.globalChatVariables = { hp: '7' }
+// The match is `x` or `message`, which completes some of the names.
+test.each([
+    ['{{getglobalvar::hp}}', 'x', '7', '8'],
+    ['{{#when::toggle::hp}}on{{/}}', 'x', '', 'on'],
+    ['{{? $hp + 1}}', 'x', '11', '12'],
+    ['{{#when::hp::vis::10}}ten{{/}}', 'x', 'ten', ''],
+    ['{{chardesc}}', 'x', 'first', 'second'],
+    ['{{char_persona}}', 'x', 'first', 'second'],
+    ['{{last$1}}', 'message', 'turn 2 [상태창]', 'turn 3'],
+])('shows what %s reads now for the same text', async (out, text, before, after) => {
+    const { char, chat } = installConversation([{ ...statusPanel, in: '\\[(x|message)\\]', out }])
+    Object.assign(char, { desc: 'first', personality: 'first' })
+    live.database.globalChatVariables = { hp: '7', toggle_hp: '0' }
+    chat.message[0].data = `[${text}]`
     const first = await renderRow(char, chat, 0)
-    expect(first.data).toBe('turn 0 <b>Global 7</b>\n')
+    expect(first.data).toBe(before)
     first.row.dispose()
-    expect((await renderRow(char, chat, 0)).data).toBe('turn 0 <b>Global 7</b>\n')
-    expect(await refreshedRows({ all: true })).toEqual([0])
+    Object.assign(char, { desc: 'second', personality: 'second' })
+    live.database.globalChatVariables = { hp: '8', toggle_hp: '1' }
+    chat.scriptstate.$hp = '11'
+    ;(live.session as ActiveConversationSession).append({ role: 'char', data: 'turn 3', chatId: 'turn-3' })
+    expect((await renderRow(char, chat, 0)).data).toBe(after)
+    if (out.includes('hp')) expect(await refreshedRows({ keys: ['hp'] })).toEqual([0])
+})
+
+test('keeps the result of rules that read nothing that changes', async () => {
+    const { char, chat } = installConversation([{ ...statusPanel, out: '{{char}} {{random::1::2}} <$&> {{? 1 + 1}}' }])
+    // The text shows its own reads before the rules see it.
+    chat.message[0].data = '{{? $hp + 1}} [상태창]'
+    const random = vi.spyOn(Math, 'random').mockReturnValueOnce(0)
+    const first = (await renderRow(char, chat, 0)).data
+    expect(first).toContain('11 Synthetic 1 ')
+    random.mockReturnValue(0.9)
+    expect((await renderRow(char, chat, 0)).data).toBe(first)
+    random.mockRestore()
 })
 
 test('gives every row the message history as it is for that row', async () => {
