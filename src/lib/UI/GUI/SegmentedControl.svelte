@@ -85,7 +85,7 @@
         <button
             data-segment-btn
             type="button"
-            class="segmented-btn"
+            class="segmented-btn max-[24rem]:px-2"
             class:segmented-btn-active={opt.value === value}
             class:text-xs={size === 'sm'}
             class:text-sm={size === 'md'}
@@ -147,9 +147,9 @@
         font-weight: 500;
         border-radius: 0.375rem;
         cursor: pointer;
-        min-width: 0;
+        min-width: min-content;
         white-space: normal;
-        overflow-wrap: anywhere;
+        overflow-wrap: break-word;
         transition: color 0.2s ease;
         line-height: 1.4;
     }
