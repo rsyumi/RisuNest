@@ -409,6 +409,25 @@ describe('Plugin v3 runtime consent and ownership', () => {
         expect(alertConfirm).toHaveBeenCalledExactlyOnceWith(language.mainDomAccessConsent.replace('{}', 'owner'))
     })
 
+    it('keeps the other answers when one of them cannot be stored', async () => {
+        const api = await start('owner', 'risuai.getDatabase(); risuai.getRootDocument(); risuai.readInlay(id)')
+        const store = getPluginPermissionStore()
+        const grant = store.grant.bind(store)
+        vi.spyOn(store, 'grant').mockImplementation(async (hash, permission) => {
+            if (permission === 'mainDom') throw new Error('save failed')
+            await grant(hash, permission)
+        })
+        vi.spyOn(console, 'error').mockImplementation(() => {})
+        answerPrompts(permission => permission !== 'inlay')
+        expect(await api.requestPluginPermission('db')).toBe(true)
+        expect(await api.requestPluginPermission('inlay')).toBe(false)
+        expect(prompts()).toEqual([{ owner: ['db', 'mainDom', 'inlay'] }])
+
+        // Only the unsaved grant is asked about again, and its failure reaches the call that needs it.
+        await expect(api.requestPluginPermission('mainDom')).rejects.toThrow('save failed')
+        expect(alertConfirm).toHaveBeenCalledExactlyOnceWith(language.mainDomAccessConsent.replace('{}', 'owner'))
+    })
+
     it('answers a call made while the prompt that lists its permission is open', async () => {
         const api = await start('owner', 'risuai.getDatabase(); risuai.getRootDocument()')
         let answer!: (allowed: boolean[]) => void
