@@ -8,12 +8,12 @@ import { PersistentMutationFencedError } from './storage/saveCoordinator'
 import { safeStructuredClone } from './safeStructuredClone'
 import { toAbsoluteIndex } from './process/historyWindowIndex'
 import {
+    addResponseCandidate,
     captureResponseVariants,
     projectResponseVariant,
     recoverRerollMessages,
     rerollStart,
     responseRange,
-    snapshotResponse,
     type RerollRecovery,
 } from './responseVariants'
 
@@ -74,9 +74,9 @@ export function replaceResponseTail(
     }
 }
 
-export function recoverInterruptedReroll(chat: Chat, session: ResponseTailWriter): boolean {
+export function recoverInterruptedReroll(chat: Chat, session: ResponseTailWriter, keepReply = false): boolean {
     if (!chat.rerollRecovery) return false
-    const messages = recoverRerollMessages(chat)
+    const messages = recoverRerollMessages(chat, keepReply)
     // Keep the unchanged prefix outside the mutation and copy budget.
     let start = 0
     while (start < chat.message.length && chat.message[start] === messages[start]) start++
@@ -168,36 +168,9 @@ async function runResponseCandidate(options: GenerateResponseCandidateOptions): 
         const suffix = chat.message.slice(start)
         const generated = suffix.filter(message => !followingIds.has(message.chatId))
         const following = suffix.filter(message => followingIds.has(message.chatId))
-        if (
-            !generated.some(
-                (message) =>
-                    message.role === 'char' &&
-                    !message.isComment &&
-                    !message.disabled &&
-                    message.data.length > 0,
-            )
-        )
-            return false
-        const generatedRange = responseRange(generated)
-        if (!generatedRange) return false
-        const generatedVariants = captureResponseVariants(
-            generated.slice(generatedRange.start, generatedRange.end),
-            options.createId,
-        )
-        for (const candidate of generatedVariants.candidates) {
-            variants.candidates.push({
-                id: options.createId(),
-                messages: snapshotResponse([
-                    ...generated.slice(0, generatedRange.start),
-                    ...candidate.messages,
-                    ...generated.slice(generatedRange.end),
-                ]),
-            })
-        }
-        variants.selectedId =
-            variants.candidates[variants.candidates.length - generatedVariants.candidates.length].id
+        const projected = addResponseCandidate(variants, generated, options.createId)
+        if (!projected) return false
         const trailing = original.slice(recovery.responseCount)
-        const projected = projectResponseVariant(variants, variants.selectedId)
         replaceResponseTail(
             chat,
             options.session(),

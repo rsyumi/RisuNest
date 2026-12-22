@@ -2,6 +2,7 @@ import { refuseGenerationWhilePluginsWait } from '../plugins/pluginStartupRefusa
 import { resolvePinnedConversationPosition } from '../plugins/pinnedConversationPosition'
 import { registerGeneratingConversation } from '../storage/generatingConversationRegistry'
 import { openGenerationRequestPhase } from './generationRequestPhase'
+import { activeRerollConversations, recoverInterruptedReroll } from '../durableReroll'
 import { rerollRows } from '../responseVariants'
 import { noteGenerationMessage, noteGenerationStarted } from './generationEnd'
 import { boundedGenerationFallbackReason } from './boundedGenerationAdmission'
@@ -708,6 +709,43 @@ export async function openSelectedHistoryWindow(options: {
     }
 }
 
+/**
+ * A send goes on from the reply that the chat shows, so a reroll that no longer runs ends first and keeps its reply.
+ * Returns false when the conversation could not be written.
+ */
+async function settleInterruptedReroll(
+    signal: AbortSignal | undefined, onCommitted: ConversationCommitObserver | undefined,
+): Promise<boolean> {
+    const selected = () => {
+        const character = DBState.db.characters[get(selectedCharID)]
+        return character?.chats[character.chatPage]
+    }
+    const recovery = selected()?.rerollRecovery
+    if (!recovery) return true
+    const target = captureSelectedConversationTarget()
+    if (target && getHistoryWindowMemoryMode(true) !== null) {
+        // The tail from the message before the reroll holds everything recovery rewrites.
+        const window = await openSelectedHistoryWindow({ tailStart: () => Math.max(recovery.startIndex - 1, 0), signal })
+        if (!window) return false
+        try {
+            recoverInterruptedReroll(window.chat, window.controller, true)
+        } finally {
+            window.release()
+        }
+    } else {
+        const lease = target && await acquireCompleteConversation('recover-reroll', target)
+        try {
+            const chat = selected()
+            const session = lease?.session ?? null
+            if (chat) reportConversationWrite(session, onCommitted, () => recoverInterruptedReroll(chat, session, true))
+        } finally {
+            lease?.release()
+        }
+    }
+    await flushPendingData('recover-reroll')
+    return true
+}
+
 function hasObservableHistoryTokenizer(): boolean {
     return !!(DBState.db.googleClaudeTokenizing
         || (DBState.db.aiModel === 'custom'
@@ -881,6 +919,13 @@ export async function sendChat(arg:{
     let generationSignal: ReturnType<typeof joinGenerationSignal> | undefined
     try {
         lifecycle.enterDiagnosticPhase('history-materialization')
+        if (lifecycle.reroll && !arg.preview && !arg.previewPrompt && !get(activeRerollConversations).includes(conversationId)) {
+            if (!await settleInterruptedReroll(arg.signal, arg.onConversationCommit)) {
+                if (lifecycle.isTargetCurrent() && !arg.signal?.aborted) alertError(language.chatConversationActionFailed)
+                return false
+            }
+            lifecycle.reroll = false
+        }
         const initialTarget = captureSelectedConversationTarget()
         const mayUseBoundedHistory = (DBState.db.hypaV3 || getHistoryWindowMemoryMode(arg.historyLimit) !== null)
             && initialTarget !== null
