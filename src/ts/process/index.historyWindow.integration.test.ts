@@ -1806,6 +1806,44 @@ describe('a windowed send through the production runtime', () => {
             })).toEqual({ sent: false, stored: last, alerts: [language.generationConversationChanged] })
         })
 
+        it('keeps the text of an answer whose rule reads a history that changes', async () => {
+            const { language } = await import('../../lang')
+            const { pluginV2 } = await import('../plugins/plugins.svelte')
+            const rule = (seed: Database) => void (seed.characters[0].customscript = [
+                { comment: '', type: 'editoutput', in: 'answer', out: '{{previous_char_chat}}', ableFlag: false }] as never)
+            const whileScriptRuns = async (change: (session: Session) => void, send = {}) => {
+                const script = async () => { pluginV2.editoutput.delete(script); await changeConversation(change); return null }
+                pluginV2.editoutput.add(script)
+                return await answerAfter(async () => undefined, send, rule)
+            }
+            expect(await whileScriptRuns(append)).toEqual({ sent: true, stored: [...last, 'added', 'answer'], alerts: [] })
+            expect(await whileScriptRuns(edit(999, 'edited'), { continue: true }))
+                .toEqual({ sent: false, stored: [...last.slice(0, 9), 'edited'], alerts: [language.generationConversationChanged] })
+        })
+
+        it.each(['another conversation opens', 'the load is refused'])('reports an answer whose place is lost because %s', async (reason) => {
+            const { language } = await import('../../lang')
+            const { pluginV2 } = await import('../plugins/plugins.svelte')
+            const { SelectedConversationPromotionStaleError } = await import('../storage/activeWorkingSet.svelte')
+            const script = async () => {
+                pluginV2.editoutput.delete(script)
+                await changeConversation(append)
+                const acquire = current.runtime.acquireCompleteConversation
+                vi.spyOn(current.runtime, 'acquireCompleteConversation').mockImplementation(async (...load) => {
+                    if (load[0] === 'generation-answer') {
+                        if (reason === 'the load is refused') throw new SelectedConversationPromotionStaleError()
+                        await current.runtime.activateConversation('chat-b')
+                    }
+                    return await acquire(...load)
+                })
+                return null
+            }
+            pluginV2.editoutput.add(script)
+            expect(await answerAfter(async () => undefined, {}, (seed) => {
+                seed.characters[0].chats.push({ ...structuredClone(seed.characters[0].chats[0]), id: 'chat-b', message: [] })
+            })).toEqual({ sent: false, stored: [...last, 'added'], alerts: [language.generationConversationChanged] })
+        })
+
         it('reports a failed request, and nothing after Stop', async () => {
             const failure = { type: 'fail', result: 'provider failure' } as const
             expect(await answerAfter(() => changeConversation(removeLast), { continue: true }, undefined, failure))

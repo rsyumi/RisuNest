@@ -183,6 +183,15 @@ export async function applyGenerationResponse(
         if (!outputPhase && !options.abortSignal.aborted) options.operation.onLostOutput?.()
         return null
     }
+    const processBuffered: GenerationResponseCallbacks['processOutput'] = async (data, index, processing) => {
+        try {
+            return await options.callbacks.processOutput(data, index, processing)
+        } catch (error) {
+            // The chat changed under a script that read it. The answer keeps its own text, as while streaming.
+            if (options.abortSignal.aborted || !isConversationStop(error)) throw error
+            return { data: options.callbacks.reformatContent(data), emoChanged: false }
+        }
+    }
     let released = false
     let releasing: Promise<void> | undefined
     const release = () => {
@@ -493,7 +502,7 @@ export async function applyGenerationResponse(
                 let processed: Awaited<ReturnType<GenerationResponseCallbacks['processOutput']>>
                 try {
                     beginPhase('semantic-output')
-                    processed = await options.callbacks.processOutput(messageText, messageIndex, {
+                    processed = await processBuffered(messageText, messageIndex, {
                         cache: 'normal',
                         signal: options.abortSignal,
                         regexWorker: true,
@@ -509,7 +518,7 @@ export async function applyGenerationResponse(
                         const position = outputPosition.index()
                         if (position === null) return null
                         messageIndex = position
-                        processed = await options.callbacks.processOutput(
+                        processed = await processBuffered(
                             continueBaseData + messageText,
                             messageIndex,
                             {
