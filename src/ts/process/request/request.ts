@@ -770,29 +770,41 @@ async function requestOobaLegacy(arg:RequestDataArgumentExtended):Promise<reques
         const close = () => {
             oobaboogaSocket.close()
         }
-        const stream = new ReadableStream({
+        let ended = false
+        let fail:(error:unknown) => void
+        const stream = new ReadableStream<StreamResponseChunk>({
             start(controller){
                 let readed = "";
+                fail = (error) => {
+                    close()
+                    if(ended) return
+                    ended = true
+                    controller.error(error)
+                }
                 oobaboogaSocket.onmessage = (event) => {
                     const json = JSON.parse(event.data);
+                    if (ended) return
                     if (json.event === "stream_end") {
+                        ended = true
                         close()
                         controller.close()
                         return
                     }
                     if (json.event !== "text_stream") return
                     readed += json.text
-                    controller.enqueue(readed)
+                    controller.enqueue({ "0": readed })
                 };
                 oobaboogaSocket.send(JSON.stringify(bodyTemplate));
             },
             cancel(){
+                ended = true
                 close()
             }
         })
-        oobaboogaSocket.onerror = close
-        oobaboogaSocket.onclose = close
-        abortSignal?.addEventListener("abort", close)
+        const connectionLost = () => fail(new Error(`WebSocket connection to '${streamUrl}' closed before the reply ended`))
+        oobaboogaSocket.onerror = connectionLost
+        oobaboogaSocket.onclose = connectionLost
+        abortSignal?.addEventListener("abort", () => fail(abortSignal.reason))
 
         return {
             type: 'streaming',
