@@ -839,7 +839,7 @@ export async function requestHTTPOpenAI(
                 return resRec
             }
                     
-            if(arg.multiGen && dat.choices){
+            if(arg.multiGen && dat.choices?.length){
                 if(arg.extractJson && (db.jsonSchemaEnabled || arg.schema)){
                     
                     const c = dat.choices.map((v:{message:{content:string}}) => {

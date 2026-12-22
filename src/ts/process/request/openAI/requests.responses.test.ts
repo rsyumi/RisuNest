@@ -788,6 +788,20 @@ it.each([
     expect(read(JSON.parse(response.result as string).body)).toBe('{"query":"old"}')
 })
 
+it('reports an answer without a reply when several replies were asked for', async () => {
+    mocks.globalFetch.mockResolvedValue({ ok: true, data: { choices: [] }, headers: {} })
+
+    const response = await requestOpenAI(baseArg({
+        aiModel: 'gpt-fixture',
+        formated: [{ role: 'user', content: 'synthetic' }],
+        customURL: 'http://localhost:11434/v1/chat/completions',
+        useStreaming: false,
+        multiGen: true,
+    }))
+
+    expect(response.type).toBe('fail')
+})
+
 const toolHistoryArg = () => baseArg({
     previewBody: true,
     formated: [
