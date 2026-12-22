@@ -1597,6 +1597,23 @@ describe('chat list operations', () => {
         expect(exported).not.toContain('<b>A')
     })
 
+    it('imports the chat of its own HTML export with an empty note and entity text', async () => {
+        const character = buildSelectedCharacter()
+        const chat = { ...character.chats[0], fmIndex: -1, name: '', note: '', localLore: [],
+            message: [{ role: 'user', data: 'Type &quot;&amp;lt;&quot; for <b> & "quotes"', chatId: 'entity' }] }
+        mocks.readPersistentConversation.mockResolvedValue(chat)
+        mocks.alertSelect.mockResolvedValueOnce('2').mockResolvedValueOnce('1').mockResolvedValueOnce('0')
+        mocks.downloadFile.mockResolvedValueOnce(true)
+        await exportChat(0)
+
+        mocks.editWindowedChatList.mockReturnValue({ kind: 'unsupported' })
+        mocks.selectSingleFile.mockResolvedValueOnce({ name: 'synthetic.html', data: mocks.downloadFile.mock.calls[0][1] })
+        await importChat()
+
+        expect(character.chats[0]).toMatchObject({ name: '', note: '', message: chat.message })
+        expect(character.chats[0].id).not.toBe(chat.id)
+    })
+
     it.each([
         { mode: '2', name: '"', text: 'bo×××b met ×××BO×××B×××', alt: 'a×××b BO×××B' },
         { mode: '3', name: '"', text: 'bo×××b met ×××BO×××B×××', alt: 'a×××b BO×××B' },

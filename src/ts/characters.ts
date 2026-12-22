@@ -417,7 +417,7 @@ export async function exportChat(page:number){
                             ${chatContentHTML}
                         </div>
                         <div class="idat">${
-                            JSON.stringify(chat).replace(/</g, '&lt;').replace(/>/g, '&gt;')
+                            escapeHtmlText(JSON.stringify(chat))
                         }</div>
                     </body>
             `
@@ -637,7 +637,8 @@ export async function importChat(){
             const doc = new DOMParser().parseFromString(Buffer.from(dat.data).toString('utf-8'), 'text/html')
             const chat = doc.querySelector('.idat').textContent
             const json = JSON.parse(chat)
-            if(json.message && json.note && json.name && json.localLore){
+            if(Array.isArray(json?.message) && typeof json.note === 'string' &&
+                typeof json.name === 'string' && Array.isArray(json.localLore)){
                 json.id = v4()
                 const imported = await editSelectedChatList(characterId, 'import-chat', (character) => {
                     character.chats.unshift(json)
