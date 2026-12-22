@@ -21,7 +21,7 @@
 
     let { request }: Props = $props()
 
-    const strings = language.risuNest.textEditor
+    const strings = $derived(language.risuNest.textEditor)
     let draft = $state(untrack(() => request.value))
     let saving = $state(false)
     let textarea: HTMLTextAreaElement | undefined = $state()

@@ -6,8 +6,8 @@ let component: ReturnType<typeof mount> | undefined
 afterEach(async () => { if (component) await unmount(component); component = undefined; document.body.replaceChildren(); changeLanguage('en') })
 it.each([
     [false, false], [false, true], [true, false], [true, true],
-])('offers separate retry and close actions with restart guidance (overlay=%s, Korean=%s)', (overlay, korean) => {
-    changeLanguage(korean ? 'ko' : 'en')
+])('offers separate retry and close actions with restart guidance (overlay=%s, Korean=%s)', async (overlay, korean) => {
+    await changeLanguage(korean ? 'ko' : 'en')
     const onRetry = vi.fn(), onBack = vi.fn()
     component = mount(LazyScreenError, { target: document.body, props: {
         message: language.risuNest.lazy.settings,

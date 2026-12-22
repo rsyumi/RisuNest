@@ -1,0 +1,3 @@
+"NSFaceIDUsageDescription" = "RisuNest usa Face ID para desbloquear la aplicación.";
+"NSCameraUsageDescription" = "RisuNest escanea el código QR que elijas para establecer la conexión.";
+"NSLocalNetworkUsageDescription" = "RisuNest se conecta al proveedor de IA local o al servidor de sincronización de RisuNest que elijas.";

@@ -36,7 +36,7 @@
     {type}
     disabled={disabled || busy}
     aria-busy={busy ? 'true' : undefined}
-    class="inline-flex items-center justify-center rounded-md border whitespace-nowrap transition-colors duration-200 focus:outline-hidden focus-visible:ring-2 focus-visible:ring-selected disabled:cursor-not-allowed disabled:opacity-50 {sizes[size]} {variants[variant]} {className}"
+    class="inline-flex items-center justify-center rounded-md border min-w-0 max-w-full whitespace-normal wrap-anywhere transition-colors duration-200 focus:outline-hidden focus-visible:ring-2 focus-visible:ring-selected disabled:cursor-not-allowed disabled:opacity-50 {sizes[size]} {variants[variant]} {className}"
 >
     {#if busy}
         <LoaderCircleIcon size={size === 'sm' ? 13 : 14} class="shrink-0 motion-safe:animate-spin" aria-hidden="true" />

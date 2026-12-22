@@ -72,14 +72,14 @@
             }
             else{
                 if(!inputImage){
-                    return alertError('Please select an image first');
+                    return alertError(language.editorText.selectImage);
                 }
                 const slicedCanvas = document.createElement('canvas');
                 slicedCanvas.width = canvas.width;
                 slicedCanvas.height = canvas.height;
                 const slicedCtx = slicedCanvas.getContext('2d');
                 if(!slicedCtx){
-                    return alertError('Failed to create canvas context');
+                    return alertError(language.editorText.canvasError);
                 }
                 const selectionRect = selection.getBoundingClientRect();
                 const canvasRect = canvas.getBoundingClientRect();
@@ -179,7 +179,7 @@
 
             if(d.type === 'streaming' || d.type === 'multiline'){
                 loading = false;
-                return alertError('This model is not supported in the playground')
+                return alertError(language.editorText.unsupportedModel)
             }
 
             if(d.type !== 'success'){
@@ -352,7 +352,7 @@
 <span class="text-textcolor text-lg mt-4">{language.font}</span>
 <TextInput bind:value={fontFamily} />
 
-<span class="text-textcolor text-lg mt-4">fontSize</span>
+<span class="text-textcolor text-lg mt-4">{language.editorText.fontSize}</span>
 <NumberInput bind:value={fontSize} />
 
 {#if mode === 'manual'}
@@ -362,7 +362,7 @@
 {/if}
 
 <Button className="mt-4" onclick={() => imageTranslate(0)}>
-    {loading ? 'loading' : language.imageTranslation}
+    {loading ? language.loading : language.imageTranslation}
 </Button>
 
 

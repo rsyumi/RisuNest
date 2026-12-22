@@ -1,0 +1,25 @@
+<resources>
+    <string name="press_back_again_to_exit">終了するにはもう一度戻るボタンを押してください。</string>
+    <string name="renderer_recovery_warning">前回のセッションでAndroid WebViewのレンダラーが停止しました。保存済みのデータを開き直しましたが、直近の未保存の変更は再入力が必要な場合があります。</string>
+    <string name="webview_provider_missing">Android System WebViewを利用できません。アプリを使用する前にインストールするか、有効にしてください。</string>
+    <string name="webview_provider_outdated">Android System WebView %1$sは、このアプリを使用するには古すぎます。バージョン%2$d以降に更新してください。</string>
+    <string name="webview_provider_unknown_version">Android System WebViewのプロバイダー「%1$s」のバージョンを確認できませんでした。アプリを使用する前に更新してください。</string>
+    <string name="generation_notification_channel">バックグラウンド処理</string>
+    <string name="generation_notification_title">生成中</string>
+    <string name="generation_notification_text">AIがコンテンツを生成しています。</string>
+    <string name="background_notification_title">処理を実行中</string>
+    <string name="background_backup">バックアップ中</string>
+    <string name="background_restore">復元中</string>
+    <string name="background_sync">同期中</string>
+    <string name="background_import">インポート中</string>
+    <string name="background_export">エクスポート中</string>
+    <string name="background_maintenance">クリーンアップ中</string>
+    <string name="background_running_title">バックグラウンドで実行中</string>
+    <string name="background_running_text">RisuNestはバックグラウンドで引き続き動作しています。</string>
+    <string name="exit_still_saving">保存待ち</string>
+    <string name="exit_without_saving_warning">今すぐ終了すると、未保存の変更が失われる可能性があります。</string>
+    <string name="exit_wait">待機</string>
+    <string name="exit_now">終了</string>
+    <string name="completion_notification_channel">応答の生成完了</string>
+    <string name="opened_file_prepare_failed">選択したファイルをインポートできませんでした。ファイルをもう一度開いてください。</string>
+</resources>

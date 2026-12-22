@@ -717,8 +717,8 @@ describe('the storage usage tab', () => {
         } })
         await openStorageUsage()
         await settle()
-        const stat = [...target.querySelectorAll('.stat')].find(item => item.querySelector('dt')?.textContent === 'Repository data known to this device')
-        expect([...stat!.querySelectorAll('dd')].slice(0, 2).map(item => item.textContent?.trim())).toEqual(['12 B', '3 files'])
+        const stat = [...target.querySelectorAll('.stat')].find(item => item.querySelector('dt')?.textContent === strings.uploadedLowerBound)
+        expect([...stat!.querySelectorAll('dd')].slice(0, 2).map(item => item.textContent?.trim())).toEqual(['12 B', 'Files (3)'])
         expect(stat!.textContent).toContain(strings.lastUsageUpdate)
         expect(target.textContent).not.toContain('Uploaded from this device')
         expect(target.textContent).not.toContain(strings.usedByService)
@@ -733,7 +733,7 @@ describe('the storage usage tab', () => {
         const stat = [...target.querySelectorAll('.stat')].find(item => item.querySelector('dt')?.textContent === strings.uploadedLowerBound)!
         expect(stat.textContent).toContain(strings.unknownUsage)
         expect(stat.textContent).not.toContain('0 B')
-        expect(stat.textContent).not.toContain('0 files')
+        expect(stat.textContent).not.toContain('Files (0)')
     })
 
     it('refreshes visible usage after refresh and a completed operation', async () => {

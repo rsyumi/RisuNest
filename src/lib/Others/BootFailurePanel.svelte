@@ -12,7 +12,7 @@
 
     let { failure }: { failure: BootFailure } = $props()
 
-    const copy = language.risuNest.boot
+    const copy = $derived(language.risuNest.boot)
     let dataFolder = $state('')
     let exportMessage = $state('')
 

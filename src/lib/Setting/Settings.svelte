@@ -1,4 +1,5 @@
 <script lang="ts">
+    import { innerWidth } from "svelte/reactivity/window";
     import { modalNavigation, backNavigationLayer } from 'src/ts/ui/modalNavigation';
     import {
         AccessibilityIcon,
@@ -40,6 +41,7 @@
     import PluginDefinedIcon from "../Others/PluginDefinedIcon.svelte";
     import RisuNestSettings from "./Pages/RisuNestSettings.svelte";
 
+    const width = $derived(innerWidth.current ?? window.innerWidth)
     let openLoreList = $state(false)
     if(window.innerWidth >= 900 && $SettingsMenuIndex === -1 && !$MobileGUI){
         $SettingsMenuIndex = 1
@@ -48,9 +50,9 @@
 </script>
 <div use:modalNavigation={{ close: () => { if ($settingsOpen) settingsOpen.set(false); else MobileGUIStack.set(1) } }} class="h-full w-full flex justify-center rs-setting-cont" class:bg-bgcolor={$MobileGUI} class:setting-bg={!$MobileGUI}>
     <div class="h-full max-w-(--breakpoint-lg) w-full flex relative rs-setting-cont-2">
-        {#if (window.innerWidth >= 700 && !$MobileGUI) || $SettingsMenuIndex === -1}
+        {#if (width >= 700 && !$MobileGUI) || $SettingsMenuIndex === -1}
             <div class="flex h-full flex-col p-4 pt-8 gap-2 overflow-y-auto relative rs-setting-cont-3 shrink-0"
-                class:w-full={window.innerWidth < 700 || $MobileGUI}
+                class:w-full={width < 700 || $MobileGUI}
                 class:bg-darkbg={!$MobileGUI} class:bg-bgcolor={$MobileGUI}
             >
                 
@@ -205,16 +207,16 @@
                         </button>
                     {/each}
                 {/if}
-                {#if window.innerWidth < 700 && !$MobileGUI}
+                {#if width < 700 && !$MobileGUI}
                     <button class="absolute top-2 right-2 hover:text-green-500 text-textcolor" onclick={() => {
                         settingsOpen.set(false)
                     }}> <CircleXIcon size={DBState.db.settingsCloseButtonSize} /> </button>
                 {/if}
             </div>
         {/if}
-        {#if (window.innerWidth >= 700 && !$MobileGUI) || $SettingsMenuIndex !== -1}
+        {#if (width >= 700 && !$MobileGUI) || $SettingsMenuIndex !== -1}
             {#key $SettingsMenuIndex}
-                <div use:backNavigationLayer={{ enabled: window.innerWidth < 700 || $MobileGUI, close: () => SettingsMenuIndex.set(-1) }} class="grow py-6 px-4 bg-bgcolor flex flex-col text-textcolor overflow-y-auto relative rs-setting-cont-4 min-w-0">
+                <div use:backNavigationLayer={{ enabled: width < 700 || $MobileGUI, close: () => SettingsMenuIndex.set(-1) }} class="grow py-6 px-4 bg-bgcolor flex flex-col text-textcolor overflow-y-auto relative rs-setting-cont-4 min-w-0">
                     {#if $SettingsMenuIndex === 0}
                         <UserSettings />
                     {:else if $SettingsMenuIndex === 1}
@@ -251,14 +253,14 @@
                         <PromptSettings onGoBack={() => {
                             $SettingsMenuIndex = 1
                         }}/>
-                    {:else if $SettingsMenuIndex === 15 && window.innerWidth >= 768}
+                    {:else if $SettingsMenuIndex === 15 && width >= 768}
                         <HotkeySettings/>
                     {/if}
             </div>
             {/key}
             {#if !$MobileGUI}
                 <button class="absolute top-2 right-2 hover:text-green-500 text-textcolor" onclick={() => {
-                    if(window.innerWidth >= 700){
+                    if(width >= 700){
                         settingsOpen.set(false)
                     }
                     else{

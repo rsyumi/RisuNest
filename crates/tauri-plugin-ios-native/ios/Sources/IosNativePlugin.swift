@@ -6,6 +6,7 @@ import UniformTypeIdentifiers
 import WebKit
 import BackgroundTasks
 
+private struct LocaleArgs: Decodable { let locale: String }
 private struct EndArgs: Decodable { let id: String; let success: Bool? }
 private struct BeginArgs: Decodable { let kind: String?; let continued: Bool?; let keepAlive: Bool? }
 private struct KeepRunningArgs: Decodable { let enabled: Bool }
@@ -67,8 +68,8 @@ final class IosNativePlugin: Plugin, UIDocumentPickerDelegate, ASWebAuthenticati
     private var rewritableFile: URL?
     private var continued: [String: BGTask] = [:]
     private var continuedPending: String?
-    // User actions that asked for continued processing, oldest first, with their subtitles.
-    private var continuedCandidates: [(id: String, label: String)] = []
+    // User actions that asked for continued processing, oldest first.
+    private var continuedCandidates: [String] = []
     private var progress: [String: TaskProgress] = [:]
     private var kinds: [String: String] = [:]
     private var startedAt: [String: Date] = [:]
@@ -76,7 +77,6 @@ final class IosNativePlugin: Plugin, UIDocumentPickerDelegate, ASWebAuthenticati
     private var leftAt: Date?
     // A LiveActivityPresenter, which needs iOS 16.2.
     private var liveActivityPresenter: AnyObject?
-    private var korean: Bool { Locale.preferredLanguages.first?.hasPrefix("ko") == true }
     private var continuedRegistered = false
     private var continuedErrorCode: Int?
     private var authenticationSession: ASWebAuthenticationSession?
@@ -220,11 +220,23 @@ final class IosNativePlugin: Plugin, UIDocumentPickerDelegate, ASWebAuthenticati
         }
     }
 
+    @objc func setLocale(_ invoke: Invoke) throws {
+        let args = try invoke.parseArgs(LocaleArgs.self)
+        DispatchQueue.main.async {
+            AppLocalization.select(args.locale)
+            for (id, task) in self.continued { self.showContinued(task, for: id) }
+            self.updateLiveActivity()
+            invoke.resolve()
+        }
+    }
+
     @objc func begin(_ invoke: Invoke) throws {
         let args = try invoke.parseArgs(BeginArgs.self)
         let kind = args.kind ?? "generation"
-        guard let label = BackgroundWorkText.label(kind, korean: korean) else { invoke.reject("Invalid background task kind"); return }
         DispatchQueue.main.async {
+            guard let label = BackgroundWorkText.label(kind) else {
+                invoke.reject(NSLocalizedString("Invalid background task kind", bundle: AppLocalization.bundle, comment: "")); return
+            }
             let id = UUID().uuidString
             // Away from the screen only the audio can keep new work running.
             let away = UIApplication.shared.applicationState != .active
@@ -265,7 +277,7 @@ final class IosNativePlugin: Plugin, UIDocumentPickerDelegate, ASWebAuthenticati
             #if compiler(>=6.2)
             // Work the audio keeps running needs no continued processing, whose progress stops while the page is suspended.
             if #available(iOS 26.0, *), args.continued == true, !audioHeld, self.continuedRegistered {
-                self.continuedCandidates.append((id: id, label: label))
+                self.continuedCandidates.append(id)
                 if self.continued.isEmpty, self.continuedPending == nil {
                     let request = BGContinuedProcessingTaskRequest(identifier: self.taskIdentifier, title: "RisuNest", subtitle: label)
                     request.strategy = .fail
@@ -321,8 +333,8 @@ final class IosNativePlugin: Plugin, UIDocumentPickerDelegate, ASWebAuthenticati
 
     /// Passes continued processing to the next running user action that asked for it, or ends it.
     private func releaseContinued(_ id: String, success: Bool) {
-        continuedCandidates.removeAll { $0.id == id }
-        let next = continuedCandidates.first { tasks[$0.id] != nil && !expired.contains($0.id) }?.id
+        continuedCandidates.removeAll { $0 == id }
+        let next = continuedCandidates.first { tasks[$0] != nil && !expired.contains($0) }
         if let task = continued.removeValue(forKey: id) {
             if let next = next {
                 continued[next] = task
@@ -348,7 +360,7 @@ final class IosNativePlugin: Plugin, UIDocumentPickerDelegate, ASWebAuthenticati
             let progress = self.progress[id] ?? TaskProgress(completed: 0, total: 0)
             task.progress.totalUnitCount = progress.total
             task.progress.completedUnitCount = progress.completed
-            if let label = continuedCandidates.first(where: { $0.id == id })?.label {
+            if let kind = kinds[id], let label = BackgroundWorkText.label(kind) {
                 task.updateTitle("RisuNest", subtitle: label)
             }
         }
@@ -406,7 +418,7 @@ final class IosNativePlugin: Plugin, UIDocumentPickerDelegate, ASWebAuthenticati
         let work = owners.subtracting([Self.keepRunningOwner]).compactMap { id in
             kinds[id].map { BackgroundWork(kind: $0, startedAt: startedAt[id] ?? Date()) }
         }
-        let text = BackgroundWorkText.liveActivity(work: work, keepRunning: owners.contains(Self.keepRunningOwner), leftAt: leftAt, korean: korean)
+        let text = BackgroundWorkText.liveActivity(work: work, keepRunning: owners.contains(Self.keepRunningOwner), leftAt: leftAt)
         if departing {
             presenter.depart(text)
         } else {
@@ -418,7 +430,7 @@ final class IosNativePlugin: Plugin, UIDocumentPickerDelegate, ASWebAuthenticati
         let args = try invoke.parseArgs(ProgressArgs.self)
         let total = args.total ?? 3
         guard (0...100).contains(total), (0...total).contains(args.completed) else {
-            invoke.reject("Invalid background progress"); return
+            invoke.reject(NSLocalizedString("Invalid background progress", bundle: AppLocalization.bundle, comment: "")); return
         }
         DispatchQueue.main.async {
             self.backgroundAudio.pageContacted()
@@ -491,7 +503,7 @@ final class IosNativePlugin: Plugin, UIDocumentPickerDelegate, ASWebAuthenticati
 
     @objc func notify(_ invoke: Invoke) throws {
         let args = try invoke.parseArgs(NotificationArgs.self)
-        guard args.body.utf8.count <= 1024 else { invoke.reject("Notification is too long"); return }
+        guard args.body.utf8.count <= 1024 else { invoke.reject(NSLocalizedString("Notification is too long", bundle: AppLocalization.bundle, comment: "")); return }
         let content = UNMutableNotificationContent()
         content.title = "RisuNest"
         content.body = args.body
@@ -723,7 +735,7 @@ final class IosNativePlugin: Plugin, UIDocumentPickerDelegate, ASWebAuthenticati
     }
 
     private func present(_ picker: UIDocumentPickerViewController, invoke: Invoke, multiple: Bool = false, batch: Bool = false, partial: Bool = false) {
-        guard pickerCall == nil else { invoke.reject("A file picker is already open"); return }
+        guard pickerCall == nil else { invoke.reject(NSLocalizedString("A file picker is already open", bundle: AppLocalization.bundle, comment: "")); return }
         guard let controller = webView?.window?.rootViewController else {
             failPreparation(invoke, folder: exportCopy?.deletingLastPathComponent(), error: CocoaError(.featureUnsupported)); return
         }
@@ -739,7 +751,7 @@ final class IosNativePlugin: Plugin, UIDocumentPickerDelegate, ASWebAuthenticati
 
     @objc func pickFile(_ invoke: Invoke) {
         DispatchQueue.main.async {
-            guard self.pickerCall == nil else { invoke.reject("A file picker is already open"); return }
+            guard self.pickerCall == nil else { invoke.reject(NSLocalizedString("A file picker is already open", bundle: AppLocalization.bundle, comment: "")); return }
             self.exporting = false
             self.rewritablePicker = false
             self.portablePicker = false
@@ -750,7 +762,7 @@ final class IosNativePlugin: Plugin, UIDocumentPickerDelegate, ASWebAuthenticati
     @objc func pickFiles(_ invoke: Invoke) throws {
         let args = try invoke.parseArgs(PickFilesArgs.self)
         DispatchQueue.main.async {
-            guard self.pickerCall == nil else { invoke.reject("A file picker is already open"); return }
+            guard self.pickerCall == nil else { invoke.reject(NSLocalizedString("A file picker is already open", bundle: AppLocalization.bundle, comment: "")); return }
             self.exporting = false
             self.rewritablePicker = false
             self.portablePicker = false
@@ -761,7 +773,7 @@ final class IosNativePlugin: Plugin, UIDocumentPickerDelegate, ASWebAuthenticati
 
     @objc func pickBackupSource(_ invoke: Invoke) {
         DispatchQueue.main.async {
-            guard self.pickerCall == nil else { invoke.reject("A file picker is already open"); return }
+            guard self.pickerCall == nil else { invoke.reject(NSLocalizedString("A file picker is already open", bundle: AppLocalization.bundle, comment: "")); return }
             self.exporting = false
             self.rewritablePicker = false
             self.portablePicker = true
@@ -772,7 +784,7 @@ final class IosNativePlugin: Plugin, UIDocumentPickerDelegate, ASWebAuthenticati
     @objc func portableSourceDescriptor(_ invoke: Invoke) throws {
         let args = try invoke.parseArgs(PortableSourceArgs.self)
         do { invoke.resolve(try portableSources.descriptor(token: args.token, jobId: args.jobId)) }
-        catch { invoke.reject("Portable source is unavailable") }
+        catch { invoke.reject(NSLocalizedString("Portable source is unavailable", bundle: AppLocalization.bundle, comment: "")) }
     }
 
     @objc func releasePortableSource(_ invoke: Invoke) throws {
@@ -786,7 +798,7 @@ final class IosNativePlugin: Plugin, UIDocumentPickerDelegate, ASWebAuthenticati
     @objc func portableSourceOrphans(_ invoke: Invoke) {
         fileQueue.async {
             do { invoke.resolve(try self.portableSources.orphanReceipts().map { $0.receipt }) }
-            catch { invoke.reject("Backup source cleanup failed", code: "cleanup-failed") }
+            catch { invoke.reject(NSLocalizedString("Backup source cleanup failed", bundle: AppLocalization.bundle, comment: ""), code: "cleanup-failed") }
         }
     }
     @objc func acknowledgePortableSourceOrphan(_ invoke: Invoke) throws {
@@ -812,7 +824,7 @@ final class IosNativePlugin: Plugin, UIDocumentPickerDelegate, ASWebAuthenticati
     @objc func confirmPortableSourceFormat(_ invoke: Invoke) throws {
         let args = try invoke.parseArgs(PortableSourceFormatArgs.self)
         do { try portableSources.confirm(token: args.token, format: args.format); invoke.resolve() }
-        catch { invoke.reject("Portable source ownership changed") }
+        catch { invoke.reject(NSLocalizedString("Portable source ownership changed", bundle: AppLocalization.bundle, comment: "")) }
     }
 
     @objc func materializeBackupSource(_ invoke: Invoke) throws {
@@ -826,7 +838,7 @@ final class IosNativePlugin: Plugin, UIDocumentPickerDelegate, ASWebAuthenticati
             }
             catch {
                 let code = (error as? PortableSourceError)?.copyFailureCode ?? "spool-write-failed"
-                invoke.reject("Backup source could not be copied", code: code)
+                invoke.reject(NSLocalizedString("Backup source could not be copied", bundle: AppLocalization.bundle, comment: ""), code: code)
             }
         }
     }
@@ -834,7 +846,7 @@ final class IosNativePlugin: Plugin, UIDocumentPickerDelegate, ASWebAuthenticati
     @objc func setDataRoot(_ invoke: Invoke) throws {
         let args = try invoke.parseArgs(DataRootArgs.self)
         let root = URL(fileURLWithPath: args.dataRoot, isDirectory: true).standardizedFileURL
-        guard root.path.hasPrefix("/") else { invoke.reject("Expected an absolute data root"); return }
+        guard root.path.hasPrefix("/") else { invoke.reject(NSLocalizedString("Expected an absolute data root", bundle: AppLocalization.bundle, comment: "")); return }
         DispatchQueue.main.async {
             self.dataRoot = root
             self.fileQueue.async { self.sweepStaging() }
@@ -846,7 +858,7 @@ final class IosNativePlugin: Plugin, UIDocumentPickerDelegate, ASWebAuthenticati
         NSError(
             domain: "RisuNest",
             code: 2,
-            userInfo: [NSLocalizedDescriptionKey: "The application data root has not been received yet"]
+            userInfo: [NSLocalizedDescriptionKey: NSLocalizedString("The application data root has not been received yet", bundle: AppLocalization.bundle, comment: "")]
         )
     }
 
@@ -856,7 +868,7 @@ final class IosNativePlugin: Plugin, UIDocumentPickerDelegate, ASWebAuthenticati
         let base = root.resolvingSymlinksInPath().path + "/"
         guard resolved.path.hasPrefix(base),
               (try resolved.resourceValues(forKeys: [.isRegularFileKey])).isRegularFile == true else {
-            throw NSError(domain: "RisuNest", code: 1, userInfo: [NSLocalizedDescriptionKey: "Expected an app-owned regular file"])
+            throw NSError(domain: "RisuNest", code: 1, userInfo: [NSLocalizedDescriptionKey: NSLocalizedString("Expected an app-owned regular file", bundle: AppLocalization.bundle, comment: "")])
         }
         return resolved
     }
@@ -864,20 +876,20 @@ final class IosNativePlugin: Plugin, UIDocumentPickerDelegate, ASWebAuthenticati
     @objc func exportFile(_ invoke: Invoke) throws {
         let args = try invoke.parseArgs(ExportArgs.self)
         DispatchQueue.main.async {
-            guard self.pickerCall == nil else { invoke.reject("A file picker is already open"); return }
+            guard self.pickerCall == nil else { invoke.reject(NSLocalizedString("A file picker is already open", bundle: AppLocalization.bundle, comment: "")); return }
             do {
                 guard !args.suggestedName.isEmpty, args.suggestedName != ".", args.suggestedName != "..",
                       !args.suggestedName.contains("/"), !args.suggestedName.contains("\\"),
                       args.suggestedName.utf8.count <= 240 else {
-                    invoke.reject("Invalid export filename"); return
+                    invoke.reject(NSLocalizedString("Invalid export filename", bundle: AppLocalization.bundle, comment: "")); return
                 }
                 guard let root = self.dataRoot, let staging = self.staging else {
                     invoke.reject(self.rootUnavailable().localizedDescription); return
                 }
                 let source = try self.ownedFile(args.sourcePath, under: root)
-                guard UUID(uuidString: args.requestId) != nil else { invoke.reject("Invalid publication identifier"); return }
+                guard UUID(uuidString: args.requestId) != nil else { invoke.reject(NSLocalizedString("Invalid publication identifier", bundle: AppLocalization.bundle, comment: "")); return }
                 let receipt = staging.appendingPathComponent("receipts/\(args.requestId).json")
-                guard !FileManager.default.fileExists(atPath: receipt.path) else { invoke.reject("Publication identifier already used"); return }
+                guard !FileManager.default.fileExists(atPath: receipt.path) else { invoke.reject(NSLocalizedString("Publication identifier already used", bundle: AppLocalization.bundle, comment: "")); return }
                 try FileManager.default.createDirectory(at: receipt.deletingLastPathComponent(), withIntermediateDirectories: true)
                 let folder = staging.appendingPathComponent(UUID().uuidString, isDirectory: true)
                 try JSONSerialization.data(withJSONObject: NativeFileState.pendingReceipt(folder: folder.lastPathComponent, retained: args.retained)).write(to: receipt, options: .atomic)
@@ -908,11 +920,11 @@ final class IosNativePlugin: Plugin, UIDocumentPickerDelegate, ASWebAuthenticati
     @objc func pickRewritableFile(_ invoke: Invoke) throws {
         let args = try invoke.parseArgs(RewritableArgs.self)
         DispatchQueue.main.async {
-            guard self.pickerCall == nil else { invoke.reject("A file picker is already open"); return }
+            guard self.pickerCall == nil else { invoke.reject(NSLocalizedString("A file picker is already open", bundle: AppLocalization.bundle, comment: "")); return }
             guard !args.suggestedName.isEmpty, args.suggestedName != ".", args.suggestedName != "..",
                   !args.suggestedName.contains("/"), !args.suggestedName.contains("\\"),
                   args.suggestedName.utf8.count <= 240 else {
-                invoke.reject("Invalid export filename"); return
+                invoke.reject(NSLocalizedString("Invalid export filename", bundle: AppLocalization.bundle, comment: "")); return
             }
             guard let staging = self.staging else { invoke.reject(self.rootUnavailable().localizedDescription); return }
             let folder = staging.appendingPathComponent(UUID().uuidString, isDirectory: true)
@@ -936,7 +948,7 @@ final class IosNativePlugin: Plugin, UIDocumentPickerDelegate, ASWebAuthenticati
     @objc func rewriteFile(_ invoke: Invoke) throws {
         let args = try invoke.parseArgs(RewriteArgs.self)
         DispatchQueue.main.async {
-            guard let url = self.rewritableFile else { invoke.reject("No rewritable file was picked"); return }
+            guard let url = self.rewritableFile else { invoke.reject(NSLocalizedString("No rewritable file was picked", bundle: AppLocalization.bundle, comment: "")); return }
             self.fileQueue.async {
                 let access = url.startAccessingSecurityScopedResource()
                 defer { if access { url.stopAccessingSecurityScopedResource() } }
@@ -965,7 +977,7 @@ final class IosNativePlugin: Plugin, UIDocumentPickerDelegate, ASWebAuthenticati
 
     @objc func publication(_ invoke: Invoke) throws {
         let args = try invoke.parseArgs(EndArgs.self)
-        guard UUID(uuidString: args.id) != nil else { invoke.reject("Invalid publication identifier"); return }
+        guard UUID(uuidString: args.id) != nil else { invoke.reject(NSLocalizedString("Invalid publication identifier", bundle: AppLocalization.bundle, comment: "")); return }
         guard let staging = staging else { invoke.reject(rootUnavailable().localizedDescription); return }
         // After the start sweep, a receipt an earlier run left reads as interrupted.
         fileQueue.async {
@@ -974,7 +986,7 @@ final class IosNativePlugin: Plugin, UIDocumentPickerDelegate, ASWebAuthenticati
             guard FileManager.default.fileExists(atPath: receipt.path) else { invoke.resolve(["state": "unknown"]); return }
             guard let data = try? Data(contentsOf: receipt),
                   let result = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
-                invoke.reject("Invalid publication receipt"); return
+                invoke.reject(NSLocalizedString("Invalid publication receipt", bundle: AppLocalization.bundle, comment: "")); return
             }
             invoke.resolve(result)
         }
@@ -988,7 +1000,7 @@ final class IosNativePlugin: Plugin, UIDocumentPickerDelegate, ASWebAuthenticati
         guard let call = pickerCall else { return }
         guard let url = urls.first else {
             pickerCall = nil
-            call.reject("The file picker returned no document")
+            call.reject(NSLocalizedString("The file picker returned no document", bundle: AppLocalization.bundle, comment: ""))
             return
         }
         if rewritablePicker {
@@ -1006,7 +1018,7 @@ final class IosNativePlugin: Plugin, UIDocumentPickerDelegate, ASWebAuthenticati
                 DispatchQueue.main.async {
                     switch result {
                     case .success(let value): self.finishPicker(value)
-                    case .failure: self.pickerCall = nil; call.reject("Portable source must be a seekable file")
+                    case .failure: self.pickerCall = nil; call.reject(NSLocalizedString("Portable source must be a seekable file", bundle: AppLocalization.bundle, comment: ""))
                     }
                 }
             }
@@ -1042,7 +1054,7 @@ final class IosNativePlugin: Plugin, UIDocumentPickerDelegate, ASWebAuthenticati
 
     @objc func acknowledgePublication(_ invoke: Invoke) throws {
         let args = try invoke.parseArgs(EndArgs.self)
-        guard UUID(uuidString: args.id) != nil else { invoke.reject("Invalid publication identifier"); return }
+        guard UUID(uuidString: args.id) != nil else { invoke.reject(NSLocalizedString("Invalid publication identifier", bundle: AppLocalization.bundle, comment: "")); return }
         guard let staging = staging else { invoke.reject(rootUnavailable().localizedDescription); return }
         fileQueue.async {
             self.sweepStaging()
@@ -1064,7 +1076,7 @@ final class IosNativePlugin: Plugin, UIDocumentPickerDelegate, ASWebAuthenticati
                 publicationId = nil
                 exportCopy = nil
                 exporting = false
-                call?.reject("File publication receipt could not be saved")
+                call?.reject(NSLocalizedString("File publication receipt could not be saved", bundle: AppLocalization.bundle, comment: ""))
                 return
             }
         }

@@ -435,7 +435,7 @@ describe('a new installation connecting with a registration code another install
         f.configured = false; f.offline = false
         // English words both tones the same, so the page runs in Korean, where they differ.
         const lang = await import('src/lang')
-        lang.changeLanguage('ko')
+        await lang.changeLanguage('ko')
         const text = lang.language
         expect(text.lwwSync.registrationUsedOnboarding).not.toBe(text.lwwSync.registrationUsed)
         await production.installServerSyncProduction()

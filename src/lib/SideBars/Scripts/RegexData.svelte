@@ -62,21 +62,21 @@ interface Props {
         }
     }
 
-    const flags = [
+    const flags = $derived([
         //Vanila JS flags
-        ['Global (g)', 'g'],
-        ['Case Insensitive (i)', 'i'],
-        ['Multi Line (m)', 'm'],
+        [language.editorText.global, 'g'],
+        [language.editorText.ignore, 'i'],
+        [language.editorText.multi, 'm'],
         ['Unicode (u)', 'u'],
-        ['Dot All (s)', 's'],
+        [language.editorText.dot, 's'],
 
         //Custom flags
-        ['Move Top', '<move_top>'],
-        ['Move Bottom', '<move_bottom>'],
-        ['Repeat Back', '<repeat_back>'],
-        ['IN CBS Parsing', '<cbs>'],
-        ['No Newline Subfix', '<no_end_nl>'],
-    ]
+        [language.editorText.top, '<move_top>'],
+        [language.editorText.bottom, '<move_bottom>'],
+        [language.editorText.repeat, '<repeat_back>'],
+        [language.editorText.parse, '<cbs>'],
+        [language.editorText.newline, '<no_end_nl>'],
+    ])
 
     let open = $state(false)
 </script>
@@ -92,7 +92,7 @@ interface Props {
                 onClose()
             }
         }}>
-            <span>{value.comment.length === 0 ? 'Unnamed Script' : value.comment}</span>
+            <span>{value.comment.length === 0 ? language.editorText.unnamedScript : value.comment}</span>
         </button>
         <button class="valuer" onclick={async () => {
             const d = await alertConfirm(language.removeConfirm + value.comment)
@@ -112,7 +112,7 @@ interface Props {
             <TextInput size="sm" bind:value={value.comment} onchange={(e) => {
                 $ReloadGUIPointer += 1
             }} />
-            <span class="text-textcolor mt-4">Modification Type</span>
+            <span class="text-textcolor mt-4">{language.editorText.modify}</span>
             <SelectInput bind:value={value.type} onchange={(e) => {
                 $ReloadGUIPointer += 1
             }}>
@@ -123,17 +123,17 @@ interface Props {
                 <OptionInput value="edittrans">{language.editTranslationDisplay}</OptionInput>
                 <OptionInput value="disabled">{language.disabled}</OptionInput>
             </SelectInput>
-            <span class="text-textcolor mt-6">IN:</span>
+            <span class="text-textcolor mt-6">{language.editorText.pattern}</span>
             <TextInput size="sm" bind:value={value.in} />
-            <span class="text-textcolor mt-6">OUT:</span>
+            <span class="text-textcolor mt-6">{language.editorText.replace}</span>
             <TextAreaInput highlight autocomplete="off" size="sm" bind:value={value.out} onInput={(e) => {
                 $ReloadGUIPointer += 1
             }} />
             {#if value.ableFlag}
                 <!-- <span class="text-textcolor mt-6">FLAG:</span>
                 <TextInput size="sm" bind:value={value.flag} /> -->
-                <Accordion styled name="FLAGS">
-                    <span class="text-textcolor mt-3">Normal Flag</span>
+                <Accordion styled name={language.editorText.flags}>
+                    <span class="text-textcolor mt-3">{language.editorText.normal}</span>
                     <div class="grid w-full grid-cols-2 rounded-md border border-darkborderc">
                         {#each flags as flag, i}
                             <button class="w-full bg-darkbg border-darkborderc text-sm py-1"
@@ -150,7 +150,7 @@ interface Props {
                         {/each}
                     </div>
 
-                    <span class="text-textcolor mt-3">Order Flag</span>
+                    <span class="text-textcolor mt-3">{language.editorText.order}</span>
                     <NumberInput value={getOrder(value.flag)} onChange={(e)=>{
                         changeOrder(parseInt(e.currentTarget.value))
                     }} />
@@ -163,7 +163,7 @@ interface Props {
                         value.flag = 'g'
                     }
                 }}/>
-                <span>Custom Flag</span>
+                <span>{language.customFlags}</span>
             </div>
        </div>
     {/if}

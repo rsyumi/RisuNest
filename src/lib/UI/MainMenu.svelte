@@ -19,26 +19,26 @@
     const relatedLinkIconClass =
       "h-40 w-40 md:h-44 md:w-44 origin-right -rotate-12 opacity-[0.12] transition-all duration-500 group-hover:scale-105 group-hover:opacity-[0.22]";
 
-    const relatedLinks: RelatedLink[] = [
+    const relatedLinks: RelatedLink[] = $derived([
       {
         title: "GitHub",
-        description: "View the source code and contribute to the project.",
+        description: language.dialogs.source,
         href: "https://github.com/rsyumi/RisuNest",
         logoIcon: "source"
       }
-    ];
+    ]);
 </script>
 <div class="h-full w-full flex flex-col overflow-y-auto items-center">
     {#if !$OpenRealmStore}
       <Title />
-      <h3 class="text-textcolor2 mt-1">Version {getVersionString()}</h3>
+      <h3 class="text-textcolor2 mt-1">{language.dialogs.version} {getVersionString()}</h3>
     {/if}
     <div class="w-full flex p-4 flex-col text-textcolor max-w-4xl">
       {#if !$OpenRealmStore}
       <div class="mt-4 mb-4 w-full border-t border-t-selected"></div>
-      <h1 class="text-2xl font-bold">Recently Uploaded<button class="text-base font-medium float-right p-1 bg-darkbg rounded-md hover:ring-3" onclick={() => {
+      <h1 class="text-2xl font-bold">{language.dialogs.recentUploads}<button class="text-base font-medium float-right p-1 bg-darkbg rounded-md hover:ring-3" onclick={() => {
         $OpenRealmStore = true
-      }}>Get More</button></h1>
+      }}>{language.dialogs.more}</button></h1>
           {#if !DBState.db.hideRealm}
             {#await getRisuHub({
                   search: '',
@@ -59,7 +59,7 @@
                   {/each}
               </div>
             {:else}
-              <div class="text-textcolor2">Failed to load {language.hub}...</div>
+              <div class="text-textcolor2">{language.dialogs.hubFailed.replace('{0}', language.hub)}</div>
             {/if}
           {/await}
         {:else}
@@ -67,7 +67,7 @@
         {/if}
       <div class="mt-4 mb-4 w-full border-t border-t-selected"></div>
       <h1 class="text-2xl font-bold mb-4">
-        Related Links
+        {language.dialogs.links}
       </h1>
         <div class="grid w-full grid-cols-1 gap-4 p-2 md:grid-cols-2">
           {#each relatedLinks as relatedLink}

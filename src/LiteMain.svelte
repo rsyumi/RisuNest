@@ -1,4 +1,5 @@
 <script lang="ts">
+    import { language } from "src/lang";
     import { downloadRisuHub, getRisuHub } from "./ts/characterCards";
     import LiteCardIcon from "./lib/LiteUI/LiteCardIcon.svelte";
   import { selectedCharID } from "./ts/stores.svelte";
@@ -9,11 +10,11 @@
     <div class="bg-blue-500 py-4">
         <div class="container mx-auto flex items-center justify-between">
             <h1 class="text-white text-2xl font-bold flex justify-center ml-4 sm:ml-0">
-                <a href="/">Lite Test</a>
+                <a href="/">{language.dialogs.liteTest}</a>
             </h1>
             <nav class="mr-4 sm:mr-0">
                 <ul class="flex space-x-4">
-                    <li><a class="text-white" href="/account">계정</a></li>
+                    <li><a class="text-white" href="/account">{language.account}</a></li>
                     <!-- <li><a class="text-white">About</a></li>
                     <li><a class="text-white">Contact</a></li> -->
                 </ul>
@@ -29,7 +30,7 @@
                 nsfw: false,
                 sort: ''
             })}
-                로딩중...
+                {language.loading}…
             {:then cards} 
                 {#each cards as card}
                     <LiteCardIcon card={card} onclick={async () => {

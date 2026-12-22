@@ -94,7 +94,7 @@ async function runCheck(manual: boolean, startup: boolean, dependencies: UpdateC
             appUpdateState.update(state => ({
                 ...state,
                 phase: 'error',
-                error: 'This installation cannot be updated automatically.',
+                error: language.fileMessages.updateUnsupported,
                 popupVisible: manual,
             }))
             return
@@ -108,7 +108,7 @@ async function runCheck(manual: boolean, startup: boolean, dependencies: UpdateC
             }))
             return
         }
-        if (!result.update) throw new Error('Native updater returned an incomplete update')
+        if (!result.update) throw new Error(language.fileMessages.updateIncomplete)
         const suppressed = !manual && (
             settings.skippedVersion === result.update.version
             || dismissedVersion === result.update.version
@@ -263,7 +263,7 @@ function updateProgress(progress: NativeUpdateProgress): void {
 
 function withTimeout<T>(promise: Promise<T>, timeout: number): Promise<T> {
     return new Promise<T>((resolve, reject) => {
-        const timer = setTimeout(() => reject(new Error('Update check timed out')), timeout)
+        const timer = setTimeout(() => reject(new Error(language.fileMessages.updateTimeout)), timeout)
         promise.then(
             value => { clearTimeout(timer); resolve(value) },
             error => { clearTimeout(timer); reject(error) },

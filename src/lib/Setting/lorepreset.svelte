@@ -27,7 +27,7 @@
                 }
             }} class="flex items-center text-textcolor border-t-1 border-solid border-0 border-darkborderc p-2 cursor-pointer" class:bg-selected={ind === DBState.db.loreBookPage}>
                 {#if editMode}
-                    <TextInput bind:value={DBState.db.loreBook[ind].name} placeholder="string" padding={false}/>
+                    <TextInput bind:value={DBState.db.loreBook[ind].name} placeholder={language.name} padding={false}/>
                 {:else}
                     <span>{lore.name}</span>
                 {/if}

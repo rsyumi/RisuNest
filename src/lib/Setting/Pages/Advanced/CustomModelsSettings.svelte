@@ -94,7 +94,7 @@
             <SelectInput size={"sm"} value={DBState.db.customModels[index].tokenizer.toString()} onchange={(e) => {
                 DBState.db.customModels[index].tokenizer = parseInt(e.currentTarget.value) as LLMTokenizer
             }}>
-                <OptionInput value="0">Unknown</OptionInput>
+                <OptionInput value="0">{language.dialogs.unknownTokenizer}</OptionInput>
                 <OptionInput value="1">tiktokenCl100kBase</OptionInput>
                 <OptionInput value="2">tiktokenO200Base</OptionInput>
                 <OptionInput value="3">Mistral</OptionInput>

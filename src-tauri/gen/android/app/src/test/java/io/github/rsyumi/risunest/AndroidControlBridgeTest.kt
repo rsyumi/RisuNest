@@ -142,9 +142,17 @@ class AndroidControlBridgeTest {
 
   @Test fun onlyEventBasedOperationsCanOmitAReply() {
     assertTrue(androidControlNotification("lifecycle.onFlushHold"))
+    assertTrue(androidControlNotification("lifecycle.setAppLocale"))
     assertTrue(androidControlNotification("saf.copyExport"))
     assertFalse(androidControlNotification("saf.acknowledgeExport"))
     assertFalse(androidControlNotification("background.defer"))
+  }
+
+  @Test fun appLocalePreservesBothChineseScriptsAndAcceptsStoredSimplifiedChinese() {
+    assertEquals("zh-Hans", androidAppLocale("cn")?.toLanguageTag())
+    assertEquals("zh-Hans", androidAppLocale("zh-Hans")?.toLanguageTag())
+    assertEquals("zh-Hant", androidAppLocale("zh-Hant")?.toLanguageTag())
+    assertNull(androidAppLocale(""))
   }
 
   @Test fun dispatchSurfaceIsExplicitAndKeepsExistingArgumentShapes() {
@@ -153,6 +161,7 @@ class AndroidControlBridgeTest {
     assertEquals(2, androidControlArgumentCount("background.defer"))
     assertEquals(1, androidControlArgumentCount("generation.keepRunning"))
     assertEquals(1, androidControlArgumentCount("lifecycle.onFlushHold"))
+    assertEquals(1, androidControlArgumentCount("lifecycle.setAppLocale"))
     assertEquals(1, androidControlArgumentCount("saf.acknowledgeExport"))
     assertEquals(1, androidControlArgumentCount("saf.pickPortableBackupSource"))
     assertEquals(1, androidControlArgumentCount("saf.discardPortableSource"))

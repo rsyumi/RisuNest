@@ -19,7 +19,7 @@
     <string name="background_running_title">Running in background</string>
     <string name="background_running_text">RisuNest keeps running in the background.</string>
     <string name="exit_still_saving">Saving is still in progress</string>
-    <string name="exit_without_saving_warning">Exiting now may lose unsaved changes.</string>
+    <string name="exit_without_saving_warning">If you exit now, unsaved changes may be lost.</string>
     <string name="exit_wait">Wait</string>
     <string name="exit_now">Exit</string>
     <string name="completion_notification_channel">Response completion</string>

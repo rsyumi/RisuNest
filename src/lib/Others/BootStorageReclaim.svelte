@@ -16,8 +16,8 @@
     } from 'src/ts/storage/nativePersistentMaintenance'
     import { formatRisuNestStorageBytes, snapshotReasonLabel } from 'src/ts/storage/risuNestStorageDashboard'
 
-    const strings = language.risuNest.storage
-    const boot = language.risuNest.boot
+    const strings = $derived(language.risuNest.storage)
+    const boot = $derived(language.risuNest.boot)
     let snapshots = $state<NativeSnapshotInfo[]>([])
     let kept = $state<Partial<Record<KeptStorageKind, number>>>({})
     let deleting = $state<string | null>(null)

@@ -26,10 +26,10 @@
 
     onDestroy(unsubscribe)
 
-    const options: { value: Profile; label: string }[] = [
+    const options: { value: Profile; label: string }[] = $derived([
         { value: 'normal', label: language.risuNest.perf.profileNormal },
         { value: 'low-spec', label: language.risuNest.perf.profileLowSpec },
-    ]
+    ])
 
     function selectProfile(nextProfile: Profile) {
         if (nextProfile === profile) return

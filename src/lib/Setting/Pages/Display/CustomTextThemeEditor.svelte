@@ -1,15 +1,16 @@
 <script lang="ts">
+    import { language } from 'src/lang';
     import { DBState } from 'src/ts/stores.svelte';
     import { updateTextThemeAndCSS } from 'src/ts/gui/colorscheme';
     import ColorInput from 'src/lib/UI/GUI/ColorInput.svelte';
 
     const colors = [
-        ['FontColorStandard', 'Normal Text', false],
-        ['FontColorItalic', 'Italic Text', false],
-        ['FontColorBold', 'Bold Text', false],
-        ['FontColorItalicBold', 'Italic Bold Text', false],
-        ['FontColorQuote1', 'Single Quote Text', true],
-        ['FontColorQuote2', 'Double Quote Text', true],
+        ['FontColorStandard', 'normalText', false],
+        ['FontColorItalic', 'italicText', false],
+        ['FontColorBold', 'boldText', false],
+        ['FontColorItalicBold', 'boldItalicText', false],
+        ['FontColorQuote1', 'singleQuotedText', true],
+        ['FontColorQuote2', 'doubleQuotedText', true],
     ] as const;
 </script>
 
@@ -21,7 +22,7 @@
                 bind:value={DBState.db.customTextTheme[color[0]]}
                 oninput={updateTextThemeAndCSS}
             />
-            <span class="ml-2">{color[1]}</span>
+            <span class="ml-2">{language.editorOptions[color[1]]}</span>
         </div>
     {/each}
 {/if}

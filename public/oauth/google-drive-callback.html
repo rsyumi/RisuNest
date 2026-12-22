@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="referrer" content="no-referrer">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; connect-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-CvDhRplq/yF3JfaKdiUwhP9CzqnSQLP3LcsSZ8t90oo='">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; connect-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-753NqonK8J1vkzFdkAZxbR/iGa1Go3PGqO0cHkNEPBk='">
   <title>RisuNest · Google Drive</title>
   <style>
     /* The onboarding screen's palette and shapes, written out as literals
@@ -245,39 +245,124 @@
       <p id="description" class="lead">잠시만 기다려 주세요.</p>
       <div id="actions" class="actions" hidden>
         <a id="open" class="btn primary">RisuNest로 돌아가기</a>
-        <button id="copy" type="button" class="btn">인증 결과 복사</button>
+        <button id="copy" type="button" class="btn">주소 복사</button>
       </div>
       <p id="notice" role="status" aria-live="polite"></p>
       <div id="manual" hidden>
-        <label id="manual-label" for="result">아래 내용을 복사해 앱의 인증 결과 입력란에 붙여넣으세요.</label>
+        <label id="manual-label" for="result">아래 주소를 복사해 앱의 로그인 완료 페이지 주소 입력란에 붙여넣으세요.</label>
         <textarea id="result" readonly autocomplete="off" spellcheck="false"></textarea>
       </div>
       <footer id="footer" class="foot">이 창은 인증이 끝나면 닫아도 됩니다.</footer>
-      <noscript class="foot">JavaScript를 켜거나, 주소 표시줄의 전체 주소를 앱의 인증 결과 입력란에 붙여넣으세요.</noscript>
+      <noscript class="foot">JavaScript를 켜거나, 주소 표시줄의 전체 주소를 앱의 로그인 완료 페이지 주소 입력란에 붙여넣으세요.</noscript>
     </div>
   </div>
   <script>
 (() => {
   'use strict';
-  const korean = navigator.language.toLowerCase().startsWith('ko');
-  const strings = korean ? {
-    ready: '앱에서 연결을 마무리하세요',
-    description: 'RisuNest로 돌아가 Google Drive 연결을 마무리하세요. 앱이 열리지 않으면 인증 결과를 복사해 앱에 붙여넣을 수 있습니다.',
-    denied: '인증이 완료되지 않았습니다',
-    deniedDescription: '앱으로 돌아가 다시 시도할 수 있습니다.',
-    invalid: '인증 결과를 찾을 수 없습니다',
-    invalidDescription: 'RisuNest의 Google Drive 연결 설정에서 인증을 시작한 뒤 이 페이지로 돌아오세요.',
-    open: 'RisuNest로 돌아가기', copy: '인증 결과 복사', copied: '복사했습니다. 앱의 인증 결과 입력란에 붙여넣으세요.',
-    manual: '아래 내용을 복사해 앱의 인증 결과 입력란에 붙여넣으세요.', footer: '연결이 끝나면 이 창을 닫아도 됩니다.'
-  } : {
-    ready: 'Finish connecting in the app',
-    description: 'Return to RisuNest to finish connecting Google Drive. If the app does not open, copy the result and paste it into the app.',
-    denied: 'Authorization was not completed', deniedDescription: 'Return to the app to try again.',
-    invalid: 'No authorization result found', invalidDescription: 'Start authorization from Google Drive connection settings in RisuNest, then return here.',
-    open: 'Return to RisuNest', copy: 'Copy authorization result', copied: 'Copied. Paste it into the authorization result field in the app.',
-    manual: 'Copy the text below and paste it into the authorization result field in the app.', footer: 'You can close this page after connecting.'
+  const messages = {
+    ko: {
+      ready: '앱에서 연결을 마무리하세요',
+      description: 'RisuNest로 돌아가 Google Drive 연결을 마무리하세요. 앱이 열리지 않으면 로그인 완료 페이지 주소를 복사해 앱에 붙여넣을 수 있습니다.',
+      denied: '인증이 완료되지 않았습니다',
+      deniedDescription: '앱으로 돌아가 다시 시도할 수 있습니다.',
+      invalid: '인증 결과를 찾을 수 없습니다',
+      invalidDescription: 'RisuNest의 Google Drive 연결 설정에서 인증을 시작한 뒤 이 페이지로 돌아오세요.',
+      open: 'RisuNest로 돌아가기', copy: '주소 복사',
+      copied: '복사했습니다. 앱의 로그인 완료 페이지 주소 입력란에 붙여넣으세요.',
+      manual: '아래 주소를 복사해 앱의 로그인 완료 페이지 주소 입력란에 붙여넣으세요.',
+      footer: '연결이 끝나면 이 창을 닫아도 됩니다.'
+    },
+    en: {
+      ready: 'Finish connecting in the app',
+      description: 'Return to RisuNest to finish connecting Google Drive. If the app does not open, copy the sign-in completion page address and paste it into the app.',
+      denied: 'Authorization was not completed',
+      deniedDescription: 'Return to the app to try again.',
+      invalid: 'No authorization result found',
+      invalidDescription: 'Start authorization from Google Drive connection settings in RisuNest, then return here.',
+      open: 'Return to RisuNest', copy: 'Copy address',
+      copied: 'Copied. Paste the address into the Sign-in completion page address field in the app.',
+      manual: 'Copy the address below and paste it into the Sign-in completion page address field in the app.',
+      footer: 'You can close this page after connecting.'
+    },
+    ja: {
+      ready: 'アプリで接続を完了してください',
+      description: 'RisuNest に戻って Google Drive への接続を完了してください。アプリが開かない場合は、ログイン完了ページのアドレスをコピーしてアプリに貼り付けてください。',
+      denied: '認証が完了しませんでした',
+      deniedDescription: 'アプリに戻ってもう一度お試しください。',
+      invalid: '認証結果が見つかりません',
+      invalidDescription: 'RisuNest の Google Drive 接続設定で認証を開始してから、このページに戻ってください。',
+      open: 'RisuNest に戻る', copy: 'アドレスをコピー',
+      copied: 'コピーしました。アプリの「ログイン完了ページのアドレス」欄に貼り付けてください。',
+      manual: '下のアドレスをコピーして、アプリの「ログイン完了ページのアドレス」欄に貼り付けてください。',
+      footer: '接続が完了したら、このウィンドウを閉じてください。'
+    },
+    'zh-Hans': {
+      ready: '请在应用中完成连接',
+      description: '请返回 RisuNest 完成 Google Drive 连接。如果应用未打开，请复制登录完成页面地址并粘贴到应用中。',
+      denied: '授权未完成',
+      deniedDescription: '请返回应用重试。',
+      invalid: '未找到授权结果',
+      invalidDescription: '请在 RisuNest 的 Google Drive 连接设置中发起授权，然后返回此页面。',
+      open: '返回 RisuNest', copy: '复制地址',
+      copied: '已复制。请粘贴到应用的“登录完成页面地址”输入框中。',
+      manual: '请复制下方地址并粘贴到应用的“登录完成页面地址”输入框中。',
+      footer: '连接完成后即可关闭此窗口。'
+    },
+    'zh-Hant': {
+      ready: '請在應用程式中完成連線',
+      description: '請返回 RisuNest 完成 Google Drive 連線。如果應用程式未開啟，請複製登入完成頁面網址並貼到應用程式中。',
+      denied: '授權未完成',
+      deniedDescription: '請返回應用程式再試一次。',
+      invalid: '找不到授權結果',
+      invalidDescription: '請在 RisuNest 的 Google Drive 連線設定中開始授權，然後返回此頁面。',
+      open: '返回 RisuNest', copy: '複製網址',
+      copied: '已複製。請貼到應用程式的「登入完成頁面網址」欄位。',
+      manual: '請複製下方網址並貼到應用程式的「登入完成頁面網址」欄位。',
+      footer: '連線完成後即可關閉此視窗。'
+    },
+    de: {
+      ready: 'Verbindung in der App abschließen',
+      description: 'Kehren Sie zu RisuNest zurück, um die Verbindung zu Google Drive abzuschließen. Falls sich die App nicht öffnet, kopieren Sie die Adresse der Abschlussseite und fügen Sie sie in der App ein.',
+      denied: 'Autorisierung nicht abgeschlossen',
+      deniedDescription: 'Kehren Sie zur App zurück und versuchen Sie es erneut.',
+      invalid: 'Kein Autorisierungsergebnis gefunden',
+      invalidDescription: 'Starten Sie die Autorisierung in den Verbindungseinstellungen für Google Drive in RisuNest und kehren Sie dann zu dieser Seite zurück.',
+      open: 'Zurück zu RisuNest', copy: 'Adresse kopieren',
+      copied: 'Kopiert. Fügen Sie die Adresse in der App in das Feld „Adresse der Abschlussseite“ ein.',
+      manual: 'Kopieren Sie die folgende Adresse und fügen Sie sie in der App in das Feld „Adresse der Abschlussseite“ ein.',
+      footer: 'Sobald die Verbindung hergestellt ist, können Sie dieses Fenster schließen.'
+    },
+    es: {
+      ready: 'Termina de conectarte en la aplicación',
+      description: 'Vuelve a RisuNest para completar la conexión con Google Drive. Si la aplicación no se abre, copia la dirección de la página de confirmación del inicio de sesión y pégala en la aplicación.',
+      denied: 'No se completó la autorización',
+      deniedDescription: 'Vuelve a la aplicación para intentarlo de nuevo.',
+      invalid: 'No se encontró el resultado de la autorización',
+      invalidDescription: 'Inicia la autorización desde los ajustes de conexión de Google Drive en RisuNest y vuelve a esta página.',
+      open: 'Volver a RisuNest', copy: 'Copiar dirección',
+      copied: 'Dirección copiada. Pégala en el campo «Dirección de la página de confirmación del inicio de sesión» de la aplicación.',
+      manual: 'Copia la dirección que aparece abajo y pégala en el campo «Dirección de la página de confirmación del inicio de sesión» de la aplicación.',
+      footer: 'Puedes cerrar esta ventana cuando se complete la conexión.'
+    },
+    vi: {
+      ready: 'Hoàn tất kết nối trong ứng dụng',
+      description: 'Quay lại RisuNest để hoàn tất kết nối với Google Drive. Nếu ứng dụng không mở, hãy sao chép địa chỉ trang hoàn tất đăng nhập và dán vào ứng dụng.',
+      denied: 'Chưa hoàn tất ủy quyền',
+      deniedDescription: 'Quay lại ứng dụng để thử lại.',
+      invalid: 'Không tìm thấy kết quả ủy quyền',
+      invalidDescription: 'Hãy bắt đầu ủy quyền trong phần cài đặt kết nối Google Drive của RisuNest rồi quay lại trang này.',
+      open: 'Quay lại RisuNest', copy: 'Sao chép địa chỉ',
+      copied: 'Đã sao chép. Hãy dán vào ô “Địa chỉ trang hoàn tất đăng nhập” trong ứng dụng.',
+      manual: 'Sao chép địa chỉ bên dưới và dán vào ô “Địa chỉ trang hoàn tất đăng nhập” trong ứng dụng.',
+      footer: 'Bạn có thể đóng cửa sổ này sau khi kết nối xong.'
+    }
   };
-  document.documentElement.lang = korean ? 'ko' : 'en';
+  const [primary, variant] = navigator.language.toLowerCase().split(/[-_]/);
+  const locale = primary === 'zh'
+    ? (['hant', 'tw', 'hk', 'mo'].includes(variant) ? 'zh-Hant' : 'zh-Hans')
+    : primary === 'cn' ? 'zh-Hans' : primary;
+  document.documentElement.lang = Object.hasOwn(messages, locale) ? locale : 'en';
+  const strings = messages[document.documentElement.lang];
   const byId = (id) => document.getElementById(id);
   byId('open').textContent = strings.open;
   byId('copy').textContent = strings.copy;

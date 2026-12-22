@@ -1,3 +1,5 @@
+import { earlyStrings } from "../../../lang/early";
+import { uiLanguageFor, type UiLocale } from "../../../lang/uiLanguages";
 import { invoke } from "@tauri-apps/api/core";
 import { bootFailureText, classifyBootFailure, isStoreUpgradeRefusal } from "../../bootFailureClassification";
 import {
@@ -34,7 +36,7 @@ interface StartupPanel {
   message: HTMLElement;
 }
 
-function showStartupPanel(ko: boolean, onPanelShown?: () => void): StartupPanel {
+function showStartupPanel(locale: UiLocale, onPanelShown?: () => void): StartupPanel {
   const host = document.createElement("main");
   host.setAttribute("role", "status");
   // The body does not scroll and #app fills it, so the panel covers the viewport itself.
@@ -45,7 +47,7 @@ function showStartupPanel(ko: boolean, onPanelShown?: () => void): StartupPanel 
     "font:16px system-ui;padding:2rem;max-width:42rem;margin:auto;line-height:1.6";
   const heading = document.createElement("h1");
   heading.className = "mb-2 text-2xl font-bold";
-  heading.textContent = ko ? "RisuNest 백업 복원" : "RisuNest backup maintenance";
+  heading.textContent = earlyStrings[locale].backup;
   const message = document.createElement("p");
   message.className = "mb-4";
   panel.append(heading, message);
@@ -69,10 +71,9 @@ function offerRetry(shown: StartupPanel, text: string, label: string, retry: () 
 }
 
 /** The RisuNest copy of one language, loaded only when a panel shows it. */
-async function loadCopy(ko: boolean) {
-  return ko
-    ? (await import("../../../lang/ko")).languageKorean.risuNest
-    : (await import("../../../lang/en")).languageEnglish.risuNest;
+async function loadCopy(locale: UiLocale) {
+  const { loadLanguage } = await import("../../../lang");
+  return (await loadLanguage(locale)).risuNest;
 }
 
 /** Minimal startup entry, intentionally independent of settings, DBState and plugins. */
@@ -91,15 +92,15 @@ export async function deviceMaintenanceBeforeBootstrap(
     return;
   }
   const reload = dependencies.reload ?? (() => location.reload());
-  const ko = navigator.language.startsWith("ko");
+  const locale = uiLanguageFor(navigator.language);
   let shown: StartupPanel | undefined;
-  const panel = () => (shown ??= showStartupPanel(ko, dependencies.onPanelShown));
+  const panel = () => (shown ??= showStartupPanel(locale, dependencies.onPanelShown));
   let copy: ReturnType<typeof loadCopy> | undefined;
   let latest: StoreUpgradeProgress | undefined;
   const showUpgrade = (progress: StoreUpgradeProgress) => {
     latest = progress;
     panel();
-    void (copy ??= loadCopy(ko)).then((loaded) => {
+    void (copy ??= loadCopy(locale)).then((loaded) => {
       if (latest) panel().message.textContent = storeUpgradeText(loaded.startup, latest);
     }, () => {});
   };
@@ -139,7 +140,7 @@ export async function deviceMaintenanceBeforeBootstrap(
       // This panel offers only a retry, so a failed switch keeps the recovery's own message.
       if (!isStoreUpgradeRefusal(error) || failure.kind === "upgrade-failed") throw error;
       const [{ boot }, { formatRisuNestStorageBytes }] = await Promise.all([
-        (copy ??= loadCopy(ko)),
+        (copy ??= loadCopy(locale)),
         import("../risuNestStorageDashboard"),
       ]);
       // Normal startup waits for the recovery, so this panel gives the boot failure panel's explanation.
@@ -148,10 +149,8 @@ export async function deviceMaintenanceBeforeBootstrap(
     } catch {
       offerRetry(
         panel(),
-        ko
-          ? "백업 복원을 완료하지 못해 앱을 시작할 수 없습니다. 다시 시도해주세요."
-          : "Device storage recovery could not finish. Normal app startup is blocked. Retry recovery to continue.",
-        ko ? "다시 시도" : "Retry recovery",
+        earlyStrings[locale].recovery,
+        earlyStrings[locale].retryRecovery,
         reload,
       );
     }

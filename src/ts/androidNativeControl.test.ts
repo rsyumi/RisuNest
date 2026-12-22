@@ -40,6 +40,19 @@ describe('scoped Android control transport', () => {
         expect(ready).toHaveBeenCalledOnce()
     })
 
+    it('updates the Android locale with the active UI language and preserves script tags', async () => {
+        vi.resetModules()
+        const sent: { method: string; args: string[] }[] = []
+        window.RisuNestControl = { postMessage: text => sent.push(JSON.parse(text)) }
+        await import('./androidNativeControl')
+        const { changeLanguage, onUiLanguageChange } = await import('src/lang')
+        await changeLanguage('cn')
+        onUiLanguageChange(locale => window.RisuLifecycleBridge?.setAppLocale?.(locale))
+        await changeLanguage('zh-Hant')
+        expect(sent.filter(item => item.method === 'lifecycle.setAppLocale').map(item => item.args))
+            .toEqual([['zh-Hans'], ['zh-Hant']])
+    })
+
     it('bounds completion notification content before crossing the native transport', async () => {
         vi.resetModules()
         const sent: { id?: string; method: string; args: string[] }[] = []

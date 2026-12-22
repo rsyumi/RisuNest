@@ -12,6 +12,11 @@ export function isThemeExcluded(): boolean {
 
 /** Applies the display settings a received change set in the working set, the way startup applies them. */
 export async function applyReceivedDisplaySettings(fields: ReadonlySet<string>): Promise<void> {
+    if (fields.has('language')) {
+        const { getDatabase } = await import('../storage/database.svelte')
+        const { changeLanguage } = await import('src/lang')
+        await changeLanguage(getDatabase().language)
+    }
     const colors = [...fields].some((field) => colorFields.has(field))
     // The standard text colors follow the color scheme's light or dark type.
     const text = (colors || [...fields].some((field) => textFields.has(field))) && !isThemeExcluded()

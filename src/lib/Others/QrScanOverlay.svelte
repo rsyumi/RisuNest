@@ -10,7 +10,7 @@
     }
 
     let { oncancel, tone }: Props = $props()
-    const copy = language.risuNest.qrScan
+    const copy = $derived(language.risuNest.qrScan)
 </script>
 
 <!-- The camera preview sits behind the web view; only the area inside the frame is left uncovered. -->

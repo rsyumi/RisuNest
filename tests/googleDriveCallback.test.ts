@@ -24,6 +24,21 @@ afterEach(async () => {
 })
 
 describe('standalone Google Drive callback', () => {
+    it.each([
+        ['ja-JP', 'ja', 'アドレスをコピー'],
+        ['zh-Hans-TW', 'zh-Hans', '复制地址'],
+        ['zh-Hant-CN', 'zh-Hant', '複製網址'],
+        ['zh-HK', 'zh-Hant', '複製網址'],
+        ['de-AT', 'de', 'Adresse kopieren'],
+        ['es-MX', 'es', 'Copiar dirección'],
+        ['vi-VN', 'vi', 'Sao chép địa chỉ'],
+        ['fr-FR', 'en', 'Copy address'],
+    ])('offers the copy action in the browser language for %s', (language, locale, label) => {
+        const { document } = open('?code=synthetic&state=synthetic-state', language)
+        expect(document.documentElement.lang).toBe(locale)
+        expect(document.getElementById('copy')!.textContent).toBe(label)
+    })
+
     it('binds its inline script to CSP and contains no external content or network permission', () => {
         const digest = createHash('sha256').update(script).digest('base64')
         expect(html).toContain(`script-src 'sha256-${digest}'`)

@@ -3,7 +3,7 @@ import { mount, settled as domSettled, tick, unmount } from 'svelte'
 import { DBState } from 'src/ts/stores.svelte'
 import { RISU_PROMPT_DRAG_TYPE } from 'src/ts/dragTypes'
 import { stubDragEvent, touch } from 'src/ts/gui/htmlTouchDrag.testSupport'
-import { language } from 'src/lang'
+import { changeLanguage, language } from 'src/lang'
 import { modalNavigation } from 'src/ts/ui/modalNavigation'
 import { tokenizePreset } from 'src/ts/process/prompt'
 import { matchLine } from 'src/ts/process/promptSearch'
@@ -40,7 +40,6 @@ vi.mock('src/ts/process/promptSearch', async (importOriginal) => {
     const actual = await importOriginal<typeof import('src/ts/process/promptSearch')>()
     return { ...actual, matchLine: vi.fn(actual.matchLine) }
 })
-vi.mock('src/ts/process/templates/templateCheck', () => ({ templateCheck: () => [] }))
 vi.mock('src/ts/alert', () => ({ alertConfirm: mocks.confirm }))
 vi.mock('src/lib/Others/Help.svelte', () => ({ default: () => {} }))
 vi.mock('src/lib/UI/GUI/TextAreaInput.svelte', () => ({ default: () => {} }))
@@ -79,6 +78,23 @@ beforeEach(async () => {
 afterEach(async () => {
     await unmount(instance)
     document.body.replaceChildren()
+})
+
+it('updates template warnings in place when the language changes, keeping the unmatched chat ranges', async () => {
+    DBState.db.promptTemplate.push({ type: 'chat', rangeStart: 2, rangeEnd: 5 })
+    await domSettled()
+    const english = language.editorOptions.missingEntry.replace('{0}', language.mainPrompt)
+    expect(document.body.textContent).toContain(english)
+    try {
+        await changeLanguage('ko')
+        await domSettled()
+        expect(document.body.textContent).not.toContain(english)
+        expect(document.body.textContent).toContain(language.editorOptions.missingEntry.replace('{0}', language.mainPrompt))
+        expect(document.body.textContent).toContain(language.editorOptions.missingChatEnd.replace('{0}', language.untilChatEnd))
+        expect(document.body.textContent).toContain(language.editorOptions.unmatchedRanges.replace('{0}', '2, 5'))
+    } finally {
+        await changeLanguage('en')
+    }
 })
 
 describe('prompt drag ordering', () => {

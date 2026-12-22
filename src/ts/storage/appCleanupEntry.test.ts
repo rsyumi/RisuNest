@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { invoke } from '@tauri-apps/api/core'
 import { appCleanupBeforeBootstrap } from './appCleanupEntry'
+import { earlyStrings } from '../../lang/early'
 
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }))
 const nativeWindow = window as Window & { __TAURI_INTERNALS__?: unknown }
@@ -22,7 +23,6 @@ describe('app cleanup startup gate', () => {
     const windowsAgent = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36'
     const androidAgent = 'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Mobile Safari/537.36'
     const iosAgent = 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148'
-    // The page runs before the language module loads, so its text has no language key to compare.
     const statusText = () => document.querySelector('[role="status"]')?.textContent
     const cancelButton = () => document.querySelectorAll<HTMLButtonElement>('main button')[1]
     const cancellationNote = () => document.querySelector<HTMLElement>('main p:not([role="status"])')!
@@ -189,12 +189,12 @@ describe('app cleanup startup gate', () => {
         expect(android).not.toBe(await instruction(iosAgent))
     })
 
-    it('points to Cancel reset when a damaged credential record left the data intact', async () => {
-        stubNavigator({ userAgent: windowsAgent, language: 'ko-KR' })
+    it.each(['ko', 'de', 'es', 'vi', 'ja', 'zh-Hans', 'zh-Hant'] as const)('points to Cancel reset in %s when a damaged credential record left the data intact', async (language) => {
+        stubNavigator({ userAgent: windowsAgent, language })
         vi.mocked(invoke).mockResolvedValueOnce({ pending: true, mode: 'reset', error: 'secret-index-corrupt', canCancel: true })
             .mockResolvedValue(undefined)
         void appCleanupBeforeBootstrap()
-        await vi.waitFor(() => expect(statusText()).toMatch(/[가-힣]/))
+        await vi.waitFor(() => expect(statusText()).toBe(earlyStrings[language].cancelDamaged))
         expect(statusText()).toContain(cancelButton().textContent)
         expect(statusText()).not.toContain('RisuNest-cleanup')
         expect(cancelButton().hidden).toBe(false)
