@@ -232,6 +232,8 @@ export interface WindowedConversationMutationController {
     ): WindowFollowResult | null | Promise<WindowFollowResult | null>
     readonly chat: Chat
     readonly absoluteStartIndex: number
+    /** The completely loaded conversation of the window, also when the window no longer has a place in it. */
+    loadedConversation?(): Chat | null
     isCurrent(): boolean
     applyRange(
         localStart: number,

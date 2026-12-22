@@ -1724,7 +1724,8 @@ describe('a windowed send through the production runtime', () => {
             await current.runtime.flushPendingData('answered')
             expect(backgroundErrors).toEqual([])
             expect(requestChatData).toHaveBeenCalledOnce()
-            const { message } = await reopen()
+            const { message, isStreaming } = await reopen()
+            expect(isStreaming ?? false).toBe(false)
             return { sent, stored: message.slice(message.length > 900 ? 990 : -10).map(row => row.data), alerts: current.alertError.mock.calls.flat() }
         }
 
@@ -1758,6 +1759,15 @@ describe('a windowed send through the production runtime', () => {
             const script = async () => { pluginV2.editoutput.delete(script); await editReply(); return null }
             pluginV2.editoutput.add(script)
             expect(await answerAfter(unchanged, { continue: true })).toEqual(continued)
+        })
+
+        it('stores no running stream when a message is added to a chat whose reply is being written', async () => {
+            const { language } = await import('../../lang')
+            const betweenChunks = () => changeConversation(append)
+            for (const send of [{}, { continue: true }]) {
+                const { sent, stored, alerts } = await answerAfter(async () => undefined, { ...send, streaming: true, betweenChunks })
+                expect({ sent, added: stored.at(-1), alerts }).toEqual({ sent: false, added: 'added', alerts: [language.generationConversationChanged] })
+            }
         })
 
         it.each(['the request waits', 'an output script runs'])('joins what the trigger of a message button adds while %s', async (moment) => {

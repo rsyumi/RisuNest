@@ -268,7 +268,10 @@ function captureWindowedOperation(
             if (changes.length === 0) return
             writeMetadata(chat, changes)
             // The window copies its chat's metadata to the selected conversation only in a recorded range.
-            if (controller.isOwnerCurrent?.() ?? controller.isCurrent()) controller.applyRange(0, 0, [], 'update-metadata')
+            if ((controller.isOwnerCurrent?.() ?? controller.isCurrent()) && controller.applyRange(0, 0, [], 'update-metadata')) return
+            // Another writer took the place of the window, but the values still belong to its conversation.
+            const loaded = controller.loadedConversation?.()
+            if (loaded) commitSessionMetadata({ chat: loaded, getCurrentSession: options.getCurrentSession }, values)
         },
         release() { released = true },
     }

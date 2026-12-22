@@ -409,6 +409,12 @@ function createGenerationHistoryController(
             ? { owner: currentOwner, conversation: current }
             : null
     }
+    const loadedConversation = () => {
+        const current = isTargetCurrent() ? currentConversation() : null
+        return current && getActiveConversationSession()?.matchesConversation(current.owner.chaId, current.conversation)
+            ? current.conversation
+            : null
+    }
     const environment: HistoryWindowControllerEnvironment = {
         captureWindowed: (windowChat, absoluteStartIndex) => {
             const current = captureSelectedConversationTarget()
@@ -416,18 +422,17 @@ function createGenerationHistoryController(
             return captureWindowedConversationMutationController(current, windowChat, absoluteStartIndex)
         },
         captureSession: () => {
-            const current = isTargetCurrent() ? currentConversation() : null
-            const session = getActiveConversationSession()
-            if (requireUnchangedContent && current && session?.matchesConversation(current.owner.chaId, current.conversation)) {
+            const conversation = loadedConversation()
+            if (!conversation) return null
+            if (requireUnchangedContent) {
                 const fields = ['role', 'data', 'saying', 'chatId', 'name', 'disabled', 'isComment'] as const
-                if (current.conversation.message.length !== start + chat.message.length
+                if (conversation.message.length !== start + chat.message.length
                     || chat.message.some((message, index) => fields.some((field) =>
-                        !Object.is(message[field], current.conversation.message[start + index]?.[field])))) return null
+                        !Object.is(message[field], conversation.message[start + index]?.[field])))) return null
             }
-            return current && session?.matchesConversation(current.owner.chaId, current.conversation)
-                ? { session, conversation: current.conversation }
-                : null
+            return { session: getActiveConversationSession()!, conversation }
         },
+        loadedConversation,
         getCurrentSession: getActiveConversationSession,
         readLiveMetadata: () => {
             const current = currentConversation()
