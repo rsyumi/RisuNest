@@ -69,6 +69,6 @@ describe('NovelAI character reference', () => {
         await vi.waitFor(() => expect(fetch).toHaveBeenCalledOnce())
         await generated
 
-        expect(fetch.mock.calls[0][1].body.parameters).not.toHaveProperty('director_reference_images')
+        expect(fetch.mock.calls[0][1].body.parameters.director_reference_images).toEqual([])
     })
 })
