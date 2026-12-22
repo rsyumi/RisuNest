@@ -5,10 +5,16 @@ import type { Database, Message, character } from 'src/ts/storage/database.svelt
 export const interactionCharacterId = 'synthetic-interaction-owner'
 export const interactionConversationId = 'synthetic-interaction-chat'
 
-export async function bootChatInteractionApp() {
+export async function bootChatInteractionApp(options: {
+    realChat?: boolean
+    messages?: Message[]
+    root?: Partial<Database>
+    customscript?: character['customscript']
+} = {}) {
     vi.resetModules()
     // Each boot needs the probe compiled against its own Svelte module graph.
-    vi.doMock('./Chat.svelte', async () => ({ default: (await import('./ChatMountProbe.test.svelte')).default }))
+    if (options.realChat) vi.doUnmock('./Chat.svelte')
+    else vi.doMock('./Chat.svelte', async () => ({ default: (await import('./ChatMountProbe.test.svelte')).default }))
     // Vite evaluates cyclic imports asynchronously. Flush root effects only once
     // the graph is initialized, as in the synchronously bundled application.
     vi.useFakeTimers({ toFake: ['queueMicrotask'] })
@@ -30,13 +36,13 @@ export async function bootChatInteractionApp() {
     vi.useRealTimers()
     resetChatMountProbe()
 
-    const messages: Message[] = Array.from({ length: 5000 }, (_, index) => ({
+    const messages: Message[] = options.messages ?? Array.from({ length: 5000 }, (_, index) => ({
         role: index % 2 ? 'char' : 'user', data: `Synthetic interaction row ${index}`, chatId: `interaction-${index}`,
     }))
     const owner = {
         type: 'character', chaId: interactionCharacterId, name: 'Synthetic interaction owner', image: '',
         firstMessage: '', firstMsgIndex: -1, desc: '', notes: '', chatPage: 0, viewScreen: 'none', bias: [],
-        emotionImages: [], additionalAssets: [], globalLore: [], customscript: [], triggerscript: [],
+        emotionImages: [], additionalAssets: [], globalLore: [], customscript: options.customscript ?? [], triggerscript: [],
         chatFolders: [{ id: 'folder-a', name: 'Folder A', folded: false }, { id: 'folder-b', name: 'Folder B', folded: false }],
         chats: [{ id: interactionConversationId, name: 'Synthetic selected chat', folderId: 'folder-a',
             note: '', localLore: [], bookmarks: ['interaction-123'], bookmarkNames: {}, message: messages }],
@@ -44,7 +50,7 @@ export async function bootChatInteractionApp() {
     const raw = factory.getRawPersistentDataStore()
     await raw.open()
     const prepared = await preparation.prepareDatabaseForBootstrap({
-        characters: [owner], characterOrder: [interactionCharacterId], streamingDisplayOptimizationMode: 'balanced',
+        characters: [owner], characterOrder: [interactionCharacterId], streamingDisplayOptimizationMode: 'balanced', ...options.root,
     } as unknown as Database)
     await raw.replaceFromDatabase(prepared, 0)
     const runtime = runtimeModule.getPersistentDataRuntime()
