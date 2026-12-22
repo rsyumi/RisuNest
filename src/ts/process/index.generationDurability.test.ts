@@ -702,7 +702,7 @@ describe('sendChat generation durability control flow', () => {
         expect(harness.CharEmotion.value()[character.chaId]?.at(-1)?.[0]).toBe('happy')
     })
 
-    it.each(['joy'])('picks the emotion %s from one reply of the auxiliary model', async (name) => {
+    it.each(['joy', 'Big Smile'])('picks the emotion %s from one reply of the auxiliary model', async (name) => {
         const character = harness.DBState.db.characters[0]
         character.viewScreen = 'emotion'
         character.emotionImages = [['other', 'asset-a'], [name, 'asset-b']]

@@ -3265,10 +3265,11 @@ conversationResources: GenerationConversationResources):Promise<boolean> {
                     return a[0]
                 })
                 try {
-                    const emotion:string = rq.result.replace(/ |\n/g,'').trim().toLocaleLowerCase()
+                    const comparable = (text:string) => text.replace(/ |\n/g,'').trim().toLocaleLowerCase()
+                    const emotion = comparable(rq.result)
                     let emotionSelected = false
                     for(const emo of currentEmotion){
-                        if(emo[0] === emotion){
+                        if(comparable(emo[0]) === emotion){
                             const emos:[string, string,number] = [emo[0], emo[1], Date.now()]
                             tempEmotion.push(emos)
                             charemotions[currentChar.chaId] = tempEmotion
@@ -3279,7 +3280,7 @@ conversationResources: GenerationConversationResources):Promise<boolean> {
                     }
                     if(!emotionSelected){
                         for(const emo of currentEmotion){
-                            if(emotion.includes(emo[0])){
+                            if(emotion.includes(comparable(emo[0]))){
                                 const emos:[string, string,number] = [emo[0], emo[1], Date.now()]
                                 tempEmotion.push(emos)
                                 charemotions[currentChar.chaId] = tempEmotion
