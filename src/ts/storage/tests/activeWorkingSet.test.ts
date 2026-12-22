@@ -805,6 +805,28 @@ describe('ActiveWorkingSet', () => {
         })
     })
 
+    it('reads the conversation again when background persistence moves the revision', async () => {
+        const harness = await makeWindowedHarness({
+            characters: [makeCharacter('a', [makeChat('chat-a'), makeChat('chat-b')])],
+        })
+        await expect(harness.workingSet.activateCharacter('a')).resolves.toBe(true)
+        const { coordinator } = harness
+        let reads = 0
+        harness.storage.observe('readConversationMetadata', () => {
+            if (reads++ === 0) coordinator.hasPendingPersistenceWork = true
+        })
+        coordinator.flushPendingData.mockImplementation(async () => {
+            if (!coordinator.hasPendingPersistenceWork) return
+            coordinator.hasPendingPersistenceWork = false
+            coordinator.revision = await harness.commitBackgroundEdit()
+        })
+
+        await expect(harness.workingSet.activateConversation('chat-b')).resolves.toBe(true)
+        expect(harness.workingSet.captureSelectedConversationAuthority()).toMatchObject({
+            characterId: 'a', conversationId: 'chat-b', storeRevision: 2,
+        })
+    })
+
     it('directly activates a large selected conversation from metadata', async () => {
         const conversation = {
             ...makeChat('chat-large'),
@@ -1056,7 +1078,7 @@ describe('ActiveWorkingSet', () => {
         })
     })
 
-    it('discards delayed metadata when the mutation generation advances', async () => {
+    it('discards delayed metadata and reads it again when the mutation generation advances', async () => {
         const chatA = {
             ...makeChat('chat-a'),
             message: [{ role: 'user', data: 'first' }],
@@ -1087,17 +1109,19 @@ describe('ActiveWorkingSet', () => {
             value: {
                 characterId: 'char-a',
                 conversationId: 'chat-b',
-                conversation,
+                conversation: { ...conversation, note: 'Delayed note' },
                 totalMessages: message.length,
             },
         })
 
-        await expect(activation).resolves.toBe(false)
+        await expect(activation).resolves.toBe(true)
+        expect(harness.readConversationMetadata).toHaveBeenCalledTimes(3)
+        expect(harness.database.characters[0].chats[1].note).toBe(chatB.note)
         expect(
             harness.workingSet.captureSelectedConversationTarget(),
         ).toMatchObject({
             characterId: 'char-a',
-            conversationId: 'chat-a',
+            conversationId: 'chat-b',
         })
     })
 
