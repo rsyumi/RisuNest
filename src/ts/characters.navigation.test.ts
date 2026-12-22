@@ -1600,13 +1600,20 @@ describe('chat list operations', () => {
         expect(exported).not.toContain('<b>A')
     })
 
-    it.each(['1', '2', '3'])('exports the greeting the chat uses in mode %s', async (mode) => {
+    it.each(['1', '2', '3'].flatMap(mode => [
+        { mode, fmIndex: 1, firstMsgIndex: -1, greeting: 'chosen greeting' },
+        // Loading a chat fills a missing choice in from its character.
+        { mode, fmIndex: undefined, firstMsgIndex: 1, greeting: 'chosen greeting' },
+        { mode, fmIndex: undefined, firstMsgIndex: -1, greeting: 'default greeting' },
+        { mode, fmIndex: undefined, firstMsgIndex: undefined, greeting: 'default greeting' },
+    ]))('exports the greeting the chat uses in mode $mode (chat $fmIndex, character $firstMsgIndex)', async ({ mode, fmIndex, firstMsgIndex, greeting }) => {
         const character = buildCharacter()
         character.firstMessage = 'default greeting'
         character.alternateGreetings = ['other greeting', 'chosen greeting']
+        character.firstMsgIndex = firstMsgIndex as number
         mocks.database.characters.push(character)
         selectedCharID.set(0)
-        mocks.readPersistentConversation.mockResolvedValue({ ...character.chats[0], fmIndex: 1 })
+        mocks.readPersistentConversation.mockResolvedValue({ ...character.chats[0], fmIndex })
         mocks.alertSelect.mockResolvedValueOnce(mode)
         if (mode !== '1') mocks.alertSelect.mockResolvedValueOnce('1').mockResolvedValueOnce('0')
         mocks.downloadFile.mockResolvedValueOnce(true)
@@ -1618,8 +1625,7 @@ describe('chat list operations', () => {
         }
 
         const exported = await vi.waitFor(() => Buffer.from(mocks.downloadFile.mock.calls[0][1]).toString())
-        expect(exported).toContain('chosen greeting')
-        expect(exported).not.toContain('default greeting')
+        expect(['default greeting', 'other greeting', 'chosen greeting'].filter(text => exported.includes(text))).toEqual([greeting])
     })
 
     it.each([true, false])('says an exported chat was saved only when it was (%s)', async (saved) => {

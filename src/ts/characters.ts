@@ -324,7 +324,7 @@ export async function exportChat(page:number){
         const chat = await readPersistentConversation(char.chaId, chatId, 'export-chat')
         if (!chat) throw new Error('Chat was not found')
         const date = new Date().toJSON();
-        const greeting = (chat.fmIndex === -1 ? undefined : char.alternateGreetings?.[chat.fmIndex ?? 0]) ?? char.firstMessage
+        const greeting = char.alternateGreetings?.[chat.fmIndex ?? char.firstMsgIndex ?? -1] ?? char.firstMessage
         const htmlChatParse = async (v:string) => {
             v = parseMarkdownSafe(v)
 
