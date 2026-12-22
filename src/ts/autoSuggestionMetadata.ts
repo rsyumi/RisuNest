@@ -7,17 +7,18 @@ import type { Chat, Database } from './storage/database.svelte'
 type ConversationOwner = Database['characters'][number]
 
 export interface AutoSuggestionRequestIdentity {
-    readonly characterIndex: number
-    readonly chatPage: number
+    readonly characterId: string
+    readonly conversationId: string
     readonly navigationGeneration: number
 }
 
 export function isAutoSuggestionRequestIdentityCurrent(
     request: AutoSuggestionRequestIdentity,
-    current: AutoSuggestionRequestIdentity,
+    current: AutoSuggestionRequestIdentity | null,
 ): boolean {
-    return request.characterIndex === current.characterIndex
-        && request.chatPage === current.chatPage
+    return current !== null
+        && request.characterId === current.characterId
+        && request.conversationId === current.conversationId
         && request.navigationGeneration === current.navigationGeneration
 }
 
