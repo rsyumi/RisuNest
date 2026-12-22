@@ -725,6 +725,20 @@ fn configured_webp_quality_is_forwarded_instead_of_using_the_default() {
 }
 
 #[test]
+fn an_image_too_large_for_webp_keeps_its_original_bytes() {
+    for format in [ImageFormat::Png, ImageFormat::Gif] {
+        let source = encoded_fixture(format, 16_384, 1);
+        let stored = encode_inlay_image("long", &source, "long", None).unwrap();
+        assert_eq!(stored.data.as_ref(), source);
+    }
+    let resized = encode_inlay_image(
+        "resized", &encoded_fixture(ImageFormat::Png, 16_384, 16), "resized",
+        Some(InlayEncodeOptions { max_dimension: 1_024, ..Default::default() }),
+    ).unwrap();
+    assert_eq!((resized.metadata.mime.as_str(), resized.metadata.width), ("image/webp", Some(1_024)));
+}
+
+#[test]
 fn configured_png_resizes_losslessly_with_truthful_dimensions() {
     let source = encoded_fixture(ImageFormat::Jpeg, 20, 10);
     let result = encode_inlay_image(
