@@ -731,8 +731,9 @@ fn an_image_too_large_for_webp_keeps_its_original_bytes() {
         let stored = encode_inlay_image("long", &source, "long", None).unwrap();
         assert_eq!(stored.data.as_ref(), source);
     }
+    let source = encoded_fixture(ImageFormat::Png, 16_384, 16);
     let resized = encode_inlay_image(
-        "resized", &encoded_fixture(ImageFormat::Png, 16_384, 16), "resized",
+        "resized", &source, "resized",
         Some(InlayEncodeOptions { max_dimension: 1_024, ..Default::default() }),
     ).unwrap();
     assert_eq!((resized.metadata.mime.as_str(), resized.metadata.width), ("image/webp", Some(1_024)));
