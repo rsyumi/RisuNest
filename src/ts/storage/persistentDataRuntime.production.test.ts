@@ -19,6 +19,9 @@ import { ReloadChatPointer, selectedCharID, settingsOpen } from '../stores.svelt
 import { registerDisplayRow } from '../process/scriptVariableReads'
 import { writeAuthorNote } from '../authorNotePresets'
 import { characterFormatUpdate } from '../characters'
+import { createCapturedConversationBranch } from '../chatBranchUi'
+import { captureChatMessageTarget } from '../chatMessageUi'
+import { openGenerationOutputPhase } from '../process/generationOutputPhase'
 import { processMultiCommand } from '../process/command'
 import { doingChat } from '../process/generationState'
 import { getRuntimePerformanceBudgets } from '../runtimePerformanceProfile'
@@ -1901,6 +1904,69 @@ describe('received changes around the selected character or conversation', () =>
         expect(saveFailures).toEqual([])
     })
 
+    it.each([true, false])('stores no default with a branch of a chat (windowed=%s)', async (windowed) => {
+        const { store, runtime, receive, stored, saveFailures } = await openHalfReceived(windowed, ['new-chat'])
+        await receive([], [{ type: 'replace-range', characterId: 'new', conversationId: 'new-chat', start: 0, deleteCount: 0,
+            messages: [{ role: 'user', data: 'Branch here', chatId: 'row' }] }])
+        const context = {
+            captureCurrent: () => {
+                const character = getDatabase().characters[get(selectedCharID)]
+                return { character, conversation: character.chats[character.chatPage ?? 0] }
+            },
+            getCurrentSession: () => runtime.getActiveConversationSession(),
+        }
+        const editor = await runtime.acquireCompleteConversation('branch', runtime.captureSelectedConversationTarget()!)
+        const target = captureChatMessageTarget({ ...context, absoluteIndex: 0 })!
+        const ids = ['folder', 'branch', 'marker']
+        expect(await createCapturedConversationBranch({
+            target, context, runtime, createFolderOnBranch: true, createId: () => ids.shift()!,
+            createBranchName: (name) => `${name} (branch)`, navigateToBranch: async () => true,
+        })).toBe(true)
+        editor.release()
+        const { chatPage: _page, lastInteraction: _visit, ...synced } = await stored()
+        expect(synced).toEqual({ type: 'character', chaId: 'new', name: 'Received name', chatFolders: [{ id: 'folder', name: expect.any(String), folded: false }] })
+        const source = (await store.readConversationMetadata('new', 'new-chat'))!.value.conversation
+        expect(source).toMatchObject({ folderId: 'folder' })
+        expect(source).not.toHaveProperty('fmIndex')
+        expect((await store.readConversation('new', 'branch'))!.value.message).toHaveLength(2)
+        expect(saveFailures).toEqual([])
+    })
+
+    it('keeps showing the default greeting while a reply is written over a head another writer moved', async () => {
+        const { store, runtime, live, save, field, saveFailures } = await openHalfReceived(false, ['new-chat'])
+        await save()
+        const phase = openGenerationOutputPhase({ characterId: 'new', conversationId: 'new-chat' }, 'streaming', () => null, () => true, () => undefined as never)
+        onTestFinished(() => phase.close())
+        const { revision } = await store.commit({ expectedRevision: runtime.revision,
+            unitMutations: [{ key: field('conversation', 'new', 'new-chat', 'note'), type: 'set', value: 'Another writer' }] })
+        await runtime.adoptObservedRevision(revision)
+        expect(live().chats[0]).toMatchObject({ note: 'Another writer', fmIndex: -1, localLore: [] })
+        expect(saveFailures).toEqual([])
+    })
+
+    it.each([true, false])('stores no greeting for the open chat when other devices change or remove one (windowed=%s)', async (windowed) => {
+        const { store, receive, field, live, save, saveFailures } = await openHalfReceived(windowed, ['new-chat'])
+        const greeting = field('conversation', 'new', 'new-chat', 'fmIndex')
+        const steps: [PersistentUnitMutation | string, number][] = [
+            [{ key: field('character', 'new', 'firstMsgIndex'), type: 'set', value: 0 }, -1],
+            [{ key: greeting, type: 'set', value: 2 }, 2],
+            [greeting, -1],
+        ]
+        for (const [unit, shown] of steps) {
+            await receive([unit])
+            await save()
+            expect(live().chats[0].fmIndex).toBe(shown)
+            expect((await store.readConversationMetadata('new', 'new-chat'))!.value.conversation.fmIndex).toBe(shown === -1 ? undefined : shown)
+        }
+        await receive([{ key: field('character', 'new', 'desc'), type: 'set', value: 'Received' }])
+        await save()
+        await receive([field('character', 'new', 'desc')])
+        await save()
+        expect(live().desc).toBe('')
+        expect((await store.readCharacter('new'))!.value).not.toHaveProperty('desc')
+        expect(saveFailures).toEqual([])
+    })
+
     it.each([true, false])('commits nothing for an opening that only filled in defaults (windowed=%s)', async (windowed) => {
         vi.spyOn(Date, 'now').mockReturnValue(1_700_000_000_000)
         onTestFinished(() => { vi.mocked(Date.now).mockRestore() })
@@ -1958,6 +2024,48 @@ describe('received changes around the selected character or conversation', () =>
         expect(await storedChats()).toEqual([id])
         expect((await store.readConversation('new', id))!.value).toMatchObject({ name: 'Chat 1', note: 'Written by a plugin' })
         expect(live().chats).toMatchObject([{ id, note: 'Written by a plugin' }])
+        expect(saveFailures).toEqual([])
+    })
+
+    it.each([true, false])('gives a plugin every stored chat with its greeting and lorebook (open=%s)', async (open) => {
+        const { runtime, store, receive, field, save } = await openHalfReceived(false, ['new-chat'], { firstMsgIndex: 1 })
+        await save()
+        if (!open) {
+            await receive([
+                { key: field('exists', 'character', 'closed'), type: 'set', value: { type: 'character' } },
+                { key: field('character', 'closed', 'firstMsgIndex'), type: 'set', value: 1 },
+                { key: field('exists', 'conversation', 'closed', 'closed-chat'), type: 'set', value: true },
+            ])
+        }
+        const access = pluginAccess({ runtime, store }), context = { pluginName: 'synthetic', signal: new AbortController().signal }
+        const characterId = open ? 'new' : 'closed', id = `${characterId}-chat`
+        const index = getDatabase().characters.findIndex((value) => value.chaId === characterId)
+        await receive([field('conversation', characterId, id, 'localLore')])
+        expect((await access.queryConversations({ characterId })).items).toMatchObject([{ id, fmIndex: 1 }])
+        const read = (await access.getCharacterFromIndex(index, context))!
+        expect(read.chats).toMatchObject([{ id, fmIndex: 1, localLore: [] }])
+        await access.setCharacterToIndex(index, { ...read, name: 'Written by a plugin' }, context)
+        expect((await store.readCharacter(characterId))!.value).toMatchObject({ name: 'Written by a plugin' })
+        expect((await store.readConversationMetadata(characterId, id))!.value.conversation).not.toHaveProperty('fmIndex')
+        // A plugin that leaves the shown fields out removes nothing.
+        const commit = vi.spyOn(store, 'commit')
+        const { desc: _desc, ...rest } = (await access.getCharacterFromIndex(index, context))!
+        const { fmIndex: _greeting, localLore: _lore, ...chat } = rest.chats[0]
+        await access.setCharacterToIndex(index, { ...rest, name: 'Written again', chats: [chat] }, context)
+        expect(commit.mock.calls.flatMap(([input]) => input.unitMutations ?? [])).toEqual([{ key: field('character', characterId, 'name'), type: 'set', value: 'Written again' }])
+    })
+
+    it.each([true, false])('keeps what a plugin writes beside a created first chat that the received ones replaced (windowed=%s)', async (windowed) => {
+        const { runtime, store, receive, field, save, stored, storedChats, saveFailures } = await openHalfReceived(windowed, [])
+        await save()
+        const access = pluginAccess({ runtime, store }), context = { pluginName: 'synthetic', signal: new AbortController().signal }
+        const read = (await access.getCurrentCharacter(context))!
+        await receive([{ key: field('exists', 'conversation', 'new', 'new-chat'), type: 'set', value: true }])
+        const chat = { ...read.chats[0], note: 'Late note', message: [{ role: 'user' as const, data: 'Late message' }] }
+        await access.setCurrentCharacter({ ...read, personality: 'Written late', chats: [chat] }, context)
+        expect(await stored()).toMatchObject({ personality: 'Written late' })
+        expect(await storedChats()).toEqual(['new-chat'])
+        await save()
         expect(saveFailures).toEqual([])
     })
 

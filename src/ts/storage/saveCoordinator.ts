@@ -1,7 +1,7 @@
 import type { WindowedConversationOverlay } from './windowedConversationOverlay'
 import type { PluginStorageWriteCheck } from '../plugins/pluginStorageProtection'
 import type { ConversationRowsRewrite } from '../conversationViewportSource'
-import { fillShownDetail, hasShownDefaults, omitShownDefaults, restoreShownDefaults, storeFirstChat, storeWrittenFirstChats, withShownConversationDefaults } from './shownDefaults'
+import { fillShownDetail, hasShownDefaults, omitShownDefaults, omitUnstoredTargets, restoreShownDefaults, storeFirstChat, storeWrittenFirstChats, withShownConversationDefaults } from './shownDefaults'
 import { conversationPatch, captureMaterializedCharacter, captureMaterializedConversation, diffMaterializedCharacter, diffFields } from './persistentUnitCapture'
 import { isTauri } from '../platform'
 import { Mutex } from '../mutex'
@@ -4579,6 +4579,7 @@ export class SaveCoordinator {
         await withPersistentRevisionLease(await this.dependencies.store.acquireRevision(revision), async reader => {
             this.assertReadRevision(revision, reader.revision)
             const stored = await reader.readConversation(session.characterId, session.conversationId)
+            if (stored) stored.value = withShownConversationDefaults(session.characterId, stored.value)
             const remainingOwner = stored ? null : await reader.readCharacter(session.characterId)
             const remaining = stored ? undefined : remainingOwner ? await readPinnedConversationSummaries(reader, session.characterId) : null
             if (this.dependencies.getCompleteGenerationOwner?.()?.phase !== owner.phase) return
@@ -5983,13 +5984,14 @@ export class SaveCoordinator {
 
     commitPersistentUnitIntent(reason: string, unitMutations: readonly PersistentUnitMutation[], conversations: readonly ConversationMutation[] = [], wholeMessages: readonly WholeMessageIntent[] = [], onCommitted?: (revision: DataRevision) => Promise<void>, check?: PluginStorageWriteCheck): Promise<DataRevision> {
         this.assertPersistentMutationAllowed()
-        const mutations = canonicalClone([...unitMutations])
+        let mutations = canonicalClone([...unitMutations])
         const ranges = canonicalClone([...conversations])
-        const messages = canonicalClone([...wholeMessages])
+        let messages = canonicalClone([...wholeMessages])
         return this.enqueue(async () => {
             storeWrittenFirstChats(mutations)
             for (const { characterId } of [...ranges, ...messages]) storeFirstChat(characterId)
             await this.flushForWrite(reason, check?.saveFailed)
+            ;({ units: mutations, messages } = await omitUnstoredTargets(this.dependencies.store, mutations, messages))
             if (!mutations.length && !ranges.length && !messages.length) return this.revision
             return (await this.commitUnitIntentAttempts(async (revision) => {
                 const replacements: ConversationMutation[] = []

@@ -69,6 +69,7 @@ const conversationPage: ConversationPage = {
     items: [
         {
             id: 'conv-a',
+            fmIndex: 0,
             characterId: 'char-a',
             name: 'First chat',
             configuredIndex: 0,
@@ -393,8 +394,8 @@ function makeCharacter(id: string, trashed = false): PluginCompleteCharacter {
         ...(trashed ? { trashTime: 1 } : {}),
         chatPage: 0,
         chats: [
-            { id: `${id}-chat-a`, name: 'A', message: [{ role: 'user', data: 'a' }] },
-            { id: `${id}-chat-b`, name: 'B', message: [{ role: 'char', data: 'b' }] },
+            { id: `${id}-chat-a`, name: 'A', fmIndex: -1, localLore: [], message: [{ role: 'user', data: 'a' }] },
+            { id: `${id}-chat-b`, name: 'B', fmIndex: -1, localLore: [], message: [{ role: 'char', data: 'b' }] },
         ],
     } as PluginCompleteCharacter
 }
@@ -2025,7 +2026,7 @@ describe('plugin database access', () => {
                 type: 'character',
                 chaId: 'persisted-character',
                 name: 'Persisted character',
-                chats: [{ id: 'persisted-chat', name: 'Chat', message: [] }],
+                chats: [{ id: 'persisted-chat', name: 'Chat', fmIndex: -1, localLore: [], message: [] }],
             }],
         } as unknown as Database
         harness.pinnedDatabases.push(pinned)

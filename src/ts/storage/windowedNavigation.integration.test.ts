@@ -1294,6 +1294,10 @@ describe('selected chat list edits', () => {
             for (const messages of historiesAfterCommit) expect([history, savedHistory]).toContainEqual(messages)
             await reader.open()
             expect((await reader.readRoot()).value.characterOrder).toContain(addedId)
+            // Opening it later has nothing left to fill in.
+            const added = (await reader.readCharacter(addedId))!.value
+            const complete = { ...added, chats: [(await reader.readConversation(addedId, (await reader.queryConversations({ characterId: addedId, order: 'configured', limit: 1 })).items[0].id))!.value] }
+            expect(characters.characterFormatUpdate(structuredClone(complete))).toEqual({ ...complete, lastInteraction: expect.any(Number) })
             if (unsaved === 'a reply streamed during the addition') expect(replyRowBeforeItsSave).toEqual(reply)
             if (unsaved !== 'nothing') {
                 await runtime.flushPendingData('unsaved')

@@ -84,6 +84,11 @@ async function installDetachedCharacter(
     to?: OrderPlacement,
 ): Promise<OrderSlot | undefined> {
     const characterId = character.chaId
+    const { lastInteraction } = character
+    // A new record holds every field opening fills in, for the readers that meet it only in the store.
+    characterFormatUpdate(character)
+    if (lastInteraction === undefined) delete character.lastInteraction
+    else character.lastInteraction = lastInteraction
     let at: OrderSlot | undefined
     await commitCharacterAddition({
         characterId,

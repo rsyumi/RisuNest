@@ -19,6 +19,8 @@ const CHARACTER_FIELDS = [
 const shownCharacters = new Map<string, { fields: ReadonlyMap<string, unknown>; greeting: number }>()
 /** By character, the ID of the chat created on opening because none was stored, while nothing is in it. */
 const unusedFirstChats = new Map<string, string>()
+/** Every chat opening created. One that is not stored later was replaced by the character's own chats. */
+const createdFirstChats = new Set<string>()
 /** By chat, the greeting it shows without one of its own, where that is not the original one. */
 const shownGreetings = new Map<string, number>()
 
@@ -26,11 +28,11 @@ const shownGreetings = new Map<string, number>()
 export function forgetShownDefaults(): void {
     shownCharacters.clear()
     unusedFirstChats.clear()
+    createdFirstChats.clear()
     shownGreetings.clear()
 }
 
-function recordGreeting(character: character): void {
-    const greeting = character.firstMsgIndex ?? -1
+function recordGreeting(character: character, greeting: number): void {
     for (const { id } of character.chats) {
         if (id === undefined) continue
         if (greeting === -1) shownGreetings.delete(id)
@@ -50,10 +52,13 @@ export function recordShownDefaults(stored: object, storedChats: number, shown: 
     for (const field of CHARACTER_FIELDS) {
         if (before[field] === undefined && after[field] !== undefined) fields.set(field, canonicalClone(after[field]))
     }
-    shownCharacters.set(shown.chaId, { fields, greeting: shown.firstMsgIndex ?? -1 })
-    recordGreeting(shown)
-    if (storedChats === 0 && shown.chats.length === 1) unusedFirstChats.set(shown.chaId, shown.chats[0].id)
-    else unusedFirstChats.delete(shown.chaId)
+    const greeting = shown.firstMsgIndex ?? -1
+    shownCharacters.set(shown.chaId, { fields, greeting })
+    recordGreeting(shown, greeting)
+    if (storedChats === 0 && shown.chats.length === 1) {
+        unusedFirstChats.set(shown.chaId, shown.chats[0].id)
+        createdFirstChats.add(shown.chats[0].id)
+    } else unusedFirstChats.delete(shown.chaId)
 }
 
 /** Whether a value the other side of a comparison lacks is only a default shown for it. `components` start a unit key and end with the ID. */
@@ -77,6 +82,12 @@ export function omitShownDefaults(detail: CharacterDetail, stored: CharacterDeta
         before[field] !== undefined || !isShownDefault(['character', detail.chaId], field, value))) as unknown as CharacterDetail
 }
 
+/** The same for a chat to store whole. */
+export function omitShownConversationDefaults(conversation: Omit<Chat, 'message'>, stored: Omit<Chat, 'message'>): Omit<Chat, 'message'> {
+    return Object.fromEntries(Object.entries(conversation).filter(([field, value]) =>
+        stored[field] !== undefined || !isShownDefault(['conversation', conversation.id ?? ''], field, value))) as unknown as Omit<Chat, 'message'>
+}
+
 /** Shows the recorded defaults again on a record that was read from the store. */
 export function fillShownDetail(detail: { chaId: string }): void {
     const target = detail as unknown as Record<string, unknown>
@@ -94,7 +105,12 @@ export function withShownConversationDefaults<T extends Pick<Partial<Chat>, 'fmI
 
 const createFirstChat = (id: string): Chat => ({ message: [], note: '', name: 'Chat 1', localLore: [], id })
 
-type ChatReader = Pick<PersistentRevisionReader, 'readCharacterSummary' | 'queryConversations' | 'readConversationWindow'>
+type ChatReader = Pick<PersistentRevisionReader, 'readCharacter' | 'readCharacterSummary' | 'queryConversations' | 'readConversationWindow'>
+
+/** The greeting a stored chat shows without one of its own. */
+async function readGreeting(reader: Pick<ChatReader, 'readCharacter'>, characterId: string): Promise<number> {
+    return shownCharacters.get(characterId)?.greeting ?? (await reader.readCharacter(characterId))?.value.firstMsgIndex ?? -1
+}
 
 /** The chat opening created for a character, while the store has none for it. */
 async function readUnusedFirstChat(reader: ChatReader, characterId: string, conversationId = unusedFirstChats.get(characterId)): Promise<Versioned<Chat> | null> {
@@ -108,7 +124,10 @@ async function readUnusedFirstChat(reader: ChatReader, characterId: string, conv
 export async function queryShownConversations(reader: ChatReader, input: ConversationQuery): Promise<ConversationPage> {
     const page = await reader.queryConversations(input)
     const first = page.items.length > 0 || input.cursor !== undefined ? null : await readUnusedFirstChat(reader, input.characterId)
-    return first ? { ...page, items: [createConversationSummaryFromMetadata(input.characterId, first.value, 0, 0, 0)] } : page
+    if (first) return { ...page, items: [createConversationSummaryFromMetadata(input.characterId, first.value, 0, 0, 0)] }
+    if (page.items.every((item) => item.fmIndex !== undefined)) return page
+    const fmIndex = await readGreeting(reader, input.characterId)
+    return { ...page, items: page.items.map((item) => ({ ...item, fmIndex: item.fmIndex ?? fmIndex })) }
 }
 
 export async function readShownConversationWindow(reader: ChatReader, input: ConversationWindowQuery): Promise<Versioned<ConversationWindow> | null> {
@@ -121,8 +140,15 @@ export async function readShownConversationWindow(reader: ChatReader, input: Con
     } }
 }
 
-/** A reader for callers outside the page, which gives them an opened character as the page shows it. */
-export function readingShownDefaults<Reader extends ChatReader & Pick<PersistentRevisionReader, 'readCharacter' | 'readConversation' | 'readConversationMetadata'>>(reader: Reader): Reader {
+/** A reader for callers outside the page, which gives them an opened character as the page shows it, and every chat complete. */
+export function readingShownDefaults<Reader extends ChatReader & Pick<PersistentRevisionReader, 'readConversation' | 'readConversationMetadata'>>(reader: Reader): Reader {
+    const greetings = new Map<string, Promise<number>>()
+    const complete = async <T extends Omit<Chat, 'message'>>(characterId: string, conversation: T): Promise<T> => {
+        if (conversation.fmIndex !== undefined && conversation.localLore) return conversation
+        let greeting = greetings.get(characterId)
+        if (!greeting) greetings.set(characterId, greeting = readGreeting(reader, characterId))
+        return { ...conversation, fmIndex: conversation.fmIndex ?? await greeting, localLore: conversation.localLore ?? [] }
+    }
     return {
         ...reader,
         async readCharacter(id) {
@@ -132,11 +158,11 @@ export function readingShownDefaults<Reader extends ChatReader & Pick<Persistent
         },
         async readConversation(characterId, conversationId) {
             const found = await reader.readConversation(characterId, conversationId)
-            return found ? { ...found, value: withShownConversationDefaults(characterId, found.value) } : readUnusedFirstChat(reader, characterId, conversationId)
+            return found ? { ...found, value: await complete(characterId, found.value) } : readUnusedFirstChat(reader, characterId, conversationId)
         },
         async readConversationMetadata(characterId, conversationId) {
             const found = await reader.readConversationMetadata(characterId, conversationId)
-            if (found) return { ...found, value: { ...found.value, conversation: withShownConversationDefaults(characterId, found.value.conversation) } }
+            if (found) return { ...found, value: { ...found.value, conversation: await complete(characterId, found.value.conversation) } }
             const first = await readUnusedFirstChat(reader, characterId, conversationId)
             if (!first) return null
             const { message: _message, ...conversation } = first.value
@@ -149,8 +175,10 @@ export function readingShownDefaults<Reader extends ChatReader & Pick<Persistent
 
 /** Shows the defaults of an opened character again after its record or a chat was replaced by the stored one. */
 export function restoreShownDefaults(character: character): void {
-    if (!shownCharacters.has(character.chaId)) return
-    recordGreeting(character)
+    const shown = shownCharacters.get(character.chaId)
+    if (!shown) return
+    // A default greeting received since the opening is shown from the next one.
+    recordGreeting(character, shown.greeting)
     fillShownDetail(character)
     const firstChat = unusedFirstChats.get(character.chaId)
     if (firstChat !== undefined && character.chats.length === 0) {
@@ -158,7 +186,7 @@ export function restoreShownDefaults(character: character): void {
     }
     for (const chat of character.chats) {
         if (isConversationSummaryStub(chat)) continue
-        chat.fmIndex ??= character.firstMsgIndex ?? -1
+        chat.fmIndex ??= shown.greeting
         chat.localLore ??= []
     }
 }
@@ -175,6 +203,38 @@ export function isUnusedFirstChat(characterId: string, chats: readonly Chat[]): 
         value === undefined || Object.hasOwn(created, key) && canonicalValuesEqual(created[key], value))) return true
     unusedFirstChats.delete(characterId)
     return false
+}
+
+/**
+ * Leaves out of a write what the store has nothing for: the removal of a default that was only shown, and every
+ * change to a chat opening created that the character's own chats replaced before it was stored.
+ */
+export async function omitUnstoredTargets<Messages extends { characterId: string; conversationId: string }>(
+    reader: Pick<PersistentRevisionReader, 'readCharacter' | 'readConversationMetadata'>, units: PersistentUnitMutation[], messages: Messages[],
+): Promise<{ units: PersistentUnitMutation[]; messages: Messages[] }> {
+    const added = new Set(units.filter(({ type }) => type === 'set').map(({ key }) => key))
+    const reads = new Map<string, Promise<object | undefined>>()
+    const readStored = (characterId: string, conversationId?: string) => {
+        const key = JSON.stringify([characterId, conversationId])
+        if (!reads.has(key)) reads.set(key, conversationId === undefined
+            ? reader.readCharacter(characterId).then((found) => found?.value)
+            : reader.readConversationMetadata(characterId, conversationId).then((found) => found?.value.conversation))
+        return reads.get(key)!
+    }
+    const isReplaced = async (characterId: string, conversationId: string) => createdFirstChats.has(conversationId) &&
+        !added.has(JSON.stringify(['exists', 'conversation', characterId, conversationId])) && !await readStored(characterId, conversationId)
+    const kept: { units: PersistentUnitMutation[]; messages: Messages[] } = { units: [], messages: [] }
+    for (const unit of units) {
+        const [kind, characterId, ...path] = JSON.parse(unit.key)
+        if (kind === 'conversation' && await isReplaced(characterId, path[0])) continue
+        if (unit.type === 'delete' && (kind === 'character' || kind === 'conversation')) {
+            const stored = await readStored(characterId, kind === 'conversation' ? path[0] : undefined)
+            if (stored && !Object.hasOwn(stored, path[path.length - 1])) continue
+        }
+        kept.units.push(unit)
+    }
+    for (const target of messages) if (!await isReplaced(target.characterId, target.conversationId)) kept.messages.push(target)
+    return kept
 }
 
 /** Has the next save store the chat created on opening, for an operation that needs it stored. */
