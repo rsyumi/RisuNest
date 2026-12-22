@@ -91,11 +91,13 @@
 
         if(v.type === 'multiline'){
             alertError(v.result[0][1])
+            outputText = ''
             return
         }
 
         if(v.type !== 'streaming'){
             alertError(v.result)
+            outputText = ''
             return
         }
 
@@ -168,6 +170,7 @@
             })
             if(isNaN(duration)){
                 alertError('This video does not have a duration')
+                outputText = ''
                 return
             }
 
@@ -296,6 +299,11 @@
                 body: formData
 
             })
+            if(!d.ok){
+                alertError(await d.text())
+                outputText = ''
+                return
+            }
             outputText = await d.text()
         }
 
@@ -313,11 +321,13 @@
 
         if(v.type === 'multiline'){
             alertError(v.result[0][1])
+            outputText = ''
             return
         }
 
         if(v.type !== 'streaming'){
             alertError(v.result)
+            outputText = ''
             return
         }
 
@@ -436,7 +446,9 @@
 
 {#if mode === 'whisperLocal'}
     <span class="text-textcolor text-lg mt-4">{language.sourceLanguage}</span>
-    <SelectInput value={sourceLang === null ? 'auto' : sourceLang}>
+    <SelectInput value={sourceLang ?? 'auto'} onchange={(e) => {
+        sourceLang = e.currentTarget.value === 'auto' ? null : e.currentTarget.value
+    }}>
         <OptionInput value="auto">Auto</OptionInput>
         {#each getLanguageCodes() as lang}
             <OptionInput value={lang.code}>{lang.name}</OptionInput>
