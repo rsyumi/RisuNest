@@ -1509,9 +1509,10 @@ export function registerCBS(arg:CBSRegisterArg) {
                     role: 'char',
                     data: chat.fmIndex === -1 ? selchar.firstMessage : selchar.alternateGreetings[chat.fmIndex]
                 }
+                const rows = historyRows(chat)
                 // A window that starts after the first message leaves the greeting out, as the prompt does.
                 const first = (getHistoryWindowStart(chat) ?? 0) > 0 ? [] : [messageJson(greeting, matcherArg)]
-                return historyArray('all', historyRows(chat), matcherArg, (v) => messageJson(v, matcherArg), first)
+                return historyArray('all', rows, matcherArg, (v) => messageJson(v, matcherArg), first)
             }
             const db = getDatabase()
             const selchar = db.characters[getSelectedCharID()]
