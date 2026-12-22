@@ -49,6 +49,7 @@ import {
 } from '../storage/persistentRecordIterator'
 import { defineOwnEnumerableProperty } from '../storage/ownEnumerableProperty'
 import { isConversationSummaryStub } from '../storage/conversationResidency'
+import { readingShownDefaults } from '../storage/shownDefaults'
 import { resolveLifecyclePluginStorageOwner, toPluginStorageJsonValue } from './pluginStorageStore'
 import type { PluginStorageMeta } from './pluginOwner'
 import { attachPluginReadProvenance, PluginReadBaselineError, PluginReadBaselines, collectPluginReadProvenance, type PluginReadProvenance } from './pluginReadBaselines'
@@ -978,13 +979,13 @@ export function createPluginDatabaseAccess(
         return { reader, settings }
     }
     const acquireCurrentRevisionReader = async (beforePin?: () => void): Promise<ScopedRevisionLease> => {
-        const reader = await acquireCurrentRevisionWithRetry(
+        const reader = readingShownDefaults(await acquireCurrentRevisionWithRetry(
             (revision) => {
                 beforePin?.()
                 return dependencies.store.acquireRevision(revision)
             },
             () => readCurrentRevision(dependencies.store),
-        )
+        ))
         try {
             const selected = dependencies.getLiveRuntime ? dependencies.captureSelectedConversationTarget() : null
             if (dependencies.getLiveRuntime && selected && selected.storeRevision === reader.revision) {

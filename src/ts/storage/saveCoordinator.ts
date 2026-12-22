@@ -1,7 +1,7 @@
 import type { WindowedConversationOverlay } from './windowedConversationOverlay'
 import type { PluginStorageWriteCheck } from '../plugins/pluginStorageProtection'
 import type { ConversationRowsRewrite } from '../conversationViewportSource'
-import { hasShownDefaults, omitShownDefaults, storeFirstChat, withShownConversationDefaults } from './shownDefaults'
+import { fillShownDetail, hasShownDefaults, omitShownDefaults, restoreShownDefaults, storeFirstChat, withShownConversationDefaults } from './shownDefaults'
 import { conversationPatch, captureMaterializedCharacter, captureMaterializedConversation, diffMaterializedCharacter, diffFields } from './persistentUnitCapture'
 import { isTauri } from '../platform'
 import { Mutex } from '../mutex'
@@ -2989,7 +2989,9 @@ export class SaveCoordinator {
             if (value.value.chaId !== characterId) {
                 throw new Error(`Character ${characterId} returned mismatched detail`)
             }
-            return canonicalClone(value.value)
+            const detail = canonicalClone(value.value)
+            fillShownDetail(detail)
+            return detail
         })
     }
 
@@ -3010,7 +3012,9 @@ export class SaveCoordinator {
             if (value.value.chaId !== characterId) {
                 throw new Error(`Character ${characterId} returned mismatched detail`)
             }
-            return this.readCompleteCharacter(characterId, revision, value.value)
+            const complete = await this.readCompleteCharacter(characterId, revision, value.value)
+            restoreShownDefaults(complete)
+            return complete
         })
     }
 
@@ -3035,7 +3039,7 @@ export class SaveCoordinator {
             if (value.value.id !== conversationId) {
                 throw new Error(`Conversation ${conversationId} returned mismatched content`)
             }
-            return cloneConversationByMessage(value.value)
+            return withShownConversationDefaults(characterId, cloneConversationByMessage(value.value))
         })
     }
 
@@ -4348,7 +4352,7 @@ export class SaveCoordinator {
             restoreStreamingConversationState(stored as Chat)
         }
         const owner = this.dependencies.captureSelectedCharacter()
-        stored = withShownConversationDefaults(owner, stored)
+        stored = withShownConversationDefaults(owner?.chaId, stored)
         const resident = owner?.chats.find((chat) => chat.id === stored.id)
         if (resident) {
             const local = cloneOwnPropertiesExcept(resident as unknown as Record<string, unknown>, 'message') as WindowedMetadata

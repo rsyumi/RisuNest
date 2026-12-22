@@ -1838,7 +1838,6 @@ export class ActiveWorkingSet {
                 chats,
                 chatPage: conversationIndex,
             } as CompleteCharacter
-            restoreShownDefaults(nextCharacter)
             if (!this.dependencies.coordinator.adoptHydratedCharacter(
                 revision,
                 mutationGeneration,

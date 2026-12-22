@@ -10,6 +10,8 @@ const displaySettings = vi.hoisted(() => ({ apply: vi.fn(async () => undefined) 
 vi.mock('../gui/receivedDisplaySettings', () => ({ applyReceivedDisplaySettings: displaySettings.apply }))
 const pluginRuntime = vi.hoisted(() => ({ load: vi.fn(async () => undefined) }))
 vi.mock('../plugins/plugins.svelte', async (importOriginal) => ({ ...await importOriginal<typeof import('../plugins/plugins.svelte')>(), requestPluginReloadAfterSync: pluginRuntime.load }))
+import { createPluginDatabaseAccess } from '../plugins/pluginDatabaseAccess'
+import { safeStructuredClone } from '../safeStructuredClone'
 import { createBrowserPluginDeviceBackend, getPluginDeviceKeyspace } from '../plugins/pluginDeviceKeyspace'
 import { ReloadChatPointer, selectedCharID, settingsOpen } from '../stores.svelte'
 import { registerDisplayRow } from '../process/scriptVariableReads'
@@ -1703,7 +1705,7 @@ describe('received changes around the selected character or conversation', () =>
 
     it.each([[true, ['new-chat']], [false, ['new-chat']], [true, []], [false, []]])(
         'stores no default for a field a character lacks when it is opened (windowed=%s, chats=%j)', async (windowed, chats) => {
-            const { store, receive, saveFailures, field, live, save, stored, storedChats } = await openHalfReceived(windowed, chats)
+            const { store, runtime, receive, saveFailures, field, live, save, stored, storedChats } = await openHalfReceived(windowed, chats)
             await save()
             const shown = { desc: '', firstMessage: '', personality: '', globalLore: [], alternateGreetings: [], creation_date: expect.any(Number) }
             expect(live()).toMatchObject({ ...shown, chats: [{ fmIndex: -1, localLore: [] }] })
@@ -1712,6 +1714,8 @@ describe('received changes around the selected character or conversation', () =>
             expect(synced).toEqual({ type: 'character', chaId: 'new', name: 'Received name' })
             expect(await storedChats()).toEqual(chats)
             if (chats.length) expect((await store.readConversationMetadata('new', 'new-chat'))!.value.conversation).not.toHaveProperty('fmIndex')
+            // The store holds no rows a windowed conversation could read for the created chat.
+            else expect(runtime.tryDemoteSelectedConversation()).toBe(false)
 
             const texts = { desc: 'Received description', firstMessage: 'Received greeting', globalLore: [{ key: 'a', content: 'Received lore', secondkey: '', comment: '' }] }
             await receive([
@@ -1756,13 +1760,107 @@ describe('received changes around the selected character or conversation', () =>
         expect(saveFailures).toEqual([])
     })
 
-    it.each([true, false])('keeps showing the defaults after a stored edit replaces an open character (windowed=%s)', async (windowed) => {
-        const { runtime, live, save, stored, saveFailures } = await openHalfReceived(windowed, ['new-chat'])
-        await runtime.mutatePersistentCharacterDetail('new', 'rename', ({ character }) => { character.name = 'Renamed' })
-        expect(live()).toMatchObject({ name: 'Renamed', desc: '', alternateGreetings: [], chats: [{ fmIndex: -1, localLore: [] }] })
+    it.each((['a stored edit', 'a received chat field', 'a chat replacement', 'a chat switch', 'a refresh', 'opening it again'] as const).flatMap((action) =>
+        (action === 'a chat replacement' ? [false] : [true, false]).flatMap((windowed) => action.includes('chat') ? [[action, windowed, ['new-chat']] as const] : [[action, windowed, ['new-chat']] as const, [action, windowed, []] as const])),
+    )('keeps showing the defaults of an open character after %s (windowed=%s, chats=%j)', async (action, windowed, chats) => {
+        const { store, runtime, receive, field, open, live, save, stored, storedChats, saveFailures } = await openHalfReceived(windowed, [...chats])
         await save()
-        expect(await stored()).toMatchObject({ name: 'Renamed' })
+        const { creation_date } = live(), { id } = live().chats[0]
+        let page = 0
+        if (action === 'a stored edit') await runtime.mutatePersistentCharacterDetail('new', 'rename', ({ character }) => { character.name = 'Renamed' })
+        else if (action === 'a received chat field') await receive([{ key: field('conversation', 'new', 'new-chat', 'note'), type: 'set', value: 'Received note' }])
+        else if (action === 'a chat replacement') await runtime.replacePersistentConversation('new', 'new-chat', 'replace', { id, name: 'Replaced', message: [] } as unknown as Chat)
+        else if (action === 'a chat switch') {
+            await receive([{ key: field('exists', 'conversation', 'new', 'second-chat'), type: 'set', value: true }])
+            expect(await runtime.activateConversation('second-chat')).toBe(true)
+            page = 1
+        } else if (action === 'a refresh') {
+            const { revision } = await store.commit({ expectedRevision: runtime.revision, unitMutations: [{ key: field('character', 'new', 'name'), type: 'set', value: 'Renamed' }] })
+            const fence = await runtime.acquireCommittedWorkingSetRefreshFence()
+            try { await fence.refreshCommittedWorkingSet(revision) } finally { fence.release() }
+        } else {
+            expect(await runtime.activateCharacter('char-a')).toBe(true)
+            expect(await open()).toBe(true)
+        }
+        expect(live()).toMatchObject({ desc: '', alternateGreetings: [], creation_date })
+        const shown = page ? { id: 'second-chat' } : { id }
+        expect(live().chats[page]).toMatchObject({ ...shown, fmIndex: -1, localLore: [] })
+
+        // The next page of the sync still wins over every default.
+        await receive([{ key: field('character', 'new', 'desc'), type: 'set', value: 'Received description' },
+            ...(chats.length ? [{ key: field('conversation', 'new', shown.id!, 'fmIndex'), type: 'set' as const, value: 2 }] : [])])
+        expect(live()).toMatchObject({ desc: 'Received description' })
+        expect(live().chats[page]).toMatchObject({ ...shown, fmIndex: chats.length ? 2 : -1 })
+        const commit = vi.spyOn(store, 'commit')
+        await save()
+        expect(commit).not.toHaveBeenCalled()
+        expect(await stored()).not.toHaveProperty('creation_date')
+        expect(await storedChats()).toEqual(page ? [...chats, 'second-chat'] : chats)
+        expect(saveFailures).toEqual([])
+    })
+
+    it.each([true, false])('commits nothing for an opening that only filled in defaults (windowed=%s)', async (windowed) => {
+        vi.spyOn(Date, 'now').mockReturnValue(1_700_000_000_000)
+        onTestFinished(() => { vi.mocked(Date.now).mockRestore() })
+        const { store, runtime, live, open, save, saveFailures } = await openHalfReceived(windowed, ['new-chat'])
+        await save()
+        expect(await runtime.activateCharacter('char-a')).toBe(true)
+        await save()
+        const commit = vi.spyOn(store, 'commit')
+        expect(await open()).toBe(true)
+        await save()
+        expect(live()).toMatchObject({ desc: '' })
+        expect(commit).not.toHaveBeenCalled()
+        expect(saveFailures).toEqual([])
+    })
+
+    it('gives an export, a tool and a plugin the defaults of an open character', async () => {
+        const { store, runtime, stored, saveFailures } = await openHalfReceived(true, ['new-chat'])
+        const access = createPluginDatabaseAccess({
+            owner: { name: 'synthetic', source: 'plugin' } as never, store,
+            flushPendingData: (reason) => runtime.flushPendingDataLocally(reason),
+            getCompatibilityDatabase: getDatabase,
+            getSelectedCharacterId: () => 'new',
+            captureSelectedConversationTarget: () => runtime.captureSelectedConversationTarget(),
+            acquireCompleteConversation: (reason, target) => runtime.acquireCompleteConversation(reason, target),
+            refreshSelectedConversationAfterReplacement: (target, session) => runtime.refreshSelectedConversationAfterReplacement(target, session),
+            getPersistentRevision: () => runtime.revision,
+            commitPersistentUnitIntent: (reason, units, conversations, messages) => runtime.commitPersistentUnitIntent(reason, units, conversations, messages),
+            reportIdentityReplacementRejected: () => undefined,
+            getNavigationGeneration: () => runtime.getNavigationGeneration(),
+            readPluginStorageSnapshot: async () => ({}),
+            getStorageAuthorityEpoch: () => runtime.getStorageAuthorityEpoch(),
+            assertPersistentMutationAllowed: (epoch) => runtime.assertPersistentMutationAllowed(epoch),
+            snapshot: structuredClone,
+        })
+        const context = { pluginName: 'synthetic', signal: new AbortController().signal }
+        const detail = { desc: '', globalLore: [], creation_date: expect.any(Number) }, chat = { fmIndex: -1, localLore: [] }
+        const read = (await access.getCurrentCharacter(context))!
+        expect(read).toMatchObject({ ...detail, chats: [chat] })
+        expect(await runtime.readPersistentCharacterDetail('new', 'tool')).toMatchObject(detail)
+        expect(await runtime.readPersistentConversation('new', 'new-chat', 'export-chat')).toMatchObject(chat)
+        expect(await runtime.readPersistentCompleteCharacter('new', 'export-all-chats')).toMatchObject({ ...detail, chats: [chat] })
+
+        await access.setCurrentCharacter({ ...read, personality: 'Written by a plugin' }, context)
+        expect(await stored()).toMatchObject({ personality: 'Written by a plugin' })
         expect(await stored()).not.toHaveProperty('desc')
+        expect(saveFailures).toEqual([])
+    })
+
+    it.each(['binding', 'replacement', 'export', 'export of all chats', 'edit', 'prepared edit'] as const)('stores the first chat of a character for a %s', async (use) => {
+        const { runtime, live, field, save, storedChats, saveFailures } = await openHalfReceived(false, [])
+        await save()
+        const id = live().chats[0].id!
+        const note: PersistentUnitMutation = { key: field('conversation', 'new', id, 'note'), type: 'set', value: 'Used' }
+        if (use === 'binding') await runtime.mutateConversationBinding('new', id, { bindedPersona: 'persona' }, () => undefined)
+        else if (use === 'replacement') await runtime.replacePersistentConversation('new', id, 'replace', { ...safeStructuredClone(live().chats[0]), note: 'Used' })
+        else if (use === 'export') expect(await runtime.readPersistentConversation('new', id, 'export-chat')).toMatchObject({ id, name: 'Chat 1' })
+        else if (use === 'export of all chats') expect((await runtime.readPersistentCompleteCharacter('new', 'export-all-chats'))!.chats).toMatchObject([{ id, name: 'Chat 1' }])
+        else if (use === 'edit') await runtime.commitPersistentUnitIntent('plugin-write', [note])
+        else await runtime.commitPreparedUnitIntent('gallery-write', async () => ({ unitMutations: [note], conversations: [] }))
+        await save()
+        expect(await storedChats()).toEqual([id])
+        expect(live().chats).toMatchObject([{ id }])
         expect(saveFailures).toEqual([])
     })
 })

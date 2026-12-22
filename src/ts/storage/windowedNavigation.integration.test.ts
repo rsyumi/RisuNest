@@ -2223,6 +2223,21 @@ describe('defaults shown for a character whose record lacks fields', () => {
         })
     })
 
+    it('duplicates the first chat while nothing is in it', async () => {
+        await withProductionApp(incompleteLibrary(0), async (app, reader) => {
+            expect(await app.characters.changeChar(1)).toBe(true)
+            await app.runtime.flushPendingData('opened')
+            const { id } = app.getDatabase().characters[1].chats[0]
+            expect(await app.characters.duplicateChat('incomplete', id!)).toBe(true)
+            await app.runtime.flushPendingData('duplicated')
+            expect(get(app.localSaveFailure)).toBeNull()
+            await reader.open()
+            const { chats } = await stored(reader)
+            expect(chats).toHaveLength(2)
+            expect(chats.map((chat) => chat.id)).toContain(id)
+        })
+    })
+
     it('shows the defaults on every chat it opens and stores none with a chat list edit', async () => {
         await withProductionApp(incompleteLibrary(2), async (app, reader) => {
             expect(await app.characters.changeChar(1)).toBe(true)

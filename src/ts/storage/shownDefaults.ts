@@ -1,5 +1,5 @@
 import type { Chat, character } from './database.svelte'
-import type { CharacterDetail } from './persistentDataStore'
+import type { CharacterDetail, PersistentRevisionReader } from './persistentDataStore'
 import { canonicalClone, canonicalValuesEqual } from './saveCoordinatorHelpers'
 import { isConversationSummaryStub } from './conversationResidency'
 
@@ -18,8 +18,8 @@ const CHARACTER_FIELDS = [
 const CONVERSATION_DEFAULTS: Readonly<Record<string, unknown>> = { fmIndex: -1, localLore: [] }
 const FIRST_CHAT: Readonly<Record<string, unknown>> = { ...CONVERSATION_DEFAULTS, message: [], name: 'Chat 1', note: '', isStreaming: false }
 
-/** By character, the defaults shown since it was opened in this document. */
-const shownCharacters = new Map<string, ReadonlyMap<string, unknown>>()
+/** By character, the defaults shown since it was opened in this document and the greeting a chat starts with. */
+const shownCharacters = new Map<string, { fields: ReadonlyMap<string, unknown>; greeting: number }>()
 /** By character, the ID of the chat created on opening because none was stored, while nothing is in it. */
 const unusedFirstChats = new Map<string, string>()
 
@@ -27,15 +27,15 @@ const unusedFirstChats = new Map<string, string>()
 export function recordShownDefaults(stored: object, storedChats: number, shown: character): void {
     const before = stored as Record<string, unknown>, after = shown as unknown as Record<string, unknown>
     // Opening again keeps the time and the chat of the first opening, or either would look like an edit.
-    const openedAt = shownCharacters.get(shown.chaId)?.get('creation_date')
+    const openedAt = shownCharacters.get(shown.chaId)?.fields.get('creation_date')
     if (before.creation_date === undefined && openedAt !== undefined) after.creation_date = openedAt
     const firstChat = unusedFirstChats.get(shown.chaId)
     if (storedChats === 0 && firstChat !== undefined && shown.chats.length === 1) shown.chats[0].id = firstChat
-    const values = new Map<string, unknown>()
+    const fields = new Map<string, unknown>()
     for (const field of CHARACTER_FIELDS) {
-        if (before[field] === undefined && after[field] !== undefined) values.set(field, canonicalClone(after[field]))
+        if (before[field] === undefined && after[field] !== undefined) fields.set(field, canonicalClone(after[field]))
     }
-    shownCharacters.set(shown.chaId, values)
+    shownCharacters.set(shown.chaId, { fields, greeting: shown.firstMsgIndex ?? -1 })
     if (storedChats === 0 && shown.chats.length === 1) unusedFirstChats.set(shown.chaId, shown.chats[0].id)
     else unusedFirstChats.delete(shown.chaId)
 }
@@ -45,12 +45,12 @@ export function isShownDefault(components: readonly string[], field: string, val
     if (components[0] === 'conversation') {
         return Object.hasOwn(CONVERSATION_DEFAULTS, field) && canonicalValuesEqual(CONVERSATION_DEFAULTS[field], value)
     }
-    const values = components[0] === 'character' ? shownCharacters.get(components[1]) : undefined
-    return values?.has(field) === true && canonicalValuesEqual(values.get(field), value)
+    const fields = components[0] === 'character' ? shownCharacters.get(components[1])?.fields : undefined
+    return fields?.has(field) === true && canonicalValuesEqual(fields.get(field), value)
 }
 
 export function hasShownDefaults(characterId: string): boolean {
-    return (shownCharacters.get(characterId)?.size ?? 0) > 0
+    return (shownCharacters.get(characterId)?.fields.size ?? 0) > 0
 }
 
 /** A detail to store whole, without the shown defaults the stored one lacks. */
@@ -63,17 +63,36 @@ export function omitShownDefaults(detail: CharacterDetail, stored: CharacterDeta
 /** Shows the recorded defaults again on a record that was read from the store. */
 export function fillShownDetail(detail: { chaId: string }): void {
     const target = detail as unknown as Record<string, unknown>
-    for (const [field, value] of shownCharacters.get(detail.chaId) ?? []) {
+    for (const [field, value] of shownCharacters.get(detail.chaId)?.fields ?? []) {
         if (target[field] === undefined) target[field] = canonicalClone(value)
     }
 }
 
-/** The metadata of an opened character's chat with the defaults its readers expect. */
-export function withShownConversationDefaults<T extends Pick<Partial<Chat>, 'fmIndex' | 'localLore'>>(
-    character: Pick<character, 'chaId' | 'firstMsgIndex'> | null, conversation: T,
-): T {
-    if (!character || !shownCharacters.has(character.chaId)) return conversation
-    return { ...conversation, fmIndex: conversation.fmIndex ?? character.firstMsgIndex ?? -1, localLore: conversation.localLore ?? [] }
+/** A stored chat of an opened character with the defaults its readers expect. */
+export function withShownConversationDefaults<T extends Pick<Partial<Chat>, 'fmIndex' | 'localLore'>>(characterId: string | undefined, conversation: T): T {
+    const shown = characterId === undefined ? undefined : shownCharacters.get(characterId)
+    if (!shown) return conversation
+    return { ...conversation, fmIndex: conversation.fmIndex ?? shown.greeting, localLore: conversation.localLore ?? [] }
+}
+
+/** A reader for callers outside the page, which gives them an opened character as the page shows it. */
+export function readingShownDefaults<Reader extends Pick<PersistentRevisionReader, 'readCharacter' | 'readConversation' | 'readConversationMetadata'>>(reader: Reader): Reader {
+    return {
+        ...reader,
+        async readCharacter(id) {
+            const found = await reader.readCharacter(id)
+            if (found) fillShownDetail(found.value)
+            return found
+        },
+        async readConversation(characterId, conversationId) {
+            const found = await reader.readConversation(characterId, conversationId)
+            return found && { ...found, value: withShownConversationDefaults(characterId, found.value) }
+        },
+        async readConversationMetadata(characterId, conversationId) {
+            const found = await reader.readConversationMetadata(characterId, conversationId)
+            return found && { ...found, value: { ...found.value, conversation: withShownConversationDefaults(characterId, found.value.conversation) } }
+        },
+    }
 }
 
 /** Shows the defaults of an opened character again after its record or a chat was replaced by the stored one. */
