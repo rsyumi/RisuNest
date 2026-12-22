@@ -430,6 +430,54 @@ test('keeps global variable dependencies when regex output is cached', async () 
     expect(await refreshedRows({ all: true })).toEqual([0])
 })
 
+test('gives every row the message history as it is for that row', async () => {
+    const forms = ['{{history}}', '{{history::role}}', '{{history::x}}', '{{userhistory}}', '{{charhistory}}', '{{messageunixtimearray}}', '{{history}}|{{userhistory}}']
+    const scripts = (type: 'editdisplay' | 'editprocess') => forms.map((out, index) => ({ ...statusPanel, type, in: `\\[form ${index}\\]`, out }))
+    const { char, chat } = installConversation([...scripts('editdisplay'), ...scripts('editprocess')])
+    // The parser refuses a text nested in the eighteenth message, and every text after it.
+    Object.assign(char, { firstMessage: 'hello {{chat_index}}', personality: 'calm' })
+    const session = live.session as ActiveConversationSession
+    const texts = ['plain "text" \\ :: é', '{{img::face}} {{unknown}}', '{{chat_index}} {{role}} {{getvar::hp}}', '{{#when::var::flag}}flag{{/}}', '<char>']
+    session.replaceRange(session.positionAt(0), 3, Array.from({ length: 25 }, (_, index) => ({
+        role: index % 2 ? 'char' : 'user', data: index === 17 ? '{{personality}}' : index > 6 ? `turn ${index}` : texts[index] ?? forms.map((_form, form) => `[form ${form}]`).join('\n'),
+        chatId: `turn-${index}`, ...(index % 3 ? { time: index } : {}),
+    })))
+    const pass = async (index: number, type: 'editdisplay' | 'editprocess') =>
+        (await processScriptFull(char, chat.message[index].data, type, index, { chatRole: chat.message[index].role }, { regexWorker: false })).data
+    for (const newest of ['turn 24', 'edited']) {
+        session.edit(session.locate(24), { ...chat.message[24], data: newest })
+        const rows: string[] = []
+        for (const index of [5, 6]) {
+            chat.scriptstate.$flag = index === 6 ? '1' : '0'
+            rows.push(await pass(index, 'editdisplay'))
+            // The prompt renders the history for each message alone.
+            expect(rows.at(-1)).toBe(await pass(index, 'editprocess'))
+            expect(rows.at(-1)).toContain(newest)
+        }
+        expect(rows[0]).not.toBe(rows[1])
+    }
+})
+
+test('renders the history once for the rows of one refresh', async () => {
+    vi.useFakeTimers()
+    try {
+        const { char, chat } = installConversation([{ ...statusPanel, out: '{{arraylength::{{history}}}}' }])
+        let rendered = 0
+        chat.message[1] = { ...chat.message[1], get time() { return ++rendered } } as unknown as Chat['message'][number]
+        const refresh = async () => { for (const index of [0, 1, 2]) await renderRow(char, chat, index) }
+        await refresh()
+        expect(rendered).toBe(1)
+        ;(live.session as ActiveConversationSession).append({ role: 'user', data: 'turn 3', chatId: 'turn-3' })
+        rendered = 0
+        await refresh()
+        expect(rendered).toBe(1)
+        // Nothing keeps a copy of the chat after the refresh.
+        vi.advanceTimersByTime(1000)
+        await refresh()
+        expect(rendered).toBe(2)
+    } finally { vi.useRealTimers() }
+})
+
 test.each(['editdisplay', 'editprocess'] as const)('reads the history again for the same text after a new message (%s)', async (type) => {
     const { char, chat } = installConversation([{ ...statusPanel, type }, { ...statusPanel, type, in: '^turn (2)', out: '@@emo happy' }])
     char.emotionImages = [['happy', 'happy.png']]

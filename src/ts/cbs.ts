@@ -2,6 +2,7 @@ import { createPureCbsCallbacks } from './cbsPure';
 import { effectiveAuthorNote } from './authorNotePresets';
 import type { Chat, Database, Message, character, loreBook } from './storage/database.svelte';
 import type { CbsHistoryAccess } from './cbsHistoryAccess';
+import type { SharedHistory } from './process/sharedHistory';
 import type { CbsConditions } from './parser/parser.svelte';
 import type { RisuModule } from './process/modules';
 import type { LLMModel } from './model/modellist';
@@ -18,7 +19,6 @@ export const defaultCBSRegisterArg: CBSRegisterArg = {
     getPersonaPrompt: () => 'placeholder_persona',
     risuChatParser: (text: string) => text,
     makeArray: (arr: string[]) => JSON.stringify(arr),
-    safeStructuredClone: <T>(obj: T) => JSON.parse(JSON.stringify(obj)),
     parseArray: (str: string) => {
         try { return JSON.parse(str) } 
         catch { return [] }
@@ -59,6 +59,8 @@ export type matcherArg = {
     projectedChatID?: number,
     historyOffset?: number,
     historyAccess?: CbsHistoryAccess,
+    /** Set while several parses read one state of the conversation. */
+    sharedHistory?: SharedHistory,
     db: Database,
     chara: character | string,
     rmVar: boolean,
@@ -71,6 +73,7 @@ export type matcherArg = {
     funcName?: string
     text?: string,
     recursiveCount?: number
+    callStack?: number
     lowLevelAccess?: boolean
     cbsConditions: CbsConditions
     triggerId?: string
@@ -113,7 +116,6 @@ export type CBSRegisterArg = {
     getPersonaPrompt: () => string,
     risuChatParser: (text: string, arg: matcherArg) => string,
     makeArray: (arr: unknown[]) => string,
-    safeStructuredClone: <T>(obj: T) => T,
     parseArray: (str: string) => unknown[],
     parseDict: (str: string) => {[key: string]: unknown},
     getChatVar: (key: string) => string,
@@ -140,7 +142,6 @@ export function registerCBS(arg:CBSRegisterArg) {
         getPersonaPrompt, 
         risuChatParser, 
         makeArray, 
-        safeStructuredClone, 
         parseArray, 
         parseDict, 
         getChatVar: getDefaultChatVar,
@@ -188,6 +189,19 @@ export function registerCBS(arg:CBSRegisterArg) {
         }
         return result
     }
+    /** The texts `read` gives for the messages, after `first`. Null leaves a message out. */
+    const historyArray = (
+        form: string, rows: readonly Message[], matcherArg: matcherArg, read: (row: Message) => string | null, first: string[] = [],
+    ): string => {
+        const rest = matcherArg.sharedHistory?.render(form, rows, matcherArg, (row) => {
+            const text = read(row)
+            return text === null ? null : makeArray([text]).slice(1, -1)
+        })
+        if (rest === undefined) return makeArray(first.concat(rows.map(read).filter((text) => text !== null)))
+        return `[${[...first.map((text) => makeArray([text]).slice(1, -1)), rest].filter((part) => part !== '').join(',')}]`
+    }
+    const messageJson = (row: Message, matcherArg: matcherArg): string =>
+        JSON.stringify({ ...row, data: risuChatParser(row.data, matcherArg) })
     const selectedHistoryStart = () =>
         getHistoryWindowStart(historyChat(getDatabase().characters[getSelectedCharID()])) ?? 0
     const historyChatID = (matcherArg: matcherArg) => {
@@ -405,13 +419,7 @@ export function registerCBS(arg:CBSRegisterArg) {
             const db = getDatabase()
             const selchar = db.characters[getSelectedCharID()]
             const chat = historyChat(selchar)
-            return makeArray(historyRows(chat).filter((v) => {
-                return v.role === 'user'
-            }).map((v) => {
-                v = safeStructuredClone(v)
-                v.data = risuChatParser(v.data, matcherArg)
-                return JSON.stringify(v)
-            }))
+            return historyArray('user', historyRows(chat), matcherArg, (v) => v.role === 'user' ? messageJson(v, matcherArg) : null)
         },
         alias: ['usermessages', 'user_history'],
         description: 'Returns all user messages in the current chat as a JSON array. Each message object contains role, data, and other metadata. Data is processed through chat parser.\n\nUsage:: {{userhistory}}',
@@ -423,13 +431,7 @@ export function registerCBS(arg:CBSRegisterArg) {
             const db = getDatabase()
             const selchar = db.characters[getSelectedCharID()]
             const chat = historyChat(selchar)
-            return makeArray(historyRows(chat).filter((v) => {
-                return v.role === 'char'
-            }).map((v) => {
-                v = safeStructuredClone(v)
-                v.data = risuChatParser(v.data, matcherArg)
-                return JSON.stringify(v)
-            }))
+            return historyArray('char', historyRows(chat), matcherArg, (v) => v.role === 'char' ? messageJson(v, matcherArg) : null)
         },
         alias: ['charmessages', 'char_history'],
         description: 'Returns all character messages in the current chat as a JSON array. Each message object contains role, data, and other metadata. Data is processed through chat parser.\n\nUsage:: {{charhistory}}',
@@ -562,9 +564,7 @@ export function registerCBS(arg:CBSRegisterArg) {
             const db = getDatabase()
             const selchar = db.characters[getSelectedCharID()]
             const chat = historyChat(selchar)
-            return makeArray(historyRows(chat).map((f) => {
-                return `${f.time ?? 0}`
-            }))
+            return historyArray('time', historyRows(chat), matcherArg, (f) => `${f.time ?? 0}`)
         },
         alias: ['message_unixtime_array'],
         description: 'Returns all message timestamps as a JSON array of unix timestamps (in milliseconds). Messages without timestamps show as 0.\n\nUsage:: {{messageunixtimearray}}',
@@ -1505,29 +1505,19 @@ export function registerCBS(arg:CBSRegisterArg) {
                 const db = getDatabase()
                 const selchar = db.characters[getSelectedCharID()]
                 const chat = historyChat(selchar)
-                const greeting = {
+                const greeting: Message = {
                     role: 'char',
                     data: chat.fmIndex === -1 ? selchar.firstMessage : selchar.alternateGreetings[chat.fmIndex]
                 }
                 // A window that starts after the first message leaves the greeting out, as the prompt does.
-                const prefix: typeof greeting[] = (getHistoryWindowStart(chat) ?? 0) > 0 ? [] : [greeting]
-                return makeArray(prefix.concat(historyRows(chat)).map((v) => {
-                    v = safeStructuredClone(v)
-                    v.data = risuChatParser(v.data, matcherArg)
-                    return JSON.stringify(v)
-                }))
+                const first = (getHistoryWindowStart(chat) ?? 0) > 0 ? [] : [messageJson(greeting, matcherArg)]
+                return historyArray('all', historyRows(chat), matcherArg, (v) => messageJson(v, matcherArg), first)
             }
             const db = getDatabase()
             const selchar = db.characters[getSelectedCharID()]
             const chat = historyChat(selchar)
-            return makeArray(historyRows(chat).map((f) => {
-                let data = ''
-                if(args.includes('role')){
-                    data += f.role + ': '
-                }
-                data += f.data
-                return data
-            }))
+            const withRole = args.includes('role')
+            return historyArray(withRole ? 'role' : 'text', historyRows(chat), matcherArg, (f) => (withRole ? f.role + ': ' : '') + f.data)
         },
         alias: ['messages'],
         description: 'Returns chat history as a JSON array. With no arguments, returns full message objects. With "role" argument, prefixes each message with "role: ". Includes first message/greeting.\n\nUsage:: {{history}} or {{history::role}}',

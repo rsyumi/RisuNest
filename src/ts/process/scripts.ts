@@ -49,6 +49,7 @@ import { nextDisplayListenerOrder } from "./luaDisplayTimeouts";
 import { displayRecoveryTarget, isDisplayRecoveryMarked } from "../displayRecovery.svelte";
 import { openHistoryWindowCopy, writeHistoryWindowMessage, type HistoryWindowCopy } from "./historyWindowWrite";
 import { admitDisplayEdit } from "./displayRowEdits";
+import { sharedDisplayHistory } from "./sharedHistory";
 import type { GenerationScriptPosition } from "./generationOutputPhase";
 import { isConversationStop } from "./conversationStop";
 
@@ -869,6 +870,9 @@ async function applyScriptRegex(
             chatID,
             cbsConditions,
             db: operationDatabase,
+            sharedHistory: mode === 'editdisplay' && !conversationOperation && conversationOwner?.session
+                ? sharedDisplayHistory(conversationOwner.session)
+                : undefined,
             selectedCharacterId: conversationOwner?.selectedCharacterId,
             getChatVar: conversationAccess !== 'none' && operationChat && conversationOwner
                 ? (key: string) => getChatVarFromConversation(
