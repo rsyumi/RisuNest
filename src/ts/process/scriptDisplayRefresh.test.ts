@@ -153,6 +153,27 @@ async function renderRow(char: character, chat: Chat, index: number) {
     return { data, row }
 }
 
+/** What a row of a windowed chat is rendered from. */
+const capturedContext = (char: character, variables: Record<string, string>, dynamicAssets = false) => ({
+    presetRegex: [],
+    moduleRegexScripts: [],
+    moduleAssets: [],
+    dynamicAssets,
+    dynamicAssetsEditDisplay: dynamicAssets,
+    parserContext: {
+        database: live.database,
+        character: char,
+        userName: 'User',
+        personaPrompt: '',
+        modules: [],
+        moduleLorebooks: [],
+        selectedCharID: 0,
+        chatVariables: variables,
+        globalChatVariables: variables,
+        currentTime: 1,
+    },
+})
+
 async function refreshedRows(request: Parameters<typeof requestScriptDisplayRefresh>[0]) {
     const before = { ...get(ReloadChatPointer) }
     requestScriptDisplayRefresh(request)
@@ -292,25 +313,7 @@ test('keeps the reload and refresh scope of a chat opened without Modify Display
         const greeting = await processScriptFull(char, char.firstMessage, 'editdisplay', -1, {}, {
             regexWorker: false,
             cache: 'bypass',
-            captureContext: {
-                presetRegex: [],
-                moduleRegexScripts: [],
-                moduleAssets: [],
-                dynamicAssets: true,
-                dynamicAssetsEditDisplay: true,
-                parserContext: {
-                    database: live.database,
-                    character: char,
-                    userName: 'User',
-                    personaPrompt: '',
-                    modules: [],
-                    moduleLorebooks: [],
-                    selectedCharID: 0,
-                    chatVariables: { mood: 'calm' },
-                    globalChatVariables: {},
-                    currentTime: 1,
-                },
-            },
+            captureContext: capturedContext(char, { mood: 'calm' }, true),
         })
         expect(rendered.map(({ data }) => data)).toEqual(['turn 0 [상태창]', 'turn 1 calm [상태창]', 'turn 2 [상태창]'])
         expect(background.data).toBe('background 10 {{bg::synthetic-portrai}} [상태창]')
@@ -388,25 +391,7 @@ test.each(['chat', 'global'])('records the reads of a row rendered from a projec
     const { data } = await processScriptFull(char, chat.message[2].data, 'editdisplay', 2, {}, {
         variableReads: reads,
         regexWorker: false,
-        captureContext: {
-            presetRegex: [],
-            moduleRegexScripts: [],
-            moduleAssets: [],
-            dynamicAssets: false,
-            dynamicAssetsEditDisplay: false,
-            parserContext: {
-                database: live.database,
-                character: char,
-                userName: 'User',
-                personaPrompt: '',
-                modules: [],
-                moduleLorebooks: [],
-                selectedCharID: 0,
-                chatVariables: { hp: '7' },
-                globalChatVariables: { hp: '7' },
-                currentTime: 1,
-            },
-        },
+        captureContext: capturedContext(char, { hp: '7' }),
     })
     const row = registerDisplayRow(() => 2)
     row.track('body', reads)
@@ -514,6 +499,39 @@ test.each(['editdisplay', 'editprocess'] as const)('reads the history again for 
     expect(await pass(3)).toBe('turn 3 <b>HP 10</b>')
     // The picture stays with the row that was shown last for the first time.
     expect(get(CharEmotion)[char.chaId]).toHaveLength(1)
+})
+
+test('records the picture of a row in a windowed chat once', async () => {
+    const { char, chat } = installConversation([
+        { ...statusPanel, in: 'happy|sad', out: '@@emo happy' },
+        { ...statusPanel, in: 'sad', out: '@@emo sad' },
+        { ...statusPanel, in: '^mood 1$', out: '@@emo sad' },
+        { ...statusPanel, in: '^mood 2$', out: '@@emo happy' },
+    ])
+    live.database.characters = [char]
+    char.emotionImages = [['happy', 'happy.png'], ['sad', 'sad.png']]
+    CharEmotion.set({})
+    const show = (index: number, text: string, mood = '0') => processScriptFull(char, text, 'editdisplay', index, {}, {
+        cache: 'bypass', regexWorker: false, captureContext: capturedContext(char, { mood }),
+    })
+    const pictures = () => get(CharEmotion)[char.chaId]?.map(([name]) => name)
+    await show(0, 'happy')
+    await show(1, 'sad')
+    expect(pictures()).toEqual(['happy', 'happy', 'sad'])
+    // An older row that is drawn again leaves the picture.
+    await show(0, 'happy')
+    expect(pictures()).toEqual(['happy', 'happy', 'sad'])
+    await show(2, 'mood {{getvar::mood}}', '1')
+    await show(2, 'mood {{getvar::mood}}', '2')
+    expect(pictures()).toEqual(['happy', 'happy', 'sad', 'sad', 'happy'])
+    // The settings clear the pictures, and the rows are drawn again after them.
+    CharEmotion.set({})
+    await show(0, 'happy')
+    expect(pictures()).toEqual(['happy'])
+    // The rows of another chat are new.
+    char.chats = [{ ...chat, id: 'another' }]
+    await show(0, 'happy')
+    expect(pictures()).toEqual(['happy', 'happy'])
 })
 
 test('writes an @@inject again when the message has its earlier text again', async () => {

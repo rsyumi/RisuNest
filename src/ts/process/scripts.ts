@@ -887,6 +887,9 @@ async function applyScriptRegex(
     let conversationOperationCommitted = false
     const retryableRead = !!options.outputPosition && conversationAccess === 'read-only' && !!conversationOwner?.session
     const useResultCache = options.cache !== 'bypass' && !retryableRead
+    // The key does not hold a captured context, so such a display runs again each time it is drawn.
+    const capturedDisplay = !!captureContext && mode === 'editdisplay'
+    const source = data
     let pendingEmotions: [string, string, number][] | undefined
     const finish = <T extends { data: string }>(result: T, cacheKey?: string): T | null => {
         options.signal?.throwIfAborted()
@@ -917,7 +920,8 @@ async function applyScriptRegex(
                 throw error
             }
         }
-        if (pendingEmotions) for (const emotion of pendingEmotions) recordScriptEmotion(char.chaId, emotion)
+        if (pendingEmotions && capturedDisplay) recordDisplayEmotions(char.chaId, getCurrentChat()?.id, [chatID, source], pendingEmotions)
+        else if (pendingEmotions) for (const emotion of pendingEmotions) recordScriptEmotion(char.chaId, emotion)
         if (cacheKey !== undefined) cacheScript(cacheKey, conversationAccess === 'none' && !readsVariables ? result.data : null)
         return result
     }
@@ -994,7 +998,7 @@ async function applyScriptRegex(
                             for(const emo of char.emotionImages){
                                 if(emo[0] === emoName){
                                     const emos:[string, string,number] = [emo[0], emo[1], Date.now()]
-                                    if (retryableRead) (pendingEmotions ??= []).push(emos)
+                                    if (retryableRead || capturedDisplay) (pendingEmotions ??= []).push(emos)
                                     else recordScriptEmotion(char.chaId, emos)
                                     emoChanged = true
                                     break
@@ -1228,6 +1232,23 @@ async function applyScriptRegex(
         }
         readPin?.release()
     }
+}
+
+/** The displays that recorded their emotions, while the same chat is open and its pictures are not cleared. */
+let recordedDisplays: { pictures: object, conversation: string | undefined, rows: ReturnType<typeof createScriptCache> } | null = null
+
+/** Records the emotions of a display that can run again for the same text, once for that text and place. */
+function recordDisplayEmotions(
+    characterId: string, conversation: string | undefined, display: [index: number, text: string], emotions: [string, string, number][],
+) {
+    const pictures = get(CharEmotion)
+    if (recordedDisplays?.pictures !== pictures || recordedDisplays.conversation !== conversation) {
+        recordedDisplays = { pictures, conversation, rows: createScriptCache() }
+    }
+    const row = JSON.stringify([...display, emotions.map(([name]) => name)])
+    if (recordedDisplays.rows.get(row) !== undefined) return
+    recordedDisplays.rows.set(row, null)
+    for (const emotion of emotions) recordScriptEmotion(characterId, emotion)
 }
 
 function recordScriptEmotion(characterId: string, emotion: [string, string, number]) {
