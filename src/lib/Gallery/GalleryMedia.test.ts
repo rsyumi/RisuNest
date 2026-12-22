@@ -126,6 +126,30 @@ describe('gallery navigation and focus', () => {
         await app.scrollToIndex(0)
         expect(target.scrollTop).toBe(12)
     })
+
+    it('ignores the click that ends a touch hold, but not a later keyboard or mouse activation', async () => {
+        target = document.createElement('div'); document.body.appendChild(target)
+        const onopen = vi.fn(), ontoggle = vi.fn()
+        component = mount(GalleryGrid, {target,props:{total:1,items:new Map([[0,initial]]),selected:new Set<string>(),onwindow:()=>{},onopen,ontoggle}})
+        await settled()
+        const tile = target.querySelector<HTMLButtonElement>('[data-gallery-index="0"]')!
+        const press = (pointerType:string) => tile.dispatchEvent(new PointerEvent('pointerdown',{bubbles:true,pointerType}))
+        const click = (detail:number) => tile.dispatchEvent(new MouseEvent('click',{bubbles:true,detail}))
+        const hold = () => {
+            vi.useFakeTimers({toFake:['setTimeout','clearTimeout']})
+            press('touch'); vi.advanceTimersByTime(500)
+            tile.dispatchEvent(new PointerEvent('pointerup',{bubbles:true,pointerType:'touch'}))
+            vi.useRealTimers()
+        }
+        hold(); click(1)
+        expect(ontoggle).toHaveBeenCalledTimes(1)
+        expect(onopen).not.toHaveBeenCalled()
+        // A hold can end without a click of its own.
+        hold(); click(0)
+        expect(onopen).toHaveBeenCalledTimes(1)
+        hold(); press('mouse'); click(1)
+        expect(onopen).toHaveBeenCalledTimes(2)
+    })
 })
 
 describe('gallery media content lifetime', () => {

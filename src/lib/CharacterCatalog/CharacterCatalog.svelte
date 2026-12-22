@@ -456,22 +456,26 @@
     function rowsFor(ids: string[]): Row[] {
         return ids.map(id => rows.listed.get(id) ?? rows.trash.find(row => row.id === id)).filter((row): row is Row => !!row)
     }
+    /** Ends the selection once an action changed something. A cancelled action keeps it. */
+    async function endSelectionAfter(action: Promise<boolean>) {
+        if (await action && selecting) endSelection()
+    }
     function trash(ids: string[]) {
         const targets = rowsFor(ids).filter(row => !row.archived)
-        void trashCatalogCharacters(targets.map(row => row.id), targets.map(row => row.name)).then(() => { if (selecting) endSelection() })
+        void endSelectionAfter(trashCatalogCharacters(targets.map(row => row.id), targets.map(row => row.name)))
     }
     function deletePermanently(ids: string[]) {
         const targets = rowsFor(ids)
-        void deleteCatalogCharacters(targets.map(row => row.id), targets.map(row => row.name)).then(() => { if (selecting) endSelection() })
+        void endSelectionAfter(deleteCatalogCharacters(targets.map(row => row.id), targets.map(row => row.name)))
     }
     function archive(ids: string[]) {
-        void archiveCatalogCharacters(rowsFor(ids).filter(row => !row.archived).map(row => row.id)).then(() => { if (selecting) endSelection() })
+        void endSelectionAfter(archiveCatalogCharacters(rowsFor(ids).filter(row => !row.archived).map(row => row.id)))
     }
     function restore(ids: string[]) {
-        void restoreCatalogCharacters(rowsFor(ids).filter(row => row.archived).map(row => row.id)).then(() => { if (selecting) endSelection() })
+        void endSelectionAfter(restoreCatalogCharacters(rowsFor(ids).filter(row => row.archived).map(row => row.id)))
     }
     function recover(ids: string[]) {
-        void recoverCatalogCharacters(ids).then(() => { if (selecting) endSelection() })
+        void endSelectionAfter(recoverCatalogCharacters(ids))
     }
     function moveTo(ids: string[], drop: CatalogDrop) {
         moveSheet = null

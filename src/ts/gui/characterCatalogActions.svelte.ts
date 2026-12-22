@@ -197,53 +197,61 @@ const removeCharacters = (ids: string[], type: 'normal' | 'permanent') => eachCh
     return 'stop'
 })
 
+// Each action below resolves whether it changed a character, which it does not when it is cancelled or refused.
+
 /** Moves characters to the trash after one confirmation; undo puts them back where they were. */
-export async function trashCatalogCharacters(ids: string[], names: string[]) {
-    if (!ids.length || generating() || !await confirmRemoval(ids, names, false)) return
+export async function trashCatalogCharacters(ids: string[], names: string[]): Promise<boolean> {
+    if (!ids.length || generating() || !await confirmRemoval(ids, names, false)) return false
     const before = currentCatalogOrder()
     const trashed = await removeCharacters(ids, 'normal')
-    if (!trashed.length) return
+    if (!trashed.length) return false
     const message = count(text().trashed, trashed.length)
     // Undo would also revert an order change made while trashing, so it is offered only for the order trashing alone leaves.
     if (orderIs(repairCharacterOrder(before, activeCharacterIds(DBState.db.characters)))) undoableOrder(message, before, [], () => recoverFromTrash(trashed))
     else showCatalogToast(message)
+    return true
 }
 
-export async function recoverCatalogCharacters(ids: string[]) {
+export async function recoverCatalogCharacters(ids: string[]): Promise<boolean> {
     const recovered = await recoverFromTrash(ids)
-    if (!recovered.length) return
+    if (!recovered.length) return false
     showCatalogToast(count(text().recovered, recovered.length), [{
         label: text().undo,
         run: async () => {
             if ((await removeCharacters(recovered, 'normal')).length) showCatalogToast(text().undone)
         },
     }])
+    return true
 }
 
-export async function deleteCatalogCharacters(ids: string[], names: string[]) {
-    if (!ids.length || generating() || !await confirmRemoval(ids, names, true)) return
+export async function deleteCatalogCharacters(ids: string[], names: string[]): Promise<boolean> {
+    if (!ids.length || generating() || !await confirmRemoval(ids, names, true)) return false
     const deleted = await removeCharacters(ids, 'permanent')
-    if (deleted.length) showCatalogToast(count(text().deleted, deleted.length))
+    if (!deleted.length) return false
+    showCatalogToast(count(text().deleted, deleted.length))
+    return true
 }
 
-export async function archiveCatalogCharacters(ids: string[], confirm = true) {
+export async function archiveCatalogCharacters(ids: string[], confirm = true): Promise<boolean> {
     const archived = await archiveCharactersWithConfirmation(ids, confirm)
-    if (!archived.length) return
+    if (!archived.length) return false
     showCatalogToast(count(text().archived, archived.length), [{
         label: text().undo,
         run: async () => {
             if ((await restoreArchivedCharacters(archived, false)).length) showCatalogToast(text().undone)
         },
     }])
+    return true
 }
 
-export async function restoreCatalogCharacters(ids: string[]) {
+export async function restoreCatalogCharacters(ids: string[]): Promise<boolean> {
     const restored = await restoreArchivedCharacters(ids, true)
-    if (!restored.length) return
+    if (!restored.length) return false
     showCatalogToast(count(text().restored, restored.length), [{
         label: text().undo,
         run: async () => {
             if ((await archiveCharactersWithConfirmation(restored, false)).length) showCatalogToast(text().undone)
         },
     }])
+    return true
 }

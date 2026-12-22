@@ -123,6 +123,8 @@ const button = (text: string) => [...document.querySelectorAll<HTMLButtonElement
 const tab = (label: string) => [...document.querySelectorAll<HTMLButtonElement>('.catalog-tab')].find(element => element.textContent?.startsWith(label))!
 const pointer = (target: EventTarget, type: string, pointerType: string, clientX = 10, clientY = 10) =>
     target.dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, pointerId: 1, pointerType, button: 0, clientX, clientY }))
+/** The click a browser sends after a pointer press. `element.click()` stands for a keyboard activation. */
+const tap = (target: EventTarget) => target.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 }))
 const toast = () => document.querySelector('.catalog-toast span')?.textContent
 const order = () => (DBState.db.characterOrder as (string | folder)[]).map(entry => typeof entry === 'string' ? entry : `${entry.id}[${entry.data.join(',')}]`)
 
@@ -238,7 +240,7 @@ describe('CharacterCatalog', () => {
         pointer(item('a'), 'pointerdown', 'touch')
         vi.advanceTimersByTime(400)
         pointer(window, 'pointerup', 'touch')
-        item('a').click()
+        tap(item('a'))
         await tick()
         expect(changeChar).not.toHaveBeenCalled()
         expect(document.querySelector('.catalog-ttl')?.textContent).toBe(strings.selected.replace('{0}', '1'))
@@ -249,7 +251,7 @@ describe('CharacterCatalog', () => {
         pointer(item('F'), 'pointerdown', 'touch')
         vi.advanceTimersByTime(400)
         pointer(window, 'pointerup', 'touch')
-        item('F').click()
+        tap(item('F'))
         await tick()
         expect([...document.querySelectorAll('[role="menuitem"]')].map(element => element.textContent?.trim()))
             .toEqual([language.risuNest.folderManager.dialog, strings.expand, strings.selectInside])
@@ -263,6 +265,47 @@ describe('CharacterCatalog', () => {
         item('a').click()
         await tick()
         expect(changeChar).toHaveBeenCalledWith(0)
+    })
+
+    it('lists each character and folder once when the order repeats them, and moves within the repaired order', async () => {
+        DBState.db.characters = ['a', 'b', 'c', 'd'].map(id => character(id, id.toUpperCase(), 0))
+        DBState.db.characterOrder = ['a', folderOf('F', 'First', ['b', 'b']), folderOf('F', 'Second', ['c']), 'a', 'd']
+        catalogView.openFolders = ['F']
+        show()
+        await tick()
+        expect(ids().sort()).toEqual(['F', 'F-2', 'a', 'b', 'd'])
+
+        document.querySelector<HTMLButtonElement>(`[aria-label="${language.select}"]`)!.click()
+        await tick()
+        item('d').querySelector<HTMLButtonElement>('[role="checkbox"]')!.click()
+        await tick()
+        button(strings.moveToFolder).click()
+        await tick()
+        ;[...document.querySelectorAll<HTMLButtonElement>('.catalog-opt')].find(option => option.textContent?.includes('Second'))!.click()
+        await tick()
+        expect(order()).toEqual(['a', 'F[b]', 'F-2[c,d]'])
+    })
+
+    it('keeps the selection when moving it to the trash is cancelled', async () => {
+        vi.mocked(alertCheckboxConfirm).mockResolvedValueOnce({ confirmed: false, checked: false })
+        DBState.db.characters = ['a', 'b'].map(id => character(id, id.toUpperCase(), 0))
+        DBState.db.characterOrder = ['a', 'b']
+        show()
+        await tick()
+        document.querySelector<HTMLButtonElement>(`[aria-label="${language.select}"]`)!.click()
+        await tick()
+        item('a').querySelector<HTMLButtonElement>('[role="checkbox"]')!.click()
+        await tick()
+        const selection = () => document.querySelector('.catalog-ttl')?.textContent
+
+        button(language.remove).click()
+        await vi.waitFor(() => expect(alertCheckboxConfirm).toHaveBeenCalledOnce())
+        await new Promise(resolve => setTimeout(resolve))
+        expect(selection()).toBe(strings.selected.replace('{0}', '1'))
+
+        button(language.remove).click()
+        await vi.waitFor(() => expect(selection()).toBeUndefined())
+        expect(order()).toEqual(['b'])
     })
 
     it('moves selected characters into a folder from the move sheet and undoes it', async () => {
