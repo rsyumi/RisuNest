@@ -141,9 +141,12 @@ export function trackRerollOutput(chat: Chat, message: Message, index?: number, 
         if (index !== undefined && recovery.firstOutput?.id === message.chatId) {
             recovery.startIndex = Math.max(0, index - recovery.firstOutput.offset)
         }
-        // A continuation of a row that someone edited holds their text, so a recovery must not take it for its own.
+        // A continuation of a row that someone edited holds their text. The record keeps the text from before the edit,
+        // so a recovery does not take the row for its own.
         const written = chat.message[uniqueMessageIndex(chat.message, previousId)]
+        const recorded = previousId ? recovery.outputs[previousId] : undefined
         if (!written || isOwnedOutput(recovery, written)) recovery.outputs[message.chatId] = safeStructuredClone(message)
+        else if (recorded) recovery.outputs[message.chatId] = recorded
     }
 }
 

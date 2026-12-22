@@ -142,14 +142,16 @@ describe('durable response candidates', () => {
         expect(f.chat.message.map((message) => message.data)).toEqual(['question', 'original'])
     })
 
-    it.each([true, false])('keeps an edited part and its continuation when the app closes before the reroll ends, new ID=%s', async renamed => {
+    it.each([
+        [true, []], [false, []], [true, ['line']],
+    ])('keeps an edited part and its continuation when the app closes before the reroll ends, new ID=%s, after %j', async (renamed, lines) => {
         const f = fixture()
         const closed: Chat[] = []
         f.options.generate = async () => {
-            const reply = captureGenerationConversationOperation({
-                chat: f.chat, getCurrentChat: () => f.chat, session: null, getCurrentSession: () => null, append: message('partial'),
-            })
-            f.chat.message[1].data = 'edited'
+            const [reply] = [...lines, 'partial'].map(data => captureGenerationConversationOperation({
+                chat: f.chat, getCurrentChat: () => f.chat, session: null, getCurrentSession: () => null, append: message(data),
+            })).slice(-1)
+            f.chat.message.at(-1)!.data = 'edited'
             closed.push(structuredClone(f.chat))
             for (const data of ['edited mo', 'edited more']) {
                 expect(reply.commitMessage({ ...reply.snapshot()!, data, chatId: renamed ? 'continued' : reply.messageId })).toBe(true)
@@ -160,7 +162,7 @@ describe('durable response candidates', () => {
         await generateResponseCandidate(f.options)
         for (const [index, chat] of closed.entries()) {
             expect(recoverInterruptedReroll(chat, null)).toBe(true)
-            expect(chat.message.map(row => row.data)).toEqual(['question', ['edited', 'edited mo', 'edited more'][index]])
+            expect(chat.message.map(row => row.data)).toEqual(['question', ...lines, ['edited', 'edited mo', 'edited more'][index]])
             expect(moveResponseCandidate(chat, null, -1, f.options.createId)).toBe(true)
             expect(chat.message.map(row => row.data)).toEqual(['question', 'original'])
         }
