@@ -903,7 +903,10 @@ async function applyScriptRegex(
                     origin: mode === 'editdisplay' ? 'display' : undefined,
                 })
             } catch (error) {
-                if (!isConversationStop(error) || options.outputPosition?.index() == null) throw error
+                // A display hides what its rules match even when the write fails. A chat that changed or was left
+                // ends the pass, which the screen repeats.
+                if (mode === 'editdisplay' && !isConversationStop(error)) console.error(error)
+                else if (!isConversationStop(error) || options.outputPosition?.index() == null) throw error
             }
             conversationOperationCommitted = true
         }
@@ -1008,9 +1011,13 @@ async function applyScriptRegex(
                         }
                     }
                     else if((outScript.startsWith('@@inject') || entry.actions.includes('inject')) && chatID !== -1){
-                        const replaced = await regex('replace', data, '')
+                        const text = data
+                        const replaced = await regex('replace', text, '')
+                        // A display hides the match even when the write fails. The other modes store or send
+                        // their result, so a text that reaches no message stays in it.
+                        if (mode === 'editdisplay') data = replaced
                         if (invocation) {
-                            invocation.inject(chatID, data)
+                            invocation.inject(chatID, text)
                         } else if (!captureContext) {
                             const selchar = operationDatabase.characters.find(
                                 (candidate) => candidate.chaId === conversationOwner?.selectedCharacterId,
@@ -1021,15 +1028,14 @@ async function applyScriptRegex(
                                 ? null
                                 : findActiveHistoryWindow(selchar.chaId, chat.id)
                             const shown = mode === 'editdisplay' ? getHistoryMessage(historyWindow?.chat ?? chat, chatID) : undefined
-                            const admitted = !shown || admitDisplayEdit(selchar.chaId, chat.id, chatID, shown, data)
+                            const admitted = !shown || admitDisplayEdit(selchar.chaId, chat.id, chatID, shown, text)
                             if (windowCopy) {
-                                const index = toWindowIndex(chat, chatID)
-                                if (chat.message[index]) chat.message[index].data = data
+                                chat.message[toWindowIndex(chat, chatID)].data = text
                             }
                             else if (!historyWindow) {
-                                if (admitted) chat.message[options.promptInjectIndex ?? chatID].data = data
+                                if (admitted) chat.message[options.promptInjectIndex ?? chatID].data = text
                             }
-                            else if (admitted && !writeHistoryWindowMessage(historyWindow, chatID, (message) => ({ ...message, data }))) {
+                            else if (admitted && !writeHistoryWindowMessage(historyWindow, chatID, (message) => ({ ...message, data: text }))) {
                                 throw new ConversationSessionInactiveError()
                             }
                         }
