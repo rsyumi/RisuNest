@@ -265,6 +265,21 @@ it.each([
     expect(result.chats.slice(1)).toEqual(chats.slice(summarized.flat().length))
 })
 
+it.each([false, true])('searches summaries split by a pattern whose optional group did not match (experimental: %s)', async (useExperimentalImpl) => {
+    const preset = createHypaV3Preset('Separator', {
+        memoryTokensRatio: 0.4, recentMemoryRatio: 0, similarMemoryRatio: 1, queryChatCount: 1,
+        preserveOrphanedMemory: false, useExperimentalImpl, summaryChunkSeparator: '/\\n(- )?/',
+    })
+    setDatabaseLite({ maxResponse: 128, hypaModel: 'MiniLM', hypaV3PresetId: 0, hypaV3Presets: [preset] } as never)
+    const chats = ['a', 'b'].map((memo) => ({ role: 'user', content: `said ${memo}`, memo })) as any[]
+    const result = await hypaMemoryV3(chats, tokenTotal(chats), 4096, {
+        id: 'separator', message: [],
+        hypaV3Data: { summaries: [{ text: 'First event\nSecond event', chatMemos: ['a'], isImportant: false }] },
+    } as unknown as Chat, { type: 'character', chaId: 'owner', name: 'Owner' } as character, tokenizer([]))
+    expect(result.error).toBeUndefined()
+    expect(result.chats[0].content).toContain('First event')
+})
+
 it.each([false, true])('retains failed summary diagnostics in the error log (experimental: %s)', async (useExperimentalImpl) => {
     const { requestChatData } = await import('../request/request')
     const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined)

@@ -121,11 +121,11 @@ const summarySeparator = "\n\n";
 function splitBySeparator(text: string, separator: string): string[] {
     try {
         const regexMatch = separator.match(/^\/(.+)\/([gimuy]*)$/);
-        if (regexMatch) {
-            const [, pattern, flags] = regexMatch;
-            return text.split(new RegExp(pattern, flags));
-        }
-        return text.split(new RegExp(separator));
+        const pattern = regexMatch
+            ? new RegExp(regexMatch[1], regexMatch[2])
+            : new RegExp(separator);
+        // An optional group that did not match leaves undefined between the parts.
+        return text.split(pattern).filter((part) => part !== undefined);
     } catch {
         return text.split("\n\n");
     }
