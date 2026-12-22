@@ -1,6 +1,6 @@
 import { readFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import gemma4Reference from '../../tests/fixtures/tokenizer/gemma4.json'
 
 const harness = vi.hoisted(() => ({
@@ -360,6 +360,20 @@ describe('strong ban native batch routing', () => {
         const actual = await strongBan('fallback-target', { 42: -5 })
 
         expect(actual).toEqual(expected)
+    })
+
+    it('adds the kept tokens of a word to the current bias and computes them again for another tokenizer', async () => {
+        harness.nativeBatch.mockResolvedValue(null)
+        harness.modelTokenizer = 1
+        onTestFinished(() => { harness.modelTokenizer = 1 })
+        const banned = await strongBan('target', {})
+        expect(await strongBan('target', { 42: -5 })).toEqual({ ...banned, 42: -5 })
+
+        harness.modelTokenizer = 2
+        const switched = await strongBan('target', {})
+        expect(switched).not.toEqual(banned)
+        localStorage.clear()
+        expect(await strongBan('target', {})).toEqual(switched)
     })
 
     it('forgets the result kept for the bias row that asked for it', async () => {
