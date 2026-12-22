@@ -1,0 +1,3 @@
+"NSFaceIDUsageDescription" = "RisuNest uses Face ID to unlock the app.";
+"NSCameraUsageDescription" = "Scan a QR code you choose to connect RisuNest.";
+"NSLocalNetworkUsageDescription" = "Connect to a local AI provider or RisuNest sync server that you choose.";

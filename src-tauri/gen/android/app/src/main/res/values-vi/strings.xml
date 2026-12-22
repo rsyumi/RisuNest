@@ -1,0 +1,25 @@
+<resources>
+    <string name="press_back_again_to_exit">Nhấn nút Quay lại lần nữa để thoát</string>
+    <string name="renderer_recovery_warning">Trình kết xuất Android WebView đã dừng trong phiên trước. Dữ liệu đã lưu đã được mở lại, nhưng bạn có thể cần nhập lại những thay đổi gần đây chưa được lưu.</string>
+    <string name="webview_provider_missing">Android System WebView không khả dụng. Hãy cài đặt hoặc bật thành phần này trước khi dùng ứng dụng.</string>
+    <string name="webview_provider_outdated">Phiên bản Android System WebView %1$s quá cũ để chạy ứng dụng này. Hãy cập nhật lên phiên bản %2$d trở lên.</string>
+    <string name="webview_provider_unknown_version">Không thể xác định phiên bản của trình cung cấp Android System WebView %1$s. Hãy cập nhật trình cung cấp này trước khi dùng ứng dụng.</string>
+    <string name="generation_notification_channel">Tác vụ nền</string>
+    <string name="generation_notification_title">Đang tạo</string>
+    <string name="generation_notification_text">AI đang tạo nội dung.</string>
+    <string name="background_notification_title">Tác vụ đang chạy</string>
+    <string name="background_backup">Đang sao lưu</string>
+    <string name="background_restore">Đang khôi phục</string>
+    <string name="background_sync">Đang đồng bộ hóa</string>
+    <string name="background_import">Đang nhập</string>
+    <string name="background_export">Đang xuất</string>
+    <string name="background_maintenance">Đang dọn dẹp</string>
+    <string name="background_running_title">Đang chạy trong nền</string>
+    <string name="background_running_text">RisuNest vẫn đang chạy trong nền.</string>
+    <string name="exit_still_saving">Đang chờ lưu</string>
+    <string name="exit_without_saving_warning">Nếu thoát bây giờ, bạn có thể mất những thay đổi chưa lưu.</string>
+    <string name="exit_wait">Chờ</string>
+    <string name="exit_now">Thoát</string>
+    <string name="completion_notification_channel">Đã tạo xong phản hồi</string>
+    <string name="opened_file_prepare_failed">Không thể nhập tệp đã chọn. Hãy mở lại tệp.</string>
+</resources>

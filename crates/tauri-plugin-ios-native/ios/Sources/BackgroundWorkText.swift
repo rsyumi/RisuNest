@@ -26,15 +26,15 @@ enum LiveActivityTiming {
 enum BackgroundWorkText {
     static let kinds = ["generation", "backup", "restore", "sync", "import", "export", "maintenance"]
 
-    static func label(_ kind: String, korean: Bool) -> String? {
+    static func label(_ kind: String, bundle: Bundle = .main) -> String? {
         switch kind {
-        case "generation": return korean ? "응답 생성 중" : "Generating a response"
-        case "backup": return korean ? "백업 중" : "Backing up"
-        case "restore": return korean ? "복원 중" : "Restoring"
-        case "sync": return korean ? "동기화 중" : "Syncing"
-        case "import": return korean ? "가져오는 중" : "Importing"
-        case "export": return korean ? "내보내는 중" : "Exporting"
-        case "maintenance": return korean ? "정리 중" : "Cleaning up"
+        case "generation": return NSLocalizedString("Generating a response", bundle: bundle, comment: "")
+        case "backup": return NSLocalizedString("Backing up", bundle: bundle, comment: "")
+        case "restore": return NSLocalizedString("Restoring", bundle: bundle, comment: "")
+        case "sync": return NSLocalizedString("Syncing", bundle: bundle, comment: "")
+        case "import": return NSLocalizedString("Importing", bundle: bundle, comment: "")
+        case "export": return NSLocalizedString("Exporting", bundle: bundle, comment: "")
+        case "maintenance": return NSLocalizedString("Cleaning up", bundle: bundle, comment: "")
         default: return nil
         }
     }
@@ -42,12 +42,12 @@ enum BackgroundWorkText {
     /// iOS refuses updates while only the audio keeps the app running, so what shows away from the screen is what
     /// was sent before leaving and has to stay true until the activity ends. Always keeping the app running outlasts
     /// any work, so it shows only that; otherwise the activity ends with the work and names it.
-    static func liveActivity(work: [BackgroundWork], keepRunning: Bool, leftAt: Date?, korean: Bool) -> LiveActivityText? {
-        if keepRunning { return LiveActivityText(title: korean ? "백그라운드 실행 중" : "Running in background", since: leftAt) }
-        let held = work.filter { label($0.kind, korean: korean) != nil }
-        let labels = kinds.filter { kind in held.contains { $0.kind == kind } }.compactMap { label($0, korean: korean) }
+    static func liveActivity(work: [BackgroundWork], keepRunning: Bool, leftAt: Date?, bundle: Bundle = .main) -> LiveActivityText? {
+        if keepRunning { return LiveActivityText(title: NSLocalizedString("Running in background", bundle: bundle, comment: ""), since: leftAt) }
+        let held = work.filter { label($0.kind, bundle: bundle) != nil }
+        let labels = kinds.filter { kind in held.contains { $0.kind == kind } }.compactMap { label($0, bundle: bundle) }
         guard let first = labels.first else { return nil }
-        let title = labels.count == 1 ? first : (korean ? "작업 진행 중" : "Background tasks")
+        let title = labels.count == 1 ? first : NSLocalizedString("Background tasks", bundle: bundle, comment: "")
         return LiveActivityText(title: title, since: held.map(\.startedAt).min())
     }
 }

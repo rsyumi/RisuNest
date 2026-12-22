@@ -1,0 +1,3 @@
+"NSFaceIDUsageDescription" = "RisuNest dùng Face ID để mở khóa ứng dụng.";
+"NSCameraUsageDescription" = "Quét mã QR bạn chọn để kết nối RisuNest.";
+"NSLocalNetworkUsageDescription" = "Kết nối với nhà cung cấp AI cục bộ hoặc máy chủ đồng bộ RisuNest bạn chọn.";

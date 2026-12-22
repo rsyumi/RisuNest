@@ -1,0 +1,3 @@
+"NSFaceIDUsageDescription" = "Face IDでRisuNestのロックを解除します。";
+"NSCameraUsageDescription" = "RisuNestを接続するために、選択したQRコードをスキャンします。";
+"NSLocalNetworkUsageDescription" = "選択したローカルのAIプロバイダーまたはRisuNest同期サーバーに接続します。";

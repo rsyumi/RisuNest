@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -47,6 +48,7 @@ let package = Package(
 `)
 function run(filter, fails = false, cleanupInvariant = false) {
     const result = spawnSync('swift', ['test', '--package-path', root, '--filter', filter], {
+        env: { ...process.env, RISUNEST_IOS_RESOURCES: fileURLToPath(new URL('../src-tauri/gen/apple/risunest_iOS/', import.meta.url)) },
         encoding: 'utf8', timeout: 300_000, maxBuffer: 8 * 1024 * 1024,
     })
     const output = (result.stdout ?? '') + (result.stderr ?? '')

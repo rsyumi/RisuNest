@@ -1,0 +1,25 @@
+<resources>
+    <string name="press_back_again_to_exit">再按一次返回键即可退出</string>
+    <string name="renderer_recovery_warning">上次会话期间，Android WebView 渲染器已停止运行。已重新打开保存的数据，但你可能需要重新输入最近未保存的更改。</string>
+    <string name="webview_provider_missing">Android 系统 WebView 不可用。请先安装或启用它，再使用此应用。</string>
+    <string name="webview_provider_outdated">Android 系统 WebView %1$s 版本过旧，无法运行此应用。请更新至 %2$d 或更高版本。</string>
+    <string name="webview_provider_unknown_version">无法确定 Android 系统 WebView 提供程序 %1$s 的版本。请先更新该提供程序，再使用此应用。</string>
+    <string name="generation_notification_channel">后台任务</string>
+    <string name="generation_notification_title">正在生成</string>
+    <string name="generation_notification_text">AI 正在生成内容。</string>
+    <string name="background_notification_title">任务进行中</string>
+    <string name="background_backup">正在备份</string>
+    <string name="background_restore">正在恢复</string>
+    <string name="background_sync">正在同步</string>
+    <string name="background_import">正在导入</string>
+    <string name="background_export">正在导出</string>
+    <string name="background_maintenance">正在清理</string>
+    <string name="background_running_title">正在后台运行</string>
+    <string name="background_running_text">RisuNest 将继续在后台运行。</string>
+    <string name="exit_still_saving">等待保存</string>
+    <string name="exit_without_saving_warning">立即退出可能会丢失未保存的更改。</string>
+    <string name="exit_wait">等待</string>
+    <string name="exit_now">退出</string>
+    <string name="completion_notification_channel">回复生成完毕</string>
+    <string name="opened_file_prepare_failed">无法导入所选文件。请重新打开该文件。</string>
+</resources>
