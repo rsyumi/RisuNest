@@ -1944,7 +1944,7 @@ describe('received changes around the selected character or conversation', () =>
         expect(saveFailures).toEqual([])
     })
 
-    it.each([true, false])('stores no greeting for the open chat when other devices change or remove one (windowed=%s)', async (windowed) => {
+    it.each([true, false])('stores no default of the open chat when other devices change or remove a value (windowed=%s)', async (windowed) => {
         const { store, receive, field, live, save, saveFailures } = await openHalfReceived(windowed, ['new-chat'])
         const greeting = field('conversation', 'new', 'new-chat', 'fmIndex')
         const steps: [PersistentUnitMutation | string, number][] = [
@@ -2051,7 +2051,7 @@ describe('received changes around the selected character or conversation', () =>
         const commit = vi.spyOn(store, 'commit')
         const { desc: _desc, ...rest } = (await access.getCharacterFromIndex(index, context))!
         const { fmIndex: _greeting, localLore: _lore, ...chat } = rest.chats[0]
-        await access.setCharacterToIndex(index, { ...rest, name: 'Written again', chats: [chat] }, context)
+        await access.setCharacterToIndex(index, { ...rest, name: 'Written again', chats: [chat] } as never, context)
         expect(commit.mock.calls.flatMap(([input]) => input.unitMutations ?? [])).toEqual([{ key: field('character', characterId, 'name'), type: 'set', value: 'Written again' }])
     })
 

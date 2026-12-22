@@ -8,7 +8,7 @@ import { captureMaterializedCharacter, captureMaterializedConversation, CHARACTE
 import { getCatalogCountMetadata, isWorkingSetCharacterStub, patchCatalogCharacterField } from './workingSetCatalog'
 import { defineOwnEnumerableProperty } from './ownEnumerableProperty'
 import { rootDraft, type RootEntries } from './entryBaselines'
-import { isUnusedFirstChat, restoreShownDefaults } from './shownDefaults'
+import { fillShownDetail, isUnusedFirstChat, restoreShownDefaults } from './shownDefaults'
 import { createRootReadPlan, isRootMemberField, planRootMember, readRootPlan, type RootReadPlan } from './storeSelectors'
 
 type CompleteCharacter = character
@@ -377,8 +377,9 @@ export async function applyLwwWorkingSetUnits(
     }
     // A field that was removed shows its default again.
     for (const id of new Set(keys.flatMap(([kind, id]) => kind === 'character' || kind === 'conversation' ? [id] : []))) {
-        const live = charactersById.get(id)
+        const live = charactersById.get(id), before = baselineById.get(id)
         if (live && !isWorkingSetCharacterStub(live)) restoreShownDefaults(live)
+        if (before) fillShownDetail(before)
     }
     afterProjection?.()
     return baseline
