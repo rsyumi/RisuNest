@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import { createPersistenceCanonicalCapture } from './reactivePersistenceCapture.svelte'
 import { createPersistentSaveObserverHarness } from './tests/persistentSaveObserverHarness.svelte'
 import {
@@ -7,7 +7,7 @@ import {
     PluginStorageCaptureCache,
 } from './saveCoordinatorHelpers'
 import type { character, Database } from './database.svelte'
-import { recordShownDefaults } from './shownDefaults'
+import { forgetShownDefaults, recordShownDefaults } from './shownDefaults'
 import { captureMaterializedCharacter, diffMaterializedCharacter } from './persistentUnitCapture'
 import { cloneConversationByMessage } from './conversationInsertPages'
 import { RevisionConflictError, type WorkingSetCommit } from './persistentDataStore'
@@ -138,6 +138,7 @@ describe('production reactive persistence captures', () => {
         const cached = createPersistenceCanonicalCapture({ root: () => state.database, pluginStorage: () => null,
             presets: () => [], character: () => state.database.characters[0], characters: () => state.database.characters })
         recordShownDefaults({}, 0, owner)
+        onTestFinished(forgetShownDefaults)
         const captured = () => [captureMaterializedCharacter(state.database.characters[0]), cached.materializedCharacters!().get('opened')!].map((value) => value.chats.length)
         expect(captured()).toEqual([0, 0])
         state.database.characters[0].chats[0].message.push({ role: 'user', data: 'First' })

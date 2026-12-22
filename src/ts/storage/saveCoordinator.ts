@@ -2337,14 +2337,16 @@ export class SaveCoordinator {
             if (stored.value.chaId !== characterId) {
                 throw new Error(`Character ${characterId} returned mismatched detail`)
             }
-            const character = canonicalClone(stored.value)
+            const shown = canonicalClone(stored.value)
+            fillShownDetail(shown)
+            const character = canonicalClone(shown)
             this.operationTrace?.phase('preparation', revision)
             await mutate({ character })
             // Folders belong to the conversation order unit, which this write does not touch.
             const fixedFields = new Set(['chats', 'chaId', 'chatFolders'])
             for (const field of fixedFields) {
                 if (!canonicalValuesEqual((character as unknown as Record<string, unknown>)[field],
-                    (stored.value as unknown as Record<string, unknown>)[field])) {
+                    (shown as unknown as Record<string, unknown>)[field])) {
                     throw new TypeError('A character detail mutation cannot change its identity, chats or chat folders')
                 }
             }
@@ -2420,6 +2422,7 @@ export class SaveCoordinator {
                 character: canonicalClone(characterValue.value),
                 ...(orderValue ? { root: view } : {}),
             } as PersistentCharacterMutationState<Order>
+            fillShownDetail(state.character)
             this.operationTrace?.phase('preparation', revision)
             const outcome = await mutate(state)
             const deleting = typeof outcome === 'object' && outcome?.delete === true

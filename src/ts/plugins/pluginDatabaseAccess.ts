@@ -687,6 +687,7 @@ export function createPluginDatabaseAccess(
         return [unit.type === 'set' ? { type: 'set' as const, owner, key, value: unit.value } : { type: 'delete' as const, owner, key }]
     }))
     const readBaselines = new PluginReadBaselines(dependencies.owner, dependencies.getStorageAuthorityEpoch)
+    const acquirePin = async (revision: DataRevision) => readingShownDefaults(await dependencies.store.acquireRevision(revision))
     // A database diff never looks past the submitted keys, so admission copies only those from the working copy.
     const admissionDatabase = (submitted: Record<string, unknown>) => {
         const live = dependencies.getCompatibilityDatabase() as unknown as Record<string, unknown>
@@ -832,7 +833,7 @@ export function createPluginDatabaseAccess(
         if (admission && hydratedDetail && admission.chats.every(chat => hydratedChats.has(chat.id))) return project(admission)
         const revision = dependencies.getPersistentRevision()
         const authority = dependencies.getStorageAuthorityEpoch()
-        const pin = dependencies.store.acquireRevision(revision)
+        const pin = acquirePin(revision)
         return pin.then(reader => withPersistentRevisionLease(reader, async reader => {
             assertPinnedRevision(revision, reader.revision, 'Plugin admission')
             dependencies.assertPersistentMutationAllowed(authority)
@@ -879,7 +880,7 @@ export function createPluginDatabaseAccess(
         }
         const revision = dependencies.getPersistentRevision()
         const authority = dependencies.getStorageAuthorityEpoch()
-        const pin = dependencies.store.acquireRevision(revision)
+        const pin = acquirePin(revision)
         return pin.then(reader => withPersistentRevisionLease(reader, async reader => {
             assertPinnedRevision(revision, reader.revision, 'Plugin conversation admission')
             dependencies.assertPersistentMutationAllowed(authority)
@@ -913,7 +914,7 @@ export function createPluginDatabaseAccess(
         if (!needsPinned) return Promise.resolve(captured)
         const revision = dependencies.getPersistentRevision()
         const authority = dependencies.getStorageAuthorityEpoch()
-        const pin = dependencies.store.acquireRevision(revision)
+        const pin = acquirePin(revision)
         return pin.then(reader => withPersistentRevisionLease(reader, async reader => {
             assertPinnedRevision(revision, reader.revision, 'Plugin database admission')
             dependencies.assertPersistentMutationAllowed(authority)
@@ -979,13 +980,13 @@ export function createPluginDatabaseAccess(
         return { reader, settings }
     }
     const acquireCurrentRevisionReader = async (beforePin?: () => void): Promise<ScopedRevisionLease> => {
-        const reader = readingShownDefaults(await acquireCurrentRevisionWithRetry(
+        const reader = await acquireCurrentRevisionWithRetry(
             (revision) => {
                 beforePin?.()
-                return dependencies.store.acquireRevision(revision)
+                return acquirePin(revision)
             },
             () => readCurrentRevision(dependencies.store),
-        ))
+        )
         try {
             const selected = dependencies.getLiveRuntime ? dependencies.captureSelectedConversationTarget() : null
             if (dependencies.getLiveRuntime && selected && selected.storeRevision === reader.revision) {
@@ -1857,7 +1858,7 @@ export function createProductionPluginChatOutputProjector(
                 await owner.adoptRevision(error.actualRevision)
             }
         }
-        return withPersistentRevisionLease(lease, async (reader) => {
+        return withPersistentRevisionLease(readingShownDefaults(lease), async (reader) => {
             const detail = await reader.readCharacter(input.characterId)
             if (!detail) throw new Error(`Missing listener character ${input.characterId}`)
             assertPinnedRevision(reader.revision, detail.revision, 'Listener character')
