@@ -22,6 +22,8 @@ import type {
     PersistentRevisionReader,
 } from './persistentDataStore'
 import { readCurrentRevision, RevisionConflictError } from './persistentDataStore'
+import { fillLorebookText } from './lorebookText'
+import { restoreStreamingConversationState } from './streamingConversationRegistry'
 import {
     createConversationSummaryFromMetadata,
     createConversationSummaryStub,
@@ -1607,8 +1609,12 @@ export class ActiveWorkingSet {
             )
         }
         const beforeDetail = hydrated.persistedDetail
-        const afterDetail = captureCharacterDetail(normalized)
         const beforeMetadata = captureConversationMetadata(hydrated.selectedMetadata.conversation as Chat) as Omit<Chat, 'message'>
+        // Publishing makes these changes in the page, which the recorded change has to match.
+        // The filled text is saved; the streaming state belongs to this document and is not.
+        fillLorebookText(selectedConversation.localLore)
+        for (const chat of [beforeMetadata as Chat, selectedConversation]) restoreStreamingConversationState(chat)
+        const afterDetail = captureCharacterDetail(normalized)
         const afterMetadata = captureConversationMetadata(selectedConversation) as Omit<Chat, 'message'>
         const activationChange: WindowedConversationActivationChange = {}
         if (!isEqual({ ...beforeDetail, chatFolders: beforeDetail.chatFolders ?? [] }, afterDetail)) {
@@ -1933,6 +1939,8 @@ export class ActiveWorkingSet {
         } as CompleteCharacter
         const beforeDetail = captureCharacterDetail(resident)
         const afterDetail = captureCharacterDetail(nextCharacter)
+        // Publishing fills these in the page, which the recorded change has to match.
+        fillLorebookText(afterDetail.globalLore)
         const activation: WindowedConversationActivationChange | undefined =
             isEqual(beforeDetail, afterDetail)
                 ? undefined

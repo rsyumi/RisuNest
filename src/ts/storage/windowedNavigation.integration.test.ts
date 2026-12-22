@@ -622,6 +622,54 @@ describe('windowed navigation integration', () => {
         },
     )
 
+    it.each(['lorebook entry without text fields', 'saved streaming flag'] as const)(
+        'opens a character whose selected chat has no first message index and a %s', async (state) => {
+            await withWindowedWriters(async ({ app, reopen, saveFailures }) => {
+                const { runtime, characters } = app
+                const { chaId } = app.getDatabase().characters[1]
+                const chatId = (await runtime.store.queryConversations({ characterId: chaId, order: 'configured', limit: 1 })).items[0].id
+                const field = (name: string) => JSON.stringify(['conversation', chaId, chatId, name])
+                const entry = { key: 'word', content: 'Lore', mode: 'normal' }
+                await runtime.commitPersistentUnitIntent('plugin-setCharacter', [
+                    { key: field('fmIndex'), type: 'delete' },
+                    state === 'saved streaming flag'
+                        ? { key: field('isStreaming'), type: 'set', value: true }
+                        : { key: field('localLore'), type: 'set', value: [entry] },
+                ], [], [])
+
+                expect(await characters.changeChar(1)).toBe(true)
+                expect(runtime.captureSelectedConversationTarget()).toMatchObject({ characterId: chaId, conversationId: chatId })
+                expect(runtime.getSelectedConversationMode()).toBe('windowed')
+                expect(app.getDatabase().characters[1].chats[0].isStreaming ?? false).toBe(false)
+                await runtime.flushPendingDataLocally('opened-incomplete-chat')
+                expect(saveFailures).toEqual([])
+                const stored = (await (await reopen()).readConversationMetadata(chaId, chatId))!.value.conversation
+                expect(stored).toMatchObject(state === 'saved streaming flag'
+                    ? { fmIndex: -1, isStreaming: true }
+                    : { fmIndex: -1, localLore: [{ ...entry, secondkey: '', comment: '' }] })
+            })
+        },
+    )
+
+    it('starts a chat after a lorebook entry without text fields reached the open character', async () => {
+        await withWindowedWriters(async ({ app, reopen, saveFailures }) => {
+            const { runtime, characters } = app
+            const entry = { key: 'word', content: 'Lore', mode: 'normal' }
+            await runtime.commitPersistentUnitIntent('plugin-setCharacter', [
+                { key: JSON.stringify(['character', ownerId, 'globalLore']), type: 'set', value: [entry] },
+            ], [], [])
+            const owner = app.getDatabase().characters[0]
+            const chats = owner.chats.length
+
+            expect(await characters.addNewChat(owner)).toBe(true)
+            await runtime.flushPendingDataLocally('new-chat-after-bare-lore')
+            expect(saveFailures).toEqual([])
+            const reader = await reopen()
+            expect((await reader.queryConversations({ characterId: ownerId, order: 'configured', limit: 10 })).items).toHaveLength(chats + 1)
+            expect((await reader.readCharacter(ownerId))!.value.globalLore).toEqual([{ ...entry, secondkey: '', comment: '' }])
+        })
+    })
+
     it.each([null, {invalid: true}])('rejects a non-array folder projection without defaulting it (%j)', async (folders) => {
         const database = syntheticLibrary('character')
         database.characters[0].chatFolders = folders as unknown as character['chatFolders']
