@@ -145,12 +145,21 @@ export function rerollStart(chat: Chat, recovery: RerollRecovery): number {
  */
 export function rerollRows(chat: Chat): (string | undefined)[] | null {
     const recovery = chat.rerollRecovery
-    if (!recovery) return null
+    if (recovery?.phase !== 'generating') return null
     if (!recovery.firstOutput && recovery.anchorId && uniqueMessageIndex(chat.message, recovery.anchorId) < 0) return null
     const start = rerollStart(chat, recovery)
     if (start < 0) return null
     const following = new Set(recovery.followingIds)
     return chat.message.slice(start).map(message => message.chatId).filter(id => !following.has(id))
+}
+
+/** The recovery with its start where the complete conversation has it now. Rows that came or went before it moved it. */
+export function alignRerollStart(messages: readonly Message[], recovery: RerollRecovery): RerollRecovery {
+    const first = uniqueMessageIndex(messages, recovery.firstOutput?.id)
+    const anchor = first < 0 ? uniqueMessageIndex(messages, recovery.anchorId) : -1
+    const startIndex = first >= 0 ? Math.max(0, first - recovery.firstOutput!.offset)
+        : anchor >= 0 ? anchor + 1 : recovery.startIndex
+    return startIndex === recovery.startIndex ? recovery : { ...recovery, startIndex }
 }
 
 export function rerollProtectedIndexes(messages: readonly Message[], recovery: RerollRecovery, replyIndex: number): number[] {

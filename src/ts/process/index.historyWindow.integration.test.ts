@@ -1939,6 +1939,27 @@ describe('a windowed send through the production runtime', () => {
             } })).toEqual({ completed: true, alerts: [], stored: [...last.slice(0, 9), 'own', 'answer'], former: ['m989', ...last] })
         })
 
+        it('keeps a message that a plugin adds after a new candidate apart from it', async () => {
+            const { pluginV2 } = await import('../plugins/plugins.svelte')
+            const listener = async () => {
+                const access = createStreamingPluginAccess(current.runtime)
+                const context = { pluginName: 'fixture', signal: new AbortController().signal }
+                const chat = (await access.getChatFromIndex(0, 0, context))!
+                chat.message.push({ role: 'user', data: 'plugin', chatId: 'plugin' })
+                try { await access.setChatToIndex(0, 0, chat, context) } finally { access.closeReadBaselines() }
+            }
+            pluginV2.chatOutput.add(listener)
+            try {
+                const rows = ['m989', ...last.slice(1, 9)]
+                expect(await rerollDuring(async () => undefined, { configure: (seed) => {
+                    seed.characters[0].triggerscript = [{ comment: '', type: 'manual', conditions: [], effect: [{ type: 'triggerlua',
+                        code: `function onOutput(id) removeChat(id, 990) end` }] }] as never
+                } })).toMatchObject({ completed: true, alerts: [], stored: [...rows, 'answer', 'plugin'] })
+            } finally {
+                pluginV2.chatOutput.delete(listener)
+            }
+        })
+
         it('continues the message when the loaded messages before it are gone', async () => {
             const removeMany = (session: Session) => void session.replaceRange(session.positionAt(800), 150, [])
             expect(await answerAfter(() => changeConversation(removeMany), { continue: true }))
