@@ -1815,7 +1815,7 @@ describe('received changes around the selected character or conversation', () =>
             const { runtime, live, save, stored, saveFailures } = await openHalfReceived(windowed, ['new-chat'])
             await save()
             const entry = { key: 'a', content: 'Imported lore', secondkey: '', comment: '' } as never
-            const add = ({ character }: { character: Omit<CompleteCharacter, 'chats'> }) => {
+            const add = ({ character }: { character: Omit<Database['characters'][number], 'chats'> }) => {
                 expect(character).toMatchObject({ desc: '', customscript: [], emotionImages: [] })
                 character.globalLore.push(entry)
             }
