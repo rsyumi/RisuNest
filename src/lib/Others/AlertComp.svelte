@@ -24,6 +24,7 @@
     import ModuleChatMenu from "../Setting/Pages/Module/ModuleChatMenu.svelte";
     import { ColorSchemeTypeStore } from "src/ts/gui/colorscheme";
     import Help from "./Help.svelte";
+    import PluginPermissionDialog from "./PluginPermissionDialog.svelte";
     import { getChatBranches } from "src/ts/gui/branches";
     import { translateStackTrace } from "../../ts/sourcemap";
     import { diagnosticInfo, formatErrorDetails } from "src/ts/diagnostics";
@@ -222,6 +223,14 @@
             </div>
         </div>
     </div>
+{:else if $alertStore.type === 'pluginPermissions' && $alertStore.pluginPermissions}
+    {@const dialog = $alertStore}
+    {#key dialog}
+        <PluginPermissionDialog request={dialog.pluginPermissions} onanswer={(allowed) => {
+            dialog.onPluginPermissions?.(allowed);
+            alertStore.set({ type: 'none', msg: '' });
+        }} />
+    {/key}
 {:else if $alertStore.type !== 'none' &&  $alertStore.type !== 'toast' &&  $alertStore.type !== 'cardexport' && $alertStore.type !== 'branches' && $alertStore.type !== 'selectModule' && $alertStore.type !== 'pukmakkurit' && $alertStore.type !== 'requestlogs'}
     <div class="absolute w-full h-full z-modal bg-black/50 flex justify-center items-center" class:vis={ $alertStore.type === 'wait2'}>
         <div class="bg-darkbg p-4 break-any rounded-md flex flex-col max-w-3xl  max-h-full overflow-y-auto">
