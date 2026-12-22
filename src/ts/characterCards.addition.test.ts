@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import goldenCardJson from './storage/tests/roadmap14/fixtures/charx/card-v3.json?raw'
 
 const mocks = vi.hoisted(() => ({
@@ -38,6 +38,7 @@ const mocks = vi.hoisted(() => ({
     exportNativeCharacterCardFromPicker: vi.fn(),
     nextId: 0,
     destinationChosen: true,
+    saveSheetCancelled: false,
     /** The chunks a PNG card read yields, the image last. */
     pngChunks: [] as unknown[],
     submitDelivery: vi.fn(async (_delivery: unknown) => {}),
@@ -85,6 +86,7 @@ vi.mock('./globalApi.svelte', () => ({
     checkCharOrder: vi.fn(),
     downloadFile: vi.fn(async (name: string, data: Uint8Array) => {
         mocks.downloads.push({ name, data: data.slice() })
+        return mocks.destinationChosen
     }),
     forageStorage: {},
     loadAsset: vi.fn(),
@@ -136,7 +138,7 @@ vi.mock('./pngChunk', () => ({
                     data: typeof data === 'string' ? new TextEncoder().encode(data) : data.slice(),
                 })
             }
-            async end() {}
+            async end() { if (mocks.saveSheetCancelled) throw new DOMException('cancelled', 'AbortError') }
         },
     },
 }))
@@ -872,6 +874,28 @@ describe('character card additions', () => {
             await exportCharacterCard({ ...character }, 'png', { spec: 'v3' })
         }
         expect(beginMobileBackgroundTask).toHaveBeenCalledExactlyOnceWith('export', undefined, true)
+    })
+
+    it.each([
+        ['png', 'v2'], ['png', 'v3'], ['charx', 'v3'], ['json', 'v2'], ['json', 'v3'],
+    ] as const)('reports a %s %s card as exported only once it is saved', async (type, spec) => {
+        onTestFinished(() => { mocks.destinationChosen = true })
+        for (const chosen of [false, true]) {
+            mocks.destinationChosen = chosen
+            expect(await exportCharacterCard(plainCharacter(), type, { spec })).toBe(chosen)
+            expect(mocks.alertNormal.mock.calls).toEqual(chosen ? [[language.successExport]] : [])
+            if (!chosen) expect(mocks.status).toBeNull()
+        }
+        expect(mocks.alertError).not.toHaveBeenCalled()
+    })
+
+    it('shows neither an export nor an error when the iOS save sheet is cancelled', async () => {
+        onTestFinished(() => { mocks.saveSheetCancelled = false })
+        mocks.saveSheetCancelled = true
+        expect(await exportCharacterCard(plainCharacter(), 'png', { spec: 'v3' })).toBe(false)
+        expect(mocks.status).toBeNull()
+        expect(mocks.alertNormal).not.toHaveBeenCalled()
+        expect(mocks.alertError).not.toHaveBeenCalled()
     })
 
     it('routes the selected desktop CCv3 CharX through the native leased exporter', async () => {

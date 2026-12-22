@@ -103,13 +103,13 @@ export async function exportModule(module:RisuModule, arg:{
         char.extentions['moduleNoneImage'] = true
     }
     const writer = new LocalWriter()
-    await writer.init(module.name + '.module', ['charx'])
+    if(!await writer.init(module.name + '.module', ['charx'])) return
     // The destination is chosen, so the picker never holds the background task.
-    await runWithMobileBackgroundTask('export', () => exportCharacterCard(char, 'charx', {
+    const saved = await runWithMobileBackgroundTask('export', () => exportCharacterCard(char, 'charx', {
         spec: 'v3',
         writer
     }), undefined, true)
-    if(alertEnd){
+    if(saved && alertEnd){
         alertNormal(language.successExport)
     }
 }
@@ -184,10 +184,8 @@ export async function exportModuleLegacy(module:RisuModule, arg:{
 
     writeByte(0) //end of file
 
-    if(saveData){
-        await downloadFile(module.name + '.risum', apb.buffer)
-    }
-    if(alertEnd){
+    const saved = !saveData || await downloadFile(module.name + '.risum', apb.buffer)
+    if(saved && alertEnd){
         alertNormal(language.successExport)
     }
 

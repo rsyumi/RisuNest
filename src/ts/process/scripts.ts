@@ -121,15 +121,14 @@ export async function processScript(
     return (await processScriptFull(char, data, mode, -1, cbsConditions, options)).data
 }
 
-export function exportRegex(s?:customscript[]){
+export async function exportRegex(s?:customscript[]){
     let db = getDatabase()
     const script = s ?? db.globalscript
     const data = Buffer.from(JSON.stringify({
         type: 'regex',
         data: script
     }), 'utf-8')
-    downloadFile(`regexscript_export.json`,data)
-    alertNormal(language.successExport)
+    if(await downloadFile(`regexscript_export.json`,data)) alertNormal(language.successExport)
 }
 
 export async function importRegex(o?:customscript[]):Promise<customscript[]>{
