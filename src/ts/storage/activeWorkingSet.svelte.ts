@@ -1,6 +1,7 @@
 import type { Chat, Database, Message, character } from './database.svelte'
 import type { CommittedApplyOutcome } from './persistentDataRuntime'
 import { safeStructuredClone } from '../safeStructuredClone'
+import { holdsShownText } from '../shownMessage'
 import type { ConversationOperationCommit } from '../process/conversationOperationContext'
 import { WindowedConversationOverlay, type WindowedRowTarget } from './windowedConversationOverlay'
 import { replaceArrayRange } from '../arrayRange'
@@ -211,6 +212,8 @@ export interface WindowedConversationMutationController {
     isOwnerCurrent?(): boolean
     adoptRewrittenRows?(rewritten: readonly ConversationRowsRewrite[]): void
     editorRow?(): { absoluteIndex: number; message: Message } | null
+    /** The ID of the edited message belonged to no other message, so it finds the message whatever its text is. */
+    readonly soleId?: boolean
     adoptSessionCommit?(commit: ConversationOperationCommit, localIndex: number, messageId: string): number | null
     bindTarget?(localIndex: number): WindowedConversationWriteTarget | null
     prepareTarget?(localIndex: number): Promise<boolean>
@@ -824,7 +827,6 @@ export class ActiveWorkingSet {
         if (state?.kind !== 'windowed' || !this.matchesTarget(state, target) ||
             !Number.isSafeInteger(absoluteIndex) || absoluteIndex < 0 || absoluteIndex >= state.authority.totalMessages) return null
         const overlay = state.authority.overlay!
-        const epoch = overlay.epoch
         // Held before the first read, so a revision installed during the reads moves it with its row.
         const held = overlay.bind(absoluteIndex, evidence)
         const heldIndex = () => this.selectedConversationState === state &&
@@ -832,27 +834,32 @@ export class ActiveWorkingSet {
         try {
             const editable = await this.readInstalledRows(overlay, () => heldIndex() !== null, async (reader) => {
                 const version = state.authority.sessionVersion
-                const index = heldIndex()!
+                // Asked first: the revision the row was shown at can be replaced during the reads below.
+                if (!await overlay.prove(held, reader)) return undefined
+                const index = heldIndex()
+                if (index === null) return undefined
                 const count = overlay.count
                 const projected = state.viewportSource.captureProjectedReader(reader)
+                // Rows read across an installation belong to two revisions and prove nothing.
+                const refused = () => overlay.revision === reader.revision ? false : undefined
                 const read = async (startIndex: number, limit: number) => (await projected.readConversationWindow({
                     characterId: state.characterId, conversationId: state.conversationId, startIndex, limit,
                 }))?.value.messages ?? []
                 const [row] = await read(index, 1)
-                // The held row can carry another body than the evidence once it has moved.
-                if (!row || (overlay.epoch === epoch ? !isEqual(row, evidence) : row.chatId !== evidence.chatId)) return false
+                // Another row that carried the same ID can be the only one left with it.
+                if (!row || !(held.soleId ? row.chatId === evidence.chatId : holdsShownText(row, evidence))) return refused()
                 // A later response carrier can own this row. Its entire variant is edited together.
                 let cursor = index
                 let stopped = false
                 while (cursor < count && !stopped) {
                     const page = await read(cursor, 64)
-                    if (page.length === 0) return false
+                    if (page.length === 0) return refused()
                     for (const [offset, message] of page.entries()) {
                         const end = cursor + offset
                         if (end > index && message.role === 'user' && !message.isComment) { stopped = true; break }
                         const variants = message.responseVariants
                         const selected = variants?.candidates.find((candidate) => candidate.id === variants.selectedId)
-                        if (selected && index >= end - selected.messages.length + 1 && end !== index) return false
+                        if (selected && index >= end - selected.messages.length + 1 && end !== index) return refused()
                     }
                     cursor += page.length
                 }
@@ -865,7 +872,7 @@ export class ActiveWorkingSet {
             const chat = { ...cloneConversationMetadata(state.conversation), message: [safeStructuredClone(message)] } as Chat
             const controller = this.captureWindowedConversationMutationController(current, chat, index, true)
             controller?.bindTarget!(0)
-            return controller
+            return controller && Object.assign(controller, { soleId: held.soleId === true })
         } finally {
             overlay.release(held)
         }

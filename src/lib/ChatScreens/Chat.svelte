@@ -58,7 +58,7 @@
     } from "../../ts/chatMessageUi"
     import type { DeepReadonly, FrozenChatScreenshotRenderContext } from 'src/ts/chatScreenshotRange'
     import { safeStructuredClone } from 'src/ts/polyfill'
-    import isEqual from 'lodash/isEqual'
+    import { holdsShownText } from 'src/ts/shownMessage'
     import type { ConversationViewportRow } from 'src/ts/conversationViewportSource'
     import type { ChatDisplayRefresh, ChatPresentationRefresh } from 'src/ts/chatDisplayRefresh'
     import type { BoundedLiveChatParserProjection } from 'src/ts/selectedConversationLiveParserProjection'
@@ -586,7 +586,8 @@
         if (!acquired) return reportRowActionRefused()
         try {
             if (mutationBlocked()) return false
-            if (retainedTarget && !isEqual(resolveChatMessageTarget(retainedTarget, chatMessageContext)?.message, editEvidence)) return reportRowActionRefused()
+            const live = retainedTarget && resolveChatMessageTarget(retainedTarget, chatMessageContext)
+            if (retainedTarget && !(live && holdsShownText(live.message, editEvidence!))) return reportRowActionRefused()
             const result = saveCapturedChatMessage(acquired.target, chatMessageContext, editDraft)
             if (result.saved) {
                 editIntent?.windowedEditor?.release()

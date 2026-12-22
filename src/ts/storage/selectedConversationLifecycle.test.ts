@@ -1330,17 +1330,22 @@ describe('selected conversation lifecycle', () => {
         expect(runtime.getSelectedConversationMode()).toBe('windowed')
     })
 
-    async function insertMessage(
+    function insertMessage(store: IndexedDbPersistentDataStore, conversationId: string, start: number, message: Message) {
+        return replaceRows(store, conversationId, start, 0, [message])
+    }
+
+    async function replaceRows(
         store: IndexedDbPersistentDataStore,
         conversationId: string,
         start: number,
-        message: Message,
+        deleteCount: number,
+        messages: readonly Message[],
     ) {
         const { revision } = await store.readRoot()
         return store.commit({
             expectedRevision: revision,
             conversations: [{
-                type: 'replace-range', characterId: 'char-a', conversationId, start, deleteCount: 0, messages: [message],
+                type: 'replace-range', characterId: 'char-a', conversationId, start, deleteCount, messages: [...messages],
             }],
         })
     }
@@ -1374,11 +1379,12 @@ describe('selected conversation lifecycle', () => {
     async function createWindowedEditRuntime(options: {
         clock?: SaveCoordinatorClock
         otherChat?: Chat
+        messages?: Message[]
         onLocalSaveFailure?: (error: unknown | null) => void
     } = {}) {
         const database = {
             username: 'Direct edit fixture',
-            characters: [makeCharacter(makeChat(20))],
+            characters: [makeCharacter({ ...makeChat(20), ...(options.messages && { message: options.messages }) })],
         } as unknown as Database
         if (options.otherChat) database.characters[0].chats.push(options.otherChat)
         let workingCopy = structuredClone(database)
@@ -1463,8 +1469,8 @@ describe('selected conversation lifecycle', () => {
         const edited: Message = { ...five, data: 'edited five' }
         const received = (): Message => ({ role: 'user', data: 'received', chatId: crypto.randomUUID() })
 
-        async function createMovingRuntime() {
-            const { store, runtime, selected } = await createWindowedEditRuntime({ otherChat: otherChat() })
+        async function createMovingRuntime(messages?: Message[]) {
+            const { store, runtime, selected } = await createWindowedEditRuntime({ otherChat: otherChat(), messages })
             const move = (change: string, beforeCommit = () => {}, afterCommit = () => {}): Promise<void> => {
                 const [conversationId, start] = change === 'a receive that adds a row above' ? ['chat-a', 2] as const : ['chat-b', 0] as const
                 const commit = async () => {
@@ -1493,6 +1499,7 @@ describe('selected conversation lifecycle', () => {
             moving: () => Promise<void>,
             during: () => Promise<T>,
             open?: () => Promise<T>,
+            heldRead = 2,
         ): Promise<T> {
             const { overlay } = runtime.captureSelectedConversationAuthority()!
             const acquire = store.acquireRevision.bind(store)
@@ -1508,7 +1515,7 @@ describe('selected conversation lifecycle', () => {
                 return Object.assign(Object.create(lease), {
                     async readConversationWindow(query: Parameters<typeof lease.readConversationWindow>[0]) {
                         const window = await lease.readConversationWindow(query)
-                        if (opening && ++reads === 2) await installed.promise
+                        if (opening && ++reads === heldRead) await installed.promise
                         return window
                     },
                     async release() {
@@ -1548,6 +1555,28 @@ describe('selected conversation lifecycle', () => {
             controller!.release()
 
             expect(await storedMessages()).toEqual(makeChat(20).message.map((message, index) => index === 5 ? edited : message))
+        })
+
+        it.each([
+            ['its message moved with a new text', 'during the ID lookup', 2, [received(), { ...five, data: 'text from elsewhere' }], 'saved'],
+            ['its message moved with a new text', 'after the ID lookup', 3, [received(), { ...five, data: 'text from elsewhere' }], 'saved'],
+            ['only another message with the same ID was left', 'during the ID lookup', 2, [], 'refused'],
+        ] as const)('decides an editor opened while %s by its ID and its text (%s)', async (_change, _moment, heldRead, replacement, outcome) => {
+            const messages = makeChat(20).message
+            if (outcome === 'refused') messages[12] = { ...messages[12], chatId: five.chatId }
+            const fixture = await createMovingRuntime(messages)
+            const { store, runtime } = fixture
+            const open = () => runtime.captureWindowedMessageMutation(runtime.captureSelectedConversationTarget()!, 5, five)
+
+            const controller = await duringInstallation(fixture,
+                () => receive(runtime, store, 'chat-a', () => replaceRows(store, 'chat-a', 5, 1, replacement)), open, open, heldRead)
+            controller?.applyRange(0, 1, [edited], 'edit')
+            controller?.release()
+            await runtime.flushPendingDataLocally('after-moves')
+
+            expect((await store.readConversation('char-a', 'chat-a'))!.value.message).toEqual(outcome === 'saved'
+                ? [...messages.slice(0, 5), replacement[0], edited, ...messages.slice(6)]
+                : [...messages.slice(0, 5), ...messages.slice(6)])
         })
 
         it.each(['a receive that adds a row above', 'a storage-only write'])('prepares an editor opened after %s was stored and before it is installed', async (change) => {

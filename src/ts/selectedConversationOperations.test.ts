@@ -541,6 +541,91 @@ describe('selected conversation complete-operation gateway', () => {
         acquired!.release()
     })
 
+    const rowKey = 'persistent-source|3|1' as ConversationViewportKey
+    const editorInput = (message: Message) =>
+        ({ absoluteIndex: 1, sourceToken: 'persistent-source', sourceVersion: 3, rowKey, message })
+    const identified = (ids: readonly string[]): Message[] => ids.map((chatId) => ({ role: 'char', data: `text ${chatId}`, chatId }))
+
+    it.each([
+        ['was prepared', () => Promise.resolve({ isCurrent: () => false, release: vi.fn(), soleId: false })],
+        ['could not be prepared', () => Promise.reject(new Error('read failed'))],
+        ['has a message of a longer response', () => Promise.resolve(null)],
+    ] as const)('saves an editor that %s before the complete conversation replaced its rows', async (_case, prepare) => {
+        const messages = identified(['zero', 'one', 'two'])
+        const harness = makeHarness({ current: makeCurrent('character-a', 'conversation-a', messages) })
+        harness.setViewportRow({ key: rowKey, absoluteIndex: 1, message: messages[1], sourceVersion: 3 })
+        const { session } = harness.current
+        harness.setSession(null)
+        const captureWindowedMessageMutation = vi.fn().mockResolvedValue(null).mockImplementationOnce(prepare)
+        const operations = createSelectedConversationOperations({ ...harness.dependencies, captureWindowedMessageMutation })
+        const intent = operations.captureMessageEditIntent(editorInput(messages[1]))!
+        harness.setSession(session)
+        session.replaceRange(session.positionAt(0), 1, [])
+        harness.setViewportSnapshot({ sourceToken: 'complete-source', version: 1, storeRevision: 7, totalMessages: 2,
+            keyAt: () => undefined, indexOfKey: () => -1, rowAt: () => undefined })
+
+        const acquired = await operations.acquireCompleteMessageTargetForIntent(intent, 'save')
+
+        expect(acquired?.target).toMatchObject({ kind: 'session', absoluteIndex: 0, message: messages[1] })
+        acquired!.release()
+    })
+
+    it.each([
+        ['with an ID', { role: 'char', data: 'one', chatId: 'one' }, {}],
+        ['without an ID', { role: 'char', data: 'one' }, { chatId: 'given by the edit' }],
+    ] as const)('saves an editor of a message %s that was disabled meanwhile', async (_case, message, added) => {
+        const harness = makeHarness({ current: makeCurrent('character-a', 'conversation-a', [{ role: 'user', data: 'zero' }, message]) })
+        harness.setViewportRow({ key: rowKey, absoluteIndex: 1, message, sourceVersion: 3 })
+        const intent = harness.operations.captureMessageEditIntent(editorInput(message))!
+        const disabled: Message = { ...message, ...added, disabled: true }
+        harness.current.session.edit(harness.current.session.locate(1), disabled)
+
+        const acquired = await harness.operations.acquireCompleteMessageTargetForIntent(intent, 'save')
+
+        expect(acquired?.target).toMatchObject({ absoluteIndex: 1, message: disabled })
+        acquired!.release()
+    })
+
+    it.each([
+        ['follows an ID that belonged to the message alone', true, 0],
+        ['refuses an ID that was never known to belong to the message alone', false, null],
+    ] as const)('%s when the complete conversation holds another text for an open editor', async (_case, soleId, expected) => {
+        const messages = identified(['zero', 'one', 'two'])
+        const harness = makeHarness({ current: makeCurrent('character-a', 'conversation-a', messages) })
+        harness.setViewportRow({ key: rowKey, absoluteIndex: 1, message: messages[1], sourceVersion: 3 })
+        const { session } = harness.current
+        harness.setSession(null)
+        const operations = createSelectedConversationOperations({ ...harness.dependencies,
+            captureWindowedMessageMutation: vi.fn().mockResolvedValue({ isCurrent: () => false, release: vi.fn(), soleId }) })
+        const intent = operations.captureMessageEditIntent(editorInput(messages[1]))!
+        harness.setSession(session)
+        session.replaceRange(session.positionAt(0), 2, [{ ...messages[1], data: 'text from elsewhere' }])
+
+        const acquired = await operations.acquireCompleteMessageTargetForIntent(intent, 'save')
+
+        expect(acquired?.target.absoluteIndex ?? null).toBe(expected)
+        acquired?.release()
+    })
+
+    it.each([
+        ['deletes the pressed message although its text changes meanwhile', 'one', 'text from elsewhere', 0],
+        ['does not delete another message that is left with the same ID', 'two', 'text two', null],
+    ] as const)('%s', async (_case, left, text, expected) => {
+        const messages = identified(['zero', 'one', 'two'])
+        if (left === 'two') messages[2].chatId = 'one'
+        const current = makeCurrent('character-a', 'conversation-a', messages)
+        const { session } = current
+        const harness = makeHarness({ current, onAcquire: (_reason, target) => {
+            session.replaceRange(session.positionAt(0), 3, [{ role: 'char', data: text, chatId: 'one' }])
+            return makeLease(current, target).lease
+        } })
+
+        const acquired = await harness.operations.acquireCompleteMessageTarget(1, 'remove-message', messages[1])
+
+        expect(acquired?.target.absoluteIndex ?? null).toBe(expected)
+        acquired?.release()
+    })
+
     it('rejects a lookup by id while the conversation is changing', async () => {
         const current = makeCurrent()
         const conversation = createMetadataOnlySelectedConversation(current.conversation)

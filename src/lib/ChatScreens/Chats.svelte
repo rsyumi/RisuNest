@@ -64,6 +64,7 @@
         takeEditorDraft,
         type ChatEditorDraft,
     } from 'src/ts/chatEditorDrafts'
+    import { holdsShownText } from 'src/ts/shownMessage'
     import cloneDeep from 'lodash/cloneDeep'
     import isEqual from 'lodash/isEqual'
     import { chatViewEvents } from 'src/ts/plugins/chatViewHost.svelte'
@@ -2137,6 +2138,7 @@
                 }
                 if (position === null) {
                     // The editor has no row to follow any more. The message can still be there under its ID.
+                    draft.soleId = draft.intent.windowedEditor.soleId()
                     draft.intent.windowedEditor.release()
                     draft.intent = undefined
                     relocateEditorDraft(conversationId, draft)
@@ -2155,7 +2157,7 @@
             blurredEditorPins.add(key)
             const message = sourceSnapshot ? sourceSnapshot.rowAt(draft.index)?.message : messages?.[draft.index]
             if (!message) continue
-            if (!draft.intent?.windowedEditor && !isEqual(message, draft.evidence)) {
+            if (!draft.intent?.windowedEditor && !holdsShownText(message, draft.evidence)) {
                 relocateEditorDraft(conversationId, draft)
                 continue
             }
@@ -2174,7 +2176,8 @@
     }
 
     // A draft whose index no longer holds its message follows the message only
-    // when exactly one message carries its id and still equals what was edited.
+    // when exactly one message carries its id. Its text has to be the edited one too, unless the
+    // id was known to be the message's own.
     function relocateEditorDraft(conversationId: string, draft: ChatEditorDraft): void {
         const ownerId = currentCharacter.chaId
         const messageId = draft.evidence.chatId
@@ -2188,11 +2191,12 @@
             relocatingDrafts.delete(draft)
             if (destroyed || generation !== navigationGeneration) return
             if (!pendingEditorDrafts(ownerId, conversationId).includes(draft)) return
-            if (!found || !isEqual(found.message, draft.evidence)) {
+            if (!found || !(draft.soleId || holdsShownText(found.message, draft.evidence))) {
                 discardEditorDraft(ownerId, conversationId, draft)
                 return
             }
             draft.index = found.absoluteIndex
+            draft.evidence = found.message
             reconcileViewport()
         }
         let lookup: Promise<{ absoluteIndex: number; message: Readonly<Message> } | null>

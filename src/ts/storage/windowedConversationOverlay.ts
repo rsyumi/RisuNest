@@ -3,6 +3,7 @@ import { v4 } from 'uuid'
 import type { Message } from './database.svelte'
 import { RevisionConflictError, type ConversationMutation, type PersistentRevisionReader } from './persistentDataStore'
 import { safeStructuredClone } from '../safeStructuredClone'
+import { holdsShownText } from '../shownMessage'
 
 type Reader = Pick<PersistentRevisionReader, 'revision' | 'readConversationWindow'>
 type Mutation = Extract<ConversationMutation, { type: 'replace-range' }>
@@ -12,7 +13,11 @@ function usableId(id: unknown): id is string {
 }
 
 // Targets use local identity even when the submitted body changes its chatId.
-export interface WindowedRowTarget { readonly key: number }
+export interface WindowedRowTarget {
+    readonly key: number
+    /** The row was seen with its shown text as the only one with its ID, so the ID alone finds it again. */
+    soleId?: boolean
+}
 type Target = WindowedRowTarget
 interface Binding { index: number; id?: string; unique: boolean; checked?: boolean; unknownId?: boolean; body?: Message }
 /** A lookup in the installed revision found the ID on another row as well. */
@@ -394,7 +399,7 @@ export class WindowedConversationOverlay {
             }
             return existing
         }
-        const target = { key: ++this.nextKey }
+        const target: Target = { key: ++this.nextKey }
         const id = usableId(message?.chatId) ? message.chatId : undefined
         this.bindings.set(target, { index: slot.stored, id, unknownId: !message, unique: false,
             // Only its content can tell this row from another one in a newer revision.
@@ -479,6 +484,7 @@ export class WindowedConversationOverlay {
         if (!binding?.id || binding.unique || binding.checked) return true
         if (reader.revision !== this.revision) return false
         const hit = await this.occurrence(reader, binding.id)
+        if (hit.kind === 'unique' && hit.index === binding.index && binding.body && holdsShownText(hit.message, binding.body)) target.soleId = true
         // Revisions that leave these rows alone keep their bindings; every other one replaces them.
         if (this.bindings.get(target) !== binding) return false
         binding.unique = hit.kind === 'unique' && hit.index === binding.index

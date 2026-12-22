@@ -494,17 +494,18 @@ it('applies delayed folder color and deletion by identity after persisted folder
 }, 60_000)
 
 /** The real message rows of a short chat whose store revision the test moves. */
-async function mountMovingChat() {
+async function mountMovingChat(withoutId?: number) {
     const messages = (prefix: string, length: number): Message[] => Array.from({ length }, (_, index) => ({
-        role: index % 2 ? 'char' : 'user', data: `${prefix} ${index}`, chatId: `${prefix}-${index}`,
+        role: index % 2 ? 'char' : 'user', data: `${prefix} ${index}`, ...(index !== withoutId && { chatId: `${prefix}-${index}` }),
     }))
     const { runtime, raw } = await mountSurface('bookmark', {
         realChat: true, messages: messages('open', 10), sibling: messages('other', 2),
         root: { risunestChatEditPopup: false, askRemoval: false },
     })
     const store = runtime.store
+    const rowAt = (index: number) => target.querySelector(`.default-chat-screen [data-chat-index="${index}"]`)?.closest('[data-chat-render-key]')
     const row = () => target.querySelector('.default-chat-screen [data-chat-id="open-5"]')?.closest('[data-chat-render-key]')
-    await vi.waitFor(() => expect(row()?.querySelector('.button-icon-edit')).toBeTruthy(), { timeout: 5000 })
+    await vi.waitFor(() => expect(rowAt(2)?.querySelector('.button-icon-edit') && rowAt(5)?.querySelector('.button-icon-edit')).toBeTruthy(), { timeout: 5000 })
     const add = async (conversationId: string, beforeCommit?: () => Promise<void>) => {
         await beforeCommit?.()
         const { revision } = await raw.readRoot()
@@ -514,7 +515,7 @@ async function mountMovingChat() {
         }] })
     }
     return {
-        runtime, store, row, messages: messages('open', 10),
+        runtime, store, row, rowAt, messages: messages('open', 10),
         storageOnlyWrite: (beforeCommit?: () => Promise<void>) =>
             runtime.runStorageOnlyMutation(async () => (await add(interactionSiblingId, beforeCommit)).revision),
         async receive(conversationId: string, beforeCommit?: () => Promise<void>) {
@@ -544,6 +545,23 @@ it('deletes the pressed message when a received message is added above it', asyn
 
     await storesMessages(['added', ...messages.map((message) => message.data).filter((data) => data !== 'open 5')])
     await vi.waitFor(() => expect(row()).toBeUndefined())
+}, 60_000)
+
+it.each([['with an ID', undefined], ['without an ID', 5]] as const)('stores the text of an open editor of a message %s after another message was deleted', async (_case, withoutId) => {
+    const { rowAt, messages, storesMessages } = await mountMovingChat(withoutId)
+    const editor = (index: number) => rowAt(index)?.querySelector<HTMLTextAreaElement>('.message-edit-area') ?? null
+    rowAt(5)!.querySelector<HTMLButtonElement>('.button-icon-edit')!.click()
+    await vi.waitFor(() => expect(editor(5)).not.toBeNull())
+    editor(5)!.value = 'typed text'
+    editor(5)!.dispatchEvent(new Event('input', { bubbles: true }))
+
+    rowAt(2)!.querySelector<HTMLButtonElement>('.button-icon-remove')!.click()
+    const texts = messages.map((message) => message.data).filter((data) => data !== 'open 2')
+    await storesMessages(texts)
+    await vi.waitFor(() => expect(editor(4)?.value).toBe('typed text'))
+    rowAt(4)!.querySelector<HTMLButtonElement>('.button-icon-edit')!.click()
+
+    await storesMessages(texts.map((data) => data === 'open 5' ? 'typed text' : data))
 }, 60_000)
 
 it.each([
