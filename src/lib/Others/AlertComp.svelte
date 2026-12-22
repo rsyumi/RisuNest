@@ -184,6 +184,10 @@
     if (event.key === 'Escape' && $alertStore.type === 'checkboxConfirm') {
         event.preventDefault();
         finishCheckboxConfirm(false);
+    } else if (event.key === 'Escape' && $alertStore.type === 'pluginPermissions') {
+        // The global Escape handler skips a focused checkbox. Closing without an answer denies everything.
+        event.preventDefault();
+        alertStore.set({ type: 'none', msg: '' });
     }
 }} onmessage={async (e) => {
     if(isExpectedHubMessage(e, hubURL + '/hub/login', loginIframe?.contentWindow)){

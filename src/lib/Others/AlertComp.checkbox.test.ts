@@ -71,6 +71,18 @@ async function show(requireChecked = true) {
     await tick()
     return { result }
 }
+/** Runs with the app's global shortcuts installed and removes them afterwards. */
+async function withHotkeys(run: () => Promise<void>) {
+    const listening = vi.spyOn(document, 'addEventListener')
+    initHotkey()
+    try {
+        expect(listening.mock.calls.some(([type]) => type === 'keydown')).toBe(true)
+        await run()
+    } finally {
+        for (const [type, handler] of listening.mock.calls) document.removeEventListener(type, handler as EventListener)
+        listening.mockRestore()
+    }
+}
 function action(label: string) {
     return [...target.querySelectorAll('button')].find(button => button.textContent?.trim() === label)!
 }
@@ -133,23 +145,15 @@ describe('checkbox confirmations', () => {
         action('Cancel').click()
         await next
     })
-    it('cancels only the checkbox dialog when the hotkey and dialog Escape handlers both run', async () => {
-        const listening = vi.spyOn(document, 'addEventListener')
-        initHotkey()
-        try {
-            const { result } = await show()
-            const next = alertCheckboxConfirm({ ...options, title: 'Next?' })
-            expect(listening.mock.calls.some(([type]) => type === 'keydown')).toBe(true)
-            document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
-            await expect(result).resolves.toEqual({ confirmed: false, checked: false })
-            await vi.waitFor(() => expect(get(alertStore)).toMatchObject({ type: 'checkboxConfirm', msg: 'Next?' }))
-            action('Cancel').click()
-            await expect(next).resolves.toEqual({ confirmed: false, checked: false })
-        } finally {
-            for (const [type, handler] of listening.mock.calls) document.removeEventListener(type, handler as EventListener)
-            listening.mockRestore()
-        }
-    })
+    it('cancels only the checkbox dialog when the hotkey and dialog Escape handlers both run', () => withHotkeys(async () => {
+        const { result } = await show()
+        const next = alertCheckboxConfirm({ ...options, title: 'Next?' })
+        document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+        await expect(result).resolves.toEqual({ confirmed: false, checked: false })
+        await vi.waitFor(() => expect(get(alertStore)).toMatchObject({ type: 'checkboxConfirm', msg: 'Next?' }))
+        action('Cancel').click()
+        await expect(next).resolves.toEqual({ confirmed: false, checked: false })
+    }))
 })
 
 describe('plugin permission prompts', () => {
@@ -192,6 +196,17 @@ describe('plugin permission prompts', () => {
         else alertStore.set({ type: 'none', msg: '' })
         await expect(result).resolves.toEqual([false, false, false])
     })
+    it.each(['checkbox', 'button'])('denies everything by Escape from a focused %s and leaves the next dialog open', focused => withHotkeys(async () => {
+        const { result, boxes } = await ask()
+        const next = alertCheckboxConfirm({ ...options, title: 'Next?' })
+        const element = focused === 'checkbox' ? boxes[0] : action(copy.allowSelected)
+        element.focus()
+        element.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+        await vi.waitFor(() => expect(get(alertStore)).toMatchObject({ type: 'checkboxConfirm', msg: 'Next?' }))
+        await expect(result).resolves.toEqual([false, false, false])
+        action('Cancel').click()
+        await next
+    }))
 })
 
 describe('action confirmations', () => {
