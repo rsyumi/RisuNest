@@ -3041,13 +3041,17 @@ conversationResources: GenerationConversationResources):Promise<boolean> {
         const igpFormated = parseChatML(igp)
         const rq = await requestChatData({
             formated: igpFormated,
-            bias: {}
+            bias: {},
+            noMultiGen: true,
         },'emotion', abortSignal)
 
-        if(!responseApplication.updateOutput((message) => ({
-            ...message,
-            data: message.data + rq,
-        }))){
+        const applied = rq.type === 'success'
+            ? responseApplication.updateOutput((message) => ({
+                ...message,
+                data: message.data + rq.result,
+            }))
+            : responseApplication.hasOutputOwnership()
+        if(!applied){
             lifecycle.diagnosticOutcome = 'stale'
             return false
         }
