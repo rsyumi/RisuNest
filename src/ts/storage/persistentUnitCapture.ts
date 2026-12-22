@@ -27,10 +27,10 @@ export function diffFields(
     return mutations
 }
 
-export function conversationPatch(before: { scriptstate?: unknown }, after: { scriptstate?: unknown }): ConversationMetadataPatch | undefined {
+export function conversationPatch(before: { scriptstate?: unknown }, after: { id?: string; scriptstate?: unknown }): ConversationMetadataPatch | undefined {
     const patch: ConversationMetadataPatch = { set: [], delete: [] }
-    for (const change of diffFields(['conversation'], before, after, new Set(['message', 'id', 'scriptstate']))) {
-        const [, field] = JSON.parse(change.key)
+    for (const change of diffFields(['conversation', after.id ?? ''], before, after, new Set(['message', 'id', 'scriptstate']))) {
+        const [, , field] = JSON.parse(change.key)
         if (change.type === 'delete') patch.delete.push(field)
         else patch.set.push([field, change.value])
     }

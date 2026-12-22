@@ -1684,13 +1684,13 @@ describe('received changes around the selected character or conversation', () =>
     })
 
     // A sync delivers the fields of a record in pages, and the app stays usable between two of them.
-    const openHalfReceived = async (windowed: boolean, chats: string[]) => {
+    const openHalfReceived = async (windowed: boolean, chats: string[], fields: Record<string, unknown> = {}) => {
         const fixture = await receiveRuntime(windowed, 0)
         const { store, runtime, receive } = fixture
         const field = (...key: string[]) => JSON.stringify(key)
         await receive([
             { key: field('exists', 'character', 'new'), type: 'set', value: { type: 'character' } },
-            { key: field('character', 'new', 'name'), type: 'set', value: 'Received name' },
+            ...Object.entries({ name: 'Received name', ...fields }).map(([name, value]): PersistentUnitMutation => ({ key: field('character', 'new', name), type: 'set', value })),
             ...chats.map((id): PersistentUnitMutation => ({ key: field('exists', 'conversation', 'new', id), type: 'set', value: true })),
         ])
         const open = () => runtime.activateCharacter('new', { normalize: (value) => characterFormatUpdate(value, { updateInteraction: true }) })
@@ -1846,6 +1846,28 @@ describe('received changes around the selected character or conversation', () =>
             expect(saveFailures).toEqual([])
         },
     )
+
+    it.each([true, false])('stores the original greeting chosen over an old default greeting before the opening is saved (windowed=%s)', async (windowed) => {
+        const { store, live, save, saveFailures } = await openHalfReceived(windowed, ['new-chat'], { firstMsgIndex: 0, alternateGreetings: ['Alternate'] })
+        expect(live().chats[0].fmIndex).toBe(0)
+        live().chats[0].fmIndex = -1
+        await save()
+        expect((await store.readConversationMetadata('new', 'new-chat'))!.value.conversation.fmIndex).toBe(-1)
+        expect(live().chats[0].fmIndex).toBe(-1)
+        expect(saveFailures).toEqual([])
+    })
+
+    it('keeps the created chat of a character with an old default greeting out of the store until its greeting is chosen', async () => {
+        const { store, live, save, storedChats, saveFailures } = await openHalfReceived(false, [], { firstMsgIndex: 0, alternateGreetings: ['Alternate'] })
+        await save()
+        const chat = live().chats[0]
+        expect(chat.fmIndex).toBe(0)
+        expect(await storedChats()).toEqual([])
+        chat.fmIndex = -1
+        await save()
+        expect((await store.readConversation('new', chat.id!))!.value.fmIndex).toBe(-1)
+        expect(saveFailures).toEqual([])
+    })
 
     it.each([true, false])('commits nothing for an opening that only filled in defaults (windowed=%s)', async (windowed) => {
         vi.spyOn(Date, 'now').mockReturnValue(1_700_000_000_000)
