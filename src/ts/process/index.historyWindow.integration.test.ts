@@ -1833,7 +1833,7 @@ describe('a windowed send through the production runtime', () => {
                     ...run, chat, currentChat: () => DBState.db.characters[0].chats[0], session: () => current.runtime.getActiveConversationSession()!,
                 }))
             await flush()
-            const read = async () => (await reopen()).message.slice(990).map(message => message.data)
+            const read = async () => (await reopen()).message.slice(-11).map(message => message.data)
             const stored = await read()
             if (limited) await reroll.moveWindowedResponseCandidate(open, -1, createId, flush)
             else await complete(chat => reroll.moveResponseCandidate(chat, current.runtime.getActiveConversationSession()!, -1, createId))
@@ -1846,10 +1846,20 @@ describe('a windowed send through the production runtime', () => {
             const write = () => changeConversation(edit(990, 'edited'))
             const rows = ['edited', ...last.slice(1)]
             expect(await rerollDuring(write, { request: 2, configure: (seed) => { seed.autoContinueMinTokens = 15 } }))
-                .toEqual({ completed: true, stored: [...rows.slice(0, 9), 'answer more'], former: rows, alerts: [] })
+                .toEqual({ completed: true, stored: ['m989', ...rows.slice(0, 9), 'answer more'], former: ['m989', ...rows], alerts: [] })
             expect(await rerollDuring(write, { configure: (seed) => {
                 seed.characters[0].triggerscript = [{ comment: '', type: 'start', conditions: [], effect: [{ type: 'impersonate', role: 'char', value: 'started' }] }] as never
-            } })).toEqual({ completed: true, stored: [...rows.slice(0, 9), 'started', 'answer'], former: rows, alerts: [] })
+            } })).toEqual({ completed: true, stored: [...rows.slice(0, 9), 'started', 'answer'], former: ['m989', ...rows], alerts: [] })
+        })
+
+        it('keeps the former response when the message before a reroll is deleted', async () => {
+            const { language } = await import('../../lang')
+            const alerts = [language.generationConversationChanged]
+            const removeAll = (session: Session) => void session.replaceRange(session.positionAt(0), session.totalMessages, [])
+            expect(await rerollDuring(() => changeConversation(removeAll)))
+                .toEqual({ completed: false, stored: ['m999'], former: ['m999'], alerts })
+            const rows = ['m988', 'm989', ...last.slice(0, 8), 'm999']
+            expect(await rerollDuring(() => changeConversation(removeLast))).toEqual({ completed: false, stored: rows, former: rows, alerts })
         })
 
         if (windowed) it('follows a change that another window writes', async () => {
