@@ -50,7 +50,7 @@ final class BackgroundWorkTextTests: XCTestCase {
         for (language, title) in [
             ("ko", "응답 생성 중"), ("en", "Generating a response"),
             ("de", "Antwort wird generiert"), ("es", "Generando una respuesta"), ("vi", "Đang tạo phản hồi"),
-            ("ja", "応答を生成中"), ("zh-Hans", "正在生成回复"), ("zh-Hant", "正在產生回覆"),
+            ("ja", "応答を生成中"), ("zh-Hans", "正在生成回复"), ("zh-Hant", "正在生成回覆"),
         ] {
             AppLocalization.select(language, resources: resources)
             XCTAssertEqual(BackgroundWorkText.label(generation.kind), title)

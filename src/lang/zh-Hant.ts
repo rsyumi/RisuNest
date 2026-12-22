@@ -344,7 +344,7 @@ export const languageChineseTraditional = {
     "help": {
         onboarding: "對話引導是一份簡短的問卷，讓使用者在開始對話前選擇選項。每個答案都會儲存為對話變數，可透過 `{{getvar::名稱}}` 或 Trigger 使用。\n\n在使用者完成或略過問卷前，對話中會顯示可開啟對話引導的橫幅。您也可以從對話選單重新開啟。\n\n在**表單**模式下，您可以建立選擇題和文字題。多選題的答案會儲存為 JSON 陣列。\n\n在 **HTML** 模式下，您可以自行編寫版面配置。HTML 會經過與對話訊息相同的安全過濾，並支援 `<style>`。在元素中加入 `risu-change-var-name=\"變數名稱\"` 和 `risu-change-var-value=\"值\"` 後，點選該元素即可設定變數，該元素也會加上 `selected` 類別。對於 `<input>`、`<select>` 和 `<textarea>`，輸入值會儲存至變數。",
         "model": "對話時使用的主要模型",
-        "submodel": "輔助模型用於分析情緒立繪、產生自動建議等功能",
+        "submodel": "輔助模型用於分析情緒立繪、生成自動建議等功能",
         "oaiapikey": "OpenAI 的 API 金鑰，可在 https://platform.openai.com/account/api-keys 取得",
         "mainprompt": "主要提示詞用於決定模型的預設行為",
         "jailbreak": "開啟「越獄開關」後，會套用越獄提示詞。",
@@ -441,7 +441,7 @@ export const languageChineseTraditional = {
         "chainOfThought": "啟用後會加入 Chain of Thought 提示詞",
         "gptVisionQuality": "用於設定圖片辨識模型的品質。品質越高，辨識越準確，但也會使用更多 Token",
         "genTimes":
-            "設定支援此功能的模型一次要產生幾個回應。第一個以外的回應會預先快取，供之後「重新產生」使用。這有機會降低成本；但若沒有使用這些預先產生的回應，反而可能增加成本",
+            "設定支援此功能的模型一次要生成幾個回覆。第一個以外的回覆會預先快取，供之後「重新生成」使用。這有機會降低成本；但若沒有使用這些預先生成的回覆，反而可能增加成本",
         "requestretrys": "設定請求失敗時的重試次數",
         "emotionPrompt": "設定用於偵測情緒的提示詞。留空時使用預設提示詞",
         "removePunctuationHypa": "啟用後，在執行 HypaMemory 前移除標點符號",
@@ -451,7 +451,7 @@ export const languageChineseTraditional = {
             "發生 Claude 過載時，RisuNest 會嘗試以相同提示詞繼續請求，降低再次發生的機率。僅適用於串流回應；非官方 API 端點可能無法運作",
         "triggerScript":
             'Trigger 腳本是在符合條件時執行的自訂腳本，可修改對話資料、執行指令、變更變數等；執行時機依類型而異。也可透過 {{button::顯示文字::TriggerName}} 按鈕執行，或在 HTML 按鈕加入 `risu-trigger="<TriggerName>"` 屬性',
-        "autoContinueChat": "啟用後，若回應結尾沒有標點符號，會嘗試自動繼續生成回應。**請勿用於不使用標點符號的語言**",
+        "autoContinueChat": "啟用後，若回覆結尾沒有標點符號，會嘗試自動繼續生成回覆。**請勿用於不使用標點符號的語言**",
         "combineTranslation":
             "啟用後，若同一句文字被 HTML 標籤拆開，會先合併後再翻譯，並在翻譯結果上重新套用「修改顯示」腳本。\n這有助於翻譯器產生正確譯文。\n若啟用後 UI 顯示異常，請關閉此選項並回報問題",
         "dynamicAssets":
@@ -475,7 +475,7 @@ export const languageChineseTraditional = {
         "openAIFlexProcessing":
             "OpenAI Flex 回應可能比一般回應更慢，但價格較低（Batch API 定價）。此開關只套用於官方 OpenAI Chat Completions 請求",
         "claudeCachingExperimental":
-            "Claude Caching 是實驗性功能，可降低模型成本，但若沒有使用重新產生也可能增加成本。由於仍屬實驗性功能，可能不穩定，未來行為也可能變更",
+            "Claude Caching 是實驗性功能，可降低模型成本，但若沒有使用重新生成也可能增加成本。由於仍屬實驗性功能，可能不穩定，未來行為也可能變更",
         "urllora":
             "可使用模型檔案的直接下載連結。Google Drive 可透過 https://sites.google.com/site/gdocs2direct/ 等網站建立直接連結；也可使用 CivitAI：複製 AIR（例如 `urn:air:flux1:lora:civitai:180891@776656`，或直接使用 `civitai:180891@776656`）後貼上",
         "v2GetAlertSelect": "選項以 |（pipe）字元分隔",
@@ -533,11 +533,11 @@ export const languageChineseTraditional = {
             "啟用後會將提示詞預設集資訊存入對話中繼資料，包括預設集名稱、啟用中的開關與提示詞文字。可能略微增加處理時間與儲存空間用量",
         "autoAdjustSchema": "啟用後，會自動調整 Dynamic Output 使用的 JSON Schema",
         "dynamicMessages": "啟用後，AI 可以連續送出多則訊息，而非一次只送一則",
-        "dynamicMemory": "啟用後，AI 會在產生回應時建立記憶筆記。要實際使用此功能，仍需搭配額外提示詞",
+        "dynamicMemory": "啟用後，AI 會在生成回覆時建立記憶筆記。要實際使用此功能，仍需搭配額外提示詞",
         "dynamicResponseTiming": "啟用後，會動態調整回應時機",
         "dynamicRequest": "啟用後，RisuNest 會在隨機時間向模型送出請求，不必等待使用者輸入",
         "settingsCloseButtonSize": "調整設定視窗右上角關閉（X）按鈕大小。預設為 24",
-        "showTypingEffect": "啟用後，AI 產生回應期間會顯示「正在輸入」指示器",
+        "showTypingEffect": "啟用後，AI 生成回覆期間會顯示「正在輸入」指示器",
         "dynamicOutputPrompt": "啟用後，請求中會包含 Schema 資訊",
         "realmDirectOpen": "啟用後，在 RisuRealm 預覽中按一下角色會直接開啟角色描述",
         "openRouterProviderOrder":
@@ -577,7 +577,7 @@ export const languageChineseTraditional = {
         "hypaV3PreserveOrphanedMemory":
             "啟用後，來源對話訊息已被刪除的摘要仍會保留；停用時，來源訊息已不存在的摘要會自動移除",
         "hypaV3ProcessRegexScript":
-            "啟用後，在 HypaV3 視窗重新產生摘要時，會先對輸入對話訊息套用 Regex 腳本",
+            "啟用後，在 HypaV3 視窗重新生成摘要時，會先對輸入對話訊息套用 Regex 腳本",
         "hypaV3DoNotSummarizeUserMessage":
             "啟用後，HypaV3 建立摘要時會略過使用者訊息；使用者訊息也不會計入每份摘要的最大訊息數",
         "hypaV3EnableSimilarityCorrection":
@@ -1022,7 +1022,7 @@ export const languageChineseTraditional = {
     "folderRemoveConfirm": "此資料夾包含 Lorebook。確定要刪除此資料夾及其中所有內容嗎？",
     "emotion": "情緒名稱",
     "value": "值",
-    "reroll": "重新產生",
+    "reroll": "重新生成",
     "chatList": "對話清單",
     "removeChat": "要移除此訊息嗎？",
     "loreBook": "Lorebook",
@@ -1106,7 +1106,7 @@ export const languageChineseTraditional = {
     "noData": "沒有資料",
     "currentImageGeneration": "目前圖片生成資料",
     "promptPreprocess": "啟用提示詞預處理（Prompt Preprocess）",
-    "SwipeRegenerate": "使用滑動重新產生",
+    "SwipeRegenerate": "使用滑動重新生成",
     "instantRemove": "移除訊息時詢問是否一併移除後續訊息",
     "instantRemoveConfirm": "只要移除這一則訊息嗎？若選擇「否」，後續訊息也會一併移除",
     "textColor": "文字顏色",
@@ -1181,8 +1181,8 @@ export const languageChineseTraditional = {
     "inputNodePassword": "輸入您的密碼。若忘記密碼，請刪除伺服器檔案中的 save/__password.txt 後重新啟動伺服器",
     "simple": "簡易",
     "advanced": "進階",
-    "askReRollAutoSuggestions": "重新產生自動建議",
-    "creatingSuggestions": "正在產生建議...",
+    "askReRollAutoSuggestions": "重新生成自動建議",
+    "creatingSuggestions": "正在生成建議...",
     "active": "啟用",
     "loreRandomActivation": "使用機率條件",
     "activationProbability": "機率",
@@ -1337,7 +1337,7 @@ export const languageChineseTraditional = {
     "saveBackupLocal": "在本機儲存備份",
     "loadBackupLocal": "從本機載入備份",
     "topP": "Top P",
-    "genTimes": "一次產生的回應數",
+    "genTimes": "一次生成的回覆數",
     "cot": "Chain of Thought",
     "forcePlainFetch": "強制一般 Fetch",
     "autoFillRequestURL": "自動填入請求 URL",
@@ -1394,7 +1394,7 @@ export const languageChineseTraditional = {
     "edit": "編輯",
     "enableGlobal": "全域啟用",
     "chatModulesInfo": "可為目前對話啟用或停用模組。也可以在「啟用」按鈕上按右鍵或長按，改為替目前角色啟用該模組",
-    "sideMenuRerollButton": "側邊選單重新產生按鈕",
+    "sideMenuRerollButton": "側邊選單重新生成按鈕",
     "persistentStorage": "持久性儲存",
     "persistentStorageSuccess": "已成功啟用持久性儲存",
     "persistentStorageFail": "無法啟用持久性儲存。可能是您拒絕了權限請求，或瀏覽器不支援此功能",
@@ -1598,7 +1598,7 @@ export const languageChineseTraditional = {
     "pluginVersionWarn":
         "此外掛程式版本為 {{plugin_version}}，與目前 RisuNest 版本不相容。請將外掛程式更新至 {{required_version}}",
     "imageTranslation": "圖片翻譯",
-    "banCharacterset": "出現指定字元集時自動重新產生",
+    "banCharacterset": "出現指定字元集時自動重新生成",
     "realmDirectOpen": "直接在 RisuRealm 開啟角色",
     "showPromptComparison": "顯示提示詞比較",
     "inlayErrorResponse": "內嵌錯誤回應",
@@ -1636,7 +1636,7 @@ export const languageChineseTraditional = {
         "randomMemoryRatioLabel": "隨機記憶比例",
         "enableSimilarityCorrectionLabel": "啟用相似度修正",
         "preserveOrphanedMemoryLabel": "保留原始訊息已被刪除的摘要",
-        "applyRegexScriptWhenRerollingLabel": "重新產生時套用 Regex 腳本",
+        "applyRegexScriptWhenRerollingLabel": "重新生成時套用 Regex 腳本",
         "doNotSummarizeUserMessageLabel": "不摘要使用者訊息",
     },
     "hypaV3Modal": {
@@ -1654,8 +1654,8 @@ export const languageChineseTraditional = {
         "deleteAfterConfirmMessage": "要刪除此摘要之後的所有摘要嗎？",
         "deleteAfterConfirmSecondMessage": "此操作無法復原。真的確定嗎？",
         "translationLabel": "翻譯",
-        "rerolledSummaryLabel": "重新產生的摘要",
-        "rerolledTranslationLabel": "重新產生摘要的翻譯",
+        "rerolledSummaryLabel": "重新生成的摘要",
+        "rerolledTranslationLabel": "重新生成摘要的翻譯",
         "connectedMessageCountLabel": "已連結訊息（{0}）",
         "connectedFirstMessageLabel": "第一則訊息",
         "connectedMessageRoleLabel": "{0} 的訊息",
@@ -1723,8 +1723,8 @@ export const languageChineseTraditional = {
     "action": "操作",
     "hotkey": "快捷鍵",
     "hotkeyDesc": {
-        "reroll": "重新產生",
-        "unreroll": "復原重新產生",
+        "reroll": "重新生成",
+        "unreroll": "復原重新生成",
         "translate": "翻譯",
         "remove": "移除",
         "edit": "編輯",

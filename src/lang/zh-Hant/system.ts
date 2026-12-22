@@ -408,13 +408,13 @@ export const system = {
     },
     streaming: {
         title: "串流",
-        thoughtMode: "產生回覆時的推理顯示方式",
+        thoughtMode: "生成回覆時的推理顯示方式",
         recent: "最後幾行",
         collapsed: "收合",
         off: "原樣顯示",
         thoughtModeHelp: "「最後幾行」只會顯示推理內容的最後四行。「收合」會將推理內容收起，您可以隨時展開查看。",
-        deferEffects: "產生回覆時延後處理顯示效果",
-        deferEffectsHelp: "產生回覆時會先顯示未套用 Regex、Lua、外掛程式、翻譯及格式的文字，完成後再一次套用。這能減輕顯示長篇回覆時的負擔。",
+        deferEffects: "生成回覆時延後處理顯示效果",
+        deferEffectsHelp: "生成回覆時會先顯示未套用 Regex、Lua、外掛程式、翻譯及格式的文字，完成後再一次套用。這能減輕顯示長篇回覆時的負擔。",
     },
     startup: {
         storage: "正在開啟儲存空間",

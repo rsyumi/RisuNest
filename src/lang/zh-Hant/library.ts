@@ -83,7 +83,7 @@ export const library = {
         greetingNote: "若開局訊息已變更，現有對話的開局訊息也會顯示新內容。",
         backupNote: "更新前的角色會移至垃圾桶，可在 3 天內還原。",
         moduleBackupNote: "模組更新後將無法還原至先前的狀態。",
-        busy: "此角色正在產生回覆，請等回覆完成後再更新。",
+        busy: "此角色正在生成回覆，請等回覆完成後再更新。",
         failed: "更新失敗，已將匯入的檔案另行安裝。",
         notUpdated: "更新失敗。",
         update: "更新",
