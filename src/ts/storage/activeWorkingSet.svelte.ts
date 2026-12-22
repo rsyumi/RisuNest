@@ -53,7 +53,7 @@ import {
 } from './selectedConversationLifecycle'
 import { isConversationStreaming } from './streamingConversationRegistry'
 import { conversationPatch, diffFields } from './persistentUnitCapture'
-import { isUnusedFirstChat, recordShownDefaults, restoreShownDefaults } from './shownDefaults'
+import { forgetShownDefaults, isUnusedFirstChat, recordShownDefaults, restoreShownDefaults } from './shownDefaults'
 
 type CompleteCharacter = character
 
@@ -375,6 +375,7 @@ export class ActiveWorkingSet {
     >()
 
     constructor(private readonly dependencies: ActiveWorkingSetDependencies) {
+        forgetShownDefaults()
         dependencies.subscribeConversationOperationActive?.((active) => {
             if (!active) this.scheduleSelectedConversationDemotion()
         })

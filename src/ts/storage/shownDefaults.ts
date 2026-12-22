@@ -18,10 +18,16 @@ const CHARACTER_FIELDS = [
 const CONVERSATION_DEFAULTS: Readonly<Record<string, unknown>> = { fmIndex: -1, localLore: [] }
 const FIRST_CHAT: Readonly<Record<string, unknown>> = { ...CONVERSATION_DEFAULTS, message: [], name: 'Chat 1', note: '', isStreaming: false }
 
-/** By character, the defaults shown since it was opened in this document and the greeting a chat starts with. */
+/** By character, the defaults shown since it was opened in this working set and the greeting a chat starts with. */
 const shownCharacters = new Map<string, { fields: ReadonlyMap<string, unknown>; greeting: number }>()
 /** By character, the ID of the chat created on opening because none was stored, while nothing is in it. */
 const unusedFirstChats = new Map<string, string>()
+
+/** A new working set has opened no character yet. */
+export function forgetShownDefaults(): void {
+    shownCharacters.clear()
+    unusedFirstChats.clear()
+}
 
 /** Records what opening a character filled in over its stored record. */
 export function recordShownDefaults(stored: object, storedChats: number, shown: character): void {
