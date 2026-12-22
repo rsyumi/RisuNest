@@ -21,6 +21,7 @@ import {
     capturePersistentRoot,
     createPersistentDataRuntime,
     publishPersistentConversationReplacementToWorkingSet,
+    type PersistentDataRuntime,
     type PersistentDataRuntimeStateAdapter,
 } from './persistentDataRuntime'
 import type { SaveCoordinatorClock } from './saveCoordinator'

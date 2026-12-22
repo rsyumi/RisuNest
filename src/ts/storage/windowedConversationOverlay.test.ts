@@ -51,6 +51,12 @@ async function fixture(...rows: Message[]) {
     return { overlay, local, messages, plan, save, rewrite, rebase }
 }
 
+function deferred() {
+    let resolve!: () => void
+    const promise = new Promise<void>((done) => { resolve = done })
+    return { promise, resolve }
+}
+
 describe('windowed conversation overlay', () => {
     it('preserves logical first and after-anchor insertion in a reordered complete conversation', () => {
         const [a,b,c,x,y] = ['a','b','c','x','y'].map((id) => row(id))
@@ -155,8 +161,8 @@ describe('windowed conversation overlay', () => {
         await overlay.prove(overlay.bind(2,c), installed)
         await rewrite(x,a,b,c)
         const received = await local.acquireRevision((await local.readRoot()).revision)
-        const reached = Promise.withResolvers<void>()
-        const resume = Promise.withResolvers<void>()
+        const reached = deferred()
+        const resume = deferred()
         const installing = overlay.rebase({
             revision: received.revision,
             async readConversationWindow(query) {

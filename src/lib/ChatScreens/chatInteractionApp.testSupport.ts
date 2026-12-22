@@ -12,6 +12,7 @@ export async function bootChatInteractionApp(options: {
     messages?: Message[]
     sibling?: Message[]
     root?: Partial<Database>
+    customscript?: character['customscript']
 } = {}) {
     vi.resetModules()
     // Each boot needs the probe compiled against its own Svelte module graph.
@@ -44,7 +45,7 @@ export async function bootChatInteractionApp(options: {
     const owner = {
         type: 'character', chaId: interactionCharacterId, name: 'Synthetic interaction owner', image: '',
         firstMessage: '', firstMsgIndex: -1, desc: '', notes: '', chatPage: 0, viewScreen: 'none', bias: [],
-        emotionImages: [], additionalAssets: [], globalLore: [], customscript: [], triggerscript: [],
+        emotionImages: [], additionalAssets: [], globalLore: [], customscript: options.customscript ?? [], triggerscript: [],
         chatFolders: [{ id: 'folder-a', name: 'Folder A', folded: false }, { id: 'folder-b', name: 'Folder B', folded: false }],
         chats: [{ id: interactionConversationId, name: 'Synthetic selected chat', folderId: 'folder-a',
             note: '', localLore: [], bookmarks: ['interaction-123'], bookmarkNames: {}, message: messages },
@@ -53,8 +54,7 @@ export async function bootChatInteractionApp(options: {
     const raw = factory.getRawPersistentDataStore()
     await raw.open()
     const prepared = await preparation.prepareDatabaseForBootstrap({
-        characters: [owner], characterOrder: [interactionCharacterId], streamingDisplayOptimizationMode: 'balanced',
-        ...options.root,
+        characters: [owner], characterOrder: [interactionCharacterId], streamingDisplayOptimizationMode: 'balanced', ...options.root,
     } as unknown as Database)
     await raw.replaceFromDatabase(prepared, 0)
     const runtime = runtimeModule.getPersistentDataRuntime()

@@ -112,6 +112,12 @@ afterEach(async () => {
     editWaiters = []
 })
 
+function deferred() {
+    let resolve!: () => void
+    const promise = new Promise<void>((done) => { resolve = done })
+    return { promise, resolve }
+}
+
 async function mountSurface(
     surface: 'desktop' | 'mobile' | 'bookmark',
     options?: Parameters<typeof bootChatInteractionApp>[0],
@@ -525,8 +531,8 @@ it.each([
     // The editor looks its row up before the first change is installed and hears of it afterwards,
     // and the installation gives its lease back only after the editor is ready.
     const { overlay } = runtime.captureSelectedConversationAuthority()!
-    const installed = Promise.withResolvers<void>()
-    const finish = Promise.withResolvers<void>()
+    const installed = deferred()
+    const finish = deferred()
     // The fixture spies on this method already, and a second spy would replace the first.
     const acquire = store.acquireRevision
     let opening = false
