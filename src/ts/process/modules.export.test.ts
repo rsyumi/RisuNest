@@ -122,6 +122,13 @@ describe('legacy module export', () => {
         expect(DBState.db.modules[0]).toEqual(first)
     })
 
+    it('adds no module from a JSON list', async () => {
+        vi.mocked(alertNormal).mockClear()
+        await importModuleData({ name: 'synthetic.json', data: new TextEncoder().encode('[{"key":"synthetic"}]') })
+        expect(DBState.db.modules).toEqual([])
+        expect(alertNormal).toHaveBeenCalledWith(language.errors.noData)
+    })
+
     it('offers a lorebook file picked for a module update as that update', async () => {
         DBState.db.modules = [{ id: 'installed', name: 'Lore', description: '', lorebook: [] }]
         const { chooseContentUpdate, contentUpdateDialog, importAsContentUpdate } = await import('../contentUpdate/flow.svelte')
