@@ -447,12 +447,16 @@ test.each(['retained', 'first pass'])('fully loaded live displays survive a comm
     }
 })
 
-test.each([false, true])('initial live display preparation retries a revision-only advance unless aborted (%s)', async (abort) => {
+test.each([
+    ['initial', 'before', false], ['initial', 'before', true],
+    ['initial', 'after', false], ['initial', 'after', true],
+    ['later', 'after', false], ['later', 'after', true],
+] as const)('%s live display preparation retries a revision that the page adopts %s the read fails, unless aborted (%s)', async (pass, adoption, abort) => {
     const character = live.database.characters[0]
     const messages = character.chats[0].message
     character.chats[0].id = 'chat'
     character.chats[0] = createMetadataOnlySelectedConversation(character.chats[0])
-    let revision = 1
+    let revision = 1, pageRevision = 1
     let started!: () => void
     const reading = new Promise<void>((resolve) => { started = resolve })
     let finish!: () => void
@@ -471,10 +475,20 @@ test.each([false, true])('initial live display preparation retries a revision-on
     }
     const source = new PersistentConversationViewportSource({ characterId: character.chaId,
         conversationId: 'chat', revision, totalMessages: messages.length, rowBudget: 8, reader: { readConversationWindow } })
+    const listeners = new Set<(value: typeof source) => void>()
+    const adopt = () => {
+        pageRevision = revision
+        source.advanceUnchangedRevision(revision)
+        for (const listener of [...listeners]) listener(source)
+    }
     live.runtime = {
-        captureSelectedConversationTarget: () => ({ characterId: character.chaId, conversationId: 'chat', storeRevision: revision, navigationGeneration: 0 }),
-        captureSelectedConversationAuthority: () => ({ totalMessages: source.snapshot().totalMessages, storeRevision: revision }),
+        captureSelectedConversationTarget: () => ({ characterId: character.chaId, conversationId: 'chat', storeRevision: pageRevision, navigationGeneration: 0 }),
+        captureSelectedConversationAuthority: () => ({ totalMessages: source.snapshot().totalMessages, storeRevision: pageRevision }),
         getActiveConversationViewportSource: () => source,
+        subscribeActiveConversationViewportSource: (listener: (value: typeof source) => void) => {
+            listeners.add(listener)
+            return () => { listeners.delete(listener) }
+        },
         store: { acquireRevision: async (expected: number) => {
             if (expected !== revision) throw new RevisionConflictError(expected, revision)
             return { revision, readConversationWindow, release: async () => {} }
@@ -484,15 +498,25 @@ test.each([false, true])('initial live display preparation retries a revision-on
     const controller = new AbortController()
     const onStale = vi.fn()
     try {
-        const pending = acquireLiveDisplayParserLease({ source: '{{previouschatlog::0}}', character,
+        const acquired = acquireLiveDisplayParserLease({ source: pass === 'later' ? 'plain' : '{{previouschatlog::0}}', character,
             signal: controller.signal, parseFirst: true, chatID: -1, onStale })
+        const pending = pass === 'later'
+            ? (await acquired)!.projection!.context.parserContext.prepareHistory!('{{previouschatlog::0}}', -1, false) : acquired
         const rejected = expect(pending).rejects.toThrow(RevisionConflictError)
         await reading
         revision = 2
-        source.advanceUnchangedRevision(revision)
+        if (adoption === 'before') adopt()
+        else {
+            finish()
+            await vi.waitFor(() => expect(listeners.size).toBe(1))
+            expect(onStale).not.toHaveBeenCalled()
+        }
         if (abort) controller.abort()
+        else if (adoption === 'after') adopt()
         finish()
         await rejected
+        expect(listeners.size).toBe(0)
+        if (abort && adoption === 'after') adopt()
         expect(onStale).toHaveBeenCalledTimes(abort ? 0 : 1)
 
         const fresh = await acquireLiveDisplayParserLease({ source: '{{previouschatlog::0}}', character,

@@ -1483,6 +1483,42 @@ describe('live display script ordering', () => {
         }
     })
 
+    it('hides what a display @@inject rule matched when its write fails', async () => {
+        const f = fixture()
+        f.char.customscript = [{ ...makeScript(' secret$', '@@inject'), type: 'editdisplay' }]
+        scriptingsMocks.runLuaEditTrigger.mockImplementation(async (_char, _mode, value) => value)
+        const write = vi.spyOn(f.session, 'applyOperation').mockImplementation(() => { throw new Error('Not written') })
+        const logged = vi.spyOn(console, 'error').mockImplementation(() => {})
+        try {
+            expect((await f.run('shown secret')).data).toBe('shown')
+            expect(write).toHaveBeenCalledOnce()
+            expect(logged).toHaveBeenCalledWith(new Error('Not written'))
+            expect(f.session.activePinReasons).toEqual([])
+        } finally {
+            logged.mockRestore()
+            f.cleanup()
+        }
+    })
+
+    it('rejects a display whose chat changed before its @@inject was written, and writes it when the screen repeats it', async () => {
+        const f = fixture()
+        f.char.customscript = [{ ...makeScript(' secret$', '@@inject'), type: 'editdisplay' }]
+        mocks.state.replayParser = (source) => {
+            if (f.chat.message.length === 1) f.session.append({ role: 'char', data: 'added', chatId: 'added' })
+            return source
+        }
+        try {
+            const display = () => processScriptFull(f.char, 'shown secret', 'editdisplay', 0, {}, { regexWorker: false })
+            await expect(display()).rejects.toThrow(ConversationSessionStaleError)
+            expect(f.chat.message[0].data).toBe('x')
+            expect((await display()).data).toBe('shown')
+            expect(f.chat.message[0].data).toBe('shown secret')
+        } finally {
+            mocks.state.replayParser = null
+            f.cleanup()
+        }
+    })
+
     it('rejects waiting work after an external edit and releases the queue for a fresh render', async () => {
         const f = fixture()
         try {
@@ -1699,6 +1735,28 @@ describe('regex history actions over a history window', () => {
         expect(controller.applyRange(50, 1, [{ ...store[950], data: 'm950' }], 'edit')).toBe(true)
         await display(1)
         expect(store[950].data).toBe('m950+')
+    })
+
+    it('hides what a display @@inject rule matched when the window refuses the write, and writes it with the next display', async () => {
+        const { store, char, controller } = windowedCharacter([{ ...makeScript(' secret$', '@@inject'), type: 'editdisplay' }])
+        vi.spyOn(controller, 'applyRange').mockReturnValueOnce(false)
+        const logged = vi.spyOn(console, 'error').mockImplementation(() => {})
+        try {
+            const display = () => processScriptFull(char, 'shown secret', 'editdisplay', 950, {}, { regexWorker: false })
+            expect((await display()).data).toBe('shown')
+            expect(logged).toHaveBeenCalledOnce()
+            expect(store).toEqual(historyMessages(1000))
+            expect((await display()).data).toBe('shown')
+            expect(store[950].data).toBe('shown secret')
+        } finally { logged.mockRestore() }
+    })
+
+    it('keeps the text of an @@inject whose message is not in the window yet', async () => {
+        const { store, char } = windowedCharacter([makeScript('x', '@@inject')])
+        // A reply that did not stream runs its scripts before its message is added.
+        const result = await processScriptFull(char, 'x y', 'editoutput', 1000, {}, { cache: 'bypass', regexWorker: false })
+        expect(result.data).toBe('x y')
+        expect(store).toEqual(historyMessages(1000))
     })
 
     it.each(['editinput', 'editoutput'] as const)('keeps %s mutations window-owned when the full conversation is resident', async (mode) => {
