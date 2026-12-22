@@ -518,7 +518,7 @@ export class MCPClient{
             initMethod: 'init'
         })
 
-        if(http.status === 404){
+        if(http.status === 404 || http.status === 405){
             console.warn("MCP: Streamed transport not supported, falling back to SSE")
             this.protocolVersion = '2024-11-05'
             

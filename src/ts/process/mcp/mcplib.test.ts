@@ -50,7 +50,7 @@ it('ends a call whose event stream closes without an answer', async () => {
     ]))
 })
 
-it('ends calls on a lost legacy event stream and connects again for the next one', async () => {
+it.each([404, 405])('ends calls on a lost legacy event stream and connects again for the next one (%i)', async (refusal) => {
     let events!: ReadableStreamDefaultController<Uint8Array>
     const emit = (text: string) => events.enqueue(new TextEncoder().encode(text))
     let answering = false
@@ -60,7 +60,7 @@ it('ends calls on a lost legacy event stream and connects again for the next one
             emit('event: endpoint\ndata: /messages\n\n')
             return new Response(body)
         }
-        if (message.method === 'initialize' && sent.at(-1)!.url.endsWith('/sse')) return new Response('', { status: 404 })
+        if (message.method === 'initialize' && sent.at(-1)!.url.endsWith('/sse')) return new Response('', { status: refusal })
         if (message.method === 'initialize') emit(event(message.id, serverInfo))
         else if (answering) emit(event(message.id, { content: [{ type: 'text', text: 'found' }] }))
         return new Response('', { status: 202 })
