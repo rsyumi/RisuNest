@@ -5,7 +5,8 @@
     import Button from "src/lib/UI/GUI/Button.svelte";
     import ModuleMenu from "src/lib/Setting/Pages/Module/ModuleMenu.svelte";
     import { exportModule, exportModuleLegacy, importModule, type RisuModule } from "src/ts/process/modules";
-    import { SquarePen, TrashIcon, Globe, Share2Icon, PlusIcon, HardDriveUpload, Waypoints, UserIcon, RefreshCwIcon } from "@lucide/svelte";
+    import { SquarePen, TrashIcon, Globe, Share2Icon, PlusIcon, HardDriveUpload, Waypoints, UserIcon, RefreshCwIcon, XIcon } from "@lucide/svelte";
+    import { onDestroy } from "svelte";
     import { v4 } from "uuid";
     import { tooltip } from "src/ts/gui/tooltip";
     import { alertConfirm, alertError, alertNormal, alertSelect } from "src/ts/alert";
@@ -22,6 +23,9 @@
     const currentModule = $derived(DBState.db.modules.find(module => module.id === editModuleId))
     let moduleSearch = $state('')
     let charConversionMode = $state(false)
+    // The first start of a local server can take minutes.
+    let addingMCP = $state.raw<AbortController>()
+    onDestroy(() => addingMCP?.abort())
 
     $effect(() => {
         if (mode !== 0 && !currentModule) mode = 0
@@ -180,10 +184,20 @@
         }}>
             <UserIcon />
         </button>
-        <button class="text-textcolor2 hover:text-blue-500 mr-2 cursor-pointer" onclick={async () => {
-            importMCPModule()
+        <button class="text-textcolor2 hover:text-blue-500 mr-2 cursor-pointer" aria-label={addingMCP ? language.cancel : undefined} onclick={async () => {
+            if(addingMCP) return addingMCP.abort()
+            addingMCP = new AbortController()
+            try {
+                await importMCPModule(addingMCP.signal)
+            } finally {
+                addingMCP = undefined
+            }
         }}>
-            <Waypoints />
+            {#if addingMCP}
+                <XIcon />
+            {:else}
+                <Waypoints />
+            {/if}
         </button>
         <button class="text-textcolor2 hover:text-blue-500 mr-2 cursor-pointer" onclick={async () => {
             importModule()

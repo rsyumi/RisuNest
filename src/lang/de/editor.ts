@@ -14,6 +14,7 @@ export const editor = {
     generate: "Generieren",
     fontSize: "Schriftgröße",
     selectImage: "Wählen Sie zuerst ein Bild aus.",
+    selectArea: "Wählen Sie den zu übersetzenden Bereich aus.",
     canvasError: "Der Canvas-Kontext konnte nicht erstellt werden.",
     unsupportedModel: "Die Spielwiese unterstützt dieses Modell nicht.",
     metadata: "Metadaten",

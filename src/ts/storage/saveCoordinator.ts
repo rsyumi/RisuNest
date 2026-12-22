@@ -3483,11 +3483,13 @@ export class SaveCoordinator {
                 ...(conversationProjection?.unitMutations?.length ? { unitMutations: conversationProjection.unitMutations } : {}) }
             const materialized = await this.captureMaterializedChanges(commit, windowedCapture?.authority.characterId)
             const presetRecords = new Map<string, botPreset>()
+            const removedPresetRecords = new Set<string>()
             for (const value of this.dependencies.capturePresetRecords?.() ?? []) {
                 const id = value['id']
                 if (typeof id !== 'string' || !id) throw new TypeError('Preset requires stable ID')
                 const previous = this.presetRecordBaselines.get(id) ?? (await this.dependencies.store.readPreset(id))?.value
-                if (!previous) continue
+                // A record whose stored row is gone was removed elsewhere.
+                if (!previous) { removedPresetRecords.add(id); continue }
                 const next = canonicalClone(value)
                 commit.unitMutations = [...(commit.unitMutations ?? []), ...diffFields(['preset', id], previous, next, new Set(['id']))]
                 presetRecords.set(id, next)
@@ -3769,7 +3771,8 @@ export class SaveCoordinator {
                 this.presetsMatchBaseline(current.presets) &&
                 this.selectedCaptureMatchesBaseline(current) &&
                 this.materializedCaptureMatchesBaseline() &&
-                (this.dependencies.capturePresetRecords?.() ?? []).every((value) => canonicalValuesEqual(value, this.presetRecordBaselines.get(value['id'] as string) ?? null)) &&
+                (this.dependencies.capturePresetRecords?.() ?? []).every((value) => removedPresetRecords.has(value['id'] as string) ||
+                    canonicalValuesEqual(value, this.presetRecordBaselines.get(value['id'] as string) ?? null)) &&
                 (!currentAddition ||
                     (currentAddition.pending.locallyAdded &&
                         currentAddition.canonical === currentAddition.pending.baseline))

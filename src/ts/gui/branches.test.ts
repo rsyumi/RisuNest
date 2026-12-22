@@ -57,7 +57,6 @@ describe('chat branch visualization', () => {
                     configuredIndex: 0,
                     recentAt: 1,
                     messageCount: 1,
-                    fmIndex: -1,
                 }]
                 : [{
                     id: 'chat-b',
@@ -134,6 +133,8 @@ describe('chat branch visualization', () => {
         expect(lease.readConversation).not.toHaveBeenCalled()
         expect(release).toHaveBeenCalledOnce()
         expect(branches.map((branch) => branch.preview)).toContain('nonselected path')
+        // A chat that names no greeting starts from the first message.
+        expect(branches.map((branch) => branch.preview)).toEqual(expect.arrayContaining(['Greeting', 'Alternate greeting']))
         expect(branches.every((branch) => branch.revision === 7)).toBe(true)
         expect(branches.find((branch) => branch.preview === 'nonselected path')).toMatchObject({
             sourceConversationId: 'chat-b',

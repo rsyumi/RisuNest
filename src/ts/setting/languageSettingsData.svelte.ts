@@ -8,7 +8,7 @@ import type { SettingContext, SettingItem } from './types';
 import { isTauri } from '../platform';
 import { changeLanguage, currentLocale, displayedLocale, language, loadLanguage } from 'src/lang';
 import { UI_LANGUAGES, storedLanguage } from 'src/lang/uiLanguages';
-import { alertNormal, alertSelect, alertConfirm, alertError, alertWait } from '../alert';
+import { alertClear, alertNormal, alertSelect, alertConfirm, alertError, alertWait } from '../alert';
 import { downloadFile } from '../globalApi.svelte';
 import { selectFileByDom } from '../util';
 import { exportLLMCacheAsJSON, importLLMCacheFromJSON, clearLLMCache } from '../translator/translator';
@@ -266,8 +266,8 @@ export const languageSettingsItems: SettingItem[] = [
                         return;
                     }
                     const json = JSON.stringify(cache, null, 2);
-                    await downloadFile('translation_cache.json', new TextEncoder().encode(json));
-                    alertNormal(language.exportTranslationCacheSuccess);
+                    if (await downloadFile('translation_cache.json', new TextEncoder().encode(json))) alertNormal(language.exportTranslationCacheSuccess);
+                    else alertClear();
                 } catch (e: any) {
                     alertError(e.message);
                 }

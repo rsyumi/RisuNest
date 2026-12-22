@@ -32,7 +32,7 @@ vi.mock('../parser/parser.svelte', async () => (await import('src/ts/parser/pars
 vi.mock('./command', () => ({ processMultiCommand: vi.fn() }))
 vi.mock('./request/request', () => ({ requestChatData: vi.fn() }))
 vi.mock('./stableDiff', () => ({ generateAIImage: vi.fn() }))
-vi.mock('./files/inlays', () => ({ writeInlayImage: vi.fn() }))
+vi.mock('./files/inlays', () => ({ newInlayMetadata: () => ({}), writeInlayImage: vi.fn() }))
 vi.mock('./memory/hypamemory', async () => (await import('./tests/scriptingsTestHarness')).hypamemoryModule())
 
 const { runTrigger } = await import('./triggers')

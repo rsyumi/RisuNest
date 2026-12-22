@@ -490,6 +490,38 @@ describe('sendChat prompt history characterization', () => {
         expect(session.activePinReasons).toEqual([])
     })
 
+    it.each([true, 'allBefore'] as const)('stores an injected message in its own row after a message left out with %s', async (disabled) => {
+        setDatabaseLite(makeDatabase())
+        const selectedCharacter = DBState.db.characters[0] as character
+        const liveChat = selectedCharacter.chats[0]
+        liveChat.message = [
+            { role: 'user', data: 'left out', chatId: 'left-out', disabled },
+            { role: 'char', data: 'kept reply', chatId: 'kept' },
+            { role: 'user', data: 'STORED:last', chatId: 'last' },
+        ]
+        liveChat.fmIndex = -1
+        selectedCharacter.customscript = [{
+            comment: 'Persist processed content',
+            in: 'STORED:',
+            out: '@@inject',
+            type: 'editprocess',
+            flag: 'g',
+            ableFlag: true,
+        }]
+        testState.activeSession = new ActiveConversationSession({
+            characterId: selectedCharacter.chaId,
+            conversationId: liveChat.id!,
+            conversation: liveChat,
+            storeRevision: 46,
+        })
+        mockTriggerClone()
+
+        await expect(sendChat({ preview: true })).resolves.toBe(true)
+
+        expect(previewFormated.slice(-2).map((message) => message.content)).toEqual(['kept reply', 'last'])
+        expect(liveChat.message.map((message) => message.data)).toEqual(['left out', 'kept reply', 'STORED:last'])
+    })
+
     it('adopts a later prompt message ID without treating it as an unversioned baseline edit', async () => {
         setDatabaseLite(makeDatabase())
         const selectedCharacter = DBState.db.characters[0] as character

@@ -1789,11 +1789,12 @@ function createBaseV2(char:character) {
 }
 
 
+/** Resolves true once the card is written, and false when the save was cancelled or an error was shown. */
 export async function exportCharacterCard(char:character, type:'png'|'json'|'charx'|'charxJpeg' = 'png', arg:{
     password?:string
     writer?:LocalWriter|VirtualWriter,
     spec?:'v2'|'v3'
-} = {}) {
+} = {}): Promise<boolean> {
     let img = await readCardExportImage(char.image)
     const spec:'v2'|'v3' = arg.spec ?? 'v2' //backward compatibility
     let background: MobileBackgroundTask | undefined
@@ -1801,6 +1802,12 @@ export async function exportCharacterCard(char:character, type:'png'|'json'|'cha
         char.image = ''
         img = type === 'png' ? (await reencodeImage(img)) : img
         const localWriter = arg.writer ?? (new LocalWriter())
+        const saveJson = async (card: unknown) => {
+            const saved = await downloadFile(`${char.name.replace(/[<>:"/\\|?*\.\,]/g, "")}_export.json`, Buffer.from(JSON.stringify(card, null, 4), 'utf-8'))
+            if(saved) alertNormal(language.successExport)
+            else alertClear()
+            return saved
+        }
         if(!arg.writer && type !== 'json'){
             const nameExt = {
                 'png': ['Image File', 'png'],
@@ -1810,8 +1817,9 @@ export async function exportCharacterCard(char:character, type:'png'|'json'|'cha
             }
             const ext = nameExt[type]
             const chosen = await (localWriter as LocalWriter).init(ext[0], [ext[1]], `${char.name || 'character'}.${ext[1]}`)
+            if(!chosen) return false
             // The hold begins once a destination is chosen, so the picker never holds the background task.
-            if(chosen) background = await beginMobileBackgroundTask('export', undefined, true)
+            background = await beginMobileBackgroundTask('export', undefined, true)
         }
         const writer = (type === 'charx' || type === 'charxJpeg') ? (new CharXWriter(localWriter)) : type === 'json' ? (new BlankWriter()) : (new PngChunk.streamWriter(img, localWriter))
         await writer.init()
@@ -1871,9 +1879,7 @@ export async function exportCharacterCard(char:character, type:'png'|'json'|'cha
                 }
             }
             if(type === 'json'){
-                await downloadFile(`${char.name.replace(/[<>:"/\\|?*\.\,]/g, "")}_export.json`, Buffer.from(JSON.stringify(card, null, 4), 'utf-8'))
-                alertNormal(language.successExport)
-                return
+                return await saveJson(card)
             }
     
             await sleep(10)
@@ -2027,9 +2033,7 @@ export async function exportCharacterCard(char:character, type:'png'|'json'|'cha
                 }
             }
             if(type === 'json'){
-                await downloadFile(`${char.name.replace(/[<>:"/\\|?*\.\,]/g, "")}_export.json`, Buffer.from(JSON.stringify(card, null, 4), 'utf-8'))
-                alertNormal(language.successExport)
-                return
+                return await saveJson(card)
             }
 
             await sleep(10)
@@ -2066,10 +2070,14 @@ export async function exportCharacterCard(char:character, type:'png'|'json'|'cha
         if(!arg.writer){
             alertNormal(language.successExport)
         }
+        return true
 
     }
     catch(e){
-        alertError(e)
+        // The iOS save sheet only opens once the card is written.
+        if(e instanceof DOMException && e.name === 'AbortError') alertClear()
+        else alertError(e)
+        return false
     }
     finally{
         await background?.dispose()

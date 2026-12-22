@@ -263,6 +263,8 @@ export const languageChineseTraditional = {
     generationInterruptedInBackground: "背景回覆生成作業已中斷。",
     generationConversationChanged: "生成回覆期間對話已變更，因此無法套用回覆。請重試。",
     mcpDesktopOnly: "桌面版應用程式支援本機 MCP。",
+    mcpToolsUnavailable: (name) => `無法使用 MCP「${name}」的工具。`,
+    mcpLoginRequired: (name) => `無法使用 MCP「${name}」的工具。請重新登入。`,
     screenshotPreparationFailed: "無法準備螢幕截圖。請縮小範圍後再試一次。",
     characterSelectionFailed: "無法選取角色。請重試。",
     navigationBlockedWhileEditingPaused: "編輯已暫停，無法選取角色。",

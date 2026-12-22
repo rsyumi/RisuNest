@@ -725,6 +725,21 @@ fn configured_webp_quality_is_forwarded_instead_of_using_the_default() {
 }
 
 #[test]
+fn an_image_too_large_for_webp_keeps_its_original_bytes() {
+    for format in [ImageFormat::Png, ImageFormat::Gif] {
+        let source = encoded_fixture(format, 16_384, 1);
+        let stored = encode_inlay_image("long", &source, "long", None).unwrap();
+        assert_eq!(stored.data.as_ref(), source);
+    }
+    let source = encoded_fixture(ImageFormat::Png, 16_384, 16);
+    let resized = encode_inlay_image(
+        "resized", &source, "resized",
+        Some(InlayEncodeOptions { max_dimension: 1_024, ..Default::default() }),
+    ).unwrap();
+    assert_eq!((resized.metadata.mime.as_str(), resized.metadata.width), ("image/webp", Some(1_024)));
+}
+
+#[test]
 fn configured_png_resizes_losslessly_with_truthful_dimensions() {
     let source = encoded_fixture(ImageFormat::Jpeg, 20, 10);
     let result = encode_inlay_image(
@@ -928,7 +943,7 @@ fn original_inlay_ignores_max_dimension_and_preserves_oriented_jpeg_bytes() {
 }
 
 
-fn with_exif_orientation(jpeg: Vec<u8>, orientation: u8) -> Vec<u8> {
+pub(crate) fn with_exif_orientation(jpeg: Vec<u8>, orientation: u8) -> Vec<u8> {
     assert!(jpeg.starts_with(&[0xff, 0xd8]));
     let mut exif = b"Exif\0\0II\x2a\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0".to_vec();
     exif.extend_from_slice(&[orientation, 0, 0, 0, 0, 0, 0, 0]);

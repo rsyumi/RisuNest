@@ -17,4 +17,5 @@ export const fileMessages = {
     folderImage: "폴더 이미지",
     folderImageFile: "폴더 이미지 파일",
     presetImage: "프리셋 이미지",
+    poLinesTranslated: (done: number, total: number) => `전체 ${total}줄 중 ${done}줄까지 번역하여 저장했습니다.`,
 }

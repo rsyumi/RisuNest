@@ -14,6 +14,7 @@ export const editor = {
     generate: "生成",
     fontSize: "字号",
     selectImage: "请先选择图像。",
+    selectArea: "请选择要翻译的区域。",
     canvasError: "无法创建画布上下文。",
     unsupportedModel: "Playground 不支持此模型。",
     metadata: "元数据",

@@ -11,6 +11,7 @@ import { extractJSON, getOpenAIJSONSchema } from "../../templates/jsonSchema"
 import { applyChatTemplate } from "../../templates/chatTemplate"
 import { supportsInlayImage } from "../../files/inlays"
 import { callTool, decodeToolCall, encodeToolCall } from "../../mcp/mcp"
+import { toolArgumentsText } from "../../mcp/toolArguments"
 import type { RequestDataArgumentExtended, requestDataResponse, StreamResponseChunk } from '../request'
 import { applyAdditionalParameters, applyParameters, getAdditionalParameters } from '../shared'
 
@@ -63,7 +64,7 @@ export async function requestOpenAI(arg:RequestDataArgumentExtended):Promise<req
                                 type: 'function',
                                 function: {
                                     name: call.call.name,
-                                    arguments: call.call.arg
+                                    arguments: toolArgumentsText(call.call.arg)
                                 }
                             }]
                         })
@@ -838,7 +839,7 @@ export async function requestHTTPOpenAI(
                 return resRec
             }
                     
-            if(arg.multiGen && dat.choices){
+            if(arg.multiGen && dat.choices?.length){
                 if(arg.extractJson && (db.jsonSchemaEnabled || arg.schema)){
                     
                     const c = dat.choices.map((v:{message:{content:string}}) => {

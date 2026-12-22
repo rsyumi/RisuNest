@@ -65,6 +65,7 @@ export class AIAccessClient extends MCPClientLike {
                     content: msg.content
                 })),
                 bias: {},
+                noMultiGen: true,
                 pluginDispatch: dispatch
             }, model === 'lite' ? 'otherAx' : 'model')
             if (dispatch && r.type === 'streaming') {

@@ -325,6 +325,8 @@ export const languageVietnamese = {
     generationInterruptedInBackground: "Quá trình tạo phản hồi trong nền đã bị gián đoạn.",
     generationConversationChanged: "Không thể áp dụng phản hồi vì cuộc trò chuyện đã thay đổi trong lúc tạo phản hồi. Hãy thử lại.",
     mcpDesktopOnly: "Bạn có thể dùng MCP cục bộ trong ứng dụng máy tính.",
+    mcpToolsUnavailable: (name) => `Không thể dùng công cụ của MCP "${name}".`,
+    mcpLoginRequired: (name) => `Không thể dùng công cụ của MCP "${name}". Hãy đăng nhập lại.`,
     screenshotPreparationFailed: "Không thể chuẩn bị ảnh chụp màn hình. Hãy thu nhỏ vùng chụp rồi thử lại.",
     characterSelectionFailed: "Không thể chọn nhân vật. Vui lòng thử lại.",
     navigationBlockedWhileEditingPaused: "Không thể chọn nhân vật vì tính năng chỉnh sửa đang tạm dừng.",

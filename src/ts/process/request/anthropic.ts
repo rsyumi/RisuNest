@@ -11,6 +11,7 @@ import { v4 } from "uuid"
 import type { MultiModal } from "../index.svelte"
 import { extractJSON } from "../templates/jsonSchema"
 import { callTool, decodeToolCall, encodeToolCall } from "../mcp/mcp"
+import { toolArgumentsObject } from "../mcp/toolArguments"
 import type { RequestDataArgumentExtended, requestDataResponse, StreamResponseChunk } from './request'
 import { applyAdditionalParameters, applyParameters, getAdditionalParameters } from './shared'
 
@@ -284,7 +285,7 @@ export async function requestClaude(arg:RequestDataArgumentExtended):Promise<req
                                 type: 'tool_use',
                                 id: parsed.call.id,
                                 name: parsed.call.name,
-                                input: parsed.call.arg
+                                input: toolArgumentsObject(parsed.call.arg)
                             }
                             const toolResponse:Claude3ToolResponseBlock = {
                                 type: 'tool_result',
@@ -551,7 +552,7 @@ export async function requestClaude(arg:RequestDataArgumentExtended):Promise<req
         if(arg.extractJson && db.jsonSchemaEnabled){
             return {
                 type: 'success',
-                result: extractJSON(resText, db.jsonSchema)
+                result: extractJSON(resText, arg.extractJson)
             }
         }
         return {
@@ -905,7 +906,8 @@ export async function requestClaude(arg:RequestDataArgumentExtended):Promise<req
 }
 
 async function requestClaudeHTTP(replacerURL:string, headers:{[key:string]:string}, body:any, arg:RequestDataArgumentExtended):Promise<requestDataResponse> {
-    
+    const db = getDatabase()
+
     if(arg.useStreaming){
         
         const res = await fetchNative(replacerURL, {
@@ -925,6 +927,7 @@ async function requestClaudeHTTP(replacerURL:string, headers:{[key:string]:strin
         }
         let breakError = ''
         let thinking = false
+        let overloadRetries = 0
 
         const stream = new ReadableStream<StreamResponseChunk>({
             async start(controller){
@@ -964,7 +967,7 @@ async function requestClaudeHTTP(replacerURL:string, headers:{[key:string]:strin
 
                         if(parsedData?.type === 'error'){
                             const errormsg:string = parsedData?.error?.message
-                            if(errormsg && errormsg.toLocaleLowerCase().includes('overload') && db.antiServerOverloads){
+                            if(errormsg && errormsg.toLocaleLowerCase().includes('overload') && db.antiServerOverloads && overloadRetries < db.requestRetrys * 2){
                                 // console.log('Overload detected, retrying...')
                                 controller.enqueue({
                                     "0": "Overload detected, retrying..."
@@ -1005,7 +1008,11 @@ async function requestClaudeHTTP(replacerURL:string, headers:{[key:string]:strin
                                     parserData = ''
                                     prevText = ''
                                     text = ''
+                                    thinking = false
+                                    i = 0
+                                    overloadRetries += 1
                                     reader.cancel()
+                                    await sleep(1000)
                                     const res = await fetchNative(replacerURL, {
                                         body: JSON.stringify(body),
                                         headers: headers,
@@ -1016,9 +1023,7 @@ async function requestClaudeHTTP(replacerURL:string, headers:{[key:string]:strin
                                     })
                             
                                     if(res.status !== 200){
-                                        controller.enqueue({
-                                            "0": await textifyReadableStream(res.body)
-                                        })
+                                        prevText = await textifyReadableStream(res.body)
                                         breakWhile = true
                                         break
                                     }
@@ -1036,7 +1041,12 @@ async function requestClaudeHTTP(replacerURL:string, headers:{[key:string]:strin
                         })
 
                     } catch (error) {
-                        await sleep(1)
+                        if(arg?.abortSignal?.aborted){
+                            break
+                        }
+                        reader.cancel().catch(() => {})
+                        controller.error(error)
+                        return
                     }
                 }
                 if(thinking){
@@ -1058,7 +1068,6 @@ async function requestClaudeHTTP(replacerURL:string, headers:{[key:string]:strin
 
     }
 
-    const db = getDatabase()
     const res = await globalFetch(replacerURL, {
         body: body,
         headers: headers,
@@ -1208,7 +1217,7 @@ async function requestClaudeHTTP(replacerURL:string, headers:{[key:string]:strin
     if(arg.extractJson && db.jsonSchemaEnabled){
         return {
             type: 'success',
-            result: arg.additionalOutput + extractJSON(resText, db.jsonSchema)
+            result: arg.additionalOutput + extractJSON(resText, arg.extractJson)
         }
     }
     return {

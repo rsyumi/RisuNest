@@ -325,6 +325,8 @@ export const languageGerman = {
     generationInterruptedInBackground: "Die Antwortgenerierung wurde im Hintergrund unterbrochen.",
     generationConversationChanged: "Der Chat wurde während der Generierung geändert. Die Antwort konnte daher nicht übernommen werden. Versuchen Sie es erneut.",
     mcpDesktopOnly: "Lokale MCPs sind in der Desktop-App verfügbar.",
+    mcpToolsUnavailable: (name) => `Die Tools des MCP „${name}“ sind nicht verfügbar.`,
+    mcpLoginRequired: (name) => `Die Tools des MCP „${name}“ sind nicht verfügbar. Bitte melden Sie sich erneut an.`,
     screenshotPreparationFailed: "Der Screenshot konnte nicht vorbereitet werden. Verkleinern Sie den Bereich und versuchen Sie es erneut.",
     characterSelectionFailed: "Der Charakter konnte nicht ausgewählt werden. Versuchen Sie es erneut.",
     navigationBlockedWhileEditingPaused: "Die Bearbeitung ist vorübergehend unterbrochen. Daher kann kein Charakter ausgewählt werden.",

@@ -2017,6 +2017,8 @@ export const languageEnglish = {
     "generationConversationChanged": "The conversation changed during generation, so the response could not be applied. Please try again.",
     "screenshotPreparationFailed": "Screenshot preparation failed. Reduce the range and try again.",
     "mcpDesktopOnly": "Local MCPs are available in the desktop app.",
+    mcpToolsUnavailable: (name: string) => `The tools of the MCP "${name}" are not available.`,
+    mcpLoginRequired: (name: string) => `The tools of the MCP "${name}" are not available. Sign in again.`,
     lwwSync: {
         concurrentEditNotice: "When the same item is edited on multiple devices at the same time, the last edit is kept. Edits or messages may be lost. Avoid using multiple devices at the same time.",
         replaceTitle: "Replace the data on this device?",

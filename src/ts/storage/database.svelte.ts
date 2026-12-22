@@ -2618,6 +2618,7 @@ export async function importPreset(f:{
         return
     }
     let pre:any
+    let source:any
     if(f.name.endsWith('.risupreset') || f.name.endsWith('.risup')){
         let data = f.data
         if(f.name.endsWith('.risup')){
@@ -2630,7 +2631,8 @@ export async function importPreset(f:{
         }
     }
     else{
-        pre = {...presetTemplate,...(JSON.parse(Buffer.from(f.data).toString('utf-8')))}
+        source = JSON.parse(Buffer.from(f.data).toString('utf-8'))
+        pre = {...presetTemplate,...source}
         console.log(pre)
     }
     if(pre?.promptTemplate !== undefined){
@@ -2667,9 +2669,9 @@ export async function importPreset(f:{
         function findPrompt(identifier:number){
             return pre.prompts.find((p:any) => p.identifier === identifier)
         }
-        pr.temperature = (pre.temperature ?? 0.8) * 100
+        pr.temperature = (source?.temperature ?? 0.8) * 100
         pr.frequencyPenalty = (pre.frequency_penalty ?? 0.7) * 100
-        pr.PresensePenalty = (pre.presence_penalty * 0.7) * 100
+        pr.PresensePenalty = (pre.presence_penalty ?? 0.7) * 100
         pr.top_p = pre.top_p ?? 1
 
         for(const prompt of pre.prompt_order[0].order){

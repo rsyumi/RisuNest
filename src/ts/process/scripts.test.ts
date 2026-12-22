@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Chat, character, customscript } from '../storage/database.svelte'
 import { selectSingleFile } from '../util'
-import { importRegex } from './scripts'
+import { exportRegex, importRegex } from './scripts'
 
 it('keeps the existing regex list when file selection is cancelled', async () => {
     const scripts: customscript[] = [{ comment: 'Existing', in: '', out: '', type: 'editinput' }]
@@ -19,7 +19,8 @@ import { InMemoryWorker, StallingWorker } from '../../../tests/support/regexWork
 import { RegexWorkerClient } from './regexWorkerClient'
 import { executeRegexPlanSync, getRegexExecutionPlan } from './regexExecutionPlan'
 import { language } from '../../lang'
-import { alertToast } from '../alert'
+import { alertNormal, alertToast } from '../alert'
+import { downloadFile } from '../globalApi.svelte'
 import { bindGenerationRegexOwner, reserveGeneration } from './generationState'
 import {
     ActiveConversationSession,
@@ -234,6 +235,13 @@ const emptyResultWithAction = [
     makeScript('x', ''),
     makeScript('^$', '@@emo happy'),
 ]
+
+it.each([false, true])('reports a regex export only when the file is saved (%s)', async saved => {
+    vi.mocked(alertNormal).mockClear()
+    vi.mocked(downloadFile).mockResolvedValueOnce(saved)
+    await exportRegex([])
+    expect(vi.mocked(alertNormal).mock.calls).toEqual(saved ? [[language.successExport]] : [])
+})
 
 describe('processScriptFull result caching', () => {
     beforeEach(() => {

@@ -33,7 +33,10 @@ export function abortReason(signal: AbortSignal): unknown {
 
 /** Settles with `promise`, or rejects with the abort reason as soon as `signal` aborts. */
 export function untilAborted<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
-    if (signal.aborted) return Promise.reject(abortReason(signal))
+    if (signal.aborted) {
+        promise.catch(() => {})
+        return Promise.reject(abortReason(signal))
+    }
     return new Promise<T>((resolve, reject) => {
         const onAbort = () => reject(abortReason(signal))
         signal.addEventListener('abort', onAbort, { once: true })

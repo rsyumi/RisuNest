@@ -14,6 +14,7 @@ export const editor = {
     generate: "產生",
     fontSize: "字型大小",
     selectImage: "請先選擇圖片。",
+    selectArea: "請選擇要翻譯的區域。",
     canvasError: "無法建立畫布的繪圖環境（Canvas context）。",
     unsupportedModel: "Playground 不支援此模型。",
     metadata: "中繼資料",

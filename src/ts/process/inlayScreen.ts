@@ -1,4 +1,4 @@
-import { writeInlayImage } from "./files/inlays";
+import { newInlayMetadata, writeInlayImage } from "./files/inlays";
 import type { character } from "../storage/database.svelte";
 import { generateAIImage } from "./stableDiff";
 
@@ -13,6 +13,7 @@ export function runInlayScreen(char:character, data:string):{text:string, promis
             return {
                 text: data.replace(imggenRegex[0],'[Generating...]').replace(imggenRegex[1],'[Generating...]'),
                 promise : (async () => {
+                    const metadata = newInlayMetadata()
                     for(const regex of imggenRegex){
                         const promises:Promise<string|false>[] = [];
                         const neg = char.newGenData.negative
@@ -25,7 +26,7 @@ export function runInlayScreen(char:character, data:string):{text:string, promis
                                 }
                                 const imgHTML = new Image()
                                 imgHTML.src = v
-                                const inlay = await writeInlayImage(imgHTML)
+                                const inlay = await writeInlayImage(imgHTML, { metadata })
                                 return `{{inlay::${inlay}}}`
                             })())
                             return match
