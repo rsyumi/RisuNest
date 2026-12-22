@@ -1,3 +1,4 @@
+mod backups;
 use crate::data_dir::DataDir;
 use crate::{
     client::Client,
@@ -73,7 +74,7 @@ fn fixed_endpoint(value: String) -> Result<String> {
 fn pause() -> Result<()> {
     input("Enter를 누르면 돌아갑니다", "").map(|_| ())
 }
-fn begin_management_activity(root: &Path) -> Result<crate::update::ActivityGuard> {
+pub(crate) fn begin_management_activity(root: &Path) -> Result<crate::update::ActivityGuard> {
     let _lock = crate::update::try_lock(root)?;
     if root.join("manager-update/transaction.json").exists() {
         return Err("update-recovery-required".into());
@@ -118,7 +119,14 @@ fn choose(title: &str, items: &[String]) -> Result<Option<usize>> {
     loop {
         execute!(io::stdout(), Clear(ClearType::All), cursor::MoveTo(0, 0))
             .map_err(|_| "terminal-write-failed")?;
-        print!("{}\r\n\r\n", safe_text(title));
+        print!(
+            "{}\r\n\r\n",
+            title
+                .lines()
+                .map(safe_text)
+                .collect::<Vec<_>>()
+                .join("\r\n")
+        );
         for (i, item) in items.iter().enumerate() {
             print!(
                 "{} {}. {}\r\n",
@@ -177,6 +185,25 @@ pub fn bytes(value: &Value) -> String {
 }
 pub fn error_message(code: &str) -> &str {
     match code {
+        "server-updating"=>"서버 업데이트가 끝난 뒤 다시 시도하세요.",
+        "absolute-backup-dir-required"=>"백업 폴더의 절대 경로를 입력하세요.",
+        "backup-settings-damaged"=>"백업 설정을 읽을 수 없어 기본값을 표시합니다. 백업 폴더와 설정을 확인한 뒤 저장하세요.",
+        "backup-in-progress"=>"백업이 진행 중입니다. 끝난 뒤 다시 시도하세요.",
+        "backup-folder-unavailable"=>"백업 폴더를 사용할 수 없습니다. 폴더 경로와 드라이브 연결을 확인하세요.",
+        "backup-folder-overlaps-data"=>"서버 데이터 폴더 안이나 서버 데이터 폴더를 포함하는 폴더는 백업 폴더로 사용할 수 없습니다.",
+        "backup-disk-full"=>"백업 폴더의 드라이브 공간이 부족합니다. 최대 개수나 최대 용량을 줄이거나 오래된 백업을 삭제하거나 다른 폴더를 선택하세요.",
+        "backup-server-stopped"=>"서버를 시작한 뒤 다시 시도하세요.",
+        "backup-limit-required"=>"최대 개수나 최대 용량 중 하나 이상을 입력하세요.",
+        "invalid-backup-settings"=>"백업 간격(1~720시간)과 최대 개수, 최대 용량을 확인하세요.",
+        "backup-larger-than-limit"=>"가장 최근 백업만으로 최대 용량을 넘습니다. 최대 용량을 늘리세요.",
+        "backup-source-object-missing"=>"서버 데이터의 일부 파일을 찾을 수 없어 백업하지 못했습니다.",
+        "backup-snapshot-unreadable"=>"읽을 수 없는 백업이 있어 사용하지 않는 파일을 삭제하지 못했습니다. 해당 백업을 삭제하세요.",
+        "invalid-backup"=>"백업이 손상되어 복원할 수 없습니다. 다른 백업을 선택하세요.",
+        "corrupt-backup-metadata"=>"백업이 손상되어 복원할 수 없습니다. 다른 백업을 선택하세요.",
+        "corrupt-backup-object"=>"백업이 손상되어 복원할 수 없습니다. 다른 백업을 선택하세요.",
+        "backup-not-found"=>"백업을 찾을 수 없습니다. 목록을 새로 확인하세요.",
+        "removal-unowned-backup-files"=>"백업 폴더에 별도로 저장한 파일이 있습니다. 해당 파일을 다른 폴더로 옮긴 뒤 다시 시도하세요.",
+        "backup-unsupported"=>"서버를 업데이트한 뒤 사용할 수 있습니다.",
         "update-recovery-schedule-mismatch" => "관리 앱을 다시 실행한 뒤 업데이트를 다시 확인하세요.",
         "manager-restart-required" => "관리 앱을 다시 실행한 뒤 다시 시도하세요.",
         "removal-unowned-profile-files" => "관리 앱 데이터 폴더에 별도로 저장한 파일이 있습니다. 해당 파일을 다른 폴더로 옮긴 뒤 다시 시도하세요.",
@@ -511,6 +538,7 @@ pub async fn run(data: &DataDir, executable: &Path) -> Result<()> {
                 "연결",
                 "실행 설정",
                 "네트워크 설정",
+                "백업",
                 "RisuNest Sync 제거",
             ],
         )?
@@ -521,12 +549,23 @@ pub async fn run(data: &DataDir, executable: &Path) -> Result<()> {
         let result = if let Err(error) = crate::data_dir::unchanged(data) {
             Err(error)
         } else if action == 5 {
+            backups::menu_loop(data, executable).await
+        } else if action == 6 {
             let Some(choice) = menu(
                 "RisuNest Sync 제거",
                 &["서버 데이터 보존", "서버 데이터 삭제"],
             )?
             else {
                 continue;
+            };
+            let backups = if risunest_sync_server::store::backup::has_backups(root).unwrap_or(false)
+            {
+                let Some(choice) = menu("백업", &["백업 보존", "백업 삭제"])? else {
+                    continue;
+                };
+                choice == 1
+            } else {
+                false
             };
             println!("프로그램과 실행 등록을 제거합니다. 연결된 기기의 동기화가 멈춥니다.");
             if input("제거하려면 '제거' 입력", "")? != "제거" {
@@ -536,6 +575,7 @@ pub async fn run(data: &DataDir, executable: &Path) -> Result<()> {
                 &crate::data_dir::DataLocation::Usable(data.clone()),
                 executable,
                 choice == 1,
+                backups,
             )
             .await?;
             return Ok(());

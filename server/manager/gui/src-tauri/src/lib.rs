@@ -420,7 +420,13 @@ fn manager_qr(uri: String) -> Result<String> {
 }
 
 #[tauri::command]
-async fn manager_uninstall(app: tauri::AppHandle, ctx: State<'_, Context>, delete_data: bool) -> Result<()> {
+async fn manager_backup(ctx:State<'_, Context>,action:String,body:Value)->Result<Value>{
+    ctx.usable()?;
+    risunest_sync_manager::backup::gui(&ctx.data,&ctx.executable,&action,body).await
+}
+
+#[tauri::command]
+async fn manager_uninstall(app: tauri::AppHandle, ctx: State<'_, Context>, delete_data: bool,delete_backups:bool) -> Result<()> {
     let location = uninstall_location(&ctx.data, ctx.readable, ctx.registration_error.as_deref())?;
     let preview = risunest_sync_manager::removal::plan(&location, &ctx.executable, delete_data)?;
     if !preview.blockers.is_empty() { return Err(preview.blockers.join(", ")); }
@@ -431,9 +437,9 @@ async fn manager_uninstall(app: tauri::AppHandle, ctx: State<'_, Context>, delet
     };
     let result: Result<()> = async {
         #[cfg(windows)]
-        risunest_sync_manager::removal::execute(&location, &ctx.executable, delete_data).await?;
+        risunest_sync_manager::removal::execute(&location, &ctx.executable, delete_data,delete_backups).await?;
         #[cfg(not(windows))]
-        risunest_sync_manager::removal::spawn_after_exit(&location, &ctx.executable, delete_data)?;
+        risunest_sync_manager::removal::spawn_after_exit(&location, &ctx.executable, delete_data,delete_backups)?;
         Ok(())
     }.await;
     if let Err(error) = result {
@@ -524,6 +530,7 @@ pub fn run() {
         None
     };
     tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_single_instance::init(|app, arguments, _cwd| {
             if reveal_existing_window(&arguments) {
                 if let Some(window) = app.get_webview_window("main") {
@@ -543,6 +550,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             manager_uninstall,
+            manager_backup,
             manager_status,
             manager_mutate,
             manager_start,

@@ -10,7 +10,7 @@ use std::{path::PathBuf, sync::Arc};
 
 mod update;
 
-const USAGE: &str = "risunest-sync-server <init|status|serve|maintain|backup|restore|restore-epoch|device add [--qr]|device revoke ID|connection configure|connection status|connection repost> --data-dir ABSOLUTE_PATH [--backup-dir ABSOLUTE_PATH] [--listen 127.0.0.1:14319] [--https-proxy]\nrisunest-sync-server --version\nrisunest-sync-server update check\nconnection configure: choose --endpoint HTTP_OR_HTTPS_URL or --cloudflared ABSOLUTE_EXECUTABLE, optionally --registry REGISTRY_URL.\nUpdate check verifies the signed product catalog and reports the raw package for this OS and architecture without downloading or installing it.\nAdministration commands require the daemon to be stopped. Configured device add emits a private registration URI; --qr also displays its QR. Without connection configuration, manual credential JSON remains available. Backup and restore require a new destination directory. network configure --listen IP:PORT saves the listener for the next start; network status shows saved settings. The default listener is 127.0.0.1:14319. Listeners serve HTTP; an HTTPS proxy is optional.";
+const USAGE: &str = "risunest-sync-server <init|status|serve|maintain|backup|restore|restore-epoch|device add [--qr]|device revoke ID|connection configure|connection status|connection repost> --data-dir ABSOLUTE_PATH [--backup-dir ABSOLUTE_PATH] [--listen 127.0.0.1:14319] [--https-proxy]\nrisunest-sync-server --version\nrisunest-sync-server update check\nconnection configure: choose --endpoint HTTP_OR_HTTPS_URL or --cloudflared ABSOLUTE_EXECUTABLE, optionally --registry REGISTRY_URL.\nUpdate check verifies the signed product catalog and reports the raw package for this OS and architecture without downloading or installing it.\nStandalone backup, restore and device administration require a stopped daemon. Configured device add emits a private registration URI; --qr also displays its QR. Without connection configuration, manual credential JSON remains available. Use backup now with a running server. backup status and backup configure [--enabled true|false] [--folder ABS|--default-folder] [--interval-hours N] [--max-count N|none] [--max-size-gib N|none] also work offline. Standalone backup and restore require a new destination directory unless restore --replace is selected. network configure --listen IP:PORT saves the listener for the next start; network status shows saved settings. The default listener is 127.0.0.1:14319. Listeners serve HTTP; an HTTPS proxy is optional.";
 
 #[tokio::main]
 async fn main() {
@@ -63,6 +63,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         || command == "connection"
         || command == "update"
         || command == "network"
+        || (command == "backup" && args.peek().is_some_and(|s| !s.starts_with("--")))
     {
         Some(args.next().ok_or(USAGE)?)
     } else {
@@ -88,11 +89,25 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut endpoint = None;
     let mut cloudflared = None;
     let mut registry_url = None;
+    let mut replace = false;
+    let mut options = Vec::new();
     let mut qr = false;
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--data-dir" if data_dir.is_none() => {
                 data_dir = Some(PathBuf::from(args.next().ok_or(USAGE)?))
+            }
+            "--replace" if command == "restore" && !replace => replace = true,
+            "--enabled" | "--folder" | "--interval-hours" | "--max-count" | "--max-size-gib"
+                if subcommand.as_deref() == Some("configure") && command == "backup" =>
+            {
+                options.push(arg);
+                options.push(args.next().ok_or(USAGE)?);
+            }
+            "--default-folder"
+                if subcommand.as_deref() == Some("configure") && command == "backup" =>
+            {
+                options.push(arg)
             }
             "--listen" => listen = Some(args.next().ok_or(USAGE)?.parse()?),
             "--backup-dir" if backup_dir.is_none() => {
@@ -132,6 +147,33 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     }
     // A usable link at the data directory leads every file below to its target.
     let data_dir = risunest_sync_server::data_root::storage(&data_dir)?;
+    if replace {
+        let head = Store::restore_in_place(backup_dir.as_deref().ok_or(USAGE)?, &data_dir)?;
+        println!("{}", serde_json::to_string(&head)?);
+        return Ok(());
+    }
+    if command == "backup" && subcommand.is_some() {
+        use risunest_sync_server::store::backup::{request, Action, BackupSettings, Change};
+        if backup_dir.is_some() {
+            return Err(USAGE.into());
+        }
+        let action = match subcommand.as_deref() {
+            Some("status") => Action::Status,
+            Some("now") => Action::Run,
+            Some("configure") => {
+                let (current, _) = BackupSettings::for_edit(&data_dir)?;
+                let settings =
+                    current.options(&options.iter().map(String::as_str).collect::<Vec<_>>())?;
+                Action::Edit(Change::Settings {
+                    settings,
+                    confirmed: Some(usize::MAX),
+                })
+            }
+            _ => return Err(USAGE.into()),
+        };
+        println!("{}", request(&data_dir, action).await?);
+        return Ok(());
+    }
     if command == "network" {
         use risunest_sync_server::config::NetworkSettings;
         match subcommand.as_deref() {

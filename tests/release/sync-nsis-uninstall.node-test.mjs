@@ -334,9 +334,15 @@ ${'$'}{IfNot} ${'$'}{Errors}
 StrCpy $DeleteAppDataCheckboxState 1
 ${'$'}{EndIf}
 ClearErrors
+${'$'}{GetOptions} $0 "/DELETEBACKUPS" $1
+${'$'}{IfNot} ${'$'}{Errors}
+StrCpy $SyncBackupState 1
+${'$'}{EndIf}
+ClearErrors
 ${'$'}{GetOptions} $0 "/UNCHECKED" $1
 ${'$'}{IfNot} ${'$'}{Errors}
 StrCpy $DeleteAppDataCheckboxState 0
+StrCpy $SyncBackupState 0
 ${'$'}{EndIf}
 FunctionEnd
 Section Uninstall
@@ -350,12 +356,13 @@ SectionEnd
     assert.equal(compile.status, 0, `${compile.stdout}\n${compile.stderr}`);
     for (const scenario of [
       { name: 'preserve', args: [], data: true, installed: false, code: 0 },
+      { name: 'backups', args: ['/DELETEBACKUPS'], data: true, installed: false, code: 0 },
       { name: 'delete', args: ['/DELETEAPPDATA'], data: false, installed: false, code: 0 },
       { name: 'custom', custom: true, args: ['/DELETEAPPDATA'], data: false, installed: false, code: 0 },
       { name: 'update', args: ['/UPDATE', '/DELETEAPPDATA'], data: true, installed: false, code: 0 },
       { name: 'failed', args: ['/DELETEAPPDATA'], fail: true, data: true, installed: true, code: 1 },
       { name: 'forced-unregistered', args: ['/FORCE', '/DELETEAPPDATA'], unregistered: true, data: true, installed: false, code: 0 },
-      { name: 'unchecked', args: ['/DELETEAPPDATA', '/UNCHECKED'], data: true, installed: false, code: 0 },
+      { name: 'unchecked', args: ['/DELETEAPPDATA', '/DELETEBACKUPS', '/UNCHECKED'], data: true, installed: false, code: 0 },
       { name: 'copy-failed', args: [], missingManager: true, data: true, installed: false, code: 1 },
       { name: 'retry', args: ['/DELETEAPPDATA'], failRemove: true, data: false, installed: true, code: 1 },
     ]) {
@@ -386,10 +393,11 @@ SectionEnd
         assert.doesNotMatch(calls, /uninstall|delete-data|forget-removal-resumable/);
       } else {
         assert.equal([...calls.matchAll(/^installer prepare ([1-9]\d*):/gm)].length, 1, `${scenario.name}: prepare receives the uninstaller owner PID`);
-        assert.match(calls, /^uninstall lock-held(?: --force)?:/m);
+        const cleanup = 'uninstall lock-held' + (scenario.args.includes('/FORCE') ? ' --force' : '') + (scenario.name === 'backups' ? ' --delete-backups' : '');
+        assert.ok(calls.split('\n').some(line => line.startsWith(cleanup + ':')), scenario.name);
         assert.ok(calls.indexOf('installer prepare ') < calls.indexOf('uninstall lock-held'), `${scenario.name}: acquire guard before cleanup`);
         const guarded = readFileSync(join(location, 'guards'), 'utf8').trim().split(/\r?\n/);
-        assert.ok(guarded.length === 1 && /^uninstall lock-held(?: --force)?=aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa$/.test(guarded[0]), `${scenario.name}: only cleanup names the guard ${guarded}`);
+        assert.ok(guarded.length === 1 && guarded[0] === cleanup + '=aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', `${scenario.name}: only cleanup names the guard ${guarded}`);
       }
       if (scenario.name === 'delete') {
         assert.match(calls, /^installer finish aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa:/m);

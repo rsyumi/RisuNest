@@ -41,11 +41,16 @@ impl WalCheckpoint {
         self.busy != 0 || self.checkpointed_frames < self.log_frames
     }
 }
-fn checkpoint(db: &Connection) -> Result<WalCheckpoint> {
-    let (busy, log_frames, checkpointed_frames) =
-        db.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
-        })?;
+fn checkpoint(db: &Connection, passive: bool) -> Result<WalCheckpoint> {
+    let (busy, log_frames, checkpointed_frames) = db.query_row(
+        if passive {
+            "PRAGMA wal_checkpoint(PASSIVE)"
+        } else {
+            "PRAGMA wal_checkpoint(TRUNCATE)"
+        },
+        [],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+    )?;
     Ok(WalCheckpoint {
         busy,
         log_frames,
@@ -237,6 +242,14 @@ impl Store {
     }
     fn drain_trash_locked(&self, db: &mut Connection) -> Result<TrashPass> {
         let mut pass = self.drain_staging_trash(db, None)?;
+        if self.backup_fence.load(std::sync::atomic::Ordering::Acquire) {
+            pass.backlog = db.query_row(
+                "SELECT (SELECT count(*) FROM object_trash)+(SELECT count(*) FROM staging_trash)",
+                [],
+                |r| r.get::<_, i64>(0),
+            )? as u64;
+            return Ok(pass);
+        }
         let mut cursors = self
             .trash_cursors
             .lock()
@@ -497,7 +510,10 @@ impl Store {
         // A write-ahead log that never folds back grows without bound. Its three
         // result values travel with the maintenance outcome so a checkpoint the
         // database refuses is visible instead of silent.
-        let wal_checkpoint = checkpoint(&db)?;
+        let wal_checkpoint = checkpoint(
+            &db,
+            self.backup_fence.load(std::sync::atomic::Ordering::Acquire),
+        )?;
         Ok(MaintenanceResult {
             min_retained_seq: floor,
             objects_removed: trash.objects_removed,
@@ -509,7 +525,7 @@ impl Store {
     /// Folds the write-ahead log back into the database file. Called on a clean
     /// stop so the next start does not rebuild an index over stale frames.
     pub fn checkpoint_wal(&self) -> Result<WalCheckpoint> {
-        checkpoint(&*self.db()?)
+        checkpoint(&*self.db()?, false)
     }
     /// Call only after restoring a stopped, complete server-directory backup.
     /// Clients must bootstrap the restored state under a new media identity.

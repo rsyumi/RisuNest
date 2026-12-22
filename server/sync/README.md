@@ -95,24 +95,44 @@ Run `maintain` to collect history and objects that are no longer retained by act
 
 ## Backup and restore
 
-Stop the daemon and use new absolute destination paths:
+Automatic backup is off by default. Open **백업** in the manager to choose a folder, change the schedule, run a backup or restore a snapshot. The initial schedule runs every 24 hours and keeps seven backups with no size limit. An overdue backup starts about five minutes after the server starts. Failed runs retry after about an hour. **지금 백업** requires a running server and also works with the schedule off. An unchanged library skips the run.
 
-```powershell
-./risunest-sync-server.exe backup --data-dir $data --backup-dir E:/backups/risunest-sync
-./risunest-sync-server.exe restore --backup-dir E:/backups/risunest-sync --data-dir E:/restored/risunest-sync
+The manager CLI accepts the following commands. Use `--data-dir PATH` for a custom server location.
+
+```text
+backup status
+backup list
+backup now
+backup settings --enabled true --interval-hours 24 --max-count 7 --max-size-gib none
+backup settings --folder ABSOLUTE_PATH
+backup settings --default-folder
+backup delete SET SNAPSHOT
+backup restore PATH --yes
 ```
 
-Backup verifies registered objects and writes `backup.json` only after completion. A directory without that completion marker is not a valid backup.
+For the raw server use `backup status`, `backup now` and `backup configure` with the same settings options. Select an interval of 1 to 720 whole hours. Set a count of 1 to 1000, a size in GiB, or both. Clear one limit with `none`. Saving a lower limit or completing a new backup can delete the oldest backups immediately, including manual backups. Past the size limit, unreadable backups are deleted before older ones. The newest backup stays even if it exceeds the limit. Each library has its own limits.
 
-Restore is a last resort for when the server data is lost and no device still holds the library. When the devices are intact, start over with a new, empty library instead: stop the daemon, run `init` with a new absolute data directory, which creates a new library, and add a registration for each device there (see [Registration and remote access](#registration-and-remote-access)). Connect the most up-to-date device first; it publishes its library to the empty server. Then connect the other devices; each one replaces its own library with the server library.
+By default the backup folder is beside the physical data folder. Its name is RisuNestSyncBackups on Windows, RisuNest Sync Backups on macOS and risunest-sync-backups on Linux. Use an absolute path without links, outside the data folder and its ancestors. Network shares are supported. Changing the folder leaves existing backups in place. Protect access to backups as you would the server data.
 
-Restore verifies the backup, creates a new server epoch, and revokes every registered device. Register each device again. A device that was connected to the restored library reports that the server was restored and, after confirmation, connects as a new device, which replaces its library with the restored server state, so changes a device made after the backup was taken are lost unless saved separately before reconnecting.
+Each snapshot contains a database and a completion marker. Images and other large files are shared within the library's set. To move backups, copy the entire set including its objects folder. To restore one snapshot, select its directory under `snapshots` or a standalone v1 backup directory. Older servers can restore only v1 backups.
+
+**Restoring replaces the server library with the selected point in time and revokes every device.** Save any newer changes separately first. Register all devices again. On reconnection, confirm replacement of the device library with the restored server data. Changes after the backup will be lost. The manager stops a running server and restarts it after the restore. An in-place restore keeps connection, listener, update and backup settings. Restoring another library also changes the server library ID.
+
+For standalone v1 backup or either raw restore command, stop the daemon first. Standalone backup and restore to a new location require new absolute destination directories. Use `--replace` only to replace the current library.
+
+```powershell
+./risunest-sync-server.exe backup --data-dir $data --backup-dir E:/backups/standalone
+./risunest-sync-server.exe restore --backup-dir E:/backups/standalone --data-dir E:/restored/risunest-sync
+./risunest-sync-server.exe restore --backup-dir $snapshot --data-dir $data --replace
+```
+
+Uninstall keeps backups by default. **백업 삭제** or `uninstall --delete-backups` removes all marked sets in the current and default folders, including those of other libraries. Move unrelated files out of a set before removing it. Backups in previously selected folders stay there.
 
 Devices identify a library by its library ID and epoch, not by the address in the registration, so a device that reaches the same server under a new address or tunnel host keeps its unsent changes and receive position. Running a second server from a copy of a data directory is not supported: both copies share one library ID and epoch, and devices treat them as the same library. To run another server, `init` a new data directory.
 
-If clients stop with an integrity error because the server library holds two different changes under the same identity, the app cannot repair the library in place. Connect the devices to a new, empty library as described above, or restore a backup taken before the problem.
+If clients stop with an integrity error because the server library holds two different changes under the same identity, the app cannot repair the library in place. Restore a backup taken before the problem, or start over with a new library: stop the daemon, run `init` with a new absolute data directory and [register each device](#registration-and-remote-access) there. Connect the most up-to-date device first; the others replace their own library with the one it publishes.
 
-The private `connection-state` file is operational configuration and is not part of a library backup. Preserve it separately under the same daemon OS account when restoring the same registry identity.
+The private `connection-state` file is operational configuration and is not part of a library backup. For a restore to a new directory, preserve it separately under the same daemon OS account to retain the registry identity.
 
 ## Updates
 

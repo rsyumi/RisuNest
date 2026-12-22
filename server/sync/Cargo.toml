@@ -22,7 +22,7 @@ tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "signal
 tokio-util = { version = "0.7", features = ["io"] }
 futures-util = "0.3"
 http-body = "1"
-rusqlite = { version = "0.40.2", features = ["bundled"] }
+rusqlite = { version = "0.40.2", features = ["bundled", "backup"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.11.0"
@@ -30,6 +30,7 @@ hex = "0.4"
 getrandom = "0.2"
 uuid = "1"
 tempfile = "3"
+time = { version = "0.3", features = ["formatting"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls-native-roots"] }
 qrcode = { version = "0.14", default-features = false }
 base64 = "0.23.1"

@@ -12,11 +12,13 @@
     connected,
     copy,
     showDevices,
+    showBackups,
   }: {
     status: Status;
     connected: boolean;
     copy: (text: string) => void;
     showDevices: () => void;
+    showBackups: () => void;
   } = $props();
   const active = $derived(status.devices.filter((d) => !d.revoked));
   const unmeasured = $derived(
@@ -69,6 +71,10 @@
       <AlertCircle size={15} /> {status.tunnel.error ? message(status.tunnel.error) : "주소 레지스트리에 게시하지 못했습니다."}
       <code>{status.tunnel.error ?? status.publication.error}</code>
     </p>{/if}
+  {#if connected && status.backup?.scheduledError}
+    <p class="warning"><AlertCircle size={15} /> 자동 백업에 실패했습니다. {message(status.backup.scheduledError)}</p>
+    <div class="actions" style="margin-top:6px"><button class="text-button" onclick={showBackups}>백업 보기 <ChevronRight size={15} /></button></div>
+  {/if}
 </section>
 <section class="card storage-summary" aria-label="저장 공간">
   <div class="storage-metrics">

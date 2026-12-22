@@ -1,3 +1,4 @@
+mod backups;
 pub mod discovery;
 pub mod storage;
 
@@ -42,12 +43,14 @@ struct Context {
     started: Instant,
     stop: watch::Sender<bool>,
     workload: Workload,
+    backups: backups::Backups,
 }
 
 pub struct Management {
     context: Arc<Context>,
     server: JoinHandle<()>,
     scanner: JoinHandle<()>,
+    scheduler: JoinHandle<()>,
 }
 
 impl Management {
@@ -82,6 +85,7 @@ impl Management {
             started: Instant::now(),
             stop,
             workload,
+            backups: Default::default(),
         });
         if let Err(error) = context.locator.save(context.store.data_path()) {
             if let Some(runtime) = context.runtime.lock().await.connection.take() {
@@ -91,6 +95,10 @@ impl Management {
         }
         let app = Router::new()
             .route("/status", get(status))
+            .route("/backups", get(backups::status))
+            .route("/backups/run", post(backups::run))
+            .route("/backups/settings", post(backups::settings))
+            .route("/backups/delete", post(backups::delete))
             .route("/connection", post(configure))
             .route("/devices", post(issue))
             .route("/devices/{id}/revoke", post(revoke))
@@ -134,7 +142,9 @@ impl Management {
                 tokio::select! { _ = stopped.changed() => break, _ = tokio::time::sleep(Duration::from_secs(60)) => () }
             }
         });
+        let scheduler = tokio::spawn(backups::schedule(context.clone()));
         Ok(Self {
+            scheduler,
             context,
             server,
             scanner,
@@ -153,6 +163,8 @@ impl Management {
         }
         let _ = self.server.await;
         let _ = self.scanner.await;
+        let _ = self.scheduler.await;
+        backups::wait(&self.context).await;
         let _ = std::fs::remove_file(self.context.store.data_path().join("management-session"));
     }
 }
@@ -228,7 +240,7 @@ async fn status(State(ctx): State<Arc<Context>>) -> Result<Json<Value>> {
         "connection":connection, "connectionState":persisted, "tunnel":tunnel, "publication":publication,
         "listener":ctx.origin.to_string(), "localEndpoint":crate::config::local_endpoint(ctx.origin),
         "storage":*ctx.usage.read().await, "devices":devices,
-        "maintenance":maintenance,
+        "maintenance":maintenance,"backup":ctx.backups.summary(),
         "version":env!("CARGO_PKG_VERSION"),
         "protocolId":crate::PROTOCOL_ID,
         "storeFormatId":crate::STORE_FORMAT_ID,

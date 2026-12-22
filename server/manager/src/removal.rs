@@ -272,6 +272,9 @@ fn safe_data_tree(root: &Path) -> Result<()> {
             "connection-state",
             "management-session",
             "network.json",
+            "backup-settings.json",
+            "restore-state.json",
+            ".risunest-restore",
             "manager-update",
             "startup-error.txt",
         ]
@@ -1493,8 +1496,20 @@ fn forget_records_at(
     Ok(())
 }
 
-pub async fn execute(data: &DataLocation, server: &Path, delete_data: bool) -> Result<()> {
-    execute_with_force(data, server, delete_data, false).await
+pub(crate) fn delete_backups(location: &DataLocation) -> Result<()> {
+    let data = location.usable().ok_or("removal-data-dir-changed")?;
+    crate::data_dir::unchanged(data)?;
+    risunest_sync_server::store::backup::remove_backups(data.storage())
+        .map_err(|e| e.code.to_owned())
+}
+
+pub async fn execute(
+    data: &DataLocation,
+    server: &Path,
+    delete_data: bool,
+    backups: bool,
+) -> Result<()> {
+    execute_with_force(data, server, delete_data, false, backups).await
 }
 
 async fn execute_with_force(
@@ -1502,6 +1517,7 @@ async fn execute_with_force(
     server: &Path,
     delete_data: bool,
     force: bool,
+    backups: bool,
 ) -> Result<()> {
     let plan = plan_with_force(data, server, delete_data, force)?;
     if !plan.blockers.is_empty() {
@@ -1518,6 +1534,9 @@ async fn execute_with_force(
         command.env("RISUNEST_SYNC_UNINSTALL_DATA_DIR", data.entry());
         if delete_data {
             command.arg("/DELETEAPPDATA");
+        }
+        if backups {
+            command.arg("/DELETEBACKUPS");
         }
         if force {
             command.arg("/FORCE");
@@ -1543,6 +1562,9 @@ async fn execute_with_force(
             None => None,
         };
         cleanup_services(data, server).await?;
+        if backups {
+            delete_backups(data)?;
+        }
         #[cfg(target_os = "macos")]
         if plan.remove_gui_profile {
             clear_macos_profile(&plan.install)?;
@@ -1629,12 +1651,14 @@ fn remove_empty_directories(path: &Path) -> Result<()> {
 }
 
 pub async fn cli(data: &DataLocation, server: &Path, arguments: &[String]) -> Result<()> {
+    let mut backups = false;
     let mut delete_data = false;
     let mut dry_run = false;
     let mut yes = false;
     let force = cfg!(windows) && arguments.iter().any(|argument| argument == "--force");
     for argument in arguments {
         match argument.as_str() {
+            "--delete-backups" => backups = true,
             "--delete-data" => delete_data = true,
             "--dry-run" => dry_run = true,
             "--yes" => yes = true,
@@ -1669,7 +1693,7 @@ pub async fn cli(data: &DataLocation, server: &Path, arguments: &[String]) -> Re
             return Err("removal-cancelled".into());
         }
     }
-    execute_with_force(data, server, delete_data, force).await?;
+    execute_with_force(data, server, delete_data, force, backups).await?;
     #[cfg(windows)]
     println!("제거 프로그램을 실행했습니다.");
     Ok(())
@@ -1949,6 +1973,9 @@ mod tests {
     fn owned_crash_temporary_files_do_not_block_data_removal() {
         let temp = tempfile::tempdir().unwrap();
         fs::write(temp.path().join(".risunest-tmp-synthetic"), b"partial").unwrap();
+        fs::write(temp.path().join("backup-settings.json"), b"{}").unwrap();
+        fs::write(temp.path().join("restore-state.json"), b"building").unwrap();
+        fs::create_dir(temp.path().join(".risunest-restore")).unwrap();
         safe_data_tree(temp.path()).unwrap();
         fs::write(temp.path().join(".tmp-unowned"), b"user").unwrap();
         assert_eq!(
@@ -2964,7 +2991,12 @@ mod tests {
 }
 
 #[cfg(not(windows))]
-pub fn spawn_after_exit(data: &DataLocation, server: &Path, delete_data: bool) -> Result<()> {
+pub fn spawn_after_exit(
+    data: &DataLocation,
+    server: &Path,
+    delete_data: bool,
+    backups: bool,
+) -> Result<()> {
     let preview = plan(data, server, delete_data)?;
     if !preview.blockers.is_empty() {
         return Err(preview.blockers.join(", "));
@@ -2988,6 +3020,7 @@ pub fn spawn_after_exit(data: &DataLocation, server: &Path, delete_data: bool) -
         .arg("removal-helper")
         .arg(std::process::id().to_string())
         .arg(if delete_data { "delete" } else { "preserve" })
+        .arg(if backups { "delete" } else { "preserve" })
         .stdin(std::process::Stdio::null())
         .stdout(
             output
@@ -3006,6 +3039,7 @@ pub async fn finish_after_exit(
     server: &Path,
     parent: u32,
     delete_data: bool,
+    backups: bool,
 ) -> Result<()> {
     let helper = std::env::current_exe().map_err(|_| "removal-helper-unavailable")?;
     let directory = helper.parent().ok_or("removal-helper-unavailable")?;
@@ -3020,7 +3054,7 @@ pub async fn finish_after_exit(
     }
     let result = async {
         platform::wait_for_parent_exit(parent, std::time::Duration::from_secs(60))?;
-        execute(data, server, delete_data).await
+        execute(data, server, delete_data, backups).await
     }
     .await;
     if let Err(error) = &result {

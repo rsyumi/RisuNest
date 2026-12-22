@@ -68,7 +68,7 @@ async fn run(entry: Entry, installer_diagnostics: &mut bool) -> Result<()> {
             "--server" => executable = PathBuf::from(args.next().ok_or("server-path-required")?),
             "--help" | "-h" => {
                 let force = if cfg!(windows) { " [--force]" } else { "" };
-                println!("risunest-sync-manager [--data-dir PATH] [--server EXECUTABLE] [status|start|stop|autostart install|autostart remove|update status|update policy automatic|notify|off|update check|uninstall{force} [--delete-data] [--dry-run] [--yes]]\n명령을 생략하면 관리 메뉴를 엽니다.");
+                println!("risunest-sync-manager [--data-dir PATH] [--server EXECUTABLE] [status|start|stop|autostart install|autostart remove|update status|update policy automatic|notify|off|update check|backup status|backup list|backup now|backup settings [--enabled true|false] [--folder ABS|--default-folder] [--interval-hours N] [--max-count N|none] [--max-size-gib N|none]|backup delete SET SNAPSHOT|backup restore PATH --yes|uninstall{force} [--delete-data] [--delete-backups] [--dry-run] [--yes]]\n명령을 생략하면 관리 메뉴를 엽니다.");
                 return Ok(());
             }
             _ => command.push(arg),
@@ -109,6 +109,7 @@ async fn run(entry: Entry, installer_diagnostics: &mut bool) -> Result<()> {
     let client = Client::new(root.to_owned())?;
     let manager = platform::manager_executable()?;
     match command_parts.as_slice() {
+        ["backup", args @ ..] => crate::backup::cli(&data, &executable, args).await,
         [] => tui::run(&data, &executable).await,
         ["status"] => {
             println!("{}", client.status().await?);
@@ -419,13 +420,46 @@ async fn removal_command(
             }
         }
         #[cfg(not(windows))]
-        ["removal-helper", parent, mode @ ("delete" | "preserve")] => match parent.parse() {
-            Ok(parent) => {
-                crate::removal::finish_after_exit(location, executable, parent, *mode == "delete")
+        ["removal-helper", parent, mode @ ("delete" | "preserve"), backups @ ("delete" | "preserve")] => {
+            match parent.parse() {
+                Ok(parent) => {
+                    crate::removal::finish_after_exit(
+                        location,
+                        executable,
+                        parent,
+                        *mode == "delete",
+                        *backups == "delete",
+                    )
                     .await
+                }
+                Err(_) => Err("invalid-removal-parent".into()),
             }
-            Err(_) => Err("invalid-removal-parent".into()),
-        },
+        }
+        #[cfg(windows)]
+        ["installer", "has-backups"] => {
+            if location.usable().is_some_and(|d| {
+                risunest_sync_server::store::backup::has_backups(d.storage()).unwrap_or(false)
+            }) {
+                println!("yes");
+            }
+            Ok(())
+        }
+        #[cfg(windows)]
+        ["uninstall", "lock-held", "--delete-backups"]
+        | ["uninstall", "lock-held", "--force", "--delete-backups"] => {
+            match crate::removal::plan_with_force(
+                location,
+                executable,
+                false,
+                parts.contains(&"--force"),
+            ) {
+                Ok(plan) if !plan.blockers.is_empty() => Err(plan.blockers.join(", ")),
+                Ok(_) => crate::removal::cleanup_services(location, executable)
+                    .await
+                    .and_then(|_| crate::removal::delete_backups(location)),
+                Err(e) => Err(e),
+            }
+        }
         ["uninstall", "lock-held"] => crate::removal::cleanup_services(location, executable).await,
         #[cfg(windows)]
         ["uninstall", "lock-held", "--force"] => {
@@ -477,7 +511,7 @@ fn removal_check(location: &DataLocation, executable: &Path, mode: &str, data: &
     Ok(())
 }
 
-async fn start_server(
+pub(crate) async fn start_server(
     data: &crate::data_dir::DataDir,
     executable: &Path,
     client: &Client,
