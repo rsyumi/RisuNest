@@ -142,6 +142,8 @@ function uniqueMessageIndex(messages: readonly Message[], id: string | undefined
     return first >= 0 && messages.findLastIndex(message => message.chatId === id) === first ? first : -1
 }
 
+const REPLY_FIELDS = ['role', 'data', 'saying', 'chatId', 'name', 'disabled', 'isComment'] as const
+
 function captureWindowedOperation(
     controller: WindowedConversationMutationController,
     options: GenerationConversationOperationOptions,
@@ -168,11 +170,17 @@ function captureWindowedOperation(
     let currentMessageId = chat.message[localIndex]?.chatId
     let target = chat.message[localIndex]
     let stable = controller.bindTarget?.(localIndex) ?? null
-    /** A complete load ends the handle of the windowed row; the reply is then the row with its ID in the loaded chat. */
+    /**
+     * A complete load ends the handle of the windowed row; the reply is then the row with its ID in the loaded chat.
+     * The window keeps its own copy, so only the loaded row shows that another writer changed the reply.
+     */
     const followLoad = () => {
         if (released || !stable || stable.absoluteIndex !== null || !controller.isCurrent()) return
         const index = uniqueMessageIndex(chat.message, currentMessageId)
-        if (index < 0) return
+        const session = options.getCurrentSession()
+        if (index < 0 || !session) return
+        const loaded = session.readMessage(session.locate(controller.absoluteStartIndex + index))
+        if (!REPLY_FIELDS.every(field => Object.is(loaded[field], chat.message[index][field]))) return
         stable = controller.bindTarget?.(index) ?? null
         localIndex = index
         target = chat.message[index]

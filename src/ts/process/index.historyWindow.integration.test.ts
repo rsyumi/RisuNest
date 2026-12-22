@@ -1690,7 +1690,7 @@ describe('a windowed send through the production runtime', () => {
 
         async function answerAfter(
             change: () => Promise<unknown>,
-            send: { continue?: boolean; streaming?: boolean; signal?: AbortSignal } = {},
+            send: { continue?: boolean; streaming?: boolean; betweenChunks?: () => Promise<unknown>; signal?: AbortSignal } = {},
             configure?: (seed: Database) => void,
             answer: Awaited<ReturnType<typeof requestChatData>> = { type: 'success', result: ' answer' },
         ) {
@@ -1706,8 +1706,15 @@ describe('a windowed send through the production runtime', () => {
             })
             vi.mocked(requestChatData).mockReset().mockImplementationOnce(async () => {
                 await change()
-                return send.streaming ? { type: 'streaming', result: new ReadableStream({ start(stream) {
+                return send.streaming ? { type: 'streaming', result: new ReadableStream({ async start(stream) {
                     stream.enqueue({ response: ' ans' })
+                    if (send.betweenChunks) {
+                        await vi.waitFor(async () => {
+                            await current.runtime.flushPendingData('applied')
+                            expect((await reopen()).message.at(-1)!.data).toContain('ans')
+                        })
+                        await send.betweenChunks()
+                    }
                     stream.enqueue({ response: ' answer' })
                     stream.close()
                 } }) } : answer
@@ -1737,6 +1744,20 @@ describe('a windowed send through the production runtime', () => {
                     ? { sent: true, stored: continued, alerts: [] }
                     : { sent: false, stored: last.slice(0, 9), alerts: [language.generationConversationChanged] })
             }
+        })
+
+        it('keeps an edit of the reply that is being written', async () => {
+            const { language } = await import('../../lang')
+            const { pluginV2 } = await import('../plugins/plugins.svelte')
+            const editReply = () => changeConversation(session => edit(session.totalMessages - 1, 'edited')(session))
+            const alerts = [language.generationConversationChanged]
+            const continued = { sent: false, stored: [...last.slice(0, 9), 'edited'], alerts }
+            const unchanged = async () => undefined
+            expect(await answerAfter(unchanged, { streaming: true, betweenChunks: editReply })).toEqual({ sent: false, stored: [...last, 'edited'], alerts })
+            expect(await answerAfter(unchanged, { streaming: true, betweenChunks: editReply, continue: true })).toEqual(continued)
+            const script = async () => { pluginV2.editoutput.delete(script); await editReply(); return null }
+            pluginV2.editoutput.add(script)
+            expect(await answerAfter(unchanged, { continue: true })).toEqual(continued)
         })
 
         it.each(['the request waits', 'an output script runs'])('joins what the trigger of a message button adds while %s', async (moment) => {
