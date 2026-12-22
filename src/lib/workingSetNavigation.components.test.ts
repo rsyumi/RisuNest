@@ -181,6 +181,14 @@ describe('mounted navigation waits for persistence', () => {
         expect(DBState.db.characters[0]).not.toHaveProperty('chatFolders')
     })
 
+    it('lists the chats of a character whose data has no folder list', async () => {
+        const chats = ['First', 'Second'].map((name) => ({ id: name, name, note: '', localLore: [], message: [] }))
+        DBState.db.characters[0] = { type: 'character', chaId: 'synthetic-owner', name: 'Synthetic owner', chatPage: 0, chats } as unknown as typeof DBState.db.characters[number]
+        mounted = mount(Sidebar, {target})
+        await tick()
+        expect([...target.querySelectorAll('[data-risu-chat-idx]')].map((row) => row.textContent?.trim())).toEqual(['First', 'Second'])
+    })
+
     it.each(['resolve', 'reject', 'refuse'] as const)('mobile back handles %s without clearing selection early', async (outcome) => {
         const pending = deferredPersistence()
         persistence.deactivate.mockReturnValueOnce(pending.promise)
