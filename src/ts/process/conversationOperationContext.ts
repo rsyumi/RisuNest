@@ -578,6 +578,14 @@ export class ConversationOperationContext {
         }
     }
 
+    /** Reports what a command of this operation's script writes to the stored conversation, as a commit reports its own change. */
+    reportWrite(write: () => void): void {
+        const preCommitVersion = this.session.version
+        const continuation = this.session.generationInvalidationVersion
+        write()
+        if (this.session.version !== preCommitVersion) this.reportCommit(preCommitVersion, continuation)
+    }
+
     /**
      * `preCommitVersion` may be past the base: variable-only commits do not change what a caller holds.
      * A caller that did not adopt another writer's change the commit was applied over does not adopt it either.

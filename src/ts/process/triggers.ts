@@ -31,7 +31,7 @@ import { noteChatVariableRead } from './scriptVariableReads';
 import { effectiveAuthorNote } from '../authorNotePresets';
 import { peekActiveConversationSession } from "../storage/persistentDataRuntime.svelte";
 import { runSerializedUserTrigger } from './conversationUserTrigger';
-import { getHistoryMessage, historyLength, inheritHistoryWindow, sliceHistory } from './historyWindowIndex';
+import { getHistoryMessage, getHistoryWindowStart, historyLength, inheritHistoryWindow, sliceHistory } from './historyWindowIndex';
 import type { HistoryWindowController } from './historyWindowController';
 import { OutputScriptConversation, ScriptHistoryWindow, requestScriptChatData } from './outputScriptConversation';
 import { getGenerationOutputScript } from './generationOutputPhase';
@@ -1276,8 +1276,10 @@ async function runTriggerImpl(char: character, mode: triggerMode, arg: RunTrigge
         adoptChat(operation.chat)
         return operation
     }
+    const windowChat = { read: () => chat, writeMessages: writableMessages, adopt: adoptChat }
     const runCommand = async (value: string) => {
-        await processMultiCommand(value, commandOperation(), arg.generation, outputConversation)
+        await processMultiCommand(value, commandOperation(), arg.generation, outputConversation,
+            getHistoryWindowStart(chat) === null ? undefined : windowChat)
         if (access) adoptChat(access.currentChat())
     }
     let operationGetChatVar: ((key: string) => string) | undefined

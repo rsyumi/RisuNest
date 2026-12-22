@@ -1330,6 +1330,39 @@ describe('a windowed send through the production runtime', () => {
         }
     })
 
+    describe.each([true, false])('a slash command of a trigger (windowed %s)', windowed => {
+        it.each([
+            ['output', '/send added', ['m999', 'answer', 'added']],
+            ['output', '/sendas first | /sendas second', ['answer', 'first', 'second']],
+            ['output', '/comment added', ['m998', 'm999', 'answer<Comment>\nadded\n</Comment>']],
+            ['output', '/del 2', ['m999', 'answer']],
+            ['output', '/trigger inner', ['m999', 'answer', 'nested']],
+            ['start', '/send added', ['m999', 'added', 'answer']],
+            ['start', '/trigger inner', ['m999', 'nested', 'answer']],
+        ])('writes its messages and completes the send (%s %s)', async (type, command, expected) => {
+            current.windowed = windowed
+            current.alertError.mockClear()
+            const { reopen, backgroundErrors } = await bootWindowedConversation(storedMessages(), (seed) => {
+                seed.hypaV3Presets = []
+                seed.characters[0].customscript = []
+                seed.characters[0].triggerscript = [
+                    { comment: '', type, conditions: [], effect: [{ type: 'command', value: command }] },
+                    { comment: 'inner', type: 'manual', conditions: [], effect: [{ type: 'impersonate', role: 'char', value: 'nested' }] },
+                ] as never
+            })
+            const { sendChat } = await import('./index.svelte')
+            vi.spyOn(console, 'log').mockImplementation(() => undefined)
+
+            await expect(sendChat({ historyLimit: windowed })).resolves.toBe(true)
+            await current.runtime.flushPendingData('trigger-command')
+
+            expect(current.runtime.getSelectedConversationMode()).toBe(windowed ? 'windowed' : 'complete')
+            expect((await reopen()).message.slice(-expected.length).map(message => message.data)).toEqual(expected)
+            expect(current.alertError).not.toHaveBeenCalled()
+            expect(backgroundErrors).toEqual([])
+        })
+    })
+
     it('gives output listeners the whole conversation and the absolute output index', async () => {
         const original = storedMessages()
         const { reopen, backgroundErrors } = await bootWindowedConversation(structuredClone(original), (seed) => {

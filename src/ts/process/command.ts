@@ -1,6 +1,6 @@
 import { refuseGenerationWhilePluginsWait } from '../plugins/pluginStartupRefusal'
 import { get } from "svelte/store";
-import { getCurrentCharacter, getCurrentChat, getDatabase, setCurrentChat, setDatabase } from "../storage/database.svelte";
+import { getCurrentCharacter, getCurrentChat, getDatabase, setCurrentChat, setDatabase, type Chat } from "../storage/database.svelte";
 import { selectedCharID } from "../stores.svelte";
 import { alertInput, alertMd, alertNormal, alertSelect } from "../alert";
 import { sayTTS } from "./tts";
@@ -30,11 +30,20 @@ export interface CommandGeneration {
     reservation: GenerationReservation
 }
 
+/** The copy a trigger edits while its send holds only the newest messages and the selected chat holds none. */
+export interface CommandWindowChat {
+    read(): Chat
+    /** The copy to remove messages from. */
+    writeMessages(): Chat
+    adopt(chat: Chat): void
+}
+
 export async function processMultiCommand(
     command: string,
     conversationOperation?: ConversationOperationContext,
     generation?: CommandGeneration,
     outputConversation?: OutputScriptConversation,
+    windowChat?: CommandWindowChat,
 ) {
     let pipe = ''
     const splited:string[] = []
@@ -55,7 +64,7 @@ export async function processMultiCommand(
     for(let i = 0; i<splited.length; i++){
         if (generation?.signal.aborted) return pipe
         outputConversation?.requireActive()
-        const result = await processCommand(splited[i].trim(), pipe, conversationOperation, generation, outputConversation)
+        const result = await processCommand(splited[i].trim(), pipe, conversationOperation, generation, outputConversation, windowChat)
         console.log(pipe)
         if(result === false){
             return false
@@ -74,18 +83,26 @@ async function processCommand(
     conversationOperation?: ConversationOperationContext,
     generation?: CommandGeneration,
     outputConversation?: OutputScriptConversation,
+    windowChat?: CommandWindowChat,
 ): Promise<false | string> {
     const db = getDatabase()
     const selectedCharacterIndex = get(selectedCharID)
     const currentChar = db.characters[selectedCharacterIndex]
-    const currentChat = currentChar.chats[currentChar.chatPage]
-    // /trigger can run against an output window while the selected chat contains only metadata.
+    const readChat = (character: typeof currentChar | undefined) => windowChat?.read() ?? character?.chats[character.chatPage]
+    const readSession = () => windowChat ? null : getActiveConversationSession()
+    const currentChat = readChat(currentChar)
     let mutationTarget: ReturnType<typeof captureConversationMutationTarget>
     const getMutationTarget = () => mutationTarget ??= captureConversationMutationTarget(
         currentChar,
         currentChat,
-        getActiveConversationSession(),
+        readSession(),
     )
+    // Reports the write to the send whose trigger runs this command, so the send keeps its reply.
+    const write = (change: (target: typeof mutationTarget) => void) => {
+        const run = () => change(getMutationTarget())
+        if (conversationOperation) conversationOperation.reportWrite(run)
+        else run()
+    }
     const mutationTargetIsCurrent = () => {
         if (generation?.signal.aborted) return false
         const currentDatabase = getDatabase()
@@ -94,8 +111,8 @@ async function processCommand(
         return isConversationMutationTargetCurrent(
             getMutationTarget(),
             character,
-            character?.chats[character.chatPage],
-            getActiveConversationSession(),
+            readChat(character),
+            readSession(),
         )
     }
     const refreshMutationTarget = () => {
@@ -105,8 +122,8 @@ async function processCommand(
         const refreshedTarget = refreshConversationMutationTarget(
             getMutationTarget(),
             character,
-            character?.chats[character.chatPage],
-            getActiveConversationSession(),
+            readChat(character),
+            readSession(),
         )
         if (!refreshedTarget) return false
         mutationTarget = refreshedTarget
@@ -168,36 +185,38 @@ async function processCommand(
             return pipe
         }
         case 'send': {
-            appendConversationMessage(getMutationTarget(), {
+            write(target => appendConversationMessage(target, {
                 role: "user",
                 data: arg
-            })
+            }))
             setDatabase(db)
             return pipe
         }
         case 'sendas': {
             //name not implemented
-            appendConversationMessage(getMutationTarget(), {
+            write(target => appendConversationMessage(target, {
                 role: "char",
                 data: arg
-            })
+            }))
             setDatabase(db)
             return pipe
         }
         case 'comment': {
             //works differently, but its close enough
             const addition = `<Comment>\n${arg}\n</Comment>`
-            appendConversationComment(getMutationTarget(), addition)
+            write(target => appendConversationComment(target, addition))
             setDatabase(db)
             return pipe
         }
         case 'cut':{
-            cutConversationMessages(getMutationTarget(), arg)
+            windowChat?.writeMessages()
+            write(target => cutConversationMessages(target, arg))
             setDatabase(db)
             return pipe
         }
         case 'del': {
-            retainConversationDeleteSlice(getMutationTarget(), arg)
+            windowChat?.writeMessages()
+            write(target => retainConversationDeleteSlice(target, arg))
             if(!isNaN(parseInt(arg))) setDatabase(db)
             return pipe
         }
@@ -225,8 +244,8 @@ async function processCommand(
                     role: 'user',
                     data: e
                 } as const
-                if(clearMode) resetConversationWithMessage(getMutationTarget(), message)
-                else appendConversationMessage(getMutationTarget(), message)
+                if(clearMode) windowChat?.writeMessages()
+                write(target => clearMode ? resetConversationWithMessage(target, message) : appendConversationMessage(target, message))
                 if (!refreshMutationTarget()) return false
                 if (generation) await sendChat({ signal: generation.signal }, generation.reservation)
                 else await sendChat()
@@ -269,7 +288,7 @@ async function processCommand(
                 throw new ConversationSessionInactiveError()
             }
             const triggerResult = await runTrigger(currentChar, 'manual', {
-                chat: outputConversation?.window?.read() ?? outputConversation?.access?.currentChat() ?? conversationOperation?.chat ?? getCurrentChat(),
+                chat: outputConversation?.window?.read() ?? outputConversation?.access?.currentChat() ?? conversationOperation?.chat ?? windowChat?.read() ?? getCurrentChat(),
                 manualName: arg,
                 conversationOperation: outputConversation ? undefined : conversationOperation,
                 outputConversation,
@@ -278,7 +297,8 @@ async function processCommand(
 
             if (generation?.signal.aborted) return pipe
             if(triggerResult && !conversationOperation && !outputConversation){
-               setCurrentChat(triggerResult.chat);
+               if(windowChat) windowChat.adopt(triggerResult.chat)
+               else setCurrentChat(triggerResult.chat);
             }
             return
         }
