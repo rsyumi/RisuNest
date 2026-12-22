@@ -32,6 +32,16 @@
     let mode = $state('llm')
     let sourceLang:string|null = $state(null)    
 
+    // The run button returns once the output is empty.
+    async function start(run: () => Promise<void>) {
+        try {
+            await run()
+        } catch (error) {
+            alertError(error as Error)
+            outputText = ''
+        }
+    }
+
     async function runLLMMode() {
         outputText = language.loading + '\n\n'
 
@@ -280,7 +290,7 @@
                 console.log(outputText)
 
             } catch (error) {
-                alertError(JSON.stringify(error))
+                alertError(error as Error)
                 outputText = ''
                 return
             }
@@ -491,10 +501,10 @@
 {#if !outputText}
     <Button className="mt-4" onclick={() => {
         if(mode === 'llm'){
-            runLLMMode()
+            start(runLLMMode)
         }
         if(mode === 'whisper' || mode === 'whisperLocal'){
-            runWhisperMode()
+            start(runWhisperMode)
         }
     }}>
         {language.run}

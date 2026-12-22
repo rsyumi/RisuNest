@@ -63,6 +63,29 @@ test('offers another run after a failed request', async () => {
     expect(run()).toBeTruthy()
 })
 
+test.each<[string, () => void]>([
+    ['llm', () => {
+        mocks.selectSingleFile.mockResolvedValue({ name: 'clip.mp3', data: new Uint8Array([1]) })
+        mocks.requestChatData.mockResolvedValue(streamed('No transcript.'))
+    }],
+    ['whisper', () => {
+        mocks.selectFileByDom.mockResolvedValue([new File([new Uint8Array([1])], 'clip.mp3')])
+        vi.stubGlobal('fetch', async () => { throw new Error('Offline') })
+    }],
+    ['whisperLocal', () => {
+        mocks.selectFileByDom.mockResolvedValue([new File([new Uint8Array([1])], 'clip.mp3')])
+        vi.stubGlobal('AudioContext', class { async decodeAudioData() { throw new Error('Not audio') } })
+    }],
+])('shows what went wrong and offers another run in %s mode', async (mode, prepare) => {
+    if (mode !== 'llm') choose(document.querySelector('select')!, mode)
+    prepare()
+    run()!.click()
+
+    await vi.waitFor(() => expect(mocks.alertError).toHaveBeenCalledExactlyOnceWith(expect.any(Error)))
+    flushSync()
+    expect(run()).toBeTruthy()
+})
+
 test('does not translate the error of a refused transcription', async () => {
     choose(document.querySelector('select')!, 'whisper')
     mocks.selectFileByDom.mockResolvedValue([new File([new Uint8Array([1])], 'clip.mp3')])
