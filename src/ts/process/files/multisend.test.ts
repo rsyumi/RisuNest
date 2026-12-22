@@ -13,7 +13,8 @@ const mocks = vi.hoisted(() => ({
     dbState: { db: null as Database | null },
     selectedCharacterIndex: 0,
     session: null as ActiveConversationSession | null,
-    sendChat: vi.fn(async () => undefined),
+    sendChat: vi.fn<(arg?: { signal?: AbortSignal }) => Promise<boolean>>(),
+    embedding: { addText: async (_texts: string[]) => {}, similaritySearch: async (_query: string): Promise<string[]> => [] },
     downloadFile: vi.fn(async () => undefined),
     selectedTarget: null as any,
     acquireCompleteConversation: vi.fn(),
@@ -51,8 +52,8 @@ vi.mock('src/ts/storage/iosFiles', () => ({
 }))
 vi.mock('../memory/hypamemory', () => ({
     HypaProcesser: class {
-        addText() {}
-        async similaritySearch() { return [] }
+        addText(texts: string[]) { return mocks.embedding.addText(texts) }
+        similaritySearch(query: string) { return mocks.embedding.similaritySearch(query) }
     },
 }))
 vi.mock('src/ts/util', () => ({
@@ -74,7 +75,7 @@ vi.mock('src/ts/storage/persistentDataRuntime.svelte', () => ({
 
 import { postChatFile } from './multisend'
 import { InlayInputTooLargeError } from './inlays'
-import { doingChat, reserveGeneration } from '../generationState'
+import { doingChat, generationCancellation, reserveGeneration } from '../generationState'
 import { trackPluginReload } from 'src/ts/plugins/pluginReloadActivity'
 import { language } from 'src/lang'
 import { selectMultipleFile } from 'src/ts/util'
@@ -97,12 +98,20 @@ function createDatabase(): Database {
     } as Database
 }
 
+async function replyTranslated() {
+    const conversation = mocks.dbState.db!.characters[0].chats[0]
+    const reply = { role: 'char' as const, data: `translated ${conversation.message.at(-1)?.data}` }
+    if (mocks.session) mocks.session.append(reply)
+    else conversation.message.push(reply)
+    return true
+}
+
 describe('postChatFile PO append', () => {
     beforeEach(() => {
         mocks.dbState.db = createDatabase()
         mocks.selectedCharacterIndex = 0
         mocks.session = null
-        mocks.sendChat.mockClear()
+        mocks.sendChat.mockReset().mockImplementation(replyTranslated)
         mocks.downloadFile.mockClear()
         mocks.selectedTarget = null
         mocks.acquireCompleteConversation.mockReset()
@@ -128,9 +137,17 @@ describe('postChatFile PO append', () => {
             { type: 'void' },
         ])
 
-        expect(conversation.message.map((message) => message.data)).toEqual(['before', 'hello'])
+        expect(conversation.message.map((message) => message.data)).toEqual(['before', 'hello', 'translated hello'])
         expect(onMutation).toHaveBeenCalledWith(expect.objectContaining({ commands: ['append'] }))
         expect(mocks.sendChat).toHaveBeenCalledTimes(1)
+    })
+
+    it('sends the speaker and the note of an entry with its text', async () => {
+        const input = new TextEncoder().encode('#. Note = formal\n#. Speaker = Mina\nmsgid "hello"\nmsgstr ""\n\n')
+
+        await postChatFile({ name: 'input.po', data: input })
+
+        expect(mocks.dbState.db!.characters[0].chats[0].message[1].data).toBe('Note: formal\nSpeaker: Mina\nhello')
     })
 
     it('refreshes the target between owned PO session appends', async () => {
@@ -151,7 +168,9 @@ describe('postChatFile PO append', () => {
         expect(conversation.message.map((message) => message.data)).toEqual([
             'before',
             'first',
+            'translated first',
             'second',
+            'translated second',
         ])
         expect(mocks.sendChat).toHaveBeenCalledTimes(2)
     })
@@ -172,8 +191,8 @@ describe('postChatFile PO append', () => {
         const promotion = new Promise<any>((resolve) => { resolvePromotion = resolve })
         mocks.acquireCompleteConversation.mockReturnValue(promotion)
         let resolveGeneration!: () => void
-        mocks.sendChat.mockImplementationOnce(() => new Promise<void>((resolve) => {
-            resolveGeneration = resolve
+        mocks.sendChat.mockImplementationOnce(() => new Promise<boolean>((resolve) => {
+            resolveGeneration = () => { void replyTranslated().then(resolve) }
         }))
         let releaseCount = 0
         const input = new TextEncoder().encode('msgid "hello"\nmsgstr ""\n\n')
@@ -245,7 +264,7 @@ describe('postChatFile PO append', () => {
             expect(get(doingChat)).toBe(false)
             finishReload()
             await expect(posting).resolves.toEqual([{ type: 'void' }])
-            expect(conversation.message.map((message) => message.data)).toEqual(['before', 'held'])
+            expect(conversation.message.map((message) => message.data)).toEqual(['before', 'held', 'translated held'])
             expect(mocks.sendChat).toHaveBeenCalledTimes(1)
         } finally { finishReload() }
     })
@@ -293,8 +312,8 @@ describe('postChatFile PO append', () => {
 
 describe('postChatFile PO save destination', () => {
     const input = new TextEncoder().encode('msgid "first"\nmsgstr ""\n\nmsgid "second"\nmsgstr ""\n\n')
-    const afterFirst = 'msgid "first"\nmsgstr ""\n"first"\n\n'
-    const afterSecond = `${afterFirst}msgid "second"\nmsgstr ""\n"second"\n\n`
+    const afterFirst = 'msgid "first"\nmsgstr ""\n"translated first"\n\n'
+    const afterSecond = `${afterFirst}msgid "second"\nmsgstr ""\n"translated second"\n\n`
     const translated = `${afterSecond}\n`
     const decode = (data: unknown) => new TextDecoder().decode(data as Uint8Array)
     let conversation: Chat
@@ -311,7 +330,7 @@ describe('postChatFile PO save destination', () => {
             conversation,
             storeRevision: 1,
         })
-        mocks.sendChat.mockReset().mockImplementation(async () => undefined)
+        mocks.sendChat.mockReset().mockImplementation(replyTranslated)
         mocks.downloadFile.mockClear()
         mocks.pickRewritableIOSFile.mockReset()
         mocks.rewriteIOSFile.mockReset()
@@ -358,11 +377,37 @@ describe('postChatFile PO save destination', () => {
         mocks.platform = { runtime: 'tauri', os: 'android' }
         vi.mocked(save).mockResolvedValue('content://synthetic/translated.po')
         const failure = new Error('provider failed')
-        mocks.sendChat.mockResolvedValueOnce(undefined).mockRejectedValueOnce(failure)
+        mocks.sendChat.mockImplementationOnce(replyTranslated).mockRejectedValueOnce(failure)
 
         await expect(postChatFile({ name: 'input.po', data: input })).rejects.toBe(failure)
 
         expect(vi.mocked(writeFile).mock.calls.map(([, data]) => decode(data))).toEqual([afterFirst])
+    })
+
+    it('stops at an entry without a reply instead of saving its own text as the translation', async () => {
+        mocks.platform = { runtime: 'tauri', os: 'windows' }
+        vi.mocked(save).mockResolvedValue('/synthetic/translated.po')
+        mocks.sendChat.mockResolvedValueOnce(false)
+
+        await postChatFile({ name: 'input.po', data: input })
+
+        expect(mocks.sendChat).toHaveBeenCalledTimes(1)
+        expect(writeFile).not.toHaveBeenCalled()
+    })
+
+    it('stops the run when the user presses stop', async () => {
+        mocks.platform = { runtime: 'tauri', os: 'windows' }
+        vi.mocked(save).mockResolvedValue('/synthetic/translated.po')
+        mocks.sendChat.mockImplementationOnce(async (arg) => {
+            get(generationCancellation)?.()
+            expect(arg?.signal?.aborted).toBe(true)
+            return replyTranslated()
+        })
+
+        await postChatFile({ name: 'input.po', data: input })
+
+        expect(mocks.sendChat).toHaveBeenCalledTimes(1)
+        expect(writeFile).not.toHaveBeenCalled()
     })
 
     it.each<[string, PlatformShape, () => void]>([

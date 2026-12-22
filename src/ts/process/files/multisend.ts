@@ -29,7 +29,8 @@ type sendFileArg = {
 }
 
 async function sendPofile(arg:sendFileArg){
-    const attempt = reserveUserGeneration(reserveGeneration)
+    const controller = new AbortController()
+    const attempt = reserveUserGeneration(() => reserveGeneration(() => controller.abort()))
     const reservation = attempt instanceof Promise ? await attempt : attempt
     if (!reservation) return
     let completeLease: CompleteConversationLease | null = null
@@ -92,15 +93,16 @@ async function sendPofile(arg:sendFileArg){
             if(note !== ''){
                 text = `Note: ${note}\n${text}`
             }
-            if (!mutationTargetIsCurrent()) return
+            if (controller.signal.aborted || !mutationTargetIsCurrent()) return
             appendConversationMessage(mutationTarget, {
                 role: 'user',
                 data: text
             })
             if (!refreshMutationTarget()) return
-            await sendChat({}, reservation);
-            if (!refreshMutationTarget()) return
+            await sendChat({ signal: controller.signal }, reservation);
+            if (controller.signal.aborted || !refreshMutationTarget()) return
             const res = currentConversation.message[currentConversation.message.length-1]
+            if (res?.role !== 'char') return
             const msgStr = res.data.split('\n').filter((a) => {
                 return a !== ''
             }).map((str) => {
@@ -114,7 +116,7 @@ async function sendPofile(arg:sendFileArg){
             continue
         }
         if(line.startsWith('#. Note =')){
-            note = line.replace('#. Notes =', '').trim()
+            note = line.replace('#. Note =', '').trim()
             continue
         }
         if(line.startsWith('#. Speaker =')){
