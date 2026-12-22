@@ -3463,7 +3463,11 @@ export class SaveCoordinator {
                     ? this.captureDetachedCharacter()
                     : null
             const addition = this.capturePendingAddition()
-            if (windowedCapture?.authority.overlay && await this.saveWindowedPrefix(windowedCapture, publishOfficial)) continue
+            if (windowedCapture?.authority.overlay) {
+                if (await this.saveWindowedPrefix(windowedCapture, publishOfficial)) continue
+                // An edit made during that wait is recorded, but this capture does not hold it.
+                if (this.dirtyGeneration !== generation) continue
+            }
             let conversationProjection: ConversationMutationProjection | null
             try {
                 conversationProjection = windowedCapture

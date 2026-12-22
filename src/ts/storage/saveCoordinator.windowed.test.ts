@@ -1689,6 +1689,27 @@ describe('SaveCoordinator', () => {
             expect(overlay.dirty).toBe(false)
         })
 
+        it('saves a rename made right after the save captured the page', async () => {
+            const { harness, other } = await makeDurableWindowedHarness([])
+            const { username } = harness.database
+            let renamed = false
+            // The root is read while the page is captured, and a microtask runs at the save's next wait.
+            Object.defineProperty(harness.database, 'username', { enumerable: true, get: () => {
+                if (!renamed) queueMicrotask(() => {
+                    const draft = makeWindowedProjection()
+                    draft.projectedConversation.name = 'Renamed'
+                    expect(harness.coordinator.recordWindowedChatListChange(
+                        harness.authority()! as WindowedConversationPersistenceAuthority, harness.selected(), draft.character,
+                    )).toBe(true)
+                    harness.projectedConversation.name = 'Renamed'
+                })
+                renamed = true
+                return username
+            } })
+            await harness.coordinator.flushPendingDataLocally('rename-after-capture')
+            expect((await other.readConversation('char-a', 'two'))?.value.name).toBe('Renamed')
+        })
+
         it('reports a save that is too large without creating anything', async () => {
             const commit = vi.fn(async (): Promise<{ revision: number }> => {
                 throw new PayloadTooLargeError('commit', MAX_NATIVE_REQUEST_BYTES + 1)
