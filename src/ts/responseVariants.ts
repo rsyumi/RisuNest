@@ -141,11 +141,11 @@ export function rerollStart(chat: Chat, recovery: RerollRecovery): number {
 
 /**
  * The IDs of the rows from the start of the running reroll on, without the independent rows of a plugin.
- * Null when the row that marks the start is gone.
+ * Undefined without a running reroll, and null when no single row marks its start.
  */
-export function rerollRows(chat: Chat): (string | undefined)[] | null {
+export function rerollRows(chat: Chat): (string | undefined)[] | null | undefined {
     const recovery = chat.rerollRecovery
-    if (recovery?.phase !== 'generating') return null
+    if (recovery?.phase !== 'generating') return undefined
     if (!recovery.firstOutput && recovery.anchorId && uniqueMessageIndex(chat.message, recovery.anchorId) < 0) return null
     const start = rerollStart(chat, recovery)
     if (start < 0) return null

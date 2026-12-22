@@ -2854,7 +2854,9 @@ conversationResources: GenerationConversationResources):Promise<boolean> {
     const hasAnswerPlace = () => {
         const chat = boundedChat ?? currentChat
         // A reroll replaces everything after its anchor, so a message added there must not join the candidate.
-        if (JSON.stringify(rerollRows(chat)) !== requestRerollRows) return false
+        // Without one row that marks its start, nothing tells which messages belong to it.
+        const rows = rerollRows(chat)
+        if (rows === null || JSON.stringify(rows) !== requestRerollRows) return false
         return !arg.continue || holdsContinuedMessage(chat)
     }
     const closeRequestPhase = openGenerationRequestPhase({

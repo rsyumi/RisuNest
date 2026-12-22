@@ -1861,8 +1861,13 @@ describe('a windowed send through the production runtime', () => {
             } })
             expect(await answerAfter(() => changeConversation(edit(990, 'edited')), {}, reroll))
                 .toEqual({ sent: true, stored: ['edited', ...last.slice(1), 'answer'], alerts: [] })
-            expect(await answerAfter(() => changeConversation(append), {}, reroll))
-                .toEqual({ sent: false, stored: [...last, 'added'], alerts: [language.generationConversationChanged] })
+            const lost = { sent: false, stored: [...last, 'added'], alerts: [language.generationConversationChanged] }
+            expect(await answerAfter(() => changeConversation(append), {}, reroll)).toEqual(lost)
+            // An imported chat can hold the ID of the message before the reroll twice.
+            expect(await answerAfter(() => changeConversation(append), {}, (seed) => {
+                reroll(seed)
+                seed.characters[0].chats[0].message[995].chatId = 'id-999'
+            })).toEqual(lost)
         })
 
         /** Generates a new candidate for the last reply as the chat screen does, then goes back to the former one. */
