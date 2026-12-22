@@ -1685,6 +1685,22 @@ describe('regex history actions over a history window', () => {
         expect(store.slice(0, 900)).toEqual(historyMessages(900))
     })
 
+    it('stops writing a message through the window once ten displays in a row changed it', async () => {
+        const { store, char, controller } = windowedCharacter([
+            { ...makeScript('^m950\\+*$', '$&+'), type: 'editdisplay' }, { ...makeScript('\\+$', '@@inject'), type: 'editdisplay' },
+        ])
+        const display = async (times: number) => {
+            for (let pass = 0; pass < times; pass++) {
+                await processScriptFull(char, store[950].data, 'editdisplay', 950, {}, { cache: 'bypass', regexWorker: false })
+            }
+        }
+        await display(12)
+        expect(store[950].data).toBe('m950++++++++++')
+        expect(controller.applyRange(50, 1, [{ ...store[950], data: 'm950' }], 'edit')).toBe(true)
+        await display(1)
+        expect(store[950].data).toBe('m950+')
+    })
+
     it.each(['editinput', 'editoutput'] as const)('keeps %s mutations window-owned when the full conversation is resident', async (mode) => {
         const { store, char, controller: initial } = windowedCharacter([
             { ...makeScript('^input$', '@@inject'), type: mode },

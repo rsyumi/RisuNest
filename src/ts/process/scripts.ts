@@ -41,13 +41,14 @@ import {
     getChatVar,
     setChatVarOnConversation,
 } from "../parser/chatVar.svelte";
-import { findActiveHistoryWindow, resolveHistoryWindowChat, toWindowIndex } from "./historyWindowIndex";
+import { findActiveHistoryWindow, getHistoryMessage, resolveHistoryWindowChat, toWindowIndex } from "./historyWindowIndex";
 import { recordAmbientChatVariableReads, recordChatVariableReads, DisplayReadRecord } from "./scriptVariableReads";
 import { findCharacterById } from "./scriptCharacterLookup";
 import { beginDisplayScriptRun, getDisplayRegexTimeoutScope, noticeRegexTimeout } from "./scriptTimeoutNotice";
 import { nextDisplayListenerOrder } from "./luaDisplayTimeouts";
 import { displayRecoveryTarget, isDisplayRecoveryMarked } from "../displayRecovery.svelte";
 import { openHistoryWindowCopy, writeHistoryWindowMessage, type HistoryWindowCopy } from "./historyWindowWrite";
+import { admitDisplayEdit } from "./displayRowEdits";
 import type { GenerationScriptPosition } from "./generationOutputPhase";
 import { isConversationStop } from "./conversationStop";
 
@@ -1019,12 +1020,16 @@ async function applyScriptRegex(
                             const historyWindow = conversationOperation || windowCopy
                                 ? null
                                 : findActiveHistoryWindow(selchar.chaId, chat.id)
+                            const shown = mode === 'editdisplay' ? getHistoryMessage(historyWindow?.chat ?? chat, chatID) : undefined
+                            const admitted = !shown || admitDisplayEdit(selchar.chaId, chat.id, chatID, shown, data)
                             if (windowCopy) {
                                 const index = toWindowIndex(chat, chatID)
                                 if (chat.message[index]) chat.message[index].data = data
                             }
-                            else if (!historyWindow) chat.message[options.promptInjectIndex ?? chatID].data = data
-                            else if (!writeHistoryWindowMessage(historyWindow, chatID, (message) => ({ ...message, data }))) {
+                            else if (!historyWindow) {
+                                if (admitted) chat.message[options.promptInjectIndex ?? chatID].data = data
+                            }
+                            else if (admitted && !writeHistoryWindowMessage(historyWindow, chatID, (message) => ({ ...message, data }))) {
                                 throw new ConversationSessionInactiveError()
                             }
                         }
