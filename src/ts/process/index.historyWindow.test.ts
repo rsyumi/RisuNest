@@ -738,7 +738,7 @@ describe('sendChat with the history window', () => {
         expect(mocks.alertError).not.toHaveBeenCalled()
     })
 
-    it('refuses to write the response when the promoted conversation no longer holds the window', async () => {
+    it('adds the response to a promoted conversation that no longer holds the window', async () => {
         const stored = messages(1000)
         const { windowed } = installWindowed(stored)
         mocks.onModelRequest = () => {
@@ -755,10 +755,12 @@ describe('sendChat with the history window', () => {
             })
         }
 
-        await expect(sendChat({ historyLimit: true })).resolves.toBe(false)
+        await expect(sendChat({ historyLimit: true })).resolves.toBe(true)
 
-        expect((mocks.session as ActiveConversationSession).totalMessages).toBe(999)
-        expect(mocks.alertError).toHaveBeenCalledWith(language.generationConversationChanged)
+        const written = DBState.db.characters[0].chats[0].message
+        expect(written.slice(-2).map((message) => message.data)).toEqual(['m999', 'answer'])
+        expect(written).toHaveLength(1000)
+        expect(mocks.alertError).not.toHaveBeenCalled()
     })
 })
 

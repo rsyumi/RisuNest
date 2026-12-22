@@ -391,9 +391,9 @@ describe.each<Mode>(['history-limit', 'complete', 'standard-hypa'])('public chat
     })
 
     it.each([
-        ...['before-projection', 'lease-release', 'cursor'].flatMap(phase => [true, false].map(awaited => ({ phase, awaited, change: 'edit' }))),
-        ...[true, false].map(awaited => ({ phase: 'cursor', awaited, change: 'metadata' })),
-    ])('respects projection ownership at $phase after $change (awaited=$awaited)', async ({ phase, awaited, change }) => {
+        ...['before-projection', 'lease-release', 'cursor'].flatMap(phase => [true, false].map(awaited => ({ phase, awaited, change: 'an unrelated edit' }))),
+        ...[true, false].map(awaited => ({ phase: 'cursor', awaited, change: 'adopted metadata' })),
+    ])('keeps the setter, the reply and $change at $phase (awaited=$awaited)', async ({ phase, awaited, change }) => {
         const projected = deferred()
         const releaseProjection = deferred()
         releaseCommit = releaseProjection.resolve
@@ -444,7 +444,7 @@ describe.each<Mode>(['history-limit', 'complete', 'standard-hypa'])('public chat
         await projected.promise
         const session = getActiveConversationSession()!
         const before = session.generationInvalidationVersion
-        if (change === 'edit') {
+        if (change === 'an unrelated edit') {
             session.replaceRange(session.positionAt(2), 1, [{ ...initialChat.message[2], data: 'Unrelated edit' }])
             expect(session.generationInvalidationVersion).toBeGreaterThan(before)
         } else {
@@ -457,13 +457,12 @@ describe.each<Mode>(['history-limit', 'complete', 'standard-hypa'])('public chat
         releaseProjection.resolve()
         provider.resolve()
         await expect(pendingWrite).resolves.toBeUndefined()
-        await expect(sending).resolves.toBe(change === 'metadata')
+        await expect(sending).resolves.toBe(true)
         const stored = await reopen()
         expect(stored.note).toBe('Owned projection')
-        expect(stored.message.map(message => message.data)).toEqual(change === 'edit'
-            ? [submitted.message[0].data, 'covered-b', 'Unrelated edit']
-            : [submitted.message[0].data, 'covered-b', 'tail', 'answer'])
-        expect(output).toHaveBeenCalledTimes(change === 'metadata' ? 1 : 0)
+        expect(stored.message.map(message => message.data))
+            .toEqual([submitted.message[0].data, 'covered-b', change === 'an unrelated edit' ? 'Unrelated edit' : 'tail', 'answer'])
+        expect(output).toHaveBeenCalledOnce()
     })
 
     it('rejects a conversation identity replacement without losing the pending reply', async () => {

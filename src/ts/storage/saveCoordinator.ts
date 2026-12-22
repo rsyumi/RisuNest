@@ -452,8 +452,12 @@ function withConversationPatch(metadata: WindowedMetadata, patch: ConversationMe
     return updated
 }
 
+/** Leaves out the streaming state, which belongs to the running reply and changes while the chat is not selected. */
 function shellCanonical(shell: WindowedCharacterShell): string {
-    return canonicalJson({ ...shell, chats: shell.chats.map(({ scriptstate, ...chat }) => chat) })
+    return canonicalJson({
+        ...shell,
+        chats: shell.chats.map(({ scriptstate, isStreaming, activeStreamingDisplayOptimizationMode, ...chat }) => chat),
+    })
 }
 
 function shellVariablesEqual(before: WindowedCharacterShell, after: WindowedCharacterShell) {

@@ -234,6 +234,8 @@ export interface WindowedConversationMutationController {
     ): WindowFollowResult | null | Promise<WindowFollowResult | null>
     readonly chat: Chat
     readonly absoluteStartIndex: number
+    /** The completely loaded conversation of the window, also when the window no longer has a place in it. */
+    loadedConversation?(): Chat | null
     isCurrent(): boolean
     applyRange(
         localStart: number,
@@ -518,6 +520,13 @@ export class ActiveWorkingSet {
         const normalizedMessages = (at: number, submitted: readonly Message[]) =>
             overlay.intervals(at, submitted.length).flatMap(interval => 'messages' in interval
                 ? interval.messages : submitted.slice(interval.start - at, interval.start - at + interval.length))
+        /** The record that the reply writes. Only the live one holds the independent rows that a plugin added beside the reply. */
+        const replyRecovery = () => {
+            const own = safeStructuredClone(chat.rerollRecovery)!
+            const live = state.conversation.rerollRecovery
+            return live?.followingIds && live.attemptId === own.attemptId
+                ? { ...own, followingIds: [...live.followingIds] } : own
+        }
         const apply = (
             edits: readonly WindowedConversationRowEdit[],
             command: Parameters<WindowedConversationMutationController['applyRange']>[3],
@@ -579,7 +588,9 @@ export class ActiveWorkingSet {
                             }
                         })
                         owned[key] = updated
-                    } else if (Object.hasOwn(fields, key)) shell[key] = owned[key] = safeStructuredClone(fields[key])
+                    } else if (Object.hasOwn(fields, key)) {
+                        shell[key] = owned[key] = metadataKeys && key === 'rerollRecovery' ? replyRecovery() : safeStructuredClone(fields[key])
+                    }
                     else delete shell[key]
                 }
                 state.authority = { ...authority, sessionVersion: version, totalMessages: overlay.count }
@@ -1944,8 +1955,8 @@ export class ActiveWorkingSet {
                       conversationIndex,
                       metadata.totalMessages,
                       currentTarget.lastDate ??
-                          currentTarget.message.at(-1)?.time ??
-                          0,
+                          (isMetadataOnlySelectedConversation(currentTarget)
+                              ? 0 : currentTarget.message.at(-1)?.time ?? 0),
                   ))
         const shell = createMetadataOnlySelectedConversation(
             metadata.conversation,
