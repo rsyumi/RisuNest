@@ -436,6 +436,10 @@ export async function runScripted(code:string, arg:{
                     >
                     projectedRecord[field] = value
                 }
+                // A trigger passes its own copy of the character, which `cbs` reads.
+                const operationCharacter = ScriptingEngineState.operationCharacter
+                if (operationCharacter?.type === 'character' && operationCharacter !== liveCharacter &&
+                    operationCharacter.chaId === owner.character.chaId) operationCharacter[field] = value
                 return true
             }
             declareChatAPI('getChatVar', (id:string,key:string) => {
