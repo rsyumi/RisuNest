@@ -366,23 +366,26 @@ const pageRevisionWaits = new WeakMap<object, { revision: number; until: number 
  *
  * A commit reaches the store before the page, and a read in between fails. A projection prepared again
  * at once would fail the same way, so `pageFollows` waits for the page first. Leaving the conversation
- * aborts the wait. It gives up after a limit, and `onLate` runs if the page follows after that.
+ * aborts the wait. It gives up after a limit. `prepareAgain` runs if the page follows after that, or at
+ * once when a complete load of the conversation replaced the source.
  */
 export function captureRevisionAdvance(
     runtime: Pick<LiveParserRuntime, 'captureSelectedConversationTarget' | 'getActiveConversationViewportSource' | 'subscribeActiveConversationViewportSource'>,
     target: SelectedConversationTarget,
     signal: AbortSignal | undefined,
-    onLate: () => void,
+    prepareAgain: () => void,
 ): { revisionAdvanced(): boolean; pageFollows(error: unknown): Promise<void> } {
     const source = runtime.getActiveConversationViewportSource?.()
     const sourceToken = source?.snapshot().sourceToken
-    const revisionAdvanced = () => {
+    const openTarget = () => {
         const current = runtime.captureSelectedConversationTarget()
-        return !!source && runtime.getActiveConversationViewportSource?.() === source
-            && source.snapshot().sourceToken === sourceToken
-            && current?.characterId === target.characterId && current.conversationId === target.conversationId
-            && current.navigationGeneration === target.navigationGeneration && current.storeRevision > target.storeRevision
+        return current?.characterId === target.characterId && current.conversationId === target.conversationId
+            && current.navigationGeneration === target.navigationGeneration ? current : null
     }
+    const sourceReplaced = () => !!openTarget() && runtime.getActiveConversationViewportSource?.() !== source
+    const revisionAdvanced = () => !!source && runtime.getActiveConversationViewportSource?.() === source
+        && source.snapshot().sourceToken === sourceToken
+        && (openTarget()?.storeRevision ?? target.storeRevision) > target.storeRevision
     let wait: Promise<void> | undefined
     const waitForPage = (source: object) => new Promise<void>((resolve) => {
         let shared = pageRevisionWaits.get(source)
@@ -403,12 +406,16 @@ export function captureRevisionAdvance(
             if (signal) resolve()
             else end()
         }, Math.max(0, shared.until - performance.now()))
-        const unsubscribe = runtime.subscribeActiveConversationViewportSource?.(() => {
-            if (!revisionAdvanced()) return
+        const follow = () => {
+            const replaced = sourceReplaced()
+            if (!replaced && !revisionAdvanced()) return
+            // Before the read fails, so that its owner has given up the pass by then.
+            if (late || replaced) queueMicrotask(() => { if (!signal?.aborted) prepareAgain() })
             end()
-            if (late) queueMicrotask(() => { if (!signal?.aborted) onLate() })
-        })
+        }
+        const unsubscribe = runtime.subscribeActiveConversationViewportSource?.(follow)
         signal?.addEventListener('abort', end, { once: true })
+        follow()
     })
     return {
         revisionAdvanced,

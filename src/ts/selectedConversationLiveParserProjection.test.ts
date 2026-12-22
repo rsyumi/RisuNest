@@ -348,6 +348,18 @@ describe('selected conversation live parser projection', () => {
             h.reads.mockImplementation(async (query) => ({ ...(await h.readWindow(query))!, revision: stored }))
             return {
                 commit: () => { stored++ },
+                replaceSource() {
+                    h.dependencies.runtime.getActiveConversationViewportSource = () => null
+                    for (const listener of [...listeners]) listener(null)
+                },
+                leave() {
+                    h.target.navigationGeneration++
+                    this.replaceSource()
+                },
+                beforeNextRead: (action: () => void) => h.reads.mockImplementationOnce(async (query) => {
+                    action()
+                    return { ...(await h.readWindow(query))!, revision: stored }
+                }),
                 controller, onStale, listeners,
                 read: () => pass(retained, input),
                 readFresh: async () => pass(later ? await prepare({}) : null, {}),
@@ -381,11 +393,30 @@ describe('selected conversation live parser projection', () => {
             const h = await readAhead()
             const read = expect(h.read()).rejects.toThrow()
             await vi.waitFor(() => expect(h.listeners.size).toBe(1))
+            // The page changes before the screen lets go of the row.
+            h.leave()
+            await new Promise((resolve) => setTimeout(resolve))
+            expect(h.listeners.size).toBe(1)
             h.controller.abort()
             await read
             h.adopt()
             await new Promise((resolve) => setTimeout(resolve))
             expect(h.onStale).not.toHaveBeenCalled()
+            expect(h.listeners.size).toBe(0)
+        })
+
+        test.each(['while it waits', 'before its read fails'])('is prepared again at once when a complete load replaces the source %s', async (when) => {
+            const h = await readAhead()
+            const order: string[] = []
+            h.onStale.mockImplementation(() => { order.push('prepared again') })
+            if (when === 'before its read fails') h.beforeNextRead(h.replaceSource)
+            const read = h.read().catch(() => { order.push('failed') })
+            if (when === 'while it waits') {
+                await vi.waitFor(() => expect(h.listeners.size).toBe(1))
+                h.replaceSource()
+            }
+            await read
+            expect(order).toEqual(['prepared again', 'failed'])
             expect(h.listeners.size).toBe(0)
         })
 
