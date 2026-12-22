@@ -269,6 +269,69 @@ fn a_record_that_arrives_releases_every_kind_of_row_that_waits_for_it_and_no_oth
     assert_eq!(receive_rows(&store), (0, 0));
 }
 
+/// An archive that a newer restore replaced, in every order in which the two can meet the records of their character.
+#[test]
+fn a_restored_character_arrives_with_its_chats_in_whatever_order_its_older_archive_comes() {
+    let (_source_dir, mut source) = store();
+    create_conversation(&mut source, "char", "older chat");
+    source.archive_character("char", source.revision().unwrap(), 10).unwrap();
+    let archive = unit_key(&["archive", "char"]).unwrap();
+    let archived = vec![Change { key: archive.clone(), stamp: stamp(3), value: read_unit(&source.connection, &archive).unwrap().unwrap().1 }];
+    let restored = vec![Change { key: archive, stamp: stamp(4), value: UnitValue::Deleted }];
+    let records = vec![change(&["exists", "character", "char"], 2, serde_json::json!({"type":"character"})),
+        change(&["exists", "conversation", "char", "chat"], 5, serde_json::json!(true))];
+    let fields = vec![change(&["character", "char", "name"], 5, serde_json::json!("received-name")),
+        change(&["conversation", "char", "chat", "name"], 5, serde_json::json!("received-chat")),
+        Change { key: unit_key(&["messages", "char", "chat"]).unwrap(), stamp: stamp(5), value: incoming_message_value(&source, "char", "chat", "received-text") }];
+    let join = |parts: &[&Vec<Change>]| parts.iter().flat_map(|part| part.iter().cloned()).collect::<Vec<Change>>();
+    // The request ids decide in which order waiting rows of one key are read.
+    let orders = [
+        vec![("a", archived.clone()), ("b", join(&[&restored, &fields])), ("c", records.clone())],
+        vec![("a", archived.clone()), ("b", restored.clone()), ("c", records.clone()), ("d", fields.clone())],
+        vec![("a", restored.clone()), ("b", join(&[&records, &archived])), ("c", fields.clone())],
+        vec![("a", restored.clone()), ("b", join(&[&records, &archived, &fields]))],
+        vec![("b", restored.clone()), ("a", archived.clone()), ("c", records.clone()), ("d", fields.clone())],
+        vec![("a", archived.clone()), ("b", join(&[&records, &restored])), ("c", fields.clone())],
+    ];
+    for (order, pages) in orders.into_iter().enumerate() {
+        let (_dir, mut store) = store();
+        copy_objects(&source, &store);
+        for (cursor, (id, changes)) in pages.into_iter().enumerate() {
+            let next = page(&store, id, "server", None, cursor as u64 + 1, changes);
+            store.lww_stage_receive(&next).unwrap();
+            store.lww_apply_receive(&ApplyReceive { header: next.header.clone(), generating: vec![] })
+                .unwrap_or_else(|error| panic!("order {}, page {id}: {error:?}", order + 1));
+            store.lww_finish_receive(&next.header).unwrap();
+        }
+        assert_received_chat(&store);
+    }
+}
+fn assert_received_chat(store: &PersistentStore) {
+    let library = store.materialize(None).unwrap();
+    let (character, chat) = (&library["characters"][0], &library["characters"][0]["chats"][0]);
+    assert_eq!([&character["name"], &chat["id"], &chat["name"], &chat["message"][0]["data"]], ["received-name", "chat", "received-chat", "received-text"]);
+    assert_eq!(receive_rows(store), (0, 0));
+}
+
+/// The state that an older archive left behind when it was applied after the chat and before the restore.
+#[test]
+fn a_page_with_rows_of_a_chat_that_the_library_lost_makes_the_chat_again() {
+    let (_dir, mut store) = store();
+    let records = page(&store, "records", "server", None, 1, vec![change(&["exists", "character", "char"], 2, serde_json::json!({"type":"character"})),
+        change(&["exists", "conversation", "char", "chat"], 5, serde_json::json!(true)), change(&["character", "char", "name"], 5, serde_json::json!("received-name"))]);
+    deliver(&mut store, &records, vec![]);
+    let tx = store.connection.transaction().unwrap();
+    let generation = active_generation(&tx).unwrap();
+    commit::delete_character_contents(&tx, &generation, "char").unwrap();
+    tx.commit().unwrap();
+    let message = incoming_message_value(&store, "char", "chat", "received-text");
+    let fields = page(&store, "fields", "server", None, 2, vec![change(&["conversation", "char", "chat", "name"], 5, serde_json::json!("received-chat")),
+        Change { key: unit_key(&["messages", "char", "chat"]).unwrap(), stamp: stamp(5), value: message }]);
+    let affected = deliver(&mut store, &fields, vec![]).affected_keys;
+    assert!(affected.contains(&unit_key(&["exists", "conversation", "char", "chat"]).unwrap()), "{affected:?}");
+    assert_received_chat(&store);
+}
+
 #[test]
 fn a_change_on_this_device_releases_waiting_rows_with_the_next_page() {
     let (_dir, mut store) = store();

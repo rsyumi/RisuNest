@@ -126,7 +126,7 @@ fn receive_rows(db: &Connection, sql: &str, params: impl rusqlite::Params) -> St
         .collect::<Result<_, _>>()?;
     Ok(rows)
 }
-/// The rows that just arrived and the held rows of every record that they create or delete, in key order.
+/// The rows that just arrived and the held rows of every record that they create or delete.
 fn arriving_receive_rows(db: &Connection) -> StoreResult<Vec<ReceiveRow>> {
     let mut rows = receive_rows(db, "SELECT request_id,key,stamp,value,status FROM lww_receive_rows WHERE status='staged' ORDER BY key", [])?;
     let mut released = BTreeMap::new();
@@ -139,8 +139,20 @@ fn arriving_receive_rows(db: &Connection) -> StoreResult<Vec<ReceiveRow>> {
         }
     }
     rows.extend(released.into_values());
-    rows.sort_by(|a, b| a.1.cmp(&b.1));
     Ok(rows)
+}
+/// Makes the chat of `key` again when its unit is here and the library has lost it. Earlier versions could apply
+/// an old archive beside the restore of a character that had just arrived, which took the chats that came with it.
+fn restore_lost_chat(tx: &Transaction<'_>, generation: &str, key: &UnitKey) -> StoreResult<Option<UnitKey>> {
+    let p = key.components();
+    if !matches!(p[0].as_str(), "conversation" | "messages")
+        || super::query::record_exists(tx, generation, super::query::conversation_owner(&p[1], &p[2]))? {
+        return Ok(None);
+    }
+    let chat = unit_key(&["exists", "conversation", &p[1], &p[2]])?;
+    let Some((_, value)) = read_unit(tx, &chat)? else { return Ok(None) };
+    projection::apply_received(tx, generation, &chat, &value)?;
+    Ok(Some(chat))
 }
 /// The key ranges of the units that wait for the record that `key` creates or deletes, the counterpart of `parent_keys`.
 fn child_key_ranges(key: &UnitKey) -> StoreResult<Vec<(String, String)>> {
@@ -2754,6 +2766,9 @@ impl PersistentStore {
                 }
                 v
             };
+            // The newest row of a key goes first, so an older one changes nothing: an archive removes the chats of
+            // a character that has just arrived, and the restore after it would not bring them back.
+            changes.sort_by(|(_, a, _), (_, b, _)| a.key.as_str().cmp(b.key.as_str()).then_with(|| b.stamp.cmp(&a.stamp)));
             changes.sort_by_key(|(_, c, _)| {
                 if c.key.components()[0] == "exists" {
                     0
@@ -2822,7 +2837,10 @@ impl PersistentStore {
                     let new_retirement = hard_delete
                         && read_unit(&tx, &change.key)?
                             .is_none_or(|(_, v)| !matches!(v, UnitValue::Deleted));
-                    if decision == LwwDecision::ApplyRemote || new_retirement {
+                    let update = decision == LwwDecision::ApplyRemote || new_retirement;
+                    let project = update || (was_unprojected && decision == LwwDecision::Identical);
+                    if project { result.affected_keys.extend(restore_lost_chat(&tx, &generation, &change.key)?); }
+                    if update {
                         if projection::apply_received(&tx, &generation, &change.key, &change.value)? {
                             result.plugin_storage_changed_keys.push(change.key.clone());
                         }
@@ -2835,7 +2853,7 @@ impl PersistentStore {
                             None,
                         )?;
                         result.affected_keys.push(change.key.clone());
-                    } else if was_unprojected && decision == LwwDecision::Identical {
+                    } else if project {
                         if projection::apply_received(&tx, &generation, &change.key, &change.value)? {
                             result.plugin_storage_changed_keys.push(change.key.clone());
                         }
