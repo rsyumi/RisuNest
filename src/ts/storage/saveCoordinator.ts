@@ -1,7 +1,7 @@
 import type { WindowedConversationOverlay } from './windowedConversationOverlay'
 import type { PluginStorageWriteCheck } from '../plugins/pluginStorageProtection'
 import type { ConversationRowsRewrite } from '../conversationViewportSource'
-import { fillShownDetail, hasShownDefaults, omitShownDefaults, omitUnstoredTargets, restoreShownDefaults, storeFirstChat, storeWrittenFirstChats, withShownConversationDefaults } from './shownDefaults'
+import { fillShownDetail, fitWriteToStore, hasShownDefaults, omitShownDefaults, restoreShownDefaults, storeFirstChat, storeWrittenFirstChats, withShownConversationDefaults } from './shownDefaults'
 import { conversationPatch, captureMaterializedCharacter, captureMaterializedConversation, diffMaterializedCharacter, diffFields } from './persistentUnitCapture'
 import { isTauri } from '../platform'
 import { Mutex } from '../mutex'
@@ -5991,7 +5991,7 @@ export class SaveCoordinator {
             storeWrittenFirstChats(mutations)
             for (const { characterId } of [...ranges, ...messages]) storeFirstChat(characterId)
             await this.flushForWrite(reason, check?.saveFailed)
-            ;({ units: mutations, messages } = await omitUnstoredTargets(this.dependencies.store, mutations, messages))
+            ;({ units: mutations, messages } = await fitWriteToStore(this.dependencies.store, mutations, messages))
             if (!mutations.length && !ranges.length && !messages.length) return this.revision
             return (await this.commitUnitIntentAttempts(async (revision) => {
                 const replacements: ConversationMutation[] = []

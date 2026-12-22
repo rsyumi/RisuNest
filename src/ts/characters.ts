@@ -78,17 +78,22 @@ export async function commitDetachedCharacterAt(
     return (await installDetachedCharacter(character, reason, to))!
 }
 
+/** A new record holds every field opening fills in, for the readers that meet it only in the store. */
+export function completeNewCharacter(character: character): character {
+    const { lastInteraction } = character
+    const complete = characterFormatUpdate(safeStructuredClone(character))
+    if (lastInteraction === undefined) delete complete.lastInteraction
+    else complete.lastInteraction = lastInteraction
+    return complete
+}
+
 async function installDetachedCharacter(
     character: character,
     reason: string,
     to?: OrderPlacement,
 ): Promise<OrderSlot | undefined> {
     const characterId = character.chaId
-    const { lastInteraction } = character
-    // A new record holds every field opening fills in, for the readers that meet it only in the store.
-    characterFormatUpdate(character)
-    if (lastInteraction === undefined) delete character.lastInteraction
-    else character.lastInteraction = lastInteraction
+    character = completeNewCharacter(character)
     let at: OrderSlot | undefined
     await commitCharacterAddition({
         characterId,

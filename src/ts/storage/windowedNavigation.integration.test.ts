@@ -1276,12 +1276,12 @@ describe('selected chat list edits', () => {
             })
 
             // The sidebar's 새 캐릭터 생성 and 캐릭터 가져오기 add the character, then select it.
+            const imported = syntheticCharacter('imported-character', importedHistory)
             const addedId = route === 'create'
                 ? await characters.createNewCharacter()
-                : await characters.commitDetachedCharacter(
-                    syntheticCharacter('imported-character', importedHistory),
-                    'import-character-card',
-                )
+                : await characters.commitDetachedCharacter(imported, 'import-character-card')
+            // An update of an installed character is merged from the card as it was read.
+            expect(imported).toEqual(syntheticCharacter('imported-character', importedHistory))
             expect(selected().chaId).toBe(ownerId)
             expect(runtime.getSelectedConversationMode()).toBe('windowed')
             expect(get(app.localSaveFailure)).toBeNull()

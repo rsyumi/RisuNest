@@ -121,12 +121,14 @@ async function readUnusedFirstChat(reader: ChatReader, characterId: string, conv
 }
 
 /** The chats of a character for callers outside the page, with the one opening created while it is not stored. */
-export async function queryShownConversations(reader: ChatReader, input: ConversationQuery): Promise<ConversationPage> {
+export async function queryShownConversations(
+    reader: ChatReader, input: ConversationQuery, greeting = (characterId: string) => readGreeting(reader, characterId),
+): Promise<ConversationPage> {
     const page = await reader.queryConversations(input)
     const first = page.items.length > 0 || input.cursor !== undefined ? null : await readUnusedFirstChat(reader, input.characterId)
     if (first) return { ...page, items: [createConversationSummaryFromMetadata(input.characterId, first.value, 0, 0, 0)] }
     if (page.items.every((item) => item.fmIndex !== undefined)) return page
-    const fmIndex = await readGreeting(reader, input.characterId)
+    const fmIndex = await greeting(input.characterId)
     return { ...page, items: page.items.map((item) => ({ ...item, fmIndex: item.fmIndex ?? fmIndex })) }
 }
 
@@ -143,17 +145,22 @@ export async function readShownConversationWindow(reader: ChatReader, input: Con
 /** A reader for callers outside the page, which gives them an opened character as the page shows it, and every chat complete. */
 export function readingShownDefaults<Reader extends ChatReader & Pick<PersistentRevisionReader, 'readConversation' | 'readConversationMetadata'>>(reader: Reader): Reader {
     const greetings = new Map<string, Promise<number>>()
-    const complete = async <T extends Omit<Chat, 'message'>>(characterId: string, conversation: T): Promise<T> => {
-        if (conversation.fmIndex !== undefined && conversation.localLore) return conversation
+    const readGreetingOnce = (characterId: string) => {
         let greeting = greetings.get(characterId)
         if (!greeting) greetings.set(characterId, greeting = readGreeting(reader, characterId))
-        return { ...conversation, fmIndex: conversation.fmIndex ?? await greeting, localLore: conversation.localLore ?? [] }
+        return greeting
+    }
+    const complete = async <T extends Omit<Chat, 'message'>>(characterId: string, conversation: T): Promise<T> => {
+        if (conversation.fmIndex !== undefined && conversation.localLore) return conversation
+        return { ...conversation, fmIndex: conversation.fmIndex ?? await readGreetingOnce(characterId), localLore: conversation.localLore ?? [] }
     }
     return {
         ...reader,
         async readCharacter(id) {
             const found = await reader.readCharacter(id)
-            if (found) fillShownDetail(found.value)
+            if (!found) return found
+            greetings.set(id, Promise.resolve(shownCharacters.get(id)?.greeting ?? found.value.firstMsgIndex ?? -1))
+            fillShownDetail(found.value)
             return found
         },
         async readConversation(characterId, conversationId) {
@@ -168,7 +175,7 @@ export function readingShownDefaults<Reader extends ChatReader & Pick<Persistent
             const { message: _message, ...conversation } = first.value
             return { revision: first.revision, value: { characterId, conversationId, conversation, totalMessages: 0 } }
         },
-        queryConversations: (input) => queryShownConversations(reader, input),
+        queryConversations: (input) => queryShownConversations(reader, input, readGreetingOnce),
         readConversationWindow: (input) => readShownConversationWindow(reader, input),
     }
 }
@@ -205,14 +212,29 @@ export function isUnusedFirstChat(characterId: string, chats: readonly Chat[]): 
     return false
 }
 
+/** What stores a chat opening created with a later write to it. Null when the character's own chats replaced it or it is gone. */
+export async function createdFirstChatUnits(
+    reader: Pick<ChatReader, 'readCharacterSummary' | 'queryConversations'>, characterId: string, conversationId: string, besideOthers = false,
+): Promise<PersistentUnitMutation[] | null> {
+    if (!createdFirstChats.has(conversationId) || !await reader.readCharacterSummary(characterId)) return null
+    if (!besideOthers && (await reader.queryConversations({ characterId, order: 'configured', limit: 1 })).items.length > 0) return null
+    const { id: _id, message: _message, ...fields } = withShownConversationDefaults(characterId, createFirstChat(conversationId))
+    return [
+        { key: JSON.stringify(['exists', 'conversation', characterId, conversationId]), type: 'set', value: true },
+        ...Object.entries(fields).map(([field, value]): PersistentUnitMutation =>
+            ({ key: JSON.stringify(['conversation', characterId, conversationId, field]), type: 'set', value })),
+    ]
+}
+
 /**
- * Leaves out of a write what the store has nothing for: the removal of a default that was only shown, and every
- * change to a chat opening created that the character's own chats replaced before it was stored.
+ * Fits a write to what the store holds. The removal of a default that was only shown is left out. A chat opening
+ * created is stored with the write, or left out where the character's own chats replaced it and no message would be lost.
  */
-export async function omitUnstoredTargets<Messages extends { characterId: string; conversationId: string }>(
-    reader: Pick<PersistentRevisionReader, 'readCharacter' | 'readConversationMetadata'>, units: PersistentUnitMutation[], messages: Messages[],
+export async function fitWriteToStore<Messages extends { characterId: string; conversationId: string }>(
+    reader: Pick<ChatReader, 'readCharacter' | 'readCharacterSummary' | 'queryConversations'> & Pick<PersistentRevisionReader, 'readConversationMetadata'>,
+    units: PersistentUnitMutation[], messages: Messages[],
 ): Promise<{ units: PersistentUnitMutation[]; messages: Messages[] }> {
-    const added = new Set(units.filter(({ type }) => type === 'set').map(({ key }) => key))
+    const written = new Map(units.map(({ key, type }) => [key, type]))
     const reads = new Map<string, Promise<object | undefined>>()
     const readStored = (characterId: string, conversationId?: string) => {
         const key = JSON.stringify([characterId, conversationId])
@@ -221,19 +243,31 @@ export async function omitUnstoredTargets<Messages extends { characterId: string
             : reader.readConversationMetadata(characterId, conversationId).then((found) => found?.value.conversation))
         return reads.get(key)!
     }
-    const isReplaced = async (characterId: string, conversationId: string) => createdFirstChats.has(conversationId) &&
-        !added.has(JSON.stringify(['exists', 'conversation', characterId, conversationId])) && !await readStored(characterId, conversationId)
     const kept: { units: PersistentUnitMutation[]; messages: Messages[] } = { units: [], messages: [] }
+    const replaced = new Set<string>(), created = new Set<string>()
+    const targets = new Map(messages.map(({ characterId, conversationId }) => [conversationId, characterId]))
+    for (const { key } of units) {
+        const [kind, characterId, conversationId] = JSON.parse(key)
+        if (kind === 'conversation') targets.set(conversationId, characterId)
+    }
+    for (const [conversationId, characterId] of targets) {
+        if (!createdFirstChats.has(conversationId) || written.get(JSON.stringify(['exists', 'conversation', characterId, conversationId])) === 'set' ||
+            await readStored(characterId, conversationId) || !await readStored(characterId)) continue
+        const creation = await createdFirstChatUnits(reader, characterId, conversationId, messages.some((target) => target.conversationId === conversationId))
+        if (!creation) { replaced.add(conversationId); continue }
+        created.add(conversationId)
+        kept.units.push(...creation.filter(({ key }) => !written.has(key)))
+    }
     for (const unit of units) {
         const [kind, characterId, ...path] = JSON.parse(unit.key)
-        if (kind === 'conversation' && await isReplaced(characterId, path[0])) continue
+        if (kind === 'conversation' && (replaced.has(path[0]) || created.has(path[0]) && unit.type === 'delete')) continue
         if (unit.type === 'delete' && (kind === 'character' || kind === 'conversation')) {
             const stored = await readStored(characterId, kind === 'conversation' ? path[0] : undefined)
             if (stored && !Object.hasOwn(stored, path[path.length - 1])) continue
         }
         kept.units.push(unit)
     }
-    for (const target of messages) if (!await isReplaced(target.characterId, target.conversationId)) kept.messages.push(target)
+    kept.messages = messages.filter(({ conversationId }) => !replaced.has(conversationId))
     return kept
 }
 
