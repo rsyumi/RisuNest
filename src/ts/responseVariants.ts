@@ -136,6 +136,15 @@ export function rerollStart(chat: Chat, recovery: RerollRecovery): number {
     return Math.min(Math.max(toWindowIndex(chat, recovery.startIndex), 0), chat.message.length)
 }
 
+/** The IDs of the rows from the start of the running reroll on, without the independent rows of a plugin. */
+export function rerollRows(chat: Chat): (string | undefined)[] | null {
+    const recovery = chat.rerollRecovery
+    const start = recovery ? rerollStart(chat, recovery) : -1
+    if (start < 0) return null
+    const following = new Set(recovery!.followingIds)
+    return chat.message.slice(start).map(message => message.chatId).filter(id => !following.has(id))
+}
+
 export function rerollProtectedIndexes(messages: readonly Message[], recovery: RerollRecovery, replyIndex: number): number[] {
     const first = recovery.firstOutput
     const firstIndex = uniqueMessageIndex(messages, first?.id)

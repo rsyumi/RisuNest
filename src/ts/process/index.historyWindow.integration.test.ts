@@ -1795,6 +1795,63 @@ describe('a windowed send through the production runtime', () => {
                 .toEqual({ sent: false, stored: [...last, 'added'], alerts: [language.generationConversationChanged] })
         })
 
+        /** Generates a new candidate for the last reply as the chat screen does, then goes back to the former one. */
+        async function rerollDuring(
+            change: () => Promise<unknown>,
+            { request = 1, configure }: { request?: number; configure?: (seed: Database) => void } = {},
+        ) {
+            current.windowed = windowed
+            current.limited = limited
+            current.alertError.mockClear()
+            vi.spyOn(console, 'log').mockImplementation(() => undefined)
+            const { reopen, backgroundErrors } = await bootWindowedConversation(storedMessages(), (seed) => {
+                seed.hypaV3Presets = []
+                seed.characters[0].customscript = []
+                seed.characters[0].triggerscript = []
+                configure?.(seed)
+            })
+            let requests = 0
+            vi.mocked(requestChatData).mockReset().mockImplementation(async () => {
+                requests += 1
+                if (requests === request) await change()
+                return { type: 'success', result: requests === 1 ? 'answer' : ' more' }
+            })
+            const { sendChat, openSelectedHistoryWindow } = await import('./index.svelte')
+            const reroll = await import('../durableReroll')
+            const flush = async () => void await current.runtime.flushPendingData('reroll-candidate')
+            const open = (tailStart: (total: number) => number) => openSelectedHistoryWindow({ tailStart })
+            const complete = async <T>(run: (chat: Chat) => T | Promise<T>): Promise<T> => {
+                const lease = await current.runtime.acquireCompleteConversation('reroll-response', current.runtime.captureSelectedConversationTarget()!)
+                try { return await run(DBState.db.characters[0].chats[0]) } finally { lease.release() }
+            }
+            let ids = 0
+            const createId = () => `candidate-${++ids}`
+            const run = { isCurrent: () => true, createId, flush, generate: () => sendChat({ historyLimit: true }), aborted: () => false }
+            const completed = limited
+                ? (await reroll.generateWindowedResponseCandidate({ ...run, open }))!.completed
+                : await complete(chat => reroll.generateResponseCandidate({
+                    ...run, chat, currentChat: () => DBState.db.characters[0].chats[0], session: () => current.runtime.getActiveConversationSession()!,
+                }))
+            await flush()
+            const read = async () => (await reopen()).message.slice(990).map(message => message.data)
+            const stored = await read()
+            if (limited) await reroll.moveWindowedResponseCandidate(open, -1, createId, flush)
+            else await complete(chat => reroll.moveResponseCandidate(chat, current.runtime.getActiveConversationSession()!, -1, createId))
+            await flush()
+            expect(backgroundErrors).toEqual([])
+            return { completed, stored, former: await read(), alerts: current.alertError.mock.calls.flat() }
+        }
+
+        it('completes a reroll that continues by itself or starts with a message of a trigger', async () => {
+            const write = () => changeConversation(edit(990, 'edited'))
+            const rows = ['edited', ...last.slice(1)]
+            expect(await rerollDuring(write, { request: 2, configure: (seed) => { seed.autoContinueMinTokens = 15 } }))
+                .toEqual({ completed: true, stored: [...rows.slice(0, 9), 'answer more'], former: rows, alerts: [] })
+            expect(await rerollDuring(write, { configure: (seed) => {
+                seed.characters[0].triggerscript = [{ comment: '', type: 'start', conditions: [], effect: [{ type: 'impersonate', role: 'char', value: 'started' }] }] as never
+            } })).toEqual({ completed: true, stored: [...rows.slice(0, 9), 'started', 'answer'], former: rows, alerts: [] })
+        })
+
         if (windowed) it('follows a change that another window writes', async () => {
             const { openSelectedHistoryWindow } = await import('./index.svelte')
             const load = vi.fn()

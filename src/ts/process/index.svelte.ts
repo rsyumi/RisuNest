@@ -2,7 +2,7 @@ import { refuseGenerationWhilePluginsWait } from '../plugins/pluginStartupRefusa
 import { resolvePinnedConversationPosition } from '../plugins/pinnedConversationPosition'
 import { registerGeneratingConversation } from '../storage/generatingConversationRegistry'
 import { isGenerationRequestPhaseOpen, openGenerationRequestPhase } from './generationRequestPhase'
-import { rerollStart } from '../responseVariants'
+import { rerollRows } from '../responseVariants'
 import { noteGenerationMessage, noteGenerationStarted } from './generationEnd'
 import { boundedGenerationFallbackReason } from './boundedGenerationAdmission'
 import { generationDiagnostics, type GenerationDiagnosticAdmission, type GenerationDiagnosticFallback, type GenerationDiagnosticOutcome, type GenerationDiagnosticPhase, type GenerationDiagnosticPhaseDetails, type GenerationDiagnosticTrace, type GenerationFailureReason, type GenerationSavePath } from '../generationDiagnostics'
@@ -2757,6 +2757,7 @@ conversationResources: GenerationConversationResources):Promise<boolean> {
     const continuedMessageId = arg.continue ? requestSourceMessages.at(-1)?.chatId : undefined
     const holdsContinuedMessage = (chat: Chat) => continuedMessageId !== undefined
         && chat.message.filter(message => message.chatId === continuedMessageId).length === 1
+    const requestRerollRows = JSON.stringify(rerollRows(requestSourceConversation))
     let requestSourceSession = getActiveConversationSession()
     let requestSourceSessionVersion = requestSourceSession?.version
     let requestSourceLost = false
@@ -2844,7 +2845,7 @@ conversationResources: GenerationConversationResources):Promise<boolean> {
     const hasAnswerPlace = () => {
         const chat = boundedChat ?? currentChat
         // A reroll replaces everything after its anchor, so a message added there must not join the candidate.
-        if (chat.rerollRecovery && rerollStart(chat, chat.rerollRecovery) !== chat.message.length) return false
+        if (JSON.stringify(rerollRows(chat)) !== requestRerollRows) return false
         return !arg.continue || holdsContinuedMessage(chat)
     }
     const closeRequestPhase = openGenerationRequestPhase({
