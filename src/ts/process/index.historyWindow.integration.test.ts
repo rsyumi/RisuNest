@@ -1622,6 +1622,37 @@ describe('a windowed send through the production runtime', () => {
             expect(messages.slice(MESSAGES)).toEqual(['x', 'answer'])
         })
 
+        it('keeps an edit made while /multisend waits for its answer', async () => {
+            const { send, stored } = await bootInputTrigger([command('/multisend x')])
+            vi.mocked(requestChatData).mockImplementationOnce(async () => {
+                const lease = await current.runtime.acquireCompleteConversation('manual-chat-trigger', current.runtime.captureSelectedConversationTarget()!)
+                lease.session.edit(lease.session.locate(990), { ...lease.session.readRange(990, 1).messages[0], data: 'changed' })
+                lease.release()
+                return { type: 'success', result: 'answer' }
+            })
+
+            expect(await send()).toBe(limited)
+            const messages = await stored()
+            expect(messages[990]).toBe('changed')
+            expect(messages.slice(MESSAGES)).toEqual(limited ? ['x', 'answer', 'typed', 'answer'] : ['x', 'answer'])
+        })
+
+        if (!windowed && limited) it('sends nothing into a conversation opened before the command starts', async () => {
+            const { send, connect } = await bootInputTrigger([command('/multisend x')], (seed) => {
+                seed.characters[0].chats.push({ ...structuredClone(seed.characters[0].chats[0]), id: 'chat-b', message: [] })
+            })
+            const acquire = current.runtime.acquireCompleteConversation
+            vi.spyOn(current.runtime, 'acquireCompleteConversation').mockImplementation(async (reason, ...rest) => {
+                const lease = await acquire(reason, ...rest)
+                if (reason === 'history-window-command') await current.runtime.activateConversation('chat-b')
+                return lease
+            })
+
+            await send().catch(() => undefined)
+            expect(requestChatData).not.toHaveBeenCalled()
+            expect((await (await connect()).readConversation('character-a', 'chat-b'))!.value.message).toEqual([])
+        })
+
         it.each([
             ['/trigger', [command('/trigger inner'), say('after')], ['m999', 'nested', 'after', 'typed', 'answer']],
             ['runtrigger', [{ type: 'runtrigger', value: 'inner' }, say('after')], ['m999', 'nested', 'after', 'typed', 'answer']],
@@ -1635,6 +1666,428 @@ describe('a windowed send through the production runtime', () => {
             expect(requestedMessages().map(messages => messages.slice(1 - expected.length))).toEqual([expected.slice(0, -1)])
             expect((await stored()).slice(-expected.length)).toEqual(expected)
         })
+    })
+
+    describe.each([
+        ['windowed', true, true],
+        ['completely loaded with limited history', false, true],
+        ['without a limit', false, false],
+    ] as const)('a change while the request waits (%s)', (_, windowed, limited) => {
+        type Session = NonNullable<ReturnType<typeof current.runtime.getActiveConversationSession>>
+        const edit = (index: number, data: string) => (session: Session) =>
+            void session.edit(session.locate(index), { ...session.readRange(index, 1).messages[0], data })
+        const append = (session: Session) => void session.append({ role: 'user', data: 'added', chatId: 'added' })
+        const removeLast = (session: Session) => void session.delete(session.locate(session.totalMessages - 1))
+
+        /** A button of a message runs its trigger on the complete conversation, also while a request waits. */
+        async function changeConversation(change: (session: Session) => void) {
+            const lease = await current.runtime.acquireCompleteConversation('manual-chat-trigger', current.runtime.captureSelectedConversationTarget()!)
+            try { change(lease.session) } finally { lease.release() }
+            // The screen shows the changed messages.
+            const { findActiveHistoryWindow } = await import('./historyWindowIndex')
+            findActiveHistoryWindow('character-a', 'chat-a')?.isCurrent()
+        }
+
+        async function answerAfter(
+            change: () => Promise<unknown>,
+            send: { continue?: boolean; streaming?: boolean; betweenChunks?: () => Promise<unknown>; signal?: AbortSignal } = {},
+            configure?: (seed: Database) => void,
+            answer: Awaited<ReturnType<typeof requestChatData>> = { type: 'success', result: ' answer' },
+        ) {
+            current.windowed = windowed
+            current.limited = limited
+            current.alertError.mockClear()
+            vi.spyOn(console, 'log').mockImplementation(() => undefined)
+            const { reopen, backgroundErrors } = await bootWindowedConversation(storedMessages(), (seed) => {
+                seed.hypaV3Presets = []
+                seed.characters[0].customscript = []
+                seed.characters[0].triggerscript = []
+                configure?.(seed)
+            })
+            vi.mocked(requestChatData).mockReset().mockImplementationOnce(async () => {
+                await change()
+                return send.streaming ? { type: 'streaming', result: new ReadableStream({ async start(stream) {
+                    stream.enqueue({ response: ' ans' })
+                    if (send.betweenChunks) {
+                        await vi.waitFor(async () => {
+                            await current.runtime.flushPendingData('applied')
+                            expect((await reopen()).message.at(-1)!.data).toContain('ans')
+                        })
+                        await send.betweenChunks()
+                    }
+                    stream.enqueue({ response: ' answer' })
+                    stream.close()
+                } }) } : answer
+            })
+            const { sendChat } = await import('./index.svelte')
+            const sent = await sendChat({ historyLimit: true, continue: send.continue, signal: send.signal })
+            await current.runtime.flushPendingData('answered')
+            expect(backgroundErrors).toEqual([])
+            expect(requestChatData).toHaveBeenCalledOnce()
+            const { message, isStreaming } = await reopen()
+            expect(isStreaming ?? false).toBe(false)
+            return { sent, stored: message.slice(message.length > 900 ? 990 : -10).map(row => row.data), alerts: current.alertError.mock.calls.flat() }
+        }
+
+        const last = Array.from({ length: 10 }, (_, index) => `m${990 + index}`)
+        it.each([
+            ['an added message', append, [...last, 'added', 'answer'], [...last.slice(0, 9), 'm999 answer', 'added']],
+            ['an edit of the last message', edit(999, 'edited'), [...last.slice(0, 9), 'edited', 'answer'], [...last.slice(0, 9), 'edited answer']],
+            ['an edit of an earlier message', edit(990, 'edited'), ['edited', ...last.slice(1), 'answer'], ['edited', ...last.slice(1, 9), 'm999 answer']],
+            // A continuation has no place left when its message is gone.
+            ['the removal of the last message', removeLast, [...last.slice(0, 9), 'answer'], null],
+        ])('keeps %s and the answer', async (_name, change, added, continued) => {
+            const { language } = await import('../../lang')
+            for (const streaming of [false, true]) {
+                const write = () => changeConversation(change)
+                expect(await answerAfter(write, { streaming })).toEqual({ sent: true, stored: added, alerts: [] })
+                expect(await answerAfter(write, { streaming, continue: true })).toEqual(continued
+                    ? { sent: true, stored: continued, alerts: [] }
+                    : { sent: false, stored: last.slice(0, 9), alerts: [language.generationConversationChanged] })
+            }
+        })
+
+        it('keeps an edit of the reply that is being written', async () => {
+            const { language } = await import('../../lang')
+            const { pluginV2 } = await import('../plugins/plugins.svelte')
+            const editReply = () => changeConversation(session => edit(session.totalMessages - 1, 'edited')(session))
+            const alerts = [language.generationConversationChanged]
+            const continued = { sent: false, stored: [...last.slice(0, 9), 'edited'], alerts }
+            const unchanged = async () => undefined
+            expect(await answerAfter(unchanged, { streaming: true, betweenChunks: editReply })).toEqual({ sent: false, stored: [...last, 'edited'], alerts })
+            expect(await answerAfter(unchanged, { streaming: true, betweenChunks: editReply, continue: true })).toEqual(continued)
+            const script = async () => { pluginV2.editoutput.delete(script); await editReply(); return null }
+            pluginV2.editoutput.add(script)
+            expect(await answerAfter(unchanged, { continue: true })).toEqual(continued)
+        })
+
+        it('stores no running stream when a message is added to a chat whose reply is being written', async () => {
+            const { language } = await import('../../lang')
+            const betweenChunks = () => changeConversation(append)
+            for (const send of [{}, { continue: true }]) {
+                const { sent, stored, alerts } = await answerAfter(async () => undefined, { ...send, streaming: true, betweenChunks })
+                expect({ sent, added: stored.at(-1), alerts }).toEqual({ sent: false, added: 'added', alerts: [language.generationConversationChanged] })
+            }
+        })
+
+        it.each(['the request waits', 'an output script runs'])('joins what the trigger of a message button adds while %s', async (moment) => {
+            const { runTrigger } = await import('./triggers')
+            const { setCurrentChat } = await import('../storage/database.svelte')
+            const { pluginV2 } = await import('../plugins/plugins.svelte')
+            const press = async () => {
+                pluginV2.editoutput.delete(press)
+                const lease = await current.runtime.acquireCompleteConversation('manual-chat-trigger', current.runtime.captureSelectedConversationTarget()!)
+                const owner = DBState.db.characters[0] as character
+                const result = await runTrigger(owner, 'manual', { chat: owner.chats[0], manualName: 'button' })
+                setCurrentChat(result!.chat)
+                lease.release()
+                return null
+            }
+            const button = (seed: Database) => void seed.characters[0].triggerscript.push(
+                { comment: 'button', type: 'manual', conditions: [], effect: [{ type: 'impersonate', role: 'char', value: 'added' }] } as never)
+            if (moment === 'an output script runs') pluginV2.editoutput.add(press)
+
+            expect(await answerAfter(async () => { if (moment === 'the request waits') await press() }, {}, button))
+                .toEqual({ sent: true, stored: [...last, 'added', 'answer'], alerts: [] })
+        })
+
+        it.each(['the request waits', 'an output script runs'])('reports an answer whose conversation closes while %s', async (moment) => {
+            const { language } = await import('../../lang')
+            const { pluginV2 } = await import('../plugins/plugins.svelte')
+            const leave = async () => {
+                pluginV2.editoutput.delete(leave)
+                expect(await current.runtime.activateConversation('chat-b')).toBe(true)
+                return null
+            }
+            if (moment === 'an output script runs') pluginV2.editoutput.add(leave)
+
+            expect(await answerAfter(async () => { if (moment === 'the request waits') await leave() }, {}, (seed) => {
+                seed.characters[0].chats.push({ ...structuredClone(seed.characters[0].chats[0]), id: 'chat-b', message: [] })
+            })).toEqual({ sent: false, stored: last, alerts: [language.generationConversationChanged] })
+        })
+
+        it('keeps the text of an answer whose rule reads a history that changes', async () => {
+            const { language } = await import('../../lang')
+            const { pluginV2 } = await import('../plugins/plugins.svelte')
+            const rule = (seed: Database) => void (seed.characters[0].customscript = [
+                { comment: '', type: 'editoutput', in: 'answer', out: '{{previous_char_chat}}', ableFlag: false }] as never)
+            const whileScriptRuns = async (change: (session: Session) => void, send = {}) => {
+                const script = async () => { pluginV2.editoutput.delete(script); await changeConversation(change); return null }
+                pluginV2.editoutput.add(script)
+                return await answerAfter(async () => undefined, send, rule)
+            }
+            expect(await whileScriptRuns(append)).toEqual({ sent: true, stored: [...last, 'added', 'answer'], alerts: [] })
+            expect(await whileScriptRuns(edit(999, 'edited'), { continue: true }))
+                .toEqual({ sent: false, stored: [...last.slice(0, 9), 'edited'], alerts: [language.generationConversationChanged] })
+        })
+
+        it.each(['another conversation opens', 'the load is refused'])('reports an answer whose place is lost because %s', async (reason) => {
+            const { language } = await import('../../lang')
+            const { pluginV2 } = await import('../plugins/plugins.svelte')
+            const { SelectedConversationPromotionStaleError } = await import('../storage/activeWorkingSet.svelte')
+            const script = async () => {
+                pluginV2.editoutput.delete(script)
+                await changeConversation(append)
+                const acquire = current.runtime.acquireCompleteConversation
+                vi.spyOn(current.runtime, 'acquireCompleteConversation').mockImplementation(async (...load) => {
+                    if (load[0] === 'generation-answer') {
+                        if (reason === 'the load is refused') throw new SelectedConversationPromotionStaleError()
+                        await current.runtime.activateConversation('chat-b')
+                    }
+                    return await acquire(...load)
+                })
+                return null
+            }
+            pluginV2.editoutput.add(script)
+            expect(await answerAfter(async () => undefined, {}, (seed) => {
+                seed.characters[0].chats.push({ ...structuredClone(seed.characters[0].chats[0]), id: 'chat-b', message: [] })
+            })).toEqual({ sent: false, stored: [...last, 'added'], alerts: [language.generationConversationChanged] })
+        })
+
+        it('reports a failed request, and nothing after Stop', async () => {
+            const failure = { type: 'fail', result: 'provider failure' } as const
+            expect(await answerAfter(() => changeConversation(removeLast), { continue: true }, undefined, failure))
+                .toEqual({ sent: false, stored: last.slice(0, 9), alerts: ['provider failure'] })
+            const stop = new AbortController()
+            expect(await answerAfter(async () => { await changeConversation(append); stop.abort() }, { signal: stop.signal }))
+                .toEqual({ sent: false, stored: [...last, 'added'], alerts: [] })
+        })
+
+        it('adds a new candidate only where the reroll left its place free', async () => {
+            const { language } = await import('../../lang')
+            const reroll = (seed: Database) => void Object.assign(seed.characters[0].chats[0], { rerollRecovery: {
+                attemptId: 'attempt', phase: 'generating', startIndex: MESSAGES, anchorId: 'id-999', responseCount: 1, outputs: {},
+                original: [{ role: 'char', data: 'original', chatId: 'original' }],
+            } })
+            expect(await answerAfter(() => changeConversation(edit(990, 'edited')), {}, reroll))
+                .toEqual({ sent: true, stored: ['edited', ...last.slice(1), 'answer'], alerts: [] })
+            const lost = { sent: false, stored: [...last, 'added'], alerts: [language.generationConversationChanged] }
+            expect(await answerAfter(() => changeConversation(append), {}, reroll)).toEqual(lost)
+            // An imported chat can hold the ID of the message before the reroll twice.
+            expect(await answerAfter(() => changeConversation(append), {}, (seed) => {
+                reroll(seed)
+                seed.characters[0].chats[0].message[995].chatId = 'id-999'
+            })).toEqual(lost)
+        })
+
+        /** Generates a new candidate for the last reply as the chat screen does, then goes back to the former one. */
+        async function rerollDuring(
+            change: () => Promise<unknown>,
+            { request = 1, configure }: { request?: number; configure?: (seed: Database) => void } = {},
+        ) {
+            current.windowed = windowed
+            current.limited = limited
+            current.alertError.mockClear()
+            vi.spyOn(console, 'log').mockImplementation(() => undefined)
+            const { reopen, backgroundErrors } = await bootWindowedConversation(storedMessages(), (seed) => {
+                seed.hypaV3Presets = []
+                seed.characters[0].customscript = []
+                seed.characters[0].triggerscript = []
+                configure?.(seed)
+            })
+            let requests = 0
+            vi.mocked(requestChatData).mockReset().mockImplementation(async () => {
+                requests += 1
+                if (requests === request) await change()
+                return { type: 'success', result: requests === 1 ? 'answer' : ' more' }
+            })
+            const { sendChat, openSelectedHistoryWindow } = await import('./index.svelte')
+            const reroll = await import('../durableReroll')
+            const flush = async () => void await current.runtime.flushPendingData('reroll-candidate')
+            const open = (tailStart: (total: number) => number) => openSelectedHistoryWindow({ tailStart })
+            const complete = async <T>(run: (chat: Chat) => T | Promise<T>): Promise<T> => {
+                const lease = await current.runtime.acquireCompleteConversation('reroll-response', current.runtime.captureSelectedConversationTarget()!)
+                try { return await run(DBState.db.characters[0].chats[0]) } finally { lease.release() }
+            }
+            let ids = 0
+            const createId = () => `candidate-${++ids}`
+            const run = { isCurrent: () => true, createId, flush, generate: () => sendChat({ historyLimit: true }), aborted: () => false }
+            const completed = limited
+                ? (await reroll.generateWindowedResponseCandidate({ ...run, open }))!.completed
+                : await complete(chat => reroll.generateResponseCandidate({
+                    ...run, chat, currentChat: () => DBState.db.characters[0].chats[0], session: () => current.runtime.getActiveConversationSession()!,
+                }))
+            await flush()
+            const read = async () => (await reopen()).message.slice(-11).map(message => message.data)
+            const stored = await read()
+            if (limited) await reroll.moveWindowedResponseCandidate(open, -1, createId, flush)
+            else await complete(chat => reroll.moveResponseCandidate(chat, current.runtime.getActiveConversationSession()!, -1, createId))
+            await flush()
+            expect(backgroundErrors).toEqual([])
+            return { completed, stored, former: await read(), alerts: current.alertError.mock.calls.flat() }
+        }
+
+        it('keeps a new candidate apart from messages that come or go while it is generated', async () => {
+            const { language } = await import('../../lang')
+            const { pluginV2 } = await import('../plugins/plugins.svelte')
+            const insert = (session: Session) => void session.replaceRange(session.positionAt(990), 0, [{ role: 'user', data: 'inserted', chatId: 'inserted' }])
+            const remove = (session: Session) => void session.delete(session.locate(990))
+            const whileScriptRuns = async (change: (session: Session) => void) => {
+                const script = async () => { pluginV2.editoutput.delete(script); await changeConversation(change); return null }
+                pluginV2.editoutput.add(script)
+                return await rerollDuring(async () => undefined)
+            }
+            for (const during of [(change: (session: Session) => void) => rerollDuring(() => changeConversation(change)), whileScriptRuns]) {
+                expect(await during(insert)).toEqual({ completed: true, alerts: [],
+                    stored: ['inserted', ...last.slice(0, 9), 'answer'], former: ['inserted', ...last] })
+                expect(await during(remove)).toEqual({ completed: true, alerts: [],
+                    stored: ['m988', 'm989', ...last.slice(1, 9), 'answer'], former: ['m988', 'm989', ...last.slice(1)] })
+                expect(await during(append)).toEqual({ completed: false, alerts: [language.generationConversationChanged],
+                    stored: [...last, 'added'], former: [...last, 'added'] })
+            }
+        })
+
+        it('restores one former response when a reroll that continues by itself loses its place', async () => {
+            const { language } = await import('../../lang')
+            const configure = (seed: Database) => { seed.autoContinueMinTokens = 15 }
+            expect(await rerollDuring(() => changeConversation(append), { request: 2, configure })).toEqual({ completed: false,
+                stored: [...last, 'added'], former: [...last, 'added'], alerts: [language.generationConversationChanged] })
+            const { runLuaInteractionTrigger } = await import('./scriptings')
+            const { setCurrentChat } = await import('../storage/database.svelte')
+            const press = async () => {
+                const lease = await current.runtime.acquireCompleteConversation('manual-chat-trigger', current.runtime.captureSelectedConversationTarget()!)
+                const result = await runLuaInteractionTrigger('button', DBState.db.characters[0] as character, 'go')
+                setCurrentChat(result!.chat)
+                lease.release()
+            }
+            expect(await rerollDuring(press, { request: 2, configure: (seed) => {
+                configure(seed)
+                seed.characters[0].triggerscript = [{ comment: '', type: 'manual', conditions: [], effect: [{ type: 'triggerlua',
+                    code: `function onButtonClick(id, data) insertChat(id, 990, 'user', 'inserted') end` }] }] as never
+            } })).toEqual({ completed: true,
+                stored: ['inserted', ...last.slice(0, 9), 'answer more'], former: ['inserted', ...last], alerts: [] })
+        })
+
+        it('counts a message of the output script to the new candidate', async () => {
+            expect(await rerollDuring(async () => undefined, { configure: (seed) => {
+                seed.characters[0].triggerscript = [{ comment: '', type: 'manual', conditions: [], effect: [{ type: 'triggerlua',
+                    code: `listenEdit('editOutput', function(id, data) addChat(id, 'user', 'own') return data end)` }] }] as never
+            } })).toEqual({ completed: true, alerts: [], stored: [...last.slice(0, 9), 'own', 'answer'], former: ['m989', ...last] })
+        })
+
+        it('keeps a message that a plugin adds after a new candidate apart from it', async () => {
+            const { pluginV2 } = await import('../plugins/plugins.svelte')
+            const listener = async () => {
+                const access = createStreamingPluginAccess(current.runtime)
+                const context = { pluginName: 'fixture', signal: new AbortController().signal }
+                const chat = (await access.getChatFromIndex(0, 0, context))!
+                chat.message.push({ role: 'char', data: 'plugin', chatId: 'plugin', isComment: true })
+                try { await access.setChatToIndex(0, 0, chat, context) } finally { access.closeReadBaselines() }
+            }
+            pluginV2.chatOutput.add(listener)
+            try {
+                const rows = ['m989', ...last.slice(1, 9)]
+                expect(await rerollDuring(async () => undefined, { configure: (seed) => {
+                    seed.characters[0].triggerscript = [{ comment: '', type: 'manual', conditions: [], effect: [{ type: 'triggerlua',
+                        code: `function onOutput(id) removeChat(id, 990) end` }] }] as never
+                } })).toEqual({ completed: true, alerts: [], stored: [...rows, 'answer', 'plugin'], former: [...rows, 'm999', 'plugin'] })
+            } finally {
+                pluginV2.chatOutput.delete(listener)
+            }
+        })
+
+        it('continues the message when the loaded messages before it are gone', async () => {
+            const removeMany = (session: Session) => void session.replaceRange(session.positionAt(800), 150, [])
+            expect(await answerAfter(() => changeConversation(removeMany), { continue: true }))
+                .toEqual({ sent: true, stored: [...last.slice(0, 9), 'm999 answer'], alerts: [] })
+        })
+
+        it('completes a reroll that continues by itself or starts with a message of a trigger', async () => {
+            const write = () => changeConversation(edit(990, 'edited'))
+            const rows = ['edited', ...last.slice(1)]
+            expect(await rerollDuring(write, { request: 2, configure: (seed) => { seed.autoContinueMinTokens = 15 } }))
+                .toEqual({ completed: true, stored: ['m989', ...rows.slice(0, 9), 'answer more'], former: ['m989', ...rows], alerts: [] })
+            expect(await rerollDuring(write, { configure: (seed) => {
+                seed.characters[0].triggerscript = [{ comment: '', type: 'start', conditions: [], effect: [{ type: 'impersonate', role: 'char', value: 'started' }] }] as never
+            } })).toEqual({ completed: true, stored: [...rows.slice(0, 9), 'started', 'answer'], former: ['m989', ...rows], alerts: [] })
+        })
+
+        it('keeps the former response when the message before a reroll is deleted', async () => {
+            const { language } = await import('../../lang')
+            const alerts = [language.generationConversationChanged]
+            const removeAll = (session: Session) => void session.replaceRange(session.positionAt(0), session.totalMessages, [])
+            expect(await rerollDuring(() => changeConversation(removeAll)))
+                .toEqual({ completed: false, stored: ['m999'], former: ['m999'], alerts })
+            const rows = ['m988', 'm989', ...last.slice(0, 8), 'm999']
+            expect(await rerollDuring(() => changeConversation(removeLast))).toEqual({ completed: false, stored: rows, former: rows, alerts })
+        })
+
+        if (windowed) it('continues the message after another window added more than the loaded messages', async () => {
+            const { openSelectedHistoryWindow } = await import('./index.svelte')
+            const rows = Array.from({ length: 120 }, (_, index) => ({ role: 'user', data: `added${index}`, chatId: `added${index}` }) as const)
+            expect(await answerAfter(async () => {
+                const window = (await openSelectedHistoryWindow())!
+                window.controller.applyRange(window.chat.message.length, 0, rows, 'append')
+                window.release()
+            }, { continue: true })).toEqual({ sent: true, stored: [...last.slice(0, 9), 'm999 answer', ...rows.map(row => row.data)], alerts: [] })
+        })
+
+        if (windowed) it('follows a change that another window writes', async () => {
+            const { openSelectedHistoryWindow } = await import('./index.svelte')
+            const load = vi.fn()
+            const write = async () => {
+                vi.spyOn(current.runtime, 'acquireCompleteConversation').mockImplementation(load)
+                const window = (await openSelectedHistoryWindow())!
+                window.controller.applyRange(window.chat.message.length, 0, [{ role: 'user', data: 'added', chatId: 'added' }], 'append')
+                window.release()
+            }
+            expect(await answerAfter(write)).toEqual({ sent: true, stored: [...last, 'added', 'answer'], alerts: [] })
+            expect(await answerAfter(write, { continue: true })).toEqual({ sent: true, stored: [...last.slice(0, 9), 'm999 answer', 'added'], alerts: [] })
+            expect(load).not.toHaveBeenCalled()
+        })
+    })
+
+    it.each(['before the first chunk', 'between two chunks', 'after the last chunk', 'in an output script', 'in an output listener'])(
+        'keeps the reply when the complete conversation is loaded %s', async (moment) => {
+        current.alertError.mockClear()
+        const { reopen, backgroundErrors } = await bootWindowedConversation(storedMessages(), (seed) => {
+            seed.hypaV3Presets = []
+            seed.characters[0].customscript = []
+            seed.characters[0].triggerscript = []
+        })
+        const { pluginV2 } = await import('../plugins/plugins.svelte')
+        const { sendChat } = await import('./index.svelte')
+        vi.spyOn(console, 'log').mockImplementation(() => undefined)
+        // The app keeps a loaded conversation loaded until the generation ends.
+        let lease: { release(): void } | undefined
+        const load = async () => {
+            lease ??= await current.runtime.acquireCompleteConversation('display', current.runtime.captureSelectedConversationTarget()!)
+        }
+        const script = async () => { await load(); return null }
+        if (moment === 'in an output script') pluginV2.editoutput.add(script)
+        if (moment === 'in an output listener') pluginV2.chatOutput.add(load)
+        vi.mocked(requestChatData).mockImplementationOnce(async () => ({ type: 'streaming', result: new ReadableStream({
+            async start(stream) {
+                if (moment === 'before the first chunk') await load()
+                stream.enqueue({ response: 'part' })
+                if (moment === 'between two chunks') {
+                    await vi.waitFor(() => expect(DBState.db.characters[0].chats[0].isStreaming).toBe(true))
+                    await load()
+                }
+                stream.enqueue({ response: 'part and rest' })
+                if (moment === 'after the last chunk') {
+                    await vi.waitFor(async () => {
+                        await current.runtime.flushPendingData('applied')
+                        expect((await reopen()).message.at(-1)!.data).toBe('part and rest')
+                    })
+                    await load()
+                }
+                stream.close()
+            },
+        }) }))
+        try {
+            await expect(sendChat({ historyLimit: true })).resolves.toBe(true)
+        } finally {
+            pluginV2.editoutput.delete(script)
+            pluginV2.chatOutput.delete(load)
+            lease?.release()
+        }
+        await current.runtime.flushPendingData('loaded')
+
+        expect((await reopen()).message.slice(MESSAGES - 1).map(message => message.data)).toEqual(['m999', 'part and rest'])
+        expect(DBState.db.characters[0].chats[0].isStreaming).toBe(false)
+        expect(current.alertError).not.toHaveBeenCalled()
+        expect(backgroundErrors).toEqual([])
     })
 
     it('gives output listeners the whole conversation and the absolute output index', async () => {

@@ -1572,6 +1572,24 @@ describe('received removal of the selected character or conversation', () => {
         expect((await store.readConversation('char-b', 'b-chat-1'))!.value.message.map(message => message.data)).toEqual(['b-chat-1 message'])
     })
 
+    it('leaves a conversation while its reply streams and returns to it', async () => {
+        const { runtime, saveFailures } = await receiveRuntime(true, 1)
+        const stream = (isStreaming: boolean, mode?: 'balanced') => {
+            if (mode) setStreamingConversation('b-chat-1', mode)
+            else clearStreamingConversation('b-chat-1')
+            Object.assign(getDatabase().characters[1].chats[0], { isStreaming, activeStreamingDisplayOptimizationMode: mode })
+        }
+        onTestFinished(() => clearStreamingConversation('b-chat-1'))
+        stream(true, 'balanced')
+        expect(await runtime.activateConversation('b-chat-2')).toBe(true)
+        expect(await runtime.activateConversation('b-chat-1')).toBe(true)
+        expect(await runtime.activateConversation('b-chat-2')).toBe(true)
+        stream(false)
+        runtime.markPersistentDataDirty(1)
+        await runtime.flushPendingDataLocally('ended-reply')
+        expect(saveFailures).toEqual([])
+    })
+
     it.each([true, false])('keeps the content of a conversation another writer adds (windowed=%s)', async (windowed) => {
         const { store, runtime, receive, saveFailures } = await receiveRuntime(windowed, 1)
         const added = {

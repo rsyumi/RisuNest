@@ -30,6 +30,8 @@ export interface HistoryWindowControllerEnvironment {
     /** The active session, when the generation's conversation is complete. */
     captureSession(): HistoryWindowSessionSource | null
     getCurrentSession(): ActiveConversationSession | null
+    /** The conversation of the window when it is loaded completely, whatever messages it has now. */
+    loadedConversation?(): Chat | null
     /**
      * The conversation's live metadata by reference, which other writers may
      * change during the generation. The controller copies only what it takes.
@@ -362,6 +364,7 @@ export function createHistoryWindowController(
             return current
         },
         isCurrent: () => resolve() !== null,
+        loadedConversation: () => released ? null : environment.loadedConversation?.() ?? null,
         applyRange,
         get structureVersion() { return backend?.structureVersion },
         followEdits(change, beforeApply) {
