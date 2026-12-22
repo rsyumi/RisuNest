@@ -8,7 +8,10 @@ import * as globalApi from 'src/ts/globalApi.svelte'
 import { setDatabaseLite, type character } from 'src/ts/storage/database.svelte'
 import { generateAIImage, type ImageOrientation } from './stableDiff'
 
-afterEach(() => vi.restoreAllMocks())
+afterEach(() => {
+    vi.restoreAllMocks()
+    vi.unstubAllGlobals()
+})
 
 describe('NovelAI image orientation', () => {
     test.each([
@@ -40,4 +43,32 @@ describe('NovelAI image orientation', () => {
             }))).toEqual([sent])
         },
     )
+})
+
+describe('NovelAI character reference', () => {
+    test('sends the request without a reference when the character image does not load', async () => {
+        setDatabaseLite({
+            sdProvider: 'novelai',
+            NAIImgModel: 'nai-diffusion-4-5-full',
+            NAIImgUrl: 'https://image.example.invalid/generate',
+            NAIApiKey: 'synthetic-key',
+            NAII2I: false,
+            NAIImgConfig: { width: 1024, height: 640, reference_mode: 'character', character_image: '' },
+        } as never)
+        const fetch = vi.spyOn(globalApi, 'globalFetch').mockResolvedValue({
+            ok: false, data: Buffer.from('synthetic failure'), headers: {}, status: 500,
+        })
+        vi.spyOn(globalApi, 'readImage').mockResolvedValue(undefined as never)
+        for (const level of ['log', 'warn', 'error'] as const) vi.spyOn(console, level).mockImplementation(() => undefined)
+        vi.stubGlobal('Image', class {
+            onerror?: () => void
+            set src(_value: string) { queueMicrotask(() => this.onerror?.()) }
+        })
+
+        const generated = generateAIImage('prompt', { image: '' } as character, '', 'inlay')
+        await vi.waitFor(() => expect(fetch).toHaveBeenCalledOnce())
+        await generated
+
+        expect(fetch.mock.calls[0][1].body.parameters).not.toHaveProperty('director_reference_images')
+    })
 })
