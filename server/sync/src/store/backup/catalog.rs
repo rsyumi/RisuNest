@@ -158,8 +158,11 @@ pub(super) fn read_source(path: &Path) -> Result<(BackupManifest, PathBuf, Optio
             let snap: Snapshot = read(&marker)?;
             let parent = path.parent().ok_or_else(invalid)?;
             let set = parent.parent().ok_or_else(invalid)?;
+            let db = path.join(DB);
+            check_path(&db)?;
             if parent.file_name() != Some("snapshots".as_ref())
                 || set_id(set)? != snap.head.library_id
+                || !fs::metadata(db).is_ok_and(|m| m.len() == snap.metadata_bytes)
             {
                 return Err(invalid());
             }
@@ -382,10 +385,7 @@ fn objects(
     }
     Ok(files)
 }
-pub(super) fn size(dir: &Path) -> Result<u64> {
-    measured_size(dir, &|| Ok(()))
-}
-fn measured_size(dir: &Path, check: &dyn Fn() -> Result<()>) -> Result<u64> {
+pub(super) fn size(dir: &Path, check: &dyn Fn() -> Result<()>) -> Result<u64> {
     let mut total = 0;
     let mut stack = vec![dir.to_owned()];
     while let Some(next) = stack.pop() {
@@ -429,107 +429,96 @@ pub(super) fn plan(
     limits: Option<&BackupSettings>,
     check: &dyn Fn() -> Result<()>,
 ) -> Result<Plan> {
-    let mut plan = Plan {
-        delete: vec![],
-        unused: vec![],
-        warning: None,
-    };
+    let mut delete = vec![];
+    let mut warning = None;
     let mut unused = objects(set, false, check)?;
     let snapshots = entries(set)?;
+    let max_count = limits.and_then(|l| l.max_count);
     let max_bytes = limits.and_then(|l| l.max_bytes);
-    let snapshot_bytes = |dir: &Path| -> Result<u64> {
-        let mut bytes = 0;
-        for name in [MARKER, DB] {
-            let path = dir.join(name);
-            check_path(&path)?;
-            if let Ok(meta) = fs::metadata(path) {
-                bytes += meta.len();
-            }
-        }
-        Ok(bytes)
+    let own_bytes = |dir: &Path| -> u64 {
+        [MARKER, DB]
+            .iter()
+            .filter_map(|name| fs::symlink_metadata(dir.join(name)).ok())
+            .filter(|meta| meta.is_file())
+            .map(|meta| meta.len())
+            .sum()
     };
     let mut bytes = 0u64;
-    if max_bytes.is_some() {
+    let mut exceeded = false;
+    if let Some(max) = max_bytes {
+        let total = size(set, check)?;
+        exceeded = total > max;
         // Start with bytes that deleting even the entire known inventory
         // would not free (including files supplied by the user).
-        bytes = measured_size(set, check)?.saturating_sub(unused.values().sum());
-        for entry in &snapshots {
-            check()?;
-            bytes = bytes.saturating_sub(snapshot_bytes(&entry.path)?);
-        }
+        bytes = total
+            .saturating_sub(unused.values().sum())
+            .saturating_sub(snapshots.iter().map(|e| own_bytes(&e.path)).sum());
     }
     let mut over = false;
     for (index, entry) in snapshots.into_iter().enumerate() {
         check()?;
-        if over
-            || limits
-                .and_then(|v| v.max_count)
-                .is_some_and(|max| index >= max as usize)
-        {
-            plan.delete.push(entry.path);
+        if over || max_count.is_some_and(|max| index >= max as usize) {
+            delete.push(entry.path);
             continue;
         }
-        let mut added = vec![];
-        let result = (|| -> Result<u64> {
+        let needed = (|| -> Result<Vec<String>> {
             let snapshot = entry.snapshot.ok_or_else(invalid)?;
-            let path = entry.path.join(DB);
-            check_path(&path)?;
-            if fs::metadata(&path)?.len() != snapshot.metadata_bytes {
-                return Err(invalid());
-            }
-            let db = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+            let db =
+                Connection::open_with_flags(entry.path.join(DB), OpenFlags::SQLITE_OPEN_READ_ONLY)?;
             let mut stmt = db.prepare("SELECT hash FROM objects WHERE storage='file'")?;
             let mut rows = stmt.query([])?;
-            let mut cost = snapshot.metadata_bytes + fs::metadata(entry.path.join(MARKER))?.len();
+            let mut needed = vec![];
             let mut count = 0;
             while let Some(row) = rows.next()? {
                 check()?;
                 count += 1;
                 let hash: String = row.get(0)?;
                 risunest_sync_wire::validate_hash(&hash)?;
-                if let Some(n) = unused.get(&hash) {
-                    cost += n;
-                    added.push(hash);
+                if unused.contains_key(&hash) {
+                    needed.push(hash);
                 }
             }
             if count != snapshot.objects {
                 return Err(invalid());
             }
-            Ok(cost)
+            Ok(needed)
         })();
-        // Count all remaining objects while the unreadable snapshot is kept.
-        // If it is pruned, the newer snapshots still determine what to collect.
-        match result {
-            Ok(cost) => bytes += cost,
+        let needed = match needed {
+            Ok(needed) => needed,
             Err(_) => {
                 check()?;
-                if max_bytes.is_some() {
-                    bytes += snapshot_bytes(&entry.path)? + unused.values().sum::<u64>();
+                // It cannot be restored, and keeping it keeps every file left,
+                // so it makes room before any readable snapshot does.
+                if exceeded && index > 0 {
+                    delete.push(entry.path);
+                    continue;
                 }
+                warning = Some(UNREADABLE);
+                unused.keys().cloned().collect()
             }
-        }
-        if max_bytes.is_some_and(|n| bytes > n) {
+        };
+        bytes += own_bytes(&entry.path) + needed.iter().map(|hash| unused[hash]).sum::<u64>();
+        if max_bytes.is_some_and(|max| bytes > max) {
             over = true;
             if index > 0 {
-                plan.delete.push(entry.path);
+                delete.push(entry.path);
                 continue;
             }
-            plan.warning = Some(LARGE);
+            warning.get_or_insert(LARGE);
         }
-        if result.is_err() {
-            plan.warning = Some(UNREADABLE);
-            unused.clear();
-        } else {
-            for hash in added {
-                unused.remove(&hash);
-            }
+        for hash in needed {
+            unused.remove(&hash);
         }
     }
-    for hash in unused.into_keys() {
-        plan.unused
-            .push(set.join("objects").join(&hash[..2]).join(hash));
-    }
-    Ok(plan)
+    let unused = unused
+        .into_keys()
+        .map(|hash| set.join("objects").join(&hash[..2]).join(hash))
+        .collect();
+    Ok(Plan {
+        delete,
+        unused,
+        warning,
+    })
 }
 
 fn backup_sets(root: &Path) -> Result<Vec<PathBuf>> {

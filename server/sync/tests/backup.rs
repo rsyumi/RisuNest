@@ -507,8 +507,10 @@ fn limits_cancellation_collection_and_uninstall_protect_unowned_files() {
     assert!(!set.join("snapshots").join(first).exists());
     let snapshots = set.join("snapshots");
     let second = snapshots.join(second.unwrap());
-    push(&store, &device, 2);
-    let third = snapshots.join(snapshot(&store, &settings).unwrap());
+    let [middle, third] = [2, 3].map(|n| {
+        push(&store, &device, n);
+        snapshots.join(snapshot(&store, &settings).unwrap())
+    });
     let extra = set.join("user.txt");
     fs::write(&extra, "keep").unwrap();
     let orphan = hash(b"unused");
@@ -516,26 +518,26 @@ fn limits_cancellation_collection_and_uninstall_protect_unowned_files() {
     fs::create_dir_all(&shard).unwrap();
     fs::write(shard.join(&orphan), "unused").unwrap();
     fs::write(third.join("metadata.sqlite"), "broken").unwrap();
+    let list = || backup::list(&root, Some(id.clone())).unwrap();
+    assert!(list().snapshots[0]["createdAt"].is_null());
     assert_eq!(
-        take_snapshot(&store, &settings, Trigger::Manual, &|| Ok(()), &|_| {})
-            .unwrap()
-            .1,
-        Some("backup-snapshot-unreadable")
+        backup::inspect_backup(&third).unwrap_err().code,
+        "invalid-backup"
     );
-    push(&store, &device, 3);
-    let two = BackupSettings {
-        max_count: Some(2),
+    let three = BackupSettings {
+        max_count: Some(3),
         ..settings.clone()
     };
-    let newest = snapshots.join(snapshot(&store, &two).unwrap());
+    // The head has not changed, but no readable snapshot holds it.
+    let (newest, warning) =
+        take_snapshot(&store, &three, Trigger::Manual, &|| Ok(()), &|_| {}).unwrap();
+    let newest = snapshots.join(newest.unwrap());
+    assert_eq!(warning, Some("backup-snapshot-unreadable"));
     assert!(!second.exists() && third.exists() && shard.join(&orphan).exists());
 
-    // Keeping the unreadable snapshot also keeps the orphan, so even one
-    // byte below the actual size requires dropping the older snapshot.
-    let size = backup::list(&root, Some(id.clone()))
-        .unwrap()
-        .size_bytes
-        .unwrap();
+    // Keeping the unreadable snapshot also keeps the orphan. One byte below
+    // the actual size drops it, never the older readable one.
+    let size = list().size_bytes.unwrap();
     let save = |bytes, confirmed| {
         let mut settings = tiny.clone();
         settings.max_bytes = Some(bytes);
@@ -549,7 +551,28 @@ fn limits_cancellation_collection_and_uninstall_protect_unowned_files() {
     assert_eq!(save(size - 1, None)["deleteCount"], 1);
     assert!(third.exists() && shard.join(&orphan).exists());
     save(size - 1, Some(1));
-    assert!(!third.exists() && !shard.join(orphan).exists());
+    assert!(!third.exists() && !shard.join(orphan).exists() && middle.exists());
+
+    // Damaged settings hide the old limits, so saving asks before deleting.
+    for n in 4..10 {
+        push(&store, &device, n);
+        let unlimited = BackupSettings {
+            max_count: Some(1000),
+            ..settings.clone()
+        };
+        snapshot(&store, &unlimited);
+    }
+    fs::write(root.join("backup-settings.json"), "{").unwrap();
+    let recover = |confirmed| {
+        let action = Change::Settings {
+            settings: settings.clone(),
+            confirmed,
+        };
+        backup::change(&root, Some(&id), action).unwrap()
+    };
+    assert_eq!(recover(None)["deleteCount"], 1);
+    assert_eq!(recover(Some(1))["saved"], true);
+    assert!(!middle.exists());
     assert_eq!(
         backup::remove_backups(&root).unwrap_err().code,
         "removal-unowned-backup-files"
@@ -559,6 +582,25 @@ fn limits_cancellation_collection_and_uninstall_protect_unowned_files() {
     fs::write(folder.join("other"), "keep").unwrap();
     backup::remove_backups(&root).unwrap();
     assert!(!set.exists() && folder.join("other").exists());
+
+    // A detached drive must not keep automatic backup on.
+    let drive = folder.join("drive");
+    let toggle = |enabled| {
+        let action = Change::Settings {
+            settings: BackupSettings {
+                enabled,
+                folder: Some(drive.clone()),
+                ..settings.clone()
+            },
+            confirmed: None,
+        };
+        backup::change(&root, Some(&id), action)
+    };
+    toggle(true).unwrap();
+    fs::remove_dir(&drive).unwrap();
+    fs::write(&drive, "").unwrap();
+    assert_eq!(toggle(true).unwrap_err().code, "backup-folder-unavailable");
+    assert_eq!(toggle(false).unwrap()["saved"], true);
 }
 
 #[test]

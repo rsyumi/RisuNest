@@ -361,11 +361,7 @@ impl Store {
         let stages = StageLock::take(parent, "restore", "restore-in-progress")?;
         stages.discard_stages(source, None);
         let (manifest, objects, v2) = read_source(source)?;
-        let _set_lock = if v2.is_some() {
-            Some(lock_set(&objects)?)
-        } else {
-            None
-        };
+        let _set_lock = v2.as_ref().map(|_| lock_set(&objects)).transpose()?;
         let source_db = source.join("metadata.sqlite");
         check_path(&source_db)?;
         if file_hash(&source_db).ok().as_ref() != Some(&manifest.metadata_hash) {
@@ -393,10 +389,7 @@ impl Store {
                     [],
                     |r| Ok((r.get(0)?, r.get(1)?)),
                 )?;
-                if files as u64 != snapshot.objects
-                    || bytes as u64 != snapshot.object_bytes
-                    || fs::metadata(&source_db)?.len() != snapshot.metadata_bytes
-                {
+                if files as u64 != snapshot.objects || bytes as u64 != snapshot.object_bytes {
                     return Err(Error::new("corrupt-backup-metadata", 409));
                 }
             } else if Sequence::from(count) != manifest.objects {

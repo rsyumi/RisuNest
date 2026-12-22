@@ -218,7 +218,7 @@ impl BackupList {
             let id = set_id(&set)?;
             let current = Some(&id) == self.library_id.as_ref();
             if current {
-                self.size_bytes = Some(size(&set)?);
+                self.size_bytes = Some(size(&set, &|| Ok(()))?);
             }
             for entry in entries(&set)? {
                 let mut row = json!({"set":id,"id":entry.id,"path":entry.path});
@@ -251,13 +251,7 @@ impl BackupList {
 }
 pub fn newest(root: &Path, id: &str, settings: &BackupSettings) -> Result<Option<u64>> {
     let folder = settings.folder_for(root)?;
-    let set = folder.join(id);
-    check_path(&set)?;
-    if !set.join("backup-set.json").try_exists()? {
-        return Ok(None);
-    }
-    set_id(&set)?;
-    Ok(entries(&set)?
+    Ok(entries(&folder.join(id))?
         .into_iter()
         .find_map(|e| e.snapshot.map(|s| s.created_at)))
 }
@@ -280,13 +274,26 @@ pub fn change(root: &Path, current: Option<&str>, action: Change) -> Result<Valu
             settings,
             confirmed,
         } => {
-            let (old, _) = BackupSettings::for_edit(root)?;
+            let (old, damaged) = BackupSettings::for_edit(root)?;
             settings.validate()?;
-            let folder = settings.folder_for(root)?;
-            private_dir(&folder)?;
-            let lower = settings.max_count.unwrap_or(u32::MAX) < old.max_count.unwrap_or(u32::MAX)
+            let folder = settings
+                .folder_for(root)
+                .and_then(|path| private_dir(&path).map(|_| path));
+            let folder = match folder {
+                // Automatic backup can be turned off while its drive is detached.
+                Err(e)
+                    if e.code == unavailable().code
+                        && !settings.enabled
+                        && settings.folder == old.folder =>
+                {
+                    None
+                }
+                folder => Some(folder?),
+            };
+            let lower = damaged.is_some()
+                || settings.max_count.unwrap_or(u32::MAX) < old.max_count.unwrap_or(u32::MAX)
                 || settings.max_bytes.unwrap_or(u64::MAX) < old.max_bytes.unwrap_or(u64::MAX);
-            let set = current.map(|id| folder.join(id));
+            let set = folder.zip(current).map(|(folder, id)| folder.join(id));
             let mut retention = None;
             if let Some(set) = set.filter(|_| lower) {
                 check_path(&set)?;

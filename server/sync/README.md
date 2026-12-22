@@ -110,7 +110,7 @@ backup delete SET SNAPSHOT
 backup restore PATH --yes
 ```
 
-For the raw server use `backup status`, `backup now` and `backup configure` with the same settings options. Select an interval of 1 to 720 whole hours. Set a count of 1 to 1000, a size in GiB, or both. Clear one limit with `none`. Saving a lower limit or completing a new backup can delete the oldest backups immediately, including manual backups. The newest backup stays even if it exceeds the size limit. Each library has its own limits.
+For the raw server use `backup status`, `backup now` and `backup configure` with the same settings options. Select an interval of 1 to 720 whole hours. Set a count of 1 to 1000, a size in GiB, or both. Clear one limit with `none`. Saving a lower limit or completing a new backup can delete the oldest backups immediately, including manual backups. Past the size limit, unreadable backups are deleted before older ones. The newest backup stays even if it exceeds the limit. Each library has its own limits.
 
 By default the backup folder is beside the physical data folder. Its name is RisuNestSyncBackups on Windows, RisuNest Sync Backups on macOS and risunest-sync-backups on Linux. Use an absolute path without links, outside the data folder and its ancestors. Network shares are supported. Changing the folder leaves existing backups in place. Protect access to backups as you would the server data.
 
@@ -130,7 +130,7 @@ Uninstall keeps backups by default. **백업 삭제** or `uninstall --delete-bac
 
 Devices identify a library by its library ID and epoch, not by the address in the registration, so a device that reaches the same server under a new address or tunnel host keeps its unsent changes and receive position. Running a second server from a copy of a data directory is not supported: both copies share one library ID and epoch, and devices treat them as the same library. To run another server, `init` a new data directory.
 
-If clients stop with an integrity error because the server library holds two different changes under the same identity, the app cannot repair the library in place. Connect the devices to a new, empty library as described above, or restore a backup taken before the problem.
+If clients stop with an integrity error because the server library holds two different changes under the same identity, the app cannot repair the library in place. Restore a backup taken before the problem, or start over with a new library: stop the daemon, run `init` with a new absolute data directory and [register each device](#registration-and-remote-access) there. Connect the most up-to-date device first; the others replace their own library with the one it publishes.
 
 The private `connection-state` file is operational configuration and is not part of a library backup. For a restore to a new directory, preserve it separately under the same daemon OS account to retain the registry identity.
 
