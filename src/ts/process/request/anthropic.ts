@@ -1040,7 +1040,12 @@ async function requestClaudeHTTP(replacerURL:string, headers:{[key:string]:strin
                         })
 
                     } catch (error) {
-                        await sleep(1)
+                        if(arg?.abortSignal?.aborted){
+                            break
+                        }
+                        reader.cancel().catch(() => {})
+                        controller.error(error)
+                        return
                     }
                 }
                 if(thinking){

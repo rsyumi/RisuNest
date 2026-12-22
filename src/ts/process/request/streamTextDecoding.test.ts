@@ -113,6 +113,19 @@ const claudeText = (value: string) =>
   `event: content_block_delta\ndata: ${JSON.stringify({ type: "content_block_delta", delta: { type: "text_delta", text: value } })}\n\n`;
 const overloaded = `event: error\ndata: ${JSON.stringify({ type: "error", error: { type: "overloaded_error", message: "Overloaded" } })}\n\n`;
 
+it("ends a Claude reply with the error when the connection drops", async () => {
+  let pulls = 0;
+  vi.mocked(fetchNative).mockResolvedValue(new Response(new ReadableStream<Uint8Array>({
+    pull(controller) {
+      if (pulls++ === 0) controller.enqueue(new TextEncoder().encode(claudeText("Low tide")));
+      else controller.error(new Error("connection reset"));
+    },
+  })));
+
+  await expect(streamedText(await requestClaude(request(LLMFormat.Anthropic) as any)))
+    .rejects.toThrow("connection reset");
+});
+
 it("asks Claude again after an overload in the middle of a reply", async () => {
   vi.mocked(fetchNative)
     .mockResolvedValueOnce(new Response(claudeText("Low ") + claudeText("tide") + overloaded))
