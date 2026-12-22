@@ -345,6 +345,14 @@ export async function supaMemory(
                 currentTokens -= tokens
                 chunkSize += tokens
             }
+            // The first message is a system or function message larger than the chunk, which no batch takes.
+            if(spiceLen === 0 && currentTokens > maxContextTokens){
+                return {
+                    currentTokens: currentTokens,
+                    chats: chats,
+                    error: "Not Enough Tokens to summarize in SupaMemory"
+                }
+            }
             chats.splice(0, spiceLen)
 
             if(stringlizedChat !== ''){

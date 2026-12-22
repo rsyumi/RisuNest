@@ -1873,6 +1873,8 @@ export const languageKorean = {
     "generationInterruptedInBackground": "백그라운드에서 응답 생성이 중단되었습니다.",
     "generationConversationChanged": "응답 생성 중 대화가 변경되어 응답을 반영하지 못했습니다. 다시 시도하세요.",
     "mcpDesktopOnly": "로컬 MCP는 데스크톱 앱에서 사용할 수 있습니다.",
+    mcpToolsUnavailable: (name: string) => `'${name}' MCP의 도구를 사용할 수 없습니다.`,
+    mcpLoginRequired: (name: string) => `'${name}' MCP의 도구를 사용할 수 없습니다. 다시 로그인해주세요.`,
     "screenshotPreparationFailed": "스크린샷을 준비하지 못했습니다. 범위를 줄여 다시 시도하세요.",
     lwwSync: {
         concurrentEditNotice: "같은 항목을 여러 기기에서 동시에 수정할 경우 마지막 수정 내용이 유지됩니다. 수정한 내용이나 메시지가 사라질 수 있으니 여러 기기를 동시에 사용하지 마세요.",

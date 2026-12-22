@@ -702,6 +702,20 @@ describe('sendChat generation durability control flow', () => {
         expect(harness.CharEmotion.value()[character.chaId]?.at(-1)?.[0]).toBe('happy')
     })
 
+    it.each([['joy', ' joy\n'], ['Big Smile', ' Big Smile\n'], ['joy', 'joy.']])('picks the emotion %s from the one reply %j of the auxiliary model', async (name, reply) => {
+        const character = harness.DBState.db.characters[0]
+        character.viewScreen = 'emotion'
+        character.emotionImages = [[' ', 'asset-blank'], ['other', 'asset-a'], [name, 'asset-b']]
+        harness.requestChatData.mockImplementationOnce(async () => success('Kept response'))
+            .mockImplementationOnce(async (...[request]: { noMultiGen?: boolean }[]) => request.noMultiGen
+                ? success(reply)
+                : { type: 'multiline', result: [['char', name], ['char', 'other']] })
+
+        await expect(sendChat()).resolves.toBe(true)
+
+        expect(harness.CharEmotion.value()[character.chaId]?.at(-1)?.[0]).toBe(name)
+    })
+
     it('acknowledges before auto-continue recursion and before releasing doingChat', async () => {
         const firstAcknowledgement = deferred()
         harness.DBState.db.autoContinueMinTokens = 2

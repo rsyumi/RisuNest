@@ -6,6 +6,13 @@ vi.mock('src/ts/storage/persistentDataRuntime.svelte', () => ({
 }))
 import { setRuntimePerformanceProfile } from 'src/ts/runtimePerformanceProfile'
 vi.mock('src/ts/alert', () => ({ alertToast: vi.fn() }))
+vi.mock('../../stableDiff', () => ({
+    // The user opens another chat while the image is generated.
+    generateAIImage: async () => {
+        selection.target = { characterId: 'character-after', conversationId: 'chat-after' }
+        return 'data:image/gif;base64,R0lGODlh'
+    },
+}))
 import fc from 'fast-check'
 import localforage from 'localforage'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
@@ -32,7 +39,8 @@ import {
     configureBlobStoreStorageProvider,
     createBackedBlobStore,
 } from 'src/ts/storage/platformBlobStore'
-import { getDatabase } from 'src/ts/storage/database.svelte'
+import { getDatabase, type character } from 'src/ts/storage/database.svelte'
+import { runInlayScreen } from '../../inlayScreen'
 
 //#region module mocks
 
@@ -787,6 +795,20 @@ describe('writeInlayImage', () => {
         expect(stored).toMatchObject({ ext: 'avif' })
         expect(new Uint8Array(await stored!.data.arrayBuffer())).toEqual(bytes)
         expect(fakeCtx.drawImage).not.toHaveBeenCalled()
+    })
+
+    test('files a generated image under the chat that asked for it', async () => {
+        selection.target = { characterId: 'character-before', conversationId: 'chat-before' }
+        vi.stubGlobal('fetch', async () => new Response(new Uint8Array([0x47, 0x49, 0x46, 0x38, 0x39, 0x61])))
+        vi.stubGlobal('Image', class { src = ''; complete = true; naturalWidth = 1; naturalHeight = 1 })
+
+        const text = await runInlayScreen({
+            inlayViewScreen: true, viewScreen: 'imggen', newGenData: { prompt: '{{slot}}', negative: '' },
+        } as character, '<ImgGen="sea">').promise
+
+        const id = text!.match(/^{{inlay::(.+)}}$/)![1]
+        expect((await getInlayAssetMetadata(id))?.metadata).toMatchObject({ charId: 'character-before', chatId: 'chat-before' })
+        selection.target = null
     })
 
     test('captures a production-style load event that fires during source validation', async () => {

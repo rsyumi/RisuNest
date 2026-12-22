@@ -14,6 +14,7 @@ export const editor = {
     generate: "Generar",
     fontSize: "Tamaño de letra",
     selectImage: "Primero selecciona una imagen.",
+    selectArea: "Selecciona el área que quieres traducir.",
     canvasError: "No se pudo crear el contexto del lienzo.",
     unsupportedModel: "Playground no admite este modelo.",
     metadata: "Metadatos",

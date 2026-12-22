@@ -14,6 +14,7 @@ export const editor = {
     generate: "Generate",
     fontSize: "Font Size",
     selectImage: "Select an image first.",
+    selectArea: "Select the area to translate.",
     canvasError: "Could not create the canvas context.",
     unsupportedModel: "The playground does not support this model.",
     metadata: "Metadata",

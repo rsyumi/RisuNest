@@ -13,14 +13,13 @@ import type { character } from './storage/database.svelte'
 describe('auto suggestion metadata', () => {
     it('rejects a same-conversation response after navigation leaves and returns', () => {
         const request = {
-            characterIndex: 0,
-            chatPage: 0,
+            characterId: 'character-a',
+            conversationId: 'conversation-a',
             navigationGeneration: 4,
         }
 
         expect(isAutoSuggestionRequestIdentityCurrent(request, {
-            characterIndex: 0,
-            chatPage: 0,
+            ...request,
             navigationGeneration: 6,
         })).toBe(false)
         expect(isAutoSuggestionRequestIdentityCurrent(request, { ...request })).toBe(true)

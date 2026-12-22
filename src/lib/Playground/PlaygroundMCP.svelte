@@ -2,17 +2,31 @@
     import { language } from "src/lang";
   import TextAreaInput from "../UI/GUI/TextAreaInput.svelte";
     import Button from "../UI/GUI/Button.svelte";
-    import { type MCPToolWithURL, callMCPTool, getMCPMeta, getMCPTools, initializeMCPs } from "src/ts/process/mcp/mcp";
-    import { alertMd } from "src/ts/alert";
+    import { type MCPToolWithURL, callMCPTool, inspectMCPs } from "src/ts/process/mcp/mcp";
+    import { alertError, alertMd } from "src/ts/alert";
+    import { onDestroy } from "svelte";
 
     let metadatas = $state('')
     let tools:MCPToolWithURL[] = $state([]);
     let toolInputs:{[key:string]:string}= $state({});
 
+    let refreshing = $state.raw<AbortController>()
+    onDestroy(() => refreshing?.abort())
+
     async function refresh() {
-        await initializeMCPs()
-        metadatas = JSON.stringify(await getMCPMeta(), null, 4);
-        tools = await getMCPTools()
+        if(refreshing) return refreshing.abort()
+        const current = new AbortController()
+        refreshing = current
+        try {
+            const servers = await inspectMCPs(current.signal)
+            metadatas = JSON.stringify(servers.meta, null, 4);
+            tools = servers.tools
+            if(servers.failure) alertError(servers.failure as Error)
+        } catch (error) {
+            alertError(error)
+        } finally {
+            refreshing = undefined
+        }
     }
 
 </script>
@@ -41,4 +55,4 @@
 </div>
 
 
-<Button onclick={refresh}>{language.editorText.refresh}</Button>
+<Button onclick={refresh}>{refreshing ? language.cancel : language.editorText.refresh}</Button>

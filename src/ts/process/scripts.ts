@@ -67,6 +67,8 @@ export interface ProcessScriptOptions {
     invocationContext?: ProcessScriptInvocationContext
     projectedChatID?: number
     promptOperationScope?: PromptScriptOperationScope
+    /** Full history gives scripts a filtered ordinal, but inject writes the source row. */
+    promptInjectIndex?: number
     /** Collects the chat variables a display row's pipeline reads. */
     variableReads?: DisplayReadRecord
     /** When the view asked for this display, from `nextDisplayListenerOrder`. */
@@ -120,15 +122,14 @@ export async function processScript(
     return (await processScriptFull(char, data, mode, -1, cbsConditions, options)).data
 }
 
-export function exportRegex(s?:customscript[]){
+export async function exportRegex(s?:customscript[]){
     let db = getDatabase()
     const script = s ?? db.globalscript
     const data = Buffer.from(JSON.stringify({
         type: 'regex',
         data: script
     }), 'utf-8')
-    downloadFile(`regexscript_export.json`,data)
-    alertNormal(language.successExport)
+    if(await downloadFile(`regexscript_export.json`,data)) alertNormal(language.successExport)
 }
 
 export async function importRegex(o?:customscript[]):Promise<customscript[]>{
@@ -1026,7 +1027,7 @@ async function applyScriptRegex(
                                 if (chat.message[index]) chat.message[index].data = data
                             }
                             else if (!historyWindow) {
-                                if (admitted) chat.message[chatID].data = data
+                                if (admitted) chat.message[options.promptInjectIndex ?? chatID].data = data
                             }
                             else if (admitted && !writeHistoryWindowMessage(historyWindow, chatID, (message) => ({ ...message, data }))) {
                                 throw new ConversationSessionInactiveError()

@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 
 const mocks = vi.hoisted(() => ({
     platform: 'web' as 'web' | 'desktop' | 'ios' | 'android',
@@ -10,6 +10,7 @@ const mocks = vi.hoisted(() => ({
     readImage: vi.fn(),
     saveAsset: vi.fn(async (_data: Uint8Array) => ''),
     exportRisum: vi.fn(),
+    destinationChosen: true,
 }))
 
 vi.mock('../platform', async () => (await import('../platform.testSupport')).platformModule(() => ({
@@ -43,9 +44,11 @@ vi.mock('../globalApi.svelte', async () => {
     const { AppendableBuffer } = await import('../appendableBuffer')
     return {
         AppendableBuffer,
-        downloadFile: vi.fn(),
+        downloadFile: vi.fn(async () => mocks.destinationChosen),
         forageStorage: {},
-        LocalWriter: class {},
+        LocalWriter: class {
+            async init() { return mocks.destinationChosen }
+        },
         readImage: mocks.readImage,
         saveAsset: mocks.saveAsset,
         VirtualWriter: class {},
@@ -67,7 +70,7 @@ vi.mock('../stores.svelte', async () => ({
 }))
 vi.mock('../interchangeability', () => ({
     convertCharacterToModule: vi.fn(),
-    convertModuleToCharacter: vi.fn(),
+    convertModuleToCharacter: vi.fn(() => ({ image: 'assets/module.png' })),
 }))
 vi.mock('../characterCards', () => ({
     exportCharacterCard: vi.fn(),
@@ -78,7 +81,7 @@ vi.mock('../characters', () => ({ updateLorebooks: (books: unknown[]) => books }
 
 import { get } from 'svelte/store'
 import { language } from 'src/lang'
-import { exportModuleLegacy, importModule, importModuleData, readModule, type RisuModule } from './modules'
+import { exportModule, exportModuleLegacy, importModule, importModuleData, readModule, type RisuModule } from './modules'
 import { DBState } from '../stores.svelte'
 import {
     cancelActiveNativeFileOperation,
@@ -90,6 +93,7 @@ import {
 import { alertConfirm, alertError, alertNormal } from '../alert'
 import { StdioModuleImportError } from './mcp/moduleImport'
 import { convertExternalLorebook } from './lorebook.svelte'
+import { exportCharacterCard } from '../characterCards'
 import { decodeRPack } from '../rpack/rpack_js'
 
 describe('legacy module export', () => {
@@ -120,6 +124,33 @@ describe('legacy module export', () => {
         await importModuleData({ name: 'synthetic.json', data: Uint8Array.of(0xff), parsedJson: { value } })
         expect(first).toBeDefined()
         expect(DBState.db.modules[0]).toEqual(first)
+    })
+
+    it.each<[string, boolean, boolean, boolean]>([
+        ['the picker is cancelled', false, true, false],
+        ['the card is not written', true, false, false],
+        ['it is saved', true, true, true],
+    ])('reports a CharX module export when %s: %s', async (_case, chosen, written, reported) => {
+        onTestFinished(() => { mocks.destinationChosen = true })
+        mocks.destinationChosen = chosen
+        vi.mocked(exportCharacterCard).mockResolvedValue(written)
+        await exportModule({ id: 'synthetic', name: 'Synthetic', description: '' })
+        expect(vi.mocked(exportCharacterCard).mock.calls.length > 0).toBe(chosen)
+        expect(vi.mocked(alertNormal).mock.calls).toEqual(reported ? [[language.successExport]] : [])
+    })
+
+    it.each([false, true])('reports a RisuM module export only when it is saved (%s)', async chosen => {
+        onTestFinished(() => { mocks.destinationChosen = true })
+        mocks.destinationChosen = chosen
+        await exportModuleLegacy({ id: 'synthetic', name: 'Synthetic', description: '' })
+        expect(vi.mocked(alertNormal).mock.calls).toEqual(chosen ? [[language.successExport]] : [])
+    })
+
+    it('adds no module from a JSON list', async () => {
+        vi.mocked(alertNormal).mockClear()
+        await importModuleData({ name: 'synthetic.json', data: new TextEncoder().encode('[{"key":"synthetic"}]') })
+        expect(DBState.db.modules).toEqual([])
+        expect(alertNormal).toHaveBeenCalledWith(language.errors.noData)
     })
 
     it('offers a lorebook file picked for a module update as that update', async () => {

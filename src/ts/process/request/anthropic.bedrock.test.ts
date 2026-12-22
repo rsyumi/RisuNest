@@ -1,6 +1,7 @@
 import { createHash, createHmac } from "node:crypto";
-import { beforeEach, expect, it, vi } from "vitest";
+import { beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { LLMFormat } from "src/ts/model/types";
+import { globalFetch } from "src/ts/globalApi.svelte";
 import { requestClaude } from "./anthropic";
 
 const mocks = vi.hoisted(() => ({
@@ -8,6 +9,8 @@ const mocks = vi.hoisted(() => ({
     applyAdditionalParamsToAll: true,
     additionalParams: [] as [string, string][],
     customModels: [],
+    jsonSchemaEnabled: false,
+    jsonSchema: '{"type":"object"}',
   },
 }));
 vi.mock("src/ts/globalApi.svelte", () => ({
@@ -24,11 +27,14 @@ vi.mock("src/ts/storage/database.svelte", () => ({
   getDatabase: () => mocks.db,
 }));
 vi.mock("src/ts/util", () => ({
+  jsonOutputTrimmer: (text: string) => text,
   replaceAsync: async (text: string) => text,
   simplifySchema: vi.fn(),
   sleep: vi.fn(),
 }));
-vi.mock("../templates/jsonSchema", () => ({ extractJSON: vi.fn() }));
+vi.mock("src/ts/parser/parser.svelte", async () =>
+  (await import("src/ts/parser/parser.testSupport")).parserStubModule(),
+);
 vi.mock("../mcp/mcp", () => ({
   callTool: vi.fn(),
   decodeToolCall: vi.fn(),
@@ -119,3 +125,41 @@ it.each([
       `SignedHeaders=${signedHeaders}, Signature=${signature}`,
   );
 });
+
+it.each([LLMFormat.Anthropic, LLMFormat.AWSBedrockClaude])(
+  "extracts the chosen field of a structured %s reply",
+  async (format) => {
+    mocks.db.additionalParams = [];
+    mocks.db.jsonSchemaEnabled = true;
+    onTestFinished(() => {
+      mocks.db.jsonSchemaEnabled = false;
+    });
+    const text = JSON.stringify({ reply: "Low tide" });
+    vi.mocked(globalFetch).mockResolvedValueOnce({
+      ok: true,
+      data: { content: [{ type: "text", text }] },
+      headers: {},
+      status: 200,
+    });
+
+    const response = await requestClaude({
+      formated: [{ role: "user", content: "synthetic" }],
+      bias: {},
+      aiModel: "synthetic-claude",
+      key: `AKIDSYNTHETIC:${secret}:us-east-1`,
+      extractJson: "reply",
+      maxTokens: 16,
+      mode: "model",
+      useStreaming: false,
+      modelInfo: {
+        id: "synthetic-claude",
+        format,
+        flags: [],
+        parameters: [],
+        internalID: "anthropic.synthetic-model-v1",
+      },
+    } as any);
+
+    expect(response).toMatchObject({ type: "success", result: "Low tide" });
+  },
+);

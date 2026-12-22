@@ -14,6 +14,7 @@ export const editor = {
     generate: "生成",
     fontSize: "フォントサイズ",
     selectImage: "先に画像を選択してください。",
+    selectArea: "翻訳する範囲を選択してください。",
     canvasError: "キャンバスのコンテキストを作成できません。",
     unsupportedModel: "プレイグラウンドはこのモデルに対応していません。",
     metadata: "メタデータ",

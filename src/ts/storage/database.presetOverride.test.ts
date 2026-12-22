@@ -357,14 +357,28 @@ describe('conversation preset binding', () => {
 })
 
 describe('preset file import', () => {
-    it('reports the index of the preset it added', async () => {
+    beforeEach(() => {
         runtime.mutatePresets.mockImplementation(async (_reason: string, mutate: (state: unknown) => void) => {
             const database = getDatabase()
             mutate({ root: database, presets: database.botPresets })
         })
+    })
+
+    it('reports the index of the preset it added', async () => {
         const data = new TextEncoder().encode(JSON.stringify({ name: 'Imported C', mainPrompt: 'Prompt C' }))
         await expect(importPreset({ name: 'synthetic.json', data })).resolves.toBe(2)
         expect(getDatabase().botPresets[2]).toMatchObject({ name: 'Imported C', mainPrompt: 'Prompt C' })
+    })
+
+    it.each([
+        ['its own values', { temperature: 1, frequency_penalty: 0.2, presence_penalty: 0.5 }, [100, 20, 50]],
+        ['the defaults for values it lacks', {}, [80, 70, 70]],
+    ])('imports a SillyTavern preset with %s', async (_case, values, [temperature, frequencyPenalty, PresensePenalty]) => {
+        const data = new TextEncoder().encode(JSON.stringify({
+            ...values, prompts: [{ identifier: 'main', content: 'Prompt' }], prompt_order: [{ order: [{ identifier: 'main', enabled: true }] }],
+        }))
+        const index = await importPreset({ name: 'synthetic.json', data })
+        expect(getDatabase().botPresets[index!]).toMatchObject({ temperature, frequencyPenalty, PresensePenalty })
     })
 })
 

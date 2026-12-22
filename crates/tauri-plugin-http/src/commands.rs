@@ -471,7 +471,7 @@ pub async fn fetch_send<R: Runtime>(
     for (key, val) in res.headers().iter() {
         headers.push((
             key.as_str().into(),
-            String::from_utf8(val.as_bytes().to_vec())?,
+            header_text(val),
         ));
     }
 
@@ -485,6 +485,15 @@ pub async fn fetch_send<R: Runtime>(
         url,
         rid,
     })
+}
+
+/// The page builds a `Headers` from these, which holds characters up to U+00FF only. Any other value is passed one
+/// character per byte, as a browser reads it, so it does not fail the response.
+fn header_text(value: &HeaderValue) -> String {
+    std::str::from_utf8(value.as_bytes())
+        .ok()
+        .filter(|text| text.chars().all(|character| character <= '\u{ff}'))
+        .map_or_else(|| value.as_bytes().iter().copied().map(char::from).collect(), str::to_owned)
 }
 
 #[command]
@@ -763,6 +772,23 @@ mod risunest_request_body_tests {
     fn a_request_with_both_bodies_is_rejected() {
         let error = request_body(Some(vec![1]), Some("a".into())).unwrap_err();
         assert!(matches!(error, Error::ConflictingBody));
+    }
+}
+
+#[cfg(test)]
+mod risunest_response_header_tests {
+    use super::*;
+
+    #[test]
+    fn every_response_header_value_reaches_the_page_as_characters_it_can_hold() {
+        for (bytes, expected) in [
+            (&b"text/plain; charset=utf-8"[..], "text/plain; charset=utf-8"),
+            ("caf\u{e9}".as_bytes(), "caf\u{e9}"),
+            (b"caf\xe9", "caf\u{e9}"),
+            ("\u{d55c}".as_bytes(), "\u{ed}\u{95}\u{9c}"),
+        ] {
+            assert_eq!(header_text(&HeaderValue::from_bytes(bytes).unwrap()), expected);
+        }
     }
 }
 

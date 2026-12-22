@@ -64,7 +64,7 @@ Show Statistics
         }
 
         const json = JSON.stringify(db, null, 2)
-        await downloadFile('risuai-settings-report.json', new TextEncoder().encode(json))
+        if (!await downloadFile('risuai-settings-report.json', new TextEncoder().encode(json))) return
         await navigator.clipboard.writeText(json)
         alertNormal(language.settingsExported)
         

@@ -326,7 +326,8 @@ function toHypaV2Data(data: SerializableHypaV2Data): HypaV2Data {
         ...data,
         mainChunks: data.mainChunks.map(mainChunk => ({
             ...mainChunk,
-            chatMemos: new Set(mainChunk.chatMemos),
+            // Convert null back to undefined (JSON serialization converts undefined to null)
+            chatMemos: new Set(mainChunk.chatMemos.map((memo) => (memo === null ? undefined : memo))),
         })),
     };
 }

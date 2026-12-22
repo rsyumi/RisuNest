@@ -1,7 +1,7 @@
 import { imageAliases } from './media/imageFormats'
 import { getDatabase, saveImage, flushEffectivePersonaEdits, deriveEffectivePersonaMirrors } from "./storage/database.svelte"
 import { selectSingleFile, sleep } from "./util"
-import { alertError, alertNormal, alertStore } from "./alert"
+import { alertClear, alertError, alertNormal, alertStore } from "./alert"
 import { AppendableBuffer, downloadFile, readImage } from "./globalApi.svelte"
 import { language } from "src/lang"
 import { reencodeImage } from "./process/files/inlays"
@@ -93,9 +93,10 @@ export async function exportUserPersona() {
     })
 
     await sleep(10)
-    await downloadFile(`${db.username.replace(/[<>:"/\\|?*\.\,]/g, "")}_export.png`, img)
+    const saved = await downloadFile(`${db.username.replace(/[<>:"/\\|?*\.\,]/g, "")}_export.png`, img)
 
-    alertNormal(language.successExport)
+    if (saved) alertNormal(language.successExport)
+    else alertClear()
 }
 
 export async function importUserPersona() {

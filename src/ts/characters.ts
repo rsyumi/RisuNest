@@ -6,7 +6,7 @@ import { materializeAuthorNote } from './authorNotePresets'
 import DOMPurify from 'dompurify'
 import { get, writable } from "svelte/store";
 import { saveImage, type character, type Chat, defaultSdDataFunc, type loreBook, getDatabase, getCharacterByIndex, setCharacterByIndex } from "./storage/database.svelte";
-import { alertAddCharacter, alertCheckboxConfirm, alertError, alertNormal, alertSelect, alertStore, alertToast, alertWait } from "./alert";
+import { alertAddCharacter, alertCheckboxConfirm, alertClear, alertError, alertNormal, alertSelect, alertStore, alertToast, alertWait } from "./alert";
 import { language } from "../lang";
 import { isArchivedCharacter } from "./storage/workingSetCatalog";
 import { fillLorebookText } from "./storage/lorebookText";
@@ -311,6 +311,7 @@ export async function exportChat(page:number){
         await task?.dispose()
     }
     try {
+        let saved = false
 
         const mode = await alertSelect(['Export as JSON', "Export as TXT", "Export as HTML File", "Export as HTML Embed"])
         const doTranslate = (mode === '2' || mode === '3') ? (await alertSelect([language.translateContent, language.doNotTranslate])) === '0' : false
@@ -323,6 +324,7 @@ export async function exportChat(page:number){
         const chat = await readPersistentConversation(char.chaId, chatId, 'export-chat')
         if (!chat) throw new Error('Chat was not found')
         const date = new Date().toJSON();
+        const greeting = char.alternateGreetings?.[chat.fmIndex ?? char.firstMsgIndex ?? -1] ?? char.firstMessage
         const htmlChatParse = async (v:string) => {
             v = parseMarkdownSafe(v)
 
@@ -351,7 +353,7 @@ export async function exportChat(page:number){
                 folders: folders
             }), 'utf-8')
     
-            await downloadFile(`${char.name}_${date}_chat`.replace(/[<>:"/\\|?*\.\,]/g, "") + '.json', stringl)
+            saved = await downloadFile(`${char.name}_${date}_chat`.replace(/[<>:"/\\|?*\.\,]/g, "") + '.json', stringl)
     
         }
         else if(mode === '2'){
@@ -410,21 +412,19 @@ export async function exportChat(page:number){
                         <div class="container">
                             <div class="chat">
                                 <h2>${escapeHtmlText(char.name)}</h2>
-                                <div>${await htmlChatParse(
-                                    chat.fmIndex === -1 ? char.firstMessage : char.alternateGreetings?.[chat.fmIndex ?? 0]
-                                )}</div>
+                                <div>${await htmlChatParse(greeting)}</div>
                             </div>
                             ${chatContentHTML}
                         </div>
                         <div class="idat">${
-                            JSON.stringify(chat).replace(/</g, '&lt;').replace(/>/g, '&gt;')
+                            escapeHtmlText(JSON.stringify(chat))
                         }</div>
                     </body>
             `
 
 
             await endTranslation()
-            await downloadFile(`${char.name}_${date}_chat`.replace(/[<>:"/\\|?*\.\,]/g, "") + '.html', Buffer.from(doc, 'utf-8'))
+            saved = await downloadFile(`${char.name}_${date}_chat`.replace(/[<>:"/\\|?*\.\,]/g, "") + '.html', Buffer.from(doc, 'utf-8'))
         }
         else if(mode === '3'){
             //create a html table
@@ -448,7 +448,7 @@ export async function exportChat(page:number){
                     </tr>
                     <tr>
                         <td>${escapeHtmlText(char.name)}</td>
-                        <td>${await htmlChatParse(char.firstMessage)}</td>
+                        <td>${await htmlChatParse(greeting)}</td>
                     </tr>
                     ${chatContentHTML}
                 </table>
@@ -477,12 +477,13 @@ export async function exportChat(page:number){
                 }
             }).join('\n\n')
 
-            stringl = `--${char.name}\n${char.firstMessage}\n\n` + stringl
+            stringl = `--${char.name}\n${greeting}\n\n` + stringl
 
-            await downloadFile(`${char.name}_${date}_chat`.replace(/[<>:"/\\|?*\.\,]/g, "") + '.txt', Buffer.from(stringl, 'utf-8'))
+            saved = await downloadFile(`${char.name}_${date}_chat`.replace(/[<>:"/\\|?*\.\,]/g, "") + '.txt', Buffer.from(stringl, 'utf-8'))
 
         }
-        alertNormal(language.successExport)
+        if (saved) alertNormal(language.successExport)
+        else alertClear()
     } catch (error) {
         alertError(error)
     } finally {
@@ -637,7 +638,8 @@ export async function importChat(){
             const doc = new DOMParser().parseFromString(Buffer.from(dat.data).toString('utf-8'), 'text/html')
             const chat = doc.querySelector('.idat').textContent
             const json = JSON.parse(chat)
-            if(json.message && json.note && json.name && json.localLore){
+            if(Array.isArray(json?.message) && typeof json.note === 'string' &&
+                typeof json.name === 'string' && Array.isArray(json.localLore)){
                 json.id = v4()
                 const imported = await editSelectedChatList(characterId, 'import-chat', (character) => {
                     character.chats.unshift(json)
@@ -674,8 +676,8 @@ export async function exportAllChats() {
             data: allChats,
             folders: allFolders
         }), 'utf-8')
-        await downloadFile(`${char.name}_all_chats_${date}`.replace(/[<>:"/\\|?*.,]/g, "") + '.json', stringl)
-        alertNormal(language.successExport)
+        const saved = await downloadFile(`${char.name}_all_chats_${date}`.replace(/[<>:"/\\|?*.,]/g, "") + '.json', stringl)
+        if (saved) alertNormal(language.successExport)
     } catch (error) {
         alertError(error)
     }

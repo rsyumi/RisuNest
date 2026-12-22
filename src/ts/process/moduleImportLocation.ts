@@ -16,7 +16,7 @@ export async function convertJsonToModule(data: any): Promise<{ module: RisuModu
     // difference: record vs. array
     const [source, fields]: [string?, { lorebook?: loreBook[], regex?: customscript[] }?] =
         data.type === 'risu' && Array.isArray(data.data) ? ['risu lorebook', { lorebook: data.data }]
-        : data.entries ? ['external lorebook', { lorebook: (await import('./lorebook.svelte')).convertExternalLorebook(data.entries) }]
+        : data.entries && !Array.isArray(data) ? ['external lorebook', { lorebook: (await import('./lorebook.svelte')).convertExternalLorebook(data.entries) }]
         : data.type === 'regex' && data.data ? ['risu regex', { regex: data.data }]
         : []
     if (!source) return null

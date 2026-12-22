@@ -83,7 +83,7 @@
     interface WavespeedModel {
         model_id: string;
         name: string;
-        base_price: number;
+        base_price?: number;
         supportsImageInput: boolean;
         supportsLoras: boolean;
     }
@@ -94,11 +94,23 @@
     let wavespeedModels = $state<WavespeedModel[]>([]);
     let isWavespeedLoading = $state(false);
     let wavespeedSearchQuery = $state("");
-    let wavespeedLoras = $state<LoraItem[]>([
-        { path: "", scale: 1.0 },
-        { path: "", scale: 1.0 },
-        { path: "", scale: 1.0 }
-    ]);
+    let loraDraft = $state.raw<{ saved: LoraItem[], rows: LoraItem[] }>();
+    let wavespeedLoras = $derived.by(() => {
+        const saved = DBState.db.wavespeedImage?.loras;
+        if (loraDraft && loraDraft.saved === saved) return loraDraft.rows;
+        const rows = Array.isArray(saved) ? [...saved] : [];
+        while (rows.length < 3) rows.push({ path: "", scale: 1 });
+        return rows;
+    });
+
+    function updateLora(index: number, change: Partial<LoraItem>) {
+        const rows = [...wavespeedLoras];
+        rows[index] = { ...rows[index], ...change };
+        const config = DBState.db.wavespeedImage;
+        config.loras = rows.filter(item => item.path?.trim());
+        // Keep empty input slots in place while editing.
+        loraDraft = { saved: config.loras, rows };
+    }
 
     /**
      * Fetch models from WaveSpeed API dynamically
@@ -157,7 +169,7 @@
                       supportsLoras: supportsLoras,
                   };
               })
-              .sort((a, b) => a.name.localeCompare(b.model_id));
+              .sort((a, b) => a.name.localeCompare(b.name));
 
             wavespeedModels = filteredModels;
             alertNormal(`${language.modelSettings.loaded}: ${filteredModels.length}`);
@@ -175,14 +187,14 @@
         const selectedModel = wavespeedModels.find(m => m.model_id === DBState.db.wavespeedImage.model);
 
         // Reset reference_mode for text-to-image models
-        if (selectedModel?.supportsImageInput) {
+        if (selectedModel && !selectedModel.supportsImageInput) {
             DBState.db.wavespeedImage.reference_mode = '';
             DBState.db.wavespeedImage.reference_image = undefined;
             DBState.db.wavespeedImage.reference_base64image = undefined;
         }
 
         // Reset loras if model doesn't support them
-        if (!selectedModel?.supportsLoras) {
+        if (selectedModel && !selectedModel.supportsLoras) {
             DBState.db.wavespeedImage.loras = undefined;
         }
     }
@@ -194,7 +206,8 @@
     function getModelDisplayName(model: WavespeedModel): string {
         const imageInputIcon = model.supportsImageInput ? '✓' : '✗';
         const loraIcon = model.supportsLoras ? '✓' : '✗';
-        return `${model.name} (${language.modelSettings.price}: ${model.base_price}) [${imageInputIcon} ${language.modelSettings.image}] [${loraIcon} LoRA]`;
+        const price = model.base_price == null ? '' : ` (${language.modelSettings.price}: ${model.base_price})`;
+        return `${model.name}${price} [${imageInputIcon} ${language.modelSettings.image}] [${loraIcon} LoRA]`;
     }
 
     /**
@@ -210,17 +223,6 @@
         });
     }
 
-    $effect(() => {
-        // Sync loras to DB, filtering out empty URLs
-        if (DBState.db.wavespeedImage) {
-            DBState.db.wavespeedImage.loras = wavespeedLoras
-              .filter(item => item.path && item.path.trim() !== "")
-              .map(item => ({
-                  path: item.path,
-                  scale: item.scale
-              }));
-        }
-    });
     // End wavespeed
 </script>
 <h2 class="mb-2 text-2xl font-bold mt-2">{language.otherBots}</h2>
@@ -854,7 +856,7 @@
                       marginBottom
                       marginTop
                       placeholder={`LoRA ${index + 1} URL (${language.modelSettings.optional})`}
-                      bind:value={lora.path}
+                      bind:value={() => lora.path, (path) => updateLora(index, { path })}
                     />
                     <SliderInput
                       marginBottom
@@ -862,7 +864,7 @@
                       max={4}
                       step={0.1}
                       fixed={1}
-                      bind:value={lora.scale}
+                      bind:value={() => lora.scale, (scale) => updateLora(index, { scale })}
                     />
                 {/each}
                 <span class="text-textcolor2 text-xs mb-2 block">
@@ -1137,8 +1139,7 @@
                             data: preset
                         }), 'utf-8')
                         
-                        await downloadFile(`hypaV3_export_${preset.name}.json`, bytesExport)
-                        alertNormal(language.successExport)
+                        if (await downloadFile(`hypaV3_export_${preset.name}.json`, bytesExport)) alertNormal(language.successExport)
                     } catch (error) {
                         alertError(`${error}`)
                     }

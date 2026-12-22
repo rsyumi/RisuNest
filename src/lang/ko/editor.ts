@@ -14,6 +14,7 @@ export const editor = {
     generate: "생성",
     fontSize: "글자 크기",
     selectImage: "이미지를 먼저 선택하세요.",
+    selectArea: "번역할 영역을 선택하세요.",
     canvasError: "캔버스 컨텍스트를 생성할 수 없습니다.",
     unsupportedModel: "플레이그라운드에서 지원하지 않는 모델입니다.",
     metadata: "메타데이터",

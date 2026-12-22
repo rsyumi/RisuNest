@@ -32,6 +32,16 @@
     let mode = $state('llm')
     let sourceLang:string|null = $state(null)    
 
+    // The run button returns once the output is empty.
+    async function start(run: () => Promise<void>) {
+        try {
+            await run()
+        } catch (error) {
+            alertError(error as Error)
+            outputText = ''
+        }
+    }
+
     async function runLLMMode() {
         outputText = language.loading + '\n\n'
 
@@ -86,16 +96,19 @@
                 multimodals: [media]
             }],
             bias: {},
+            noMultiGen: true,
             useStreaming: true
         }, 'model')
 
         if(v.type === 'multiline'){
             alertError(v.result[0][1])
+            outputText = ''
             return
         }
 
         if(v.type !== 'streaming'){
             alertError(v.result)
+            outputText = ''
             return
         }
 
@@ -168,6 +181,7 @@
             })
             if(isNaN(duration)){
                 alertError(language.editorText.duration)
+                outputText = ''
                 return
             }
 
@@ -276,7 +290,7 @@
                 console.log(outputText)
 
             } catch (error) {
-                alertError(JSON.stringify(error))
+                alertError(error as Error)
                 outputText = ''
                 return
             }
@@ -296,6 +310,11 @@
                 body: formData
 
             })
+            if(!d.ok){
+                alertError(await d.text())
+                outputText = ''
+                return
+            }
             outputText = await d.text()
         }
 
@@ -306,17 +325,20 @@
                 content: risuChatParser(prompt).replace(/{{slot}}/g, selLang).replace(/{{slot::data}}/g, outputText),
             }],
             bias: {},
+            noMultiGen: true,
             useStreaming: true
         }, 'model')
 
 
         if(v.type === 'multiline'){
             alertError(v.result[0][1])
+            outputText = ''
             return
         }
 
         if(v.type !== 'streaming'){
             alertError(v.result)
+            outputText = ''
             return
         }
 
@@ -435,7 +457,9 @@
 
 {#if mode === 'whisperLocal'}
     <span class="text-textcolor text-lg mt-4">{language.sourceLanguage}</span>
-    <SelectInput value={sourceLang === null ? 'auto' : sourceLang}>
+    <SelectInput value={sourceLang ?? 'auto'} onchange={(e) => {
+        sourceLang = e.currentTarget.value === 'auto' ? null : e.currentTarget.value
+    }}>
         <OptionInput value="auto">{language.editorText.auto}</OptionInput>
         {#each getLanguageCodes() as lang}
             <OptionInput value={lang.code}>{lang.name}</OptionInput>
@@ -477,10 +501,10 @@
 {#if !outputText}
     <Button className="mt-4" onclick={() => {
         if(mode === 'llm'){
-            runLLMMode()
+            start(runLLMMode)
         }
         if(mode === 'whisper' || mode === 'whisperLocal'){
-            runWhisperMode()
+            start(runWhisperMode)
         }
     }}>
         {language.run}

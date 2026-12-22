@@ -1,9 +1,12 @@
 import { configurePluginStartup, pluginStartupState } from 'src/ts/plugins/pluginStartupGate'
 import { language } from 'src/lang'
-import { beforeEach, expect, it, vi } from "vitest";
-import { requestChatDataMain } from "./request";
+import { LLMFormat } from "src/ts/model/types";
+import { beforeEach, expect, it, onTestFinished, vi } from "vitest";
+import { getTools } from "../mcp/mcp";
+import { requestChatData, requestChatDataMain } from "./request";
 
 const mocks = vi.hoisted(() => ({
+  format: 15,
   fetch: vi.fn(),
   db: {
     aiModel: "ollama-cloud",
@@ -28,7 +31,7 @@ vi.mock("src/ts/model/modellist", async () => ({
   ...(await import("src/ts/model/types")),
   getModelInfo: () => ({
     id: "ollama-cloud",
-    format: 15,
+    format: mocks.format,
     flags: [],
     internalID: "synthetic-model",
   }),
@@ -298,3 +301,66 @@ it.each(['ollama-cloud', 'plugin', 'gpt35'])('refuses %s before provider selecti
     configurePluginStartup(() => false, async () => {})
   }
 })
+
+it.each([
+  ["ends at stream_end", (socket: SyntheticSocket) => socket.message({ event: "stream_end" }), undefined],
+  ["fails when the socket closes early", (socket: SyntheticSocket) => socket.onclose?.({ code: 1006 }), "WebSocket"],
+])("streams the whole Mancer reply and %s", async (_name, finish, failure) => {
+  mocks.format = LLMFormat.OobaLegacy;
+  Object.assign(mocks.db, {
+    textgenWebUIStreamURL: "wss://mancer.invalid/api/",
+    textgenWebUIBlockingURL: "https://mancer.invalid/api/",
+    ooba: {},
+  });
+  let socket!: SyntheticSocket;
+  const originalSocket = globalThis.WebSocket;
+  globalThis.WebSocket = class extends SyntheticSocket {
+    constructor() {
+      super();
+      socket = this;
+      queueMicrotask(() => this.onopen?.());
+    }
+  } as never;
+  onTestFinished(() => {
+    mocks.format = 15;
+    globalThis.WebSocket = originalSocket;
+  });
+
+  const response = await requestChatDataMain(
+    { formated: [{ role: "user", content: "synthetic" }], bias: {}, useStreaming: true },
+    "model",
+  );
+  if (response.type !== "streaming") throw Error("Expected streaming response");
+  const reader = response.result.getReader();
+  socket.message({ event: "text_stream", text: "Low " });
+  socket.message({ event: "text_stream", text: "tide" });
+  expect((await reader.read()).value).toEqual({ "0": "Low " });
+  expect((await reader.read()).value).toEqual({ "0": "Low tide" });
+
+  const end = reader.read();
+  finish(socket);
+  if (failure) await expect(end).rejects.toThrow(failure);
+  else await expect(end).resolves.toEqual({ done: true, value: undefined });
+});
+
+class SyntheticSocket {
+  onopen?: () => void;
+  onmessage?: (event: { data: string }) => void;
+  onerror?: () => void;
+  onclose?: (event: { code: number }) => void;
+  send() {}
+  close() {}
+  message(value: unknown) {
+    this.onmessage?.({ data: JSON.stringify(value) });
+  }
+}
+
+it("ends a request that is stopped while it waits for the tool servers", async () => {
+  vi.mocked(getTools).mockImplementationOnce((_dispatch, signal) =>
+    new Promise((_, reject) => signal?.addEventListener("abort", () => reject(signal.reason), { once: true })));
+  const caller = new AbortController();
+  const response = requestChatData({ formated: [{ role: "user", content: "synthetic" }], bias: {} }, "model", caller.signal);
+  setTimeout(() => caller.abort());
+  await expect(response).resolves.toEqual({ type: "fail", result: "Aborted" });
+  expect(mocks.fetch).not.toHaveBeenCalled();
+});

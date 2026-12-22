@@ -203,9 +203,8 @@ async function scanPinnedGraph(
             if (summary.characterId !== characterId) {
                 throw new Error(`Conversation ${summary.id} returned mismatched character ID`)
             }
-            const firstMessage = summary.fmIndex === -1
-                ? character.value.firstMessage ?? ''
-                : character.value.alternateGreetings?.[summary.fmIndex ?? 0] ?? ''
+            const greetingIndex = summary.fmIndex ?? character.value.firstMsgIndex ?? -1
+            const firstMessage = character.value.alternateGreetings?.[greetingIndex] ?? character.value.firstMessage ?? ''
             let branch = insertBranch(
                 root,
                 simpleHasher(firstMessage),

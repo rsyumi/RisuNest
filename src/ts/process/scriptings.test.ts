@@ -3,7 +3,7 @@
 import { spawn } from 'node:child_process'
 import { readFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
-import { beforeAll, expect, inject, test, vi } from 'vitest'
+import { beforeAll, expect, inject, test, onTestFinished, vi } from 'vitest'
 
 // Factory inspection and injected clocks apply only to the main-thread runtime.
 const localRuntimeTest = test.skipIf(inject('luaWorker') === true)
@@ -1311,6 +1311,22 @@ test('updates only captured live character fields without installing the project
   expect(liveCharacter.backgroundHTML).toBe('background-after')
   expect(fixture.session.version).toBe(0)
   operationContext.release()
+})
+
+test('reads an edited character field back through cbs when a trigger passed its own copy', async () => {
+  const fixture = operationCharacterFixture('captured-field-cbs')
+  installOperationCharacterFixture(fixture)
+  vi.mocked(risuChatParser).mockImplementation((_value, options) => (options.chara as character).desc)
+  onTestFinished(() => { vi.mocked(risuChatParser).mockReset() })
+
+  const result = await runScripted(`
+    listenEdit('editInput', function(id, value, meta)
+      setDescription(id, 'description-after')
+      return cbs('{{description}}')
+    end)
+  `, { char: { ...fixture.char }, data: 'input', mode: 'editInput' })
+
+  expect(result.res).toBe('description-after')
 })
 
 test('re-finds the captured character after an awaited character array reorder', async () => {

@@ -325,6 +325,8 @@ export const languageChinese = {
     generationInterruptedInBackground: "应用在后台生成回复时被中断。",
     generationConversationChanged: "生成回复期间对话发生了变化，未能将回复添加到对话中。请重试。",
     mcpDesktopOnly: "本地 MCP 仅可在桌面应用中使用。",
+    mcpToolsUnavailable: (name) => `无法使用 MCP“${name}”的工具。`,
+    mcpLoginRequired: (name) => `无法使用 MCP“${name}”的工具。请重新登录。`,
     screenshotPreparationFailed: "无法准备截图。请缩小范围后重试。",
     characterSelectionFailed: "无法选择角色。请重试。",
     navigationBlockedWhileEditingPaused: "编辑已暂时中断，无法选择角色。",

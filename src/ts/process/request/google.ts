@@ -3,9 +3,10 @@ import { LLMFlags, LLMFormat, type LLMModel } from "src/ts/model/modellist"
 import { getDatabase, setDatabase } from "src/ts/storage/database.svelte"
 import { base64url, simplifySchema } from "src/ts/util"
 import { v4 } from "uuid"
-import { saveInlayedSignature, setInlayAsset, writeInlayImage, type InlaySignature } from "../files/inlays"
+import { newInlayMetadata, saveInlayedSignature, setInlayAsset, writeInlayImage, type InlaySignature } from "../files/inlays"
 import { extractJSON, getGeneralJSONSchema } from "../templates/jsonSchema"
 import { callTool, decodeToolCall, encodeToolCall } from "../mcp/mcp"
+import { toolArgumentsObject } from "../mcp/toolArguments"
 import { alertError } from "src/ts/alert";
 import { addFetchLog } from "src/ts/globalApi.svelte"
 import type { RequestDataArgumentExtended, requestDataResponse, StreamResponseChunk } from './request'
@@ -215,7 +216,7 @@ export async function requestGoogleCloudVertex(arg:RequestDataArgumentExtended):
                                 parts: [{
                                     functionCall: {
                                         name: segment.call.call.name,
-                                        args: segment.call.call.arg
+                                        args: toolArgumentsObject(segment.call.call.arg)
                                     }
                                 }]
                             })
@@ -581,7 +582,7 @@ export async function requestGoogleCloudVertex(arg:RequestDataArgumentExtended):
     return requestGoogle(url, body, headers, arg)
 }
 
-async function requestGoogle(url:string, body:any, headers:{[key:string]:string}, arg:RequestDataArgumentExtended):Promise<requestDataResponse> {
+async function requestGoogle(url:string, body:any, headers:{[key:string]:string}, arg:RequestDataArgumentExtended, metadata = newInlayMetadata()):Promise<requestDataResponse> {
     
     const db = getDatabase()
 
@@ -609,7 +610,7 @@ async function requestGoogle(url:string, body:any, headers:{[key:string]:string}
             }
         }
 
-        return requestGoogle(url, body, headers, arg)
+        return requestGoogle(url, body, headers, arg, metadata)
     }
 
     // process the text parts into a single text response
@@ -740,7 +741,8 @@ async function requestGoogle(url:string, body:any, headers:{[key:string]:string}
 
                         imgHTML.src = `data:${part.inlineData.mimeType};base64,${part.inlineData.data}`
                         await writeInlayImage(imgHTML, {
-                            id: id
+                            id: id,
+                            metadata,
                         })
                         rDatas.push({
                             text: `{{inlayeddata::${id}}}`
@@ -910,7 +912,7 @@ async function requestGoogle(url:string, body:any, headers:{[key:string]:string}
         let attempt = 0
         do {
             attempt++
-            resRec = await requestGoogle(url, body, headers, arg)
+            resRec = await requestGoogle(url, body, headers, arg, metadata)
             
             if (resRec.type != 'fail') {
                 break

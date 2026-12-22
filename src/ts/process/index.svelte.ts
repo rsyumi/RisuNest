@@ -1983,6 +1983,7 @@ conversationResources: GenerationConversationResources):Promise<boolean> {
             chatRole: msg.role,
         }, {
             promptOperationScope: promptScriptOperationScope ?? undefined,
+            promptInjectIndex: historyWindow ? undefined : entry.absoluteIndex,
             regexGeneration: abortSignal,
             regexScope: reservation.regexScope,
         })).data
@@ -3040,13 +3041,17 @@ conversationResources: GenerationConversationResources):Promise<boolean> {
         const igpFormated = parseChatML(igp)
         const rq = await requestChatData({
             formated: igpFormated,
-            bias: {}
+            bias: {},
+            noMultiGen: true,
         },'emotion', abortSignal)
 
-        if(!responseApplication.updateOutput((message) => ({
-            ...message,
-            data: message.data + rq,
-        }))){
+        const applied = rq.type === 'success'
+            ? responseApplication.updateOutput((message) => ({
+                ...message,
+                data: message.data + rq.result,
+            }))
+            : responseApplication.hasOutputOwnership()
+        if(!applied){
             lifecycle.diagnosticOutcome = 'stale'
             return false
         }
@@ -3238,6 +3243,7 @@ conversationResources: GenerationConversationResources):Promise<boolean> {
                 bias: emobias,
                 currentChar: currentChar,
                 maxTokens: 30,
+                noMultiGen: true,
             }, 'emotion', abortSignal)
 
             if(rq.type === 'fail'){
@@ -3259,10 +3265,11 @@ conversationResources: GenerationConversationResources):Promise<boolean> {
                     return a[0]
                 })
                 try {
-                    const emotion:string = rq.result.replace(/ |\n/g,'').trim().toLocaleLowerCase()
+                    const comparable = (text:string) => text.replace(/ |\n/g,'').trim().toLocaleLowerCase()
+                    const emotion = comparable(rq.result)
                     let emotionSelected = false
                     for(const emo of currentEmotion){
-                        if(emo[0] === emotion){
+                        if(comparable(emo[0]) === emotion){
                             const emos:[string, string,number] = [emo[0], emo[1], Date.now()]
                             tempEmotion.push(emos)
                             charemotions[currentChar.chaId] = tempEmotion
@@ -3273,7 +3280,8 @@ conversationResources: GenerationConversationResources):Promise<boolean> {
                     }
                     if(!emotionSelected){
                         for(const emo of currentEmotion){
-                            if(emotion.includes(emo[0])){
+                            const name = comparable(emo[0])
+                            if(name && emotion.includes(name)){
                                 const emos:[string, string,number] = [emo[0], emo[1], Date.now()]
                                 tempEmotion.push(emos)
                                 charemotions[currentChar.chaId] = tempEmotion
