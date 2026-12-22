@@ -826,11 +826,12 @@ describe('windowed navigation integration', () => {
                 revision: imported.revision + 1,
                 value: {
                     note: 'Original note\nMigrated instruction',
-                    fmIndex: 7,
                     scriptstate: { arbitrary: ['metadata', 7] },
                 },
             })
             expect(persisted?.value).not.toHaveProperty('localLore')
+            // The character still holds the greeting the chat shows.
+            expect(persisted?.value).not.toHaveProperty('fmIndex')
             expect(persisted?.value.message).toEqual(messages)
             expect(
                 persisted?.value.note.match(/Migrated instruction/g),

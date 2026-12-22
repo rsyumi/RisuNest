@@ -1847,6 +1847,20 @@ describe('received changes around the selected character or conversation', () =>
         },
     )
 
+    it.each([true, false])('stores what the opening converted and not the old default greeting it shows (windowed=%s)', async (windowed) => {
+        const { store, live, save, stored, saveFailures } = await openHalfReceived(windowed, ['new-chat'],
+            { firstMsgIndex: 0, alternateGreetings: ['Alternate'], postHistoryInstructions: 'Old instruction' })
+        expect(live().chats[0]).toMatchObject({ note: 'Old instruction', fmIndex: 0 })
+        await save()
+        expect(await stored()).toMatchObject({ postHistoryInstructions: null })
+        expect(await stored()).not.toHaveProperty('personality')
+        const chat = (await store.readConversationMetadata('new', 'new-chat'))!.value.conversation
+        expect(chat).toMatchObject({ note: 'Old instruction' })
+        expect(chat).not.toHaveProperty('fmIndex')
+        expect(live().chats[0]).toMatchObject({ note: 'Old instruction', fmIndex: 0 })
+        expect(saveFailures).toEqual([])
+    })
+
     it.each([true, false])('stores the original greeting chosen over an old default greeting before the opening is saved (windowed=%s)', async (windowed) => {
         const { store, live, save, saveFailures } = await openHalfReceived(windowed, ['new-chat'], { firstMsgIndex: 0, alternateGreetings: ['Alternate'] })
         expect(live().chats[0].fmIndex).toBe(0)

@@ -15,28 +15,26 @@ const CHARACTER_FIELDS = [
     'systemPrompt', 'tags', 'triggerscript', 'ttsMode', 'utilityBot', 'viewScreen', 'voicevoxConfig',
 ] as const
 
-const CONVERSATION_DEFAULTS: Readonly<Record<string, unknown>> = { fmIndex: -1, localLore: [] }
-const FIRST_CHAT: Readonly<Record<string, unknown>> = { ...CONVERSATION_DEFAULTS, message: [], name: 'Chat 1', note: '', isStreaming: false }
-
 /** By character, the defaults shown since it was opened in this working set and the greeting a chat starts with. */
 const shownCharacters = new Map<string, { fields: ReadonlyMap<string, unknown>; greeting: number }>()
 /** By character, the ID of the chat created on opening because none was stored, while nothing is in it. */
 const unusedFirstChats = new Map<string, string>()
-/** The chats of characters that start them with an alternate greeting. The original one is a choice there, not a default. */
-const alternateGreetingChats = new Set<string>()
+/** By chat, the greeting it shows without one of its own, where that is not the original one. */
+const shownGreetings = new Map<string, number>()
 
 /** A new working set has opened no character yet. */
 export function forgetShownDefaults(): void {
     shownCharacters.clear()
     unusedFirstChats.clear()
-    alternateGreetingChats.clear()
+    shownGreetings.clear()
 }
 
 function recordGreeting(character: character): void {
+    const greeting = character.firstMsgIndex ?? -1
     for (const { id } of character.chats) {
         if (id === undefined) continue
-        if ((character.firstMsgIndex ?? -1) === -1) alternateGreetingChats.delete(id)
-        else alternateGreetingChats.add(id)
+        if (greeting === -1) shownGreetings.delete(id)
+        else shownGreetings.set(id, greeting)
     }
 }
 
@@ -61,8 +59,8 @@ export function recordShownDefaults(stored: object, storedChats: number, shown: 
 /** Whether a value the other side of a comparison lacks is only a default shown for it. `components` start a unit key and end with the ID. */
 export function isShownDefault(components: readonly string[], field: string, value: unknown): boolean {
     if (components[0] === 'conversation') {
-        return Object.hasOwn(CONVERSATION_DEFAULTS, field) && canonicalValuesEqual(CONVERSATION_DEFAULTS[field], value) &&
-            !(field === 'fmIndex' && alternateGreetingChats.has(components[components.length - 1]))
+        return field === 'fmIndex' ? value === (shownGreetings.get(components[components.length - 1]) ?? -1)
+            : field === 'localLore' && canonicalValuesEqual([], value)
     }
     const fields = components[0] === 'character' ? shownCharacters.get(components[1])?.fields : undefined
     return fields?.has(field) === true && canonicalValuesEqual(fields.get(field), value)
@@ -172,7 +170,7 @@ export function restoreShownDefaults(character: character): void {
 export function isUnusedFirstChat(characterId: string, chats: readonly Chat[]): boolean {
     const id = unusedFirstChats.get(characterId)
     if (id === undefined || chats.length === 0) return false
-    const created: Readonly<Record<string, unknown>> = { ...FIRST_CHAT, id, fmIndex: shownCharacters.get(characterId)?.greeting ?? -1 }
+    const created: Readonly<Record<string, unknown>> = { ...createFirstChat(id), isStreaming: false, fmIndex: shownCharacters.get(characterId)?.greeting ?? -1 }
     if (chats.length === 1 && chats[0].id === id && Object.entries(chats[0]).every(([key, value]) =>
         value === undefined || Object.hasOwn(created, key) && canonicalValuesEqual(created[key], value))) return true
     unusedFirstChats.delete(characterId)
