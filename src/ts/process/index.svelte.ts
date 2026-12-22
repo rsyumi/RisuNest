@@ -3243,6 +3243,7 @@ conversationResources: GenerationConversationResources):Promise<boolean> {
                 bias: emobias,
                 currentChar: currentChar,
                 maxTokens: 30,
+                noMultiGen: true,
             }, 'emotion', abortSignal)
 
             if(rq.type === 'fail'){

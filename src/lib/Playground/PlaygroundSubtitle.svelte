@@ -85,6 +85,7 @@
                 multimodals: [media]
             }],
             bias: {},
+            noMultiGen: true,
             useStreaming: true
         }, 'model')
 
@@ -305,6 +306,7 @@
                 content: risuChatParser(prompt).replace(/{{slot}}/g, selLang).replace(/{{slot::data}}/g, outputText),
             }],
             bias: {},
+            noMultiGen: true,
             useStreaming: true
         }, 'model')
 

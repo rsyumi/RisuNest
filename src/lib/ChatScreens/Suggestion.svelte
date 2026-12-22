@@ -128,7 +128,8 @@
             const rq2 = await requestChatData({
                 formated: promptbody,
                 bias: {},
-                currentChar : currentChar as character
+                currentChar : currentChar as character,
+                noMultiGen: true,
             }, 'submodel', requestController?.signal ?? null)
             const stillCurrentRequest = suggestionRequestId === requestId &&
                 isAutoSuggestionRequestIdentityCurrent(requestIdentity, {

@@ -174,6 +174,7 @@
                     }],
                 }],
                 bias: {},
+                noMultiGen: true,
                 schema: JSON.stringify(schema)
             }, 'translate')
 
