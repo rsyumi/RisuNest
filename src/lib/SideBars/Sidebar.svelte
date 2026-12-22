@@ -57,6 +57,7 @@
     import QuickSettingsGui from "../Others/QuickSettingsGUI.svelte";
     import PluginDefinedIcon from "../Others/PluginDefinedIcon.svelte";
   import { createSidebarDrag, moveSidebarItem } from "src/ts/gui/sidebarDrop";
+  import { uniqueCharacterOrder } from "src/ts/storage/characterOrderMutation";
   import { getDeviceSettings, subscribeDeviceSettings } from "src/ts/storage/deviceSettings";
   import { backNavigationLayer } from "src/ts/ui/modalNavigation";
   import { clearCharacterSelection } from "../workingSetNavigation";
@@ -115,7 +116,7 @@
     chatListExpansion.expanded = false
   }
   const drag = createSidebarDrag(() => columns, (from, to) => {
-    const order = DBState.db.characterOrder
+    const order = uniqueCharacterOrder(DBState.db.characterOrder)
     const next = moveSidebarItem(order, from, to, data => ({
       name: language.risuNest.folderManager.defaultName, data, color: '', id: v4(),
     }))
@@ -209,7 +210,7 @@
   $effect(() => {
     let newCharImages: sortType[] = [];
     const idObject = getCharacterIndexObject()
-    for (const id of DBState.db.characterOrder) {
+    for (const id of uniqueCharacterOrder(DBState.db.characterOrder)) {
       if(typeof(id) === 'string'){
         const index = idObject[id] ?? -1
         if(index !== -1){

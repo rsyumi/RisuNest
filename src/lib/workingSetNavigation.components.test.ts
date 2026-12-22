@@ -51,7 +51,8 @@ vi.mock('src/ts/globalApi.svelte', () => ({ checkCharOrder: vi.fn(), getFileSrc:
 vi.mock('src/ts/util', async () => {
     const { DBState } = await import('src/ts/stores.svelte')
     return {
-        getCharacterIndexObject: () => ({}), selectSingleFile: vi.fn(), sortableOptions: {},
+        getCharacterIndexObject: () => Object.fromEntries(DBState.db.characters.map((character, index) => [character.chaId, index])),
+        selectSingleFile: vi.fn(), sortableOptions: {},
         findCharacterIndexbyId: (id: string) => DBState.db.characters.findIndex((character) => character.chaId === id),
     }
 })
@@ -179,6 +180,24 @@ describe('mounted navigation waits for persistence', () => {
         await vi.waitFor(() => expect(get(selectedCharID)).toBe(-1))
         expect(persistence.alertError).not.toHaveBeenCalled()
         expect(DBState.db.characters[0]).not.toHaveProperty('chatFolders')
+    })
+
+    it('lists each character and folder once when the order it receives repeats them', async () => {
+        DBState.db.characters = ['a', 'b', 'c'].map((chaId) => (
+            { type: 'character', chaId, name: chaId, chatPage: 0, chats: [], chatFolders: [] })) as unknown as typeof DBState.db.characters
+        const folder = (name: string, ...data: string[]) => ({ id: 'f', name, color: '', data })
+        const listed = () => [...target.querySelectorAll('[data-sidebar-drag-id]')].map((cell) => cell.getAttribute('data-sidebar-drag-id'))
+        DBState.db.menuSideBar = false
+        selectedCharID.set(-1)
+        mounted = mount(Sidebar, { target })
+        await tick()
+
+        DBState.db.characterOrder = ['a', 'b', 'a', 'c']
+        await tick()
+        expect(listed()).toEqual(['a', 'b', 'c'])
+        DBState.db.characterOrder = [folder('First', 'a', 'a'), 'c', folder('Second', 'b')]
+        await tick()
+        expect(listed()).toEqual(['folder:f', 'c', 'folder:f-2'])
     })
 
     it.each(['resolve', 'reject', 'refuse'] as const)('mobile back handles %s without clearing selection early', async (outcome) => {

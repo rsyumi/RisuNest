@@ -42,12 +42,42 @@ export type CharacterOrder = (string | folder)[]
 export type OrderPlacement = { folder?: string; index?: number }
 export type OrderSlot = { folder?: string; index: number }
 
+/**
+ * Keeps the first place of each character and gives a folder an ID of its own when an earlier folder has the same one.
+ * The sidebar and the catalog find entries by ID, so a repeat stops them from rendering. An imported, received or
+ * plugin-written order can hold one. Returns `order` itself when nothing repeats.
+ */
+export function uniqueCharacterOrder(order: CharacterOrder): CharacterOrder {
+    const characters = new Set<string>()
+    const folders = new Set<string>()
+    const isFirst = (id: string) => {
+        if (characters.has(id)) return false
+        characters.add(id)
+        return true
+    }
+    const unique: CharacterOrder = []
+    for (const entry of order) {
+        if (typeof entry === 'string') {
+            if (isFirst(entry)) unique.push(entry)
+        } else if (entry) {
+            const stored = Array.isArray(entry.data) ? entry.data : []
+            const data = stored.filter(isFirst)
+            if (stored.length && !data.length) continue
+            let id = entry.id
+            for (let copy = 2; folders.has(id); copy++) id = `${entry.id}-${copy}`
+            folders.add(id)
+            unique.push(id === entry.id && data.length === entry.data?.length ? entry : { ...entry, id, data })
+        }
+    }
+    return unique.length === order.length && unique.every((entry, index) => entry === order[index]) ? order : unique
+}
+
 /** Keep the first sidebar location of each active character, then append missing IDs in catalog order. */
 export function repairCharacterOrder(order: CharacterOrder, activeIds: Iterable<string>): CharacterOrder {
     const remaining = new Set(activeIds)
     remaining.delete('§playground')
     const repaired: CharacterOrder = []
-    for (const entry of order) {
+    for (const entry of uniqueCharacterOrder(order)) {
         if (typeof entry === 'string') {
             if (remaining.delete(entry)) repaired.push(entry)
         } else if (entry) {

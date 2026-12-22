@@ -292,6 +292,25 @@ describe('prepareDatabaseForPersistence', () => {
         expect(database.characterOrder).not.toContain('§playground')
     })
 
+    it('keeps the first place of a repeated character and both folders of a repeated folder ID, in a database and in a stored root', async () => {
+        const database = structuredClone(fixtureDatabase)
+        database.characters = ['a', 'b', 'c', 'd'].map((chaId) => ({ ...structuredClone(database.characters[0]), chaId, chats: [] }))
+        const folder = (id: string, name: string, ...data: string[]) => ({ id, name, color: '', data })
+        const repeated = () => ['a', folder('f', 'First', 'b', 'a', 'b'), folder('f', 'Second', 'c'), folder('g', 'Third', 'c'), 'a', 'd']
+        const repaired = ['a', folder('f', 'First', 'b'), folder('f-2', 'Second', 'c'), 'd']
+
+        database.characterOrder = repeated()
+        checkCharOrder(database)
+        expect(database.characterOrder).toEqual(repaired)
+
+        const { characters: _characters, botPresets: _botPresets, ...root } = structuredClone(fixtureDatabase)
+        const prepareOrder = async (characterOrder: unknown) =>
+            (await preparePersistentRootForWorkingSet({ ...root, characterOrder } as PersistentRoot, { now: 0 })).characterOrder
+        expect(await prepareOrder(repeated())).toEqual(repaired)
+        // A damaged folder must not keep the app from starting.
+        expect(await prepareOrder(['a', { id: 'f', name: 'No list', color: '' }])).toEqual(['a', folder('f', 'No list')])
+    })
+
     it('retains a folder emptied by invalid-ID repair until the next call', () => {
         const database = structuredClone(fixtureDatabase)
         const folder = {

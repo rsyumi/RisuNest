@@ -7,7 +7,7 @@ import { checkCharOrder } from '../globalApi.svelte'
 import { doingChat } from '../process/index.svelte'
 import { backgroundErrorMessage } from '../storage/backgroundErrorMessage'
 import { archiveCharactersWithConfirmation, restoreArchivedCharacters } from '../storage/characterArchive'
-import { activeCharacterIds, appendCharacterIdToOrder, repairCharacterOrder } from '../storage/characterOrderMutation'
+import { activeCharacterIds, appendCharacterIdToOrder, repairCharacterOrder, uniqueCharacterOrder } from '../storage/characterOrderMutation'
 import type { folder } from '../storage/database.svelte'
 import { mutatePersistentCharacterDetail } from '../storage/persistentDataRuntime.svelte'
 import { DBState } from '../stores.svelte'
@@ -62,7 +62,7 @@ const text = () => language.risuNest.catalog
 const count = (template: string, value: number) => template.replace('{0}', value.toLocaleString())
 
 export function currentCatalogOrder(): CharacterOrder {
-    return $state.snapshot(DBState.db.characterOrder) as CharacterOrder
+    return uniqueCharacterOrder($state.snapshot(DBState.db.characterOrder) as CharacterOrder)
 }
 const orderKey = (order: CharacterOrder) => JSON.stringify(order)
 const orderIs = (order: CharacterOrder) => orderKey(currentCatalogOrder()) === orderKey(order)

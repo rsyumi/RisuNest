@@ -54,6 +54,7 @@
     import { findFolder, folderManager } from 'src/ts/gui/folderManager.svelte'
     import { isPlaygroundCharacter } from 'src/ts/playgroundCharacter'
     import { archivedAt, archivedConversationCount, archiveIsAvailable, characterIsArchived, formatArchivedAt } from 'src/ts/storage/characterArchive'
+    import { uniqueCharacterOrder } from 'src/ts/storage/characterOrderMutation'
     import type { folder } from 'src/ts/storage/database.svelte'
     import { getCatalogConversationCount } from 'src/ts/storage/workingSetCatalog'
     import { DBState, MobileSearch } from 'src/ts/stores.svelte'
@@ -130,7 +131,7 @@
         })
         return { listed, archived, trash }
     })
-    const order = $derived(DBState.db.characterOrder)
+    const order = $derived(uniqueCharacterOrder(DBState.db.characterOrder))
     const owners = $derived(folderOfCharacters(order))
 
     // The folder being edited shows its unsaved draft.
