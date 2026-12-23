@@ -42,13 +42,14 @@ import {
     setChatVarOnConversation,
 } from "../parser/chatVar.svelte";
 import { findActiveHistoryWindow, getHistoryMessage, resolveHistoryWindowChat, toWindowIndex } from "./historyWindowIndex";
-import { recordAmbientChatVariableReads, recordChatVariableReads, DisplayReadRecord } from "./scriptVariableReads";
+import { recordAmbientChatVariableReads, recordChatVariableReads, type DisplayReadRecord } from "./scriptVariableReads";
 import { findCharacterById } from "./scriptCharacterLookup";
 import { beginDisplayScriptRun, getDisplayRegexTimeoutScope, noticeRegexTimeout } from "./scriptTimeoutNotice";
 import { nextDisplayListenerOrder } from "./luaDisplayTimeouts";
 import { displayRecoveryTarget, isDisplayRecoveryMarked } from "../displayRecovery.svelte";
 import { openHistoryWindowCopy, writeHistoryWindowMessage, type HistoryWindowCopy } from "./historyWindowWrite";
 import { admitDisplayEdit } from "./displayRowEdits";
+import { sharedDisplayHistory } from "./sharedHistory";
 import type { GenerationScriptPosition } from "./generationOutputPhase";
 import { isConversationStop } from "./conversationStop";
 
@@ -66,6 +67,8 @@ export interface ProcessScriptOptions {
     captureContext?: ProcessScriptCaptureContext
     invocationContext?: ProcessScriptInvocationContext
     projectedChatID?: number
+    /** The text is one of several at this index: a part of a translation, or the background beside the greeting. */
+    rowPart?: boolean
     promptOperationScope?: PromptScriptOperationScope
     /** Full history gives scripts a filtered ordinal, but inject writes the source row. */
     promptInjectIndex?: number
@@ -162,21 +165,15 @@ export async function importRegex(o?:customscript[]):Promise<customscript[]>{
 let bestMatchCache = new Map<string, string>()
 let processScriptCache = createScriptCache()
 
-interface CachedScriptResult {
-    data: string
-    /** Chat variables the cached regex work read, replayed into the row that reuses it. */
-    reads: readonly string[]
-    untrackedReads: boolean
-}
-
+/**
+ * Script results by text, rules and position. Null marks a pass that ran but has to run again, because the rules
+ * read or wrote something the key does not hold.
+ */
 function createScriptCache() {
     const budgets = getRuntimePerformanceBudgets()
-    return new ByteBudgetLru<string, CachedScriptResult>(
+    return new ByteBudgetLru<string, string | null>(
         budgets.scriptResultCacheBytes,
-        (key, result) => 2 * (
-            key.length + result.data.length +
-            result.reads.reduce((total, read) => total + read.length, 0)
-        ),
+        (key, result) => 2 * (key.length + (result?.length ?? 0)),
         budgets.scriptResultCacheEntries,
     )
 }
@@ -203,8 +200,8 @@ function generateScriptCacheKey(
     return hash;
 }
 
-function cacheScript(hash:string, data:string, reads:DisplayReadRecord){
-    processScriptCache.set(hash, { data, reads: [...reads.keys], untrackedReads: reads.untracked })
+function cacheScript(hash:string, data:string | null){
+    processScriptCache.set(hash, data)
 }
 
 function getScriptCache(hash:string){
@@ -217,18 +214,17 @@ export function resetScriptCache(){
 
 const HISTORY_SENSITIVE_CBS_NAMES = new Set([
     'previouscharchat', 'lastcharmessage', 'previoususerchat', 'lastusermessage',
-    'lorebook', 'worldinfo', 'userhistory', 'usermessages', 'user_history',
-    'charhistory', 'charmessages', 'char_history', 'authornote', 'author_note',
-    'firstmsgindex', 'firstmessageindex', 'first_msg_index', 'messagetime',
-    'message_time', 'messagedate', 'message_date', 'messageunixtimearray',
-    'message_unixtime_array', 'messageidleduration', 'message_idle_duration',
-    'idleduration', 'idle_duration', 'role', 'lastmessage', 'lastmessageid',
-    'lastmessageindex', 'previouschatlog', 'previous_chat_log', 'history',
+    'lorebook', 'worldinfo', 'userhistory', 'usermessages',
+    'charhistory', 'charmessages', 'authornote',
+    'firstmsgindex', 'firstmessageindex', 'messagetime',
+    'messagedate', 'messageunixtimearray', 'messageidleduration',
+    'idleduration', 'role', 'lastmessage', 'lastmessageid',
+    'lastmessageindex', 'previouschatlog', 'history',
     'messages', 'pick', 'rollp', 'rollpick', 'getvar', 'addvar', 'setvar',
     'setdefaultvar',
-    'personality', 'description', 'scenario', 'exampledialogue', 'examplemessage',
-    'example_dialogue', 'persona', 'userpersona', 'mainprompt', 'systemprompt',
-    'main_prompt', 'jb', 'jailbreak', 'globalnote', 'systemnote', 'ujb',
+    'personality', 'charpersona', 'description', 'chardesc', 'scenario', 'exampledialogue',
+    'examplemessage', 'persona', 'userpersona', 'mainprompt', 'systemprompt',
+    'jb', 'jailbreak', 'globalnote', 'systemnote', 'ujb',
 ])
 
 export interface ScriptConversationOwner {
@@ -326,8 +322,11 @@ function requireScriptConversationOwner(owner: ScriptConversationOwner): void {
 }
 
 function containsCbs(value: string, names: ReadonlySet<string>): boolean {
-    for (const match of value.matchAll(/(?:{{|<)\s*#?\/?\s*([^}:|>\s]+)/gi)) {
-        if (names.has(match[1].toLowerCase())) return true
+    for (const match of value.matchAll(/(?:{{|<)\s*#?\/?\s*([^{}:|>]+)/g)) {
+        // The name as the parser looks it up.
+        const name = match[1].toLowerCase().replace(/[\s_-]/g, '')
+        // A name the match completes, such as `{{last$1}}`, can be any of them.
+        if (names.has(name) || (match[0].startsWith('{{') && /^[a-z0-9]*\$[\d&<]/.test(name))) return true
     }
     return false
 }
@@ -832,14 +831,14 @@ async function applyScriptRegex(
             : character) }
         : db)
     const operationChat = invocation?.chat ?? conversationOperation?.chat ?? conversationOwner?.chat ?? null
-    const parsedReads = new DisplayReadRecord()
+    let readsVariables = false
     const parseReads = {
         note(key: string) {
-            parsedReads.note(key)
+            readsVariables = true
             options.variableReads?.note(key)
         },
         markUntracked() {
-            parsedReads.markUntracked()
+            readsVariables = true
             options.variableReads?.markUntracked()
         },
     }
@@ -869,6 +868,9 @@ async function applyScriptRegex(
             chatID,
             cbsConditions,
             db: operationDatabase,
+            sharedHistory: mode === 'editdisplay' && !conversationOperation && conversationOwner?.session
+                ? sharedDisplayHistory(conversationOwner.session)
+                : undefined,
             selectedCharacterId: conversationOwner?.selectedCharacterId,
             getChatVar: conversationAccess !== 'none' && operationChat && conversationOwner
                 ? (key: string) => getChatVarFromConversation(
@@ -885,8 +887,12 @@ async function applyScriptRegex(
                 : undefined,
         }))
     let conversationOperationCommitted = false
-    const retryableRead = !!options.outputPosition && conversationAccess === 'read-only' && !!conversationOwner?.session
+    const retryableRead = !!options.outputPosition && conversationAccess === 'read-only' && !!conversationOwner
     let pendingEmotions: [string, string, number][] | undefined
+    const useResultCache = options.cache !== 'bypass' && !retryableRead
+    // The key does not hold a captured context, so such a display runs again each time it is drawn.
+    const capturedDisplay = !!captureContext && mode === 'editdisplay'
+    const source = data
     const finish = <T extends { data: string }>(result: T, cacheKey?: string): T | null => {
         options.signal?.throwIfAborted()
         invocation?.parser?.historyAccess?.assertComplete()
@@ -912,12 +918,16 @@ async function applyScriptRegex(
             try {
                 requireScriptConversationOwner(conversationOwner)
             } catch (error) {
-                if (error instanceof ConversationSessionStaleError && options.outputPosition?.index() != null) return null
+                if (isConversationStop(error) && options.outputPosition?.index() != null) return null
                 throw error
             }
         }
-        if (pendingEmotions) for (const emotion of pendingEmotions) recordScriptEmotion(char.chaId, emotion)
-        if (cacheKey !== undefined) cacheScript(cacheKey, result.data, parsedReads)
+        if (capturedDisplay && char.emotionImages?.length) {
+            const { chats, chatPage } = captureContext.parserContext.character
+            recordDisplayEmotions(char.chaId, chats?.[chatPage]?.id, chatID, source, pendingEmotions, options.rowPart)
+        }
+        else if (pendingEmotions) for (const emotion of pendingEmotions) recordScriptEmotion(char.chaId, emotion)
+        if (cacheKey !== undefined) cacheScript(cacheKey, conversationAccess === 'none' && !readsVariables ? result.data : null)
         return result
     }
 
@@ -926,7 +936,6 @@ async function applyScriptRegex(
         ...scripts.filter((script) => script.type === mode && script.flag?.includes('<cbs>')).map((script) => script.in),
     ].join('\n'))
     data = parseCbs(data)
-    const useResultCache = options.cache !== 'bypass' && !retryableRead
     const hash = useResultCache
         ? generateScriptCacheKey(scripts, data, mode, chatID, cbsConditions, parseCbs)
         : undefined
@@ -937,20 +946,14 @@ async function applyScriptRegex(
             }
         }
     }
+    // The key holds what the text and the patterns read.
+    readsVariables = false
     /** The same text at the same place again. Its emotions were recorded then. */
     let repeated = false
     if(hash !== undefined){
         const cached = getScriptCache(hash)
         repeated = cached !== undefined
-        // A history-dependent replacement can change with the session even for the same input and index,
-        // and a pass that writes has to write again.
-        if(cached !== undefined && conversationAccess === 'none'){
-            for(const key of cached.reads){
-                options.variableReads?.note(key)
-            }
-            if (cached.untrackedReads) options.variableReads?.markUntracked()
-            return finish({data: cached.data, emoChanged: false})
-        }
+        if(typeof cached === 'string') return finish({data: cached, emoChanged: false})
     }
     
     if(scripts.length === 0) return finish({data, emoChanged}, hash)
@@ -987,7 +990,13 @@ async function applyScriptRegex(
 
         const outScript = entry.replacement
         const flag = entry.flags
-        const pattern = entry.dynamicPattern ? parse(entry.pattern) : entry.pattern
+        let pattern = entry.pattern
+        if (entry.dynamicPattern) {
+            // The key holds what the pattern reads.
+            const read = readsVariables
+            pattern = parse(pattern)
+            readsVariables = read
+        }
         const key = regexRuleKey(entry)
         const regex = <K extends keyof RegexOperationResults>(kind: K, input = data, replacement?: string) =>
             executor.scriptOperation({ kind, input, pattern, flags: flag, replacement }, key)
@@ -1000,7 +1009,7 @@ async function applyScriptRegex(
                             for(const emo of char.emotionImages){
                                 if(emo[0] === emoName){
                                     const emos:[string, string,number] = [emo[0], emo[1], Date.now()]
-                                    if (retryableRead) (pendingEmotions ??= []).push(emos)
+                                    if (retryableRead || capturedDisplay) (pendingEmotions ??= []).push(emos)
                                     else recordScriptEmotion(char.chaId, emos)
                                     emoChanged = true
                                     break
@@ -1236,7 +1245,35 @@ async function applyScriptRegex(
     }
 }
 
+/** What the rows up to `last` showed, while the same chat is open and its pictures are not cleared. */
+let recordedDisplays: { pictures: object, conversation: string | undefined, rows: ReturnType<typeof createScriptCache>, last: number } | null = null
+
+/**
+ * Records the emotions of a display that can run again for the same text, once until its row shows another text.
+ * Then the parts of the row and the rows after it are new too, since they follow another answer.
+ */
+function recordDisplayEmotions(
+    characterId: string, conversation: string | undefined, index: number, text: string, emotions: [string, string, number][] = [], part = false,
+) {
+    const pictures = get(CharEmotion)
+    if (recordedDisplays?.pictures !== pictures || recordedDisplays.conversation !== conversation) {
+        recordedDisplays = { pictures, conversation, rows: createScriptCache(), last: index }
+    }
+    const { rows } = recordedDisplays
+    const shown = JSON.stringify([text, emotions.map(([name]) => name)]) + '\n'
+    // The line of the row, empty until it is shown, and a line for each part.
+    const known = rows.get(String(index)) ?? '\n'
+    if (part ? emotions.length === 0 || known.includes('\n' + shown) : known.startsWith(shown)) return
+    const first = known.startsWith('\n')
+    if (!part && !first) for (; recordedDisplays.last > index; recordedDisplays.last--) rows.delete(String(recordedDisplays.last))
+    rows.set(String(index), part ? known + shown : first ? shown + known.slice(1) : shown)
+    recordedDisplays.last = Math.max(recordedDisplays.last, index)
+    for (const emotion of emotions) recordScriptEmotion(characterId, emotion)
+}
+
 function recordScriptEmotion(characterId: string, emotion: [string, string, number]) {
+    // After the picture of another chat, the rows of the recorded one are new again.
+    if (recordedDisplays?.conversation !== getCurrentChat()?.id) recordedDisplays = null
     const emotions = get(CharEmotion)
     const history = emotions[characterId] ??= []
     if (history.length > 4) history.shift()

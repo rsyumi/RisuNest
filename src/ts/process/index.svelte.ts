@@ -2,7 +2,8 @@ import { refuseGenerationWhilePluginsWait } from '../plugins/pluginStartupRefusa
 import { resolvePinnedConversationPosition } from '../plugins/pinnedConversationPosition'
 import { registerGeneratingConversation } from '../storage/generatingConversationRegistry'
 import { openGenerationRequestPhase } from './generationRequestPhase'
-import { rerollRows } from '../responseVariants'
+import { activeRerollConversations, openRerollTail, recoverInterruptedReroll } from '../durableReroll'
+import { rerollRows, withOwnRerollWrites } from '../responseVariants'
 import { noteGenerationMessage, noteGenerationStarted } from './generationEnd'
 import { boundedGenerationFallbackReason } from './boundedGenerationAdmission'
 import { generationDiagnostics, type GenerationDiagnosticAdmission, type GenerationDiagnosticFallback, type GenerationDiagnosticOutcome, type GenerationDiagnosticPhase, type GenerationDiagnosticPhaseDetails, type GenerationDiagnosticTrace, type GenerationFailureReason, type GenerationSavePath } from '../generationDiagnostics'
@@ -708,6 +709,43 @@ export async function openSelectedHistoryWindow(options: {
     }
 }
 
+/**
+ * A reroll that no longer runs ends before a send as it does when its chat opens.
+ * Returns false when the conversation could not be written.
+ */
+async function settleInterruptedReroll(
+    signal: AbortSignal | undefined, onCommitted: ConversationCommitObserver | undefined,
+): Promise<boolean> {
+    const selected = () => {
+        const character = DBState.db.characters[get(selectedCharID)]
+        return character?.chats[character.chatPage]
+    }
+    const recovery = selected()?.rerollRecovery
+    if (!recovery) return true
+    const target = captureSelectedConversationTarget()
+    if (target && getHistoryWindowMemoryMode(true) !== null) {
+        const window = await openRerollTail(tailStart => openSelectedHistoryWindow({ tailStart, signal }), recovery)
+        if (!window) return false
+        try {
+            if (window.chat.id !== target.conversationId) return false
+            recoverInterruptedReroll(window.chat, window.controller)
+        } finally {
+            window.release()
+        }
+    } else {
+        const lease = target && await acquireCompleteConversation('recover-reroll', target)
+        try {
+            const chat = selected()
+            const session = lease?.session ?? null
+            if (chat) reportConversationWrite(session, onCommitted, () => recoverInterruptedReroll(chat, session))
+        } finally {
+            lease?.release()
+        }
+    }
+    await flushPendingData('recover-reroll')
+    return true
+}
+
 function hasObservableHistoryTokenizer(): boolean {
     return !!(DBState.db.googleClaudeTokenizing
         || (DBState.db.aiModel === 'custom'
@@ -881,6 +919,13 @@ export async function sendChat(arg:{
     let generationSignal: ReturnType<typeof joinGenerationSignal> | undefined
     try {
         lifecycle.enterDiagnosticPhase('history-materialization')
+        if (lifecycle.reroll && !arg.preview && !arg.previewPrompt && !get(activeRerollConversations).includes(conversationId)) {
+            if (!await settleInterruptedReroll(arg.signal, arg.onConversationCommit)) {
+                if (lifecycle.isTargetCurrent() && !arg.signal?.aborted) alertError(language.chatConversationActionFailed)
+                return false
+            }
+            lifecycle.reroll = false
+        }
         const initialTarget = captureSelectedConversationTarget()
         const mayUseBoundedHistory = (DBState.db.hypaV3 || getHistoryWindowMemoryMode(arg.historyLimit) !== null)
             && initialTarget !== null
@@ -1054,6 +1099,8 @@ conversationResources: GenerationConversationResources):Promise<boolean> {
         if (start === -1) return chat
         let end = parsed.length
         while (parsed[end - 1] === messages[end - 1]) end--
+        const { rerollRecovery } = chat
+        if (rerollRecovery) Object.assign(chat, withOwnRerollWrites({ rerollRecovery }, messages, parsed))
         if (!controller.applyRange(start, end - start, parsed.slice(start, end), end - start === 1 ? 'edit' : 'replace-range')) {
             throw new PersistentMutationFencedError()
         }

@@ -296,12 +296,14 @@ async function requestChatDataUnderHold(arg:requestDataArgument, model:ModelMode
                     throw new Error('The conversation changed during the request trigger')
                 }
 
-                const got = JSON.parse(d.displayData)
-                if(!got || !Array.isArray(got)){
-                    throw new Error('Invalid return')
+                if (d) {
+                    const got = JSON.parse(d.displayData)
+                    if (!Array.isArray(got)) {
+                        throw new Error('Invalid return')
+                    }
+                    arg.formated = got
+                    console.log('Trigger time', performance.now() - perf)
                 }
-                arg.formated = got
-                console.log('Trigger time', performance.now() - perf)
             }
             catch(e){
                 console.error(e)

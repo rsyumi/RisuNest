@@ -221,6 +221,7 @@ import { SelectedConversationPromotionStaleError } from '../storage/activeWorkin
 import { createLeaseStub } from '../storage/persistentDataStore.testSupport'
 import { PersistentMutationFencedError } from '../storage/saveCoordinator'
 import { DBState, selectedCharID } from '../stores.svelte'
+import { activeRerollConversations } from '../durableReroll'
 import { doingChat, sendChat } from './index.svelte'
 import { isGenerationReserved } from './generationState'
 import type { triggerscript } from './triggers'
@@ -450,6 +451,7 @@ describe('sendChat generation session integration', () => {
             const { chat, session } = installDatabase(makeChat([{ role: 'char', data: canary, chatId: 'PRIVATE_MESSAGE_ID' }]))
             mocks.outputTriggerReturnsNull = true
             if (kind === 'reroll') chat.rerollRecovery = { original: [] } as Chat['rerollRecovery']
+            activeRerollConversations.set(kind === 'reroll' ? [chat.id!] : [])
             DBState.db.streamingDisplayOptimizationMode = 'balanced'
             DBState.db.ttsAutoSpeech = true
             mocks.modelResponse = kind === 'streaming'

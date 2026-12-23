@@ -173,10 +173,15 @@ export async function applyGenerationResponse(
             )
         }
     }
+    // The chat that refused the answer is the known one afterwards, so asking again would not refuse it.
+    let appendRefused = false
     const findAppendPlace = async (expected: Chat): Promise<Chat | null> => {
+        if (appendRefused) return null
         const prepared = options.operation.prepareAppend?.() ?? options.operation.getTargetChat() === expected
         const place = prepared === true || await prepared ? options.operation.getTargetChat() : null
-        return place && isOwnerCurrent() ? place : null
+        if (place && isOwnerCurrent()) return place
+        appendRefused = true
+        return null
     }
     // An open output phase reports a lost reply itself.
     const loseAnswer = () => {
@@ -187,7 +192,7 @@ export async function applyGenerationResponse(
         try {
             return await options.callbacks.processOutput(data, index, processing)
         } catch (error) {
-            // The chat changed under a script that read it. The answer keeps its own text, as while streaming.
+            // The script no longer found its chat. The answer keeps its own text until its place is checked.
             if (options.abortSignal.aborted || !isConversationStop(error)) throw error
             return { data: options.callbacks.reformatContent(data), emoChanged: false }
         }
@@ -483,6 +488,16 @@ export async function applyGenerationResponse(
                 const continuingFirstMessage = index === 0 && options.continueGeneration
                 let continueBaseData = ''
                 let appendPlace: Chat | null = null
+                // The scripts of an answer without its own row run after the last message as it is now.
+                const tailPosition: GenerationScriptPosition = {
+                    refresh: async () => outputTarget
+                        ? !outputPosition.refresh || await outputPosition.refresh()
+                        : await findAppendPlace(operationChat) !== null,
+                    index() {
+                        const chat = options.operation.getTargetChat()
+                        return chat && isOwnerCurrent() && (!outputTarget || hasOutputOwnership()) ? historyLength(chat) : null
+                    },
+                }
                 if (continuingFirstMessage) {
                     outputTarget = captureGenerationConversationOperation({
                         session: options.operation.getCurrentSession(),
@@ -507,6 +522,7 @@ export async function applyGenerationResponse(
                         signal: options.abortSignal,
                         regexWorker: true,
                         onConversationCommit,
+                        outputPosition: tailPosition,
                     })
                     if (!isOwnerCurrent()) return loseAnswer()
                     if (index === 0 && !continuingFirstMessage) {

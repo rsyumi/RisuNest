@@ -1312,6 +1312,8 @@ export function createPersistentDataRuntime(
             catch (error) { dependencies.onBackgroundError?.(error) }
         }
         if (!projectionObserver) refreshSelectedSession()
+        // The session of a deleted chat is closed now, so no further row can follow.
+        if (reselect) coordinator.dropDeletedConversationMutations(result.affectedKeys)
         notifyDisplayedDataChange(result.affectedKeys)
         for (const key of result.affectedKeys) {
             const [kind, owner, name] = JSON.parse(key)
