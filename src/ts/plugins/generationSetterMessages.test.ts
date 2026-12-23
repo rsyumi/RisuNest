@@ -123,6 +123,8 @@ describe('rows of a plugin write beside other writers', () => {
         ['stores another text for a row that the first changed', 'g=a x', [[0, '=b x'], [1, '=c x']], 'g=c x'],
         ['removes a row that the first changed', 'g=a x', [[0, '=b x'], [1, 'x']], 'x'],
         ['keeps the row that the first put in the place of a removed one', 'g=a x', [[0, 'x'], [0, '=b x'], [1, 'x']], '*=b x'],
+        ['stores another text for a row that the first gave an ID of its own', 'g=a x', [[0, 'own=a x'], [1, '=c x']], '*=c x'],
+        ['removes a row that the first gave an ID of its own', 'g=a x', [[0, 'own=a x'], [1, 'x']], 'x'],
         ['keeps such a row when no row had an ID', '=a x', [[0, 'x'], [0, '=b x'], [1, 'x']], '*=b x'],
         // A save outside a reply stores the list as a whole and shows no IDs.
         ['rejects a change of a row that the first changed outside a reply', 'g=a x', [[0, '=b x', true], [1, '=c x']], undefined],
