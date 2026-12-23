@@ -835,14 +835,22 @@
             return
         }
         const reads = new DisplayReadRecord()
-        msgDisplay = recordChatVariableReads(reads, () => risuChatParser(message, {
-            chara: name,
-            chatID: idx,
-            rmVar: true,
-            visualize: true,
-            cbsConditions: getCbsCondition(),
-            ...parserArgs(),
-        }))
+        try {
+            msgDisplay = recordChatVariableReads(reads, () => risuChatParser(message, {
+                chara: name,
+                chatID: idx,
+                rmVar: true,
+                visualize: true,
+                cbsConditions: getCbsCondition(),
+                ...parserArgs(),
+            }))
+        } catch (error) {
+            // The history was prepared for the text and place this row had before. Its refresh brings the one for these.
+            const source = parserProjection?.messages[parserProjection.projectedChatID]
+            const outdated = viewportRow && (parserProjection?.chatID !== idx || source?.data !== message)
+            if (!outdated || !(error instanceof CbsHistoryAccessError)) throw error
+            return
+        }
         displayRow?.track('message', reads)
     }
 

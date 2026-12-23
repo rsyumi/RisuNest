@@ -398,7 +398,7 @@ export const languageGerman = {
         "networkFetchWeb": "Dies kann ein CORS-Fehler sein. Dies geschieht nur bei Verwendung der Webversion aufgrund von Browserbeschränkungen. Versuchen Sie, die lokale Desktop-Version oder eine andere Version von RisuNest zu verwenden.",
         "networkFetchPlain": "Die direkte Anfrage ist möglicherweise fehlgeschlagen. Versuchen Sie, die Option „Anfragen direkt senden“ in den Einstellungen zu deaktivieren.",
         "requestLogRemoved": "Dieses Anforderungsprotokoll wurde entfernt.",
-        "requestLogRemovedDesc": "Beim Neustart oder Neuladen der App werden die Anforderungsprotokolle gelöscht.",
+        "requestLogRemovedDesc": "Nur die neuesten Anforderungsprotokolle werden aufbewahrt. Beim Neustart oder Neuladen der App werden sie gelöscht.",
         "vertexAuthError": "Vertex AI-Authentifizierungsdetails fehlen.",
         "coldStorageIncompleteRestoreConfirm": (characterNames: string, unavailableCount: number, unresolvedCount: number, includeQuestion = true) =>
             `Kaltlagerdaten für ${characterNames || "unbekannte Charaktere"} konnten nicht wiederhergestellt werden.${unresolvedCount > 0 ? ` ${unresolvedCount} Element(e) konnten keinem Charakter zugeordnet werden.` : ""}\n\nWenn Sie fortfahren, bleiben ${unavailableCount} Kaltlagerelement(e) nicht verfügbar. Die betroffenen Charakter- oder Chatdaten können dauerhaft verloren gehen.${includeQuestion ? "\n\nTrotzdem mit der unvollständigen Wiederherstellung fortfahren?" : ""}`

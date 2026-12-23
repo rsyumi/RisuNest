@@ -20,8 +20,11 @@ export interface GenerationCheckpointPersistence {
     savePath(): GenerationSavePath
     /** Whether complete conversations are saved against immutable captured values. */
     capturesImmutableCharacters(): boolean
-    /** A local flush that reuses one in flight; false after a storage failure the save path reported. */
-    flush(): Promise<boolean>
+    /**
+     * A local flush that reuses one in flight; false after a storage failure the save path reported.
+     * Unless `untilSettled`, it may leave what the reply changes while it runs.
+     */
+    flush(untilSettled: boolean): Promise<boolean>
     clock?: CheckpointClock
 }
 
@@ -86,7 +89,7 @@ export function createGenerationCheckpoints(options: GenerationCheckpointPersist
         if (awaited) options.diagnostics?.phase('checkpoint', 'enter', { savePath })
         let outcome: GenerationDiagnosticOutcome = 'failed'
         try {
-            if (await options.flush()) {
+            if (await options.flush(awaited)) {
                 outcome = 'ok'
             } else {
                 failed = true

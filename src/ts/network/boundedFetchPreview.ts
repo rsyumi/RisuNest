@@ -2,7 +2,8 @@ const limit = 256 * 1024
 const marker = '\n[Body preview truncated]'
 
 export function previewFetchRequest(text?: string, bytes?: Uint8Array): string {
-    if (text !== undefined) return text.slice(0, limit) + (text.length > limit ? marker : '')
+    // A slice of a string keeps the whole string in memory, so the cut text is copied.
+    if (text !== undefined) return text.length > limit ? new TextDecoder().decode(new TextEncoder().encode(text.slice(0, limit))) + marker : text
     if (!bytes) return ''
     return new TextDecoder().decode(bytes.subarray(0, limit)) + (bytes.length > limit ? marker : '')
 }

@@ -398,7 +398,7 @@ export const languageVietnamese = {
         "networkFetchWeb": "Đây có thể là lỗi CORS. Lỗi này chỉ xảy ra khi dùng bản web do giới hạn của trình duyệt. Hãy thử dùng ứng dụng RisuNest trên máy tính hoặc phiên bản khác.",
         "networkFetchPlain": "Đây có thể là lỗi gửi yêu cầu. Hãy thử tắt tùy chọn “Gửi yêu cầu trực tiếp” trong phần “Cài đặt”.",
         "requestLogRemoved": "Nhật ký yêu cầu này đã bị xóa.",
-        "requestLogRemovedDesc": "Nhật ký yêu cầu sẽ bị xóa khi ứng dụng khởi động lại hoặc được làm mới.",
+        "requestLogRemovedDesc": "Chỉ các nhật ký yêu cầu gần đây nhất được lưu và sẽ bị xóa khi ứng dụng khởi động lại hoặc được làm mới.",
         "vertexAuthError": "Thiếu thông tin xác thực Vertex AI.",
         "coldStorageIncompleteRestoreConfirm": (characterNames: string, unavailableCount: number, unresolvedCount: number, includeQuestion = true) =>
             `Không thể khôi phục dữ liệu bộ nhớ lạnh của ${characterNames || "nhân vật không xác định"}.${unresolvedCount > 0 ? ` Có ${unresolvedCount} mục không thể liên kết với nhân vật.` : ""}\n\nNếu tiếp tục, ${unavailableCount} mục bộ nhớ lạnh sẽ vẫn không khả dụng và dữ liệu nhân vật hoặc cuộc trò chuyện bị ảnh hưởng có thể bị mất vĩnh viễn.${includeQuestion ? "\n\nVẫn tiếp tục khôi phục không đầy đủ?" : ""}`
