@@ -30,6 +30,16 @@ describe('saveFolderManager', () => {
         expect(DBState.db.characterOrder).toEqual([{ ...original, name: '로맨스', data: ['a', 'b'], imgFile: 'assets/new.png', img: 'blob:new' }, 'x'])
     })
 
+    it('saves the folder that was opened when the stored order repeats its ID', async () => {
+        const stored = (name: string, ...data: string[]): folder => ({ name, data, color: 'blue', id: 'f1' })
+        DBState.db.characterOrder = ['a', stored('판타지', 'b'), 'a', stored('로맨스', 'c')]
+        openFolderManager('f1-2', { top: 0, right: 0 })
+        expect(folderManager.draft?.name).toBe('로맨스')
+        folderManager.draft!.name = '바뀐 이름'
+        await saveFolderManager()
+        expect(DBState.db.characterOrder).toEqual(['a', stored('판타지', 'b'), { ...stored('바뀐 이름', 'c'), id: 'f1-2' }])
+    })
+
     it('writes nothing once its manager was closed and leaves the folder opened since alone', async () => {
         const first: folder = { name: '판타지', data: ['a'], color: 'blue', id: 'f1' }
         const second: folder = { name: '로맨스', data: ['b'], color: 'red', id: 'f2' }

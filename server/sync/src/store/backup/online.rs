@@ -73,15 +73,15 @@ impl Run<'_> {
             ..Default::default()
         });
         let stem = name(created_at)?;
-        // Retention may have freed a lower suffix in this same second.
-        let mut id = newest
-            .filter(|id| id.starts_with(&stem))
-            .unwrap_or_else(|| stem.clone());
+        // Names order the snapshots, so a new one never sorts below the newest:
+        // the clock may have moved back, or retention may have freed a lower
+        // suffix in this same second.
+        let mut id = newest.filter(|id| *id > stem).unwrap_or(stem);
         let snapshots = self.set.join("snapshots");
         let mut n = snapshot_number(&id).ok_or_else(unavailable)?;
         while snapshots.join(&id).try_exists()? {
             n = n.checked_add(1).ok_or_else(unavailable)?;
-            id = format!("{stem}-{n}");
+            id = format!("{}-{n}", &id[..16]);
         }
         let pages: u64 = tx.query_row("PRAGMA page_count", [], |r| r.get::<_, i64>(0))? as u64;
         let page_size: u64 = tx.query_row("PRAGMA page_size", [], |r| r.get::<_, i64>(0))? as u64;
@@ -310,6 +310,22 @@ mod tests {
                 );
             }
         }
+    }
+    #[test]
+    fn size_counts_what_is_left_when_a_listed_file_is_removed() {
+        let tmp = tempfile::tempdir().unwrap();
+        fs::write(tmp.path().join("kept"), [0; 4]).unwrap();
+        fs::write(tmp.path().join("removed"), [0; 8]).unwrap();
+        let removed = std::cell::Cell::new(false);
+        let total = size(tmp.path(), &|| {
+            if !removed.replace(true) {
+                fs::remove_file(tmp.path().join("removed"))?;
+            }
+            Ok(())
+        })
+        .unwrap();
+        // Windows takes the length from the listing itself.
+        assert_eq!(total, if cfg!(windows) { 12 } else { 4 });
     }
     #[test]
     fn reserve_applies_even_when_the_copy_alone_would_fit() {

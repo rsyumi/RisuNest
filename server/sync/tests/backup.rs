@@ -441,6 +441,46 @@ fn online_snapshots_share_files_but_restore_distinct_pushes() {
     assert_eq!(Store::open(&root).unwrap().head().unwrap(), head);
 }
 #[test]
+fn a_snapshot_dated_ahead_neither_hides_nor_outlives_newer_ones() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("data");
+    let store = Store::init(&root).unwrap();
+    let device = common::device(&store);
+    let id = store.head().unwrap().library_id;
+    let keep = |max| BackupSettings {
+        max_count: Some(max),
+        ..Default::default()
+    };
+    let snapshots = keep(1)
+        .folder_for(&root)
+        .unwrap()
+        .join(&id)
+        .join("snapshots");
+    let list = || backup::list(&root, Some(id.clone())).unwrap().snapshots;
+
+    push(&store, &device, 1);
+    let made = snapshots.join(snapshot(&store, &keep(1)).unwrap());
+    let ahead = snapshots.join("20991231T235959Z");
+    let created = list()[0]["createdAt"].as_u64().unwrap();
+    fs::rename(&made, &ahead).unwrap();
+    let marker = fs::read_to_string(ahead.join("backup.json")).unwrap();
+    let dated = marker.replace(&format!("\"{created}\""), "\"4102444799\"");
+    fs::write(ahead.join("backup.json"), dated).unwrap();
+    assert_eq!(list()[0]["createdAt"], 4102444799u64);
+
+    push(&store, &device, 2);
+    let second = snapshot(&store, &keep(2)).unwrap();
+    assert_eq!(list().len(), 2);
+    assert_eq!(list()[0]["id"], second);
+    assert!((created..created + 600).contains(&list()[0]["createdAt"].as_u64().unwrap()));
+    assert!(snapshot(&store, &keep(2)).is_none());
+
+    push(&store, &device, 3);
+    let third = snapshot(&store, &keep(1)).unwrap();
+    assert_eq!(list().len(), 1);
+    assert_eq!(list()[0]["id"], third);
+}
+#[test]
 fn limits_cancellation_collection_and_uninstall_protect_unowned_files() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().join("data");

@@ -104,13 +104,15 @@
     $effect(() => { if (!selecting && selected.size === 0) touchSelection = false })
     function click(event:MouseEvent,item:GalleryItem,index:number) {
         focusRequest++; pendingFocus = null
-        if (suppressClick) { suppressClick = false; return }
+        // A keyboard activation reports no click count and never ends a hold.
+        if (suppressClick && event.detail !== 0) { suppressClick = false; return }
         if (selecting || (touchSelection && selected.size > 0) || event.ctrlKey || event.metaKey || event.shiftKey) ontoggle(item,index,event.shiftKey)
         else onopen(item,index)
     }
     function pointerDown(event:PointerEvent,item:GalleryItem,index:number) {
+        suppressClick = false
         if (event.pointerType === 'mouse') return
-        suppressClick = false; pressX = event.clientX; pressY = event.clientY
+        pressX = event.clientX; pressY = event.clientY
         clearTimeout(press)
         press = setTimeout(() => { touchSelection = true; suppressClick = true; ontoggle(item,index,false) },500)
     }

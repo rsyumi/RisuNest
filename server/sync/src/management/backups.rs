@@ -13,7 +13,15 @@ struct Status {
     last: Option<Value>,
     warning: Option<&'static str>,
     next: Option<u64>,
+    interval: u64,
     scheduled_error: Option<&'static str>,
+}
+impl Status {
+    fn is_due(&mut self, at: u64) -> bool {
+        // A clock moved back must not leave the next run more than one interval away.
+        self.next = self.next.map(|t| t.min(at + self.interval));
+        self.next.is_some_and(|t| t <= at)
+    }
 }
 fn now() -> u64 {
     SystemTime::now()
@@ -23,7 +31,10 @@ fn now() -> u64 {
 }
 fn due(settings: &BackupSettings, latest: Option<u64>, at: u64, start: bool) -> Option<u64> {
     settings.enabled.then(|| {
-        let time = latest.map_or(at, |t| t.min(at) + settings.interval_hours as u64 * 3600);
+        // A snapshot dated ahead of the clock does not tell when the last one was made.
+        let time = latest
+            .filter(|t| *t <= at)
+            .map_or(at, |t| t + settings.interval_hours as u64 * 3600);
         if start && time <= at {
             at + 300
         } else {
@@ -57,6 +68,7 @@ fn recalculate(ctx: &Context, start: bool) -> Result<()> {
     };
     let mut status = ctx.backups.status();
     status.next = due(&settings, latest, now(), start);
+    status.interval = settings.interval_hours as u64 * 3600;
     if !settings.enabled {
         status.scheduled_error = None;
     }
@@ -73,7 +85,7 @@ pub(super) async fn schedule(ctx: Arc<Context>) {
         .await;
     }
     while !*stop.borrow() {
-        if ctx.backups.status().next.is_some_and(|due| due <= now()) {
+        if ctx.backups.status().is_due(now()) {
             let _ = launch(ctx.clone(), Trigger::Scheduled);
         }
         tokio::select! {_ = stop.changed()=>break,_=tokio::time::sleep(Duration::from_secs(15))=>()}
@@ -84,7 +96,7 @@ fn launch(ctx: Arc<Context>, trigger: Trigger) -> Result<()> {
     if *ctx.stop.borrow() {
         return Err(Error::new("backup-server-stopped", 409));
     }
-    if trigger == Trigger::Scheduled && ctx.backups.status().next.is_none_or(|t| t > now()) {
+    if trigger == Trigger::Scheduled && !ctx.backups.status().is_due(now()) {
         return Ok(());
     }
     let work = ctx.workload.begin(WorkKind::Background)?;
@@ -134,12 +146,18 @@ fn launch(ctx: Arc<Context>, trigger: Trigger) -> Result<()> {
         }
         state.last =
             Some(json!({"time":at,"trigger":trigger,"result":outcome,"error":error,"snapshot":id}));
-        if let Ok(s) = settings {
-            state.next = s.enabled.then_some(if error.is_some() {
-                at + 3600
-            } else {
-                latest.unwrap_or(at).min(at) + s.interval_hours as u64 * 3600
-            });
+        match settings {
+            Ok(s) => {
+                state.interval = s.interval_hours as u64 * 3600;
+                state.next = s.enabled.then_some(if error.is_some() {
+                    at + 3600
+                } else {
+                    latest.unwrap_or(at).min(at) + state.interval
+                })
+            }
+            // A manual run leaves the schedule as it was.
+            Err(_) if trigger == Trigger::Scheduled => state.next = Some(at + 3600),
+            Err(_) => (),
         }
     });
     Ok(())
@@ -248,14 +266,30 @@ mod tests {
     use super::*;
     use backup::{request, Action};
     #[test]
-    fn overdue_only_gets_a_startup_delay_and_future_times_are_clamped() {
+    fn overdue_only_gets_a_startup_delay_and_a_future_time_counts_as_overdue() {
         let mut settings = BackupSettings::default();
         assert_eq!(due(&settings, None, 100, false), None);
         settings.enabled = true;
         assert_eq!(due(&settings, None, 100, false), Some(100));
         let first = due(&settings, Some(1), 100000, true).unwrap();
         assert!((100120..100600).contains(&first));
-        assert_eq!(due(&settings, Some(200000), 100000, true), Some(186400));
+        assert_eq!(due(&settings, Some(90000), 100000, true), Some(176400));
+        // Counting from each start would never reach a snapshot dated ahead.
+        assert_eq!(due(&settings, Some(200000), 100000, true), Some(100300));
+        assert_eq!(due(&settings, Some(200000), 100000, false), Some(100000));
+    }
+    #[test]
+    fn a_clock_moved_back_keeps_the_next_run_within_one_interval() {
+        let mut status = Status {
+            next: Some(1_000_000),
+            interval: 3600,
+            ..Default::default()
+        };
+        assert!(!status.is_due(999_000));
+        assert_eq!(status.next, Some(1_000_000));
+        assert!(!status.is_due(100_000));
+        assert!(!status.is_due(103_599));
+        assert!(status.is_due(103_600));
     }
     #[tokio::test]
     async fn live_settings_runs_lease_failure_and_shutdown() {
@@ -298,12 +332,22 @@ mod tests {
                 .unwrap()
                 <= now()
         );
+        let saved = std::fs::read(root.join("backup-settings.json")).unwrap();
+        std::fs::write(root.join("backup-settings.json"), "damaged").unwrap();
+        launch(ctx.clone(), Trigger::Scheduled).unwrap();
+        wait(ctx).await;
+        let failed = ctx.backups.summary();
+        assert_eq!(failed["scheduledError"], "backup-settings-damaged");
+        assert!((3500..3700).contains(&(failed["nextDue"].as_u64().unwrap() - now())));
+        assert!(!ctx.backups.status().is_due(now()));
+        std::fs::write(root.join("backup-settings.json"), saved).unwrap();
+        recalculate(ctx, false).unwrap();
         let (lease, _) = workload.acquire().unwrap();
         assert_eq!(
             request(&root, Action::Run).await.unwrap_err(),
             "server-updating"
         );
-        assert!(ctx.backups.summary()["last"].is_null());
+        assert_eq!(ctx.backups.summary()["last"], failed["last"]);
         workload.release(&lease).unwrap();
         let dir = settings.folder_for(&root).unwrap();
         std::fs::remove_dir(&dir).unwrap();

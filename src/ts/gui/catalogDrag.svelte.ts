@@ -318,9 +318,10 @@ export function createCatalogDrag(options: CatalogDragOptions) {
         }, { signal, capture: true })
         node.addEventListener('dragstart', event => event.preventDefault(), { signal })
         // The click that ends a drag or a hold is not a tap, wherever it lands; a later press clears a click that never came.
+        // A keyboard activation has no press before it and reports no click count.
         window.addEventListener('pointerdown', () => { swallowClick = false }, { signal, capture: true })
         window.addEventListener('click', event => {
-            if (!swallowClick) return
+            if (!swallowClick || event.detail === 0) return
             swallowClick = false
             event.preventDefault()
             event.stopPropagation()

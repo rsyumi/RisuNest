@@ -258,6 +258,10 @@ pub(super) fn entries(set: &Path) -> Result<Vec<Entry>> {
             continue;
         }
         let snapshot = read_source(&path).ok().and_then(|v| v.2);
+        // A running backup may delete a listed snapshot before it is read.
+        if snapshot.is_none() && !path.join(MARKER).try_exists()? {
+            continue;
+        }
         all.push(Entry { path, id, snapshot });
     }
     all.sort_by_cached_key(|e| std::cmp::Reverse((e.id[..16].to_owned(), snapshot_number(&e.id))));
@@ -265,10 +269,11 @@ pub(super) fn entries(set: &Path) -> Result<Vec<Entry>> {
 }
 fn contents(dir: &Path) -> Result<Vec<fs::DirEntry>> {
     check_path(dir)?;
-    if !dir.try_exists()? {
-        return Ok(vec![]);
+    match fs::read_dir(dir) {
+        Ok(entries) => Ok(entries.collect::<std::io::Result<_>>()?),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(vec![]),
+        Err(e) => Err(e.into()),
     }
-    Ok(fs::read_dir(dir)?.collect::<std::io::Result<_>>()?)
 }
 fn owned_snapshot(path: &Path, stage: bool) -> Result<Vec<PathBuf>> {
     let mut files = vec![];
@@ -396,7 +401,12 @@ pub(super) fn size(dir: &Path, check: &dyn Fn() -> Result<()>) -> Result<u64> {
                     stack.push(e.path());
                 }
             } else if e.file_type()?.is_file() {
-                total += e.metadata()?.len();
+                // The status is read while a backup moves and deletes files.
+                match e.metadata() {
+                    Ok(meta) => total += meta.len(),
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+                    Err(e) => return Err(e.into()),
+                }
             }
         }
     }

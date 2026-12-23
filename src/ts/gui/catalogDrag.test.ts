@@ -6,8 +6,38 @@ const pointer = (target: EventTarget, type: string, y: number) =>
     target.dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, pointerId: 1, pointerType: 'mouse', button: 0, clientX: 100, clientY: y }))
 
 afterEach(() => {
+    vi.useRealTimers()
     vi.unstubAllGlobals()
     document.body.replaceChildren()
+})
+
+it('ignores the click that ends a touch hold, but not a keyboard activation after a hold that sent none', () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const card = document.createElement('div')
+    Object.assign(card.dataset, { catalogItem: '', catalogKind: 'character', catalogId: 'a' })
+    document.body.append(card)
+    const activated = vi.fn()
+    card.addEventListener('click', activated)
+    const drag = createCatalogDrag({
+        layout: () => 'grid',
+        restricted: () => false,
+        canDrag: () => true,
+        accepts: () => true,
+        commit: vi.fn(),
+        release: vi.fn(),
+        scroller: () => null,
+    })
+    const installed = drag.surface(document.body)
+    drag.press(new PointerEvent('pointerdown', { pointerId: 1, pointerType: 'touch', button: 0 }), card)
+    vi.advanceTimersByTime(400)
+    window.dispatchEvent(new PointerEvent('pointerup', { pointerId: 1, pointerType: 'touch' }))
+
+    const click = (detail: number) => card.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, detail }))
+    click(0)
+    expect(activated).toHaveBeenCalledOnce()
+    click(1)
+    expect(activated).toHaveBeenCalledOnce()
+    installed.destroy()
 })
 
 it('scrolls the list down while a drag rests just above the dock that covers its bottom', () => {
