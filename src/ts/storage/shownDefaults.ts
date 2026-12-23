@@ -61,7 +61,8 @@ export function recordShownDefaults(stored: object, storedChats: number, shown: 
     if (storedChats === 0 && shown.chats.length === 1) {
         firstChats.set(shown.chaId, { id: shown.chats[0].id, unused: true })
         createdFirstChats.add(shown.chats[0].id)
-    } else firstChats.delete(shown.chaId)
+    // A write that still reads a revision before `storedAt` finds the chat only here.
+    } else if (firstChat?.storedAt === undefined) firstChats.delete(shown.chaId)
 }
 
 /** Whether a value the other side of a comparison lacks is only a default shown for it. `components` start a unit key and end with the ID. */
