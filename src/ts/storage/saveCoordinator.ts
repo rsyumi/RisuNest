@@ -5209,6 +5209,16 @@ export class SaveCoordinator {
         }
     }
 
+    /** A row written while the deletion of its chat was being applied goes with the chat. */
+    dropDeletedConversationMutations(affectedKeys: readonly string[]): void {
+        if (this.pendingConversationMutations.length === 0) return
+        const affected = new Set(affectedKeys)
+        this.pendingConversationMutations = this.pendingConversationMutations.filter(({ event: { characterId, conversationId } }) =>
+            (!affected.has(JSON.stringify(['exists', 'character', characterId])) &&
+                !affected.has(JSON.stringify(['exists', 'conversation', characterId, conversationId]))) ||
+            this.dependencies.captureCharacter(characterId)?.chats.some((chat) => chat.id === conversationId))
+    }
+
     private acknowledgeConversationMutations(
         persisted: readonly PendingConversationMutation[],
         revision: DataRevision,

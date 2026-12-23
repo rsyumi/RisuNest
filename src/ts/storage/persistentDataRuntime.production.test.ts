@@ -55,7 +55,7 @@ import {
 } from './workingSetCatalog'
 import { workingSetResidency } from './workingSetResidency'
 import { canonicalJson, PersistentMutationFencedError, SaveCoordinator, type PersistentCharacterAssetOwnerHead } from './saveCoordinator'
-import { capturePersistentRoot, createPersistentDataRuntime } from './persistentDataRuntime'
+import { capturePersistentRoot, createPersistentDataRuntime, type PersistentDataRuntime } from './persistentDataRuntime'
 import { IndexedDbPersistentDataStore } from './indexedDbPersistentDataStore'
 import { prepareUpstreamImport } from './importedIdentity'
 import { preparePersistentRootForWorkingSet } from './databasePreparation'
@@ -1491,11 +1491,12 @@ describe('received changes around the selected character or conversation', () =>
             atProjection.push({ selected: get(selectedCharID), character: current?.chaId, conversation: current?.chats[current.chatPage ?? 0]?.id })
             deriveMirrors()
         }
-        const receive = async (units: (string | PersistentUnitMutation)[], messages: ConversationMutation[] = []) => {
+        const receive = async (units: (string | PersistentUnitMutation)[], messages: ConversationMutation[] = [], meanwhile?: () => void) => {
             const mutations = units.map((unit): PersistentUnitMutation => typeof unit === 'string' ? { key: unit, type: 'delete' } : unit)
             store.lwwStageReceive = async () => undefined
             store.lwwFinishReceive = async () => undefined
             store.lwwApplyReceive = async () => {
+                meanwhile?.()
                 const result = mutations.length + messages.length === 0
                     ? { revision: runtime.revision }
                     : await store.commit({ expectedRevision: runtime.revision, unitMutations: mutations, conversations: messages })
@@ -1507,9 +1508,16 @@ describe('received changes around the selected character or conversation', () =>
         return { store, runtime, receive, saveFailures, atProjection }
     }
 
-    it.each([true, false])('returns to no selection when the selected character is removed (windowed=%s)', async (windowed) => {
+    // Holds the whole open chat, as a send or a script does, and writes a row into it.
+    const rowForOpenChat = async (runtime: PersistentDataRuntime) => {
+        const owner = await runtime.acquireCompleteConversation('row', runtime.captureSelectedConversationTarget()!)
+        onTestFinished(() => owner.release())
+        return () => { runtime.getActiveConversationSession()!.append({ role: 'user', data: 'unsaved', chatId: 'unsaved' }) }
+    }
+
+    it.each([[true, false], [false, false], [true, true], [false, true]])('returns to no selection when the selected character is removed (windowed=%s, unsaved row=%s)', async (windowed, unsaved) => {
         const { store, runtime, receive, saveFailures, atProjection } = await receiveRuntime(windowed, 1)
-        await receive(['["exists","character","char-b"]'])
+        await receive(['["exists","character","char-b"]'], [], unsaved ? await rowForOpenChat(runtime) : undefined)
 
         expect(atProjection[0]).toEqual({ selected: -1, character: undefined, conversation: undefined })
         flushSync()
@@ -1654,11 +1662,12 @@ describe('received changes around the selected character or conversation', () =>
         expect((await store.readConversationMetadata('char-b', 'b-chat-2'))!.value.conversation).toMatchObject({ name: 'Renamed', note: 'Stored note', modules: ['module-a'] })
     })
 
-    it.each([true, false])('opens the first remaining conversation when the open one is removed (windowed=%s)', async (windowed) => {
+    it.each([[true, false], [false, false], [true, true], [false, true]])('opens the first remaining conversation when the open one is removed (windowed=%s, unsaved row=%s)', async (windowed, unsaved) => {
         const { store, runtime, receive, saveFailures, atProjection } = await receiveRuntime(windowed, 1, 1, ['b-chat-1', 'b-chat-2', 'b-chat-3'])
         const remaining = (await store.readConversation('char-b', 'b-chat-1'))!.value
+        const row = unsaved ? await rowForOpenChat(runtime) : undefined
         const commit = vi.spyOn(store, 'commit')
-        await receive(['["exists","conversation","char-b","b-chat-2"]'])
+        await receive(['["exists","conversation","char-b","b-chat-2"]'], [], row)
 
         expect(atProjection[0]).toEqual({ selected: 1, character: 'char-b', conversation: 'b-chat-1' })
         await vi.waitFor(() => {
