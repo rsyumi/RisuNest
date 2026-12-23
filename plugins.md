@@ -892,6 +892,10 @@ key, including the characters and chats nested in a newer read.
 - A copy, or another object of the same target, does not undo your own saves: a value equal to
   the newest read is not a change. To take a saved change back, change the object you saved or
   read again.
+- The `message` list of a chat is one field. While no reply is being generated, a changed list
+  replaces the whole stored list. That removes messages your object does not have, such as a
+  reply that finished after your read or a message you saved with another object. Read the
+  chat again after a reply ends and before you change its messages.
 - A target your plugin never read is compared with its current value when the setter is called.
 - An object read before the library was replaced (connecting to a sync target, restoring a
   backup, or switching libraries) is rejected with a stale read baseline error. Read the
@@ -903,13 +907,13 @@ update other messages while the reply continues, even if the read predates the r
 A message without a `chatId` is found by its content and its neighbors. When neither shows
 where an edited or removed message is now, the setter is rejected with a stale read baseline
 error and saves nothing. Read the chat again and repeat the edit.
-
-If you save copies of a chat, give each message you add a `chatId`. Without one, a message in
-a later copy replaces the message you saved before only when its text continues that message.
-Otherwise both are kept.
 The next stream chunk updates the reply's `data` and preserves its plugin-owned fields.
 If an output script is editing the conversation, the setter waits for that invocation to
 finish and resolves after its own changes are saved.
+
+If you save copies of a chat while a reply is generated, give each message you add a `chatId`.
+Without one, a message in a later copy replaces the message you saved before only when its
+text continues that message. Otherwise both are kept.
 
 `setDatabaseLite` can include `characters` during reply output when all changes within
 `characters` belong to the generating conversation. Use `setDatabase` for other character

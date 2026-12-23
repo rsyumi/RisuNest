@@ -914,6 +914,9 @@ your plugin did not change is kept.
 - An object your plugin saved is compared with what it held at that save, so one object
   can be saved again after each change. A copy or another object of the same target does
   not undo those saves.
+- The `message` list of a chat is one field. While no reply is being generated, a changed
+  list replaces the whole stored list, so read the chat again after a reply ends and
+  before you change its messages.
 - A target your plugin never read is compared with its current value.
 - An object read before the library was replaced (connecting to a sync target,
   restoring a backup, switching libraries) is rejected with a stale read baseline

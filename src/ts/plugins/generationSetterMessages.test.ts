@@ -151,6 +151,22 @@ describe('rows of a plugin write beside other writers', () => {
         ])
     })
 
+    it.each([['an edit', '=d p=e', 'x p=e'], ['a removal', 'p=e', 'x p=e']])('does not take another row for one that was gone at the last save on %s', (_name, submitted, expected) => {
+        const registry = new PluginReadBaselines('synthetic-plugin', () => 1)
+        const chat = registry.track({ id: 'chat', message: rows('=a') }, 'conversation', target, 1)
+        const save = (text: string, current: Message[]) => {
+            chat.message = rows(text)
+            const intents = registry.intent(chat, 'conversation', target, {})
+            const list = intents[0].value as Message[]
+            const plan = planGenerationSetterRanges(getPluginMessageBaseline(list), list, current, new Set())
+            registry.acceptSaved(chat, 'conversation', target, intents, 1, plan.rows)
+            return apply(current, plan.ranges)
+        }
+        const stored = save('=b p=c', [])
+        expect(show(stored, 'p')).toBe('p=c')
+        expect(show(save(submitted, [...rows('x'), ...stored]), 'p x')).toBe(expected)
+    })
+
     it('ignores a row whose place cannot be proven when the plugin did not change it', () => {
         expect(plan('a =b', 'a s=other', 'a=edited =b')).toBe('a=edited s=other')
     })

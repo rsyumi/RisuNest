@@ -186,6 +186,8 @@ export interface PluginMessageFingerprints {
     positionKeys?: Map<number, number>
     /** IDs the store gave to rows that the plugin holds without one, or with a repeated one. */
     storedIds?: Map<number, number>
+    /** Rows that the plugin still holds although they were not in the store at the save. */
+    gone?: Set<number>
     ids: Float64Array
     digests: Float64Array
 }
@@ -573,8 +575,8 @@ interface Baseline {
     saved?: StoredValue
     /** What the objects that were saved held then, by token, the latest save last. */
     objects: Map<string, StoredValue>
-    /** The tokens of saved objects that `objects` holds no longer. */
-    dropped: Set<string>
+    /** The numbers of the saved objects that `objects` holds no longer. */
+    dropped: Set<number>
 }
 
 // A plugin keeps few objects of one target that it saves again. Older ones fall back to the target's baselines.
@@ -624,6 +626,8 @@ function withSavedRows(read: BaselineNode, saved: StoredValue | undefined): Base
     const list = read instanceof ObjectNode && read.children.get('message')
     return rows && list instanceof MessageListNode ? withRecordField(read as ObjectNode, 'message', new MessageListNode(list.rows, rows)) : read
 }
+
+const tokenNumber = (token: string) => Number(token.slice(token.lastIndexOf('.') + 1))
 
 const conversationTarget = (characterId: string, conversationId: unknown) => JSON.stringify([characterId, conversationId])
 
@@ -760,7 +764,7 @@ export class PluginReadBaselines {
             const held = baseline!.objects.get(token)
             if (held) return this.compose(kind, target, withFields(baseline!.read, held))
             // An object that was never saved holds nothing of the saves since the read.
-            if (baseline!.read && !baseline!.dropped.has(token)) return withSavedRows(this.compose(kind, target)!, baseline!.saved)
+            if (baseline!.read && !baseline!.dropped.has(tokenNumber(token))) return withSavedRows(this.compose(kind, target)!, baseline!.saved)
         }
         if (baseline?.read) {
             if (baseline.saved) newest.differs = true
@@ -870,7 +874,7 @@ export class PluginReadBaselines {
         for (const oldest of baseline.objects.keys()) {
             if (baseline.objects.size <= SAVED_OBJECTS_PER_TARGET) break
             baseline.objects.delete(oldest)
-            baseline.dropped.add(oldest)
+            baseline.dropped.add(tokenNumber(oldest))
         }
         // Another object may hold older values in its other fields, and those were not stored.
         if (baseline.read) baseline.saved = withStored(baseline.saved ?? baseline.read, saved, fields)

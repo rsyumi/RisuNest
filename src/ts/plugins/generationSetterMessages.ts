@@ -136,9 +136,16 @@ export function planGenerationSetterRanges(
     const liveIds = Float64Array.from(current, row => pluginMessageIdDigest(row.chatId))
     const next = indexes(nextIds), live = indexes(liveIds)
 
-    const locate = (rows: PluginMessageFingerprints) => {
-        const { storedIds, ids } = rows
+    const locate = (rows: PluginMessageFingerprints): Int32Array => {
+        const { storedIds, ids, gone } = rows
         const known = storedIds ? ids.map((id, index) => storedIds.get(index) ?? id) : ids
+        if (gone) {
+            const held = [...ids.keys()].filter(index => !gone.has(index))
+            const places = locate({ ids: Float64Array.from(held, index => known[index]), digests: Float64Array.from(held, index => rows.digests[index]) })
+            const all = new Int32Array(ids.length).fill(GONE)
+            held.forEach((row, index) => { all[row] = places[index] })
+            return all
+        }
         const found = matchRows(known, rows.digests, liveIds, currentContents)
         const { matched, taken } = found
         const end = enclosing(matched, current.length)
@@ -241,6 +248,7 @@ export function planGenerationSetterRanges(
             if (unchanged || place === GONE) {
                 // An edit of a row that another writer removed has no place.
                 if (!unchanged) nextDigests[index] = list.rows.digests[row]
+                if (place !== UNPROVEN) (rows.gone ??= new Set()).add(index)
                 storedAs(index, list.rows.storedIds?.get(row) ?? -1)
                 return
             }
