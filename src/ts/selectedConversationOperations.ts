@@ -231,7 +231,8 @@ export function createSelectedConversationOperations(
                 void preparation.catch(() => { controller = null })
                 const location = () => {
                     if (!references) return null
-                    if (!controller) {
+                    // A switch that did not leave the chat ends the preparation, not the place of the message.
+                    if (!controller || controller.isOwnerCurrent?.() === false) {
                         // A compound editor may promote only while its captured row key still holds.
                         const live = dependencies.getCurrentViewportSource()?.snapshot()
                         return live?.sourceToken === input.sourceToken && live.keyAt(input.absoluteIndex) === input.rowKey
@@ -289,10 +290,7 @@ export function createSelectedConversationOperations(
                 owned = true
                 return prepare()
             }) : prepare())
-            const live = dependencies.getCurrentViewportSource()?.snapshot()
-            // A switch that did not leave the chat ends the preparation, not the place of the message.
-            const ended = !!editor && !!prepared && !prepared.isOwnerCurrent?.() &&
-                live?.sourceToken === intent.sourceToken && live.keyAt(intent.absoluteIndex) === intent.rowKey
+            const ended = !!editor && prepared?.isOwnerCurrent?.() === false && editor.location() === intent.absoluteIndex
             if (ended) owned = true
             const controller = ended ? await prepare() : prepared
             if (controller) {

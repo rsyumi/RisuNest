@@ -2262,6 +2262,17 @@ describe('pressing what is still open while something else opens', () => {
         return selected ? [selected.chaId, selected.chats[selected.chatPage].id] : null
     }
 
+    function holdNextRead(runtime: ProductionApp['runtime']) {
+        let resume = () => {}
+        const held = new Promise<void>((resolve) => { resume = resolve })
+        const read = runtime.store.readConversationMetadata.bind(runtime.store)
+        const reading = vi.spyOn(runtime.store, 'readConversationMetadata').mockImplementationOnce(async (...args) => {
+            await held
+            return read(...args)
+        })
+        return { resume, started: () => vi.waitFor(() => expect(reading).toHaveBeenCalled()) }
+    }
+
     it.each<[Press, Press, 'at once' | 'while it reads', 'windowed' | 'complete']>([
         ['other character', 'open character', 'at once', 'windowed'],
         ['other character', 'open character', 'while it reads', 'windowed'],
@@ -2297,18 +2308,11 @@ describe('pressing what is still open while something else opens', () => {
             }
             append('Synthetic row before the presses')
 
-            let resume = () => {}
-            const held = new Promise<void>((resolve) => { resume = resolve })
-            const readMetadata = runtime.store.readConversationMetadata.bind(runtime.store)
-            const reading = vi.spyOn(runtime.store, 'readConversationMetadata')
-            if (timing === 'while it reads') reading.mockImplementationOnce(async (...args) => {
-                await held
-                return readMetadata(...args)
-            })
+            const reading = timing === 'while it reads' ? holdNextRead(runtime) : null
             const older = press[first]()
-            if (timing === 'while it reads') await vi.waitFor(() => expect(reading).toHaveBeenCalled())
+            await reading?.started()
             expect(await press[second]()).toBe(true)
-            resume()
+            reading?.resume()
 
             const opened = await older
             expect(shown(app)).toEqual([ownerId, selectedId])
@@ -2329,15 +2333,23 @@ describe('pressing what is still open while something else opens', () => {
         })
     })
 
-    it('leaves the target of a send that started meanwhile as it is', async () => {
+    it.each<[Press, Press, 'at once' | 'while it reads']>([
+        ['other character', 'open character', 'at once'],
+        ['other character', 'open character', 'while it reads'],
+        ['other chat', 'open chat', 'at once'],
+        ['other chat', 'open chat', 'while it reads'],
+    ])('leaves the target of a send that started between %s and %s, pressed %s, as it is', async (first, second, timing) => {
         await withProductionApp(twoChatLibrary(), async (app) => {
             const press = await openPresses(app)
             expect(await press['open character']()).toBe(true)
-            const older = press['other character']()
+            const reading = timing === 'while it reads' ? holdNextRead(app.runtime) : null
+            const older = press[first]()
+            await reading?.started()
             const reservation = app.generation.reserveGeneration()!
             try {
                 const target = app.runtime.captureSelectedConversationTarget()
-                expect(await press['open character']()).toBe(true)
+                expect(await press[second]()).toBe(true)
+                reading?.resume()
                 expect(await older).toBe(false)
                 expect(app.runtime.captureSelectedConversationTarget()).toEqual(target)
                 expect(shown(app)).toEqual([ownerId, selectedId])

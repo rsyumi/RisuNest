@@ -642,8 +642,11 @@ it.each(['another chat opens', 'its character closes'] as const)('keeps the plac
     expect(chatRow(4990)).toBeNull()
 }, 60_000)
 
-it('stores the text of an open editor after its chat is pressed again while another chat opens', async () => {
-    const { runtime, rowAt, messages, storesMessages } = await mountMovingChat()
+it.each([
+    ['with an ID', 'as it is'], ['with an ID', 'after the whole chat was loaded'], ['with an ID', 'after the screen was left and shown again'],
+    ['without an ID', 'as it is'], ['without an ID', 'after the whole chat was loaded'], ['without an ID', 'after the screen was left and shown again'],
+] as const)('stores the text of an open editor of a message %s once its chat was pressed again while another chat opened, %s', async (id, saved) => {
+    const { runtime, rowAt, messages, storesMessages } = await mountMovingChat(id === 'without an ID' ? 5 : undefined)
     const { changeChatTo } = await import('src/ts/globalApi.svelte')
     const preparations = vi.spyOn(runtime, 'captureWindowedMessageMutation')
     const editor = () => rowAt(5)?.querySelector<HTMLTextAreaElement>('.message-edit-area') ?? null
@@ -657,7 +660,15 @@ it('stores the text of an open editor after its chat is pressed again while anot
     expect(await changeChatTo(interactionConversationId)).toBe(true)
     expect(await other).toBe(false)
 
-    expect(editor()?.value).toBe('typed text')
+    if (saved === 'after the whole chat was loaded') {
+        const lease = await runtime.acquireCompleteConversation('synthetic-panel')
+        releaseComplete = () => lease.release()
+    } else if (saved === 'after the screen was left and shown again') {
+        mounted!.showChat(false)
+        await vi.waitFor(() => expect(rowAt(5)).toBeUndefined())
+        mounted!.showChat(true)
+    }
+    await vi.waitFor(() => expect(editor()?.value).toBe('typed text'), { timeout: 5000 })
     rowAt(5)!.querySelector<HTMLButtonElement>('.button-icon-edit')!.click()
     await storesMessages(messages.map((message, index) => index === 5 ? 'typed text' : message.data))
 }, 60_000)
