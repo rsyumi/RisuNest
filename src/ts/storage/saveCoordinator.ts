@@ -1,7 +1,7 @@
 import type { WindowedConversationOverlay } from './windowedConversationOverlay'
 import type { PluginStorageWriteCheck } from '../plugins/pluginStorageProtection'
 import type { ConversationRowsRewrite } from '../conversationViewportSource'
-import { fillShownDetail, fitWriteToStore, hasShownDefaults, omitShownDefaults, restoreShownDefaults, storeFirstChat, storeWrittenFirstChats, withShownConversationDefaults } from './shownDefaults'
+import { fillShownDetail, fitWriteToStore, hasShownDefaults, noteStoredFirstChats, omitShownDefaults, restoreShownDefaults, storeFirstChat, storeWrittenFirstChats, withShownConversationDefaults } from './shownDefaults'
 import { conversationPatch, captureMaterializedCharacter, captureMaterializedConversation, diffMaterializedCharacter, diffFields } from './persistentUnitCapture'
 import { isTauri } from '../platform'
 import { Mutex } from '../mutex'
@@ -5710,6 +5710,7 @@ export class SaveCoordinator {
     private async commitAtRevision(input: WorkingSetCommit): Promise<{ revision: DataRevision }> {
         this.operationTrace?.phase('write-entry', input.expectedRevision)
         const result = await this.dependencies.store.commit(input)
+        noteStoredFirstChats(input, result.revision)
         this.operationTrace?.phase('write-outcome', result.revision)
         this.lastCommitExpectedRevision = input.expectedRevision
         const authority = this.windowedCharacterBaseline?.authority
