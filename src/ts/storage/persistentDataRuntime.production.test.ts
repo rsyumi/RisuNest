@@ -2221,6 +2221,27 @@ describe('received changes around the selected character or conversation', () =>
         expect(saveFailures).toEqual([])
     })
 
+    it.each([['a person', true], ['a plugin', true], ['a person', false], ['a plugin', false]] as const)('keeps a first chat writable for %s after a plugin write to it found the storage full (opened again=%s)', async (writer, again) => {
+        const { runtime, store, open, live, save, storedChats } = await openHalfReceived(true, [])
+        await save()
+        const access = pluginAccess({ runtime, store }), context = { pluginName: 'synthetic', signal: new AbortController().signal }
+        const index = getDatabase().characters.findIndex((value) => value.chaId === 'new')
+        const chat = (await access.getChatFromIndex(index, 0, context))!, id = chat.id!
+        const commit = vi.spyOn(store, 'commit').mockRejectedValueOnce(new DOMException('full', 'QuotaExceededError'))
+        await expect(access.setChatToIndex(index, 0, { ...chat, name: 'Refused' }, context)).rejects.toThrow('full')
+        commit.mockRestore()
+        if (again) expect(await open()).toBe(true)
+        await save()
+        if (writer === 'a person') {
+            const lease = await runtime.acquireCompleteConversation('bound-editor', runtime.captureSelectedConversationTarget())
+            live().chats[0].note = 'Written later'
+            lease.release()
+        } else await access.setChatToIndex(index, 0, { ...(await access.getChatFromIndex(index, 0, context))!, note: 'Written later' }, context)
+        await save()
+        expect(await storedChats()).toEqual([id])
+        expect((await store.readConversationMetadata('new', id))!.value.conversation.note).toBe('Written later')
+    })
+
     it('saves a rename after every receive around chats that lack fields', async () => {
         const { store, runtime, receive, field, live, save, stored, storedChats, saveFailures } = await openHalfReceived(true, ['new-chat'])
         const rename = async (id: string, name: string) => {
