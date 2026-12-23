@@ -9,8 +9,10 @@ import { safeStructuredClone } from './safeStructuredClone'
 import { toAbsoluteIndex } from './process/historyWindowIndex'
 import {
     addResponseCandidate,
+    apartFrom,
     captureResponseVariants,
     holdsRerollStart,
+    isShownReply,
     projectResponseVariant,
     recoverRerollMessages,
     rerollStart,
@@ -169,11 +171,9 @@ async function runResponseCandidate(options: GenerateResponseCandidateOptions): 
         const suffix = chat.message.slice(start)
         const generated = suffix.filter(message => !followingIds.has(message.chatId))
         const following = suffix.filter(message => followingIds.has(message.chatId))
-        // A script can answer the finished reply. The rows from its answer on follow the candidate.
-        if (!responseRange(generated)) {
-            const last = generated.findLastIndex(message => message.role === 'char' && !message.isComment && !message.disabled)
-            following.unshift(...generated.splice(last + 1))
-        }
+        // A script can answer the finished reply or put a comment behind it. Such rows follow the candidate.
+        following.unshift(...generated.splice(generated.findLastIndex(isShownReply) + 1)
+            .map(row => apartFrom(original.slice(0, recovery.responseCount), row, options.createId)))
         const projected = addResponseCandidate(variants, generated, options.createId)
         if (!projected) return false
         const trailing = original.slice(recovery.responseCount)
