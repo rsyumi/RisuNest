@@ -577,6 +577,35 @@ test('records the picture of a row in a windowed chat once', async () => {
     expect(pictures()).toEqual(['happy', 'happy', 'happy', 'sad', 'happy'])
 })
 
+type ShownText = [index: number, text: string, part?: true]
+const answer: ShownText[] = [[2, 'sad'], [3, 'happy A']]
+test.each<[string, ShownText[], string]>([
+    ['an answer of two messages after one of a single message', [[3, 'happy'], [4, 'sad'], [3, 'angry'], [3, 'happy'], [4, 'sad']], 'sad'],
+    ['the messages after one that matched nothing', [[3, 'plain'], [4, 'sad'], [3, 'angry'], [3, 'plain'], [4, 'sad']], 'sad'],
+    ['a message that was deleted and put back', [
+        [0, 'happy 0'], [1, 'angry'], [2, 'happy 2'], [3, 'sad'], [1, 'happy 2'], [2, 'sad'], [1, 'angry'], [2, 'happy 2'], [3, 'sad'],
+    ], 'sad'],
+    ['an answer after one without a picture', [[5, 'happy'], [5, 'plain'], [1, 'sad'], [5, 'happy']], 'happy'],
+    ['a translated sentence after another answer', [
+        [5, 'happy'], [5, 'sad', true], [5, 'angry'], [5, 'plain', true], [5, 'happy'], [5, 'sad', true],
+    ], 'sad'],
+    ['the last answer when an older row is drawn again', [...answer, [2, 'sad']], 'happy'],
+    ['an older row that is drawn for the first time, when the rows after it are drawn again', [...answer, [0, 'angry'], [2, 'sad'], [3, 'happy A']], 'angry'],
+    ['the last answer when an older row is drawn after a stream', [
+        ...answer, ...Array.from({ length: 20 }, (_, end): ShownText => [4, `angry${' word'.repeat(end)}`]), [3, 'happy A'], [2, 'sad'],
+    ], 'angry'],
+])('shows the picture of %s in a windowed chat', async (_name, shown, picture) => {
+    const { char } = installConversation(['happy', 'sad', 'angry'].map((name) => ({ ...statusPanel, in: name, out: `@@emo ${name}` })))
+    char.emotionImages = ['happy', 'sad', 'angry'].map((name) => [name, `${name}.png`])
+    CharEmotion.set({})
+    for (const [index, text, rowPart] of shown) {
+        await processScriptFull(char, text, 'editdisplay', index, {}, {
+            cache: 'bypass', regexWorker: false, captureContext: capturedContext(char, {}), rowPart,
+        })
+    }
+    expect(get(CharEmotion)[char.chaId].at(-1)?.[0]).toBe(picture)
+})
+
 test('writes an @@inject again when the message has its earlier text again', async () => {
     const { char, chat } = installConversation([
         { ...statusPanel, in: 'draft', out: 'final' },
