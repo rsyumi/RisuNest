@@ -3,6 +3,7 @@ import DOMPurify from 'dompurify';
 import { prepareYouTubeIframe } from './youtubeEmbed';
 import { hasCbsSyntax } from './cbsSyntax';
 import { CbsHistoryAccessError, type CbsHistoryAccess } from '../cbsHistoryAccess';
+import type { SharedHistory } from '../process/sharedHistory';
 import markdownit from 'markdown-it'
 import { appVer, getCurrentCharacter, getDatabase, type Database, type character, type customscript, type loreBook, type triggerscript } from '../storage/database.svelte';
 import { DBState, selIdState } from '../stores.svelte';
@@ -1252,7 +1253,6 @@ function initMatcher(){
         getPersonaPrompt: () => activeMatcherContext?.personaPrompt ?? getPersonaPrompt(),
         risuChatParser: risuChatParser,
         makeArray: makeArray,
-        safeStructuredClone: safeStructuredClone,
         parseArray: parseArray,
         parseDict: parseDict,
         getChatVar: (key) => readMatcherChatVar(activeMatcherContext, key),
@@ -1287,6 +1287,11 @@ function initMatcher(){
     matcherInitialized = true
 }
 
+/** A text that evaluates nothing parses the same in every context, so its result can be shared. */
+function noteEvaluation(context: Pick<matcherArg, 'sharedHistory'>): void {
+    if (context.sharedHistory) context.sharedHistory.evaluated = true
+}
+
 function matcher (p1:string,matcherArg:matcherArg,vars:{[key:string]:string}|null = null ):{
     text:string,
     var:{[key:string]:string}
@@ -1296,6 +1301,7 @@ function matcher (p1:string,matcherArg:matcherArg,vars:{[key:string]:string}|nul
 
     try {
         if(p1.startsWith('? ')){
+            noteEvaluation(matcherArg)
             const substring = p1.substring(2)
             return calcString(substring).toString()
         }
@@ -1307,6 +1313,7 @@ function matcher (p1:string,matcherArg:matcherArg,vars:{[key:string]:string}|nul
             const args = colonIndex === -1 ? [] : p1.substring(colonIndex + separator.length).split(separator)
             const previousContext = activeMatcherContext
             activeMatcherContext = matcherArg
+            noteEvaluation(matcherArg)
             try {
                 return callback(p1, matcherArg, args,vars)
             }
@@ -1779,6 +1786,7 @@ export function risuChatParser(da:string, arg:{
     projectedChatID?:number
     historyOffset?:number
     historyAccess?: CbsHistoryAccess
+    sharedHistory?: SharedHistory
     db?:Database
     chara?:string|character
     rmVar?:boolean,
@@ -1852,6 +1860,7 @@ export function risuChatParser(da:string, arg:{
         projectedChatID: arg.projectedChatID,
         historyOffset: arg.historyOffset,
         historyAccess: arg.historyAccess,
+        sharedHistory: arg.sharedHistory,
         chara: chara,
         rmVar: arg.rmVar ?? false,
         db: db,
@@ -1929,6 +1938,7 @@ export function risuChatParser(da:string, arg:{
                         }
                         break
                     }
+                    noteEvaluation(arg)
                     const matchResult = blockStartMatcher(dat, matcherObj)
                     if(matchResult.type === 'nothing'){
                         nested[0] += `{{${dat}}}`
@@ -2006,6 +2016,7 @@ export function risuChatParser(da:string, arg:{
                     }
                 }
                 if(dat.startsWith('call::')){
+                    noteEvaluation(arg)
                     if(arg.callStack && arg.callStack > 20){
                         nested[0] += `ERROR: Call stack limit reached`
                         break

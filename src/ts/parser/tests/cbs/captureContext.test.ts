@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { writable } from 'svelte/store'
+import { get, writable } from 'svelte/store'
 import { beforeEach, expect, test, vi } from 'vitest'
 import type { Database, Message, character, customscript } from '../../../storage/database.svelte'
 import type { ChatScreenshotRenderContext } from '../../../chatScreenshotRange'
@@ -72,6 +72,7 @@ vi.mock('../../../storage/persistentDataRuntime.svelte', async (importOriginal) 
 vi.mock('../../../process/request/request', () => ({ requestChatData: vi.fn() }))
 vi.mock('../../../translator/bergamotTranslator', () => ({ bergamotTranslate }))
 
+const { CharEmotion } = await import('../../../stores.svelte')
 const { ParseMarkdown, risuChatParser, trimMarkdown } = await import('../../parser.svelte')
 const { processScriptFull } = await import('../../../process/scripts')
 const {
@@ -853,6 +854,34 @@ test('stores the display recovery record of the selected chat before a translati
     } finally {
         await installDisplayRecovery(null)
     }
+})
+
+test('records the pictures of the parts of a translated row once', async () => {
+    const owner = makeCharacter('Translation owner')
+    owner.chats[0].id = 'translated-pictures'
+    owner.emotionImages = [['happy', 'happy.png'], ['sad', 'sad.png']]
+    live.database = {
+        ...makeDatabase(owner, 'Translation owner'),
+        translatorType: 'bergamot', translator: 'ko', aiModel: 'gpt', htmlTranslation: false, combineTranslation: true,
+    } as Database
+    const presetRegex = ['happy', 'sad'].map((name) => ({ comment: '', in: name, out: `@@emo ${name}`, type: 'editdisplay' } as customscript))
+    const show = async () => {
+        for (let part = 0; part < 2; part++) bergamotTranslate.mockImplementationOnce(async (text) => text)
+        await translateHTML('<p>first happy<br>second sad</p>', false, owner, 0, false, {
+            scriptContext: {
+                presetRegex, moduleRegexScripts: [], moduleAssets: [], dynamicAssets: false, dynamicAssetsEditDisplay: false,
+                parserContext: {
+                    database: live.database, character: owner, userName: '', personaPrompt: '', modules: [], moduleLorebooks: [],
+                    selectedCharID: 0, chatVariables: {}, globalChatVariables: {}, currentTime: 1,
+                },
+            },
+        })
+    }
+    const pictures = () => get(CharEmotion)[owner.chaId]?.map(([name]) => name)
+    await show()
+    expect(pictures()).toEqual(['happy', 'sad'])
+    await show()
+    expect(pictures()).toEqual(['happy', 'sad'])
 })
 
 test('uses frozen CBS values after the live database, persona, variables, and modules change', () => {
