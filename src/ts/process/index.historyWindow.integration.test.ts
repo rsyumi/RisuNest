@@ -1812,7 +1812,9 @@ describe('a windowed send through the production runtime', () => {
             const { alertInput } = await import('../alert')
             const { RegexExecutor } = await import('./regexExecutor')
             const scripts = (seed: Database) => {
+                seed.characters[0].emotionImages = [['smile', 'smile.png']]
                 seed.characters[0].customscript = [
+                    { comment: '', type: 'editoutput', in: 'answer', out: '@@emo smile', ableFlag: false },
                     { comment: '', type: 'editoutput', in: 'answer', out: 'ANSWER', ableFlag: false },
                     { comment: '', type: 'editoutput', in: '$', out: ' after {{previous_char_chat}}', ableFlag: false }] as never
                 // The removal cannot be stored any more once the chat changes, but the text of the listener stays.
@@ -1821,6 +1823,7 @@ describe('a windowed send through the production runtime', () => {
             }
             const answered = async (send = {}) => {
                 let changed = false
+                CharEmotion.set({})
                 const change = async () => {
                     if (changed || !vi.mocked(requestChatData).mock.calls.length) return
                     changed = true
@@ -1845,6 +1848,7 @@ describe('a windowed send through the production runtime', () => {
             }
             const text = `ANSWER${moment === 'a listener' ? ' listener' : ''} plugin after edited`
             expect(await answered()).toEqual({ sent: true, stored: [...last.slice(0, 9), 'edited', text], alerts: [] })
+            expect(get(CharEmotion)['character-a'].map(([name]) => name)).toEqual(['smile'])
             expect(await answered({ continue: true }))
                 .toEqual({ sent: false, stored: [...last.slice(0, 9), 'edited'], alerts: [language.generationConversationChanged] })
         })
