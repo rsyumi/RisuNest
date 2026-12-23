@@ -78,12 +78,22 @@ export async function commitDetachedCharacterAt(
     return (await installDetachedCharacter(character, reason, to))!
 }
 
+/** A new record holds every field opening fills in, for the readers that meet it only in the store. */
+export function completeNewCharacter(character: character): character {
+    const { lastInteraction } = character
+    const complete = characterFormatUpdate(safeStructuredClone(character))
+    if (lastInteraction === undefined) delete complete.lastInteraction
+    else complete.lastInteraction = lastInteraction
+    return complete
+}
+
 async function installDetachedCharacter(
     character: character,
     reason: string,
     to?: OrderPlacement,
 ): Promise<OrderSlot | undefined> {
     const characterId = character.chaId
+    character = completeNewCharacter(character)
     let at: OrderSlot | undefined
     await commitCharacterAddition({
         characterId,
@@ -752,7 +762,7 @@ export function characterFormatUpdate(indexOrCharacter:number|character, arg:{
         VOLUME_SCALE: 1
     }
     if(cha.postHistoryInstructions){
-        cha.chats[cha.chatPage].note += "\n" + cha.postHistoryInstructions
+        cha.chats[cha.chatPage].note = (cha.chats[cha.chatPage].note ?? '') + "\n" + cha.postHistoryInstructions
         cha.chats[cha.chatPage].note = cha.chats[cha.chatPage].note.trim()
         cha.postHistoryInstructions = null
     }

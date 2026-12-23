@@ -4,6 +4,7 @@ import { captureVariables, variableMap, variableEdits } from './selectedConversa
 import { canonicalClone, canonicalValuesEqual, messageReplaceRange, requiresWholeObjectCapture } from './saveCoordinatorHelpers'
 import { isConversationSummaryStub } from './conversationResidency'
 import { captureEntryValue } from './entryBaselines'
+import { isShownDefault, isUnusedFirstChat } from './shownDefaults'
 
 type CompleteCharacter = character
 
@@ -16,6 +17,9 @@ export function diffFields(
     for (const field of new Set([...Object.keys(before), ...Object.keys(after)])) {
         if (excluded.has(field) || before[field] === after[field]) continue
         if (canonicalValuesEqual(before[field], after[field])) continue
+        // A default shown over an absent field is not a change in either direction.
+        if (before[field] === undefined ? isShownDefault(components, field, after[field])
+            : after[field] === undefined && isShownDefault(components, field, before[field])) continue
         const key = JSON.stringify([...components, field])
         mutations.push(!Object.hasOwn(after, field) || after[field] === undefined
             ? { key, type: 'delete' } : { key, type: 'set', value: canonicalClone(after[field]) })
@@ -23,10 +27,10 @@ export function diffFields(
     return mutations
 }
 
-export function conversationPatch(before: { scriptstate?: unknown }, after: { scriptstate?: unknown }): ConversationMetadataPatch | undefined {
+export function conversationPatch(before: { scriptstate?: unknown }, after: { id?: string; scriptstate?: unknown }): ConversationMetadataPatch | undefined {
     const patch: ConversationMetadataPatch = { set: [], delete: [] }
-    for (const change of diffFields([], before, after, new Set(['message', 'id', 'scriptstate']))) {
-        const [field] = JSON.parse(change.key)
+    for (const change of diffFields(['conversation', after.id ?? ''], before, after, new Set(['message', 'id', 'scriptstate']))) {
+        const [, , field] = JSON.parse(change.key)
         if (change.type === 'delete') patch.delete.push(field)
         else patch.set.push([field, change.value])
     }
@@ -56,7 +60,7 @@ export function captureMaterializedCharacter(value: CompleteCharacter): Complete
     if (requiresWholeObjectCapture(value)) return canonicalClone(value)
     const result = Object.fromEntries(Object.keys(value).filter((key) => key !== 'chats' && value[key] !== undefined)
         .map((key) => [key, canonicalClone(value[key])])) as CompleteCharacter
-    result.chats = value.chats.map(captureMaterializedConversation)
+    result.chats = isUnusedFirstChat(value.chaId, value.chats) ? [] : value.chats.map(captureMaterializedConversation)
     return result
 }
 

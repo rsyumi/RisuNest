@@ -1,5 +1,6 @@
 import { captureVariables } from './selectedConversationLifecycle'
 import { isConversationSummaryStub } from './conversationResidency'
+import { isUnusedFirstChat } from './shownDefaults'
 import { isTauri } from '../platform'
 import { untrack } from 'svelte'
 import type { Chat, botPreset, character } from './database.svelte'
@@ -410,7 +411,7 @@ export function createPersistenceCanonicalCapture(read: {
                     const capturedDetail = detail()!
                     const active = new Set(value.chats)
                     for (const chat of chats.keys()) if (!active.has(chat)) chats.delete(chat)
-                    const chatValues = value.chats.map((chat) => {
+                    const chatValues = (isUnusedFirstChat(value.chaId, value.chats) ? [] : value.chats).map((chat) => {
                         let captureChat = chats.get(chat)
                         if (!captureChat) {
                             const metadata = untrack(() => objectCapture(() => chat as unknown as Record<string, unknown>, new Set(['message', 'scriptstate']), false))

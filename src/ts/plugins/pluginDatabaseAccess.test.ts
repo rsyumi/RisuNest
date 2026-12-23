@@ -1,6 +1,6 @@
 import { advancePluginStorageRemoteChanges, type PluginStorageWriteCheck } from './pluginStorageProtection'
 const PLUGIN_ACCESS_OWNER = 'test-plugin'
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import { safeStructuredClone } from '../safeStructuredClone'
 import type { Database } from '../storage/database.svelte'
 import type {
@@ -19,6 +19,7 @@ import {
     createCatalogPresetWorkingSet,
 } from '../storage/workingSetCatalog'
 import { createConversationSummaryStubFromChat } from '../storage/conversationResidency'
+import { forgetShownDefaults, recordShownDefaults } from '../storage/shownDefaults'
 import {
     createPluginDatabaseAccess,
     applyPluginDatabaseUpdate,
@@ -68,6 +69,7 @@ const conversationPage: ConversationPage = {
     items: [
         {
             id: 'conv-a',
+            fmIndex: 0,
             characterId: 'char-a',
             name: 'First chat',
             configuredIndex: 0,
@@ -392,8 +394,8 @@ function makeCharacter(id: string, trashed = false): PluginCompleteCharacter {
         ...(trashed ? { trashTime: 1 } : {}),
         chatPage: 0,
         chats: [
-            { id: `${id}-chat-a`, name: 'A', message: [{ role: 'user', data: 'a' }] },
-            { id: `${id}-chat-b`, name: 'B', message: [{ role: 'char', data: 'b' }] },
+            { id: `${id}-chat-a`, name: 'A', fmIndex: -1, localLore: [], message: [{ role: 'user', data: 'a' }] },
+            { id: `${id}-chat-b`, name: 'B', fmIndex: -1, localLore: [], message: [{ role: 'char', data: 'b' }] },
         ],
     } as PluginCompleteCharacter
 }
@@ -696,6 +698,22 @@ describe('plugin database access', () => {
         } finally {
             source.dispose()
         }
+    })
+
+    it.each(['full', 'current'] as const)('gives a listener the defaults of a chat of the open character that is not loaded (%s)', async (history) => {
+        const harness = createHarness()
+        const durable = makeCharacter('active')
+        const [selected, other] = durable.chats
+        delete other.fmIndex
+        harness.pinnedDatabases.push(makeFullObjectDatabase([durable]))
+        vi.mocked(getPersistentDataStore).mockReturnValue(harness.store)
+        recordShownDefaults(durable, durable.chats.length, durable)
+        onTestFinished(forgetShownDefaults)
+        const event = await createProductionPluginChatOutputProjector(structuredClone)({
+            characterId: durable.chaId, conversationId: selected.id!, windowStart: 0, history,
+            liveCharacter: { ...durable, chats: [selected, createConversationSummaryStubFromChat(durable.chaId, other, 1)] }, liveConversation: selected,
+        })
+        expect(event.char.chats[1]).toMatchObject({ id: other.id, fmIndex: -1 })
     })
 
     it('projector overlays durable, dirty resident, and exact live output without flushing', async () => {
@@ -2008,7 +2026,7 @@ describe('plugin database access', () => {
                 type: 'character',
                 chaId: 'persisted-character',
                 name: 'Persisted character',
-                chats: [{ id: 'persisted-chat', name: 'Chat', message: [] }],
+                chats: [{ id: 'persisted-chat', name: 'Chat', fmIndex: -1, localLore: [], message: [] }],
             }],
         } as unknown as Database
         harness.pinnedDatabases.push(pinned)
