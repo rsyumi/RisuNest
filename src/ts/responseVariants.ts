@@ -268,8 +268,8 @@ export function rerollAfterPluginRanges(
     return { ...recovery, startIndex: start, followingIds: [...following] }
 }
 
-/** A message and its record can come from the store with their fields in another order. */
-function sameStoredMessage(left: Message, right: Message): boolean {
+/** Messages and their record can come from the store with their fields in another order. */
+function sameStoredMessage(left: Message | Message[], right: Message | Message[]): boolean {
     return isEqual(JSON.parse(JSON.stringify(left)), JSON.parse(JSON.stringify(right)))
 }
 
@@ -291,13 +291,14 @@ function holdsFinishedReroll(messages: readonly Message[], recovery: RerollRecov
 /**
  * The messages after an interrupted reroll. An unchanged partial reply gives way to the former response.
  * One that someone edited stays the current response beside the former one, and a finished reroll stays as it is.
- * When the first row of the reply is gone, the former response returns after the row before the reply, or at its
- * recorded position when that row is gone too.
+ * When the first row of the reply is gone, its other rows count as edited, and the former response returns after the
+ * row before the reply, or at its recorded position when that row is gone too.
  */
 export function recoverRerollMessages(chat: Chat): Message[] {
     const recovery = chat.rerollRecovery
     if (!recovery || recovery.phase === 'prepared' || holdsFinishedReroll(chat.message, recovery)) return chat.message
     let start = rerollStart(chat, recovery)
+    let cut = start < 0
     if (start < 0 && recovery.firstOutput) {
         // Older checkpoints kept the ID from before a continuation. Recover only
         // when another recorded output uniquely occupies its saved position.
@@ -308,27 +309,48 @@ export function recoverRerollMessages(chat: Chat): Message[] {
         if (id && recovery.outputs[id]?.chatId === id && uniqueMessageIndex(chat.message, id) === position &&
             !chat.message.some(message => message.chatId === first.id)) {
             start = savedStart
+            // A continuation holds the text it continued. Another row only moved up when the first one was removed.
+            cut = !recovery.outputs[id].data.startsWith(recovery.outputs[first.id]?.data ?? '')
         }
     }
     if (start < 0) start = rerollStart(chat, { ...recovery, firstOutput: undefined })
     const original = safeStructuredClone(recovery.original)
-    const rows = chat.message.slice(start)
-    for (const row of original) {
-        const index = rows.findIndex(shown => isPutBack(shown, row))
-        if (index >= 0) rows.splice(index, 1)
-    }
     const former = original.slice(0, recovery.responseCount)
     const formerIds = new Set(former.flatMap(row => row.chatId || []))
+    // While the first row of the reply is there, an equal row under an ID of its own is another message.
+    const withoutPutBack = (shown: readonly Message[], copies: readonly Message[]) => {
+        const rest = [...shown]
+        for (const copy of copies) {
+            const index = rest.findIndex(row => (cut || !copy.chatId || row.chatId === copy.chatId) && isPutBack(row, copy))
+            if (index >= 0) rest.splice(index, 1)
+        }
+        return rest
+    }
+    let rows = withoutPutBack(chat.message.slice(start), original.slice(recovery.responseCount))
+    // A copy of the former response that someone edited stays whole.
+    const rest = withoutPutBack(rows, former)
+    if (!rest.some(row => row.chatId && formerIds.has(row.chatId))) rows = rest
     // A row after the response that someone changed meanwhile stays as it is now.
     const trailing = original.slice(recovery.responseCount)
         .filter(row => !row.chatId || !rows.some(shown => shown.chatId === row.chatId))
     const following = new Set(recovery.followingIds?.filter(id => !formerIds.has(id)))
     const isOutput = (message: Message) => !!message.chatId && !following.has(message.chatId)
         && (message.chatId === recovery.firstOutput?.id || !!recovery.outputs[message.chatId] || formerIds.has(message.chatId))
-    if (former.at(-1)?.role === 'char' && rows.some(row => isOutput(row) && !isOwnedOutput(recovery, row))) {
+    if (former.at(-1)?.role === 'char' && rows.some(row => isOutput(row) && (cut || !isOwnedOutput(recovery, row)))) {
         const end = rows.findLastIndex(isOutput) + 1
         const reply = rows.slice(0, end).filter(row => !row.chatId || !following.has(row.chatId))
-        const kept = addResponseCandidate(captureResponseVariants(former, v4), reply, v4)
+        const variants = captureResponseVariants(former, v4)
+        const kept = addResponseCandidate(variants, reply.map(row => {
+            const { responseVariants: copy, ...message } = row
+            if (copy?.groupId !== variants.groupId) return row
+            // A copy of the former response carries candidates that are there already.
+            for (const candidate of copy.candidates) {
+                if (candidate.id !== copy.selectedId && !variants.candidates.some(({ messages }) => sameStoredMessage(messages, candidate.messages))) {
+                    variants.candidates.push({ ...candidate, id: v4() })
+                }
+            }
+            return message
+        }), v4)
         if (kept) return [
             ...chat.message.slice(0, start), ...kept, ...trailing,
             ...rows.filter((row, index) => index >= end || !reply.includes(row)),
