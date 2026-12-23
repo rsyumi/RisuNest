@@ -415,6 +415,14 @@ fn unsummarized(state: Unsummarized) -> (Server, Value) {
     if !matches!(state, Unsummarized::Archived | Unsummarized::Restored) {
         archive(&mut f.b);
     }
+    if state == Unsummarized::FieldEdited {
+        // Such an edit was also recorded as a unit.
+        let db = &f.b.connection;
+        let key = |field: &str| lww::unit_key(&["character", CHARACTER, field]).expect("a unit key");
+        let (stamp, _) = lww::read_unit(db, &key("name")).expect("read the name").expect("the name is applied");
+        let value = lww::unit_value(db, &json!("Edited")).expect("encode the edit");
+        lww::put_unit(db, &key("desc"), &stamp, &value, "earlier-build", None).expect("record the edit");
+    }
     let row = match state {
         Unsummarized::Archived => "name = '', image = NULL, creator_notes = NULL, trashed = 0, trash_time = NULL, compact_detail = json_set(compact_detail, '$.name', '')",
         Unsummarized::Restored | Unsummarized::ArchivedAgain => "name = '', image = NULL, creator_notes = NULL, trashed = 0, trash_time = NULL",
@@ -453,6 +461,10 @@ fn a_start_repairs_the_summary_an_earlier_build_left_without_publishing_it() {
         let revision = f.b.revision().expect("read revision");
         start_again(&mut f.b);
         assert_eq!(f.b.revision().expect("read revision"), revision, "{state:?}: a later start changes nothing");
+        if state == Unsummarized::FieldEdited {
+            restore(&mut f.b);
+            assert_eq!(character(&f.b).expect("the character is restored")["desc"], "Edited", "the edit returns with the restore");
+        }
     }
 }
 
