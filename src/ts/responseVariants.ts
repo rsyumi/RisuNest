@@ -273,6 +273,14 @@ function sameStoredMessage(left: Message, right: Message): boolean {
     return isEqual(JSON.parse(JSON.stringify(left)), JSON.parse(JSON.stringify(right)))
 }
 
+/** Whether a shown row is a row from before the reroll that someone put back, also under another ID or without its candidates. */
+function isPutBack(shown: Message, original: Message): boolean {
+    if (shown.data !== original.data || (shown.responseVariants
+        && !isEqual(JSON.parse(JSON.stringify(shown.responseVariants)), JSON.parse(JSON.stringify(original.responseVariants ?? null))))) return false
+    const content = (message: Message) => ({ ...message, chatId: undefined, responseVariants: undefined })
+    return sameStoredMessage(content(shown), content(original))
+}
+
 /** Whether the messages already hold the finished reroll as a further candidate of the former response. */
 function holdsFinishedReroll(messages: readonly Message[], recovery: RerollRecovery): boolean {
     const former = recovery.original[recovery.responseCount - 1]?.responseVariants
@@ -283,6 +291,8 @@ function holdsFinishedReroll(messages: readonly Message[], recovery: RerollRecov
 /**
  * The messages after an interrupted reroll. An unchanged partial reply gives way to the former response.
  * One that someone edited stays the current response beside the former one, and a finished reroll stays as it is.
+ * When the first row of the reply is gone, the former response returns after the row before the reply, or at its
+ * recorded position when that row is gone too.
  */
 export function recoverRerollMessages(chat: Chat): Message[] {
     const recovery = chat.rerollRecovery
@@ -300,23 +310,33 @@ export function recoverRerollMessages(chat: Chat): Message[] {
             start = savedStart
         }
     }
-    if (start < 0) return chat.message
-    const rows = chat.message.slice(start)
+    if (start < 0) start = rerollStart(chat, { ...recovery, firstOutput: undefined })
     const original = safeStructuredClone(recovery.original)
+    const rows = chat.message.slice(start)
+    for (const row of original) {
+        const index = rows.findIndex(shown => isPutBack(shown, row))
+        if (index >= 0) rows.splice(index, 1)
+    }
     const former = original.slice(0, recovery.responseCount)
-    const following = new Set(recovery.followingIds)
+    const formerIds = new Set(former.flatMap(row => row.chatId || []))
+    // A row after the response that someone changed meanwhile stays as it is now.
+    const trailing = original.slice(recovery.responseCount)
+        .filter(row => !row.chatId || !rows.some(shown => shown.chatId === row.chatId))
+    const following = new Set(recovery.followingIds?.filter(id => !formerIds.has(id)))
     const isOutput = (message: Message) => !!message.chatId && !following.has(message.chatId)
-        && (message.chatId === recovery.firstOutput?.id || !!recovery.outputs[message.chatId])
+        && (message.chatId === recovery.firstOutput?.id || !!recovery.outputs[message.chatId] || formerIds.has(message.chatId))
     if (former.at(-1)?.role === 'char' && rows.some(row => isOutput(row) && !isOwnedOutput(recovery, row))) {
         const end = rows.findLastIndex(isOutput) + 1
         const reply = rows.slice(0, end).filter(row => !row.chatId || !following.has(row.chatId))
         const kept = addResponseCandidate(captureResponseVariants(former, v4), reply, v4)
         if (kept) return [
-            ...chat.message.slice(0, start), ...kept, ...original.slice(recovery.responseCount),
+            ...chat.message.slice(0, start), ...kept, ...trailing,
             ...rows.filter((row, index) => index >= end || !reply.includes(row)),
         ]
     }
-    return [...chat.message.slice(0, start), ...original, ...rows.filter(row => !isOwnedOutput(recovery, row))]
+    const others = rows.filter(row => !isOwnedOutput(recovery, row))
+        .map(row => row.chatId && formerIds.has(row.chatId) ? { ...row, chatId: v4() } : row)
+    return [...chat.message.slice(0, start), ...former, ...trailing, ...others]
 }
 
 /** Synchronize the selected response when an earlier message is edited. */
