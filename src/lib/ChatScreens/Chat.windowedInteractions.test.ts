@@ -1,7 +1,10 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest'
 import { get } from 'svelte/store'
-import { bootChatInteractionApp, interactionCharacterId, interactionConversationId } from './chatInteractionApp.testSupport'
+import {
+    bootChatInteractionApp, interactionCharacterId, interactionConversationId, interactionSiblingId,
+} from './chatInteractionApp.testSupport'
+import type { Message } from 'src/ts/storage/database.svelte'
 
 let app: Awaited<ReturnType<typeof bootChatInteractionApp>> | undefined
 let mounted: Record<string, any> | undefined
@@ -109,9 +112,18 @@ afterEach(async () => {
     editWaiters = []
 })
 
-async function mountSurface(surface: 'desktop' | 'mobile' | 'bookmark') {
+function deferred() {
+    let resolve!: () => void
+    const promise = new Promise<void>((done) => { resolve = done })
+    return { promise, resolve }
+}
+
+async function mountSurface(
+    surface: 'desktop' | 'mobile' | 'bookmark',
+    options?: Parameters<typeof bootChatInteractionApp>[0],
+) {
     recordEditsOfNextBoot()
-    app = await bootChatInteractionApp()
+    app = await bootChatInteractionApp(options)
     expect(app.runtime.getSelectedConversationMode()).toBe('windowed')
     const { default: Harness } = await import('./ChatInteractionSurfaces.test.svelte')
     mounted = app.svelte.mount(Harness, { target, props: { surface } })
@@ -479,4 +491,165 @@ it('applies delayed folder color and deletion by identity after persisted folder
     expect((await current.raw.readConversationMetadata(interactionCharacterId, interactionConversationId))?.value.conversation.folderId).toBeNull()
     expect(current.completeLeases).not.toHaveBeenCalled()
     expect(current.fullReads).toEqual([])
+}, 60_000)
+
+/** The real message rows of a short chat whose store revision the test moves. */
+async function mountMovingChat(withoutId?: number) {
+    const messages = (prefix: string, length: number): Message[] => Array.from({ length }, (_, index) => ({
+        role: index % 2 ? 'char' : 'user', data: `${prefix} ${index}`, ...(index !== withoutId && { chatId: `${prefix}-${index}` }),
+    }))
+    const { runtime, raw } = await mountSurface('bookmark', {
+        realChat: true, messages: messages('open', 10), sibling: messages('other', 2),
+        root: { risunestChatEditPopup: false, askRemoval: false },
+    })
+    const store = runtime.store
+    const rowAt = (index: number) => target.querySelector(`.default-chat-screen [data-chat-index="${index}"]`)?.closest('[data-chat-render-key]')
+    const row = () => target.querySelector('.default-chat-screen [data-chat-id="open-5"]')?.closest('[data-chat-render-key]')
+    await vi.waitFor(() => expect(rowAt(2)?.querySelector('.button-icon-edit') && rowAt(5)?.querySelector('.button-icon-edit')).toBeTruthy(), { timeout: 5000 })
+    const add = async (conversationId: string, beforeCommit?: () => Promise<void>) => {
+        await beforeCommit?.()
+        const { revision } = await raw.readRoot()
+        return raw.commit({ expectedRevision: revision, conversations: [{
+            type: 'replace-range', characterId: interactionCharacterId, conversationId, start: 0, deleteCount: 0,
+            messages: [{ role: 'user', data: 'added', chatId: crypto.randomUUID() }],
+        }] })
+    }
+    return {
+        runtime, store, row, rowAt, messages: messages('open', 10),
+        storageOnlyWrite: (beforeCommit?: () => Promise<void>) =>
+            runtime.runStorageOnlyMutation(async () => (await add(interactionSiblingId, beforeCommit)).revision),
+        async receive(conversationId: string, beforeCommit?: () => Promise<void>) {
+            const key = JSON.stringify(['messages', interactionCharacterId, conversationId])
+            store.lwwStageReceive = store.lwwFinishReceive = async () => undefined
+            store.lwwApplyReceive = async () => ({ ...await add(conversationId, beforeCommit), affectedKeys: [key], heldKeys: [], deferredKeys: [] })
+            await runtime.applyLwwReceive({
+                bindingAuthority: 'remote', requestId: crypto.randomUUID(), progress: { kind: 'server', cursor: '1' }, admittedTimeUpperMs: '100',
+                changes: [{ key, stamp: { physicalMs: '1', logical: '0', writerId: 'remote' }, value: { kind: 'deleted' } }],
+            })
+        },
+        // A row also leaves the screen while its list is rebuilt, so only the stored messages tell that an action has ended.
+        storesMessages: (expected: string[]) => vi.waitFor(async () => {
+            await runtime.flushPendingData('message-action')
+            const { value } = (await raw.readConversation(interactionCharacterId, interactionConversationId))!
+            expect(value.message.map((message) => message.data)).toEqual(expected)
+        }, { timeout: 5000 }),
+    }
+}
+
+it('deletes the pressed message when a received message is added above it', async () => {
+    const { row, receive, messages, storesMessages } = await mountMovingChat()
+
+    const receiving = receive(interactionConversationId)
+    row()!.querySelector<HTMLButtonElement>('.button-icon-remove')!.click()
+    await receiving
+
+    await storesMessages(['added', ...messages.map((message) => message.data).filter((data) => data !== 'open 5')])
+    await vi.waitFor(() => expect(row()).toBeUndefined())
+}, 60_000)
+
+it.each([['with an ID', undefined], ['without an ID', 5]] as const)('stores the text of an open editor of a message %s after another message was deleted', async (_case, withoutId) => {
+    const { rowAt, messages, storesMessages } = await mountMovingChat(withoutId)
+    const editor = (index: number) => rowAt(index)?.querySelector<HTMLTextAreaElement>('.message-edit-area') ?? null
+    rowAt(5)!.querySelector<HTMLButtonElement>('.button-icon-edit')!.click()
+    await vi.waitFor(() => expect(editor(5)).not.toBeNull())
+    editor(5)!.value = 'typed text'
+    editor(5)!.dispatchEvent(new Event('input', { bubbles: true }))
+
+    rowAt(2)!.querySelector<HTMLButtonElement>('.button-icon-remove')!.click()
+    const texts = messages.map((message) => message.data).filter((data) => data !== 'open 2')
+    await storesMessages(texts)
+    await vi.waitFor(() => expect(editor(4)?.value).toBe('typed text'))
+    rowAt(4)!.querySelector<HTMLButtonElement>('.button-icon-edit')!.click()
+
+    await storesMessages(texts.map((data) => data === 'open 5' ? 'typed text' : data))
+}, 60_000)
+
+it.each([
+    ['{{previous_char_chat}}', 'open 3'], ['{{lastmessage}}', 'open 9'], ['{{previouschatlog::1}}', 'open 1'],
+])('closes the editor of a message saved as %s and shows what it reads', async (macro, read) => {
+    const { row, rowAt, messages, storesMessages } = await mountMovingChat()
+    const editor = () => row()?.querySelector<HTMLTextAreaElement>('.message-edit-area') ?? null
+    const shown = () => row()?.querySelector('.chattext')?.textContent?.trim()
+    row()!.querySelector<HTMLButtonElement>('.button-icon-edit')!.click()
+    await vi.waitFor(() => expect(editor()).not.toBeNull())
+    editor()!.value = `Read ${macro}`
+    editor()!.dispatchEvent(new Event('input', { bubbles: true }))
+    row()!.querySelector<HTMLButtonElement>('.button-icon-edit')!.click()
+
+    const texts = messages.map((message, index) => index === 5 ? `Read ${macro}` : message.data)
+    await storesMessages(texts)
+    await vi.waitFor(() => expect(editor()).toBeNull())
+    await vi.waitFor(() => expect(shown()).toBe(`Read ${read}`))
+
+    // The row moves up before the history of its new place is prepared.
+    rowAt(0)!.querySelector<HTMLButtonElement>('.button-icon-remove')!.click()
+    await storesMessages(texts.slice(1))
+    await vi.waitFor(() => expect(rowAt(4)).toBe(row()))
+    await vi.waitFor(() => expect(shown()).toBe(`Read ${macro === '{{previouschatlog::1}}' ? 'open 2' : read}`))
+}, 60_000)
+
+it.each([
+    ['a receive', 'before the next one'], ['a receive', 'during the next one'], ['a receive', 'after the next one'],
+    ['a storage-only write', 'before the next one'], ['a storage-only write', 'during the next one'], ['a storage-only write', 'after the next one'],
+] as const)('stores the text of a message editor opened while %s is installed and saved %s', async (change, saved) => {
+    const { runtime, store, row, storageOnlyWrite, receive, messages, storesMessages } = await mountMovingChat()
+    const editor = () => row()?.querySelector<HTMLTextAreaElement>('.message-edit-area') ?? null
+    const editButton = () => row()?.querySelector<HTMLButtonElement>('.button-icon-edit') ?? null
+    const move = (beforeCommit?: () => Promise<void>) =>
+        change === 'a storage-only write' ? storageOnlyWrite(beforeCommit) : receive(interactionSiblingId, beforeCommit)
+
+    // The editor looks its row up before the first change is installed and hears of it afterwards,
+    // and the installation gives its lease back only after the editor is ready.
+    const { overlay } = runtime.captureSelectedConversationAuthority()!
+    const installed = deferred()
+    const finish = deferred()
+    // The fixture spies on this method already, and a second spy would replace the first.
+    const acquire = store.acquireRevision
+    let opening = false
+    store.acquireRevision = async (revision) => {
+        const forEditor = opening
+        const newer = overlay!.revision < revision
+        const lease = await acquire.call(store, revision)
+        let reads = 0
+        return Object.assign(Object.create(lease), {
+            async readConversationWindow(query: Parameters<typeof lease.readConversationWindow>[0]) {
+                const window = await lease.readConversationWindow(query)
+                if (forEditor && ++reads === 2) await installed.promise
+                return window
+            },
+            async release() {
+                if (newer && overlay!.revision === revision) {
+                    installed.resolve()
+                    await finish.promise
+                }
+                return lease.release()
+            },
+        })
+    }
+    const preparations = vi.spyOn(runtime, 'captureWindowedMessageMutation')
+    opening = true
+    editButton()!.click()
+    opening = false
+    const moving = move()
+    await preparations.mock.results[0].value.catch(() => null)
+    finish.resolve()
+    await moving
+    store.acquireRevision = acquire
+
+    await vi.waitFor(() => expect(editor()).not.toBeNull())
+    editor()!.value = 'typed text'
+    editor()!.dispatchEvent(new Event('input', { bubbles: true }))
+    const save = async () => {
+        editButton()!.click()
+        await vi.waitFor(() => expect(editor()).toBeNull())
+    }
+    if (saved === 'before the next one') await save()
+    await move(saved === 'during the next one' ? save : undefined)
+    if (saved === 'after the next one') {
+        await vi.waitFor(() => expect(editor()?.value).toBe('typed text'))
+        await save()
+    }
+
+    await storesMessages(messages.map((message, index) => index === 5 ? 'typed text' : message.data))
+    await vi.waitFor(() => expect(row()?.querySelector('.chattext')?.textContent?.trim()).toBe('typed text'))
 }, 60_000)

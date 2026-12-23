@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { writable } from 'svelte/store'
+import { get, writable } from 'svelte/store'
 import { beforeEach, expect, test, vi } from 'vitest'
 import type { Database, Message, character, customscript } from '../../../storage/database.svelte'
 import type { ChatScreenshotRenderContext } from '../../../chatScreenshotRange'
@@ -72,6 +72,7 @@ vi.mock('../../../storage/persistentDataRuntime.svelte', async (importOriginal) 
 vi.mock('../../../process/request/request', () => ({ requestChatData: vi.fn() }))
 vi.mock('../../../translator/bergamotTranslator', () => ({ bergamotTranslate }))
 
+const { CharEmotion } = await import('../../../stores.svelte')
 const { ParseMarkdown, risuChatParser, trimMarkdown } = await import('../../parser.svelte')
 const { processScriptFull } = await import('../../../process/scripts')
 const {
@@ -447,12 +448,16 @@ test.each(['retained', 'first pass'])('fully loaded live displays survive a comm
     }
 })
 
-test.each([false, true])('initial live display preparation retries a revision-only advance unless aborted (%s)', async (abort) => {
+test.each([
+    ['initial', 'before', false], ['initial', 'before', true],
+    ['initial', 'after', false], ['initial', 'after', true],
+    ['later', 'after', false], ['later', 'after', true],
+] as const)('%s live display preparation retries a revision that the page adopts %s the read fails, unless aborted (%s)', async (pass, adoption, abort) => {
     const character = live.database.characters[0]
     const messages = character.chats[0].message
     character.chats[0].id = 'chat'
     character.chats[0] = createMetadataOnlySelectedConversation(character.chats[0])
-    let revision = 1
+    let revision = 1, pageRevision = 1
     let started!: () => void
     const reading = new Promise<void>((resolve) => { started = resolve })
     let finish!: () => void
@@ -471,10 +476,20 @@ test.each([false, true])('initial live display preparation retries a revision-on
     }
     const source = new PersistentConversationViewportSource({ characterId: character.chaId,
         conversationId: 'chat', revision, totalMessages: messages.length, rowBudget: 8, reader: { readConversationWindow } })
+    const listeners = new Set<(value: typeof source) => void>()
+    const adopt = () => {
+        pageRevision = revision
+        source.advanceUnchangedRevision(revision)
+        for (const listener of [...listeners]) listener(source)
+    }
     live.runtime = {
-        captureSelectedConversationTarget: () => ({ characterId: character.chaId, conversationId: 'chat', storeRevision: revision, navigationGeneration: 0 }),
-        captureSelectedConversationAuthority: () => ({ totalMessages: source.snapshot().totalMessages, storeRevision: revision }),
+        captureSelectedConversationTarget: () => ({ characterId: character.chaId, conversationId: 'chat', storeRevision: pageRevision, navigationGeneration: 0 }),
+        captureSelectedConversationAuthority: () => ({ totalMessages: source.snapshot().totalMessages, storeRevision: pageRevision }),
         getActiveConversationViewportSource: () => source,
+        subscribeActiveConversationViewportSource: (listener: (value: typeof source) => void) => {
+            listeners.add(listener)
+            return () => { listeners.delete(listener) }
+        },
         store: { acquireRevision: async (expected: number) => {
             if (expected !== revision) throw new RevisionConflictError(expected, revision)
             return { revision, readConversationWindow, release: async () => {} }
@@ -484,15 +499,25 @@ test.each([false, true])('initial live display preparation retries a revision-on
     const controller = new AbortController()
     const onStale = vi.fn()
     try {
-        const pending = acquireLiveDisplayParserLease({ source: '{{previouschatlog::0}}', character,
+        const acquired = acquireLiveDisplayParserLease({ source: pass === 'later' ? 'plain' : '{{previouschatlog::0}}', character,
             signal: controller.signal, parseFirst: true, chatID: -1, onStale })
+        const pending = pass === 'later'
+            ? (await acquired)!.projection!.context.parserContext.prepareHistory!('{{previouschatlog::0}}', -1, false) : acquired
         const rejected = expect(pending).rejects.toThrow(RevisionConflictError)
         await reading
         revision = 2
-        source.advanceUnchangedRevision(revision)
+        if (adoption === 'before') adopt()
+        else {
+            finish()
+            await vi.waitFor(() => expect(listeners.size).toBe(1))
+            expect(onStale).not.toHaveBeenCalled()
+        }
         if (abort) controller.abort()
+        else if (adoption === 'after') adopt()
         finish()
         await rejected
+        expect(listeners.size).toBe(0)
+        if (abort && adoption === 'after') adopt()
         expect(onStale).toHaveBeenCalledTimes(abort ? 0 : 1)
 
         const fresh = await acquireLiveDisplayParserLease({ source: '{{previouschatlog::0}}', character,
@@ -829,6 +854,44 @@ test('stores the display recovery record of the selected chat before a translati
     } finally {
         await installDisplayRecovery(null)
     }
+})
+
+test('records the pictures of the parts of a translated row once', async () => {
+    const owner = makeCharacter('Translation owner')
+    owner.chats[0].id = 'translated-pictures'
+    owner.emotionImages = [['happy', 'happy.png'], ['sad', 'sad.png']]
+    live.database = {
+        ...makeDatabase(owner, 'Translation owner'),
+        translatorType: 'bergamot', translator: 'ko', aiModel: 'gpt', htmlTranslation: false, combineTranslation: true,
+    } as Database
+    const presetRegex = ['happy', 'sad'].map((name) => ({ comment: '', in: name, out: `@@emo ${name}`, type: 'editdisplay' } as customscript))
+    const scriptContext = {
+        presetRegex, moduleRegexScripts: [], moduleAssets: [], dynamicAssets: false, dynamicAssetsEditDisplay: false,
+        parserContext: {
+            database: live.database, character: owner, userName: '', personaPrompt: '', modules: [], moduleLorebooks: [],
+            selectedCharID: 0, chatVariables: {}, globalChatVariables: {}, currentTime: 1,
+        },
+    }
+    const show = async () => {
+        for (let part = 0; part < 2; part++) bergamotTranslate.mockImplementationOnce(async (text) => text)
+        await translateHTML('<p>first happy<br>second sad</p>', false, owner, 0, false, { scriptContext })
+    }
+    const pictures = () => get(CharEmotion)[owner.chaId]?.map(([name]) => name)
+    await show()
+    expect(pictures()).toEqual(['happy', 'sad'])
+    await show()
+    expect(pictures()).toEqual(['happy', 'sad'])
+    // The background is drawn at the index of the greeting, with a text of its own.
+    const draw = (text: string, mode: 'back' | 'normal') => ParseMarkdown(text, owner, mode, -1, {}, { scriptContext })
+    await draw('happy background', 'back')
+    await draw('sad greeting', 'normal')
+    for (const count of [1, 2]) {
+        await draw(`background ${count}`, 'back')
+        await draw('happy background', 'back')
+        await draw('sad greeting', 'normal')
+        await show()
+    }
+    expect(pictures()).toEqual(['happy', 'sad', 'happy', 'sad'])
 })
 
 test('uses frozen CBS values after the live database, persona, variables, and modules change', () => {

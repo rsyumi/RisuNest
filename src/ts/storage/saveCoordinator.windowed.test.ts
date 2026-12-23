@@ -419,7 +419,7 @@ describe('SaveCoordinator', () => {
             const afterConversation = {
                 ...beforeConversation,
                 note: 'after',
-                fmIndex: -1,
+                fmIndex: 3,
             }
             const selected = {
                 ...afterCharacter,
@@ -503,7 +503,7 @@ describe('SaveCoordinator', () => {
                         start: 0,
                         deleteCount: 0,
                         messages: [],
-                        patch: { set: [['note', 'after'], ['fmIndex', -1]], delete: [] },
+                        patch: { set: [['note', 'after'], ['fmIndex', 3]], delete: [] },
                     },
                 ],
             })
@@ -542,7 +542,7 @@ describe('SaveCoordinator', () => {
             const activatedConversation = {
                 ...beforeConversation,
                 note: 'normalized note',
-                fmIndex: -1,
+                fmIndex: 3,
             }
             const eventConversation = {
                 ...activatedConversation,
@@ -662,7 +662,7 @@ describe('SaveCoordinator', () => {
                         start: 0,
                         deleteCount: 0,
                         messages: [],
-                        patch: { set: [['note', 'normalized note'], ['fmIndex', -1]], delete: [] },
+                        patch: { set: [['note', 'normalized note'], ['fmIndex', 3]], delete: [] },
                     },
                     {
                         type: 'replace-range',
@@ -1509,6 +1509,74 @@ describe('SaveCoordinator', () => {
             return { harness, overlay, store, other, revision }
         }
 
+        it.each([
+            ['name', 'a newer value', 'accepted'],
+            ['folderId', 'a newer value', 'accepted'],
+            ['localLore', 'a newer value', 'accepted'],
+            ['name', 'the value before', 'accepted'],
+            ['folderId', 'the value before', 'accepted'],
+            ['name', 'a newer value', 'refused'],
+            ['name', 'a newer value', 'conflicting'],
+            ['folderId', 'the value before', 'conflicting'],
+        ] as const)('saves %s set directly to %s over an unsaved chat-list change of it (first commit %s)', async (field, to, first) => {
+            let refuse = first === 'refused'
+            const { harness, other, revision } = await makeDurableWindowedHarness([], () => refuse && !(refuse = false))
+            const { coordinator, projectedConversation } = harness
+            const value = (text: string) => field === 'localLore' ? [{ key: text, content: text, comment: '' }] : text
+            const before = projectedConversation[field]
+            const draft = makeWindowedProjection()
+            draft.projectedConversation[field] = value('listed')
+            expect(coordinator.recordWindowedChatListChange(
+                harness.authority()! as WindowedConversationPersistenceAuthority, harness.selected(), draft.character,
+            )).toBe(true)
+            projectedConversation[field] = value('listed')
+
+            const edited = to === 'a newer value' ? value('edited') : before
+            if (edited === undefined) delete projectedConversation[field]
+            else projectedConversation[field] = edited
+            coordinator.markPersistentDataDirty(0)
+            if (first === 'conflicting') await other.commit({ expectedRevision: revision, unitMutations: [
+                { type: 'set', key: JSON.stringify(['conversation', 'char-a', 'two', 'note']), value: 'received' },
+            ] })
+            const saved = coordinator.flushPendingDataLocally('direct-edit')
+            if (first === 'refused') {
+                await expect(saved).rejects.toThrow('Page write failed')
+                await coordinator.flushPendingDataLocally('retry')
+            } else await saved
+            // Anything left behind would keep another chat from opening.
+            expect(coordinator.hasPendingPersistenceWork).toBe(false)
+
+            harness.database.username = 'Changed afterwards'
+            coordinator.markPersistentDataDirty(0)
+            await coordinator.flushPendingDataLocally('later-change')
+            const stored = (await other.readConversation('char-a', 'two'))!.value
+            expect(stored[field]).toEqual(edited)
+            expect(projectedConversation[field]).toEqual(edited)
+            expect(stored.note).toBe(first === 'conflicting' ? 'received' : '')
+            expect((await other.readRoot()).value.username).toBe('Changed afterwards')
+        })
+
+        it('ends a save whose passes never settle and stores the change with the next one', async () => {
+            const { harness, other } = await makeDurableWindowedHarness([])
+            const stored = (await other.readRoot()).value.username
+            let settled = false
+            let reads = 0
+            // Until it settles, every second read shows a change that the next pass no longer finds.
+            Object.defineProperty(harness.database, 'username', { enumerable: true, get: () => {
+                if (++reads > 200) throw new Error('The save does not end')
+                return settled || reads % 2 === 0 ? 'Changed' : stored
+            } })
+            harness.coordinator.markPersistentDataDirty(0)
+            await expect(harness.coordinator.flushPendingDataLocally('unsettled')).rejects.toThrow('could not be settled')
+            expect(harness.coordinator.hasPendingPersistenceWork).toBe(true)
+
+            settled = true
+            reads = 0
+            await harness.coordinator.flushPendingDataLocally('settled')
+            expect((await other.readRoot()).value.username).toBe('Changed')
+            expect(harness.coordinator.hasPendingPersistenceWork).toBe(false)
+        })
+
         it.each(['synced', 'reverted'])('allows switching after an activation edit is %s', async (action) => {
             const { harness, other, revision } = await makeDurableWindowedHarness([])
             const { coordinator } = harness
@@ -1589,6 +1657,35 @@ describe('SaveCoordinator', () => {
             const expected = { $a: 3, $b: 2, $remote: 'new', $late: 'new', $restored: 'before' }
             expect(live.scriptstate).toEqual(expected)
             expect((await other.readConversation('char-a', 'two'))?.value.scriptstate).toEqual(expected)
+        })
+
+        it.each(['name', 'note', 'folderId'] as const)('keeps a %s that is set back while its save is in flight, and the changes beside it', async (field) => {
+            const { harness, store, other } = await makeDurableWindowedHarness([])
+            const { coordinator, projectedConversation } = harness
+            const stored = async () => (await other.readConversation('char-a', 'two'))!.value
+            const shown = (chat: Chat | Record<string, unknown>) => ({ name: chat.name, note: chat.note, folderId: chat.folderId })
+            const before = shown(projectedConversation)
+            const typed = { name: 'typed name', note: 'typed note', folderId: 'folder' }
+            const commit = store.commit.bind(store)
+            let changed = false
+            vi.spyOn(store, 'commit').mockImplementation(async (input) => {
+                const result = await commit(input)
+                if (!changed && (await stored())[field] === typed[field]) {
+                    changed = true
+                    if (field === 'folderId') delete projectedConversation.folderId
+                    else projectedConversation[field] = before[field]
+                    coordinator.markPersistentDataDirty(1)
+                }
+                return result
+            })
+            Object.assign(projectedConversation, typed)
+            coordinator.markPersistentDataDirty(1)
+            await coordinator.flushPendingDataLocally('settings')
+            expect(changed).toBe(true)
+            await coordinator.flushPendingDataLocally('set-back')
+            for (const conversation of [projectedConversation, await stored()]) {
+                expect(shown(conversation)).toEqual({ ...typed, [field]: before[field] })
+            }
         })
 
         it('relocates the dirty reply when a storage-only read observes another writer one revision ahead', async () => {

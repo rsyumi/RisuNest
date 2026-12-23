@@ -1096,6 +1096,17 @@ describe('chat list operations', () => {
         expect(bufferCalls).toBe(0)
     })
 
+    it.each([1, 2])('gives the chats of a file without a note an empty one (ver=%s)', async (ver) => {
+        const character = buildSelectedCharacter()
+        mocks.editWindowedChatList.mockReturnValue({ kind: 'unsupported' })
+        mocks.selectSingleFile.mockResolvedValueOnce({
+            name: 'synthetic-chats.json',
+            data: new TextEncoder().encode(JSON.stringify({ type: 'risuAllChats', ver, data: [{ id: 'synthetic-source', name: 'Synthetic import', localLore: [], message: [] }] })),
+        })
+        await importChat()
+        expect(character.chats[0]).toMatchObject({ name: 'Synthetic import', note: '' })
+    })
+
     it('imports and immediately duplicates large Unicode chats through bounded capture and commit pages', async () => {
         const { SaveCoordinator } = await import('./storage/saveCoordinator')
         const { createPersistenceCanonicalCapture } = await import('./storage/reactivePersistenceCapture.svelte')

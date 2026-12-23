@@ -4,6 +4,7 @@ import { get, writable } from 'svelte/store'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import type { Chat, Database, character, customscript } from '../storage/database.svelte'
 import { ActiveConversationSession } from '../storage/activeConversationSession'
+import { createCbsHistoryAccess } from '../cbsHistoryAccess'
 
 vi.mock('../platform', () => ({ isTauri: false, isNodeServer: false }))
 
@@ -78,7 +79,7 @@ const { createScriptDisplayRefreshBatch, rebuildScriptDisplayRow, requestScriptD
 const { waitForDisplayRendersIdle } = await import('./displayRenderActivity')
 const { DisplayReadRecord, registerDisplayRow } = await import('./scriptVariableReads')
 const { getChatVar, getGlobalChatVar } = await import('../parser/chatVar.svelte')
-const { ReloadChatPointer, ScriptDisplayRebuildPointer, ScriptDisplayRefreshPointer } = await import('../stores.svelte')
+const { CharEmotion, ReloadChatPointer, ScriptDisplayRebuildPointer, ScriptDisplayRefreshPointer } = await import('../stores.svelte')
 const { runTrigger } = await import('./triggers')
 const { installDisplayRecovery, isDisplayRecoveryMarked } = await import('../displayRecovery.svelte')
 const { recoveryStore } = await import('../displayRecovery.testSupport')
@@ -152,6 +153,27 @@ async function renderRow(char: character, chat: Chat, index: number) {
     rows.push(row)
     return { data, row }
 }
+
+/** What a row of a windowed chat is rendered from. */
+const capturedContext = (char: character, variables: Record<string, string>, dynamicAssets = false) => ({
+    presetRegex: [],
+    moduleRegexScripts: [],
+    moduleAssets: [],
+    dynamicAssets,
+    dynamicAssetsEditDisplay: dynamicAssets,
+    parserContext: {
+        database: live.database,
+        character: char,
+        userName: 'User',
+        personaPrompt: '',
+        modules: [],
+        moduleLorebooks: [],
+        selectedCharID: 0,
+        chatVariables: variables,
+        globalChatVariables: variables,
+        currentTime: 1,
+    },
+})
 
 async function refreshedRows(request: Parameters<typeof requestScriptDisplayRefresh>[0]) {
     const before = { ...get(ReloadChatPointer) }
@@ -292,25 +314,7 @@ test('keeps the reload and refresh scope of a chat opened without Modify Display
         const greeting = await processScriptFull(char, char.firstMessage, 'editdisplay', -1, {}, {
             regexWorker: false,
             cache: 'bypass',
-            captureContext: {
-                presetRegex: [],
-                moduleRegexScripts: [],
-                moduleAssets: [],
-                dynamicAssets: true,
-                dynamicAssetsEditDisplay: true,
-                parserContext: {
-                    database: live.database,
-                    character: char,
-                    userName: 'User',
-                    personaPrompt: '',
-                    modules: [],
-                    moduleLorebooks: [],
-                    selectedCharID: 0,
-                    chatVariables: { mood: 'calm' },
-                    globalChatVariables: {},
-                    currentTime: 1,
-                },
-            },
+            captureContext: capturedContext(char, { mood: 'calm' }, true),
         })
         expect(rendered.map(({ data }) => data)).toEqual(['turn 0 [상태창]', 'turn 1 calm [상태창]', 'turn 2 [상태창]'])
         expect(background.data).toBe('background 10 {{bg::synthetic-portrai}} [상태창]')
@@ -388,25 +392,7 @@ test.each(['chat', 'global'])('records the reads of a row rendered from a projec
     const { data } = await processScriptFull(char, chat.message[2].data, 'editdisplay', 2, {}, {
         variableReads: reads,
         regexWorker: false,
-        captureContext: {
-            presetRegex: [],
-            moduleRegexScripts: [],
-            moduleAssets: [],
-            dynamicAssets: false,
-            dynamicAssetsEditDisplay: false,
-            parserContext: {
-                database: live.database,
-                character: char,
-                userName: 'User',
-                personaPrompt: '',
-                modules: [],
-                moduleLorebooks: [],
-                selectedCharID: 0,
-                chatVariables: { hp: '7' },
-                globalChatVariables: { hp: '7' },
-                currentTime: 1,
-            },
-        },
+        captureContext: capturedContext(char, { hp: '7' }),
     })
     const row = registerDisplayRow(() => 2)
     row.track('body', reads)
@@ -417,17 +403,230 @@ test.each(['chat', 'global'])('records the reads of a row rendered from a projec
     expect(await refreshedRows({ keys: ['other'] })).toEqual(source === 'global' ? [2] : [])
 })
 
-test('keeps global variable dependencies when regex output is cached', async () => {
-    const { char, chat } = installConversation([{
-        ...statusPanel,
-        out: '<b>Global {{getglobalvar::hp}}</b>',
-    }])
-    live.database.globalChatVariables = { hp: '7' }
+// The match is `x` or `message`, which completes some of the names.
+test.each([
+    ['{{getglobalvar::hp}}', 'x', '7', '8'],
+    ['{{#when::toggle::hp}}on{{/}}', 'x', '', 'on'],
+    ['{{? $hp + 1}}', 'x', '11', '12'],
+    ['{{#when::hp::vis::10}}ten{{/}}', 'x', 'ten', ''],
+    ['{{chardesc}}', 'x', 'first', 'second'],
+    ['{{char_persona}}', 'x', 'first', 'second'],
+    ['{{last$1}}', 'message', 'turn 2 [상태창]', 'turn 3'],
+])('shows what %s reads now for the same text', async (out, text, before, after) => {
+    const { char, chat } = installConversation([{ ...statusPanel, in: '\\[(x|message)\\]', out }])
+    Object.assign(char, { desc: 'first', personality: 'first' })
+    live.database.globalChatVariables = { hp: '7', toggle_hp: '0' }
+    chat.message[0].data = `[${text}]`
     const first = await renderRow(char, chat, 0)
-    expect(first.data).toBe('turn 0 <b>Global 7</b>\n')
+    expect(first.data).toBe(before)
     first.row.dispose()
-    expect((await renderRow(char, chat, 0)).data).toBe('turn 0 <b>Global 7</b>\n')
-    expect(await refreshedRows({ all: true })).toEqual([0])
+    Object.assign(char, { desc: 'second', personality: 'second' })
+    live.database.globalChatVariables = { hp: '8', toggle_hp: '1' }
+    chat.scriptstate.$hp = '11'
+    ;(live.session as ActiveConversationSession).append({ role: 'char', data: 'turn 3', chatId: 'turn-3' })
+    expect((await renderRow(char, chat, 0)).data).toBe(after)
+    if (out.includes('hp')) expect(await refreshedRows({ keys: ['hp'] })).toEqual([0])
+})
+
+test('keeps the result of rules that read nothing that changes', async () => {
+    const { char, chat } = installConversation([
+        { ...statusPanel, out: '{{char}} {{random::1::2}} <$&> {{? 1 + 1}}' },
+        { ...statusPanel, in: '{{getglobalvar::word}}', out: '{{random::3::4}}', flag: 'g<cbs>' },
+    ])
+    live.database.globalChatVariables = { word: 'title' }
+    // The text shows its own reads before the rules see it, and a pattern's reads choose what it matches.
+    chat.message[0].data = '{{? $hp + 1}} [상태창] title heading'
+    const random = vi.spyOn(Math, 'random').mockReturnValue(0)
+    const first = (await renderRow(char, chat, 0)).data
+    expect(first).toContain('11 Synthetic 1 ')
+    expect(first).toContain(' 3 heading')
+    random.mockReturnValue(0.9)
+    expect((await renderRow(char, chat, 0)).data).toBe(first)
+    live.database.globalChatVariables = { word: 'heading' }
+    expect((await renderRow(char, chat, 0)).data).toContain(' title 4')
+    random.mockRestore()
+})
+
+test('gives every row the message history as it is for that row', async () => {
+    const forms = ['{{history}}', '{{history::role}}', '{{history::x}}', '{{userhistory}}', '{{charhistory}}', '{{messageunixtimearray}}', '{{history}}|{{userhistory}}']
+    const scripts = (type: 'editdisplay' | 'editprocess') => forms.map((out, index) => ({ ...statusPanel, type, in: `\\[form ${index}\\]`, out }))
+    const { char, chat } = installConversation([...scripts('editdisplay'), ...scripts('editprocess')])
+    // The parser refuses a text nested in the eighteenth message, and every text after it.
+    Object.assign(char, { firstMessage: 'hello {{chat_index}}', personality: 'calm' })
+    const session = live.session as ActiveConversationSession
+    const texts = ['plain "text" \\ :: é', '{{img::face}} {{unknown}}', '{{chat_index}} {{role}} {{getvar::hp}}', '{{#when::var::flag}}flag{{/}}', '<char>']
+    session.replaceRange(session.positionAt(0), 3, Array.from({ length: 25 }, (_, index) => ({
+        role: index % 2 ? 'char' : 'user', data: index === 17 ? '{{personality}}' : index === 9 ? 'sum {{? $flag + 1}}' : index > 6 ? `turn ${index}` : texts[index] ?? forms.map((_form, form) => `[form ${form}]`).join('\n'),
+        chatId: `turn-${index}`, ...(index % 3 ? { time: index } : {}),
+    })))
+    const pass = async (index: number, type: 'editdisplay' | 'editprocess') =>
+        (await processScriptFull(char, chat.message[index].data, type, index, { chatRole: chat.message[index].role }, { regexWorker: false })).data
+    for (const newest of ['turn 24', 'edited']) {
+        session.edit(session.locate(24), { ...chat.message[24], data: newest })
+        const rows: string[] = []
+        for (const index of [5, 6]) {
+            chat.scriptstate.$flag = index === 6 ? '1' : '0'
+            rows.push(await pass(index, 'editdisplay'))
+            // The prompt renders the history for each message alone.
+            expect(rows.at(-1)).toBe(await pass(index, 'editprocess'))
+            expect(rows.at(-1)).toContain(newest)
+        }
+        expect(rows[0]).not.toBe(rows[1])
+    }
+})
+
+test('gives the messages of the open chat after as many changes in another one', async () => {
+    const { char, chat } = installConversation([{ ...statusPanel, in: 'all', out: '{{history}}' }])
+    const history = async () => (await processScriptFull(char, 'all', 'editdisplay', 0, {}, { regexWorker: false })).data
+    const open = (conversation: Chat) => {
+        char.chats = [conversation]
+        const version = (live.session as ActiveConversationSession).messageVersion
+        live.session = new ActiveConversationSession({
+            characterId: char.chaId, conversationId: conversation.id!, conversation, storeRevision: 1,
+        })
+        expect((live.session as ActiveConversationSession).messageVersion).toBe(version)
+    }
+    expect(await history()).toContain('turn 1')
+    const another = { ...chat, id: 'another', message: chat.message.map((row, index) => ({ ...row, data: `other ${index}` })) }
+    open(another)
+    expect(await history()).toContain('other 1')
+    // The same chat, opened again with a changed message.
+    another.message[1].data = 'reopened'
+    open(another)
+    expect(await history()).toContain('reopened')
+    // A list that replaced the messages of the open chat.
+    char.chats[0].message = another.message.map((row) => ({ ...row, data: 'replaced' }))
+    expect(await history()).toContain('replaced')
+})
+
+test('renders the history once for the rows of one refresh', async () => {
+    vi.useFakeTimers()
+    try {
+        const { char, chat } = installConversation([{ ...statusPanel, out: '{{arraylength::{{history}}}}' }])
+        let rendered = 0
+        chat.message[1] = { ...chat.message[1], get time() { return ++rendered } } as unknown as Chat['message'][number]
+        const refresh = async () => { for (const index of [0, 1, 2]) await renderRow(char, chat, index) }
+        await refresh()
+        expect(rendered).toBe(1)
+        ;(live.session as ActiveConversationSession).append({ role: 'user', data: 'turn 3', chatId: 'turn-3' })
+        rendered = 0
+        await refresh()
+        expect(rendered).toBe(1)
+        // Nothing keeps a copy of the chat after the refresh.
+        vi.advanceTimersByTime(1000)
+        await refresh()
+        expect(rendered).toBe(2)
+    } finally { vi.useRealTimers() }
+})
+
+test.each(['editdisplay', 'editprocess'] as const)('reads the history again for the same text after a new message (%s)', async (type) => {
+    const { char, chat } = installConversation([{ ...statusPanel, type }, { ...statusPanel, type, in: '^turn (2)', out: '@@emo happy' }])
+    char.emotionImages = [['happy', 'happy.png']]
+    CharEmotion.set({})
+    const session = live.session as ActiveConversationSession
+    const pass = async (index: number) => (await processScriptFull(char, chat.message[index].data, type, index, {}, { regexWorker: false })).data
+    expect(await pass(2)).toBe('turn 2 <b>HP 10</b>')
+    session.append({ role: 'char', data: 'turn 3 [상태창]', chatId: 'turn-3' })
+    expect(await pass(2)).toBe('turn 2 ')
+    expect(await pass(3)).toBe('turn 3 <b>HP 10</b>')
+    // The picture stays with the row that was shown last for the first time.
+    expect(get(CharEmotion)[char.chaId]).toHaveLength(1)
+})
+
+test('records the picture of a row in a windowed chat once', async () => {
+    const { char, chat } = installConversation([
+        { ...statusPanel, in: 'happy|sad', out: '@@emo happy' },
+        { ...statusPanel, in: 'sad', out: '@@emo sad' },
+        { ...statusPanel, in: '^mood 1$', out: '@@emo sad' },
+        { ...statusPanel, in: '^mood 2$', out: '@@emo happy' },
+    ])
+    live.database.characters = [char]
+    char.emotionImages = [['happy', 'happy.png'], ['sad', 'sad.png']]
+    CharEmotion.set({})
+    const show = (index: number, text: string, mood = '0') => processScriptFull(char, text, 'editdisplay', index, {}, {
+        cache: 'bypass', regexWorker: false, captureContext: capturedContext(char, { mood }),
+    })
+    const pictures = () => get(CharEmotion)[char.chaId]?.map(([name]) => name)
+    await show(0, 'happy')
+    await show(1, 'sad')
+    expect(pictures()).toEqual(['happy', 'happy', 'sad'])
+    // An older row that is drawn again leaves the picture.
+    await show(0, 'happy')
+    expect(pictures()).toEqual(['happy', 'happy', 'sad'])
+    await show(2, 'mood {{getvar::mood}}', '1')
+    await show(2, 'mood {{getvar::mood}}', '2')
+    expect(pictures()).toEqual(['happy', 'happy', 'sad', 'sad', 'happy'])
+    // An earlier answer that is chosen again shows its picture again.
+    await show(2, 'sad')
+    await show(2, 'mood {{getvar::mood}}', '2')
+    expect(pictures()?.slice(-3)).toEqual(['happy', 'sad', 'happy'])
+    await show(0, 'happy')
+    expect(pictures()?.slice(-3)).toEqual(['happy', 'sad', 'happy'])
+    // The settings clear the pictures, and the rows are drawn again after them.
+    CharEmotion.set({})
+    await show(0, 'happy')
+    expect(pictures()).toEqual(['happy'])
+    // The rows of another chat are new.
+    char.chats = [{ ...chat, id: 'another' }]
+    await show(0, 'happy')
+    expect(pictures()).toEqual(['happy', 'happy'])
+    // So are they after a chat that the page holds whole.
+    char.chats = [chat]
+    await processScriptFull(char, 'sad', 'editdisplay', 0, {}, { regexWorker: false })
+    char.chats = [{ ...chat, id: 'another' }]
+    await show(0, 'happy')
+    expect(pictures()).toEqual(['happy', 'happy', 'happy', 'sad', 'happy'])
+})
+
+/** The rows of a chat, the indexes that are drawn (all without a list) and a translated sentence of the last one. */
+type Drawing = [rows: string[], drawn?: number[], sentence?: string]
+const story = ['happy 0', 'angry 1', 'sad 2', 'happy 3', 'sad 4', 'angry 5']
+test.each<[string, Drawing[], string]>([
+    ['an answer of two messages after another answer', [[['', 'happy A', 'sad A']], [['', 'angry B']], [['', 'happy A', 'sad A']]], 'happy'],
+    ['the message after one that matched nothing', [[['', 'plain A', 'sad A']], [['', 'angry B']], [['', 'plain A', 'sad A']]], 'sad'],
+    ['a message that was deleted and put back', [[story], [story.toSpliced(1, 1), [4, 3, 2, 1]], [story, [5, 4, 3, 2, 1]]], 'angry'],
+    ['a new message that was deleted and put back after an edit', [
+        [['happy 0', 'angry 1']], [['happy 0', 'angry 1', 'sad 2'], [2]], [['happy 0', 'happy edit'], [1]], [['happy 0', 'happy edit', 'sad 2'], [2]],
+    ], 'sad'],
+    ['a message that was edited, when the older rows are drawn', [[story], [story.with(2, 'angry edit'), [2]], [story.with(2, 'angry edit')]], 'angry'],
+    ['the message after a deleted one, when the older rows are drawn', [[story], [story.toSpliced(2, 1), [4, 3, 2]], [story.toSpliced(2, 1)]], 'happy'],
+    ['an answer after one without a picture and an older row', [
+        [['sad', '', 'happy A'], [2]], [['sad', '', 'plain B'], [2]], [['sad', '', 'plain B'], [0]], [['sad', '', 'happy A'], [2]],
+    ], 'happy'],
+    ['a translated sentence after another answer', [[['happy A'], [0], 'sad A'], [['angry B'], [0], 'plain B'], [['happy A'], [0], 'sad A']], 'sad'],
+    ['the last answer, when the older rows are drawn', [
+        [story], ...Array.from({ length: 20 }, (_, end): Drawing => [[...story, `sad${' word'.repeat(end)}`], [6]]), [[...story, `sad${' word'.repeat(19)}`]],
+    ], 'sad'],
+])('shows the picture of %s in a windowed chat', async (_name, drawings, picture) => {
+    const { char } = installConversation(['happy', 'sad', 'angry'].map((name) => ({ ...statusPanel, in: name, out: `@@emo ${name}` })))
+    char.emotionImages = ['happy', 'sad', 'angry'].map((name) => [name, `${name}.png`])
+    CharEmotion.set({})
+    for (const [texts, drawn = [...texts.keys()], sentence] of drawings) {
+        const draw = (index: number, text: string, rowPart?: true) => {
+            const { parserContext, ...context } = capturedContext(char, {})
+            const historyAccess = createCbsHistoryAccess({ length: texts.length, rows: new Map() })
+            return processScriptFull(char, text, 'editdisplay', index, {}, {
+                cache: 'bypass', regexWorker: false, captureContext: { ...context, parserContext: { ...parserContext, historyAccess } }, rowPart,
+            })
+        }
+        // The page draws the newest row first.
+        for (const index of drawn.toSorted((a, b) => b - a)) await draw(index, texts[index])
+        if (sentence) await draw(drawn[0], sentence, true)
+    }
+    expect(get(CharEmotion)[char.chaId].at(-1)?.[0]).toBe(picture)
+})
+
+test('writes an @@inject again when the message has its earlier text again', async () => {
+    const { char, chat } = installConversation([
+        { ...statusPanel, in: 'draft', out: 'final' },
+        { ...statusPanel, in: ' final$', out: '@@inject' },
+    ])
+    const session = live.session as ActiveConversationSession
+    for (let i = 0; i < 2; i++) {
+        session.edit(session.locate(2), { ...chat.message[2], data: 'turn 2 draft' })
+        expect((await processScriptFull(char, chat.message[2].data, 'editdisplay', 2, {}, { regexWorker: false })).data).toBe('turn 2')
+        expect(chat.message[2].data).toBe('turn 2 final')
+    }
 })
 
 test('compiled display reads preserve defaults, context updates and conditional dependencies', async () => {

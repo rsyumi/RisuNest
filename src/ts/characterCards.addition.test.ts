@@ -206,6 +206,7 @@ import { decryptBuffer } from './util'
 import { readUpdateBaseFile } from './contentUpdate/baseFile'
 import { CHARACTER_UPDATE, UPDATE_BASE_EXTENSION_KEY, planUpdate } from './contentUpdate/merge'
 import { onboardingHold } from 'src/lib/Others/Onboarding/onboardingGate'
+import { recordShownDefaults } from './storage/shownDefaults'
 
 describe('character card additions', () => {
     beforeEach(() => {
@@ -1016,6 +1017,25 @@ describe('character card additions', () => {
         }))
         expect(mocks.readImage).not.toHaveBeenCalled()
         expect(mocks.charxWrites).toEqual([])
+    })
+
+    it.each(['json', 'charx'] as const)('exports the shown defaults of an opened character whose record lacks them to %s', async (format) => {
+        const stored = { type: 'character', chaId: `incomplete-${format}`, name: 'Incomplete card', image: '', chats: [] }
+        const opened = { ...stored, chats: [{ id: 'chat', message: [] }], emotionImages: [], globalLore: [], customscript: [], creation_date: 1_700_000_000_000 } as any
+        mocks.database.characters = [opened]
+        mocks.alertCardExport.mockResolvedValue({ type: '', type2: format } as any)
+        await exportChar(0)
+
+        const route = format === 'json' ? mocks.exportNativeCharacterCardFromPicker : mocks.exportNativeCharacterCharxFromPicker
+        const project = () => {
+            const projected = route.mock.calls[0][0].projectCharacter(stored)
+            return format === 'json' ? projected.data : projected.card.data
+        }
+        const icon = { type: 'icon', uri: 'ccdefault:', name: 'main', ext: 'png' }
+        expect(project()).toMatchObject({ assets: [icon], character_book: { entries: [] }, creation_date: 0 })
+        recordShownDefaults(stored, 1, opened)
+        expect(project()).toMatchObject({ assets: [icon], character_book: { entries: [] }, creation_date: 1_700_000_000_000 })
+        expect(stored).not.toHaveProperty('creation_date')
     })
 
     it('routes selected CCv3 JSON through native export without renderer payload bytes', async () => {

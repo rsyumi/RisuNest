@@ -333,6 +333,54 @@ export const system = {
         hypaClearConfirm: "要刪除 Hypa Embedding 快取嗎？已同步裝置上的快取也會一併刪除，需要時會重新產生 Embedding。",
         hypaClearFailed: "無法刪除 Hypa Embedding 快取。",
     },
+    pluginPermissions: {
+        title: "外掛程式權限要求",
+        description: "請選擇要允許下列外掛程式使用的權限。未允許的權限在外掛程式重新執行前都會遭到拒絕。",
+        denyAll: "全部拒絕",
+        allowSelected: "允許所選權限",
+        items: {
+            db: {
+                label: "讀取完整資料庫",
+                description: "讀取所有資料，包括角色、對話和設定，其中可能包含敏感資訊。",
+            },
+            dbWrite: {
+                label: "修改資料庫",
+                description: "修改資料，包括角色、對話、模組和設定。",
+            },
+            mainDom: {
+                label: "存取應用程式畫面",
+                description: "讀取並變更應用程式畫面的 DOM，其中可能包含敏感資訊。",
+            },
+            replacer: {
+                label: "取代對話內容",
+                description: "變更對話和請求的內容。對話內容可能遭到竄改。",
+            },
+            provider: {
+                label: "提供模型",
+                description: "處理傳送至外掛程式所新增模型的請求。可能會發出您未要求的 API 呼叫。",
+            },
+            sendChat: {
+                label: "傳送對話訊息",
+                description: "代您傳送訊息。AI 會回覆所傳送的訊息。",
+            },
+            inlay: {
+                label: "存取內嵌素材",
+                description: "讀取、建立及修改內嵌素材。",
+            },
+            hostTools: {
+                label: "呼叫工具",
+                description: "呼叫工具（包括 MCP）。可能會讀取或變更資料。",
+            },
+            screenCapture: {
+                label: "擷取應用程式畫面",
+                description: "擷取畫面上顯示的內容，包含其他外掛程式的畫面與輸入的文字，其中可能包含敏感資訊。",
+            },
+            fetchLogs: {
+                label: "讀取記錄",
+                description: "讀取請求記錄和應用程式記錄，其中可能包含敏感資訊。",
+            },
+        },
+    },
     plugins: {
         unsupportedApiVersionInstall: "不支援外掛程式 API {version}。請安裝已更新至 API 3.0 的版本。",
         unsupportedApiVersionLoad: "以下外掛程式使用了不支援的外掛程式 API 版本，因此未執行。請安裝已更新至 API 3.0 的版本。\n\n{plugins}",

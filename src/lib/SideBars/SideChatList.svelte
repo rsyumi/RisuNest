@@ -36,7 +36,7 @@
     let indexedRows = $derived(
         isWorkingSetCharacterStub(chara)
             ? { folders: [], ungrouped: [] }
-            : indexSideChatListRows(chara.chats, chara.chatFolders),
+            : indexSideChatListRows(chara.chats, chara.chatFolders ?? []),
     )
 
     let chatsStb: Sortable[] = []

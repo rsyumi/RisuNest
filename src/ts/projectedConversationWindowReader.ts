@@ -5,6 +5,13 @@ import { CONVERSATION_RANGE_MAX_LIMIT, validateConversationWindowQuery, type Con
     type ConversationWindow, type Versioned, type ConversationMessageMetadata } from './storage/persistentDataStore'
 import type { WindowedOverlayProjection } from './storage/windowedConversationOverlay'
 
+/** The store holds a newer revision than the one a reader was captured for. */
+export class ConversationRevisionChangedError extends DOMException {
+    constructor() {
+        super('Conversation revision changed', 'AbortError')
+    }
+}
+
 export function projectConversationWindows(reader: PersistentConversationWindowReader, projection: WindowedOverlayProjection,
     characterId: string, conversationId: string, storedCount: number,
     sameRevision?: (revision: number) => boolean): PersistentConversationWindowReader {
@@ -25,7 +32,7 @@ export function projectConversationWindows(reader: PersistentConversationWindowR
             const match = await reader.readConversationWindow({ characterId, conversationId, anchorMessageId: id,
                 anchorOccurrence: direction, before: 0, after: 0 })
             if (!match) return null
-            if (!acceptsRevision(match.revision)) throw new DOMException('Conversation revision changed', 'AbortError')
+            if (!acceptsRevision(match.revision)) throw new ConversationRevisionChangedError()
             if (match.value.characterId !== characterId || match.value.conversationId !== conversationId ||
                 match.value.totalMessages !== storedCount || match.value.messages.length !== 1 ||
                 match.value.messages[0].chatId !== id) throw new Error('Conversation anchor returned a mismatched window')
@@ -48,7 +55,7 @@ export function projectConversationWindows(reader: PersistentConversationWindowR
             const limit = Math.min(64, high - low)
             const startIndex = last ? high - limit : low
             const page = await reader.readConversationWindow({ characterId, conversationId, startIndex, limit })
-            if (!page || !acceptsRevision(page.revision)) throw new DOMException('Conversation revision changed', 'AbortError')
+            if (!page || !acceptsRevision(page.revision)) throw new ConversationRevisionChangedError()
             if (page.value.characterId !== characterId || page.value.conversationId !== conversationId ||
                 page.value.startIndex !== startIndex || page.value.totalMessages !== storedCount ||
                 page.value.messages.length !== limit) throw new Error('Conversation anchor scan returned a mismatched window')
@@ -96,7 +103,7 @@ export function projectConversationWindows(reader: PersistentConversationWindowR
                 const limit = Math.min(interval.length - offset, CONVERSATION_RANGE_MAX_LIMIT)
                 const result = await readStored({ characterId, conversationId, skipParserWork: query.skipParserWork, startIndex: storedStart, limit })
                 if (!result) return null
-                if (!acceptsRevision(result.revision)) throw new DOMException('Conversation revision changed', 'AbortError')
+                if (!acceptsRevision(result.revision)) throw new ConversationRevisionChangedError()
                 const value = result.value
                 if (value.characterId !== characterId || value.conversationId !== conversationId ||
                     value.startIndex !== storedStart || value.endIndex !== storedStart + limit ||

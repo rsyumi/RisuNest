@@ -2642,7 +2642,7 @@ export class IndexedDbPersistentDataStore implements PersistentDataStore {
                 const existing = await requestResult(transaction.objectStore('conversations').get(this.conversationKey(generation, field, conversationField)))
                 if (!existing) {
                     const index = await this.conversationCount(transaction, generation, field)
-                    this.putConversation(transaction, generation, field, {id:conversationField,name:'',note:'',localLore:[],message:[]} as Chat, index)
+                    this.putConversation(transaction, generation, field, {id:conversationField,name:'',message:[]} as unknown as Chat, index)
                     await this.refreshCharacterSummary(transaction, generation, field)
                 }
             }
@@ -2673,7 +2673,8 @@ export class IndexedDbPersistentDataStore implements PersistentDataStore {
             await this.reorderConversations(transaction, generation, { type: 'reorder', characterId: field, conversationIds: order.ids })
             const detail = await requestResult<StoredRecord<CharacterDetail> | undefined>(transaction.objectStore('characters').get(this.characterKey(generation, field)))
             if (!detail) throw new TypeError('Missing character parent')
-            detail.value.chatFolders = structuredClone(order.folders) as typeof detail.value.chatFolders
+            // As in the native store, a character without folders gets no empty list.
+            if (detail.value.chatFolders !== undefined || order.folders.length > 0) detail.value.chatFolders = structuredClone(order.folders) as typeof detail.value.chatFolders
             await this.putCharacter(transaction, generation, detail.value)
             return
         }

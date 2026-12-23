@@ -526,6 +526,7 @@ export async function translateHTML(
                     {
                         captureContext: captureContext?.scriptContext,
                         projectedChatID: captureContext?.projectedChatID,
+                        rowPart: true,
                         cache: captureContext ? 'bypass' : 'normal',
                         signal,
                     },

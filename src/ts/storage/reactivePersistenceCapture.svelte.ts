@@ -1,5 +1,6 @@
 import { captureVariables } from './selectedConversationLifecycle'
 import { isConversationSummaryStub } from './conversationResidency'
+import { isUnusedFirstChat } from './shownDefaults'
 import { isTauri } from '../platform'
 import { untrack } from 'svelte'
 import type { Chat, botPreset, character } from './database.svelte'
@@ -25,6 +26,8 @@ export interface PersistenceCanonicalCapture {
     characterShell?(): { value: Omit<character, 'chats'> & { chats: Array<Omit<Chat, 'message'>> }; json: string } | null
     materializedCharacters?(): ReadonlyMap<string, character>
     characters?(): ReadonlyMap<string, string>
+    /** Lets go of what was captured of a character, with every message; the next capture starts anew. */
+    forgetCharacter?(characterId: string): void
     rootEntries(): RootEntries
     /** The captured preset list, which callers must not mutate. */
     presets(): readonly botPreset[] | null
@@ -410,7 +413,7 @@ export function createPersistenceCanonicalCapture(read: {
                     const capturedDetail = detail()!
                     const active = new Set(value.chats)
                     for (const chat of chats.keys()) if (!active.has(chat)) chats.delete(chat)
-                    const chatValues = value.chats.map((chat) => {
+                    const chatValues = (isUnusedFirstChat(value.chaId, value.chats) ? [] : value.chats).map((chat) => {
                         let captureChat = chats.get(chat)
                         if (!captureChat) {
                             const metadata = untrack(() => objectCapture(() => chat as unknown as Record<string, unknown>, new Set(['message', 'scriptstate']), false))
@@ -505,6 +508,7 @@ export function createPersistenceCanonicalCapture(read: {
         characterShell: captureShell,
         characters: () => new Map([...captureCharacters()].map(([id,value]) => [id,value.json])),
         materializedCharacters: () => new Map([...captureCharacters()].map(([id,value]) => [id,value.value])),
+        forgetCharacter: (characterId) => { characterCaptures.delete(characterId) },
         seedPluginStorage(capture) {
             storageStringSeeds.clear()
             for (const [key, value, json] of capture.encodedStrings ?? []) {

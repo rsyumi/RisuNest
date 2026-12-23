@@ -8,6 +8,7 @@ import type {
 } from '../storage/persistentDataStore'
 import { assertPinnedRevision } from '../storage/persistentRecordIterator'
 import type { ScopedRevisionReader } from '../storage/storeSelectors'
+import { createdFirstChatUnits } from '../storage/shownDefaults'
 import { responseEditReplacement } from '../responseVariants'
 import { isPlainObject, isPluginMessageField, requiredId } from './pluginQueryInput'
 
@@ -65,7 +66,7 @@ export interface PreparedConversationPatch {
 
 export type ConversationPatchPlan =
     | { kind: 'conflict'; conflict: ConversationPatchConflict }
-    | { kind: 'apply'; runs: ConversationPatchRun[]; scriptstate: ConversationEdits | null; replaceVariables?: boolean }
+    | { kind: 'apply'; runs: ConversationPatchRun[]; scriptstate: ConversationEdits | null; replaceVariables?: boolean; creation?: PersistentUnitMutation[] }
 
 function safeIndex(value: unknown, name: string): number {
     if (!Number.isSafeInteger(value) || (value as number) < 0) {
@@ -331,7 +332,12 @@ export async function planStoredConversationPatch(
 ): Promise<ConversationPatchPlan> {
     const { characterId, conversationId } = request
     const metadata = await reader.readConversationSelection(characterId, conversationId, [], request.chatVariables.map(variable => variable.key))
-    if (!metadata) return { kind: 'conflict', conflict: { target: 'conversation', reason: 'not-found' } }
+    if (!metadata) {
+        const creation = await createdFirstChatUnits(reader, characterId, conversationId)
+        if (!creation) return { kind: 'conflict', conflict: { target: 'conversation', reason: 'not-found' } }
+        const planned = planLiveConversationPatch(request, [], undefined)
+        return planned.kind === 'apply' ? { ...planned, creation } : planned
+    }
     assertPinnedRevision(reader.revision, metadata.revision, 'Patch conversation')
     const source = await loadPatchMessages(reader, request, metadata.totalMessages)
     const planned = planConversationPatch(request, { ...source, scriptstate: metadata.scriptstate })
@@ -420,7 +426,7 @@ export function prepareConversationPatchCommit(
             ? { set: [['scriptstate', Object.fromEntries(planned.scriptstate.set)]], delete: [] }
             : { set: [], delete: [], scriptstate: planned.scriptstate }
     }
-    return { unitMutations: [], conversations }
+    return { unitMutations: planned.creation ?? [], conversations }
 }
 
 /** Patch outcomes kept per plugin, so a retried mutation ID returns its first outcome. */

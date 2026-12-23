@@ -1247,6 +1247,9 @@ pub(crate) struct PersistentStore {
     message_object_roots: MessageObjectRootsCache,
     status_library_roots: Arc<StatusLibraryRoots>,
     checked_representative_images: Arc<std::sync::Mutex<asset_residency::CheckedRepresentativeImages>>,
+    /// The library as the last receive left it, when every row it left held still waits for its parent.
+    /// While the library stays the same, only rows that arrive later can make such a row ready.
+    held_rows_waiting: Option<sync_selection::CaptureIdentity>,
 }
 
 /// Disk-backed roots each sweep target last read, kept while neither
@@ -2035,6 +2038,7 @@ impl PersistentStore {
             message_object_roots: MessageObjectRootsCache::default(),
             status_library_roots: Arc::default(),
             checked_representative_images: Arc::default(),
+            held_rows_waiting: None,
         };
         store.note_lww_connection()?;
         // A pending intent may still need its staging generation, so the sweep waits until
@@ -2158,6 +2162,7 @@ impl PersistentStore {
             message_object_roots: MessageObjectRootsCache::default(),
             status_library_roots: Arc::clone(&self.status_library_roots),
             checked_representative_images: Arc::clone(&self.checked_representative_images),
+            held_rows_waiting: None,
         })
     }
 

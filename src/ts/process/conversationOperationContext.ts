@@ -15,6 +15,8 @@ import {
     VARIABLE_METADATA_KEYS,
 } from '../storage/activeConversationSession'
 import type { Chat, Database, Message } from '../storage/database.svelte'
+import { withOwnRerollWrites } from '../responseVariants'
+import { isGenerationOutputObserver } from './generationOutputPhase'
 import {
     collectFollowEdits,
     followRanges,
@@ -34,6 +36,30 @@ export interface ConversationOperationCommit {
 }
 
 export type ConversationCommitObserver = (commit: ConversationOperationCommit) => void
+
+/** Runs a write to the conversation of `session` and reports what it committed. */
+export function reportConversationWrite<T>(
+    session: ActiveConversationSession | null,
+    onCommitted: ConversationCommitObserver | undefined,
+    write: () => T,
+): T {
+    if (!session || !onCommitted) return write()
+    const baseVersion = session.version
+    const oldest = session.generationInvalidationVersion
+    const result = write()
+    const version = session.version
+    if (version !== baseVersion) onCommitted({
+        follows: (current, previousVersion, chat) =>
+            current === session &&
+            previousVersion !== null &&
+            previousVersion >= oldest &&
+            previousVersion <= baseVersion &&
+            session.isActive &&
+            session.version === version &&
+            session.materializeCompatibilityArray() === chat.message,
+    })
+    return result
+}
 
 export interface ConversationOperationCommitOptions {
     origin?: 'display'
@@ -170,7 +196,7 @@ export class ConversationOperationContext {
     constructor(
         private readonly session: ActiveConversationSession,
         private readonly sourceChat: Chat,
-        private readonly onCommitted?: ConversationCommitObserver,
+        readonly onCommitted?: ConversationCommitObserver,
     ) {
         if (session.materializeCompatibilityArray() !== sourceChat.message) {
             throw new Error(
@@ -414,6 +440,12 @@ export class ConversationOperationContext {
         return { ...this.originalMetadata, scriptstate }
     }
 
+    private withOwnWrites(
+        metadata: ConversationMetadata, before: readonly Message[], after: readonly Message[],
+    ): ConversationMetadata {
+        return isGenerationOutputObserver(this.onCommitted) ? withOwnRerollWrites(metadata, before, after) : metadata
+    }
+
     commit(
         currentSession: ActiveConversationSession | null,
         options: ConversationOperationCommitOptions = {},
@@ -433,7 +465,11 @@ export class ConversationOperationContext {
                 ...(options.origin ? { origin: options.origin } : {}),
                 expectedVersion: this.baseVersion,
                 expectedMetadata: this.commitBaseline(options.variables),
-                metadata: this.committedMetadata(options.variables),
+                metadata: this.withOwnWrites(
+                    this.committedMetadata(options.variables),
+                    range ? this.originalMessages.slice(range.startIndex, range.startIndex + range.deleteCount) : [],
+                    range?.messages ?? [],
+                ),
                 ...(range === undefined
                     ? {}
                     : {
@@ -467,13 +503,17 @@ export class ConversationOperationContext {
             )
         }
         const follow = collectFollowEdits(this.originalMessages, result)
+        const edits = resolveFollowEdits(this.originalMessages, live, follow.edits)
         const ranges = followRanges(
             live,
-            resolveFollowEdits(this.originalMessages, live, follow.edits),
+            edits,
             follow.appended,
             (index) => this.session.positionAt(index),
         )
-        const { expected, metadata } = this.followingMetadata(options.variables)
+        const { expected, metadata: following } = this.followingMetadata(options.variables)
+        const metadata = this.withOwnWrites(
+            following, edits.map(({ index }) => live[index]), edits.map(({ message }) => message),
+        )
         const preCommitVersion = this.session.version
         const continuation = this.session.generationInvalidationVersion
         this.session.applyOperation({
@@ -576,6 +616,14 @@ export class ConversationOperationContext {
         } finally {
             this.release()
         }
+    }
+
+    /** Reports what a command of this operation's script writes to the stored conversation, as a commit reports its own change. */
+    reportWrite(write: () => void): void {
+        const preCommitVersion = this.session.version
+        const continuation = this.session.generationInvalidationVersion
+        write()
+        if (this.session.version !== preCommitVersion) this.reportCommit(preCommitVersion, continuation)
     }
 
     /**

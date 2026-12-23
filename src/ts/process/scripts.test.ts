@@ -69,6 +69,7 @@ const mocks = vi.hoisted(() => {
         },
         database: {
             dynamicAssets: false,
+            dynamicAssetsEditDisplay: false,
             presetRegex: [] as customscript[],
             characters: [] as never[],
         },
@@ -268,6 +269,7 @@ describe('processScriptFull result caching', () => {
         mocks.state.selectedCharIndex = 0
         mocks.state.onHypaAddText = null
         mocks.database.dynamicAssets = false
+        mocks.database.dynamicAssetsEditDisplay = false
         mocks.database.characters = [] as never[]
         scriptingsMocks.runLuaEditTrigger.mockClear()
         for (const callbacks of Object.values(mocks.pluginV2)) callbacks.clear()
@@ -619,6 +621,7 @@ describe('history-sensitive regex conversation operations', () => {
         mocks.state.selectedCharIndex = 0
         mocks.state.onHypaAddText = null
         mocks.database.dynamicAssets = false
+        mocks.database.dynamicAssetsEditDisplay = false
         mocks.database.characters = [] as never[]
         scriptingsMocks.runLuaEditTrigger.mockClear()
         for (const callbacks of Object.values(mocks.pluginV2)) callbacks.clear()
@@ -1012,6 +1015,48 @@ describe('history-sensitive regex conversation operations', () => {
         expect(session.version).toBe(1)
     })
 
+    it('logs no error for a display pass that is cancelled because its chat changed', async () => {
+        const chat = {
+            id: 'cancelled-display-chat',
+            message: [{ role: 'user', data: 'original', chatId: 'message-0' }],
+        } as Chat
+        const char = makeCharacter([{ ...makeScript('input', '{{lastmessage}}'), type: 'editdisplay' }])
+        char.chaId = 'cancelled-display-character'
+        char.chats = [chat]
+        char.chatPage = 0
+        char.additionalAssets = [['asset', 'source', '']]
+        const session = new ActiveConversationSession({
+            characterId: char.chaId,
+            conversationId: chat.id!,
+            conversation: chat,
+            storeRevision: 33,
+        })
+        const controller = new AbortController()
+        mocks.database.dynamicAssets = true
+        mocks.database.dynamicAssetsEditDisplay = true
+        mocks.database.characters = [char] as never
+        mocks.state.currentChat = chat
+        mocks.state.session = session
+        mocks.state.onHypaAddText = () => {
+            session.append({ role: 'char', data: 'added', chatId: 'message-1' })
+            controller.abort()
+        }
+        const logged = vi.spyOn(console, 'error')
+
+        try {
+            await expect(processScriptFull(char, 'input', 'editdisplay', 0, {}, {
+                cache: 'bypass',
+                regexWorker: false,
+                signal: controller.signal,
+            })).rejects.toThrow(/addText/)
+
+            expect(logged).not.toHaveBeenCalled()
+            expect(session.activePinReasons).toEqual([])
+        } finally {
+            logged.mockRestore()
+        }
+    })
+
     it('stops plugin and history processing when cancellation occurs in a plugin callback', async () => {
         const chat = {
             id: 'cancelled-plugin-chat',
@@ -1365,6 +1410,7 @@ describe('live display script ordering', () => {
         mocks.state.session = session
         mocks.state.selectedCharIndex = 0
         mocks.database.dynamicAssets = false
+        mocks.database.dynamicAssetsEditDisplay = false
         vi.mocked(getCurrentCharacter).mockReturnValue(char)
         scriptingsMocks.runLuaEditTrigger.mockImplementation(
             async (_char, _mode, value) => {
@@ -1479,6 +1525,42 @@ describe('live display script ordering', () => {
             expect(f.chat.scriptstate?.$scratch).toBe('second')
             expect(f.session.activePinReasons).toEqual([])
         } finally {
+            f.cleanup()
+        }
+    })
+
+    it('hides what a display @@inject rule matched when its write fails', async () => {
+        const f = fixture()
+        f.char.customscript = [{ ...makeScript(' secret$', '@@inject'), type: 'editdisplay' }]
+        scriptingsMocks.runLuaEditTrigger.mockImplementation(async (_char, _mode, value) => value)
+        const write = vi.spyOn(f.session, 'applyOperation').mockImplementation(() => { throw new Error('Not written') })
+        const logged = vi.spyOn(console, 'error').mockImplementation(() => {})
+        try {
+            expect((await f.run('shown secret')).data).toBe('shown')
+            expect(write).toHaveBeenCalledOnce()
+            expect(logged).toHaveBeenCalledWith(new Error('Not written'))
+            expect(f.session.activePinReasons).toEqual([])
+        } finally {
+            logged.mockRestore()
+            f.cleanup()
+        }
+    })
+
+    it('rejects a display whose chat changed before its @@inject was written, and writes it when the screen repeats it', async () => {
+        const f = fixture()
+        f.char.customscript = [{ ...makeScript(' secret$', '@@inject'), type: 'editdisplay' }]
+        mocks.state.replayParser = (source) => {
+            if (f.chat.message.length === 1) f.session.append({ role: 'char', data: 'added', chatId: 'added' })
+            return source
+        }
+        try {
+            const display = () => processScriptFull(f.char, 'shown secret', 'editdisplay', 0, {}, { regexWorker: false })
+            await expect(display()).rejects.toThrow(ConversationSessionStaleError)
+            expect(f.chat.message[0].data).toBe('x')
+            expect((await display()).data).toBe('shown')
+            expect(f.chat.message[0].data).toBe('shown secret')
+        } finally {
+            mocks.state.replayParser = null
             f.cleanup()
         }
     })
@@ -1699,6 +1781,28 @@ describe('regex history actions over a history window', () => {
         expect(controller.applyRange(50, 1, [{ ...store[950], data: 'm950' }], 'edit')).toBe(true)
         await display(1)
         expect(store[950].data).toBe('m950+')
+    })
+
+    it('hides what a display @@inject rule matched when the window refuses the write, and writes it with the next display', async () => {
+        const { store, char, controller } = windowedCharacter([{ ...makeScript(' secret$', '@@inject'), type: 'editdisplay' }])
+        vi.spyOn(controller, 'applyRange').mockReturnValueOnce(false)
+        const logged = vi.spyOn(console, 'error').mockImplementation(() => {})
+        try {
+            const display = () => processScriptFull(char, 'shown secret', 'editdisplay', 950, {}, { regexWorker: false })
+            expect((await display()).data).toBe('shown')
+            expect(logged).toHaveBeenCalledOnce()
+            expect(store).toEqual(historyMessages(1000))
+            expect((await display()).data).toBe('shown')
+            expect(store[950].data).toBe('shown secret')
+        } finally { logged.mockRestore() }
+    })
+
+    it('keeps the text of an @@inject whose message is not in the window yet', async () => {
+        const { store, char } = windowedCharacter([makeScript('x', '@@inject')])
+        // A reply that did not stream runs its scripts before its message is added.
+        const result = await processScriptFull(char, 'x y', 'editoutput', 1000, {}, { cache: 'bypass', regexWorker: false })
+        expect(result.data).toBe('x y')
+        expect(store).toEqual(historyMessages(1000))
     })
 
     it.each(['editinput', 'editoutput'] as const)('keeps %s mutations window-owned when the full conversation is resident', async (mode) => {

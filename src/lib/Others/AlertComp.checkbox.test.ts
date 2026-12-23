@@ -46,7 +46,8 @@ vi.mock('src/ts/process/index.svelte', async () => ({
 }))
 vi.mock('src/ts/storage/persistentDataRuntime.svelte', () => ({ deactivateActiveWorkingSet: vi.fn() }))
 
-import { alertActionConfirm, alertCheckboxConfirm } from 'src/ts/alert'
+import { alertActionConfirm, alertCheckboxConfirm, alertPluginPermissions } from 'src/ts/alert'
+import { language } from 'src/lang'
 import { initHotkey } from 'src/ts/hotkey'
 import AlertComp from './AlertComp.svelte'
 
@@ -69,6 +70,18 @@ async function show(requireChecked = true) {
     mounted = mount(AlertComp, { target })
     await tick()
     return { result }
+}
+/** Runs with the app's global shortcuts installed and removes them afterwards. */
+async function withHotkeys(run: () => Promise<void>) {
+    const listening = vi.spyOn(document, 'addEventListener')
+    initHotkey()
+    try {
+        expect(listening.mock.calls.some(([type]) => type === 'keydown')).toBe(true)
+        await run()
+    } finally {
+        for (const [type, handler] of listening.mock.calls) document.removeEventListener(type, handler as EventListener)
+        listening.mockRestore()
+    }
 }
 function action(label: string) {
     return [...target.querySelectorAll('button')].find(button => button.textContent?.trim() === label)!
@@ -132,23 +145,68 @@ describe('checkbox confirmations', () => {
         action('Cancel').click()
         await next
     })
-    it('cancels only the checkbox dialog when the hotkey and dialog Escape handlers both run', async () => {
-        const listening = vi.spyOn(document, 'addEventListener')
-        initHotkey()
-        try {
-            const { result } = await show()
-            const next = alertCheckboxConfirm({ ...options, title: 'Next?' })
-            expect(listening.mock.calls.some(([type]) => type === 'keydown')).toBe(true)
-            document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
-            await expect(result).resolves.toEqual({ confirmed: false, checked: false })
-            await vi.waitFor(() => expect(get(alertStore)).toMatchObject({ type: 'checkboxConfirm', msg: 'Next?' }))
-            action('Cancel').click()
-            await expect(next).resolves.toEqual({ confirmed: false, checked: false })
-        } finally {
-            for (const [type, handler] of listening.mock.calls) document.removeEventListener(type, handler as EventListener)
-            listening.mockRestore()
-        }
+    it('cancels only the checkbox dialog when the hotkey and dialog Escape handlers both run', () => withHotkeys(async () => {
+        const { result } = await show()
+        const next = alertCheckboxConfirm({ ...options, title: 'Next?' })
+        document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+        await expect(result).resolves.toEqual({ confirmed: false, checked: false })
+        await vi.waitFor(() => expect(get(alertStore)).toMatchObject({ type: 'checkboxConfirm', msg: 'Next?' }))
+        action('Cancel').click()
+        await expect(next).resolves.toEqual({ confirmed: false, checked: false })
+    }))
+})
+
+describe('plugin permission prompts', () => {
+    const copy = language.risuNest.pluginPermissions
+    const permission = (label: string) => ({ label, description: `${label} description` })
+    async function ask() {
+        const result = alertPluginPermissions({ pluginName: 'First', permissions: [permission('Read'), permission('Write'), permission('Capture')] })
+        target = document.createElement('div')
+        document.body.append(target)
+        mounted = mount(AlertComp, { target })
+        await tick()
+        return { result, boxes: [...target.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')] }
+    }
+    it('lists the plugin with its permissions and allows only the checked ones', async () => {
+        const { result, boxes } = await ask()
+        expect([...target.querySelectorAll('fieldset')].map(group => [
+            group.querySelector('legend')!.textContent,
+            ...[...group.querySelectorAll('label')].map(label => label.textContent!.trim().replace(/\s+/g, ' ')),
+        ])).toEqual([['First', 'Read Read description', 'Write Write description', 'Capture Capture description']])
+        expect(boxes.map(box => box.checked)).toEqual([true, true, true])
+        boxes[1].click()
+        await tick()
+        action(copy.allowSelected).click()
+        await expect(result).resolves.toEqual([true, false, true])
+        expect(get(alertStore).type).toBe('none')
     })
+    it('offers nothing to allow while no permission is checked', async () => {
+        const { result, boxes } = await ask()
+        for (const box of boxes) box.click()
+        await tick()
+        expect(action(copy.allowSelected).disabled).toBe(true)
+        boxes[2].click()
+        await tick()
+        action(copy.allowSelected).click()
+        await expect(result).resolves.toEqual([false, false, true])
+    })
+    it.each(['button', 'close'])('denies everything by %s', async mode => {
+        const { result } = await ask()
+        if (mode === 'button') action(copy.denyAll).click()
+        else alertStore.set({ type: 'none', msg: '' })
+        await expect(result).resolves.toEqual([false, false, false])
+    })
+    it.each(['checkbox', 'button'])('denies everything by Escape from a focused %s and leaves the next dialog open', focused => withHotkeys(async () => {
+        const { result, boxes } = await ask()
+        const next = alertCheckboxConfirm({ ...options, title: 'Next?' })
+        const element = focused === 'checkbox' ? boxes[0] : action(copy.allowSelected)
+        element.focus()
+        element.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+        await vi.waitFor(() => expect(get(alertStore)).toMatchObject({ type: 'checkboxConfirm', msg: 'Next?' }))
+        await expect(result).resolves.toEqual([false, false, false])
+        action('Cancel').click()
+        await next
+    }))
 })
 
 describe('action confirmations', () => {

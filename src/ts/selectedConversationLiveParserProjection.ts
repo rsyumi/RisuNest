@@ -16,6 +16,7 @@ import { CbsHistoryDependencies, hasCbsHistoryChanges } from './cbsHistoryAccess
 import { forkChatParserContext } from './chatParserContextSeed.svelte'
 import type { ConversationViewportRow } from './conversationViewportSource'
 import type { CurrentChatMessageTarget } from './chatMessageUi'
+import { ConversationRevisionChangedError } from './projectedConversationWindowReader'
 import type { ProcessScriptCaptureContext } from './process/scripts'
 import { getRegexExecutionPlan } from './process/regexExecutionPlan'
 import type {
@@ -23,6 +24,7 @@ import type {
     SelectedConversationTarget,
 } from './storage/activeWorkingSet.svelte'
 import type { PersistentDataRuntime } from './storage/persistentDataRuntime'
+import { RevisionConflictError } from './storage/persistentDataStore'
 import type { customscript, triggerscript } from './storage/database.svelte'
 
 export function collectLiveChatParserUnsafeDependencies(input: {
@@ -96,7 +98,7 @@ type LiveParserRuntime = Pick<
     | 'captureSelectedConversationTarget'
     | 'captureSelectedConversationAuthority'
     | 'acquireCompleteConversation'
-> & Partial<Pick<PersistentDataRuntime, 'getActiveConversationViewportSource'>>
+> & Partial<Pick<PersistentDataRuntime, 'getActiveConversationViewportSource' | 'subscribeActiveConversationViewportSource'>>
 
 export interface SelectedConversationLiveParserProjectionDependencies {
     readonly runtime: LiveParserRuntime
@@ -152,7 +154,7 @@ export function createSelectedConversationLiveParserProjectionResolver(
                 const historyVersion = source?.snapshot().historyVersion
                 const historyDependencies = input.dependencies ?? new CbsHistoryDependencies()
                 const historyChanged = () => !!source && hasCbsHistoryChanges(source.snapshot(), historyVersion, historyDependencies)
-                const revisionAdvanced = captureRevisionAdvance(dependencies.runtime, target)
+                const { revisionAdvanced, pageFollows } = captureRevisionAdvance(dependencies.runtime, target, input.signal, () => input.onStale?.())
                 const assertCurrent = () => {
                     assertConversationStartCurrent(input)
                     captureExactCurrent(dependencies, target)
@@ -176,6 +178,7 @@ export function createSelectedConversationLiveParserProjectionResolver(
                     assertCurrent()
                     context.parserContext.historyAccess = historyAccess
                 } catch (error) {
+                    await pageFollows(error)
                     if (!input.signal?.aborted && input.isCurrent?.() !== false && (historyChanged() || revisionAdvanced())) input.onStale?.()
                     throw error
                 }
@@ -195,6 +198,7 @@ export function createSelectedConversationLiveParserProjectionResolver(
                         // which greeting refreshes skipped, and a storage-only commit advances
                         // the revision without changing a row, so the greeting has to prepare
                         // again. Notify after this parse call stack, which may be inside a derived.
+                        await pageFollows(error)
                         const requested = () => !input.signal?.aborted && input.isCurrent?.() !== false
                         if (requested() && (historyChanged() || revisionAdvanced() || error instanceof ChatParserHistoryProjectionStaleError)) queueMicrotask(() => {
                             if (requested()) input.onStale?.()
@@ -259,7 +263,7 @@ export function createSelectedConversationLiveParserProjectionResolver(
 
             const source = dependencies.runtime.getActiveConversationViewportSource?.()
             const windowReader = source?.captureProjectedReader?.(dependencies.runtime.store) ?? dependencies.runtime.store
-            const revisionAdvanced = captureRevisionAdvance(dependencies.runtime, target)
+            const { revisionAdvanced, pageFollows } = captureRevisionAdvance(dependencies.runtime, target, input.signal, () => input.onStale?.())
             let resident = captureResidentParserRows(dependencies, target, input)
             try {
                 const projection = await createChatParserHistoryProjection({
@@ -330,12 +334,16 @@ export function createSelectedConversationLiveParserProjectionResolver(
                         // predates the edit, so only cancellation stops the notification.
                         // Being past an await, this already runs outside the parse call
                         // stack, which may be inside a derived.
+                        await pageFollows(error)
                         if (!input.signal?.aborted && (historyChanged?.() || revisionAdvanced() || error instanceof ChatParserHistoryProjectionStaleError)) input.onStale?.()
                         throw error
                     }
                 }
                 return projection
             } catch (error) {
+                resident?.release()
+                resident = null
+                await pageFollows(error)
                 if (!input.signal?.aborted && revisionAdvanced()) {
                     input.onStale?.()
                     if (error instanceof DOMException && error.name === 'AbortError') throw new ChatParserHistoryProjectionStaleError()
@@ -348,18 +356,74 @@ export function createSelectedConversationLiveParserProjectionResolver(
     }
 }
 
+/** How long failed reads wait for the page to adopt the revision that the store already has. */
+const PAGE_REVISION_WAIT_MS = 5_000
+/** Rows are prepared one after another, so the ones that meet the same revision of the page share one limit. */
+const pageRevisionWaits = new WeakMap<object, { revision: number; until: number }>()
+
+/**
+ * Tells whether the page has moved past the revision that a projection reads.
+ *
+ * A commit reaches the store before the page, and a read in between fails. A projection prepared again
+ * at once would fail the same way, so `pageFollows` waits for the page first. Leaving the conversation
+ * aborts the wait. It gives up after a limit. `prepareAgain` runs if the page follows after that, or at
+ * once when a complete load of the conversation replaced the source.
+ */
 export function captureRevisionAdvance(
-    runtime: Pick<LiveParserRuntime, 'captureSelectedConversationTarget' | 'getActiveConversationViewportSource'>,
+    runtime: Pick<LiveParserRuntime, 'captureSelectedConversationTarget' | 'getActiveConversationViewportSource' | 'subscribeActiveConversationViewportSource'>,
     target: SelectedConversationTarget,
-): () => boolean {
+    signal: AbortSignal | undefined,
+    prepareAgain: () => void,
+): { revisionAdvanced(): boolean; pageFollows(error: unknown): Promise<void> } {
     const source = runtime.getActiveConversationViewportSource?.()
     const sourceToken = source?.snapshot().sourceToken
-    return () => {
+    const openTarget = () => {
         const current = runtime.captureSelectedConversationTarget()
-        return !!source && runtime.getActiveConversationViewportSource?.() === source
-            && source.snapshot().sourceToken === sourceToken
-            && current?.characterId === target.characterId && current.conversationId === target.conversationId
-            && current.navigationGeneration === target.navigationGeneration && current.storeRevision > target.storeRevision
+        return current?.characterId === target.characterId && current.conversationId === target.conversationId
+            && current.navigationGeneration === target.navigationGeneration ? current : null
+    }
+    const sourceReplaced = () => !!openTarget() && runtime.getActiveConversationViewportSource?.() !== source
+    const revisionAdvanced = () => !!source && runtime.getActiveConversationViewportSource?.() === source
+        && source.snapshot().sourceToken === sourceToken
+        && (openTarget()?.storeRevision ?? target.storeRevision) > target.storeRevision
+    let wait: Promise<void> | undefined
+    const waitForPage = (source: object) => new Promise<void>((resolve) => {
+        let shared = pageRevisionWaits.get(source)
+        if (shared?.revision !== target.storeRevision) {
+            shared = { revision: target.storeRevision, until: performance.now() + PAGE_REVISION_WAIT_MS }
+            pageRevisionWaits.set(source, shared)
+        }
+        let late = false
+        const end = () => {
+            clearTimeout(limit)
+            unsubscribe?.()
+            signal?.removeEventListener('abort', end)
+            resolve()
+        }
+        const limit = setTimeout(() => {
+            late = true
+            // Without a signal nothing would end the subscription.
+            if (signal) resolve()
+            else end()
+        }, Math.max(0, shared.until - performance.now()))
+        const follow = () => {
+            const replaced = sourceReplaced()
+            if (!replaced && !revisionAdvanced()) return
+            // Before the read fails, so that its owner has given up the pass by then.
+            if (late || replaced) queueMicrotask(() => { if (!signal?.aborted) prepareAgain() })
+            end()
+        }
+        const unsubscribe = runtime.subscribeActiveConversationViewportSource?.(follow)
+        signal?.addEventListener('abort', end, { once: true })
+        follow()
+    })
+    return {
+        revisionAdvanced,
+        async pageFollows(error) {
+            if (!(error instanceof ConversationRevisionChangedError || error instanceof RevisionConflictError)) return
+            if (!source || !runtime.subscribeActiveConversationViewportSource || signal?.aborted || revisionAdvanced()) return
+            await (wait ??= waitForPage(source))
+        },
     }
 }
 

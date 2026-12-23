@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import { createPersistenceCanonicalCapture } from './reactivePersistenceCapture.svelte'
 import { createPersistentSaveObserverHarness } from './tests/persistentSaveObserverHarness.svelte'
 import {
@@ -6,7 +6,8 @@ import {
     pluginStorageJson,
     PluginStorageCaptureCache,
 } from './saveCoordinatorHelpers'
-import type { Database } from './database.svelte'
+import type { character, Database } from './database.svelte'
+import { forgetShownDefaults, recordShownDefaults } from './shownDefaults'
 import { captureMaterializedCharacter, diffMaterializedCharacter } from './persistentUnitCapture'
 import { cloneConversationByMessage } from './conversationInsertPages'
 import { RevisionConflictError, type WorkingSetCommit } from './persistentDataStore'
@@ -129,6 +130,22 @@ describe('production reactive persistence captures', () => {
         const cached = createPersistenceCanonicalCapture({ root: () => ({}), pluginStorage: () => null,
             presets: () => [], character: () => owner, characters: () => [owner as any] })
         expect(cached.materializedCharacters!().get(owner.chaId)!.chats[0].message).toEqual([{ data: 'body' }])
+    })
+
+    it('leaves the created first chat of a character out of both captures until something is in it', () => {
+        const owner = { chaId: 'opened', name: 'Opened', chats: [{ id: 'created', name: 'Chat 1', note: '', localLore: [], fmIndex: -1, message: [] }] } as unknown as character
+        const state = createPersistentSaveObserverHarness({ characters: [owner] } as unknown as Database)
+        const cached = createPersistenceCanonicalCapture({ root: () => state.database, pluginStorage: () => null,
+            presets: () => [], character: () => state.database.characters[0], characters: () => state.database.characters })
+        recordShownDefaults({}, 0, owner)
+        onTestFinished(forgetShownDefaults)
+        const captured = () => [captureMaterializedCharacter(state.database.characters[0]), cached.materializedCharacters!().get('opened')!].map((value) => value.chats.length)
+        expect(captured()).toEqual([0, 0])
+        state.database.characters[0].chats[0].message.push({ role: 'user', data: 'First' })
+        expect(captured()).toEqual([1, 1])
+        // Nothing takes a chat that was in use back out.
+        state.database.characters[0].chats[0].message.pop()
+        expect(captured()).toEqual([1, 1])
     })
 
     it('returns to ordinary character capture after a serialization hook is removed', () => {

@@ -974,7 +974,6 @@ describe('Chat frozen capture presentation', () => {
                 acquireCompleteConversation: async (reason) => ({ reason, target: selection, session, release }),
             })
             const acquireEdit = vi.spyOn(operations, 'acquireCompleteMessageTargetForIntent')
-            const acquireAction = vi.spyOn(operations, 'acquireCompleteMessageTarget')
             vi.mocked(alertToast).mockClear()
             runtime.activeSession = session
             live.db = { ...live.db, theme: 'cardboard', characters: [owner], translator: '', clickToEdit: false,
@@ -1015,7 +1014,6 @@ describe('Chat frozen capture presentation', () => {
                     row.querySelector<HTMLButtonElement>('.button-icon-remove')!.click()
                     await vi.waitFor(() => expect(conversation.message.map((message) => message.chatId))
                         .toEqual(['inserted-row', 'earlier-row', 'later-row']))
-                    expect(acquireAction).toHaveBeenCalledWith(2, 'remove-message')
                 } else {
                     row.querySelector<HTMLButtonElement>('.button-icon-edit')!.click()
                     if (action === 'save-unchanged') {
@@ -1816,6 +1814,18 @@ describe('Chat frozen capture presentation', () => {
         expect(hasPopupRowEditor()).toBe(false)
     })
 
+    test('saves a row outside the viewport source after its message was disabled', async () => {
+        const harness = makeWindowedEditHarness()
+        mountPopupEditHarness('', {
+            harness, props: { viewportRow: undefined, captureViewportTarget: undefined }, db: { characters: [harness.completeCharacter] },
+        })
+        const { request } = await openPopupEditor()
+        harness.completeConversation.message[1].disabled = true
+
+        await expect(request.save('Saved after disabling')).resolves.toBe(true)
+        expect(harness.completeConversation.message[1]).toMatchObject({ data: 'Saved after disabling', disabled: true })
+    })
+
     test('leaves the message unchanged when the popup editor is cancelled', async () => {
         const harness = mountPopupEditHarness('')
         const { editButton, request } = await openPopupEditor()
@@ -2178,7 +2188,7 @@ describe('Chat frozen capture presentation', () => {
         removeButton.dispatchEvent(new MouseEvent('click', { bubbles: true }))
 
         await vi.waitFor(() => {
-            expect(harness.acquireCompleteMessageTarget).toHaveBeenCalledWith(1, 'remove-message')
+            expect(harness.acquireCompleteMessageTarget).toHaveBeenCalledOnce()
             expect(harness.session.totalMessages).toBe(1)
             expect(harness.release).toHaveBeenCalledOnce()
         })

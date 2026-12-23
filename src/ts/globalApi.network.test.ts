@@ -42,7 +42,7 @@ vi.mock('@tauri-apps/plugin-http', async () => (await import('./globalApi.testSu
 
 import { fetch as pluginFetch } from '@tauri-apps/plugin-http'
 import { invoke } from '@tauri-apps/api/core'
-import { fetchNative, getFetchLogs, globalFetch } from './globalApi.svelte'
+import { addFetchLog, fetchNative, getFetchLogs, globalFetch } from './globalApi.svelte'
 
 describe('network requests without application URL restrictions', () => {
     test.each([
@@ -226,6 +226,18 @@ describe('Tauri route request bodies', () => {
         const [, init] = vi.mocked(pluginFetch).mock.calls[0] as [string, any]
         expect(init.dataText).toBe(body)
         expect(getFetchLogs()[0]).toMatchObject({ url: 'https://api.example.invalid/v1', body })
+    })
+
+    test('keeps the latest requests in the log, and fewer of them when they are large', () => {
+        const log = (url: string, body: string) => addFetchLog({ url, body, response: 'Streaming', success: true })
+        const urls = () => getFetchLogs().map(({ url }) => url)
+        for (let index = 0; index < 30; index++) log(`small-${index}`, 'body')
+        expect(urls()).toEqual(Array.from({ length: 20 }, (_, index) => `small-${29 - index}`))
+
+        for (let index = 0; index < 10; index++) log(`large-${index}`, 'x'.repeat(2_500_000))
+        expect(urls()).toEqual(['large-9', 'large-8', 'large-7'])
+        log('largest', 'x'.repeat(9_000_000))
+        expect(urls()).toEqual(['largest'])
     })
 
     test('nativeFetch keeps a byte body as bytes', async () => {

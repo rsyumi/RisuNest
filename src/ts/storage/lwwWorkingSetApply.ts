@@ -8,6 +8,7 @@ import { captureMaterializedCharacter, captureMaterializedConversation, CHARACTE
 import { getCatalogCountMetadata, isWorkingSetCharacterStub, patchCatalogCharacterField } from './workingSetCatalog'
 import { defineOwnEnumerableProperty } from './ownEnumerableProperty'
 import { rootDraft, type RootEntries } from './entryBaselines'
+import { fillShownBaseline, fillShownDetail, isUnusedFirstChat, restoreShownDefaults } from './shownDefaults'
 import { createRootReadPlan, isRootMemberField, planRootMember, readRootPlan, type RootReadPlan } from './storeSelectors'
 
 type CompleteCharacter = character
@@ -362,6 +363,7 @@ export async function applyLwwWorkingSetUnits(
             const conversationMetadata = metadata.get(pair(field, metadataField))
             if (conversationMetadata === undefined) continue
             if (live && before && conversationMetadata && !live.chats.some((value) => value.id === metadataField)) {
+                if (isUnusedFirstChat(field, live.chats)) live.chats = []
                 const stub = createConversationSummaryStub(createConversationSummaryFromMetadata(field, conversationMetadata.value.conversation, live.chats.length, conversationMetadata.value.totalMessages, 0))
                 live.chats.push(stub)
                 // The baseline holds the summary too, or the next save stores its empty fields over the chat.
@@ -372,6 +374,15 @@ export async function applyLwwWorkingSetUnits(
                 before.chats = before.chats.filter((value) => value.id !== metadataField)
             }
         }
+    }
+    // A field that was removed shows its default again.
+    for (const id of new Set(keys.flatMap(([kind, id, owner]) => kind === 'character' || kind === 'conversation' ? [id]
+        : kind === 'order' && id === 'conversations' ? [owner] : []))) {
+        const live = charactersById.get(id), before = baselineById.get(id)
+        if (live && !isWorkingSetCharacterStub(live)) {
+            restoreShownDefaults(live)
+            if (before) fillShownBaseline(live, before)
+        } else if (before) fillShownDetail(before)
     }
     afterProjection?.()
     return baseline

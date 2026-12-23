@@ -14,6 +14,7 @@ import {
 } from 'src/ts/conversationViewportSource'
 import { EditableViewportFixture } from 'src/ts/conversationViewportSource.testSupport'
 import type { ConversationViewportSource } from 'src/ts/conversationViewportSource'
+import type { SelectedConversationMessageEditIntent, SelectedConversationOperations } from 'src/ts/selectedConversationOperations'
 import type {
     LiveChatParserProjection,
     LiveChatParserProjectionResolver,
@@ -253,8 +254,9 @@ function makePersistentViewportSource(messages: readonly Message[]) {
 
 function deferred<T>() {
     let resolve!: (value: T) => void
-    const promise = new Promise<T>((done) => { resolve = done })
-    return { promise, resolve }
+    let reject!: (reason: unknown) => void
+    const promise = new Promise<T>((done, fail) => { resolve = done; reject = fail })
+    return { promise, resolve, reject }
 }
 
 function boundedProjection(
@@ -2970,7 +2972,7 @@ describe('Chats imperative mount lifecycle', () => {
         expect(chatMountProbe.restored).toEqual([])
     })
 
-    test('brings an open editor back after a compatibility scope reset', async () => {
+    test.each(['unchanged', 'disabled'])('brings an open editor back after a compatibility scope reset with its message %s', async (state) => {
         const messages = [makeMessage(0), makeMessage(1)]
         mounted = mount(ChatsHarness, { target, props: { initialMessages: messages, initialCharacter: makeCharacter(messages) } })
         await vi.waitFor(() => expect(probeElements(target)).toHaveLength(2))
@@ -2978,6 +2980,7 @@ describe('Chats imperative mount lifecycle', () => {
         chatMountProbe.activeEditors.add(instance)
         chatMountProbe.editorDrafts.set(instance, { kind: 'original', draft: 'kept', evidence: structuredClone(messages[1]) })
         const replacement = makeCharacter(structuredClone(messages))
+        if (state === 'disabled') replacement.chats[0].message[1].disabled = true
         ;(mounted as HarnessInstance).switchCharacter(replacement, replacement.chats[0].message)
         await vi.waitFor(() => expect(probeIdForMessage(target, 'message-1')).not.toBe(instance))
         await vi.waitFor(() => expect(probeElements(target).find((node) => node.dataset.message === 'message-1')?.dataset.restoredDraft).toBe('kept'))
@@ -3055,6 +3058,38 @@ describe('Chats imperative mount lifecycle', () => {
         ;(mounted as HarnessInstance).switchCharacterAndSource(makeMetadataOnlyCharacter(), makePersistentViewportSource(messages))
         await vi.waitFor(() => expect(probeIdForMessage(target, 'message-5')).not.toBe(instance))
         await vi.waitFor(() => expect(probeElements(target).find((node) => node.dataset.message === 'message-5')?.dataset.restoredDraft).toBe('windowed draft'))
+        expect(pendingEditorDrafts('character-id', 'chat-room-id')).toEqual([])
+    })
+
+    test.each([
+        ['still holds its text', false, 'message-15'],
+        ['has a new text and an ID of its own', true, 'text from elsewhere'],
+    ] as const)('restores a windowed draft by its message, which %s, when its prepared editor lost the row and the rows move again during the lookup', async (_case, soleId, text) => {
+        const messages = Array.from({ length: 20 }, (_, index) => makeMessage(index))
+        const lookups = [deferred<{ absoluteIndex: number; message: Message } | null>(), deferred<{ absoluteIndex: number; message: Message } | null>()]
+        const findUniqueMessage = vi.fn((_id: string) => lookups[findUniqueMessage.mock.calls.length - 1].promise)
+        const source = makePersistentViewportSource(messages)
+        mounted = mount(ChatsHarness, { target, props: {
+            initialCharacter: makeMetadataOnlyCharacter(), initialViewportSource: source,
+            selectedConversationOperations: { findUniqueMessage } as unknown as SelectedConversationOperations,
+        } })
+        await vi.waitFor(() => expect(probeElements(target).some((node) => node.dataset.message === 'message-15')).toBe(true))
+        const instance = probeIdForMessage(target, 'message-15')
+        const windowedEditor = { controller: Promise.resolve(null), location: () => null, soleId: () => soleId, retain: () => windowedEditor, release: vi.fn() }
+        chatMountProbe.activeEditors.add(instance)
+        chatMountProbe.editorDrafts.set(instance, { kind: 'original', draft: 'typed', evidence: structuredClone(messages[15]),
+            intent: { windowedEditor } as unknown as SelectedConversationMessageEditIntent })
+        source.applyOptimisticRange(10, 0, [makeMessage(90)])
+        await vi.waitFor(() => expect(findUniqueMessage).toHaveBeenCalledOnce())
+        source.applyOptimisticRange(10, 0, [makeMessage(91)])
+        const moved = { ...messages[15], data: text }
+        source.applyOptimisticRange(17, 1, [moved])
+        await domSettled()
+        lookups[0].reject(new Error('stale'))
+        await vi.waitFor(() => expect(findUniqueMessage).toHaveBeenCalledTimes(2))
+        lookups[1].resolve({ absoluteIndex: 17, message: moved })
+
+        await vi.waitFor(() => expect(probeElements(target).find((node) => node.dataset.message === text)?.dataset.restoredDraft).toBe('typed'))
         expect(pendingEditorDrafts('character-id', 'chat-room-id')).toEqual([])
     })
 

@@ -333,6 +333,54 @@ export const system = {
         hypaClearConfirm: "¿Quieres borrar la caché de embeddings de Hypa? También se borrará en los dispositivos sincronizados. Los embeddings se volverán a generar cuando sean necesarios.",
         hypaClearFailed: "No se pudo borrar la caché de embeddings de Hypa.",
     },
+    pluginPermissions: {
+        title: "Permisos del plugin",
+        description: "Elige los permisos que quieres conceder al siguiente plugin. Los permisos que no concedas seguirán denegados hasta que el plugin se vuelva a ejecutar.",
+        denyAll: "Denegar todos",
+        allowSelected: "Permitir seleccionados",
+        items: {
+            db: {
+                label: "Leer toda la base de datos",
+                description: "Lee todos tus datos, incluidos los personajes, los chats y los ajustes. Podría quedar expuesta información confidencial.",
+            },
+            dbWrite: {
+                label: "Modificar la base de datos",
+                description: "Modifica tus datos, incluidos los personajes, los chats, los módulos y los ajustes.",
+            },
+            mainDom: {
+                label: "Acceder a la pantalla de la aplicación",
+                description: "Lee y modifica el DOM de la pantalla de la aplicación. Podría quedar expuesta información confidencial.",
+            },
+            replacer: {
+                label: "Reemplazar el contenido del chat",
+                description: "Modifica el contenido de los chats y las solicitudes. Podría manipular la conversación.",
+            },
+            provider: {
+                label: "Proporcionar modelos",
+                description: "Gestiona las solicitudes a los modelos que añade el plugin. Podría hacer llamadas a la API que no has solicitado.",
+            },
+            sendChat: {
+                label: "Enviar mensajes de chat",
+                description: "Envía mensajes en tu nombre. La IA responderá a los mensajes enviados.",
+            },
+            inlay: {
+                label: "Acceder a Inlay",
+                description: "Lee, crea y modifica entradas de Inlay.",
+            },
+            hostTools: {
+                label: "Invocar herramientas",
+                description: "Invoca herramientas, incluido MCP. Podría leer o modificar datos.",
+            },
+            screenCapture: {
+                label: "Capturar la pantalla de la aplicación",
+                description: "Captura todo lo visible, incluidas las pantallas de otros plugins y el texto que hayas escrito. Podría quedar expuesta información confidencial.",
+            },
+            fetchLogs: {
+                label: "Leer los registros",
+                description: "Lee los registros de solicitudes y de la aplicación. Podría quedar expuesta información confidencial.",
+            },
+        },
+    },
     plugins: {
         unsupportedApiVersionInstall: "La versión {version} de la API de plugins no es compatible. Instala una versión del plugin actualizada para la API 3.0.",
         unsupportedApiVersionLoad: "Los siguientes plugins no se ejecutaron porque usan una versión de la API de plugins que no es compatible. Instala versiones actualizadas para la API 3.0.\n\n{plugins}",

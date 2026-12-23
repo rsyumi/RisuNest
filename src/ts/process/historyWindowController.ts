@@ -30,6 +30,8 @@ export interface HistoryWindowControllerEnvironment {
     /** The active session, when the generation's conversation is complete. */
     captureSession(): HistoryWindowSessionSource | null
     getCurrentSession(): ActiveConversationSession | null
+    /** The conversation of the window when it is loaded completely, whatever messages it has now. */
+    loadedConversation?(): Chat | null
     /**
      * The conversation's live metadata by reference, which other writers may
      * change during the generation. The controller copies only what it takes.
@@ -47,6 +49,13 @@ export interface HistoryWindowController extends WindowedConversationMutationCon
      * publishes the window's own metadata changes.
      */
     reconcileMetadata(): boolean
+    /** Moves the window to `next`, another window over the conversation as it is now. */
+    reload?(next: Chat, absoluteStartIndex: number): boolean
+    /**
+     * Runs a step that reads and writes the stored conversation instead of the window, then
+     * reloads the window. What the window's holder edited must be committed before.
+     */
+    runOnStoredConversation?<T>(step: () => Promise<T>): Promise<T>
 }
 
 /** The fields of a conversation other than its messages, by reference. */
@@ -355,6 +364,7 @@ export function createHistoryWindowController(
             return current
         },
         isCurrent: () => resolve() !== null,
+        loadedConversation: () => released ? null : environment.loadedConversation?.() ?? null,
         applyRange,
         get structureVersion() { return backend?.structureVersion },
         followEdits(change, beforeApply) {
@@ -375,6 +385,24 @@ export function createHistoryWindowController(
                 return true
             })
             return result instanceof Promise ? result.then(done) : done(result)
+        },
+        reload(next, start) {
+            if (released) return false
+            backend?.release()
+            backend = null
+            const fields = chat as unknown as Record<string, unknown>
+            const source = next as unknown as Record<string, unknown>
+            const keys = [...new Set([...Object.keys(fields), ...Object.keys(source)])].filter((key) => key !== 'message')
+            for (const key of keys) {
+                if (Object.hasOwn(source, key)) fields[key] = source[key]
+                else delete fields[key]
+            }
+            replaceArrayRange(chat.message, 0, chat.message.length, next.message)
+            absoluteStartIndex = start
+            attachHistoryWindow(chat, start)
+            updateBaseline(baseline, chat, keys)
+            mutationVersion += 1
+            return resolve() !== null
         },
         reconcileMetadata() {
             const live = resolve() ? environment.readLiveMetadata() : null

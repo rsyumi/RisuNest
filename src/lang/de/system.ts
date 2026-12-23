@@ -333,6 +333,54 @@ export const system = {
         hypaClearConfirm: "Hypa-Embedding-Cache löschen? Der Cache wird auch auf synchronisierten Geräten gelöscht. Die Embeddings werden bei Bedarf neu erstellt.",
         hypaClearFailed: "Der Hypa-Embedding-Cache konnte nicht gelöscht werden.",
     },
+    pluginPermissions: {
+        title: "Plugin-Berechtigungen",
+        description: "Wählen Sie aus, welche Berechtigungen Sie dem folgenden Plugin erteilen möchten. Nicht erteilte Berechtigungen bleiben verweigert, bis das Plugin erneut ausgeführt wird.",
+        denyAll: "Alle ablehnen",
+        allowSelected: "Auswahl zulassen",
+        items: {
+            db: {
+                label: "Gesamte Datenbank lesen",
+                description: "Liest alle Ihre Daten einschließlich Charakteren, Chats und Einstellungen. Dabei können sensible Informationen offengelegt werden.",
+            },
+            dbWrite: {
+                label: "Datenbank ändern",
+                description: "Ändert Ihre Daten einschließlich Charakteren, Chats, Modulen und Einstellungen.",
+            },
+            mainDom: {
+                label: "Auf die App-Oberfläche zugreifen",
+                description: "Liest und ändert das DOM der App-Oberfläche. Dabei können sensible Informationen offengelegt werden.",
+            },
+            replacer: {
+                label: "Chatinhalte ersetzen",
+                description: "Ändert die Inhalte von Chats und Anfragen. Dadurch kann der Gesprächsverlauf manipuliert werden.",
+            },
+            provider: {
+                label: "Modelle bereitstellen",
+                description: "Verarbeitet Anfragen an die Modelle, die das Plugin hinzufügt. Dadurch kann es zu API-Aufrufen kommen, die Sie nicht angefordert haben.",
+            },
+            sendChat: {
+                label: "Chatnachrichten senden",
+                description: "Sendet in Ihrem Namen Nachrichten. Die KI antwortet auf die gesendeten Nachrichten.",
+            },
+            inlay: {
+                label: "Auf Inlays zugreifen",
+                description: "Liest, erstellt und ändert Inlays.",
+            },
+            hostTools: {
+                label: "Tools aufrufen",
+                description: "Ruft Tools einschließlich MCP-Tools auf. Dadurch können Daten gelesen oder geändert werden.",
+            },
+            screenCapture: {
+                label: "Screenshot der App erstellen",
+                description: "Erfasst alle sichtbaren Inhalte einschließlich der Fenster anderer Plugins und Ihrer Texteingaben. Dabei können sensible Informationen offengelegt werden.",
+            },
+            fetchLogs: {
+                label: "Protokolle lesen",
+                description: "Liest die Anfrage- und App-Protokolle. Dabei können sensible Informationen offengelegt werden.",
+            },
+        },
+    },
     plugins: {
         unsupportedApiVersionInstall: "Die Plugin-API {version} wird nicht unterstützt. Installieren Sie eine auf API 3.0 aktualisierte Version.",
         unsupportedApiVersionLoad: "Die folgenden Plugins wurden nicht ausgeführt, da sie eine nicht unterstützte Version der Plugin-API verwenden. Installieren Sie jeweils eine auf API 3.0 aktualisierte Version.\n\n{plugins}",

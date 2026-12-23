@@ -1,5 +1,5 @@
 import { expect, vi } from 'vitest'
-import type { Database, Message } from '../../storage/database.svelte'
+import type { Chat, Database, Message } from '../../storage/database.svelte'
 import type { PersistentDataRuntime } from '../../storage/persistentDataRuntime'
 import type { IndexedDbPersistentDataStore } from '../../storage/indexedDbPersistentDataStore'
 import type { PluginDatabaseAccess } from '../../plugins/pluginDatabaseAccess'
@@ -216,6 +216,173 @@ export async function checkStreamingWrite(fixture: OutputFixture, edit: SetterCa
     if (edit === 'note only') expect(stored.note).toBe(marker)
     if (edit === 'patch' || edit === 'reply fields') expect(stored.message.at(-1)).toMatchObject({ __public: marker })
     if (edit === 'character field') expect((await reader.readCharacter(target.characterId))!.value.desc).toBe(marker)
+}
+
+interface RepeatedSaves {
+    chat: Chat
+    save(chat?: Chat): Promise<void>
+    read(): Promise<Chat>
+    row(data: string): Message
+    /** Another writer removes the row at this position, or puts others in its place. */
+    removeStored(index: number, ...messages: Message[]): Promise<void>
+}
+
+/** Each case saves one held conversation more than once, and returns the rows it expects before the reply. */
+const repeatedSaves = {
+    'two rows': async ({ chat, save, row }) => {
+        chat.message.push(row('one'))
+        await save()
+        chat.message.push(row('two'))
+        await save()
+        return rows => [...rows, 'one', 'two']
+    },
+    'a row that grows without waiting': async ({ chat, save, row }) => {
+        chat.message.push(row('o'))
+        const saves = [save()]
+        for (const data of ['on', 'one']) {
+            chat.message.at(-1)!.data = data
+            saves.push(save())
+        }
+        await Promise.all(saves)
+        return rows => [...rows, 'one']
+    },
+    'a removed row': async ({ chat, save, row }) => {
+        chat.message.push(row('one'), row('two'))
+        await save()
+        chat.message.splice(-2, 1)
+        await save()
+        return rows => [...rows, 'two']
+    },
+    'an edit taken back': async ({ chat, save }) => {
+        const { data } = chat.message[0]
+        chat.message[0].data = 'edited'
+        await save()
+        chat.message[0].data = data
+        await save()
+        return rows => rows
+    },
+    'copies of the last save': async ({ chat, save, read, row }) => {
+        const older = await read()
+        const first = { ...chat, message: [...chat.message, row('one'), row('two')] }
+        await save(first)
+        older.note = 'edited'
+        await save(older)
+        await save({ ...first, message: [...first.message.filter(message => message.data !== 'one'), row('three')] })
+        return rows => [...rows, 'two', 'three']
+    },
+    'copies of one read': async ({ chat, save }) => {
+        const edit = (index: number) => ({ ...chat, message: chat.message.map((message, at) => at === index ? { ...message, data: `edited ${at}` } : { ...message }) })
+        await save(edit(0))
+        await save(edit(1))
+        return rows => ['edited 0', 'edited 1', ...rows.slice(2)]
+    },
+    'two held reads': async ({ chat, save, read, row }) => {
+        const other = await read()
+        chat.message[0].data = 'edited 0'
+        chat.message.push(row('one'))
+        await save()
+        other.message[1].data = 'edited 1'
+        await save(other)
+        chat.message.push(row('two'))
+        await save()
+        return rows => ['edited 0', 'edited 1', ...rows.slice(2), 'one', 'two']
+    },
+    'a row of each of two reads': async ({ chat, save, read, row }) => {
+        const other = await read()
+        other.message.splice(chat.message.length, 0, row('two'))
+        chat.message.push(row('one'))
+        await Promise.all([save(), save(other)])
+        return rows => [...rows, 'two', 'one']
+    },
+    'a row of each of three copies': async ({ chat, save, row }) => {
+        for (const added of [row('one'), row('two'), { ...row('two more'), role: 'char' as const }]) {
+            await save({ ...chat, message: [...chat.message, added] })
+        }
+        return rows => [...rows, 'two more', 'two', 'one']
+    },
+    'copies with a row that grows': async ({ chat, save, row }) => {
+        for (const data of ['o', 'on', 'one']) await save({ ...chat, message: [...chat.message, row(data)] })
+        return rows => [...rows, 'one']
+    },
+    'an edit of a row that another writer replaced': async ({ chat, save, row, removeStored }) => {
+        await removeStored(0, { ...row('foreign'), chatId: 'foreign' })
+        chat.message[0].data = 'edited'
+        await expect(save()).rejects.toThrow('stale read baseline')
+        return rows => ['foreign', ...rows.slice(1)]
+    },
+    'a row behind a removed one': async ({ chat, save, row, removeStored }) => {
+        chat.message.splice(1, 0, row('one'))
+        await save()
+        await removeStored(0)
+        chat.message.splice(1, 0, row('two'))
+        await save()
+        return rows => ['two', 'one', ...rows.slice(1)]
+    },
+} satisfies Record<string, (saves: RepeatedSaves) => Promise<(rows: string[]) => string[]>>
+
+interface RepeatedSaveCase {
+    name: keyof typeof repeatedSaves
+    /** What the plugin reads and saves. */
+    through?: 'conversation' | 'character' | 'database' | 'database lite'
+    /** Whether the plugin gives its own rows an ID. */
+    withIds?: boolean
+    /** A stored row had no ID when the plugin read the conversation. */
+    legacy?: boolean
+    /** The plugin also saved the object while the request waited for its reply. */
+    early?: boolean
+}
+
+export const repeatedSaveCases: Required<RepeatedSaveCase>[] = ([
+    ...(['two rows', 'a row that grows without waiting', 'a removed row', 'an edit taken back'] as const)
+        .flatMap(name => [true, false].flatMap(withIds => [false, true].map(legacy => ({ name, withIds, legacy })))),
+    ...(['copies of the last save', 'copies of one read', 'two held reads', 'a row of each of two reads', 'a row of each of three copies',
+        'copies with a row that grows', 'an edit of a row that another writer replaced', 'a row behind a removed one'] as const)
+        .map(name => ({ name, legacy: true })),
+    ...(['character', 'database', 'database lite'] as const).map(through => ({ name: 'two rows' as const, through, legacy: true })),
+    { name: 'two rows', early: true },
+] as RepeatedSaveCase[]).map(edit => ({ through: 'conversation', withIds: false, legacy: false, early: false, ...edit }))
+
+export async function checkRepeatedSaves(fixture: OutputFixture, { name, through, withIds, legacy, early }: Required<RepeatedSaveCase>) {
+    const context = { pluginName: 'streaming-plugin', signal: new AbortController().signal }
+    const { access, runtime } = fixture
+    const read = async () => (await access.getChatFromIndex(0, 0, context))!
+    const character = through === 'character' && (await access.getCharacterFromIndex(0, context))!
+    const database = through.startsWith('database') && await access.getDatabaseSnapshot(['characters'], ['characters'])
+    const chat: Chat = character ? character.chats[0] : database ? (database.characters as Database['characters'])[0].chats[0] : await read()
+    const save = (saved = chat, call = context) => character ? access.setCharacterToIndex(0, character, call)
+        : database ? access[through === 'database' ? 'setDatabase' : 'setDatabaseLite'](database, ['characters'])
+            : access.setChatToIndex(0, 0, saved, call)
+    const rows = chat.message.map(row => row.data)
+    if (legacy) expect(chat.message[0].chatId).toBeUndefined()
+    let added = 0
+    const row = (data: string): Message => ({ role: 'user', data, ...(withIds && { chatId: `added-${added++}` }) })
+    if (early) rows.push('early')
+    let expected: string[] = []
+    const reply = await whileStreaming({ ...fixture, length: rows.length }, async ({ reply, signal }) => {
+        const target = await repeatedSaves[name]({
+            chat, read, row,
+            save: async saved => { await save(saved, { ...context, signal }) },
+            async removeStored(index, ...messages) {
+                await runtime.flushPendingDataLocally('before-removal')
+                const remote = await fixture.connect()
+                const { revision } = await remote.readRoot()
+                const { revision: durable } = await remote.commit({ expectedRevision: revision, conversations: [
+                    { type: 'replace-range', characterId: 'character-a', conversationId: 'chat-a', start: index, deleteCount: 1, messages },
+                ] })
+                await runtime.adoptObservedRevision(durable)
+            },
+        })
+        expected = target(rows)
+        expect((await liveMessage(runtime, expected.length))?.chatId).toBe(reply.chatId)
+    }, early ? async () => {
+        chat.message.push(row('early'))
+        await save()
+    } : undefined)
+    await runtime.flushPendingDataLocally('streaming-plugin-test')
+    const stored = (await (await fixture.connect()).readConversation('character-a', 'chat-a'))!.value
+    expect(stored.message.map(row => row.data)).toEqual([...expected, finalText])
+    expect(stored.message.at(-1)!.chatId).toBe(reply.chatId)
+    expect(new Set(stored.message.map(row => row.chatId)).size).toBe(stored.message.length)
 }
 
 /** With `replacesList`, the trigger also replaces the message list (by the same messages) before its request. */

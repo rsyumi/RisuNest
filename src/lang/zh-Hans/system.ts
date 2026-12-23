@@ -333,6 +333,54 @@ export const system = {
         hypaClearConfirm: "要删除 Hypa 嵌入向量缓存吗？已同步设备上的缓存也会被删除，需要时将重新生成嵌入向量。",
         hypaClearFailed: "无法删除 Hypa 嵌入向量缓存。",
     },
+    pluginPermissions: {
+        title: "插件权限请求",
+        description: "请选择允许以下插件使用的权限。未允许的权限在插件重新运行之前将一直被拒绝。",
+        denyAll: "全部拒绝",
+        allowSelected: "允许所选权限",
+        items: {
+            db: {
+                label: "读取整个数据库",
+                description: "读取所有数据，包括角色、聊天和设置。可能泄露敏感信息。",
+            },
+            dbWrite: {
+                label: "修改数据库",
+                description: "修改数据，包括角色、聊天、模块和设置。",
+            },
+            mainDom: {
+                label: "访问应用界面",
+                description: "读取并更改应用界面的 DOM。可能泄露敏感信息。",
+            },
+            replacer: {
+                label: "替换聊天内容",
+                description: "更改聊天和请求的内容。对话内容可能被篡改。",
+            },
+            provider: {
+                label: "提供模型",
+                description: "处理发往插件所添加模型的请求。可能会在你未发出请求的情况下调用 API。",
+            },
+            sendChat: {
+                label: "发送聊天消息",
+                description: "代你发送消息。AI 会回复这些消息。",
+            },
+            inlay: {
+                label: "访问内嵌内容",
+                description: "读取、创建和修改内嵌内容。",
+            },
+            hostTools: {
+                label: "调用工具",
+                description: "调用工具（包括 MCP）。可能会读取或更改数据。",
+            },
+            screenCapture: {
+                label: "截取应用画面",
+                description: "截取屏幕上可见的内容，包括其他插件的界面和你输入的文字。可能泄露敏感信息。",
+            },
+            fetchLogs: {
+                label: "读取日志",
+                description: "读取请求日志和应用日志。可能泄露敏感信息。",
+            },
+        },
+    },
     plugins: {
         unsupportedApiVersionInstall: "不支持插件 API {version}。请安装已更新至 API 3.0 的插件版本。",
         unsupportedApiVersionLoad: "以下插件使用了不受支持的插件 API 版本，因此未运行。请安装已更新至 API 3.0 的插件版本。\n\n{plugins}",

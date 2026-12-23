@@ -9,6 +9,7 @@ function setup() {
     let savePath: GenerationSavePath = 'windowed'
     let captures = true
     const flushes: string[] = []
+    const extents: boolean[] = []
     const phases: unknown[][] = []
     let write = async () => {
         saved = text
@@ -18,14 +19,15 @@ function setup() {
         isOwned: () => owned,
         savePath: () => savePath,
         capturesImmutableCharacters: () => captures,
-        flush: () => {
+        flush: (untilSettled) => {
             flushes.push(text)
+            extents.push(untilSettled)
             return write()
         },
         diagnostics: { phase: (...args: unknown[]) => { phases.push(args) } } as unknown as GenerationDiagnosticTrace,
     })
     return {
-        checkpoints, flushes, phases,
+        checkpoints, flushes, extents, phases,
         update(value: string) {
             text = value
             checkpoints.applied()
@@ -56,6 +58,8 @@ describe('generation checkpoints', () => {
         expect(h.saved()).toBe('last')
         await vi.advanceTimersByTimeAsync(10_000)
         expect(h.flushes).toEqual(['snapshot-19', 'snapshot-39', 'last'])
+        // Only the last one may wait until nothing is unsaved, because the reply goes on during the others.
+        expect(h.extents).toEqual([false, false, true])
         expect(h.phases).toEqual([
             ['checkpoint', 'enter', { savePath: 'windowed' }],
             ['checkpoint', 'exit', { outcome: 'ok', savePath: 'windowed' }],

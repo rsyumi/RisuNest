@@ -94,6 +94,7 @@ export const nodeAppTests = [
   'src/ts/plugins/conversationContext.test.ts',
   'src/ts/plugins/conversationPatch.test.ts',
   'src/ts/plugins/generationEndEvents.test.ts',
+  'src/ts/plugins/generationSetterMessages.test.ts',
   'src/ts/plugins/hostToolBridge.test.ts',
   'src/ts/plugins/pluginAndroidInitBoundary.test.ts',
   'src/ts/plugins/pluginChatOutputListeners.test.ts',
