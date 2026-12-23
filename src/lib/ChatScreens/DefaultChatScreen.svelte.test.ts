@@ -107,6 +107,7 @@ beforeEach(async () => {
     mocks.trigger.mockImplementation(() => new Promise(resolve => { finishTrigger = () => resolve(null) }))
     mocks.process.mockImplementation(async (_character, value) => value)
     mocks.generate.mockResolvedValue(true)
+    mocks.flush.mockReset().mockResolvedValue(undefined)
     DBState.db = {
         characters: [{ type: 'character', chaId: 'character', name: 'Synthetic', chatPage: 0, chats: [{ id: 'chat', message: [] }] }],
         sendWithEnter: true, username: 'User', userIcon: '', personas: [{ name: 'User', icon: '' }], selectedPersona: 0,
@@ -482,6 +483,103 @@ it.each([
     expect(mocks.error).toHaveBeenCalledWith(language.chatConversationActionFailed)
     expect(mocks.error).toHaveBeenCalledOnce()
     expect(mocks.confirm).not.toHaveBeenCalled()
+})
+
+// Opening and saving a window take a while, and a window over a conversation that changed meanwhile does not open.
+function replyChoices(selected: number) {
+    mocks.historyLimit = true
+    const choice = (index: number) => ({ role: 'char', data: `choice ${index}`, chatId: `choice-${index}` })
+    const store: any[] = [...stored(3), { ...choice(selected), responseVariants: {
+        groupId: `choice-${selected}`, selectedId: `${selected}`,
+        candidates: Array.from({ length: 8 }, (_, index) => ({ id: `${index}`, messages: [choice(index)] })),
+    } }]
+    const wait = () => new Promise<void>(resolve => { setTimeout(resolve) })
+    let version = 0
+    mocks.openWindow.mockImplementation(async ({ tailStart }) => {
+        const opened = version
+        await wait()
+        if (version !== opened) return null
+        const window = windowOver(store, tailStart ? tailStart(store.length) : 0)
+        const applyRange = window.controller.applyRange
+        window.controller.applyRange = (...edit) => { version++; return applyRange(...edit) }
+        return window
+    })
+    mocks.flush.mockImplementation(wait)
+    mocks.trigger.mockResolvedValue(null)
+    return store
+}
+
+it.each(['send', 'reroll'])('steps once for every quick press of a reply arrow before a %s', async (action) => {
+    const store = replyChoices(7)
+    mocks.generate.mockImplementation(async () => { store.push({ role: 'char', data: 'new', chatId: 'new' }); return true })
+    type('Hello')
+    const presses = [1, 2, 3].map(() => mocks.chatsProps.unReroll())
+    if (action === 'send') send()
+    else mocks.chatsProps.onReroll()
+    await Promise.all(presses)
+    expect(store.at(-1).data).toBe('choice 4')
+    await vi.waitFor(() => expect(get(doingChat)).toBe(false))
+    await vi.waitFor(() => expect(store.at(-1).data).toBe('new'))
+    expect(store.slice(3).map(message => message.data)).toEqual(action === 'send' ? ['choice 4', 'Hello', 'new'] : ['new'])
+    expect(mocks.generate).toHaveBeenCalledOnce()
+    expect(mocks.error).not.toHaveBeenCalled()
+})
+
+it('asks for a new response only for a press that did not wait for another one', async () => {
+    const store = replyChoices(6)
+    await Promise.all([1, 2, 3].map(() => mocks.chatsProps.onNextReroll()))
+    expect(store.at(-1).data).toBe('choice 7')
+    expect(mocks.confirm).not.toHaveBeenCalled()
+    await Promise.all([1, 2].map(() => mocks.chatsProps.onNextReroll()))
+    expect(mocks.confirm).toHaveBeenCalledExactlyOnceWith(language.confirmNewResponseCandidate)
+    expect(mocks.error).not.toHaveBeenCalled()
+})
+
+const saveFailure = new Error('Synthetic save failure')
+it.each([
+    ['a failed save', 'choice 6', [[saveFailure]], 'choice 4'],
+    ['a refused write', 'choice 7', [[language.chatConversationActionFailed]], 'choice 5'],
+    ['another chat', 'choice 6', [], 'choice 4'],
+])('drops the presses and the send that wait after %s', async (reason, reached, messages, later) => {
+    const store = replyChoices(7)
+    const save = mocks.flush.getMockImplementation()!
+    const open = mocks.openWindow.getMockImplementation()!
+    if (reason === 'a refused write') mocks.openWindow.mockImplementationOnce(async (options) => {
+        const window = await open(options)
+        window.controller.applyRange = () => false
+        return window
+    })
+    else mocks.flush.mockImplementationOnce(async () => {
+        await save()
+        if (reason === 'a failed save') throw saveFailure
+        mocks.target = { ...mocks.target, navigationGeneration: 2 }
+    })
+    const input = type('Hello')
+    const presses = [1, 2, 3].map(() => mocks.chatsProps.unReroll())
+    send()
+    await Promise.all(presses)
+    await vi.waitFor(() => expect(document.querySelector<HTMLButtonElement>('.button-icon-send')!.disabled).toBe(false))
+    expect(store.at(-1).data).toBe(reached)
+    expect(mocks.error.mock.calls).toEqual(messages)
+    expect(mocks.generate).not.toHaveBeenCalled()
+    expect(input.value).toBe('Hello')
+    await Promise.all([1, 2].map(() => mocks.chatsProps.unReroll()))
+    expect(store.at(-1).data).toBe(later)
+})
+
+it('steps in the next chat while the presses of the former one still wait', async () => {
+    const store = replyChoices(7)
+    const save = mocks.flush.getMockImplementation()!
+    const later: Promise<void>[] = []
+    mocks.flush.mockImplementationOnce(async () => {
+        mocks.target = { ...mocks.target, navigationGeneration: 2 }
+        later.push(mocks.chatsProps.unReroll(), mocks.chatsProps.unReroll())
+        await save()
+    })
+    await Promise.all([1, 2, 3].map(() => mocks.chatsProps.unReroll()))
+    await Promise.all(later)
+    expect(store.at(-1).data).toBe('choice 4')
+    expect(mocks.error).not.toHaveBeenCalled()
 })
 
 it('creates the next response candidate when a chat variable commits while the user confirms', async () => {
