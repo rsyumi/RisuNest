@@ -188,7 +188,7 @@ export function restoreStableWorkingSetSelection(
         return
     }
     const characterIndex = database.characters.findIndex(
-        (candidate) => candidate.chaId === characterId,
+        (candidate) => candidate.chaId === characterId && !isArchivedCharacter(candidate),
     )
     if (characterIndex < 0) {
         selectCharacterIndex(-1)
