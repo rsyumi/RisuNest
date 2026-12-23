@@ -184,6 +184,33 @@ describe('durable response candidates', () => {
         expect(recoverInterruptedReroll(crashed!, null)).toBe(false)
     })
 
+    it.each([
+        ['a single response', async () => {}],
+        ['a response with candidates', async (f: ReturnType<typeof fixture>) => {
+            expect(await generateResponseCandidate(f.options)).toBe(true)
+        }],
+    ] as const)('keeps a finished reroll of %s when its record is still there', async (_name, prepare) => {
+        const f = fixture()
+        await prepare(f)
+        let record: Chat['rerollRecovery']
+        f.options.generate = async () => {
+            for (const data of ['first', 'second']) {
+                const output = message(data)
+                trackRerollOutput(f.chat, output)
+                f.chat.message.push(output)
+            }
+            record = structuredClone(f.chat.rerollRecovery)
+            return true
+        }
+        expect(await generateResponseCandidate(f.options)).toBe(true)
+        const finished = structuredClone(f.chat)
+        f.chat.rerollRecovery = record
+
+        expect(recoverInterruptedReroll(f.chat, null)).toBe(true)
+        expect(f.chat).toEqual(finished)
+        expect(f.chat.message.map(row => row.data)).toEqual(['question', 'first', 'second'])
+    })
+
     it('does not generate if the original checkpoint fails to save', async () => {
         const f = fixture()
         f.options.flush = async () => {

@@ -273,13 +273,20 @@ function sameStoredMessage(left: Message, right: Message): boolean {
     return isEqual(JSON.parse(JSON.stringify(left)), JSON.parse(JSON.stringify(right)))
 }
 
+/** Whether the messages already hold the finished reroll as a further candidate of the former response. */
+function holdsFinishedReroll(messages: readonly Message[], recovery: RerollRecovery): boolean {
+    const former = recovery.original[recovery.responseCount - 1]?.responseVariants
+    return !!former && messages.some(({ responseVariants: shown }) =>
+        shown?.groupId === former.groupId && shown.candidates.length > former.candidates.length)
+}
+
 /**
  * The messages after an interrupted reroll. An unchanged partial reply gives way to the former response.
- * One that someone edited stays the current response beside the former one.
+ * One that someone edited stays the current response beside the former one, and a finished reroll stays as it is.
  */
 export function recoverRerollMessages(chat: Chat): Message[] {
     const recovery = chat.rerollRecovery
-    if (!recovery || recovery.phase === 'prepared') return chat.message
+    if (!recovery || recovery.phase === 'prepared' || holdsFinishedReroll(chat.message, recovery)) return chat.message
     let start = rerollStart(chat, recovery)
     if (start < 0 && recovery.firstOutput) {
         // Older checkpoints kept the ID from before a continuation. Recover only
