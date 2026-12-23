@@ -234,6 +234,12 @@ export function isUnusedFirstChat(characterId: string, chats: readonly Chat[]): 
     return false
 }
 
+/** Whether the chat opening created is on its way to the store, so that a read at `revision` does not show it yet. */
+export function isFirstChatBeingStored(characterId: string, revision: DataRevision): boolean {
+    const firstChat = firstChats.get(characterId)
+    return firstChat !== undefined && !firstChat.unused && (firstChat.storedAt === undefined || firstChat.storedAt > revision)
+}
+
 /** What stores a chat opening created with a later write to it. Null when the character's own chats replaced it or it is gone. */
 export async function createdFirstChatUnits(
     reader: Pick<ChatReader, 'readCharacterSummary' | 'queryConversations'>, characterId: string, conversationId: string, besideOthers = false,

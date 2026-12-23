@@ -2098,6 +2098,11 @@ describe('received changes around the selected character or conversation', () =>
         expect((await storedChats()).sort()).toEqual([id, 'new-chat'].sort())
         expect((await store.readConversation('new', id))!.value).toMatchObject({ name: 'Chat 1', note: '', message })
         await save()
+        // Another device deletes it, and a later write does not bring it back.
+        await receive([field('exists', 'conversation', 'new', id)])
+        await Promise.allSettled([write(message)])
+        expect(await storedChats()).toEqual(['new-chat'])
+        await save()
         expect(saveFailures).toEqual([])
     })
 
@@ -2301,17 +2306,17 @@ describe('received changes around the selected character or conversation', () =>
         expect(saveFailures).toEqual([])
     })
 
-    it('keeps saving when a character is reopened while a plugin write to its first chat is being stored', async () => {
-        const { runtime, store, receive, field, live, save, storedChats, saveFailures } = await openHalfReceived(true, [])
+    it.each([true, false])('opens a character again while a plugin write to its first chat is being stored (left=%s)', async (left) => {
+        const { runtime, store, live, save, storedChats, saveFailures } = await openHalfReceived(true, [])
         await save()
         const id = live().chats[0].id!
-        expect(await runtime.activateCharacter('char-a')).toBe(true)
+        if (left) expect(await runtime.activateCharacter('char-a')).toBe(true)
         let entered = () => {}, release = () => {}, write: Promise<unknown> | undefined, reads = 0
-        const storing = new Promise<void>((resolve) => { entered = resolve }), opened = new Promise<void>((resolve) => { release = resolve })
-        const commit = store.commit.bind(store), readCharacter = store.readCharacter.bind(store)
+        const storing = new Promise<void>((resolve) => { entered = resolve }), read = new Promise<void>((resolve) => { release = resolve })
+        const commit = store.commit.bind(store), readCharacter = store.readCharacter.bind(store), queryConversations = store.queryConversations.bind(store)
         store.commit = async (input) => {
             entered()
-            await opened
+            await read
             return commit(input)
         }
         store.readCharacter = async (characterId) => {
@@ -2323,20 +2328,21 @@ describe('received changes around the selected character or conversation', () =>
             }
             return found
         }
-        expect(await runtime.activateCharacter('new', { normalize: (value) => {
-            release()
-            return characterFormatUpdate(value, { updateInteraction: true })
-        } })).toBe(true)
+        store.queryConversations = async (input) => {
+            const page = await queryConversations(input)
+            // The chat is stored after the opening found none.
+            if (write) setTimeout(release, 0)
+            return page
+        }
+        expect(await runtime.activateCharacter('new', { normalize: (value) => characterFormatUpdate(value, { updateInteraction: true }) })).toBe(true)
         await write
         expect(await storedChats()).toEqual([id])
+        expect(live().chats).toMatchObject([{ id, name: 'Written by a plugin' }])
         live().chats[0].note = 'Written after reopening'
         await save()
         expect(saveFailures).toEqual([])
+        expect((await store.readConversationMetadata('new', id))!.value.conversation).toMatchObject({ name: 'Written by a plugin', note: 'Written after reopening' })
         expect(await runtime.activateCharacter('char-a')).toBe(true)
-        // Another device deletes the chat before the plugin writes to it again.
-        await receive([field('exists', 'conversation', 'new', id)])
-        await Promise.allSettled([patchAccess(runtime).patchConversation({ characterId: 'new', conversationId: id, mutationId: 'late', messages: [], chatVariables: [{ key: 'mood', value: 'calm' }] })])
-        expect(await storedChats()).not.toContain(id)
     })
 
     it.each([[[]], [[{ id: 'only', name: 'Only', localLore: [], message: [] }]]])('moves the old instructions of a new character into its note at once (chats=%j)', (chats) => {

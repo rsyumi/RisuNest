@@ -53,7 +53,7 @@ import {
 } from './selectedConversationLifecycle'
 import { isConversationStreaming } from './streamingConversationRegistry'
 import { conversationPatch, diffFields } from './persistentUnitCapture'
-import { forgetShownDefaults, isUnusedFirstChat, recordShownDefaults, restoreShownDefaults } from './shownDefaults'
+import { forgetShownDefaults, isFirstChatBeingStored, isUnusedFirstChat, recordShownDefaults, restoreShownDefaults } from './shownDefaults'
 
 type CompleteCharacter = character
 
@@ -1538,14 +1538,19 @@ export class ActiveWorkingSet {
             ) return false
             mutationGeneration = this.dependencies.coordinator.mutationGeneration
         }
-        const revision = this.dependencies.coordinator.revision
-        let characterValue = await this.hydrateCharacter(
-            id,
-            revision,
-            mutationGeneration,
-            generation,
-        )
-        if (!characterValue) return false
+        let revision = this.dependencies.coordinator.revision
+        let hydrated = await this.hydrateCharacter(id, revision, mutationGeneration, generation)
+        // While the write that stores its first chat is running, the character seems to have none.
+        const isOutdated = () => hydrated?.chats.length === 0 && isFirstChatBeingStored(id, revision)
+        for (let attempt = 0; isOutdated() && attempt < WINDOWED_CHARACTER_ACTIVATION_RETRIES; attempt++) {
+            await this.dependencies.coordinator.flushPendingData('activate-character')
+            if (generation !== this.navigationGeneration || this.dependencies.canActivateWorkingSet?.() === false) return false
+            revision = this.dependencies.coordinator.revision
+            mutationGeneration = this.dependencies.coordinator.mutationGeneration
+            hydrated = await this.hydrateCharacter(id, revision, mutationGeneration, generation)
+        }
+        if (!hydrated) return false
+        let characterValue = hydrated
         const persistedCharacterValue = safeStructuredClone(characterValue)
 
         characterValue = this.normalizeCharacterCandidate(
