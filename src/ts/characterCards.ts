@@ -42,6 +42,7 @@ import { filterBlockedRealmCards, isRealmCreatorBlocked } from './realmBlocking'
 import { normalizeOnboarding } from './onboarding'
 import { UPDATE_BASE_EXTENSION_KEY } from './contentUpdate/merge'
 import { fillShownDetail } from './storage/shownDefaults'
+import { fillLorebookText } from './storage/lorebookText'
 
 
 const EXTERNAL_HUB_URL = 'https://sv.risuai.xyz';
@@ -1697,10 +1698,17 @@ export function convertCharbook(arg:{
 
 
 
+/** A copy of the lorebook of a character with the texts that a stored entry can lack. */
+function cardLorebook(char:character): loreBook[] {
+    const lorebook = safeStructuredClone(char.globalLore ?? [])
+    fillLorebookText(lorebook)
+    return lorebook
+}
+
 function createBaseV2(char:character) {
     
     let charBook:charBookEntry[] = []
-    for(const lore of char.globalLore){
+    for(const lore of cardLorebook(char)){
         let ext:{
             risu_case_sensitive?: boolean;
             risu_activationPercent?: number
@@ -2133,7 +2141,7 @@ export function createBaseV3(char:character){
         ext: 'png'
     })
 
-    for(const lore of char.globalLore ?? []){
+    for(const lore of cardLorebook(char)){
         let ext:{
             risu_case_sensitive?: boolean;
             risu_activationPercent?: number

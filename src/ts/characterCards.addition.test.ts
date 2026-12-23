@@ -47,6 +47,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock('uuid', () => ({ v4: () => `card-id-${++mocks.nextId}` }))
 vi.mock('./characters', () => ({
     changeChar: vi.fn(),
+    createBlankChar: () => ({ type: 'character', chats: [] }),
     characterFormatUpdate: (value: unknown) => value,
     commitDetachedCharacter: mocks.commitDetachedCharacter,
     // The update comparison brings lorebooks to the current format.
@@ -207,6 +208,7 @@ import { readUpdateBaseFile } from './contentUpdate/baseFile'
 import { CHARACTER_UPDATE, UPDATE_BASE_EXTENSION_KEY, planUpdate } from './contentUpdate/merge'
 import { onboardingHold } from 'src/lib/Others/Onboarding/onboardingGate'
 import { recordShownDefaults } from './storage/shownDefaults'
+import { convertModuleToCharacter } from './interchangeability'
 
 describe('character card additions', () => {
     beforeEach(() => {
@@ -1036,6 +1038,34 @@ describe('character card additions', () => {
         recordShownDefaults(stored, 1, opened)
         expect(project()).toMatchObject({ assets: [icon], character_book: { entries: [] }, creation_date: 1_700_000_000_000 })
         expect(stored).not.toHaveProperty('creation_date')
+    })
+
+    it.each(['json', 'png', 'charx', 'ccv2', 'module'] as const)('writes a stored lorebook entry without its texts to %s', async (format) => {
+        const entry = { mode: 'normal', insertorder: 100, alwaysActive: false, selective: true }
+        const stored = { type: 'character', chaId: 'bare-entry', name: 'Bare entry', image: 'assets/avatar.png', chats: [], globalLore: [{ ...entry }] } as any
+        mocks.database.characters = [stored]
+        mocks.alertCardExport.mockResolvedValue(format === 'ccv2' ? { type: 'ccv2' } : { type: '', type2: format } as any)
+        let card: any
+        // A native export projects the character that the store holds.
+        mocks.exportNativeCharacterCardFromPicker.mockImplementation(async (input) => { card = input.projectCharacter(stored) })
+        mocks.exportNativeCharacterCharxFromPicker.mockImplementation(async (input) => {
+            const projected = input.projectCharacter(stored)
+            card = projected.card
+            // It refuses a module whose lorebook is not the stored one.
+            expect(projected.module.lorebook).toEqual([entry])
+        })
+
+        if (format === 'module') {
+            const module = convertModuleToCharacter({ id: 'bare-module', name: 'Bare module', description: '', icon: 'assets/avatar.png', lorebook: stored.globalLore })
+            await exportCharacterCard(module, 'charx', { spec: 'v3', writer: {} as any })
+        } else await exportChar(0)
+        if (format === 'ccv2') await vi.waitFor(() => expect(mocks.pngWrites.length + mocks.alertError.mock.calls.length).toBe(1))
+
+        expect(mocks.alertError).not.toHaveBeenCalled()
+        if (format === 'ccv2') card = JSON.parse(Buffer.from(new TextDecoder().decode(mocks.pngWrites[0].data), 'base64').toString())
+        if (format === 'module') card = JSON.parse(new TextDecoder().decode(mocks.charxWrites.find(({ key }) => key === 'card.json')?.data))
+        expect(card.data.character_book.entries).toMatchObject([{ keys: [''], secondary_keys: [''], content: '', comment: '' }])
+        expect(stored.globalLore).toEqual([entry])
     })
 
     it('routes selected CCv3 JSON through native export without renderer payload bytes', async () => {
