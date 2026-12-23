@@ -672,6 +672,17 @@ describe('stable working-set selection', () => {
 
         expect(selectCharacterIndex).toHaveBeenCalledWith(-1)
     })
+
+    it('clears selection when the stable character was archived', () => {
+        const database = makeDatabase('Replacement')
+        database.characters[0] = createCatalogCharacterStub({ id: 'char-a', name: 'Archived', type: 'character', conversationCount: 0, configuredIndex: 0,
+            recentAt: 0, trashed: false, archived: { archivedAt: 5, conversationCount: 1, messageCount: 2 } })
+        const selectCharacterIndex = vi.fn()
+
+        restoreStableWorkingSetSelection(database, 'char-a', null, selectCharacterIndex)
+
+        expect(selectCharacterIndex).toHaveBeenCalledWith(-1)
+    })
 })
 
 describe('prepared persistent replacement', () => {
