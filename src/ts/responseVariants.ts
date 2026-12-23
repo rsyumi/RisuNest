@@ -90,7 +90,7 @@ export function addResponseCandidate(
         // Someone put a copy of the former response back. Only candidates that changed in it are new.
         for (const candidate of copy.candidates) {
             if (candidate.id !== copy.selectedId && !holdsCandidate(variants, candidate.messages)) {
-                variants.candidates.push({ ...candidate, id: createId() })
+                variants.candidates.push({ id: createId(), messages: snapshotResponse(candidate.messages) })
             }
         }
         return message
@@ -369,8 +369,9 @@ export function recoverRerollMessages(chat: Chat): Message[] {
     }
     const others = rows.filter(row => !isOwnedOutput(recovery, row)).map(row => {
         if (!row.chatId || !formerIds.has(row.chatId)) return row
-        const chatId = v4()
-        return { ...row, chatId, ...(row.responseVariants && { responseVariants: { ...row.responseVariants, groupId: chatId } }) }
+        const copy = { ...safeStructuredClone(row), chatId: v4() }
+        if (copy.responseVariants) copy.responseVariants.groupId = copy.chatId
+        return copy
     })
     return [...chat.message.slice(0, start), ...former, ...trailing, ...others]
 }
