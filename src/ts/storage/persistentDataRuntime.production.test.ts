@@ -1720,7 +1720,7 @@ describe('received changes around the selected character or conversation', () =>
     })
 
     // A sync delivers the fields of a record in pages, and the app stays usable between two of them.
-    const openHalfReceived = async (windowed: boolean, chats: string[], fields: Record<string, unknown> = {}) => {
+    const openHalfReceived = async (windowed: boolean, chats: string[], fields: Record<string, unknown> = {}, note?: string) => {
         const fixture = await receiveRuntime(windowed, 0)
         const { store, runtime, receive } = fixture
         const field = (...key: string[]) => JSON.stringify(key)
@@ -1728,6 +1728,7 @@ describe('received changes around the selected character or conversation', () =>
             { key: field('exists', 'character', 'new'), type: 'set', value: { type: 'character' } },
             ...Object.entries({ name: 'Received name', ...fields }).map(([name, value]): PersistentUnitMutation => ({ key: field('character', 'new', name), type: 'set', value })),
             ...chats.map((id): PersistentUnitMutation => ({ key: field('exists', 'conversation', 'new', id), type: 'set', value: true })),
+            ...(note === undefined ? [] : chats).map((id): PersistentUnitMutation => ({ key: field('conversation', 'new', id, 'note'), type: 'set', value: note })),
         ])
         const open = () => runtime.activateCharacter('new', { normalize: (value) => characterFormatUpdate(value, { updateInteraction: true }) })
         expect(await open()).toBe(true)
@@ -1885,7 +1886,7 @@ describe('received changes around the selected character or conversation', () =>
 
     it.each([true, false])('stores what the opening converted and not the old default greeting it shows (windowed=%s)', async (windowed) => {
         const { store, live, save, stored, saveFailures } = await openHalfReceived(windowed, ['new-chat'],
-            { firstMsgIndex: 0, alternateGreetings: ['Alternate'], postHistoryInstructions: 'Old instruction' })
+            { firstMsgIndex: 0, alternateGreetings: ['Alternate'], postHistoryInstructions: 'Old instruction' }, '')
         expect(live().chats[0]).toMatchObject({ note: 'Old instruction', fmIndex: 0 })
         await save()
         expect(await stored()).toMatchObject({ postHistoryInstructions: null })
@@ -2216,6 +2217,26 @@ describe('received changes around the selected character or conversation', () =>
         expect(saveFailures).toEqual([])
         expect(live().chatFolders).toEqual([])
         expect(await storedChats()).toEqual(['added', 'new-chat'])
+    })
+
+    it.each([[true, ['new-chat']], [false, ['new-chat']], [false, []]])('moves the old character instructions into a note only once that note arrived (windowed=%s, chats=%j)', async (windowed, chats) => {
+        const { store, runtime, receive, field, open, live, save, stored, saveFailures } = await openHalfReceived(windowed, chats, { postHistoryInstructions: 'Old instructions' })
+        await save()
+        await receive([
+            ...(chats.length ? [] : [{ key: field('exists', 'conversation', 'new', 'new-chat'), type: 'set' as const, value: true }]),
+            { key: field('conversation', 'new', 'new-chat', 'note'), type: 'set', value: 'Received note' },
+        ])
+        await save()
+        const note = async () => (await store.readConversationMetadata('new', 'new-chat'))!.value.conversation.note
+        expect(await note()).toBe('Received note')
+        expect(await stored()).toMatchObject({ postHistoryInstructions: 'Old instructions' })
+        expect(await runtime.activateCharacter('char-a')).toBe(true)
+        expect(await open()).toBe(true)
+        await save()
+        expect(live().chats).toMatchObject([{ id: 'new-chat', note: 'Received note\nOld instructions' }])
+        expect(await note()).toBe('Received note\nOld instructions')
+        expect(await stored()).toMatchObject({ postHistoryInstructions: null })
+        expect(saveFailures).toEqual([])
     })
 
     it('gives a plugin no chat of a character that was deleted before its first chat was stored', async () => {
