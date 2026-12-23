@@ -6088,6 +6088,14 @@ export class SaveCoordinator {
                 const shell = selectedMetadata ? withSelectedMetadata(projected, selectedMetadata) : projected
                 this.windowedCharacterBaseline.shell = shell
                 this.windowedCharacterBaseline.shellCanonical = shellCanonical(shell)
+                const list = this.pendingWindowedChatListChange
+                if (list) {
+                    // The live character holds the applied units and the unsaved list change.
+                    list.before = shell
+                    list.beforeCanonical = shellCanonical(shell)
+                    list.after = captureWindowedCharacterShell(selected as CompleteCharacter)
+                    this.dropSettledChatListChange()
+                }
             }
             if (authority.overlay?.revision === revision) return
             if (!authority.overlay && this.lastCommitExpectedRevision > authority.storeRevision) preserveSelectedRows = selectedMessagesUntouched = false
