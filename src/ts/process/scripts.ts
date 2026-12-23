@@ -923,8 +923,8 @@ async function applyScriptRegex(
             }
         }
         if (capturedDisplay && char.emotionImages?.length) {
-            const { chats, chatPage } = captureContext.parserContext.character
-            recordDisplayEmotions(char.chaId, chats?.[chatPage]?.id, chatID, source, pendingEmotions, options.rowPart)
+            const { character: { chats, chatPage }, historyAccess } = captureContext.parserContext
+            recordDisplayEmotions(char.chaId, chats?.[chatPage]?.id, chatID, source, pendingEmotions, options.rowPart, historyAccess?.length)
         }
         else if (pendingEmotions) for (const emotion of pendingEmotions) recordScriptEmotion(char.chaId, emotion)
         if (cacheKey !== undefined) cacheScript(cacheKey, conversationAccess === 'none' && !readsVariables ? result.data : null)
@@ -1250,22 +1250,22 @@ let recordedDisplays: { pictures: object, conversation: string | undefined, rows
 
 /**
  * Records the emotions of a display that can run again for the same text, once until its row shows another text.
- * Then the parts of the row and the rows after it are new too, since they follow another answer.
+ * Then the parts of the row are new too. `end` is the number of messages, and a row at or past it is new when it comes back.
  */
 function recordDisplayEmotions(
-    characterId: string, conversation: string | undefined, index: number, text: string, emotions: [string, string, number][] = [], part = false,
+    characterId: string, conversation: string | undefined, index: number, text: string, emotions: [string, string, number][] = [], part = false, end?: number,
 ) {
     const pictures = get(CharEmotion)
     if (recordedDisplays?.pictures !== pictures || recordedDisplays.conversation !== conversation) {
         recordedDisplays = { pictures, conversation, rows: createScriptCache(), last: index }
     }
     const { rows } = recordedDisplays
+    for (; end !== undefined && recordedDisplays.last >= end; recordedDisplays.last--) rows.delete(String(recordedDisplays.last))
     const shown = JSON.stringify([text, emotions.map(([name]) => name)]) + '\n'
     // The line of the row, empty until it is shown, and a line for each part.
     const known = rows.get(String(index)) ?? '\n'
     if (part ? emotions.length === 0 || known.includes('\n' + shown) : known.startsWith(shown)) return
     const first = known.startsWith('\n')
-    if (!part && !first) for (; recordedDisplays.last > index; recordedDisplays.last--) rows.delete(String(recordedDisplays.last))
     rows.set(String(index), part ? known + shown : first ? shown + known.slice(1) : shown)
     recordedDisplays.last = Math.max(recordedDisplays.last, index)
     for (const emotion of emotions) recordScriptEmotion(characterId, emotion)
