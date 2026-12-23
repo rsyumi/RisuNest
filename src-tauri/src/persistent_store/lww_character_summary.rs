@@ -1,6 +1,6 @@
 //! Keeps the summary columns of a character row in step with the fields they come from. What is
 //! received for an archived character waits for its restore, so until then only the row can show it.
-use super::super::{archive, content_change_index, query::character_owner};
+use super::super::{archive, content_change_index, query::{character_owner, record_text}};
 use super::*;
 
 const META_KEY: &str = "characterSummariesRepaired";
@@ -33,15 +33,14 @@ fn stored_summary(tx: &Transaction<'_>, generation: &str, id: &str) -> StoreResu
     )?)
 }
 
-/// The value received for `key` that waits here, unless a newer one was applied.
-fn waiting_value(tx: &Transaction<'_>, key: &UnitKey) -> StoreResult<Option<UnitValue>> {
-    let applied = read_unit(tx, key)?.map(|(stamp, _)| stamp);
-    let mut newest: Option<(Stamp, UnitValue)> = None;
+/// The newest value of `key` on this device, applied or waiting for the restore.
+fn newest_value(tx: &Transaction<'_>, key: &UnitKey) -> StoreResult<Option<UnitValue>> {
+    let mut newest = read_unit(tx, key)?;
     let mut statement = tx.prepare_cached("SELECT stamp,value FROM lww_receive_rows WHERE status='held' AND key=?1")?;
     let mut rows = statement.query([key.as_str()])?;
     while let Some(row) = rows.next()? {
         let stamp: Stamp = serde_json::from_str(&row.get::<_, String>(0)?)?;
-        if applied.as_ref().is_some_and(|applied| stamp < *applied) || newest.as_ref().is_some_and(|(newest, _)| stamp <= *newest) {
+        if newest.as_ref().is_some_and(|(newest, _)| stamp <= *newest) {
             continue;
         }
         newest = Some((stamp, serde_json::from_str(&row.get::<_, String>(1)?)?));
@@ -49,20 +48,22 @@ fn waiting_value(tx: &Transaction<'_>, key: &UnitKey) -> StoreResult<Option<Unit
     Ok(newest.map(|(_, value)| value))
 }
 
-/// Shows what was received for an archived character on its row. Returns whether the row changed.
+/// Shows the newest values of an archived character on its row, and leaves nothing else in its
+/// marker. A detail that is not a marker stays as it is. Returns whether the row changed.
 pub(super) fn show_received(tx: &Transaction<'_>, generation: &str, id: &str) -> StoreResult<bool> {
     if !archive::is_archived(tx, generation, id)? {
         return Ok(false);
     }
+    let detail = record_text(tx, generation, character_owner(id))?.and_then(|text| serde_json::from_str::<Value>(&text).ok());
+    let Some(detail) = detail.filter(archive::is_marker_detail) else { return Ok(false) };
     let stored = stored_summary(tx, generation, id)?;
     let mut shown = stored.clone();
     if shown.name.is_empty() {
         // An earlier build could archive a restored character whose row had not taken its name.
-        let marker = commit::catalog_fields(tx, generation, character_owner(id), &["name"])?;
-        shown.name = marker.get("name").and_then(Value::as_str).unwrap_or_default().to_owned();
+        shown.name = detail.get("name").and_then(Value::as_str).unwrap_or_default().to_owned();
     }
     for field in SUMMARY_FIELDS {
-        let Some(value) = waiting_value(tx, &unit_key(&["character", id, field])?)? else { continue };
+        let Some(value) = newest_value(tx, &unit_key(&["character", id, field])?)? else { continue };
         if !listed_fields::body_stored(tx, &value)? {
             continue;
         }
@@ -75,13 +76,13 @@ pub(super) fn show_received(tx: &Transaction<'_>, generation: &str, id: &str) ->
             _ => (shown.trashed, shown.trash_time) = (value.is_some(), value.as_ref().and_then(Value::as_i64)),
         }
     }
-    if shown == stored {
-        return Ok(false);
-    }
     let kind: String = tx.query_row(
         "SELECT type FROM characters WHERE generation=?1 AND character_id=?2", params![generation, id], |row| row.get(0))?;
-    let marker = serde_json::to_vec(&archive::marker_detail(id, &shown.name, &kind))?;
-    let record = commit::write_record_text(tx, generation, character_owner(id), &marker)?;
+    let marker = archive::marker_detail(id, &shown.name, &kind);
+    if shown == stored && detail == marker {
+        return Ok(false);
+    }
+    let record = commit::write_record_text(tx, generation, character_owner(id), &serde_json::to_vec(&marker)?)?;
     tx.execute(
         "UPDATE characters SET name=?3,image=?4,creator_notes=?5,trashed=?6,trash_time=?7,compact_detail=?8,external_fields=?9
          WHERE generation=?1 AND character_id=?2",
@@ -111,7 +112,8 @@ fn follow_detail(tx: &Transaction<'_>, generation: &str, id: &str) -> StoreResul
 }
 
 /// Earlier builds left the row of a character that arrived archived without its summary, also
-/// after a restore. Such a row began with an empty name. Returns whether a row changed.
+/// after a restore. Such a row began with an empty name. They also wrote a field edit into the
+/// marker of an archived character. Returns whether a row changed.
 pub(in crate::persistent_store) fn repair_character_summaries(tx: &Transaction<'_>, generation: &str) -> StoreResult<bool> {
     let rows: Vec<(String, bool)> = {
         let mut statement = tx.prepare(

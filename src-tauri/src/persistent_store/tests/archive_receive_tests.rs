@@ -376,13 +376,25 @@ fn a_character_changed_elsewhere_while_archived_here_shows_the_change_and_restor
     }
 }
 
-/// How earlier builds left the row of a character that arrived archived.
+/// How earlier builds left the row of a character that arrived archived, or was edited while it was.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Unsummarized {
     Archived,
     Restored,
     ArchivedAgain,
+    /// A catalog field was edited after the archive.
+    CatalogFieldEdited,
+    /// Another field was edited after the archive.
+    FieldEdited,
 }
+
+const UNSUMMARIZED: [Unsummarized; 5] = [
+    Unsummarized::Archived,
+    Unsummarized::Restored,
+    Unsummarized::ArchivedAgain,
+    Unsummarized::CatalogFieldEdited,
+    Unsummarized::FieldEdited,
+];
 
 /// Brings B to the state an earlier build left, with a library that was not repaired yet.
 fn unsummarized(state: Unsummarized) -> (Server, Value) {
@@ -395,15 +407,22 @@ fn unsummarized(state: Unsummarized) -> (Server, Value) {
     if state != Unsummarized::Archived {
         restore(&mut f.b);
     }
-    if state == Unsummarized::ArchivedAgain {
+    if matches!(state, Unsummarized::CatalogFieldEdited | Unsummarized::FieldEdited) {
+        // The values that waited for the restore are applied before the character is archived again.
+        drain_publications(&f.cb, &mut f.b, &[]).expect("publish the restore from B");
+        f.receive_b().expect("apply what waited for the restore");
+    }
+    if !matches!(state, Unsummarized::Archived | Unsummarized::Restored) {
         archive(&mut f.b);
     }
-    let marker = if state == Unsummarized::Archived { ", compact_detail = json_set(compact_detail, '$.name', '')" } else { "" };
+    let row = match state {
+        Unsummarized::Archived => "name = '', image = NULL, creator_notes = NULL, trashed = 0, trash_time = NULL, compact_detail = json_set(compact_detail, '$.name', '')",
+        Unsummarized::Restored | Unsummarized::ArchivedAgain => "name = '', image = NULL, creator_notes = NULL, trashed = 0, trash_time = NULL",
+        Unsummarized::CatalogFieldEdited => "image = NULL, trashed = 0, trash_time = NULL, compact_detail = json_set(compact_detail, '$.creatorNotes', creator_notes)",
+        Unsummarized::FieldEdited => "compact_detail = json_set(compact_detail, '$.desc', 'Edited')",
+    };
     f.b.connection
-        .execute_batch(&format!(
-            "UPDATE characters SET name = '', image = NULL, creator_notes = NULL, trashed = 0, trash_time = NULL{marker};
-             DELETE FROM meta WHERE key = 'characterSummariesRepaired';"
-        ))
+        .execute_batch(&format!("UPDATE characters SET {row}; DELETE FROM meta WHERE key = 'characterSummariesRepaired';"))
         .expect("leave the row as an earlier build did");
     (f, sent)
 }
@@ -417,7 +436,7 @@ fn start_again(store: &mut PersistentStore) {
 
 #[test]
 fn a_start_repairs_the_summary_an_earlier_build_left_without_publishing_it() {
-    for state in [Unsummarized::Archived, Unsummarized::Restored, Unsummarized::ArchivedAgain] {
+    for state in UNSUMMARIZED {
         let (mut f, sent) = unsummarized(state);
         let content = |store: &PersistentStore| (archived(store), character(store));
         let before = content(&f.b);
@@ -452,7 +471,7 @@ fn a_start_names_a_character_archived_again_when_nothing_waits_for_it() {
 
 #[test]
 fn a_snapshot_of_a_library_an_earlier_build_left_unsummarized_restores_repaired() {
-    for state in [Unsummarized::Archived, Unsummarized::Restored, Unsummarized::ArchivedAgain] {
+    for state in UNSUMMARIZED {
         let (mut f, sent) = unsummarized(state);
         let snapshot = f.b.snapshot_create("unsummarized").expect("take a snapshot");
         start_again(&mut f.b);
@@ -527,12 +546,13 @@ fn a_received_archive_takes_the_chats_out_and_refuses_the_whole_commit_of_a_late
         [
             ("row", archived_message.clone(), false),
             ("whole chat", archived_message.clone(), false),
-            ("detail", archived_message, false),
-            ("chat field", "parent-missing".to_owned(), false),
-            ("character field", "stored".to_owned(), true),
-            ("chat without rows", "stored".to_owned(), true),
+            ("detail", archived_message.clone(), false),
+            ("chat field", archived_message.clone(), false),
+            ("character field", archived_message.clone(), false),
+            ("chat without rows", archived_message, false),
         ]
     );
+    assert_clean(&mut f.b, "B");
 }
 
 #[test]

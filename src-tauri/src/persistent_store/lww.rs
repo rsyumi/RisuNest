@@ -3682,8 +3682,8 @@ impl PersistentStore {
     }
 }
 
-/// The character whose archive decides whether a replacement carries this key.
-fn archived_character(key: &UnitKey) -> Option<String> {
+/// The character whose archive holds what this key names while it is archived.
+pub(super) fn archived_character(key: &UnitKey) -> Option<String> {
     let mut p = key.components();
     match p[0].as_str() {
         "character" | "conversation" | "messages" => Some(p.swap_remove(1)),

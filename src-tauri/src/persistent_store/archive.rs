@@ -268,7 +268,6 @@ pub(super) fn marker_detail(character_id: &str, name: &str, character_type: &str
     })
 }
 
-#[cfg(test)]
 pub(super) fn is_marker_detail(detail: &Value) -> bool {
     detail
         .get("risuNestArchived")

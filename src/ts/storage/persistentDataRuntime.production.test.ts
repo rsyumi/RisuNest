@@ -2439,7 +2439,7 @@ describe('received changes around the selected character or conversation', () =>
     })
 
     // What the native store answers once another device archived a character: its summary stays, its chats are gone,
-    // and a commit that writes its detail, a row or a field of a chat is refused as a whole.
+    // and a commit that writes its detail, a row or a field of it or of a chat is refused as a whole.
     const archiveReceives = ({ store, runtime }: Pick<Awaited<ReturnType<typeof receiveRuntime>>, 'store' | 'runtime'>, id = 'char-b') => {
         let archivedFrom = Infinity
         const refused = () => Object.assign(new Error(`Character ${id} is archived`), { code: 'validation' })
@@ -2469,9 +2469,11 @@ describe('received changes around the selected character or conversation', () =>
             const owners = [input.character, ...(input.characterDetails ?? []), input.replaceCharacter, input.addCharacter].map((value) => value?.chaId)
                 .concat((input.conversations ?? []).map((value) => value.characterId))
             if (archivedFrom < Infinity && owners.includes(id)) throw refused()
-            if (archivedFrom < Infinity && input.unitMutations?.some(({ key }) => { const [kind, owner] = JSON.parse(key); return kind === 'conversation' && owner === id })) {
-                throw Object.assign(new Error('parent-missing'), { code: 'validation' })
-            }
+            if (archivedFrom < Infinity && input.unitMutations?.some(({ key }) => {
+                const [kind, owner, chatOwner] = JSON.parse(key)
+                return ['character', 'conversation', 'messages'].includes(kind) ? owner === id
+                    : (kind === 'exists' && owner === 'conversation' || kind === 'order' && owner === 'conversations') && chatOwner === id
+            })) throw refused()
             return commit(input)
         }
         const write = async (archived: boolean, units: PersistentUnitMutation[] = []) => {
