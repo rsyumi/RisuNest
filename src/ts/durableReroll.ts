@@ -169,6 +169,11 @@ async function runResponseCandidate(options: GenerateResponseCandidateOptions): 
         const suffix = chat.message.slice(start)
         const generated = suffix.filter(message => !followingIds.has(message.chatId))
         const following = suffix.filter(message => followingIds.has(message.chatId))
+        // A script can answer the finished reply. The rows from its answer on follow the candidate.
+        if (!responseRange(generated)) {
+            const last = generated.findLastIndex(message => message.role === 'char' && !message.isComment && !message.disabled)
+            following.unshift(...generated.splice(last + 1))
+        }
         const projected = addResponseCandidate(variants, generated, options.createId)
         if (!projected) return false
         const trailing = original.slice(recovery.responseCount)

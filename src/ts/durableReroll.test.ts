@@ -282,6 +282,20 @@ describe('durable response candidates', () => {
         expect(rows.at(-1)!.responseVariants!.candidates.map(({ messages }) => messages.map(row => row.data))).toEqual([['original'], ['second']])
     })
 
+    it('keeps a finished reply that a script answered', async () => {
+        const f = fixture()
+        const generate = f.options.generate
+        f.options.generate = async () => {
+            await generate()
+            f.chat.message.push(message('answer', 'user'), { ...message('note'), isComment: true })
+            return true
+        }
+        expect(await generateResponseCandidate(f.options)).toBe(true)
+        const rows = f.persisted().message
+        expect(rows.map(row => row.data)).toEqual(['question', 'new', 'answer', 'note'])
+        expect(rows[1].responseVariants!.candidates.map(({ messages }) => messages.map(row => row.data))).toEqual([['original'], ['new']])
+    })
+
     it('does not generate if the original checkpoint fails to save', async () => {
         const f = fixture()
         f.options.flush = async () => {
