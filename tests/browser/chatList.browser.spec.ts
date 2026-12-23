@@ -1,4 +1,4 @@
-import { test, expect } from './fixture'
+import { test, expect, restDrag } from './fixture'
 import { devices, type Locator, type Page } from '@playwright/test'
 import { touchHoldMs } from '../../src/ts/gui/touchHold'
 import { languageEnglish } from '../../src/lang/en'
@@ -193,6 +193,7 @@ async function mouseDragTo(page: Page, source: string | Locator, target: Locator
     await page.mouse.down()
     await page.mouse.move(start.x + 8, start.y, { steps: 3 })
     await page.mouse.move(over.x, over.y, { steps: 8 })
+    await restDrag(page)
     await page.mouse.move(over.x, over.y)
 }
 const header = (page: Page, name: string) => folder(page, name).locator('[data-risu-chat-folder-header]')

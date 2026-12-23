@@ -1,4 +1,4 @@
-import { test, expect } from './fixture'
+import { test, expect, restDrag } from './fixture'
 import type { Locator, Page } from '@playwright/test'
 import { languageEnglish as language } from '../../src/lang/en'
 import { touchHoldMs } from '../../src/ts/gui/touchHold'
@@ -30,6 +30,7 @@ async function drag(source: Locator, target: Locator, bottom = false, finish: 'd
     const x = box!.x + box!.width / 2
     const y = box!.y + (bottom ? box!.height - 3 : 3)
     await mouse.move(x, y, { steps: 8 })
+    await restDrag(source.page())
     await mouse.move(x, y)
     if (finish === 'escape') await source.page().keyboard.press('Escape')
     if (finish === 'beside') {

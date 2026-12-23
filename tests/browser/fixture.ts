@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs'
-import { test as base, expect } from '@playwright/test'
+import { test as base, expect, type Page } from '@playwright/test'
 import { classifyTestRequest } from '../support/testNetwork'
 import type { BrowserDriver } from './main'
 import type { thoughtDriver } from './thoughtDriver'
@@ -24,4 +24,9 @@ export const test = base.extend<{ guarded: void }>({
         expect(rejected).toEqual([])
     }, { auto: true }],
 })
+/**
+ * Rests a dragged row under the mouse. Sortable overlooks the pointer for 30 ms after it moves a row, which a hand
+ * outlasts and the mouse of a test does not. A timer of the page set later than Sortable's also ends later.
+ */
+export const restDrag = (page: Page) => page.evaluate(() => new Promise<void>(done => setTimeout(done, 30)))
 export { expect }
