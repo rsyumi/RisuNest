@@ -5,8 +5,8 @@
     import { isLoadedPreset } from 'src/ts/storage/effectiveIdentityState'
     import { doingChat } from 'src/ts/process/generationState'
     import { isConversationSummaryStub } from 'src/ts/storage/conversationResidency'
-    import { activeRerollConversations, recoverInterruptedReroll } from 'src/ts/durableReroll'
-    import { getHistoryWindowMemoryMode, openSelectedHistoryWindow, type SelectedHistoryWindow } from 'src/ts/process/index.svelte'
+    import { activeRerollConversations, openRerollTail, recoverInterruptedReroll, type ResponseTailWindow } from 'src/ts/durableReroll'
+    import { getHistoryWindowMemoryMode, openSelectedHistoryWindow } from 'src/ts/process/index.svelte'
     import {
         acquireCompleteConversation,
         captureSelectedConversationTarget,
@@ -25,7 +25,7 @@
         const target = captureSelectedConversationTarget()
         if (!target) return
         recovering.add(chat.id)
-        const startIndex = chat.rerollRecovery.startIndex
+        const recovery = chat.rerollRecovery
         const isSelected = () => {
             const selected = DBState.db.characters[$selectedCharID]
             const current = selected?.chats[selected.chatPage]
@@ -33,11 +33,10 @@
         }
         void (async () => {
             let lease: Awaited<ReturnType<typeof acquireCompleteConversation>> | undefined
-            let window: SelectedHistoryWindow | null = null
+            let window: ResponseTailWindow | null = null
             try {
                 if (getHistoryWindowMemoryMode(true) !== null) {
-                    // The tail from the message before the reroll holds everything recovery rewrites.
-                    window = await openSelectedHistoryWindow({ tailStart: () => Math.max(startIndex - 1, 0) })
+                    window = await openRerollTail(tailStart => openSelectedHistoryWindow({ tailStart }), recovery)
                     if (!window || window.chat.id !== chat.id || !isSelected()) return
                     recoverInterruptedReroll(window.chat, window.controller)
                 } else {

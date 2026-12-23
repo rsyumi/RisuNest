@@ -4,7 +4,7 @@ import '../storage/tests/selectedConversationEvictionNodeDom.setup'
 import { readFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { IDBFactory, IDBKeyRange } from 'fake-indexeddb'
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { requestChatData } from './request/request'
 import outputLuaWasmUrl from './lua/worker.wasm?url'
 import { get } from 'svelte/store'
@@ -1887,6 +1887,9 @@ describe('a windowed send through the production runtime', () => {
 
         it('adds a new candidate only where the reroll left its place free', async () => {
             const { language } = await import('../../lang')
+            const { activeRerollConversations } = await import('../durableReroll')
+            activeRerollConversations.set(['chat-a'])
+            onTestFinished(() => activeRerollConversations.set([]))
             const reroll = (seed: Database) => void Object.assign(seed.characters[0].chats[0], { rerollRecovery: {
                 attemptId: 'attempt', phase: 'generating', startIndex: MESSAGES, anchorId: 'id-999', responseCount: 1, outputs: {},
                 original: [{ role: 'char', data: 'original', chatId: 'original' }],
@@ -1902,11 +1905,110 @@ describe('a windowed send through the production runtime', () => {
             })).toEqual(lost)
         })
 
+        const openTail = async (tailStart: (total: number) => number) =>
+            await (await import('./index.svelte')).openSelectedHistoryWindow({ tailStart })
+        const flushCandidate = async () => void await current.runtime.flushPendingData('reroll-candidate')
+        const onCompleteChat = async <T>(run: (chat: Chat) => T | Promise<T>): Promise<T> => {
+            const lease = await current.runtime.acquireCompleteConversation('reroll-response', current.runtime.captureSelectedConversationTarget()!)
+            try { return await run(DBState.db.characters[0].chats[0]) } finally { lease.release() }
+        }
+        /** The newest messages after going back to the former response as the chat screen does. */
+        async function formerResponse() {
+            const reroll = await import('../durableReroll')
+            const createId = () => crypto.randomUUID()
+            if (limited) await reroll.moveWindowedResponseCandidate(openTail, -1, createId, flushCandidate)
+            else await onCompleteChat(chat => reroll.moveResponseCandidate(chat, current.runtime.getActiveConversationSession()!, -1, createId))
+            await flushCandidate()
+            return (await current.store.readConversation('character-a', 'chat-a'))!.value.message.slice(-11).map(message => message.data)
+        }
+
+        it.each([
+            ['an edited reply', 'edited', true, ['edited answer'], ['former']],
+            ['an edited reply after earlier messages were deleted', 'edited', true, ['edited answer'], ['former'], 1400],
+            ['the message after an edited reply', 'edited', false, ['edited', 'answer'], ['edited', 'answer']],
+            ['the former response of an unchanged reply', 'partial', true, ['former answer'], ['former answer']],
+            ['the former response of an unchanged reply and the message after it', 'partial', false, ['former', 'answer'], ['former', 'answer']],
+        ])('keeps %s of a reroll that was left unfinished', async (_name, text, continued, expected, back, startIndex = 999) => {
+            const partial = { role: 'char', data: 'partial', chatId: 'id-999' } as Message
+            expect(await answerAfter(async () => undefined, { continue: continued }, (seed) => {
+                const chat = seed.characters[0].chats[0]
+                chat.message[999] = { ...partial, data: text }
+                chat.rerollRecovery = {
+                    attemptId: 'attempt', phase: 'generating', startIndex, anchorId: 'id-998', responseCount: 1,
+                    original: [{ role: 'char', data: 'former', chatId: 'former' }],
+                    outputs: { 'id-999': partial }, firstOutput: { id: 'id-999', offset: 0 },
+                }
+            })).toEqual({ sent: true, stored: [...last.slice(0, 9), ...expected], alerts: [] })
+            const { rerollRecovery, message } = (await current.store.readConversation('character-a', 'chat-a'))!.value
+            expect(rerollRecovery).toBeUndefined()
+            expect(message[999].responseVariants?.candidates.map(({ messages }) => messages[0].data)).toEqual(text === 'edited' ? ['former', text] : undefined)
+            expect((await formerResponse()).slice(-back.length)).toEqual(back)
+        })
+
+        it('keeps an edited part of a reroll that breaks off while it continues by itself', async () => {
+            const configure = (seed: Database) => { seed.autoContinueMinTokens = 100 }
+            for (const [failing, text] of [[2, 'edited'], [3, 'edited more']] as const) {
+                expect(await rerollDuring(() => changeConversation(edit(999, 'edited')), { request: 2, failing, configure })).toEqual({
+                    completed: false, stored: ['m989', ...last.slice(0, 9), text], former: ['m989', ...last], alerts: ['provider failure'] })
+            }
+        })
+
+        it('counts what the own scripts of a reroll change in its reply as the reply when it breaks off', async () => {
+            const lua = (code: string) => (seed: Database) => void (seed.characters[0].triggerscript = [
+                { comment: '', type: 'manual', conditions: [], effect: [{ type: 'triggerlua', code }] }] as never)
+            const rule = (text: string, out: string) => (seed: Database) => void (seed.characters[0].customscript = [
+                { comment: '', type: 'editoutput', in: text, out, ableFlag: false }] as never)
+            const mark = lua(`function onOutput(id)
+                local index = getChatLength(id) - 1
+                setChat(id, index, getChat(id, index).data .. '!')
+            end`)
+            for (const [script, changed, failing = 2] of [
+                [mark, 'answer!'],
+                [(seed: Database) => void (seed.characters[0].triggerscript = [{ comment: '', type: 'output', conditions: [], effect: [
+                    { type: 'modifychat', index: '999', value: 'script' }] }] as never), 'script'],
+                [rule('answer', 'script{{setvar::a::1}}'), 'script'],
+                [rule(' more', '@@inject'), 'answer', 3],
+            ] as const) {
+                let reply: string | undefined
+                const read = () => changeConversation(session => { reply = session.readRange(session.totalMessages - 1, 1).messages[0].data })
+                const configure = (seed: Database) => { seed.autoContinueMinTokens = 100; script(seed) }
+                expect(await rerollDuring(read, { request: failing, failing, configure })).toEqual({
+                    completed: false, stored: ['m989', ...last], former: ['m989', ...last], alerts: ['provider failure'] })
+                expect(reply).toBe(changed)
+            }
+            expect(await rerollDuring(() => changeConversation(edit(999, 'edited')), { request: 2, failing: 3,
+                configure: (seed) => { seed.autoContinueMinTokens = 100; mark(seed) } })).toEqual({
+                completed: false, stored: ['m989', ...last.slice(0, 9), 'edited more!'], former: ['m989', ...last], alerts: ['provider failure'] })
+        })
+
+        if (!windowed) it.each(['a continuation', 'a reroll'])('keeps a change made while an output listener of %s waits before it sets a variable', async (kind) => {
+            const { language } = await import('../../lang')
+            const change = kind === 'a reroll' ? append : edit(999, 'edited')
+            vi.mocked((await import('../alert')).alertInput).mockImplementationOnce(async () => { await changeConversation(change); return '' })
+            const listener = (seed: Database) => void (seed.characters[0].triggerscript = [{ comment: '', type: 'manual', conditions: [], effect: [{ type: 'triggerlua',
+                code: `listenEdit('editOutput', function(id, value) alertInput(id, 'q'):await() setChatVar(id, 'a', '1') return value end)` }] }] as never)
+            const alerts = [language.generationConversationChanged]
+            if (kind === 'a reroll') expect(await rerollDuring(async () => undefined, { configure: listener }))
+                .toEqual({ completed: false, stored: [...last, 'added'], former: [...last, 'added'], alerts })
+            else expect(await answerAfter(async () => undefined, { continue: true }, listener))
+                .toEqual({ sent: false, stored: [...last.slice(0, 9), 'edited'], alerts })
+        })
+
+        it('restores the former response when an unchanged reroll is stopped while it streams', async () => {
+            const configure = (seed: Database) => { seed.autoContinueMinTokens = 100 }
+            for (const stopping of [1, 2]) {
+                expect(await rerollDuring(async () => undefined, { stopping, configure }))
+                    .toEqual({ completed: false, stored: ['m989', ...last], former: ['m989', ...last], alerts: [] })
+            }
+        })
+
         /** Generates a new candidate for the last reply as the chat screen does, then goes back to the former one. */
         async function rerollDuring(
             change: () => Promise<unknown>,
-            { request = 1, configure }: { request?: number; configure?: (seed: Database) => void } = {},
+            { request = 1, failing, stopping, configure }:
+                { request?: number; failing?: number; stopping?: number; configure?: (seed: Database) => void } = {},
         ) {
+            const stop = new AbortController()
             current.windowed = windowed
             current.limited = limited
             current.alertError.mockClear()
@@ -1921,32 +2023,35 @@ describe('a windowed send through the production runtime', () => {
             vi.mocked(requestChatData).mockReset().mockImplementation(async () => {
                 requests += 1
                 if (requests === request) await change()
+                if (requests === failing) return { type: 'fail', result: 'provider failure' }
+                if (requests === stopping) return { type: 'streaming', result: new ReadableStream({ async start(stream) {
+                    for (const response of [' str', ' streamed']) {
+                        stream.enqueue({ response })
+                        await vi.waitFor(async () => {
+                            await current.runtime.flushPendingData('applied')
+                            expect((await reopen()).message.at(-1)!.data).toContain(response.trim())
+                        })
+                    }
+                    stop.abort()
+                    stream.close()
+                } }) }
                 return { type: 'success', result: requests === 1 ? 'answer' : ' more' }
             })
-            const { sendChat, openSelectedHistoryWindow } = await import('./index.svelte')
+            const { sendChat } = await import('./index.svelte')
             const reroll = await import('../durableReroll')
-            const flush = async () => void await current.runtime.flushPendingData('reroll-candidate')
-            const open = (tailStart: (total: number) => number) => openSelectedHistoryWindow({ tailStart })
-            const complete = async <T>(run: (chat: Chat) => T | Promise<T>): Promise<T> => {
-                const lease = await current.runtime.acquireCompleteConversation('reroll-response', current.runtime.captureSelectedConversationTarget()!)
-                try { return await run(DBState.db.characters[0].chats[0]) } finally { lease.release() }
-            }
             let ids = 0
             const createId = () => `candidate-${++ids}`
-            const run = { isCurrent: () => true, createId, flush, generate: () => sendChat({ historyLimit: true }), aborted: () => false }
+            const run = { isCurrent: () => true, createId, flush: flushCandidate, generate: () => sendChat({ historyLimit: true, signal: stop.signal }), aborted: () => stop.signal.aborted }
             const completed = limited
-                ? (await reroll.generateWindowedResponseCandidate({ ...run, open }))!.completed
-                : await complete(chat => reroll.generateResponseCandidate({
+                ? (await reroll.generateWindowedResponseCandidate({ ...run, open: openTail }))!.completed
+                : await onCompleteChat(chat => reroll.generateResponseCandidate({
                     ...run, chat, currentChat: () => DBState.db.characters[0].chats[0], session: () => current.runtime.getActiveConversationSession()!,
                 }))
-            await flush()
-            const read = async () => (await reopen()).message.slice(-11).map(message => message.data)
-            const stored = await read()
-            if (limited) await reroll.moveWindowedResponseCandidate(open, -1, createId, flush)
-            else await complete(chat => reroll.moveResponseCandidate(chat, current.runtime.getActiveConversationSession()!, -1, createId))
-            await flush()
+            await flushCandidate()
+            const stored = (await reopen()).message.slice(-11).map(message => message.data)
+            const former = await formerResponse()
             expect(backgroundErrors).toEqual([])
-            return { completed, stored, former: await read(), alerts: current.alertError.mock.calls.flat() }
+            return { completed, stored, former, alerts: current.alertError.mock.calls.flat() }
         }
 
         it('keeps a new candidate apart from messages that come or go while it is generated', async () => {

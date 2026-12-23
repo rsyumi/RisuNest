@@ -8,12 +8,13 @@ import { PersistentMutationFencedError } from './storage/saveCoordinator'
 import { safeStructuredClone } from './safeStructuredClone'
 import { toAbsoluteIndex } from './process/historyWindowIndex'
 import {
+    addResponseCandidate,
     captureResponseVariants,
+    holdsRerollStart,
     projectResponseVariant,
     recoverRerollMessages,
     rerollStart,
     responseRange,
-    snapshotResponse,
     type RerollRecovery,
 } from './responseVariants'
 
@@ -168,36 +169,9 @@ async function runResponseCandidate(options: GenerateResponseCandidateOptions): 
         const suffix = chat.message.slice(start)
         const generated = suffix.filter(message => !followingIds.has(message.chatId))
         const following = suffix.filter(message => followingIds.has(message.chatId))
-        if (
-            !generated.some(
-                (message) =>
-                    message.role === 'char' &&
-                    !message.isComment &&
-                    !message.disabled &&
-                    message.data.length > 0,
-            )
-        )
-            return false
-        const generatedRange = responseRange(generated)
-        if (!generatedRange) return false
-        const generatedVariants = captureResponseVariants(
-            generated.slice(generatedRange.start, generatedRange.end),
-            options.createId,
-        )
-        for (const candidate of generatedVariants.candidates) {
-            variants.candidates.push({
-                id: options.createId(),
-                messages: snapshotResponse([
-                    ...generated.slice(0, generatedRange.start),
-                    ...candidate.messages,
-                    ...generated.slice(generatedRange.end),
-                ]),
-            })
-        }
-        variants.selectedId =
-            variants.candidates[variants.candidates.length - generatedVariants.candidates.length].id
+        const projected = addResponseCandidate(variants, generated, options.createId)
+        if (!projected) return false
         const trailing = original.slice(recovery.responseCount)
-        const projected = projectResponseVariant(variants, variants.selectedId)
         replaceResponseTail(
             chat,
             options.session(),
@@ -260,6 +234,22 @@ export async function openResponseTail(open: OpenResponseTail): Promise<Response
             || (!range && messages.some((message) => !message.isComment && !message.disabled))
         ) return window
         count = Math.max(count, messages.length) * 2
+        window.release()
+    }
+}
+
+/**
+ * Opens a tail window that holds everything the recovery of a reroll rewrites. Messages removed before the reroll
+ * leave its recorded start too high, so the window widens until it holds the row that marks the start.
+ */
+export async function openRerollTail(open: OpenResponseTail, recovery: RerollRecovery): Promise<ResponseTailWindow | null> {
+    let count = 0
+    for (;;) {
+        const window = await open((total) => Math.max(Math.min(recovery.startIndex - 1, total - count), 0))
+        if (!window) return null
+        const stored = window.chat.rerollRecovery
+        if (!stored || window.controller.absoluteStartIndex === 0 || holdsRerollStart(window.chat, stored)) return window
+        count = Math.max(count, window.chat.message.length, RESPONSE_TAIL_MESSAGES) * 2
         window.release()
     }
 }
@@ -339,10 +329,10 @@ export async function generateWindowedResponseCandidate(
                 // A failed reopen is not retried, so the recovery stays stored as it is.
                 if (reopenFailed || !options.isCurrent()) return undefined
                 window = await options.open(total => Math.max(0, Math.min(start, total - windowLength)))
-                const boundary = window?.chat.rerollRecovery?.startIndex
-                if (window && boundary !== undefined && window.controller.absoluteStartIndex > boundary) {
+                const recovery = window?.chat.rerollRecovery
+                if (window && recovery && !holdsRerollStart(window.chat, recovery)) {
                     window.release()
-                    window = await options.open(() => Math.max(0, boundary - 1))
+                    window = await openRerollTail(options.open, recovery)
                 }
                 if (!window) reopenFailed = true
                 return window?.chat

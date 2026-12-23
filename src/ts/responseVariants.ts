@@ -1,4 +1,5 @@
 import isEqual from 'lodash/isEqual'
+import { v4 } from 'uuid'
 import type { Chat, Message } from './storage/database.svelte'
 import { safeStructuredClone } from './safeStructuredClone'
 import { toAbsoluteIndex, toWindowIndex } from './process/historyWindowIndex'
@@ -77,6 +78,29 @@ export function projectResponseVariant(variants: ResponseVariantSet, selectedId:
     return messages
 }
 
+/** Adds a generated response to the candidates of the one it replaces and selects it. Null when it shows no text. */
+export function addResponseCandidate(
+    variants: ResponseVariantSet, generated: readonly Message[], createId: () => string,
+): Message[] | null {
+    if (!generated.some(message =>
+        message.role === 'char' && !message.isComment && !message.disabled && message.data.length > 0)) return null
+    const range = responseRange(generated)
+    if (!range) return null
+    const added = captureResponseVariants(generated.slice(range.start, range.end), createId)
+    for (const candidate of added.candidates) {
+        variants.candidates.push({
+            id: createId(),
+            messages: snapshotResponse([
+                ...generated.slice(0, range.start),
+                ...candidate.messages,
+                ...generated.slice(range.end),
+            ]),
+        })
+    }
+    variants.selectedId = variants.candidates[variants.candidates.length - added.candidates.length].id
+    return projectResponseVariant(variants, variants.selectedId)
+}
+
 export function precomputedResponseVariants(message: Message, values: readonly string[]): Message {
     if (values.length < 2) return message
     const groupId = message.chatId ?? message.generationInfo?.generationId ?? 'response'
@@ -117,14 +141,54 @@ export function trackRerollOutput(chat: Chat, message: Message, index?: number, 
         if (index !== undefined && recovery.firstOutput?.id === message.chatId) {
             recovery.startIndex = Math.max(0, index - recovery.firstOutput.offset)
         }
-        recovery.outputs[message.chatId] = safeStructuredClone(message)
+        // A continuation of a row that someone edited holds their text. The record keeps the text from before the edit,
+        // so a recovery does not take the row for its own.
+        const row = index === undefined ? undefined : chat.message[toWindowIndex(chat, index)]
+        const written = previousId && row?.chatId === previousId ? row
+            : chat.message[uniqueMessageIndex(chat.message, previousId)]
+        const recorded = previousId ? recovery.outputs[previousId] : undefined
+        if (!written || isOwnedOutput(recovery, written)) recovery.outputs[message.chatId] = safeStructuredClone(message)
+        else if (recorded) recovery.outputs[message.chatId] = recorded
     }
+}
+
+/**
+ * Conversation metadata whose record of a running reroll takes over the changes that the reroll itself made to its
+ * rows, as its output scripts do. A row that someone edited before keeps its record, so it still counts as edited.
+ */
+export function withOwnRerollWrites<T extends { rerollRecovery?: unknown }>(
+    metadata: T, before: readonly Message[], after: readonly Message[],
+): T {
+    const recovery = metadata.rerollRecovery as RerollRecovery | undefined
+    if (recovery?.phase !== 'generating') return metadata
+    const changed: Record<string, Message> = {}
+    for (const id of Object.keys(recovery.outputs)) {
+        const written = before[uniqueMessageIndex(before, id)]
+        const next = after[uniqueMessageIndex(after, id)]
+        if (written && next && isOwnedOutput(recovery, written) && !sameStoredMessage(written, next)) {
+            changed[id] = safeStructuredClone(next)
+        }
+    }
+    if (!Object.keys(changed).length) return metadata
+    return { ...metadata, rerollRecovery: { ...recovery, outputs: { ...recovery.outputs, ...changed } } }
+}
+
+function isOwnedOutput(recovery: RerollRecovery, message: Message): boolean {
+    const owned = message.chatId ? recovery.outputs[message.chatId] : undefined
+    return !!owned && sameStoredMessage(message, owned)
 }
 
 function uniqueMessageIndex(messages: readonly Message[], id: string | undefined): number {
     if (!id) return -1
     const first = messages.findIndex(message => message.chatId === id)
     return first >= 0 && messages.findLastIndex(message => message.chatId === id) === first ? first : -1
+}
+
+/** Whether the loaded part of the conversation holds the row that marks where the reroll started. */
+export function holdsRerollStart(chat: Chat, recovery: RerollRecovery): boolean {
+    const first = recovery.firstOutput
+    if (!first && !recovery.anchorId) return toWindowIndex(chat, recovery.startIndex) >= 0
+    return uniqueMessageIndex(chat.message, first ? first.id : recovery.anchorId) >= (first?.offset ?? 0)
 }
 
 export function rerollStart(chat: Chat, recovery: RerollRecovery): number {
@@ -209,6 +273,10 @@ function sameStoredMessage(left: Message, right: Message): boolean {
     return isEqual(JSON.parse(JSON.stringify(left)), JSON.parse(JSON.stringify(right)))
 }
 
+/**
+ * The messages after an interrupted reroll. An unchanged partial reply gives way to the former response.
+ * One that someone edited stays the current response beside the former one.
+ */
 export function recoverRerollMessages(chat: Chat): Message[] {
     const recovery = chat.rerollRecovery
     if (!recovery || recovery.phase === 'prepared') return chat.message
@@ -226,11 +294,22 @@ export function recoverRerollMessages(chat: Chat): Message[] {
         }
     }
     if (start < 0) return chat.message
-    const retained = chat.message.slice(start).filter((message) => {
-        const owned = message.chatId ? recovery.outputs[message.chatId] : undefined
-        return !owned || !sameStoredMessage(message, owned)
-    })
-    return [...chat.message.slice(0, start), ...safeStructuredClone(recovery.original), ...retained]
+    const rows = chat.message.slice(start)
+    const original = safeStructuredClone(recovery.original)
+    const former = original.slice(0, recovery.responseCount)
+    const following = new Set(recovery.followingIds)
+    const isOutput = (message: Message) => !!message.chatId && !following.has(message.chatId)
+        && (message.chatId === recovery.firstOutput?.id || !!recovery.outputs[message.chatId])
+    if (former.at(-1)?.role === 'char' && rows.some(row => isOutput(row) && !isOwnedOutput(recovery, row))) {
+        const end = rows.findLastIndex(isOutput) + 1
+        const reply = rows.slice(0, end).filter(row => !row.chatId || !following.has(row.chatId))
+        const kept = addResponseCandidate(captureResponseVariants(former, v4), reply, v4)
+        if (kept) return [
+            ...chat.message.slice(0, start), ...kept, ...original.slice(recovery.responseCount),
+            ...rows.filter((row, index) => index >= end || !reply.includes(row)),
+        ]
+    }
+    return [...chat.message.slice(0, start), ...original, ...rows.filter(row => !isOwnedOutput(recovery, row))]
 }
 
 /** Synchronize the selected response when an earlier message is edited. */
