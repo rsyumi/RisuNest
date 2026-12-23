@@ -1770,24 +1770,26 @@ describe('a windowed send through the production runtime', () => {
             }
         })
 
-        it.each(['the request waits', 'an output script runs'])('joins what the trigger of a message button adds while %s', async (moment) => {
+        /** Presses a message button whose trigger `button` holds. */
+        async function pressButton() {
             const { runTrigger } = await import('./triggers')
             const { setCurrentChat } = await import('../storage/database.svelte')
+            const lease = await current.runtime.acquireCompleteConversation('manual-chat-trigger', current.runtime.captureSelectedConversationTarget()!)
+            const owner = DBState.db.characters[0] as character
+            const result = await runTrigger(owner, 'manual', { chat: owner.chats[0], manualName: 'button' })
+            setCurrentChat(result!.chat)
+            lease.release()
+        }
+        const button = (effect: object) => (seed: Database) => void seed.characters[0].triggerscript.push(
+            { comment: 'button', type: 'manual', conditions: [], effect: [effect] } as never)
+
+        it.each(['the request waits', 'an output script runs'])('joins what the trigger of a message button adds while %s', async (moment) => {
             const { pluginV2 } = await import('../plugins/plugins.svelte')
-            const press = async () => {
-                pluginV2.editoutput.delete(press)
-                const lease = await current.runtime.acquireCompleteConversation('manual-chat-trigger', current.runtime.captureSelectedConversationTarget()!)
-                const owner = DBState.db.characters[0] as character
-                const result = await runTrigger(owner, 'manual', { chat: owner.chats[0], manualName: 'button' })
-                setCurrentChat(result!.chat)
-                lease.release()
-                return null
-            }
-            const button = (seed: Database) => void seed.characters[0].triggerscript.push(
-                { comment: 'button', type: 'manual', conditions: [], effect: [{ type: 'impersonate', role: 'char', value: 'added' }] } as never)
+            const press = async () => { pluginV2.editoutput.delete(press); await pressButton(); return null }
             if (moment === 'an output script runs') pluginV2.editoutput.add(press)
 
-            expect(await answerAfter(async () => { if (moment === 'the request waits') await press() }, {}, button))
+            expect(await answerAfter(async () => { if (moment === 'the request waits') await press() }, {},
+                button({ type: 'impersonate', role: 'char', value: 'added' })))
                 .toEqual({ sent: true, stored: [...last, 'added', 'answer'], alerts: [] })
         })
 
@@ -1979,6 +1981,25 @@ describe('a windowed send through the production runtime', () => {
             expect(await rerollDuring(() => changeConversation(edit(999, 'edited')), { request: 2, failing: 3,
                 configure: (seed) => { seed.autoContinueMinTokens = 100; mark(seed) } })).toEqual({
                 completed: false, stored: ['m989', ...last.slice(0, 9), 'edited more!'], former: ['m989', ...last], alerts: ['provider failure'] })
+        })
+
+        it('counts what a message button changes in the reply of a reroll as an edit', async () => {
+            const { language } = await import('../../lang')
+            const { pluginV2 } = await import('../plugins/plugins.svelte')
+            const configure = (seed: Database) => {
+                seed.autoContinueMinTokens = 100
+                button({ type: 'modifychat', index: '999', value: 'button' })(seed)
+            }
+            expect(await rerollDuring(pressButton, { request: 2, failing: 3, configure })).toEqual({
+                completed: false, stored: ['m989', ...last.slice(0, 9), 'button more'], former: ['m989', ...last], alerts: ['provider failure'] })
+            let runs = 0
+            const script = async () => {
+                if (++runs === 2) { pluginV2.editoutput.delete(script); await pressButton() }
+                return null
+            }
+            pluginV2.editoutput.add(script)
+            expect(await rerollDuring(async () => undefined, { configure })).toEqual({
+                completed: false, stored: ['m989', ...last.slice(0, 9), 'button'], former: ['m989', ...last], alerts: [language.generationConversationChanged] })
         })
 
         if (!windowed) it.each(['a continuation', 'a reroll'])('keeps a change made while an output listener of %s waits before it sets a variable', async (kind) => {
