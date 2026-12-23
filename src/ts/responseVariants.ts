@@ -84,6 +84,17 @@ export function addResponseCandidate(
 ): Message[] | null {
     if (!generated.some(message =>
         message.role === 'char' && !message.isComment && !message.disabled && message.data.length > 0)) return null
+    generated = generated.map(row => {
+        const { responseVariants: copy, ...message } = row
+        if (copy?.groupId !== variants.groupId) return row
+        // Someone put a copy of the former response back. Only candidates that changed in it are new.
+        for (const candidate of copy.candidates) {
+            if (candidate.id !== copy.selectedId && !holdsCandidate(variants, candidate.messages)) {
+                variants.candidates.push({ id: createId(), messages: snapshotResponse(candidate.messages) })
+            }
+        }
+        return message
+    })
     const range = responseRange(generated)
     if (!range) return null
     const added = captureResponseVariants(generated.slice(range.start, range.end), createId)
@@ -268,17 +279,26 @@ export function rerollAfterPluginRanges(
     return { ...recovery, startIndex: start, followingIds: [...following] }
 }
 
-/** Messages and their record can come from the store with their fields in another order. */
-function sameStoredMessage(left: Message | Message[], right: Message | Message[]): boolean {
+/** A message and its record can come from the store with their fields in another order. */
+function sameStoredMessage(left: Message, right: Message): boolean {
     return isEqual(JSON.parse(JSON.stringify(left)), JSON.parse(JSON.stringify(right)))
+}
+
+/** Whether two rows differ at most in their ID and their candidates. */
+function sameContent(left: Message, right: Message): boolean {
+    const content = (message: Message) => ({ ...message, chatId: undefined, responseVariants: undefined })
+    return left.data === right.data && sameStoredMessage(content(left), content(right))
+}
+
+function holdsCandidate(variants: ResponseVariantSet | undefined, messages: readonly Message[]): boolean {
+    return !!variants?.candidates.some(candidate => candidate.messages.length === messages.length
+        && candidate.messages.every((row, index) => sameContent(row, messages[index])))
 }
 
 /** Whether a shown row is a row from before the reroll that someone put back, also under another ID or without its candidates. */
 function isPutBack(shown: Message, original: Message): boolean {
-    if (shown.data !== original.data || (shown.responseVariants
-        && !isEqual(JSON.parse(JSON.stringify(shown.responseVariants)), JSON.parse(JSON.stringify(original.responseVariants ?? null))))) return false
-    const content = (message: Message) => ({ ...message, chatId: undefined, responseVariants: undefined })
-    return sameStoredMessage(content(shown), content(original))
+    return sameContent(shown, original)
+        && (shown.responseVariants?.candidates ?? []).every(({ messages }) => holdsCandidate(original.responseVariants, messages))
 }
 
 /** Whether the messages already hold the finished reroll as a further candidate of the former response. */
@@ -317,6 +337,8 @@ export function recoverRerollMessages(chat: Chat): Message[] {
     const original = safeStructuredClone(recovery.original)
     const former = original.slice(0, recovery.responseCount)
     const formerIds = new Set(former.flatMap(row => row.chatId || []))
+    // The former response left the chat when the reroll began, so its rows before the reply are a copy too.
+    while (start > 0 && formerIds.has(chat.message[start - 1].chatId) && chat.message[start - 1].chatId !== recovery.anchorId) start--
     // While the first row of the reply is there, an equal row under an ID of its own is another message.
     const withoutPutBack = (shown: readonly Message[], copies: readonly Message[]) => {
         const rest = [...shown]
@@ -339,25 +361,18 @@ export function recoverRerollMessages(chat: Chat): Message[] {
     if (former.at(-1)?.role === 'char' && rows.some(row => isOutput(row) && (cut || !isOwnedOutput(recovery, row)))) {
         const end = rows.findLastIndex(isOutput) + 1
         const reply = rows.slice(0, end).filter(row => !row.chatId || !following.has(row.chatId))
-        const variants = captureResponseVariants(former, v4)
-        const kept = addResponseCandidate(variants, reply.map(row => {
-            const { responseVariants: copy, ...message } = row
-            if (copy?.groupId !== variants.groupId) return row
-            // A copy of the former response carries candidates that are there already.
-            for (const candidate of copy.candidates) {
-                if (candidate.id !== copy.selectedId && !variants.candidates.some(({ messages }) => sameStoredMessage(messages, candidate.messages))) {
-                    variants.candidates.push({ ...candidate, id: v4() })
-                }
-            }
-            return message
-        }), v4)
+        const kept = addResponseCandidate(captureResponseVariants(former, v4), reply, v4)
         if (kept) return [
             ...chat.message.slice(0, start), ...kept, ...trailing,
             ...rows.filter((row, index) => index >= end || !reply.includes(row)),
         ]
     }
-    const others = rows.filter(row => !isOwnedOutput(recovery, row))
-        .map(row => row.chatId && formerIds.has(row.chatId) ? { ...row, chatId: v4() } : row)
+    const others = rows.filter(row => !isOwnedOutput(recovery, row)).map(row => {
+        if (!row.chatId || !formerIds.has(row.chatId)) return row
+        const copy = { ...safeStructuredClone(row), chatId: v4() }
+        if (copy.responseVariants) copy.responseVariants.groupId = copy.chatId
+        return copy
+    })
     return [...chat.message.slice(0, start), ...former, ...trailing, ...others]
 }
 
