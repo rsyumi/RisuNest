@@ -107,6 +107,7 @@ afterEach(async () => {
     vi.restoreAllMocks()
     vi.useRealTimers()
     vi.unstubAllGlobals()
+    vi.doUnmock('src/ts/translator/translator')
     document.body.replaceChildren()
     startedEdits.length = 0
     editWaiters = []
@@ -535,6 +536,57 @@ async function mountMovingChat(withoutId?: number) {
         }, { timeout: 5000 }),
     }
 }
+
+it('draws a row of a whole chat again when a command gives its place to another message, and only then', async () => {
+    const translations: string[] = []
+    vi.doMock('src/ts/translator/translator', async (original) => ({
+        ...await original<typeof import('src/ts/translator/translator')>(),
+        translateHTML: async (html: string) => {
+            translations.push(html.replace(/<[^>]*>/g, '').trim())
+            return html
+        },
+    }))
+    const { runtime, rowAt, storesMessages, messages } = await mountMovingChat()
+    const { processMultiCommand } = await import('src/ts/process/command')
+    const { DBState } = await import('src/ts/stores.svelte')
+    const { getActiveConversationSession } = await import('src/ts/storage/persistentDataRuntime.svelte')
+    const texts = messages.map((message) => message.data)
+    const buttons = (stored: readonly string[]) => stored.map((_, index) => rowAt(index)?.querySelector('.button-icon-edit'))
+    const settled = async (stored: readonly string[]) => {
+        await vi.waitFor(() => expect(stored.map((_, index) => rowAt(index)?.querySelector('.chattext')?.textContent?.trim())).toEqual(stored), { timeout: 5000 })
+        expect(rowAt(stored.length)).toBeUndefined()
+        return buttons(stored)
+    }
+    Object.assign(DBState.db, { translator: 'ko', translatorType: 'llm' })
+    const windowed = await settled(texts)
+    const lease = await runtime.acquireCompleteConversation('synthetic-command')
+    releaseComplete = () => lease.release()
+    // The rows are drawn once more when the whole chat arrives.
+    await vi.waitFor(() => expect(buttons(texts).filter((button) => !button || windowed.includes(button))).toEqual([]), { timeout: 5000 })
+    const before = await settled(texts)
+    // Places that still hold a message after the command.
+    for (const index of [0, 6, 7]) rowAt(index)!.querySelector<HTMLElement>('.button-icon-translate')!.click()
+    await vi.waitFor(() => {
+        expect(new Set(translations)).toEqual(new Set(['open 0', 'open 6', 'open 7']))
+        expect(target.querySelector('.default-chat-screen .translating')).toBeNull()
+    }, { timeout: 5000 })
+
+    // The same messages, written again under other IDs.
+    getActiveConversationSession()!.transaction((transaction) => transaction.replaceTail(transaction.positionAt(0),
+        messages.map((message, index) => ({ ...message, chatId: `again-${index}` }))))
+    await vi.waitFor(() => expect(target.querySelectorAll('.default-chat-screen [data-chat-id^="again-"]')).toHaveLength(10), { timeout: 5000 })
+    expect((await settled(texts)).map((button) => before.indexOf(button))).toEqual(texts.map((_, index) => index))
+
+    // The command keeps the last eight messages, and each takes the place of one with the same role.
+    await processMultiCommand('/del 8')
+    await storesMessages(texts.slice(2))
+    const after = await settled(texts.slice(2))
+
+    expect(after.map((button) => before.indexOf(button))).toEqual(after.map(() => -1))
+    expect(target.querySelector('.default-chat-screen .button-icon-translate.text-blue-400')).toBeNull()
+    // A message that nobody translated would be a paid request.
+    expect(new Set(translations)).toEqual(new Set(['open 0', 'open 6', 'open 7']))
+}, 60_000)
 
 it('deletes the pressed message when a received message is added above it', async () => {
     const { row, receive, messages, storesMessages } = await mountMovingChat()
