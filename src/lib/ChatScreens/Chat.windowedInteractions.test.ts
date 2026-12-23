@@ -616,6 +616,52 @@ it.each([['with an ID', undefined], ['without an ID', 5]] as const)('stores the 
     await storesMessages(texts.map((data) => data === 'open 5' ? 'typed text' : data))
 }, 60_000)
 
+it.each(['another chat opens', 'its character closes'] as const)('keeps the place in a chat that is pressed again while %s, also once the whole chat is loaded', async (leaving) => {
+    const current = await mountSurface('bookmark', { sibling: [{ role: 'user', data: 'Synthetic sibling row', chatId: 'sibling-0' }] })
+    const { changeChatTo } = await import('src/ts/globalApi.svelte')
+    const { clearCharacterSelection } = await import('../workingSetNavigation')
+    await waitForLatest()
+    current.stores.bookmarkListOpen.set(true)
+    const navigationButton = () => target.querySelector<HTMLButtonElement>('[data-interaction-bookmarks] [role="button"] button[title]')
+    await vi.waitFor(() => expect(navigationButton()).not.toBeNull())
+    navigationButton()!.click()
+    await vi.waitFor(() => expect(chatRow(123)?.getAttribute('data-message')).toBe('Synthetic interaction row 123'), { timeout: 5000 })
+    await vi.waitFor(() => expect(chatRow(4990)).toBeNull())
+
+    const older = leaving === 'another chat opens' ? changeChatTo(interactionSiblingId) : clearCharacterSelection()
+    expect(await changeChatTo(interactionConversationId)).toBe(true)
+    expect(await older).toBe(false)
+    expect(chatRow(123)).not.toBeNull()
+
+    const source = current.runtime.getActiveConversationViewportSource()
+    const lease = await current.runtime.acquireCompleteConversation('synthetic-panel')
+    releaseComplete = () => lease.release()
+    expect(current.runtime.getActiveConversationViewportSource()).not.toBe(source)
+    await current.svelte.tick()
+    expect(chatRow(123)).not.toBeNull()
+    expect(chatRow(4990)).toBeNull()
+}, 60_000)
+
+it('stores the text of an open editor after its chat is pressed again while another chat opens', async () => {
+    const { runtime, rowAt, messages, storesMessages } = await mountMovingChat()
+    const { changeChatTo } = await import('src/ts/globalApi.svelte')
+    const preparations = vi.spyOn(runtime, 'captureWindowedMessageMutation')
+    const editor = () => rowAt(5)?.querySelector<HTMLTextAreaElement>('.message-edit-area') ?? null
+    rowAt(5)!.querySelector<HTMLButtonElement>('.button-icon-edit')!.click()
+    await vi.waitFor(() => expect(editor()).not.toBeNull())
+    editor()!.value = 'typed text'
+    editor()!.dispatchEvent(new Event('input', { bubbles: true }))
+    expect(await preparations.mock.results[0].value).not.toBeNull()
+
+    const other = changeChatTo(interactionSiblingId)
+    expect(await changeChatTo(interactionConversationId)).toBe(true)
+    expect(await other).toBe(false)
+
+    expect(editor()?.value).toBe('typed text')
+    rowAt(5)!.querySelector<HTMLButtonElement>('.button-icon-edit')!.click()
+    await storesMessages(messages.map((message, index) => index === 5 ? 'typed text' : message.data))
+}, 60_000)
+
 it.each([
     ['{{previous_char_chat}}', 'open 3'], ['{{lastmessage}}', 'open 9'], ['{{previouschatlog::1}}', 'open 1'],
 ])('closes the editor of a message saved as %s and shows what it reads', async (macro, read) => {

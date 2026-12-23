@@ -2235,6 +2235,140 @@ describe('playground chat activation', () => {
     })
 })
 
+describe('pressing what is still open while something else opens', () => {
+    type Press = 'other character' | 'open character' | 'other chat' | 'open chat' | 'home'
+
+    async function openPresses(app: ProductionApp) {
+        const { changeChatTo } = await import('../globalApi.svelte')
+        const { clearCharacterSelection } = await import('../../lib/workingSetNavigation')
+        const presses: Record<Press, () => Promise<boolean>> = {
+            'other character': () => app.characters.changeChar(1),
+            'open character': () => app.characters.changeChar(0),
+            'other chat': () => changeChatTo('sibling-chat'),
+            'open chat': () => changeChatTo(selectedId),
+            home: () => clearCharacterSelection(),
+        }
+        return presses
+    }
+
+    function twoChatLibrary(): Database {
+        const library = syntheticLibrary('character')
+        library.characters[0].chats.push(syntheticCharacter('sibling', []).chats[0])
+        return library
+    }
+
+    function shown(app: ProductionApp) {
+        const selected = app.stores.DBState.db.characters[get(app.stores.selectedCharID)]
+        return selected ? [selected.chaId, selected.chats[selected.chatPage].id] : null
+    }
+
+    it.each<[Press, Press, 'at once' | 'while it reads', 'windowed' | 'complete']>([
+        ['other character', 'open character', 'at once', 'windowed'],
+        ['other character', 'open character', 'while it reads', 'windowed'],
+        ['other character', 'open character', 'while it reads', 'complete'],
+        ['other character', 'open chat', 'while it reads', 'windowed'],
+        ['other chat', 'open chat', 'at once', 'windowed'],
+        ['other chat', 'open chat', 'while it reads', 'windowed'],
+        ['other chat', 'open chat', 'while it reads', 'complete'],
+        ['home', 'open character', 'at once', 'windowed'],
+        ['home', 'open chat', 'at once', 'windowed'],
+    ])('stays on it after %s, then %s, pressed %s, with a %s chat', async (first, second, timing, mode) => {
+        await withProductionApp(twoChatLibrary(), async (app, reader) => {
+            const { runtime, stores } = app
+            const press = await openPresses(app)
+            expect(await press['open character']()).toBe(true)
+            await runtime.flushPendingData('opened')
+            // An open character panel holds the whole chat.
+            const panel = mode === 'complete' ? await runtime.acquireCompleteConversation('synthetic-panel') : null
+            expect(runtime.getSelectedConversationMode()).toBe(mode)
+            // A row that leaving the chat has to save, as the composer appends it.
+            const append = (data: string) => {
+                const session = runtime.getActiveConversationSession()
+                if (session) { session.append({ role: 'user', data, chatId: data }); return }
+                const { totalMessages } = runtime.captureSelectedConversationAuthority()!
+                const shell = stores.DBState.db.characters[0].chats[0]
+                const chat = { ...cloneConversationMetadata(shell), message: [] } as Chat
+                const controller = runtime.captureWindowedConversationMutationController(
+                    runtime.captureSelectedConversationTarget()!, chat, totalMessages,
+                )!
+                try {
+                    expect(controller.applyRange(0, 0, [{ role: 'user', data, chatId: data }], 'append')).toBe(true)
+                } finally { controller.release() }
+            }
+            append('Synthetic row before the presses')
+
+            let resume = () => {}
+            const held = new Promise<void>((resolve) => { resume = resolve })
+            const readMetadata = runtime.store.readConversationMetadata.bind(runtime.store)
+            const reading = vi.spyOn(runtime.store, 'readConversationMetadata')
+            if (timing === 'while it reads') reading.mockImplementationOnce(async (...args) => {
+                await held
+                return readMetadata(...args)
+            })
+            const older = press[first]()
+            if (timing === 'while it reads') await vi.waitFor(() => expect(reading).toHaveBeenCalled())
+            expect(await press[second]()).toBe(true)
+            resume()
+
+            const opened = await older
+            expect(shown(app)).toEqual([ownerId, selectedId])
+            expect(opened).toBe(false)
+            expect(runtime.captureSelectedConversationTarget()).toMatchObject({ characterId: ownerId, conversationId: selectedId })
+
+            // What stayed open is still written to, saved and left as usual.
+            append('Synthetic row after the presses')
+            await runtime.flushPendingData('appended')
+            expect(get(app.localSaveFailure)).toBeNull()
+            await reader.open()
+            expect((await reader.readConversation(ownerId, selectedId))?.value.message.slice(1)).toMatchObject([
+                { data: 'Synthetic row before the presses' }, { data: 'Synthetic row after the presses' },
+            ])
+            panel?.release()
+            expect(await press['other character']()).toBe(true)
+            expect(shown(app)).toEqual(['second-character', 'second-character-chat'])
+        })
+    })
+
+    it('leaves the target of a send that started meanwhile as it is', async () => {
+        await withProductionApp(twoChatLibrary(), async (app) => {
+            const press = await openPresses(app)
+            expect(await press['open character']()).toBe(true)
+            const older = press['other character']()
+            const reservation = app.generation.reserveGeneration()!
+            try {
+                const target = app.runtime.captureSelectedConversationTarget()
+                expect(await press['open character']()).toBe(true)
+                expect(await older).toBe(false)
+                expect(app.runtime.captureSelectedConversationTarget()).toEqual(target)
+                expect(shown(app)).toEqual([ownerId, selectedId])
+            } finally { reservation.release() }
+        })
+    })
+
+    it('closes a character for work the user confirmed although it is pressed meanwhile', async () => {
+        await withProductionApp(twoChatLibrary(), async (app) => {
+            const press = await openPresses(app)
+            const { clearCharacterSelection } = await import('../../lib/workingSetNavigation')
+            expect(await press['open character']()).toBe(true)
+            const closing = clearCharacterSelection(true)
+            expect(await press['open character']()).toBe(true)
+            expect(await closing).toBe(true)
+            expect(shown(app)).toBeNull()
+        })
+    })
+
+    it('opens the chosen chat when its character is pressed after it', async () => {
+        await withProductionApp(twoChatLibrary(), async (app) => {
+            const press = await openPresses(app)
+            expect(await press['open character']()).toBe(true)
+            const older = press['other chat']()
+            expect(await press['open character']()).toBe(true)
+            expect(await older).toBe(true)
+            expect(shown(app)).toEqual([ownerId, 'sibling-chat'])
+        })
+    })
+})
+
 describe('defaults shown for a character whose record lacks fields', () => {
     function incompleteLibrary(chats: number): Database {
         const library = syntheticLibrary('character')

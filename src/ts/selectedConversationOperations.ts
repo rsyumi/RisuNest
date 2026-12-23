@@ -283,12 +283,18 @@ export function createSelectedConversationOperations(
             const editor = intent.windowedEditor
             const prepare = () => dependencies.captureWindowedMessageMutation?.(selection, intent.absoluteIndex, intent.messageEvidence)
             let owned = !editor
-            const controller = await (editor ? editor.controller.catch(() => {
+            const prepared = await (editor ? editor.controller.catch(() => {
                 // A preparation that failed when the editor opened must not refuse every later save.
                 if (editor.location() !== intent.absoluteIndex) return null
                 owned = true
                 return prepare()
             }) : prepare())
+            const live = dependencies.getCurrentViewportSource()?.snapshot()
+            // A switch that did not leave the chat ends the preparation, not the place of the message.
+            const ended = !!editor && !!prepared && !prepared.isOwnerCurrent?.() &&
+                live?.sourceToken === intent.sourceToken && live.keyAt(intent.absoluteIndex) === intent.rowKey
+            if (ended) owned = true
+            const controller = ended ? await prepare() : prepared
             if (controller) {
                 const release = () => { if (owned) controller.release() }
                 const current = dependencies.captureCurrent()
