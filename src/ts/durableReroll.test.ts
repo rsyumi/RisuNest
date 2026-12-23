@@ -306,6 +306,21 @@ describe('durable response candidates', () => {
         expect(new Set(texts).size).toBe(texts.length)
     })
 
+    it('gives a former response put back in front of the new reply an ID of its own', async () => {
+        const f = fixture()
+        const generate = f.options.generate
+        f.options.generate = async () => {
+            f.chat.message.push({ ...f.chat.rerollRecovery!.original[0], data: 'original edited' })
+            return await generate()
+        }
+        expect(await generateResponseCandidate(f.options)).toBe(true)
+        const rows = f.persisted().message
+        expect(rows.map(row => row.data)).toEqual(['question', 'original edited', 'new'])
+        expect(new Set(rows.map(row => row.chatId)).size).toBe(3)
+        expect(moveResponseCandidate(f.chat, null, -1, f.options.createId)).toBe(true)
+        expect(f.chat.message.map(row => row.data)).toEqual(['question', 'original'])
+    })
+
     it('keeps a finished reply that a script answered', async () => {
         const f = fixture()
         const generate = f.options.generate

@@ -2036,8 +2036,10 @@ describe('a windowed send through the production runtime', () => {
         /** Generates a new candidate for the last reply as the chat screen does, then goes back to the former one. */
         async function rerollDuring(
             change: () => Promise<unknown>,
-            { request = 1, failing, stopping, configure }:
-                { request?: number; failing?: number; stopping?: number; configure?: (seed: Database) => void } = {},
+            { request = 1, failing, stopping, answer = { type: 'success', result: 'answer' }, configure }: {
+                request?: number; failing?: number; stopping?: number
+                answer?: Awaited<ReturnType<typeof requestChatData>>; configure?: (seed: Database) => void
+            } = {},
         ) {
             const stop = new AbortController()
             current.windowed = windowed
@@ -2066,7 +2068,7 @@ describe('a windowed send through the production runtime', () => {
                     stop.abort()
                     stream.close()
                 } }) }
-                return { type: 'success', result: requests === 1 ? 'answer' : ' more' }
+                return requests === 1 ? answer : { type: 'success', result: ' more' }
             })
             const { sendChat } = await import('./index.svelte')
             const reroll = await import('../durableReroll')
@@ -2103,6 +2105,20 @@ describe('a windowed send through the production runtime', () => {
                 expect(await during(append)).toEqual({ completed: false, alerts: [language.generationConversationChanged],
                     stored: [...last, 'added'], former: [...last, 'added'] })
             }
+        })
+
+        it('keeps every choice of a reroll that an output trigger follows with a message', async () => {
+            expect(await rerollDuring(async () => undefined, {
+                answer: { type: 'multiline', result: [['char', 'first'], ['char', 'second'], ['char', 'third']] },
+                configure: (seed) => void (seed.characters[0].triggerscript = [
+                    { comment: '', type: 'output', conditions: [], effect: [{ type: 'impersonate', role: 'char', value: 'script' }] }] as never),
+            })).toEqual({ completed: true, stored: [...last.slice(0, 9), 'first', 'script'], former: ['m989', ...last], alerts: [] })
+            let candidates: string[][] | undefined
+            await changeConversation(session => {
+                candidates = session.readRange(session.totalMessages - 1, 1).messages[0].responseVariants?.candidates
+                    .map(({ messages }) => messages.map(message => message.data))
+            })
+            expect(candidates).toEqual([['m999'], ['first', 'script'], ['second', 'script'], ['third', 'script']])
         })
 
         it('restores one former response when a reroll that continues by itself loses its place', async () => {

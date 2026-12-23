@@ -84,7 +84,9 @@ export function addResponseCandidate(
 ): Message[] | null {
     if (!generated.some(message =>
         message.role === 'char' && !message.isComment && !message.disabled && message.data.length > 0)) return null
-    generated = generated.map(row => {
+    generated = generated.map((row, index) => {
+        // The last message of a candidate shows the group ID, so a copy before it needs one of its own.
+        if (index < generated.length - 1 && row.chatId === variants.groupId) row = { ...row, chatId: createId() }
         const { responseVariants: copy, ...message } = row
         if (copy?.groupId !== variants.groupId) return row
         // Someone put a copy of the former response back. Only candidates that changed in it are new.
@@ -95,8 +97,10 @@ export function addResponseCandidate(
         }
         return message
     })
-    const range = responseRange(generated)
-    if (!range) return null
+    if (!responseRange(generated)) return null
+    // A script can add messages after a reply with several choices. Each choice stays, followed by those messages.
+    const choices = generated.findLastIndex(row => row.responseVariants && row.role === 'char' && !row.isComment && !row.disabled)
+    const range = responseRange(choices < 0 ? generated : generated.slice(0, choices + 1))!
     const added = captureResponseVariants(generated.slice(range.start, range.end), createId)
     for (const candidate of added.candidates) {
         variants.candidates.push({
