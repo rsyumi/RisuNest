@@ -497,6 +497,23 @@ pub(crate) fn add_character_with_owner_manifest(
     manifest.content_hash
 }
 
+/// The owners whose heads the store holds, a character by its identity.
+fn owner_heads(store: &PersistentStore) -> Vec<String> {
+    store.list_asset_owner_heads(None).expect("list owner heads").value.into_iter()
+        .map(|head| match head.owner {
+            AssetOwnerLocator::CharacterAdditionalAssets { character_id } => character_id,
+            owner => format!("{owner:?}"),
+        })
+        .collect()
+}
+
+/// Makes the next open check every owner head, as the first open of an earlier build's library.
+fn forget_the_owner_head_check(store: &PersistentStore) {
+    store.connection
+        .execute("DELETE FROM meta WHERE key=?1", [crate::persistent_store::stale_owner_heads::META_KEY])
+        .expect("forget the owner head check");
+}
+
 /// Earlier builds left the owner heads of what another device deleted or edited. Opening such a
 /// library, or restoring a snapshot of it, releases them and keeps every head that still holds.
 #[test]
@@ -507,14 +524,6 @@ fn owner_heads_an_earlier_build_left_behind_are_released_once() {
     }
     let revision = store.revision().expect("read revision");
     store.archive_character("char-archived", revision, 10).expect("archive a character");
-    let heads = |store: &PersistentStore| -> Vec<String> {
-        store.list_asset_owner_heads(None).expect("list owner heads").value.into_iter()
-            .map(|head| match head.owner {
-                AssetOwnerLocator::CharacterAdditionalAssets { character_id } => character_id,
-                owner => format!("{owner:?}"),
-            })
-            .collect()
-    };
     // The list keeps its length, so only the manifest shows that it changed.
     edit_record_body(&mut store, crate::persistent_store::query::character_owner("char-edited"), |detail| {
         detail["additionalAssets"][0][0] = json!("renamed");
@@ -524,16 +533,16 @@ fn owner_heads_an_earlier_build_left_behind_are_released_once() {
          INSERT INTO asset_owner_heads SELECT generation,'root-module-assets','module-deleted',present,manifest_hash,entry_count
              FROM asset_owner_heads WHERE owner_locator='char-kept';
          INSERT INTO asset_owner_heads SELECT generation,'persona-embedded-module-assets','[\"persona-deleted\",\"module\"]',present,manifest_hash,entry_count
-             FROM asset_owner_heads WHERE owner_locator='char-kept';
-         DELETE FROM meta WHERE key='staleOwnerHeadsReleased';",
+             FROM asset_owner_heads WHERE owner_locator='char-kept';",
     ).expect("leave the heads an earlier build left");
+    forget_the_owner_head_check(&store);
     assert_eq!(blocking(&scan(&mut store)).len(), 4);
     let snapshot = store.snapshot_create("stale-owner-heads").expect("snapshot the library");
     let revision = store.revision().expect("read revision");
     drop(store);
 
     let mut store = PersistentStore::open(directory.path()).expect("open the library");
-    assert_eq!(heads(&store), ["char-archived", "char-kept"]);
+    assert_eq!(owner_heads(&store), ["char-archived", "char-kept"]);
     assert_eq!(blocking(&scan(&mut store)), Vec::<&crate::data_health::Finding>::new());
     assert_eq!(store.revision().expect("read revision"), revision + 1);
     drop(store);
@@ -543,8 +552,75 @@ fn owner_heads_an_earlier_build_left_behind_are_released_once() {
     let stage = store.snapshot_restore_stage(&snapshot.id, "restore-stale-owner-heads").expect("stage the snapshot");
     let authority = store.lww_binding_authority().expect("read the binding authority");
     store.snapshot_restore_activate(&stage.staging_id, revision + 1, authority).expect("restore the snapshot");
-    assert_eq!(heads(&store), ["char-archived", "char-kept"]);
+    assert_eq!(owner_heads(&store), ["char-archived", "char-kept"]);
     assert_eq!(blocking(&scan(&mut store)), Vec::<&crate::data_health::Finding>::new());
+}
+
+/// Only an intact manifest tells whether the head of an owner that still lists as many assets holds.
+/// The heads of missing and damaged ones stay for the data check, and are checked again once their
+/// manifests are back. A deleted owner needs no manifest.
+#[test]
+fn owner_heads_wait_for_an_intact_manifest() {
+    for damaged in [true, false] {
+        let (directory, mut store) = healthy_fixture();
+        let manifests = ["char-edited", "char-gone", "char-kept"].map(|id| add_character_with_additional_asset(&mut store, id));
+        edit_record_body(&mut store, crate::persistent_store::query::character_owner("char-edited"), |detail| {
+            detail["additionalAssets"][0][0] = json!("renamed");
+        });
+        store.connection
+            .execute("UPDATE asset_owner_heads SET owner_locator='char-deleted' WHERE owner_locator='char-gone'", [])
+            .expect("leave the head of a deleted character");
+        let snapshot = store.snapshot_create("waiting-owner-heads").expect("snapshot the library");
+        let cas = crate::asset_repository::PayloadCas::new(store.repository_root()).expect("open the CAS");
+        let files = manifests.map(|hash| {
+            let path = cas.object_path(&hash).expect("object path").expect("the manifest is here");
+            let intact = std::fs::read(&path).expect("read the manifest");
+            (path, intact)
+        });
+        // One flipped bit in an asset name leaves a manifest that still decodes.
+        let lose = || for (path, intact) in &files {
+            if damaged {
+                let mut bytes = intact.clone();
+                let name = bytes.windows(5).position(|bytes| bytes == b"extra").expect("the asset name");
+                bytes[name] ^= 1;
+                std::fs::write(path, bytes).expect("damage the manifest");
+            } else {
+                std::fs::remove_file(path).expect("remove the manifest");
+            }
+        };
+        let recover = || for (path, intact) in &files {
+            std::fs::write(path, intact).expect("bring the manifest back");
+        };
+        forget_the_owner_head_check(&store);
+        let revision = store.revision().expect("read revision");
+        lose();
+        for _ in 0..2 {
+            drop(store);
+            store = PersistentStore::open(directory.path()).expect("open the library");
+            assert_eq!(owner_heads(&store), ["char-edited", "char-kept"], "damaged: {damaged}");
+            assert_eq!(store.revision().expect("read revision"), revision + 1, "only the first open changes anything");
+        }
+        if damaged {
+            assert_eq!(blocking(&scan(&mut store)).len(), 2, "the data check still reports both manifests");
+        }
+        recover();
+        drop(store);
+        store = PersistentStore::open(directory.path()).expect("open the library with its manifests");
+        assert_eq!(owner_heads(&store), ["char-kept"], "damaged: {damaged}");
+        assert_eq!(blocking(&scan(&mut store)), Vec::<&crate::data_health::Finding>::new());
+
+        lose();
+        let stage = store.snapshot_restore_stage(&snapshot.id, "restore-waiting-owner-heads").expect("stage the snapshot");
+        let authority = store.lww_binding_authority().expect("read the binding authority");
+        let revision = store.revision().expect("read revision");
+        store.snapshot_restore_activate(&stage.staging_id, revision, authority).expect("restore the snapshot");
+        assert_eq!(owner_heads(&store), ["char-edited", "char-kept"], "damaged: {damaged}");
+        recover();
+        drop(store);
+        store = PersistentStore::open(directory.path()).expect("open the restored library");
+        assert_eq!(owner_heads(&store), ["char-kept"], "damaged: {damaged}");
+        assert_eq!(blocking(&scan(&mut store)), Vec::<&crate::data_health::Finding>::new());
+    }
 }
 
 #[test]

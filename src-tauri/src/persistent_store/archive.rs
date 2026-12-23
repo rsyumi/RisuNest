@@ -1317,6 +1317,7 @@ pub(super) fn restore_character_with_cancellation_lww(
                      DROP TABLE archive_restore.archive_restore_conversations;",
                 )?;
                 super::lww::record_archive_state(transaction,generation,character_id,context,true)?;
+                super::stale_owner_heads::release_restored(transaction, cas, generation, character_id)?;
                 Ok(())
             },
         )
