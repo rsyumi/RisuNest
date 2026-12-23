@@ -67,7 +67,7 @@ export interface ProcessScriptOptions {
     captureContext?: ProcessScriptCaptureContext
     invocationContext?: ProcessScriptInvocationContext
     projectedChatID?: number
-    /** The text is one of several that a row displays, as the parts of a translation are. */
+    /** The text is one of several at this index: a part of a translation, or the background beside the greeting. */
     rowPart?: boolean
     promptOperationScope?: PromptScriptOperationScope
     /** Full history gives scripts a filtered ordinal, but inject writes the source row. */
@@ -922,7 +922,10 @@ async function applyScriptRegex(
                 throw error
             }
         }
-        if (pendingEmotions && capturedDisplay) recordDisplayEmotions(char.chaId, getCurrentChat()?.id, chatID, source, pendingEmotions, options.rowPart)
+        if (capturedDisplay && char.emotionImages?.length) {
+            const { chats, chatPage } = captureContext.parserContext.character
+            recordDisplayEmotions(char.chaId, chats?.[chatPage]?.id, chatID, source, pendingEmotions, options.rowPart)
+        }
         else if (pendingEmotions) for (const emotion of pendingEmotions) recordScriptEmotion(char.chaId, emotion)
         if (cacheKey !== undefined) cacheScript(cacheKey, conversationAccess === 'none' && !readsVariables ? result.data : null)
         return result
@@ -1242,24 +1245,29 @@ async function applyScriptRegex(
     }
 }
 
-/** The displays that recorded their emotions, while the same chat is open and its pictures are not cleared. */
-let recordedDisplays: { pictures: object, conversation: string | undefined, rows: ReturnType<typeof createScriptCache> } | null = null
+/** What the rows up to `last` showed, while the same chat is open and its pictures are not cleared. */
+let recordedDisplays: { pictures: object, conversation: string | undefined, rows: ReturnType<typeof createScriptCache>, last: number } | null = null
 
 /**
  * Records the emotions of a display that can run again for the same text, once until its row shows another text.
- * A row with several texts records those of each part once.
+ * Then the parts of the row and the rows after it are new too, since they follow another answer.
  */
 function recordDisplayEmotions(
-    characterId: string, conversation: string | undefined, index: number, text: string, emotions: [string, string, number][], part = false,
+    characterId: string, conversation: string | undefined, index: number, text: string, emotions: [string, string, number][] = [], part = false,
 ) {
     const pictures = get(CharEmotion)
     if (recordedDisplays?.pictures !== pictures || recordedDisplays.conversation !== conversation) {
-        recordedDisplays = { pictures, conversation, rows: createScriptCache() }
+        recordedDisplays = { pictures, conversation, rows: createScriptCache(), last: index }
     }
-    const shown = JSON.stringify([text, emotions.map(([name]) => name)])
-    const row = part ? `${index}:${shown}` : String(index)
-    if (recordedDisplays.rows.get(row) === shown) return
-    recordedDisplays.rows.set(row, shown)
+    const { rows } = recordedDisplays
+    const shown = JSON.stringify([text, emotions.map(([name]) => name)]) + '\n'
+    // The line of the row, empty until it is shown, and a line for each part.
+    const known = rows.get(String(index)) ?? '\n'
+    if (part ? emotions.length === 0 || known.includes('\n' + shown) : known.startsWith(shown)) return
+    const first = known.startsWith('\n')
+    if (!part && !first) for (; recordedDisplays.last > index; recordedDisplays.last--) rows.delete(String(recordedDisplays.last))
+    rows.set(String(index), part ? known + shown : first ? shown + known.slice(1) : shown)
+    recordedDisplays.last = Math.max(recordedDisplays.last, index)
     for (const emotion of emotions) recordScriptEmotion(characterId, emotion)
 }
 
