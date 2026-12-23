@@ -497,6 +497,56 @@ pub(crate) fn add_character_with_owner_manifest(
     manifest.content_hash
 }
 
+/// Earlier builds left the owner heads of what another device deleted or edited. Opening such a
+/// library, or restoring a snapshot of it, releases them and keeps every head that still holds.
+#[test]
+fn owner_heads_an_earlier_build_left_behind_are_released_once() {
+    let (directory, mut store) = healthy_fixture();
+    for character_id in ["char-archived", "char-edited", "char-gone", "char-kept"] {
+        add_character_with_additional_asset(&mut store, character_id);
+    }
+    let revision = store.revision().expect("read revision");
+    store.archive_character("char-archived", revision, 10).expect("archive a character");
+    let heads = |store: &PersistentStore| -> Vec<String> {
+        store.list_asset_owner_heads(None).expect("list owner heads").value.into_iter()
+            .map(|head| match head.owner {
+                AssetOwnerLocator::CharacterAdditionalAssets { character_id } => character_id,
+                owner => format!("{owner:?}"),
+            })
+            .collect()
+    };
+    // The list keeps its length, so only the manifest shows that it changed.
+    edit_record_body(&mut store, crate::persistent_store::query::character_owner("char-edited"), |detail| {
+        detail["additionalAssets"][0][0] = json!("renamed");
+    });
+    store.connection.execute_batch(
+        "UPDATE asset_owner_heads SET owner_locator='char-deleted' WHERE owner_locator='char-gone';
+         INSERT INTO asset_owner_heads SELECT generation,'root-module-assets','module-deleted',present,manifest_hash,entry_count
+             FROM asset_owner_heads WHERE owner_locator='char-kept';
+         INSERT INTO asset_owner_heads SELECT generation,'persona-embedded-module-assets','[\"persona-deleted\",\"module\"]',present,manifest_hash,entry_count
+             FROM asset_owner_heads WHERE owner_locator='char-kept';
+         DELETE FROM meta WHERE key='staleOwnerHeadsReleased';",
+    ).expect("leave the heads an earlier build left");
+    assert_eq!(blocking(&scan(&mut store)).len(), 4);
+    let snapshot = store.snapshot_create("stale-owner-heads").expect("snapshot the library");
+    let revision = store.revision().expect("read revision");
+    drop(store);
+
+    let mut store = PersistentStore::open(directory.path()).expect("open the library");
+    assert_eq!(heads(&store), ["char-archived", "char-kept"]);
+    assert_eq!(blocking(&scan(&mut store)), Vec::<&crate::data_health::Finding>::new());
+    assert_eq!(store.revision().expect("read revision"), revision + 1);
+    drop(store);
+    let mut store = PersistentStore::open(directory.path()).expect("open the library again");
+    assert_eq!(store.revision().expect("read revision"), revision + 1, "a second open changes nothing");
+
+    let stage = store.snapshot_restore_stage(&snapshot.id, "restore-stale-owner-heads").expect("stage the snapshot");
+    let authority = store.lww_binding_authority().expect("read the binding authority");
+    store.snapshot_restore_activate(&stage.staging_id, revision + 1, authority).expect("restore the snapshot");
+    assert_eq!(heads(&store), ["char-archived", "char-kept"]);
+    assert_eq!(blocking(&scan(&mut store)), Vec::<&crate::data_health::Finding>::new());
+}
+
 #[test]
 fn a_library_with_archived_characters_scans_clean() {
     let (_directory, mut store) = healthy_fixture();

@@ -55,6 +55,7 @@ pub(crate) mod server_sync_projection;
 mod repair;
 mod snapshot;
 mod snapshot_archive;
+mod stale_owner_heads;
 mod storage_breakdown;
 pub(crate) mod sync_selection;
 mod upgrade_v2;
@@ -2051,6 +2052,9 @@ impl PersistentStore {
             // A pending intent replays against the revision it expected.
             if let Err(error) = store.lww_project_listed_fields() {
                 crate::nlog!("warn", "shared field projection pending: {}", error);
+            }
+            if let Err(error) = store.release_stale_owner_heads() {
+                crate::nlog!("warn", "stale asset owner heads pending: {}", error);
             }
         }
         snapshot::checkpoint(&store.connection, CheckpointMode::Truncate)?;
