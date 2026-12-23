@@ -24,6 +24,10 @@ function accountValue(value: unknown, cost?: DigestCost): void {
 
 const provenance = new WeakMap<object, string>()
 
+/** The token of the read or save that this object came from. */
+export const getPluginReadToken = (value: unknown): string | undefined =>
+    value && typeof value === 'object' ? provenance.get(value) : undefined
+
 export function attachPluginReadProvenance(value: unknown, entries: readonly PluginReadProvenance[]): void {
     for (const entry of entries) {
         let object: any = value
@@ -180,8 +184,16 @@ export const pluginMessageIdDigest = (id?: string): number => typeof id === 'str
 
 export interface PluginMessageFingerprints {
     positionKeys?: Map<number, number>
+    /** IDs the store gave to rows that the plugin holds without one, or with a repeated one. */
+    storedIds?: Map<number, number>
     ids: Float64Array
     digests: Float64Array
+}
+
+export interface PluginMessageBaseline {
+    known: PluginMessageFingerprints
+    /** Set for a list of unknown origin: what the plugin stored since `known` was read. */
+    saved?: PluginMessageFingerprints
 }
 
 class MessageListNode extends ValueNode {
@@ -195,7 +207,7 @@ export function bindPluginAdmissionMessages(messages: object, keyAt: (index: num
     admissionPositions.set(messages, keyAt)
 }
 
-const messageBaselines = new WeakMap<object, PluginMessageFingerprints>()
+const messageBaselines = new WeakMap<object, PluginMessageBaseline>()
 export const getPluginMessageBaseline = (messages: object) => messageBaselines.get(messages)
 
 export type PluginReadPositionProof = (conversation: string, index: number) => string | undefined
@@ -318,9 +330,10 @@ function hasStringIdentities(records: readonly unknown[], id: string): boolean {
 const emptyRecords = recordsNode([])
 const emptyObject = objectNode([], [], false)
 
-function diffBaselineNode(baseline: BaselineNode, submitted: unknown, kind: PluginReadKind): PluginFieldIntent[] {
+const sortIntents = (intents: PluginFieldIntent[]) => intents.sort((a, b) => canonical(a.path) < canonical(b.path) ? -1 : canonical(a.path) > canonical(b.path) ? 1 : 0)
+
+function diffBaselineNode(baseline: BaselineNode, submitted: unknown, kind: PluginReadKind, memo = new WeakMap<object, number>()): PluginFieldIntent[] {
     const intents: PluginFieldIntent[] = []
-    const memo = new WeakMap<object, number>()
     const digestOf = (value: unknown) => digestValue(value, memo)
     const visit = (before: BaselineNode, after: any, path: Array<string | number>, partial = false) => {
         if (before.digest === digestOf(after)) return
@@ -370,11 +383,39 @@ function diffBaselineNode(baseline: BaselineNode, submitted: unknown, kind: Plug
             return
         }
         const value = structuredClone(after)
-        if (before instanceof MessageListNode && Array.isArray(value)) messageBaselines.set(value, before.rows)
+        if (before instanceof MessageListNode && Array.isArray(value)) messageBaselines.set(value, { known: before.rows })
         intents.push({ path, type: 'set', value })
     }
     visit(baseline, submitted, [], kind === 'database')
-    return intents.sort((a, b) => canonical(a.path) < canonical(b.path) ? -1 : canonical(a.path) > canonical(b.path) ? 1 : 0)
+    return sortIntents(intents)
+}
+
+/**
+ * Changes of a value that may come from the newest read or from a later save: what differs from
+ * both. What equals either one is not the plugin's change, so an old copy does not undo a save.
+ */
+function changesFromBoth(read: readonly PluginFieldIntent[], saved: readonly PluginFieldIntent[]): PluginFieldIntent[] {
+    const byPath = (intents: readonly PluginFieldIntent[]) => new Map(intents.map(intent => [JSON.stringify(intent.path), intent]))
+    const covering = (intents: Map<string, PluginFieldIntent>, path: PluginFieldIntent['path']) => {
+        for (let length = path.length; length >= 0; length--) {
+            const found = intents.get(JSON.stringify(path.slice(0, length)))
+            if (found) return found
+        }
+        return undefined
+    }
+    const readPaths = byPath(read), savedPaths = byPath(saved)
+    const changes = read.filter(intent => {
+        const other = covering(savedPaths, intent.path)
+        if (!other) return false
+        const list = intent.value && messageBaselines.get(intent.value as object)
+        const stored = other.value && messageBaselines.get(other.value as object)
+        if (list && stored && other.path.length === intent.path.length) list.saved = stored.known
+        return true
+    })
+    for (const intent of saved) {
+        if (!readPaths.has(JSON.stringify(intent.path)) && covering(readPaths, intent.path)) changes.push(intent)
+    }
+    return sortIntents(changes)
 }
 
 export function diffPluginReadBaseline(baseline: any, submitted: any, kind: PluginReadKind): PluginFieldIntent[] {
@@ -386,6 +427,24 @@ type StoredValue =
     | { kind: 'conversation' | 'preset'; node: BaselineNode }
     | { kind: 'character'; detail: BaselineNode; chats?: string[] }
     | { kind: 'database'; fields: Map<string, { childKind: PluginReadKind; targets: unknown[] } | BaselineNode> }
+
+function characterValue(value: any, target: string): StoredValue & { kind: 'character' } {
+    if (!value || typeof value !== 'object' || !Array.isArray(value.chats)) {
+        return { kind: 'character', detail: buildNode(value, undefined, false, identityValue(value?.chaId)) }
+    }
+    const { chats, ...detail } = value
+    return { kind: 'character', detail: buildNode(detail, undefined, false, identityValue(value.chaId)),
+        chats: chats.map((chat: any) => conversationTarget(target, chat?.id)) }
+}
+
+function databaseFields(record: any, names: Iterable<string>): StoredValue & { kind: 'database' } {
+    return { kind: 'database', fields: new Map([...names].map(field => {
+        const nested = nestedRecords.find(([name]) => name === field)
+        return [field, nested && Array.isArray(record[field])
+            ? { childKind: nested[1], targets: record[field].map((child: any) => child?.[nested[2]]) }
+            : fieldNode(record[field], field, true)]
+    })) }
+}
 
 interface PreparedRead {
     kind: PluginReadKind
@@ -502,10 +561,20 @@ export class PluginSnapshotBaseline {
 }
 
 interface Baseline {
+    /** Names the target; every read and save of it adds a number, so each object has its own token. */
     token: string
+    issued: number
     authority: number
-    stored: StoredValue
+    /** The newest read. Undefined for a target that was only saved. */
+    read?: StoredValue
+    /** What the plugin stored since the newest read. */
+    saved?: StoredValue
+    /** What the objects that were saved held then, by token, the latest save last. */
+    objects: Map<string, StoredValue>
 }
+
+// A plugin keeps few objects of one target that it saves again. Older ones fall back to the target's baselines.
+const SAVED_OBJECTS_PER_TARGET = 4
 
 const nestedRecords = [['characters', 'character', 'chaId'], ['botPresets', 'preset', 'id']] as const
 
@@ -516,9 +585,42 @@ export class PluginReadBaselineError extends Error {
     }
 }
 
+const withFields = (base: StoredValue | undefined, over: StoredValue | undefined): StoredValue | undefined =>
+    base?.kind === 'database' && over?.kind === 'database'
+        ? { kind: 'database', fields: new Map([...base.fields, ...over.fields]) } : over ?? base
+
+/** Takes the listed fields from the saved value and the others from what was known before. */
+function withStored(before: StoredValue, saved: StoredValue, fields: ReadonlySet<string>): StoredValue {
+    const merge = (old: BaselineNode, next: BaselineNode) => {
+        if (!(old instanceof ObjectNode) || !(next instanceof ObjectNode)) return next
+        const keys = [...old.keys.filter(key => !fields.has(key)), ...next.keys.filter(key => fields.has(key))]
+        const source = (key: string) => fields.has(key) ? next : old
+        const digests = Float64Array.from(keys, key => source(key).digests[source(key).keys.indexOf(key)])
+        const children = new Map(keys.flatMap(key => {
+            const child = source(key).children.get(key)
+            return child ? [[key, child] as const] : []
+        }))
+        return new ObjectNode(objectDigest(keys, digests), keys, digests, children, old.identity)
+    }
+    if (before.kind === 'character' && saved.kind === 'character') {
+        return { kind: 'character', detail: merge(before.detail, saved.detail), chats: fields.has('chats') ? saved.chats : before.chats }
+    }
+    if ('node' in before && 'node' in saved) return { kind: saved.kind, node: merge(before.node, saved.node) }
+    return withFields(before, saved)!
+}
+
+const conversationTarget = (characterId: string, conversationId: unknown) => JSON.stringify([characterId, conversationId])
+
+/** The conversation that a field intent of a character or database write belongs to. */
+export function intentConversation(intent: PluginFieldIntent, kind: PluginReadKind, characterId?: string): string | undefined {
+    const path = kind === 'database' ? intent.path : ['characters', characterId!, ...intent.path]
+    return path[0] === 'characters' && path[2] === 'chats' && path.length > 4 ? conversationTarget(String(path[1]), path[3]) : undefined
+}
+
 /**
  * Keeps the newest completed read of each target as digests. Database reads keep
  * each top-level key separately, so a read of fewer keys replaces only those keys.
+ * An object that the plugin saved is compared with what it held at its last save.
  */
 export class PluginReadBaselines {
     private readonly baselines = new Map<string, Baseline>()
@@ -555,10 +657,8 @@ export class PluginReadBaselines {
             return reads.map(read => {
                 if (read.stored.kind === 'conversation') bindReadPosition(read.stored.node, read.target, proof)
                 const baseline = this.ensure(read.kind, read.target, expectedAuthority)
-                if (read.stored.kind === 'database' && baseline.stored.kind === 'database') {
-                    for (const [key, value] of read.stored.fields) baseline.stored.fields.set(key, value)
-                } else baseline.stored = read.stored
-                return { path: read.path, token: baseline.token }
+                this.completeRead(baseline, read.stored)
+                return { path: read.path, token: this.issueToken(baseline) }
             })
         })
     }
@@ -568,39 +668,44 @@ export class PluginReadBaselines {
         let baseline = this.baselines.get(key)
         if (!baseline || baseline.authority !== authority) {
             if (baseline) this.tokens.delete(baseline.token)
-            baseline = { token: crypto.randomUUID(), authority, stored: { kind: 'database', fields: new Map() } }
+            baseline = { token: crypto.randomUUID(), issued: 0, authority, objects: new Map() }
             this.baselines.set(key, baseline)
             this.tokens.set(baseline.token, { kind, target })
         }
-        this.history.add(JSON.stringify([this.owner, kind, target]))
         return baseline
+    }
+
+    private issueToken(baseline: Baseline): string {
+        return `${baseline.token}.${++baseline.issued}`
+    }
+
+    private completeRead(baseline: Baseline, read: StoredValue): void {
+        const { kind, target } = this.tokens.get(baseline.token)!
+        this.history.add(JSON.stringify([this.owner, kind, target]))
+        baseline.read = withFields(baseline.read, read)
+        if (read.kind === 'database' && baseline.saved?.kind === 'database') {
+            for (const key of read.fields.keys()) baseline.saved.fields.delete(key)
+        } else baseline.saved = undefined
     }
 
     private store(value: unknown, kind: PluginReadKind, target: string, authority: number, proof?: PluginReadPositionProof): void {
         const baseline = this.ensure(kind, target, authority)
-        if (value && typeof value === 'object') provenance.set(value, baseline.token)
+        if (value && typeof value === 'object') provenance.set(value, this.issueToken(baseline))
         const record = value as any
         if (kind === 'database') {
-            if (baseline.stored.kind !== 'database') baseline.stored = { kind, fields: new Map() }
-            const fields = baseline.stored.fields
-            for (const field of record && typeof record === 'object' ? Object.keys(record) : []) {
-                const nested = nestedRecords.find(([name]) => name === field)
-                if (nested && Array.isArray(record[field])) {
-                    const [, childKind, id] = nested
-                    for (const child of record[field]) this.store(child, childKind, child?.[id], authority, proof)
-                    fields.set(field, { childKind, targets: record[field].map((child: any) => child?.[id]) })
-                } else fields.set(field, fieldNode(record[field], field, true))
+            for (const [field, childKind, id] of nestedRecords) {
+                if (Array.isArray(record?.[field])) for (const child of record[field]) this.store(child, childKind, child?.[id], authority, proof)
             }
+            this.completeRead(baseline, databaseFields(record, record && typeof record === 'object' ? Object.keys(record) : []))
         } else if (kind === 'character' && record && typeof record === 'object' && Array.isArray(record.chats)) {
-            const { chats, ...detail } = record
-            const targets = chats.map((chat: any) => JSON.stringify([target, chat?.id]))
-            chats.forEach((chat: unknown, index: number) => this.store(chat, 'conversation', targets[index], authority, proof))
-            baseline.stored = { kind, detail: buildNode(detail, undefined, false, identityValue(record.chaId)), chats: targets }
-        } else if (kind === 'character') baseline.stored = { kind, detail: buildNode(value, undefined, false, identityValue(record?.chaId)) }
+            const stored = characterValue(record, target)
+            record.chats.forEach((chat: unknown, index: number) => this.store(chat, 'conversation', stored.chats![index], authority, proof))
+            this.completeRead(baseline, stored)
+        } else if (kind === 'character') this.completeRead(baseline, characterValue(value, target))
         else {
             const node = buildNode(value, undefined, false, identityValue(record?.id))
             if (kind === 'conversation') bindReadPosition(node, target, proof)
-            baseline.stored = { kind: kind as 'conversation' | 'preset', node }
+            this.completeRead(baseline, { kind: kind as 'conversation' | 'preset', node })
         }
     }
 
@@ -609,9 +714,8 @@ export class PluginReadBaselines {
         return baseline?.authority === this.authority() ? baseline : undefined
     }
 
-    // Composes a read baseline from the current baselines of its parts.
-    private compose(kind: PluginReadKind, target: string): BaselineNode | undefined {
-        const stored = this.current(kind, target)?.stored
+    // Composes a baseline from the newest reads of its parts.
+    private compose(kind: PluginReadKind, target: string, stored = this.current(kind, target)?.read): BaselineNode | undefined {
         if (!stored) return undefined
         const present = (node: BaselineNode | undefined): node is BaselineNode => node !== undefined
         if (stored.kind === 'character') {
@@ -625,22 +729,30 @@ export class PluginReadBaselines {
         return objectNode([...stored.fields.keys()], nodes, true)
     }
 
-    // Resolves the baseline of a submitted value: its token's target, or the newest read of the target.
-    private resolve(value: unknown, kind: PluginReadKind, target: string, fallback: () => BaselineNode | undefined, staleWithoutRead: boolean): BaselineNode | undefined {
-        const token = value && typeof value === 'object' ? provenance.get(value) : undefined
+    /**
+     * Resolves the baseline of a submitted value: what the object held at its last save, or the
+     * newest read of the target. `newest` asks for what the plugin stored since that read instead.
+     */
+    private resolve(value: unknown, kind: PluginReadKind, target: string, fallback: () => BaselineNode | undefined, staleWithoutRead: boolean, newest: { saved: boolean; differs: boolean }): BaselineNode | undefined {
+        const token = getPluginReadToken(value)
+        const baseline = this.current(kind, target)
         if (token) {
-            const read = this.tokens.get(token)
-            const baseline = read && this.current(read.kind, read.target)
-            if (!read || baseline?.token !== token) throw new PluginReadBaselineError('stale')
+            const owner = token.slice(0, token.lastIndexOf('.'))
+            const read = this.tokens.get(owner)
+            if (!read || this.current(read.kind, read.target)?.token !== owner) throw new PluginReadBaselineError('stale')
             if (read.kind !== kind || read.target !== target) throw new PluginReadBaselineError('target')
-            return this.compose(kind, target)
+            const held = baseline!.objects.get(token)
+            if (held) return this.compose(kind, target, withFields(baseline!.read, held))
         }
-        if (this.current(kind, target)) return this.compose(kind, target)
+        if (baseline?.read) {
+            if (baseline.saved) newest.differs = true
+            return this.compose(kind, target, newest.saved ? withFields(baseline.read, baseline.saved) : baseline.read)
+        }
         if (staleWithoutRead && this.hasRead(kind, target)) throw new PluginReadBaselineError('stale')
         return fallback()
     }
 
-    private withNestedBaselines(baseline: BaselineNode | undefined, submitted: any, kind: PluginReadKind, target: string): BaselineNode | undefined {
+    private withNestedBaselines(baseline: BaselineNode | undefined, submitted: any, kind: PluginReadKind, target: string, newest: { saved: boolean; differs: boolean }): BaselineNode | undefined {
         if (!(baseline instanceof ObjectNode) || !submitted || typeof submitted !== 'object') return baseline
         const overlay = (records: BaselineNode | undefined, children: unknown, childKind: PluginReadKind, id: string, childTarget: (child: any) => string) => {
             if (!Array.isArray(children)) return records
@@ -652,7 +764,7 @@ export class PluginReadBaselines {
                 const index = positions.get(child?.[id]) ?? -1
                 const previous = index >= 0 ? items![index] : undefined
                 const target = childTarget(child)
-                const next = this.withNestedBaselines(this.resolve(child, childKind, target, () => previous, true), child, childKind, target)
+                const next = this.withNestedBaselines(this.resolve(child, childKind, target, () => previous, true, newest), child, childKind, target, newest)
                 if (next === undefined || next === previous) continue
                 if (items === original) items = [...(items ?? [])]
                 if (index >= 0) (items as BaselineNode[])[index] = next
@@ -677,8 +789,72 @@ export class PluginReadBaselines {
 
     intent(value: unknown, kind: PluginReadKind, target: string, admission: unknown): PluginFieldIntent[] {
         if (this.closed) throw new PluginReadBaselineError('closed')
-        const baseline = this.resolve(value, kind, target, () => buildNode(admission, undefined, kind === 'database'), true)
-        return diffBaselineNode(this.withNestedBaselines(baseline, value, kind, target) ?? buildNode(undefined, undefined, false), value, kind)
+        const memo = new WeakMap<object, number>()
+        const changesSince = (newest: { saved: boolean; differs: boolean }) => {
+            const baseline = this.resolve(value, kind, target, () => buildNode(admission, undefined, kind === 'database'), true, newest)
+            return diffBaselineNode(this.withNestedBaselines(baseline, value, kind, target, newest) ?? buildNode(undefined, undefined, false), value, kind, memo)
+        }
+        const newest = { saved: false, differs: false }
+        const changes = changesSince(newest)
+        return newest.differs && changes.length ? changesFromBoth(changes, changesSince({ saved: true, differs: false })) : changes
+    }
+
+    /**
+     * Makes the stored `intents` of a submitted value the baseline of the object they came from.
+     * `rows` is what the store holds of a message list that was not stored as a whole.
+     */
+    acceptSaved(value: unknown, kind: PluginReadKind, target: string, intents: readonly PluginFieldIntent[], authority: number, rows?: PluginMessageFingerprints): void {
+        if (this.closed || authority !== this.authority()) return
+        const parts = new Map<object, { kind: PluginReadKind; target: string; fields: Set<string> }>()
+        const accept = (part: any, kind: PluginReadKind, target: string, path: PluginFieldIntent['path']): void => {
+            if (!part || typeof part !== 'object') return
+            const [field, id, ...rest] = path
+            const nested = kind === 'database' ? nestedRecords.find(([name]) => name === field)
+                : kind === 'character' && field === 'chats' ? ['chats', 'conversation', 'id'] as const : undefined
+            if (nested && id !== '$order' && rest.length) {
+                const child = part[nested[0]]?.find((record: any) => record?.[nested[2]] === id)
+                accept(child, nested[1], nested[1] === 'conversation' ? conversationTarget(target, id) : String(id), rest)
+                return
+            }
+            if (!parts.has(part)) parts.set(part, { kind, target, fields: new Set() })
+            parts.get(part)!.fields.add(String(field))
+        }
+        for (const { path } of intents) accept(value, kind, target, path)
+        for (const [part, { kind, target, fields }] of parts) {
+            this.keepSaved(part, kind, target, fields, kind === 'database' ? databaseFields(part, fields)
+                : kind === 'character' ? characterValue(part, target) : { kind, node: this.savedNode(part, kind, target, rows) })
+        }
+    }
+
+    /** A message list that did not change keeps the IDs and positions its baseline knows. */
+    private savedNode(value: any, kind: 'conversation' | 'preset', target: string, rows?: PluginMessageFingerprints): BaselineNode {
+        const node = buildNode(value, undefined, false, identityValue(value.id))
+        const list = node instanceof ObjectNode && node.children.get('message')
+        if (!(list instanceof MessageListNode)) return node
+        if (rows) return withRecordField(node as ObjectNode, 'message', new MessageListNode(rows))
+        const baseline = this.current(kind, target)
+        for (const known of [baseline?.objects.get(getPluginReadToken(value) ?? ''), baseline?.saved, baseline?.read]) {
+            const before = known && 'node' in known && known.node instanceof ObjectNode && known.node.children.get('message')
+            if (before instanceof MessageListNode && before.digest === list.digest) return withRecordField(node as ObjectNode, 'message', before)
+        }
+        return node
+    }
+
+    private keepSaved(value: object, kind: PluginReadKind, target: string, fields: ReadonlySet<string>, saved: StoredValue): void {
+        // Keys that a database object leaves out are unknown until the plugin reads them.
+        if (kind === 'database' && !this.current(kind, target)?.read) return
+        const baseline = this.ensure(kind, target, this.authority())
+        let token = getPluginReadToken(value)
+        if (!token?.startsWith(`${baseline.token}.`)) provenance.set(value, token = this.issueToken(baseline))
+        const held = withFields(baseline.objects.get(token), saved)!
+        baseline.objects.delete(token)
+        baseline.objects.set(token, held)
+        for (const oldest of baseline.objects.keys()) {
+            if (baseline.objects.size <= SAVED_OBJECTS_PER_TARGET) break
+            baseline.objects.delete(oldest)
+        }
+        // Another object may hold older values in its other fields, and those were not stored.
+        if (baseline.read) baseline.saved = withStored(baseline.saved ?? baseline.read, saved, fields)
     }
 }
 

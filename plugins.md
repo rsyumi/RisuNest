@@ -887,6 +887,11 @@ key, including the characters and chats nested in a newer read.
   JSON round trip), is compared with that newest read. A field that changed between the read
   your object came from and the newest read is written back with your object's value, so
   read again right before you edit when other code may have changed the target meanwhile.
+- An object you saved is compared with what it held at that save, so you can keep one object
+  and save it again after each change. Saves of one target run in the order of the calls.
+- A copy, or another object of the same target, does not undo your own saves: a value equal to
+  the newest read is not a change. To take a saved change back, change the object you saved or
+  read again.
 - A target your plugin never read is compared with its current value when the setter is called.
 - An object read before the library was replaced (connecting to a sync target, restoring a
   backup, or switching libraries) is rejected with a stale read baseline error. Read the
@@ -895,6 +900,9 @@ key, including the characters and chats nested in a newer read.
 Once the reply message exists, edits to its conversation apply message by message until generation finishes. Keep
 each message's `chatId` when editing or reordering it. A write based on an earlier read can
 update other messages while the reply continues, even if the read predates the reply.
+A message without a `chatId` is found by its content and its neighbors. When neither shows
+where an edited or removed message is now, the setter is rejected with a stale read baseline
+error and saves nothing. Read the chat again and repeat the edit.
 The next stream chunk updates the reply's `data` and preserves its plugin-owned fields.
 If an output script is editing the conversation, the setter waits for that invocation to
 finish and resolves after its own changes are saved.

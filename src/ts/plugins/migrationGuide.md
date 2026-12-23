@@ -911,6 +911,9 @@ your plugin did not change is kept.
 - An object from an earlier read, or a copy of one, is compared with the newest read
   of its target. A field that changed between those two reads is written back with
   your object's value, so read again right before editing.
+- An object your plugin saved is compared with what it held at that save, so one object
+  can be saved again after each change. A copy or another object of the same target does
+  not undo those saves.
 - A target your plugin never read is compared with its current value.
 - An object read before the library was replaced (connecting to a sync target,
   restoring a backup, switching libraries) is rejected with a stale read baseline

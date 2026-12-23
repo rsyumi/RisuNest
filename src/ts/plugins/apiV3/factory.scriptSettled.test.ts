@@ -650,6 +650,41 @@ describe('sandbox script completion', () => {
         host.terminate()
     })
 
+    it.each(['an object that was read', 'a copy'])('compares the next save of %s with what the last one stored', async source => {
+        const registry = new PluginReadBaselines('synthetic-plugin', () => 1)
+        const target = '["a","chat"]'
+        const read = registry.track({ id: 'chat', name: 'Before', message: [] as object[] }, 'conversation', target, 1)
+        const saves: string[][] = []
+        const host = new SandboxHost({
+            ...bridgeStubs(), getChatFromIndex: () => read,
+            setChatToIndex: (_characterIndex: number, _chatIndex: number, chat: { name: string }) => {
+                const intents = registry.intent(chat, 'conversation', target, {})
+                saves.push(intents.map(intent => String(intent.value)))
+                if (chat.name === 'Refused') throw new Error('Synthetic refusal')
+                registry.acceptSaved(chat, 'conversation', target, intents, 1)
+            },
+        })
+        const child = await runGuest(host, `
+            const read = await risuai.getChatFromIndex(0, 0);
+            const chat = ${source === 'a copy'} ? { ...read } : read;
+            for (const name of ['Edited', 'Before', 'Refused', 'Edited']) {
+                chat.name = name;
+                await risuai.setChatToIndex(0, 0, chat).catch(() => {});
+            }
+            window.finishedWrite = true;
+        `, child => {
+            // The host receives clones of the arguments, and only the reply can tell the guest about them.
+            const send = vi.mocked(child.parent.postMessage)
+            const deliver = send.getMockImplementation()!
+            send.mockImplementation(function (this: Window, data: any, ...rest: any[]) {
+                return (deliver as any).call(this, data.args ? { ...data, args: structuredClone(data.args) } : data, ...rest)
+            })
+        })
+        await vi.waitFor(() => expect((child as any).finishedWrite).toBe(true))
+        expect(saves).toEqual([['Edited'], ['Before'], ['Refused'], ['Edited']])
+        host.terminate()
+    })
+
     it('keeps read tokens next to byte arrays without visiting each byte', async () => {
         const registry = new PluginReadBaselines('synthetic-plugin', () => 1)
         const value = registry.track({ characters: [{ chaId: 'a', name: 'Character', chats: [{ id: 'chat', name: 'Before', message: [] }] }] }, 'database', 'database', 1)

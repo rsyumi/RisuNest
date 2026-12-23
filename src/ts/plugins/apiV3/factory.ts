@@ -1,7 +1,7 @@
 import { recordNativeLogError } from '../../nativeLog'
 import { isTauri } from '../../platform'
 import { consoleLog, installConsoleCapture, isConsoleLogLevel } from '../../consoleLog'
-import { attachPluginReadProvenance, collectPluginReadProvenance, type PluginReadProvenance } from '../pluginReadBaselines'
+import { attachPluginReadProvenance, collectPluginReadProvenance, getPluginReadToken, type PluginReadProvenance } from '../pluginReadBaselines'
 import { createPluginSnapshotPartDecoder } from '../pluginSnapshotStream'
 import { type PluginDownloadHandler } from './pluginDownload'
 import { installWebviewBridge } from '../../webviewDownload'
@@ -35,6 +35,8 @@ interface RpcMessage {
     abortId?: string;
     provenance?: PluginReadProvenance[];
     argProvenance?: PluginReadProvenance[][];
+    /** Tokens for argument objects that had none and are now saved. */
+    savedTokens?: (string | undefined)[];
     entries?: { level: unknown; message: unknown }[];
     generation?: number;
 }
@@ -490,7 +492,7 @@ await (async function() {
         return new Promise((resolve, reject) => {
             const reqId = Math.random().toString(36).substring(2);
             const signals = [];
-            pendingRequests.set(reqId, { resolve, reject, signals });
+            pendingRequests.set(reqId, { resolve, reject, signals, args: payload.args });
 
 
             if (payload.args) {
@@ -535,6 +537,9 @@ await (async function() {
         if (data.type === 'RESPONSE' && data.reqId) {
             const req = pendingRequests.get(data.reqId);
             if (req) {
+                (data.savedTokens || []).forEach((token, index) => {
+                    if (token) attachReadProvenance(req.args?.[index], [{ path: [], token }]);
+                });
                 if (data.error) req.reject(remoteError(data.error, data, req.signals));
                 else {
                     try {
@@ -1353,9 +1358,10 @@ export class SandboxHost {
                     ? ['setItem', 'removeItem', 'clear'].includes(String(data.method))
                     : rootStorageMutations.has(String(data.method));
                 if (storageMutation) this.pendingStorageMutations += 1;
+                let args: any[] | undefined;
                 try {
 
-                    const args = this.deserializeArgs(data.args || [], usedAbortIds);
+                    args = this.deserializeArgs(data.args || [], usedAbortIds) as any[];
                     const signalKey = data.type === 'CALL_ROOT' ? requestSignalKeys.get(String(data.method)) : undefined;
                     let downloadSignal: AbortSignal | undefined;
                     if (data.type === 'CALL_ROOT' && data.method === '_downloadFile' && this.download) {
@@ -1417,6 +1423,9 @@ export class SandboxHost {
                     response.error = `[Plugin API: ${method}] ` + (err?.message || String(err || "Host execution error"));
                     Object.assign(response, rpcErrorFields(err));
                 } finally {
+                    const savedTokens = (args ?? []).map((arg, index) =>
+                        data.argProvenance?.[index]?.some(entry => !entry.path.length) ? undefined : getPluginReadToken(arg));
+                    if (savedTokens.some(Boolean)) response.savedTokens = savedTokens;
                     for (const id of usedAbortIds) this.abortControllers.delete(id);
                     this.pendingHostCalls -= 1;
                     if (storageMutation && --this.pendingStorageMutations === 0) {

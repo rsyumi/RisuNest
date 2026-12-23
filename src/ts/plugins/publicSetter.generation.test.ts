@@ -100,8 +100,8 @@ import {
 } from '../storage/persistentDataRuntime.svelte'
 import { selectedCharID } from '../stores.svelte'
 import { doingChat, getSelectedBoundedGenerationFallbackReason, sendChat } from '../process/index.svelte'
-import { createProductionPluginDatabaseAccess, type PluginDatabaseAccess } from './pluginDatabaseAccess'
-import { checkOutputProcessing, checkStreamingWrite, installOutputTrigger, setterCases, whileStreaming, type SetterCase } from '../process/tests/streamingPluginWrites'
+import { createProductionPluginDatabaseAccess, type PluginCompleteCharacter, type PluginDatabaseAccess } from './pluginDatabaseAccess'
+import { checkOutputProcessing, checkRepeatedSaves, checkStreamingWrite, finalText, installOutputTrigger, repeatedSaveCases, setterCases, whileStreaming, type SetterCase } from '../process/tests/streamingPluginWrites'
 import { findActiveHistoryWindow } from '../process/historyWindowIndex'
 import { get } from 'svelte/store'
 
@@ -713,6 +713,12 @@ describe('public writes to the complete streaming conversation', () => {
         finally { fixture.access.closeReadBaselines() }
     })
 
+    it.each(repeatedSaveCases)('stores every save of a held conversation while the reply streams ($name, $through, IDs $withIds, legacy $legacy, early $early)', async edit => {
+        const fixture = await setup(edit.legacy ? 'legacy row' : 'earlier message')
+        try { await checkRepeatedSaves(fixture, edit) }
+        finally { fixture.access.closeReadBaselines() }
+    })
+
     it.each(['delete', 'duplicate'])('stops with the conversation-changed error after a remote %s of the reply', async change => {
         const fixture = await setup('earlier message')
         const { alertError } = await import('../alert')
@@ -798,6 +804,32 @@ describe('public writes to the complete streaming conversation', () => {
         const fixture = await setup(undefined, false, replacesList)
         try { await checkOutputProcessing(fixture, replacesList) }
         finally { fixture.access.closeReadBaselines() }
+    })
+
+    it.each(['character', 'database', 'database lite'] as const)('stores only the rest when a plugin saves again after half of a %s write failed', async kind => {
+        const fixture = await setup('earlier message')
+        const context = { pluginName: 'streaming-plugin', signal: new AbortController().signal }
+        const { access } = fixture
+        const keys = ['characters', 'ttsAutoSpeech']
+        const root = kind === 'character' ? { characters: [(await access.getCharacterFromIndex(0, context))!] }
+            : await access.getDatabaseSnapshot(keys, keys)
+        const [character] = root.characters as Database['characters']
+        const save = async () => kind === 'character' ? access.setCharacterToIndex(0, character as PluginCompleteCharacter, context)
+            : access[kind === 'database' ? 'setDatabase' : 'setDatabaseLite'](root, keys)
+        const rows = character.chats[0].message.map(row => row.data)
+        try {
+            await whileStreaming(fixture, async () => {
+                if (kind === 'character') character.desc = 'stored by the second save'
+                else Object.assign(root, { ttsAutoSpeech: true })
+                character.chats[0].message.push({ role: 'user', data: 'stored by the first save' })
+                vi.spyOn(fixture.runtime, 'commitPersistentUnitIntent').mockRejectedValueOnce(new Error('synthetic commit failure'))
+                await expect(save()).rejects.toThrow('synthetic commit failure')
+                await save()
+            })
+            const stored = await (await fixture.connect()).materializeDatabase()
+            expect(kind === 'character' ? stored.characters[0].desc : stored.ttsAutoSpeech).toBe(kind === 'character' ? 'stored by the second save' : true)
+            expect(stored.characters[0].chats[0].message.map(row => row.data)).toEqual([...rows, 'stored by the first save', finalText])
+        } finally { access.closeReadBaselines() }
     })
 
     it.each(['character', 'database', 'database lite'] as const)('keeps only the committed chat edit when a mixed %s setter is cancelled', async kind => {
