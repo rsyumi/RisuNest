@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { requestChatData } from "src/ts/process/request/request";
     import { doingChat, type OpenAIChat } from "../../ts/process/index.svelte";
+    import { subscribeGenerationEnd } from "../../ts/process/generationEnd";
     import { type character, type Message } from "../../ts/storage/database.svelte";
 	import { DBState } from 'src/ts/stores.svelte';
     import { selectedCharID } from "../../ts/stores.svelte";
@@ -127,18 +128,26 @@
         }
     }
 
-    const unsub = doingChat.subscribe(async (v) => {
+    const unsub = doingChat.subscribe((v) => {
         if(v) {
             cancelSuggestionRequest()
             suggestMessages = []
-            return
         }
+    })
+    void requestSuggestions()
+
+    // The busy state also ends after Stop, a failed send or a preview. Only a finished reply needs new suggestions.
+    const unsubEnd = subscribeGenerationEnd(({ status, characterId, conversationId }) => {
+        const shown = currentRequestIdentity()
+        if (status !== 'completed' || shown?.characterId !== characterId || shown.conversationId !== conversationId) return
+        suggestMessages = []
         void requestSuggestions()
     })
 
     onDestroy(() => {
         cancelSuggestionRequest()
         unsub()
+        unsubEnd()
     })
 
     $effect.pre(() => {

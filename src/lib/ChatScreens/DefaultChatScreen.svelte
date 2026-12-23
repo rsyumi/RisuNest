@@ -853,6 +853,17 @@
     }
 
     async function writeSelectedConversationSuggestions(suggestions: readonly string[]): Promise<boolean> {
+        if (historyLimitApplies()) {
+            const window = await openSelectedHistoryWindow({ tailStart: (total) => total })
+            try {
+                if (window) {
+                    window.chat.suggestMessages = [...suggestions]
+                    if (window.controller.applyRange(0, 0, [], 'update-metadata')) return true
+                }
+            } finally {
+                window?.release()
+            }
+        }
         const result = await runSelectedConversationOperation('write-auto-suggestions', (context) => {
             const authority = context.requireCurrent()
             writeConversationSuggestions(authority.conversation, authority.session, suggestions)
