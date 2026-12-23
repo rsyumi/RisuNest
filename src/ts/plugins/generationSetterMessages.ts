@@ -327,7 +327,7 @@ export function planGenerationSetterRanges(
     }
     const own = indexes(read.rows.ids), given = new Map<number, number>()
     read.places.forEach((place, row) => {
-        const id = place >= 0 && own.get(read.rows.ids[row]) !== row ? pluginMessageIdDigest((changes.get(place) ?? current[place]).chatId) : -1
+        const id = place >= 0 && !removed.has(place) && own.get(read.rows.ids[row]) !== row ? pluginMessageIdDigest((changes.get(place) ?? current[place]).chatId) : -1
         if (id >= 0) given.set(row, id)
     })
     if (given.size) rows.given = { rows: read.rows, ids: given }
