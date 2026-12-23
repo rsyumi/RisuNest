@@ -1806,18 +1806,50 @@ describe('a windowed send through the production runtime', () => {
             })).toEqual({ sent: false, stored: last, alerts: [language.generationConversationChanged] })
         })
 
-        it('keeps the text of an answer whose rule reads a history that changes', async () => {
+        it.each(['a listener', 'a hook', 'a rule'])('applies all output scripts to an answer whose chat changes while %s runs', async (moment) => {
             const { language } = await import('../../lang')
             const { pluginV2 } = await import('../plugins/plugins.svelte')
-            const rule = (seed: Database) => void (seed.characters[0].customscript = [
-                { comment: '', type: 'editoutput', in: 'answer', out: '{{previous_char_chat}}', ableFlag: false }] as never)
-            const whileScriptRuns = async (change: (session: Session) => void, send = {}) => {
-                const script = async () => { pluginV2.editoutput.delete(script); await changeConversation(change); return null }
-                pluginV2.editoutput.add(script)
-                return await answerAfter(async () => undefined, send, rule)
+            const { alertInput } = await import('../alert')
+            const { RegexExecutor } = await import('./regexExecutor')
+            const scripts = (seed: Database) => {
+                seed.characters[0].emotionImages = [['smile', 'smile.png']]
+                seed.characters[0].customscript = [
+                    { comment: '', type: 'editoutput', in: 'answer', out: '@@emo smile', ableFlag: false },
+                    { comment: '', type: 'editoutput', in: 'answer', out: 'ANSWER', ableFlag: false },
+                    { comment: '', type: 'editoutput', in: '$', out: ' after {{previous_char_chat}}', ableFlag: false }] as never
+                // The removal cannot be stored any more once the chat changes, but the text of the listener stays.
+                if (moment === 'a listener') seed.characters[0].triggerscript = [{ comment: '', type: 'manual', conditions: [], effect: [{ type: 'triggerlua',
+                    code: `listenEdit('editOutput', function(id, data) removeChat(id, 995) alertInput(id, 'wait'):await() return data .. ' listener' end)` }] }] as never
             }
-            expect(await whileScriptRuns(append)).toEqual({ sent: true, stored: [...last, 'added', 'answer'], alerts: [] })
-            expect(await whileScriptRuns(edit(999, 'edited'), { continue: true }))
+            const answered = async (send = {}) => {
+                let changed = false
+                CharEmotion.set({})
+                const change = async () => {
+                    if (changed || !vi.mocked(requestChatData).mock.calls.length) return
+                    changed = true
+                    await changeConversation(edit(999, 'edited'))
+                }
+                const hook = async (data: string) => { if (moment === 'a hook') await change(); return `${data} plugin` }
+                pluginV2.editoutput.add(hook)
+                vi.mocked(alertInput).mockImplementation(async () => { await change(); return '' })
+                const execute = RegexExecutor.prototype.execute
+                const rules = vi.spyOn(RegexExecutor.prototype, 'execute').mockImplementation(async function (this: InstanceType<typeof RegexExecutor>, ...args) {
+                    if (moment === 'a rule') await change()
+                    return await execute.apply(this, args)
+                })
+                try {
+                    return await answerAfter(async () => undefined, send, scripts)
+                } finally {
+                    expect(changed).toBe(true)
+                    pluginV2.editoutput.delete(hook)
+                    vi.mocked(alertInput).mockReset()
+                    rules.mockRestore()
+                }
+            }
+            const text = `ANSWER${moment === 'a listener' ? ' listener' : ''} plugin after edited`
+            expect(await answered()).toEqual({ sent: true, stored: [...last.slice(0, 9), 'edited', text], alerts: [] })
+            expect(get(CharEmotion)['character-a'].map(([name]) => name)).toEqual(['smile'])
+            expect(await answered({ continue: true }))
                 .toEqual({ sent: false, stored: [...last.slice(0, 9), 'edited'], alerts: [language.generationConversationChanged] })
         })
 
