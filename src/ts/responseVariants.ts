@@ -78,12 +78,24 @@ export function projectResponseVariant(variants: ResponseVariantSet, selectedId:
     return messages
 }
 
+/** Whether a message is one the response arrows can act on. */
+export function isShownReply(message: Message): boolean {
+    return message.role === 'char' && !message.isComment && !message.disabled
+}
+
+/** A row of the former response that stays as another message gets an ID and candidates of its own. */
+export function apartFrom(former: readonly Message[], row: Message, createId: () => string): Message {
+    if (!row.chatId || !former.some(message => message.chatId === row.chatId)) return row
+    const copy = { ...safeStructuredClone(row), chatId: createId() }
+    if (copy.responseVariants) copy.responseVariants.groupId = copy.chatId
+    return copy
+}
+
 /** Adds a generated response to the candidates of the one it replaces and selects it. Null when it shows no text. */
 export function addResponseCandidate(
     variants: ResponseVariantSet, generated: readonly Message[], createId: () => string,
 ): Message[] | null {
-    if (!generated.some(message =>
-        message.role === 'char' && !message.isComment && !message.disabled && message.data.length > 0)) return null
+    if (!generated.some(message => isShownReply(message) && message.data.length > 0)) return null
     generated = generated.map((row, index) => {
         // The last message of a candidate shows the group ID, so a copy before it needs one of its own.
         if (index < generated.length - 1 && row.chatId === variants.groupId) row = { ...row, chatId: createId() }
@@ -99,7 +111,7 @@ export function addResponseCandidate(
     })
     if (!responseRange(generated)) return null
     // A script can add messages after a reply with several choices. Each choice stays, followed by those messages.
-    const choices = generated.findLastIndex(row => row.responseVariants && row.role === 'char' && !row.isComment && !row.disabled)
+    const choices = generated.findLastIndex(row => row.responseVariants && isShownReply(row))
     const range = responseRange(choices < 0 ? generated : generated.slice(0, choices + 1))!
     const added = captureResponseVariants(generated.slice(range.start, range.end), createId)
     for (const candidate of added.candidates) {
@@ -363,21 +375,16 @@ export function recoverRerollMessages(chat: Chat): Message[] {
     const isOutput = (message: Message) => !!message.chatId && !following.has(message.chatId)
         && (message.chatId === recovery.firstOutput?.id || !!recovery.outputs[message.chatId] || formerIds.has(message.chatId))
     if (former.at(-1)?.role === 'char' && rows.some(row => isOutput(row) && (cut || !isOwnedOutput(recovery, row)))) {
-        const end = rows.findLastIndex(isOutput) + 1
+        const end = rows.findLastIndex(row => isOutput(row) && isShownReply(row)) + 1
         const reply = rows.slice(0, end).filter(row => !row.chatId || !following.has(row.chatId))
         const kept = addResponseCandidate(captureResponseVariants(former, v4), reply, v4)
         if (kept) return [
             ...chat.message.slice(0, start), ...kept, ...trailing,
-            ...rows.filter((row, index) => index >= end || !reply.includes(row)),
+            ...rows.filter((row, index) => index >= end || !reply.includes(row)).map(row => apartFrom(former, row, v4)),
         ]
     }
-    const others = rows.filter(row => !isOwnedOutput(recovery, row)).map(row => {
-        if (!row.chatId || !formerIds.has(row.chatId)) return row
-        const copy = { ...safeStructuredClone(row), chatId: v4() }
-        if (copy.responseVariants) copy.responseVariants.groupId = copy.chatId
-        return copy
-    })
-    return [...chat.message.slice(0, start), ...former, ...trailing, ...others]
+    return [...chat.message.slice(0, start), ...former, ...trailing, ...rows.filter(row => !isOwnedOutput(recovery, row))
+        .map(row => apartFrom(former, row, v4))]
 }
 
 /** Synchronize the selected response when an earlier message is edited. */

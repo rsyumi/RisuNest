@@ -306,19 +306,48 @@ describe('durable response candidates', () => {
         expect(new Set(texts).size).toBe(texts.length)
     })
 
-    it('gives a former response put back in front of the new reply an ID of its own', async () => {
+    it.each([
+        ['in front of', { data: 'edited' }, ['edited', 'new'], ['original']],
+        ['switched off behind', { disabled: true }, ['new', 'original'], ['original', 'original']],
+    ] as const)('gives a former response put back %s the new reply an ID of its own', async (place, fields, rows, former) => {
         const f = fixture()
         const generate = f.options.generate
         f.options.generate = async () => {
-            f.chat.message.push({ ...f.chat.rerollRecovery!.original[0], data: 'original edited' })
-            return await generate()
+            const copy = { ...f.chat.rerollRecovery!.original[0], ...fields }
+            if (place === 'in front of') f.chat.message.push(copy)
+            await generate()
+            if (place !== 'in front of') f.chat.message.push(copy)
+            return true
         }
         expect(await generateResponseCandidate(f.options)).toBe(true)
-        const rows = f.persisted().message
-        expect(rows.map(row => row.data)).toEqual(['question', 'original edited', 'new'])
-        expect(new Set(rows.map(row => row.chatId)).size).toBe(3)
+        const ids = (messages: Message[]) => new Set(messages.map(row => row.chatId)).size
+        const written = f.persisted().message
+        expect(written.map(row => row.data)).toEqual(['question', ...rows])
+        expect(ids(written)).toBe(3)
         expect(moveResponseCandidate(f.chat, null, -1, f.options.createId)).toBe(true)
-        expect(f.chat.message.map(row => row.data)).toEqual(['question', 'original'])
+        expect(f.chat.message.map(row => row.data)).toEqual(['question', ...former])
+        expect(ids(f.chat.message)).toBe(1 + former.length)
+    })
+
+    it.each([
+        ['a comment', { isComment: true }, true], ['a switched off message', { disabled: true }, true],
+        ['a comment', { isComment: true }, false], ['a switched off message', { disabled: true }, false],
+    ] as const)('leaves %s that a script put behind the reply out of the candidate %j, generation succeeds=%s', async (_name, fields, success) => {
+        const f = fixture()
+        f.options.generate = async () => {
+            for (const row of [message('first'), { ...message('behind'), ...fields }]) {
+                trackRerollOutput(f.chat, row)
+                f.chat.message.push(row)
+            }
+            if (!success) f.chat.message[1] = { ...f.chat.message[1], data: 'first edited' }
+            return success
+        }
+        expect(await generateResponseCandidate(f.options)).toBe(success)
+        const reply = success ? 'first' : 'first edited'
+        const rows = f.persisted().message
+        expect(rows.map(row => [row.data, row.responseVariants?.candidates.length])).toEqual([['question', undefined], [reply, 2], ['behind', undefined]])
+        expect(moveResponseCandidate(f.chat, null, -1, f.options.createId)).toBe(true)
+        expect(f.chat.message.map(row => row.data)).toEqual(['question', 'original', 'behind'])
     })
 
     it('keeps a finished reply that a script answered', async () => {
