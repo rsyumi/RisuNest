@@ -4,6 +4,7 @@ import { get, writable } from 'svelte/store'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import type { Chat, Database, character, customscript } from '../storage/database.svelte'
 import { ActiveConversationSession } from '../storage/activeConversationSession'
+import { createCbsHistoryAccess } from '../cbsHistoryAccess'
 
 vi.mock('../platform', () => ({ isTauri: false, isNodeServer: false }))
 
@@ -577,31 +578,37 @@ test('records the picture of a row in a windowed chat once', async () => {
     expect(pictures()).toEqual(['happy', 'happy', 'happy', 'sad', 'happy'])
 })
 
-type ShownText = [index: number, text: string, part?: true]
-const answer: ShownText[] = [[2, 'sad'], [3, 'happy A']]
-test.each<[string, ShownText[], string]>([
-    ['an answer of two messages after one of a single message', [[3, 'happy'], [4, 'sad'], [3, 'angry'], [3, 'happy'], [4, 'sad']], 'sad'],
-    ['the messages after one that matched nothing', [[3, 'plain'], [4, 'sad'], [3, 'angry'], [3, 'plain'], [4, 'sad']], 'sad'],
-    ['a message that was deleted and put back', [
-        [0, 'happy 0'], [1, 'angry'], [2, 'happy 2'], [3, 'sad'], [1, 'happy 2'], [2, 'sad'], [1, 'angry'], [2, 'happy 2'], [3, 'sad'],
+/** The rows of a chat, the indexes that are drawn (all without a list) and a translated sentence of the last one. */
+type Drawing = [rows: string[], drawn?: number[], sentence?: string]
+const story = ['happy 0', 'angry 1', 'sad 2', 'happy 3', 'sad 4', 'angry 5']
+test.each<[string, Drawing[], string]>([
+    ['an answer of two messages after another answer', [[['', 'happy A', 'sad A']], [['', 'angry B']], [['', 'happy A', 'sad A']]], 'happy'],
+    ['the message after one that matched nothing', [[['', 'plain A', 'sad A']], [['', 'angry B']], [['', 'plain A', 'sad A']]], 'sad'],
+    ['a message that was deleted and put back', [[story], [story.toSpliced(1, 1), [4, 3, 2, 1]], [story, [5, 4, 3, 2, 1]]], 'angry'],
+    ['a message that was edited, when the older rows are drawn', [[story], [story.with(2, 'angry edit'), [2]], [story.with(2, 'angry edit')]], 'angry'],
+    ['the message after a deleted one, when the older rows are drawn', [[story], [story.toSpliced(2, 1), [4, 3, 2]], [story.toSpliced(2, 1)]], 'happy'],
+    ['an answer after one without a picture and an older row', [
+        [['sad', '', 'happy A'], [2]], [['sad', '', 'plain B'], [2]], [['sad', '', 'plain B'], [0]], [['sad', '', 'happy A'], [2]],
+    ], 'happy'],
+    ['a translated sentence after another answer', [[['happy A'], [0], 'sad A'], [['angry B'], [0], 'plain B'], [['happy A'], [0], 'sad A']], 'sad'],
+    ['the last answer, when the older rows are drawn', [
+        [story], ...Array.from({ length: 20 }, (_, end): Drawing => [[...story, `sad${' word'.repeat(end)}`], [6]]), [[...story, `sad${' word'.repeat(19)}`]],
     ], 'sad'],
-    ['an answer after one without a picture', [[5, 'happy'], [5, 'plain'], [1, 'sad'], [5, 'happy']], 'happy'],
-    ['a translated sentence after another answer', [
-        [5, 'happy'], [5, 'sad', true], [5, 'angry'], [5, 'plain', true], [5, 'happy'], [5, 'sad', true],
-    ], 'sad'],
-    ['the last answer when an older row is drawn again', [...answer, [2, 'sad']], 'happy'],
-    ['an older row that is drawn for the first time, when the rows after it are drawn again', [...answer, [0, 'angry'], [2, 'sad'], [3, 'happy A']], 'angry'],
-    ['the last answer when an older row is drawn after a stream', [
-        ...answer, ...Array.from({ length: 20 }, (_, end): ShownText => [4, `angry${' word'.repeat(end)}`]), [3, 'happy A'], [2, 'sad'],
-    ], 'angry'],
-])('shows the picture of %s in a windowed chat', async (_name, shown, picture) => {
+])('shows the picture of %s in a windowed chat', async (_name, drawings, picture) => {
     const { char } = installConversation(['happy', 'sad', 'angry'].map((name) => ({ ...statusPanel, in: name, out: `@@emo ${name}` })))
     char.emotionImages = ['happy', 'sad', 'angry'].map((name) => [name, `${name}.png`])
     CharEmotion.set({})
-    for (const [index, text, rowPart] of shown) {
-        await processScriptFull(char, text, 'editdisplay', index, {}, {
-            cache: 'bypass', regexWorker: false, captureContext: capturedContext(char, {}), rowPart,
-        })
+    for (const [texts, drawn = [...texts.keys()], sentence] of drawings) {
+        const draw = (index: number, text: string, rowPart?: true) => {
+            const { parserContext, ...context } = capturedContext(char, {})
+            const historyAccess = createCbsHistoryAccess({ length: texts.length, rows: new Map() })
+            return processScriptFull(char, text, 'editdisplay', index, {}, {
+                cache: 'bypass', regexWorker: false, captureContext: { ...context, parserContext: { ...parserContext, historyAccess } }, rowPart,
+            })
+        }
+        // The page draws the newest row first.
+        for (const index of drawn.toSorted((a, b) => b - a)) await draw(index, texts[index])
+        if (sentence) await draw(drawn[0], sentence, true)
     }
     expect(get(CharEmotion)[char.chaId].at(-1)?.[0]).toBe(picture)
 })
