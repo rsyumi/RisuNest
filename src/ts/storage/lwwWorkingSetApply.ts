@@ -5,7 +5,7 @@ import type { Chat, Database, botPreset, character } from './database.svelte'
 import type { PersistentRevisionReader, PersistentRoot } from './persistentDataStore'
 import { canonicalClone, canonicalValuesEqual } from './saveCoordinatorHelpers'
 import { captureMaterializedCharacter, captureMaterializedConversation, CHARACTER_SHARED_FIELDS, CONVERSATION_SHARED_FIELDS } from './persistentUnitCapture'
-import { getCatalogCountMetadata, isWorkingSetCharacterStub, patchCatalogCharacterField } from './workingSetCatalog'
+import { getCatalogCountMetadata, isArchivedCharacter, isWorkingSetCharacterStub, patchCatalogCharacterField } from './workingSetCatalog'
 import { defineOwnEnumerableProperty } from './ownEnumerableProperty'
 import { rootDraft, type RootEntries } from './entryBaselines'
 import { fillShownBaseline, fillShownDetail, isUnusedFirstChat, restoreShownDefaults } from './shownDefaults'
@@ -73,9 +73,14 @@ export async function applyLwwWorkingSetUnits(
         const live = charactersById.get(value.chaId)
         return !live || !isWorkingSetCharacterStub(live)
     }).map((value) => [value.chaId,value]))
-    const keys = affectedKeys.map((key) => JSON.parse(key) as string[])
+    let keys = affectedKeys.map((key) => JSON.parse(key) as string[])
         .filter(([kind, , field, metadataField]) => allowLocalFields || (kind !== 'character' || CHARACTER_SHARED_FIELDS.has(field)) && (kind !== 'conversation' || CONVERSATION_SHARED_FIELDS.has(metadataField)))
         .sort((a, b) => Number(a[0] === 'root' && ['botPresetsId', 'selectedPersona'].includes(a[1])) - Number(b[0] === 'root' && ['botPresetsId', 'selectedPersona'].includes(b[1])))
+    const summaries = new Map<string, Awaited<ReturnType<PersistentRevisionReader['readCharacterSummary']>>>()
+    for (const [kind, id] of keys) if (kind === 'archive' && !summaries.has(id)) summaries.set(id, await store.readCharacterSummary(id))
+    // An archived character has only its summary left to read.
+    keys = keys.filter(([kind, id, owner]) => !(['character', 'conversation', 'messages'].includes(kind) && summaries.get(id)?.archived
+        || kind === 'order' && id === 'conversations' && summaries.get(owner)?.archived))
     const root = await readRootPlan(store, planUnitRootReads(keys, allowLocalFields))
     const member = <T>(field: 'personas' | 'modules' | 'plugins' | 'loadouts' | 'customModels', name: string): T | undefined => {
         const members = root?.members[field] as Record<string, T> | undefined
@@ -92,7 +97,6 @@ export async function applyLwwWorkingSetUnits(
     const metadata = new Map<string, Awaited<ReturnType<PersistentRevisionReader['readConversationMetadata']>>>()
     const conversations = new Map<string, Awaited<ReturnType<PersistentRevisionReader['readConversation']>>>()
     const orders = new Map<string, string[]>()
-    const summaries = new Map<string, Awaited<ReturnType<PersistentRevisionReader['readCharacterSummary']>>>()
     let presetCatalog: Awaited<ReturnType<PersistentRevisionReader['queryPresets']>> | undefined
     const pair = (characterId: string, conversationId: string) => JSON.stringify([characterId, conversationId])
     const catalogPresets = isCatalogPresetWorkingSet(database.botPresets)
@@ -350,6 +354,10 @@ export async function applyLwwWorkingSetUnits(
                 baselineRoot.botPresetsId = typeof fallbackId === 'string' ? fallbackId : database.botPresetsId
             }
             if (baseline.presets) baseline.presets = catalog.items.map((summary, index) => baseline.presets!.find((value) => value['id'] === summary.id) ?? canonicalClone(presets.get(summary.id)?.value ?? byId.get(summary.id) ?? next[index]))
+        } else if (kind === 'archive') {
+            const summary = summaries.get(id)
+            const index = database.characters.findIndex((value) => value.chaId === id)
+            if (summary && index >= 0 && (summary.archived || isArchivedCharacter(database.characters[index]))) database.characters[index] = createCatalogCharacterStub(summary)
         } else if (kind === 'exists' && id === 'character') {
             const summary = summaries.get(field)
             if (summary && !charactersById.has(field)) database.characters.push(createCatalogCharacterStub(summary))

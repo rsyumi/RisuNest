@@ -69,6 +69,7 @@ import {
     createCatalogCharacterStub,
     getCatalogCharacterMetadata,
     hasIncompletePersistentWorkingSet,
+    isArchivedCharacter,
     isCatalogCharacterStub,
     isWorkingSetCharacterStub,
     isCatalogPresetWorkingSet,
@@ -740,12 +741,14 @@ export function createPersistentDataRuntime(
         onStorageOnlyRevision: (revision, storedTotalMessages) => workingSet.advanceStoreRevision(revision, undefined, false, storedTotalMessages),
         onWindowedSelectedConversationRevision: (revision, totalMessages, preserveRows, storedTotalMessages, rewritten) =>
             workingSet.advanceStoreRevision(revision, totalMessages, preserveRows, storedTotalMessages, rewritten),
-        onSelectedConversationRemoved: (characterId, conversationId, remaining) => {
+        onSelectedConversationRemoved: (characterId, conversationId, remaining, archived) => {
             const database = dependencies.state.captureWorkingSetDatabase?.()
             const character = dependencies.state.captureCharacter(characterId)
             const pinned = { characterId, conversationId }
             if (!remaining && database) {
-                database.characters = database.characters.filter((owner) => owner.chaId !== characterId)
+                database.characters = archived
+                    ? database.characters.map((owner) => owner.chaId === characterId ? createCatalogCharacterStub(archived) : owner)
+                    : database.characters.filter((owner) => owner.chaId !== characterId)
             } else if (character && remaining) {
                 character.chats = reconcileConversationSummaries(character.chats, remaining)
             }
@@ -1128,7 +1131,7 @@ export function createPersistentDataRuntime(
     }
     const generating = () => [...(dependencies.state.getGeneratingConversations?.() ?? generatingConversations.snapshot())]
     /// Keeps the selection on the same character and conversation after applied
-    /// units moved or removed them. A removed character clears the selection and a
+    /// units moved or removed them. A removed or archived character clears the selection and a
     /// removed conversation falls back to the first remaining one, as local removal
     /// does. Returns the conversation that still has to be opened.
     const reconcileAppliedSelection = (
@@ -1137,7 +1140,7 @@ export function createPersistentDataRuntime(
     ): string | null => {
         if (!pinned.characterId) return null
         const character = database.characters.find((value) => value.chaId === pinned.characterId)
-        if (!character) {
+        if (!character || isArchivedCharacter(character)) {
             dependencies.state.restoreSelection?.(null, null)
             workingSet.invalidateNavigation()
             workingSet.reconcileActiveCharacterIds(database, null)
@@ -1251,7 +1254,7 @@ export function createPersistentDataRuntime(
         // Membership and order units can move the selected entries away from their indexes.
         const reselect = result.affectedKeys.some((key) => {
             const [kind, id] = JSON.parse(key) as string[]
-            return kind === 'exists' ? id === 'character' || id === 'conversation' : kind === 'order' && id === 'conversations'
+            return kind === 'archive' || (kind === 'exists' ? id === 'character' || id === 'conversation' : kind === 'order' && id === 'conversations')
         })
         let pinnedSelection: { characterId: string | null; conversationId: string | null } | null = null
         let reopenConversation: string | null = null
@@ -1317,7 +1320,9 @@ export function createPersistentDataRuntime(
         notifyDisplayedDataChange(result.affectedKeys)
         for (const key of result.affectedKeys) {
             const [kind, owner, name] = JSON.parse(key)
-            if (kind === 'plugin') dependencies.state.onPluginStorageChanged?.(owner, name)
+            // Opening it again reads what the store holds then.
+            if (kind === 'archive') coordinator.forgetMaterializedCharacter(owner)
+            else if (kind === 'plugin') dependencies.state.onPluginStorageChanged?.(owner, name)
             else if (kind === 'plugin-local') dependencies.state.onPluginDeviceStorageChanged?.(owner)
             else if (kind === 'order' && owner === 'plugin-storage') {
                 dependencies.state.onPluginStorageChanged?.(name, '')

@@ -31,7 +31,7 @@ import {
 } from '../plugins/pluginStorageStore'
 import { getV2PluginAPIs } from '../plugins/plugins.svelte'
 import type { Chat, Database, PresetSource } from './database.svelte'
-import { ROOT_MEMBER_IDENTITIES, type ConversationMutation, type PersistentDataStore, type PersistentRoot, type PersistentUnitMutation, type RootChangeSelector, type WorkingSetCommit } from './persistentDataStore'
+import { ROOT_MEMBER_IDENTITIES, type ConversationMutation, type PersistentDataStore, type PersistentRevisionReader, type PersistentRoot, type PersistentUnitMutation, type RootChangeSelector, type WorkingSetCommit } from './persistentDataStore'
 import { createLeaseStub, createStoreStub } from './persistentDataStore.testSupport'
 import { projectRootSelection } from './storeSelectors'
 import { applyTargetedWorkingSetInvalidation } from './targetedWorkingSetInvalidation'
@@ -45,6 +45,7 @@ import {
 import {
     createCatalogCharacterStub,
     getCatalogConversationCount,
+    isArchivedCharacter,
     isCatalogCharacterStub,
     isCatalogPresetLoaded,
     isCatalogPresetWorkingSet,
@@ -2434,6 +2435,152 @@ describe('received changes around the selected character or conversation', () =>
         await save()
         expect(await storedChats()).toEqual([id])
         expect(live().chats).toMatchObject([{ id }])
+        expect(saveFailures).toEqual([])
+    })
+
+    // What the native store answers once another device archived a character: its summary stays, its chats are gone,
+    // and a commit that writes its detail, a row or a field of a chat is refused as a whole.
+    const archiveReceives = ({ store, runtime }: Pick<Awaited<ReturnType<typeof receiveRuntime>>, 'store' | 'runtime'>, id = 'char-b') => {
+        let archivedFrom = Infinity
+        const refused = () => Object.assign(new Error(`Character ${id} is archived`), { code: 'validation' })
+        const mask = <T extends PersistentRevisionReader>(reader: T, archived: () => boolean): T => {
+            for (const name of ['readCharacter', 'queryConversations', 'readConversation', 'readConversationMetadata', 'readConversationSelection', 'readConversationWindow'] as const) {
+                const read = reader[name]?.bind(reader) as ((...input: unknown[]) => Promise<unknown>) | undefined
+                if (read) Object.assign(reader, { [name]: async (target: string | { characterId: string }, ...rest: unknown[]) => {
+                    const value = await read(target, ...rest)
+                    if (!archived() || !value || (typeof target === 'string' ? target : target.characterId) !== id) return value
+                    if (name === 'readCharacter') throw refused()
+                    return name === 'queryConversations' ? { revision: reader.revision, items: [] } : null
+                } })
+            }
+            const summary = reader.readCharacterSummary.bind(reader)
+            reader.readCharacterSummary = async (target) => {
+                const value = await summary(target)
+                return value && archived() && target === id
+                    ? { ...value, conversationCount: 0, archived: { archivedAt: 5, conversationCount: value.conversationCount, messageCount: 2 } } : value
+            }
+            return reader
+        }
+        const commit = store.commit.bind(store), acquire = store.acquireRevision.bind(store)
+        mask(store as unknown as PersistentRevisionReader, () => archivedFrom < Infinity)
+        store.acquireRevision = async (revision) => mask(await acquire(revision), () => revision >= archivedFrom)
+        store.commit = async (input) => {
+            if (input.expectedRevision < (await store.readRoot()).revision) return commit(input)
+            const owners = [input.character, ...(input.characterDetails ?? []), input.replaceCharacter, input.addCharacter].map((value) => value?.chaId)
+                .concat((input.conversations ?? []).map((value) => value.characterId))
+            if (archivedFrom < Infinity && owners.includes(id)) throw refused()
+            if (archivedFrom < Infinity && input.unitMutations?.some(({ key }) => { const [kind, owner] = JSON.parse(key); return kind === 'conversation' && owner === id })) {
+                throw Object.assign(new Error('parent-missing'), { code: 'validation' })
+            }
+            return commit(input)
+        }
+        const write = async (archived: boolean, units: PersistentUnitMutation[] = []) => {
+            const { revision } = await commit({ expectedRevision: (await store.readRoot()).revision,
+                unitMutations: [{ key: JSON.stringify(['character', id, 'archiveMark']), type: 'set', value: archived }, ...units] })
+            archivedFrom = archived ? revision : Infinity
+            return revision
+        }
+        const receive = async (archived: boolean, { meanwhile, keys = [], units = [] }: { meanwhile?: () => void; keys?: string[]; units?: PersistentUnitMutation[] } = {}) => {
+            store.lwwStageReceive = async () => undefined
+            store.lwwFinishReceive = async () => undefined
+            store.lwwApplyReceive = async () => {
+                meanwhile?.()
+                return { revision: await write(archived, units), affectedKeys: [JSON.stringify(['archive', id]), ...units.map(({ key }) => key), ...keys], heldKeys: [], deferredKeys: [] }
+            }
+            await runtime.applyLwwReceive({ bindingAuthority: '1', requestId: crypto.randomUUID(), changes: [], progress: { kind: 'server', cursor: '1' }, admittedTimeUpperMs: '100' })
+        }
+        return { write, archive: (options?: Parameters<typeof receive>[1]) => receive(true, options), restore: (options?: Parameters<typeof receive>[1]) => receive(false, options) }
+    }
+
+    it.each((['none', 'row', 'held row', 'chat field', 'character field'] as const).flatMap((edit) => [[true, edit], [false, edit]] as const))('closes the open character that another device archived and opens it after its restore (windowed=%s, edit=%s)', async (windowed, edit) => {
+        const { store, runtime, saveFailures, atProjection } = await receiveRuntime(windowed, 1)
+        const stored = (await store.readConversation('char-b', 'b-chat-1'))!.value
+        const { archive, restore } = archiveReceives({ store, runtime })
+        const open = () => getDatabase().characters[1]
+        const heldRow = edit === 'held row' ? await rowForOpenChat(runtime) : undefined
+        const rows = edit === 'row' && windowed ? (await runtime.captureWindowedMessageMutation(runtime.captureSelectedConversationTarget()!, 0, stored.message[0]))! : undefined
+        const save = async (username: string) => {
+            getDatabase().username = username
+            runtime.markPersistentDataDirty(1)
+            await runtime.flushPendingDataLocally('after-archive')
+            expect((await store.readRoot()).value.username).toBe(username)
+        }
+        await archive({ meanwhile: () => {
+            if (rows) { expect(rows.applyRange(0, 1, [{ ...stored.message[0], data: 'edited' }], 'edit')).toBe(true); rows.release() }
+            else if (edit === 'row') runtime.getActiveConversationSession()!.edit(runtime.getActiveConversationSession()!.locate(0)!, { ...stored.message[0], data: 'edited' })
+            else if (edit === 'chat field') open().chats[0].note = 'edited'
+            else if (edit === 'character field') open().desc = 'edited'
+            heldRow?.()
+            getDatabase().mainPrompt = 'Typed meanwhile'
+            runtime.markPersistentDataDirty(1)
+        } })
+        expect(atProjection[0]).toEqual({ selected: -1, character: undefined, conversation: undefined })
+        expect(runtime.captureSelectedConversationTarget()).toBeNull()
+        expect(runtime.getSelectedConversationMode()).toBeNull()
+        expect(getDatabase().characters.map((value) => value.chaId)).toEqual(['char-a', 'char-b'])
+        expect([isArchivedCharacter(open()), open().chats, getCatalogConversationCount(open())]).toEqual([true, [], 2])
+        await save('First')
+        await save('Second')
+        expect((await store.readRoot()).value.mainPrompt).toBe('Typed meanwhile')
+        expect(saveFailures).toEqual([])
+
+        await restore()
+        expect([isCatalogCharacterStub(open()), getCatalogConversationCount(open())]).toEqual([true, 2])
+        expect(await runtime.activateCharacter('char-b')).toBe(true)
+        expect(open().chats.map((value) => value.id)).toEqual(['b-chat-1', 'b-chat-2'])
+        open().chats[0].note = 'After the restore'
+        await save('Third')
+        expect((await store.readConversation('char-b', 'b-chat-1'))!.value).toEqual({ ...stored, note: 'After the restore' })
+        expect((await store.readCharacter('char-b'))!.value).not.toHaveProperty('desc', 'edited')
+        await archive({ keys: ['["character","char-b","name"]', '["conversation","char-b","b-chat-1","note"]', '["messages","char-b","b-chat-1"]',
+            '["exists","conversation","char-b","b-chat-2"]', '["order","conversations","char-b"]'] })
+        expect([get(selectedCharID), isArchivedCharacter(open()), open().chats]).toEqual([-1, true, []])
+        await save('Fourth')
+        expect(saveFailures).toEqual([])
+    })
+
+    it.each([true, false])('takes a loaded character that is not open out with its unsaved edit when another device archives it (windowed=%s)', async (windowed) => {
+        const { store, runtime, saveFailures } = await receiveRuntime(windowed, 1)
+        getDatabase().characters[1].chats[0].isStreaming = true
+        await runtime.activateCharacter('char-a')
+        expect(getDatabase().characters[1].chats).toHaveLength(2)
+        const { archive, restore } = archiveReceives({ store, runtime })
+        await archive({ meanwhile: () => {
+            Object.assign(getDatabase().characters[1], { desc: 'edited' })
+            getDatabase().characters[1].chats[1].name = 'edited'
+            getDatabase().characters[0].chats[0].note = 'Mine'
+            runtime.markPersistentDataDirty(1)
+        } })
+        expect([get(selectedCharID), isArchivedCharacter(getDatabase().characters[1])]).toEqual([0, true])
+        await runtime.flushPendingDataLocally('after-archive')
+        expect((await store.readConversation('char-a', 'a-chat'))!.value.note).toBe('Mine')
+        await restore()
+        expect(await runtime.activateCharacter('char-b')).toBe(true)
+        expect(getDatabase().characters[1].chats.map(({ name }) => name)).toEqual(['b-chat-1', 'b-chat-2'])
+        await runtime.flushPendingDataLocally('after-restore')
+        expect((await store.readCharacter('char-b'))!.value).not.toHaveProperty('desc')
+        expect(saveFailures).toEqual([])
+    })
+
+    it.each([true, false])('ends the reply of a character whose archive a save meets first (windowed=%s)', async (windowed) => {
+        const { store, runtime, saveFailures } = await receiveRuntime(windowed, 1)
+        const { archive, write } = archiveReceives({ store, runtime })
+        const onLost = vi.fn()
+        const phase = openGenerationOutputPhase({ characterId: 'char-b', conversationId: 'b-chat-1' }, 'streaming', () => null, () => true, () => undefined as never, onLost)
+        onTestFinished(() => phase.close())
+        if (!windowed) runtime.getActiveConversationSession()!.append({ role: 'char', data: 'Streamed', chatId: 'reply' })
+        await write(true)
+        for (const username of ['First', 'Second']) {
+            getDatabase().username = username
+            runtime.markPersistentDataDirty(1)
+            await runtime.flushPendingDataLocally('after-archive')
+            expect((await store.readRoot()).value.username).toBe(username)
+            expect([get(selectedCharID), isArchivedCharacter(getDatabase().characters[1])]).toEqual([-1, true])
+        }
+        // The window of a windowed chat is gone with it, which ends the reply without a call.
+        if (!windowed) expect(onLost).toHaveBeenCalledOnce()
+        await archive()
+        expect(isArchivedCharacter(getDatabase().characters[1])).toBe(true)
         expect(saveFailures).toEqual([])
     })
 })
