@@ -2049,6 +2049,9 @@ impl PersistentStore {
                 store.sweep_temporary_rows(retained_stage.as_deref())?;
             }
             // A pending intent replays against the revision it expected.
+            if let Err(error) = store.lww_repair_character_summaries() {
+                crate::nlog!("warn", "character summary repair pending: {}", error);
+            }
             if let Err(error) = store.lww_project_listed_fields() {
                 crate::nlog!("warn", "shared field projection pending: {}", error);
             }

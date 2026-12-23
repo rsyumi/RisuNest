@@ -1229,8 +1229,11 @@ fn backup_archived_parent_holds_restore_until_explicit_unarchive_without_child_r
     save(&mut store,vec![mutation(&["character","char","name"],serde_json::json!("later-local"))]);
     let stage=store.replace_begin().unwrap().staging_id; store.replace_put_root(&stage,&root).unwrap(); store.replace_put_presets(&stage,&[]).unwrap();
     let tx=store.connection.transaction().unwrap(); super::super::record_apply::apply_record_rows(&tx,&stage,&key,&locator,&envelope,0).unwrap(); tx.commit().unwrap();
+    // Earlier builds kept the name from before the archive on the row, and so in their backups.
+    store.connection.execute("UPDATE characters SET name='before',compact_detail=json_set(compact_detail,'$.name','before') WHERE generation=?1",[&stage]).unwrap();
     let header=Header{binding_authority:0.into(),request_id:"archive-held-full-restore".into()};
     store.lww_commit_replacement_with_device_sections(&header,&stage,Some(&units),&sections.iter().collect::<Vec<_>>()).unwrap();
+    assert_eq!(store.read_character_summary("char",None).unwrap().unwrap().name,"held-archive-name");
     let restored=read_unit(&store.connection,&name.key).unwrap().unwrap(); assert!(restored.0>name.stamp); assert_eq!(restored.1,name.value);
     assert_eq!(parent_status(&store.connection,&name.key).unwrap(),"held");
     assert_eq!(store.connection.query_row("SELECT status FROM lww_receive_rows WHERE request_id=?1 AND key=?2",params![header.request_id,name.key.as_str()],|row|row.get::<_,String>(0)).unwrap(),"held");

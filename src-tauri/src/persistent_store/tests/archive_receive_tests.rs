@@ -282,6 +282,189 @@ fn own_archive(f: &mut Server) -> ArchivedObject {
     own
 }
 
+/// Adds the character with every field its row shows.
+fn add_summarized_character(store: &mut PersistentStore) {
+    let mut character = detail();
+    let fields = character.as_object_mut().expect("a character object");
+    fields.insert("image".into(), json!("assets/receive-image.png"));
+    fields.insert("creatorNotes".into(), json!("Synthetic notes"));
+    fields.insert("trashTime".into(), json!(1_700_000_000_000_i64));
+    store
+        .commit(&WorkingSetCommit {
+            add_character: Some(character),
+            ..empty_working_set_commit(store.revision().expect("read revision"))
+        })
+        .expect("add the character");
+}
+
+/// What the row shows of the character without its detail.
+fn summary(store: &PersistentStore) -> Value {
+    let summary = store
+        .read_character_summary(CHARACTER, None)
+        .expect("read the summary")
+        .expect("the character is listed");
+    json!([summary.name, summary.image, summary.creator_notes, summary.trashed, summary.trash_time])
+}
+
+fn save(store: &mut PersistentStore, field: &str, value: Value) {
+    crate::server_sync::lww_tests::save(store, &["character", CHARACTER, field], value);
+}
+
+fn remove(store: &mut PersistentStore, field: &str) {
+    let key = risunest_sync_wire::unit::UnitKey::new(&["character", CHARACTER, field]).unwrap();
+    store
+        .commit(&WorkingSetCommit {
+            unit_mutations: Some(vec![lww::UnitMutation::Delete { key }]),
+            ..empty_working_set_commit(store.revision().expect("read revision"))
+        })
+        .expect("remove the field");
+}
+
+#[test]
+fn a_character_archived_before_it_was_received_keeps_its_summary() {
+    let mut f = Server::new();
+    add_summarized_character(&mut f.a);
+    let sent = summary(&f.a);
+    archive(&mut f.a);
+    f.publish_a();
+    f.receive_b().expect("receive the archive");
+    assert_eq!(summary(&f.b), sent);
+    assert_converged(&mut f.a, &mut f.b);
+    restore(&mut f.b);
+    assert_eq!(summary(&f.b), sent);
+    assert_clean(&mut f.b, "B");
+    archive(&mut f.b);
+    assert_eq!(summary(&f.b), sent);
+    assert_clean(&mut f.b, "B");
+}
+
+/// B holds the archive from before the change, so its row is ahead of its archive.
+#[test]
+fn a_character_changed_elsewhere_while_archived_here_shows_the_change_and_restores_consistently() {
+    for own in [false, true] {
+        let mut f = Server::new();
+        add_summarized_character(&mut f.a);
+        let before = summary(&f.a);
+        if own {
+            f.publish_a();
+            f.receive_b().expect("receive the character");
+        }
+        archive(&mut f.a);
+        f.publish_a();
+        f.receive_b().expect("receive the archive");
+        restore(&mut f.a);
+        save(&mut f.a, "name", json!("Renamed on A"));
+        save(&mut f.a, "image", json!("assets/receive-other.png"));
+        // Too long to be kept in the unit itself.
+        save(&mut f.a, "creatorNotes", json!(incompressible()));
+        remove(&mut f.a, "trashTime");
+        let changed = summary(&f.a);
+        assert_eq!(changed[3], json!(false));
+        archive(&mut f.a);
+        f.publish_a();
+        f.receive_b().expect("receive the changed archive");
+        assert_eq!(summary(&f.b), changed, "archived on B itself: {own}");
+        assert_clean(&mut f.b, "B");
+
+        restore(&mut f.b);
+        assert_eq!(summary(&f.b), before, "the archive B holds is the older one");
+        assert_clean(&mut f.b, "B");
+        drain_publications(&f.cb, &mut f.b, &[]).expect("publish the restore from B");
+        f.receive_b().expect("apply what waited for the restore");
+        assert_eq!(summary(&f.b), changed);
+        assert_clean(&mut f.b, "B");
+    }
+}
+
+/// How earlier builds left the row of a character that arrived archived.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Unsummarized {
+    Archived,
+    Restored,
+    ArchivedAgain,
+}
+
+/// Brings B to the state an earlier build left, with a library that was not repaired yet.
+fn unsummarized(state: Unsummarized) -> (Server, Value) {
+    let mut f = Server::new();
+    add_summarized_character(&mut f.a);
+    let sent = summary(&f.a);
+    archive(&mut f.a);
+    f.publish_a();
+    f.receive_b().expect("receive the archive");
+    if state != Unsummarized::Archived {
+        restore(&mut f.b);
+    }
+    if state == Unsummarized::ArchivedAgain {
+        archive(&mut f.b);
+    }
+    let marker = if state == Unsummarized::Archived { ", compact_detail = json_set(compact_detail, '$.name', '')" } else { "" };
+    f.b.connection
+        .execute_batch(&format!(
+            "UPDATE characters SET name = '', image = NULL, creator_notes = NULL, trashed = 0, trash_time = NULL{marker};
+             DELETE FROM meta WHERE key = 'characterSummariesRepaired';"
+        ))
+        .expect("leave the row as an earlier build did");
+    (f, sent)
+}
+
+fn start_again(store: &mut PersistentStore) {
+    let root = store.repository_root().to_owned();
+    let (_spare_root, spare) = local();
+    drop(std::mem::replace(store, spare));
+    *store = PersistentStore::open(&root).expect("start the store again");
+}
+
+#[test]
+fn a_start_repairs_the_summary_an_earlier_build_left_without_publishing_it() {
+    for state in [Unsummarized::Archived, Unsummarized::Restored, Unsummarized::ArchivedAgain] {
+        let (mut f, sent) = unsummarized(state);
+        let content = |store: &PersistentStore| (archived(store), character(store));
+        let before = content(&f.b);
+        let outbox = |store: &PersistentStore| {
+            let authority = store.lww_binding_authority().expect("read the authority");
+            serde_json::to_value(store.lww_read_outbox(authority, 1000).expect("read the outbox").entries).expect("encode the outbox")
+        };
+        let waiting = outbox(&f.b);
+        start_again(&mut f.b);
+        assert_eq!(summary(&f.b), sent, "{state:?}");
+        assert_clean(&mut f.b, "B");
+        assert_eq!(content(&f.b), before, "{state:?}: only the row changed");
+        assert_eq!(outbox(&f.b), waiting, "{state:?}: nothing is published");
+        let revision = f.b.revision().expect("read revision");
+        start_again(&mut f.b);
+        assert_eq!(f.b.revision().expect("read revision"), revision, "{state:?}: a later start changes nothing");
+    }
+}
+
+/// Without the received rows, only the archive knows the rest of the summary.
+#[test]
+fn a_start_names_a_character_archived_again_when_nothing_waits_for_it() {
+    let (mut f, sent) = unsummarized(Unsummarized::ArchivedAgain);
+    f.b.connection.execute("DELETE FROM lww_receive_rows", []).expect("drop what waits");
+    start_again(&mut f.b);
+    assert_eq!(summary(&f.b)[0], sent[0]);
+    assert_clean(&mut f.b, "B");
+    restore(&mut f.b);
+    assert_eq!(summary(&f.b), sent);
+    assert_clean(&mut f.b, "B");
+}
+
+#[test]
+fn a_snapshot_of_a_library_an_earlier_build_left_unsummarized_restores_repaired() {
+    for state in [Unsummarized::Archived, Unsummarized::Restored, Unsummarized::ArchivedAgain] {
+        let (mut f, sent) = unsummarized(state);
+        let snapshot = f.b.snapshot_create("unsummarized").expect("take a snapshot");
+        start_again(&mut f.b);
+        let stage = f.b.snapshot_restore_stage(&snapshot.id, "restore-unsummarized").unwrap_or_else(|error| panic!("{state:?}: {error:?}"));
+        let authority = f.b.lww_binding_authority().expect("read the authority");
+        let revision = f.b.revision().expect("read revision");
+        f.b.snapshot_restore_activate(&stage.staging_id, revision, authority).expect("activate the snapshot");
+        assert_eq!(summary(&f.b), sent, "{state:?}");
+        assert_clean(&mut f.b, "B");
+    }
+}
+
 /// A working set that still holds the character keeps writing to it after the archive arrived.
 #[test]
 fn a_received_archive_takes_the_chats_out_and_refuses_the_whole_commit_of_a_later_row() {
