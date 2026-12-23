@@ -2,6 +2,7 @@ import { v4 } from 'uuid';
 import type { RisuModule} from './process/modules.ts'
 import type { character, RisuPersona } from './storage/database.svelte.js';
 import { createBlankChar } from "src/ts/characters";
+import { fillLorebookText } from './storage/lorebookText'
 
 export function convertModuleToCharacter(m: RisuModule): character {
     const char = createBlankChar()
@@ -13,6 +14,7 @@ export function convertModuleToCharacter(m: RisuModule): character {
     char.name = m.name
     char.creatorNotes = m.description
     char.globalLore = safeStructuredClone(m.lorebook || [])
+    fillLorebookText(char.globalLore)
     char.customscript = m.regex || []
     char.triggerscript = m.trigger || []
     char.lowLevelAccess = m.lowLevelAccess || false
