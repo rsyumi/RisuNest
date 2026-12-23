@@ -108,6 +108,8 @@ export { canonicalJson }
 const SAVE_DEBOUNCE_MS = 500
 /** Official publishes upload the full database snapshot, so they are spaced like upstream's save loop. */
 const OFFICIAL_PUBLISH_MIN_INTERVAL_MS = 3_000
+/** How long changes that a background save left can be put off by further ones. Above the checkpoint interval of a reply. */
+const UNSAVED_REST_LIMIT_MS = 3_000
 const CHARACTER_MUTATION_PAGE_SIZE = 100
 
 type CompleteCharacter = character
@@ -921,6 +923,13 @@ function defaultClock(): SaveCoordinatorClock {
     }
 }
 
+interface FlushExtent {
+    /** Whether the flush goes on until nothing is unsaved. Each caller that joins it can ask for that. */
+    untilSettled: boolean
+    /** Set once the flush looks at no further changes, so a later caller needs one of its own. */
+    ended?: boolean
+}
+
 export class SaveCoordinator {
     private readonly clock: SaveCoordinatorClock
     private currentRevision: DataRevision | null = null
@@ -958,6 +967,10 @@ export class SaveCoordinator {
     private debounceHandle: unknown
     private readonly operationMutex = new Mutex()
     private flushPromise: Promise<void> | null = null
+    private flushExtent: FlushExtent = { untilSettled: true }
+    private localFlushExtent: FlushExtent = { untilSettled: true }
+    /** When the last background save ended with changes left, until the next save starts. */
+    private restUnsavedAt: number | null = null
     private localFlushPromise: Promise<void> | null = null
     private localFlushDuringPublicationPromise: Promise<void> | null = null
     private queuedOperationCount = 0
@@ -1303,6 +1316,8 @@ export class SaveCoordinator {
         }
         this.characterBaseline = null
         this.characterBaselineId = null
+        // The shell is the baseline now. A kept complete one would hold every message of the paged-out chat.
+        this.dropMaterializedCharacter(authority.characterId)
         this.pendingWindowedActivationChange = pendingActivation
         return true
     }
@@ -1652,12 +1667,21 @@ export class SaveCoordinator {
     }
 
     flushPendingData(reason: string): Promise<void> {
+        return this.requestFlush(reason, true)
+    }
+
+    private requestFlush(reason: string, untilSettled: boolean): Promise<void> {
         this.assertInitialized()
         this.assertPersistentMutationAllowed()
         this.cancelDebounce()
         if (this.additionPromise) return this.additionPromise
-        if (this.flushPromise) return this.flushPromise
-        const promise = this.enqueue(() => this.flushIterations(reason, true))
+        if (this.flushPromise) {
+            if (this.flushExtent.ended) return this.flushPromise.then(() => this.requestFlush(reason, untilSettled))
+            this.flushExtent.untilSettled ||= untilSettled
+            return this.flushPromise
+        }
+        const extent: FlushExtent = this.flushExtent = { untilSettled }
+        const promise = this.enqueue(() => this.flushIterations(reason, true, extent))
         this.trackPromiseSlot(
             promise,
             () => this.flushPromise,
@@ -1668,7 +1692,7 @@ export class SaveCoordinator {
         return promise
     }
 
-    flushPendingDataLocally(reason: string): Promise<void> {
+    flushPendingDataLocally(reason: string, untilSettled = true): Promise<void> {
         this.assertInitialized()
         try {
             this.assertPersistentMutationAllowed()
@@ -1676,8 +1700,13 @@ export class SaveCoordinator {
             return Promise.reject(error)
         }
         this.cancelDebounce()
-        if (this.localFlushPromise) return this.localFlushPromise
-        const promise = this.runLocalFlush(reason)
+        if (this.localFlushPromise) {
+            if (this.localFlushExtent.ended) return this.localFlushPromise.then(() => this.flushPendingDataLocally(reason, untilSettled))
+            this.localFlushExtent.untilSettled ||= untilSettled
+            return this.localFlushPromise
+        }
+        const extent: FlushExtent = this.localFlushExtent = { untilSettled }
+        const promise = this.runLocalFlush(reason, extent)
         this.trackPromiseSlot(
             promise,
             () => this.localFlushPromise,
@@ -1691,10 +1720,11 @@ export class SaveCoordinator {
     /**
      * A local flush at a generation checkpoint. A rejection takes the background save path, which
      * reports it and schedules any retry; a storage failure then resolves false and a fence rejects.
+     * A checkpoint while the reply goes on passes `untilSettled` false and leaves what changes meanwhile.
      */
-    async flushPendingDataLocallyForCheckpoint(reason: string): Promise<boolean> {
+    async flushPendingDataLocallyForCheckpoint(reason: string, untilSettled = true): Promise<boolean> {
         try {
-            await this.flushPendingDataLocally(reason)
+            await this.flushPendingDataLocally(reason, untilSettled)
             return true
         } catch (error) {
             this.handleBackgroundSaveFailure(error)
@@ -1723,7 +1753,7 @@ export class SaveCoordinator {
         }
     }
 
-    private async runLocalFlush(reason: string): Promise<void> {
+    private async runLocalFlush(reason: string, extent: FlushExtent): Promise<void> {
         const authorityEpoch = this.authorityEpoch
         while (this.queuedOperationCount > 0 && !this.publicationInProgress) {
             await this.waitForOperationStateChange()
@@ -1731,7 +1761,7 @@ export class SaveCoordinator {
         }
         this.assertPersistentMutationAllowed(authorityEpoch)
         if (this.publicationInProgress) {
-            const promise = this.flushIterations(reason, false)
+            const promise = this.flushIterations(reason, false, extent)
             this.localFlushDuringPublicationPromise = promise
             try {
                 await promise
@@ -1744,7 +1774,7 @@ export class SaveCoordinator {
         }
         await this.enqueue(async () => {
             this.assertQueuedMutationAllowed(authorityEpoch)
-            await this.flushIterations(reason, false)
+            await this.flushIterations(reason, false, extent)
         }, authorityEpoch)
     }
 
@@ -3414,13 +3444,18 @@ export class SaveCoordinator {
         this.reportPersistenceIdleIfNeeded()
     }
 
-    private async flushIterations(reason: string, publishOfficial: boolean): Promise<void> {
+    private async flushIterations(
+        reason: string,
+        publishOfficial: boolean,
+        extent: FlushExtent = { untilSettled: true },
+    ): Promise<void> {
         const localState = { settled: true }
         const capturedConversationMutations: PendingConversationMutation[] = []
         try {
             await this.flushIterationsUntilIdle(
                 reason,
                 publishOfficial,
+                extent,
                 localState,
                 capturedConversationMutations,
             )
@@ -3437,6 +3472,7 @@ export class SaveCoordinator {
     private async flushIterationsUntilIdle(
         _reason: string,
         publishOfficial: boolean,
+        extent: FlushExtent,
         localState: { settled: boolean },
         capturedConversationMutations: PendingConversationMutation[],
     ): Promise<void> {
@@ -3449,6 +3485,7 @@ export class SaveCoordinator {
         if (publishOfficial && this.pendingPublicationCleanup.size > 0) {
             await this.retryPublicationCleanup()
         }
+        this.restUnsavedAt = null
         while (true) {
             localState.settled = false
             // The previous pass no longer reads its entries, so they may fold again.
@@ -3777,6 +3814,20 @@ export class SaveCoordinator {
 
             if (this.dependencies.captureCharacters && !windowedCapture && !commit.unitMutations?.length && !commit.conversations?.length) this.setCharacterBaseline(captured)
 
+            // A streamed reply changes its message during every pass, so going on would capture the whole
+            // chat again and again until the reply ends. The next save takes what changed meanwhile.
+            if (!extent.untilSettled && generation !== this.dirtyGeneration) {
+                extent.ended = true
+                localState.settled = true
+                this.setLocalSaveFailure(null)
+                this.backgroundRetryDelay = 2_000
+                this.lastBackgroundErrorMessage = null
+                this.restUnsavedAt = this.currentTime()
+                this.armDebounce()
+                if (this.hasPendingOfficialPublication) this.armOfficialPublishRetry(OFFICIAL_PUBLISH_MIN_INTERVAL_MS)
+                return
+            }
+
             // With no await or commit, the live state cannot have changed between
             // these captures. Reuse the snapshot instead of serializing it twice.
             const current = yieldedAfterCapture ? this.capture() : captured
@@ -3815,6 +3866,7 @@ export class SaveCoordinator {
                     }
                     this.armOfficialPublishRetry(delay)
                     this.pendingCharacterAddition = null
+                    extent.ended = true
                     return
                 }
                 if (
@@ -3826,6 +3878,7 @@ export class SaveCoordinator {
                 }
                 this.pendingCharacterAddition = null
                 this.lastBackgroundErrorMessage = null
+                extent.ended = true
                 return
             }
         }
@@ -5939,8 +5992,13 @@ export class SaveCoordinator {
     /** Drops the baselines of a character the working set no longer holds; hydration captures new ones. */
     forgetMaterializedCharacter(characterId: string): void {
         if (this.dependencies.captureCharacter(characterId)) return
+        this.dropMaterializedCharacter(characterId)
+    }
+
+    private dropMaterializedCharacter(characterId: string): void {
         this.materializedBaselines.delete(characterId)
         this.materializedCanonicalBaselines.delete(characterId)
+        this.dependencies.canonicalCapture?.forgetCharacter?.(characterId)
     }
 
     capturePresetRecordBaseline(): botPreset[] {
@@ -6197,7 +6255,12 @@ export class SaveCoordinator {
         this.pendingByteCount += bytes
     }
 
-    private armDebounce(delay = SAVE_DEBOUNCE_MS): void {
+    private debounceDelay(): number {
+        if (this.restUnsavedAt === null) return SAVE_DEBOUNCE_MS
+        return Math.min(SAVE_DEBOUNCE_MS, Math.max(0, this.restUnsavedAt + UNSAVED_REST_LIMIT_MS - this.currentTime()))
+    }
+
+    private armDebounce(delay = this.debounceDelay()): void {
         if (this.debounceHandle !== undefined || this.committedRefreshRevision !== null) return
         this.debounceHandle = this.clock.setTimeout(() => {
             this.debounceHandle = undefined
@@ -6207,7 +6270,10 @@ export class SaveCoordinator {
 
     private startBackgroundFlush(reason: string): void {
         try {
-            void this.flushPendingData(reason).catch((error) => this.handleBackgroundSaveFailure(error))
+            void this.requestFlush(reason, false).then(() => {
+                // Changes made while the flush was in flight armed nothing.
+                if (this.dirtyGeneration !== this.persistedDirtyGeneration && !this.flushPromise) this.armDebounce()
+            }).catch((error) => this.handleBackgroundSaveFailure(error))
         } catch (error) {
             this.handleBackgroundSaveFailure(error)
         }

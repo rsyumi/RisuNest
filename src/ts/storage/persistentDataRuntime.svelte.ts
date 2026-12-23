@@ -555,8 +555,8 @@ export const flushPendingData = (reason: string): Promise<void> =>
     getPersistentDataRuntime().flushPendingData(reason)
 export const flushPendingDataLocally = (reason: string): Promise<void> =>
     getPersistentDataRuntime().flushPendingDataLocally(reason)
-export const flushPendingDataLocallyForCheckpoint = (reason: string): Promise<boolean> =>
-    getPersistentDataRuntime().flushPendingDataLocallyForCheckpoint(reason)
+export const flushPendingDataLocallyForCheckpoint = (reason: string, untilSettled?: boolean): Promise<boolean> =>
+    getPersistentDataRuntime().flushPendingDataLocallyForCheckpoint(reason, untilSettled)
 export const capturesImmutableCharacters = (): boolean =>
     getPersistentDataRuntime().capturesImmutableCharacters()
 export const pendingConversationMutationDiagnostics = (): { pendingEvents: number; unacknowledgedMs?: number } =>

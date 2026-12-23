@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { createPersistentStoreHarness } from '../../../tests/support/persistentStoreHarness'
 import type { Chat, Database, character } from './database.svelte'
 import { RevisionConflictError } from './persistentDataStore'
+import { PENDING_SAVE_BYTE_LIMIT } from './pendingDataSize'
 import { PayloadTooLargeError, UnsaveableValueError } from './nativePersistenceValue'
 import { createLeaseStub, createStoreStub } from './persistentDataStore.testSupport'
 import { canonicalJson, PersistentMutationFencedError } from './saveCoordinator'
@@ -350,6 +351,154 @@ describe('SaveCoordinator', () => {
             expect(store.commit).toHaveBeenCalledTimes(2)
         } finally {
             vi.useRealTimers()
+        }
+    })
+
+    it('saves once in the background while a value keeps changing, and to the end for a caller that joins', async () => {
+        vi.useFakeTimers()
+        try {
+            const database = makeDatabase()
+            let edits = 0
+            const edit = () => {
+                database.username = `Edit ${++edits}.`
+                coordinator.markPersistentDataDirty(0)
+            }
+            let gate: Promise<void> | null = null
+            const commit = vi.fn(async ({ expectedRevision }) => {
+                await gate
+                // Every save finds a newer value behind it, until the edits stop.
+                if (edits < 50) edit()
+                return { revision: expectedRevision + 1 }
+            })
+            const coordinator = new SaveCoordinator({
+                store: makeStore(commit),
+                captureRoot: () => captureRoot(database),
+                captureSelectedCharacter: () => database.characters[0],
+                replaceDatabase: () => undefined,
+            })
+            coordinator.initialize(1)
+
+            edit()
+            await vi.advanceTimersByTimeAsync(500)
+            expect(commit).toHaveBeenCalledTimes(1)
+            await vi.advanceTimersByTimeAsync(500)
+            expect(commit).toHaveBeenCalledTimes(2)
+            expect(JSON.stringify(commit.mock.lastCall)).toContain('Edit 2.')
+            await expect(coordinator.flushPendingDataLocallyForCheckpoint('generation-checkpoint', false)).resolves.toBe(true)
+            expect(commit).toHaveBeenCalledTimes(3)
+            expect(JSON.stringify(commit.mock.lastCall)).toContain('Edit 3.')
+
+            const blocked = deferred<void>()
+            gate = blocked.promise
+            await vi.advanceTimersByTimeAsync(500)
+            expect(commit).toHaveBeenCalledTimes(4)
+            const joined = coordinator.flushPendingData('caller')
+            gate = null
+            blocked.resolve()
+            await joined
+            expect(JSON.stringify(commit.mock.lastCall)).toContain('Edit 50.')
+        } finally {
+            vi.useRealTimers()
+        }
+    })
+
+    it('saves what a background save left within 3 seconds although changes keep coming', async () => {
+        vi.useFakeTimers()
+        try {
+            const database = makeDatabase()
+            const commit = vi.fn(async ({ expectedRevision }) => {
+                if (commit.mock.calls.length === 1) edit()
+                return { revision: expectedRevision + 1 }
+            })
+            const coordinator = new SaveCoordinator({
+                store: makeStore(commit),
+                captureRoot: () => captureRoot(database),
+                captureSelectedCharacter: () => database.characters[0],
+                replaceDatabase: () => undefined,
+            })
+            let edits = 0
+            const edit = () => {
+                database.username = `Edit ${++edits}.`
+                coordinator.markPersistentDataDirty(0)
+            }
+            coordinator.initialize(1)
+
+            edit()
+            await vi.advanceTimersByTimeAsync(500)
+            for (let elapsed = 0; elapsed < 2_900; elapsed += 100) {
+                await vi.advanceTimersByTimeAsync(100)
+                edit()
+            }
+            expect(commit).toHaveBeenCalledTimes(1)
+            await vi.advanceTimersByTimeAsync(100)
+            expect(commit).toHaveBeenCalledTimes(2)
+            expect(JSON.stringify(commit.mock.lastCall)).toContain(`Edit ${edits}.`)
+        } finally {
+            vi.useRealTimers()
+        }
+    })
+
+    it.each(['debounce', 'checkpoint'])('saves a change made during a failed %s save when nothing changes afterwards', async (source) => {
+        vi.useFakeTimers()
+        try {
+            const database = makeDatabase()
+            const commit = vi.fn(async ({ expectedRevision }) => {
+                if (commit.mock.calls.length > 1) return { revision: expectedRevision + 1 }
+                database.username = 'Changed during the save'
+                coordinator.markPersistentDataDirty(0)
+                throw new Error('disk busy')
+            })
+            const coordinator = new SaveCoordinator({
+                store: makeStore(commit),
+                captureRoot: () => captureRoot(database),
+                captureSelectedCharacter: () => database.characters[0],
+                replaceDatabase: () => undefined,
+            })
+            coordinator.initialize(1)
+
+            database.username = 'Changed before the save'
+            coordinator.markPersistentDataDirty(0)
+            if (source === 'checkpoint') await expect(coordinator.flushPendingDataLocallyForCheckpoint('generation-checkpoint', false)).resolves.toBe(false)
+            else await vi.advanceTimersByTimeAsync(500)
+            expect(commit).toHaveBeenCalledTimes(1)
+            await vi.advanceTimersByTimeAsync(2_000)
+            expect(commit).toHaveBeenCalledTimes(2)
+            expect(JSON.stringify(commit.mock.lastCall)).toContain('Changed during the save')
+        } finally {
+            vi.useRealTimers()
+        }
+    })
+
+    it.each(['flushPendingData', 'flushPendingDataLocally'] as const)('saves everything for a caller of %s at any moment while a background save ends', async (method) => {
+        for (let turns = 0; turns < 40; turns++) {
+            const database = makeDatabase()
+            const saving = deferred<void>()
+            const commit = vi.fn(async ({ expectedRevision }) => {
+                if (commit.mock.calls.length === 1) {
+                    await saving.promise
+                    database.mainPrompt = 'Changed during the save'
+                    coordinator.markPersistentDataDirty(0)
+                }
+                return { revision: expectedRevision + 1 }
+            })
+            const coordinator = new SaveCoordinator({
+                store: makeStore(commit),
+                captureRoot: () => captureRoot(database),
+                captureSelectedCharacter: () => database.characters[0],
+                replaceDatabase: () => undefined,
+            })
+            coordinator.initialize(1)
+
+            database.username = 'Changed before the save'
+            coordinator.markPersistentDataDirty(method === 'flushPendingData' ? PENDING_SAVE_BYTE_LIMIT : 0)
+            if (method === 'flushPendingDataLocally') void coordinator.flushPendingDataLocallyForCheckpoint('generation-checkpoint', false)
+            await vi.waitFor(() => expect(commit).toHaveBeenCalledTimes(1))
+            saving.resolve()
+            for (let turn = 0; turn < turns; turn++) await Promise.resolve()
+            database.username = 'Changed last'
+            coordinator.markPersistentDataDirty(0)
+            await coordinator[method]('caller')
+            expect(JSON.stringify(commit.mock.lastCall), `after ${turns} turns`).toContain('Changed last')
         }
     })
 
