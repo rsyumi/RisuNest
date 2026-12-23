@@ -195,8 +195,7 @@ describe('plugin immutable read baselines', () => {
         const { registry, character } = fixture()
         const first = registry.track(structuredClone(character), 'character', character.chaId, 1)
         const second = registry.track({ ...structuredClone(character), name: 'Second' }, 'character', character.chaId, 2)
-        const third = registry.track(structuredClone(character), 'character', character.chaId, 3)
-        expect(new Set([first, second, third].map(value => collectPluginReadProvenance(value)[0].token)).size).toBe(1)
+        registry.track(structuredClone(character), 'character', character.chaId, 3)
         second.desc = 'Second edit'
         first.name = 'Delayed edit'
         // The newest read has the original name, so a write from the second read restores its own name.
@@ -207,6 +206,45 @@ describe('plugin immutable read baselines', () => {
         expect(registry.intent(first, 'character', character.chaId, {})).toEqual([{ path: ['name'], type: 'set', value: 'Delayed edit' }])
         first.name = 'Another delayed edit'
         expect(registry.intent(first, 'character', character.chaId, {})).toEqual([{ path: ['name'], type: 'set', value: 'Another delayed edit' }])
+    })
+
+    it('compares a saved object with what it held and older objects also with the newest read', () => {
+        const { registry, character, replaceAuthority } = fixture()
+        const track = (value = character) => registry.track(structuredClone(value), 'character', character.chaId, 1)
+        const intent = (value: object) => registry.intent(value, 'character', character.chaId, {})
+        const save = (value: object, authority = 1) => {
+            const intents = intent(value)
+            registry.acceptSaved(value, 'character', character.chaId, intents, authority)
+            return intents.map(({ path, value }) => [path.join('.'), value])
+        }
+        const held = track(), other = track()
+        const copy = (fields: object) => ({ ...structuredClone(character), ...fields })
+        held.name = 'Saved'
+        expect(save(held)).toEqual([['name', 'Saved']])
+        expect(save(held)).toEqual([])
+        // Objects that still have the old name do not undo it.
+        other.desc = 'Other'
+        expect(save(other)).toEqual([['desc', 'Other']])
+        expect(save(copy({ desc: 'Copy' }))).toEqual([['desc', 'Copy']])
+        expect(save(copy({ name: 'Saved', desc: 'Copy' }))).toEqual([])
+        held.name = 'Before'
+        expect(save(held)).toEqual([['name', 'Before']])
+        held.chats[0].note = 'Nested'
+        expect(save(held)).toEqual([['chats.chat-a.note', 'Nested']])
+        // A read does not change what a saved object held. Other objects are compared with that read alone.
+        track({ ...character, name: 'Remote' })
+        held.name = 'Saved'
+        expect(save(held)).toEqual([['name', 'Saved']])
+        expect(save(copy({ name: 'Before' }))).toEqual([['name', 'Before']])
+        // Only the last few saved objects are remembered.
+        for (const name of ['A', 'B', 'C', 'D']) save(copy({ name }))
+        held.name = 'Remote'
+        expect(save(held)).toEqual([])
+        held.name = 'Late'
+        const late = intent(held)
+        replaceAuthority()
+        registry.acceptSaved(held, 'character', character.chaId, late, 1)
+        expect(() => intent(held)).toThrow('stale read baseline')
     })
 
     it.each(['character', 'database'] as const)('tags nested chat returned through %s reads', kind => {

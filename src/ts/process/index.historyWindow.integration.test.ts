@@ -8,7 +8,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, onTes
 import { requestChatData } from './request/request'
 import outputLuaWasmUrl from './lua/worker.wasm?url'
 import { get } from 'svelte/store'
-import { checkOutputProcessing, checkStreamingWrite, finalText, installOutputTrigger, liveMessage, setterCases, whileStreaming, type SetterCase } from './tests/streamingPluginWrites'
+import { checkOutputProcessing, checkRepeatedSaves, checkStreamingWrite, finalText, installOutputTrigger, liveMessage, repeatedSaveCases, setterCases, whileStreaming, type SetterCase } from './tests/streamingPluginWrites'
 import { createProductionPluginDatabaseAccess } from '../plugins/pluginDatabaseAccess'
 import { openOutputRequestPlugin, outputPluginName, readPluginChat, runNestedRequest, type OutputRequestPlugin } from './tests/outputRequestPlugin'
 import { registerNestedRequestFailureCases } from './tests/outputRequestFailures'
@@ -1064,6 +1064,16 @@ describe('a windowed send through the production runtime', () => {
         vi.spyOn(console, 'log').mockImplementation(() => undefined)
         try {
             await checkStreamingWrite(fixture, edit)
+            expect(fixture.backgroundErrors).toEqual([])
+        } finally { fixture.access.closeReadBaselines() }
+    })
+
+    // A list saved while the request waits makes the conversation complete.
+    it.each(repeatedSaveCases.filter(edit => !edit.early))('stores every save of a held conversation while a windowed reply streams ($name, $through, IDs $withIds, legacy $legacy)', async edit => {
+        const fixture = await pluginFixture(edit.legacy ? 'legacy row' : 'earlier message')
+        vi.spyOn(console, 'log').mockImplementation(() => undefined)
+        try {
+            await checkRepeatedSaves(fixture, edit)
             expect(fixture.backgroundErrors).toEqual([])
         } finally { fixture.access.closeReadBaselines() }
     })
