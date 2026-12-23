@@ -1042,7 +1042,8 @@ export class ActiveWorkingSet {
         const resident = this.dependencies.getResidentCharacter?.(state.characterId)
         if (!resident) return false
         // A windowed owner reads its rows from the store, which does not hold this chat yet.
-        if (isUnusedFirstChat(state.characterId, resident.chats)) return false
+        if (isUnusedFirstChat(state.characterId, resident.chats) ||
+            isFirstChatBeingStored(state.characterId, state.session.storeRevision)) return false
         const conversationIndex = resident.chats.findIndex(
             (conversation) => conversation === state.conversation,
         )

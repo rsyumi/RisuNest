@@ -2160,8 +2160,8 @@ describe('received changes around the selected character or conversation', () =>
         },
     )
 
-    it.each([[true, 'chat'], [false, 'chat'], [true, 'patch'], [false, 'page']] as const)('stores a second plugin write to a first chat that is being stored (windowed=%s, first=%s)', async (windowed, first) => {
-        const { runtime, store, receive, field, live, save, storedChats, saveFailures } = await openHalfReceived(windowed, [])
+    it.each([[true, 'chat', false], [false, 'chat', false], [true, 'patch', false], [false, 'page', false], [true, 'patch', true], [false, 'chat', true]] as const)('stores a second plugin write to a first chat that is being stored (windowed=%s, first=%s, opened again=%s)', async (windowed, first, again) => {
+        const { runtime, store, receive, field, open, live, save, storedChats, saveFailures } = await openHalfReceived(windowed, [])
         await save()
         const access = pluginAccess({ runtime, store }), context = { pluginName: 'synthetic', signal: new AbortController().signal }
         const patch = (mutationId: string) => patchAccess(runtime).patchConversation({ characterId: 'new', conversationId: id, mutationId, messages: [], chatVariables: [{ key: 'mood', value: 'calm' }] })
@@ -2173,17 +2173,26 @@ describe('received changes around the selected character or conversation', () =>
             const fired = new Promise<void>((resolve) => { fire = resolve })
             return { fire, fired }
         }
-        const waiting = signal(), storing = signal(), reading = signal()
+        const waiting = signal(), storing = signal(), reading = signal(), opened = signal()
+        let late = false
         const lateStore: PersistentDataStore = Object.assign(Object.create(store), {
             acquireRevision: async (revision: number) => {
+                if (!late) return store.acquireRevision(revision)
                 waiting.fire()
                 await storing.fired
                 const lease = await store.acquireRevision(revision)
                 reading.fire()
-                return lease
+                return { ...lease, queryConversations: async (input: Parameters<typeof lease.queryConversations>[0]) => {
+                    await opened.fired
+                    return lease.queryConversations(input)
+                } }
             },
         })
-        const second = pluginAccess({ runtime, store: lateStore }).setChatToIndex(index, 0, { ...chat, message: [{ role: 'user', data: 'Second' }] }, context)
+        const lateAccess = pluginAccess({ runtime, store: lateStore })
+        // A plugin that has read the chat reads the store only to find its place.
+        const lateChat = again ? (await lateAccess.getCurrentCharacter(context))!.chats[0] : chat
+        late = true
+        const second = lateAccess.setChatToIndex(index, 0, { ...lateChat, message: [{ role: 'user', data: 'Second' }] }, context)
         await waiting.fired
         const commit = store.commit.bind(store)
         store.commit = async (input) => {
@@ -2196,6 +2205,8 @@ describe('received changes around the selected character or conversation', () =>
             live().chats[0].note = 'First'
             await save()
         } else await patch('first')
+        if (again) expect(await open()).toBe(true)
+        opened.fire()
         await second
         expect(await storedChats()).toEqual([id])
         expect((await store.readConversation('new', id))!.value).toMatchObject({
@@ -2208,6 +2219,27 @@ describe('received changes around the selected character or conversation', () =>
         expect(await patch('late')).not.toMatchObject({ status: 'applied' })
         expect(await storedChats()).toEqual([])
         expect(saveFailures).toEqual([])
+    })
+
+    it.each([['a person', true], ['a plugin', true], ['a person', false], ['a plugin', false]] as const)('keeps a first chat writable for %s after a plugin write to it found the storage full (opened again=%s)', async (writer, again) => {
+        const { runtime, store, open, live, save, storedChats } = await openHalfReceived(true, [])
+        await save()
+        const access = pluginAccess({ runtime, store }), context = { pluginName: 'synthetic', signal: new AbortController().signal }
+        const index = getDatabase().characters.findIndex((value) => value.chaId === 'new')
+        const chat = (await access.getChatFromIndex(index, 0, context))!, id = chat.id!
+        const commit = vi.spyOn(store, 'commit').mockRejectedValueOnce(new DOMException('full', 'QuotaExceededError'))
+        await expect(access.setChatToIndex(index, 0, { ...chat, name: 'Refused' }, context)).rejects.toThrow('full')
+        commit.mockRestore()
+        if (again) expect(await open()).toBe(true)
+        await save()
+        if (writer === 'a person') {
+            const lease = await runtime.acquireCompleteConversation('bound-editor', runtime.captureSelectedConversationTarget())
+            live().chats[0].note = 'Written later'
+            lease.release()
+        } else await access.setChatToIndex(index, 0, { ...(await access.getChatFromIndex(index, 0, context))!, note: 'Written later' }, context)
+        await save()
+        expect(await storedChats()).toEqual([id])
+        expect((await store.readConversationMetadata('new', id))!.value.conversation.note).toBe('Written later')
     })
 
     it('saves a rename after every receive around chats that lack fields', async () => {
