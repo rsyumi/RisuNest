@@ -5982,7 +5982,7 @@ export class SaveCoordinator {
         }
     }
 
-    commitPersistentUnitIntent(reason: string, unitMutations: readonly PersistentUnitMutation[], conversations: readonly ConversationMutation[] = [], wholeMessages: readonly WholeMessageIntent[] = [], onCommitted?: (revision: DataRevision) => Promise<void>, check?: PluginStorageWriteCheck): Promise<DataRevision> {
+    commitPersistentUnitIntent(reason: string, unitMutations: readonly PersistentUnitMutation[], conversations: readonly ConversationMutation[] = [], wholeMessages: readonly WholeMessageIntent[] = [], onCommitted?: (revision: DataRevision, units: readonly PersistentUnitMutation[]) => Promise<void>, check?: PluginStorageWriteCheck): Promise<DataRevision> {
         this.assertPersistentMutationAllowed()
         let mutations = canonicalClone([...unitMutations])
         const ranges = canonicalClone([...conversations])
@@ -6006,7 +6006,7 @@ export class SaveCoordinator {
                         start: 0, deleteCount: metadata?.value.totalMessages ?? 0, messages: target.messages })
                 }
                 return { unitMutations: mutations, conversations: [...ranges, ...replacements] }
-            }, onCommitted, check))!
+            }, onCommitted && ((revision) => onCommitted(revision, mutations)), check))!
         })
     }
 

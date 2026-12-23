@@ -1453,9 +1453,9 @@ export function createPersistentDataRuntime(
             // edits reach them first.
             dependencies.state.beforeCapture?.()
             const translated = translatePersistentRootUnitIntents(mutations)
-            const affectedKeys = unitIntentAffectedKeys(translated, conversations ?? [])
-            for (const value of wholeMessages ?? []) affectedKeys.push(JSON.stringify(['messages', value.characterId, value.conversationId]))
-            await coordinator.commitPersistentUnitIntent(reason, translated, conversations, wholeMessages, async (revision) => {
+            await coordinator.commitPersistentUnitIntent(reason, translated, conversations, wholeMessages, async (revision, units) => {
+                const affectedKeys = unitIntentAffectedKeys(units, conversations ?? [])
+                for (const value of wholeMessages ?? []) affectedKeys.push(JSON.stringify(['messages', value.characterId, value.conversationId]))
                 const windowed = workingSet.selectedConversationMode === 'windowed'
                 try { await projectAppliedUnits({ revision, affectedKeys, heldKeys: [], deferredKeys: [] }, undefined, true, projectionObserver) }
                 catch (error) {

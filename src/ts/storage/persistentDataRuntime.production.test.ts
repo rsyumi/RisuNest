@@ -2091,6 +2091,37 @@ describe('received changes around the selected character or conversation', () =>
         expect(saveFailures).toEqual([])
     })
 
+    it.each([[false, 'messages'], [false, 'note'], [true, 'messages'], [true, 'note']] as const)(
+        'shows a chat that a late plugin write created, so that chats can still be added and ordered (windowed=%s, write=%s)', async (windowed, write) => {
+            const { runtime, receive, field, live, save, storedChats, saveFailures } = await openHalfReceived(windowed, [])
+            await save()
+            const id = live().chats[0].id!, received = field('exists', 'conversation', 'new', 'new-chat')
+            await receive([{ key: received, type: 'set', value: true }])
+            // A note alone creates the chat only when no other one is stored.
+            if (write === 'note') {
+                await receive([received])
+                await runtime.commitPersistentUnitIntent('plugin-write', [{ key: field('conversation', 'new', id, 'note'), type: 'set', value: 'Late note' }])
+            } else await runtime.commitPersistentUnitIntent('plugin-write', [], [], [{ characterId: 'new', conversationId: id, messages: [{ role: 'user', data: 'Late message' }] }])
+            const before = write === 'note' ? [id] : ['new-chat', id]
+            expect(live().chats.map((chat) => chat.id)).toEqual(before)
+            await save()
+            const edit = async (change: (chats: Chat[]) => Chat[]) => {
+                if (runtime.getSelectedConversationMode() === 'windowed') {
+                    expect(runtime.editWindowedChatList(runtime.captureSelectedConversationTarget()!, (character) => {
+                        character.chats = change(character.chats)
+                        return null
+                    })).toMatchObject({ kind: 'applied' })
+                } else live().chats = change(live().chats)
+                await save()
+            }
+            await edit((chats) => [...chats, { id: 'added', name: 'Added', note: '', localLore: [], message: [] }])
+            expect(await storedChats()).toEqual([...before, 'added'])
+            await edit((chats) => [...chats].reverse())
+            expect(await storedChats()).toEqual([...before, 'added'].reverse())
+            expect(saveFailures).toEqual([])
+        },
+    )
+
     it.each([[true, 'note'], [true, 'messages'], [true, 'patch'], [false, 'note']] as const)(
         'stores the first chat of a closed character with a plugin write to it (windowed=%s, write=%s)', async (windowed, write) => {
             const { runtime, store, live, save, storedChats, saveFailures } = await openHalfReceived(windowed, [])
