@@ -164,3 +164,41 @@ it.each([true, false])('asks for suggestions once for each finished reply and fo
     expect(shown()).toEqual(['new 2'])
     expect(asked).toHaveLength(2)
 })
+
+it('leaves the suggestions of a chat alone that is opened while those of the former chat are saved', async () => {
+    mocks.limited = true
+    await openScreen()
+    const loads = vi.spyOn(mocks.runtime, 'acquireCompleteConversation')
+    const acquireRevision = mocks.store.acquireRevision.bind(mocks.store)
+    let open!: () => void
+    const opened = new Promise<void>(resolve => { open = resolve })
+    const saving = vi.fn()
+    const closed = vi.fn()
+    reply = async () => ({ type: 'success', result: 'Answer' })
+    const provide = mocks.request.getMockImplementation()!
+    mocks.request.mockImplementation(async (...args) => {
+        const result = await provide(...args)
+        // The next read opens the history window of the write.
+        if (args[1] === 'submodel') vi.spyOn(mocks.store, 'acquireRevision').mockImplementationOnce(async (revision) => {
+            saving()
+            await opened
+            const lease = await acquireRevision(revision)
+            const release = lease.release.bind(lease)
+            lease.release = async () => { await release(); closed() }
+            return lease
+        })
+        return result
+    })
+    send('Question')
+    await vi.waitFor(() => expect(saving).toHaveBeenCalled())
+    await mocks.runtime.activateConversation('second')
+    open()
+    await vi.waitFor(() => expect(closed).toHaveBeenCalled())
+    // A write that went on would load the chat that is open now.
+    await new Promise(resolve => setTimeout(resolve))
+    await Promise.all(loads.mock.results.map(({ value }) => value))
+    await new Promise(resolve => setTimeout(resolve))
+    expect(shown()).toEqual(['of the second'])
+    expect(DBState.db.characters[0].chats[1].suggestMessages).toEqual(['of the second'])
+    expect(asked).toEqual(['Synthetic:Answer'])
+})

@@ -853,7 +853,8 @@
     }
 
     async function writeSelectedConversationSuggestions(suggestions: readonly string[]): Promise<boolean> {
-        if (historyLimitApplies()) {
+        const target = persistentRuntime.captureSelectedConversationTarget()
+        if (target && historyLimitApplies()) {
             const window = await openSelectedHistoryWindow({ tailStart: (total) => total })
             try {
                 if (window) {
@@ -863,6 +864,8 @@
             } finally {
                 window?.release()
             }
+            // The operation below writes into the chat that is open by then.
+            if (!isSelectedConversationTarget(target)) return false
         }
         const result = await runSelectedConversationOperation('write-auto-suggestions', (context) => {
             const authority = context.requireCurrent()
