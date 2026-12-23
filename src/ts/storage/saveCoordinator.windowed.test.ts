@@ -1591,6 +1591,35 @@ describe('SaveCoordinator', () => {
             expect((await other.readConversation('char-a', 'two'))?.value.scriptstate).toEqual(expected)
         })
 
+        it.each(['name', 'note', 'folderId'] as const)('keeps a %s that is set back while its save is in flight, and the changes beside it', async (field) => {
+            const { harness, store, other } = await makeDurableWindowedHarness([])
+            const { coordinator, projectedConversation } = harness
+            const stored = async () => (await other.readConversation('char-a', 'two'))!.value
+            const shown = (chat: Chat | Record<string, unknown>) => ({ name: chat.name, note: chat.note, folderId: chat.folderId })
+            const before = shown(projectedConversation)
+            const typed = { name: 'typed name', note: 'typed note', folderId: 'folder' }
+            const commit = store.commit.bind(store)
+            let changed = false
+            vi.spyOn(store, 'commit').mockImplementation(async (input) => {
+                const result = await commit(input)
+                if (!changed && (await stored())[field] === typed[field]) {
+                    changed = true
+                    if (field === 'folderId') delete projectedConversation.folderId
+                    else projectedConversation[field] = before[field]
+                    coordinator.markPersistentDataDirty(1)
+                }
+                return result
+            })
+            Object.assign(projectedConversation, typed)
+            coordinator.markPersistentDataDirty(1)
+            await coordinator.flushPendingDataLocally('settings')
+            expect(changed).toBe(true)
+            await coordinator.flushPendingDataLocally('set-back')
+            for (const conversation of [projectedConversation, await stored()]) {
+                expect(shown(conversation)).toEqual({ ...typed, [field]: before[field] })
+            }
+        })
+
         it('relocates the dirty reply when a storage-only read observes another writer one revision ahead', async () => {
             const first: Message = { role: 'user', data: 'neighbour', chatId: 'first' }
             const reply: Message = { role: 'char', data: 'partial', chatId: 'reply' }

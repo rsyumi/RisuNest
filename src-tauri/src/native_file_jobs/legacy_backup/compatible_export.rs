@@ -612,6 +612,14 @@ fn each_message(
     }
     Ok(index)
 }
+/// Whether the message already holds the finished reroll as a further candidate of the former response.
+fn holds_finished_reroll(recovery: &Value, message: &Value) -> bool {
+    let former = recovery["responseCount"].as_u64().and_then(|count| usize::try_from(count).ok()?.checked_sub(1))
+        .map_or(&Value::Null, |carrier| &recovery["original"][carrier]["responseVariants"]);
+    let shown = &message["responseVariants"];
+    let candidates = |variants: &Value| variants["candidates"].as_array().map_or(0, Vec::len);
+    shown["groupId"].is_string() && shown["groupId"] == former["groupId"] && candidates(shown) > candidates(former)
+}
 fn write_messages(
     connection: &Connection,
     generation: &str,
@@ -624,7 +632,18 @@ fn write_messages(
     writer: &mut dyn Write,
     cancel: &dyn CancellationProbe,
 ) -> Result<(), NativeJobError> {
-    let recovery = recovery.filter(|r| r["phase"] == "generating");
+    let mut recovery = recovery.filter(|r| r["phase"] == "generating");
+    if let Some(record) = recovery {
+        let mut finished = false;
+        each_message(connection, generation, character, chat, |_, value| {
+            check_cancelled(cancel).map_err(local_backup_error)?;
+            finished |= holds_finished_reroll(record, &value);
+            Ok(())
+        })?;
+        if finished {
+            recovery = None;
+        }
+    }
     if recovery.is_none() {
         let total=count(connection,"SELECT count(*) FROM messages WHERE generation=?1 AND character_id=?2 AND conversation_id=?3",&[&generation,&character,&chat])?;
         array_header(writer, total)?;
@@ -1418,14 +1437,38 @@ dataset 62484 5a030a52a6ba412ff9d06630733170d0c512f45e4111f9803cafabe7da115e97";
 
     #[test]
     fn compatible_interrupted_reroll_restores_original_and_retains_independent_edits() {
-        let connection = Connection::open_in_memory().unwrap();
-        connection.execute_batch("CREATE TABLE messages(generation TEXT,character_id TEXT,conversation_id TEXT,message_index INTEGER,value TEXT)").unwrap();
         let messages = [
             json!({"role":"user","data":"anchor","chatId":"anchor"}),
             json!({"role":"char","data":"owned partial","chatId":"owned"}),
             json!({"role":"char","data":"plugin edit","chatId":"edited"}),
             json!({"role":"user","data":"followup","chatId":"anchor"}),
         ];
+        let recovery = json!({"phase":"generating","startIndex":1,"anchorId":"anchor","original":[{"role":"char","data":"original","chatId":"original"}],"outputs":{"owned":messages[1],"edited":{"role":"char","data":"prior output","chatId":"edited"}}});
+        let (texts, converted) = exported_reroll(&messages, &recovery);
+        assert_eq!(texts, vec!["anchor", "original", "plugin edit", "followup"]);
+        assert_eq!(converted, Some(1));
+    }
+
+    #[test]
+    fn compatible_finished_reroll_stays_when_its_record_is_still_there() {
+        let former = json!({"id":"former","messages":[{"role":"char","data":"original","chatId":"original"}]});
+        let first = json!({"role":"char","data":"first","chatId":"first"});
+        let second = json!({"role":"char","data":"second","chatId":"second"});
+        let original = json!({"role":"char","data":"original","chatId":"original",
+            "responseVariants":{"groupId":"original","selectedId":"former","candidates":[former]}});
+        let carrier = json!({"role":"char","data":"second","chatId":"original","responseVariants":{"groupId":"original",
+            "selectedId":"finished","candidates":[former,{"id":"finished","messages":[first,second]}]}});
+        let messages = [json!({"role":"user","data":"anchor","chatId":"anchor"}), first.clone(), carrier];
+        let recovery = json!({"phase":"generating","startIndex":1,"anchorId":"anchor","original":[original],"responseCount":1,
+            "outputs":{"first":first,"second":second}});
+        let (texts, converted) = exported_reroll(&messages, &recovery);
+        assert_eq!(texts, vec!["anchor", "first", "second"]);
+        assert_eq!(converted, None);
+    }
+
+    fn exported_reroll(messages: &[Value], recovery: &Value) -> (Vec<String>, Option<u64>) {
+        let connection = Connection::open_in_memory().unwrap();
+        connection.execute_batch("CREATE TABLE messages(generation TEXT,character_id TEXT,conversation_id TEXT,message_index INTEGER,value TEXT)").unwrap();
         for (index, message) in messages.iter().enumerate() {
             connection
                 .execute(
@@ -1434,7 +1477,6 @@ dataset 62484 5a030a52a6ba412ff9d06630733170d0c512f45e4111f9803cafabe7da115e97";
                 )
                 .unwrap();
         }
-        let recovery = json!({"phase":"generating","startIndex":1,"anchorId":"anchor","original":[{"role":"char","data":"original","chatId":"original"}],"outputs":{"owned":messages[1],"edited":{"role":"char","data":"prior output","chatId":"edited"}}});
         let mut projector = Projector::new(CompatibilityTarget::PocketRisu).unwrap();
         let mut bytes = Vec::new();
         write_messages(
@@ -1442,7 +1484,7 @@ dataset 62484 5a030a52a6ba412ff9d06630733170d0c512f45e4111f9803cafabe7da115e97";
             "g",
             "c",
             "h",
-            Some(&recovery),
+            Some(recovery),
             &mut projector,
             &HashMap::new(),
             &FailureOwner { kind: "chat", name: "Synthetic chat".into(), character: None },
@@ -1464,9 +1506,9 @@ dataset 62484 5a030a52a6ba412ff9d06630733170d0c512f45e4111f9803cafabe7da115e97";
                     .1
                     .as_str()
                     .unwrap()
+                    .to_owned()
             })
             .collect();
-        assert_eq!(texts, vec!["anchor", "original", "plugin edit", "followup"]);
-        assert_eq!(projector.losses.0["converted-interrupted-reroll"], 1);
+        (texts, projector.losses.0.get("converted-interrupted-reroll").copied())
     }
 }
