@@ -12,6 +12,7 @@ use crate::external_storage::{
 use crate::persistent_store::archive::ArchivedObject;
 use crate::persistent_store::device_store;
 use crate::persistent_store::lww::{self, ApplyReceive, Change, StageReceive};
+use crate::persistent_store::RootMutation;
 use crate::server_sync::{
     lww_client::LwwClient,
     lww_tests::{drain_publications, header, local, receive_available, LocalServerFixture},
@@ -279,6 +280,76 @@ fn own_archive(f: &mut Server) -> ArchivedObject {
     assert_ne!(own.object_hash, own.shared_object_hash, "B's archive is its own");
     assert!(is_local(&f.b, &own.object_hash));
     own
+}
+
+/// A working set that still holds the character keeps writing to it after the archive arrived.
+#[test]
+fn a_received_archive_takes_the_chats_out_and_refuses_the_whole_commit_of_a_later_row() {
+    let mut f = Server::new();
+    own_archive(&mut f);
+    let summary = f.b.read_character_summary(CHARACTER, None).expect("read the summary").expect("the character stays listed");
+    assert_eq!(summary.archived.expect("the summary names the archive").conversation_count, 1);
+    assert_eq!(summary.conversation_count, 0);
+    assert!(f.b.read_conversation_metadata(CHARACTER, "receive-chat", None).expect("read the chat").is_none());
+    let message = |error: StoreError| match error {
+        StoreError::Validation { message } => message,
+        other => format!("{other:?}"),
+    };
+    let archived_message = format!("Character {CHARACTER} is archived");
+    assert_eq!(message(f.b.read_character(CHARACTER, None).expect_err("the detail is in the archive")), archived_message);
+
+    let row = |data: &str| json!({"role": "user", "data": data, "chatId": "synthetic-receive-message"});
+    let range = |conversation_id: &str, delete_count, conversation| WorkingSetCommit {
+        conversations: Some(vec![ConversationMutation::ReplaceRange {
+            character_id: CHARACTER.into(),
+            conversation_id: conversation_id.into(),
+            start: 0,
+            delete_count,
+            messages: vec![row("edited")],
+            conversation,
+            patch: None,
+            configured_index: None,
+        }]),
+        ..Default::default()
+    };
+    let unit = |parts: &[&str], value: Value| WorkingSetCommit {
+        unit_mutations: Some(vec![lww::UnitMutation::Set {
+            key: risunest_sync_wire::unit::UnitKey::new(parts).expect("a unit key"),
+            value,
+        }]),
+        ..Default::default()
+    };
+    let commits = [
+        ("row", range("receive-chat", 1, None)),
+        ("whole chat", range("new-chat", 0, Some(json!({"id": "new-chat", "name": "New"})))),
+        ("detail", WorkingSetCommit { character: Some(detail()), ..Default::default() }),
+        ("chat field", unit(&["conversation", CHARACTER, "receive-chat", "note"], json!("edited"))),
+        ("character field", unit(&["character", CHARACTER, "creatorNotes"], json!("edited"))),
+        ("chat without rows", unit(&["exists", "conversation", CHARACTER, "new-chat"], json!(true))),
+    ];
+    let outcomes: Vec<(&str, String, bool)> = commits
+        .into_iter()
+        .map(|(name, commit)| {
+            let outcome = f.b.commit(&WorkingSetCommit {
+                expected_revision: f.b.revision().expect("read revision"),
+                root_mutations: Some(vec![RootMutation::Set { key: "username".into(), value: json!(name) }]),
+                ..commit
+            });
+            let stored = f.b.read_root(None).expect("read the root").value["username"] == json!(name);
+            (name, outcome.map_or_else(message, |_| "stored".to_owned()), stored)
+        })
+        .collect();
+    assert_eq!(
+        outcomes,
+        [
+            ("row", archived_message.clone(), false),
+            ("whole chat", archived_message.clone(), false),
+            ("detail", archived_message, false),
+            ("chat field", "parent-missing".to_owned(), false),
+            ("character field", "stored".to_owned(), true),
+            ("chat without rows", "stored".to_owned(), true),
+        ]
+    );
 }
 
 #[test]
