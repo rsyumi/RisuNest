@@ -15,11 +15,13 @@
         getPersistentDataRuntime,
     } from "src/ts/storage/persistentDataRuntime.svelte";
     import {
+        captureChatMessageTargetById,
         queryChatMessageTargetsByIdsWithStatus,
         removeCapturedBookmark,
         renameCapturedBookmark,
         type CapturedChatMessageTarget,
     } from "src/ts/chatMessageUi";
+    import { createSelectedConversationOperations } from "src/ts/selectedConversationOperations";
     import {
         renameBookmarkWithFeedback,
         reportFailedBookmarkOperation,
@@ -45,6 +47,10 @@
             getPersistentDataRuntime().store.acquireRevision(revision),
         acquireCompleteConversation,
     };
+    const selectedConversationOperations = createSelectedConversationOperations({
+        ...chatMessageContext,
+        getCurrentViewportSource: () => null,
+    });
 
     let bookmarkedMessages = $state<any[]>([]);
     let bookmarkQueryGeneration = 0;
@@ -236,6 +242,12 @@
                                             <Chat
                                                     parserAbortSignal={signal}
                                                     parserProjection={projection}
+                                                    captureMessage={msg.target.message}
+                                                    captureViewportTarget={() => getActiveConversationSession()
+                                                        ? captureChatMessageTargetById(chatMessageContext, msg.chatId, "last")
+                                                        : msg.target}
+                                                    {selectedConversationOperations}
+                                                    bookmarked
                                                     idx={msg.originalIndex}
                                                     message={msg.data}
                                                     name={msg.role === "user" ? getUserName() : chara.name}

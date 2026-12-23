@@ -184,6 +184,32 @@ it('navigates from a production persistent bookmark to its mounted distant viewp
     } finally { unsubscribe() }
 }, 60_000)
 
+it('shows a bookmarked message of a chat that is not loaded whole, and stores its edit', async () => {
+    const current = await mountSurface('bookmark', { realChat: true, root: { risunestChatEditPopup: false } })
+    await vi.waitFor(() => expect(target.querySelector('[data-chat-id="interaction-4999"]')).not.toBeNull(), { timeout: 5000 })
+    current.stores.bookmarkListOpen.set(true)
+    const find = <T extends HTMLElement>(selector: string) => target.querySelector<T>(`[data-interaction-bookmarks] ${selector}`)
+    await vi.waitFor(() => expect(find('[role="button"]')).not.toBeNull())
+    find('[role="button"]')!.click()
+    await vi.waitFor(() => expect(find('.chattext')?.textContent?.trim()).toBe('Synthetic interaction row 123'), { timeout: 5000 })
+    expect(current.runtime.getSelectedConversationMode()).toBe('windowed')
+
+    find('.button-icon-edit')!.click()
+    await vi.waitFor(() => expect(find('.message-edit-area')).not.toBeNull())
+    const editor = find<HTMLTextAreaElement>('.message-edit-area')!
+    editor.value = 'Edited in the bookmark'
+    editor.dispatchEvent(new Event('input', { bubbles: true }))
+    find('.button-icon-edit')!.click()
+    await vi.waitFor(async () => {
+        await current.runtime.flushPendingData('bookmark-edit')
+        const stored = (await current.raw.readConversationWindow({
+            characterId: interactionCharacterId, conversationId: interactionConversationId, startIndex: 122, limit: 3,
+        }))!.value.messages
+        expect(stored.map((message) => message.data)).toEqual(['Synthetic interaction row 122', 'Edited in the bookmark', 'Synthetic interaction row 124'])
+    }, { timeout: 5000 })
+    await vi.waitFor(() => expect(find('.chattext')?.textContent?.trim()).toBe('Edited in the bookmark'), { timeout: 5000 })
+}, 60_000)
+
 it.each(['desktop', 'mobile'] as const)('browses and edits the mounted %s chat list without a full-history lease', async (surface) => {
     const current = await mountSurface(surface)
     await waitForLatest()

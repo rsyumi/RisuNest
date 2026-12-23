@@ -41,7 +41,7 @@ export function createMessageButtonTarget(input: {
     character: { chaId: string } | undefined
     conversationId: string | undefined
     messageIndex: number
-    message: Readonly<Message> | undefined
+    message: Readonly<Pick<Message, 'role' | 'chatId'>> | undefined
 }): MessageButtonMessage | null {
     const { character, conversationId, message } = input
     if (!character || !conversationId || input.messageIndex < 0 || !message) return null
