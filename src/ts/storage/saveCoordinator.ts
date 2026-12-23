@@ -410,6 +410,8 @@ export interface ConversationMutationPersistenceHandle {
 interface ConversationMutationProjection {
     exactMutations: ConversationMutation[] | null
     coveredPending: PendingConversationMutation[]
+    /** Conversations whose capture holds the recorded rows beside metadata that changed after the last record. */
+    rowsCovered?: { characterId: string; conversationId: string }[]
     character?: CharacterDetail
     coveredActivation?: PendingWindowedActivationChange
     coveredChatList?: PendingWindowedChatListChange
@@ -3663,6 +3665,14 @@ export class SaveCoordinator {
                 }
             }
 
+            // Rows that are back at their stored state leave no difference, but only a commit settles their records.
+            for (const target of conversationProjection?.rowsCovered ?? []) {
+                if (commit.replaceCharacter || commit.conversations?.some((mutation) => mutation.type !== 'reorder' &&
+                    mutation.characterId === target.characterId && mutation.conversationId === target.conversationId)) continue
+                commit.conversations = [...(commit.conversations ?? []),
+                    { type: 'replace-range', ...target, start: 0, deleteCount: 0, messages: [] }]
+            }
+
             if (
                 commit.unitMutations?.length ||
                 commit.rootMutations?.length ||
@@ -5195,6 +5205,7 @@ export class SaveCoordinator {
 
         let exactConversationValues = true
         const coveredSet = new Set<PendingConversationMutation>()
+        const rowsCovered: { characterId: string; conversationId: string }[] = []
         const mutationsByPending = new Map<PendingConversationMutation, ConversationMutation[]>()
         for (const [conversationId, conversationPending] of pendingByConversation) {
             if (captured.conversationStubIds.has(conversationId)) continue
@@ -5284,6 +5295,10 @@ export class SaveCoordinator {
                     break
                 }
             }
+            if (coveredCount < conversationPending.length && conversationMutations.length === conversationPending.length &&
+                conversationMatchesAfterIdNormalization({ ...capturedMatches[0], message: conversation.message }, capturedMatches[0])) {
+                rowsCovered.push({ characterId: projected.chaId, conversationId })
+            }
             if (coveredCount === 0 || !coveredConversation) continue
             if (!conversationJsonEquals(coveredConversation, capturedMatches[0])) exactConversationValues = false
             let before: { scriptstate?: unknown } = baselineConversation
@@ -5309,6 +5324,7 @@ export class SaveCoordinator {
                     ? mutations
                     : null,
             coveredPending,
+            rowsCovered,
         }
     }
 
