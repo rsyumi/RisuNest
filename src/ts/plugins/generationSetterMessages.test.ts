@@ -67,7 +67,7 @@ describe('rows of a plugin write beside other writers', () => {
         ['puts a removed row back with a change', 'a b', 'a', 'a b=edited', 'a b=edited'],
         ['keeps what an older copy does not know', 'a', 'a b', 'a c', 'a c b'],
         ['takes the place of an edited row from the last save', '=a', '=a b', 'b =x', 'b *=x'],
-        ['gives a stored row to one submitted row', '=a b', 'b =a', '=x b =y', '*=x b *=y'],
+        ['gives a stored row to one submitted row', '=a b', 'b =a', '=x b =ay', '*=x b *=ay'],
     ])('%s when a plugin saves a copy', (_name, read, saved, submitted, expected) => {
         const registry = new PluginReadBaselines('synthetic-plugin', () => 1)
         registry.track({ id: 'chat', message: rows(read) }, 'conversation', target, 1)
@@ -81,6 +81,54 @@ describe('rows of a plugin write beside other writers', () => {
             registry.acceptSaved(copy, 'conversation', target, intents, 1, plan.rows)
         }
         expect(show(stored, read, saved, submitted)).toBe(expected)
+    })
+
+    it.each([
+        ['keeps the row of the other', 0, 'a *=one', '=one-b', 'a *=one-b *=one'],
+        ['keeps an equal row of the other', 0, 'a *=one', '=one', 'a *=one *=one'],
+        ['keeps what another writer made of the row of the other', 0, 'a *=other', '=one-b', 'a *=one-b *=other'],
+        ['stores its own row after the row of the other was removed', 0, 'a', '=one-b', 'a *=one-b'],
+        // The first object is saved again after so many others that its last save is forgotten.
+        ['stores a row that grows once', 5, 'a *=one', '=one-b', 'a *=one-b'],
+    ])('%s when an object adds a row after another save', (_name, later, between, text, expected) => {
+        const registry = new PluginReadBaselines('synthetic-plugin', () => 1)
+        const read = () => registry.track({ id: 'chat', message: rows('a') }, 'conversation', target, 1)
+        const [first, second, ...others] = Array.from({ length: 2 + later }, read)
+        let stored = rows('a')
+        const save = (chat: typeof first, text: string) => {
+            chat.message.push(row(text))
+            const intents = registry.intent(chat, 'conversation', target, {})
+            const list = intents[0].value as Message[]
+            const plan = planGenerationSetterRanges(getPluginMessageBaseline(list), list, stored, new Set())
+            stored = apply(stored, plan.ranges)
+            registry.acceptSaved(chat, 'conversation', target, intents, 1, plan.rows)
+        }
+        save(first, '=one')
+        const texts = rows(between).map(message => message.data)
+        stored = stored.slice(0, texts.length).map((message, index) => ({ ...message, data: texts[index] }))
+        for (const other of others) {
+            Object.assign(other, { note: others.indexOf(other) })
+            registry.acceptSaved(other, 'conversation', target, registry.intent(other, 'conversation', target, {}), 1)
+        }
+        if (later) first.message.pop()
+        save(later ? first : second, text)
+        expect(show(stored, 'a')).toBe(expected)
+    })
+
+    it('finds a row without an ID that another object of the plugin changed', () => {
+        const registry = new PluginReadBaselines('synthetic-plugin', () => 1)
+        const read = () => registry.track({ id: 'chat', message: rows('=a') }, 'conversation', target, 1)
+        const [first, second] = [read(), read()]
+        let stored = rows('=a')
+        for (const [chat, data] of [[first, 'b'], [second, 'c']] as const) {
+            chat.message[0].data = data
+            const intents = registry.intent(chat, 'conversation', target, {})
+            const list = intents[0].value as Message[]
+            const plan = planGenerationSetterRanges(getPluginMessageBaseline(list), list, stored, new Set())
+            stored = [...apply(stored, plan.ranges), ...rows(chat === first ? 'x' : '')]
+            registry.acceptSaved(chat, 'conversation', target, intents, 1, plan.rows)
+        }
+        expect(show(stored, 'x')).toBe('*=c x')
     })
 
     it('finds a row of an earlier save by the ID it was stored with', () => {

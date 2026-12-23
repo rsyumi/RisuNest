@@ -182,13 +182,18 @@ export function planGenerationSetterRanges(
     const read = compare(baseline?.known ?? { ids: liveIds, digests: Float64Array.from(current, (_, index) => currentDigest(index)) })
     const saved = baseline?.saved && compare(baseline.saved)
     // A row that only the last save had proves that the list is not an older copy of the read.
-    const fromSave = !!saved && submitted.some((_, index) => {
+    const fromSave = !!saved && baseline.copy && submitted.some((_, index) => {
         if (saved.matched[index] < 0 || saved.edited.has(index)) return false
         const row = read.matched[index]
         return row < 0 || read.edited.has(index)
             || saved.rows.digests[saved.matched[index]] === nextDigests[index] && read.rows.digests[row] !== nextDigests[index]
     })
-    const lists = fromSave ? [saved!] : saved ? [saved, read] : [read]
+    if (saved && !fromSave) saved.edited.forEach(index => {
+        // The row can as well be a new one of an older copy, unless it continues the text of the saved row.
+        const row = current[saved.places[saved.matched[index]]], message = submitted[index]
+        if (row?.role !== message.role || !String(message.data).startsWith(row.data)) saved.matched[index] = GONE
+    })
+    const lists = fromSave ? [saved!] : saved && baseline.copy ? [saved, read] : [read]
     if (saved && !fromSave && read.places.some(place => place < 0)) {
         // The plugin's own save since that read knows what became of the row.
         const later = align(read.rows.ids, read.rows.digests, saved.rows).matched

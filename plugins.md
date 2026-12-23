@@ -903,6 +903,10 @@ update other messages while the reply continues, even if the read predates the r
 A message without a `chatId` is found by its content and its neighbors. When neither shows
 where an edited or removed message is now, the setter is rejected with a stale read baseline
 error and saves nothing. Read the chat again and repeat the edit.
+
+If you save copies of a chat, give each message you add a `chatId`. Without one, a message in
+a later copy replaces the message you saved before only when its text continues that message.
+Otherwise both are kept.
 The next stream chunk updates the reply's `data` and preserves its plugin-owned fields.
 If an output script is editing the conversation, the setter waits for that invocation to
 finish and resolves after its own changes are saved.

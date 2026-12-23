@@ -287,6 +287,23 @@ const repeatedSaves = {
         await save()
         return rows => ['edited 0', 'edited 1', ...rows.slice(2), 'one', 'two']
     },
+    'a row of each of two reads': async ({ chat, save, read, row }) => {
+        const other = await read()
+        other.message.splice(chat.message.length, 0, row('two'))
+        chat.message.push(row('one'))
+        await Promise.all([save(), save(other)])
+        return rows => [...rows, 'two', 'one']
+    },
+    'a row of each of three copies': async ({ chat, save, row }) => {
+        for (const added of [row('one'), row('two'), { ...row('two more'), role: 'char' as const }]) {
+            await save({ ...chat, message: [...chat.message, added] })
+        }
+        return rows => [...rows, 'two more', 'two', 'one']
+    },
+    'copies with a row that grows': async ({ chat, save, row }) => {
+        for (const data of ['o', 'on', 'one']) await save({ ...chat, message: [...chat.message, row(data)] })
+        return rows => [...rows, 'one']
+    },
     'a row behind a removed one': async ({ chat, save, row, removeStored }) => {
         chat.message.splice(1, 0, row('one'))
         await save()
@@ -312,7 +329,8 @@ interface RepeatedSaveCase {
 export const repeatedSaveCases: Required<RepeatedSaveCase>[] = ([
     ...(['two rows', 'a row that grows without waiting', 'a removed row', 'an edit taken back'] as const)
         .flatMap(name => [true, false].flatMap(withIds => [false, true].map(legacy => ({ name, withIds, legacy })))),
-    ...(['copies of the last save', 'copies of one read', 'two held reads', 'a row behind a removed one'] as const)
+    ...(['copies of the last save', 'copies of one read', 'two held reads', 'a row of each of two reads', 'a row of each of three copies',
+        'copies with a row that grows', 'a row behind a removed one'] as const)
         .map(name => ({ name, legacy: true })),
     ...(['character', 'database', 'database lite'] as const).map(through => ({ name: 'two rows' as const, through, legacy: true })),
     { name: 'two rows', early: true },

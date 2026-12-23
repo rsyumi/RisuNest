@@ -192,12 +192,14 @@ export interface PluginMessageFingerprints {
 
 export interface PluginMessageBaseline {
     known: PluginMessageFingerprints
-    /** Set for a list of unknown origin: what the plugin stored since `known` was read. */
+    /** What the plugin stored since `known` was read. */
     saved?: PluginMessageFingerprints
+    /** The list is of unknown origin, so it can be a copy of `saved`. */
+    copy?: boolean
 }
 
 class MessageListNode extends ValueNode {
-    constructor(readonly rows: PluginMessageFingerprints) {
+    constructor(readonly rows: PluginMessageFingerprints, readonly saved?: PluginMessageFingerprints) {
         super(arrayDigest(rows.digests))
     }
 }
@@ -383,7 +385,7 @@ function diffBaselineNode(baseline: BaselineNode, submitted: unknown, kind: Plug
             return
         }
         const value = structuredClone(after)
-        if (before instanceof MessageListNode && Array.isArray(value)) messageBaselines.set(value, { known: before.rows })
+        if (before instanceof MessageListNode && Array.isArray(value)) messageBaselines.set(value, { known: before.rows, saved: before.saved })
         intents.push({ path, type: 'set', value })
     }
     visit(baseline, submitted, [], kind === 'database')
@@ -409,7 +411,7 @@ function changesFromBoth(read: readonly PluginFieldIntent[], saved: readonly Plu
         if (!other) return false
         const list = intent.value && messageBaselines.get(intent.value as object)
         const stored = other.value && messageBaselines.get(other.value as object)
-        if (list && stored && other.path.length === intent.path.length) list.saved = stored.known
+        if (list && !list.saved && stored && other.path.length === intent.path.length) Object.assign(list, { saved: stored.known, copy: true })
         return true
     })
     for (const intent of saved) {
@@ -571,6 +573,8 @@ interface Baseline {
     saved?: StoredValue
     /** What the objects that were saved held then, by token, the latest save last. */
     objects: Map<string, StoredValue>
+    /** The tokens of saved objects that `objects` holds no longer. */
+    dropped: Set<string>
 }
 
 // A plugin keeps few objects of one target that it saves again. Older ones fall back to the target's baselines.
@@ -607,6 +611,18 @@ function withStored(before: StoredValue, saved: StoredValue, fields: ReadonlySet
     }
     if ('node' in before && 'node' in saved) return { kind: saved.kind, node: merge(before.node, saved.node) }
     return withFields(before, saved)!
+}
+
+const messageList = (stored: StoredValue | undefined) => {
+    const list = stored && 'node' in stored && stored.node instanceof ObjectNode && stored.node.children.get('message')
+    return list instanceof MessageListNode ? list : undefined
+}
+
+/** The baseline of a conversation with the rows that the plugin stored since, from another object. */
+function withSavedRows(read: BaselineNode, saved: StoredValue | undefined): BaselineNode {
+    const rows = messageList(saved)?.rows
+    const list = read instanceof ObjectNode && read.children.get('message')
+    return rows && list instanceof MessageListNode ? withRecordField(read as ObjectNode, 'message', new MessageListNode(list.rows, rows)) : read
 }
 
 const conversationTarget = (characterId: string, conversationId: unknown) => JSON.stringify([characterId, conversationId])
@@ -668,7 +684,7 @@ export class PluginReadBaselines {
         let baseline = this.baselines.get(key)
         if (!baseline || baseline.authority !== authority) {
             if (baseline) this.tokens.delete(baseline.token)
-            baseline = { token: crypto.randomUUID(), issued: 0, authority, objects: new Map() }
+            baseline = { token: crypto.randomUUID(), issued: 0, authority, objects: new Map(), dropped: new Set() }
             this.baselines.set(key, baseline)
             this.tokens.set(baseline.token, { kind, target })
         }
@@ -743,6 +759,8 @@ export class PluginReadBaselines {
             if (read.kind !== kind || read.target !== target) throw new PluginReadBaselineError('target')
             const held = baseline!.objects.get(token)
             if (held) return this.compose(kind, target, withFields(baseline!.read, held))
+            // An object that was never saved holds nothing of the saves since the read.
+            if (baseline!.read && !baseline!.dropped.has(token)) return withSavedRows(this.compose(kind, target)!, baseline!.saved)
         }
         if (baseline?.read) {
             if (baseline.saved) newest.differs = true
@@ -834,8 +852,8 @@ export class PluginReadBaselines {
         if (rows) return withRecordField(node as ObjectNode, 'message', new MessageListNode(rows))
         const baseline = this.current(kind, target)
         for (const known of [baseline?.objects.get(getPluginReadToken(value) ?? ''), baseline?.saved, baseline?.read]) {
-            const before = known && 'node' in known && known.node instanceof ObjectNode && known.node.children.get('message')
-            if (before instanceof MessageListNode && before.digest === list.digest) return withRecordField(node as ObjectNode, 'message', before)
+            const before = messageList(known)
+            if (before && before.digest === list.digest) return withRecordField(node as ObjectNode, 'message', before)
         }
         return node
     }
@@ -852,6 +870,7 @@ export class PluginReadBaselines {
         for (const oldest of baseline.objects.keys()) {
             if (baseline.objects.size <= SAVED_OBJECTS_PER_TARGET) break
             baseline.objects.delete(oldest)
+            baseline.dropped.add(oldest)
         }
         // Another object may hold older values in its other fields, and those were not stored.
         if (baseline.read) baseline.saved = withStored(baseline.saved ?? baseline.read, saved, fields)
