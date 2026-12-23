@@ -1085,6 +1085,25 @@ fn active_lease_turns_truncate_into_passive_and_final_release_truncates_the_wal(
     assert_eq!(fs::metadata(wal_path).expect("read final WAL").len(), 0);
 }
 
+/// A page can take its lease between the look at the registry and the truncate of a job store.
+#[test]
+fn a_release_does_not_hold_the_writer_lock_until_an_unregistered_reader_ends() {
+    let (directory, mut store, _) = open_fixture();
+    let reader = rusqlite::Connection::open(directory.path().join("persistent/persistent.sqlite")).unwrap();
+    reader.execute_batch("BEGIN; SELECT count(*) FROM app_kv;").unwrap();
+    store.set_app_kv("device-backup-commit:after-reader", &json!(true)).unwrap();
+    let lease = store.acquire_revision(1).unwrap();
+
+    let started = std::time::Instant::now();
+    store.release_revision(&lease.lease).unwrap();
+    store.checkpoint_or_passive(CheckpointMode::Truncate).unwrap();
+    // Comfortably below the 5s SQLite busy timeout.
+    assert!(started.elapsed() < Duration::from_secs(1));
+
+    let wait: i64 = store.connection.query_row("PRAGMA busy_timeout", [], |row| row.get(0)).unwrap();
+    assert_eq!(wait, 5_000, "Commits still wait for another writer");
+}
+
 #[test]
 fn renderer_session_release_closes_every_attached_lease_and_truncates_the_wal() {
     let (directory, mut store, _) = open_fixture();
