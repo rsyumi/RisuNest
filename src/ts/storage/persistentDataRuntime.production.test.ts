@@ -2206,15 +2206,22 @@ describe('received changes around the selected character or conversation', () =>
     })
 
     it('saves an open character without folders after a received chat', async () => {
-        const { receive, field, live, save, stored, storedChats, saveFailures } = await openHalfReceived(true, ['new-chat'])
+        const { store, runtime, receive, field, live, save, stored, storedChats, saveFailures } = await openHalfReceived(true, ['new-chat'])
         await save()
         await receive([
             { key: field('exists', 'conversation', 'new', 'added'), type: 'set', value: true },
             { key: field('order', 'conversations', 'new'), type: 'set', value: { ids: ['added', 'new-chat'], folders: [] } },
         ])
         expect(await stored()).not.toHaveProperty('chatFolders')
+        // The chat list is edited against the saved one.
+        await save()
+        expect(runtime.editWindowedChatList(runtime.captureSelectedConversationTarget()!, (character) => {
+            character.chats.find(({ id }) => id === 'new-chat')!.name = 'Renamed'
+            return null
+        })).toMatchObject({ kind: 'applied' })
         await save()
         expect(saveFailures).toEqual([])
+        expect((await store.readConversationMetadata('new', 'new-chat'))!.value.conversation.name).toBe('Renamed')
         expect(live().chatFolders).toEqual([])
         expect(await storedChats()).toEqual(['added', 'new-chat'])
     })
