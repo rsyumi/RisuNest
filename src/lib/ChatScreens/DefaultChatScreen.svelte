@@ -415,7 +415,7 @@
         sending = true
         const submittedFiles = [...submittedComposer.composer.attachments]
         const releaseFiles = chatScreenState.holdSending(submittedFiles)
-        const attempt = reserveUserGeneration(reserveChatGeneration)
+        const attempt = !candidateSteps || await candidateStepsSaved() ? reserveUserGeneration(reserveChatGeneration) : null
         const generation = attempt instanceof Promise ? await attempt : attempt
         if (!generation) {
             releaseFiles()
@@ -665,7 +665,7 @@
         if (refuseGenerationWhilePluginsWait()) return
         if ($doingChat || rerollBusy || sending) return
         rerollBusy = true
-        const attempt = reserveUserGeneration(reserveChatGeneration)
+        const attempt = !candidateSteps || await candidateStepsSaved() ? reserveUserGeneration(reserveChatGeneration) : null
         const generation = attempt instanceof Promise ? await attempt : attempt
         if (!generation) {
             rerollBusy = false
@@ -753,21 +753,60 @@
         return true
     }
 
+    // The presses of the reply arrows in one conversation that have not ended yet.
+    interface CandidateSteps {
+        target: NonNullable<ReturnType<typeof persistentRuntime.captureSelectedConversationTarget>>
+        last: Promise<void>
+        /** A press could not step, so the ones that still wait are dropped. */
+        stopped: boolean
+    }
+    let candidateSteps: CandidateSteps | null = null
+
+    async function candidateStepsSaved(): Promise<boolean> {
+        const steps = candidateSteps
+        if (!steps || !isSelectedConversationTarget(steps.target)) return true
+        await steps.last
+        return !steps.stopped && isSelectedConversationTarget(steps.target)
+    }
+
+    // A press waits until the former one is saved, because a window over a changing conversation does not open.
     async function moveCandidateWindowed(direction: -1 | 1) {
         const target = persistentRuntime.captureSelectedConversationTarget()
         if (!target) return null
+        const former = candidateSteps
+        const waits = !!former && isSelectedConversationTarget(former.target)
+        const steps = waits ? former : { target, last: former?.last ?? Promise.resolve(), stopped: false }
+        const turn = steps.last
+        let finish!: () => void
+        const saved = steps.last = new Promise<void>(resolve => { finish = resolve })
+        candidateSteps = steps
+        await turn
         try {
+            if (steps.stopped || $doingChat || !isSelectedConversationTarget(target)) {
+                steps.stopped = true
+                return null
+            }
             const move = await moveWindowedResponseCandidate(
                 openResponseTailWindow,
                 direction,
                 v4,
                 () => persistentRuntime.flushPendingData('select-response-candidate'),
             )
-            if (!move) reportUnopenedHistoryWindow(target)
-            return move
+            if (!move) {
+                steps.stopped = true
+                reportUnopenedHistoryWindow(target)
+                return null
+            }
+            // A press that had to wait was made to step, not to ask for a new response.
+            return waits ? { ...move, lastMessage: null } : move
         } catch (error) {
-            if (!(error instanceof PersistentMutationFencedError)) alertError(error)
+            steps.stopped = true
+            if (error instanceof PersistentMutationFencedError) reportUnopenedHistoryWindow(target)
+            else alertError(error)
             return null
+        } finally {
+            if (candidateSteps === steps && steps.last === saved) candidateSteps = null
+            finish()
         }
     }
 
