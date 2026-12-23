@@ -565,6 +565,30 @@ it.each([['with an ID', undefined], ['without an ID', 5]] as const)('stores the 
 }, 60_000)
 
 it.each([
+    ['{{previous_char_chat}}', 'open 3'], ['{{lastmessage}}', 'open 9'], ['{{previouschatlog::1}}', 'open 1'],
+])('closes the editor of a message saved as %s and shows what it reads', async (macro, read) => {
+    const { row, rowAt, messages, storesMessages } = await mountMovingChat()
+    const editor = () => row()?.querySelector<HTMLTextAreaElement>('.message-edit-area') ?? null
+    const shown = () => row()?.querySelector('.chattext')?.textContent?.trim()
+    row()!.querySelector<HTMLButtonElement>('.button-icon-edit')!.click()
+    await vi.waitFor(() => expect(editor()).not.toBeNull())
+    editor()!.value = `Read ${macro}`
+    editor()!.dispatchEvent(new Event('input', { bubbles: true }))
+    row()!.querySelector<HTMLButtonElement>('.button-icon-edit')!.click()
+
+    const texts = messages.map((message, index) => index === 5 ? `Read ${macro}` : message.data)
+    await storesMessages(texts)
+    await vi.waitFor(() => expect(editor()).toBeNull())
+    await vi.waitFor(() => expect(shown()).toBe(`Read ${read}`))
+
+    // The row moves up before the history of its new place is prepared.
+    rowAt(0)!.querySelector<HTMLButtonElement>('.button-icon-remove')!.click()
+    await storesMessages(texts.slice(1))
+    await vi.waitFor(() => expect(rowAt(4)).toBe(row()))
+    await vi.waitFor(() => expect(shown()).toBe(`Read ${macro === '{{previouschatlog::1}}' ? 'open 2' : read}`))
+}, 60_000)
+
+it.each([
     ['a receive', 'before the next one'], ['a receive', 'during the next one'], ['a receive', 'after the next one'],
     ['a storage-only write', 'before the next one'], ['a storage-only write', 'during the next one'], ['a storage-only write', 'after the next one'],
 ] as const)('stores the text of a message editor opened while %s is installed and saved %s', async (change, saved) => {
