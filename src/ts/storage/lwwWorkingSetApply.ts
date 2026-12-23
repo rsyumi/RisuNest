@@ -8,7 +8,7 @@ import { captureMaterializedCharacter, captureMaterializedConversation, CHARACTE
 import { getCatalogCountMetadata, isWorkingSetCharacterStub, patchCatalogCharacterField } from './workingSetCatalog'
 import { defineOwnEnumerableProperty } from './ownEnumerableProperty'
 import { rootDraft, type RootEntries } from './entryBaselines'
-import { fillShownDetail, isUnusedFirstChat, restoreShownDefaults } from './shownDefaults'
+import { fillShownBaseline, fillShownDetail, isUnusedFirstChat, restoreShownDefaults } from './shownDefaults'
 import { createRootReadPlan, isRootMemberField, planRootMember, readRootPlan, type RootReadPlan } from './storeSelectors'
 
 type CompleteCharacter = character
@@ -379,8 +379,10 @@ export async function applyLwwWorkingSetUnits(
     for (const id of new Set(keys.flatMap(([kind, id, owner]) => kind === 'character' || kind === 'conversation' ? [id]
         : kind === 'order' && id === 'conversations' ? [owner] : []))) {
         const live = charactersById.get(id), before = baselineById.get(id)
-        if (live && !isWorkingSetCharacterStub(live)) restoreShownDefaults(live)
-        if (before) fillShownDetail(before)
+        if (live && !isWorkingSetCharacterStub(live)) {
+            restoreShownDefaults(live)
+            if (before) fillShownBaseline(live, before)
+        } else if (before) fillShownDetail(before)
     }
     afterProjection?.()
     return baseline

@@ -464,6 +464,16 @@ function shellVariablesEqual(before: WindowedCharacterShell, after: WindowedChar
     return before.chats.length === after.chats.length && before.chats.every((chat, i) => sameVariables(chat.scriptstate, after.chats[i].scriptstate))
 }
 
+/** Whether two shells differ at most in defaults that only one of them shows. */
+function sameShell(before: WindowedCharacterShell, beforeCanonical: string, after: WindowedCharacterShell, afterCanonical: string): boolean {
+    if (!shellVariablesEqual(before, after)) return false
+    if (beforeCanonical === afterCanonical) return true
+    const streaming = new Set(['scriptstate', 'isStreaming', 'activeStreamingDisplayOptimizationMode'])
+    return diffFields(['character', before.chaId], before, after, new Set(['chats'])).length === 0 &&
+        before.chats.every((chat, i) => chat.id === after.chats[i].id &&
+            diffFields(['conversation', before.chaId, chat.id ?? ''], chat, after.chats[i], streaming).length === 0)
+}
+
 function sameVariables(left: unknown, right: unknown): boolean {
     if (left === right) return true
     if (!variableMap(left) || !variableMap(right)) return variableMap(left) === variableMap(right) && canonicalValuesEqual(left, right)
@@ -1590,7 +1600,7 @@ export class SaveCoordinator {
             return false
         const beforeShell = captureWindowedCharacterShell(before)
         const beforeCanonical = shellCanonical(beforeShell)
-        if (beforeCanonical !== baseline.shellCanonical || !shellVariablesEqual(baseline.shell, beforeShell)) return false
+        if (!sameShell(baseline.shell, baseline.shellCanonical, beforeShell, beforeCanonical)) return false
         const afterShell = captureWindowedCharacterShell(after)
         if (shellCanonical(afterShell) === beforeCanonical && shellVariablesEqual(beforeShell, afterShell)) return true
 
@@ -4843,7 +4853,7 @@ export class SaveCoordinator {
             if (
                 authority.sessionVersion !== authority.persistedSessionVersion ||
                 authority.totalMessages !== baseline.authority.totalMessages ||
-                current.shellCanonical !== shellCanonical(projectedShell) || !shellVariablesEqual(projectedShell, current.shell)
+                !sameShell(projectedShell, shellCanonical(projectedShell), current.shell, current.shellCanonical)
             ) {
                 throw new WindowedConversationRequiresCompatibilityError(
                     'selected changes have no exact mutation evidence',
@@ -4937,7 +4947,7 @@ export class SaveCoordinator {
         if (
             expectedVersion !== authority.sessionVersion ||
             messageCount !== authority.totalMessages ||
-            shellCanonical(projectedShell) !== current.shellCanonical || !shellVariablesEqual(projectedShell, current.shell)
+            !sameShell(projectedShell, shellCanonical(projectedShell), current.shell, current.shellCanonical)
         ) {
             throw new WindowedConversationRequiresCompatibilityError(
                 'mutation evidence does not explain the selected projection',
@@ -4966,7 +4976,7 @@ export class SaveCoordinator {
         mutations: ConversationMutation[]
         character?: CharacterDetail
     } {
-        if (shellCanonical(projectedShell) !== change.beforeCanonical || !shellVariablesEqual(projectedShell, change.before)) {
+        if (!sameShell(projectedShell, shellCanonical(projectedShell), change.before, change.beforeCanonical)) {
             throw new WindowedConversationRequiresCompatibilityError(
                 'chat-list evidence does not match the persisted baseline',
             )
@@ -5048,9 +5058,8 @@ export class SaveCoordinator {
         if (this.windowedCharacterBaseline) {
             return (
                 captured.windowedCharacter !== null &&
-                captured.windowedCharacter.shellCanonical ===
-                    this.windowedCharacterBaseline.shellCanonical &&
-                shellVariablesEqual(this.windowedCharacterBaseline.shell, captured.windowedCharacter.shell) &&
+                sameShell(this.windowedCharacterBaseline.shell, this.windowedCharacterBaseline.shellCanonical,
+                    captured.windowedCharacter.shell, captured.windowedCharacter.shellCanonical) &&
                 sameWindowedAuthority(
                     captured.windowedCharacter.authority,
                     this.windowedCharacterBaseline.authority,
@@ -6496,9 +6505,8 @@ export class SaveCoordinator {
             return (
                 expected.windowedCharacter !== null &&
                 captured.windowedCharacter !== null &&
-                captured.windowedCharacter.shellCanonical ===
-                    expected.windowedCharacter.shellCanonical &&
-                shellVariablesEqual(expected.windowedCharacter.shell, captured.windowedCharacter.shell) &&
+                sameShell(expected.windowedCharacter.shell, expected.windowedCharacter.shellCanonical,
+                    captured.windowedCharacter.shell, captured.windowedCharacter.shellCanonical) &&
                 sameWindowedAuthority(
                     captured.windowedCharacter.authority,
                     expected.windowedCharacter.authority,

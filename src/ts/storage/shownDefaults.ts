@@ -50,7 +50,7 @@ export function recordShownDefaults(stored: object, storedChats: number, shown: 
     const openedAt = shownCharacters.get(shown.chaId)?.fields.get('creation_date')
     if (before.creation_date === undefined && openedAt !== undefined) after.creation_date = openedAt
     const firstChat = firstChats.get(shown.chaId)
-    if (storedChats === 0 && firstChat && firstChat.storedAt === undefined && shown.chats.length === 1) shown.chats[0].id = firstChat.id
+    if (storedChats === 0 && firstChat?.unused && shown.chats.length === 1) shown.chats[0].id = firstChat.id
     const fields = new Map<string, unknown>()
     for (const field of CHARACTER_FIELDS) {
         if (before[field] === undefined && after[field] !== undefined) fields.set(field, canonicalClone(after[field]))
@@ -104,6 +104,21 @@ export function withShownConversationDefaults<T extends Pick<Partial<Chat>, 'fmI
     const shown = characterId === undefined ? undefined : shownCharacters.get(characterId)
     if (!shown) return conversation
     return { ...conversation, fmIndex: conversation.fmIndex ?? shown.greeting, localLore: conversation.localLore ?? [] }
+}
+
+/** A stored chat with the defaults that `live`, the page's copy of it, shows for fields the stored one lacks. */
+export function withDefaultsShownBy(live: Chat, stored: Chat): Chat {
+    const filled = { ...stored }
+    if (stored.fmIndex === undefined && isShownDefault(['conversation', live.id ?? ''], 'fmIndex', live.fmIndex)) filled.fmIndex = live.fmIndex
+    if (stored.localLore === undefined && isShownDefault(['conversation', live.id ?? ''], 'localLore', live.localLore)) filled.localLore = []
+    return filled
+}
+
+/** Shows on the saved copy of a character every default its page shows, so that none of them looks like an edit. */
+export function fillShownBaseline(live: Pick<character, 'chats'>, saved: Pick<character, 'chaId' | 'chats'>): void {
+    fillShownDetail(saved)
+    const shown = new Map(live.chats.map((chat) => [chat.id, chat]))
+    saved.chats = saved.chats.map((chat) => shown.has(chat.id) ? withDefaultsShownBy(shown.get(chat.id)!, chat) : chat)
 }
 
 const createFirstChat = (id: string): Chat => ({ message: [], note: '', name: 'Chat 1', localLore: [], id })
