@@ -106,6 +106,8 @@ import { presetRootFields } from './effectiveIdentityState'
 export { canonicalJson }
 
 const SAVE_DEBOUNCE_MS = 500
+/** Passes of one save that may follow each other without a commit or a newer edit. */
+const UNCHANGED_PASS_LIMIT = 8
 /** Official publishes upload the full database snapshot, so they are spaced like upstream's save loop. */
 const OFFICIAL_PUBLISH_MIN_INTERVAL_MS = 3_000
 /** How long changes that a save left can be put off by further ones. Above the checkpoint interval of a reply. */
@@ -3512,8 +3514,15 @@ export class SaveCoordinator {
             await this.retryPublicationCleanup()
         }
         this.restUnsavedAt = null
+        let previousPass = ''
+        let repeatedPasses = 0
         while (true) {
             localState.settled = false
+            // Without a commit or a newer edit, the next pass finds what this one did. The retry timer spaces such passes out.
+            const pass = `${this.revision}:${this.dirtyGeneration}`
+            repeatedPasses = pass === previousPass ? repeatedPasses + 1 : 0
+            previousPass = pass
+            if (repeatedPasses > UNCHANGED_PASS_LIMIT) throw new Error('Pending changes could not be settled')
             // The previous pass no longer reads its entries, so they may fold again.
             releaseConversationMutationCaptures(capturedConversationMutations)
             if (this.pendingCharacterAddition && !this.pendingCharacterAddition.locallyAdded) {
@@ -4488,6 +4497,15 @@ export class SaveCoordinator {
                 list.before = withSelectedMetadata(list.before, stored)
                 list.beforeCanonical = shellCanonical(list.before)
             }
+            this.dropSettledChatListChange()
+        }
+    }
+
+    /** No commit follows to settle a chat-list change that the stored state already holds. */
+    private dropSettledChatListChange(): void {
+        const list = this.pendingWindowedChatListChange
+        if (list && shellCanonical(list.after) === list.beforeCanonical && shellVariablesEqual(list.before, list.after)) {
+            this.pendingWindowedChatListChange = null
         }
     }
 
@@ -4549,6 +4567,11 @@ export class SaveCoordinator {
                     if (changed && this.dependencies.officialPublisher) this.deferPublication(durable)
                     const activation = this.pendingWindowedActivationChange?.change.conversation
                     if (activation && metadataChanged) activation.after = mergeWindowedMetadata(expectedMetadata, localMetadata, activation.after)
+                    const list = this.pendingWindowedChatListChange
+                    const listed = list?.after.chats.find((chat) => chat.id === authority.conversationId)
+                    if (list && listed && metadataChanged) {
+                        list.after = withSelectedMetadata(list.after, mergeWindowedMetadata(expectedMetadata, localMetadata, listed))
+                    }
                     this.installWindowedMetadata(baseline, metadata, 'local')
                     if (patch) this.dependencies.onLiveUnitsCommitted?.(conversationPatchKeys(conversations))
                     await this.prepareWindowedRevision(durable)
