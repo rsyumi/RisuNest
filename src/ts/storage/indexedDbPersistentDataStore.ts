@@ -2673,7 +2673,8 @@ export class IndexedDbPersistentDataStore implements PersistentDataStore {
             await this.reorderConversations(transaction, generation, { type: 'reorder', characterId: field, conversationIds: order.ids })
             const detail = await requestResult<StoredRecord<CharacterDetail> | undefined>(transaction.objectStore('characters').get(this.characterKey(generation, field)))
             if (!detail) throw new TypeError('Missing character parent')
-            detail.value.chatFolders = structuredClone(order.folders) as typeof detail.value.chatFolders
+            // As in the native store, a character without folders gets no empty list.
+            if (detail.value.chatFolders !== undefined || order.folders.length > 0) detail.value.chatFolders = structuredClone(order.folders) as typeof detail.value.chatFolders
             await this.putCharacter(transaction, generation, detail.value)
             return
         }
