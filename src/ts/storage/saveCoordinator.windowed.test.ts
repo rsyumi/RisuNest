@@ -1509,6 +1509,74 @@ describe('SaveCoordinator', () => {
             return { harness, overlay, store, other, revision }
         }
 
+        it.each([
+            ['name', 'a newer value', 'accepted'],
+            ['folderId', 'a newer value', 'accepted'],
+            ['localLore', 'a newer value', 'accepted'],
+            ['name', 'the value before', 'accepted'],
+            ['folderId', 'the value before', 'accepted'],
+            ['name', 'a newer value', 'refused'],
+            ['name', 'a newer value', 'conflicting'],
+            ['folderId', 'the value before', 'conflicting'],
+        ] as const)('saves %s set directly to %s over an unsaved chat-list change of it (first commit %s)', async (field, to, first) => {
+            let refuse = first === 'refused'
+            const { harness, other, revision } = await makeDurableWindowedHarness([], () => refuse && !(refuse = false))
+            const { coordinator, projectedConversation } = harness
+            const value = (text: string) => field === 'localLore' ? [{ key: text, content: text, comment: '' }] : text
+            const before = projectedConversation[field]
+            const draft = makeWindowedProjection()
+            draft.projectedConversation[field] = value('listed')
+            expect(coordinator.recordWindowedChatListChange(
+                harness.authority()! as WindowedConversationPersistenceAuthority, harness.selected(), draft.character,
+            )).toBe(true)
+            projectedConversation[field] = value('listed')
+
+            const edited = to === 'a newer value' ? value('edited') : before
+            if (edited === undefined) delete projectedConversation[field]
+            else projectedConversation[field] = edited
+            coordinator.markPersistentDataDirty(0)
+            if (first === 'conflicting') await other.commit({ expectedRevision: revision, unitMutations: [
+                { type: 'set', key: JSON.stringify(['conversation', 'char-a', 'two', 'note']), value: 'received' },
+            ] })
+            const saved = coordinator.flushPendingDataLocally('direct-edit')
+            if (first === 'refused') {
+                await expect(saved).rejects.toThrow('Page write failed')
+                await coordinator.flushPendingDataLocally('retry')
+            } else await saved
+            // Anything left behind would keep another chat from opening.
+            expect(coordinator.hasPendingPersistenceWork).toBe(false)
+
+            harness.database.username = 'Changed afterwards'
+            coordinator.markPersistentDataDirty(0)
+            await coordinator.flushPendingDataLocally('later-change')
+            const stored = (await other.readConversation('char-a', 'two'))!.value
+            expect(stored[field]).toEqual(edited)
+            expect(projectedConversation[field]).toEqual(edited)
+            expect(stored.note).toBe(first === 'conflicting' ? 'received' : '')
+            expect((await other.readRoot()).value.username).toBe('Changed afterwards')
+        })
+
+        it('ends a save whose passes never settle and stores the change with the next one', async () => {
+            const { harness, other } = await makeDurableWindowedHarness([])
+            const stored = (await other.readRoot()).value.username
+            let settled = false
+            let reads = 0
+            // Until it settles, every second read shows a change that the next pass no longer finds.
+            Object.defineProperty(harness.database, 'username', { enumerable: true, get: () => {
+                if (++reads > 200) throw new Error('The save does not end')
+                return settled || reads % 2 === 0 ? 'Changed' : stored
+            } })
+            harness.coordinator.markPersistentDataDirty(0)
+            await expect(harness.coordinator.flushPendingDataLocally('unsettled')).rejects.toThrow('could not be settled')
+            expect(harness.coordinator.hasPendingPersistenceWork).toBe(true)
+
+            settled = true
+            reads = 0
+            await harness.coordinator.flushPendingDataLocally('settled')
+            expect((await other.readRoot()).value.username).toBe('Changed')
+            expect(harness.coordinator.hasPendingPersistenceWork).toBe(false)
+        })
+
         it.each(['synced', 'reverted'])('allows switching after an activation edit is %s', async (action) => {
             const { harness, other, revision } = await makeDurableWindowedHarness([])
             const { coordinator } = harness

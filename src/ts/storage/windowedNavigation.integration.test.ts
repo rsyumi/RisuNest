@@ -1696,6 +1696,46 @@ describe('selected chat list edits', () => {
         })
     })
 
+    it.each([
+        ['the character', ['character', ownerId, 'name']],
+        ['the other chat', ['conversation', ownerId, 'sibling-chat', 'name']],
+    ] as const)('saves a chat-list change made while a new name of %s is received, and what follows it', async (_, key) => {
+        await withWindowedWriters(async ({ app, other, reopen, saveFailures }) => {
+            const { runtime, stores } = app
+            runtime.store.lwwStageReceive = async () => {}
+            runtime.store.lwwFinishReceive = async () => {}
+            // IndexedDB has no native LWW transport. Apply the received name on the second connection.
+            runtime.store.lwwApplyReceive = async () => {
+                const unit = { key: JSON.stringify(key), type: 'set', value: 'Renamed elsewhere' } as const
+                const { revision } = await other.commit({ expectedRevision: (await other.readRoot()).revision, unitMutations: [unit] })
+                expect(runtime.editWindowedChatList(runtime.captureSelectedConversationTarget()!, (candidate) => {
+                    candidate.chats[0].name = 'Renamed in the list'
+                    return null
+                }).kind).toBe('applied')
+                return { revision, affectedKeys: [unit.key], heldKeys: [], deferredKeys: [] }
+            }
+            await runtime.applyLwwReceive({ bindingAuthority: '1', requestId: 'synthetic', changes: [],
+                progress: { kind: 'server', cursor: '1' }, admittedTimeUpperMs: '100' })
+            await runtime.flushPendingData('list-edit')
+
+            stores.DBState.db.username = 'Changed afterwards'
+            runtime.markPersistentDataDirty(1)
+            await runtime.flushPendingData('later-change')
+            expect(saveFailures).toEqual([])
+            const reader = await reopen()
+            const expected = { character: `Synthetic ${ownerId}`, sibling: 'Synthetic chat',
+                [key[0] === 'character' ? 'character' : 'sibling']: 'Renamed elsewhere' }
+            expect((await reader.readRoot()).value.username).toBe('Changed afterwards')
+            expect((await reader.readCharacter(ownerId))?.value.name).toBe(expected.character)
+            expect((await reader.readConversation(ownerId, selectedId))?.value.name).toBe('Renamed in the list')
+            expect((await reader.readConversation(ownerId, 'sibling-chat'))?.value.name).toBe(expected.sibling)
+            const live = stores.DBState.db.characters[0]
+            expect([live.name, live.chats[0].name, live.chats[1].name])
+                .toEqual([expected.character, 'Renamed in the list', expected.sibling])
+            expect(await runtime.activateConversation('sibling-chat')).toBe(true)
+        })
+    })
+
     it('keeps a later remote note after projecting a different sync unit against a newer head', async () => {
         await withWindowedWriters(async ({ app, other }) => {
             const { runtime } = app
