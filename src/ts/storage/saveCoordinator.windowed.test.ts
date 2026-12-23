@@ -1595,7 +1595,7 @@ describe('SaveCoordinator', () => {
             const { harness, store, other } = await makeDurableWindowedHarness([])
             const { coordinator, projectedConversation } = harness
             const stored = async () => (await other.readConversation('char-a', 'two'))!.value
-            const shown = (chat: { name: string; note: string; folderId?: string }) => ({ name: chat.name, note: chat.note, folderId: chat.folderId })
+            const shown = (chat: Chat | Record<string, unknown>) => ({ name: chat.name, note: chat.note, folderId: chat.folderId })
             const before = shown(projectedConversation)
             const typed = { name: 'typed name', note: 'typed note', folderId: 'folder' }
             const commit = store.commit.bind(store)
