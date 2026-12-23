@@ -338,7 +338,7 @@ export const languageChineseTraditional = {
             "這可能是 CORS 錯誤。由於瀏覽器限制，此問題只會在網頁版發生。請嘗試使用桌面本機版或其他版本的 RisuNest",
         "networkFetchPlain": "這可能是一般 Fetch 錯誤。請嘗試在設定中停用「強制一般 Fetch」",
         "requestLogRemoved": "此請求記錄已被移除",
-        "requestLogRemovedDesc": "重新啟動應用程式或重新整理畫面後，請求記錄就會刪除。",
+        "requestLogRemovedDesc": "只會保留最近的請求記錄，重新啟動應用程式或重新整理畫面後就會刪除。",
         "coldStorageIncompleteRestoreConfirm": (characterNames: string, unavailableCount: number, unresolvedCount: number, includeQuestion = true) =>
             `無法復原 ${characterNames || "未知角色"} 的冷儲存資料。${unresolvedCount > 0 ? `有 ${unresolvedCount} 個項目無法連結到角色。` : ""}\n\n若繼續，${unavailableCount} 個冷儲存項目將無法使用，受影響的角色或對話資料可能永久遺失。${includeQuestion ? "\n\n仍要繼續不完整的復原嗎？" : ""}`,
     },

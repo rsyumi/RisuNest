@@ -251,7 +251,7 @@ export const languageEnglish = {
             "This can be a CORS error. this only happens when using web version due to limitations of the browser. try using desktop local version, or other version of RisuNest.",
         networkFetchPlain: "This can be a plain fetch error. try disabling force plain fetch option in settings.",
         requestLogRemoved: "This request log was deleted.",
-        requestLogRemovedDesc: "Request logs are deleted when you restart or refresh the app.",
+        requestLogRemovedDesc: "Only the latest request logs are kept. They are deleted when you restart or refresh the app.",
         coldStorageIncompleteRestoreConfirm: (characterNames: string, unavailableCount: number, unresolvedCount: number, includeQuestion = true) =>
             `Cold storage data for ${characterNames || "unknown characters"} could not be restored.${unresolvedCount > 0 ? ` ${unresolvedCount} item(s) could not be linked to a character.` : ""}\n\nIf you continue, ${unavailableCount} cold storage item(s) will remain unavailable, and the affected character or chat data may be permanently lost.${includeQuestion ? "\n\nContinue with the incomplete restore anyway?" : ""}`,
     },
