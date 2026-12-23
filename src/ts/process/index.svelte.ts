@@ -2,8 +2,8 @@ import { refuseGenerationWhilePluginsWait } from '../plugins/pluginStartupRefusa
 import { resolvePinnedConversationPosition } from '../plugins/pinnedConversationPosition'
 import { registerGeneratingConversation } from '../storage/generatingConversationRegistry'
 import { openGenerationRequestPhase } from './generationRequestPhase'
-import { activeRerollConversations, recoverInterruptedReroll } from '../durableReroll'
-import { rerollRows } from '../responseVariants'
+import { activeRerollConversations, openRerollTail, recoverInterruptedReroll } from '../durableReroll'
+import { rerollRows, withOwnRerollWrites } from '../responseVariants'
 import { noteGenerationMessage, noteGenerationStarted } from './generationEnd'
 import { boundedGenerationFallbackReason } from './boundedGenerationAdmission'
 import { generationDiagnostics, type GenerationDiagnosticAdmission, type GenerationDiagnosticFallback, type GenerationDiagnosticOutcome, type GenerationDiagnosticPhase, type GenerationDiagnosticPhaseDetails, type GenerationDiagnosticTrace, type GenerationFailureReason, type GenerationSavePath } from '../generationDiagnostics'
@@ -710,7 +710,7 @@ export async function openSelectedHistoryWindow(options: {
 }
 
 /**
- * A send goes on from the reply that the chat shows, so a reroll that no longer runs ends first and keeps its reply.
+ * A reroll that no longer runs ends before a send as it does when its chat opens.
  * Returns false when the conversation could not be written.
  */
 async function settleInterruptedReroll(
@@ -724,11 +724,11 @@ async function settleInterruptedReroll(
     if (!recovery) return true
     const target = captureSelectedConversationTarget()
     if (target && getHistoryWindowMemoryMode(true) !== null) {
-        // The tail from the message before the reroll holds everything recovery rewrites.
-        const window = await openSelectedHistoryWindow({ tailStart: () => Math.max(recovery.startIndex - 1, 0), signal })
+        const window = await openRerollTail(tailStart => openSelectedHistoryWindow({ tailStart, signal }), recovery)
         if (!window) return false
         try {
-            recoverInterruptedReroll(window.chat, window.controller, true)
+            if (window.chat.id !== target.conversationId) return false
+            recoverInterruptedReroll(window.chat, window.controller)
         } finally {
             window.release()
         }
@@ -737,7 +737,7 @@ async function settleInterruptedReroll(
         try {
             const chat = selected()
             const session = lease?.session ?? null
-            if (chat) reportConversationWrite(session, onCommitted, () => recoverInterruptedReroll(chat, session, true))
+            if (chat) reportConversationWrite(session, onCommitted, () => recoverInterruptedReroll(chat, session))
         } finally {
             lease?.release()
         }
@@ -1099,6 +1099,8 @@ conversationResources: GenerationConversationResources):Promise<boolean> {
         if (start === -1) return chat
         let end = parsed.length
         while (parsed[end - 1] === messages[end - 1]) end--
+        const { rerollRecovery } = chat
+        if (rerollRecovery) Object.assign(chat, withOwnRerollWrites({ rerollRecovery }, messages, parsed))
         if (!controller.applyRange(start, end - start, parsed.slice(start, end), end - start === 1 ? 'edit' : 'replace-range')) {
             throw new PersistentMutationFencedError()
         }

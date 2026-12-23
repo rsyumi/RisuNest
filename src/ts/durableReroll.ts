@@ -10,6 +10,7 @@ import { toAbsoluteIndex } from './process/historyWindowIndex'
 import {
     addResponseCandidate,
     captureResponseVariants,
+    holdsRerollStart,
     projectResponseVariant,
     recoverRerollMessages,
     rerollStart,
@@ -74,9 +75,9 @@ export function replaceResponseTail(
     }
 }
 
-export function recoverInterruptedReroll(chat: Chat, session: ResponseTailWriter, keepReply = false): boolean {
+export function recoverInterruptedReroll(chat: Chat, session: ResponseTailWriter): boolean {
     if (!chat.rerollRecovery) return false
-    const messages = recoverRerollMessages(chat, keepReply)
+    const messages = recoverRerollMessages(chat)
     // Keep the unchanged prefix outside the mutation and copy budget.
     let start = 0
     while (start < chat.message.length && chat.message[start] === messages[start]) start++
@@ -237,6 +238,22 @@ export async function openResponseTail(open: OpenResponseTail): Promise<Response
     }
 }
 
+/**
+ * Opens a tail window that holds everything the recovery of a reroll rewrites. Messages removed before the reroll
+ * leave its recorded start too high, so the window widens until it holds the row that marks the start.
+ */
+export async function openRerollTail(open: OpenResponseTail, recovery: RerollRecovery): Promise<ResponseTailWindow | null> {
+    let count = 0
+    for (;;) {
+        const window = await open((total) => Math.max(Math.min(recovery.startIndex - 1, total - count), 0))
+        if (!window) return null
+        const stored = window.chat.rerollRecovery
+        if (!stored || window.controller.absoluteStartIndex === 0 || holdsRerollStart(window.chat, stored)) return window
+        count = Math.max(count, window.chat.message.length, RESPONSE_TAIL_MESSAGES) * 2
+        window.release()
+    }
+}
+
 export interface WindowedResponseCandidateMove {
     moved: boolean
     /** The serialized last message when nothing moved but a response exists to generate a new candidate for. */
@@ -312,10 +329,10 @@ export async function generateWindowedResponseCandidate(
                 // A failed reopen is not retried, so the recovery stays stored as it is.
                 if (reopenFailed || !options.isCurrent()) return undefined
                 window = await options.open(total => Math.max(0, Math.min(start, total - windowLength)))
-                const boundary = window?.chat.rerollRecovery?.startIndex
-                if (window && boundary !== undefined && window.controller.absoluteStartIndex > boundary) {
+                const recovery = window?.chat.rerollRecovery
+                if (window && recovery && !holdsRerollStart(window.chat, recovery)) {
                     window.release()
-                    window = await options.open(() => Math.max(0, boundary - 1))
+                    window = await openRerollTail(options.open, recovery)
                 }
                 if (!window) reopenFailed = true
                 return window?.chat

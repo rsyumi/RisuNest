@@ -1892,23 +1892,24 @@ describe('a windowed send through the production runtime', () => {
 
         it.each([
             ['an edited reply', 'edited', true, ['edited answer'], ['former']],
-            ['an unchanged reply', 'partial', true, ['partial answer'], ['former']],
+            ['an edited reply after earlier messages were deleted', 'edited', true, ['edited answer'], ['former'], 1400],
             ['the message after an edited reply', 'edited', false, ['edited', 'answer'], ['edited', 'answer']],
-            ['the message after an unchanged reply', 'partial', false, ['partial', 'answer'], ['partial', 'answer']],
-        ])('keeps %s of a reroll that was left unfinished', async (_name, text, continued, expected, back) => {
+            ['the former response of an unchanged reply', 'partial', true, ['former answer'], ['former answer']],
+            ['the former response of an unchanged reply and the message after it', 'partial', false, ['former', 'answer'], ['former', 'answer']],
+        ])('keeps %s of a reroll that was left unfinished', async (_name, text, continued, expected, back, startIndex = 999) => {
             const partial = { role: 'char', data: 'partial', chatId: 'id-999' } as Message
             expect(await answerAfter(async () => undefined, { continue: continued }, (seed) => {
                 const chat = seed.characters[0].chats[0]
                 chat.message[999] = { ...partial, data: text }
                 chat.rerollRecovery = {
-                    attemptId: 'attempt', phase: 'generating', startIndex: 999, anchorId: 'id-998', responseCount: 1,
+                    attemptId: 'attempt', phase: 'generating', startIndex, anchorId: 'id-998', responseCount: 1,
                     original: [{ role: 'char', data: 'former', chatId: 'former' }],
                     outputs: { 'id-999': partial }, firstOutput: { id: 'id-999', offset: 0 },
                 }
             })).toEqual({ sent: true, stored: [...last.slice(0, 9), ...expected], alerts: [] })
             const { rerollRecovery, message } = (await current.store.readConversation('character-a', 'chat-a'))!.value
             expect(rerollRecovery).toBeUndefined()
-            expect(message[999].responseVariants?.candidates.map(({ messages }) => messages[0].data)).toEqual(['former', text])
+            expect(message[999].responseVariants?.candidates.map(({ messages }) => messages[0].data)).toEqual(text === 'edited' ? ['former', text] : undefined)
             expect((await formerResponse()).slice(-back.length)).toEqual(back)
         })
 
@@ -1918,6 +1919,47 @@ describe('a windowed send through the production runtime', () => {
                 expect(await rerollDuring(() => changeConversation(edit(999, 'edited')), { request: 2, failing, configure })).toEqual({
                     completed: false, stored: ['m989', ...last.slice(0, 9), text], former: ['m989', ...last], alerts: ['provider failure'] })
             }
+        })
+
+        it('counts what the own scripts of a reroll change in its reply as the reply when it breaks off', async () => {
+            const lua = (code: string) => (seed: Database) => void (seed.characters[0].triggerscript = [
+                { comment: '', type: 'manual', conditions: [], effect: [{ type: 'triggerlua', code }] }] as never)
+            const rule = (text: string, out: string) => (seed: Database) => void (seed.characters[0].customscript = [
+                { comment: '', type: 'editoutput', in: text, out, ableFlag: false }] as never)
+            const mark = lua(`function onOutput(id)
+                local index = getChatLength(id) - 1
+                setChat(id, index, getChat(id, index).data .. '!')
+            end`)
+            for (const [script, changed, failing = 2] of [
+                [mark, 'answer!'],
+                [(seed: Database) => void (seed.characters[0].triggerscript = [{ comment: '', type: 'output', conditions: [], effect: [
+                    { type: 'modifychat', index: '999', value: 'script' }] }] as never), 'script'],
+                [rule('answer', 'script{{setvar::a::1}}'), 'script'],
+                [rule(' more', '@@inject'), 'answer', 3],
+            ] as const) {
+                let reply: string | undefined
+                const read = () => changeConversation(session => { reply = session.readRange(session.totalMessages - 1, 1).messages[0].data })
+                const configure = (seed: Database) => { seed.autoContinueMinTokens = 100; script(seed) }
+                expect(await rerollDuring(read, { request: failing, failing, configure })).toEqual({
+                    completed: false, stored: ['m989', ...last], former: ['m989', ...last], alerts: ['provider failure'] })
+                expect(reply).toBe(changed)
+            }
+            expect(await rerollDuring(() => changeConversation(edit(999, 'edited')), { request: 2, failing: 3,
+                configure: (seed) => { seed.autoContinueMinTokens = 100; mark(seed) } })).toEqual({
+                completed: false, stored: ['m989', ...last.slice(0, 9), 'edited more!'], former: ['m989', ...last], alerts: ['provider failure'] })
+        })
+
+        if (!windowed) it.each(['a continuation', 'a reroll'])('keeps a change made while an output listener of %s waits before it sets a variable', async (kind) => {
+            const { language } = await import('../../lang')
+            const change = kind === 'a reroll' ? append : edit(999, 'edited')
+            vi.mocked((await import('../alert')).alertInput).mockImplementationOnce(async () => { await changeConversation(change); return '' })
+            const listener = (seed: Database) => void (seed.characters[0].triggerscript = [{ comment: '', type: 'manual', conditions: [], effect: [{ type: 'triggerlua',
+                code: `listenEdit('editOutput', function(id, value) alertInput(id, 'q'):await() setChatVar(id, 'a', '1') return value end)` }] }] as never)
+            const alerts = [language.generationConversationChanged]
+            if (kind === 'a reroll') expect(await rerollDuring(async () => undefined, { configure: listener }))
+                .toEqual({ completed: false, stored: [...last, 'added'], former: [...last, 'added'], alerts })
+            else expect(await answerAfter(async () => undefined, { continue: true }, listener))
+                .toEqual({ sent: false, stored: [...last.slice(0, 9), 'edited'], alerts })
         })
 
         it('restores the former response when an unchanged reroll is stopped while it streams', async () => {

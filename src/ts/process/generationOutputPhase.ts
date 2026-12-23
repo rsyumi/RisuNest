@@ -230,6 +230,11 @@ export function beginGenerationOutputScript(observer: ConversationCommitObserver
     return observer && scripts.get(observer)?.begin()
 }
 
+/** Whether a script with this observer belongs to a generation that is writing its reply. */
+export function isGenerationOutputObserver(observer: ConversationCommitObserver | undefined): boolean {
+    return !!observer && scripts.has(observer)
+}
+
 export function getGenerationOutputScript(observer: ConversationCommitObserver | undefined) {
     return observer && scripts.get(observer)?.current()
 }

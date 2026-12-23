@@ -143,11 +143,34 @@ export function trackRerollOutput(chat: Chat, message: Message, index?: number, 
         }
         // A continuation of a row that someone edited holds their text. The record keeps the text from before the edit,
         // so a recovery does not take the row for its own.
-        const written = chat.message[uniqueMessageIndex(chat.message, previousId)]
+        const row = index === undefined ? undefined : chat.message[toWindowIndex(chat, index)]
+        const written = previousId && row?.chatId === previousId ? row
+            : chat.message[uniqueMessageIndex(chat.message, previousId)]
         const recorded = previousId ? recovery.outputs[previousId] : undefined
         if (!written || isOwnedOutput(recovery, written)) recovery.outputs[message.chatId] = safeStructuredClone(message)
         else if (recorded) recovery.outputs[message.chatId] = recorded
     }
+}
+
+/**
+ * Conversation metadata whose record of a running reroll takes over the changes that the reroll itself made to its
+ * rows, as its output scripts do. A row that someone edited before keeps its record, so it still counts as edited.
+ */
+export function withOwnRerollWrites<T extends { rerollRecovery?: unknown }>(
+    metadata: T, before: readonly Message[], after: readonly Message[],
+): T {
+    const recovery = metadata.rerollRecovery as RerollRecovery | undefined
+    if (recovery?.phase !== 'generating') return metadata
+    const changed: Record<string, Message> = {}
+    for (const id of Object.keys(recovery.outputs)) {
+        const written = before[uniqueMessageIndex(before, id)]
+        const next = after[uniqueMessageIndex(after, id)]
+        if (written && next && isOwnedOutput(recovery, written) && !sameStoredMessage(written, next)) {
+            changed[id] = safeStructuredClone(next)
+        }
+    }
+    if (!Object.keys(changed).length) return metadata
+    return { ...metadata, rerollRecovery: { ...recovery, outputs: { ...recovery.outputs, ...changed } } }
 }
 
 function isOwnedOutput(recovery: RerollRecovery, message: Message): boolean {
@@ -159,6 +182,13 @@ function uniqueMessageIndex(messages: readonly Message[], id: string | undefined
     if (!id) return -1
     const first = messages.findIndex(message => message.chatId === id)
     return first >= 0 && messages.findLastIndex(message => message.chatId === id) === first ? first : -1
+}
+
+/** Whether the loaded part of the conversation holds the row that marks where the reroll started. */
+export function holdsRerollStart(chat: Chat, recovery: RerollRecovery): boolean {
+    const first = recovery.firstOutput
+    if (!first && !recovery.anchorId) return toWindowIndex(chat, recovery.startIndex) >= 0
+    return uniqueMessageIndex(chat.message, first ? first.id : recovery.anchorId) >= (first?.offset ?? 0)
 }
 
 export function rerollStart(chat: Chat, recovery: RerollRecovery): number {
@@ -245,9 +275,9 @@ function sameStoredMessage(left: Message, right: Message): boolean {
 
 /**
  * The messages after an interrupted reroll. An unchanged partial reply gives way to the former response.
- * One that someone edited, or any reply with `keepReply`, stays the current response beside the former one.
+ * One that someone edited stays the current response beside the former one.
  */
-export function recoverRerollMessages(chat: Chat, keepReply = false): Message[] {
+export function recoverRerollMessages(chat: Chat): Message[] {
     const recovery = chat.rerollRecovery
     if (!recovery || recovery.phase === 'prepared') return chat.message
     let start = rerollStart(chat, recovery)
@@ -270,7 +300,7 @@ export function recoverRerollMessages(chat: Chat, keepReply = false): Message[] 
     const following = new Set(recovery.followingIds)
     const isOutput = (message: Message) => !!message.chatId && !following.has(message.chatId)
         && (message.chatId === recovery.firstOutput?.id || !!recovery.outputs[message.chatId])
-    if (former.at(-1)?.role === 'char' && rows.some(row => isOutput(row) && (keepReply || !isOwnedOutput(recovery, row)))) {
+    if (former.at(-1)?.role === 'char' && rows.some(row => isOutput(row) && !isOwnedOutput(recovery, row))) {
         const end = rows.findLastIndex(isOutput) + 1
         const reply = rows.slice(0, end).filter(row => !row.chatId || !following.has(row.chatId))
         const kept = addResponseCandidate(captureResponseVariants(former, v4), reply, v4)

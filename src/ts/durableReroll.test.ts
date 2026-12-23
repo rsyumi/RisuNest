@@ -458,6 +458,25 @@ describe('response candidates over a history window', () => {
         expect(recoverRerollMessages(reopened).slice(98).map((entry) => entry.data)).toEqual(['m98', 'm99'])
     })
 
+    it('finds a long new response after messages before it were deleted', async () => {
+        const conversation = storedConversation(longConversation(100))
+        const lines = Array.from({ length: 12 }, (_, index) => message(`line${index}`))
+        const result = await generateWindowedResponseCandidate({
+            ...conversation.options,
+            generate: async () => {
+                conversation.stored.metadata.rerollRecovery!.firstOutput = { id: lines[0].chatId!, offset: 0 }
+                conversation.stored.messages.push(...structuredClone(lines))
+                conversation.stored.messages.splice(0, 10)
+                return true
+            },
+        })
+        expect(result).toMatchObject({ completed: true })
+        expect(conversation.flushed().messages.slice(88).map((entry) => entry.data)).toEqual(['m98', ...lines.map((entry) => entry.data)])
+        const { open, createId, flush } = conversation.options
+        expect(await moveWindowedResponseCandidate(open, -1, createId, flush)).toEqual({ moved: true, lastMessage: null })
+        expect(conversation.flushed().messages.slice(88).map((entry) => entry.data)).toEqual(['m98', 'm99'])
+    })
+
     it('does nothing when the last message changed after confirmation', async () => {
         const conversation = storedConversation(longConversation(10))
         const before = structuredClone(conversation.stored)
@@ -572,6 +591,38 @@ describe('response candidates over a history window', () => {
         const recovered = recoverRerollMessages(chat)
         expect(recovered.map(row => row.data)).toEqual(['question', 'plugin edit'])
         expect(recovered[1].responseVariants?.candidates.map(({ messages }) => messages.map(row => row.data))).toEqual([['original'], ['plugin edit']])
+    })
+
+    it('keeps a message that a plugin put into an edited reply apart from the reply', () => {
+        const [first, second] = [message('first'), message('second')]
+        const chat: Chat = {
+            id: 'chat', name: '', note: '', localLore: [],
+            message: [message('question', 'user'), { ...first, data: 'edited' }, message('plugin'), second],
+            rerollRecovery: {
+                attemptId: 'attempt', phase: 'generating', startIndex: 1, original: [message('original')], responseCount: 1,
+                firstOutput: { id: first.chatId!, offset: 0 }, followingIds: ['message:plugin'],
+                outputs: { [first.chatId!]: first, [second.chatId!]: second },
+            },
+        }
+        expect(recoverInterruptedReroll(chat, null)).toBe(true)
+        expect(chat.message.map(row => row.data)).toEqual(['question', 'edited', 'second', 'plugin'])
+        const variants = chat.message[2].responseVariants
+        expect(variants?.candidates.map(({ messages }) => messages.map(row => row.data))).toEqual([['original'], ['edited', 'second']])
+    })
+
+    it('restores the former response of an unchanged reply whose other message a plugin put back', () => {
+        const [first, second] = [message('first'), message('second')]
+        const chat: Chat = {
+            id: 'chat', name: '', note: '', localLore: [],
+            message: [message('question', 'user'), first, { ...second, data: 'put back' }],
+            rerollRecovery: {
+                attemptId: 'attempt', phase: 'generating', startIndex: 1, original: [message('original')], responseCount: 1,
+                firstOutput: { id: first.chatId!, offset: 0 }, followingIds: [second.chatId!],
+                outputs: { [first.chatId!]: structuredClone(first), [second.chatId!]: second },
+            },
+        }
+        expect(recoverInterruptedReroll(chat, null)).toBe(true)
+        expect(chat.message.map(row => row.data)).toEqual(['question', 'original', 'put back'])
     })
 
     it('recovers a window by its absolute start when the anchor is missing', () => {

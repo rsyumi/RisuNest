@@ -8,6 +8,8 @@ import type {
 import type { Chat, Message } from '../storage/database.svelte'
 import { collectFollowEdits, hasFollowShape } from '../storage/messageFollowEdits'
 import type { HistoryWindowController } from './historyWindowController'
+import { withOwnRerollWrites } from '../responseVariants'
+import { isGenerationOutputObserver } from './generationOutputPhase'
 import { inheritHistoryWindow } from './historyWindowIndex'
 import type { ConversationCommitObserver } from './conversationOperationContext'
 
@@ -134,6 +136,12 @@ export function openHistoryWindowCopy(
     const drafts = [...chat.message]
     inheritHistoryWindow(controller.chat, chat)
     let committed = false
+    const trackOwnWrites = () => {
+        const { rerollRecovery } = chat
+        if (rerollRecovery && isGenerationOutputObserver(onCommit)) {
+            Object.assign(chat, withOwnRerollWrites({ rerollRecovery }, source, chat.message))
+        }
+    }
     return {
         chat,
         commitFollowing() {
@@ -141,6 +149,7 @@ export function openHistoryWindowCopy(
             if (isSourceCurrent()) return this.commit()
             if (!controller.followEdits || !hasFollowShape(source, chat.message)) return false
             const { edits, appended } = collectFollowEdits(source, chat.message)
+            trackOwnWrites()
             // The window chat still holds the metadata the copy started from.
             const window = controller.chat as unknown as Record<string, unknown>
             const draft = chat as unknown as Record<string, unknown>
@@ -169,6 +178,7 @@ export function openHistoryWindowCopy(
         },
         commit() {
             if (committed || !isSourceCurrent()) return false
+            trackOwnWrites()
             if (!writeHistoryWindowChat(controller, chat)) return false
             committed = true
             const writtenVersion = controller.mutationVersion
