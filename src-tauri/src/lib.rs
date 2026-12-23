@@ -597,7 +597,8 @@ fn builder_with_main_window(
             app.manage(native_file_jobs::NativeFileJobState::initialize(
                 app_data_dir.join("native-file-jobs"),
             ));
-            // Before the WebView exists, so no renderer call can precede it.
+            // Precedes every renderer call where the window is created below. A window
+            // that the configuration creates, as on Android, exists already.
             let renderer_access = app_paths::permit_renderer_access(app.handle());
             if let Err(error) = &renderer_access {
                 let native_file_gate = app.state::<native_file_jobs::NativeFileJobState>().admission.file(true).ok();
