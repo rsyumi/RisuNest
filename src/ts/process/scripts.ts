@@ -67,6 +67,8 @@ export interface ProcessScriptOptions {
     captureContext?: ProcessScriptCaptureContext
     invocationContext?: ProcessScriptInvocationContext
     projectedChatID?: number
+    /** The text is one of several that a row displays, as the parts of a translation are. */
+    rowPart?: boolean
     promptOperationScope?: PromptScriptOperationScope
     /** Full history gives scripts a filtered ordinal, but inject writes the source row. */
     promptInjectIndex?: number
@@ -886,11 +888,11 @@ async function applyScriptRegex(
         }))
     let conversationOperationCommitted = false
     const retryableRead = !!options.outputPosition && conversationAccess === 'read-only' && !!conversationOwner?.session
+    let pendingEmotions: [string, string, number][] | undefined
     const useResultCache = options.cache !== 'bypass' && !retryableRead
     // The key does not hold a captured context, so such a display runs again each time it is drawn.
     const capturedDisplay = !!captureContext && mode === 'editdisplay'
     const source = data
-    let pendingEmotions: [string, string, number][] | undefined
     const finish = <T extends { data: string }>(result: T, cacheKey?: string): T | null => {
         options.signal?.throwIfAborted()
         invocation?.parser?.historyAccess?.assertComplete()
@@ -920,7 +922,7 @@ async function applyScriptRegex(
                 throw error
             }
         }
-        if (pendingEmotions && capturedDisplay) recordDisplayEmotions(char.chaId, getCurrentChat()?.id, [chatID, source], pendingEmotions)
+        if (pendingEmotions && capturedDisplay) recordDisplayEmotions(char.chaId, getCurrentChat()?.id, chatID, source, pendingEmotions, options.rowPart)
         else if (pendingEmotions) for (const emotion of pendingEmotions) recordScriptEmotion(char.chaId, emotion)
         if (cacheKey !== undefined) cacheScript(cacheKey, conversationAccess === 'none' && !readsVariables ? result.data : null)
         return result
@@ -985,7 +987,13 @@ async function applyScriptRegex(
 
         const outScript = entry.replacement
         const flag = entry.flags
-        const pattern = entry.dynamicPattern ? parse(entry.pattern) : entry.pattern
+        let pattern = entry.pattern
+        if (entry.dynamicPattern) {
+            // The key holds what the pattern reads.
+            const read = readsVariables
+            pattern = parse(pattern)
+            readsVariables = read
+        }
         const key = regexRuleKey(entry)
         const regex = <K extends keyof RegexOperationResults>(kind: K, input = data, replacement?: string) =>
             executor.scriptOperation({ kind, input, pattern, flags: flag, replacement }, key)
@@ -1237,21 +1245,27 @@ async function applyScriptRegex(
 /** The displays that recorded their emotions, while the same chat is open and its pictures are not cleared. */
 let recordedDisplays: { pictures: object, conversation: string | undefined, rows: ReturnType<typeof createScriptCache> } | null = null
 
-/** Records the emotions of a display that can run again for the same text, once for that text and place. */
+/**
+ * Records the emotions of a display that can run again for the same text, once until its row shows another text.
+ * A row with several texts records those of each part once.
+ */
 function recordDisplayEmotions(
-    characterId: string, conversation: string | undefined, display: [index: number, text: string], emotions: [string, string, number][],
+    characterId: string, conversation: string | undefined, index: number, text: string, emotions: [string, string, number][], part = false,
 ) {
     const pictures = get(CharEmotion)
     if (recordedDisplays?.pictures !== pictures || recordedDisplays.conversation !== conversation) {
         recordedDisplays = { pictures, conversation, rows: createScriptCache() }
     }
-    const row = JSON.stringify([...display, emotions.map(([name]) => name)])
-    if (recordedDisplays.rows.get(row) !== undefined) return
-    recordedDisplays.rows.set(row, null)
+    const shown = JSON.stringify([text, emotions.map(([name]) => name)])
+    const row = part ? `${index}:${shown}` : String(index)
+    if (recordedDisplays.rows.get(row) === shown) return
+    recordedDisplays.rows.set(row, shown)
     for (const emotion of emotions) recordScriptEmotion(characterId, emotion)
 }
 
 function recordScriptEmotion(characterId: string, emotion: [string, string, number]) {
+    // After the picture of another chat, the rows of the recorded one are new again.
+    if (recordedDisplays?.conversation !== getCurrentChat()?.id) recordedDisplays = null
     const emotions = get(CharEmotion)
     const history = emotions[characterId] ??= []
     if (history.length > 4) history.shift()

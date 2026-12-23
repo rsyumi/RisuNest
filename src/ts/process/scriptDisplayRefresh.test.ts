@@ -428,14 +428,21 @@ test.each([
 })
 
 test('keeps the result of rules that read nothing that changes', async () => {
-    const { char, chat } = installConversation([{ ...statusPanel, out: '{{char}} {{random::1::2}} <$&> {{? 1 + 1}}' }])
-    // The text shows its own reads before the rules see it.
-    chat.message[0].data = '{{? $hp + 1}} [상태창]'
-    const random = vi.spyOn(Math, 'random').mockReturnValueOnce(0)
+    const { char, chat } = installConversation([
+        { ...statusPanel, out: '{{char}} {{random::1::2}} <$&> {{? 1 + 1}}' },
+        { ...statusPanel, in: '{{getglobalvar::word}}', out: '{{random::3::4}}', flag: 'g<cbs>' },
+    ])
+    live.database.globalChatVariables = { word: 'title' }
+    // The text shows its own reads before the rules see it, and a pattern's reads choose what it matches.
+    chat.message[0].data = '{{? $hp + 1}} [상태창] title heading'
+    const random = vi.spyOn(Math, 'random').mockReturnValue(0)
     const first = (await renderRow(char, chat, 0)).data
     expect(first).toContain('11 Synthetic 1 ')
+    expect(first).toContain(' 3 heading')
     random.mockReturnValue(0.9)
     expect((await renderRow(char, chat, 0)).data).toBe(first)
+    live.database.globalChatVariables = { word: 'heading' }
+    expect((await renderRow(char, chat, 0)).data).toContain(' title 4')
     random.mockRestore()
 })
 
@@ -448,7 +455,7 @@ test('gives every row the message history as it is for that row', async () => {
     const session = live.session as ActiveConversationSession
     const texts = ['plain "text" \\ :: é', '{{img::face}} {{unknown}}', '{{chat_index}} {{role}} {{getvar::hp}}', '{{#when::var::flag}}flag{{/}}', '<char>']
     session.replaceRange(session.positionAt(0), 3, Array.from({ length: 25 }, (_, index) => ({
-        role: index % 2 ? 'char' : 'user', data: index === 17 ? '{{personality}}' : index > 6 ? `turn ${index}` : texts[index] ?? forms.map((_form, form) => `[form ${form}]`).join('\n'),
+        role: index % 2 ? 'char' : 'user', data: index === 17 ? '{{personality}}' : index === 9 ? 'sum {{? $flag + 1}}' : index > 6 ? `turn ${index}` : texts[index] ?? forms.map((_form, form) => `[form ${form}]`).join('\n'),
         chatId: `turn-${index}`, ...(index % 3 ? { time: index } : {}),
     })))
     const pass = async (index: number, type: 'editdisplay' | 'editprocess') =>
@@ -465,6 +472,30 @@ test('gives every row the message history as it is for that row', async () => {
         }
         expect(rows[0]).not.toBe(rows[1])
     }
+})
+
+test('gives the messages of the open chat after as many changes in another one', async () => {
+    const { char, chat } = installConversation([{ ...statusPanel, in: 'all', out: '{{history}}' }])
+    const history = async () => (await processScriptFull(char, 'all', 'editdisplay', 0, {}, { regexWorker: false })).data
+    const open = (conversation: Chat) => {
+        char.chats = [conversation]
+        const version = (live.session as ActiveConversationSession).messageVersion
+        live.session = new ActiveConversationSession({
+            characterId: char.chaId, conversationId: conversation.id!, conversation, storeRevision: 1,
+        })
+        expect((live.session as ActiveConversationSession).messageVersion).toBe(version)
+    }
+    expect(await history()).toContain('turn 1')
+    const another = { ...chat, id: 'another', message: chat.message.map((row, index) => ({ ...row, data: `other ${index}` })) }
+    open(another)
+    expect(await history()).toContain('other 1')
+    // The same chat, opened again with a changed message.
+    another.message[1].data = 'reopened'
+    open(another)
+    expect(await history()).toContain('reopened')
+    // A list that replaced the messages of the open chat.
+    char.chats[0].message = another.message.map((row) => ({ ...row, data: 'replaced' }))
+    expect(await history()).toContain('replaced')
 })
 
 test('renders the history once for the rows of one refresh', async () => {
@@ -524,6 +555,12 @@ test('records the picture of a row in a windowed chat once', async () => {
     await show(2, 'mood {{getvar::mood}}', '1')
     await show(2, 'mood {{getvar::mood}}', '2')
     expect(pictures()).toEqual(['happy', 'happy', 'sad', 'sad', 'happy'])
+    // An earlier answer that is chosen again shows its picture again.
+    await show(2, 'sad')
+    await show(2, 'mood {{getvar::mood}}', '2')
+    expect(pictures()?.slice(-3)).toEqual(['happy', 'sad', 'happy'])
+    await show(0, 'happy')
+    expect(pictures()?.slice(-3)).toEqual(['happy', 'sad', 'happy'])
     // The settings clear the pictures, and the rows are drawn again after them.
     CharEmotion.set({})
     await show(0, 'happy')
@@ -532,6 +569,12 @@ test('records the picture of a row in a windowed chat once', async () => {
     char.chats = [{ ...chat, id: 'another' }]
     await show(0, 'happy')
     expect(pictures()).toEqual(['happy', 'happy'])
+    // So are they after a chat that the page holds whole.
+    char.chats = [chat]
+    await processScriptFull(char, 'sad', 'editdisplay', 0, {}, { regexWorker: false })
+    char.chats = [{ ...chat, id: 'another' }]
+    await show(0, 'happy')
+    expect(pictures()).toEqual(['happy', 'happy', 'happy', 'sad', 'happy'])
 })
 
 test('writes an @@inject again when the message has its earlier text again', async () => {
