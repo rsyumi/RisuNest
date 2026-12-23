@@ -4350,7 +4350,6 @@ export class SaveCoordinator {
     }
 
     private installWindowedMetadata(baseline: WindowedSelectedCharacterCapture, stored: WindowedMetadata, origin: 'remote' | 'local' | 'patch' = 'remote', queued?: ConversationEdits): void {
-        const localCommit = origin === 'local'
         const old = baseline.shell.chats.find((chat) => chat.id === stored.id)
         if (!old) return
         // A closed app can leave a streaming flag saved. This document's own replies decide the state.
@@ -4360,7 +4359,8 @@ export class SaveCoordinator {
         }
         const owner = this.dependencies.captureSelectedCharacter()
         stored = withShownConversationDefaults(owner?.chaId, stored)
-        const resident = owner?.chats.find((chat) => chat.id === stored.id)
+        // The open conversation already holds what a local save stored, or a newer edit, which can equal the old value.
+        const resident = origin === 'local' ? undefined : owner?.chats.find((chat) => chat.id === stored.id)
         if (resident) {
             const local = cloneOwnPropertiesExcept(resident as unknown as Record<string, unknown>, 'message') as WindowedMetadata
             // Reapply the in-flight keys first, then merge newer edits against that
@@ -4373,7 +4373,7 @@ export class SaveCoordinator {
                 const map = (resident.scriptstate ??= {})
                 writeVariables(map, variableEdits(variableMap(local.scriptstate) ? local.scriptstate : {}, merged.scriptstate))
                 if (merged.scriptstate === stored.scriptstate) stored = { ...stored, scriptstate: captureVariables(resident) as Chat['scriptstate'] }
-            } else if (!localCommit && variableMap(stored.scriptstate)) {
+            } else if (variableMap(stored.scriptstate)) {
                 resident.scriptstate = stored.scriptstate
                 const snapshot = captureVariables(resident) as Chat['scriptstate']
                 if (variableMap(merged.scriptstate) && merged.scriptstate !== stored.scriptstate) {
@@ -4382,10 +4382,10 @@ export class SaveCoordinator {
                 stored = { ...stored, scriptstate: snapshot }
             }
             for (const key of Object.keys(resident)) {
-                if (key !== 'message' && (!localCommit || key !== 'scriptstate') && !Object.hasOwn(merged, key)) delete resident[key]
+                if (key !== 'message' && !Object.hasOwn(merged, key)) delete resident[key]
             }
             for (const key of Object.keys(merged)) {
-                if (key === 'scriptstate' && (localCommit || (variableMap(stored.scriptstate) && variableMap(merged.scriptstate)))) continue
+                if (key === 'scriptstate' && variableMap(stored.scriptstate) && variableMap(merged.scriptstate)) continue
                 if (!canonicalValuesEqual(resident[key], merged[key])) resident[key] = safeStructuredClone(merged[key])
             }
         }
