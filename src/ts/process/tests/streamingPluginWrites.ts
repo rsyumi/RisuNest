@@ -223,8 +223,8 @@ interface RepeatedSaves {
     save(chat?: Chat): Promise<void>
     read(): Promise<Chat>
     row(data: string): Message
-    /** Another writer removes the row at this position. */
-    removeStored(index: number): Promise<void>
+    /** Another writer removes the row at this position, or puts others in its place. */
+    removeStored(index: number, ...messages: Message[]): Promise<void>
 }
 
 /** Each case saves one held conversation more than once, and returns the rows it expects before the reply. */
@@ -304,6 +304,12 @@ const repeatedSaves = {
         for (const data of ['o', 'on', 'one']) await save({ ...chat, message: [...chat.message, row(data)] })
         return rows => [...rows, 'one']
     },
+    'an edit of a row that another writer replaced': async ({ chat, save, row, removeStored }) => {
+        await removeStored(0, { ...row('foreign'), chatId: 'foreign' })
+        chat.message[0].data = 'edited'
+        await expect(save()).rejects.toThrow('stale read baseline')
+        return rows => ['foreign', ...rows.slice(1)]
+    },
     'a row behind a removed one': async ({ chat, save, row, removeStored }) => {
         chat.message.splice(1, 0, row('one'))
         await save()
@@ -330,7 +336,7 @@ export const repeatedSaveCases: Required<RepeatedSaveCase>[] = ([
     ...(['two rows', 'a row that grows without waiting', 'a removed row', 'an edit taken back'] as const)
         .flatMap(name => [true, false].flatMap(withIds => [false, true].map(legacy => ({ name, withIds, legacy })))),
     ...(['copies of the last save', 'copies of one read', 'two held reads', 'a row of each of two reads', 'a row of each of three copies',
-        'copies with a row that grows', 'a row behind a removed one'] as const)
+        'copies with a row that grows', 'an edit of a row that another writer replaced', 'a row behind a removed one'] as const)
         .map(name => ({ name, legacy: true })),
     ...(['character', 'database', 'database lite'] as const).map(through => ({ name: 'two rows' as const, through, legacy: true })),
     { name: 'two rows', early: true },
@@ -356,12 +362,12 @@ export async function checkRepeatedSaves(fixture: OutputFixture, { name, through
         const target = await repeatedSaves[name]({
             chat, read, row,
             save: async saved => { await save(saved, { ...context, signal }) },
-            async removeStored(index) {
+            async removeStored(index, ...messages) {
                 await runtime.flushPendingDataLocally('before-removal')
                 const remote = await fixture.connect()
                 const { revision } = await remote.readRoot()
                 const { revision: durable } = await remote.commit({ expectedRevision: revision, conversations: [
-                    { type: 'replace-range', characterId: 'character-a', conversationId: 'chat-a', start: index, deleteCount: 1, messages: [] },
+                    { type: 'replace-range', characterId: 'character-a', conversationId: 'chat-a', start: index, deleteCount: 1, messages },
                 ] })
                 await runtime.adoptObservedRevision(durable)
             },

@@ -32,6 +32,8 @@ function indexes(ids: Digests) {
     return result
 }
 
+const knownIds = ({ ids, storedIds }: PluginMessageFingerprints) => storedIds ? ids.map((id, index) => storedIds.get(index) ?? id) : ids
+
 /** The matched rows that enclose each row, as positions in the other list. */
 function enclosing(matched: Int32Array, end: number) {
     const following = new Int32Array(matched.length)
@@ -137,10 +139,11 @@ export function planGenerationSetterRanges(
     const next = indexes(nextIds), live = indexes(liveIds)
 
     const locate = (rows: PluginMessageFingerprints): Int32Array => {
-        const { storedIds, ids, gone } = rows
-        const known = storedIds ? ids.map((id, index) => storedIds.get(index) ?? id) : ids
+        const { ids, gone } = rows
+        const known = knownIds(rows)
         if (gone) {
-            const held = [...ids.keys()].filter(index => !gone.has(index))
+            // Only its ID shows that such a row came back.
+            const held = [...ids.keys()].filter(index => !gone.has(index) || (live.get(known[index]) ?? -1) >= 0)
             const places = locate({ ids: Float64Array.from(held, index => known[index]), digests: Float64Array.from(held, index => rows.digests[index]) })
             const all = new Int32Array(ids.length).fill(GONE)
             held.forEach((row, index) => { all[row] = places[index] })
@@ -150,39 +153,25 @@ export function planGenerationSetterRanges(
         const { matched, taken } = found
         const end = enclosing(matched, current.length)
         let cursor = 0, previous = -1
-        const free = (from: number, to: number) => {
-            const result: number[] = []
-            for (let index = from; index < to; index++) if (!taken.has(index) && !protectedIndexes.has(index)) result.push(index)
-            return result
-        }
-        for (let at = 0; at < found.open.length;) {
-            const index = found.open[at]
+        for (const index of found.open) {
             if (index < current.length && !taken.has(index) && (known[index] < 0 || known[index] === liveIds[index]) && positionalProof(index)) {
                 matched[index] = index
                 taken.add(index)
-                at++
                 continue
             }
             for (; cursor < index; cursor++) if (matched[cursor] >= 0) previous = matched[cursor]
-            // Rows that both changed and got an ID keep their place when the rows around them did.
-            let last = index
-            while (found.open[at + last - index + 1] === last + 1) last++
-            const before = end(last, previous)
-            const candidates = free(previous + 1, before)
-            const enclosed = (index === 0 || matched[index - 1] >= 0) && last + 1 < known.length && matched[last + 1] === before
-            for (let row = index; row <= last; row++) {
-                if (enclosed && candidates.length === last - index + 1) {
-                    matched[row] = candidates[row - index]
-                    taken.add(matched[row])
-                } else if (candidates.length) matched[row] = UNPROVEN
+            // A row in its place can be the same one, rewritten, or a new one.
+            for (let row = previous + 1, before = end(index, previous); row < before; row++) {
+                if (taken.has(row) || protectedIndexes.has(row)) continue
+                matched[index] = UNPROVEN
+                break
             }
-            at += last - index + 1
         }
         return matched
     }
-    const align = (ids: Digests, contents: Digests, rows: PluginMessageFingerprints) => {
-        const found = matchRows(ids, contents, rows.ids, index => [rows.digests[index]])
-        return { matched: matchEdited(found, ids, rows.ids), edited: new Set(found.open) }
+    const align = (ids: Digests, contents: Digests, rows: PluginMessageFingerprints, otherIds: Digests = rows.ids) => {
+        const found = matchRows(ids, contents, otherIds, index => [rows.digests[index]])
+        return { matched: matchEdited(found, ids, otherIds), edited: new Set(found.open) }
     }
     const compare = (rows: PluginMessageFingerprints) => ({ rows, ...align(nextIds, nextDigests, rows), places: locate(rows) })
     // A list without a baseline is the whole conversation as the plugin wants it.
@@ -203,9 +192,11 @@ export function planGenerationSetterRanges(
     const lists = fromSave ? [saved!] : saved && baseline.copy ? [saved, read] : [read]
     if (saved && !fromSave && read.places.some(place => place < 0)) {
         // The plugin's own save since that read knows what became of the row.
-        const later = align(read.rows.ids, read.rows.digests, saved.rows).matched
+        const later = align(knownIds(read.rows), read.rows.digests, saved.rows, knownIds(saved.rows))
         read.places.forEach((place, row) => {
-            if (place < 0) read.places[row] = later[row] < 0 ? REMOVED : saved.places[later[row]]
+            if (place >= 0) return
+            const at = later.matched[row]
+            read.places[row] = at < 0 ? REMOVED : later.edited.has(row) && saved.places[at] >= 0 ? UNPROVEN : saved.places[at]
         })
     }
 
@@ -247,7 +238,6 @@ export function planGenerationSetterRanges(
             if (!unchanged && place === UNPROVEN) throw new PluginReadBaselineError('stale')
             if (unchanged || place === GONE) {
                 // An edit of a row that another writer removed has no place.
-                if (!unchanged) nextDigests[index] = list.rows.digests[row]
                 if (place !== UNPROVEN) (rows.gone ??= new Set()).add(index)
                 storedAs(index, list.rows.storedIds?.get(row) ?? -1)
                 return
@@ -335,5 +325,11 @@ export function planGenerationSetterRanges(
         else if (changes.has(i)) emit(i, i + 1, [changes.get(i)!])
         if (inserts.has(i)) emit(i + 1, i + 1, inserts.get(i)!, false, true)
     }
+    const own = indexes(read.rows.ids), given = new Map<number, number>()
+    read.places.forEach((place, row) => {
+        const id = place >= 0 && own.get(read.rows.ids[row]) !== row ? pluginMessageIdDigest((changes.get(place) ?? current[place]).chatId) : -1
+        if (id >= 0) given.set(row, id)
+    })
+    if (given.size) rows.given = { rows: read.rows, ids: given }
     return { ranges, rows }
 }

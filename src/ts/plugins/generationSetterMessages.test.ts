@@ -47,7 +47,6 @@ describe('rows of a plugin write beside other writers', () => {
         ['a row behind rows that are all removed', 'a', 'y', 'a x', [], 'y x'],
         ['an edited row that got an ID', 'a =b c', 'a s=b c', 'a =edited c', [], 'a s=edited c'],
         ['a removed row that got an ID', 'a =b c', 'a s=b c', 'a c', [], 'a c'],
-        ['an edited row that got an ID and another text between known rows', 'a =b c', 'a s=other c', 'a =edited c', [], 'a s=edited c'],
         ['an ID that the plugin gives to a row', 'a =b', 'a =b', 'a own=b', [], 'a own=b'],
         ['equal rows without IDs', '=ok a =ok', 's=ok a t=ok', 'a =ok', [], 'a t=ok'],
         ['a row that the plugin has from elsewhere', 'a', 'a b', 'a b=edited c', [], 'a b=edited c'],
@@ -57,9 +56,14 @@ describe('rows of a plugin write beside other writers', () => {
         expect(plan(read, current, submitted, protectedRows)).toBe(expected)
     })
 
-    it.each([['an edit', 'a =edited'], ['a removal', 'a']])('rejects %s of a last row whose place cannot be proven', (_name, submitted) => {
-        // The stored row is either the read row, rewritten, or a new one behind its removal.
-        expect(() => plan('a =b', 'a s=other', submitted)).toThrow('stale read baseline')
+    it.each([
+        ['an edit of a last row', 'a =b', 'a s=other', 'a =edited'],
+        ['a removal of a last row', 'a =b', 'a s=other', 'a'],
+        ['an edit between known rows', 'a =b c', 'a s=other c', 'a =edited c'],
+        ['a removal between known rows', 'a =b c', 'a s=other c', 'a c'],
+    ])('rejects %s whose place cannot be proven', (_name, read, current, submitted) => {
+        // The stored row is either the read row, rewritten, or a new one in its place.
+        expect(() => plan(read, current, submitted)).toThrow('stale read baseline')
     })
 
     it.each([
@@ -115,20 +119,32 @@ describe('rows of a plugin write beside other writers', () => {
         expect(show(stored, 'a')).toBe(expected)
     })
 
-    it('finds a row without an ID that another object of the plugin changed', () => {
+    it.each([
+        ['stores another text for a row that the first changed', 'g=a x', [[0, '=b x'], [1, '=c x']], 'g=c x'],
+        ['removes a row that the first changed', 'g=a x', [[0, '=b x'], [1, 'x']], 'x'],
+        ['keeps the row that the first put in the place of a removed one', 'g=a x', [[0, 'x'], [0, '=b x'], [1, 'x']], '*=b x'],
+        ['keeps such a row when no row had an ID', '=a x', [[0, 'x'], [0, '=b x'], [1, 'x']], '*=b x'],
+        // A save outside a reply stores the list as a whole and shows no IDs.
+        ['rejects a change of a row that the first changed outside a reply', 'g=a x', [[0, '=b x', true], [1, '=c x']], undefined],
+    ] as [string, string, [number, string, boolean?][], string | undefined][])('%s when two objects read a row without an ID', (_name, before, saves, expected) => {
         const registry = new PluginReadBaselines('synthetic-plugin', () => 1)
-        const read = () => registry.track({ id: 'chat', message: rows('=a') }, 'conversation', target, 1)
-        const [first, second] = [read(), read()]
-        let stored = rows('=a')
-        for (const [chat, data] of [[first, 'b'], [second, 'c']] as const) {
-            chat.message[0].data = data
-            const intents = registry.intent(chat, 'conversation', target, {})
-            const list = intents[0].value as Message[]
-            const plan = planGenerationSetterRanges(getPluginMessageBaseline(list), list, stored, new Set())
-            stored = [...apply(stored, plan.ranges), ...rows(chat === first ? 'x' : '')]
-            registry.acceptSaved(chat, 'conversation', target, intents, 1, plan.rows)
+        const chats = [0, 1].map(() => registry.track({ id: 'chat', message: rows('=a x') }, 'conversation', target, 1))
+        let stored = rows(before)
+        const run = () => {
+            for (const [chat, text, whole] of saves) {
+                chats[chat].message = rows(text)
+                const intents = registry.intent(chats[chat], 'conversation', target, {})
+                const list = intents[0].value as Message[]
+                const plan = planGenerationSetterRanges(getPluginMessageBaseline(list), list, stored, new Set())
+                stored = apply(stored, plan.ranges)
+                registry.acceptSaved(chats[chat], 'conversation', target, intents, 1, whole ? undefined : plan.rows)
+            }
         }
-        expect(show(stored, 'x')).toBe('*=c x')
+        if (expected === undefined) expect(run).toThrow('stale read baseline')
+        else {
+            run()
+            expect(show(stored, 'g x')).toBe(expected)
+        }
     })
 
     it('finds a row of an earlier save by the ID it was stored with', () => {
@@ -151,9 +167,14 @@ describe('rows of a plugin write beside other writers', () => {
         ])
     })
 
-    it.each([['an edit', '=d p=e', 'x p=e'], ['a removal', 'p=e', 'x p=e']])('does not take another row for one that was gone at the last save on %s', (_name, submitted, expected) => {
+    it.each([
+        ['does not take another row for it on an edit', '=a', 'x', '=d p=e', 'x p=e'],
+        ['does not take another row for it on a removal', '=a', 'x', 'p=e', 'x p=e'],
+        ['stores an edit after it came back with its ID', 'a', 'a', 'a=d p=c', 'a=d p=c'],
+        ['stores a new row before it and does not bring it back', '=a', '', '=d =b p=c', '*=d p=c'],
+    ])('%s when a row was gone at the last save', (_name, read, between, submitted, expected) => {
         const registry = new PluginReadBaselines('synthetic-plugin', () => 1)
-        const chat = registry.track({ id: 'chat', message: rows('=a') }, 'conversation', target, 1)
+        const chat = registry.track({ id: 'chat', message: rows(read) }, 'conversation', target, 1)
         const save = (text: string, current: Message[]) => {
             chat.message = rows(text)
             const intents = registry.intent(chat, 'conversation', target, {})
@@ -162,9 +183,9 @@ describe('rows of a plugin write beside other writers', () => {
             registry.acceptSaved(chat, 'conversation', target, intents, 1, plan.rows)
             return apply(current, plan.ranges)
         }
-        const stored = save('=b p=c', [])
+        const stored = save(read === 'a' ? 'a p=c' : '=b p=c', [])
         expect(show(stored, 'p')).toBe('p=c')
-        expect(show(save(submitted, [...rows('x'), ...stored]), 'p x')).toBe(expected)
+        expect(show(save(submitted, [...rows(between), ...stored]), 'a p x')).toBe(expected)
     })
 
     it('ignores a row whose place cannot be proven when the plugin did not change it', () => {

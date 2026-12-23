@@ -188,6 +188,8 @@ export interface PluginMessageFingerprints {
     storedIds?: Map<number, number>
     /** Rows that the plugin still holds although they were not in the store at the save. */
     gone?: Set<number>
+    /** IDs that this save proves for the rows of an earlier list, which then need no other proof. */
+    given?: { rows: PluginMessageFingerprints; ids: Map<number, number> }
     ids: Float64Array
     digests: Float64Array
 }
@@ -853,7 +855,11 @@ export class PluginReadBaselines {
         const node = buildNode(value, undefined, false, identityValue(value.id))
         const list = node instanceof ObjectNode && node.children.get('message')
         if (!(list instanceof MessageListNode)) return node
-        if (rows) return withRecordField(node as ObjectNode, 'message', new MessageListNode(rows))
+        if (rows) {
+            const { given, ...stored } = rows
+            given?.ids.forEach((id, row) => (given.rows.storedIds ??= new Map()).set(row, id))
+            return withRecordField(node as ObjectNode, 'message', new MessageListNode(stored))
+        }
         const baseline = this.current(kind, target)
         for (const known of [baseline?.objects.get(getPluginReadToken(value) ?? ''), baseline?.saved, baseline?.read]) {
             const before = messageList(known)
