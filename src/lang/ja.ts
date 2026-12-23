@@ -257,7 +257,7 @@ export const languageJapanese = {
         networkFetchWeb: "CORSエラーの可能性があります。ブラウザーの制限により、Web版でのみ発生します。RisuNestのローカルデスクトップ版など、別のバージョンをお試しください。",
         networkFetchPlain: "リクエストエラーの可能性があります。設定で「リクエストを直接送信」を無効にしてみてください。",
         requestLogRemoved: "このリクエストログは削除されています。",
-        requestLogRemovedDesc: "リクエストログはアプリの再起動時または再読み込み時に削除されます。",
+        requestLogRemovedDesc: "最新のリクエストログのみ保持され、アプリの再起動時または再読み込み時に削除されます。",
         vertexAuthError: "Vertex AIの認証情報がありません。",
         coldStorageIncompleteRestoreConfirm: (characterNames, unavailableCount, unresolvedCount, includeQuestion = true) => `${characterNames || "不明なキャラクター"}のコールドストレージのデータを復元できませんでした。${unresolvedCount > 0 ? `キャラクターを特定できない項目が${unresolvedCount}件あります。` : ""}\n\n続行すると、コールドストレージの項目${unavailableCount}件が使用できなくなり、該当するキャラクターまたはチャットのデータが永久に失われる可能性があります。${includeQuestion ? "\n\nそれでも不完全な状態で復元を続行しますか？" : ""}`,
     },

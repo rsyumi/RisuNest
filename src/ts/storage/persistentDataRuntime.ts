@@ -420,7 +420,7 @@ export interface PersistentDataRuntime {
     flushPendingData(reason: string): Promise<void>
     flushPendingDataLocally(reason: string): Promise<void>
     /** A local flush at a generation checkpoint; false when a storage failure took the background save path. */
-    flushPendingDataLocallyForCheckpoint(reason: string): Promise<boolean>
+    flushPendingDataLocallyForCheckpoint(reason: string, untilSettled?: boolean): Promise<boolean>
     /** Whether complete conversations are saved against immutable captured values. */
     capturesImmutableCharacters(): boolean
     /** Unacknowledged conversation mutation events and the age of the oldest, for diagnostics. */
@@ -1565,8 +1565,8 @@ export function createPersistentDataRuntime(
         flushPendingData: (reason) => coordinator.flushPendingData(reason),
         flushPendingDataLocally: (reason) =>
             coordinator.flushPendingDataLocally(reason),
-        flushPendingDataLocallyForCheckpoint: (reason) =>
-            coordinator.flushPendingDataLocallyForCheckpoint(reason),
+        flushPendingDataLocallyForCheckpoint: (reason, untilSettled) =>
+            coordinator.flushPendingDataLocallyForCheckpoint(reason, untilSettled),
         capturesImmutableCharacters: () => coordinator.capturesImmutableCharacters,
         pendingConversationMutationDiagnostics: () => coordinator.pendingConversationMutationDiagnostics,
         async acknowledgeGenerationCompletion(expectedAuthorityEpoch = coordinator.storageAuthorityEpoch) {
