@@ -585,6 +585,9 @@ test.each<[string, Drawing[], string]>([
     ['an answer of two messages after another answer', [[['', 'happy A', 'sad A']], [['', 'angry B']], [['', 'happy A', 'sad A']]], 'happy'],
     ['the message after one that matched nothing', [[['', 'plain A', 'sad A']], [['', 'angry B']], [['', 'plain A', 'sad A']]], 'sad'],
     ['a message that was deleted and put back', [[story], [story.toSpliced(1, 1), [4, 3, 2, 1]], [story, [5, 4, 3, 2, 1]]], 'angry'],
+    ['a new message that was deleted and put back after an edit', [
+        [['happy 0', 'angry 1']], [['happy 0', 'angry 1', 'sad 2'], [2]], [['happy 0', 'happy edit'], [1]], [['happy 0', 'happy edit', 'sad 2'], [2]],
+    ], 'sad'],
     ['a message that was edited, when the older rows are drawn', [[story], [story.with(2, 'angry edit'), [2]], [story.with(2, 'angry edit')]], 'angry'],
     ['the message after a deleted one, when the older rows are drawn', [[story], [story.toSpliced(2, 1), [4, 3, 2]], [story.toSpliced(2, 1)]], 'happy'],
     ['an answer after one without a picture and an older row', [
