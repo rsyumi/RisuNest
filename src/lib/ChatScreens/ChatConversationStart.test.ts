@@ -54,6 +54,7 @@ describe('ChatConversationStart', () => {
     afterEach(async () => {
         if (mounted) await unmount(mounted)
         document.body.replaceChildren()
+        vi.useRealTimers()
     })
 
     test('uses the supplied total count for the empty warning without reading the shell body', () => {
@@ -202,6 +203,69 @@ describe('ChatConversationStart', () => {
         expect(chatMountProbe.unmounts).toHaveLength(0)
         expect(target.querySelector('button')).toBeNull()
         source.dispose()
+    })
+
+    describe('when a preparation is refused', () => {
+        const shown = () => target.querySelector('[data-chat-greeting-load-error]') ? 'error'
+            : target.querySelector('[data-chat-probe]') ? 'greeting' : 'loading'
+
+        async function mountRefused(refusals: number) {
+            vi.useFakeTimers()
+            const acquire = vi.fn(async () => {
+                if (acquire.mock.calls.length <= refusals) throw new Error('synthetic refusal')
+                return null
+            })
+            const settled = vi.fn()
+            mounted = mount(ChatConversationStart, { target, props: { currentCharacter: metadataOnlyCharacter(),
+                resolvedImage: '', showAiWarning: false, totalMessages: 0, onReroll: () => {}, unReroll: () => {},
+                onRemoveCreatorQuote: () => {}, acquireConversationStartParserLease: acquire, onDisplaySettled: settled } })
+            await vi.advanceTimersByTimeAsync(0)
+            return { acquire, settled }
+        }
+
+        test.each([1, 2])('shows the greeting after %i refusals without a press on Retry', async (refusals) => {
+            await mountRefused(refusals)
+            expect(shown()).toBe('loading')
+            await vi.advanceTimersByTimeAsync(1000)
+            expect(shown()).toBe('greeting')
+        })
+
+        test('offers Retry after three refusals, and each press tries once', async () => {
+            const { acquire, settled } = await mountRefused(4)
+            await vi.advanceTimersByTimeAsync(499)
+            expect([shown(), settled.mock.calls.length]).toEqual(['loading', 0])
+            await vi.advanceTimersByTimeAsync(1)
+            expect([shown(), settled.mock.calls.length]).toEqual(['error', 1])
+            await vi.advanceTimersByTimeAsync(60_000)
+            expect(acquire).toHaveBeenCalledTimes(3)
+
+            const retry = async () => {
+                target.querySelector<HTMLButtonElement>('[data-chat-greeting-load-error] button')!.click()
+                await vi.advanceTimersByTimeAsync(0)
+                return shown()
+            }
+            expect(await retry()).toBe('error')
+            await vi.advanceTimersByTimeAsync(60_000)
+            expect(acquire).toHaveBeenCalledTimes(4)
+            expect(await retry()).toBe('greeting')
+        })
+
+        test('tries again for a refresh that follows the last refusal', async () => {
+            await mountRefused(4)
+            await vi.advanceTimersByTimeAsync(500)
+            expect(shown()).toBe('error')
+            ;(mounted as { refreshConversationStartParser(): void }).refreshConversationStartParser()
+            await vi.advanceTimersByTimeAsync(250)
+            expect(shown()).toBe('greeting')
+        })
+
+        test('asks for nothing more once its row is gone', async () => {
+            const { acquire } = await mountRefused(4)
+            await unmount(mounted!)
+            mounted = undefined
+            await vi.advanceTimersByTimeAsync(60_000)
+            expect(acquire).toHaveBeenCalledOnce()
+        })
     })
 
     test('aborts the greeting Chat signal before releasing its complete lease', async () => {
