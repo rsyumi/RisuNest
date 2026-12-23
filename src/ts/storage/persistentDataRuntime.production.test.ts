@@ -2302,7 +2302,7 @@ describe('received changes around the selected character or conversation', () =>
     })
 
     it('keeps saving when a character is reopened while a plugin write to its first chat is being stored', async () => {
-        const { runtime, store, live, save, storedChats, saveFailures } = await openHalfReceived(true, [])
+        const { runtime, store, receive, field, live, save, storedChats, saveFailures } = await openHalfReceived(true, [])
         await save()
         const id = live().chats[0].id!
         expect(await runtime.activateCharacter('char-a')).toBe(true)
@@ -2333,6 +2333,10 @@ describe('received changes around the selected character or conversation', () =>
         await save()
         expect(saveFailures).toEqual([])
         expect(await runtime.activateCharacter('char-a')).toBe(true)
+        // Another device deletes the chat before the plugin writes to it again.
+        await receive([field('exists', 'conversation', 'new', id)])
+        await Promise.allSettled([patchAccess(runtime).patchConversation({ characterId: 'new', conversationId: id, mutationId: 'late', messages: [], chatVariables: [{ key: 'mood', value: 'calm' }] })])
+        expect(await storedChats()).not.toContain(id)
     })
 
     it.each([[[]], [[{ id: 'only', name: 'Only', localLore: [], message: [] }]]])('moves the old instructions of a new character into its note at once (chats=%j)', (chats) => {

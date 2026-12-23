@@ -310,14 +310,20 @@ export function storeWrittenFirstChats(units: readonly PersistentUnitMutation[])
 
 /** Notes which of the chats opening created a commit stored. From then on only the store tells whether one exists. */
 export function noteStoredFirstChats(commit: WorkingSetCommit, revision: DataRevision): void {
-    for (const [characterId, firstChat] of firstChats) {
-        const { id } = firstChat, created = JSON.stringify(['exists', 'conversation', characterId, id])
-        if (firstChat.storedAt !== undefined ||
-            !commit.unitMutations?.some(({ key, type }) => type === 'set' && key === created) &&
-            !commit.conversations?.some((range) => range.type === 'replace-range' && range.conversationId === id) &&
-            ![commit.addCharacter, commit.replaceCharacter].some((value) => value?.chaId === characterId && value.chats.some((chat) => chat.id === id))) continue
+    if (createdFirstChats.size === 0) return
+    const stored = new Set([
+        ...(commit.unitMutations ?? []).flatMap(({ key, type }) => {
+            const [kind, scope, , id] = JSON.parse(key)
+            return type === 'set' && kind === 'exists' && scope === 'conversation' ? [id] : []
+        }),
+        ...(commit.conversations ?? []).flatMap((range) => range.type === 'replace-range' ? [range.conversationId] : []),
+        ...[commit.addCharacter, commit.replaceCharacter].flatMap((value) => value?.chats.map((chat) => chat.id) ?? []),
+    ])
+    for (const firstChat of firstChats.values()) {
+        if (!createdFirstChats.has(firstChat.id) || !stored.has(firstChat.id)) continue
         firstChat.unused = false
         firstChat.storedAt = revision
-        createdFirstChats.delete(id)
     }
+    // A character opened again shows another chat than the one that is being stored.
+    for (const id of createdFirstChats) if (stored.has(id)) createdFirstChats.delete(id)
 }
