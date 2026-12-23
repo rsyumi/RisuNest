@@ -636,25 +636,29 @@ describe('SaveCoordinator', () => {
         }
     })
 
-    it('saves the change of a caller that comes as an addition ends', async () => {
+    it.each(['ends', 'is refused', 'cannot be installed'])('saves the change of a caller that comes as an addition %s', async (outcome) => {
         for (let turns = 0; turns < 40; turns++) {
             const { database, coordinator, commit } = makeSavingCoordinator()
             const stored = deferred<{ revision: number }>()
-            commit.mockReturnValueOnce(stored.promise)
+            if (outcome !== 'cannot be installed') commit.mockReturnValueOnce(stored.promise)
             const added = { ...database.characters[0], chaId: 'char-added', name: 'Added' }
             const addition = coordinator.commitCharacterAddition({
                 characterId: added.chaId,
                 estimatedBytes: 1,
-                install: () => database.characters.push(added),
-            }, 'new-character')
-            await vi.waitFor(() => expect(commit).toHaveBeenCalledTimes(1))
-            stored.resolve({ revision: 2 })
+                install: () => {
+                    if (outcome === 'cannot be installed') throw new TypeError('unreadable card')
+                    database.characters.push(added)
+                },
+            }, 'new-character').then(() => 'added', () => 'failed')
+            if (outcome !== 'cannot be installed') await vi.waitFor(() => expect(commit).toHaveBeenCalledTimes(1))
+            if (outcome === 'ends') stored.resolve({ revision: 2 })
+            else if (outcome === 'is refused') stored.reject(new Error('disk busy'))
             for (let turn = 0; turn < turns; turn++) await Promise.resolve()
             database.username = 'Changed last'
             coordinator.markPersistentDataDirty(0)
             await coordinator.flushPendingData('caller')
             expect(JSON.stringify(commit.mock.lastCall), `after ${turns} turns`).toContain('Changed last')
-            await addition
+            expect(await addition).toBe(outcome === 'ends' ? 'added' : 'failed')
         }
     })
 

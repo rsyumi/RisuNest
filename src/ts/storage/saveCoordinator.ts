@@ -1682,9 +1682,10 @@ export class SaveCoordinator {
         this.assertPersistentMutationAllowed()
         this.cancelDebounce()
         if (this.additionPromise) {
-            // The addition may have ended before the last change.
+            // The addition may have ended before the last change, or failed for a reason of its own.
+            const next = () => this.requestFlush(reason, untilSettled)
             return this.additionPromise.then(() => this.dirtyGeneration === this.persistedDirtyGeneration
-                ? undefined : this.requestFlush(reason, untilSettled))
+                ? undefined : next(), next)
         }
         if (this.flushPromise) {
             if (this.flushExtent.ended) {
