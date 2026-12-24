@@ -1,6 +1,40 @@
 // @vitest-environment jsdom
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, vi } from 'vitest'
+import { writable } from 'svelte/store'
+import { ParseMarkdown, trimMarkdown, type simpleCharacterArgument } from '../parser.svelte'
 import { applyHiddenImageTheme, hiddenImageDataUri, hiddenImageSrc, hideCssImageUrls, hideStyleSheetImages, renderHiddenImageSvg } from '../hideImages'
+import { DBState } from '../../stores.svelte'
+
+vi.mock('../../platform', async () => (await import('../../platform.testSupport')).platformModule({ runtime: 'web', os: 'windows' }))
+
+vi.mock(import('../../storage/database.svelte'), () => ({
+    appVer: '1234.5.67',
+    getCurrentCharacter: () => ({ image: 'assets/char.png' }),
+    getCurrentChat: () => ({}),
+    getDatabase: () => ({}),
+} as unknown as typeof import('../../storage/database.svelte')))
+
+vi.mock(import('../../globalApi.svelte'), () => ({
+    aiWatermarkingLawApplies: () => false,
+    getFileSrc: () => Promise.resolve('https://example.com/leak.png'),
+}))
+
+vi.mock(import('../../stores.svelte'), () => ({
+    DBState: {
+        db: {
+            hideAllImages: true,
+            characters: [{ chatPage: 0, chats: [{}], defaultVariables: '' }],
+            globalChatVariables: {},
+            templateDefaultVariables: '',
+        },
+    },
+    selIdState: { selId: 0 },
+    selectedCharID: writable(0),
+} as typeof import('../../stores.svelte')))
+
+vi.mock(import('../../process/scripts'), () => ({
+    processScriptFull: async (_char: unknown, data: string) => ({ data, emoChanged: false }),
+} as unknown as typeof import('../../process/scripts')))
 
 // The explicit <body> keeps a leading <style> in the body
 const parse = (html: string) => new DOMParser().parseFromString(`<body>${html}`, 'text/html').body
@@ -126,7 +160,139 @@ describe('hideStyleSheetImages', () => {
     })
 })
 
+describe('ParseMarkdown with hideAllImages', () => {
+    const render = async (input: string) => parse(await ParseMarkdown(input, null, 'back'))
+
+    it('replaces img sources and drops srcset', async () => {
+        const body = await render(`<img src="${leaked}" srcset="${leaked} 2x">`)
+        const img = body.querySelector('img')
+        expect(img.getAttribute('src')).toBe(hiddenImageDataUri())
+        expect(img.hasAttribute('srcset')).toBe(false)
+        expect(img.hasAttribute('data-risu-hidden-image')).toBe(true)
+    })
+
+    it('drops picture sources that would override the img', async () => {
+        const body = await render(`<picture><source srcset="${leaked}"><img src="${leaked}"></picture>`)
+        expect(body.innerHTML).not.toContain(leaked)
+    })
+
+    it('replaces inline style urls', async () => {
+        const body = await render(`<div style="background: #000 url('${leaked}') no-repeat;"></div>`)
+        expect(body.innerHTML).not.toContain(leaked)
+        expect(body.querySelector('div').getAttribute('style')).toContain(hiddenImageDataUri())
+    })
+
+    it('keeps the rest of an inline style after a stray quote or a url in a string', async () => {
+        const commented = await render(`<p style="/* url(' */ color:red">a</p>`)
+        expect(commented.querySelector('p').getAttribute('style')).toContain('color:red')
+        const unquoted = await render(`<p style="background:url(a&quot;b);color:red">a</p>`)
+        expect(unquoted.querySelector('p').getAttribute('style')).toContain('color:red')
+        const quoted = await render(`<p style="content:'url(x.png)';color:red">a</p>`)
+        expect(quoted.querySelector('p').getAttribute('style')).toBe(`content:'url(x.png)';color:red`)
+    })
+
+    it('replaces inline style urls with escaped names', async () => {
+        const body = await render(`<p style="background:\\75 rl(${leaked});color:red">a</p>`)
+        expect(body.innerHTML).not.toContain(leaked)
+        expect(body.querySelector('p').getAttribute('style')).toContain('color:red')
+    })
+
+    it('replaces urls in <style> blocks', async () => {
+        const body = await render(`<style>.card { background-image: url("${leaked}"); }</style><div class="card"></div>`)
+        expect(body.querySelector('style').textContent).toContain(hiddenImageDataUri())
+        expect(body.innerHTML).not.toContain(leaked)
+    })
+
+    it('replaces urls in <style> blocks with attributes', async () => {
+        const body = await render(`<style type="text/css">.card { background: url(${leaked}); }</style>`)
+        expect(body.innerHTML).not.toContain(leaked)
+    })
+
+    it('keeps the plain placeholder path in pretranslate output', async () => {
+        // pretranslate output is the translation input and cache key
+        const out = await ParseMarkdown(`<img src="${leaked}">`, null, 'pretranslate')
+        expect(parse(out).querySelector('img').getAttribute('src')).toBe(hiddenImageSrc)
+        expect(out).not.toContain('data:image/svg+xml')
+        // the display pass themes it
+        expect(parse(trimMarkdown(out)).querySelector('img').getAttribute('src')).toBe(hiddenImageDataUri())
+    })
+
+    it('replaces svg images and video posters', async () => {
+        const body = await render(`<svg><image href="${leaked}" width="10" height="10"></image></svg><video poster="${leaked}"></video>`)
+        expect(body.innerHTML).not.toContain(leaked)
+    })
+
+    it('replaces image tags and leaves other media alone', async () => {
+        const character: simpleCharacterArgument = {
+            type: 'simple', chaId: 'synthetic', customscript: [],
+            additionalAssets: [['pic', 'assets/pic.png', 'png'], ['clip', 'assets/clip.mp4', 'mp4']],
+            emotionImages: [['smile', 'assets/smile.png']],
+        }
+        const show = async (input: string, hideAllImages = true) =>
+            parse(await ParseMarkdown(input, character, 'back', -1, {}, { hideAllImages }))
+        for(const tag of ['img::pic', 'image::pic', 'asset::pic', 'emotion::smile']){
+            const body = await show(`{{${tag}}}`)
+            expect(body.querySelector('img').getAttribute('src')).toBe(hiddenImageDataUri())
+            expect(body.innerHTML).not.toContain(leaked)
+            expect((await show(`{{${tag}}}`, false)).querySelector('img').getAttribute('src')).toBe(leaked)
+        }
+        for(const tag of ['raw::pic', 'path::pic', 'source::char', 'source::user']){
+            const body = await show(`<img src="{{${tag}}}"><p>{{${tag}}}</p><div style="background:url({{${tag}}})"></div>`)
+            expect(body.querySelector('img').getAttribute('src')).toBe(hiddenImageDataUri())
+            expect(body.querySelector('p').textContent).toBe(hiddenImageSrc)
+            expect(body.querySelector('div').getAttribute('style')).toBe(`background:url("${hiddenImageDataUri()}")`)
+        }
+        expect((await show('{{bg::pic}}')).innerHTML).toBe('')
+        expect((await show('{{video::clip}}')).querySelector('source').getAttribute('src')).toBe(leaked)
+    })
+
+    it('replaces every svg reference that loads an image and keeps the fragment ones', async () => {
+        const body = await render(`<svg><image xlink:href="${leaked}"></image><filter id="f"><feImage href="${leaked}"></feImage></filter>`
+            + `<rect mask="url(${leaked})" fill="url(#g)" filter="url(#f)"></rect></svg>`)
+        expect(body.innerHTML).not.toContain(leaked)
+        expect(body.querySelector('image').getAttribute('xlink:href')).toBe(hiddenImageDataUri())
+        expect(body.querySelector('rect').getAttribute('fill')).toBe('url(#g)')
+        expect(body.querySelector('rect').getAttribute('filter')).toBe('url(#f)')
+    })
+
+    it('decodes the same css again when the setting changes', async () => {
+        const sheet = `<style>.toggled { background: url(${leaked}); }</style>`
+        const cssOf = async (hideAllImages: boolean) =>
+            parse(await ParseMarkdown(sheet, null, 'back', -1, {}, { hideAllImages })).querySelector('style').textContent
+        for(let pass = 0; pass < 2; pass++){
+            expect(await cssOf(true)).not.toContain(leaked)
+            expect(await cssOf(false)).toContain(leaked)
+        }
+    })
+
+    it('uses the captured setting and colors instead of the live ones', async () => {
+        const colors = { darkbg: '#123456' }
+        const image = `<img src="${leaked}">`
+        const captured = async (hideAllImages: boolean) =>
+            parse(await ParseMarkdown(image, null, 'back', -1, {}, { hideAllImages, hiddenImageColors: colors })).querySelector('img').getAttribute('src')
+        expect(await captured(false)).toBe(leaked)
+        DBState.db.hideAllImages = false
+        try {
+            expect(await captured(true)).toBe(hiddenImageDataUri(colors))
+        } finally {
+            DBState.db.hideAllImages = true
+        }
+    })
+})
+
 describe('hidden image theming', () => {
+    it('preserves caller-specific sanitizer attributes while applying the theme', () => {
+        const out = trimMarkdown(
+            `<button risu-change-var-name="route" risu-change-var-value="a">A</button><img src="${leaked}">`,
+            { variableBindingAttributes: ['risu-change-var-name', 'risu-change-var-value'] },
+        )
+        const body = parse(out)
+        const button = body.querySelector('button')
+        expect(button.getAttribute('risu-change-var-name')).toBe('route')
+        expect(button.getAttribute('risu-change-var-value')).toBe('a')
+        expect(body.querySelector('img').getAttribute('src')).toBe(hiddenImageDataUri())
+    })
+
     it('draws the placeholder in the given scheme colors', () => {
         const svg = renderHiddenImageSvg({ darkbg: '#123456', darkBorderc: 'rgb(1, 2, 3)', textcolor2: 'red' })
         expect(svg).toContain('fill="#123456"')
@@ -140,6 +306,35 @@ describe('hidden image theming', () => {
         expect(svg).toContain('fill="#21222c"')
     })
 
+    it('leaves links and text that only contain the path alone', () => {
+        const cases = [
+            `<a href="https://cdn.example${hiddenImageSrc}">https://cdn.example${hiddenImageSrc}</a>`,
+            `<p>${hiddenImageSrc}</p>`,
+            `<p>url("${hiddenImageSrc}") src="${hiddenImageSrc}"</p>`,
+            `<a href="https://x.example/?image=&quot;${hiddenImageSrc}&quot;">x</a>`,
+        ]
+        for(const html of cases){
+            const out = trimMarkdown(html)
+            expect(out).not.toContain('data:image/svg+xml')
+            expect(parse(out).innerHTML).toBe(parse(trimMarkdown(html, { themeHiddenImages: false })).innerHTML)
+        }
+    })
+
+    it('themes every css url form that references the placeholder', () => {
+        const forms = [
+            `url('${hiddenImageSrc}')`,
+            `url(${hiddenImageSrc})`,
+            `URL( "${hiddenImageSrc}" )`,
+        ]
+        for(const form of forms){
+            const attr = form.replaceAll('"', '&quot;')
+            const body = parse(trimMarkdown(`<div style="background:${attr}"></div><style>.a{background:${form}}</style>`))
+            expect(body.querySelector('div').getAttribute('style')).toContain(hiddenImageDataUri())
+            expect(body.querySelector('style').textContent).toContain(hiddenImageDataUri())
+            expect(body.innerHTML).not.toContain(`${hiddenImageSrc}`)
+        }
+    })
+
     it('themes only real css urls, not ones in strings or comments', () => {
         const root = parse(`<div style="/* url(' */ background:url(${hiddenImageSrc});color:red"></div><p style="content:'url(${hiddenImageSrc})'"></p><style>.a{content:"url(${hiddenImageSrc})"}/* url(" */.b{background:url(${hiddenImageSrc})}.c{color:red}</style>`)
         applyHiddenImageTheme(root)
@@ -147,6 +342,19 @@ describe('hidden image theming', () => {
         expect(root.querySelector('div').getAttribute('style')).toBe(`/* url(' */ background:url("${uri}");color:red`)
         expect(root.querySelector('p').getAttribute('style')).toBe(`content:'url(${hiddenImageSrc})'`)
         expect(root.querySelector('style').textContent).toBe(`.a{content:"url(${hiddenImageSrc})"}/* url(" */.b{background:url("${uri}")}.c{color:red}`)
+    })
+
+    it('does not theme anything while hideAllImages is off', () => {
+        DBState.db.hideAllImages = false
+        try {
+            const out = trimMarkdown(`<p>${hiddenImageSrc}</p><img src="${hiddenImageSrc}">`)
+            expect(out).not.toContain('data:image/svg+xml')
+            const body = parse(out)
+            expect(body.querySelector('p').textContent).toBe(hiddenImageSrc)
+            expect(body.querySelector('img').getAttribute('src')).toBe(hiddenImageSrc)
+        } finally {
+            DBState.db.hideAllImages = true
+        }
     })
 
     it('swaps the placeholder in image attributes, style attributes and style text', () => {

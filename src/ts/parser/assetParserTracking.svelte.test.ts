@@ -44,8 +44,39 @@ vi.mock(import('../process/scripts'), () => ({
 } as unknown as typeof import('../process/scripts')))
 
 import { ParseMarkdown, type simpleCharacterArgument } from './parser.svelte'
+import { hiddenImageDataUri } from './hideImages'
+import { DBState } from '../stores.svelte'
 import { installDisplayRecovery } from '../displayRecovery.svelte'
 import { recoveryStore } from '../displayRecovery.testSupport'
+
+it('re-runs a reactive parse when images are hidden and when their placeholder colors change', async () => {
+    const image = 'https://synthetic.invalid/image.png'
+    const db = $state({ ...DBState.db, colorScheme: { darkbg: '#111111' } })
+    const previous = DBState.db
+    DBState.db = db as unknown as typeof DBState.db
+    let latest: Promise<string> | undefined
+    const stop = $effect.root(() => {
+        $effect(() => {
+            latest = ParseMarkdown(`<img src="${image}">`, null, 'back')
+        })
+    })
+    const source = async () => {
+        flushSync()
+        const root = document.createElement('div')
+        root.innerHTML = await latest!
+        return root.querySelector('img')!.getAttribute('src')
+    }
+    try {
+        expect(await source()).toBe(image)
+        db.hideAllImages = true
+        expect(await source()).toBe(hiddenImageDataUri({ darkbg: '#111111' }))
+        db.colorScheme = { darkbg: '#222222' }
+        expect(await source()).toBe(hiddenImageDataUri({ darkbg: '#222222' }))
+    } finally {
+        stop()
+        DBState.db = previous
+    }
+})
 
 it.each([
     ['', false],

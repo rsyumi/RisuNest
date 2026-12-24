@@ -3,7 +3,14 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { writable } from 'svelte/store'
 
-vi.mock('../../platform', async () => (await import('../../platform.testSupport')).platformModule({ runtime: 'web', os: 'windows' }))
+vi.mock('../../platform', async () => (await import('../../platform.testSupport')).platformModule(() => ({ runtime: platform.native ? 'tauri' : 'web', os: 'windows' })))
+
+const platform = vi.hoisted(() => ({ native: false, resolveImageSource: vi.fn() }))
+
+vi.mock(import('../../storage/platformBlobStore'), async (original) => ({
+    ...await original(),
+    getBlobStore: () => ({ resolveImageSource: platform.resolveImageSource }) as unknown as import('../../storage/blobStore').BlobStore,
+}))
 
 const inlayMocks = vi.hoisted(() => ({
     getInlayAssetBlob: vi.fn(),
@@ -41,6 +48,7 @@ vi.mock(import('../../stores.svelte'), () => ({
 } as typeof import('../../stores.svelte')))
 
 import { ParseMarkdown } from '../parser.svelte'
+import { hiddenImageDataUri } from '../hideImages'
 import { DeferredInlayMarkerRegistry, mountDeferredInlaySources } from '../../process/files/inlayRenderSource'
 
 describe('deferred inlay parser integration', () => {
@@ -48,6 +56,7 @@ describe('deferred inlay parser integration', () => {
         vi.clearAllMocks()
         vi.stubGlobal('IntersectionObserver', undefined)
         databaseState.db.hideAllImages = false
+        platform.native = false
         inlayMocks.getInlayAssetMetadata.mockResolvedValue({
             key: 'image-id',
             kind: 'inlay',
@@ -183,5 +192,23 @@ describe('deferred inlay parser integration', () => {
 
         expect(root.querySelector('[data-risu-inlay-token]')).toBeNull()
         expect(inlayMocks.getInlayAssetBlob).not.toHaveBeenCalled()
+        expect(root.querySelector('img')?.getAttribute('src')).toBe(hiddenImageDataUri())
+    })
+
+    test('resolves no native source for a hidden image inlay and keeps the video next to it', async () => {
+        databaseState.db.hideAllImages = true
+        platform.native = true
+        inlayMocks.getInlayAssetMetadata.mockImplementation(async (id: string) => ({
+            key: id, kind: 'inlay', size: 1, name: id, ext: '',
+            ...(id === 'video-id' ? { inlayType: 'video', mime: 'video/mp4' } : { inlayType: 'image', mime: 'image/png' }),
+        }))
+        inlayMocks.getInlayAssetRenderUrl.mockResolvedValue('https://synthetic.invalid/video.mp4')
+        const root = document.createElement('div')
+        root.innerHTML = await ParseMarkdown('{{inlayed::image-id}}{{inlay::image-id}}{{inlay::video-id}}', null, 'back')
+
+        expect([...root.querySelectorAll('img')].map((image) => image.getAttribute('src'))).toEqual([hiddenImageDataUri(), hiddenImageDataUri()])
+        expect(root.querySelector('video source')?.getAttribute('data-risu-inlay-id')).toBe('video-id')
+        expect(platform.resolveImageSource).not.toHaveBeenCalled()
+        expect(inlayMocks.getInlayAssetRenderUrl.mock.calls).toEqual([['video-id']])
     })
 })
