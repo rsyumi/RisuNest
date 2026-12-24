@@ -179,7 +179,7 @@ export const system = {
         sionywMoved: "帳號已移轉至 Sionyw。是否使用 Sionyw 登入？",
         sionywExpired: "Sionyw 登入已過期。是否重新登入？",
         sionywOtherDevice: "此帳號使用 Sionyw 登入。是否在此裝置上使用 Sionyw 登入？",
-        sionywOtherAccount: "您登入了另一個帳號。是否切換至該帳號？",
+        sionywOtherAccount: "此 Sionyw 帳號與目前帳號不同。如需更換帳號，請先登出。",
         sionywRequired: "請使用 Sionyw 登入以使用此帳號。",
         sionywBrowserWait: "請在瀏覽器中完成 Sionyw 登入。",
         sionywPopupBlocked: "登入視窗遭到封鎖。請允許此網站的彈出式視窗後再試一次。",

@@ -179,7 +179,7 @@ export const system = {
         sionywMoved: "Tu cuenta se ha trasladado a Sionyw. ¿Iniciar sesión con Sionyw?",
         sionywExpired: "Tu sesión de Sionyw ha caducado. ¿Iniciar sesión de nuevo?",
         sionywOtherDevice: "Esta cuenta usa Sionyw. ¿Iniciar sesión con Sionyw en este dispositivo?",
-        sionywOtherAccount: "Has iniciado sesión con otra cuenta. ¿Cambiar a esa cuenta?",
+        sionywOtherAccount: "Esta cuenta de Sionyw es distinta de tu cuenta actual. Para cambiar de cuenta, cierra sesión primero.",
         sionywRequired: "Inicia sesión con Sionyw para usar esta cuenta.",
         sionywBrowserWait: "Completa el inicio de sesión de Sionyw en el navegador.",
         sionywPopupBlocked: "Se bloqueó la ventana de inicio de sesión. Permite las ventanas emergentes de este sitio y vuelve a intentarlo.",

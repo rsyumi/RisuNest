@@ -192,8 +192,9 @@ export function workingSetResidencyModule() {
 
 export function persistentDataRuntimeModule() {
     type Runtime = ReturnType<typeof import('./storage/persistentDataRuntime.svelte')['getPersistentDataRuntime']>
+    const flushPendingDataLocally = vi.fn(async () => {})
     return {
-        getPersistentDataRuntime: () => stub<Runtime>({ store: {}, revision: 1, flushPendingData: vi.fn(), expirePersistentTrash: vi.fn(async () => {}),
+        getPersistentDataRuntime: () => stub<Runtime>({ store: {}, revision: 1, flushPendingData: vi.fn(), flushPendingDataLocally, expirePersistentTrash: vi.fn(async () => {}),
             capturePersistentMutationToken: vi.fn(async () => ({ revision: 5 })), acquireDestructiveReplacementFence: vi.fn(async () => ({ revision: 5 })) }),
         initializeActiveWorkingSet: vi.fn(), configurePersistentDataRuntime: vi.fn(),
         hasPendingOfficialPublication: vi.fn(() => false), publishCurrentOfficialRevision: vi.fn(),

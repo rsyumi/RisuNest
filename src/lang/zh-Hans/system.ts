@@ -179,7 +179,7 @@ export const system = {
         sionywMoved: "账号已迁移至 Sionyw。是否使用 Sionyw 登录？",
         sionywExpired: "Sionyw 登录已过期。是否重新登录？",
         sionywOtherDevice: "此账号使用 Sionyw 登录。是否在此设备上使用 Sionyw 登录？",
-        sionywOtherAccount: "您登录了另一个账号。是否切换到该账号？",
+        sionywOtherAccount: "此 Sionyw 账号与当前账号不同。如需更换账号，请先退出登录。",
         sionywRequired: "请使用 Sionyw 登录以使用此账号。",
         sionywBrowserWait: "请在浏览器中完成 Sionyw 登录。",
         sionywPopupBlocked: "登录窗口被拦截。请允许此网站的弹出窗口后重试。",

@@ -5,13 +5,16 @@ import {
     clearSionywCredentials,
     fetchProtectedResource,
     isSionywActive,
+    isSionywLoggingOut,
     legacyLoginReceiver,
     loginToSionyw,
+    needsSionywLoginOnThisDevice,
     sionywLoginVersion,
 } from "../sionyw"
 import { isSameAccount } from "./accountIdentity"
 
 export type SionywReloginOutcome = 'sionyw' | 'legacy' | 'declined'
+export type SionywReloginReason = 'moved' | 'expired' | 'other-device'
 
 export class SionywLoginRequiredError extends Error {
     constructor() {
@@ -23,10 +26,24 @@ export class SionywLoginRequiredError extends Error {
 let sionywRelogin: Promise<SionywReloginOutcome> | null = null
 /** The user kept the current state, so nothing in the background asks again until an action of theirs does. */
 let sionywDeclined = false
+/** The question that came up while the app was starting. */
+let startupQuestion: { reason?: SionywReloginReason } | null = null
 
 /** Lets the next request ask for the login again, for an action the user has just started. */
 export function allowSionywRelogin(): void {
     sionywDeclined = false
+}
+
+/** The start must not wait for an answer: until `askHeldSionywRelogin`, requests end as declined and the question is kept. */
+export function holdSionywRelogin(): void {
+    startupQuestion = {}
+}
+
+/** Asks the question that was kept; null when there was none. */
+export function askHeldSionywRelogin(): Promise<SionywReloginOutcome> | null {
+    const reason = startupQuestion?.reason
+    startupQuestion = null
+    return reason ? requestSionywRelogin(reason, { automatic: true }) : null
 }
 
 /**
@@ -34,11 +51,15 @@ export function allowSionywRelogin(): void {
  * picks on the Sionyw page runs inside the same attempt and replaces the Sionyw login.
  */
 export function requestSionywRelogin(
-    reason: 'moved' | 'expired' | 'other-device',
+    reason: SionywReloginReason,
     options: { automatic?: boolean } = {},
 ): Promise<SionywReloginOutcome> {
     if (sionywRelogin) return sionywRelogin
-    if (options.automatic && sionywDeclined) return Promise.resolve('declined')
+    if (isSionywLoggingOut() || (options.automatic && sionywDeclined)) return Promise.resolve('declined')
+    if (startupQuestion) {
+        startupQuestion.reason ??= reason
+        return Promise.resolve('declined')
+    }
     sionywDeclined = true
     const relogin = performSionywRelogin(reason).then((outcome) => {
         if (outcome === 'declined') return outcome
@@ -51,7 +72,7 @@ export function requestSionywRelogin(
     return relogin
 }
 
-async function performSionywRelogin(reason: 'moved' | 'expired' | 'other-device'): Promise<SionywReloginOutcome> {
+async function performSionywRelogin(reason: SionywReloginReason): Promise<SionywReloginOutcome> {
     const texts = language.risuNest.account
     const message = reason === 'other-device' ? texts.sionywOtherDevice
         : reason === 'moved' && !isSionywActive() ? texts.sionywMoved : texts.sionywExpired
@@ -96,28 +117,33 @@ export function applyWebLegacyLogin(loginResult: string): void {
 }
 
 /** Whether a refused response can only be answered by a Sionyw login. */
-export function sionywRefusal(response: Response): 'moved' | 'expired' | null {
+export function sionywRefusal(response: Response): SionywReloginReason | null {
     const status = response.headers.get('x-risu-status')
-    if (isSionywActive()) return response.status === 401 || (response.status === 403 && status !== 'warn') ? 'expired' : null
+    const refused = response.status === 401 || (response.status === 403 && status !== 'warn')
+    if (isSionywActive() || isSionywLoggingOut()) return refused ? 'expired' : null
+    if (needsSionywLoginOnThisDevice()) return refused ? 'other-device' : null
     return response.status === 403 && status === 'moved' ? 'moved' : null
 }
 
 /**
- * An account request. A refusal that needs the Sionyw login asks for it
- * once and then repeats the request; null when the user declines.
+ * An account request. A refusal that needs the Sionyw login asks for it once and then repeats the
+ * request; null when the user declines or the account it was made for is gone.
  */
 export async function sendAccountRequest(
     send: () => Promise<Response>,
     options: { automatic?: boolean; signal?: AbortSignal } = {},
 ): Promise<Response | null> {
     const login = sionywLoginVersion()
+    const accountId = DBState.db?.account?.id
+    const accountGone = () => !!accountId && DBState.db?.account?.id !== accountId
     const response = await send()
     const refusal = sionywRefusal(response)
     if (!refusal) return response
     await discardResponseBody(response)
+    if (accountGone()) return null
     if (login === sionywLoginVersion()
         && await waitForSignal(requestSionywRelogin(refusal, options), options.signal) === 'declined') return null
-    return await send()
+    return accountGone() ? null : await send()
 }
 
 export function fetchAccountResource(

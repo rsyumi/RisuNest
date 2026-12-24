@@ -40,7 +40,8 @@ function setup() {
     const account = { token: 'synthetic', useSync: true }
     const storage = new Map([['fallbackRisuToken', 'synthetic-fallback']])
     const session = { value: 'synthetic-session' as string | null }
-    const sionyw = { active: false }
+    /** `active`: the stored login is the one of the account here. */
+    const sionyw = { stored: false, active: false }
     const dependencies = {
         localStorage: {
             getItem: (key: string) => storage.get(key) ?? null,
@@ -48,7 +49,7 @@ function setup() {
         },
         resetAccountStorageSession: vi.fn(() => { session.value = null }),
         isSionywActive: () => sionyw.active,
-        clearSionywCredentials: vi.fn(async () => { sionyw.active = false }),
+        clearSionywCredentials: vi.fn(async () => { sionyw.stored = sionyw.active = false }),
         isTauri: false,
         nativeAccountBusy: false,
         $accountUnmigrationBusy: false,
@@ -75,15 +76,15 @@ describe('web account settings actions', () => {
         expect(dependencies.unMigrationAccount).not.toHaveBeenCalled()
     })
 
-    it('ends a Sionyw login on local-only logout', async () => {
+    it.each([true, false])('ends the stored Sionyw login on local-only logout (of this account: %s)', async (active) => {
         const { dependencies, sionyw } = setup()
-        sionyw.active = true
+        Object.assign(sionyw, { stored: true, active })
         dependencies.DBState.db.account!.useSync = false
         dependencies.forageStorage.isAccount = false
 
         await handler('onclick')(dependencies)()
 
-        expect(sionyw.active).toBe(false)
+        expect(sionyw.stored).toBe(false)
         expect(dependencies.DBState.db.account).toBeUndefined()
     })
 

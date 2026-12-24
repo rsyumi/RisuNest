@@ -151,6 +151,7 @@ export function createNativeOfficialAccountFlowService(
 ): NativeOfficialAccountFlowService {
     let credential = dependencies.initialCredential
     let credentialGeneration = 0
+    let loggingOut = false
     let operationTail = Promise.resolve()
     const serialize = <T>(operation: () => Promise<T>): Promise<T> => {
         const result = operationTail.then(operation, operation)
@@ -389,8 +390,13 @@ export function createNativeOfficialAccountFlowService(
                 dependencies.clearLegacyFallback()
                 dependencies.resetAccountSession()
                 await dependencies.flushMetadata()
-                await dependencies.endSionywLogin()
-                await endAccount()
+                loggingOut = true
+                try {
+                    await dependencies.endSionywLogin()
+                    await endAccount()
+                } finally {
+                    loggingOut = false
+                }
                 await dependencies.clearMetadata()
             })
         },
@@ -409,14 +415,17 @@ export function createNativeOfficialAccountFlowService(
         read: () => dependencies.sionywVault.read(),
         write: (secrets) => dependencies.sionywVault.write(secrets),
         async activate(secrets, account) {
-            const previous = await dependencies.sionywVault.read()
+            // An entry this device cannot read does not keep a new login out.
+            const previous = await dependencies.sionywVault.read().catch(() => null)
+            let written = false
             try {
                 await dependencies.sionywVault.write(secrets)
+                written = true
                 await login({ ...account, sionyw: true })
             } catch (error) {
                 try {
                     if (previous) await dependencies.sionywVault.write(previous)
-                    else await dependencies.sionywVault.clear()
+                    else if (written) await dependencies.sionywVault.clear()
                 } catch {}
                 throw error
             }
@@ -425,7 +434,7 @@ export function createNativeOfficialAccountFlowService(
             await dependencies.sionywVault.clear()
             if (!credential?.sionyw) return
             const { sionyw: _sionyw, name: _name, ...legacy } = credential
-            if (legacy.token) await login(legacy)
+            if (legacy.token && !loggingOut) await login(legacy)
             else await endAccount()
         },
         async applyLegacyLogin(loginResult) {

@@ -179,7 +179,7 @@ export const system = {
         sionywMoved: "Tài khoản của bạn đã được chuyển sang Sionyw. Đăng nhập bằng Sionyw?",
         sionywExpired: "Phiên đăng nhập Sionyw đã hết hạn. Đăng nhập lại?",
         sionywOtherDevice: "Tài khoản này sử dụng Sionyw. Đăng nhập bằng Sionyw trên thiết bị này?",
-        sionywOtherAccount: "Bạn đã đăng nhập bằng một tài khoản khác. Chuyển sang tài khoản đó?",
+        sionywOtherAccount: "Tài khoản Sionyw này khác với tài khoản hiện tại. Để đổi tài khoản, hãy đăng xuất trước.",
         sionywRequired: "Hãy đăng nhập bằng Sionyw để sử dụng tài khoản này.",
         sionywBrowserWait: "Hãy hoàn tất đăng nhập Sionyw trong trình duyệt.",
         sionywPopupBlocked: "Cửa sổ đăng nhập đã bị chặn. Hãy cho phép cửa sổ bật lên cho trang này rồi thử lại.",

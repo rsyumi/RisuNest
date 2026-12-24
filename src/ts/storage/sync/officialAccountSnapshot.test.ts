@@ -996,6 +996,30 @@ describe('OfficialAccountSnapshotAdapter publication', () => {
         expect(harness.markPublished).toHaveBeenCalledTimes(1)
     })
 
+    it('names its account with every write, so a retry after an account change sends nothing', async () => {
+        const harness = await makeHarness({ accountId: 'account-1' })
+        const publication = await harness.adapter.pin(harness.imported.revision)
+        let current = 'account-1'
+        const accepted: string[] = []
+        harness.writeItem.mockImplementation(async (key, _bytes, options) => {
+            if (options?.accountId !== current) throw new Error('another account')
+            if (key === databaseKey && accepted.at(-1) !== 'offline') { accepted.push('offline'); throw new Error('offline') }
+            accepted.push(key)
+            return { kind: 'written', replacementKey: `remote/${key}` }
+        })
+        await expect(publication.publish()).rejects.toThrow('offline')
+        const before = [...accepted]
+
+        current = 'account-2'
+        await expect(publication.publish()).rejects.toThrow('another account')
+        expect(accepted).toEqual(before)
+
+        current = 'account-1'
+        await publication.publish()
+        expect(accepted).toEqual([...before, databaseKey])
+        expect(before).toHaveLength(resources(harness.database).length + 1)
+    })
+
     it('preserves remote-only references without downloading payloads during pin', async () => {
         const database = makeDatabase()
         const allResources = resources(database)

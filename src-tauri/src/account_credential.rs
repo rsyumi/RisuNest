@@ -33,6 +33,18 @@ fn entry_slot(root: &Path, entry: CredentialEntry) -> crate::external_storage::s
     }
 }
 
+/// Only the Sionyw login tells an entry that could not be read from a missing
+/// one: a missing one asks the user to log in again.
+fn read_entry(root: &Path, entry: CredentialEntry) -> Result<Option<SecretBytes>, String> {
+    let slot = entry_slot(root, entry);
+    match entry {
+        CredentialEntry::Account => Ok(slot.read()),
+        CredentialEntry::Sionyw => slot
+            .try_read()
+            .map_err(|error| format!("account credential could not be read: {error}")),
+    }
+}
+
 /// Keyed by the data root's entry path, so a link at the data root can be
 /// added, changed or removed without signing out.
 fn slot(
@@ -49,7 +61,8 @@ pub(crate) fn account_credential_read(
     entry: Option<CredentialEntry>,
 ) -> Result<Option<Value>, String> {
     crate::native_log::logged_without_detail("account_credential_read", (|| {
-        let Some(bytes) = slot(&app, entry)?.read() else {
+        let root = app_paths::data_entry(&app)?;
+        let Some(bytes) = read_entry(&root, entry.unwrap_or_default())? else {
             return Ok(None);
         };
         match serde_json::from_slice::<Value>(&bytes.0) {
@@ -142,6 +155,27 @@ mod tests {
         assert_eq!(serde_json::from_value::<Option<CredentialEntry>>(json!("sionyw")).unwrap(), Some(CredentialEntry::Sionyw));
         assert_eq!(serde_json::from_value::<Option<CredentialEntry>>(Value::Null).unwrap().unwrap_or_default(), CredentialEntry::Account);
         assert!(serde_json::from_value::<Option<CredentialEntry>>(json!("provider")).is_err());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn an_unreadable_sionyw_entry_is_not_a_missing_one() {
+        let root = tempfile::tempdir().unwrap();
+        let read = |entry| read_entry(root.path(), entry).map(|bytes| bytes.map(|bytes| bytes.0.to_vec()));
+        assert_eq!(read(CredentialEntry::Sionyw), Ok(None));
+        for entry in [CredentialEntry::Account, CredentialEntry::Sionyw] {
+            entry_slot(root.path(), entry).write(&SecretBytes(zeroize::Zeroizing::new(b"synthetic".to_vec()))).unwrap();
+            assert_eq!(read(entry), Ok(Some(b"synthetic".to_vec())));
+        }
+        for sealed in std::fs::read_dir(root.path().join("account-credentials")).unwrap() {
+            std::fs::write(sealed.unwrap().path(), b"not sealed by this device").unwrap();
+        }
+        assert!(read(CredentialEntry::Sionyw).is_err());
+        assert_eq!(read(CredentialEntry::Account), Ok(None));
+        for entry in [CredentialEntry::Account, CredentialEntry::Sionyw] {
+            entry_slot(root.path(), entry).remove().unwrap();
+            assert_eq!(read(entry), Ok(None));
+        }
     }
 
     #[cfg(windows)]

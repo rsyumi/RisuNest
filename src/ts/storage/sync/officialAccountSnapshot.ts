@@ -493,7 +493,7 @@ class OfficialPinnedPublication implements PinnedPublication {
             throwIfAborted(signal)
             if (!bytes) throw new Error(`Missing pinned asset payload: ${asset.key}`)
             this.assertAccountCurrent()
-            const result = await this.dependencies.account.writeItem(asset.key, bytes, { signal })
+            const result = await this.dependencies.account.writeItem(asset.key, bytes, { signal, accountId: this.accountId })
             this.assertAccountCurrent()
             record(asset.key, requireWriteSuccess(result, asset.key))
             throwIfAborted(signal)
@@ -540,7 +540,7 @@ class OfficialPinnedPublication implements PinnedPublication {
         const result = await this.dependencies.account.writeItem(
             databaseKey,
             this.databaseBytes,
-            { signal },
+            { signal, accountId: this.accountId },
         )
         requireWriteSuccess(result, databaseKey)
         this.publicationCommitted = true

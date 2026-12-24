@@ -318,7 +318,8 @@
                             }
                             return;
                         } else {
-                            if (isSionywActive()) await clearSionywCredentials();
+                            // Also ends a stored login that belongs to another account.
+                            await clearSionywCredentials();
                             localStorage.removeItem("fallbackRisuToken");
                             resetAccountStorageSession();
                         }

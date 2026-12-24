@@ -27,6 +27,7 @@ import { applyHubSelection, characterURLImport, downloadRisuHub, hubURL, registe
 import { initializeNativeLocalUrls } from "./nativeLocalUrls";
 import { loadRisuAccountData } from "./drive/accounter";
 import { clearSionywCredentials, configureSionywLoginStore, isSionywActive } from "./sionyw";
+import { SionywLoginRequiredError, askHeldSionywRelogin, holdSionywRelogin } from "./storage/accountRequest";
 import { updateAnimationSpeed } from "./gui/animation";
 import { updateRadiusScale } from "./gui/radius";
 import { updateColorScheme, updateTextThemeAndCSS } from "./gui/colorscheme";
@@ -205,12 +206,34 @@ function registerAndroidScreenshotPublicationRecovery() {
     )))
 }
 
+/** Asks the account login question the start put off, then continues what needed the login. */
+async function askHeldAccountLogin(accountSyncWaits: boolean): Promise<void> {
+    try {
+        const outcome = await askHeldSionywRelogin()
+        if (!outcome) return
+        if (!accountSyncWaits) {
+            if (outcome !== 'declined') await loadRisuAccountData({ automatic: true })
+        } else if (outcome === 'declined') {
+            alertError(language.risuNest.account.sionywRequired)
+        } else {
+            // Account sync is set up only during a start.
+            await yieldToUi()
+            await getPersistentDataRuntime().flushPendingDataLocally('account-login')
+            location.reload()
+        }
+    } catch (error) {
+        console.error('Account login after the start failed', error)
+    }
+}
+
 /**
  * Loads the application data.
  */
 export async function loadData() {
     if (get(loadedStore)) return
     generationDiagnostics.startDocument()
+    let interactive = false
+    let accountSyncNeedsLogin = false
     let stage: BootStage = 'startup'
     LoadingStatusState.startedAt = performance.now()
     bootFailure.set(null)
@@ -530,6 +553,7 @@ export async function loadData() {
         })
         let officialReconcilePublish = false
         if (!excluded('account')) await transition('account-bootstrap', language.risuNest.startup.account)
+        if (!isTauri) holdSionywRelogin()
         // Account startup initializes the working set, so a start without it must do so itself.
         if (excluded('account')) await initializeActiveWorkingSet(local.database)
         const accountBootstrap = excluded('account') ? { officialEnabled: false } : await initializeOfficialAccountBootstrap({
@@ -575,7 +599,9 @@ export async function loadData() {
             },
             onRemoteError: (error) => {
                 console.error(error)
-                alertError(backgroundErrorMessage(error))
+                // The question follows once the app is ready.
+                if (error instanceof SionywLoginRequiredError) accountSyncNeedsLogin = true
+                else alertError(backgroundErrorMessage(error))
             },
             onPullSkipped: ({ conflict }) => {
                 officialReconcilePublish = true
@@ -923,6 +949,7 @@ export async function loadData() {
         registerAndroidScreenshotPublicationRecovery()
         LoadingStatusState.startedAt = null
         loadedStore.set(true)
+        interactive = true
         if (isTauri && !excluded('account') && nativeOfficialFlow) {
             void import('./storage/sync/nativeOfficialAccountOperations').then(module => module.recoverNativeOfficialAccountAssets())
                 .catch(error => console.error('Official asset recovery could not start', error))
@@ -1001,6 +1028,7 @@ export async function loadData() {
         if (failure.kind === 'unknown' && failure.stage !== 'native-setup') alertError(error)
     } finally {
         LoadingStatusState.startedAt = null
+        if (interactive) void askHeldAccountLogin(accountSyncNeedsLogin)
     }
 }
 

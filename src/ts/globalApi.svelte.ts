@@ -959,11 +959,16 @@ export function getFetchLogs() {
  * @param {string} url - The URL to open.
  */
 export function openURL(url: string) {
+    void openExternalURL(url).catch(() => alertError(language.errors.urlOpenFailed))
+}
+
+/** Like `openURL`, for a caller that handles a browser that cannot be opened. */
+export async function openExternalURL(url: string): Promise<void> {
     if (isTauriMobile) {
-        void openUrl(url).catch(() => alertError(language.errors.urlOpenFailed))
+        await openUrl(url)
     }
     else if (isTauri) {
-        void open(url).catch(() => alertError(language.errors.urlOpenFailed))
+        await open(url)
     }
     else {
         window.open(url, "_blank")

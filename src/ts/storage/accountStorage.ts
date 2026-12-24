@@ -22,7 +22,9 @@ import {
     requestSionywRelogin,
     sionywRefusal,
     waitForSignal,
+    type SionywReloginReason,
 } from "./accountRequest"
+import { isSameAccount } from "./accountIdentity"
 import { completeAccountUnmigration } from "./databaseRestore"
 import { getDeviceMarkers } from "./deviceMarkers"
 import {
@@ -42,15 +44,16 @@ export function resetAccountStorageSession(): void {
     risuSession = ''
 }
 
-/** The session number; empty after a login, which can be another account's and needs one of its own. */
+/** The session number; empty after a login, which needs one of its own. */
 function accountSession(): string {
-    if (risuSessionLogin !== sionywLoginVersion()) risuSession = ''
-    return risuSession
+    return risuSessionLogin === sionywLoginVersion() ? risuSession : ''
 }
 
-function setAccountSession(session: string): void {
+/** `login`: the login version the number was asked for with. A login since then does not take it over. */
+function setAccountSession(session: string, login: number): void {
+    if (login !== sionywLoginVersion()) return
     risuSession = session
-    risuSessionLogin = sionywLoginVersion()
+    risuSessionLogin = login
 }
 
 let seenWarnings:string[] = []
@@ -75,6 +78,8 @@ export interface AccountReadOptions {
 
 export interface AccountWriteOptions {
     signal?: AbortSignal
+    /** The account the data belongs to, for a write prepared before this call. */
+    accountId?: string
 }
 
 export type AccountNativeCredential = { kind: 'risu-auth'; token: string } | { kind: 'bearer'; token: string }
@@ -169,10 +174,11 @@ interface ReauthenticationFlight {
 interface ReauthState {
     login: number
     sionywTried: boolean
+    /** The account when the operation started; it never goes on for another one. */
+    accountId: string | null | undefined
 }
 
 interface NativeCredentialState extends ReauthState {
-    accountId: string | null | undefined
     /** An access token the account refused. */
     refused?: string
     /** Refusals in a row, without an item in between. */
@@ -249,30 +255,33 @@ export class AccountStorage{
         options:AccountWriteOptions = {},
     ):Promise<AccountWriteResult> {
         this.checkAuth()
-        const expectedAccountId = this.getAccountId()
         let expectedToken = this.auth
-        const reauth: ReauthState = { login: sionywLoginVersion(), sionywTried: false }
+        const reauth: ReauthState = { login: sionywLoginVersion(), sionywTried: false, accountId: options.accountId ?? this.getAccountId() }
         let da:Response|undefined
 
         while((!da) || da.status === 403){
 
             const saveDate = Date.now().toFixed(0)
             reauth.login = sionywLoginVersion()
+            this.assertAccount(reauth)
 
-            if(accountSession() === ''){
+            let session = accountSession()
+            if(session === ''){
                 da = await fetchProtectedResource('/api/account/getsessionnumber', withSignal({
                     method: "GET"
                 }, options.signal))
                 if (da.status === 403) {
                     await discardResponseBody(da)
-                    await this.recover(reauth, da, options.signal, expectedAccountId, expectedToken)
+                    await this.recover(reauth, da, options.signal, expectedToken)
                     expectedToken = this.auth
                     continue
                 }
                 if (!da.ok) throw await da.text()
 
                 const json = await da.json()
-                setAccountSession(`${json.sessionNumber}`)
+                session = `${json.sessionNumber}`
+                setAccountSession(session, reauth.login)
+                this.assertAccount(reauth)
             }
 
             da = await fetchProtectedResource('/api/account/write', withSignal({
@@ -282,7 +291,7 @@ export class AccountStorage{
                     'content-type': 'application/octet-stream',
                     'x-risu-key': key,
                     'X-Format': 'nocheck',
-                    'x-risu-session': risuSession,
+                    'x-risu-session': session,
                     'x-risu-save-date': saveDate
                 }
             }, options.signal))
@@ -312,7 +321,7 @@ export class AccountStorage{
                 if (da.headers.get('x-risu-status') === 'warn') {
                     return { kind: 'auth-warning' }
                 }
-                await this.recover(reauth, da, options.signal, expectedAccountId, expectedToken)
+                await this.recover(reauth, da, options.signal, expectedToken)
                 expectedToken = this.auth
                 continue
             }
@@ -356,7 +365,7 @@ export class AccountStorage{
                 progressed: () => { state.refusals = 0 },
             })
             if (result === null) return null
-            if (result.session !== null) setAccountSession(result.session)
+            if (result.session !== null) setAccountSession(result.session, state.login)
             publishAccountWarning(result.warning)
             if (result.kind === 'reauthentication-needed') {
                 if (credential.kind === 'risu-auth' && state.legacyRefusals + 1 === maxNativeOfficialWriteAttempts) {
@@ -424,8 +433,11 @@ export class AccountStorage{
                     credential,
                     ...(credential.kind === 'bearer' ? {
                         renewCredential: async () => {
-                            credential.token = await getSionywAccessToken(credential.token)
-                            return credential.token
+                            this.assertAccount(state)
+                            const token = await getSionywAccessToken(credential.token)
+                            this.assertAccount(state)
+                            credential.token = token
+                            return token
                         },
                     } : {}),
                 })
@@ -445,10 +457,12 @@ export class AccountStorage{
 
     /** The credential for the next attempt of a native transfer; null without a login. */
     private async nativeCredential(state: NativeCredentialState, signal?: AbortSignal): Promise<AccountNativeCredential | null> {
+        this.assertAccount(state)
         while (isSionywActive()) {
             state.login = sionywLoginVersion()
             try {
                 const token = await waitForSignal(getSionywAccessToken(state.refused), signal)
+                this.assertAccount(state)
                 return { kind: 'bearer', token }
             } catch (error) {
                 if (!(error instanceof SionywAccessError) || !error.ended) throw error
@@ -473,23 +487,27 @@ export class AccountStorage{
         if (state.refusals > 1) await this.relogin(state, 'expired', signal)
     }
 
+    private assertAccount(state: ReauthState): void {
+        if (state.accountId && this.getAccountId() !== state.accountId) {
+            throw new Error('Official account session changed during reauthentication')
+        }
+    }
+
     /** Asks for the Sionyw login once per operation, unless one has finished since the refused request started. */
     private async relogin(
         state: ReauthState & Partial<NativeCredentialState>,
-        reason: 'moved' | 'expired',
+        reason: SionywReloginReason,
         signal?: AbortSignal,
         automatic = false,
     ): Promise<void> {
         if (signal?.aborted) throw abortReason(signal)
-        const accountId = this.getAccountId()
+        this.assertAccount(state)
         if (state.login === sionywLoginVersion()) {
             if (state.sionywTried) throw new SionywLoginRequiredError()
             state.sionywTried = true
             const outcome = await waitForSignal(requestSionywRelogin(reason, { automatic }), signal)
             if (outcome === 'declined') throw new SionywLoginRequiredError()
-        }
-        if (accountId && this.getAccountId() !== accountId) {
-            throw new Error('Official account session changed during reauthentication')
+            this.assertAccount(state)
         }
         state.refused = undefined
         state.refusals = 0
@@ -501,18 +519,17 @@ export class AccountStorage{
         state: ReauthState,
         response: Response,
         signal: AbortSignal | undefined,
-        expectedAccountId: string | null | undefined,
         expectedToken: string | null | undefined,
     ): Promise<void> {
         const refusal = sionywRefusal(response)
         if (refusal) await this.relogin(state, refusal, signal, true)
-        else await this.reauthenticate(signal, expectedAccountId, expectedToken)
+        else await this.reauthenticate(signal, state.accountId, expectedToken)
     }
 
     adoptRecoveredOfficialWrite(result: AccountRecoveredOfficialWrite): {
         completeReload(): Promise<void>
     } {
-        if (result.session !== null) setAccountSession(result.session)
+        if (result.session !== null) setAccountSession(result.session, sionywLoginVersion())
         publishAccountWarning(result.warning)
         return {
             completeReload: () => applyAccountReload(result.reloadSession ?? false),
@@ -563,7 +580,7 @@ export class AccountStorage{
         let da:Response|undefined
         let deadline: ReturnType<typeof accountReadDeadline> | undefined
         let reauthenticated = false
-        const reauth: ReauthState = { login: sionywLoginVersion(), sionywTried: false }
+        const reauth: ReauthState = { login: sionywLoginVersion(), sionywTried: false, accountId: expectedAccountId }
         const saveDate = await cacheOperation(this.databaseCache.getItem(key + '__date')) as number|string|undefined
         try {
         while((!da) || da.status === 403 || (nativeAssetRead && da.status === 401)){
@@ -592,7 +609,7 @@ export class AccountStorage{
                 await discardResponseBody(da)
                 deadline?.dispose()
                 if (nativeAssetRead && reauthenticated) throw new AccountReadError('http', da.status)
-                try { await this.recover(reauth, da, options.signal, expectedAccountId, expectedToken) }
+                try { await this.recover(reauth, da, options.signal, expectedToken) }
                 catch (error) {
                     checkReadOwner()
                     if (nativeAssetRead) throw new AccountReadError('http', da.status)
@@ -690,12 +707,14 @@ export class AccountStorage{
         }
         const db = getDatabase()
         this.auth = db?.account?.token
-        // An old legacy token never replaces a Sionyw login.
+        // An old legacy token never replaces a Sionyw login or another account.
         if(!this.auth && !isSionywActive()){
             try {
-                db.account = JSON.parse(localStorage.getItem("fallbackRisuToken"))
-                this.auth = db?.account?.token
-                db.account.useSync = true
+                const fallback = JSON.parse(localStorage.getItem("fallbackRisuToken"))
+                if(fallback?.token && (!db.account?.id || isSameAccount(fallback, db.account.id))){
+                    db.account = { ...fallback, useSync: true }
+                    this.auth = fallback.token
+                }
             } catch (error) {}
         }
     }
@@ -893,9 +912,7 @@ async function performAccountUnmigration(): Promise<void> {
         finalize: async () => {
             alertClear()
             // The downloads above needed the login; it ends only now.
-            if (isSionywActive()) {
-                await clearSionywCredentials().catch((error) => console.error('Sionyw logout failed', error))
-            }
+            await clearSionywCredentials().catch((error) => console.error('Sionyw logout failed', error))
             const markers = getDeviceMarkers()
             markers.setItem('dosync', 'avoid')
             markers.removeItem('accountst')

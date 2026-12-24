@@ -57,6 +57,7 @@ export async function loadRisuAccountData(options: { automatic?: boolean } = {})
     if(needsSionywLoginOnThisDevice() && await requestSionywRelogin('other-device', options) === 'declined'){
         return
     }
+    const accountId = getDatabase().account?.id
     const s = await fetchAccountResource('/hub/account/load', {
         method: "POST",
     }, options)
@@ -71,16 +72,20 @@ export async function loadRisuAccountData(options: { automatic?: boolean } = {})
         return
     }
     const data = await s.json()
-    if(isSionywActive()){
-        const id = data?.id === undefined || data?.id === null ? '' : String(data.id)
-        if(!db.account || (id && !isSameAccount(db.account, id))){
-            // a record of another account, as from an imported backup
-            db.account = { token: '', id, data: {}, ...(db.account?.useSync ? { useSync: true } : {}) }
-        }
-        db.account.sionyw = true
+    const current = getDatabase()
+    // the answer is about the account the load started with
+    if(accountId && current.account?.id !== accountId){
+        return
     }
-    if(db.account){
-        db.account.data = data
+    if(isSionywActive()){
+        if(!current.account?.id){
+            const id = data?.id === undefined || data?.id === null ? '' : String(data.id)
+            current.account = { token: '', data: {}, ...current.account, id }
+        }
+        current.account.sionyw = true
+    }
+    if(current.account){
+        current.account.data = data
     }
 }
 

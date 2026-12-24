@@ -76,6 +76,15 @@ impl NamedSecretSlot {
     pub(crate) fn read(&self) -> Option<SecretBytes> {
         device::read(&self.root, self.purpose, &self.name).ok().map(|bytes| SecretBytes(zeroize::Zeroizing::new(bytes)))
     }
+    /// `None` without a usable entry. An error means that the store did not
+    /// hand the entry out, as while it is locked, so it may still be there.
+    pub(crate) fn try_read(&self) -> Result<Option<SecretBytes>> {
+        match device::read(&self.root, self.purpose, &self.name) {
+            Ok(bytes) => Ok(Some(SecretBytes(zeroize::Zeroizing::new(bytes)))),
+            Err(device::Error::Missing | device::Error::Invalid) => Ok(None),
+            Err(error @ device::Error::Unavailable) => Err(map_error(error)),
+        }
+    }
     pub(crate) fn write(&self, bytes: &SecretBytes) -> Result<()> {
         device::upsert(&self.root, self.purpose, &self.name, &bytes.0).map_err(map_error)
     }

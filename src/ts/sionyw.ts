@@ -1,5 +1,5 @@
 import { hubURL } from "./characterCards";
-import { fetchNative, openURL } from "./globalApi.svelte";
+import { fetchNative, openExternalURL } from "./globalApi.svelte";
 import { DBState } from "./stores.svelte";
 import { getDeviceMarkers } from "./storage/deviceMarkers";
 import { isSameAccount } from "./storage/accountIdentity";
@@ -7,7 +7,7 @@ import type { Database } from "./storage/database.svelte";
 import { isTauri } from "src/ts/platform"
 import { language } from "src/lang"
 import * as client from 'openid-client'
-import { alertConfirm, alertError, alertWait, alertClear } from "./alert";
+import { alertError, alertWait, alertClear } from "./alert";
 import { alertStore } from "./alertQueue";
 import { onSionywCallback } from "./sionywCallback";
 import { deleteKeypairStore, getKeypairStore, saveKeypairStore } from "./util";
@@ -34,10 +34,15 @@ const MAX_REASON_LENGTH = 300
 
 type AccountRecord = NonNullable<Database['account']>
 
-export interface SionywCredentials {
+interface ClientCredentials {
     refresh_token: string;
     client_id: string;
     client_secret: string;
+}
+
+export interface SionywCredentials extends ClientCredentials {
+    /** The account the login belongs to; for any other account it counts as no login. */
+    account_id: string;
 }
 
 /** Where this device keeps its sionyw login. */
@@ -53,17 +58,22 @@ export interface SionywLoginStore {
     applyLegacyLogin?(loginResult: string): Promise<void>
 }
 
+function readWebLogin(): unknown {
+    const data = localStorage.getItem(OAUTH_DATA_KEY)
+    return data ? JSON.parse(Buffer.from(data, 'base64').toString('utf-8')) : null
+}
+
 const webLoginStore: SionywLoginStore = {
     isActive() {
         try {
-            return localStorage.getItem(SIONYW_ACTIVE_KEY) === 'true'
+            // Another tab can have stored the login of another account
+            return localStorage.getItem(SIONYW_ACTIVE_KEY) === 'true' && ownCredentials(readWebLogin()) !== null
         } catch (error) {
             return false
         }
     },
     async read() {
-        const data = localStorage.getItem(OAUTH_DATA_KEY)
-        return data ? JSON.parse(Buffer.from(data, 'base64').toString('utf-8')) : null
+        return readWebLogin()
     },
     async write(credentials) {
         localStorage.setItem(OAUTH_DATA_KEY, Buffer.from(JSON.stringify(credentials)).toString('base64'))
@@ -115,6 +125,7 @@ let tokenExpiry = 0 // Unix timestamp in milliseconds
 let refreshPromise: Promise<RefreshResult> | null = null
 /** Counts the logins this device started and ended, so an answer to an older one can be told apart. */
 let loginVersion = 0
+let logoutsRunning = 0
 /** The refresh token the server refused for good; asking again cannot change that. */
 let endedRefreshToken = ''
 const configCache = new Map<string, Promise<client.Configuration>>()
@@ -154,6 +165,11 @@ export function sionywLoginVersion(){
     return loginVersion
 }
 
+/** While a logout runs, no request gets a token and nothing may ask for a new login. */
+export function isSionywLoggingOut(){
+    return logoutsRunning > 0
+}
+
 export async function fetchProtectedResource(url: string, options: RequestInit = {}) {
     //risuAuth is for backward compatibility, which is unsecurely stored in localStorage
     //if risuAuth is empty string, it means we should use the safely stored tokens
@@ -172,12 +188,13 @@ export async function fetchProtectedResource(url: string, options: RequestInit =
     //this option is for development and debugging purposes only
     //for production, DBState.db.account.token should be removed entirely
     if(getDeviceMarkers().getItem('ignoreRisuAuth') !== 'true'){
-        risuAuth = DBState.db?.account?.token
+        const current = DBState.db?.account
+        risuAuth = current?.token
         let fallBackRisuToken = localStorage.getItem("fallbackRisuToken")
         if(!risuAuth && fallBackRisuToken){
             try {
                 const tokenObj = JSON.parse(fallBackRisuToken)
-                risuAuth = tokenObj.token || ''
+                risuAuth = !current?.id || isSameAccount(tokenObj, current.id) ? tokenObj.token || '' : ''
             } catch (error) {
                 risuAuth = ''
             }
@@ -187,18 +204,18 @@ export async function fetchProtectedResource(url: string, options: RequestInit =
     if(risuAuth){
         return fetchProtectedResourceRisuAuthVersion(url, options, risuAuth)
     }
-    return fetchWithAccessToken(url, options)
+    return badLoginResponse(language.risuNest.account.sionywRequired)
 }
 
-/** Returns null when this device has no complete login. */
-async function readCredentials(): Promise<SionywCredentials | null> {
-    const value = await loginStore()?.read()
+/** Returns null when the stored value is not a complete login. */
+function parseCredentials(value: unknown): SionywCredentials | null {
     const credentials = value as Partial<SionywCredentials> | null | undefined
     if(
         !credentials ||
         typeof credentials.refresh_token !== 'string' || !credentials.refresh_token ||
         typeof credentials.client_id !== 'string' || !credentials.client_id ||
-        typeof credentials.client_secret !== 'string'
+        typeof credentials.client_secret !== 'string' ||
+        typeof credentials.account_id !== 'string' || !credentials.account_id
     ){
         return null
     }
@@ -206,7 +223,19 @@ async function readCredentials(): Promise<SionywCredentials | null> {
         refresh_token: credentials.refresh_token,
         client_id: credentials.client_id,
         client_secret: credentials.client_secret,
+        account_id: credentials.account_id,
     }
+}
+
+/** Returns null also for a login of another account than the one on this device. */
+function ownCredentials(value: unknown): SionywCredentials | null {
+    const credentials = parseCredentials(value)
+    const current = DBState.db?.account
+    return credentials && (!current?.id || isSameAccount(current, credentials.account_id)) ? credentials : null
+}
+
+async function readCredentials(): Promise<SionywCredentials | null> {
+    return ownCredentials(await loginStore()?.read())
 }
 
 function computeTokenExpiry(expiresIn: number | undefined){
@@ -225,7 +254,7 @@ function clearInMemoryTokens(){
 }
 
 /** Discovery result per client, cached for the session. A failed discovery is not cached. */
-function getClientConfig(credentials: SionywCredentials){
+function getClientConfig(credentials: ClientCredentials){
     const cacheKey = credentials.client_id
     let config = configCache.get(cacheKey)
     if(!config){
@@ -290,6 +319,9 @@ function refreshAccessToken(failedToken?: string): Promise<RefreshResult> {
     if(failedToken !== undefined && failedToken !== accessToken && accessTokenUsable()){
         return Promise.resolve({ ok: true })
     }
+    if(isSionywLoggingOut()){
+        return Promise.resolve(endedLogin())
+    }
     return holdRefresh(doRefreshAccessToken())
 }
 
@@ -308,11 +340,27 @@ function endedLogin(): RefreshResult {
     return { ok: false, ended: true, message: language.risuNest.account.sionywRequired }
 }
 
+/** Stores a rotated refresh token, unless another tab has stored a login of its own meanwhile. */
+async function storeRotatedToken(used: SionywCredentials, refreshToken: string){
+    const write = (async () => {
+        const stored = await readCredentials()
+        if(stored?.refresh_token === used.refresh_token){
+            await loginStore()?.write({ ...used, refresh_token: refreshToken })
+        }
+    })()
+    storing = write.catch(() => {})
+    await write
+}
+
 async function doRefreshAccessToken(): Promise<RefreshResult> {
     const version = loginVersion
     let message = language.risuNest.account.sionywUnavailable
     try {
-        const credentials = await readCredentials()
+        const credentials = await readCredentials().catch((error) => {
+            // A locked vault still holds the login
+            message = language.externalStorage.deviceVaultUnavailable
+            throw error
+        })
         const dPoPKeyPair = credentials ? await getKeypairStore('') : null
         if(!credentials || !dPoPKeyPair || credentials.refresh_token === endedRefreshToken){
             return endedLogin()
@@ -345,7 +393,10 @@ async function doRefreshAccessToken(): Promise<RefreshResult> {
                 // The server does not rotate refresh tokens today; store a new one if it ever does
                 const newRefresh = refreshedTokens.refresh_token
                 if(newRefresh && newRefresh !== credentials.refresh_token){
-                    await loginStore()?.write({ ...credentials, refresh_token: newRefresh })
+                    await storeRotatedToken(credentials, newRefresh)
+                    if(version !== loginVersion){
+                        return endedLogin()
+                    }
                 }
                 accessToken = refreshedTokens.access_token
                 tokenExpiry = computeTokenExpiry(refreshedTokens.expires_in)
@@ -393,7 +444,11 @@ async function fetchWithAccessToken(url: string, options: RequestInit = {}, arg:
     if(arg.failedToken !== undefined || !accessTokenUsable()){
         const result = await refreshAccessToken(arg.failedToken)
         if(result.ok === false){
-            return result.ended ? badLoginResponse(result.message) : unavailableResponse(result.message)
+            // The login may still be good, so this fails like a request without a network
+            if(!result.ended){
+                throw new SionywAccessError(result.message, false)
+            }
+            return badLoginResponse(result.message)
         }
     }
 
@@ -434,13 +489,6 @@ function badLoginResponse(message: string){
     })
 }
 
-/** The login may still be good, so nothing may ask for a new one. */
-function unavailableResponse(message: string){
-    return new Response(message, {
-        status: 503,
-        headers: { "Content-Type": "text/plain", "Cache-Control": "no-store" }
-    })
-}
 
 async function fetchProtectedResourceRisuAuthVersion(url: string, options: RequestInit = {}, risuAuth: string) {
     const res = await fetch(url, {
@@ -471,7 +519,7 @@ async function fetchUsername(token: string): Promise<string | null> {
     }
 }
 
-async function revokeRefreshToken(credentials: SionywCredentials){
+async function revokeRefreshToken(credentials: ClientCredentials){
     let timer: ReturnType<typeof setTimeout> | undefined
     const controller = new AbortController()
     try {
@@ -508,30 +556,40 @@ async function revokeRefreshToken(credentials: SionywCredentials){
 }
 
 /**
- * Ends the sionyw login on this device: revokes the refresh token best-effort, then removes the
- * stored login and the DPoP key. A legacy token of the same account is left to the caller.
+ * Ends the sionyw login on this device: removes the stored login and the DPoP key, then revokes the
+ * refresh token best-effort. A legacy token of the same account is left to the caller.
  */
 export async function clearSionywCredentials(){
     activeLogin?.cancel()
-    await activation
+    logoutsRunning += 1
+    // A refresh that is still waiting for its answer ends without a token
     loginVersion += 1
     clearInMemoryTokens()
-    const credentials = await readCredentials().catch(() => null)
-    if(credentials){
-        await revokeRefreshToken(credentials)
-    }
-    configCache.clear()
-    await loginStore()?.clear()
     try {
-        await deleteKeypairStore('')
-    } catch (error) {
-        console.error("Failed to remove the Sionyw key:", describeError(error))
+        await storing
+        // The login of another account ends too: this device keeps none after a logout
+        const credentials = parseCredentials(await Promise.resolve(loginStore()?.read()).catch(() => null))
+        await loginStore()?.clear()
+        try {
+            await deleteKeypairStore('')
+        } catch (error) {
+            console.error("Failed to remove the Sionyw key:", describeError(error))
+        }
+        if(credentials){
+            await revokeRefreshToken(credentials)
+        }
+        configCache.clear()
+    } finally {
+        // A login that was being stored has left its token
+        loginVersion += 1
+        clearInMemoryTokens()
+        logoutsRunning -= 1
     }
 }
 
 let activeLogin: { cancel: () => void } | null = null
-/** Settles once a login that is being stored is in place or taken back. */
-let activation: Promise<unknown> = Promise.resolve()
+/** Settles once a login or a rotated token that is being stored is in place or taken back. */
+let storing: Promise<unknown> = Promise.resolve()
 
 /**
  * true: logged in with sionyw. false: failed or cancelled.
@@ -713,23 +771,19 @@ async function loadAccountRecord(token: string): Promise<{ id: string | null, da
 }
 
 /**
- * The account the finished login belongs to. A login to another account than the current one is
- * confirmed first, because it takes over this device; null when the user keeps the current one.
+ * The record of the account the finished login belongs to. A login never replaces the account that
+ * is already on this device; without an id nobody can tell whose login it is.
  */
-async function resolveAccount(token: string): Promise<AccountRecord | null> {
-    const loaded = await loadAccountRecord(token)
+function accountOfLogin(loaded: { id: string | null, data: AccountRecord['data'] }, name: string | null): AccountRecord {
     const current = DBState.db?.account
-    const switches = !!current?.id && !!loaded.id && !isSameAccount(current, loaded.id)
-    const id = switches || !current?.id ? loaded.id : current.id
-    if(!id){
+    if(!loaded.id){
         throw new SionywLoginError(language.risuNest.account.sionywAccountFailed)
     }
-    const name = await fetchUsername(token)
-    if(switches && !await alertConfirm(language.risuNest.account.sionywOtherAccount)){
-        return null
+    if(current?.id && !isSameAccount(current, loaded.id)){
+        throw new SionywLoginError(language.risuNest.account.sionywOtherAccount)
     }
     // A legacy token of the same account is kept until logout
-    const account: AccountRecord = { ...(switches ? {} : current), id, token: switches ? '' : current?.token ?? '', data: loaded.data, sionyw: true }
+    const account: AccountRecord = { ...current, id: current?.id || loaded.id, token: current?.token ?? '', data: loaded.data, sionyw: true }
     delete account.name
     if(name){
         account.name = name
@@ -738,8 +792,8 @@ async function resolveAccount(token: string): Promise<AccountRecord | null> {
 }
 
 /**
- * Exchanges the code and activates the login. Returns false if the login was cancelled meanwhile or
- * the user kept the current account; throws on failure. Until activation nothing is stored.
+ * Exchanges the code and activates the login. Returns false if the login was cancelled meanwhile;
+ * throws on failure. Until activation nothing is stored.
  */
 async function completeLogin(prepared: PreparedLogin, code: string, iss: string | undefined, isCancelled: () => boolean): Promise<boolean> {
     // The redirect_uri sent to the token endpoint must be exactly the registered one
@@ -764,7 +818,7 @@ async function completeLogin(prepared: PreparedLogin, code: string, iss: string 
     if(!exchanged?.access_token || !exchanged?.refresh_token){
         throw new SionywLoginError(language.risuNest.account.sionywFailed('incomplete token response'))
     }
-    const credentials: SionywCredentials = {
+    const credentials: ClientCredentials = {
         refresh_token: exchanged.refresh_token,
         client_id: prepared.clientId,
         client_secret: prepared.clientSecret,
@@ -776,11 +830,14 @@ async function completeLogin(prepared: PreparedLogin, code: string, iss: string 
         if(isCancelled()){
             return false
         }
-        const account = await resolveAccount(exchanged.access_token)
-        if(!account || isCancelled()){
+        const loaded = await loadAccountRecord(exchanged.access_token)
+        const name = await fetchUsername(exchanged.access_token)
+        // A refresh of the previous login ends first, so its requests are not told that the login is over
+        await refreshPromise
+        if(isCancelled()){
             return false
         }
-        await activateLogin(credentials, account, prepared.dPoPKeyPair, exchanged)
+        await activateLogin(credentials, accountOfLogin(loaded, name), prepared.dPoPKeyPair, exchanged)
         activated = true
         return true
     } finally {
@@ -791,13 +848,12 @@ async function completeLogin(prepared: PreparedLogin, code: string, iss: string 
 }
 
 /** Requests that need a token wait for the new login, so none refreshes the old one halfway. */
-async function activateLogin(credentials: SionywCredentials, account: AccountRecord, dPoPKeyPair: CryptoKeyPair, tokens: client.TokenEndpointResponse){
-    await refreshPromise
+async function activateLogin(credentials: ClientCredentials, account: AccountRecord, dPoPKeyPair: CryptoKeyPair, tokens: client.TokenEndpointResponse){
     const work = (async () => {
         const previousKeyPair = await getKeypairStore('')
         try {
             await saveKeypairStore('', dPoPKeyPair)
-            await loginStore()!.activate(credentials, account)
+            await loginStore()!.activate({ ...credentials, account_id: account.id }, account)
         } catch (error) {
             await (previousKeyPair ? saveKeypairStore('', previousKeyPair) : deleteKeypairStore('')).catch(() => {})
             throw error
@@ -806,7 +862,7 @@ async function activateLogin(credentials: SionywCredentials, account: AccountRec
         accessToken = tokens.access_token
         tokenExpiry = computeTokenExpiry(tokens.expires_in)
     })()
-    activation = work.catch(() => {})
+    storing = work.catch(() => {})
     void holdRefresh(work.then(
         () => ({ ok: true }),
         () => ({ ok: false, ended: false, message: language.risuNest.account.sionywUnavailable }),
@@ -964,22 +1020,26 @@ function loginInBrowser(): Promise<SionywLoginResult> {
         onCleanup(onSionywCallback((response) => {
             answer(prepared, Object.fromEntries(response), closeWait)
         }))
-        openURL(prepared.authUrl.href)
+        try {
+            await openExternalURL(prepared.authUrl.href)
+        } catch (error) {
+            finish(false, language.errors.urlOpenFailed)
+        }
     })
 }
 
-/** Tauri can't see the browser tab, so the user gets a Cancel button while the login waits. */
+/** Tauri can't see the browser tab, so the login waits until the user closes this dialog, in any way. */
 function showBrowserWait(cancel: () => void): () => void {
     const dialog = {
         type: 'select' as const,
         msg: `__DISPLAY__${language.risuNest.account.sionywBrowserWait}||${language.cancel}`,
     }
     let open = true
-    void alertStore.open(dialog).then((selected) => {
-        if(open && selected === '0'){
+    void alertStore.open(dialog).then(() => {
+        if(open){
+            open = false
             cancel()
         }
-        open = false
     })
     return () => {
         if(!open){

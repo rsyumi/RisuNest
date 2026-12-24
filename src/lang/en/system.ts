@@ -179,7 +179,7 @@ export const system = {
         sionywMoved: "Your account has moved to Sionyw. Log in with Sionyw?",
         sionywExpired: "Your Sionyw login has expired. Log in again?",
         sionywOtherDevice: "This account uses Sionyw. Log in with Sionyw on this device?",
-        sionywOtherAccount: "You logged in with a different account. Switch to it?",
+        sionywOtherAccount: "This Sionyw account is different from your current account. Log out first to change accounts.",
         sionywRequired: "Log in with Sionyw to use this account.",
         sionywBrowserWait: "Complete the Sionyw login in your browser.",
         sionywPopupBlocked: "The login window was blocked. Allow pop-ups for this site, then try again.",

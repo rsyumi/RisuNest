@@ -7,6 +7,7 @@ export interface SionywTestState {
     active: boolean
     /** Counts logins and logouts, as the module does. */
     version: number
+    loggingOut?: boolean
 }
 
 /** The login module over `state`, for tests of the code that asks it for a login or a request. */
@@ -16,6 +17,7 @@ export function sionywModule(state: SionywTestState = { active: false, version: 
             constructor(message: string, readonly ended: boolean) { super(message) }
         },
         isSionywActive: vi.fn(() => state.active),
+        isSionywLoggingOut: () => state.loggingOut === true,
         needsSionywLoginOnThisDevice: () => false,
         sionywLoginVersion: () => state.version,
         legacyLoginReceiver: () => undefined,

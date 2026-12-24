@@ -40,7 +40,7 @@ vi.mock('../process/coldstorage.svelte', async () => ({
 vi.mock('../globalApi.svelte', async () => ({ AppendableBuffer: (await import('../appendableBuffer')).AppendableBuffer }))
 vi.mock('../characterCards', async () => ({ ...(await import('./backupRestore.testSupport')).characterCardsModule(), realmHubURL: 'https://cards.invalid' }))
 import { isOwnRealmCard, loadRisuAccountBackup, loadRisuAccountData, removeRealmCard, saveRisuAccountData } from './accounter'
-import { allowSionywRelogin } from '../storage/accountRequest'
+import { allowSionywRelogin, fetchAccountResource } from '../storage/accountRequest'
 import { startSionywLogin } from '../sionyw.testSupport'
 
 beforeEach(() => {
@@ -290,14 +290,63 @@ it('offers the login for an account record that arrived from another device, and
     expect(f.database.account).toEqual({ id: 'account', token: '', data: {}, sionyw: true })
 })
 
-it('replaces the account record of an imported library with the account logged in here', async () => {
+it('asks for the login when a request is refused for an account record from another device', async () => {
+    f.characters.mockResolvedValue(false)
+    f.database = { account: { id: 'account', token: '', data: {}, sionyw: true } } as Database
+    f.fetch.mockImplementation(async () => new Response(null, { status: 403 }))
+
+    await expect(fetchAccountResource('/hub/synthetic', { method: 'GET' })).resolves.toMatchObject({ status: 403 })
+
+    expect(f.ask).toHaveBeenCalledExactlyOnceWith(language.risuNest.account.sionywOtherDevice)
+    expect(f.sionyw.active).toBe(true)
+    expect(f.fetch).toHaveBeenCalledTimes(2)
+})
+
+it.each([undefined, { id: '', token: '', data: {}, useSync: true }])('fills in a missing account record from the login here (%o)', async (account) => {
     startSionywLogin(f.sionyw)
-    f.database = { account: { id: 'imported', token: 'legacy-imported-token', data: {}, useSync: true } } as Database
+    f.database = { account } as Database
     f.fetch.mockResolvedValue(Response.json({ id: 'account', vaild: true }))
 
     await loadRisuAccountData()
 
-    expect(f.database.account).toEqual({ id: 'account', token: '', useSync: true, sionyw: true, data: { id: 'account', vaild: true } })
+    expect(f.database.account).toEqual({ ...account, id: 'account', token: '', sionyw: true, data: { id: 'account', vaild: true } })
+})
+
+it('does not put the data of one account into the record of another', async () => {
+    startSionywLogin(f.sionyw)
+    const imported = { id: 'imported', token: 'legacy-imported-token', data: {}, useSync: true }
+    f.fetch.mockImplementation(async () => {
+        f.database.account = structuredClone(imported)
+        return Response.json({ id: 'account', vaild: true })
+    })
+
+    await loadRisuAccountData()
+
+    expect(f.database.account).toEqual(imported)
+})
+
+it('does not ask for a login when the account was logged out while the request ran', async () => {
+    f.fetch.mockImplementation(async () => {
+        f.database.account = undefined
+        return moved()
+    })
+
+    await expect(fetchAccountResource('/hub/synthetic', { method: 'GET' })).resolves.toBeNull()
+
+    expect(f.ask).not.toHaveBeenCalled()
+    expect(f.fetch).toHaveBeenCalledOnce()
+})
+
+it('does not repeat a request for an account that is gone once the login is finished', async () => {
+    f.login.mockImplementation(async () => {
+        f.database.account = { id: 'imported', token: 'legacy-imported-token', data: {} }
+        return startSionywLogin(f.sionyw)
+    })
+    f.fetch.mockImplementation(async () => moved())
+
+    await expect(fetchAccountResource('/hub/synthetic', { method: 'GET' })).resolves.toBeNull()
+
+    expect(f.fetch).toHaveBeenCalledOnce()
 })
 
 it('sends a Sionyw login only through the authorized request and never in a request body', async () => {

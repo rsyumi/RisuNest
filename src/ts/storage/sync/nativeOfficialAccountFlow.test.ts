@@ -694,7 +694,7 @@ describe('explicit native official account flow', () => {
         expect(routedAccount).toBeNull()
     })
 
-    const secrets = { refresh_token: 'refresh-secret', client_id: 'client-secret-id', client_secret: 'client-secret' }
+    const secrets = { refresh_token: 'refresh-secret', client_id: 'client-secret-id', client_secret: 'client-secret', account_id: 'account-1' }
 
     it('keeps the secrets of a Sionyw login apart from the account record', async () => {
         const harness = createHarness(true)
@@ -721,6 +721,22 @@ describe('explicit native official account flow', () => {
         expect(harness.sionywVault.stored).toEqual(previous)
         expect(harness.vault.stored).toEqual(account)
         expect(harness.sionywLogin.isActive()).toBe(false)
+    })
+
+    it('replaces a Sionyw entry that cannot be read, and leaves it alone when the new one cannot be stored', async () => {
+        const harness = createHarness(true)
+        const unreadable = { sealed: 'elsewhere' }
+        harness.sionywVault.stored = unreadable
+        harness.sionywVault.read.mockRejectedValue(new Error('vault locked'))
+        harness.sionywVault.write.mockRejectedValueOnce(new Error('vault locked'))
+        const account = { id: 'account-1', token: 'legacy-token', data: {} }
+
+        await expect(harness.sionywLogin.activate(secrets, account)).rejects.toThrow('vault locked')
+        expect(harness.sionywVault.stored).toBe(unreadable)
+
+        await harness.sionywLogin.activate(secrets, account)
+        expect(harness.sionywVault.stored).toEqual(secrets)
+        expect(harness.sionywLogin.isActive()).toBe(true)
     })
 
     it('ends a Sionyw login by returning to the legacy token, or without one by signing out', async () => {

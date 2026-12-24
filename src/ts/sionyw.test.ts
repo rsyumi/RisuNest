@@ -14,7 +14,6 @@ const f = vi.hoisted(() => ({
     register: vi.fn(),
     openURL: vi.fn(),
     alertError: vi.fn(),
-    confirm: vi.fn(async (_message: string) => true),
     keys: null as CryptoKeyPair | null,
     now: 1_800_000_000_000,
     native: false,
@@ -22,7 +21,7 @@ const f = vi.hoisted(() => ({
 }))
 
 vi.mock('./characterCards', () => ({ hubURL: 'https://hub.invalid' }) satisfies Partial<typeof import('./characterCards')>)
-vi.mock('./globalApi.svelte', () => ({ fetchNative: f.register, openURL: f.openURL }) satisfies Partial<typeof import('./globalApi.svelte')>)
+vi.mock('./globalApi.svelte', () => ({ fetchNative: f.register, openExternalURL: f.openURL }) satisfies Partial<typeof import('./globalApi.svelte')>)
 vi.mock('./stores.svelte', () => ({ DBState: { get db() { return f.db } } }) satisfies Partial<typeof import('./stores.svelte')>)
 vi.mock('./platform', async () => (await import('./platform.testSupport')).platformModule(() => ({ runtime: f.native ? 'tauri' : 'web', os: 'windows' })))
 vi.mock('./util', () => ({
@@ -31,7 +30,7 @@ vi.mock('./util', () => ({
     deleteKeypairStore: async () => { f.keys = null; return true },
 }) satisfies Partial<typeof import('./util')>)
 vi.mock('./alert', () => ({
-    alertError: f.alertError, alertConfirm: f.confirm, alertWait: vi.fn(), alertClear: vi.fn(),
+    alertError: f.alertError, alertWait: vi.fn(), alertClear: vi.fn(),
 }) satisfies Partial<typeof import('./alert')>)
 vi.mock('openid-client', async (importOriginal) => ({
     ...await importOriginal<typeof import('openid-client')>(),
@@ -45,7 +44,7 @@ const origin = 'https://account.sionyw.com'
 const revocationUrl = `${origin}/synthetic/revoke`
 const userinfoUrl = `${origin}/account/api/oauth/userinfo`
 const registrationUrl = `${origin}/synthetic/register`
-const stored = { refresh_token: 'refresh-old', client_id: 'client-old', client_secret: 'secret-old' }
+const stored = { refresh_token: 'refresh-old', client_id: 'client-old', client_secret: 'secret-old', account_id: 'account-a' }
 
 let sionyw: Sionyw
 let refreshes = 0
@@ -84,8 +83,7 @@ beforeEach(async () => {
     f.db = {} as Database
     f.keys = await makeKeys()
     f.alertError.mockReset()
-    f.openURL.mockReset()
-    f.confirm.mockReset().mockResolvedValue(true)
+    f.openURL.mockReset().mockResolvedValue(undefined)
     refreshes = 0
     f.refresh.mockReset().mockImplementation(async () => ({ access_token: `access-${++refreshes}`, expires_in: 3600, token_type: 'bearer' }))
     f.exchange.mockReset().mockResolvedValue({ access_token: 'access-login', refresh_token: 'refresh-login', expires_in: 3600, token_type: 'bearer' })
@@ -175,6 +173,48 @@ describe('requests with a Sionyw login', () => {
         expect((await sionyw.fetchProtectedResource('/synthetic')).status).toBe(200)
     })
 
+    it('keeps the login another tab stored while this one was renewing its own', async () => {
+        storeWebLogin()
+        f.refresh.mockImplementationOnce(async () => {
+            storeWebLogin({ ...stored, refresh_token: 'refresh-other-tab' })
+            return { access_token: 'access-first', refresh_token: 'refresh-rotated', expires_in: 3600, token_type: 'bearer' }
+        })
+
+        expect((await sionyw.fetchProtectedResource('/synthetic')).status).toBe(200)
+        expect(webLogin().refresh_token).toBe('refresh-other-tab')
+    })
+
+    it.each([
+        ['a login of another account', { ...stored, refresh_token: 'refresh-b', account_id: 'account-b' }],
+        ['a login that names no account', { ...stored, refresh_token: 'refresh-b', account_id: undefined }],
+    ])('does not use %s, also not with the token in memory', async (_name, other) => {
+        f.db = { account: { id: 'account-a', token: '', data: {}, sionyw: true } } as Database
+        storeWebLogin()
+        await sionyw.fetchProtectedResource('/synthetic')
+        requests = []
+
+        // What a second tab leaves behind.
+        storeWebLogin(other as typeof stored)
+
+        expect(sionyw.isSionywActive()).toBe(false)
+        expect(sionyw.needsSionywLoginOnThisDevice()).toBe(true)
+        expect((await sionyw.fetchProtectedResource('/synthetic')).status).toBe(403)
+        await expect(sionyw.getSionywAccessToken('access-1')).rejects.toMatchObject({ ended: true })
+        expect(requests).toEqual([])
+        expect(refreshes).toBe(1)
+    })
+
+    it('does not send the fallback token of another account', async () => {
+        f.db = { account: { id: 'account-a', token: '', data: {}, sionyw: true } } as Database
+        localStorage.setItem('fallbackRisuToken', JSON.stringify({ id: 'account-b', token: 'legacy-b' }))
+        expect((await sionyw.fetchProtectedResource('/synthetic')).status).toBe(403)
+        expect(requests).toEqual([])
+
+        localStorage.setItem('fallbackRisuToken', JSON.stringify({ id: 'account-a', token: 'legacy-a' }))
+        await sionyw.fetchProtectedResource('/synthetic')
+        expect(resourceRequests().map(({ headers }) => headers.get('x-risu-auth'))).toEqual(['legacy-a'])
+    })
+
     it('ends a login whose key could leave the browser', async () => {
         storeWebLogin()
         f.keys = await webcrypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify']) as unknown as CryptoKeyPair
@@ -188,8 +228,9 @@ describe('requests with a Sionyw login', () => {
         const log = vi.spyOn(console, 'error').mockImplementation(() => {})
         f.refresh.mockRejectedValue(Object.assign(new Error('failed for refresh-old'), { name: 'OperationProcessingError' }))
 
-        expect((await sionyw.fetchProtectedResource('/synthetic')).status).toBe(503)
-        await expect(sionyw.getSionywAccessToken()).rejects.toMatchObject({ ended: false, message: texts().sionywUnavailable })
+        // Like a request without a network, and not like an answer
+        await expect(sionyw.fetchProtectedResource('/synthetic')).rejects.toMatchObject({ ended: false, message: texts().sionywUnavailable })
+        await expect(sionyw.getSionywAccessToken()).rejects.toMatchObject({ ended: false })
         expect(resourceRequests()).toHaveLength(0)
         expect(JSON.stringify(log.mock.calls)).not.toMatch(/refresh-old|secret-old/)
 
@@ -276,7 +317,7 @@ describe('a login in the popup of the web build', () => {
         await expect(result).resolves.toBe(true)
 
         expect(popup.closed).toBe(true)
-        expect(webLogin()).toEqual({ refresh_token: 'refresh-login', client_id: 'client-new', client_secret: 'secret-new' })
+        expect(webLogin()).toEqual({ refresh_token: 'refresh-login', client_id: 'client-new', client_secret: 'secret-new', account_id: 'account-a' })
         expect(f.keys!.privateKey.extractable).toBe(false)
         expect(f.db.account).toEqual({
             id: 'account-a', token: 'legacy-token', data: { id: 'account-a', vaild: true }, useSync: true, sionyw: true, name: 'synthetic-name',
@@ -363,22 +404,55 @@ describe('a login in the popup of the web build', () => {
         expect((await sionyw.fetchProtectedResource('/synthetic')).status).toBe(200)
     })
 
-    it('asks before a login takes over the device for another account', async () => {
-        const account = { id: 'account-b', token: 'legacy-token', data: {}, useSync: true }
+    it.each([
+        ['of another account', { id: 'account-b' }, 'sionywOtherAccount'],
+        ['whose account has no id', { vaild: true }, 'sionywAccountFailed'],
+    ] as const)('refuses a login %s and leaves the device as it was', async (_name, loaded, message) => {
+        const account = { id: 'account-a', token: 'legacy-token', data: {}, useSync: true, sionyw: true }
         f.db = { account } as Database
-        f.confirm.mockResolvedValueOnce(false)
-        const declined = await open()
-        declined.send({ code: 'synthetic-code' })
-        await expect(declined.result).resolves.toBe(false)
-        expect(f.confirm).toHaveBeenCalledExactlyOnceWith(texts().sionywOtherAccount)
+        storeWebLogin()
+        localStorage.setItem('accountst', 'able')
+        localStorage.setItem('dosync', 'sync')
+        localStorage.setItem('fallbackRisuToken', JSON.stringify(account))
+        const before = { storage: { ...localStorage }, account: structuredClone(account), keys: f.keys }
+        await sionyw.fetchProtectedResource('/synthetic')
+        answer = (url) => url.endsWith('/hub/account/load') ? Response.json(loaded) : new Response('ok')
+
+        const { result, send } = await open()
+        send({ code: 'synthetic-code' })
+
+        await expect(result).resolves.toBe(false)
+        expect(f.alertError).toHaveBeenCalledExactlyOnceWith(texts()[message])
+        expect({ storage: { ...localStorage }, account: f.db.account, keys: f.keys }).toEqual(before)
+        expect(f.db.account).toBe(account)
+        await vi.waitFor(() => expect(revoked()).toEqual(['refresh-login']))
+        await sionyw.fetchProtectedResource('/synthetic')
+        expect(resourceRequests().map(({ headers }) => headers.get('Authorization'))).toEqual(['Bearer access-1', 'Bearer access-1'])
+    })
+
+    it.each([undefined, { id: '', token: '', data: {}, useSync: true }])('takes any login while the device has no account id', async (account) => {
+        f.db = { account } as Database
+        answer = (url) => url.endsWith('/hub/account/load') ? Response.json({ id: 'account-b' }) : new Response('ok')
+        const { result, send } = await open()
+        send({ code: 'synthetic-code' })
+
+        await expect(result).resolves.toBe(true)
+        expect(f.db.account).toEqual({ ...account, id: 'account-b', token: '', data: { id: 'account-b' }, sionyw: true })
+        expect(sionyw.isSionywActive()).toBe(true)
+    })
+
+    it('refuses a login of another account also when the device got its account while the login ran', async () => {
+        const { result, send } = await open()
+        const account = { id: 'account-b', token: 'legacy-token', data: {} }
+        answer = (url) => {
+            if (url === userinfoUrl) f.db = { account } as Database
+            return url.endsWith('/hub/account/load') ? Response.json({ id: 'account-a' }) : new Response('ok')
+        }
+        send({ code: 'synthetic-code' })
+
+        await expect(result).resolves.toBe(false)
         expect(f.db.account).toBe(account)
         expect(webLogin()).toBeNull()
-        await vi.waitFor(() => expect(revoked()).toEqual(['refresh-login']))
-
-        const accepted = await open()
-        accepted.send({ code: 'synthetic-code' })
-        await expect(accepted.result).resolves.toBe(true)
-        expect(f.db.account).toEqual({ id: 'account-a', token: '', data: { id: 'account-a', vaild: true }, sionyw: true, name: 'synthetic-name' })
     })
 
     it('fails the login when the account cannot be loaded, and takes the new token back', async () => {
@@ -480,6 +554,31 @@ describe('logout', () => {
         expect(webLogin()).toBeNull()
         expect(resourceRequests()).toHaveLength(0)
     })
+
+    it('removes the login before the server has answered the revocation', async () => {
+        storeWebLogin()
+        let finish!: (value: Response) => void
+        answer = (url) => url === revocationUrl ? new Promise((resolve) => { finish = resolve }) : new Response('ok')
+        const logout = sionyw.clearSionywCredentials()
+        await vi.waitFor(() => expect(revoked()).toEqual(['refresh-old']))
+
+        expect([webLogin(), sionyw.isSionywActive(), sionyw.isSionywLoggingOut()]).toEqual([null, false, true])
+        expect((await sionyw.fetchProtectedResource('/synthetic')).status).toBe(403)
+        finish(new Response('ok'))
+        await logout
+        expect(sionyw.isSionywLoggingOut()).toBe(false)
+    })
+
+    it('ends the login of another account that is stored on this device', async () => {
+        f.db = { account: { id: 'account-a', token: '', data: {}, sionyw: true } } as Database
+        storeWebLogin({ ...stored, refresh_token: 'refresh-b', account_id: 'account-b' })
+
+        await sionyw.clearSionywCredentials()
+
+        f.db = {} as Database
+        expect(sionyw.isSionywActive()).toBe(false)
+        expect(revoked()).toEqual(['refresh-b'])
+    })
 })
 
 describe('a login in the system browser on native builds', () => {
@@ -547,7 +646,7 @@ describe('a login in the system browser on native builds', () => {
         await vi.waitFor(() => expect(dialogs.at(-1)).toBe('none'))
         stop()
         expect(f.exchange).toHaveBeenCalledOnce()
-        expect(sionywVault.value).toEqual({ refresh_token: 'refresh-login', client_id: 'client-new', client_secret: 'secret-new' })
+        expect(sionywVault.value).toEqual({ refresh_token: 'refresh-login', client_id: 'client-new', client_secret: 'secret-new', account_id: 'account-a' })
         expect(JSON.stringify([accountVault.value, f.db, { ...localStorage }])).not.toMatch(/refresh-login|secret-new|access-login/)
         expect(f.db.account).toMatchObject({ id: 'account-a', sionyw: true, name: 'synthetic-name' })
 
@@ -557,10 +656,11 @@ describe('a login in the system browser on native builds', () => {
         expect(f.refresh.mock.calls.map(([, token]) => token)).toEqual(['refresh-login'])
     })
 
-    it('ends the wait when the user cancels it, and ignores the link that comes later', async () => {
+    // Cancel answers with its index, Escape and Back close the dialog without an answer.
+    it.each(['0', ''])('ends the wait when the user closes it with "%s", and ignores the link that comes later', async (msg) => {
         const { alertStore } = await import('./alertQueue')
         const { result, send } = await open()
-        alertStore.set({ type: 'none', msg: '0' })
+        alertStore.set({ type: 'none', msg })
 
         await expect(result).resolves.toBe(false)
         send({ code: 'late-code' })
@@ -568,12 +668,119 @@ describe('a login in the system browser on native builds', () => {
         expect(accountVault.value).toEqual({ id: 'account-a', token: 'legacy-token', data: {} })
     })
 
-    it('revokes the login and empties both vault entries on logout', async () => {
+    it('ends the login at once when the browser cannot be opened', async () => {
+        const { alertStore } = await import('./alertQueue')
+        const dialogs: string[] = []
+        const stop = alertStore.subscribe((dialog) => dialogs.push(dialog.type))
+        f.openURL.mockRejectedValue(new Error('synthetic opener failure'))
+
+        await expect(sionyw.loginToSionyw()).resolves.toBe(false)
+
+        expect(f.alertError).toHaveBeenCalledExactlyOnceWith(language.errors.urlOpenFailed)
+        await vi.waitFor(() => expect(dialogs.slice(-2)).toEqual(['select', 'none']))
+        stop()
+    })
+
+    /** The device with a finished Sionyw login, started again. */
+    async function loggedIn() {
         const { result, send } = await open()
         send({ code: 'synthetic-code' })
         await result
         accountVault.value = { ...accountVault.value as object, token: '' }
+        return await startApp()
+    }
+
+    it('keeps the login while the vault cannot be read', async () => {
+        await loggedIn()
+        const read = sionywVault.read
+        sionywVault.read = async () => { throw 'account credential could not be read: synthetic' }
+        vi.spyOn(console, 'error').mockImplementation(() => {})
+
+        await expect(sionyw.fetchProtectedResource('/synthetic')).rejects.toMatchObject({
+            ended: false, message: language.externalStorage.deviceVaultUnavailable,
+        })
+        expect(sionyw.isSionywActive()).toBe(true)
+
+        sionywVault.read = read
+        expect((await sionyw.fetchProtectedResource('/synthetic')).status).toBe(200)
+    })
+
+    it('does not use a vault entry of another account', async () => {
+        await loggedIn()
+        sionywVault.value = { ...stored, account_id: 'account-b' }
+
+        await expect(sionyw.getSionywAccessToken()).rejects.toMatchObject({ ended: true })
+        expect(f.refresh).not.toHaveBeenCalled()
+    })
+
+    it('gives no token to requests that race a logout, and keeps none after it', async () => {
+        const flow = await loggedIn()
+        const read = sionywVault.read
+        let readable!: () => void
+        const unlocked = new Promise<void>((resolve) => { readable = resolve })
+        let reads = 0
+        sionywVault.read = async () => { reads += 1; await unlocked; return await read() }
+
+        const logout = flow.logout()
+        await vi.waitFor(() => expect(reads).toBe(1))
+        expect(sionyw.isSionywActive()).toBe(true)
+        const raced = [sionyw.fetchProtectedResource('/synthetic'), sionyw.getSionywAccessToken().catch((error) => error)] as const
+        readable()
+
+        expect((await raced[0]).status).toBe(403)
+        expect(await raced[1]).toMatchObject({ ended: true })
+        await logout
+        await expect(sionyw.getSionywAccessToken()).rejects.toMatchObject({ ended: true })
+        expect(f.refresh).not.toHaveBeenCalled()
+        expect([accountVault.value, sionywVault.value]).toEqual([null, null])
+    })
+
+    it.each(['a rotated token', 'a finished login'])('empties the vault also when a logout starts while %s is being stored', async (stage) => {
+        const flow = await loggedIn()
+        const write = sionywVault.write
+        let store!: () => void
+        const free = new Promise<void>((resolve) => { store = resolve })
+        let writes = 0
+        sionywVault.write = async (credential) => { writes += 1; await free; await write(credential) }
+        let pending: Promise<unknown>
+        if (stage === 'a finished login') {
+            const { result, send } = await open()
+            send({ code: 'synthetic-code' })
+            pending = result
+        } else {
+            f.refresh.mockResolvedValue({ access_token: 'access-late', refresh_token: 'refresh-late', expires_in: 3600 })
+            pending = sionyw.fetchProtectedResource('/synthetic')
+        }
+        await vi.waitFor(() => expect(writes).toBe(1))
+        const logout = flow.logout()
+        await vi.waitFor(() => expect(sionyw.isSionywLoggingOut()).toBe(true))
+        await new Promise((resolve) => setTimeout(resolve))
+        store()
+        await Promise.all([pending, logout])
+
+        expect([accountVault.value, sionywVault.value]).toEqual([null, null])
+        await expect(sionyw.getSionywAccessToken()).rejects.toMatchObject({ ended: true })
+        expect(resourceRequests()).toHaveLength(0)
+    })
+
+    it('signs out before the server has answered, also with a legacy token of the same account', async () => {
+        await loggedIn()
+        accountVault.value = { ...accountVault.value as object, token: 'legacy-token' }
         const flow = await startApp()
+        let finish!: (value: Response) => void
+        answer = (url) => url === revocationUrl ? new Promise((resolve) => { finish = resolve }) : new Response('ok')
+
+        const logout = flow.logout()
+        await vi.waitFor(() => expect(revoked()).toEqual(['refresh-login']))
+
+        expect([accountVault.value, sionywVault.value, f.db.account]).toEqual([null, null, undefined])
+        finish(new Response('ok'))
+        await logout
+        expect(accountVault.value).toBeNull()
+    })
+
+    it('revokes the login and empties both vault entries on logout', async () => {
+        const flow = await loggedIn()
 
         await flow.logout()
 

@@ -169,6 +169,33 @@ fn finite_auth_masking_preserves_duplicates_and_does_not_scrub_other_content() {
     assert_eq!(unhidden.request.url, url);
 }
 #[test]
+fn the_answers_of_the_account_service_are_counted_but_never_stored() {
+    let f = Fixture::new();
+    // Showing credential headers does not change this.
+    f.enable(true, false);
+    let answer = br#"{"client_id":"synthetic-client","client_secret":"synthetic-secret"}"#;
+    let record = |url: &str| {
+        let c = f.recorder.begin("http-plugin", "POST", url, &text_headers()).guard();
+        c.append(Side::Request, b"registration");
+        c.response(201, url, &text_headers());
+        c.append(Side::Response, answer);
+        c.finish("complete");
+        let mut output = Vec::new();
+        f.snapshot(&c).export_json(&mut output).unwrap();
+        (f.detail(&c), String::from_utf8(output).unwrap())
+    };
+    for url in ["https://account.sionyw.com/synthetic/register", "https://SIONYW.com:443/synthetic?next=1"] {
+        let (detail, exported) = record(url);
+        assert_eq!((detail.request.body.captured_bytes, detail.response.status), (12, Some(201)));
+        assert_eq!((detail.response.body.observed_bytes, detail.response.body.captured_bytes), (answer.len() as u64, 0));
+        assert!(detail.response.body.truncated);
+        assert!(!exported.contains("synthetic-secret"));
+    }
+    for url in ["https://notsionyw.com/synthetic", "https://synthetic.example/?host=account.sionyw.com"] {
+        assert!(record(url).1.contains("synthetic-secret"));
+    }
+}
+#[test]
 fn known_header_rules_are_deterministic_and_short_or_structured_tokens_are_hidden() {
     for name in ["X-Api-Key", "api-key", "X-Goog-API-KEY"] {
         assert_eq!(masking::mask(name, b"short"), Some("[REDACTED]".into()));

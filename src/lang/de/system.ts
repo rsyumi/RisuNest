@@ -179,7 +179,7 @@ export const system = {
         sionywMoved: "Ihr Konto wurde zu Sionyw verschoben. Mit Sionyw anmelden?",
         sionywExpired: "Ihre Sionyw-Anmeldung ist abgelaufen. Erneut anmelden?",
         sionywOtherDevice: "Dieses Konto verwendet Sionyw. Auf diesem Gerät mit Sionyw anmelden?",
-        sionywOtherAccount: "Sie haben sich mit einem anderen Konto angemeldet. Zu diesem Konto wechseln?",
+        sionywOtherAccount: "Dieses Sionyw-Konto ist nicht Ihr aktuelles Konto. Melden Sie sich zuerst ab, um das Konto zu wechseln.",
         sionywRequired: "Melden Sie sich mit Sionyw an, um dieses Konto zu verwenden.",
         sionywBrowserWait: "Schließen Sie die Sionyw-Anmeldung im Browser ab.",
         sionywPopupBlocked: "Das Anmeldefenster wurde blockiert. Erlauben Sie Pop-ups für diese Website und versuchen Sie es erneut.",
