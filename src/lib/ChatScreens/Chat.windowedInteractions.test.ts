@@ -222,8 +222,10 @@ async function mountBookmarkedChat(popup: boolean) {
         role: index % 2 ? 'char' : 'user', data: `open ${index}`, chatId: `interaction-${118 + index}`,
     }))
     const current = await mountSurface('bookmark', { realChat: true, messages, root: { risunestChatEditPopup: popup, askRemoval: false } })
+    const removeButton = (chatId: string) => target.querySelector<HTMLElement>(`.default-chat-screen [data-chat-id="${chatId}"] .button-icon-remove`)
+    await vi.waitFor(() => expect(removeButton('interaction-120')).not.toBeNull(), { timeout: 5000 })
     return {
-        current, texts: messages.map((message) => message.data),
+        current, removeButton, texts: messages.map((message) => message.data),
         async stored(conversationId = interactionConversationId) {
             await current.runtime.flushPendingData('bookmark-edit')
             return (await current.raw.readConversation(interactionCharacterId, conversationId))!.value.message.map((message) => message.data)
@@ -270,11 +272,11 @@ it('shows the edited text of a bookmark that reads another message', async () =>
 }, 60_000)
 
 it('keeps and stores the text of an open bookmark editor when another message is deleted', async () => {
-    const { current, texts, stored, type } = await mountBookmarkedChat(false)
+    const { current, removeButton, texts, stored, type } = await mountBookmarkedChat(false)
     const find = await openBookmark(current, 'open 5')
     await type(find, 'typed text')
 
-    target.querySelector<HTMLElement>('.default-chat-screen [data-chat-id="interaction-120"] .button-icon-remove')!.click()
+    removeButton('interaction-120')!.click()
     const kept = texts.filter((text) => text !== 'open 2')
     await vi.waitFor(async () => expect(await stored()).toEqual(kept), { timeout: 5000 })
     expect(find<HTMLTextAreaElement>('.message-edit-area')?.value).toBe('typed text')
