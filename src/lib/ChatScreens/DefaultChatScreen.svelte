@@ -42,6 +42,7 @@
     import { processMultiCommand } from 'src/ts/process/command'
     import { postChatFile } from 'src/ts/process/files/multisend';
     import InlayFilePreview from './InlayFilePreview.svelte';
+    import OnboardingFloatingButton from '../Others/OnboardingFloatingButton.svelte';
 
     import Chats from './Chats.svelte';
     import Button from '../UI/GUI/Button.svelte';
@@ -2018,13 +2019,12 @@
 </div>
 
 {#if additionalFloatingActionButtons.length > 0 || getActiveOnboarding(currentCharacter)?.floatingButton}
+    {@const activeOnboarding = getActiveOnboarding(currentCharacter)}
     <div class="fixed top-4 right-4 flex flex-col gap-3 z-50">
-        {#if getActiveOnboarding(currentCharacter)?.floatingButton}
-            <button class="bg-blue-500 text-white px-4 py-2 rounded-full shadow-lg flex items-center gap-2 hover:bg-blue-600 transition-colors" title={language.onboarding} aria-label={language.onboarding} onclick={() => {
+        {#if activeOnboarding?.floatingButton}
+            <OnboardingFloatingButton char={currentCharacter} onboarding={activeOnboarding} onclick={() => {
                 onboardingModalStore.open = true
-            }}>
-                <CompassIcon size={20} />
-            </button>
+            }} />
         {/if}
         {#each additionalFloatingActionButtons as button}
             <button class="bg-blue-500 text-white px-4 py-2 rounded-full shadow-lg flex items-center gap-2 hover:bg-blue-600 transition-colors" onclick={() => {
