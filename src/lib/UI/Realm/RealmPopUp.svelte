@@ -1,9 +1,10 @@
 <script lang="ts">
     import { BanIcon, BookIcon, FlagIcon, ImageIcon, PaperclipIcon, SmileIcon, TrashIcon } from "@lucide/svelte";
     import { language } from "src/lang";
-    import { alertConfirm, alertInput, alertNormal } from "src/ts/alert";
+    import { alertConfirm, alertError, alertInput, alertNormal } from "src/ts/alert";
     import { realmHubURL, type hubType, downloadRisuHub, getRealmInfo } from "src/ts/characterCards";
     import { REALM_SITE_URL } from "src/ts/realmEndpoints";
+    import { isOwnRealmCard, removeRealmCard } from "src/ts/drive/accounter";
     
     import { DBState } from 'src/ts/stores.svelte';
     import RealmLicense from "./RealmLicense.svelte";
@@ -81,7 +82,7 @@
         </div>
 
         <div class="flex flex-row-reverse gap-2">
-            {#if openedData.creator && (DBState.db.account?.token?.split('-') ?? [])[1] !== openedData.creator}
+            {#if openedData.creator && !isOwnRealmCard(openedData.creator)}
                 <button class="text-textcolor2 hover:text-red-500" use:tooltip={language.blockRealmCreator} onclick={async (e) => {
                     e.stopPropagation()
                     const creatorId = openedData.creator
@@ -121,19 +122,18 @@
             })}>
                 <FlagIcon />
             </button>
-            {#if (DBState.db.account?.token?.split('-') ?? [])[1] === openedData.creator}
+            {#if isOwnRealmCard(openedData.creator)}
                 <button class="text-textcolor2 hover:text-red-500" onclick={(async (e) => {
                     e.stopPropagation()
                     const conf = await alertConfirm('Do you want to remove this character from Realm?')
                     if(conf){
-                        const da = await fetch(realmHubURL + '/hub/remove', {
-                            method: "POST",
-                            body: JSON.stringify({
-                                id: openedData.id,
-                                token: DBState.db.account?.token
-                            })
-                        })
-                        alertNormal(await da.text())
+                        const da = await removeRealmCard(openedData.id)
+                        if(da){
+                            alertNormal(await da.text())
+                        }
+                        else{
+                            alertError(language.risuNest.account.sionywRequired)
+                        }
                     }
                 })}>
                     <TrashIcon />

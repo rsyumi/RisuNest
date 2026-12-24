@@ -98,15 +98,14 @@
     })
 
     const getUrl = () => {
-        let url = tk ? `${REALM_SITE_URL}/upload?token=${tk}&token_id=${id}` : `${REALM_SITE_URL}/upload`
+        const query = tk ? [`token=${tk}`, `token_id=${id}`] : []
         if($ShowRealmFrameStore.startsWith('preset') || $ShowRealmFrameStore.startsWith('module')){
             //TODO, add preset edit
         }
         else if(DBState.db.characters[$selectedCharID].realmId){
-            url += `&edit=${DBState.db.characters[$selectedCharID].realmId}&edit-type=normal`
+            query.push(`edit=${DBState.db.characters[$selectedCharID].realmId}`, 'edit-type=normal')
         }
-        url += '#noLayout'
-        return url
+        return `${REALM_SITE_URL}/upload${query.length ? '?' : ''}${query.join('&')}#noLayout`
     }
 
     onDestroy(() => {

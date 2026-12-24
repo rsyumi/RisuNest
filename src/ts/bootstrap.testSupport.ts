@@ -263,7 +263,7 @@ export function nativeOfficialAccountFlowModule() {
     return {
         configureNativeOfficialAccountFlow: vi.fn(),
         restoreNativeOfficialAccountCandidate: vi.fn<Flow['restoreNativeOfficialAccountCandidate']>(),
-        createNativeOfficialAccountFlowService: () => stub<ReturnType<Flow['createNativeOfficialAccountFlowService']>>({ flow: {}, snapshotRequestReauthentication: {} }),
+        createNativeOfficialAccountFlowService: () => stub<ReturnType<Flow['createNativeOfficialAccountFlowService']>>({ flow: {}, sionywLogin: {}, snapshotRequestReauthentication: {} }),
         nativeOfficialAccountKeys: stub<Flow['nativeOfficialAccountKeys']>({ association: 'association', assetLedger: 'asset-ledger' }),
         normalizeNativeOfficialAccountCredential: (value: unknown) => value as ReturnType<Flow['normalizeNativeOfficialAccountCredential']>,
     } satisfies Partial<Flow>

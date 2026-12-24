@@ -23,7 +23,7 @@
     } from "src/ts/drive/backuplocal";
     import Button from "src/lib/UI/GUI/Button.svelte";
     import { exportAsDataset } from "src/ts/storage/exportAsDataset";
-    import { loginToSionyw, testSionywLogin } from "src/ts/sionyw";
+    import { clearSionywCredentials, isSionywActive, loginToSionyw, testSionywLogin } from "src/ts/sionyw";
     import { NativeAccountLoginError, getNativeOfficialAccountFlow } from "src/ts/storage/sync/nativeOfficialAccountFlow";
     import {
         isExpectedHubMessage,
@@ -72,6 +72,13 @@
         } finally {
             nativeAccountBusy = false;
         }
+    }
+
+    function openLegacyLogin(): void {
+        void openRisuAccountLogin(() => {
+            openIframeURL = hubURL + "/hub/login";
+            openIframe = true;
+        });
     }
 
     // A failure the data check can explain offers it, instead of ending at the message.
@@ -185,6 +192,8 @@
                     return;
                 }
             } else {
+                // The login that has just been made wins over an earlier Sionyw one.
+                if (isSionywActive()) await clearSionywCredentials();
                 DBState.db.account = credential;
             }
             openIframe = false;
@@ -309,6 +318,7 @@
                             }
                             return;
                         } else {
+                            if (isSionywActive()) await clearSionywCredentials();
                             localStorage.removeItem("fallbackRisuToken");
                             resetAccountStorageSession();
                         }
@@ -316,13 +326,6 @@
                     }}>{language.logout}</button
                 >
                 {#if import.meta.env.DEV}
-                    <button
-                        class="bg-selected p-1 text-sm font-light rounded-md hover:bg-blue-500 transition-colors float-right"
-                        onclick={async () => {
-                            loginToSionyw();
-                        }}>{language.loginSionyw}</button
-                    >
-
                     <button
                         class="bg-selected p-1 text-sm font-light rounded-md hover:bg-blue-500 transition-colors float-right"
                         onclick={async () => {
@@ -334,7 +337,14 @@
         </h1>
     </div>
     {#if DBState.db.account}
-        <span class="mb-4 text-textcolor2">ID: {DBState.db.account.id}</span>
+        {#if DBState.db.account.sionyw}
+            <span class="text-textcolor2">{language.risuNest.account.sionywLoggedIn}</span>
+        {/if}
+        <span class="mb-4 text-textcolor2"
+            >{DBState.db.account.sionyw && DBState.db.account.name
+                ? DBState.db.account.name
+                : `ID: ${DBState.db.account.id}`}</span
+        >
         {#if !isTauri}
             <fieldset
                 disabled={$accountUnmigrationBusy}
@@ -377,13 +387,21 @@
         <span>{language.notLoggedIn}</span>
         <button
             class="bg-selected p-2 rounded-md mt-2 hover:bg-blue-500 transition-colors"
-            onclick={() => void openRisuAccountLogin(() => {
-                openIframeURL = hubURL + "/hub/login";
-                openIframe = true;
-            })}
+            onclick={openLegacyLogin}
         >
             {language.modelSettings.login}
         </button>
+        {#if import.meta.env.DEV}
+            <button
+                class="bg-selected p-2 rounded-md mt-2 hover:bg-blue-500 transition-colors"
+                onclick={async () => {
+                    // The popup needs this click, so the login is the first call here.
+                    if ((await loginToSionyw()) === "legacy") openLegacyLogin();
+                }}
+            >
+                {language.loginSionyw}
+            </button>
+        {/if}
     {/if}
 </div>
 {#if openIframe}

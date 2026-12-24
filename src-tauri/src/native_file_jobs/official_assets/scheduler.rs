@@ -51,6 +51,8 @@ pub(crate) enum StopReason {
     Service,
     /// A write answered 403 with a warning instead of asking for a new sign-in.
     AuthWarning,
+    /// The account answers only to the Sionyw login.
+    AccountMoved,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -74,6 +76,8 @@ pub(super) enum Exchange {
     },
     /// 401 or 403.
     Rejected,
+    /// A 403 that asks for the Sionyw login.
+    Moved,
     Local,
 }
 
@@ -218,6 +222,21 @@ impl Scheduler {
         self.active -= 1;
     }
 
+    /// Puts back a read whose access token was refused. The refusal says
+    /// nothing about the item, so the read keeps its attempts.
+    pub(super) fn requeue(&mut self, attempt: Attempt) {
+        self.active -= 1;
+        self.release_probe(&attempt);
+        self.retries.push(Retry { index: attempt.index, attempts: attempt.attempts - 1, ready: 0 });
+    }
+
+    fn release_probe(&self, attempt: &Attempt) {
+        let mut pause = lock(&self.pause);
+        if attempt.probe && attempt.ticket == pause.epoch {
+            pause.probe = None;
+        }
+    }
+
     pub(super) fn finish(&mut self, attempt: Attempt, exchange: Exchange, now: u64) -> Outcome {
         self.active -= 1;
         match exchange {
@@ -239,6 +258,10 @@ impl Scheduler {
             }
             Exchange::Rejected => {
                 self.stop(StopReason::ReauthenticationNeeded);
+                Outcome::Unsettled
+            }
+            Exchange::Moved => {
+                self.stop(StopReason::AccountMoved);
                 Outcome::Unsettled
             }
             Exchange::Retryable { status, retry_after } => {
@@ -267,12 +290,8 @@ impl Scheduler {
                 self.failed()
             }
             Exchange::Permanent => {
-                let mut pause = lock(&self.pause);
                 // A permanent object response is a completed exchange, but not a successful recovery probe.
-                if attempt.probe && attempt.ticket == pause.epoch {
-                    pause.probe = None;
-                }
-                drop(pause);
+                self.release_probe(&attempt);
                 self.failed()
             }
         }
@@ -473,6 +492,31 @@ mod tests {
             scheduler.abandon(second);
             assert!(scheduler.done());
         }
+    }
+
+    #[test]
+    fn a_read_put_back_for_a_new_access_token_keeps_all_its_attempts() {
+        let mut scheduler = scheduler(1, 1);
+        for _ in 0..MAX_ATTEMPTS + 1 {
+            let attempt = scheduler.next(0, true).unwrap();
+            scheduler.requeue(attempt);
+        }
+        let mut run = Run::default();
+        drive(&mut scheduler, &mut run, |_, calls| {
+            if calls < MAX_ATTEMPTS as usize { Exchange::Retryable { status: Some(500), retry_after: None } } else { Exchange::Body }
+        });
+        assert_eq!(run.settled.values().copied().collect::<Vec<_>>(), vec![Settled::Installed]);
+    }
+
+    #[test]
+    fn a_probe_put_back_for_a_new_access_token_lets_the_next_read_probe() {
+        let mut scheduler = scheduler(1, 1);
+        let attempt = scheduler.next(0, true).unwrap();
+        scheduler.finish(attempt, Exchange::Retryable { status: Some(429), retry_after: Some("0".to_owned()) }, 0);
+        let probe = scheduler.next(1, true).unwrap();
+        assert!(probe.probe);
+        scheduler.requeue(probe);
+        assert!(scheduler.next(1, true).is_some_and(|attempt| attempt.probe));
     }
 
     #[test]

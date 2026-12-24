@@ -21,11 +21,12 @@ import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { MobileGUI, botMakerMode, selectedCharID, loadedStore, LoadingStatusState, bootFailure } from "./stores.svelte";
 import { afterPluginsStarted, keepPluginsOffForThisStart, loadPlugins, loadPluginsAfterAuthoritativeRestore } from "./plugins/plugins.svelte";
 import { setPluginStartupSyncExcluded } from './plugins/pluginStartupGate';
-import { alertActionConfirm, alertConfirm, alertError, alertInput, alertLogin, alertMd, alertNormal, alertSelect, alertToast, alertTOS, waitAlert } from "./alert";
+import { alertActionConfirm, alertConfirm, alertError, alertInput, alertMd, alertNormal, alertSelect, alertToast, alertTOS, waitAlert } from "./alert";
 import { backgroundErrorMessage } from "./storage/backgroundErrorMessage";
 import { applyHubSelection, characterURLImport, downloadRisuHub, hubURL, registerOpenedFileImports } from "./characterCards";
 import { initializeNativeLocalUrls } from "./nativeLocalUrls";
 import { loadRisuAccountData } from "./drive/accounter";
+import { clearSionywCredentials, configureSionywLoginStore, isSionywActive } from "./sionyw";
 import { updateAnimationSpeed } from "./gui/animation";
 import { updateRadiusScale } from "./gui/radius";
 import { updateColorScheme, updateTextThemeAndCSS } from "./gui/colorscheme";
@@ -144,10 +145,7 @@ import {
     nativeOfficialAccountKeys,
     normalizeNativeOfficialAccountCredential,
 } from "./storage/sync/nativeOfficialAccountFlow";
-import {
-    NativeFileJobError,
-    runNativeOfficialAccountSnapshotRestore,
-} from "./storage/nativeFileJobs";
+import { runNativeOfficialAccountSnapshotRestore } from "./storage/nativeFileJobs";
 import { createNativeOfficialAssetPublisher, createNativeOfficialPublicationJobPublisher } from "./storage/sync/nativeOfficialPublicationJob";
 import {
     createNativeOfficialPublicationRecovery,
@@ -604,6 +602,8 @@ export async function loadData() {
             const completeRestoreAssets = restoredAssets.complete
             const service = createNativeOfficialAccountFlowService({
                 credentialVault: nativeCredentialVault,
+                sionywVault: createNativeAccountCredentialVault('sionyw'),
+                endSionywLogin: clearSionywCredentials,
                 adapter: officialAdapter,
                 initialCredential: nativeCredential,
                 flushPendingData: (reason) => runtime.flushPendingData(reason),
@@ -625,46 +625,26 @@ export async function loadData() {
                 stopRestoreAssets: restoredAssets.stop,
                 completeRestoreAssets,
                 clearRestoreAssets: restoredAssets.cancelPreparation,
-                nativeRestore: async (initialCredential, options) => {
-                    let credential = initialCredential
-                    for (let attempt = 0; attempt < 3; attempt += 1) {
-                        try {
-                            const result = await runNativeOfficialAccountSnapshotRestore(
-                                runtime,
-                                {
-                                    baseUrl: hubURL,
-                                    credential: {
-                                        kind: 'risu-auth',
-                                        token: credential.token,
-                                    },
-                                },
-                                { ...options, afterRefresh: loadPluginsAfterAuthoritativeRestore },
-                            )
-                            if (result.kind !== 'activated') return result
-                            officialAdapter.rememberNativeActivation(
-                                credential.id,
-                                result.revision,
-                                result.sourceSha256,
-                            )
-                            return { kind: 'activated', revision: result.revision }
-                        } catch (error) {
-                            if (
-                                !(error instanceof NativeFileJobError)
-                                || error.code !== 'reauthentication-needed'
-                                || attempt >= 2
-                            ) throw error
-                            if (!snapshotRequestReauthentication) {
-                                throw new Error('Native snapshot reauthentication is not configured')
-                            }
-                            credential = await snapshotRequestReauthentication.reauthenticate(
-                                await alertLogin(),
-                            )
-                        }
-                    }
-                    throw new Error('Native official account restore did not complete')
-                },
+                nativeRestore: (account, options) => accountStorage.restoreSnapshotFromNative(
+                    async ({ credential, renewCredential }) => {
+                        const result = await runNativeOfficialAccountSnapshotRestore(
+                            runtime,
+                            { baseUrl: hubURL, credential },
+                            { ...options, renewCredential, afterRefresh: loadPluginsAfterAuthoritativeRestore },
+                        )
+                        if (result.kind !== 'activated') return result
+                        officialAdapter.rememberNativeActivation(
+                            account.id,
+                            result.revision,
+                            result.sourceSha256,
+                        )
+                        return { kind: 'activated', revision: result.revision }
+                    },
+                    { signal: options.signal },
+                ),
             })
             nativeOfficialFlow = service.flow
+            configureSionywLoginStore(service.sionywLogin)
             snapshotRequestReauthentication = service.snapshotRequestReauthentication
             configureNativeOfficialAccountFlow(service.flow)
             nativePublicationRecovery = createNativeOfficialPublicationRecovery(
@@ -910,10 +890,10 @@ export async function loadData() {
         try { if (!excluded('plugins')) await loadPlugins() }
         catch (error) { console.error(error) }
         performance.mark('boot:plugins-ready')
-        if (!isTauri && !excluded('account') && getDatabase().account) {
+        if (!isTauri && !excluded('account') && (getDatabase().account || isSionywActive())) {
             await transition('account-data', language.risuNest.startup.account)
             try {
-                await loadRisuAccountData()
+                await loadRisuAccountData({ automatic: true })
             } catch (error) {
                 console.error(error)
             }

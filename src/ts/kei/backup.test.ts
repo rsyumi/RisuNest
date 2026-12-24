@@ -220,6 +220,17 @@ describe('saveDbKei', () => {
         expect(materializePersistentDatabaseSnapshot).not.toHaveBeenCalled()
     })
 
+    it.each([false, true])('sends nothing for an account that only has a Sionyw login (native %s)', async (isNative) => {
+        native = isNative
+        database = { account: { id: 'acc', token: '', data: {}, kei: true, sionyw: true } } as Partial<Database>
+        const saveDbKei = await loadSaveDbKei()
+
+        await saveDbKei()
+
+        expect(fetchMock).not.toHaveBeenCalled()
+        expect(runNativeKeiBackupJob).not.toHaveBeenCalled()
+    })
+
     it('sends at most one backup per five minutes', async () => {
         const saveDbKei = await loadSaveDbKei()
 

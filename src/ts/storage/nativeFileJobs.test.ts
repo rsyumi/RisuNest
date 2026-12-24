@@ -1976,6 +1976,49 @@ describe('native file jobs', () => {
         expect(commands).not.toContain('native_file_job_finalize')
     })
 
+    it('answers every credential request of a running official restore once, and without a token when the renewal fails', async () => {
+        const waiting = (request?: number): NativeFileJobStatus => ({
+            ...status('running'),
+            kind: 'restore-official-account-snapshot',
+            phase: 'reading-source',
+            ...(request ? { officialCredentialRequest: request } : {}),
+        })
+        const statuses: NativeFileJobStatus[] = [
+            waiting(), waiting(1), waiting(1), waiting(), waiting(2), waiting(2), waiting(3),
+            { ...waiting(), state: 'failed', phase: 'complete', error: { code: 'remote-missing', message: 'Synthetic end' } },
+        ]
+        const answers: unknown[] = []
+        const renewCredential = vi.fn()
+            .mockResolvedValueOnce('access-2')
+            .mockResolvedValueOnce('access-3')
+            .mockRejectedValueOnce(new Error('Synthetic refresh failure'))
+
+        await expect(runNativeOfficialAccountSnapshotRestore(
+            restoreRuntime(11, { acquire: vi.fn() }),
+            { baseUrl: 'https://hub.example', credential: { kind: 'bearer', token: 'access-1' } },
+            { renewCredential },
+            {
+                isTauri: () => true,
+                invoke: async (command, args) => {
+                    if (command === 'native_file_job_start') return { jobId: 'official-restore' }
+                    if (command === 'native_file_job_status') return statuses.shift()
+                    if (command === 'native_file_job_official_credential') { answers.push(args); return undefined }
+                    if (command === 'native_file_job_forget') return true
+                    throw new Error(`Unexpected command: ${command}`)
+                },
+                wait: () => new Promise((resolve) => setTimeout(resolve, 0)),
+            },
+        )).resolves.toEqual({ kind: 'missing' })
+
+        const jobId = status('running').jobId
+        expect(answers).toEqual([
+            { renewal: { jobId, token: 'access-2' } },
+            { renewal: { jobId, token: 'access-3' } },
+            { renewal: { jobId } },
+        ])
+        expect(renewCredential).toHaveBeenCalledTimes(3)
+    })
+
     it('maps compatibility-required without taking the replacement fence', async () => {
         const acquire = vi.fn()
 
@@ -4557,7 +4600,7 @@ describe('native file jobs', () => {
         expect(commands.at(-1)).toBe('native_file_job_forget')
     })
 
-    it('keeps an ordinary publication 403 in the same job for reauthentication', async () => {
+    it.each([401, 403])('keeps an ordinary publication %i in the same job for reauthentication', async (refused) => {
         const calls: Array<[string, Record<string, unknown> | undefined]> = []
         const outcome = await runNativeOfficialPublicationAttempt(
             {
@@ -4593,7 +4636,7 @@ describe('native file jobs', () => {
                                 accountId: 'account-1',
                                 session: 'session-42',
                                 saveDate: '1000',
-                                status: 403,
+                                status: refused,
                             },
                         }
                     throw new Error(`Unexpected command: ${command}`)

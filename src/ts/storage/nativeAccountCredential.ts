@@ -11,20 +11,24 @@ function requireTauri(): void {
     if (!isTauri) throw new Error('The account credential vault requires Tauri')
 }
 
-/** The token lives in the OS vault, so it stays out of every stored file. */
-export function createNativeAccountCredentialVault(): NativeAccountCredentialVault {
+/**
+ * The token lives in the OS vault, so it stays out of every stored file. The secrets of a Sionyw
+ * login have an entry of their own, which no export or transfer reads.
+ */
+export function createNativeAccountCredentialVault(entry?: 'sionyw'): NativeAccountCredentialVault {
+    const named = entry ? { entry } : undefined
     return {
         async read(): Promise<unknown | null> {
             requireTauri()
-            return invoke<unknown | null>('account_credential_read')
+            return named ? invoke<unknown | null>('account_credential_read', named) : invoke<unknown | null>('account_credential_read')
         },
         async write(credential: unknown): Promise<void> {
             requireTauri()
-            await invoke('account_credential_write', { credential })
+            await invoke('account_credential_write', { credential, ...named })
         },
         async clear(): Promise<void> {
             requireTauri()
-            await invoke('account_credential_clear')
+            await (named ? invoke('account_credential_clear', named) : invoke('account_credential_clear'))
         },
     }
 }

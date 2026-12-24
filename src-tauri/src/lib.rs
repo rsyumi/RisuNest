@@ -977,6 +977,7 @@ pub fn invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Sen
         native_file_jobs::native_file_job_finalize,
         native_file_jobs::native_file_job_cancel,
         native_file_jobs::native_file_job_official_publication_retry,
+        native_file_jobs::native_file_job_official_credential,
         native_file_jobs::native_file_job_forget,
         native_file_jobs::official_assets::native_official_asset_restore_enqueue,
         native_file_jobs::official_assets::native_official_asset_restore_settled,

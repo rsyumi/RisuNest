@@ -1,6 +1,7 @@
 import { measuredTaskPercent } from '../../mobileBackgroundTask'
 import type { AccountStorage } from '../accountStorage'
 import {
+    NativeFileJobError,
     cancelNativeOfficialPublication,
     continueNativeOfficialPublication,
     runNativeOfficialAssetPublication,
@@ -83,8 +84,8 @@ export function createNativeOfficialPublicationJobPublisher(
         try {
             result = await dependencies.account.writeOfficialDatabaseFromNative(
                 async (context) => {
-                    const outcome = pendingJobId
-                        ? await continueAttempt(
+                    const attempt = pendingJobId
+                        ? continueAttempt(
                             pendingJobId,
                             {
                                 accountId: input.accountId,
@@ -98,7 +99,7 @@ export function createNativeOfficialPublicationJobPublisher(
                             },
                             { signal: context.signal, onStatus: status => { input.onStatus?.(status); background.progress(null) } },
                         )
-                        : await runAttempt({
+                        : runAttempt({
                             expectedRevision: input.revision,
                             lease: input.lease[nativePersistentRevisionLease],
                             accountId: input.accountId,
@@ -108,7 +109,16 @@ export function createNativeOfficialPublicationJobPublisher(
                             saveDate: context.saveDate,
                             credential: context.credential,
                         }, { signal: context.signal, onStatus })
+                    const outcome = await attempt.catch((error) => {
+                        if (error instanceof NativeFileJobError && error.code === 'account-moved') return 'account-moved' as const
+                        throw error
+                    })
                     if (outcome === null) return null
+                    if (outcome === 'account-moved') {
+                        // The job has ended, so the next credential starts a new one.
+                        pendingJobId = null
+                        return { kind: 'account-moved', session: null }
+                    }
                     if (outcome.kind === 'waiting-for-reauthentication') {
                         pendingJobId = outcome.jobId
                         return {
@@ -204,7 +214,14 @@ export function createNativeOfficialAssetPublisher(
                 lease: input.lease[nativePersistentRevisionLease],
                 session: context.session,
                 assets: remaining,
-            }, { signal: context.signal, guard: input.guard, written: input.written })
+            }, {
+                signal: context.signal,
+                guard: input.guard,
+                written: (key, replacementKey) => {
+                    context.progressed()
+                    input.written(key, replacementKey)
+                },
+            })
             const unwritten = new Set(outcome.unwritten)
             remaining = remaining.filter(asset => unwritten.has(asset.key))
             if (outcome.cancelled) {
@@ -212,6 +229,7 @@ export function createNativeOfficialAssetPublisher(
             }
             const reported = { session: outcome.session, warning: outcome.warning }
             if (outcome.reason === 'reauthentication-needed') return { kind: 'reauthentication-needed', ...reported }
+            if (outcome.reason === 'account-moved') return { kind: 'account-moved', ...reported }
             if (outcome.reason === 'auth-warning') return { kind: 'auth-warning', ...reported }
             return {
                 kind: 'written',

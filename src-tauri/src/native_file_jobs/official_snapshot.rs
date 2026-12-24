@@ -1,4 +1,5 @@
 use risunest_network_log::reqwest::RequestBuilderExt;
+use super::account_response::{account_moved, account_refusal, AccountRefusal, MAX_BEARER_BYTES};
 use super::official_assets::{ColdSource, SpoolLimits};
 use super::{restore, ImportCounts, IncompleteRestorePreview, JobControl, JobDetail, JobKind, JobPhase, JobProgress, JobResultSummary, JobStage, JobState, NativeJobError, OpenedJobSource, StageUnit};
 use crate::persistent_store::commit::StagedPluginPreview;
@@ -22,11 +23,31 @@ const MAX_ERROR_BYTES: usize = 64 * 1024;
 const NETWORK_CANCEL_POLL: Duration = Duration::from_millis(250);
 pub(super) const NETWORK_IDLE_TIMEOUT: Duration = Duration::from_secs(120);
 
-#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
 pub(crate) enum OfficialSnapshotCredential {
     RisuAuth { token: String },
     Bearer { token: String },
+}
+
+impl OfficialSnapshotCredential {
+    pub(crate) fn is_bearer(&self) -> bool {
+        matches!(self, Self::Bearer { .. })
+    }
+}
+
+impl std::fmt::Debug for OfficialSnapshotCredential {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(if self.is_bearer() { "Bearer" } else { "RisuAuth" })
+    }
+}
+
+/// A token that can stand in an `Authorization` header.
+pub(super) fn validate_bearer(token: &str) -> Result<(), NativeJobError> {
+    if token.is_empty() || token.len() > MAX_BEARER_BYTES || HeaderValue::from_str(token).is_err() {
+        return Err(NativeJobError::new("invalid-input", "Official account credential is invalid"));
+    }
+    Ok(())
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -308,11 +329,15 @@ async fn download_snapshot_attempt(
             Ok(DownloadOutcome::Missing)
         };
     }
-    if status == 403 {
-        return Err(NativeJobError::new(
-            "reauthentication-needed",
-            "Official account authorization failed",
-        ));
+    match account_refusal(status, response.headers(), request.credential.is_bearer()) {
+        Some(AccountRefusal::Moved) => return Err(account_moved()),
+        Some(AccountRefusal::Warning | AccountRefusal::SignIn) => {
+            return Err(NativeJobError::new(
+                "reauthentication-needed",
+                "Official account authorization failed",
+            ));
+        }
+        None => {}
     }
     if matches!(status, 429 | 502 | 503 | 504) {
         *retry_after = super::transfer_retry::retry_delay(response.headers(), 0);
@@ -1169,6 +1194,31 @@ mod tests {
     }
 
     #[test]
+    fn a_moved_account_and_an_expired_access_token_are_told_apart() {
+        let legacy = || OfficialSnapshotCredential::RisuAuth { token: "test-token".to_owned() };
+        let bearer = || OfficialSnapshotCredential::Bearer { token: "access-token".to_owned() };
+        for (credential, status, headers, code) in [
+            (legacy(), "403 Forbidden", "x-risu-status: moved\r\n", "account-moved"),
+            (bearer(), "403 Forbidden", "x-risu-status: moved\r\n", "account-moved"),
+            (bearer(), "401 Unauthorized", "WWW-Authenticate: Bearer error=\"invalid_token\"\r\n", "reauthentication-needed"),
+            (bearer(), "403 Forbidden", "WWW-Authenticate: Bearer error=\"invalid_token\"\r\n", "reauthentication-needed"),
+            (legacy(), "401 Unauthorized", "", "http-status"),
+        ] {
+            let (base_url, server) = server(response(status, headers, b""));
+            let directory = TempDir::new().unwrap();
+            let result = tauri::async_runtime::block_on(download_snapshot(
+                &OfficialSnapshotRestoreRequest { base_url, credential: credential.clone() },
+                directory.path(),
+                &job(),
+            ));
+            let Err(error) = result else { panic!("a refused request must not download a snapshot") };
+            assert_eq!(error.code, code, "{credential:?} {status}");
+            let head = String::from_utf8(server.join().unwrap()).unwrap().to_ascii_lowercase();
+            assert_eq!(head.contains("authorization: bearer access-token\r\n"), credential.is_bearer());
+        }
+    }
+
+    #[test]
     fn warning_authorization_response_still_requests_reauthentication() {
         let (base_url, server) = server(
             b"HTTP/1.1 403 Forbidden\r\nx-risu-status: warn\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
@@ -1293,11 +1343,20 @@ mod tests {
     struct Account {
         job: Arc<JobControl>,
         owned: TempDir,
+        credential: OfficialSnapshotCredential,
     }
 
     impl Account {
         fn new() -> Self {
-            Self { job: JobRegistry::default().create(JobKind::RestoreOfficialAccountSnapshot).unwrap(), owned: TempDir::new().unwrap() }
+            Self::with(OfficialSnapshotCredential::RisuAuth { token: "test-token".to_owned() })
+        }
+
+        fn with(credential: OfficialSnapshotCredential) -> Self {
+            Self {
+                job: JobRegistry::default().create(JobKind::RestoreOfficialAccountSnapshot).unwrap(),
+                owned: TempDir::new().unwrap(),
+                credential,
+            }
         }
 
         /// Restores `blocks` as the account snapshot under `spool` while `cold`
@@ -1317,7 +1376,8 @@ mod tests {
                 let (job, rows) = (self.job.clone(), rows.clone());
                 move |detail: &Value| rows.lock().unwrap().push((detail["name"].as_str().unwrap_or_default().to_owned(), job.status().detail))
             }));
-            let outcome = restore_with_spool(request(base_url), 1, self.owned.path(), &self.job, &sink, spool);
+            let request = OfficialSnapshotRestoreRequest { base_url, credential: self.credential };
+            let outcome = restore_with_spool(request, 1, self.owned.path(), &self.job, &sink, spool);
             let cold_reads = requests.lock().unwrap().iter().filter(|head| head.contains(" /hub/account/coldstorage ")).cloned().collect();
             let rows = rows.lock().unwrap().clone();
             AccountRestore { _directory: directory, owned: self.owned, sink, job: self.job, outcome, cold_reads, rows }
@@ -1393,12 +1453,13 @@ mod tests {
 
     #[test]
     fn snapshot_restore_stops_before_activation_when_the_account_stops_cold_reads() {
-        for (status, code) in [
-            ("401 Unauthorized", "reauthentication-needed"),
-            ("403 Forbidden", "reauthentication-needed"),
-            ("503 Service Unavailable", "network-error"),
+        for (status, headers, code) in [
+            ("401 Unauthorized", "", "reauthentication-needed"),
+            ("403 Forbidden", "", "reauthentication-needed"),
+            ("403 Forbidden", "x-risu-status: moved\r\n", "account-moved"),
+            ("503 Service Unavailable", "Retry-After: 0\r\n", "network-error"),
         ] {
-            let restore = restore_from_account(cold_plugin_values(6), move |_| response(status, "Retry-After: 0\r\n", b""));
+            let restore = restore_from_account(cold_plugin_values(6), move |_| response(status, headers, b""));
 
             let error = restore.outcome.as_ref().unwrap_err();
             assert_eq!(error.code, code, "{status}");
@@ -1415,6 +1476,89 @@ mod tests {
             }
             assert_eq!(restore.sink.abort_calls.load(Ordering::Acquire), 1);
             assert_eq!(restore.sink.store.lock().unwrap().revision().unwrap(), 1);
+        }
+    }
+
+    /// Calls `answer` with each credential request the job makes until it ends,
+    /// and returns how many there were.
+    fn answer_credential_requests(job: &Arc<JobControl>, answer: impl Fn(&JobControl) + Send + 'static) -> (Arc<std::sync::atomic::AtomicBool>, thread::JoinHandle<u32>) {
+        let ended = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (job, stop) = (job.clone(), ended.clone());
+        let answering = thread::spawn(move || {
+            let mut answered = 0;
+            while !stop.load(Ordering::Acquire) {
+                if let Some(request) = job.status().official_credential_request.filter(|request| *request > answered) {
+                    answered = request;
+                    answer(&job);
+                }
+                thread::sleep(Duration::from_millis(2));
+            }
+            answered
+        });
+        (ended, answering)
+    }
+
+    fn expired() -> Vec<u8> {
+        response("401 Unauthorized", "WWW-Authenticate: Bearer error=\"invalid_token\"\r\n", b"")
+    }
+
+    #[test]
+    fn an_access_token_that_expires_between_cold_items_is_renewed_in_the_same_restore() {
+        use crate::native_file_jobs::OfficialCredentialAnswer;
+        let account = Account::with(OfficialSnapshotCredential::Bearer { token: "first-token".to_owned() });
+        let renewed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (ended, answering) = answer_credential_requests(&account.job, {
+            let renewed = renewed.clone();
+            move |job| {
+                renewed.store(true, Ordering::Release);
+                job.answer_official_credential_request(OfficialCredentialAnswer::Token("second-token".to_owned())).unwrap();
+            }
+        });
+        let served = AtomicUsize::new(0);
+        let restore = account.restore(cold_plugin_values(6), SpoolLimits::default(), move |key, stream| {
+            let reply = if renewed.load(Ordering::Acquire) || served.fetch_add(1, Ordering::AcqRel) < 3 {
+                response("200 OK", "", &cold_item(&Value::String(key.to_owned()), "gzip"))
+            } else {
+                expired()
+            };
+            let _ = stream.write_all(&reply);
+        });
+        ended.store(true, Ordering::Release);
+
+        restore.outcome.as_ref().unwrap();
+        assert_eq!(answering.join().unwrap(), 1);
+        assert_eq!(restore.job.status().official_credential_request, None);
+        let store = restore.sink.store.lock().unwrap();
+        for index in 0..6 {
+            assert_eq!(plugin_value(&store, &format!("value-{index}")), Some(Value::String(format!("cold-{index}"))));
+            // Only an item whose read was refused is read again.
+            assert!((1..=2).contains(&restore.reads(&format!("cold-{index}"))));
+        }
+        let refused = restore.cold_reads.len() - 6;
+        assert!((1..=2).contains(&refused), "{refused}");
+        assert!(restore.cold_reads.first().unwrap().contains("authorization: Bearer first-token\r\n"));
+        assert!(restore.cold_reads.last().unwrap().contains("authorization: Bearer second-token\r\n"));
+    }
+
+    #[test]
+    fn a_restore_ends_when_its_access_token_cannot_be_renewed() {
+        use crate::native_file_jobs::OfficialCredentialAnswer;
+        for (name, code) in [("refused-again", "reauthentication-needed"), ("unavailable", "reauthentication-needed"), ("cancelled", "cancelled")] {
+            let account = Account::with(OfficialSnapshotCredential::Bearer { token: "first-token".to_owned() });
+            let (ended, answering) = answer_credential_requests(&account.job, move |job| match name {
+                "refused-again" => job.answer_official_credential_request(OfficialCredentialAnswer::Token("second-token".to_owned())).unwrap(),
+                "unavailable" => job.answer_official_credential_request(OfficialCredentialAnswer::Unavailable).unwrap(),
+                _ => { job.request_cancel().unwrap(); }
+            });
+            let restore = account.restore(cold_plugin_values(6), SpoolLimits::default(), |_, stream| {
+                let _ = stream.write_all(&expired());
+            });
+            ended.store(true, Ordering::Release);
+
+            assert_eq!(restore.outcome.as_ref().unwrap_err().code, code, "{name}");
+            assert_eq!(answering.join().unwrap(), 1, "{name}");
+            assert_eq!(restore.job.status().official_credential_request, None, "{name}");
+            assert_eq!(restore.sink.store.lock().unwrap().revision().unwrap(), 1, "{name}");
         }
     }
 

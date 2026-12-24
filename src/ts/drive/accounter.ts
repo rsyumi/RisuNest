@@ -1,11 +1,13 @@
 import { prepareExternalDatabaseImport } from '../storage/upstreamImport'
-import { hubURL } from "../characterCards"
+import { hubURL, realmHubURL } from "../characterCards"
 import { getDatabase } from "../storage/database.svelte"
 import { alertActionConfirm, alertCheckboxConfirm, alertConfirm, alertError, alertMd, alertNormal, alertSelect, alertWait } from "../alert"
 import { AppendableBuffer } from "../globalApi.svelte"
 import { decodeRisuSave } from "../storage/risuSave"
 import { language } from "src/lang"
-import { fetchProtectedResource } from "../sionyw"
+import { fetchProtectedResource, isSionywActive, needsSionywLoginOnThisDevice } from "../sionyw"
+import { fetchAccountResource, requestSionywRelogin, sendAccountRequest } from "../storage/accountRequest"
+import { isSameAccount, legacyTokenAccountId } from "../storage/accountIdentity"
 import { replacePersistentDatabase } from "../storage/persistentDataRuntime.svelte"
 import { installAccountBackup } from "../storage/databaseRestore"
 import { isTauri } from "../platform"
@@ -13,18 +15,6 @@ import { hasLibraryCharacters } from "../storage/libraryCharacters"
 import { getAccountColdStorageItem } from "../process/coldstorage.svelte"
 import { expandColdPayloads, importColdPluginStorage } from "../process/coldPayloadExpansion"
 
-export function risuLogin() {
-    const win = window.open(hubURL + '/hub/login')
-    window.addEventListener("message", (ev) => {
-        if(ev.source !== win.window){
-            return
-        }
-        console.log(ev)
-        const data = JSON.parse(ev.data)
-        console.log(data)
-        win.close()
-    })
-}
 
 export async function saveRisuAccountData() {
     const db = getDatabase()
@@ -32,44 +22,100 @@ export async function saveRisuAccountData() {
         alertError("Not logged in error")
         return
     }
-    const s = await fetch(hubURL + '/hub/account/save', {
-        method: "POST",
-        body: JSON.stringify({
-            token: db.account.token,
-            save: db.account.data
-        })
-    })
+    const s = await sendAccountPost(hubURL + '/hub/account/save', { save: db.account.data })
+    if(!s){
+        alertError(language.risuNest.account.sionywRequired)
+        return
+    }
     if(s.status !== 200){
         alertError(await s.text())
         return
     }
 }
 
-export async function loadRisuAccountData() {
+/** A legacy token travels in the body of these requests, a sionyw token in the Authorization header. */
+function sendAccountPost(url: string, body: Record<string, unknown>): Promise<Response | null> {
+    return sendAccountRequest(() => {
+        if(isSionywActive()){
+            return fetchProtectedResource(url, { method: "POST", body: JSON.stringify(body) })
+        }
+        return fetch(url, {
+            method: "POST",
+            body: JSON.stringify({ ...body, token: getDatabase().account?.token })
+        })
+    })
+}
+
+/** `automatic`: a load nobody asked for, which does not repeat a login question the user has declined. */
+export async function loadRisuAccountData(options: { automatic?: boolean } = {}) {
     const db = getDatabase()
-    if(!db.account){
+    if(!db.account && !isSionywActive()){
         alertError("Not logged in error")
         return
     }
-    const s = await fetchProtectedResource('/hub/account/load', {
+    if(needsSionywLoginOnThisDevice() && await requestSionywRelogin('other-device', options) === 'declined'){
+        return
+    }
+    const s = await fetchAccountResource('/hub/account/load', {
         method: "POST",
-    })
+    }, options)
+    if(!s){
+        if(!options.automatic){
+            alertError(language.risuNest.account.sionywRequired)
+        }
+        return
+    }
     if(s.status !== 200){
         alertError(await s.text())
         return
     }
-    db.account.data = await s.json()
+    const data = await s.json()
+    if(isSionywActive()){
+        const id = data?.id === undefined || data?.id === null ? '' : String(data.id)
+        if(!db.account || (id && !isSameAccount(db.account, id))){
+            // a record of another account, as from an imported backup
+            db.account = { token: '', id, data: {}, ...(db.account?.useSync ? { useSync: true } : {}) }
+        }
+        db.account.sionyw = true
+    }
+    if(db.account){
+        db.account.data = data
+    }
+}
+
+/** Whether a Realm card's creator is the logged-in account. */
+export function isOwnRealmCard(creator: string | null | undefined) {
+    const account = getDatabase()?.account
+    if(!creator || !account){
+        return false
+    }
+    if(isSionywActive()){
+        return isSameAccount(account, creator)
+    }
+    return legacyTokenAccountId(account.token) === creator
+}
+
+/** Removes the account's own card from Realm; null when it needs a login the user declined. */
+export function removeRealmCard(id: string): Promise<Response | null> {
+    return sendAccountPost(realmHubURL + '/hub/remove', { id: id })
 }
 
 export async function loadRisuAccountBackup() {
     const db = getDatabase()
-    if(!db.account){
+    if(!db.account && !isSionywActive()){
         alertError("Not logged in error")
         return
     }
-    const s = await fetchProtectedResource('/hub/backup/list', {
+    if(needsSionywLoginOnThisDevice() && await requestSionywRelogin('other-device') === 'declined'){
+        return
+    }
+    const s = await fetchAccountResource('/hub/backup/list', {
         method: "GET",
     })
+    if(!s){
+        alertError(language.risuNest.account.sionywRequired)
+        return
+    }
     if(s.status !== 200){
         alertMd(await s.text())
         return
@@ -114,13 +160,17 @@ export async function loadRisuAccountBackup() {
 
     const backupId = backups[backupIdNum]
 
-    const backup = await fetchProtectedResource('/hub/backup/get', {
+    const backup = await fetchAccountResource('/hub/backup/get', {
         method: "GET",
         headers: {
             'x-risu-key': backupId
         }
     })
 
+    if(!backup){
+        alertError(language.risuNest.account.sionywRequired)
+        return
+    }
     if(backup.status !== 200){
         alertError(await backup.text())
         return

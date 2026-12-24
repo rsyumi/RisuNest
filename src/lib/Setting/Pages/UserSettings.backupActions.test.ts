@@ -20,7 +20,7 @@ vi.mock('src/ts/storage/accountStorage', async () => ({
 }))
 vi.mock('src/ts/drive/backuplocal', () => ({ SaveLocalBackup: m.webExport, LoadLocalBackup: m.webImport, SavePartialLocalBackup: vi.fn() }))
 vi.mock('src/ts/storage/exportAsDataset', () => ({ exportAsDataset: vi.fn() }))
-vi.mock('src/ts/sionyw', () => ({ loginToSionyw: vi.fn(), testSionywLogin: vi.fn() }))
+vi.mock('src/ts/sionyw', async () => (await import('src/ts/sionyw.testSupport')).sionywModule())
 vi.mock('src/ts/storage/sync/nativeOfficialAccountFlow', () => ({ getNativeOfficialAccountFlow: vi.fn(), NativeAccountLoginError: class extends Error {} }))
 vi.mock('src/ts/storage/portableBackupFileRouteProduction.svelte', () => ({ exportPortableBackupFromSystemPicker: m.export, restoreBackupFromSystemPicker: m.restore }))
 vi.mock('src/ts/storage/risuSaveFileRouteProduction.svelte', async () => ({ nativeFileOperation: (await import('svelte/store')).writable(null), exportRisuSaveFromSystemPicker: vi.fn() }))

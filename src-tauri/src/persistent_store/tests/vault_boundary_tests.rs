@@ -2,7 +2,7 @@
 //! projects their rows, so the check is on the produced bytes rather than on
 //! the absence of a table reference.
 use super::*;
-use crate::external_storage::{auth::SecretBytes, secrets::account_credential_slot};
+use crate::external_storage::{auth::SecretBytes, secrets::{account_credential_slot, sionyw_credential_slot}};
 
 const TOKEN: &str = "synthetic-account-token-4f1c9a27";
 
@@ -48,6 +48,11 @@ fn the_account_token_never_reaches_a_snapshot_an_export_or_a_sync_capture() {
         credential.clone().into_bytes(),
     )))
     .expect("store the account token");
+    let sionyw_slot = sionyw_credential_slot(&root);
+    let sionyw_credential = format!(r#"{{"refresh_token":"{TOKEN}","client_id":"client-1","client_secret":"secret-1"}}"#);
+    sionyw_slot
+        .write(&SecretBytes(zeroize::Zeroizing::new(sionyw_credential.clone().into_bytes())))
+        .expect("store the Sionyw login");
 
     // Everything the account flow keeps beside the token stays in the library
     // or in the device file, so both carry realistic content here.
@@ -87,17 +92,21 @@ fn the_account_token_never_reaches_a_snapshot_an_export_or_a_sync_capture() {
         .expect("capture the library");
     assert!(captured.projected_records > 0);
 
-    let vault_file = root
-        .join("account-credentials")
-        .join(crate::cleanup_secrets::account_id(&root));
-    assert!(vault_file.is_file(), "the vault slot must hold the token");
-    assert!(
-        !contains_token(&vault_file),
-        "the vault must not keep the token in the clear"
-    );
+    for id in [crate::cleanup_secrets::account_id(&root), crate::cleanup_secrets::sionyw_id(&root)] {
+        let vault_file = root.join("account-credentials").join(id);
+        assert!(vault_file.is_file(), "the vault slot must hold the token");
+        assert!(
+            !contains_token(&vault_file),
+            "the vault must not keep the token in the clear"
+        );
+    }
     assert_eq!(
         slot.read().expect("read the stored token").0.as_slice(),
         credential.as_bytes()
+    );
+    assert_eq!(
+        sionyw_slot.read().expect("read the stored Sionyw login").0.as_slice(),
+        sionyw_credential.as_bytes()
     );
 
     let mut stored = Vec::new();

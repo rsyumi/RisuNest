@@ -58,6 +58,7 @@ vi.mock('./storage/workingSetResidency', async () => (await import('./bootstrap.
 vi.mock('./storage/persistentDataRuntime.svelte', async () => (await import('./bootstrap.testSupport')).persistentDataRuntimeModule())
 vi.mock('./plugins/plugins.svelte', async () => (await import('./bootstrap.testSupport')).pluginsModule())
 vi.mock('./storage/accountStorage', async () => (await import('./bootstrap.testSupport')).accountStorageModule())
+vi.mock('./sionyw', async () => (await import('./sionyw.testSupport')).sionywModule())
 vi.mock('./storage/nativeAccountCredential', async () => (await import('./bootstrap.testSupport')).nativeAccountCredentialModule(startup))
 vi.mock('./storage/nativeDeviceSettings', async () => (await import('./bootstrap.testSupport')).nativeDeviceSettingsModule())
 vi.mock('./storage/sync/officialAccountSnapshot', async () => (await import('./bootstrap.testSupport')).officialAccountSnapshotModule())
@@ -119,6 +120,7 @@ import { compactRequestedStoreAtStart, showStoreCompactionNotice } from './stora
 import { upgradeStoreAtStart } from './nativeStartup'
 import { bootFailure, LoadingStatusState } from './stores.svelte'
 import { loadRisuAccountData } from './drive/accounter'
+import { isSionywActive } from './sionyw'
 import { initializeOfficialAccountBootstrap } from './storage/sync/officialAccountBootstrap'
 import { initializeActiveWorkingSet } from './storage/persistentDataRuntime.svelte'
 import { initializeNativeSyncBindings, installServerSyncProduction } from './storage/sync/serverSyncProduction'
@@ -299,6 +301,19 @@ describe('bootstrap recovery exclusions', () => {
             expect(loadRisuAccountData).toHaveBeenCalledOnce()
             expect(startup.stages.mock.calls.flat()).toContain('service-worker')
         }
+    })
+
+    it('loads the account of a Sionyw login whose library has no account record yet', async () => {
+        startup.native = false
+        startup.exclusions = []
+        delete startup.database.account
+        await loadData()
+        expect(loadRisuAccountData).not.toHaveBeenCalled()
+
+        vi.mocked(isSionywActive).mockReturnValue(true)
+        await loadData()
+        vi.mocked(isSionywActive).mockReturnValue(false)
+        expect(loadRisuAccountData).toHaveBeenCalledOnce()
     })
 
     it('attributes a fatal server sync startup failure to the sync stage', async () => {

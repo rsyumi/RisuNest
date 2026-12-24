@@ -41,6 +41,7 @@ pub(crate) fn native_portable_source_cleanup_orphans(app:AppHandle)->Result<port
 }
 pub(crate) mod raw_recovery;
 pub(crate) use backup_source::*;
+pub(crate) mod account_response;
 mod official_snapshot;
 pub(crate) mod official_assets;
 mod transfer_retry;
@@ -203,10 +204,23 @@ struct JobOwnership {
     job_id: String,
 }
 
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Deserialize, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
 pub(crate) enum OfficialPublicationCredential {
     RisuAuth { token: String },
+    Bearer { token: String },
+}
+
+impl OfficialPublicationCredential {
+    pub(crate) fn is_bearer(&self) -> bool {
+        matches!(self, Self::Bearer { .. })
+    }
+}
+
+impl std::fmt::Debug for OfficialPublicationCredential {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(if self.is_bearer() { "Bearer" } else { "RisuAuth" })
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -217,6 +231,31 @@ pub(crate) struct OfficialPublicationRetryRequest {
     pub(crate) session: Option<String>,
     pub(crate) save_date: String,
     pub(crate) credential: OfficialPublicationCredential,
+}
+
+/// Answers a snapshot restore that waits for a new Sionyw access token. No
+/// token means the renderer could not renew it.
+#[derive(Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct OfficialCredentialRenewal {
+    job_id: String,
+    #[serde(default)]
+    token: Option<String>,
+}
+
+impl std::fmt::Debug for OfficialCredentialRenewal {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.debug_struct("OfficialCredentialRenewal")
+            .field("job_id", &self.job_id)
+            .field("renewed", &self.token.is_some())
+            .finish()
+    }
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) enum OfficialCredentialAnswer {
+    Token(String),
+    Unavailable,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -2879,6 +2918,21 @@ impl NativeFileJobState {
         }
     }
 
+    fn renew_official_credential(&self, renewal: OfficialCredentialRenewal) -> Result<(), NativeJobError> {
+        let answer = match renewal.token {
+            Some(token) => {
+                official_snapshot::validate_bearer(&token)?;
+                OfficialCredentialAnswer::Token(token)
+            }
+            None => OfficialCredentialAnswer::Unavailable,
+        };
+        self.registry
+            .lookup(&renewal.job_id)
+            .and_then(|job| job.ok_or_else(|| "native job not found".to_owned()))
+            .and_then(|job| job.answer_official_credential_request(answer))
+            .map_err(|error| NativeJobError::new("invalid-input", error))
+    }
+
     pub(crate) fn forget(&self, job_id: &str) -> Result<bool, NativeJobError> {
         #[cfg(feature = "native-official-publication")]
         {
@@ -3810,6 +3864,14 @@ pub(crate) fn native_file_job_official_publication_retry(
 }
 
 #[tauri::command(async)]
+pub(crate) fn native_file_job_official_credential(
+    state: State<'_, NativeFileJobState>,
+    renewal: OfficialCredentialRenewal,
+) -> Result<(), NativeJobError> {
+    logged("native_file_job_official_credential", state.renew_official_credential(renewal))
+}
+
+#[tauri::command(async)]
 pub(crate) fn native_file_job_forget(
     app: AppHandle,
     state: State<'_, NativeFileJobState>,
@@ -4296,6 +4358,10 @@ pub(crate) struct JobStatus {
     pub(crate) plugin_value_preview: Option<crate::persistent_store::commit::StagedPluginPreview>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) incomplete_restore_preview: Option<IncompleteRestorePreview>,
+    /// Set while a snapshot restore waits for a new access token, counting its
+    /// requests so the renderer answers each one once.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) official_credential_request: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) official_asset_restore: Option<official_assets::RestoreProgress>,
     #[serde(skip_serializing)]
@@ -4335,6 +4401,7 @@ impl JobStatus {
             restore_preview: self.restore_preview.clone(),
             plugin_value_preview: self.plugin_value_preview.clone(),
             incomplete_restore_preview: self.incomplete_restore_preview.clone(),
+            official_credential_request: self.official_credential_request,
             official_asset_restore: self.official_asset_restore.clone(),
             official_asset_shared: self.official_asset_shared.clone(),
             official_asset_publication: self.official_asset_publication.clone(),
@@ -4479,6 +4546,8 @@ struct JobWaitState {
     /// start request, decides which revision the replacement applies to.
     activation_expected_revision: Option<i64>,
     official_publication_retry: Option<OfficialPublicationRetryInput>,
+    official_credential: Option<OfficialCredentialAnswer>,
+    official_credential_requests: u32,
     /// Staging this job holds while it waits for activation, so the renderer's
     /// assignment reaches the right replacement.
     plugin_value_staging_id: Option<String>,
@@ -4575,6 +4644,7 @@ impl JobRegistry {
                 restore_preview: None,
                 plugin_value_preview: None,
                 incomplete_restore_preview: None,
+                official_credential_request: None,
                 official_asset_restore: None,
                 official_asset_shared: None,
                 official_asset_publication: None,
@@ -5160,6 +5230,8 @@ impl JobControl {
             .lock()
             .map_err(|error| format!("native job wait mutex poisoned: {error}"))?;
         wait.official_publication_retry = None;
+        wait.official_credential = None;
+        status.official_credential_request = None;
         if self.cancel_requested.swap(true, Ordering::AcqRel) {
             return Ok(CancelOutcome::AlreadyRequested);
         }
@@ -5319,11 +5391,11 @@ impl JobControl {
     ) -> Result<OfficialPublicationRetryInput, NativeJobError> {
         match &attempt {
             OfficialPublicationAttemptResult::ReauthenticationNeeded { status, .. }
-                if *status == 403 => {}
+                if matches!(*status, 401 | 403) => {}
             _ => {
                 return Err(NativeJobError::new(
                     "store-error",
-                    "official publication can only wait after an ordinary 403",
+                    "official publication can only wait after an ordinary refusal",
                 ));
             }
         }
@@ -5395,7 +5467,7 @@ impl JobControl {
                 account_id,
                 status,
                 ..
-            }) if *status == 403 => account_id,
+            }) if matches!(*status, 401 | 403) => account_id,
             _ => return Err("official publication retry metadata is unavailable".to_owned()),
         };
         if attempt_account != &request.account_id {
@@ -5420,6 +5492,69 @@ impl JobControl {
         drop(status);
         self.wait_changed.notify_all();
         Ok(())
+    }
+
+    /// Asks the renderer for a new access token while the restore keeps its
+    /// state: staging goes on with what it already holds, and the reader polls
+    /// for the answer.
+    pub(crate) fn request_official_credential(&self) -> Result<(), String> {
+        let mut status = self
+            .status
+            .lock()
+            .map_err(|error| format!("native job status mutex poisoned: {error}"))?;
+        if status.kind != JobKind::RestoreOfficialAccountSnapshot
+            || status.state.is_terminal()
+            || self.is_cancel_requested()
+        {
+            return Err("native job cannot ask for an account credential".to_owned());
+        }
+        let mut wait = self
+            .wait_state
+            .lock()
+            .map_err(|error| format!("native credential wait mutex poisoned: {error}"))?;
+        wait.official_credential = None;
+        wait.official_credential_requests += 1;
+        status.official_credential_request = Some(wait.official_credential_requests);
+        Ok(())
+    }
+
+    fn answer_official_credential_request(&self, answer: OfficialCredentialAnswer) -> Result<(), String> {
+        let mut status = self
+            .status
+            .lock()
+            .map_err(|error| format!("native job status mutex poisoned: {error}"))?;
+        if status.kind != JobKind::RestoreOfficialAccountSnapshot
+            || status.state.is_terminal()
+            || status.official_credential_request.is_none()
+            || self.is_cancel_requested()
+        {
+            return Err("official snapshot restore is not waiting for a credential".to_owned());
+        }
+        let mut wait = self
+            .wait_state
+            .lock()
+            .map_err(|error| format!("native credential wait mutex poisoned: {error}"))?;
+        wait.official_credential = Some(answer);
+        status.official_credential_request = None;
+        Ok(())
+    }
+
+    pub(crate) fn take_official_credential(&self) -> Option<OfficialCredentialAnswer> {
+        self.wait_state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .official_credential
+            .take()
+    }
+
+    /// Withdraws a request nobody waits for any more, with an answer that came too late.
+    pub(crate) fn end_official_credential_request(&self) {
+        let mut status = self.status.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        status.official_credential_request = None;
+        self.wait_state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .official_credential = None;
     }
 
     pub(crate) fn begin_official_publication_finalization(&self) -> Result<(), String> {
@@ -5856,6 +5991,9 @@ fn validate_official_publication_credential(
         OfficialPublicationCredential::RisuAuth { token } => {
             validate_bounded_publication_string(token, 4096, false, "credential")
         }
+        OfficialPublicationCredential::Bearer { token } => {
+            validate_bounded_publication_string(token, account_response::MAX_BEARER_BYTES, false, "credential")
+        }
     }
 }
 
@@ -5908,7 +6046,11 @@ fn validate_official_publication_attempt(
             status,
             warning,
         } => {
-            if *status != 403 {
+            let refused = match attempt {
+                OfficialPublicationAttemptResult::ReauthenticationNeeded { .. } => matches!(*status, 401 | 403),
+                _ => *status == 403,
+            };
+            if !refused {
                 return Err("official publication authentication status is invalid".to_owned());
             }
             if let Some(warning) = warning {
@@ -6160,6 +6302,60 @@ mod tests {
         assert_eq!(status.state, JobState::Running);
         assert_eq!(status.phase, JobPhase::UploadingDatabase);
         assert!(status.publication_attempt.is_none());
+    }
+
+    #[test]
+    fn a_credential_renewal_reaches_only_a_snapshot_restore_that_waits_for_one() {
+        let directory = TempDir::new().unwrap();
+        let state = NativeFileJobState::initialize(directory.path().to_path_buf());
+        let renewal = |job: &str, token: Option<&str>| OfficialCredentialRenewal { job_id: job.to_owned(), token: token.map(str::to_owned) };
+        let refused = |renewal: OfficialCredentialRenewal| {
+            let error = state.renew_official_credential(renewal).unwrap_err();
+            assert_eq!(error.code, "invalid-input");
+            assert!(!error.message.contains("synthetic-secret"));
+        };
+
+        let other = state.registry.create(JobKind::OfficialPublicationUpload).unwrap();
+        assert!(other.request_official_credential().is_err());
+        refused(renewal(&other.id(), Some("synthetic-secret")));
+        refused(renewal("missing-job", Some("synthetic-secret")));
+
+        let job = state.registry.create(JobKind::RestoreOfficialAccountSnapshot).unwrap();
+        assert!(serde_json::to_value(job.status()).unwrap().get("officialCredentialRequest").is_none());
+        refused(renewal(&job.id(), Some("synthetic-secret")));
+        job.request_official_credential().unwrap();
+        assert_eq!(serde_json::to_value(job.status_summary()).unwrap()["officialCredentialRequest"], 1);
+        refused(renewal(&job.id(), Some("")));
+        refused(renewal(&job.id(), Some("synthetic-secret\n")));
+        refused(renewal(&job.id(), Some(&"synthetic-secret".repeat(2048))));
+        state.renew_official_credential(renewal(&job.id(), Some("synthetic-secret"))).unwrap();
+        assert!(job.status().official_credential_request.is_none());
+        refused(renewal(&job.id(), Some("synthetic-secret")));
+        assert!(job.take_official_credential() == Some(OfficialCredentialAnswer::Token("synthetic-secret".to_owned())));
+        assert!(job.take_official_credential().is_none());
+
+        job.request_official_credential().unwrap();
+        assert_eq!(job.status().official_credential_request, Some(2));
+        state.renew_official_credential(renewal(&job.id(), None)).unwrap();
+        assert!(job.take_official_credential() == Some(OfficialCredentialAnswer::Unavailable));
+
+        job.request_official_credential().unwrap();
+        job.request_cancel().unwrap();
+        refused(renewal(&job.id(), Some("synthetic-secret")));
+        assert!(job.request_official_credential().is_err());
+    }
+
+    #[test]
+    fn account_tokens_stay_out_of_debug_output() {
+        let token = || "synthetic-secret".to_owned();
+        let shown = [
+            format!("{:?}", OfficialPublicationCredential::RisuAuth { token: token() }),
+            format!("{:?}", OfficialPublicationCredential::Bearer { token: token() }),
+            format!("{:?}", official_snapshot::OfficialSnapshotCredential::RisuAuth { token: token() }),
+            format!("{:?}", official_snapshot::OfficialSnapshotCredential::Bearer { token: token() }),
+            format!("{:?}", OfficialCredentialRenewal { job_id: "job-1".to_owned(), token: Some(token()) }),
+        ];
+        assert!(shown.iter().all(|text| !text.contains("synthetic-secret")), "{shown:?}");
     }
 
     #[test]

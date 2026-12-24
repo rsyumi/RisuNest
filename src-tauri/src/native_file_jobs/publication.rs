@@ -1,4 +1,5 @@
 use risunest_network_log::reqwest::RequestBuilderExt;
+use super::account_response::{account_moved, account_refusal, AccountRefusal, MAX_BEARER_BYTES};
 use super::error::{self, cancelled, invalid_input};
 use super::transfer_retry::{retry_delay, wait_for_retry};
 use super::{
@@ -8,7 +9,7 @@ use super::{
 };
 use crate::persistent_store::{OfficialPublicationPayload, StoreError};
 use futures::future::{select, Either};
-use reqwest::header::{HeaderMap, HeaderName, HeaderValue, CONTENT_LENGTH, CONTENT_TYPE};
+use reqwest::header::{HeaderMap, HeaderName, HeaderValue, AUTHORIZATION, CONTENT_LENGTH, CONTENT_TYPE};
 use reqwest::{Client, Response, Url};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -121,11 +122,15 @@ pub(super) fn run_job(
     let account = crate::account_credential::export_account(&app, false)
         .map_err(|message| NativeJobError::new("invalid-input", message))?
         .ok_or_else(|| invalid_input("Official account credential is unavailable"))?;
-    let token = match &request.credential {
-        OfficialPublicationCredential::RisuAuth { token } => token,
-    };
-    crate::account_credential::validate_account(&account, &request.account_id, token, false)
-        .map_err(|message| NativeJobError::new("invalid-input", message))?;
+    match &request.credential {
+        OfficialPublicationCredential::RisuAuth { token } => {
+            crate::account_credential::validate_account(&account, &request.account_id, token, false)
+        }
+        OfficialPublicationCredential::Bearer { .. } => {
+            crate::account_credential::validate_sionyw_account(&account, &request.account_id)
+        }
+    }
+    .map_err(|message| NativeJobError::new("invalid-input", message))?;
     let prepared = crate::persistent_store::commands::with_store_mut(app.state(), |store| {
         store.prepare_official_publication_for_job(
             &request.lease,
@@ -329,10 +334,13 @@ async fn upload_attempt(
         }
     };
     let status = response.status().as_u16();
-    let warning_status =
-        response.headers().get("x-risu-status") == Some(&HeaderValue::from_static("warn"));
+    let refusal = account_refusal(status, response.headers(), credential.is_bearer());
+    if refusal == Some(AccountRefusal::Moved) {
+        return Err(account_moved());
+    }
+    let warning_status = refusal == Some(AccountRefusal::Warning);
     let json_response = is_json_response(&response);
-    if status == 304 || (status == 403 && !json_response) {
+    if status == 304 || (refusal.is_some() && !json_response) {
         return classify_response(
             status,
             warning_status,
@@ -343,7 +351,7 @@ async fn upload_attempt(
             save_date,
         );
     }
-    if status != 403 && !(200..300).contains(&status) {
+    if refusal.is_none() && !(200..300).contains(&status) {
         return Err(NativeJobError::new(
             "http-status",
             format!("official publication server returned HTTP {status}"),
@@ -426,8 +434,11 @@ async fn acquire_session(
     )
     .await?;
     let status = response.status().as_u16();
-    if status == 403 {
-        let warning = response.headers().get("x-risu-status") == Some(&HeaderValue::from_static("warn"));
+    if let Some(refusal) = account_refusal(status, response.headers(), credential.is_bearer()) {
+        if refusal == AccountRefusal::Moved {
+            return Err(account_moved());
+        }
+        let warning = refusal == AccountRefusal::Warning;
         let json = is_json_response(&response);
         let body = if json { Some(response_bytes_controlled(response, &job, &activity, IDLE_TIMEOUT).await?) } else { None };
         return classify_response(status, warning, json, body, account_id, None, save_date).map(SessionAcquisition::Attempt);
@@ -543,8 +554,9 @@ fn classify_response(
             replacement_key: DATABASE_KEY.to_owned(),
         });
     }
-    if status == 403 {
-        // Warning content is optional; malformed JSON still follows the 403 auth path.
+    // A 401 reaches this only as the refusal of an access token.
+    if matches!(status, 401 | 403) {
+        // Warning content is optional; malformed JSON still follows the auth path.
         let warning = if json_response {
             bytes
                 .as_deref()
@@ -699,6 +711,13 @@ fn authenticated_headers(
                     .map_err(|_| invalid_input("official publication credential is invalid"))?,
             );
         }
+        OfficialPublicationCredential::Bearer { token } => {
+            headers.insert(
+                AUTHORIZATION,
+                HeaderValue::from_str(&format!("Bearer {token}"))
+                    .map_err(|_| invalid_input("official publication credential is invalid"))?,
+            );
+        }
     }
     Ok(headers)
 }
@@ -742,6 +761,10 @@ fn validate_credential(credential: &OfficialPublicationCredential) -> Result<(),
     match credential {
         OfficialPublicationCredential::RisuAuth { token } => {
             validate_string(token, MAX_PRIVATE_STRING_BYTES, false, "credential")?;
+            validate_header_value(token, "credential")
+        }
+        OfficialPublicationCredential::Bearer { token } => {
+            validate_string(token, MAX_BEARER_BYTES, false, "credential")?;
             validate_header_value(token, "credential")
         }
     }
@@ -1300,6 +1323,73 @@ mod tests {
             assert_eq!(requests[0].method, "GET");
             payload.cleanup().unwrap();
         }
+    }
+
+    #[test]
+    fn a_moved_account_ends_the_publication_from_the_session_and_from_the_write() {
+        for session in [None, Some("session".to_owned())] {
+            for credential in [request().credential, OfficialPublicationCredential::Bearer { token: "access-token".into() }] {
+                let (_directory, payload) = publication_payload();
+                let (base_url, server) = mock_server(vec![MockResponse {
+                    status: 403,
+                    headers: vec![("x-risu-status", "moved".into())],
+                    body: Vec::new(),
+                }]);
+                let error = tauri::async_runtime::block_on(upload_attempt(
+                    &build_client().unwrap(), &payload, &base_url, "account-1", session.clone(), "date", &credential, running_job(),
+                )).expect_err("a moved account must not wait for the old sign-in");
+                assert_eq!(error.code, "account-moved");
+                assert_eq!(server.join().unwrap().len(), 1);
+                payload.cleanup().unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn an_expired_access_token_waits_in_the_same_job_for_the_renewed_one() {
+        let (_directory, payload) = publication_payload();
+        let refused = || MockResponse {
+            status: 401,
+            headers: vec![("WWW-Authenticate", "Bearer error=\"invalid_token\"".into())],
+            body: Vec::new(),
+        };
+        let (base_url, server) = mock_server(vec![
+            refused(),
+            MockResponse { status: 200, headers: vec![("Content-Type", "application/json".into())], body: br#"{"sessionNumber":"fresh-session"}"#.to_vec() },
+            refused(),
+            MockResponse { status: 304, headers: Vec::new(), body: Vec::new() },
+        ]);
+        let job = running_job();
+        let mut start = request();
+        start.base_url = base_url;
+        start.session = None;
+        start.credential = OfficialPublicationCredential::Bearer { token: "token-0".into() };
+        let retrying = Arc::clone(&job);
+        let retries = std::thread::spawn(move || {
+            for attempt in 1..=2 {
+                let deadline = Instant::now() + Duration::from_secs(5);
+                while retrying.status().publication_attempt.is_none() && Instant::now() < deadline {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                let status = serde_json::to_value(retrying.status().publication_attempt.unwrap()).unwrap();
+                assert_eq!((status["kind"].as_str(), status["status"].as_u64()), (Some("reauthentication-needed"), Some(401)));
+                retrying.request_official_publication_retry(OfficialPublicationRetryRequest {
+                    job_id: retrying.id(),
+                    account_id: "account-1".into(),
+                    session: status["session"].as_str().map(str::to_owned),
+                    save_date: "date".into(),
+                    credential: OfficialPublicationCredential::Bearer { token: format!("token-{attempt}") },
+                }).unwrap();
+            }
+        });
+        let outcome = tauri::async_runtime::block_on(run_publication_loop(&payload, start, job)).unwrap();
+        retries.join().unwrap();
+        assert!(matches!(outcome, OfficialPublicationAttemptResult::NotModified { .. }));
+        let requests = server.join().unwrap();
+        let sent = requests.iter().map(|request| (request.method.as_str(), request.headers["authorization"].as_str())).collect::<Vec<_>>();
+        assert_eq!(sent, [("GET", "Bearer token-0"), ("GET", "Bearer token-1"), ("POST", "Bearer token-1"), ("POST", "Bearer token-2")]);
+        assert!(requests.iter().all(|request| !request.headers.contains_key("x-risu-auth")));
+        payload.cleanup().unwrap();
     }
 
     #[test]

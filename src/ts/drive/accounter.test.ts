@@ -8,12 +8,21 @@ const f = vi.hoisted(() => ({
     installed: null as Database | null,
     options: undefined as import('../storage/saveCoordinator').PersistentReplacementOptions | undefined,
     native: false,
+    sionyw: { active: false, version: 0 },
+    login: vi.fn<typeof import('../sionyw')['loginToSionyw']>(),
+    ask: vi.fn(async (_message: string) => true),
+    legacyLogin: vi.fn(async () => ''),
+    database: {} as Database,
 }))
 const present = (value: unknown) => ({ kind: 'present' as const, value })
-vi.mock('../sionyw', () => ({ fetchProtectedResource: f.fetch }) satisfies Partial<typeof import('../sionyw')>)
-vi.mock('../alert', async () => (await import('./backupRestore.testSupport')).alertModule({ alertCheckboxConfirm: f.confirm, alertActionConfirm: f.action, alertSelect: f.select, alertError: f.error }))
+vi.mock('../sionyw', async () => (await import('../sionyw.testSupport')).sionywModule(f.sionyw, {
+    fetchProtectedResource: f.fetch, loginToSionyw: f.login, needsSionywLoginOnThisDevice: () => f.database.account?.sionyw === true && !f.sionyw.active,
+}))
+vi.mock('../stores.svelte', () => ({ DBState: { get db() { return f.database } } }))
+vi.mock('../alert', async () => (await import('./backupRestore.testSupport')).alertModule({
+    alertConfirm: f.ask, alertRisuServiceTOS: async () => true, alertLogin: f.legacyLogin, alertCheckboxConfirm: f.confirm, alertActionConfirm: f.action, alertSelect: f.select, alertError: f.error }))
 vi.mock('../platform', async () => (await import('../platform.testSupport')).platformModule(() => ({ runtime: f.native ? 'tauri' : 'web', os: 'windows' })))
-vi.mock('../storage/database.svelte', async () => (await import('./backupRestore.testSupport')).databaseModule(() => ({ account: { id: 'account' } }) as Database))
+vi.mock('../storage/database.svelte', async () => (await import('./backupRestore.testSupport')).databaseModule(() => f.database))
 vi.mock('../storage/libraryCharacters', async () => (await import('./backupRestore.testSupport')).libraryCharactersModule(f.characters))
 vi.mock('../storage/persistentDataRuntime.svelte', async () => (await import('./backupRestore.testSupport')).persistentRuntimeModule({
     replacePersistentDatabase: async (database, _reason, options) => {
@@ -28,15 +37,25 @@ vi.mock('../process/coldstorage.svelte', async () => ({
     getAccountColdStorageItem: f.readCold,
 }))
 vi.mock('../globalApi.svelte', async () => ({ AppendableBuffer: (await import('../appendableBuffer')).AppendableBuffer }))
-vi.mock('../characterCards', async () => (await import('./backupRestore.testSupport')).characterCardsModule())
-import { loadRisuAccountBackup } from './accounter'
+vi.mock('../characterCards', async () => ({ ...(await import('./backupRestore.testSupport')).characterCardsModule(), realmHubURL: 'https://cards.invalid' }))
+import { isOwnRealmCard, loadRisuAccountBackup, loadRisuAccountData, removeRealmCard, saveRisuAccountData } from './accounter'
+import { allowSionywRelogin } from '../storage/accountRequest'
+import { startSionywLogin } from '../sionyw.testSupport'
 
 beforeEach(() => {
     changeLanguage('en')
+    vi.unstubAllGlobals()
+    vi.stubGlobal('localStorage', { getItem: () => null, setItem: vi.fn(), removeItem: vi.fn() })
+    f.database = { account: { id: 'account', token: 'legacy-account-token', data: {} } } as Database
+    f.sionyw.active = false
+    f.login.mockReset().mockImplementation(async () => startSionywLogin(f.sionyw))
+    f.ask.mockReset().mockResolvedValue(true)
+    f.legacyLogin.mockReset().mockResolvedValue('')
+    allowSionywRelogin()
     f.error.mockReset()
     f.fetch.mockReset().mockImplementation(async (path: string) => path === '/hub/backup/list'
-        ? { status: 200, json: async () => ['1700000000000'] }
-        : { status: 500, text: async () => 'stopped by the test' })
+        ? Response.json(['1700000000000'])
+        : new Response('stopped by the test', { status: 500 }))
     f.select.mockReset().mockResolvedValue('0')
     f.confirm.mockReset().mockResolvedValue({ confirmed: false, checked: false })
     f.action.mockReset().mockResolvedValue(true)
@@ -64,7 +83,7 @@ it('asks before replacing a library that holds a character, and declining keeps 
 function serveBackup(database: object) {
     const bytes = encodeRisuSaveLegacy(database)
     f.fetch.mockImplementation(async (path: string) => path === '/hub/backup/list'
-        ? { status: 200, json: async () => ['1700000000000'] }
+        ? Response.json(['1700000000000'])
         : new Response(bytes as BodyInit, { status: 200 }))
     f.characters.mockResolvedValue(false)
 }
@@ -171,4 +190,116 @@ it('keeps the current library when the plugin storage omission is declined on th
     await loadRisuAccountBackup()
 
     expect(f.installed).toBeNull()
+})
+
+const moved = () => new Response(null, { status: 403, headers: { 'x-risu-status': 'moved' } })
+
+it('asks for the Sionyw login when the account has moved and then lists the backups again', async () => {
+    f.characters.mockResolvedValue(false)
+    const listed: boolean[] = []
+    f.fetch.mockImplementation(async (path: string) => {
+        if (path !== '/hub/backup/list') return new Response('stopped by the test', { status: 500 })
+        listed.push(f.sionyw.active)
+        return f.sionyw.active ? Response.json(['1700000000000']) : moved()
+    })
+
+    await loadRisuAccountBackup()
+
+    expect(f.ask).toHaveBeenCalledExactlyOnceWith(language.risuNest.account.sionywMoved)
+    expect(listed).toEqual([false, true])
+    expect(f.select).toHaveBeenCalled()
+})
+
+it.each(['list', 'get'])('ends the backup action with one message when the login for a moved account is declined (%s)', async (step) => {
+    f.characters.mockResolvedValue(false)
+    f.ask.mockResolvedValue(false)
+    f.fetch.mockImplementation(async (path: string) => path === `/hub/backup/${step}` ? moved() : Response.json(['1700000000000']))
+
+    await loadRisuAccountBackup()
+
+    expect(f.ask).toHaveBeenCalledOnce()
+    expect(f.login).not.toHaveBeenCalled()
+    expect(f.error.mock.calls).toEqual([[language.risuNest.account.sionywRequired]])
+    expect(f.installed).toBeNull()
+})
+
+it('takes the legacy login the user picks on the Sionyw page and repeats the request with it', async () => {
+    f.login.mockResolvedValue('legacy')
+    f.legacyLogin.mockResolvedValue(JSON.stringify({ id: 'account', token: 'fresh-legacy-token', data: {} }))
+    const tokens: unknown[] = []
+    vi.stubGlobal('fetch', async (_url: string, init: RequestInit) => {
+        const { token } = JSON.parse(init.body as string)
+        tokens.push(token)
+        return token === 'fresh-legacy-token' ? new Response('removed') : moved()
+    })
+
+    expect(await (await removeRealmCard('synthetic-card'))?.text()).toBe('removed')
+    expect(tokens).toEqual(['legacy-account-token', 'fresh-legacy-token'])
+    expect(f.sionyw.active).toBe(false)
+})
+
+it('asks once for a load nobody requested and stays quiet after the user declines', async () => {
+    f.ask.mockResolvedValue(false)
+    f.fetch.mockImplementation(async () => moved())
+
+    await loadRisuAccountData({ automatic: true })
+    await loadRisuAccountData({ automatic: true })
+
+    expect(f.ask).toHaveBeenCalledOnce()
+    expect(f.error).not.toHaveBeenCalled()
+
+    await loadRisuAccountData()
+    expect(f.ask).toHaveBeenCalledTimes(2)
+    expect(f.error).toHaveBeenCalledExactlyOnceWith(language.risuNest.account.sionywRequired)
+})
+
+it('offers the login for an account record that arrived from another device, and keeps the record when declined', async () => {
+    const account = { id: 'account', token: '', data: {}, sionyw: true }
+    f.database = { account } as Database
+    f.ask.mockResolvedValue(false)
+
+    await loadRisuAccountData({ automatic: true })
+
+    expect(f.ask).toHaveBeenCalledExactlyOnceWith(language.risuNest.account.sionywOtherDevice)
+    expect(f.fetch).not.toHaveBeenCalled()
+    expect(f.database.account).toEqual({ id: 'account', token: '', data: {}, sionyw: true })
+})
+
+it('replaces the account record of an imported library with the account logged in here', async () => {
+    startSionywLogin(f.sionyw)
+    f.database = { account: { id: 'imported', token: 'legacy-imported-token', data: {}, useSync: true } } as Database
+    f.fetch.mockResolvedValue(Response.json({ id: 'account', vaild: true }))
+
+    await loadRisuAccountData()
+
+    expect(f.database.account).toEqual({ id: 'account', token: '', useSync: true, sionyw: true, data: { id: 'account', vaild: true } })
+})
+
+it('sends a Sionyw login only through the authorized request and never in a request body', async () => {
+    startSionywLogin(f.sionyw)
+    const unauthorized = vi.fn()
+    vi.stubGlobal('fetch', unauthorized)
+    f.fetch.mockImplementation(async () => new Response('done'))
+
+    await saveRisuAccountData()
+    expect(await (await removeRealmCard('synthetic-card'))?.text()).toBe('done')
+
+    expect(unauthorized).not.toHaveBeenCalled()
+    expect(f.fetch.mock.calls.map(([url, init]) => [url, JSON.parse(init.body)])).toEqual([
+        ['https://hub.invalid/hub/account/save', { save: {} }],
+        ['https://cards.invalid/hub/remove', { id: 'synthetic-card' }],
+    ])
+})
+
+it('recognizes the own Realm cards of a legacy and of a Sionyw login', () => {
+    f.database = { account: { id: 'account', token: 'prefix-creator-rest', data: {} } } as Database
+    expect(isOwnRealmCard('creator')).toBe(true)
+    expect(isOwnRealmCard('someone')).toBe(false)
+    expect(isOwnRealmCard('')).toBe(false)
+
+    f.database = { account: { id: 'account', token: '', data: {}, sionyw: true } } as Database
+    expect(isOwnRealmCard('account')).toBe(false)
+    startSionywLogin(f.sionyw)
+    expect(isOwnRealmCard('account')).toBe(true)
+    expect(isOwnRealmCard('someone')).toBe(false)
 })

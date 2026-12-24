@@ -47,7 +47,8 @@ const NATIVE_RESIDUAL: Record<string, string> = {
 /** Reached only by the web build, which has no device tier. */
 const WEB_ONLY: Record<string, string> = {
     'localStorage fallbackRisuToken': 'a native install holds the token in the vault',
-    'localStorage dynamic src/ts/sionyw.ts': 'the insecure file fallback replaces native files',
+    'localStorage oauthData.json': 'a native install holds the Sionyw login in the vault',
+    'localStorage sionywActive': 'a native install reads the active login from the vault',
     'indexedDB risunest': 'the browser data store and its migration',
     'indexedDB hypaVector': 'the browser embedding cache',
     'indexedDB plugin_permissions': 'the browser plugin consent store',

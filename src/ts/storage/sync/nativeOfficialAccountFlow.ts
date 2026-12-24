@@ -1,5 +1,7 @@
 import type { Database } from '../database.svelte'
 import type { NativeAccountCredentialVault } from '../nativeAccountCredential'
+import type { SionywLoginStore } from '../../sionyw'
+import { isSameAccount } from '../accountIdentity'
 import type { DataRevision } from '../persistentDataStore'
 import type { PersistentDataRuntime } from '../persistentDataRuntime'
 import type { PinnedPublication } from '../saveCoordinator'
@@ -59,6 +61,10 @@ interface NativeOfficialAdapter {
 
 export interface NativeOfficialAccountFlowDependencies {
     credentialVault: NativeAccountCredentialVault
+    /** Holds the secrets of a Sionyw login; the account record only says that there is one. */
+    sionywVault: NativeAccountCredentialVault
+    /** Ends a Sionyw login on the server and in this service's own store. */
+    endSionywLogin(): Promise<void>
     adapter: NativeOfficialAdapter
     initialCredential: NativeOfficialAccountCredential | null
     flushPendingData(reason: string): Promise<void>
@@ -106,6 +112,7 @@ export interface NativeOfficialAccountFlow {
 
 export interface NativeOfficialAccountFlowService {
     flow: NativeOfficialAccountFlow
+    sionywLogin: SionywLoginStore
     snapshotRequestReauthentication: {
         reauthenticate(loginResult: string): Promise<NativeOfficialAccountCredential>
     }
@@ -127,6 +134,8 @@ export function normalizeNativeOfficialAccountCredential(
             ...(typeof data.expires_in === 'number' ? { expires_in: data.expires_in } : {}),
         },
         ...(typeof credential.kei === 'boolean' ? { kei: credential.kei } : {}),
+        ...(credential.sionyw === true ? { sionyw: true } : {}),
+        ...(typeof credential.name === 'string' ? { name: credential.name } : {}),
     }
 }
 
@@ -179,6 +188,13 @@ export function createNativeOfficialAccountFlowService(
         credential = nextCredential
         credentialGeneration += 1
         return nextCredential
+    }
+    const endAccount = async () => {
+        await dependencies.credentialVault.clear()
+        credential = null
+        credentialGeneration += 1
+        await dependencies.setRouting(null)
+        dependencies.adapter.resetAccountAssociation(null)
     }
     const parseCredential = (loginResult: string): NativeOfficialAccountCredential => {
         let parsed: unknown
@@ -370,26 +386,54 @@ export function createNativeOfficialAccountFlowService(
                 dependencies.clearLegacyFallback()
                 dependencies.resetAccountSession()
                 await dependencies.flushMetadata()
-                await dependencies.credentialVault.clear()
-                credential = null
-                credentialGeneration += 1
-                await dependencies.setRouting(null)
-                dependencies.adapter.resetAccountAssociation(null)
+                await dependencies.endSionywLogin()
+                await endAccount()
                 await dependencies.clearMetadata()
             })
         },
     }
+    const snapshotReauthenticate = (loginResult: string) => {
+        const currentAccountId = credential?.id
+        const nextCredential = parseCredential(loginResult)
+        if (!currentAccountId || !isSameAccount(nextCredential, currentAccountId)) {
+            throw new Error('Native official account changed during snapshot reauthentication')
+        }
+        return login({ ...nextCredential, id: currentAccountId })
+    }
+    // Like a reauthentication, a login may run inside an operation that waits for it, so it is not serialized.
+    const sionywLogin: SionywLoginStore = {
+        isActive: () => credential?.sionyw === true,
+        read: () => dependencies.sionywVault.read(),
+        write: (secrets) => dependencies.sionywVault.write(secrets),
+        async activate(secrets, account) {
+            const previous = await dependencies.sionywVault.read()
+            try {
+                await dependencies.sionywVault.write(secrets)
+                await login({ ...account, sionyw: true })
+            } catch (error) {
+                try {
+                    if (previous) await dependencies.sionywVault.write(previous)
+                    else await dependencies.sionywVault.clear()
+                } catch {}
+                throw error
+            }
+        },
+        async clear() {
+            await dependencies.sionywVault.clear()
+            if (!credential?.sionyw) return
+            const { sionyw: _sionyw, name: _name, ...legacy } = credential
+            if (legacy.token) await login(legacy)
+            else await endAccount()
+        },
+        async applyLegacyLogin(loginResult) {
+            await snapshotReauthenticate(loginResult)
+        },
+    }
     return {
         flow,
+        sionywLogin,
         snapshotRequestReauthentication: {
-            reauthenticate(loginResult) {
-                const currentAccountId = credential?.id
-                const nextCredential = parseCredential(loginResult)
-                if (!currentAccountId || nextCredential.id !== currentAccountId) {
-                    throw new Error('Native official account changed during snapshot reauthentication')
-                }
-                return login(nextCredential)
-            },
+            reauthenticate: snapshotReauthenticate,
         },
     }
 }

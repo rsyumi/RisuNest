@@ -138,12 +138,15 @@ function harness(extra = 0, concurrency: 1 | 2 = 1) {
         statMany: vi.fn(async (keys: string[]) => keys.map(key => values.has(key) ? {} : null)),
     } as unknown as BlobStore
     const jobs = nativeAssetJobs(key => { values.set(key, Uint8Array.of(1, 2, 3)) })
+    const progressed = vi.fn()
     const account: Pick<AccountStorage, 'readAssetsFromNative'> = {
         readAssetsFromNative: async attempt => {
-            if (await attempt({ credential: { kind: 'risu-auth', token }, reauthenticated: false }) === 'done') return 'done'
+            const first = await attempt({ credential: { kind: 'risu-auth', token }, reauthenticated: false, progressed })
+            if (first === 'done') return 'done'
+            if (first === 'account-moved') return await attempt({ credential: { kind: 'bearer', token: 'access-token' }, reauthenticated: false, progressed }) === 'done' ? 'done' : 'unauthenticated'
             if (!renews) return 'unauthenticated'
             token = 'token-2'
-            return await attempt({ credential: { kind: 'risu-auth', token }, reauthenticated: true }) === 'done' ? 'done' : 'unauthenticated'
+            return await attempt({ credential: { kind: 'risu-auth', token }, reauthenticated: true, progressed }) === 'done' ? 'done' : 'unauthenticated'
         },
     }
     const ledgerValues = new Map<string, string>()
@@ -152,7 +155,7 @@ function harness(extra = 0, concurrency: 1 | 2 = 1) {
     const ledger = { record: vi.fn(accountLedger.record), publishedAs: vi.fn(), reset: vi.fn(), clear: vi.fn() }
     const baseUrl = `https://synthetic-${harnessSequence++}.invalid`
     const dependencies = { settings, store, getAccountId: () => accountId, account, ledger, resolveBlobs: async () => blobs, flushMetadata: vi.fn(async () => {}), baseUrl, concurrency, jobs: jobs.dependencies }
-    return { values, settings, lease, blobs, jobs, ledger, dependencies, baseUrl, assets: createNativeOfficialAccountAssets(dependencies),
+    return { progressed, values, settings, lease, blobs, jobs, ledger, dependencies, baseUrl, assets: createNativeOfficialAccountAssets(dependencies),
         publishedAs: (account: string, key: string) => createOfficialAssetLedger(ledgerStorage, account).publishedAs(key),
         replaceLibrary: () => { library = 'library-2' }, changeAccount: () => { accountId = 'other' }, refuseLogin: () => { renews = false } }
 }
@@ -236,6 +239,18 @@ describe('native restored account assets', () => {
             [{ kind: 'risu-auth', token: 'token-1' }, false, ['assets/avatar', 'assets/background', 'assets/emotion', 'assets/missing']],
             [{ kind: 'risu-auth', token: 'token-2' }, true, ['assets/background', 'assets/emotion', 'assets/missing']],
         ])
+    })
+
+    it('continues with the Sionyw credential and only the unsettled keys after the account has moved', async () => {
+        const h = harness()
+        await h.assets.prepare('account'); await h.assets.bind('account')
+        h.jobs.reply((key, job) => (job.request.credential as { kind: string }).kind === 'risu-auth' && key === 'assets/background' ? { stop: 'account-moved' } : 'installed')
+        expect(await h.assets.complete('account')).toMatchObject({ state: 'succeeded', counts: { installed: 4 } })
+        expect(h.jobs.runs.map(run => [run.request.credential, run.keys])).toEqual([
+            [{ kind: 'risu-auth', token: 'token-1' }, ['assets/avatar', 'assets/background', 'assets/emotion', 'assets/missing']],
+            [{ kind: 'bearer', token: 'access-token' }, ['assets/background', 'assets/emotion', 'assets/missing']],
+        ])
+        expect(h.progressed).toHaveBeenCalled()
     })
 
     it('fails with an authentication reason when reauthentication does not renew the credential', async () => {

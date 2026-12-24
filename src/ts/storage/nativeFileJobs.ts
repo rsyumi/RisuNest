@@ -82,10 +82,14 @@ export interface NativeFileJobResult {
     publication?: NativeOfficialPublicationAttemptResult
 }
 
+/** A legacy account token, or the access token of a Sionyw login. */
+export type NativeOfficialAccountCredential =
+    | { kind: 'risu-auth'; token: string }
+    | { kind: 'bearer'; token: string }
+
 export interface NativeOfficialAccountSnapshotRestoreRequest {
     baseUrl: string
-    credential:
-        { kind: 'risu-auth'; token: string } | { kind: 'bearer'; token: string }
+    credential: NativeOfficialAccountCredential
 }
 
 export interface NativeSnapshotRestoreRequest {
@@ -190,10 +194,7 @@ export interface NativeOfficialPublicationRequest {
     replacements: Readonly<Record<string, string>>
     session: string | null
     saveDate: string
-    credential: {
-        kind: 'risu-auth'
-        token: string
-    }
+    credential: NativeOfficialAccountCredential
 }
 
 export interface NativeOfficialPublicationReceipt {
@@ -451,6 +452,8 @@ export interface NativeFileJobStatus {
     officialAssets?: OfficialAccountAssetProgress
     officialAssetRestore?: NativeOfficialAssetRestoreProgress
     officialAssetPublication?: NativeOfficialAssetPublicationProgress
+    /** Counts the access tokens a snapshot restore has asked for; set while it waits for one. */
+    officialCredentialRequest?: number
     exportCaptureRevision?: number
     portableBodyRetry?: {stagingId: string; catalogSha256: string; pending: boolean; available: boolean; sourceRequired: boolean}
     jobId: string
@@ -2024,9 +2027,21 @@ export function runNativeArchiveRestore(
 export async function runNativeOfficialAccountSnapshotRestore(
     runtime: NativeBlockRestoreRuntime,
     request: NativeOfficialAccountSnapshotRestoreRequest,
-    options: NativeFileRestoreJobOptions = {},
+    options: NativeFileRestoreJobOptions & {
+        /** Answers a restore whose access token expired while it still reads account items. */
+        renewCredential?(): Promise<string>
+    } = {},
     dependencies: NativeFileJobDependencies = productionDependencies,
 ): Promise<NativeOfficialAccountSnapshotRestoreResult> {
+    const { renewCredential, ...restoreOptions } = options
+    let answeredRequest = 0
+    const answerCredentialRequest = async (jobId: string) => {
+        const token = await renewCredential?.().catch(() => undefined)
+        // Without a token the job ends and asks for a new sign-in.
+        await invokeNative(dependencies, 'native_file_job_official_credential', {
+            renewal: { jobId, ...(token ? { token } : {}) },
+        }).catch(() => undefined)
+    }
     let result: NativeFileJobResult
     try {
         result = await runNativeReplacementRestore(
@@ -2034,7 +2049,16 @@ export async function runNativeOfficialAccountSnapshotRestore(
             'native-official-account-snapshot-restore',
             runtime,
             request,
-            options,
+            {
+                ...restoreOptions,
+                onStatus(status) {
+                    if ((status.officialCredentialRequest ?? 0) > answeredRequest) {
+                        answeredRequest = status.officialCredentialRequest
+                        void answerCredentialRequest(status.jobId)
+                    }
+                    restoreOptions.onStatus?.(status)
+                },
+            },
             dependencies,
         )
     } catch (error) {
@@ -3292,10 +3316,7 @@ export interface NativeOfficialPublicationRetryRequest {
     accountId: string
     session: string | null
     saveDate: string
-    credential: {
-        kind: 'risu-auth'
-        token: string
-    }
+    credential: NativeOfficialAccountCredential
 }
 
 export async function runNativeOfficialPublicationAttempt(
@@ -3492,7 +3513,7 @@ async function pollNativeOfficialPublication(
                 )
                 if (
                     publication.kind !== 'reauthentication-needed' ||
-                    publication.status !== 403 ||
+                    (publication.status !== 401 && publication.status !== 403) ||
                     (expected.accountId !== undefined &&
                         publication.accountId !== expected.accountId) ||
                     (expected.saveDate !== undefined &&
@@ -3602,14 +3623,14 @@ export interface NativeOfficialAssetRestoreProgress {
     active: number
     limit: number
     waitingUntil?: number
-    reason?: 'authentication' | 'reauthentication-needed' | 'local' | 'library-changed' | 'service'
+    reason?: 'authentication' | 'reauthentication-needed' | 'account-moved' | 'local' | 'library-changed' | 'service'
 }
 
 export type NativeOfficialAssetSettled = 'installed' | 'missing' | 'failed'
 
 export interface NativeOfficialAssetRestoreRequest {
     baseUrl: string
-    credential: { kind: 'risu-auth'; token: string }
+    credential: NativeOfficialAccountCredential
     accountId: string
     expectedLibrary: string
     keys: readonly string[]
@@ -3728,7 +3749,7 @@ export interface NativeOfficialAssetPublicationProgress {
     active: number
     limit: number
     waitingUntil?: number
-    reason?: 'authentication' | 'reauthentication-needed' | 'local' | 'service' | 'auth-warning'
+    reason?: 'authentication' | 'reauthentication-needed' | 'account-moved' | 'local' | 'service' | 'auth-warning'
     session?: string
     warning?: string
     reloadSession: boolean
@@ -3736,7 +3757,7 @@ export interface NativeOfficialAssetPublicationProgress {
 
 export interface NativeOfficialAssetPublicationRequest {
     baseUrl: string
-    credential: { kind: 'risu-auth'; token: string }
+    credential: NativeOfficialAccountCredential
     accountId: string
     /** The native lease of the revision being published, which keeps the bodies pinned. */
     lease: string

@@ -59,6 +59,8 @@ export interface NativeOfficialPublicationFileUploaderDependencies {
     onWarning?(warning: string): void
 }
 
+const maxUploadAttempts = 3
+
 function assertAttemptResult(value: unknown): NativeOfficialPublicationAttemptResult {
     if (!value || typeof value !== 'object') {
         throw new Error('Native official publication returned an invalid result')
@@ -91,7 +93,7 @@ export class NativeOfficialPublicationFileUploader {
     async upload(
         file: NativeOfficialPublicationFile,
     ): Promise<NativeOfficialPublicationResult> {
-        while (true) {
+        for (let attempt = 1; ; attempt += 1) {
             const credential = this.dependencies.credential()
             if (!credential?.token) {
                 throw new Error('Official account credential is unavailable')
@@ -118,6 +120,9 @@ export class NativeOfficialPublicationFileUploader {
                 this.dependencies.onWarning?.(result.warning)
             }
             if (result.kind === 'reauthentication-needed') {
+                if (attempt === maxUploadAttempts) {
+                    throw new Error('Official account reauthentication was rejected too many times')
+                }
                 await this.dependencies.reauthenticate()
                 continue
             }

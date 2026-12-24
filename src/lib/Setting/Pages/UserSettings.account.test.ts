@@ -40,12 +40,15 @@ function setup() {
     const account = { token: 'synthetic', useSync: true }
     const storage = new Map([['fallbackRisuToken', 'synthetic-fallback']])
     const session = { value: 'synthetic-session' as string | null }
+    const sionyw = { active: false }
     const dependencies = {
         localStorage: {
             getItem: (key: string) => storage.get(key) ?? null,
             removeItem: (key: string) => { storage.delete(key) },
         },
         resetAccountStorageSession: vi.fn(() => { session.value = null }),
+        isSionywActive: () => sionyw.active,
+        clearSionywCredentials: vi.fn(async () => { sionyw.active = false }),
         isTauri: false,
         nativeAccountBusy: false,
         $accountUnmigrationBusy: false,
@@ -55,7 +58,7 @@ function setup() {
         alertError: vi.fn(),
         language: { accountUnmigration: { failed: 'Local transition failed. Please retry.' } },
     }
-    return { account, dependencies, session }
+    return { account, dependencies, session, sionyw }
 }
 
 describe('web account settings actions', () => {
@@ -70,6 +73,18 @@ describe('web account settings actions', () => {
         expect(dependencies.localStorage.getItem('fallbackRisuToken')).toBeNull()
         expect(session.value).toBeNull()
         expect(dependencies.unMigrationAccount).not.toHaveBeenCalled()
+    })
+
+    it('ends a Sionyw login on local-only logout', async () => {
+        const { dependencies, sionyw } = setup()
+        sionyw.active = true
+        dependencies.DBState.db.account!.useSync = false
+        dependencies.forageStorage.isAccount = false
+
+        await handler('onclick')(dependencies)()
+
+        expect(sionyw.active).toBe(false)
+        expect(dependencies.DBState.db.account).toBeUndefined()
     })
 
     it('awaits logout materialization without deleting the live account, and reports failure', async () => {
@@ -167,6 +182,21 @@ describe('native account settings actions', () => {
 
         expect(dependencies.DBState.db.account).toBeUndefined()
         expect(dependencies.alertError).toHaveBeenCalledWith(languageEnglish.risuNest.account.loginFailed)
+    })
+
+    it('replaces a Sionyw login with the legacy account of the web login window', async () => {
+        const { dependencies } = nativeDependencies()
+        let active = true
+        const web = {
+            ...dependencies, isTauri: false, isSionywActive: () => active, clearSionywCredentials: async () => { active = false },
+        }
+
+        await handler('onmessage', 'getNativeOfficialAccountFlow().login')(web)({
+            data: { msg: { id: 'account-b', token: 'synthetic-other', data: { vaild: true } } },
+        })
+
+        expect(active).toBe(false)
+        expect(web.DBState.db.account).toEqual({ id: 'account-b', token: 'synthetic-other', data: { vaild: true } })
     })
 
     it('keeps the visible account and reports a native logout failure', async () => {
