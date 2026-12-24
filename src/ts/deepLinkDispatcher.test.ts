@@ -32,6 +32,17 @@ describe('dispatchRisuLocalUrl', () => {
         expect(onServerSync).toHaveBeenCalledWith(registration)
     })
 
+    it.each(['risunestlocal://sionyw/callback?code=synthetic&state=one', 'risunestlocal://sionyw/callback/?code=synthetic&state=one'])('routes the login answer %s only to its handler', (link) => {
+        const handlers = { onRealm: vi.fn(), onServerSync: vi.fn(), onSionywLogin: vi.fn() }
+
+        expect(dispatchRisuLocalUrl(link, handlers)).toBe(true)
+        expect(Object.fromEntries(handlers.onSionywLogin.mock.calls[0][0])).toEqual({ code: 'synthetic', state: 'one' })
+        expect(dispatchRisuLocalUrl('risunestlocal://sionyw/other?code=synthetic', handlers)).toBe(false)
+        expect(handlers.onSionywLogin).toHaveBeenCalledOnce()
+        expect(handlers.onRealm).not.toHaveBeenCalled()
+        expect(handlers.onServerSync).not.toHaveBeenCalled()
+    })
+
     it('does not recognize v1 clone links', () => {
         const handlers = { onRealm: vi.fn(), onServerSync: vi.fn() }
         const legacy =

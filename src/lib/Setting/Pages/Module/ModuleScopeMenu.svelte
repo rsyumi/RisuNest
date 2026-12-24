@@ -68,7 +68,7 @@
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}
-        class="module-scope-menu flex h-full w-full flex-col bg-darkbg text-textcolor sm:h-auto sm:max-h-full sm:max-w-2xl sm:rounded-lg sm:border sm:border-darkborderc sm:shadow-2xl"
+        class="risunest-ui risunest-dialog risunest-dialog-full module-scope-menu flex h-full w-full flex-col bg-darkbg text-textcolor sm:h-auto sm:max-h-full sm:max-w-2xl sm:rounded-lg sm:border sm:border-darkborderc sm:shadow-2xl"
         use:modalNavigation={{ close }}
     >
         <header class="flex items-start gap-3 px-4 pt-4 pb-3 sm:px-5">

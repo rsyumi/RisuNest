@@ -74,7 +74,7 @@
         } else if(!actualSize && current.touch && Math.abs(dx)>50 && Math.abs(dx)>Math.abs(dy)*1.5) navigate(dx<0?1:-1)
     }
 </script>
-<div class="viewer" role="dialog" aria-modal="true" aria-label={item.name || item.key} tabindex="-1" onkeydown={key} use:modalNavigation={{close:onclose}}>
+<div class="risunest-ui viewer" role="dialog" aria-modal="true" aria-label={item.name || item.key} tabindex="-1" onkeydown={key} use:modalNavigation={{close:onclose}}>
     <div class="main">
         <div class="top">
             <button type="button" class="vbutton icon" onclick={onclose} aria-label={text.close}><XIcon size={20} /></button>
@@ -119,7 +119,7 @@
     .title { display:grid; min-width:3rem; flex:1; line-height:1.3; }
     .name { font-size:14px; font-weight:600; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
     .count { font-size:12px; color:var(--risu-theme-textcolor2); font-variant-numeric:tabular-nums; }
-    .vbutton { display:inline-flex; align-items:center; justify-content:center; gap:.375rem; height:2.25rem; padding:0 .625rem; border-radius:.375rem; border:1px solid color-mix(in srgb,currentColor 14%,transparent); background:color-mix(in srgb,currentColor 6%,transparent); color:inherit; font-size:13px; white-space:nowrap; cursor:pointer; }
+    .vbutton { display:inline-flex; align-items:center; justify-content:center; gap:.375rem; height:2.25rem; padding:0 .625rem; border-radius:var(--radius-md); border:1px solid color-mix(in srgb,currentColor 14%,transparent); background:color-mix(in srgb,currentColor 6%,transparent); color:inherit; font-size:13px; white-space:nowrap; cursor:pointer; }
     .vbutton.icon { width:2.25rem; padding:0; }
     .vbutton.active,.vbutton:hover { background:color-mix(in srgb,currentColor 16%,transparent); }
     .vbutton:focus-visible,.navigation:focus-visible { outline:2px solid var(--risu-theme-borderc); outline-offset:2px; }
@@ -139,7 +139,7 @@
     @media(max-width:639px) {
         .viewer { flex-direction:column; }
         .stage { padding:.25rem .5rem .75rem; }
-        .information { width:100%; max-height:58%; border-left:0; border-top:1px solid var(--risu-theme-darkborderc); border-radius:1rem 1rem 0 0; padding:.5rem 1rem max(1.5rem,env(safe-area-inset-bottom)); }
+        .information { width:100%; max-height:58%; border-left:0; border-top:1px solid var(--risu-theme-darkborderc); border-radius:var(--radius-2xl) var(--radius-2xl) 0 0; padding:.5rem 1rem max(1.5rem,env(safe-area-inset-bottom)); }
         .handle { display:block; width:2.5rem; height:.25rem; border-radius:999px; background:var(--risu-theme-darkborderc); margin:0 auto .75rem; }
         .desktop-actions { display:none; }
         .mobile-actions { display:flex; flex-wrap:wrap; gap:.5rem; margin-top:1.25rem; }

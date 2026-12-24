@@ -176,6 +176,22 @@ export const system = {
         loginFailed: "Could not sign in. Try again.",
         loginRollbackFailed: "Could not finish signing in. Restart the app before trying again.",
         logoutFailed: "Could not finish signing out. Try again.",
+        omittedAccountData: "Data that is not restored will also be deleted from your account when it next syncs.",
+        sionywMoved: "Your account has moved to Sionyw. Log in with Sionyw?",
+        sionywExpired: "Your Sionyw login has expired. Log in again?",
+        sionywOtherDevice: "This account uses Sionyw. Log in with Sionyw on this device?",
+        sionywOtherAccount: "This Sionyw account is different from your current account. Log out first to change accounts.",
+        sionywRequired: "Log in with Sionyw to use this account.",
+        sionywReload: "Refresh the screen to start account sync. Refresh now?",
+        sionywBrowserWait: "Complete the Sionyw login in your browser.",
+        sionywPopupBlocked: "The login window was blocked. Allow pop-ups for this site, then try again.",
+        sionywTimedOut: "The Sionyw login timed out. Try again.",
+        sionywFailed: (reason: string) => `Sionyw login failed: ${reason}`,
+        sionywRefused: (reason: string) => `Sionyw refused the login from this app: ${reason}`,
+        sionywNotSaved: "Could not save the Sionyw login on this device.",
+        sionywAccountFailed: "Could not load the Sionyw account. Try again.",
+        sionywUnavailable: "Could not connect to Sionyw. Check your connection, then try again.",
+        sionywLoggedIn: "Logged in with Sionyw",
     },
     lazy: {
         settings: "Could not load settings.",
@@ -362,6 +378,10 @@ export const system = {
             sendChat: {
                 label: "Send chat messages",
                 description: "Sends messages on your behalf, which trigger AI responses.",
+            },
+            embedding: {
+                label: "Embedding and similarity search",
+                description: "Searches text by similarity with the embedding model, which may make API calls to external services.",
             },
             inlay: {
                 label: "Access inlays",

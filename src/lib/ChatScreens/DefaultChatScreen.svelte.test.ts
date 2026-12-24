@@ -16,6 +16,7 @@ import { noteGenerationMessage, noteGenerationStarted, subscribeGenerationEnd, t
 import { ActiveConversationSession } from 'src/ts/storage/activeConversationSession'
 import { installDisplayRecovery } from 'src/ts/displayRecovery.svelte'
 import { recoveryStore } from 'src/ts/displayRecovery.testSupport'
+import { RISU_APP_INTERNAL_DRAG_TYPE } from 'src/ts/dragTypes'
 
 const mocks = vi.hoisted(() => ({ trigger: vi.fn(), generate: vi.fn(), process: vi.fn(), error: vi.fn(), postFile: vi.fn(),
     bounded: false, appended: [] as any[], acquireComplete: vi.fn(), flush: vi.fn(async () => {}),
@@ -29,12 +30,12 @@ vi.mock('src/ts/stores.svelte', () => {
     const onboardingModalStore = $state({ open: false })
     return { DBState, onboardingModalStore, selectedCharID: writable(0), PlaygroundStore: writable(0), hypaV3ModalOpen: writable(false),
         ScrollToMessageStore: writable(null), additionalChatMenu: writable([]), additionalFloatingActionButtons: writable([]),
-        easyPanelStore: writable(false), chatPanelStore: writable(false), HideIconStore: writable(false),
-        ScriptDisplayRebuildPointer: writable(0), ScriptDisplayRefreshPointer: writable(0), ReloadChatPointer: writable({}) }
+        loadedStore: writable(true), easyPanelStore: writable(false), chatPanelStore: writable(false), HideIconStore: writable(false),
+        ScriptDisplayRebuildPointer: writable(0), ScriptDisplayRefreshPointer: writable(0), ReloadChatPointer: writable({}), ReloadGUIPointer: writable(0) }
 })
 vi.mock('src/ts/process/index.svelte', async () => ({ doingChat: (await import('src/ts/process/generationState')).doingChat, chatProcessStage: writable(0), sendChat: mocks.generate, getSelectedBoundedGenerationFallbackReason: () => mocks.bounded ? null : 'test-complete-conversation',
     getHistoryWindowMemoryMode: (historyLimit: boolean) => historyLimit && mocks.historyLimit ? 'none' : null, openSelectedHistoryWindow: mocks.openWindow, notifyGenerationCompletion: mocks.notify }))
-vi.mock('src/ts/util', () => ({ sleep: async () => {}, getPersonaPrompt: () => '' }))
+vi.mock('src/ts/util', () => ({ sleep: async () => {}, getPersonaPrompt: () => '', parseKeyValue: () => [] }))
 vi.mock('src/ts/alert', () => ({ alertError: mocks.error, alertConfirm: mocks.confirm }))
 vi.mock('src/ts/translator/translator', () => ({ translate: mocks.translate, isExpTranslator: () => false }))
 vi.mock('src/ts/process/scripts', () => ({ processScript: mocks.process, createPromptScriptOperationScope: mocks.createScope }))
@@ -42,6 +43,7 @@ vi.mock('src/ts/process/triggers', () => ({ runTrigger: mocks.trigger }))
 vi.mock('src/ts/process/tts', () => ({}))
 vi.mock('src/ts/process/command', () => ({}))
 vi.mock('src/ts/process/files/multisend', () => ({ postChatFile: mocks.postFile }))
+vi.mock('src/ts/process/files/inlays', () => ({ maxNewInlayInputBytes: 8 }))
 vi.mock('src/ts/globalApi.svelte', () => ({ aiLawApplies: false, chatFoldedState: writable(false), chatFoldedStateMessageIndex: writable(0) }))
 vi.mock('src/ts/storage/persistentDataRuntime.svelte', () => ({
     getActiveConversationSession: () => mocks.session,
@@ -67,7 +69,9 @@ vi.mock('src/ts/storage/androidSafBridge', () => ({}))
 vi.mock('src/ts/process/modules', () => ({ getModuleRegexScripts: () => [] }))
 vi.mock('src/ts/gui/colorscheme', () => ({ ColorSchemeTypeStore: writable('dark') }))
 vi.mock('src/ts/plugins/plugins.svelte', () => ({ pluginV2: { editdisplay: new Set() } }))
-vi.mock('src/ts/parser/parser.svelte', async () => (await import('src/ts/parser/parser.testSupport')).parserStubModule())
+vi.mock('src/ts/parser/parser.svelte', async () => (await import('src/ts/parser/parser.testSupport')).parserStubModule({
+    parseOnboardingHTML: async (html, _char, _registry, getChatVar) => html.replace('{{getvar::step}}', () => getChatVar!('step')),
+}))
 vi.mock('./Suggestion.svelte', () => ({ default: () => {} }))
 vi.mock('./Chats.svelte', () => ({ default: (_anchor: unknown, props: unknown) => {
     mocks.chatsProps = props
@@ -110,7 +114,7 @@ beforeEach(async () => {
     mocks.flush.mockReset().mockResolvedValue(undefined)
     DBState.db = {
         characters: [{ type: 'character', chaId: 'character', name: 'Synthetic', chatPage: 0, chats: [{ id: 'chat', message: [] }] }],
-        sendWithEnter: true, username: 'User', userIcon: '', personas: [{ name: 'User', icon: '' }], selectedPersona: 0,
+        sendWithEnter: true, didFirstSetup: true, username: 'User', userIcon: '', personas: [{ name: 'User', icon: '' }], selectedPersona: 0,
     } as any
     instance = mount(DefaultChatScreen, { target: document.body })
     await domSettled()
@@ -289,7 +293,14 @@ it('holds the reroll shortcut until the submitted input has finished', async () 
     expect(mocks.error).not.toHaveBeenCalled()
 })
 
-it.each(['picker', 'paste'])('keeps a pending file with its original draft after switching chats (%s)', async (source) => {
+function dropOnInput(files: File[], types = ['Files']) {
+    const event = new Event('drop', { bubbles: true, cancelable: true })
+    Object.defineProperty(event, 'dataTransfer', { value: { types, files } })
+    document.querySelector('textarea.input-text')!.dispatchEvent(event)
+    return event
+}
+
+it.each(['picker', 'paste', 'drop'])('keeps a pending file with its original draft after switching chats (%s)', async (source) => {
     const character = DBState.db.characters[0]
     character.chats.push({ id: 'other', message: [] } as any)
     let finish!: (items: unknown[]) => void
@@ -299,6 +310,8 @@ it.each(['picker', 'paste'])('keeps a pending file with its original draft after
         const clipboardData = new DataTransfer()
         clipboardData.items.add(new File(['image'], 'photo.png', { type: 'image/png' }))
         first.dispatchEvent(new ClipboardEvent('paste', { clipboardData, bubbles: true }))
+    } else if (source === 'drop') {
+        dropOnInput([new File(['image'], 'photo.png')])
     } else {
         document.querySelector<HTMLButtonElement>('.button-icon-send + button')!.click()
         await domSettled()
@@ -310,15 +323,37 @@ it.each(['picker', 'paste'])('keeps a pending file with its original draft after
     const second = type('Second')
     await vi.waitFor(() => expect(finish).toBeDefined())
     const image = { type: 'asset', data: 'image-a' }
-    finish(source === 'paste' ? [image] : [image, { type: 'text', name: 'note.txt', data: 'test' }])
+    finish(source !== 'picker' ? [image] : [image, { type: 'text', name: 'note.txt', data: 'test' }])
     await domSettled()
     expect(second.value).toBe('Second')
     expect(document.querySelectorAll('button[class*="-right-1"]')).toHaveLength(0)
     character.chatPage = 0
     await domSettled()
     expect(document.querySelector<HTMLTextAreaElement>('textarea.input-text')!.value)
-        .toBe(source === 'paste' ? 'First' : 'First{{file::note.txt::test}}')
+        .toBe(source !== 'picker' ? 'First' : 'First{{file::note.txt::test}}')
     expect(document.querySelectorAll('button[class*="-right-1"]')).toHaveLength(1)
+})
+
+it('attaches every media file dropped on the input and names the ones it cannot take', async () => {
+    mocks.postFile.mockImplementation(async ({ name, data }: { name: string; data: Uint8Array }) => [{ type: 'asset', data: `${name}:${data.length}` }])
+    const unreadable = new File(['x'], 'folder.png')
+    unreadable.arrayBuffer = async () => { throw new Error('Synthetic read failure') }
+    const event = dropOnInput([new File(['one'], 'one.png'), new File(['far too long'], 'long.mp4'), unreadable, new File(['three'], 'three.MP3')])
+    expect(event.defaultPrevented).toBe(true)
+    await vi.waitFor(() => expect(mocks.error).toHaveBeenCalledWith(`long.mp4: ${language.risuNest.inlay.tooLarge}\nfolder.png: Synthetic read failure`))
+    expect(chatScreenState.getComposer({ characterId: 'character', conversationId: 'chat' }).attachments).toEqual(['one.png:3', 'three.MP3:5'])
+})
+
+it.each([
+    ['a drop with another kind of file', ['one.png', 'notes.txt'], ['Files'], 'character'],
+    ['an in-app drag', ['one.png'], ['Files', RISU_APP_INTERNAL_DRAG_TYPE], 'character'],
+    ['a drop in the playground, which has no attach button', ['one.png'], ['Files'], '§playground'],
+])('leaves %s to the window', async (_name, names, types, chaId) => {
+    DBState.db.characters[0].chaId = chaId
+    await domSettled()
+    expect(dropOnInput(names.map(name => new File(['x'], name)), types).defaultPrevented).toBe(false)
+    await domSettled()
+    expect(mocks.postFile).not.toHaveBeenCalled()
 })
 
 it('keeps attachments with their draft across chat switches, failed input and the next send', async () => {
@@ -1108,6 +1143,8 @@ it('opens the onboarding from the side menu and from its optional floating butto
     setOnboarding()
     await domSettled()
     expect(floatingButton()).toBeNull()
+    // The menu belongs to the input bar, which places it.
+    expect(menuItem()!.closest('.risu-chat-input-bar')).not.toBeNull()
     menuItem()!.parentElement!.click()
     await domSettled()
     expect(onboardingModalStore.open).toBe(true)
@@ -1117,6 +1154,32 @@ it('opens the onboarding from the side menu and from its optional floating butto
     await domSettled()
     floatingButton()!.click()
     expect(onboardingModalStore.open).toBe(true)
+})
+
+it('shows the floating button HTML of the card, updated only when a chat variable it reads changes', async () => {
+    const chat = DBState.db.characters[0].chats[0]
+    chat.scriptstate = { $step: '1' }
+    DBState.db.characters[0].onboarding = {
+        enabled: true, mode: 'form', floatingButton: true, floatingButtonHTML: '<i id="card-button">Step {{getvar::step}}</i>',
+        questions: [{ id: 'q', title: 'Route', type: 'text', varName: 'route', options: [] }],
+    }
+    const custom = () => document.querySelector<HTMLElement>('#card-button')
+    await vi.waitFor(() => expect(custom()?.textContent).toBe('Step 1'))
+    expect(document.querySelector(`button[aria-label="${language.onboarding}"]`)).toBeNull()
+    for (const open of [() => custom()!.click(), () => custom()!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))]) {
+        onboardingModalStore.open = false
+        open()
+        expect(onboardingModalStore.open).toBe(true)
+    }
+    const shown = custom()
+    chat.scriptstate.$other = 'x'
+    await new Promise(resolve => setTimeout(resolve, 5))
+    expect(custom()).toBe(shown)
+    chat.scriptstate.$step = '2'
+    await vi.waitFor(() => expect(custom()?.textContent).toBe('Step 2'))
+    DBState.db.characters[0].onboarding.floatingButtonHTML = ' '
+    await vi.waitFor(() => expect(document.querySelector(`button[aria-label="${language.onboarding}"]`)).not.toBeNull())
+    expect(custom()).toBeNull()
 })
 
 it('tells that a chat left in the display recovery record opened without Modify Display and turns it back on', async () => {

@@ -176,6 +176,22 @@ export const system = {
         loginFailed: "로그인하지 못했습니다. 다시 시도해주세요.",
         loginRollbackFailed: "로그인을 완료하지 못했습니다. 앱을 다시 시작한 뒤 다시 시도해주세요.",
         logoutFailed: "로그아웃을 완료하지 못했습니다. 다시 시도해주세요.",
+        omittedAccountData: "복원되지 않는 데이터는 이후 동기화할 때 계정에서도 삭제됩니다.",
+        sionywMoved: "계정이 Sionyw로 이전되었습니다. Sionyw로 로그인하시겠습니까?",
+        sionywExpired: "Sionyw 로그인이 만료되었습니다. 다시 로그인하시겠습니까?",
+        sionywOtherDevice: "Sionyw로 로그인한 계정입니다. 이 기기에서 Sionyw로 로그인하시겠습니까?",
+        sionywOtherAccount: "현재 계정과 다른 Sionyw 계정입니다. 계정을 바꾸려면 먼저 로그아웃해주세요.",
+        sionywRequired: "이 계정을 사용하려면 Sionyw로 로그인해주세요.",
+        sionywReload: "계정 동기화를 시작하려면 화면을 새로고침해야 합니다. 지금 새로고침하시겠습니까?",
+        sionywBrowserWait: "브라우저에서 Sionyw 로그인을 완료해주세요.",
+        sionywPopupBlocked: "로그인 창이 차단되었습니다. 이 사이트의 팝업을 허용한 뒤 다시 시도해주세요.",
+        sionywTimedOut: "Sionyw 로그인 시간이 초과되었습니다. 다시 시도해주세요.",
+        sionywFailed: (reason: string) => `Sionyw로 로그인하지 못했습니다: ${reason}`,
+        sionywRefused: (reason: string) => `Sionyw에서 이 앱의 로그인을 거부했습니다: ${reason}`,
+        sionywNotSaved: "Sionyw 로그인 정보를 이 기기에 저장하지 못했습니다.",
+        sionywAccountFailed: "Sionyw 계정 정보를 불러오지 못했습니다. 다시 시도해주세요.",
+        sionywUnavailable: "Sionyw에 연결하지 못했습니다. 네트워크 연결을 확인한 뒤 다시 시도해주세요.",
+        sionywLoggedIn: "Sionyw로 로그인됨",
     },
     lazy: {
         settings: "설정 화면을 불러오지 못했습니다.",
@@ -362,6 +378,10 @@ export const system = {
             sendChat: {
                 label: "채팅 메시지 전송",
                 description: "사용자 대신 메시지를 보냅니다. 보낸 메시지에 AI가 응답합니다.",
+            },
+            embedding: {
+                label: "임베딩과 유사도 검색",
+                description: "임베딩 모델로 텍스트의 유사도를 검색합니다. 외부 API 호출이 일어날 수 있습니다.",
             },
             inlay: {
                 label: "인레이 접근",

@@ -10,7 +10,7 @@ import type { RisunestSettingsDependencies } from './risunestSettingsAccess'
 // The app side of the settings methods. Reads use the working copy the settings screens bind,
 // which keeps the selected preset and persona as indexes where the store keeps their IDs.
 
-type SettingEffect = 'language' | 'colorScheme' | 'textTheme' | 'guiSize' | 'animation' | 'fullScreen'
+type SettingEffect = 'language' | 'colorScheme' | 'textTheme' | 'guiSize' | 'animation' | 'radius' | 'fullScreen'
 
 /** What the settings screens do after a change to a key, besides storing it. */
 export const risunestSettingEffects: Readonly<Record<string, readonly SettingEffect[]>> = {
@@ -25,6 +25,7 @@ export const risunestSettingEffects: Readonly<Record<string, readonly SettingEff
     textAreaTextSize: ['guiSize'],
     sideBarSize: ['guiSize'],
     animationSpeed: ['animation'],
+    radiusScale: ['radius'],
     fullScreen: ['fullScreen'],
 }
 
@@ -38,6 +39,7 @@ const settingEffectRunners: readonly (readonly [SettingEffect, () => Promise<voi
     }],
     ['guiSize', async () => (await import('../gui/guisize')).updateGuisize()],
     ['animation', async () => (await import('../gui/animation')).updateAnimationSpeed()],
+    ['radius', async () => (await import('../gui/radius')).updateRadiusScale()],
     ['fullScreen', async () => (await import('../util')).changeFullscreen()],
 ]
 

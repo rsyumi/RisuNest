@@ -17,6 +17,8 @@ export class LuaWorkerExecutor {
     private closed = false
     private startupTimer?: ReturnType<typeof setInterval>
     private readonly strings = new LuaWorkerStrings()
+    /** Edit types the script has a listener for. */
+    readonly editListeners = new Set<string>()
 
     constructor(private readonly timeout: number, private readonly boundary?: HostBoundary, private readonly createWorker?: () => Worker) {
         let connection: ReturnType<typeof LuaWorkerTransport.connect>
@@ -83,6 +85,8 @@ export class LuaWorkerExecutor {
     private receive(message: LuaWorkerEvent): void {
         if (this.closed) return
         if (message.kind === 'heartbeat' || message.kind === 'pong' || message.kind === 'disposed' || message.kind === 'execution') return
+        // A script can register between invocations, when no command is pending.
+        if (message.kind === 'editListener') { this.editListeners.add(message.type); return }
         const pending = this.pending
         if (!pending || pending.sequence !== message.sequence) return
         if (message.kind === 'result') {

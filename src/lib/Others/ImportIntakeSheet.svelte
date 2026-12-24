@@ -147,7 +147,7 @@
                 aria-modal="true"
                 aria-labelledby="import-intake-sheet-title"
                 data-testid="import-intake-sheet"
-                class="relative flex max-h-[90dvh] w-full max-w-2xl flex-col rounded-lg border border-darkborderc bg-darkbg text-textcolor"
+                class="risunest-ui risunest-dialog relative flex max-h-[90dvh] w-full max-w-2xl flex-col rounded-lg border border-darkborderc bg-darkbg text-textcolor"
                 use:modalNavigation={{ close: cancel, leaveEscape: () => installing }}>
                 <header class="flex shrink-0 items-baseline justify-between gap-3 px-5 pt-5">
                     <h2 id="import-intake-sheet-title" class="text-lg font-bold">{language.risuNest.importDialog.titleImport}</h2>

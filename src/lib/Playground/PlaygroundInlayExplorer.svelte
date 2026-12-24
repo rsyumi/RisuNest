@@ -14,6 +14,7 @@
     inlayOptimizationResultMessage,
   } from 'src/ts/process/files/inlayOptimizationMessages'
   import { summarizeInlayAssets } from 'src/ts/process/files/inlayInventory'
+  import { galleryInlayItem } from 'src/ts/gallery/inlayGalleryState'
   import { getInlayRenderSource, mediaMimeHint } from 'src/ts/process/files/inlayRenderSource'
   import type { InlayRenderSource } from 'src/ts/process/files/inlayRenderSource'
   import { isTauri } from 'src/ts/platform'
@@ -363,6 +364,7 @@
 {:else}
   <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
     {#each displayedAssets as asset (asset.key)}
+      {@const createdAt = galleryInlayItem(asset).sortTime}
       <div
         class="border border-darkborderc rounded-lg p-4 bg-darkbg"
         data-inlay-preview-id={asset.key}
@@ -372,6 +374,12 @@
             <CheckInput check={selection.has(asset.key)} hiddenName margin={false} onChange={() => toggleSelect(asset.key)} />
             <span class="px-2 py-1 text-xs rounded bg-darkbutton text-textcolor2">
               {asset.inlayType}
+            </span>
+            <span class="ml-auto text-xs text-textcolor2">
+              {#if asset.width && asset.height}
+                <span>{asset.width}x{asset.height} • </span>
+              {/if}
+              <span>{formatSize(asset.size)}</span>
             </span>
           </div>
           <div class="mb-3">
@@ -390,7 +398,7 @@
             {/if}
           </div>
 
-          <div class="flex justify-between items-start mb-2">
+          <div class="flex justify-between items-start mb-1">
             <div class="flex-1 min-w-0">
               <p class="text-textcolor font-medium truncate" title={asset.name}>{asset.name}</p>
               {#if asset.name !== asset.key}
@@ -398,12 +406,10 @@
               {/if}
             </div>
           </div>
-
           <div class="text-textcolor2 text-sm mb-3">
-            {#if asset.width && asset.height}
-              <span>{asset.width}x{asset.height} • </span>
+            {#if createdAt}
+              <span>{new Date(createdAt).toLocaleString()}</span>
             {/if}
-            <span>{formatSize(asset.size)}</span>
           </div>
 
           <Button disabled={optimizing} onclick={() => deleteAsset(asset.key, asset.name)} styled="danger" size="sm">{language.editorText.delete}</Button>

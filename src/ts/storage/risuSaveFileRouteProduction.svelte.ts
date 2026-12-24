@@ -1,6 +1,8 @@
 import type { ExportExclusions } from './exportExcludedReport'
 import { open, save } from './fileSelection'
 
+import { language } from 'src/lang'
+import { alertActionConfirm } from '../alert'
 import { downloadFile } from '../globalApi.svelte'
 import { join } from '@tauri-apps/api/path'
 import { iosStagingPath } from './nativePaths'
@@ -108,6 +110,12 @@ const productionDependencies: RisuSaveFileRouteDependencies = {
         }
     },
     decodeRisuSave,
+    confirmLosses: (warnings) => alertActionConfirm({
+        title: language.lwwSync.restoreTitle,
+        description: warnings.join('\n\n'),
+        actionLabel: language.lwwSync.restoreAction,
+        cancelLabel: language.lwwSync.cancelAction,
+    }),
     collectWebExport: (omitAccount) =>
         withFlushedRisuSaveExport(
             getPersistentDataRuntime(),

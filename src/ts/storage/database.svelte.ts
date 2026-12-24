@@ -4,8 +4,9 @@ import isEqual from 'lodash/isEqual';
 import { checkNullish, decryptBuffer, encryptBuffer, selectSingleFile } from '../util';
 import { changeLanguage, language } from '../../lang';
 import type { RisuPlugin } from '../plugins/plugins.svelte';
+import type { MessageActionSetting } from '../messageActions';
 import type {triggerscript as triggerscriptMain} from '../process/triggers';
-import { defaultAutoSuggestPrompt, defaultJailbreak, defaultMainPrompt } from './defaultPrompts';
+import { defaultAutoSuggestPrompt, defaultJailbreak, defaultMainPrompt, legacyAutoSuggestPrompt } from './defaultPrompts';
 import { alertNormal } from '../alert';
 import type { NAISettings } from '../process/models/nai';
 import { prebuiltNAIpresets, prebuiltPresets } from '../process/templates/templates';
@@ -369,8 +370,12 @@ export function normalizeDatabaseDefaults(data:Database): Database {
     data.globalscript ??= []
     data.sendWithEnter ??= true
     data.autoSuggestPrompt ??= defaultAutoSuggestPrompt
+    if(data.autoSuggestPrompt === legacyAutoSuggestPrompt){
+        data.autoSuggestPrompt = defaultAutoSuggestPrompt
+    }
     data.autoSuggestPrefix ??= ""
     data.OAIPrediction ??= ''
+    data.requestLocation ??= ''
     data.autoSuggestClean ??= true
     data.imageCompression ??= true
     data.enableBlockPartialEdit ??= false
@@ -393,15 +398,19 @@ export function normalizeDatabaseDefaults(data:Database): Database {
     data.ainconfig ??= safeStructuredClone(defaultAIN)
     data.openrouterKey ??= ''
     data.openrouterRequestModel ??= 'openai/gpt-3.5-turbo'
+    data.openrouterRequestModelName ??= ''
+    data.openrouterInputMode ??= 'list'
     data.nanogptKey ??= ''
     data.nanogptRequestModel ??= ''
     data.nanogptRequestModelName ??= ''
+    data.nanogptInputMode ??= data.nanogptRequestModel && !data.nanogptRequestModelName ? 'manual' : 'list'
     data.nanogptProvider ??= ''
     data.nanogptSubscriptionState ??= ''
     data.nanogptUseSubscriptionEndpoint ??= false
     data.NAIsettings ??= safeStructuredClone(prebuiltNAIpresets)
     data.assetWidth ??= -1
     data.animationSpeed ??= 0.4
+    data.radiusScale ??= 1
     data.colorScheme ??= safeStructuredClone(defaultColorScheme)
     data.colorSchemeName ??= 'default'
     data.customColorScheme ??= safeStructuredClone(data.colorSchemeName === 'custom' ? data.colorScheme : defaultColorScheme)
@@ -507,6 +516,9 @@ export function normalizeDatabaseDefaults(data:Database): Database {
     }
     if (data.botPresets) {
         for (const preset of data.botPresets) {
+            if(preset.autoSuggestPrompt === legacyAutoSuggestPrompt){
+                preset.autoSuggestPrompt = defaultAutoSuggestPrompt
+            }
             if(Array.isArray(preset.promptTemplate)){
                 preset.promptTemplate = normalizePromptTemplate(preset.promptTemplate)
             }
@@ -589,14 +601,7 @@ export function normalizeDatabaseDefaults(data:Database): Database {
     data.vertexPrivateKey ??= ''
     data.vertexRegion ??= 'global'
     data.seperateParametersEnabled ??= false
-    data.seperateParameters ??= {
-        memory: {},
-        emotion: {},
-        translate: {},
-        otherAx: {},
-        overrides: {}
-    }
-    data.seperateParameters.overrides ??= {}
+    identity.fillPresetMaps(data)
     data.customFlags ??= []
     data.enableCustomFlags ??= false
     data.assetMaxDifference ??= 4
@@ -662,13 +667,6 @@ export function normalizeDatabaseDefaults(data:Database): Database {
         data.hotkeys = data.hotkeys.filter(h => h.action !== 'scrollToActiveChar')
     }
     
-    data.fallbackModels ??= {
-        memory: [],
-        emotion: [],
-        translate: [],
-        otherAx: [],
-        model: []
-    }
     data.fallbackModels = {
         model: data.fallbackModels.model.filter((v) => v !== ''),
         memory: data.fallbackModels.memory.filter((v) => v !== ''),
@@ -708,9 +706,6 @@ export function normalizeDatabaseDefaults(data:Database): Database {
     data.newMessageButtonStyle ??= 'bottom-center'
     data.chatLoadInitialPages = normalizeChatLoadPages(data.chatLoadInitialPages, DEFAULT_CHAT_LOAD_INITIAL_PAGES)
     data.chatLoadAdditionalPages = normalizeChatLoadPages(data.chatLoadAdditionalPages, DEFAULT_CHAT_LOAD_ADDITIONAL_PAGES)
-    data.risunestInlayFormat = data.risunestInlayFormat === 'png' || data.risunestInlayFormat === 'original'
-        ? data.risunestInlayFormat
-        : 'webp'
     const normalizedInlayOptions = normalizeInlayEncodeOptions({
         format: data.risunestInlayFormat,
         quality: data.risunestInlayWebpQuality,
@@ -718,6 +713,7 @@ export function normalizeDatabaseDefaults(data:Database): Database {
         skipReencode: data.risunestInlaySkipReencode,
         animationMaxFps: data.risunestInlayAnimationMaxFps,
     })
+    data.risunestInlayFormat = normalizedInlayOptions.format
     data.risunestInlayWebpQuality = normalizedInlayOptions.quality
     data.risunestInlayMaxDimension = normalizedInlayOptions.maxDimension
     data.risunestInlaySkipReencode = normalizedInlayOptions.skipReencode
@@ -991,6 +987,7 @@ export interface Database{
     useAutoTranslateInput:boolean
     imageCompression:boolean
     account?:{
+        /** legacy token; empty for a sionyw-only login */
         token:string
         id:string,
         data: {
@@ -1000,6 +997,10 @@ export interface Database{
         }
         useSync?:boolean
         kei?:boolean
+        /** sionyw is the active login */
+        sionyw?:boolean
+        /** sionyw username, for display only; ownership uses `id` */
+        name?:string
     },
     classicMaxWidth: boolean,
     useChatSticker:boolean,
@@ -1013,11 +1014,14 @@ export interface Database{
     ainconfig: AINsettings
     personaPrompt:string
     openrouterRequestModel:string
+    openrouterRequestModelName:string
+    openrouterInputMode:'list'|'manual'
     openrouterKey:string
     openrouterMiddleOut:boolean
     nanogptKey:string
     nanogptRequestModel:string
     nanogptRequestModelName:string
+    nanogptInputMode:'list'|'manual'
     nanogptProvider:string
     nanogptSubscriptionState:string
     nanogptUseSubscriptionEndpoint:boolean
@@ -1027,9 +1031,11 @@ export interface Database{
     personaNote:boolean
     assetWidth:number
     animationSpeed:number
+    radiusScale:number
     botSettingAtStart:boolean
     NAIsettings:NAISettings
     hideRealm:boolean
+    hideRelatedLinks:boolean
     blockedRealmCreators:BlockedRealmCreator[]
     colorScheme:ColorScheme
     colorSchemeName:string
@@ -1218,7 +1224,7 @@ export interface Database{
     realmDirectOpen:boolean
     OaiCompAPIKeys: {[key:string]:string}
     inlayErrorResponse:boolean
-    risunestInlayFormat?: 'webp' | 'png' | 'original'
+    risunestInlayFormat?: 'webp' | 'jpeg' | 'png' | 'original'
     risunestInlayWebpQuality?: number
     risunestInlayMaxDimension?: number
     risunestInlaySkipReencode?: boolean
@@ -1226,6 +1232,8 @@ export interface Database{
     risunestInlayAnimationStillFrame?: boolean
     risunestGoogleSearchApiKey?: string
     risunestGoogleSearchEngineId?: string
+    risunestGoogleSearchBaseUrl?: string
+    inlayPreserveMetadata?: boolean
     risunestIrisDialogue?: IrisDialogueLine[]
     reasoningEffort:number
     bulkEnabling:boolean
@@ -1240,7 +1248,7 @@ export interface Database{
     thinkingType: 'off' | 'budget' | 'adaptive'
     deepseekThinkingType: 'off' | 'enabled'
     adaptiveThinkingEffort: 'low' | 'medium' | 'high' | 'xhigh' | 'max'
-    deepseekReasoningEffort: 'high' | 'max'
+    deepseekReasoningEffort: 'low' | 'high' | 'max'
     antiServerOverloads: boolean
     hypaCustomSettings: {
         url: string,
@@ -1333,6 +1341,7 @@ export interface Database{
     settingsCloseButtonSize:number
     promptDiffPrefs:PromptDiffPrefs
     enableBookmark?: boolean
+    messageActions?: MessageActionSetting[]
     hideAllImages?: boolean
     autoScrollToNewMessage?: boolean
     alwaysScrollToNewMessage?: boolean
@@ -1395,7 +1404,7 @@ export interface SeparateParameters{
     thinking_type?: 'off' | 'budget' | 'adaptive'
     deepseek_thinking_type?: 'off' | 'enabled'
     adaptive_thinking_effort?: 'low' | 'medium' | 'high' | 'xhigh' | 'max'
-    deepseek_reasoning_effort?: 'high' | 'max'
+    deepseek_reasoning_effort?: 'low' | 'high' | 'max'
     outputImageModal?:boolean
     verbosity?:number
 }
@@ -1633,6 +1642,7 @@ export interface botPreset{
     bias: [string, number][]
     proxyRequestModel?:string
     openrouterRequestModel?:string
+    openrouterRequestModelName?:string
     proxyKey?:string
     ooba: OobaSettings
     ainconfig: AINsettings
@@ -1690,7 +1700,7 @@ export interface botPreset{
     thinkingType?: 'off' | 'budget' | 'adaptive'
     deepseekThinkingType?: 'off' | 'enabled'
     adaptiveThinkingEffort?: 'low' | 'medium' | 'high' | 'xhigh' | 'max'
-    deepseekReasoningEffort?: 'high' | 'max'
+    deepseekReasoningEffort?: 'low' | 'high' | 'max'
     outputImageModal?:boolean
     seperateModelsForAxModels?:boolean
     seperateModels?:{
@@ -1726,6 +1736,7 @@ export interface folder{
     id:string
     imgFile?:string
     img?:string
+    icon?:string
     // RisuNest folder appearance; older readers ignore these and keep showing `color` and the image.
     iconText?:string
     iconType?:'text'|'image'|'glyph'
@@ -1906,8 +1917,12 @@ export interface CharacterOnboarding{
     description?:string
     questions:OnboardingQuestion[]
     html?:string
+    /** When true in HTML mode, renders the popup in a frameless full-viewport canvas. */
+    fullCustomHTML?:boolean
     /** Also shows a floating button on the chat screen that opens the onboarding. */
     floatingButton?:boolean
+    /** Custom HTML rendered inside the top-right floating button when floatingButton is enabled. */
+    floatingButtonHTML?:string
 }
 
 export interface IrisDialogueLine{
@@ -1943,6 +1958,9 @@ export interface MessageGenerationInfo{
     inputTokens?: number
     outputTokens?: number
     maxContext?: number
+    tokenBreakdown?: PromptTokenBreakdown
+    stopReason?: string
+    truncated?: boolean
     stageTiming?: {
         stage1?: number
         stage2?: number
@@ -1950,6 +1968,11 @@ export interface MessageGenerationInfo{
         stage4?: number
     }
 }
+
+export type PromptTokenSource = 'prompt'|'description'|'persona'|'authorNote'|'lorebook'|'memory'|'chat'|'postEverything'|'other'
+
+// Input tokens per prompt block. Zero entries are omitted to keep chat saves small.
+export type PromptTokenBreakdown = Partial<Record<PromptTokenSource, number>>
 
 export interface MessagePresetInfo{
     promptName?: string,
@@ -2317,8 +2340,8 @@ configurePersistentIdentityHooks({
         deriveEffectivePersonaMirrors(db)
         deriveEffectiveToggleVariables(db, chat)
     },
-    translateRootUnitIntents(mutations) {
-        return identity.translateRootUnitIntents(DBState.db, mutations)
+    translateRootUnitIntents(mutations, elsewhere) {
+        return identity.translateRootUnitIntents(DBState.db, mutations, elsewhere)
     },
     residentPresetIds() {
         const db = DBState.db
@@ -2433,10 +2456,20 @@ export function setPreset(db:Database, newPres: botPreset){
     db.proxyKey = newPres.proxyKey ?? db.proxyKey
     db.ooba = safeStructuredClone(newPres.ooba ?? db.ooba)
     db.ainconfig = safeStructuredClone(newPres.ainconfig ?? db.ainconfig)
-    db.openrouterRequestModel = newPres.openrouterRequestModel ?? db.openrouterRequestModel
+    if (newPres.openrouterRequestModel != null) {
+        if (newPres.openrouterRequestModelName != null) {
+            db.openrouterRequestModelName = newPres.openrouterRequestModelName
+        } else if (newPres.openrouterRequestModel !== db.openrouterRequestModel) {
+            // Older presets have no display name; drop the stale one instead of showing it for another model
+            db.openrouterRequestModelName = ''
+        }
+        db.openrouterRequestModel = newPres.openrouterRequestModel
+    }
     db.proxyRequestModel = newPres.proxyRequestModel ?? db.proxyRequestModel
     db.NAIsettings = safeStructuredClone(newPres.NAISettings ?? db.NAIsettings)
-    db.autoSuggestPrompt = newPres.autoSuggestPrompt ?? db.autoSuggestPrompt
+    db.autoSuggestPrompt = newPres.autoSuggestPrompt === legacyAutoSuggestPrompt
+        ? defaultAutoSuggestPrompt
+        : newPres.autoSuggestPrompt ?? db.autoSuggestPrompt
     db.autoSuggestPrefix = newPres.autoSuggestPrefix ?? db.autoSuggestPrefix
     db.autoSuggestClean = newPres.autoSuggestClean ?? db.autoSuggestClean
     db.promptTemplate = normalizePromptTemplate(newPres.promptTemplate)
@@ -2524,6 +2557,7 @@ export function setPreset(db:Database, newPres: botPreset){
     db.modelTools = safeStructuredClone(newPres.modelTools ?? [])
     db.verbosity = newPres.verbosity ?? 1
     db.dynamicOutput = newPres.dynamicOutput
+    identity.fillPresetMaps(db)
 
     return db
 }

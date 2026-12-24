@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { language } from 'src/lang'
+import { coldStorageHeader } from '../../process/coldstorageData'
 // Transform the module graph while the file loads, outside the timed tests;
 // each test's import after vi.resetModules() then only re-evaluates it.
 import './syncConflictRestore'
@@ -12,6 +13,7 @@ const mocks = vi.hoisted(() => ({
         save: vi.fn(),
     },
     alertSelect: vi.fn(),
+    alertActionConfirm: vi.fn(),
     alertConfirm: vi.fn(),
     alertError: vi.fn(),
     alertNormal: vi.fn(),
@@ -42,6 +44,7 @@ vi.mock('./serverSyncProduction', () => ({
 
 vi.mock('../../alert', () => ({
     alertSelect: mocks.alertSelect,
+    alertActionConfirm: mocks.alertActionConfirm,
     alertConfirm: mocks.alertConfirm,
     alertError: mocks.alertError,
     alertNormal: mocks.alertNormal,
@@ -89,6 +92,7 @@ describe('openSyncConflictBackups', () => {
         mocks.backupStore.read.mockReset().mockResolvedValue(new Uint8Array([1, 2, 3]))
         mocks.backupStore.save.mockReset().mockResolvedValue(undefined)
         mocks.alertSelect.mockReset().mockResolvedValue('0')
+        mocks.alertActionConfirm.mockReset().mockResolvedValue(true)
         mocks.alertConfirm.mockReset().mockResolvedValue(true)
         mocks.characters.mockReset().mockResolvedValue(true)
         mocks.alertError.mockReset()
@@ -150,6 +154,29 @@ describe('openSyncConflictBackups', () => {
         })
         await (await import('./syncConflictRestore')).openSyncConflictBackups()
         expect(mocks.replacePersistentDatabase.mock.calls[0][0].pluginCustomStorage).toEqual({ kept: null })
+        expect(mocks.alertActionConfirm).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+            description: language.portableBackup.omittedRestoreData.pluginStorage(2),
+        }))
+    })
+
+    it.each([true, false])('restores what a damaged web backup still holds only after its losses are confirmed (%s)', async (confirmed) => {
+        mocks.alertActionConfirm.mockResolvedValue(confirmed)
+        mocks.decodeRisuSave.mockImplementation(async (_bytes, { losses, skipDamaged }) => {
+            if (!skipDamaged) throw new Error('damaged')
+            losses.damaged += 1
+            return { characters: [
+                { type: 'character', chaId: 'remote', chats: [{ id: 'cold', message: [{ data: `${coldStorageHeader}cold-chat` }] }] },
+                { type: 'group', chaId: 'group', chats: [] },
+            ] }
+        })
+        await (await import('./syncConflictRestore')).openSyncConflictBackups()
+        expect(mocks.alertError).not.toHaveBeenCalled()
+        const { damaged, missing, excludedCharacters } = language.portableBackup.omittedRestoreData
+        expect(mocks.alertActionConfirm).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+            description: [damaged(1), missing(1), excludedCharacters(1)].join('\n\n'),
+        }))
+        expect(mocks.replacePersistentDatabase.mock.calls.map(([database]) => database.characters)).toEqual(
+            confirmed ? [[{ type: 'character', chaId: 'remote', chats: [{ id: 'cold', message: [] }] }]] : [])
     })
 
     it('keeps the library when the web confirmation is declined', async () => {

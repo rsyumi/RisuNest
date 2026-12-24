@@ -34,6 +34,21 @@ describe('native account credential vault', () => {
         ])
     })
 
+    it('names its own vault entry for the secrets of a Sionyw login', async () => {
+        mocks.invoke.mockResolvedValue(null)
+        const vault = createNativeAccountCredentialVault('sionyw')
+
+        await vault.read()
+        await vault.write({ refresh_token: 'synthetic' })
+        await vault.clear()
+
+        expect(mocks.invoke.mock.calls).toEqual([
+            ['account_credential_read', { entry: 'sionyw' }],
+            ['account_credential_write', { credential: { refresh_token: 'synthetic' }, entry: 'sionyw' }],
+            ['account_credential_clear', { entry: 'sionyw' }],
+        ])
+    })
+
     it('reports an empty vault as no credential', async () => {
         mocks.invoke.mockResolvedValueOnce(null)
         await expect(createNativeAccountCredentialVault().read()).resolves.toBeNull()

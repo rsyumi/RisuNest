@@ -44,6 +44,9 @@
     import { canOpenImportResult } from './ts/importIntake/openResult';
     import { openedImportResult } from './ts/importIntake/sheetStore';
     import { keepFocusedInputVisible } from './ts/gui/imeVisibility';
+    import { applyAuroraClasses, startAuroraArt } from './ts/gui/auroraArt';
+    import { ColorSchemeTypeStore } from './ts/gui/colorscheme';
+    import { isThemeExcluded } from './ts/gui/receivedDisplaySettings';
     import { isTauri, isTauriMobile } from './ts/platform';
     import NativeFileJobDialog from './lib/Others/NativeFileJobDialog.svelte';
     import ContentUpdateDialog from './lib/Others/ContentUpdateDialog.svelte';
@@ -104,6 +107,17 @@
         const observer = new MutationObserver(update)
         observer.observe(document.documentElement, { attributes: true, attributeFilter: ['style', 'class'] })
         return () => observer.disconnect()
+    })
+
+    // The Aurora theme styles the whole app from styles.css, keyed on classes on <html>.
+    // Screens before the library is open, recovery included, keep the plain look.
+    const aurora = $derived($loadedStore && DBState.db?.theme === 'aurora')
+    const auroraFont = $derived((DBState.db?.font ?? 'default') === 'default')
+    $effect.pre(() => {
+        if (aurora) return applyAuroraClasses({ dark: $ColorSchemeTypeStore === 'dark', defaultFont: auroraFont })
+    })
+    $effect(() => {
+        if (aurora && !isThemeExcluded()) return startAuroraArt($ColorSchemeTypeStore === 'dark')
     })
 
     $effect(() => {
@@ -385,7 +399,7 @@
                 <Sidebar openGrid={() => {gridOpen = true}} hidden={!$sideBarStore} />
             {:else}
                 <!-- Back closes the open sidebar; Escape stays with the editors inside it. -->
-                <div class="top-0 w-full h-full left-0 z-30 flex flex-row items-center" class:fixed={$sideBarStore} class:hidden={!$sideBarStore} use:backNavigationLayer={{ enabled: $sideBarStore, close: () => sideBarClosing.set(true), leaveEscape: () => true }}>
+                <div class="top-0 w-full h-full left-0 z-30 flex flex-row items-center risu-sidebar-overlay" class:fixed={$sideBarStore} class:hidden={!$sideBarStore} use:backNavigationLayer={{ enabled: $sideBarStore, close: () => sideBarClosing.set(true), leaveEscape: () => true }}>
                     <!-- svelte-ignore a11y_click_events_have_key_events -->
                     <Sidebar openGrid={() => {gridOpen = true}}  hidden={false} />
 

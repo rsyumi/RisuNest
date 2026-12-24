@@ -1,4 +1,5 @@
 import { IDBFactory, IDBKeyRange } from 'fake-indexeddb'
+import { language } from 'src/lang'
 import { describe, expect, it, vi } from 'vitest'
 import * as mobileTasks from '../../mobileBackgroundTask'
 import { unprotectedMobileTask } from '../../mobileBackgroundTask.testSupport'
@@ -13,7 +14,9 @@ import type { BlobMetadata, BlobStore } from '../blobStore'
 import { IndexedDbPersistentDataStore } from '../indexedDbPersistentDataStore'
 import type { Database } from '../database.svelte'
 import { RevisionConflictError, type PersistentDataStore } from '../persistentDataStore'
-import { decodeRisuSave, encodeRisuSaveLegacy } from '../risuSave'
+import { noRestoreLosses } from '../restoreLosses'
+import { decodeRisuSave, encodeRisuSaveLegacy, RisuSaveType } from '../risuSave'
+import { blockRisuSave } from '../risuSave.testSupport'
 import { UNOWNED_PLUGIN_OWNER } from '../../plugins/pluginOwner'
 import { streamRisuSaveFromStore } from '../risuSaveStoreAdapter'
 import { risuSaveFixtureDatabase } from '../tests/risuSaveFixtures'
@@ -25,6 +28,7 @@ import {
 import {
     OfficialAccountSnapshotAdapter,
     createOfficialAssociationMarkers,
+    officialRestoreWarnings,
     type OfficialAccountSnapshotDependencies,
     type OfficialAssociationMarkers,
     type OfficialNativeAssetPublisher,
@@ -992,6 +996,30 @@ describe('OfficialAccountSnapshotAdapter publication', () => {
         expect(harness.markPublished).toHaveBeenCalledTimes(1)
     })
 
+    it('names its account with every write, so a retry after an account change sends nothing', async () => {
+        const harness = await makeHarness({ accountId: 'account-1' })
+        const publication = await harness.adapter.pin(harness.imported.revision)
+        let current = 'account-1'
+        const accepted: string[] = []
+        harness.writeItem.mockImplementation(async (key, _bytes, options) => {
+            if (options?.accountId !== current) throw new Error('another account')
+            if (key === databaseKey && accepted.at(-1) !== 'offline') { accepted.push('offline'); throw new Error('offline') }
+            accepted.push(key)
+            return { kind: 'written', replacementKey: `remote/${key}` }
+        })
+        await expect(publication.publish()).rejects.toThrow('offline')
+        const before = [...accepted]
+
+        current = 'account-2'
+        await expect(publication.publish()).rejects.toThrow('another account')
+        expect(accepted).toEqual(before)
+
+        current = 'account-1'
+        await publication.publish()
+        expect(accepted).toEqual([...before, databaseKey])
+        expect(before).toHaveLength(resources(harness.database).length + 1)
+    })
+
     it('preserves remote-only references without downloading payloads during pin', async () => {
         const database = makeDatabase()
         const allResources = resources(database)
@@ -1328,7 +1356,41 @@ describe('OfficialAccountSnapshotAdapter pull', () => {
         ])
         expect((await harness.store.readPluginStorage(UNOWNED_PLUGIN_OWNER, 'zero'))?.value).toBe(0)
         expect((await harness.store.readPluginStorage(UNOWNED_PLUGIN_OWNER, 'large'))?.value).toBeNull()
-        expect(restore ? restoreCandidate.mock.calls[0][3] : confirmOmissions.mock.calls[0][0]).toEqual({ pluginStorage: 1, oversizedPluginStorage: 0 })
+        expect(restore ? restoreCandidate.mock.calls[0][3] : confirmOmissions.mock.calls[0][0]).toEqual({ ...noRestoreLosses(), pluginStorage: 1, oversizedPluginStorage: 0 })
+    })
+
+    it('opens a damaged account snapshot in a browser once its losses are confirmed, and stops an explicit restore', async () => {
+        const character = { type: 'character', chaId: 'char-kept', name: 'Kept', chats: [] }
+        const bytes = await blockRisuSave(
+            [RisuSaveType.ROOT, 'root', { username: 'Remote user', groupTemplate: '{{slot}}', __directory: ['char-kept', 'char-broken', 'chat-char-broken-chat-1', 'char-lost'] }],
+            [RisuSaveType.BOTPRESET, 'preset', [{ id: 'preset-1', name: 'Preset' }]],
+            [RisuSaveType.CHARACTER_WITH_CHAT, 'char-kept', character],
+            [RisuSaveType.CHARACTER_WITH_CHAT, 'group', {
+                ...character, type: 'group', chaId: 'group', chats: [{ id: 'lost', message: [{ data: `${coldStorageHeader}lost` }] }],
+            }],
+            [RisuSaveType.CHARACTER_WITH_CHAT, 'cold-group', { ...character, chaId: 'cold-group', coldstorage: 'cold-group' }],
+            [RisuSaveType.CHARACTER_WITHOUT_CHAT, 'char-broken', '{"chaId":'],
+            [RisuSaveType.CHAT, 'chat-char-broken-chat-1', { v: 1, chaId: 'char-broken', chatId: 'chat-1', chat: { id: 'chat-1', message: [] } }],
+        )
+        const confirmOmissions = vi.fn<NonNullable<OfficialAccountSnapshotDependencies['confirmOmissions']>>(async () => true)
+        const web = await makeHarness({
+            databaseRead: { kind: 'value', bytes }, confirmOmissions,
+            remoteCold: new Map([['cold-group', { character: { ...character, type: 'group', chaId: 'cold-group' } }]]),
+        })
+
+        await expect(web.adapter.pull()).resolves.toMatchObject({ kind: 'activated' })
+        expect(confirmOmissions).toHaveBeenCalledExactlyOnceWith(
+            { ...noRestoreLosses(), damaged: 2, missing: 1, excludedCharacters: 2, pluginStorage: 0, oversizedPluginStorage: 0 })
+        const { damaged, missing, excludedCharacters } = language.portableBackup.omittedRestoreData
+        expect(officialRestoreWarnings(confirmOmissions.mock.calls[0][0])).toEqual([damaged(2), missing(1), excludedCharacters(2)])
+        const stored = await web.store.materializeDatabase()
+        expect(stored.characters.map(({ chaId }) => chaId)).toEqual(['char-kept'])
+        expect(stored.messageNameTemplate).toBe('{{slot}}')
+
+        const restoreCandidate = vi.fn()
+        const native = await makeHarness({ databaseRead: { kind: 'value', bytes }, restoreCandidate })
+        await expect(native.adapter.pull()).rejects.toMatchObject({ name: 'RisuSaveDamagedError' })
+        expect(restoreCandidate).not.toHaveBeenCalled()
     })
 
     it('leaves the library unchanged when a web restore that leaves plugin values out is declined', async () => {

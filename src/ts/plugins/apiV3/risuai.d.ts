@@ -104,6 +104,8 @@
  * `data` is a base64 data-URI string (e.g. `"data:image/png;base64,iVBORw0..."`).
  */
 interface InlayAssetForPlugin {
+    /** Creation timestamp in milliseconds since the Unix epoch */
+    created?: number;
     /** Base64 data-URI string (`data:<mime>;base64,...`) */
     data: string;
     /** File extension without leading dot (e.g. `"png"`, `"webp"`, `"mp3"`) */
@@ -460,6 +462,48 @@ interface DatabaseSubset {
     /** Color scheme name */
     colorSchemeName?: string;
 }
+
+/**
+ * Field filters for getDatabase. Keys are top-level database keys, values are field names
+ * of each array item (or of the object itself for non-array values).
+ * If both include and exclude are set for the same key, include wins.
+ * A filter that is not an array of field names makes getDatabase throw instead of returning
+ * that key unfiltered. So does a filter for a key that is not an allowed database key, and
+ * an option other than include and exclude. Field names inside a list are not checked.
+ */
+interface GetDatabaseOptions {
+    /** Return only these fields. An empty list returns only the id (`chaId` for characters, `id` for modules) */
+    include?: Record<string, string[]>;
+    /** Return every field except these */
+    exclude?: Record<string, string[]>;
+}
+
+/**
+ * One step of a patchDatabase call. `path` is the chain of keys and array indexes you would
+ * use on a getDatabase result: `db.characters[3].name` is `['characters', 3, 'name']`.
+ * Array indexes are numbers, field names are strings.
+ * - `replace` sets the value at `path`. Everything before the last step must already exist.
+ *   On an object the field is created if it is missing; in an array the index must exist.
+ * - `test` checks that the value at `path` equals `value` (a missing last field counts as
+ *   `undefined`). If it does not, the whole patch is aborted and nothing is written.
+ */
+type DatabasePatchOperation =
+    | { op: 'replace'; path: (string | number)[]; value: any }
+    | { op: 'test'; path: (string | number)[]; value?: any };
+
+/**
+ * DatabaseSubset as returned by getDatabase when field filters are passed. Items only hold the
+ * fields the filter kept, so every field is optional except the ids, which are always kept.
+ */
+type FieldFilteredDatabaseSubset = {
+    characters?: ({ chaId: string } & Record<string, any>)[];
+    modules?: ({ id: string } & Partial<RisuModule>)[];
+} & {
+    [K in Exclude<keyof DatabaseSubset, 'characters' | 'modules'>]?: DatabaseSubset[K] extends (infer Item)[] | undefined ? Partial<Item>[] : Partial<DatabaseSubset[K]>;
+} & {
+    /** Keys the filter removed fields from. setDatabase and setDatabaseLite ignore the keys listed here */
+    __partialKeys?: string[];
+};
 
 // ============================================================================
 // Color Scheme & Text Theme Types
@@ -1250,6 +1294,12 @@ interface ProviderResponse {
     success: boolean;
     /** Generated content (string or stream) */
     content: string | ReadableStream<string>;
+    /**
+     * Set to `true` on a failed response (`success: false`) to stop Risuai from
+     * retrying the request, for errors a retry cannot fix (e.g. an invalid request).
+     * Defaults to `false`: failures are retried up to the user's request retry count.
+     */
+    noRetry?: boolean;
 }
 
 /**
@@ -1268,6 +1318,33 @@ interface ProviderOptions {
     tokenizer?: string;
     /** Custom tokenizer function */
     tokenizerFunc?: (content: string) => number[] | Promise<number[]>;
+}
+
+/**
+ * Embedding index for vector similarity search.
+ * Created via {@link RisuaiPluginAPI.createEmbeddingIndex}.
+ */
+interface EmbeddingIndex extends SafeRemoteRef {
+    /**
+     * Adds texts to the embedding index for later similarity search.
+     * Texts already in this index, and duplicates within `texts`, are skipped.
+     * Embeddings share a cache with the app's other embedding features.
+     * Checks the `embedding` permission on every call; does nothing if it is denied.
+     * @param texts - Array of text strings to index
+     * @throws Error if `texts` is not an array of strings
+     */
+    addText(texts: string[]): Promise<void>;
+
+    /**
+     * Searches the index for texts most similar to the query, returning scored results.
+     * Uses the user's embedding model from when the index was created, with the URL, key and
+     * model of a custom embedding server as they were then.
+     * Checks the `embedding` permission on every call.
+     * @param query - The query string to compare against indexed texts
+     * @returns Array of `[text, score]` tuples sorted by descending similarity, or empty array if permission denied
+     * @throws Error if `query` is not a string
+     */
+    similaritySearchScored(query: string): Promise<[string, number][]>;
 }
 
 interface PluginCharacterSummary {
@@ -1469,6 +1546,8 @@ interface RisuaiPluginAPI {
 
     /**
      * Sets the current character
+     * Replaces the whole character. Never pass a character read with getDatabase field
+     * filtering: the fields that were filtered out would be deleted. Use patchDatabase() for those.
      * @param character - Character object to set
      *
      * @example
@@ -1499,6 +1578,8 @@ interface RisuaiPluginAPI {
 
     /**
      * Saves a character at a specific index
+     * Replaces the whole character. Never pass a character read with getDatabase field
+     * filtering: the fields that were filtered out would be deleted. Use patchDatabase() for those.
      * @param index - Character index
      * @param character - Character object to save
      */
@@ -1671,6 +1752,98 @@ interface RisuaiPluginAPI {
      */
     getDatabase(includeOnly:string[]|'all' = 'all'): Promise<DatabaseSubset|null>;
 
+    /**
+     * Gets the database with field filters, to skip heavy nested fields (e.g. chats, lorebook)
+     * inside the returned keys.
+     *
+     * Filtered keys hold partial data. Do not send them back whole: to change something in a
+     * filtered key, write that one value with patchDatabase.
+     *
+     * setDatabase and setDatabaseLite ignore filtered keys when you pass back the object
+     * getDatabase returned (or a spread of it). A key is filtered when the filter removed at
+     * least one field from it. The returned object lists those keys in `__partialKeys`, and they
+     * stay ignored even if you assign full data to them afterwards.
+     * That protection is lost once the filtered data leaves that object: building a new object,
+     * e.g. `setDatabase({ characters: db.characters })`, or copying filtered items into an
+     * unfiltered getDatabase result. The write is then rejected, or it deletes the fields you
+     * did not read.
+     * setCharacter and setCharacterToIndex have no protection at all: a filtered character
+     * passed to them replaces the whole character.
+     *
+     * @param includeOnly - Array of keys to include or 'all' for all allowed keys
+     * @param options - Field filters applied to the returned keys
+     * @returns The requested keys with filtered items, or null if consent not given
+     *
+     * @example
+     * ```typescript
+     * // Character list without chats (chaId is always kept)
+     * const lite = await risuai.getDatabase(['characters'], {
+     *   include: { characters: ['name', 'modules'] }
+     * });
+     * ```
+     */
+    getDatabase(includeOnly:string[]|'all', options: GetDatabaseOptions): Promise<FieldFilteredDatabaseSubset|null>;
+
+    /**
+     * Writes single values inside the database without sending the rest of it.
+     * Each operation names a `path`, the same chain of keys and array indexes you would use on
+     * a getDatabase result, and the value to put there. The first step of a path is one of the
+     * allowed database keys (the same list as getDatabase).
+     *
+     * - `{ op: 'replace', path, value }` sets the value. Everything before the last step of
+     *   the path must already exist. On an object the field is created if it is missing; in an
+     *   array the index must exist.
+     * - `{ op: 'test', path, value }` checks the current value and aborts the patch if it is
+     *   different. Entries can be added, removed or reordered between your read and your patch,
+     *   and values can change too, so test the entry's id and the value you are about to
+     *   replace against what you read. The patch then fails instead of overwriting something
+     *   newer.
+     *
+     * Every operation is checked before anything is written, and tests are checked against
+     * the database as it is before the patch. If an operation is invalid or a test fails, the
+     * call throws and nothing is written.
+     * It cannot write `plugins`, the internal fields of `pluginCustomStorage`, or
+     * `pluginCustomStorage` as a whole (write its other fields one by one instead), and
+     * `pluginCustomStorage` holds only the storage of your own plugin. The web version refuses
+     * a patch that writes it; use `pluginStorage` there. One patch
+     * cannot write the same place twice, or a place inside another place it writes. It cannot
+     * create a field named like a member every object already has, such as `toString`. A value
+     * must be encodable as JSON (no BigInt or circular reference).
+     * Characters and chats are never placeholders in RisuNest. Archived characters are not in
+     * `characters`, so they have no index. RisuAI returns a character in cold storage as a
+     * placeholder with `coldstorage` set, and a value written into it is lost: a plugin that
+     * also runs there skips those characters and tests that `coldstorage` is still `undefined`.
+     * A character needs `chats` and a chat needs `message`, so a value without them is refused,
+     * and so is a character whose `type` is not `character`.
+     * A patch and your plugin's other saves of the same data run in the order of the calls.
+     * A character, chat, persona or module written without its id keeps the id of the entry it
+     * replaces, or gets a new one. A message written on its own without a `chatId` keeps that of
+     * the message it replaces.
+     * @param operations - Operations to check and apply
+     * @returns true if the patch was applied, false if the user declines a permission it needs:
+     * `dbWrite` always, and `db` as well when the patch contains a `test`, because a test reads
+     * the database
+     *
+     * @example
+     * ```typescript
+     * const db = await risuai.getDatabase(['characters'], {
+     *   include: { characters: ['modules'] }
+     * });
+     * const index = 0;
+     * const character = db.characters[index];
+     * if (!character.coldstorage) {
+     *   await risuai.patchDatabase([
+     *     { op: 'test', path: ['characters', index, 'chaId'], value: character.chaId },
+     *     { op: 'test', path: ['characters', index, 'coldstorage'], value: undefined },
+     *     { op: 'test', path: ['characters', index, 'modules'], value: character.modules },
+     *     { op: 'replace', path: ['characters', index, 'modules'], value: [...(character.modules ?? []), moduleId] },
+     *     { op: 'replace', path: ['temperature'], value: 70 }
+     *   ]);
+     * }
+     * ```
+     */
+    patchDatabase(operations: DatabasePatchOperation[]): Promise<boolean>;
+
     /** Pages committed character summaries. Returns null when database permission is denied. */
     queryCharacters(input?: PluginCharacterQuery): Promise<PluginCharacterPage | null>;
 
@@ -1692,6 +1865,7 @@ interface RisuaiPluginAPI {
     /**
      * Sets the database (lightweight save)
      * The `plugins` property is ignored.
+     * Keys read with getDatabase field filtering are ignored. Use patchDatabase() for those.
      * Requires the `dbWrite` permission; the write is skipped if the user declines.
      * @param db - DatabaseSubset object to save, excluding `plugins`
      */
@@ -1701,6 +1875,7 @@ interface RisuaiPluginAPI {
      * Sets the database (full save with sync)
      * In `plugins`, only API 3.0 plugins that are new or whose script changed are applied,
      * each after the user confirms. Removing, reordering, enabling or disabling plugins is ignored.
+     * Keys read with getDatabase field filtering are ignored. Use patchDatabase() for those.
      * Requires the `dbWrite` permission; the write is skipped if the user declines.
      * @param db - DatabaseSubset object to save
      */
@@ -2317,10 +2492,10 @@ interface RisuaiPluginAPI {
 
     /**
      * Requests permission for a specific action
-     * @param permission - Permission string (e.g. 'fetchLogs'|'db'|'dbWrite'|'mainDom')
+     * @param permission - 'fetchLogs', 'db', 'dbWrite', 'mainDom', 'replacer', 'provider', 'sendChat', 'inlay' or 'embedding'
      * @returns True if permission granted, false otherwise
      */
-    requestPluginPermission(permission: 'fetchLogs' | 'db' | 'dbWrite' | 'mainDom' | 'replacer' | 'provider' | 'sendChat' | 'inlay'): Promise<boolean>;
+    requestPluginPermission(permission: string): Promise<boolean>;
 
     /**
      * Unwraps a SafeClassArray into a standard array
@@ -2377,6 +2552,8 @@ interface RisuaiPluginAPI {
      *   the user's plugin-supplied main or auxiliary model (e.g. a TTS
      *   preprocessor rewriting text with the configured otherAx model).
      *   Loop avoidance becomes the opting-in plugin's responsibility.
+     * @param options.abortSignal - Optional AbortSignal. Aborting it cancels
+     *   the in-flight request, the same way the chat stop button does.
      * @returns The model's response, which may be a string or a stream depending on the mode
      */
     runLLMModel(options: {
@@ -2384,6 +2561,7 @@ interface RisuaiPluginAPI {
         staticModel?: string;
         mode: string;
         allowPlugins?: boolean;
+        abortSignal?: AbortSignal;
     }): Promise<any>;
 
     /**
@@ -2392,6 +2570,62 @@ interface RisuaiPluginAPI {
      * @returns Promise resolving to true when generation starts, or false when permission is denied or the promoted conversation no longer matches the selection. Rejects when the selected conversation becomes stale mid-promotion.
      */
     sendChat(message: string): Promise<boolean>;
+
+    // ========== Embedding / Similarity Search ==========
+
+    /**
+     * Performs a one-shot similarity search: indexes the given documents,
+     * then searches for the most similar ones to the query. Documents are not
+     * kept between calls; their embeddings are cached, but each call loads them
+     * again. For repeated queries against the same document set, use
+     * {@link createEmbeddingIndex} instead.
+     *
+     * Uses the user's embedding model setting, like Lua `similarity`.
+     *
+     * Requires the `embedding` permission (reconfirmed every 7 days).
+     *
+     * @param query - The query string to search for
+     * @param documents - Array of document strings to index and search against (duplicates are indexed once)
+     * @returns Array of `[text, score]` tuples sorted by descending similarity, or empty array if permission denied
+     * @throws Error if `query` is not a string or `documents` is not an array of strings
+     *
+     * @example
+     * ```typescript
+     * const results = await risuai.similaritySearchScored('cute cat', [
+     *   'A fluffy kitten playing with yarn',
+     *   'A large dog running in the park',
+     *   'A small cat sleeping on a windowsill'
+     * ]);
+     * // results: [['A fluffy kitten...', 0.85], ['A small cat...', 0.82], ['A large dog...', 0.45]]
+     * ```
+     */
+    similaritySearchScored(query: string, documents: string[]): Promise<[string, number][]>;
+
+    /**
+     * Creates a stateful embedding index that persists across multiple calls.
+     * Use this when you need to add documents once and search many times.
+     *
+     * Uses the user's embedding model setting at the time it is created.
+     *
+     * Requires the `embedding` permission (reconfirmed every 7 days).
+     *
+     * @returns An {@link EmbeddingIndex} instance, or null if permission denied
+     *
+     * @example
+     * ```typescript
+     * const index = await risuai.createEmbeddingIndex();
+     * if (!index) return; // permission denied
+     *
+     * await index.addText([
+     *   'A fluffy kitten playing with yarn',
+     *   'A large dog running in the park',
+     *   'A small cat sleeping on a windowsill'
+     * ]);
+     *
+     * const results = await index.similaritySearchScored('cute cat');
+     * ```
+     */
+    createEmbeddingIndex(): Promise<EmbeddingIndex | null>;
 }
 
 // ============================================================================

@@ -1,6 +1,6 @@
 import { DBState } from "../stores.svelte"
 import { Decompress } from "fflate"
-import { fetchProtectedResource } from "../sionyw"
+import { fetchAccountResource, SionywLoginRequiredError } from "../storage/accountRequest"
 import { alertConfirm } from "../alert"
 import { language } from "src/lang"
 import type { Database } from "../storage/database.svelte"
@@ -75,13 +75,15 @@ export async function getAccountColdStorageItem(
     signal?:AbortSignal,
     maxBytes = MAX_NATIVE_REQUEST_BYTES,
 ):Promise<ColdItemRead> {
-    const d = await fetchProtectedResource('/hub/account/coldstorage', {
+    const d = await fetchAccountResource('/hub/account/coldstorage', {
         method: 'GET',
         headers: {
             'x-risu-key': key,
         },
         ...(signal ? { signal } : {}),
-    })
+    }, { automatic: true })
+    // Without a login nothing is known about the item, so the reading operation ends.
+    if(!d) throw new SionywLoginRequiredError()
 
     if(d.status !== 200){
         await discardResponseBody(d)

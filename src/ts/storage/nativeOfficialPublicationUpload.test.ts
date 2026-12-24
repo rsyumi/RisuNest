@@ -118,6 +118,30 @@ describe('NativeOfficialPublicationFileUploader', () => {
         expect(sharedSession).toBe('session-1')
     })
 
+    it('stops after repeated refusals and reports a moved account at once', async () => {
+        const refused = vi.fn(async () => ({
+            kind: 'reauthentication-needed', warning: null, session: 'session-1', saveDate: '1000', status: 401, bytesUploaded: 21,
+        }))
+        const moved = vi.fn(async () => { throw { code: 'account-moved', message: 'Synthetic moved account' } })
+        const reauthenticate = vi.fn(async () => undefined)
+        const uploader = (invoke: () => Promise<unknown>) => new NativeOfficialPublicationFileUploader({
+            baseUrl: 'https://account.invalid',
+            credential: () => ({ kind: 'bearer', token: 'access-token' }),
+            invoke,
+            now: () => 1000,
+            reauthenticate,
+            getSession: () => null,
+            setSession: () => {},
+        })
+
+        await expect(uploader(refused).upload({ path: 'snapshot.risudat', bytes: 21 })).rejects.toThrow('rejected too many times')
+        expect(refused).toHaveBeenCalledTimes(3)
+        reauthenticate.mockClear()
+        await expect(uploader(moved).upload({ path: 'snapshot.risudat', bytes: 21 })).rejects.toMatchObject({ code: 'account-moved' })
+        expect(moved).toHaveBeenCalledOnce()
+        expect(reauthenticate).not.toHaveBeenCalled()
+    })
+
     it('rejects a mismatched uploaded byte count', async () => {
         let sharedSession: string | null = null
         const uploader = new NativeOfficialPublicationFileUploader({

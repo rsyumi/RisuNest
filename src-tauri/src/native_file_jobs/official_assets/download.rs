@@ -1,6 +1,7 @@
 //! One account read: the request, how its answer is classified, and the body
 //! spooled into the job directory while its hash is computed.
 use super::scheduler::Exchange;
+use crate::native_file_jobs::account_response::{account_refusal, AccountRefusal};
 use crate::native_file_jobs::official_snapshot::{
     authenticated_headers, await_network_operation, bounded_response_bytes, OfficialSnapshotCredential,
     NETWORK_IDLE_TIMEOUT,
@@ -92,7 +93,7 @@ impl AccountReader {
         };
         let status = response.status().as_u16();
         match status {
-            401 | 403 => Read::Ended(Exchange::Rejected),
+            401 | 403 => Read::Ended(refused(status, response.headers())),
             204 => Read::Ended(Exchange::Missing),
             303 => self.cache_answer(response, job).await,
             408 | 429 | 500..=u16::MAX => Read::Ended(Exchange::Retryable {
@@ -184,6 +185,14 @@ impl AccountReader {
         }
         spooled.sha256 = hex::encode(hash.finalize());
         Read::Body(spooled)
+    }
+}
+
+/// A refused read, whichever credential it carried.
+pub(super) fn refused(status: u16, headers: &HeaderMap) -> Exchange {
+    match account_refusal(status, headers, true) {
+        Some(AccountRefusal::Moved) => Exchange::Moved,
+        _ => Exchange::Rejected,
     }
 }
 

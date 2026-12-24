@@ -2622,6 +2622,7 @@ export class IndexedDbPersistentDataStore implements PersistentDataStore {
             if (mutation.type === 'delete') delete value[key]
             else Object.defineProperty(value, key, { value: structuredClone(mutation.value), enumerable: true, writable: true, configurable: true })
         }
+        if (kind === 'plugin') throw new Error('The web version cannot write pluginCustomStorage together with the database. Use pluginStorage instead.')
         if (kind === 'exists' && id === 'character') {
             if (mutation.type === 'delete') await this.deleteCharacter(transaction, generation, field)
             else {

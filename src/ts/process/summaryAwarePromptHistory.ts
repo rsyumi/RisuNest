@@ -156,10 +156,10 @@ function planSummaryAwareMessages(
         return [chatMemos]
     })
     if (summaries.length === 0) return { route: 'complete', reason: 'no-valid-summary' }
-    const boundaryMemo = summaries.at(-1)?.at(-1)
-    if (!boundaryMemo) return { route: 'complete', reason: 'empty-summary-boundary' }
+    // HypaV3 resumes after the latest summarized message that still exists.
+    const boundaryMemo = summaries.flat().findLast((memo) => memoSet.has(memo))
+    if (!boundaryMemo) return { route: 'complete', reason: 'unresolved-summary-boundary' }
     const boundaryIndex = memos.indexOf(boundaryMemo)
-    if (boundaryIndex === -1) return { route: 'complete', reason: 'unresolved-summary-boundary' }
     return {
         route: 'summary-aware',
         plan: {

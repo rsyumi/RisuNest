@@ -116,7 +116,7 @@
     })
 </script>
 
-<div data-recovery-shell class="h-full w-full overflow-y-auto bg-darkbg text-textcolor break-keep">
+<div data-recovery-shell class="risunest-ui risunest-page h-full w-full overflow-y-auto bg-darkbg text-textcolor break-keep">
     <div class="mx-auto flex w-full max-w-3xl flex-col p-4 sm:p-6">
         <header>
             <h1 class="text-2xl font-bold">{strings.title}</h1>

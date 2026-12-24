@@ -1033,7 +1033,7 @@ describe('production persistent working-set publication', () => {
         await runtime.applyLwwReceive({bindingAuthority: '1', requestId: 'protected-receive', changes: [], progress: {kind: 'server', cursor: '1'}, admittedTimeUpperMs: '100'})
         expect(getDatabase().doNotChangeSeperateModels).toBe(true)
         expect(getDatabase().protectedPresetValues?.seperateModels).toEqual({memory: 'received'})
-        expect(getDatabase().seperateModels).toEqual({memory: 'received'})
+        expect(getDatabase().seperateModels).toEqual({memory: 'received', emotion: '', translate: '', otherAx: ''})
         expect(getDatabase().globalChatVariables.toggle_mode).toBe('received-toggle')
         expect(getDatabase().explicitGlobalChatVariables?.toggle_mode).toBe('received-toggle')
         expect((await store.readPreset('resident-preset'))?.value.seperateModels).toEqual({memory: 'initial'})
@@ -2019,7 +2019,7 @@ describe('received changes around the selected character or conversation', () =>
     })
 
     const pluginAccess = ({ store, runtime }: Pick<Awaited<ReturnType<typeof receiveRuntime>>, 'store' | 'runtime'>) => createPluginDatabaseAccess({
-        owner: { name: 'synthetic', source: 'plugin' } as never, store,
+        owner: { name: 'synthetic', source: 'plugin' } as never, store, getLiveRuntime: () => runtime,
         flushPendingData: (reason) => runtime.flushPendingDataLocally(reason),
         getCompatibilityDatabase: getDatabase,
         getSelectedCharacterId: () => 'new',
@@ -2043,6 +2043,25 @@ describe('received changes around the selected character or conversation', () =>
         getActiveConversationSession: () => runtime.getActiveConversationSession(), getSelectedConversation: () => null,
         isConversationGenerating: () => false, isGenerationRequestPhaseOpen: () => false, trackConversationPatch: () => () => undefined,
         commitPreparedUnitIntent: (reason, prepare) => runtime.commitPreparedUnitIntent(reason, prepare),
+    })
+
+    it.each([
+        ['a field', ['chats', 0, 'note'], 'patched', { note: 'patched' }],
+        ['a message list', ['chats', 0, 'message'], [{ role: 'user', data: 'patched', chatId: 'row' }], { message: [{ data: 'patched' }] }],
+        ['the folders of the chats', ['chatFolders'], [{ id: 'folder', name: 'patched', folded: false }], {}],
+    ])('stores the first chat of an open character when a plugin patches %s', async (_name, path, value, chat) => {
+        const { runtime, store, live, save, stored, storedChats, saveFailures } = await openHalfReceived(false, [])
+        const access = pluginAccess({ runtime, store })
+        const index = getDatabase().characters.findIndex((value) => value.chaId === 'new'), id = live().chats[0].id!
+        await access.patchDatabase([{ op: 'replace', path: ['characters', index, ...path], value }],
+            { allowedKeys: ['characters'], readOnlyPaths: [] }, { pluginName: 'synthetic', signal: new AbortController().signal })
+        expect(await storedChats()).toEqual([id])
+        expect(live().chats).toMatchObject([{ id, ...chat }])
+        live().name = 'Edited after the patch'
+        await save()
+        expect((await stored()).name).toBe('Edited after the patch')
+        expect((await store.readConversation('new', id))!.value).toMatchObject(chat)
+        expect(saveFailures).toEqual([])
     })
 
     it.each([true, false])('gives a plugin the first chat of an open character without storing it (windowed=%s)', async (windowed) => {
@@ -3541,6 +3560,28 @@ describe('received root fields without a value', () => {
             expect((await store.readRoot()).value[field]).toBeUndefined()
             expect(saveFailures).toEqual([])
         })
+
+    it.each([
+        ['protected models', '["preset-protected","seperateModels"]', null, 'doNotChangeSeperateModels'],
+        ['protected parameters', '["preset-protected","seperateParameters"]', null, 'disableSeperateParameterChangeOnPresetChange'],
+        ['protected fallback models', '["preset-protected","fallbackModels"]', null, 'doNotChangeFallbackModels'],
+        ['parameters of the applied preset', '["preset","preset","seperateParameters"]', { memory: {} }, null],
+        ['fallback models of the applied preset', '["preset","preset","fallbackModels"]', { model: [] }, null],
+    ] as const)('completes %s received without a value or a part of it, without saving the change', async (_name, key, value, protection) => {
+        const {store, runtime, saveFailures} = await rootRuntime(true)
+        const field = JSON.parse(key).at(-1) as 'seperateModels' | 'seperateParameters' | 'fallbackModels'
+        const keys = [key as string]
+        if (protection) {
+            getDatabase()[protection] = true
+            await runtime.flushPendingDataLocally('protect')
+        }
+        await receiveCommit(store, runtime, {unitMutations: [{key, type: 'set', value}]}, keys)
+        expect(getDatabase()[field]).toEqual(normalizeDatabaseDefaults({} as Database)[field])
+        expect(await savedKeys(store, runtime)).toEqual(['classicMaxWidth'])
+        const stored = protection ? (await store.readRoot()).value.protectedPresetValues : (await store.readPreset('preset'))!.value
+        expect(stored![field]).toEqual(value)
+        expect(saveFailures).toEqual([])
+    })
 
     it.each([false, true])('keeps a local edit made while a removal is received (catalog=%s)', async (catalog) => {
         const {store, runtime, saveFailures} = await rootRuntime(catalog)

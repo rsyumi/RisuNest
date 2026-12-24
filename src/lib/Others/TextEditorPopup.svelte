@@ -140,7 +140,7 @@
         aria-modal="true"
         aria-labelledby="text-editor-popup-title"
         use:modalNavigation={{ close: cancel, leaveEscape }}
-        class="flex h-full w-full flex-col bg-darkbg text-textcolor sm:max-w-6xl sm:rounded-xl sm:border sm:border-darkborderc sm:shadow-2xl"
+        class="risunest-ui risunest-dialog risunest-dialog-full flex h-full w-full flex-col bg-darkbg text-textcolor sm:max-w-6xl sm:rounded-xl sm:border sm:border-darkborderc sm:shadow-2xl"
     >
         <div class="flex shrink-0 items-center justify-between gap-3 border-b border-darkborderc pr-2 pl-4 pt-[max(0.5rem,env(safe-area-inset-top))] pb-2 sm:pt-2 sm:pl-5">
             <h2 id="text-editor-popup-title" class="min-w-0 truncate text-base font-semibold">{request.title ?? language.edit}</h2>

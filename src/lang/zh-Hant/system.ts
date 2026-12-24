@@ -176,6 +176,22 @@ export const system = {
         loginFailed: "登入失敗，請再試一次。",
         loginRollbackFailed: "無法完成登入。請重新啟動應用程式後再試一次。",
         logoutFailed: "無法完成登出，請再試一次。",
+        omittedAccountData: "未還原的資料將在下次同步時一併從帳號中刪除。",
+        sionywMoved: "帳號已移轉至 Sionyw。是否使用 Sionyw 登入？",
+        sionywExpired: "Sionyw 登入已過期。是否重新登入？",
+        sionywOtherDevice: "此帳號使用 Sionyw 登入。是否在此裝置上使用 Sionyw 登入？",
+        sionywOtherAccount: "此 Sionyw 帳號與目前帳號不同。如需更換帳號，請先登出。",
+        sionywRequired: "請使用 Sionyw 登入以使用此帳號。",
+        sionywReload: "需要重新整理畫面才能開始帳號同步。是否立即重新整理？",
+        sionywBrowserWait: "請在瀏覽器中完成 Sionyw 登入。",
+        sionywPopupBlocked: "登入視窗遭到封鎖。請允許此網站的彈出式視窗後再試一次。",
+        sionywTimedOut: "Sionyw 登入逾時，請再試一次。",
+        sionywFailed: (reason: string) => `Sionyw 登入失敗：${reason}`,
+        sionywRefused: (reason: string) => `Sionyw 拒絕了此應用程式的登入：${reason}`,
+        sionywNotSaved: "無法在此裝置上儲存 Sionyw 登入資訊。",
+        sionywAccountFailed: "無法載入 Sionyw 帳號資訊，請再試一次。",
+        sionywUnavailable: "無法連線至 Sionyw。請檢查網路連線後再試一次。",
+        sionywLoggedIn: "已使用 Sionyw 登入",
     },
     lazy: {
         settings: "無法載入設定畫面。",
@@ -362,6 +378,10 @@ export const system = {
             sendChat: {
                 label: "傳送對話訊息",
                 description: "代您傳送訊息。AI 會回覆所傳送的訊息。",
+            },
+            embedding: {
+                label: "Embedding 與相似度搜尋",
+                description: "使用 Embedding 模型依相似度搜尋文字。可能會呼叫外部服務的 API。",
             },
             inlay: {
                 label: "存取內嵌素材",

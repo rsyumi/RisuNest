@@ -41,12 +41,21 @@ struct Entry {
     id: String,
 }
 
-pub(crate) fn account_id(root: &Path) -> String {
+const ACCOUNT_PREFIX: &str = "official-account-";
+const SIONYW_PREFIX: &str = "sionyw-account-";
+
+fn root_hash(root: &Path) -> String {
     use sha2::Digest;
-    format!(
-        "official-account-{}",
-        hex::encode(sha2::Sha256::digest(root.as_os_str().as_encoded_bytes()))
-    )
+    hex::encode(sha2::Sha256::digest(root.as_os_str().as_encoded_bytes()))
+}
+
+pub(crate) fn account_id(root: &Path) -> String {
+    format!("{ACCOUNT_PREFIX}{}", root_hash(root))
+}
+
+/// The Sionyw login of this device: its refresh token and client registration.
+pub(crate) fn sionyw_id(root: &Path) -> String {
+    format!("{SIONYW_PREFIX}{}", root_hash(root))
 }
 
 /// An account entry another data root entry path wrote, for example before a
@@ -55,14 +64,15 @@ pub(crate) fn account_id(root: &Path) -> String {
 fn foreign_account(root: &Path, entry: &Entry) -> bool {
     entry.purpose == Purpose::AccountCredential
         && entry.id != account_id(root)
-        && entry.id.strip_prefix("official-account-").is_some_and(|hash| {
+        && entry.id != sionyw_id(root)
+        && [ACCOUNT_PREFIX, SIONYW_PREFIX].iter().filter_map(|prefix| entry.id.strip_prefix(prefix)).any(|hash| {
             hash.len() == 64 && hash.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
         })
 }
 
 fn validate(root: &Path, entry: &Entry) -> Result<(), String> {
     let valid = match entry.purpose {
-        Purpose::AccountCredential => entry.id == account_id(root),
+        Purpose::AccountCredential => entry.id == account_id(root) || entry.id == sionyw_id(root),
         _ => uuid::Uuid::parse_str(&entry.id)
             .is_ok_and(|id| id.get_version_num() == 4 && id.to_string() == entry.id),
     };
@@ -394,6 +404,9 @@ mod tests {
             tracked_write(root.path(), purpose, &id, || Ok(())).unwrap();
             expected.push((purpose, id));
         }
+        let sionyw = sionyw_id(root.path());
+        tracked_write(root.path(), Purpose::AccountCredential, &sionyw, || Ok(())).unwrap();
+        expected.push((Purpose::AccountCredential, sionyw));
         remove_with(root.path(), |purpose, id, _| {
             let position = expected
                 .iter()
@@ -411,30 +424,56 @@ mod tests {
         let first = tempfile::tempdir().unwrap();
         let second = tempfile::tempdir().unwrap();
         assert_ne!(account_id(first.path()), account_id(second.path()));
-        let id = account_id(first.path());
-        tracked_write(first.path(), Purpose::AccountCredential, &id, || Ok(())).unwrap();
-        tracked_write(first.path(), Purpose::AccountCredential, &id, || Ok(())).unwrap();
+        assert_ne!(sionyw_id(first.path()), sionyw_id(second.path()));
+        let own = [account_id(first.path()), sionyw_id(first.path())];
+        for id in &own {
+            tracked_write(first.path(), Purpose::AccountCredential, id, || Ok(())).unwrap();
+            tracked_write(first.path(), Purpose::AccountCredential, id, || Ok(())).unwrap();
+        }
         // A data root a link brought here from another entry path keeps that
         // path's entry, whose vault item belongs to the other path.
-        let foreign = account_id(second.path());
-        fs::write(
-            first.path().join(DIRECTORY).join(format!("account-credential--{foreign}.json")),
-            serde_json::to_vec(&Entry { backend: Backend::System, purpose: Purpose::AccountCredential, id: foreign.clone() }).unwrap(),
-        )
-        .unwrap();
-        assert!(tracked_write(first.path(), Purpose::AccountCredential, &foreign, || -> Result<(), String> {
-            panic!("another path's slot is never written here")
-        })
-        .is_err());
-        let mut count = 0;
+        for foreign in [account_id(second.path()), sionyw_id(second.path())] {
+            fs::write(
+                first.path().join(DIRECTORY).join(format!("account-credential--{foreign}.json")),
+                serde_json::to_vec(&Entry { backend: Backend::System, purpose: Purpose::AccountCredential, id: foreign.clone() }).unwrap(),
+            )
+            .unwrap();
+            assert!(tracked_write(first.path(), Purpose::AccountCredential, &foreign, || -> Result<(), String> {
+                panic!("another path's slot is never written here")
+            })
+            .is_err());
+        }
+        let mut removed = Vec::new();
         remove_with(first.path(), |purpose, found, _| {
             assert_eq!(purpose, Purpose::AccountCredential);
-            assert_eq!(found, id);
-            count += 1;
+            removed.push(found.to_owned());
             Ok(())
         })
         .unwrap();
-        assert_eq!(count, 1);
+        removed.sort();
+        assert_eq!(removed, own);
         assert!(!first.path().join(DIRECTORY).exists());
+    }
+
+    #[test]
+    fn account_names_other_than_the_two_owned_ones_are_corrupt() {
+        let root = tempfile::tempdir().unwrap();
+        let hash = root_hash(root.path());
+        for id in [
+            format!("other-account-{hash}"),
+            format!("sionyw-account-{}", &hash[..63]),
+            format!("sionyw-account-{}", hash.to_uppercase()),
+            format!("sionyw-account-{hash}0"),
+        ] {
+            let directory = ensure_directory(root.path()).unwrap();
+            let path = directory.join(format!("account-credential--{id}.json"));
+            fs::write(&path, serde_json::to_vec(&Entry { backend: Backend::System, purpose: Purpose::AccountCredential, id: id.clone() }).unwrap()).unwrap();
+            assert_eq!(
+                remove_with(root.path(), |_, _, _| panic!("must validate first")).unwrap_err(),
+                "secret-index-corrupt",
+                "{id}"
+            );
+            fs::remove_file(path).unwrap();
+        }
     }
 }

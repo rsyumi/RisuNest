@@ -27,7 +27,7 @@
     let percent = $derived(fraction === null ? null : Math.max(0, Math.min(100, Math.round(fraction * 100))))
 </script>
 
-<div data-setting-progress class="flex flex-col gap-2 rounded-md border border-darkborderc bg-bgcolor px-3 py-2.5">
+<div data-setting-progress class="risunest-ui flex flex-col gap-2 rounded-md border border-darkborderc bg-bgcolor px-3 py-2.5">
     <div class="flex flex-wrap items-center gap-x-3 gap-y-1.5">
         <div role="status" aria-live="polite" class="flex min-w-40 flex-[1_1_0%] flex-wrap items-center gap-x-3 gap-y-1.5">
             <span class="flex min-w-0 flex-auto items-center gap-3">

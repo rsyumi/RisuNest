@@ -453,7 +453,7 @@
                 type="button"
                 data-plugin-data-owner={bucket.owner}
                 aria-pressed={ownerFilter === bucket.owner}
-                class="rounded-full border px-2.5 py-0.5 text-xs transition-colors duration-200 {ownerFilter === bucket.owner ? 'border-borderc bg-selected text-textcolor' : 'border-darkborderc text-subtext hover:bg-selected'} {isUnownedPluginOwner(bucket.owner) ? 'border-danger-400/50 text-danger-400' : ''}"
+                class="risunest-chip rounded-full border px-2.5 py-0.5 text-xs transition-colors duration-200 {ownerFilter === bucket.owner ? 'border-borderc bg-selected text-textcolor' : 'border-darkborderc text-subtext hover:bg-selected'} {isUnownedPluginOwner(bucket.owner) ? 'border-danger-400/50 text-danger-400' : ''}"
                 onclick={() => chooseOwner(ownerFilter === bucket.owner ? null : bucket.owner)}
             >{ownerLabel(bucket.owner)} <span class="tabular-nums opacity-70">{bucket.count}</span></button>
         {/each}
@@ -462,14 +462,14 @@
                 type="button"
                 data-plugin-data-automatic
                 aria-pressed={automaticOnly}
-                class="rounded-full border px-2.5 py-0.5 text-xs transition-colors duration-200 {automaticOnly ? 'border-borderc bg-selected text-textcolor' : 'border-darkborderc text-subtext hover:bg-selected'}"
+                class="risunest-chip rounded-full border px-2.5 py-0.5 text-xs transition-colors duration-200 {automaticOnly ? 'border-borderc bg-selected text-textcolor' : 'border-darkborderc text-subtext hover:bg-selected'}"
                 onclick={chooseAutomatic}
             >{strings.ownerAutoAssigned} <span class="tabular-nums opacity-70">{items.filter((item) => item.automatic).length}</span></button>
         {/if}
     </div>
 {/snippet}
 
-<div class="flex min-w-0 flex-col gap-3 px-4 py-3" data-plugin-data-manager>
+<div class="risunest-ui flex min-w-0 flex-col gap-3 px-4 py-3" data-plugin-data-manager>
     {#if place === 'settings' && isTauri}
         <div data-plugin-data-scope class="flex flex-wrap items-center gap-2.5">
             <SegmentedButtons
@@ -635,7 +635,7 @@
 
 {#if openItem}
     <div class="fixed inset-0 z-[1200] flex items-center justify-center bg-black/60 p-4">
-        <div role="dialog" aria-modal="true" aria-label={openItem.key} class="flex w-full max-w-2xl flex-col gap-3 rounded-xl border border-darkborderc bg-darkbg p-5 text-textcolor">
+        <div role="dialog" aria-modal="true" aria-label={openItem.key} class="risunest-ui risunest-dialog flex w-full max-w-2xl flex-col gap-3 rounded-xl border border-darkborderc bg-darkbg p-5 text-textcolor">
             <h3 class="font-mono text-lg font-bold break-all">{openItem.key}</h3>
             <div class="flex flex-wrap gap-x-4 gap-y-1 text-xs text-subtext">
                 <span><b class="font-semibold">{strings.detailOwner}</b> {ownerLabel(openItem.owner)}</span>
@@ -659,7 +659,7 @@
 {#if confirming}
     {@const pending = confirming}
     <div class="fixed inset-0 z-[1200] flex items-center justify-center bg-black/60 p-4">
-        <div role="dialog" aria-modal="true" class="flex w-full max-w-md flex-col gap-3 rounded-xl border border-darkborderc bg-darkbg p-5 text-textcolor">
+        <div role="dialog" aria-modal="true" class="risunest-ui risunest-dialog flex w-full max-w-md flex-col gap-3 rounded-xl border border-darkborderc bg-darkbg p-5 text-textcolor">
             <h3 class="text-lg font-bold">{assignStrings.confirmTitle.replace('{0}', pending.owner)}</h3>
             {#if pending.prefix !== null}
                 <p class="text-sm text-subtext">
@@ -681,7 +681,7 @@
 {#if collision}
     {@const pending = collision}
     <div class="fixed inset-0 z-[1200] flex items-center justify-center bg-black/60 p-4">
-        <div role="dialog" aria-modal="true" class="flex w-full max-w-lg flex-col gap-3 rounded-xl border border-darkborderc bg-darkbg p-5 text-textcolor">
+        <div role="dialog" aria-modal="true" class="risunest-ui risunest-dialog flex w-full max-w-lg flex-col gap-3 rounded-xl border border-darkborderc bg-darkbg p-5 text-textcolor">
             <h3 class="text-lg font-bold">{assignStrings.collisionTitle.replace('{0}', String(pending.colliding.length))}</h3>
             <p class="text-sm text-subtext">
                 {assignStrings.collisionBody
@@ -717,7 +717,7 @@
 
 {#if reloadPrompt}
     <div class="fixed inset-0 z-[1200] flex items-center justify-center bg-black/60 p-4">
-        <div role="dialog" aria-modal="true" class="flex w-full max-w-md flex-col gap-3 rounded-xl border border-darkborderc bg-darkbg p-5 text-textcolor">
+        <div role="dialog" aria-modal="true" class="risunest-ui risunest-dialog flex w-full max-w-md flex-col gap-3 rounded-xl border border-darkborderc bg-darkbg p-5 text-textcolor">
             <h3 class="text-lg font-bold">{assignStrings.reloadTitle}</h3>
             <p class="text-sm text-subtext">{assignStrings.reloadBody}</p>
             <div class="flex justify-end gap-2">

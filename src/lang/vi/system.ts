@@ -176,6 +176,22 @@ export const system = {
         loginFailed: "Không thể đăng nhập. Hãy thử lại.",
         loginRollbackFailed: "Không thể hoàn tất đăng nhập. Hãy khởi động lại ứng dụng rồi thử lại.",
         logoutFailed: "Không thể hoàn tất đăng xuất. Hãy thử lại.",
+        omittedAccountData: "Dữ liệu không được khôi phục cũng sẽ bị xóa khỏi tài khoản trong lần đồng bộ tiếp theo.",
+        sionywMoved: "Tài khoản của bạn đã được chuyển sang Sionyw. Đăng nhập bằng Sionyw?",
+        sionywExpired: "Phiên đăng nhập Sionyw đã hết hạn. Đăng nhập lại?",
+        sionywOtherDevice: "Tài khoản này sử dụng Sionyw. Đăng nhập bằng Sionyw trên thiết bị này?",
+        sionywOtherAccount: "Tài khoản Sionyw này khác với tài khoản hiện tại. Để đổi tài khoản, hãy đăng xuất trước.",
+        sionywRequired: "Hãy đăng nhập bằng Sionyw để sử dụng tài khoản này.",
+        sionywReload: "Cần làm mới màn hình để bắt đầu đồng bộ tài khoản. Làm mới ngay?",
+        sionywBrowserWait: "Hãy hoàn tất đăng nhập Sionyw trong trình duyệt.",
+        sionywPopupBlocked: "Cửa sổ đăng nhập đã bị chặn. Hãy cho phép cửa sổ bật lên cho trang này rồi thử lại.",
+        sionywTimedOut: "Đăng nhập Sionyw đã hết thời gian chờ. Hãy thử lại.",
+        sionywFailed: (reason: string) => `Không thể đăng nhập bằng Sionyw: ${reason}`,
+        sionywRefused: (reason: string) => `Sionyw đã từ chối đăng nhập từ ứng dụng này: ${reason}`,
+        sionywNotSaved: "Không thể lưu thông tin đăng nhập Sionyw trên thiết bị này.",
+        sionywAccountFailed: "Không thể tải tài khoản Sionyw. Hãy thử lại.",
+        sionywUnavailable: "Không thể kết nối với Sionyw. Hãy kiểm tra kết nối mạng rồi thử lại.",
+        sionywLoggedIn: "Đã đăng nhập bằng Sionyw",
     },
     lazy: {
         settings: "Không thể tải màn hình cài đặt.",
@@ -362,6 +378,10 @@ export const system = {
             sendChat: {
                 label: "Gửi tin nhắn trò chuyện",
                 description: "Gửi tin nhắn thay bạn. AI sẽ phản hồi các tin nhắn được gửi.",
+            },
+            embedding: {
+                label: "Embedding và tìm kiếm tương đồng",
+                description: "Tìm văn bản theo độ tương đồng bằng mô hình embedding. Plugin có thể gọi API của dịch vụ bên ngoài.",
             },
             inlay: {
                 label: "Truy cập Inlay",

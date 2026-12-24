@@ -2,6 +2,7 @@ import type { PluginFieldIntent, PluginReadKind } from './pluginReadBaselines'
 
 import type { PersistentUnitMutation, WholeMessageIntent } from '../storage/persistentDataStore'
 import type { Message } from '../storage/database.svelte'
+import { appendCharacterIdToOrder, removeCharacterIdFromOrder, uniqueCharacterOrder, type CharacterOrder } from '../storage/characterOrderMutation'
 
 export type PluginUnitMutation = PersistentUnitMutation
 export type PluginWholeMessageIntent = WholeMessageIntent
@@ -13,6 +14,8 @@ export function pluginUnitIntents(
     submitted: any,
     characterId?: string,
     conversationId?: string,
+    /** The sidebar order as it is now, for a database that adds or removes characters. */
+    sidebarOrder: () => CharacterOrder = () => [],
 ): { units: PluginUnitMutation[]; wholeMessages: PluginWholeMessageIntent[] } {
     const units: PluginUnitMutation[] = []
     const wholeMessages: PluginWholeMessageIntent[] = []
@@ -37,7 +40,7 @@ export function pluginUnitIntents(
         if (!fields.length) {
             if (intent.type === 'delete') emit(['exists', 'character', id], intent)
             else {
-                const type = (intent.value as any).type
+                const type = (intent.value as any).type ?? 'character'
                 if (type !== 'character') throw new TypeError('New plugin character requires a structural type')
                 emit(['exists', 'character', id], { ...intent, value: { type } })
                 for (const [field, value] of Object.entries(intent.value as object)) {
@@ -64,8 +67,8 @@ export function pluginUnitIntents(
         if (kind === 'conversation') { conversation(characterId!, conversationId!, intent.path, intent); continue }
         const [field, id, ...fields] = intent.path.map(String)
         if (field === 'characters') {
-            if (id === '$order') emit(['order', 'characters'], intent)
-            else character(id, fields, intent)
+            // The place of a character in the list is not stored. The sidebar has an order of its own.
+            if (id !== '$order') character(id, fields, intent)
         } else if (field === 'botPresets' || field === 'personas') {
             const recordKind = field === 'botPresets' ? 'preset' : 'persona'
             if (id === '$order') emit(['order', recordKind === 'preset' ? 'presets' : 'personas'], intent)
@@ -84,5 +87,19 @@ export function pluginUnitIntents(
         else if (field === 'characterOrder') emit(['order', 'characters'], intent)
         else emit(['root', field], intent)
     }
-    return { units: [...new Map(units.map(unit => [unit.key, unit])).values()], wholeMessages }
+    const listed = intents.filter(({ path }) => kind === 'database' && path[0] === 'characters' && path.length === 2 && path[1] !== '$order')
+    if (listed.length) {
+        const submittedOrder = intents.find(({ path, type }) => path[0] === 'characterOrder' && path.length === 1 && type === 'set')
+        const root = { characterOrder: uniqueCharacterOrder(submittedOrder?.type === 'set' ? submittedOrder.value as CharacterOrder : sidebarOrder()) }
+        for (const intent of listed) {
+            const id = String(intent.path[1])
+            if (intent.type === 'delete') removeCharacterIdFromOrder(root, id)
+            else if ((intent.value as { trashTime?: number }).trashTime === undefined) appendCharacterIdToOrder(root, id)
+        }
+        emit(['order', 'characters'], { path: ['characterOrder'], type: 'set', value: root.characterOrder })
+    }
+    // An order can name records that the same write adds.
+    const isOrder = (unit: PluginUnitMutation) => unit.key.startsWith('["order"')
+    const unique = [...new Map(units.map(unit => [unit.key, unit])).values()]
+    return { units: [...unique.filter(unit => !isOrder(unit)), ...unique.filter(isOrder)], wholeMessages }
 }

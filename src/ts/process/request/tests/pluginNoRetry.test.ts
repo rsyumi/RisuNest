@@ -1,0 +1,161 @@
+// @vitest-environment node
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+
+import { LLMFlags, LLMFormat, LLMProvider, LLMTokenizer } from 'src/ts/model/types'
+
+const mocks = vi.hoisted(() => ({
+    db: {
+        aiModel: 'pluginmodel:::TestProvider',
+        subModel: 'pluginmodel:::TestProvider',
+        fallbackModels: {},
+        requestRetrys: 2,
+        maxResponse: 300,
+        temperature: 80,
+        useStreaming: false,
+        genTime: 1,
+    },
+    provider: vi.fn(),
+}))
+
+vi.mock('src/ts/storage/database.svelte', () => ({
+    getDatabase: () => mocks.db,
+    getCurrentCharacter: () => ({ type: 'character', chaId: 'character' }),
+    getCurrentChat: () => ({ id: 'chat' }),
+}))
+vi.mock('src/ts/globalApi.svelte', () => ({ fetchNative: vi.fn(), globalFetch: vi.fn() }))
+vi.mock('src/ts/tokenizer', () => ({ tokenizeNum: vi.fn() }))
+vi.mock('src/ts/util', () => ({ sleep: vi.fn() }))
+vi.mock('src/ts/process/mcp/mcp', () => ({ getTools: vi.fn() }))
+vi.mock('src/ts/process/models/nai', () => ({ NovelAIBadWordIds: [], stringlizeNAIChat: vi.fn() }))
+vi.mock('src/ts/process/prompt', () => ({ OobaParams: {} }))
+vi.mock('src/ts/process/stringlize', () => ({
+    getStopStrings: vi.fn(),
+    stringlizeAINChat: vi.fn(),
+    unstringlizeAIN: vi.fn(),
+    unstringlizeChat: (text: string) => text,
+}))
+vi.mock('src/ts/process/templates/chatTemplate', () => ({ applyChatTemplate: vi.fn() }))
+vi.mock('src/ts/process/transformers', () => ({ runTransformers: vi.fn() }))
+vi.mock('src/ts/process/request/anthropic', () => ({ requestClaude: vi.fn() }))
+vi.mock('src/ts/process/request/google', () => ({ requestGoogleCloudVertex: vi.fn() }))
+vi.mock('src/ts/process/request/openAI/requests', () => ({
+    requestOpenAI: vi.fn(),
+    requestOpenAILegacyInstruct: vi.fn(),
+    requestOpenAIResponseAPI: vi.fn(),
+}))
+
+vi.mock('src/ts/plugins/plugins.svelte', () => ({
+    pluginProcess: vi.fn(),
+    pluginV2: {
+        providers: new Map([['TestProvider', mocks.provider]]),
+        replacerbeforeRequest: new Set(),
+        replacerafterRequest: new Set(),
+    },
+}))
+
+vi.mock('src/ts/model/modellist', async () => ({
+    ...(await import('src/ts/model/types')),
+    getModelInfo: (id: string) => ({
+        id,
+        name: 'TestProvider',
+        internalID: id,
+        provider: LLMProvider.AsIs,
+        format: LLMFormat.Plugin,
+        flags: [LLMFlags.hasFullSystemPrompt],
+        parameters: [],
+        tokenizer: LLMTokenizer.Unknown,
+    }),
+}))
+
+vi.mock('src/ts/process/request/shared', () => ({
+    applyParameters: (data: unknown) => data,
+    applyAdditionalParameters: vi.fn(),
+    getAdditionalParameters: vi.fn(),
+}))
+
+vi.mock('src/ts/process/triggers', () => ({ runTrigger: vi.fn() }))
+
+vi.mock('src/ts/parser/parser.svelte', async () => (await import('src/ts/parser/parser.testSupport')).parserStubModule({
+    risuEscape: (text: string) => text,
+    risuUnescape: (text: string) => text,
+}))
+
+import { requestChatData } from '../request'
+
+function request(signal?: AbortSignal) {
+    return requestChatData({
+        formated: [{ role: 'user', content: 'hello' }],
+        bias: {},
+        tools: [],
+    }, 'model', signal)
+}
+
+describe('plugin provider failures', () => {
+    beforeEach(() => {
+        mocks.provider.mockReset()
+    })
+
+    it('is called once when a failed result sets noRetry', async () => {
+        mocks.provider.mockResolvedValue({ success: false, content: 'invalid request', noRetry: true })
+
+        const res = await request()
+
+        expect(mocks.provider).toHaveBeenCalledTimes(1)
+        expect(res).toMatchObject({ type: 'fail', result: 'invalid request' })
+    })
+
+    // Both halves of the emoji and of its bytes arrive in different chunks.
+    const text = ['invalid \ud83d', '\ude00 request'], bytes = new TextEncoder().encode(text.join(''))
+    it.each([
+        ['text', text, false, 'invalid 😀 request'],
+        ['bytes', [bytes.slice(0, 10), bytes.slice(10)], false, 'invalid 😀 request'],
+        ['text that breaks off', ['invalid '], true, 'invalid '],
+        ['nothing before it breaks off', [], true, 'Error: connection lost'],
+    ])('is called once and shows the error streamed as %s', async (_name, chunks, breaks, shown) => {
+        vi.spyOn(console, 'error').mockImplementation(() => undefined)
+        mocks.provider.mockImplementation(async () => {
+            const left = [...chunks]
+            return {
+                success: false,
+                content: new ReadableStream({
+                    pull(control) {
+                        if (left.length) control.enqueue(left.shift())
+                        else if (breaks) control.error(new Error('connection lost'))
+                        else control.close()
+                    },
+                }),
+                noRetry: true,
+            }
+        })
+
+        const res = await request()
+
+        expect(mocks.provider).toHaveBeenCalledTimes(1)
+        expect(res).toMatchObject({ type: 'fail', result: shown })
+    })
+
+    it('stops reading an error that is still streamed when the user cancels', async () => {
+        const abort = new AbortController(), cancel = vi.fn()
+        mocks.provider.mockImplementation(async () => ({
+            success: false,
+            content: new ReadableStream({ start: (control) => control.enqueue('invalid '), cancel }),
+        }))
+        vi.spyOn(console, 'error').mockImplementation(() => undefined)
+
+        const res = request(abort.signal)
+        await vi.waitFor(() => expect(mocks.provider).toHaveBeenCalled())
+        abort.abort()
+
+        expect(await res).toEqual({ type: 'fail', result: 'Aborted' })
+        expect(cancel).toHaveBeenCalled()
+    })
+
+    it('is retried up to requestRetrys when a failed result does not set noRetry', async () => {
+        mocks.provider.mockResolvedValue({ success: false, content: 'temporary error' })
+
+        const res = await request()
+
+        expect(mocks.provider).toHaveBeenCalledTimes(mocks.db.requestRetrys + 1)
+        expect(res).toMatchObject({ type: 'fail', result: 'temporary error' })
+    })
+})

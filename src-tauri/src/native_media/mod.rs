@@ -2,13 +2,14 @@ use crate::native_log::logged;
 use crate::asset_repository::PayloadCas;
 use crate::trust_boundary::is_lower_hex_byte;
 use image::codecs::gif::GifDecoder;
+use image::codecs::jpeg::JpegEncoder;
 use image::codecs::png::PngDecoder;
 use image::codecs::webp::WebPDecoder;
 use image::imageops::FilterType;
 use image::metadata::{LoopCount, Orientation};
 use image::{
-    AnimationDecoder, ColorType, Delay, DynamicImage, ImageDecoder, ImageFormat, ImageReader,
-    RgbaImage,
+    AnimationDecoder, ColorType, Delay, DynamicImage, GenericImageView, ImageDecoder, ImageFormat,
+    ImageReader, RgbaImage,
 };
 use serde::{
     de::{self, Visitor},
@@ -25,10 +26,12 @@ use tauri::http::{
     Method, Request, Response, StatusCode,
 };
 use tauri::{AppHandle, Manager};
+use inlay_metadata::{GenerationMetadata, MAX_METADATA_BYTES};
 
 pub(crate) mod ipc;
 mod canvas;
 mod animation_policy;
+mod inlay_metadata;
 mod thumbnail;
 
 const MAX_BODY_BYTES: u64 = 1024 * 1024;
@@ -43,6 +46,8 @@ const GIF_FAST_FRAME_DELAY_MS: u32 = 10;
 const SLOW_FRAME_DELAY_MS: u32 = 100;
 /// A leading frame without a delay of its own still has to advance the timeline.
 const FIRST_FRAME_MIN_DELAY_MS: u32 = 10;
+/// NovelAI hides text in the lowest alpha bit, which leaves an opaque image at 254 or 255.
+const OPAQUE_ALPHA_MIN: u8 = 254;
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -84,6 +89,9 @@ pub(crate) struct InlayEncodeOptions {
     animation_max_fps: u32,
     #[serde(default = "default_animation_decode_bytes")]
     animation_decode_bytes: u64,
+    /// Carry the generation metadata of the source over to a re-encoded image.
+    #[serde(default)]
+    preserve_metadata: bool,
 }
 
 fn default_animation_decode_bytes() -> u64 { 256 * 1024 * 1024 }
@@ -147,6 +155,7 @@ where
 #[serde(rename_all = "lowercase")]
 pub(crate) enum InlayEncodeFormat {
     Webp,
+    Jpeg,
     Png,
     Original,
 }
@@ -160,6 +169,7 @@ impl Default for InlayEncodeOptions {
             skip_reencode: false,
             animation_max_fps: 0,
             animation_decode_bytes: default_animation_decode_bytes(),
+            preserve_metadata: false,
         }
     }
 }
@@ -615,6 +625,7 @@ fn encode_animated_inlay_image(
     name: &str,
     options: &InlayEncodeOptions,
     source: InlayAnimation,
+    generation: &GenerationMetadata,
 ) -> Result<EncodedInlayImage<'static>, String> {
     let DecodedInlayAnimation {
         frames,
@@ -622,7 +633,7 @@ fn encode_animated_inlay_image(
         height,
         loop_count,
     } = decode_inlay_animation(data, source, options)?;
-    let encoded = if frames.len() == 1 {
+    let mut encoded = if frames.len() == 1 {
         let (buffer, _) = &frames[0];
         webp::Encoder::from_rgba(buffer.as_raw(), width, height)
             .encode_simple(false, f32::from(options.quality))
@@ -635,6 +646,7 @@ fn encode_animated_inlay_image(
     if encoded.len() >= data.len() {
         return Err("re-encoding the Inlay animation saved nothing".to_owned());
     }
+    generation.write_to(&mut encoded, ImageFormat::WebP, width, height);
     Ok(EncodedInlayImage {
         metadata: InlayImageMetadata {
             key: id.to_owned(),
@@ -650,6 +662,10 @@ fn encode_animated_inlay_image(
         },
         data: Cow::Owned(encoded),
     })
+}
+
+fn is_transparent(image: &DynamicImage) -> bool {
+    image.color().has_alpha() && image.pixels().any(|(_, _, pixel)| pixel[3] < OPAQUE_ALPHA_MIN)
 }
 
 fn encode_inlay_image<'a>(
@@ -670,12 +686,16 @@ fn encode_inlay_image<'a>(
         return Ok(preserved_inlay_image(id, data, name, None));
     }
     if let Some(source) = inlay_animation(format, data) {
+        let mut generation = GenerationMetadata::default();
         if let Ok(reader) = ImageReader::new(Cursor::new(data)).with_guessed_format() {
             if let Ok(mut decoder) = reader.into_decoder() {
                 if !matches!(decoder.icc_profile(), Ok(None)) {
                     let mut preserved = preserved_inlay_image(id, data, name, Some(decoder.dimensions()));
                     preserved.metadata.preservation_reason = Some("color-profile".to_owned());
                     return Ok(preserved);
+                }
+                if options.preserve_metadata {
+                    generation = GenerationMetadata::read(data, &mut decoder, MAX_METADATA_BYTES);
                 }
             }
         }
@@ -686,7 +706,7 @@ fn encode_inlay_image<'a>(
                 preserved.metadata.preservation_reason = Some("animation-cost".to_owned());
                 return Ok(preserved);
             }
-            if let Ok(encoded) = encode_animated_inlay_image(id, data, name, &options, source) {
+            if let Ok(encoded) = encode_animated_inlay_image(id, data, name, &options, source, &generation) {
                 return Ok(encoded);
             }
         }
@@ -727,8 +747,23 @@ fn encode_inlay_image<'a>(
             return Ok(preserved);
         }
     }
+    let mut generation = if options.preserve_metadata {
+        GenerationMetadata::read(data, &mut decoder, MAX_METADATA_BYTES)
+    } else {
+        GenerationMetadata::default()
+    };
     let Ok(mut decoded) = DynamicImage::from_decoder(decoder) else {
         return Ok(preserved_inlay_image(id, data, name, None));
+    };
+    // Scaling would lose the hidden text.
+    if options.preserve_metadata && generation.is_empty() {
+        generation.read_stealth(&decoded);
+    }
+    // Scaling can lower the alpha of an opaque image that hid text below the limit.
+    let keeps_alpha = match options.format {
+        InlayEncodeFormat::Jpeg => is_transparent(&decoded),
+        InlayEncodeFormat::Webp => generation.is_empty() || is_transparent(&decoded),
+        _ => true,
     };
     decoded.apply_orientation(orientation);
     if needs_resize {
@@ -741,9 +776,22 @@ fn encode_inlay_image<'a>(
     }
     let (output_width, output_height) = (decoded.width(), decoded.height());
     // Encoding the decoded pixels directly avoids holding a converted copy beside them.
-    let (encoded, mime, ext) = match options.format {
+    let (mut encoded, format) = match options.format {
         InlayEncodeFormat::Original => unreachable!(),
-        InlayEncodeFormat::Png => {
+        InlayEncodeFormat::Jpeg if !keeps_alpha => {
+            let image = match decoded.color() {
+                ColorType::L8 | ColorType::Rgb8 => decoded,
+                _ => DynamicImage::ImageRgb8(decoded.into_rgb8()),
+            };
+            let mut value = Vec::new();
+            // JPEG holds no side over 65535 pixels.
+            if image.write_with_encoder(JpegEncoder::new_with_quality(&mut value, options.quality)).is_err() {
+                return Ok(preserved_inlay_image(id, data, name, Some((width, height))));
+            }
+            (value, ImageFormat::Jpeg)
+        }
+        // JPEG has no transparency, so a transparent image is stored as PNG.
+        InlayEncodeFormat::Png | InlayEncodeFormat::Jpeg => {
             let image = match decoded.color() {
                 ColorType::L8 | ColorType::La8 | ColorType::Rgb8 | ColorType::Rgba8 => decoded,
                 _ => DynamicImage::ImageRgba8(decoded.into_rgba8()),
@@ -752,10 +800,12 @@ fn encode_inlay_image<'a>(
             image
                 .write_to(&mut Cursor::new(&mut value), ImageFormat::Png)
                 .map_err(|error| format!("failed to encode PNG Inlay image: {error}"))?;
-            (value, "image/png", "png")
+            (value, ImageFormat::Png)
         }
         InlayEncodeFormat::Webp => {
-            let encoded = if decoded.color().has_alpha() {
+            // An alpha channel that only hid the text is not needed beside the copied text.
+            let has_alpha = decoded.color().has_alpha() && keeps_alpha;
+            let encoded = if has_alpha {
                 let rgba = decoded.into_rgba8();
                 webp::Encoder::from_rgba(rgba.as_raw(), output_width, output_height)
                     .encode_simple(false, options.quality as f32)
@@ -768,16 +818,18 @@ fn encode_inlay_image<'a>(
             let Ok(value) = encoded else {
                 return Ok(preserved_inlay_image(id, data, name, Some((width, height))));
             };
-            (value.to_vec(), "image/webp", "webp")
+            (value.to_vec(), ImageFormat::WebP)
         }
     };
+    generation.write_to(&mut encoded, format, output_width, output_height);
+    let (mime, ext) = inlay_media_type(Some(format), name);
     let metadata = InlayImageMetadata {
         key: id.to_owned(),
         kind: "inlay".to_owned(),
         size: encoded.len() as u64,
-        mime: mime.to_owned(),
+        mime,
         name: name.to_owned(),
-        ext: ext.to_owned(),
+        ext,
         inlay_type: "image".to_owned(),
         width: Some(output_width),
         height: Some(output_height),

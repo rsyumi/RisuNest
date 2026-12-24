@@ -5,7 +5,7 @@ vi.mock('src/ts/parser/parser.svelte', async () => (await import('src/ts/parser/
 
 import { mount, tick, unmount } from 'svelte'
 import { language } from 'src/lang'
-import { alertStore } from 'src/ts/stores.svelte'
+import { alertStore, selectedCharID } from 'src/ts/stores.svelte'
 import { getDatabase, setDatabaseLite, type Database } from 'src/ts/storage/database.svelte'
 import OtherBotSettings from './OtherBotSettings.svelte'
 
@@ -63,7 +63,7 @@ beforeEach(() => {
         sdProvider: 'wavespeed',
         usePlainFetch: true,
     } as Database)
-    vi.stubGlobal('fetch', async () => Response.json({
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json({
         code: 200,
         data: [edit, unpriced, draw].map(({ loras, ...model }) => ({
             ...model,
@@ -74,7 +74,6 @@ beforeEach(() => {
 
 afterEach(() => {
     alertStore.set({ type: 'none', msg: '' })
-    vi.unstubAllGlobals()
     vi.restoreAllMocks()
 })
 
@@ -120,5 +119,78 @@ describe('WaveSpeed settings', () => {
         expect(config).toMatchObject({
             reference_mode: '', reference_image: undefined, reference_base64image: undefined,
         })
+    })
+})
+
+describe('the largest HypaV3 memory ratio', () => {
+    const { hypaV3Settings } = language
+    const ratio = () => [...document.querySelectorAll('span')]
+        .find((node) => node.textContent.trim() === hypaV3Settings.maxMemoryTokensRatioLabel)
+        ?.parentElement!.querySelector<HTMLInputElement>('input[disabled]')!.value
+    const settled = (value: string) => vi.waitFor(() => expect(ratio()).toBe(value), { timeout: 10_000 })
+
+    function openMemorySettings(selected: number) {
+        const owner = (chaId: string, messages: string[]) => ({
+            type: 'character', chaId, name: chaId, desc: '', firstMessage: '', emotionImages: [], chatPage: 0,
+            chats: [{ id: `${chaId}-chat`, fmIndex: -1, message: messages.map((data) => ({ role: 'user', data })) }],
+        })
+        setDatabaseLite({
+            hypaV3: true,
+            hypaV3PresetId: 0,
+            hypaV3Presets: [4, 1].map((queryChatCount) => ({ name: `Keeps ${queryChatCount}`, settings: { queryChatCount } })),
+            characters: [owner('short', []), owner('long', ['a', 'b', 'c', 'd'])],
+            aiModel: 'reverse_proxy',
+            customTokenizer: 'o200k_base',
+            maxContext: 1000,
+            maxResponse: 100,
+            loreBookToken: 0,
+            promptTemplate: [{ type: 'description' }],
+            promptSettings: { trimStartNewChat: true },
+        } as unknown as Database)
+        selectedCharID.set(selected)
+        const settings = mount(OtherBotSettings, { target: document.body })
+        onTestFinished(async () => {
+            await unmount(settings)
+            selectedCharID.set(-1)
+        })
+        return getDatabase()
+    }
+
+    it('shows the ratio with what the rest of the context holds', async () => {
+        const db = openMemorySettings(0)
+        // 50 spare tokens, 3 for each empty message and a response for each of the 3 missing ones.
+        await settled('0.64')
+        button(hypaV3Settings.overheadBreakdownLabel).click()
+        await tick()
+        const shown = document.body.textContent
+        expect(shown).toContain(`${hypaV3Settings.overheadItems.recentChats} 303 (30.3%)`)
+        expect(shown).toContain(`${hypaV3Settings.overheadTotalLabel} 356 (35.6%)`)
+        expect(shown).not.toContain(hypaV3Settings.overheadItems.lorebook)
+
+        db.maxResponse = 200
+        await tick()
+        expect(ratio()).toBe('0.64')
+        await settled('0.34')
+    })
+
+    it('shows no ratio of the character or preset that was open before', async () => {
+        const db = openMemorySettings(0)
+        await settled('0.64')
+        selectedCharID.set(1)
+        await tick()
+        expect(ratio()).toBe('')
+        await settled('0.93')
+
+        db.hypaV3PresetId = 1
+        await tick()
+        expect(ratio()).toBe('')
+        await settled('0.94')
+    })
+
+    it('asks for a character when none is open', async () => {
+        openMemorySettings(-1)
+        await tick()
+        expect(document.body.textContent).toContain(hypaV3Settings.maxMemoryTokensRatioNoCharacter)
+        expect(ratio()).toBeUndefined()
     })
 })

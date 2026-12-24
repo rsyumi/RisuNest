@@ -8,7 +8,7 @@
     let { label, tone }: Props = $props()
 </script>
 
-<span class="status" data-tone={tone} aria-live="polite"><span class="status-dot" aria-hidden="true"></span>{label}</span>
+<span class="risunest-ui status" data-tone={tone} aria-live="polite"><span class="status-dot" aria-hidden="true"></span>{label}</span>
 
 <style>
     .status {

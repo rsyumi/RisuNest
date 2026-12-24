@@ -29,6 +29,7 @@ const fixture = vi.hoisted(() => ({
         setChatToIndex: vi.fn(),
         setDatabase: vi.fn(),
         setDatabaseLite: vi.fn(),
+        patchDatabase: vi.fn(),
         getDatabaseSnapshot: vi.fn(),
         getDatabaseSnapshotStream: vi.fn(),
     },
@@ -102,6 +103,7 @@ vi.mock('src/ts/process/index.svelte', async () => (await import('./v3Host.testS
 vi.mock('src/ts/model/modellist', async () => (await import('./v3Host.testSupport')).modellistModule())
 vi.mock('src/ts/process/request/request', async () => (await import('./v3Host.testSupport')).requestModule())
 vi.mock('src/ts/process/modules', async () => (await import('./v3Host.testSupport')).modulesModule())
+vi.mock('src/ts/process/transformers', async () => (await import('./v3Host.testSupport')).transformersModule())
 vi.mock('src/ts/process/ttsHooks', async () => (await import('./v3Host.testSupport')).ttsHooksModule())
 vi.mock('src/ts/storage/persistentDataRuntime.svelte', async () => (await import('./v3Host.testSupport')).persistentRuntimeModule())
 vi.mock('../pluginDatabaseAccess', async () => (await import('./v3Host.testSupport')).pluginDatabaseAccessModule({
@@ -114,6 +116,9 @@ vi.mock('../pluginDatabaseAccess', async () => (await import('./v3Host.testSuppo
 import { executePluginV3, loadV3Plugins, resetAllPluginPermissions, customV3ProviderMetaStore } from './v3.svelte'
 import { alertConfirm, alertPluginPermissions } from 'src/ts/alert'
 import { createInlayFromData, getInlayAsset } from 'src/ts/process/files/inlays'
+import { runEmbedding } from 'src/ts/process/transformers'
+import { attachPluginReadProvenance, getPluginReadToken } from '../pluginReadBaselines'
+import { applyDatabasePatch } from './databaseFieldAccess'
 import { customProviderStore, pluginV2 } from '../plugins.svelte'
 import { get } from 'svelte/store'
 import { getPluginPermissionStore } from 'src/ts/storage/nativePluginPermissions'
@@ -153,6 +158,7 @@ describe('Plugin v3 full-object access routing', () => {
         fixture.scopedAccess.setChatToIndex.mockReset()
         fixture.scopedAccess.setDatabase.mockReset()
         fixture.scopedAccess.setDatabaseLite.mockReset()
+        fixture.scopedAccess.patchDatabase.mockReset()
         fixture.permissionValues.clear()
         vi.mocked(alertConfirm).mockResolvedValue(true)
         pluginName = `contract-plugin-${crypto.randomUUID()}`
@@ -301,6 +307,54 @@ describe('Plugin v3 full-object access routing', () => {
         expect(fixture.scopedAccess.getDatabaseSnapshot).not.toHaveBeenCalled()
         expect(fixture.scopedAccess.getDatabaseSnapshotStream).not.toHaveBeenCalled()
     })
+
+    it('refuses a malformed getDatabase filter before it asks for permission', async () => {
+        await expect(fixture.api!.getDatabase('all', { include: { aiModel: ['name'] } })).rejects.toThrow('getDatabase cannot filter "aiModel": it is not one of the allowed database keys')
+        expect(alertConfirm).not.toHaveBeenCalled()
+    })
+
+    const testOperation = { op: 'test', path: ['customCSS'], value: '' }, replaceOperation = { op: 'replace', path: ['customCSS'], value: 'edited' }
+    it.each([
+        ['db', [testOperation, replaceOperation], ['db']],
+        ['dbWrite', [testOperation, replaceOperation], ['db', 'dbWrite']],
+        ['dbWrite', [replaceOperation], ['dbWrite']],
+        [null, [testOperation, replaceOperation], ['db', 'dbWrite']],
+        [null, [replaceOperation], ['dbWrite']],
+    ] as const)('answers patchDatabase with whether it may write, and asks to read only for a test (declined=%s, %j)', async (declined, operations, asked) => {
+        const consents = { db: language.getFullDatabaseConsent.replace('{}', pluginName), dbWrite: language.dbWriteConsent.replace('{}', pluginName) }
+        vi.mocked(alertConfirm).mockImplementation(async (message) => declined === null || message !== consents[declined])
+
+        await expect(fixture.api!.patchDatabase(operations)).resolves.toBe(declined === null)
+
+        expect(vi.mocked(alertConfirm).mock.calls.map(([message]) => message)).toEqual(asked.map((permission) => consents[permission]))
+        expect(fixture.scopedAccess.patchDatabase.mock.calls.map(([received]) => received)).toEqual(declined === null ? [operations] : [])
+    })
+
+    it('keeps the installed plugins and the storage index out of a patch', async () => {
+        await fixture.api!.patchDatabase([replaceOperation])
+        const { readOnlyPaths } = fixture.scopedAccess.patchDatabase.mock.calls[0][1]
+        for (const path of [['plugins'], ['pluginCustomStorage', '_coldpluginIndex'], ['pluginCustomStorage', '_coldplugin']]) {
+            expect(() => applyDatabasePatch({ plugins: [], pluginCustomStorage: {} }, [{ op: 'replace', path, value: 'edited' }],
+                { allowedKeys: ['plugins', 'pluginCustomStorage'], readOnlyPaths })).toThrow('is read-only')
+        }
+    })
+
+    it.each(['setDatabase', 'setDatabaseLite'] as const)('leaves a key that was read in part out of %s, and keeps the rest of the read', async (method) => {
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+        const partial = { characters: [{ chaId: 'active' }], customCSS: 'edited', __partialKeys: ['characters'] }
+        attachPluginReadProvenance(partial, [{ path: [], token: 'read' }])
+        fixture.scopedAccess[method].mockImplementation(async (database: object) => {
+            expect(database).toEqual({ customCSS: 'edited' })
+            expect(getPluginReadToken(database)).toBe('read')
+            attachPluginReadProvenance(database, [{ path: [], token: 'saved' }])
+        })
+
+        await fixture.api![method](partial)
+
+        expect(fixture.scopedAccess[method]).toHaveBeenCalledOnce()
+        expect(getPluginReadToken(partial)).toBe('saved')
+        expect(warn).toHaveBeenCalledWith(`Plugin "${pluginName}" attempted to write field-filtered "characters" using ${method}. The change was ignored. Use patchDatabase for partial updates.`)
+    })
 })
 
 
@@ -311,6 +365,7 @@ describe('Plugin v3 runtime consent and ownership', () => {
         fixture.pluginPermissionReads.mockImplementation(async (key: string) => fixture.permissionValues.get(key) ?? null)
         vi.mocked(alertConfirm).mockReset().mockResolvedValue(true)
         vi.mocked(alertPluginPermissions).mockReset()
+        fixture.scopedAccess.setDatabaseLite.mockReset()
         fixture.replacers.clear()
         fixture.database.plugins = [
             { name: 'owner', script: 'original', realArg: { marker: 'own' } },
@@ -503,7 +558,7 @@ describe('Plugin v3 runtime consent and ownership', () => {
         expect(alertConfirm).toHaveBeenCalledTimes(2)
     })
 
-    it.each(['db', 'dbWrite'])('honors periodic upfront %s grants across reload and rechecks at the deadline', async (permission) => {
+    it.each(['db', 'dbWrite', 'embedding'])('honors periodic upfront %s grants across reload and rechecks at the deadline', async (permission) => {
         let now = 1000
         vi.spyOn(Date, 'now').mockImplementation(() => now)
         const first = await start()
@@ -573,6 +628,87 @@ describe('Plugin v3 runtime consent and ownership', () => {
         expect(fixture.permissionValues.size).toBe(0)
         expect(fixture.scopedAccess.setDatabaseLite).not.toHaveBeenCalled()
         expect(createInlayFromData).not.toHaveBeenCalled()
+    })
+
+    it('searches documents by similarity once embedding is allowed, counting a repeated document once', async () => {
+        const api = await start()
+        await expect(api.similaritySearchScored('cat', ['dog', 'cat', 'dog'])).resolves.toEqual([['cat', 1], ['dog', 0]])
+        // The second search reads every vector from the cache.
+        await expect(api.similaritySearchScored('dog', ['dog', 'cat', 'dog'])).resolves.toEqual([['dog', 1], ['cat', 0]])
+        expect(alertConfirm).toHaveBeenCalledExactlyOnceWith(language.embeddingConsent.replace('{}', 'owner'))
+    })
+
+    it('answers embedding calls without a result or an argument error while embedding is declined', async () => {
+        const api = await start()
+        const index = await api.createEmbeddingIndex()
+        await index.addText(['cat'])
+        await resetAllPluginPermissions()
+        vi.mocked(alertConfirm).mockResolvedValue(false)
+        vi.mocked(runEmbedding).mockClear()
+
+        await expect(api.similaritySearchScored(1, 'cat')).resolves.toEqual([])
+        await expect(api.createEmbeddingIndex()).resolves.toBeNull()
+        await expect(index.addText('dog')).resolves.toBeUndefined()
+        await expect(index.similaritySearchScored(1)).resolves.toEqual([])
+        expect(runEmbedding).not.toHaveBeenCalled()
+    })
+
+    it('names the embedding argument that has the wrong type', async () => {
+        const api = await start()
+        const index = await api.createEmbeddingIndex()
+        await expect(api.similaritySearchScored(1, ['cat'])).rejects.toThrow('query must be a string')
+        await expect(api.similaritySearchScored('cat', 'cat')).rejects.toThrow('documents must be an array of strings')
+        await expect(api.similaritySearchScored('cat', ['cat', 1])).rejects.toThrow('documents must be an array of strings')
+        await expect(index.addText('cat')).rejects.toThrow('texts must be an array of strings')
+        await expect(index.addText(['cat', 1])).rejects.toThrow('texts must be an array of strings')
+        await expect(index.similaritySearchScored(1)).rejects.toThrow('query must be a string')
+    })
+
+    it('keeps the texts of an embedding index between calls and holds each one once', async () => {
+        const api = await start()
+        const index = await api.createEmbeddingIndex()
+        await index.addText(['cat', 'cat'])
+        await expect(index.similaritySearchScored('cat')).resolves.toEqual([['cat', 1]])
+
+        await index.addText(['cat'])
+        await Promise.all([index.addText(['dog', 'cat dog']), index.addText(['cat dog', 'dog'])])
+        await expect(index.similaritySearchScored('cat dog')).resolves.toEqual([['cat dog', 2], ['dog', 1], ['cat', 1]])
+        await expect((await api.createEmbeddingIndex()).similaritySearchScored('cat')).resolves.toEqual([])
+    })
+
+    it('takes a text again after its embedding failed, without repeating the ones the index kept', async () => {
+        const api = await start()
+        await api.similaritySearchScored('cat', ['cat'])
+        const index = await api.createEmbeddingIndex()
+        vi.mocked(runEmbedding).mockRejectedValueOnce(new Error('embedding failed'))
+        await expect(index.addText(['cat', 'dog'])).rejects.toThrow('embedding failed')
+
+        await index.addText(['cat', 'dog'])
+        await expect(index.similaritySearchScored('dog')).resolves.toEqual([['dog', 1], ['cat', 0]])
+    })
+
+    it('stops embedding when the plugin unloads', async () => {
+        const api = await start()
+        const index = await api.createEmbeddingIndex()
+        await index.addText(['cat'])
+        vi.mocked(runEmbedding).mockClear()
+        const waiting: (() => void)[] = []
+        const embed = async (texts: string[]) => {
+            await new Promise<void>((resolve) => { waiting.push(resolve) })
+            return texts.map(() => new Float32Array(3))
+        }
+        vi.mocked(runEmbedding).mockImplementationOnce(embed).mockImplementationOnce(embed)
+        const search = api.similaritySearchScored('dog', ['dog'])
+        const add = index.addText(['bird'])
+        await vi.waitFor(() => expect(waiting).toHaveLength(2))
+
+        await loadV3Plugins([])
+        for (const resolve of waiting) resolve()
+
+        await expect(search).rejects.toThrow()
+        await expect(add).rejects.toThrow()
+        await expect(index.similaritySearchScored('cat')).resolves.toEqual([])
+        expect(runEmbedding).toHaveBeenCalledTimes(2)
     })
 
     it('replaces provider metadata and cleans up the currently owned registration', async () => {

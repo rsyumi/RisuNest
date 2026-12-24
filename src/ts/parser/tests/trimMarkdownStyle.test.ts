@@ -4,6 +4,7 @@ import { describe, it, expect, vi } from 'vitest'
 import { writable } from 'svelte/store'
 import css from '@adobe/css-tools'
 import { ParseMarkdown, parseOnboardingHTML, trimMarkdown } from '../parser.svelte'
+import { hiddenImageDataUri } from '../hideImages'
 import { DBState } from '../../stores.svelte'
 import { DisplayReadRecord } from '../../process/scriptVariableReads'
 import { DeferredInlayMarkerRegistry } from '../../process/files/inlayRenderSource'
@@ -83,8 +84,8 @@ describe('trimMarkdown style handling', () => {
             true,
         ))
 
-        expect(body.querySelector('img')?.getAttribute('src')).toBe('/none.webp')
-        expect(body.querySelector('div')?.getAttribute('style')).not.toContain('url(')
+        expect(body.querySelector('img')?.getAttribute('src')).toBe(hiddenImageDataUri())
+        expect(body.querySelector('div')?.getAttribute('style')).toBe(`background-image:url("${hiddenImageDataUri()}")`)
     })
 
     it('decodes <style> into a scoped style tag', async () => {
@@ -199,9 +200,38 @@ describe('trimMarkdown style handling', () => {
 })
 
 describe('onboarding HTML rendering', () => {
+    const char = { type: 'character', chaId: 'synthetic', name: 'Synthetic', additionalAssets: [], emotionImages: [] } as any
+
+    it('reads chat variables from the given source everywhere and never writes one', async () => {
+        const chat = DBState.db.characters[0].chats[0]
+        chat.scriptstate = { $page: '1', $count: '10', $css: '.p{color:red}', $color: 'red' }
+        const html = [
+            '{{getvar::page}}', '{{? $count + 1}}', '{{calc::$count * 2}}',
+            '{{#if {{equal::{{getvar::page}}::2}}}}if{{/if}}', '{{#when::page::vis::2}}when{{/when}}', '{{#if {{? $count = 3}}}}math{{/if}}',
+        ].join('|') + '{{setvar::page::9}}{{addvar::count::5}}<style>{{getvar::css}}</style>'
+        const render = async (variables?: Record<string, string>) => {
+            const registry = new DeferredInlayMarkerRegistry()
+            const body = parse(await parseOnboardingHTML(html, char, registry, variables && ((key) => variables[key] ?? 'null')))
+            registry.clear()
+            return [body.textContent!.split('{{')[0], body.querySelector('style')!.textContent]
+        }
+        const css = '.p{color:{{getvar::color}}}'
+        try {
+            expect(await render({ page: '2', count: '3', css, color: 'blue' }))
+                .toEqual(['2|4|6|if|when|math', '.chattext .x-risu-p{color:blue;}'])
+            expect(await render({ page: '3', count: '4', css, color: 'green' }))
+                .toEqual(['3|5|8|||', '.chattext .x-risu-p{color:green;}'])
+            expect(await render()).toEqual(['1|11|20|||', '.chattext .x-risu-p{color:red;}'])
+            expect(chat.scriptstate).toEqual({ $page: '1', $count: '10', $css: '.p{color:red}', $color: 'red' })
+        } finally {
+            delete chat.scriptstate
+        }
+    })
+
     it('scopes creator styles and keeps the variable bindings that chat messages drop', async () => {
-        const char = { type: 'character', chaId: 'synthetic', name: 'Synthetic', additionalAssets: [], emotionImages: [] } as any
-        const choice = '<button class="selected" risu-change-var-name="route" risu-change-var-value="a" onclick="alert(1)">A</button>'
+        const attributes = { 'risu-change-var-name': 'route', 'risu-change-var-value': 'a', 'risu-change-var-mode': 'toggle', 'risu-onboarding-action': 'done' }
+        const bindings = Object.entries(attributes).map(([name, value]) => `${name}="${value}"`).join(' ')
+        const choice = `<button class="selected" ${bindings} onclick="alert(1)">A</button>`
         const render = async (html: string) => {
             const registry = new DeferredInlayMarkerRegistry()
             try {
@@ -212,7 +242,7 @@ describe('onboarding HTML rendering', () => {
         }
         for (const body of [await render(choice), await render(`<style>.selected { color: red; }</style>${choice}<script>bad()</script>`)]) {
             const button = body.querySelector('button')!
-            expect([button.getAttribute('risu-change-var-name'), button.getAttribute('risu-change-var-value')]).toEqual(['route', 'a'])
+            expect(Object.fromEntries(Object.keys(attributes).map((name) => [name, button.getAttribute(name)]))).toEqual(attributes)
             expect(button.getAttribute('class')).toBe('x-risu-selected')
             expect(button.hasAttribute('onclick')).toBe(false)
             expect(body.querySelector('script')).toBeNull()
@@ -222,7 +252,6 @@ describe('onboarding HTML rendering', () => {
         expect(styled.querySelector('style')!.textContent).toBe('.chattext .x-risu-selected{color:red;}')
 
         const message = parse(await ParseMarkdown(choice, null, 'back'))
-        expect(message.querySelector('button')!.hasAttribute('risu-change-var-name')).toBe(false)
-        expect(message.querySelector('button')!.hasAttribute('risu-change-var-value')).toBe(false)
+        for (const name of Object.keys(attributes)) expect(message.querySelector('button')!.hasAttribute(name)).toBe(false)
     })
 })

@@ -135,6 +135,7 @@
         refreshConversationStartParser?: (totalMessages?: number, snapshot?: ConversationViewportSnapshot, forced?: boolean) => void
         updateConversationStartPresentation?: (state: { resolvedImage: string }) => void
         updateStreamingDisplay?: (state: {
+            isStreaming: boolean
             isOptimizedStreamingMessage: boolean
             streamingOptimizationMode: StreamingDisplayOptimizationMode
             rawStreamingText: string
@@ -1128,7 +1129,7 @@
                 const element = ensureElement(key, row.index)
                 currentRenderKeys.add(key)
                 renderConversationStart(key, element, totalMessages)
-                element.classList.remove('is-latest-chat-row')
+                element.classList.toggle('is-latest-chat-row', totalMessages === 0)
                 orderedElements.push(element)
                 continue
             }
@@ -1154,15 +1155,16 @@
                 ? (userIconPortrait ?? false)
                 : ((currentCharacter as character).largePortrait ?? false)
             const activeStreamingMessage = index === activeStreamingIndex && message.role === 'char'
+            const isStreaming =
+                currentChat?.isStreaming === true &&
+                index === totalMessages - 1 &&
+                message.role === 'char'
             const chatViewReport = {
                 characterId: currentCharacter.chaId,
                 conversationId: currentChat?.id,
                 index,
                 message,
-                streaming:
-                    currentChat?.isStreaming === true &&
-                    index === totalMessages - 1 &&
-                    message.role === 'char',
+                streaming: isStreaming,
             }
             const bookmarked = currentChat?.bookmarks?.includes(message.chatId ?? '') ?? false
             const renderSignature = createChatRenderSignature({
@@ -1334,6 +1336,7 @@
                             // its canonical render. Keep the preview visible meanwhile.
                             untrack(() =>
                                 instance?.updateStreamingDisplay?.({
+                                    isStreaming,
                                     isOptimizedStreamingMessage: activeStreamingMessage,
                                     streamingOptimizationMode: performanceMode,
                                     rawStreamingText: message.data,
@@ -1410,6 +1413,7 @@
                                 name: message.role === 'user' ? currentUsername : currentCharacter.name,
                                 isComment: message.isComment ?? false,
                                 disabled: message.disabled ?? false,
+                                isStreaming,
                                 isOptimizedStreamingMessage: activeStreamingMessage,
                                 streamingOptimizationMode: performanceMode,
                                 rawStreamingText: message.data,
@@ -1449,6 +1453,7 @@
                     })
                 }
                 instance?.updateStreamingDisplay?.({
+                    isStreaming,
                     isOptimizedStreamingMessage: activeStreamingMessage,
                     streamingOptimizationMode: performanceMode,
                     rawStreamingText: message.data,
@@ -3466,7 +3471,7 @@
             >
                 <span>{language.chatDataLoadFailed}</span>
                 <button
-                    class="rounded-lg border border-borderc px-3 py-1.5 hover:bg-darkbg"
+                    class="risu-btn risu-btn-outlined rounded-lg border border-borderc px-3 py-1.5 hover:bg-darkbg"
                     data-chat-load-retry
                     onclick={retryInitialSourceRows}
                 >
@@ -3485,7 +3490,7 @@
     >
         <span>{language.chatDataLoadFailed}</span>
         <button
-            class="rounded-lg border border-borderc px-3 py-1.5 hover:bg-darkbg"
+            class="risu-btn risu-btn-outlined rounded-lg border border-borderc px-3 py-1.5 hover:bg-darkbg"
             data-chat-load-retry
             onclick={retryInitialSourceRows}
         >

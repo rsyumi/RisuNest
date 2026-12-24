@@ -33,7 +33,7 @@ export async function runOfficialAccountMeasurements(store: PersistentDataStore,
     }
     const jobs: NativeFileJobDependencies = { isTauri: () => true, invoke: measuredInvoke, wait: milliseconds => new Promise(resolve => setTimeout(resolve, milliseconds)) }
     const account: Pick<AccountStorage, 'readAssetsFromNative'> = {
-        readAssetsFromNative: async attempt => await attempt({ credential: { kind: 'risu-auth', token: 'synthetic' }, reauthenticated: false }) === 'done' ? 'done' : 'unauthenticated',
+        readAssetsFromNative: async attempt => await attempt({ credential: { kind: 'risu-auth', token: 'synthetic' }, reauthenticated: false, progressed: () => {} }) === 'done' ? 'done' : 'unauthenticated',
     }
     const observedStore = new Proxy(store, { get(target, property) {
         const value = Reflect.get(target, property)

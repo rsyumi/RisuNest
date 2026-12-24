@@ -2,6 +2,7 @@ import { parseArray, makeArray } from '../cbsPure';
 import DOMPurify from 'dompurify';
 import { prepareYouTubeIframe } from './youtubeEmbed';
 import { hasCbsSyntax } from './cbsSyntax';
+import { applyHiddenImageTheme, hiddenImageSrc, hideCssImageUrls, hideStyleRuleImages, hideStyleSheetImages, isSpacerImage, type HiddenImageColors } from './hideImages';
 import { CbsHistoryAccessError, type CbsHistoryAccess } from '../cbsHistoryAccess';
 import type { SharedHistory } from '../process/sharedHistory';
 import markdownit from 'markdown-it'
@@ -18,7 +19,7 @@ import { untrack } from 'svelte';
 import { get } from 'svelte/store';
 import css, { type CssAtRuleAST, type CssDeclarationAST } from '@adobe/css-tools'
 import { selectedCharID } from '../stores.svelte';
-import { calcString } from '../process/infunctions';
+import { calculateCbsExpression } from '../process/cbsArithmetic';
 import { findCharacterbyId, getPersonaPrompt, getUserIcon, getUserName, pickHashRand, replaceAsync} from '../util';
 import { getInlayAssetMetadata } from '../process/files/inlays';
 import { DeferredInlayMarkerRegistry, getInlayRenderSources, renderDeferredInlaySourceMarkup, type InlayRenderSource } from '../process/files/inlayRenderSource';
@@ -27,6 +28,7 @@ import hljs from 'highlight.js/lib/core'
 import 'highlight.js/styles/atom-one-dark.min.css'
 import { language } from 'src/lang';
 import katex from 'katex'
+import { replaceThoughtBlocks } from './thoughts'
 import { getStreamingThoughtPreview, renderStreamingThoughtPreview } from './streamingThoughtPreview'
 import type { StreamingThoughtMode } from '../storage/database.svelte'
 import { getModelInfo } from '../model/modellist';
@@ -67,6 +69,7 @@ md.disable(['code'])
 mdHighlight.disable(['code'])
 
 let activeSanitizeHideAllImages: boolean | undefined
+const sanitizerHidesImages = () => activeSanitizeHideAllImages ?? !!DBState.db?.hideAllImages
 
 DOMPurify.addHook("uponSanitizeElement", (node: HTMLElement, data) => {
     if (data.tagName === "iframe") {
@@ -74,18 +77,10 @@ DOMPurify.addHook("uponSanitizeElement", (node: HTMLElement, data) => {
           return node.parentNode.removeChild(node);
        }
     }
+    if(sanitizerHidesImages()){
+        hideElementImages(node, data.tagName)
+    }
     if(data.tagName === 'img'){
-        // Hide external images when hideAllImages is enabled
-        if(activeSanitizeHideAllImages ?? DBState.db?.hideAllImages){
-            const src = node.getAttribute("src") || "";
-            // Replace with placeholder if it's an external/loaded image
-            if(src && !src.startsWith('data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP')){
-                node.setAttribute("src", "/none.webp");
-                node.setAttribute("alt", "?");
-            }
-            return;
-        }
-        
         const loading = node.getAttribute("loading")
         if(!loading){
             node.setAttribute("loading","lazy")
@@ -97,18 +92,68 @@ DOMPurify.addHook("uponSanitizeElement", (node: HTMLElement, data) => {
     }
 });
 
-DOMPurify.addHook("uponSanitizeAttribute", (node, data) => {
-    switch(data.attrName){
-        case 'style':{
-            // Remove background-image URLs when hideAllImages is enabled
-            if((activeSanitizeHideAllImages ?? DBState.db?.hideAllImages) && data.attrValue){
-                // Remove background-image property from inline styles
-                data.attrValue = data.attrValue.replace(/background(-image)?:\s*url\([^)]*\);?/gi, '')
-                // Also remove background property if it contains url()
-                data.attrValue = data.attrValue.replace(/background:\s*[^;]*url\([^)]*\)[^;]*;?/gi, '')
-            }
-            break
+/**
+ * Swaps image sources on an element for the hidden image placeholder. Runs
+ * before the attributes are sanitized, so what it sets still goes through the
+ * attribute hooks below.
+ */
+function hideElementImages(node:Element, tagName:string){
+    const isImageInput = tagName === 'input' && node.getAttribute('type')?.toLowerCase() === 'image'
+    if(tagName === 'img' || isImageInput){
+        if(!isSpacerImage(node.getAttribute('src') ?? '') || node.hasAttribute('srcset')){
+            node.setAttribute('src', hiddenImageSrc)
+            node.setAttribute('alt', '')
+            // picked up by styles.css for a default size
+            node.setAttribute('data-risu-hidden-image', '')
         }
+    }
+    else if(tagName === 'style'){
+        // Raw <style> blocks that skipped encodeStyle, e.g. <style type="text/css">
+        node.textContent = hideStyleSheetImages(node.textContent ?? '')
+    }
+}
+
+/** Returns true when the attribute was fully handled and needs no further processing. */
+function hideAttributeImage(node:Element, data:{attrName:string, attrValue:string, keepAttr:boolean}){
+    const tagName = node.nodeName.toLowerCase()
+    switch(data.attrName){
+        case 'style':
+        // SVG presentation attributes hold the same CSS values
+        case 'mask':
+        case 'fill':
+        case 'stroke':
+        case 'filter':
+        case 'clip-path':
+        case 'marker-start':
+        case 'marker-mid':
+        case 'marker-end':
+            data.attrValue = hideCssImageUrls(data.attrValue)
+            return false
+        case 'srcset':
+        case 'imagesrcset':
+            // a srcset candidate always wins over the placeholder in src
+            data.keepAttr = false
+            return true
+        case 'poster':
+        case 'background':
+            data.attrValue = hiddenImageSrc
+            return true
+        case 'href':
+        case 'xlink:href':
+            if(tagName === 'image' || tagName === 'feimage'){
+                data.attrValue = hiddenImageSrc
+                return true
+            }
+            return false
+    }
+    return false
+}
+
+DOMPurify.addHook("uponSanitizeAttribute", (node, data) => {
+    if(sanitizerHidesImages() && hideAttributeImage(node, data)){
+        return
+    }
+    switch(data.attrName){
         case 'class':{
             if(data.attrValue){
                 data.attrValue = data.attrValue.split(' ').map((v) => {
@@ -185,7 +230,7 @@ interface MarkdownRenderSettings {
     blockquoteStyling?: boolean
 }
 
-function renderMarkdown(md:markdownit, data:string, settings: MarkdownRenderSettings = DBState.db){
+function renderMarkdown(md:markdownit, data:string, settings: MarkdownRenderSettings = DBState.db, inline = false){
     let quotes = ['“', '”', '‘', '’']
     if(settings.customQuotes){
         quotes = settings.customQuotesData ?? quotes
@@ -212,7 +257,7 @@ function renderMarkdown(md:markdownit, data:string, settings: MarkdownRenderSett
             return match
         }
     })
-    let text = risuUnescape(md.render(data.replace(/“|”/g, '"').replace(/‘|’/g, "'")))
+    let text = risuUnescape(md[inline ? 'renderInline' : 'render'](data.replace(/“|”/g, '"').replace(/‘|’/g, "'")))
 
     if(settings.unformatQuotes){
         text = text.replace(/\uE9b0/gu, quotes[0]).replace(/\uE9b1/gu, quotes[1])
@@ -492,7 +537,7 @@ $effect.root(() => {
     })
 })
 
-const imageCBS = ['img', 'image', 'emotion', 'asset', 'bg', 'raw', 'path']
+const imageCBS = ['img', 'image', 'emotion', 'asset', 'bg', 'raw', 'path', 'source']
 const videoExtensions = ['mp4', 'webm', 'avi', 'm4p', 'm4v']
 
 async function parseAdditionalAssets(data:string, char:simpleCharacterArgument|character, mode:'normal'|'back', arg:{ch:number}, renderContext:ParseMarkdownRenderContext = {}){
@@ -536,10 +581,21 @@ async function parseAdditionalAssets(data:string, char:simpleCharacterArgument|c
     data = await replaceAsync(data, assetRegex, async (full:string, type:string, name:string) => {
         name = name.toLocaleLowerCase()
 
-        // Skip image-related assets when hideAllImages is enabled
-        // raw and path are also included as they're used in CSS background-image
+        // Swap image-related assets for the hidden image placeholder when hideAllImages is enabled.
+        // raw, path and source are bare urls that end up in src attributes or CSS url()s
         if((renderContext.hideAllImages ?? DBState.db.hideAllImages) && imageCBS.includes(type)){
-            return ''  // Hide the image asset
+            switch(type){
+                case 'raw':
+                case 'path':
+                case 'source':
+                    return hiddenImageSrc
+                case 'bg':
+                    return ''
+                case 'image':
+                    return `<div class="risu-inlay-image"><img src="${hiddenImageSrc}" alt="" style="${assetWidthString}"/></div>\n`
+                default:
+                    return `<img src="${hiddenImageSrc}" alt="" style="${assetWidthString} "/>`
+            }
         }
 
         if(type === 'emotion'){
@@ -650,14 +706,27 @@ async function parseInlayAssets(data:string, deferredInlays?:DeferredInlayMarker
     const markerRegistry = deferredInlays ?? new DeferredInlayMarkerRegistry()
     const inlayMatch = data.match(/{{(inlay|inlayed|inlayeddata)::(.+?)}}/g)
     if(inlayMatch){
+        const ids = [...new Set(inlayMatch.map((inlay) => inlay.substring(inlay.indexOf('::') + 2, inlay.length - 2)))]
+        // Hidden images are told apart by metadata alone, so no source is resolved for them.
+        const hiddenIds = new Set<string>()
+        if(hideAllImages ?? DBState.db.hideAllImages){
+            await Promise.all(ids.map(async (id) => {
+                if((await getInlayAssetMetadata(id))?.inlayType === 'image') hiddenIds.add(id)
+            }))
+        }
         const nativeSources = isTauri
-            ? await getInlayRenderSources(inlayMatch.map((inlay) => inlay.substring(inlay.indexOf('::') + 2, inlay.length - 2)), true)
+            ? await getInlayRenderSources(ids.filter((id) => !hiddenIds.has(id)), true)
             : null
         for(const inlay of inlayMatch){
             const inlayType = inlay.startsWith('{{inlayed') ? 'inlayed' : 'inlay'
             const id = inlay.substring(inlay.indexOf('::') + 2, inlay.length - 2)
             let prefix = inlayType !== 'inlay' ? `<div class="risu-inlay-image">` : ''
             let postfix = inlayType !== 'inlay' ? `</div>\n\n` : ''
+
+            if(hiddenIds.has(id)){
+                data = data.replace(inlay, `${prefix}<img src="${hiddenImageSrc}" alt=""/>${postfix}`)
+                continue
+            }
 
             let source: InlayRenderSource | null = null
             if(isTauri){
@@ -678,11 +747,6 @@ async function parseInlayAssets(data:string, deferredInlays?:DeferredInlayMarker
             }
             switch(source?.type){
                 case 'image':
-                    // Hide inlay images when hideAllImages is enabled
-                    if(hideAllImages ?? DBState.db.hideAllImages){
-                        data = data.replace(inlay, '')
-                        break
-                    }
                     data = data.replace(inlay, `${prefix}${renderDeferredInlaySourceMarkup(id, source, markerRegistry)}${postfix}`)
                     break
                 case 'video':
@@ -715,6 +779,8 @@ export interface ParseMarkdownRenderContext {
     moduleAssets?: readonly (readonly string[])[]
     assetWidth?: number
     hideAllImages?: boolean
+    /** Colors of the hidden image placeholder. The current color scheme when missing. */
+    hiddenImageColors?: HiddenImageColors
     legacyMediaFindings?: boolean
     assetMaxDifference?: number
     characterImageSource?: string
@@ -729,6 +795,14 @@ export interface ParseMarkdownRenderContext {
     displayRequestOrder?: number
 }
 
+function openThoughtDepth(data: string): number {
+    let depth = 0
+    for (const [tag] of data.matchAll(/<\/?Thoughts>/g)) {
+        depth = tag === '<Thoughts>' ? depth + 1 : Math.max(0, depth - 1)
+    }
+    return depth
+}
+
 function parseThoughtsAndTools(
     data: string,
     thoughtMode: StreamingThoughtMode = 'off',
@@ -737,37 +811,11 @@ function parseThoughtsAndTools(
         const preview = getStreamingThoughtPreview(data)
         if (preview) data = renderStreamingThoughtPreview(preview, language.cot)
     }
-    let result = '',
-        i = 0
-    while (i < data.length) {
-        // Jump between tags instead of copying one character at a time.
-        const start = data.indexOf('<Thoughts>', i)
-        if (start === -1) {
-            result += data.substring(i)
-            break
-        }
-        result += data.substring(i, start)
-        i = start
-        let j = i + 10,
-            depth = 1
-        while (depth > 0) {
-            j = data.indexOf('<', j)
-            if (j === -1) {
-                j = data.length
-                break
-            }
-            if (data.startsWith('<Thoughts>', j)) depth++
-            else if (data.startsWith('</Thoughts>', j)) depth--
-            j++
-        }
-        if (depth === 0 || thoughtMode === 'collapsed') {
-            const contentEnd = depth === 0 ? j - 1 : data.length
-            result += `<details data-risu-thought${thoughtMode === 'collapsed' ? ' data-risu-streaming-thought' : ''}><summary>${language.cot}</summary>${data.substring(i + 10, contentEnd)}</details>`
-            i = depth === 0 ? j + 10 : data.length
-            continue
-        }
-        result += data[i++]
-    }
+    const collapsed = thoughtMode === 'collapsed'
+    // A block that is still being streamed runs to the end of the text.
+    if (collapsed) data += '</Thoughts>'.repeat(openThoughtDepth(data))
+    const result = replaceThoughtBlocks(data, (content) =>
+        `<details data-risu-thought${collapsed ? ' data-risu-streaming-thought' : ''}><summary>${language.cot}</summary>${content}</details>`)
     return result.replace(
         /<tool_call>(.+?)<\/tool_call>/gms,
         (full, txt: string) => {
@@ -798,6 +846,17 @@ export async function ParseMarkdown(
     }
 }
 
+/** Read before the first await, so a reactive caller renders again when either one changes. */
+function readHiddenImageSettings(
+    given:Pick<ParseMarkdownRenderContext, 'hideAllImages' | 'hiddenImageColors'> = {},
+) {
+    const hideAllImages = given.hideAllImages ?? !!DBState.db?.hideAllImages
+    return {
+        hideAllImages,
+        hiddenImageColors: given.hiddenImageColors ?? (hideAllImages ? { ...DBState.db?.colorScheme } : undefined),
+    }
+}
+
 async function parseMarkdownForDisplay(
     data:string,
     charArg:(character|simpleCharacterArgument | string),
@@ -809,6 +868,7 @@ async function parseMarkdownForDisplay(
 ) {
     renderContext = {
         ...renderContext,
+        ...readHiddenImageSettings(renderContext),
         deferredInlays: renderContext.deferredInlays ?? new DeferredInlayMarkerRegistry(),
         displayRequestOrder: renderContext.displayRequestOrder ?? nextDisplayListenerOrder(),
     }
@@ -869,6 +929,9 @@ async function parseMarkdownForDisplay(
     }
     return recordChatVariableReads(renderContext.variableReads, () => trimMarkdown(data, {
         hideAllImages: renderContext.hideAllImages,
+        hiddenImageColors: renderContext.hiddenImageColors,
+        // This output is the translation input and cache key, so it keeps the short placeholder path.
+        themeHiddenImages: mode !== 'pretranslate',
         returnCSSError: renderContext.returnCSSError,
         parserContext: renderContext.scriptContext?.parserContext,
         chatID,
@@ -888,35 +951,46 @@ const trimPurifyConfig = {
 export interface TrimMarkdownRenderContext {
     deferredInlays?: DeferredInlayMarkerRegistry
     hideAllImages?: boolean
+    /** Colors of the hidden image placeholder. The current color scheme when missing. */
+    hiddenImageColors?: HiddenImageColors
+    /** False keeps the plain placeholder path in the output. */
+    themeHiddenImages?: boolean
     returnCSSError?: boolean
     parserContext?: ProcessScriptCaptureContext['parserContext']
     chatID?: number
     projectedChatID?: number
     cbsConditions?: CbsConditions
+    /** Where CBS in decoded styles reads chat variables without a `parserContext`. */
+    getChatVar?: (key: string) => string
     /** Attributes kept in addition to the message ones, such as onboarding variable bindings. */
     variableBindingAttributes?: readonly string[]
 }
 
 // Onboarding HTML can bind clicks and inputs to chat variables. Messages never keep these.
-const onboardingVariableBindingAttributes = ['risu-change-var-name', 'risu-change-var-value'] as const
+const onboardingVariableBindingAttributes = ['risu-change-var-name', 'risu-change-var-value', 'risu-change-var-mode', 'risu-onboarding-action'] as const
 
 /**
  * Renders a character's onboarding HTML: assets, CBS and inlays are resolved, then it goes
  * through the same sanitization and <style> scoping as chat messages. Scoped styles are
  * prefixed with `.chattext`, so the caller renders the result inside a `.chattext` element
- * and mounts `deferredInlays` on it.
+ * and mounts `deferredInlays` on it. CBS reads chat variables through `getChatVar` when it is
+ * given, such as answers that are not in the chat yet.
  */
 export async function parseOnboardingHTML(
     data:string,
     char:character,
     deferredInlays:DeferredInlayMarkerRegistry,
+    getChatVar?:(key:string) => string,
 ){
-    data = await parseAdditionalAssets(data ?? '', char, 'normal', { ch: -1 }, { deferredInlays })
-    data = risuChatParser(data, { chara: char })
-    data = await parseInlayAssets(data, deferredInlays)
+    const hiddenImages = readHiddenImageSettings()
+    data = await parseAdditionalAssets(data ?? '', char, 'normal', { ch: -1 }, { deferredInlays, ...hiddenImages })
+    data = risuChatParser(data, { chara: char, getChatVar })
+    data = await parseInlayAssets(data, deferredInlays, hiddenImages.hideAllImages)
     data = encodeStyle(data)
     return trimMarkdown(data, {
+        ...hiddenImages,
         deferredInlays,
+        getChatVar,
         variableBindingAttributes: onboardingVariableBindingAttributes,
     })
 }
@@ -929,20 +1003,23 @@ export function trimMarkdown(
         return ''
     }
 
-    const renderContext = typeof options === 'boolean'
+    const given = typeof options === 'boolean'
         ? { hideAllImages: options }
         : options
+    const hideAllImages = given.hideAllImages ?? !!DBState.db?.hideAllImages
+    const renderContext:TrimMarkdownRenderContext = { ...given, hideAllImages }
+    const themeImages = hideAllImages && renderContext.themeHiddenImages !== false
     const purifyConfig = renderContext.variableBindingAttributes?.length
         ? { ...trimPurifyConfig, ADD_ATTR: [...trimPurifyConfig.ADD_ATTR, ...renderContext.variableBindingAttributes] }
         : trimPurifyConfig
     const previousHideAllImages = activeSanitizeHideAllImages
-    activeSanitizeHideAllImages = renderContext.hideAllImages
+    activeSanitizeHideAllImages = hideAllImages
     try {
-        // Without CSS decoding or image hints, the plain string result is final.
+        // Without CSS decoding, image hints or placeholders to theme, the plain string result is final.
         // Note that the risu-style tag itself is not trusted input:
         // risu-style is in ADD_TAGS, so cards, model output and user scripts can
         // author one directly. Only its position in the parsed tree is relied on.
-        if(!data.includes('<risu-style') && !renderContext.deferredInlays?.hasAssetImages){
+        if(!data.includes('<risu-style') && !renderContext.deferredInlays?.hasAssetImages && !themeImages){
             return DOMPurify.sanitize(data, purifyConfig)
         }
 
@@ -960,7 +1037,7 @@ export function trimMarkdown(
         if(!root){
             return ''
         }
-        if (!(renderContext.hideAllImages ?? DBState.db?.hideAllImages)) {
+        if (!hideAllImages) {
             renderContext.deferredInlays?.applyAssetImageHints(root)
         }
 
@@ -979,6 +1056,11 @@ export function trimMarkdown(
             // parsed again ('\/' is still '/' inside CSS).
             style.textContent = decoded.css.replaceAll(/<\/(?=style)/gi, '<\\/')
             el.replaceWith(style)
+        }
+
+        // Placeholders are themed on the DOM, so only real image references change.
+        if(themeImages){
+            applyHiddenImageTheme(root, renderContext.hiddenImageColors ?? DBState.db?.colorScheme)
         }
 
         return root.innerHTML
@@ -1128,7 +1210,7 @@ function decodeStyleRule<T extends CssAtRuleAST | CssDeclarationAST>(rule:T):T{
     return rule
 }
 
-// Scoping depends only on the CSS after CBS, and parsing grows faster than the CSS.
+// Scoping depends only on the CSS after CBS and on whether images are hidden, and parsing grows faster than the CSS.
 // A style that every row or streaming update repeats is parsed once.
 function createScopedStyleCache() {
     return new ByteBudgetLru<string, string>(
@@ -1171,8 +1253,9 @@ function decodeStyleContent(
             globalChatVariables: parser.globalChatVariables,
             currentTime: parser.currentTime,
             triggerId: parser.triggerId,
-        } : undefined)
-        const cached = scopedStyleCache.get(text)
+        } : { getChatVar: renderContext.getChatVar })
+        const cacheKey = (renderContext.hideAllImages ? 'hidden:' : 'shown:') + text
+        const cached = scopedStyleCache.get(cacheKey)
         if (cached !== undefined) {
             return { css: cached }
         }
@@ -1181,6 +1264,9 @@ function decodeStyleContent(
         if(rules){
             for(let i=0;i<rules.length;i++){
                 rules[i] = decodeStyleRule(rules[i])
+                if(renderContext.hideAllImages){
+                    hideStyleRuleImages(rules[i])
+                }
             }
             ast.stylesheet.rules = rules
         }
@@ -1188,7 +1274,7 @@ function decodeStyleContent(
             indent: '',
             compress: true,
         })
-        scopedStyleCache.set(text, scoped)
+        scopedStyleCache.set(cacheKey, scoped)
         return { css: scoped }
     } catch (error) {
         if (error instanceof CbsHistoryAccessError) throw error
@@ -1226,6 +1312,13 @@ function readMatcherGlobalChatVar(context: matcherArg | null, key: string): stri
     return context?.globalChatVariables
         ? context.globalChatVariables[key] ?? 'null'
         : getGlobalChatVar(key)
+}
+
+function calcMatcherString(context: matcherArg | null, text: string): number {
+    return calculateCbsExpression(text, {
+        getChatVar: (key) => readMatcherChatVar(context, key),
+        getGlobalChatVar: (key) => readMatcherGlobalChatVar(context, key),
+    })
 }
 
 function initMatcher(){
@@ -1266,7 +1359,7 @@ function initMatcher(){
             setChatVar(key, value)
         },
         getGlobalChatVar: (key) => readMatcherGlobalChatVar(activeMatcherContext, key),
-        calcString: calcString,
+        calcString: (text) => calcMatcherString(activeMatcherContext, text),
         dateTimeFormat: (format, timestamp) => dateTimeFormat(
             format,
             timestamp || activeMatcherContext?.currentTime,
@@ -1304,7 +1397,7 @@ function matcher (p1:string,matcherArg:matcherArg,vars:{[key:string]:string}|nul
         if(p1.startsWith('? ')){
             noteEvaluation(matcherArg)
             const substring = p1.substring(2)
-            return calcString(substring).toString()
+            return calcMatcherString(matcherArg, substring).toString()
         }
         const colonIndex = p1.indexOf(':')
         const name = colonIndex === -1 ? p1 : p1.substring(0, colonIndex)
@@ -2088,7 +2181,7 @@ export function applyMarkdownToNode(node: Node) {
     if (node.nodeType === Node.TEXT_NODE) {
         const text = node.textContent;
         if (text) {
-            let markdown = renderMarkdown(md, text);
+            let markdown = renderMarkdown(md, text, DBState.db, true);
             if (markdown !== text) {
                 const span = node.ownerDocument.createElement('span');
                 span.innerHTML = markdown;

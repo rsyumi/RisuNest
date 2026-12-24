@@ -2987,11 +2987,13 @@
   var MAX_BLOCK = 1024 * 1024 * 1024;
   var MAX_REFERENCE = 64 * 1024;
   var MAX_HELD_PLUGIN_STORAGE = MAX_STRING;
+  var SECTIONS = [4, 5, 9, 10, 11];
+  var emptySection = (type, label) => Uint8Array.of(type, 0, label.length, ...label, ...u32(2), ...encoder.encode(type === 11 ? "{}" : "[]"));
+  var MAX_HELD_START = 1024 * 1024;
   var PLUGIN_STORAGE_MARKERS = ["_coldpluginIndex", "_coldplugin"];
   var pluginStorageHeader = (length) => Uint8Array.of(11, 0, 13, ...encoder.encode("pluginStorage"), ...u32(length));
-  var EMPTY_PLUGIN_STORAGE = Uint8Array.of(...pluginStorageHeader(2), ...encoder.encode("{}"));
   var JsonScan = class {
-    constructor(visit, { maxString = MAX_STRING, blank = false, cold = false } = {}) {
+    constructor(visit, { maxString = MAX_STRING, blank = false, cold = false, chat = false } = {}) {
       this.visit = visit;
       this.stack = [];
       this.rootDone = false;
@@ -2999,6 +3001,7 @@
       this.maxString = maxString;
       this.blank = blank;
       this.cold = cold;
+      this.chat = chat;
       this.receivedBytes = 0;
       this.previousScalar = null;
       this.decoder = new TextDecoder("utf-8", { fatal: true });
@@ -3057,7 +3060,7 @@
         if (this.stack.length >= 256) fail("invalidData");
         const object = token === tokenType_default.LEFT_BRACE;
         this.visit(path, object ? {} : []);
-        const relative = this.cold && path[0] === "character" ? path.slice(1) : path;
+        const relative = this.cold && path[0] === "character" ? path.slice(1) : this.chat && path[0] === "chat" ? ["chats", 0, ...path.slice(1)] : path;
         const streamed = relative.length === 0 || relative.length === 1 && (relative[0] === "chats" || this.cold && relative[0] === "message") || relative[0] === "chats" && typeof relative[1] === "number" && (relative.length === 2 || relative.length === 3 && relative[2] === "message");
         this.stack.push({ path, object, state: object ? "keyOrEnd" : "valueOrEnd", index: 0, start: recordStart, bounded: !streamed });
       } else if ([tokenType_default.STRING, tokenType_default.NUMBER, tokenType_default.TRUE, tokenType_default.FALSE, tokenType_default.NULL].includes(token)) {
@@ -3215,6 +3218,20 @@
       yield part;
     }
   }
+  async function* tapFrom(begun, parts, start, write) {
+    for await (const part of parts) {
+      if (start.open) {
+        start.held.push(part.slice());
+        start.size += part.length;
+        if (begun() || start.size > MAX_HELD_START) await release(start, write);
+      } else await write(part);
+      yield part;
+    }
+  }
+  async function release(start, write) {
+    start.open = false;
+    for (const part of start.held.splice(0)) await write(part);
+  }
   var OutputError = class {
     constructor(error) {
       this.error = error;
@@ -3252,7 +3269,7 @@
         return { pluginStorage: null };
       }
       await write?.(first);
-      const names = /* @__PURE__ */ new Set(), directory = /* @__PURE__ */ new Set();
+      const names = /* @__PURE__ */ new Set(), directory = /* @__PURE__ */ new Set(), listedChats = /* @__PURE__ */ new Set();
       let directoryFound = false, pluginStorage = null;
       const expected = /* @__PURE__ */ new Map([[0, "config"], [1, "root"], [4, "preset"], [5, "modules"], [9, "plugins"], [10, "loadouts"], [11, "pluginStorage"]]);
       while (await reader.available()) {
@@ -3263,7 +3280,7 @@
         const size = await reader.take(4);
         const length = new DataView(size.buffer, size.byteOffset, 4).getUint32(0, true);
         if (!name || names.has(name) || compression > 1) fail("invalidData");
-        if (![0, 1, 2, 4, 5, 7, 9, 10, 11, 12].includes(type)) fail("unsupported");
+        if (![0, 1, 2, 3, 4, 5, 7, 9, 10, 11, 12].includes(type)) fail("unsupported");
         if (type === 12 && !name.startsWith("kv:")) fail("unsupported");
         if (expected.has(type) && expected.get(type) !== name) fail("invalidData");
         names.add(name);
@@ -3272,14 +3289,22 @@
         header.set(label, 3);
         header.set(size, 3 + nameLength);
         const held = write && type === 11 && length <= MAX_HELD_PLUGIN_STORAGE ? [] : null;
-        if (write && !held) await write(header);
+        const start = write && !held && SECTIONS.includes(type) ? { open: true, held: [header], size: 0 } : null;
+        if (write && !held && !start) await write(header);
         let characterId = null, rootType = null, coldPlugin = false;
+        const absent = () => rootType === null || rootType === "null";
+        const chatIds = [];
         const parts = reader.parts(length);
-        let block = streamOf(held ? hold(parts, held) : write ? tap(parts, write) : parts);
+        let block = streamOf(held ? hold(parts, held) : start ? tapFrom(() => !absent(), parts, start, write) : write ? tap(parts, write) : parts);
         if (compression) block = block.pipeThrough(new DecompressionStream("gzip"));
         const decoded = await scanJson(block, (path, value) => {
-          if (!path.length) rootType = Array.isArray(value) ? "array" : value && typeof value === "object" ? "object" : "scalar";
+          if (!path.length) rootType = Array.isArray(value) ? "array" : value === null ? "null" : typeof value === "object" ? "object" : "scalar";
           if (path.length === 1 && path[0] === "chaId") characterId = value;
+          if (type === 7 && path[0] === "chats") {
+            if (path.length === 2 && path[1] === "__risuSplitChats" && value !== 1) fail("unsupported");
+            if (path.length === 3 && path[1] === "ids" && typeof value === "string") chatIds.push(value);
+          }
+          if (type === 3 && path.length === 1 && path[0] === "v" && value !== 1) fail("unsupported");
           if (type === 1 && path[0] === "__directory") {
             if (path.length === 1) {
               if (!Array.isArray(value)) fail("invalidData");
@@ -3293,12 +3318,13 @@
             if (path.length === 1 && PLUGIN_STORAGE_MARKERS.includes(path[0])) coldPlugin = true;
             refs.visitPluginStorage?.(path, value);
           } else if (![0, 9, 10, 12].includes(type)) refs.visit(path, value);
-        }, signal3, maxDecodedBlockBytes, { maxString: type === 2 || type === 7 ? MAX_STRING : maxDecodedBlockBytes, blank: type === 11 });
-        if (type === 11 && rootType === null) {
-          if (write && !held) fail("invalidData");
-          if (held) await write(EMPTY_PLUGIN_STORAGE);
+        }, signal3, maxDecodedBlockBytes, { maxString: [2, 3, 7].includes(type) ? MAX_STRING : maxDecodedBlockBytes, blank: SECTIONS.includes(type), chat: type === 3 });
+        if (SECTIONS.includes(type) && absent()) {
+          if (write && !held && !start.open) fail("invalidData");
+          await write?.(emptySection(type, label));
         } else {
-          if ([4, 5, 9, 10].includes(type) ? rootType !== "array" : rootType !== "object") fail("invalidData");
+          if (start?.open) await release(start, write);
+          if (type !== 3 && ([4, 5, 9, 10].includes(type) ? rootType !== "array" : rootType !== "object")) fail("invalidData");
           if (held && coldPlugin && decoded <= MAX_HELD_PLUGIN_STORAGE) pluginStorage = { compression, parts: held };
           else if (held) {
             await write(header);
@@ -3307,11 +3333,12 @@
         }
         if (type === 2 || type === 7) {
           if (characterId !== name) fail("invalidData");
+          for (const id of chatIds) listedChats.add("chat-" + characterId + "-" + id);
         }
       }
       for (const name of expected.values()) if (!names.has(name)) fail("invalidData");
       if (!directoryFound) fail("invalidData");
-      for (const name of directory) if (!names.has(name)) fail("invalidData");
+      for (const name of directory) if (!names.has(name) && !listedChats.has(name)) fail("invalidData");
       for (const name of names) if (name !== "root" && !directory.has(name)) fail("invalidData");
       return { pluginStorage };
     } catch (error) {
@@ -3412,6 +3439,8 @@
       this.db.close();
     }
   };
+  var ignoresLegacyToken = (storage) => ["ignoreRisuAuth", "sionywActive"].some((key) => storage.getItem(key) === "true");
+  var storageFlags = () => ["accountst", "opfs_flag!", "hub", "ignoreRisuAuth", "sionywActive"].map((key) => localStorage.getItem(key));
   var AccountReader = class {
     constructor({ storage = localStorage, fetcher = (...args) => globalThis.fetch(...args), getKeys, signal: signal3, legacyToken = "" }) {
       this.storage = storage;
@@ -3460,7 +3489,7 @@
       }
     }
     async request(path, headers2 = {}) {
-      const legacy = this.storage.getItem("ignoreRisuAuth") === "true" ? "" : this.legacyToken;
+      const legacy = ignoresLegacyToken(this.storage) ? "" : this.legacyToken;
       for (let attempt = 0; attempt < 4; attempt++) {
         check(this.signal);
         if (!legacy && this.expires - Date.now() < 6e4) await this.refresh();
@@ -3589,7 +3618,7 @@
       signal3 = source.abortController.signal;
       source.signal = signal3;
       source.stores = [];
-      source.flags = ["accountst", "opfs_flag!", "hub", "ignoreRisuAuth"].map((key) => localStorage.getItem(key));
+      source.flags = storageFlags();
       try {
         const open = async (name, store) => {
           const db = await IdbStore.open(name, store);
@@ -3616,7 +3645,7 @@
             legacyToken = JSON.parse(localStorage.getItem("fallbackRisuToken") ?? "{}").token ?? "";
           } catch {
           }
-          if (!legacyToken && !localStorage.getItem("oauthData.json") && source.dbCache) {
+          if (!legacyToken && !ignoresLegacyToken(localStorage) && !localStorage.getItem("oauthData.json") && source.dbCache) {
             const cached = await source.dbCache.get(DB_KEY);
             if (cached) {
               const refs = references();
@@ -3715,8 +3744,7 @@
       return this.inlays?.get(key);
     }
     async verifyInventory(expected) {
-      const flags = ["accountst", "opfs_flag!", "hub", "ignoreRisuAuth"].map((key) => localStorage.getItem(key));
-      if (JSON.stringify(flags) !== JSON.stringify(this.flags)) fail("changed");
+      if (JSON.stringify(storageFlags()) !== JSON.stringify(this.flags)) fail("changed");
       const actual = await this.inventory();
       if (JSON.stringify(actual) !== JSON.stringify(expected)) fail("changed");
     }

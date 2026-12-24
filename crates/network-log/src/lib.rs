@@ -105,6 +105,8 @@ struct Signal {
     metadata_limited: AtomicBool,
     limited: [AtomicBool; 2],
     skipped: [AtomicBool; 2],
+    /// The answer is counted but its content is never recorded.
+    secret_response: bool,
 }
 impl Signal {
     fn stop(&self, reason: Stop) {
@@ -455,6 +457,7 @@ impl Recorder {
             metadata_limited: AtomicBool::new(false),
             limited: [AtomicBool::new(false), AtomicBool::new(false)],
             skipped: [AtomicBool::new(false), AtomicBool::new(false)],
+            secret_response: masking::secret_response(url),
         });
         let capture = Capture(Some(signal.clone()));
         let headers = match masking::headers(headers, settings.hide_auth) {
@@ -764,6 +767,9 @@ impl Capture {
         signal.observed[side.index()].fetch_add(bytes.len() as u64, Ordering::Relaxed);
         signal.dirty.store(true, Ordering::Release);
         if !self.is_active() || signal.body_stopped(side).is_some() {
+            return;
+        }
+        if matches!(side, Side::Response) && signal.secret_response {
             return;
         }
         let is_binary = if signal.websocket {

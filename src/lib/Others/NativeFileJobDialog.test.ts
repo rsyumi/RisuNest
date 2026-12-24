@@ -67,6 +67,7 @@ describe('file operation error details', () => {
         configureNativeOfficialAccountFlow(createNativeOfficialAccountFlow({
             initialCredential: { id: 'synthetic-account', token: 'synthetic-token', data: {} },
             credentialVault: { read: async () => null, write: async () => {}, clear: async () => {} },
+            sionywVault: { read: async () => null, write: async () => {}, clear: async () => {} }, endSionywLogin: async () => {},
             adapter: { pull: async () => { throw new Error('unexpected database restore') }, pin: async () => { throw new Error('unexpected publication') }, resetAccountAssociation() {} },
             flushPendingData: async () => {}, getRevision: () => 7, restart: async () => { throw new Error('unexpected restart') },
             setRouting() {}, clearLegacyFallback() {}, flushMetadata: async () => {}, clearMetadata: async () => {}, resetAccountSession() {},

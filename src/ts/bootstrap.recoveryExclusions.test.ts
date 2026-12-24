@@ -58,6 +58,7 @@ vi.mock('./storage/workingSetResidency', async () => (await import('./bootstrap.
 vi.mock('./storage/persistentDataRuntime.svelte', async () => (await import('./bootstrap.testSupport')).persistentDataRuntimeModule())
 vi.mock('./plugins/plugins.svelte', async () => (await import('./bootstrap.testSupport')).pluginsModule())
 vi.mock('./storage/accountStorage', async () => (await import('./bootstrap.testSupport')).accountStorageModule())
+vi.mock('./sionyw', async () => (await import('./sionyw.testSupport')).sionywModule())
 vi.mock('./storage/nativeAccountCredential', async () => (await import('./bootstrap.testSupport')).nativeAccountCredentialModule(startup))
 vi.mock('./storage/nativeDeviceSettings', async () => (await import('./bootstrap.testSupport')).nativeDeviceSettingsModule())
 vi.mock('./storage/sync/officialAccountSnapshot', async () => (await import('./bootstrap.testSupport')).officialAccountSnapshotModule())
@@ -112,15 +113,17 @@ import { safeStructuredClone } from './safeStructuredClone'
 import { afterPluginsStarted, keepPluginsOffForThisStart, loadPlugins } from './plugins/plugins.svelte'
 import { pluginStartupGate, configurePluginStartup, setPluginStartupSyncExcluded, retryPluginStartup } from './plugins/pluginStartupGate'
 import { shouldReconcileNativeFileJobs, reconcileNativeFileJobsBeforeBootstrap } from './storage/nativeFileJobRecovery'
-import { alertError, alertNormal, alertToast, alertTOS, waitAlert } from './alert'
+import { alertConfirm, alertError, alertNormal, alertRisuServiceTOS, alertToast, alertTOS, waitAlert } from './alert'
 import { invoke } from '@tauri-apps/api/core'
 import { initializePersistentStorage } from './storage/persistentStorageRuntime'
 import { compactRequestedStoreAtStart, showStoreCompactionNotice } from './storage/storeCompaction'
 import { upgradeStoreAtStart } from './nativeStartup'
-import { bootFailure, LoadingStatusState } from './stores.svelte'
+import { bootFailure, loadedStore, LoadingStatusState } from './stores.svelte'
 import { loadRisuAccountData } from './drive/accounter'
+import { isSionywActive, loginToSionyw } from './sionyw'
+import { allowSionywRelogin, requestSionywRelogin, SionywLoginRequiredError } from './storage/accountRequest'
 import { initializeOfficialAccountBootstrap } from './storage/sync/officialAccountBootstrap'
-import { initializeActiveWorkingSet } from './storage/persistentDataRuntime.svelte'
+import { getPersistentDataRuntime, initializeActiveWorkingSet } from './storage/persistentDataRuntime.svelte'
 import { initializeNativeSyncBindings, installServerSyncProduction } from './storage/sync/serverSyncProduction'
 import { createSyncExitCoordinator } from './storage/syncExitCoordinator'
 import { getExternalStorageBridge } from './storage/sync/external/bridge'
@@ -301,6 +304,19 @@ describe('bootstrap recovery exclusions', () => {
         }
     })
 
+    it('loads the account of a Sionyw login whose library has no account record yet', async () => {
+        startup.native = false
+        startup.exclusions = []
+        delete startup.database.account
+        await loadData()
+        expect(loadRisuAccountData).not.toHaveBeenCalled()
+
+        vi.mocked(isSionywActive).mockReturnValue(true)
+        await loadData()
+        vi.mocked(isSionywActive).mockReturnValue(false)
+        expect(loadRisuAccountData).toHaveBeenCalledOnce()
+    })
+
     it('attributes a fatal server sync startup failure to the sync stage', async () => {
         startup.native = true
         startup.exclusions = []
@@ -432,6 +448,103 @@ describe('renderer recovery notice', () => {
         answerTerms(true)
         await vi.waitFor(() => expect(startup.takeRendererRecovery).toHaveBeenCalled())
         expect(defaultPlugins.startDefaultPluginBootstrap).not.toHaveBeenCalled()
+    })
+})
+
+describe('a moved account on the web', () => {
+    const { sionywMoved, sionywReload, sionywRequired } = language.risuNest.account
+    let answer!: (accepted: boolean) => void
+    let reload: ReturnType<typeof vi.fn>
+
+    beforeEach(() => {
+        startup.native = false
+        startup.exclusions = []
+        startup.reachUi = true
+        reload = vi.fn()
+        vi.stubGlobal('location', { reload })
+        allowSionywRelogin()
+        vi.mocked(alertTOS).mockReturnValueOnce(new Promise(() => {}))
+        vi.mocked(alertConfirm).mockReset().mockImplementation(() => new Promise((resolve) => { answer = resolve }))
+        vi.mocked(loadRisuAccountData).mockResolvedValue(undefined)
+        vi.mocked(getPersistentDataRuntime().flushPendingDataLocally).mockReset()
+        vi.mocked(alertRisuServiceTOS).mockResolvedValue(true)
+    })
+
+    /** A request the account server refuses during the start. */
+    async function refused(): Promise<void> {
+        if (await requestSionywRelogin('moved', { automatic: true }) === 'declined') throw new SionywLoginRequiredError()
+    }
+
+    /** Account sync cannot be set up during the start, because the server refuses it. */
+    function accountSyncWaits(): void {
+        vi.mocked(initializeOfficialAccountBootstrap).mockImplementationOnce(async ({ onRemoteError }) => {
+            await refused().catch(onRemoteError)
+            return { officialEnabled: false } as Awaited<ReturnType<typeof initializeOfficialAccountBootstrap>>
+        })
+        vi.mocked(loadRisuAccountData).mockImplementationOnce(() => refused().catch(() => {}))
+    }
+
+    it('starts without an answer, asks once the app is ready and then loads the account', async () => {
+        vi.mocked(loadRisuAccountData).mockImplementationOnce(async () => {
+            await refused().catch(() => {})
+            expect(alertConfirm).not.toHaveBeenCalled()
+        })
+
+        await loadData()
+
+        expect(loadedStore.set).toHaveBeenLastCalledWith(true)
+        expect(alertConfirm).toHaveBeenCalledExactlyOnceWith(sionywMoved)
+        expect(loadRisuAccountData).toHaveBeenCalledOnce()
+        answer(true)
+        await vi.waitFor(() => expect(loadRisuAccountData).toHaveBeenCalledTimes(2))
+        expect(loginToSionyw).toHaveBeenCalledOnce()
+        expect(reload).not.toHaveBeenCalled()
+        expect(alertError).not.toHaveBeenCalled()
+    })
+
+    it.each([
+        ['reloads', true, true], ['stays open', true, false], ['asks for the login', false, false],
+    ])('starts while account sync waits for the login, then %s (login accepted: %s, reload accepted: %s)', async (_, accepted, reloads) => {
+        accountSyncWaits()
+        const order: string[] = []
+        vi.mocked(getPersistentDataRuntime().flushPendingDataLocally).mockImplementationOnce(async () => { order.push('saved') })
+        reload.mockImplementation(() => { order.push('reloaded') })
+
+        await loadData()
+
+        expect(loadedStore.set).toHaveBeenLastCalledWith(true)
+        expect(alertError).not.toHaveBeenCalled()
+        expect(alertConfirm).toHaveBeenCalledExactlyOnceWith(sionywMoved)
+        answer(accepted)
+        if (accepted) {
+            await vi.waitFor(() => expect(alertConfirm).toHaveBeenLastCalledWith(sionywReload))
+            expect(order).toEqual([])
+            answer(reloads)
+        }
+        if (reloads) await vi.waitFor(() => expect(reload).toHaveBeenCalled())
+        else if (!accepted) await vi.waitFor(() => expect(alertError).toHaveBeenCalledExactlyOnceWith(sionywRequired))
+        else await new Promise((resolve) => setTimeout(resolve))
+        expect(order).toEqual(reloads ? ['saved', 'reloaded'] : [])
+    })
+
+    it('shows a save that failed before the reload and does not reload', async () => {
+        accountSyncWaits()
+        vi.mocked(alertConfirm).mockReset().mockResolvedValue(true)
+        vi.mocked(getPersistentDataRuntime().flushPendingDataLocally).mockRejectedValueOnce(new Error('synthetic full disk'))
+
+        await loadData()
+
+        await vi.waitFor(() => expect(alertError).toHaveBeenCalledExactlyOnceWith(new Error('synthetic full disk')))
+        expect(reload).not.toHaveBeenCalled()
+    })
+
+    it('only logs an account that cannot be reached', async () => {
+        vi.mocked(loadRisuAccountData).mockRejectedValueOnce(new Error('synthetic outage'))
+
+        await loadData()
+
+        expect(loadedStore.set).toHaveBeenLastCalledWith(true)
+        expect([alertError, alertConfirm, alertNormal].flatMap((dialog) => vi.mocked(dialog).mock.calls)).toEqual([])
     })
 })
 

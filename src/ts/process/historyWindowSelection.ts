@@ -132,9 +132,9 @@ export interface HistoryWindowHypaPlan {
     effectiveMessageMemos: string[]
     /**
      * Absolute index the window must reach so HypaV3 sees every unsummarized
-     * message: the newest summary's last message, the last `allBefore` marker
-     * (or 0) when nothing is summarized, or null when that message no longer
-     * exists and the token window stands alone.
+     * message: the latest summarized message that still exists, the last
+     * `allBefore` marker (or 0) when nothing is summarized, or null when no
+     * summarized message exists any more and the token window stands alone.
      */
     extendTo: number | null
 }
@@ -179,7 +179,8 @@ export function planHistoryWindowHypaV3(
     const surviving = preserveOrphanedMemory
         ? summaries as string[][]
         : (summaries as string[][]).filter((memos) => memos.every((memo) => memoSet.has(memo)))
-    const boundaryMemo = surviving.at(-1)?.at(-1)
-    if (boundaryMemo === undefined) return unsummarized
+    const memos = surviving.flat()
+    if (memos.length === 0) return unsummarized
+    const boundaryMemo = memos.findLast((memo) => positions.has(memo))
     return { effectiveMessageMemos, extendTo: positions.get(boundaryMemo) ?? null }
 }

@@ -334,6 +334,19 @@ fn a_rejection_ends_the_run_and_bodies_already_downloaded_still_install() {
 }
 
 #[test]
+fn a_moved_account_ends_the_run_with_its_own_reason() {
+    for reauthenticated in [false, true] {
+        let server = Server::start(|_, _| Reply::Send(response("403 Forbidden", &[("x-risu-status", "moved")], b"")));
+        let fixture = Fixture::new();
+        let (result, settled) = fixture.restore(fixture.request(&server.url, 1, 1, reauthenticated, None), &["assets/first.png"], 512);
+        result.unwrap();
+        assert!(settled.is_empty());
+        assert_eq!(serde_json::to_value(fixture.progress()).unwrap()["reason"], "account-moved");
+        assert_eq!(server.requests("assets/first.png").len(), 1);
+    }
+}
+
+#[test]
 fn a_library_replaced_before_commit_fails_the_batch_without_aliases() {
     let server = Server::start(|key, _| ok(key.as_bytes()));
     let fixture = Fixture::new();

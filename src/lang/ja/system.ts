@@ -176,6 +176,22 @@ export const system = {
         loginFailed: "ログインできませんでした。もう一度お試しください。",
         loginRollbackFailed: "ログインを完了できませんでした。アプリを再起動してから、もう一度お試しください。",
         logoutFailed: "ログアウトを完了できませんでした。もう一度お試しください。",
+        omittedAccountData: "復元されないデータは、次回の同期時にアカウントからも削除されます。",
+        sionywMoved: "アカウントはSionywに移行されました。Sionywでログインしますか？",
+        sionywExpired: "Sionywのログインの有効期限が切れました。もう一度ログインしますか？",
+        sionywOtherDevice: "Sionywでログインしたアカウントです。この端末でSionywにログインしますか？",
+        sionywOtherAccount: "現在のアカウントとは別のSionywアカウントです。アカウントを変更するには、先にログアウトしてください。",
+        sionywRequired: "このアカウントを使用するには、Sionywでログインしてください。",
+        sionywReload: "アカウントの同期を開始するには、画面の再読み込みが必要です。今すぐ再読み込みしますか？",
+        sionywBrowserWait: "ブラウザでSionywのログインを完了してください。",
+        sionywPopupBlocked: "ログインウィンドウがブロックされました。このサイトのポップアップを許可してから、もう一度お試しください。",
+        sionywTimedOut: "Sionywのログインがタイムアウトしました。もう一度お試しください。",
+        sionywFailed: (reason: string) => `Sionywでログインできませんでした: ${reason}`,
+        sionywRefused: (reason: string) => `Sionywがこのアプリからのログインを拒否しました: ${reason}`,
+        sionywNotSaved: "Sionywのログイン情報をこの端末に保存できませんでした。",
+        sionywAccountFailed: "Sionywのアカウント情報を読み込めませんでした。もう一度お試しください。",
+        sionywUnavailable: "Sionywに接続できませんでした。ネットワーク接続を確認してから、もう一度お試しください。",
+        sionywLoggedIn: "Sionywでログイン中",
     },
     lazy: {
         settings: "設定画面を読み込めませんでした。",
@@ -362,6 +378,10 @@ export const system = {
             sendChat: {
                 label: "チャットメッセージの送信",
                 description: "ユーザーに代わってメッセージを送信します。送信したメッセージにはAIが応答します。",
+            },
+            embedding: {
+                label: "埋め込みと類似度検索",
+                description: "埋め込みモデルを使ってテキストの類似度検索を行います。外部サービスへのAPI呼び出しが行われる場合があります。",
             },
             inlay: {
                 label: "インレイへのアクセス",

@@ -1,6 +1,7 @@
 import { selectDomFiles } from '../storage/fileSelection'
 import type { SelectedFileSlices } from '../storage/nativeFileSelection'
 import { prepareExternalDatabaseImport } from '../storage/upstreamImport'
+import { omitUnavailableColdData } from '../storage/unavailableColdData'
 import { measuredTaskPercent, runWithMobileBackgroundTask, type MobileBackgroundTask } from '../mobileBackgroundTask'
 import { BaseDirectory, open, writeFile } from "@tauri-apps/plugin-fs";
 import { fetch as nativeFetch } from "@tauri-apps/plugin-http";
@@ -29,6 +30,7 @@ import { classifyPocketRisuEntry, PocketRisuInlayImporter } from "./pocketRisuBa
 import { createLegacyBackupAttachments } from './legacyBackupAttachments';
 import { isTauri, isTauriDesktop } from "src/ts/platform"
 import { decodeRisuSave } from "../storage/risuSave";
+import { noRestoreLosses, restoreLossCodes, restoreLossWarnings } from "../storage/restoreLosses";
 import { relaunch } from "../desktopRelaunch";
 import { decryptBuffer, encryptBuffer, sleep } from "../util";
 import { hubURL } from "../characterCards";
@@ -650,15 +652,18 @@ async function importLegacyBackupFile(
             }
         }
         checkCancelled()
-        let decoded: Awaited<ReturnType<typeof decodeRisuSave>>
+        const losses = noRestoreLosses()
+        let dbData: Awaited<ReturnType<typeof decodeRisuSave>>
         try {
-            decoded = await decodeRisuSave(db)
+            dbData = prepareExternalDatabaseImport(await decodeRisuSave(db, { losses }), losses)
         } catch (error) {
             checkCancelled()
             throw backupFailure('backup-database-invalid', 'Could not decode the backup database', error)
         }
-        const dbData = prepareExternalDatabaseImport(decoded)
-        counts.characters = dbData.characters?.length ?? 0
+        const expansion = await expandColdPayloads(dbData, async (key) => coldItemFromMap(restoredColdStoragePayloads, key))
+        // A group stored cold is recognised only here.
+        prepareExternalDatabaseImport(dbData, losses)
+        counts.characters = dbData.characters.length
         counts.charactersTotal = counts.characters
         counts.presets = dbData.botPresets?.length ?? 0
         report('decoding-database')
@@ -674,15 +679,17 @@ async function importLegacyBackupFile(
             console.warn(`Skipping invalid cold storage backup item ${key}`)
             counts.skipped += 1
         }
+        const unavailableColdKeys = new Set(expansion.unavailableKeys)
         const missingColdStorageKeys = (await listColdDataKeys(dbData))
-            .filter((key) => !isColdStorageBackupData(restoredColdStoragePayloads.get(key)))
+            .filter((key) => unavailableColdKeys.has(key) || !isColdStorageBackupData(restoredColdStoragePayloads.get(key)))
         const affectedCold = getColdStorageAffectedCharacters(dbData, missingColdStorageKeys)
         upstreamLosses.coldMissing = missingColdStorageKeys.length
-        const warnings = [
+        const attachmentWarnings = [
             ...(missingColdStorageKeys.length === 0 ? []
                 : [language.errors.coldStorageIncompleteRestoreConfirm(affectedCold.characterNames.join(', '), missingColdStorageKeys.length, affectedCold.unresolvedKeys.length, false)]),
             ...(plugins.omitted === 0 ? [] : [language.portableBackup.omittedRestoreData.pluginStorage(plugins.omitted)]),
         ]
+        const warnings = [...restoreLossWarnings(losses), ...attachmentWarnings]
         const description = [language.checkboxConfirmation.dataReplacementDescription, ...warnings].join('\n\n')
         if (!isTauri && !(await hasLibraryCharacters()
             ? (await alertCheckboxConfirm({
@@ -701,11 +708,9 @@ async function importLegacyBackupFile(
             }))) {
             throw cancelledError()
         }
-        if (warnings.length > 0 && !warningCodes.includes('upstream-restore-losses')) warningCodes.push('upstream-restore-losses')
-        await expandColdPayloads(dbData, async (key) => coldItemFromMap(restoredColdStoragePayloads, key))
-        prepareExternalDatabaseImport(dbData)
-        counts.characters = dbData.characters.length
-        counts.charactersTotal = counts.characters
+        warningCodes.push(...restoreLossCodes(losses))
+        if (attachmentWarnings.length > 0 && !warningCodes.includes('upstream-restore-losses')) warningCodes.push('upstream-restore-losses')
+        omitUnavailableColdData(dbData)
         checkCancelled()
 
         report('activating')

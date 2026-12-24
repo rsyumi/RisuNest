@@ -89,7 +89,7 @@ export function createNativeOfficialAccountAssets(dependencies: {
             const rate = createRateMeter()
             rate.add(Date.now(), 0)
             let bytesBefore = 0
-            const authorized = pending.length === 0 ? 'done' : await account.readAssetsFromNative(async ({ credential, reauthenticated }) => {
+            const authorized = pending.length === 0 ? 'done' : await account.readAssetsFromNative(async ({ credential, reauthenticated, progressed }) => {
                 await continuation.guard(receipt)
                 const result = await runNativeOfficialAssetRestore({
                     baseUrl: dependencies.baseUrl, credential, accountId, expectedLibrary: receipt.library, keys: pending,
@@ -98,6 +98,7 @@ export function createNativeOfficialAccountAssets(dependencies: {
                     signal: options.signal,
                     guard: () => continuation.guard(receipt),
                     settled(asset, result) {
+                        if (result !== 'failed') progressed()
                         // The ledger follows the signed-in account, so a result that settles after an account change is not recorded.
                         if (result === 'installed' && dependencies.getAccountId() === accountId) ledger.record(asset, asset)
                         counts[result]++
@@ -116,7 +117,7 @@ export function createNativeOfficialAccountAssets(dependencies: {
                 bytesBefore = outcome.transfer?.bytes ?? bytesBefore
                 pending = result.unsettled
                 if (result.cancelled) outcome.state = 'cancelled'
-                else if (result.reason === 'reauthentication-needed') return 'reauthentication-needed'
+                else if (result.reason === 'reauthentication-needed' || result.reason === 'account-moved') return result.reason
                 else outcome.reason = result.reason
                 return 'done'
             }, { signal: options.signal })

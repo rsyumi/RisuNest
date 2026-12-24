@@ -350,6 +350,7 @@ describe('independent windowed conversation interfaces', () => {
             generationInfo: {
                 model: 'test-model', generationId: expect.any(String),
                 inputTokens: expect.any(Number), outputTokens: expect.any(Number), maxContext: expect.any(Number),
+                tokenBreakdown: expect.objectContaining({ chat: expect.any(Number) }),
                 stageTiming: { stage1: expect.any(Number), stage2: expect.any(Number), stage3: expect.any(Number), stage4: expect.any(Number) },
             },
             promptInfo: {},

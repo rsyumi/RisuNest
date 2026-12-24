@@ -176,6 +176,22 @@ export const system = {
         loginFailed: "登录失败，请重试。",
         loginRollbackFailed: "无法完成登录。请重启应用后重试。",
         logoutFailed: "无法退出登录。请重试。",
+        omittedAccountData: "未恢复的数据将在下次同步时从账号中一并删除。",
+        sionywMoved: "账号已迁移至 Sionyw。是否使用 Sionyw 登录？",
+        sionywExpired: "Sionyw 登录已过期。是否重新登录？",
+        sionywOtherDevice: "此账号使用 Sionyw 登录。是否在此设备上使用 Sionyw 登录？",
+        sionywOtherAccount: "此 Sionyw 账号与当前账号不同。如需更换账号，请先退出登录。",
+        sionywRequired: "请使用 Sionyw 登录以使用此账号。",
+        sionywReload: "需要刷新界面才能开始账号同步。是否立即刷新？",
+        sionywBrowserWait: "请在浏览器中完成 Sionyw 登录。",
+        sionywPopupBlocked: "登录窗口被拦截。请允许此网站的弹出窗口后重试。",
+        sionywTimedOut: "Sionyw 登录超时，请重试。",
+        sionywFailed: (reason: string) => `Sionyw 登录失败：${reason}`,
+        sionywRefused: (reason: string) => `Sionyw 拒绝了此应用的登录：${reason}`,
+        sionywNotSaved: "无法在此设备上保存 Sionyw 登录信息。",
+        sionywAccountFailed: "无法加载 Sionyw 账号信息，请重试。",
+        sionywUnavailable: "无法连接到 Sionyw。请检查网络连接后重试。",
+        sionywLoggedIn: "已使用 Sionyw 登录",
     },
     lazy: {
         settings: "无法加载设置界面。",
@@ -362,6 +378,10 @@ export const system = {
             sendChat: {
                 label: "发送聊天消息",
                 description: "代你发送消息。AI 会回复这些消息。",
+            },
+            embedding: {
+                label: "嵌入与相似度搜索",
+                description: "使用嵌入模型按相似度搜索文本。可能会调用外部服务的 API。",
             },
             inlay: {
                 label: "访问内嵌内容",

@@ -26,7 +26,7 @@
 </script>
 
 <div
-    class="w-full flex gap-2 items-center justify-between min-h-10 rounded-md transition-colors {className} {highlight
+    class="risunest-ui w-full flex gap-2 items-center justify-between min-h-10 rounded-md transition-colors {className} {highlight
         ? 'bg-draculared/15'
         : ''}"
 >
@@ -34,7 +34,7 @@
         <label for={id} class="cursor-pointer">{name}</label>
         {@render children?.()}
     </div>
-    <label class="relative shrink-0 inline-flex h-10 w-10 items-center justify-end cursor-pointer">
+    <label class="risunest-switch relative shrink-0 inline-flex h-10 w-10 items-center justify-end cursor-pointer">
         <input
             {id}
             type="checkbox"

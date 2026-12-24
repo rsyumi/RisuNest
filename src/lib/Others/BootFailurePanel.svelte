@@ -65,7 +65,7 @@
     }
 </script>
 
-<div class="w-full h-full overflow-y-auto bg-darkbg text-textcolor flex justify-center items-start break-keep">
+<div class="risunest-ui risunest-page w-full h-full overflow-y-auto bg-darkbg text-textcolor flex justify-center items-start break-keep">
     <div class="w-full max-w-xl flex flex-col p-4 sm:p-6 gap-3">
         <h1 class="text-xl font-bold">{copy.title}</h1>
         <p class="text-sm text-subtext">{explanation(failure)}</p>

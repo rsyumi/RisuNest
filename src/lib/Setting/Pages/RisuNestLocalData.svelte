@@ -142,7 +142,7 @@
             aria-modal="true"
             aria-labelledby="local-data-enable-title"
             data-local-data-enable
-            class="flex w-full max-w-md flex-col gap-3 rounded-xl border border-darkborderc bg-darkbg p-5 text-textcolor"
+            class="risunest-ui risunest-dialog flex w-full max-w-md flex-col gap-3 rounded-xl border border-darkborderc bg-darkbg p-5 text-textcolor"
         >
             <h3 id="local-data-enable-title" class="text-lg font-bold">{strings.enableTitle}</h3>
             <p class="text-sm text-subtext">{strings.enableBody}</p>

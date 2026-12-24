@@ -10,7 +10,9 @@ import {
     type PersistentRoot,
 } from '../persistentDataStore'
 import { createLeaseStub, createStoreStub } from '../persistentDataStore.testSupport'
+import { noRestoreLosses } from '../restoreLosses'
 import { decodeRisuSave, encodeRisuSaveBlock, magicRisuSaveHeader, RisuSaveType } from '../risuSave'
+import { blockRisuSave } from '../risuSave.testSupport'
 import {
     streamRisuSaveFromLease,
     streamRisuSaveFromStore,
@@ -34,7 +36,8 @@ vi.mock('../database.svelte', () => ({
     },
     presetTemplate: {},
 }))
-vi.mock('../../globalApi.svelte', () => ({ forageStorage: {} }))
+const remoteFiles = vi.hoisted(() => new Map<string, Uint8Array>())
+vi.mock('../../globalApi.svelte', () => ({ forageStorage: { getItem: async (key: string) => remoteFiles.get(key) ?? null } }))
 vi.mock('src/ts/platform', async () => (await import('src/ts/platform.testSupport')).platformModule({ runtime: 'web', os: 'windows' }))
 
 async function concatenate(chunks: AsyncIterable<Uint8Array>): Promise<Uint8Array> {
@@ -137,16 +140,12 @@ describe('RisuSave persistent store adapter', () => {
 
     it.each([false, true])('ignores upstream SaveKV type 12 blocks while preserving named plugin metadata (kv first=%s)', async (first) => {
         const meta = { version: 1, owners: { synthetic: { enabled: true } } }
-        const blocks = await Promise.all([
-            encodeRisuSaveBlock({compression: false, type: RisuSaveType.PLUGIN_STORAGE_META, name: 'pluginStorageMeta', data: JSON.stringify(meta)}),
-            encodeRisuSaveBlock({compression: false, type: RisuSaveType.PLUGIN_STORAGE_META, name: 'kv:synthetic', data: JSON.stringify({unexpected: 'SaveKV'})}),
-        ])
+        const blocks: Parameters<typeof blockRisuSave> = [
+            [RisuSaveType.PLUGIN_STORAGE_META, 'pluginStorageMeta', meta],
+            [RisuSaveType.PLUGIN_STORAGE_META, 'kv:synthetic', { unexpected: 'SaveKV' }],
+        ]
         if (first) blocks.reverse()
-        const bytes = new Uint8Array(magicRisuSaveHeader.length + blocks.reduce((sum, block) => sum + block.length, 0))
-        bytes.set(magicRisuSaveHeader)
-        let offset = magicRisuSaveHeader.length
-        for (const block of blocks) { bytes.set(block, offset); offset += block.length }
-        const decoded = await decodeRisuSave(bytes)
+        const decoded = await decodeRisuSave(await blockRisuSave(...blocks))
         expect(decoded.pluginStorageMeta).toEqual(meta)
         expect(JSON.stringify(decoded)).not.toContain('SaveKV')
     })
@@ -479,15 +478,9 @@ describe('RisuSave persistent store adapter', () => {
         ['before', 'kv:synthetic', false],
     ] as const)('converts chat preset bindings unless the plugin metadata block is %s the characters (%s)', async (marker, name, kept) => {
         const character = { chaId: 'char-1', name: 'Imported', chats: [{ id: 'chat-1', message: [], bindedBotPreset: 'preset-a' }] }
-        const block = (type: RisuSaveType, name: string, value: unknown) =>
-            encodeRisuSaveBlock({ compression: false, type, name, data: JSON.stringify(value) })
-        const meta = block(RisuSaveType.PLUGIN_STORAGE_META, name, {})
-        const characterBlock = block(RisuSaveType.CHARACTER_WITH_CHAT, 'char-1', character)
-        const blocks = await Promise.all(marker === 'before' ? [meta, characterBlock] : marker === 'after' ? [characterBlock, meta] : [characterBlock])
-        const bytes = new Uint8Array(magicRisuSaveHeader.length + blocks.reduce((sum, block) => sum + block.length, 0))
-        bytes.set(magicRisuSaveHeader)
-        let offset = magicRisuSaveHeader.length
-        for (const block of blocks) { bytes.set(block, offset); offset += block.length }
+        const meta: Parameters<typeof blockRisuSave>[number] = [RisuSaveType.PLUGIN_STORAGE_META, name, {}]
+        const characterBlock: typeof meta = [RisuSaveType.CHARACTER_WITH_CHAT, 'char-1', character]
+        const bytes = await blockRisuSave(...(marker === 'before' ? [meta, characterBlock] : marker === 'after' ? [characterBlock, meta] : [characterBlock]))
 
         const [chat] = (await decodeRisuSave(bytes)).characters[0].chats
 
@@ -498,6 +491,171 @@ describe('RisuSave persistent store adapter', () => {
             expect(chat.promptPresetId).toBe('preset-a')
             expect(chat).not.toHaveProperty('bindedBotPreset')
         }
+    })
+
+    describe('characters whose chats are stored in separate blocks', () => {
+        const block = (type: RisuSaveType, name: string, value: unknown) =>
+            encodeRisuSaveBlock({ compression: false, type, name, data: JSON.stringify(value) })
+        const chat = (id: string, text = `${id} text`) => ({ id, name: id, message: [{ role: 'user', data: text }] })
+        const characterBlock = (chaId: string, chats: unknown, chatPage = 0) =>
+            block(RisuSaveType.CHARACTER_WITHOUT_CHAT, chaId, { chaId, name: chaId, chatPage, chats })
+        const split = (...ids: string[]) => ({ __risuSplitChats: 1, ids })
+        const chatBlock = (chaId: string, chatId: string, value: unknown = chat(chatId)) =>
+            block(RisuSaveType.CHAT, `chat-${chaId}-${chatId}`, { v: 1, chaId, chatId, chat: value })
+        let losses = noRestoreLosses()
+        const decodeCharacters = async (...blocks: Promise<Uint8Array>[]) => {
+            losses = noRestoreLosses()
+            return (await decodeRisuSave(await concatenate((async function* () {
+                yield magicRisuSaveHeader
+                yield* await Promise.all([block(RisuSaveType.ROOT, 'root', {}), ...blocks])
+            })()), { losses })).characters
+        }
+
+        it.each(['before', 'after'] as const)('restores the listed order from chat blocks %s the character', async (position) => {
+            const chats = [chatBlock('char-a', 'second'), chatBlock('char-b', 'other'),
+                chatBlock('char-a', 'first', { ...chat('first'), bindedBotPreset: 'preset-a' })]
+            const characters = [characterBlock('char-a', split('first', 'second'), 1), characterBlock('char-b', split('other')),
+                characterBlock('char-whole', [chat('own')]), characterBlock('char-empty', split())]
+
+            await expect(decodeCharacters(...(position === 'before' ? [...chats, ...characters] : [...characters, ...chats]))).resolves.toEqual([
+                { chaId: 'char-a', name: 'char-a', chatPage: 1, chats: [{ ...chat('first'), promptPresetId: 'preset-a' }, chat('second')] },
+                { chaId: 'char-b', name: 'char-b', chatPage: 0, chats: [chat('other')] },
+                { chaId: 'char-whole', name: 'char-whole', chatPage: 0, chats: [chat('own')] },
+                { chaId: 'char-empty', name: 'char-empty', chatPage: 0, chats: [] },
+            ])
+            expect(losses).toEqual(noRestoreLosses())
+        })
+
+        it('shows a placeholder where a listed chat has no usable block', async () => {
+            const [character] = await decodeCharacters(
+                block(RisuSaveType.ROOT, 'root', { __directory: ['char-a', 'chat-char-a-first', 'chat-char-a-lost', 'chat-char-a-empty', 'char-lost'] }),
+                characterBlock('char-a', split('first', 'lost', 'empty', 'broken', 'unnamed'), 2),
+                chatBlock('char-a', 'first'),
+                chatBlock('char-a', 'empty', null),
+                chatBlock('char-a', 'broken', ['not a chat']),
+            )
+
+            const placeholder = (id: string) => ({
+                id, name: 'Chat (failed to load)', note: '', localLore: [],
+                message: [{
+                    role: 'char', time: expect.any(Number),
+                    data: `[Chat data could not be loaded. Chat ID: ${id}. It may still be recoverable from a backup.]`,
+                }],
+            })
+            expect(character.chats).toEqual([chat('first'), placeholder('lost'), placeholder('empty'), placeholder('broken'), placeholder('unnamed')])
+            expect(character.chatPage).toBe(2)
+            // The unusable blocks count as skipped data, and a chat the directory names as well counts once.
+            expect(losses).toEqual({ ...noRestoreLosses(), data: 2, missing: 3 })
+        })
+
+        it('recovers unlisted chats of a stored character without doubling the ones it has', async () => {
+            const characters = await decodeCharacters(
+                chatBlock('char-a', 'unlisted', { name: 'unlisted', message: [] }),
+                characterBlock('char-a', split('listed')),
+                characterBlock('char-whole', [chat('own')]),
+                chatBlock('char-a', 'listed'),
+                chatBlock('char-a', 'listed', chat('listed', 'repeated')),
+                chatBlock('char-whole', 'own', chat('own', 'repeated')),
+                chatBlock('char-whole', 'unlisted'),
+                chatBlock('char-deleted', 'orphan'),
+            )
+
+            expect(characters.map(({ chaId, chats }) => [chaId, chats])).toEqual([
+                ['char-a', [chat('listed'), { id: 'unlisted', name: 'unlisted', message: [] }]],
+                ['char-whole', [chat('own'), chat('unlisted')]],
+            ])
+            // Two chats under IDs already taken, and one of a character the save does not hold.
+            expect(losses).toEqual({ ...noRestoreLosses(), data: 3 })
+        })
+
+        it('opens the first chat when the stored page is outside the restored chats', async () => {
+            const [character] = await decodeCharacters(characterBlock('char-a', split('first'), 7), chatBlock('char-a', 'first'))
+            expect(character.chatPage).toBe(0)
+        })
+
+        it('attaches chat blocks to a character stored as a remote file', async () => {
+            const character = { chaId: 'char-a', name: 'char-a', chatPage: 0, chats: split('first') }
+            remoteFiles.set('remotes/char-a.local.bin', new TextEncoder().encode(JSON.stringify(character)))
+            try {
+                await expect(decodeCharacters(
+                    block(RisuSaveType.REMOTE, 'char-a', { v: 1, type: RisuSaveType.CHARACTER_WITHOUT_CHAT, name: 'char-a' }),
+                    chatBlock('char-a', 'first'),
+                )).resolves.toEqual([{ ...character, chats: [chat('first')] }])
+            } finally {
+                remoteFiles.clear()
+            }
+        })
+    })
+
+    describe('blocks that do not reach the decoded database', () => {
+        const kept = { chaId: 'char-kept', name: 'Kept', chats: [] }
+        const broken = '{"chaId":"char-broken","name":"Private'
+        const keptBlock = [RisuSaveType.CHARACTER_WITH_CHAT, 'char-kept', kept] as const satisfies [RisuSaveType, string, unknown]
+        const splitChat = { v: 1, chaId: 'char-broken', chatId: 'chat-1', chat: { id: 'chat-1', message: [] } }
+
+        async function brokenGzip(type: RisuSaveType, name: string) {
+            const block = await encodeRisuSaveBlock({ compression: true, type, name, data: '{}' })
+            block[block.length - 6] ^= 0xff
+            return new Uint8Array([...await blockRisuSave(keptBlock), ...block])
+        }
+
+        it.each([
+            ['a character that is not JSON, with its chat', () => blockRisuSave(keptBlock,
+                [RisuSaveType.CHARACTER_WITHOUT_CHAT, 'char-broken', broken], [RisuSaveType.CHAT, 'chat-char-broken-chat-1', splitChat]), 2],
+            ['a character that is not an object', () => blockRisuSave(keptBlock, [RisuSaveType.CHARACTER_WITH_CHAT, 'char-broken', null]), 1],
+            ['a chat that is not JSON', () => blockRisuSave(keptBlock, [RisuSaveType.CHAT, 'chat-char-kept-chat-1', '{"v":1,']), 1],
+            ['a compressed character with a wrong checksum', () => brokenGzip(RisuSaveType.CHARACTER_WITH_CHAT, 'char-broken'), 1],
+        ])('rejects %s, or counts it when a damaged one may be skipped', async (_case, save, skipped) => {
+            const bytes = await save()
+            const rejected = decodeRisuSave(bytes)
+            await expect(rejected).rejects.toMatchObject({ name: 'RisuSaveDamagedError' })
+            await expect(rejected).rejects.not.toThrow(/Private/)
+
+            const losses = noRestoreLosses()
+            await expect(decodeRisuSave(bytes, { losses, skipDamaged: true })).resolves.toMatchObject({ characters: [kept] })
+            expect(losses).toEqual({ ...noRestoreLosses(), damaged: skipped })
+        })
+
+        it.each([
+            ['a compressed root with a wrong checksum', () => brokenGzip(RisuSaveType.ROOT, 'root')],
+            ['a root that is not an object', () => blockRisuSave([RisuSaveType.ROOT, 'root', []], keptBlock)],
+            ['a save without a root', async () => new Uint8Array([...magicRisuSaveHeader, ...await encodeRisuSaveBlock({
+                compression: false, type: RisuSaveType.CHARACTER_WITH_CHAT, name: 'char-kept', data: JSON.stringify(kept) })])],
+            ['modules that are not JSON', () => blockRisuSave(keptBlock, [RisuSaveType.MODULES, 'modules', '[{'])],
+            ['presets that are not a list', () => blockRisuSave(keptBlock, [RisuSaveType.BOTPRESET, 'preset', {}])],
+            ['a last block cut short', async () => (await blockRisuSave(keptBlock, [RisuSaveType.CHAT, 'chat-char-kept-chat-1', splitChat])).slice(0, -1)],
+            ['a last block cut inside its header', async () => new Uint8Array([...await blockRisuSave(keptBlock), RisuSaveType.CHAT, 0, 4, 99])],
+        ])('rejects %s, even when a damaged character may be skipped', async (_case, save) => {
+            await expect(decodeRisuSave(await save(), { skipDamaged: true })).rejects.toMatchObject({ name: 'RisuSaveDamagedError' })
+        })
+
+        it('opens a save without any character as an empty list', async () => {
+            await expect(decodeRisuSave(await blockRisuSave())).resolves.toMatchObject({ characters: [] })
+        })
+
+        it('counts unsupported blocks, unavailable remote files and blocks only the directory names', async () => {
+            const losses = noRestoreLosses()
+            await expect(decodeRisuSave(await blockRisuSave(
+                [RisuSaveType.ROOT, 'root', { __directory: ['char-kept', 'char-lost', 'char-remote'] }],
+                keptBlock,
+                [RisuSaveType.PLUGIN_STORAGE_META, 'kv:synthetic', {}],
+                [99 as RisuSaveType, 'future', {}],
+                [RisuSaveType.REMOTE, 'char-remote', { v: 1, type: RisuSaveType.CHARACTER_WITH_CHAT, name: 'char-remote' }],
+            ), { losses })).resolves.toMatchObject({ characters: [kept] })
+            expect(losses).toEqual({ ...noRestoreLosses(), data: 2, remote: 1, missing: 1 })
+        })
+
+        it.each([
+            [RisuSaveType.BOTPRESET, 'preset'], [RisuSaveType.MODULES, 'modules'], [RisuSaveType.PLUGINS, 'plugins'],
+            [RisuSaveType.LOADOUTS, 'loadouts'], [RisuSaveType.PLUGIN_STORAGE, 'pluginStorage'],
+        ])('accepts the empty or null block a database without that part gets (type %s, %s)', async (type, name) => {
+            for (const absent of ['', null]) {
+                const losses = noRestoreLosses()
+                await expect(decodeRisuSave(await blockRisuSave([type, name, absent], keptBlock), { losses }))
+                    .resolves.toMatchObject({ characters: [kept] })
+                expect(losses).toEqual(noRestoreLosses())
+            }
+        })
     })
 
     it('streams deterministic bytes for the same revision', async () => {

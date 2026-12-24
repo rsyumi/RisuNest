@@ -4,6 +4,8 @@ import { isConversationSummaryStub } from './storage/conversationResidency'
 
 export const onboardingVarNameAttr = 'risu-change-var-name'
 export const onboardingVarValueAttr = 'risu-change-var-value'
+export const onboardingVarModeAttr = 'risu-change-var-mode'
+export const onboardingActionAttr = 'risu-onboarding-action'
 
 export function createOnboarding(): CharacterOnboarding {
     return {
@@ -13,6 +15,9 @@ export function createOnboarding(): CharacterOnboarding {
         description: '',
         questions: [],
         html: '',
+        fullCustomHTML: false,
+        floatingButton: false,
+        floatingButtonHTML: '',
     }
 }
 
@@ -74,6 +79,17 @@ export function stringifyMultipleValue(values: string[]): string {
     return JSON.stringify(values)
 }
 
+export function toggleMultipleValue(current: string | undefined, value: string): string {
+    const values = parseMultipleValue(current)
+    const index = values.indexOf(value)
+    if (index === -1) {
+        values.push(value)
+    } else {
+        values.splice(index, 1)
+    }
+    return stringifyMultipleValue(values)
+}
+
 export function getOptionValue(option: { label: string, value: string }): string {
     return option.value !== '' ? option.value : option.label
 }
@@ -120,6 +136,9 @@ export function normalizeOnboarding(raw: unknown): CharacterOnboarding | undefin
         description: str(data.description),
         html: str(data.html),
         floatingButton: data.floatingButton === true,
+        // Left out when unset, so an update of a card installed without these fields shows no change.
+        ...(data.fullCustomHTML === true && { fullCustomHTML: true }),
+        ...(str(data.floatingButtonHTML) && { floatingButtonHTML: str(data.floatingButtonHTML) }),
         questions: questions.filter((q) => q && typeof q === 'object').map((q) => ({
             id: str(q.id) || v4(),
             title: str(q.title),

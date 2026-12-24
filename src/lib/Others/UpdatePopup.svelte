@@ -62,7 +62,7 @@
 
 {#if model.open}
     <div role="presentation" class="fixed inset-0 z-work-dialog-update flex items-center justify-center bg-black/60 p-4" onclick={dismissBackdrop}>
-        <div bind:this={panel} tabindex="-1" role="dialog" aria-modal="true" aria-labelledby="app-update-title" class="flex max-h-[90dvh] w-full max-w-lg flex-col gap-4 overflow-y-auto rounded-lg border border-darkborderc bg-darkbg p-5 text-textcolor outline-hidden">
+        <div bind:this={panel} tabindex="-1" role="dialog" aria-modal="true" aria-labelledby="app-update-title" class="risunest-ui risunest-dialog flex max-h-[90dvh] w-full max-w-lg flex-col gap-4 overflow-y-auto rounded-lg border border-darkborderc bg-darkbg p-5 text-textcolor outline-hidden">
             <header>
                 <h2 id="app-update-title" class="text-lg font-bold">{text.dialogTitle}</h2>
                 {#if $appUpdateState.update}

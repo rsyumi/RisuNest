@@ -51,7 +51,7 @@
 
 <style>
     .app-lock-cover { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; padding: 24px; outline: none; }
-    img { width: 56px; height: 56px; border-radius: 14px; }
+    img { width: 56px; height: 56px; border-radius: calc(14px * var(--risu-radius-scale, 1)); }
     p { margin: 0; font-size: 15px; text-align: center; }
     .actions { display: flex; flex-direction: column; align-items: center; gap: 6px; }
 </style>

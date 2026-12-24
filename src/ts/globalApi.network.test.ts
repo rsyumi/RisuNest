@@ -228,6 +228,25 @@ describe('Tauri route request bodies', () => {
         expect(getFetchLogs()[0]).toMatchObject({ url: 'https://api.example.invalid/v1', body })
     })
 
+    test('nativeFetch keeps a streamed response in its own log entry when another request is logged before it ends', async () => {
+        let stream!: ReadableStreamDefaultController<Uint8Array>
+        vi.mocked(pluginFetch).mockResolvedValueOnce(new Response(
+            new ReadableStream<Uint8Array>({ start: (controller) => { stream = controller } }),
+            { status: 429 },
+        ))
+        const first = await fetchNative('https://api.example.invalid/first', { method: 'POST', body: '{}' })
+        const second = await fetchNative('https://api.example.invalid/second', { method: 'POST', body: '{}' })
+        await second.text()
+        stream.enqueue(new TextEncoder().encode('first answer'))
+        stream.close()
+        await expect(first.text()).resolves.toBe('first answer')
+
+        expect(getFetchLogs().slice(0, 2)).toMatchObject([
+            { url: 'https://api.example.invalid/second', response: '{"fixture":true}', status: 200, success: true },
+            { url: 'https://api.example.invalid/first', response: 'first answer', status: 429, success: false },
+        ])
+    })
+
     test('keeps the latest requests in the log, and fewer of them when they are large', () => {
         const log = (url: string, body: string) => addFetchLog({ url, body, response: 'Streaming', success: true })
         const urls = () => getFetchLogs().map(({ url }) => url)

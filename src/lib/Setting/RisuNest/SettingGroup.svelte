@@ -18,7 +18,7 @@
     let { title, id, description, actions, panelProps = {}, divide = true, children }: Props = $props()
 </script>
 
-<section {id} class="@container mt-7 scroll-mt-3">
+<section {id} class="risunest-ui @container mt-7 scroll-mt-3">
     <div class="mb-2 flex flex-wrap items-center justify-between gap-x-4 gap-y-2 px-0.5">
         <h2 class="text-lg font-bold">{title}</h2>
         {#if actions}
@@ -28,7 +28,7 @@
     {#if description}
         <p class="mb-2.5 px-0.5 text-[13px] leading-normal text-textcolor/70">{description}</p>
     {/if}
-    <div {...panelProps} class="rounded-lg border border-darkborderc bg-darkbg {divide ? 'divide-y divide-darkborderc/55' : ''}">
+    <div {...panelProps} class="risunest-panel rounded-lg border border-darkborderc bg-darkbg {divide ? 'divide-y divide-darkborderc/55' : ''}">
         {@render children?.()}
     </div>
 </section>

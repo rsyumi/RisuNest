@@ -54,6 +54,8 @@ vi.mock('./BackgroundDom.svelte', () => ({ default: () => {} }))
 vi.mock('../UI/GUI/SideBarArrow.svelte', () => ({ default: () => {} }))
 
 import ChatScreen from './ChatScreen.svelte'
+import { DBState } from 'src/ts/stores.svelte'
+import { getCustomBackground } from '../../ts/util'
 import { language } from '../../lang'
 import { navigationActivity } from '../../ts/ui/navigationActivity'
 
@@ -140,4 +142,28 @@ it('restores focus after a navigation burst without stealing a user-selected con
     await tick()
     await Promise.resolve()
     expect(document.activeElement).toBe(other)
+})
+
+describe('ChatScreen text over a picture', () => {
+    afterEach(() => {
+        Object.assign(DBState.db, { theme: 'classic', textScreenColor: '', customBackground: '' })
+        vi.mocked(getCustomBackground).mockResolvedValue('')
+    })
+
+    it.each([
+        { theme: 'classic', background: '', textScreenColor: '', onDark: false },
+        { theme: 'classic', background: 'background: url(synthetic)', textScreenColor: '', onDark: true },
+        { theme: 'waifu', background: '', textScreenColor: '', onDark: true },
+        { theme: 'waifuMobile', background: '', textScreenColor: '#202020', onDark: true },
+        { theme: 'waifu', background: '', textScreenColor: '#f5f5f5', onDark: false },
+    ])('$theme with background "$background" and text screen color "$textScreenColor"', async ({ theme, background, textScreenColor, onDark }) => {
+        Object.assign(DBState.db, { theme, textScreenColor, customBackground: background })
+        vi.mocked(getCustomBackground).mockResolvedValue(background)
+        const target = document.createElement('div')
+        document.body.appendChild(target)
+        mounted = mount(ChatScreen, { target })
+        await vi.waitFor(() => expect(target.querySelector('.risu-text-on-dark') !== null).toBe(onDark))
+        await tick()
+        expect(target.querySelector('.risu-text-on-dark') !== null).toBe(onDark)
+    })
 })

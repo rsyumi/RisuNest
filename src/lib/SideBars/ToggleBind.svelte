@@ -59,7 +59,7 @@
     const neutral = 'bg-darkbutton border-darkborderc text-textcolor hover:bg-selected'
 </script>
 
-<div class="flex flex-col gap-1 w-full">
+<div class="risunest-ui flex flex-col gap-1 w-full">
     <div class="text-xs text-textcolor2 px-0.5">{language.toggleBinding}</div>
     <div class="flex gap-1 items-stretch">
         {#if bound}

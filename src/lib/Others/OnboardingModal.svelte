@@ -1,29 +1,31 @@
 <script lang="ts">
     import { CheckIcon, CompassIcon, XIcon } from "@lucide/svelte";
-    import { onDestroy, tick, untrack } from "svelte";
+    import { untrack } from "svelte";
     import { language } from "src/lang";
     import { DBState, onboardingModalStore, selectedCharID } from "src/ts/stores.svelte";
     import { ColorSchemeTypeStore } from "src/ts/gui/colorscheme";
-    import type { character, OnboardingQuestion } from "src/ts/storage/database.svelte";
+    import type { character, Chat, OnboardingQuestion } from "src/ts/storage/database.svelte";
     import {
         getActiveOnboarding,
         getOptionValue,
         isQuestionAnswered,
+        onboardingActionAttr,
         onboardingAnswerChanges,
+        onboardingVarModeAttr,
         onboardingVarNameAttr,
         onboardingVarValueAttr,
         parseMultipleValue,
         readFormAnswers,
         readOnboardingVar,
-        stringifyMultipleValue,
+        toggleMultipleValue,
         type OnboardingVarReader,
     } from "src/ts/onboarding";
-    import { parseOnboardingHTML } from "src/ts/parser/parser.svelte";
     import { getChatVarFromConversation } from "src/ts/parser/chatVar.svelte";
     import { captureOnboardingTarget, finishOnboarding } from "src/ts/chatBindings.svelte";
-    import { DeferredInlayMarkerRegistry, mountDeferredInlaySources } from "src/ts/process/files/inlayRenderSource";
     import { alertError } from "src/ts/alert";
     import { backgroundErrorMessage } from "src/ts/storage/backgroundErrorMessage";
+    import { modalNavigation } from "src/ts/ui/modalNavigation";
+    import OnboardingHTML from "./OnboardingHTML.svelte";
     import Button from "../UI/GUI/Button.svelte";
     import TextInput from "../UI/GUI/TextInput.svelte";
 
@@ -44,25 +46,21 @@
     )
     const onboarding = $derived(preview ? char?.onboarding : getActiveOnboarding(char))
     const questions = $derived(onboarding?.questions?.filter((q) => q.varName) ?? [])
+    const fullCustom = $derived(onboarding?.mode === 'html' && !!onboarding.fullCustomHTML)
 
-    const readVar: OnboardingVarReader = (varName) => {
-        const conversation = target?.conversation
-        return conversation
-            ? getChatVarFromConversation(DBState.db, target.characterId, conversation, varName)
-            : 'null'
-    }
+    // A preview has no chat, so it starts from the character's default variables.
+    const readVar: OnboardingVarReader = (varName) => getChatVarFromConversation(
+        DBState.db, target?.characterId ?? char?.chaId, target?.conversation ?? {} as Chat, varName,
+    )
 
     // Answers are staged here and only written to the chat on Done, so Skip leaves the variables untouched.
     let answers: Record<string, string> = $state({})
-    let renderedHTML = $state('')
-    let renderEpoch = $state(0)
-    let htmlContainer: HTMLDivElement | undefined = $state()
+    // What the HTML's CBS reads over the chat. A text field joins when it is left, so typing in it does not replace it.
+    let committedAnswers: Record<string, string> = $state({})
+    let htmlContainer: HTMLElement | null = null
     let showRequiredError = $state(false)
     let saving = $state(false)
-    let renderGeneration = 0
-    let renderRegistry: DeferredInlayMarkerRegistry | null = null
-    let releaseInlays = () => {}
-    let destroyed = false
+    let showDefaultActions = $state(false)
 
     const missingRequired = $derived(
         onboarding?.mode === 'form' && questions.some((q) => q.required && !isQuestionAnswered(q, answers))
@@ -72,58 +70,53 @@
         if(!onboarding){
             return
         }
-        const mode = onboarding.mode
-        const html = onboarding.html ?? ''
+        void onboarding.mode
+        void onboarding.html
         const currentQuestions = questions
         untrack(() => {
-            answers = preview ? {} : readFormAnswers(currentQuestions, readVar)
-            if(mode === 'html'){
-                void renderHTML(html)
-            }
+            answers = readFormAnswers(currentQuestions, readVar)
+            committedAnswers = {}
         })
     })
 
-    onDestroy(() => {
-        destroyed = true
-        releaseInlays()
-        renderRegistry?.clear()
-    })
+    function readHTMLVar(varName: string): string {
+        return varName in committedAnswers ? committedAnswers[varName] : readVar(varName)
+    }
 
-    async function renderHTML(html: string){
-        const generation = ++renderGeneration
-        const owner = char
-        if(!owner){
-            return
-        }
-        const registry = new DeferredInlayMarkerRegistry()
-        let rendered: string
-        try {
-            rendered = await parseOnboardingHTML(html, owner, registry)
-        } catch (error) {
-            registry.clear()
-            if(!destroyed && generation === renderGeneration){
-                console.error('Onboarding render failed', error)
-            }
-            return
-        }
-        if(destroyed || generation !== renderGeneration){
-            registry.clear()
-            return
-        }
-        releaseInlays()
-        releaseInlays = () => {}
-        renderRegistry?.clear()
-        renderRegistry = registry
-        renderedHTML = rendered
-        renderEpoch += 1
-        await tick()
-        if(destroyed || generation !== renderGeneration){
-            return
-        }
-        if(htmlContainer){
-            releaseInlays = mountDeferredInlaySources(htmlContainer, registry)
-        }
+    function onHTMLRender(root: HTMLElement){
+        htmlContainer = root
         syncHTMLState(true)
+        updateDefaultActions()
+    }
+
+    /** Shows the default buttons in the custom layout unless its HTML offers a way out on screen. */
+    function updateDefaultActions(){
+        const actions = Array.from(htmlContainer?.querySelectorAll<HTMLElement>(`[${onboardingActionAttr}]`) ?? [])
+            .filter(getAction)
+        const shown = actions.some(isShown)
+        // Actions can still be fading in, so the page is judged once its animations have ended.
+        const animations = shown || !actions.length ? [] : getEndingAnimations()
+        showDefaultActions = !shown && !animations.length
+        if(animations.length){
+            void Promise.allSettled(animations.map((animation) => animation.finished)).then(updateDefaultActions)
+        }
+    }
+
+    function getEndingAnimations(): Animation[] {
+        return htmlContainer?.getAnimations?.({ subtree: true }).filter((animation) =>
+            animation.playState === 'running' && animation.effect?.getComputedTiming().endTime !== Infinity) ?? []
+    }
+
+    function isShown(el: HTMLElement): boolean {
+        return el.checkVisibility?.({ opacityProperty: true, visibilityProperty: true }) ?? el.getClientRects().length > 0
+    }
+
+    function getAction(el: Element): (() => void) | undefined {
+        switch(el.getAttribute(onboardingActionAttr)?.toLowerCase()){
+            case 'done': return finish
+            case 'skip': return skip
+            case 'close': return close
+        }
     }
 
     function getBoundElements(): HTMLElement[] {
@@ -138,10 +131,7 @@
     }
 
     function getStagedValue(varName: string): string | undefined {
-        if(varName in answers){
-            return answers[varName]
-        }
-        return preview ? undefined : readOnboardingVar(readVar, varName)
+        return varName in answers ? answers[varName] : readOnboardingVar(readVar, varName)
     }
 
     /**
@@ -153,6 +143,9 @@
     function syncHTMLState(fillInputs: boolean){
         for(const el of getBoundElements()){
             const varName = el.getAttribute(onboardingVarNameAttr)
+            if(!varName){
+                continue
+            }
             const current = getStagedValue(varName)
             if(isFormControl(el)){
                 if(!fillInputs || current === undefined){
@@ -167,27 +160,47 @@
                 }
                 continue
             }
-            const selected = current !== undefined && current === (el.getAttribute(onboardingVarValueAttr) ?? '')
+            const value = el.getAttribute(onboardingVarValueAttr) ?? ''
+            const selected = current !== undefined
+                && (isToggle(el) ? parseMultipleValue(current).includes(value) : current === value)
             el.classList.toggle('x-risu-selected', selected)
         }
     }
 
+    function isToggle(el: Element): boolean {
+        return el.getAttribute(onboardingVarModeAttr)?.toLowerCase() === 'toggle'
+    }
+
     function onHTMLClick(e: MouseEvent){
-        const element = (e.target as Element)?.closest?.(`[${onboardingVarNameAttr}]`)
-        if(!element || !htmlContainer?.contains(element) || isFormControl(element)){
+        const closest = (attr: string) => {
+            const element = (e.target as Element)?.closest?.(`[${attr}]`)
+            return element && htmlContainer?.contains(element) ? element : null
+        }
+        const element = closest(onboardingVarNameAttr)
+        const varName = element && !isFormControl(element) ? element.getAttribute(onboardingVarNameAttr) : null
+        if(varName){
+            e.preventDefault()
+            const value = element.getAttribute(onboardingVarValueAttr) ?? ''
+            answers[varName] = isToggle(element) ? toggleMultipleValue(getStagedValue(varName), value) : value
+            commitAnswers()
+        }
+        const actionElement = closest(onboardingActionAttr)
+        const action = actionElement && getAction(actionElement)
+        if(action){
+            e.preventDefault()
+            action()
             return
         }
-        e.preventDefault()
-        answers[element.getAttribute(onboardingVarNameAttr)] = element.getAttribute(onboardingVarValueAttr) ?? ''
-        syncHTMLState(false)
+        // After the click's own effect, such as opening a <details>.
+        setTimeout(updateDefaultActions)
     }
 
     function onHTMLInput(e: Event){
         const element = e.target as Element
-        if(!isFormControl(element) || !element.hasAttribute(onboardingVarNameAttr)){
+        const varName = isFormControl(element) ? element.getAttribute(onboardingVarNameAttr) : null
+        if(!isFormControl(element) || !varName){
             return
         }
-        const varName = element.getAttribute(onboardingVarNameAttr)
         const fixedValue = element.getAttribute(onboardingVarValueAttr)
         if(element instanceof HTMLInputElement && element.type === 'checkbox'){
             answers[varName] = element.checked ? (fixedValue ?? '1') : '0'
@@ -203,20 +216,22 @@
         syncHTMLState(false)
     }
 
+    function onHTMLChange(e: Event){
+        onHTMLInput(e)
+        commitAnswers()
+    }
+
+    function commitAnswers(){
+        committedAnswers = $state.snapshot(answers)
+        syncHTMLState(false)
+    }
+
     function selectSingle(question: OnboardingQuestion, value: string){
         answers[question.varName] = value
     }
 
     function toggleMultiple(question: OnboardingQuestion, value: string){
-        const values = parseMultipleValue(answers[question.varName])
-        const index = values.indexOf(value)
-        if(index === -1){
-            values.push(value)
-        }
-        else{
-            values.splice(index, 1)
-        }
-        answers[question.varName] = stringifyMultipleValue(values)
+        answers[question.varName] = toggleMultipleValue(answers[question.varName], value)
     }
 
     function close(){
@@ -263,7 +278,7 @@
 
 {#snippet choice(selected: boolean, multiple: boolean, label: string, onclick: () => void)}
     <button
-        class="flex items-center gap-3 w-full text-left px-3 py-2.5 rounded-md border transition-colors {selected
+        class="risunest-ui risunest-choice flex items-center gap-3 w-full text-left px-3 py-2.5 rounded-md border transition-colors {selected
             ? 'border-borderc bg-selected text-textcolor'
             : 'border-darkborderc bg-textcolor/5 text-textcolor/80 hover:bg-textcolor/10'}"
         role={multiple ? 'checkbox' : 'radio'}
@@ -287,14 +302,65 @@
     </button>
 {/snippet}
 
+{#snippet customHTML(className: string)}
+    {#if char}
+        <OnboardingHTML
+            html={onboarding?.html ?? ''}
+            {char}
+            getChatVar={readHTMLVar}
+            onrender={onHTMLRender}
+            class="chattext text-textcolor {className}"
+            onclick={onHTMLClick}
+            oninput={onHTMLInput}
+            onchange={onHTMLChange}
+        />
+    {/if}
+{/snippet}
+
+{#snippet defaultActions()}
+    <Button styled="outlined" size="sm" disabled={saving} onclick={skip}>{language.onboardingSkip}</Button>
+    <Button size="sm" disabled={saving} onclick={finish} className={missingRequired ? 'opacity-60' : ''}>{language.onboardingDone}</Button>
+{/snippet}
+
 <div
-    class="fixed inset-0 z-modal bg-black/60 flex justify-center items-center p-4"
+    class="fixed inset-0 z-modal {fullCustom
+        ? 'pt-[env(safe-area-inset-top)] pr-[env(safe-area-inset-right)] pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)]'
+        : 'bg-black/60 flex justify-center items-center p-4'}"
     role="presentation"
+    use:modalNavigation={{ close }}
     onclick={(e) => {
-        if (e.target === e.currentTarget) close();
+        if (!fullCustom && e.target === e.currentTarget) close();
     }}
 >
-    <div class="bg-darkbg rounded-lg flex flex-col w-full max-w-2xl max-h-[90vh] overflow-hidden shadow-xl">
+{#if fullCustom}
+    <div class="relative flex h-full w-full flex-col">
+        <!-- Contained, so elements in the HTML stay in the safe area and off the default buttons, whatever their size. -->
+        <div class="min-h-0 flex-1 contain-paint">
+            <div class="h-full overflow-y-auto">
+                {@render customHTML('w-full min-h-full')}
+            </div>
+        </div>
+        {#if showDefaultActions}
+            <div class="risunest-ui risunest-page flex shrink-0 items-center justify-end gap-2 border-t border-darkborderc bg-darkbg px-4 py-2">
+                {@render defaultActions()}
+                <button class="p-1 text-textcolor/60 transition-colors hover:text-textcolor" onclick={close} aria-label={language.close}>
+                    <XIcon size={16} />
+                </button>
+            </div>
+        {/if}
+        {#if preview}
+            <button
+                class="risunest-ui risunest-float absolute top-4 right-4 flex items-center gap-1.5 rounded-full border border-darkborderc bg-darkbg/90 px-3 py-1.5 text-xs text-textcolor shadow-lg transition-colors hover:bg-selected"
+                onclick={close}
+                aria-label={language.close}
+            >
+                <span>{language.preview}</span>
+                <XIcon size={14} />
+            </button>
+        {/if}
+    </div>
+{:else}
+    <div class="risunest-dialog bg-darkbg rounded-lg flex flex-col w-full max-w-2xl max-h-[90vh] overflow-hidden shadow-xl">
         <div class="flex items-center justify-between gap-2 px-5 py-3 border-b border-textcolor/10 shrink-0">
             <span class="flex items-center gap-2 min-w-0 text-base font-semibold text-textcolor/90">
                 <CompassIcon size={18} class="shrink-0" />
@@ -316,21 +382,7 @@
             {#if !onboarding}
                 <p class="text-textcolor/40 text-sm">{language.noData}</p>
             {:else if onboarding.mode === 'html'}
-                <!-- svelte-ignore a11y_click_events_have_key_events -->
-                <!-- svelte-ignore a11y_no_static_element_interactions -->
-                <div
-                    class="chattext prose max-w-full wrap-break-word text-textcolor"
-                    class:prose-invert={$ColorSchemeTypeStore}
-                    bind:this={htmlContainer}
-                    onclick={onHTMLClick}
-                    oninput={onHTMLInput}
-                    onchange={onHTMLInput}
-                    onsubmit={(e) => e.preventDefault()}
-                >
-                    {#key renderEpoch}
-                        {@html renderedHTML}
-                    {/key}
-                </div>
+                {@render customHTML(`prose max-w-full wrap-break-word ${$ColorSchemeTypeStore === 'dark' ? 'prose-invert' : ''}`)}
             {:else}
                 {#if onboarding.description}
                     <p class="text-sm text-textcolor/70 whitespace-pre-wrap">{onboarding.description}</p>
@@ -378,8 +430,8 @@
         </div>
 
         <div class="flex items-center justify-end gap-2 px-5 py-3 border-t border-textcolor/10 shrink-0">
-            <Button styled="outlined" size="sm" disabled={saving} onclick={skip}>{language.onboardingSkip}</Button>
-            <Button size="sm" disabled={saving} onclick={finish} className={missingRequired ? 'opacity-60' : ''}>{language.onboardingDone}</Button>
+            {@render defaultActions()}
         </div>
     </div>
+{/if}
 </div>

@@ -1,6 +1,6 @@
 import { language } from 'src/lang'
 import { isTauri } from '../../platform'
-import { alertConfirm, alertError, alertNormal, alertSelect } from '../../alert'
+import { alertActionConfirm, alertConfirm, alertError, alertNormal, alertSelect } from '../../alert'
 import type { Database } from '../database.svelte'
 import { installLocalBackup } from '../databaseRestore'
 import {
@@ -9,8 +9,11 @@ import {
     publishCurrentOfficialRevision,
     replacePersistentDatabase,
 } from '../persistentDataRuntime.svelte'
+import { noRestoreLosses, restoreLossWarnings } from '../restoreLosses'
 import { decodeRisuSave } from '../risuSave'
 import { importColdPluginStorage } from '../../process/coldPayloadExpansion'
+import { omitUnavailableColdData } from '../unavailableColdData'
+import { prepareExternalDatabaseImport } from '../upstreamImport'
 import { hasLibraryCharacters } from '../libraryCharacters'
 import { presentFileOperationError } from '../fileOperationErrorPresentation'
 import type { NativeFileJobSource } from '../nativeFileJobs'
@@ -69,20 +72,30 @@ export async function openSyncConflictBackups(): Promise<void> {
     }
     if (await hasLibraryCharacters() && !await alertConfirm(language.syncConflictRestoreConfirm)) return
     let decoded: Database
+    let warnings: string[]
     try {
         const bytes = await store.read(entry.id)
         if (!bytes) throw new Error('conflict-backup-missing')
-        decoded = await decodeRisuSave(bytes) as Database
-        if (!decoded || typeof decoded !== 'object' || !Array.isArray(decoded.characters)) {
-            throw new Error('conflict-backup-invalid')
-        }
+        const losses = noRestoreLosses()
+        // The saved copy may be the only one left, so a damaged character or chat does not block the rest.
+        decoded = prepareExternalDatabaseImport(await decodeRisuSave(bytes, { losses, skipDamaged: true }) as Database, losses)
+        losses.missing += omitUnavailableColdData(decoded)
         const plugins = await importColdPluginStorage(decoded, async () => ({ kind: 'missing' }))
-        if (plugins.omitted > 0) console.warn(`Conflict backup restore left out ${plugins.omitted} plugin storage values`)
+        warnings = [
+            ...restoreLossWarnings(losses),
+            ...(plugins.omitted > 0 ? [language.portableBackup.omittedRestoreData.pluginStorage(plugins.omitted)] : []),
+        ]
     } catch (cause) {
         console.error('Conflict backup could not be read', cause)
         alertError(language.syncConflictBackupUnreadable)
         return
     }
+    if (warnings.length > 0 && !await alertActionConfirm({
+        title: language.lwwSync.restoreTitle,
+        description: warnings.join('\n\n'),
+        actionLabel: language.lwwSync.restoreAction,
+        cancelLabel: language.lwwSync.cancelAction,
+    })) return
     try {
         await flushPendingData('sync-conflict-restore')
         const current = await capturePersistentMutationToken('sync-conflict-restore')

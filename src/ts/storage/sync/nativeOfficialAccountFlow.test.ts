@@ -8,6 +8,7 @@ import { createAccountScopedOfficialAssetLedger } from './officialAssetLedger'
 import type { OfficialPullResult } from './officialAccountSnapshot'
 import {
     createNativeOfficialAccountFlow,
+    createNativeOfficialAccountFlowService,
     nativeOfficialAccountKeys,
     type NativeOfficialAccountFlowDependencies,
 } from './nativeOfficialAccountFlow'
@@ -28,6 +29,13 @@ function createHarness(loggedIn = false, useNativeRestore = false) {
             vault.stored = null
         }),
     } satisfies NativeAccountCredentialVault & { stored: unknown }
+    const sionywVault = {
+        stored: null as unknown,
+        read: vi.fn(async () => sionywVault.stored ?? null),
+        write: vi.fn(async (credential: unknown) => { sionywVault.stored = credential }),
+        clear: vi.fn(async () => { sionywVault.stored = null }),
+    } satisfies NativeAccountCredentialVault & { stored: unknown }
+    const endSionywLogin = vi.fn(async () => { events.push('sionyw:end') })
     const publication = {
         publish: vi.fn(async () => { events.push('publish') }),
         dispose: vi.fn(async () => { events.push('dispose') }),
@@ -60,9 +68,11 @@ function createHarness(loggedIn = false, useNativeRestore = false) {
     const clearRestoreAssets = vi.fn(async () => { pendingRestoreAccount = null })
     const inspectRestoreAssets = vi.fn<NonNullable<NativeOfficialAccountFlowDependencies['inspectRestoreAssets']>>(async () => ({ kind: 'none' }))
     const bindRestoreAssets = vi.fn<NonNullable<NativeOfficialAccountFlowDependencies['bindRestoreAssets']>>(async () => {})
-    const flow = createNativeOfficialAccountFlow({
+    const { flow, sionywLogin } = createNativeOfficialAccountFlowService({
         prepareRestoreAssets, completeRestoreAssets, clearRestoreAssets, inspectRestoreAssets, bindRestoreAssets,
         credentialVault: vault,
+        sionywVault,
+        endSionywLogin,
         adapter,
         initialCredential: loggedIn ? {
             id: 'account-1',
@@ -94,6 +104,9 @@ function createHarness(loggedIn = false, useNativeRestore = false) {
         restart,
         setRouting,
         vault,
+        sionywVault,
+        endSionywLogin,
+        sionywLogin,
     }
 }
 
@@ -469,6 +482,8 @@ describe('explicit native official account flow', () => {
                 write: vi.fn(async () => undefined),
                 clear: vi.fn(async () => undefined),
             },
+            sionywVault: { read: async () => null, write: async () => {}, clear: async () => {} },
+            endSionywLogin: async () => {},
             adapter: {
                 pull: vi.fn(),
                 pin: vi.fn(),
@@ -677,6 +692,92 @@ describe('explicit native official account flow', () => {
         await harness.flow.logout()
         expect(harness.vault.stored).toBeNull()
         expect(routedAccount).toBeNull()
+    })
+
+    const secrets = { refresh_token: 'refresh-secret', client_id: 'client-secret-id', client_secret: 'client-secret', account_id: 'account-1' }
+
+    it('keeps the secrets of a Sionyw login apart from the account record', async () => {
+        const harness = createHarness(true)
+
+        await harness.sionywLogin.activate(secrets, { id: 'account-1', token: 'legacy-token', data: {}, name: 'synthetic-name' })
+
+        expect(harness.sionywLogin.isActive()).toBe(true)
+        expect(harness.sionywVault.stored).toEqual(secrets)
+        const account = { id: 'account-1', token: 'legacy-token', data: {}, sionyw: true, name: 'synthetic-name' }
+        expect(harness.vault.stored).toEqual(account)
+        expect(harness.setRouting).toHaveBeenLastCalledWith(account)
+        expect(JSON.stringify(harness.setRouting.mock.calls)).not.toContain('secret')
+    })
+
+    it.each([null, { ...secrets, refresh_token: 'previous-secret' }])('takes a Sionyw login back when the account record cannot be stored (previous login %j)', async (previous) => {
+        const harness = createHarness(true)
+        const account = { id: 'account-1', token: 'legacy-token', data: {} }
+        harness.vault.stored = account
+        harness.sionywVault.stored = previous
+        harness.vault.write.mockRejectedValueOnce(new Error('vault locked'))
+
+        await expect(harness.sionywLogin.activate(secrets, { ...account, sionyw: true })).rejects.toThrow()
+
+        expect(harness.sionywVault.stored).toEqual(previous)
+        expect(harness.vault.stored).toEqual(account)
+        expect(harness.sionywLogin.isActive()).toBe(false)
+    })
+
+    it('replaces a Sionyw entry that cannot be read, and leaves it alone when the new one cannot be stored', async () => {
+        const harness = createHarness(true)
+        const unreadable = { sealed: 'elsewhere' }
+        harness.sionywVault.stored = unreadable
+        harness.sionywVault.read.mockRejectedValue(new Error('vault locked'))
+        harness.sionywVault.write.mockRejectedValueOnce(new Error('vault locked'))
+        const account = { id: 'account-1', token: 'legacy-token', data: {} }
+
+        await expect(harness.sionywLogin.activate(secrets, account)).rejects.toThrow('vault locked')
+        expect(harness.sionywVault.stored).toBe(unreadable)
+
+        await harness.sionywLogin.activate(secrets, account)
+        expect(harness.sionywVault.stored).toEqual(secrets)
+        expect(harness.sionywLogin.isActive()).toBe(true)
+    })
+
+    it('ends a Sionyw login by returning to the legacy token, or without one by signing out', async () => {
+        const harness = createHarness(true)
+        await harness.sionywLogin.activate(secrets, { id: 'account-1', token: 'legacy-token', data: {}, name: 'synthetic-name' })
+        await harness.sionywLogin.clear()
+        expect(harness.sionywVault.stored).toBeNull()
+        expect(harness.vault.stored).toEqual({ id: 'account-1', token: 'legacy-token', data: {} })
+        expect(harness.flow.getAccountId()).toBe('account-1')
+
+        await harness.sionywLogin.activate(secrets, { id: 'account-1', token: '', data: {} })
+        await harness.sionywLogin.clear()
+        expect(harness.sionywVault.stored).toBeNull()
+        expect(harness.vault.stored).toBeNull()
+        expect(harness.flow.getAccountId()).toBeNull()
+        expect(harness.setRouting).toHaveBeenLastCalledWith(null)
+    })
+
+    it('ends the Sionyw login on the server before the account record is removed', async () => {
+        const harness = createHarness(true)
+        await harness.sionywLogin.activate(secrets, { id: 'account-1', token: '', data: {} })
+        harness.events.length = 0
+
+        await harness.flow.logout()
+
+        expect(harness.events.indexOf('sionyw:end')).toBeGreaterThan(-1)
+        expect(harness.events.indexOf('sionyw:end')).toBeLessThan(harness.events.indexOf('credential:clear'))
+        expect(harness.vault.stored).toBeNull()
+    })
+
+    it('replaces a Sionyw login with the legacy login of the same account only', async () => {
+        const harness = createHarness(true)
+        await harness.sionywLogin.activate(secrets, { id: 'account-1', token: '', data: {} })
+
+        await expect((async () => harness.sionywLogin.applyLegacyLogin!(JSON.stringify({ id: 'account-2', token: 'other', data: {} })))())
+            .rejects.toThrow('account changed')
+        expect(harness.sionywLogin.isActive()).toBe(true)
+
+        await harness.sionywLogin.applyLegacyLogin!(JSON.stringify({ id: 'account-1', token: 'fresh-token', data: {} }))
+        expect(harness.sionywLogin.isActive()).toBe(false)
+        expect(harness.vault.stored).toEqual({ id: 'account-1', token: 'fresh-token', data: {} })
     })
 
 })

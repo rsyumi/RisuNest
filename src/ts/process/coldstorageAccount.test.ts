@@ -1,10 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { compressSync } from 'fflate'
+import { language } from 'src/lang'
 import * as transport from './coldstorage.svelte'
 import { importColdPluginStorage } from './coldPayloadExpansion'
 
 const mocks = vi.hoisted(() => ({
     database: { characters: [] as any[], account: { token: 'synthetic-risu-auth' } },
+    confirm: vi.fn(async (_message: string) => false),
 }))
 
 vi.mock('../characterCards', () => ({ hubURL: 'https://hub.invalid' }) satisfies Partial<typeof import('../characterCards')>)
@@ -17,7 +19,7 @@ vi.mock('../util', () => ({
 }) satisfies Partial<typeof import('../util')>)
 vi.mock('../alert', () => ({
     alertClear: vi.fn(),
-    alertConfirm: vi.fn(),
+    alertConfirm: mocks.confirm,
     alertError: vi.fn(),
     alertWait: vi.fn(),
 }))
@@ -75,6 +77,16 @@ describe('official account cold storage read', () => {
 
         await expect(transport.getAccountColdStorageItem('cold-status')).resolves.toEqual({ kind })
         expect(cancel).toHaveBeenCalledOnce()
+    })
+
+    it('asks once for the login of a moved account and ends the reads while it is declined', async () => {
+        const fetch = serveCold({ 'cold-moved': () => new Response(null, { status: 403, headers: { 'x-risu-status': 'moved' } }) })
+
+        await expect(transport.getAccountColdStorageItem('cold-moved')).rejects.toThrow(language.risuNest.account.sionywRequired)
+        await expect(transport.getAccountColdStorageItem('cold-moved')).rejects.toThrow(language.risuNest.account.sionywRequired)
+
+        expect(mocks.confirm).toHaveBeenCalledExactlyOnceWith(language.risuNest.account.sionywMoved)
+        expect(fetch).toHaveBeenCalledTimes(2)
     })
 
     it('reports an undecodable payload as unreadable', async () => {

@@ -26,6 +26,7 @@
     import Help from "./Help.svelte";
     import PluginPermissionDialog from "./PluginPermissionDialog.svelte";
     import { getChatBranches } from "src/ts/gui/branches";
+    import type { PromptTokenSource } from "src/ts/storage/database.svelte";
     import { translateStackTrace } from "../../ts/sourcemap";
     import { diagnosticInfo, formatErrorDetails } from "src/ts/diagnostics";
     import { isExpectedHubMessage } from "src/ts/storage/officialAccountMessage";
@@ -59,6 +60,22 @@
     let cardExportType2 = $state('')
     let cardLicense = $state('')
     let generationInfoMenuIndex = $state(0)
+    let tokenBreakdownOpen = $state(false)
+    const tokenBreakdownSources:PromptTokenSource[] = ['prompt', 'description', 'persona', 'lorebook', 'authorNote', 'memory', 'chat', 'postEverything', 'other']
+
+    function getTokenSourceLabel(source:PromptTokenSource){
+        switch(source){
+            case 'prompt': return language.prompt
+            case 'description': return language.formating.description
+            case 'persona': return language.formating.personaPrompt
+            case 'lorebook': return language.formating.lorebook
+            case 'authorNote': return language.formating.authorNote
+            case 'memory': return language.formating.memory
+            case 'chat': return language.Chat
+            case 'postEverything': return language.formating.postEverything
+            case 'other': return language.tokenBreakdownOther
+        }
+    }
     let branchHover:null|{
         x:number,
         y:number,
@@ -204,7 +221,7 @@
     {@const dialog = $alertStore.checkboxConfirm}
     <div class="absolute w-full h-full z-modal bg-black/50 flex justify-center items-center p-4">
         <button type="button" class="absolute inset-0" aria-label={dialog.cancelLabel} onclick={() => finishCheckboxConfirm(false)}></button>
-        <div role="dialog" tabindex="-1" aria-modal="true" aria-labelledby="checkbox-confirm-title" aria-describedby="checkbox-confirm-description" class="relative bg-darkbg text-textcolor p-4 rounded-md flex flex-col gap-4 w-full max-w-lg max-h-full overflow-y-auto">
+        <div role="dialog" tabindex="-1" aria-modal="true" aria-labelledby="checkbox-confirm-title" aria-describedby="checkbox-confirm-description" class="risunest-ui risunest-dialog relative bg-darkbg text-textcolor p-4 rounded-md flex flex-col gap-4 w-full max-w-lg max-h-full overflow-y-auto">
             <h2 id="checkbox-confirm-title" class="text-xl font-bold whitespace-pre-wrap">{dialog.title}</h2>
             <p id="checkbox-confirm-description" class="whitespace-pre-wrap break-words">{dialog.description}</p>
             {#if dialog.details?.length}
@@ -237,7 +254,7 @@
     {/key}
 {:else if $alertStore.type !== 'none' &&  $alertStore.type !== 'toast' &&  $alertStore.type !== 'cardexport' && $alertStore.type !== 'branches' && $alertStore.type !== 'selectModule' && $alertStore.type !== 'pukmakkurit' && $alertStore.type !== 'requestlogs'}
     <div class="absolute w-full h-full z-modal bg-black/50 flex justify-center items-center" class:vis={ $alertStore.type === 'wait2'}>
-        <div class="bg-darkbg p-4 break-any rounded-md flex flex-col max-w-3xl  max-h-full overflow-y-auto">
+        <div class="risunest-dialog bg-darkbg p-4 break-any rounded-md flex flex-col max-w-3xl  max-h-full overflow-y-auto">
             {#if $alertStore.type === 'error'}
                 <h2 class="text-red-700 mt-0 mb-2 w-40 max-w-full">{language.error}</h2>
             {:else if $alertStore.type === 'ask'}
@@ -251,7 +268,7 @@
             {/if}
             {#if $alertStore.type === 'markdown'}
                 <div class="overflow-y-auto" class:wrapped-code={$alertStore.wrapCode}>
-                    <span class="text-gray-300 chattext prose chattext2" class:prose-invert={$ColorSchemeTypeStore} bind:this={markdownRoot}>
+                    <span class="text-textcolor chattext prose chattext2" class:prose-invert={$ColorSchemeTypeStore === 'dark'} bind:this={markdownRoot}>
                         <DeferredMarkdown data={$alertStore.msg} root={markdownRoot} />
                     </span>
                 </div>
@@ -290,7 +307,7 @@
                     <p class="confirm-message">{confirmMessage}</p>
                 </div>
             {:else if $alertStore.type !== 'select' && $alertStore.type !== 'requestdata' && $alertStore.type !== 'addchar' && $alertStore.type !== 'hypaV2' && $alertStore.type !== 'chatOptions'}
-                <span class="text-gray-300 whitespace-pre-wrap">{$alertStore.msg}</span>
+                <span class="text-textcolor whitespace-pre-wrap">{$alertStore.msg}</span>
                 {#if $alertStore.submsg && $alertStore.type !== 'progress'}
                     <span class="text-gray-500 text-sm">{$alertStore.submsg}</span>
                 {/if}
@@ -450,7 +467,7 @@
                 </div>
             {:else if $alertStore.type === 'requestdata'}
                 {#if aiLawApplies()}
-                <div>
+                <div class="mb-2">
                     {language.generatedByAIDisclaimer}
                 </div>
                 {/if}
@@ -489,12 +506,27 @@
                         </div>
                     </div>
                     <div class="grid grid-cols-2 gap-y-2 gap-x-4 mt-4">
-                        <span class="text-blue-500">{language.inputTokens}</span>
+                        {#if $alertGenerationInfoStore.genInfo.tokenBreakdown}
+                            <button class="text-blue-500 flex items-center gap-1 text-left" aria-expanded={tokenBreakdownOpen} onclick={() => {tokenBreakdownOpen = !tokenBreakdownOpen}}>
+                                {language.inputTokens}
+                                <ChevronRightIcon size={16} class={"shrink-0 text-textcolor2 transition-transform " + (tokenBreakdownOpen ? "rotate-90" : "")} />
+                            </button>
+                        {:else}
+                            <span class="text-blue-500">{language.inputTokens}</span>
+                        {/if}
                         <span class="text-blue-500 justify-self-end">{$alertGenerationInfoStore.genInfo.inputTokens ?? '?'} {language.tokens}</span>
+                        {#if tokenBreakdownOpen && $alertGenerationInfoStore.genInfo.tokenBreakdown}
+                            {#each tokenBreakdownSources as source}
+                                {#if $alertGenerationInfoStore.genInfo.tokenBreakdown[source]}
+                                    <span class="pl-4 text-sm text-textcolor2">{getTokenSourceLabel(source)}</span>
+                                    <span class="text-sm text-textcolor2 justify-self-end">{$alertGenerationInfoStore.genInfo.tokenBreakdown[source]} {language.tokens}</span>
+                                {/if}
+                            {/each}
+                        {/if}
                         <span class="text-green-500">{language.outputTokens}</span>
                         <span class="text-green-500 justify-self-end">{$alertGenerationInfoStore.genInfo.outputTokens ?? '?'} {language.tokens}</span>
-                        <span class="text-gray-400">{language.maxContextSize}</span>
-                        <span class="text-gray-400 justify-self-end">{$alertGenerationInfoStore.genInfo.maxContext ?? '?'} {language.tokens}</span>
+                        <span class="text-textcolor2">{language.maxContextSize}</span>
+                        <span class="text-textcolor2 justify-self-end">{$alertGenerationInfoStore.genInfo.maxContext ?? '?'} {language.tokens}</span>
                     </div>
                     <span class="text-textcolor2 text-sm">{language.tokenWarning}</span>
                 {/if}
@@ -520,13 +552,13 @@
                         {@const stage3 = parseFloat(((($alertGenerationInfoStore.genInfo.stageTiming.stage3 ?? 0) / 1000).toFixed(1)))}
                         {@const stage4 = parseFloat(((($alertGenerationInfoStore.genInfo.stageTiming.stage4 ?? 0) / 1000).toFixed(1)))}
                         {@const totalRounded = (stage1 + stage2 + stage3 + stage4).toFixed(1)}
-                        <span class="text-gray-400">{language.dialogs.timing}</span>
-                        <span class="text-gray-400 justify-self-end">
+                        <span class="text-textcolor2">{language.dialogs.timing}</span>
+                        <span class="text-textcolor2 justify-self-end">
                             <span style="color: #60a5fa;">{stage1}</span> + 
                             <span style="color: #db2777;">{stage2}</span> + 
                             <span style="color: #34d399;">{stage3}</span> + 
                             <span style="color: #8b5cf6;">{stage4}</span> = 
-                            <span class="text-white font-bold">{totalRounded}s</span>
+                            <span class="text-textcolor font-bold">{totalRounded}s</span>
                         </span>
                     {/if}
 
@@ -541,21 +573,21 @@
                 {#if generationInfoMenuIndex === 2}
                     {#await getFetchData($alertStore.msg) then data} 
                         {#if !data}
-                            <span class="text-gray-300 text-lg mt-2">{language.errors.requestLogRemoved}</span>
+                            <span class="text-textcolor text-lg mt-2">{language.errors.requestLogRemoved}</span>
                             <span class="text-gray-500">{language.errors.requestLogRemovedDesc}</span>
                         {:else}
                             <h1 class="text-2xl font-bold my-4">URL</h1>
-                            <code class="text-gray-300 border border-darkborderc p-2 rounded-md whitespace-pre-wrap">{data.url}</code>
+                            <code class="text-textcolor border border-darkborderc p-2 rounded-md whitespace-pre-wrap">{data.url}</code>
                             <h1 class="text-2xl font-bold my-4">{language.dialogs.body}</h1>
-                            <code class="text-gray-300 border border-darkborderc p-2 rounded-md whitespace-pre-wrap">{beautifyJSON(data.body)}</code>
+                            <code class="text-textcolor border border-darkborderc p-2 rounded-md whitespace-pre-wrap">{beautifyJSON(data.body)}</code>
                             <h1 class="text-2xl font-bold my-4">{language.dialogs.response}</h1>
-                            <code class="text-gray-300 border border-darkborderc p-2 rounded-md whitespace-pre-wrap">{beautifyJSON(data.response)}</code>
+                            <code class="text-textcolor border border-darkborderc p-2 rounded-md whitespace-pre-wrap">{beautifyJSON(data.response)}</code>
                         {/if}
                     {/await}
                 {/if}
                 {#if generationInfoMenuIndex === 3}
                     {#if Object.keys($alertGenerationInfoStore.message.promptInfo || {}).length === 0}
-                        <div class="text-gray-300 text-lg mt-2">{language.promptInfoEmptyMessage}</div>
+                        <div class="text-textcolor text-lg mt-2">{language.promptInfoEmptyMessage}</div>
                     {:else}
                         <div class="grid grid-cols-2 gap-y-2 gap-x-4 mt-4">
                             <span class="text-blue-500">{language.dialogs.presetName}</span>
@@ -581,7 +613,7 @@
                                     {#each $alertGenerationInfoStore.message.promptInfo.promptText as block}
                                         <div class="mb-2">
                                             <div class="font-bold text-gray-600">{block.role}</div>
-                                            <pre class="whitespace-pre-wrap text-sm bg-stone-900 p-2 rounded-sm border border-stone-500">{block.content}</pre>
+                                            <pre class="whitespace-pre-wrap text-sm text-gray-200 bg-stone-900 p-2 rounded-sm border border-stone-500">{block.content}</pre>
                                         </div>
                                     {/each}
                                 {/if}
@@ -762,7 +794,7 @@
 {:else if $alertStore.type === 'cardexport'}
     <!-- svelte-ignore a11y_click_events_have_key_events -->
     <div  class="fixed top-0 left-0 h-full w-full bg-black/50 flex flex-col z-modal items-center justify-center" role="button" tabindex="0" onclick={close}>
-        <div class="bg-darkbg rounded-md p-4 max-w-full flex flex-col w-2xl" role="button" tabindex="0" onclick={(e) => {
+        <div class="risunest-dialog bg-darkbg rounded-md p-4 max-w-full flex flex-col w-2xl" role="button" tabindex="0" onclick={(e) => {
             e.stopPropagation()
         }}>
             <h1 class="font-bold text-2xl w-full">
@@ -842,7 +874,7 @@
     </div>
 
 {:else if $alertStore.type === 'toast'}
-    <div class="toast-anime absolute right-0 bottom-0 bg-darkbg p-4 break-any rounded-md flex flex-col max-w-3xl  max-h-11/12 overflow-y-auto z-modal text-textcolor"
+    <div class="risunest-notice toast-anime absolute right-0 bottom-0 bg-darkbg p-4 break-any rounded-md flex flex-col max-w-3xl  max-h-11/12 overflow-y-auto z-modal text-textcolor"
         onanimationend={() => {
             alertStore.set({
                 type: 'none',
@@ -862,7 +894,7 @@
     <!-- Svelte, Typescript version by Kwaroran -->
     
     <div class="absolute w-full h-full z-modal bg-black/50 flex justify-center items-center">
-        <div class="bg-darkbg p-4 break-any rounded-md flex flex-col max-w-3xl  max-h-full overflow-y-auto">
+        <div class="risunest-dialog bg-darkbg p-4 break-any rounded-md flex flex-col max-w-3xl  max-h-full overflow-y-auto">
             <h2 class="text-green-700 mt-0 mb-2 w-40 max-w-full">{language.preview}</h2>
 
         </div>
@@ -945,7 +977,7 @@
 {:else if $alertStore.type === 'requestlogs'}
     {@const logs = getFetchLogs()}
     <div class="fixed inset-0 z-modal bg-black/80 flex justify-center items-start overflow-y-auto p-4">
-        <div class="bg-darkbg rounded-lg w-full max-w-4xl my-4 flex flex-col max-h-[90vh]">
+        <div class="risunest-dialog bg-darkbg rounded-lg w-full max-w-4xl my-4 flex flex-col max-h-[90vh]">
             <div class="flex items-center justify-between p-4 border-b border-darkborderc sticky top-0 bg-darkbg z-10">
                 <h1 class="text-xl font-bold text-textcolor">{language.ShowLog}</h1>
                 <div class="flex items-center gap-2">
@@ -1147,7 +1179,7 @@
         background-color: var(--risu-theme-bgcolor);
         color: var(--risu-theme-textcolor2);
         border: 1px solid var(--risu-theme-darkborderc);
-        border-radius: 0.25rem;
+        border-radius: var(--radius-sm);
         padding: 0.75rem 2.75rem 0.75rem 0.75rem;
         font-family: monospace;
         font-size: 0.75rem;
@@ -1167,7 +1199,7 @@
         width: 1.75rem;
         height: 1.75rem;
         border: 1px solid var(--risu-theme-darkborderc);
-        border-radius: 0.375rem;
+        border-radius: var(--radius-md);
         background-color: var(--risu-theme-darkbg);
         color: var(--risu-theme-textcolor2);
         transition: background-color 0.2s ease, color 0.2s ease, border-color 0.2s ease;
@@ -1182,7 +1214,7 @@
         background-color: #1a1a2e;
         color: #e0e0e0;
         border: 1px solid var(--risu-theme-darkborderc);
-        border-radius: 0.375rem;
+        border-radius: var(--radius-md);
         padding: 0.75rem;
         font-family: 'Consolas', 'Monaco', 'Courier New', monospace;
         font-size: 0.75rem;

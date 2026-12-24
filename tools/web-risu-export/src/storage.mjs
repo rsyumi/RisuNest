@@ -58,6 +58,9 @@ export class IdbStore {
     }
     close() { this.db.close(); }
 }
+// RisuAI ignores its older token in both cases, so a rejected login must not fall back to it.
+const ignoresLegacyToken = storage => ['ignoreRisuAuth', 'sionywActive'].some(key => storage.getItem(key) === 'true');
+const storageFlags = () => ['accountst', 'opfs_flag!', 'hub', 'ignoreRisuAuth', 'sionywActive'].map(key => localStorage.getItem(key));
 export class AccountReader {
     constructor({ storage = localStorage, fetcher = (...args) => globalThis.fetch(...args), getKeys, signal, legacyToken = '' }) {
         this.storage = storage; this.fetcher = fetcher; this.getKeys = getKeys; this.signal = signal;
@@ -97,7 +100,7 @@ export class AccountReader {
         try { await this.refreshing; } finally { this.refreshing = null; }
     }
     async request(path, headers = {}) {
-        const legacy = this.storage.getItem('ignoreRisuAuth') === 'true' ? '' : this.legacyToken;
+        const legacy = ignoresLegacyToken(this.storage) ? '' : this.legacyToken;
         for (let attempt = 0; attempt < 4; attempt++) {
             check(this.signal);
             if (!legacy && this.expires - Date.now() < 60000) await this.refresh();
@@ -198,7 +201,7 @@ export class BrowserSource {
         if (signal?.aborted) source.onAbort();
         signal = source.abortController.signal;
         source.signal = signal; source.stores = [];
-        source.flags = ['accountst', 'opfs_flag!', 'hub', 'ignoreRisuAuth'].map(key => localStorage.getItem(key));
+        source.flags = storageFlags();
         try {
             const open = async (name, store) => {
                 const db = await IdbStore.open(name, store);
@@ -218,7 +221,7 @@ export class BrowserSource {
                 source.dbCache = await open('risuaiAccountCached');
                 let legacyToken = '';
                 try { legacyToken = JSON.parse(localStorage.getItem('fallbackRisuToken') ?? '{}').token ?? ''; } catch {}
-                if (!legacyToken && !localStorage.getItem('oauthData.json') && source.dbCache) {
+                if (!legacyToken && !ignoresLegacyToken(localStorage) && !localStorage.getItem('oauthData.json') && source.dbCache) {
                     const cached = await source.dbCache.get(DB_KEY);
                     if (cached) {
                         const refs = references();
@@ -307,8 +310,7 @@ export class BrowserSource {
     // A removed inlay is skipped here and reported as a change by verifyInventory.
     async inlay(key) { return this.inlays?.get(key); }
     async verifyInventory(expected) {
-        const flags = ['accountst', 'opfs_flag!', 'hub', 'ignoreRisuAuth'].map(key => localStorage.getItem(key));
-        if (JSON.stringify(flags) !== JSON.stringify(this.flags)) fail('changed');
+        if (JSON.stringify(storageFlags()) !== JSON.stringify(this.flags)) fail('changed');
         const actual = await this.inventory();
         if (JSON.stringify(actual) !== JSON.stringify(expected)) fail('changed');
     }

@@ -311,7 +311,8 @@ async function importCharacterWithNotices<T extends boolean = false>(f: {
         }
         let lorebook: loreBook[] = null
         if (importer.moduleData) {
-            const md = await readModule(Buffer.from(importer.moduleData))
+            // Asked once from the card after its assets are saved.
+            const md = await readModule(Buffer.from(importer.moduleData), { confirmLowLevelAccess: false })
             card.data.extensions ??= {}
             card.data.extensions.risuai ??= {}
             card.data.extensions.risuai.triggerscript = md.trigger ?? []

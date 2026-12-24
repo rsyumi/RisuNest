@@ -13,7 +13,7 @@
     ] as const)
 </script>
 
-<div class="flex flex-col gap-1 w-full">
+<div class="risunest-ui flex flex-col gap-1 w-full">
     <div class="text-xs text-textcolor2 px-0.5">{language.model}/{language.submodel}</div>
     <div class="model-trigger"><ModelList compact bind:value={DBState.db.aiModel} /></div>
     <div class="flex gap-1 items-stretch">

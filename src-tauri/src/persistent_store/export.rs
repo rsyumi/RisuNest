@@ -149,6 +149,7 @@ pub(super) const PRESET_MIRRORS: &[(&str, &str)] = &[
     ("ainconfig", "ainconfig"),
     ("proxyRequestModel", "proxyRequestModel"),
     ("openrouterRequestModel", "openrouterRequestModel"),
+    ("openrouterRequestModelName", "openrouterRequestModelName"),
     ("promptTemplate", "promptTemplate"),
     ("NAIadventure", "NAIadventure"),
     ("NAIappendName", "NAIappendName"),

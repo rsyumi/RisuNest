@@ -17,6 +17,7 @@ import {
     type HypaCacheProducer,
     type HypaEmbeddingIdentity,
 } from "./hypaCacheKey";
+import { batchByTokenBudget, countUtf8Bytes } from "./embeddingBatch";
 
 export type HypaModel = 'custom'|'ada'|'openai3small'|'openai3large'|'MiniLM'|'MiniLMGPU'|'nomic'|'nomicGPU'|'bgeSmallEn'|'bgeSmallEnGPU'|'bgem3'|'bgem3GPU'|'multiMiniLM'|'multiMiniLMGPU'|'bgeM3Ko'|'bgeM3KoGPU'|'voyageContext3'|'voyageContext4'
 
@@ -54,6 +55,8 @@ export class HypaProcesser{
     vectors:memoryVector[]
     model:HypaModel
     customEmbeddingUrl:string
+    customKey:string
+    customModel:string
 
     constructor(model:HypaModel|'auto' = 'auto',customEmbeddingUrl?:string){
         this.vectors = []
@@ -65,10 +68,16 @@ export class HypaProcesser{
             this.model = model
         }
         this.customEmbeddingUrl = customEmbeddingUrl?.trim() || db.hypaCustomSettings?.url?.trim() || ""
+        // Kept with the URL, since settings changed later can belong to another server.
+        this.customKey = db.hypaCustomSettings?.key?.trim() || ""
+        this.customModel = db.hypaCustomSettings?.model?.trim() || ""
     }
 
     async embedDocuments(texts: string[]): Promise<VectorArray[]> {
-        const subPrompts = chunkArray(texts,50);
+        let subPrompts = chunkArray(texts,50);
+        if(!Object.keys(localModels.models).includes(this.model) && !isContextModel(this.model)){
+            subPrompts = batchByTokenBudget(texts, texts.map(countUtf8Bytes), 50);
+        }
     
         const embeddings: VectorArray[] = [];
     
@@ -111,15 +120,14 @@ export class HypaProcesser{
             const {customEmbeddingUrl} = this
             const replaceUrl = customEmbeddingUrl.endsWith('/embeddings')?customEmbeddingUrl:appendLastPath(customEmbeddingUrl,'embeddings')
 
-            const db = getDatabase()
             const fetchArgs = {
                 abortSignal: this.signal,
                 headers: {
-                    ...(db.hypaCustomSettings?.key?.trim() ? {"Authorization": "Bearer " + db.hypaCustomSettings.key.trim()} : {})
+                    ...(this.customKey ? {"Authorization": "Bearer " + this.customKey} : {})
                 },
                 body: {
                     "input": input,
-                    ...(db.hypaCustomSettings?.model?.trim() ? {"model": db.hypaCustomSettings.model.trim()} : {})
+                    ...(this.customModel ? {"model": this.customModel} : {})
                 }
             };
  
@@ -161,8 +169,7 @@ export class HypaProcesser{
     }
 
     protected cacheIdentity():HypaEmbeddingIdentity{
-        const db = getDatabase()
-        return hypaEmbeddingIdentity(this.model, this.customEmbeddingUrl, db.hypaCustomSettings?.model)
+        return hypaEmbeddingIdentity(this.model, this.customEmbeddingUrl, this.customModel)
     }
 
     protected cacheEntry(producer:HypaCacheProducer, key:string, embedding:VectorArray):HypaEmbeddingEntry{
@@ -238,22 +245,22 @@ export class HypaProcesser{
 
     private similaritySearchVectorWithScore(
         query: VectorArray,
-      ): [string, number][] {
-          const memoryVectors = this.vectors
-          const sim = similarity
-          const searches = memoryVectors
-                .map((vector, index) => ({
-                    similarity: sim(query, vector.embedding),
-                    index,
-                }))
-                .sort((a, b) => (a.similarity > b.similarity ? -1 : 0))
-      
-          const result: [string, number][] = searches.map((search) => [
-              memoryVectors[search.index].content,
-              search.similarity,
-          ]);
-      
-          return result;
+    ): [string, number][] {
+        const memoryVectors = this.vectors
+        const sim = similarity
+        const searches = memoryVectors
+            .map((vector, index) => ({
+                similarity: sim(query, vector.embedding),
+                index,
+            }))
+            .sort((a, b) => b.similarity - a.similarity)
+
+        const result: [string, number][] = searches.map((search) => [
+            memoryVectors[search.index].content,
+            search.similarity,
+        ]);
+
+        return result;
     }
 
     similarityCheck(query1:number[],query2: number[]) {

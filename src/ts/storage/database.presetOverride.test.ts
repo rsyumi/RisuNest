@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 
 const runtime = vi.hoisted(() => ({
     flushPendingData: vi.fn(async (_reason: string) => undefined),
@@ -50,6 +50,7 @@ import {
 import { derivePersistentIdentityMirrors } from './persistentIdentityHooks'
 import { getPersistentDataRuntime } from './persistentDataRuntime.svelte'
 import { getEffectivePresetOverride, isLoadedPreset, presetRootFields } from './effectiveIdentityState'
+import { flushPresetEditorEdits, holdPresetEditor, presetEditorDBState } from './presetEditor.svelte'
 import { createPresetRootView } from './presetMutationScope'
 import { createPresetCatalogWorkingSetFromValues } from './workingSetCatalog'
 import { activatePresetChainForRequest } from '../process/presetChain'
@@ -158,6 +159,19 @@ describe('preset chain override activation', () => {
 
         expect(captureCurrentPreset()).toEqual({ id: 'preset-a', name: 'Preset A' })
         expect(runtime.readPreset).not.toHaveBeenCalled()
+    })
+
+    it('shows every parameter set of a selected preset that lacks some, while another preset is applied', () => {
+        const parameters = { memory: { temperature: 1 } } as botPreset['seperateParameters']
+        getDatabase().botPresets[0].seperateParameters = structuredClone(parameters)
+        setEffectivePresetOverride('preset-b')
+        const release = holdPresetEditor()
+        onTestFinished(release)
+
+        expect(presetEditorDBState.db.seperateParameters)
+            .toEqual({ memory: { temperature: 1 }, emotion: {}, translate: {}, otherAx: {}, overrides: {} })
+        flushPresetEditorEdits(getDatabase())
+        expect(getDatabase().botPresets[0].seperateParameters).toEqual(parameters)
     })
 
     it('rejects a missing preset without changing the override', async () => {

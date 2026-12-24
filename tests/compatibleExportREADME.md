@@ -121,7 +121,7 @@ lockfile are pinned with runtime sources.
 Network, timers, application dialogs requiring a
 decision, and unmodeled side effects throw.
 
-RisuAI runs its complete `LoadLocalBackup` with a synthetic file input and split
+RisuAI runs its complete `LoadLocalBackup` with a synthetic file and split
 stream chunks, including its plugin storage index lookup and SaveKV activation,
 then its real `readImage`, `loadAsset`, and cold storage reader. Its
 `pluginStorage` and `saveKV` singletons run unmodified on the isolated memory

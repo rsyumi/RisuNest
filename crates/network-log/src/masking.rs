@@ -82,11 +82,18 @@ pub fn url(value: &str, hide: bool) -> String {
         None => format!("{head}?{query}"),
     }
 }
+/// The Sionyw account service answers with client secrets and tokens in the body.
+pub fn secret_response(url: &str) -> bool {
+    url.parse::<http::Uri>()
+        .ok()
+        .and_then(|url| url.host().map(str::to_ascii_lowercase))
+        .is_some_and(|host| host == "sionyw.com" || host.ends_with(".sionyw.com"))
+}
 pub fn mask(name: &str, bytes: &[u8]) -> Option<String> {
     let name = name.to_ascii_lowercase();
     match name.as_str() {
         "cookie" | "set-cookie" | "x-amz-security-token" => Some("[REDACTED]".into()),
-        "x-api-key" | "api-key" | "x-goog-api-key" => {
+        "x-api-key" | "api-key" | "x-goog-api-key" | "x-risu-auth" => {
             Some(opaque(std::str::from_utf8(bytes).unwrap_or("")))
         }
         "authorization" | "proxy-authorization" => {

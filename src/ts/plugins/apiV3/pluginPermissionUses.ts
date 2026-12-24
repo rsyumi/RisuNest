@@ -1,4 +1,4 @@
-export type PluginPermission = 'fetchLogs' | 'db' | 'dbWrite' | 'mainDom' | 'replacer' | 'provider' | 'sendChat' | 'inlay' | 'hostTools' | 'screenCapture'
+export type PluginPermission = 'fetchLogs' | 'db' | 'dbWrite' | 'mainDom' | 'replacer' | 'provider' | 'sendChat' | 'embedding' | 'inlay' | 'hostTools' | 'screenCapture'
 
 /**
  * The host methods that ask for each permission, in the order a prompt lists the permissions.
@@ -11,7 +11,7 @@ export const pluginPermissionMethods: Record<PluginPermission, readonly string[]
         'risunestReadGlobalVariables', 'risunestListLoadouts',
     ],
     dbWrite: [
-        'setDatabase', 'setDatabaseLite', 'setChar', 'setCharacter', 'setCharacterToIndex', 'setChatToIndex',
+        'setDatabase', 'setDatabaseLite', 'patchDatabase', 'setChar', 'setCharacter', 'setCharacterToIndex', 'setChatToIndex',
         'risunestPatchConversation', 'risunestWriteSettings', 'risunestUpdatePreset', 'risunestCreatePreset',
         'risunestDeletePreset', 'risunestSelectPreset', 'risunestCreateCharacter', 'risunestEditCharacterOrder',
         'risunestTrashCharacter', 'risunestRestoreCharacter', 'risunestWriteGlobalVariables',
@@ -21,6 +21,7 @@ export const pluginPermissionMethods: Record<PluginPermission, readonly string[]
     replacer: ['addRisuReplacer', 'addRisuChatListener', 'registerBodyIntercepter'],
     provider: ['addProvider'],
     sendChat: ['sendChat'],
+    embedding: ['similaritySearchScored', 'createEmbeddingIndex'],
     inlay: ['readInlay', 'createInlay'],
     hostTools: ['risunestListHostTools', 'risunestCallHostTool'],
     screenCapture: ['risunestCaptureScreen'],

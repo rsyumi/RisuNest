@@ -1,3 +1,4 @@
+import { language } from 'src/lang'
 import {
     collectExactPluginStorageAssetReferences,
     isLegacyBackupAssetKey,
@@ -35,7 +36,9 @@ import {
     iteratePinnedConversations,
     releasePersistentRevisionLease,
 } from '../persistentRecordIterator'
+import { noRestoreLosses, restoreLossWarnings, type RestoreLosses } from '../restoreLosses'
 import { decodeRisuSave } from '../risuSave'
+import { prepareExternalDatabaseImport } from '../upstreamImport'
 import {
     streamRisuSaveFromLease,
     withPinnedRisuSaveExport,
@@ -70,9 +73,19 @@ export interface OfficialColdStorageTransport {
 }
 
 /** Counts of data the restore leaves out, for the replacement confirmation. */
-export interface OfficialRestoreOmissions {
+export interface OfficialRestoreOmissions extends RestoreLosses {
     pluginStorage: number
     oversizedPluginStorage: number
+}
+
+export function officialRestoreWarnings(omissions?: OfficialRestoreOmissions): string[] {
+    if (!omissions) return []
+    const texts = language.portableBackup.omittedRestoreData
+    return [
+        ...restoreLossWarnings(omissions),
+        ...(omissions.pluginStorage ? [texts.pluginStorage(omissions.pluginStorage)] : []),
+        ...(omissions.oversizedPluginStorage ? [texts.oversizedPluginStorage(omissions.oversizedPluginStorage)] : []),
+    ]
 }
 
 export interface OfficialAssociationRecord {
@@ -481,7 +494,7 @@ class OfficialPinnedPublication implements PinnedPublication {
             throwIfAborted(signal)
             if (!bytes) throw new Error(`Missing pinned asset payload: ${asset.key}`)
             this.assertAccountCurrent()
-            const result = await this.dependencies.account.writeItem(asset.key, bytes, { signal })
+            const result = await this.dependencies.account.writeItem(asset.key, bytes, { signal, accountId: this.accountId })
             this.assertAccountCurrent()
             record(asset.key, requireWriteSuccess(result, asset.key))
             throwIfAborted(signal)
@@ -528,7 +541,7 @@ class OfficialPinnedPublication implements PinnedPublication {
         const result = await this.dependencies.account.writeItem(
             databaseKey,
             this.databaseBytes,
-            { signal },
+            { signal, accountId: this.accountId },
         )
         requireWriteSuccess(result, databaseKey)
         this.publicationCommitted = true
@@ -733,6 +746,10 @@ export class OfficialAccountSnapshotAdapter implements OfficialRevisionPublisher
         const databaseFingerprint = await fingerprintDatabase(result.bytes)
         throwIfAborted(signal)
         let decoded: Database | null = null
+        const losses = noRestoreLosses()
+        // The account can hold the only copy a browser starts from, so a damaged character or chat
+        // is left out and confirmed. An explicit restore stops at it, like the native one.
+        const decodeOptions = { losses, skipDamaged: !this.dependencies.restoreCandidate }
         if (association && !this.dependencies.restoreCandidate) {
             const remoteChanged = association.databaseFingerprint !== databaseFingerprint
             if (!remoteChanged && association.revision === expectedRevision) {
@@ -742,7 +759,7 @@ export class OfficialAccountSnapshotAdapter implements OfficialRevisionPublisher
                 const conflict = remoteChanged ? this.dependencies.conflict : undefined
                 if (!conflict) return { kind: 'kept-local', conflict: remoteChanged }
                 throwIfAborted(signal)
-                const parsed = await decodeRisuSave(result.bytes)
+                const parsed = await decodeRisuSave(result.bytes, decodeOptions)
                 validateCandidate(parsed)
                 decoded = parsed
                 const choice = await conflict.resolve({
@@ -764,11 +781,11 @@ export class OfficialAccountSnapshotAdapter implements OfficialRevisionPublisher
 
         throwIfAborted(signal)
         if (!decoded) {
-            const parsed = await decodeRisuSave(result.bytes)
+            const parsed = await decodeRisuSave(result.bytes, decodeOptions)
             validateCandidate(parsed)
             decoded = parsed
         }
-        const candidate = await this.dependencies.prepareCandidate(decoded)
+        const candidate = await this.dependencies.prepareCandidate(prepareExternalDatabaseImport(decoded, losses))
         validateCandidate(candidate)
 
         // Upstream account data can reference cold payloads. They become record bodies here,
@@ -779,14 +796,17 @@ export class OfficialAccountSnapshotAdapter implements OfficialRevisionPublisher
         if (expansion.unavailableKeys.length > 0) {
             throw new ColdPayloadUnavailableError(expansion.unavailableKeys.length)
         }
+        // A group stored cold is recognised only here.
+        prepareExternalDatabaseImport(candidate, losses)
         // Plugin values that cannot be resolved are left out instead of blocking activation.
         const plugins = await importColdPluginStorage(candidate, readCold)
-        const omissions: OfficialRestoreOmissions = { pluginStorage: plugins.omitted, oversizedPluginStorage: plugins.tooLarge }
-        if (plugins.omitted + plugins.tooLarge > 0 && !this.dependencies.restoreCandidate) {
+        const omissions: OfficialRestoreOmissions = { ...losses, pluginStorage: plugins.omitted, oversizedPluginStorage: plugins.tooLarge }
+        const omitted = Object.values(omissions).reduce((sum, count) => sum + count, 0)
+        if (omitted > 0 && !this.dependencies.restoreCandidate) {
             if (this.dependencies.confirmOmissions) {
                 if (!await this.dependencies.confirmOmissions(omissions)) return { kind: 'declined' }
             } else {
-                console.warn(`Official snapshot restore left out ${plugins.omitted + plugins.tooLarge} plugin storage values`)
+                console.warn(`Official snapshot restore left out ${omitted} items`)
             }
         }
 

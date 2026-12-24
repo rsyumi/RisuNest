@@ -18,6 +18,7 @@ import {
 } from './v3.svelte'
 import { registerOwnedPluginMCP } from '../hostToolHost'
 import { requestChatDataMain } from '../../process/request/request'
+import { getInlayAsset, getInlayAssetMetadata } from '../../process/files/inlays'
 import { doingChat } from '../../process/index.svelte'
 import { additionalMessageButtons } from '../messageButtons.svelte'
 import { chatViewEvents } from '../chatViewHost.svelte'
@@ -81,6 +82,7 @@ vi.mock('src/ts/process/index.svelte', async () => (await import('./v3Host.testS
 vi.mock('src/ts/model/modellist', async () => (await import('./v3Host.testSupport')).modellistModule())
 vi.mock('src/ts/process/request/request', async () => (await import('./v3Host.testSupport')).requestModule())
 vi.mock('src/ts/process/modules', async () => (await import('./v3Host.testSupport')).modulesModule())
+vi.mock('src/ts/process/transformers', async () => (await import('./v3Host.testSupport')).transformersModule())
 vi.mock('src/ts/process/ttsHooks', async () => (await import('./v3Host.testSupport')).ttsHooksModule())
 vi.mock('src/ts/storage/persistentDataRuntime.svelte', async () => (await import('./v3Host.testSupport')).persistentRuntimeModule())
 vi.mock('../pluginDatabaseAccess', async () => (await import('./v3Host.testSupport')).pluginDatabaseAccessModule())
@@ -348,10 +350,10 @@ function __postToParent(message) {
         ) as string[]
         expect(errors[0]).toMatch(/^\[Plugin API: registerSetting\]/)
         expect(errors[0]).toContain(
-            "registerSetting: fourth argument iconType must be 'html', 'img' or 'none'",
+            "iconType must be 'html', 'img' or 'none'",
         )
         expect(errors[1]).toContain(
-            "registerButton: options.iconType must be 'html', 'img' or 'none'",
+            "iconType must be 'html', 'img' or 'none'",
         )
         expect(errors[2]).toContain(
             'registerButton: first argument must be an options object',
@@ -417,6 +419,20 @@ function __postToParent(message) {
         }
 
         expect(await guest(name, 'return globalThis.providerCalls')).toBe(0)
+    })
+
+    it('lets the guest fill an embedding index and search it in later calls', async () => {
+        await startFixture('embedding-fixture', `
+            globalThis.rpcReady = (async () => {
+                globalThis.index = await risuai.createEmbeddingIndex();
+                await globalThis.index.addText(['dog', 'cat']);
+            })();
+        `)
+        const search = async (query: string) => JSON.parse(String(await guest('embedding-fixture',
+            `return JSON.stringify(await globalThis.index.similaritySearchScored(${JSON.stringify(query)}))`)))
+
+        expect(await search('cat')).toEqual([['cat', 1], ['dog', 0]])
+        expect(await search('dog')).toEqual([['dog', 1], ['cat', 0]])
     })
 
     it('binds a SafeElement listener to its element and keeps SafeDocument at document scope', async () => {
@@ -486,6 +502,30 @@ function __postToParent(message) {
         await loadV3Plugins([])
 
         expect(document.querySelectorAll('iframe[data-risu-plugin-frame]')).toHaveLength(0)
+    })
+
+    it('starts plugins in list order when an earlier one takes longer to prepare', async () => {
+        mocks.native = true
+        let prepareFirst = () => {}
+        const firstPrepared = new Promise<void>((resolve) => { prepareFirst = resolve })
+        const prepared: string[] = []
+        mocks.invoke.mockImplementation(async (command, args) => {
+            if (command !== 'pds_begin_plugin_claim_session') return null
+            if (args.owner === 'first-fixture') await firstPrepared
+            prepared.push(args.owner)
+            return null
+        })
+        const run = vi.spyOn(SandboxHost.prototype, 'run')
+
+        const loading = loadV3Plugins([
+            { name: 'first-fixture', script: '' },
+            { name: 'second-fixture', script: '' },
+        ] as any)
+        await vi.waitFor(() => expect(prepared).toEqual(['second-fixture']))
+        prepareFirst()
+        await loading
+
+        expect(run.mock.calls.map(([, , name]) => name)).toEqual(['first-fixture', 'second-fixture'])
     })
 
     it('allows onUnload to reacquire the main document and remove its own DOM', async () => {
@@ -558,6 +598,33 @@ function __postToParent(message) {
         expect(signal?.aborted).toBe(false)
         await loadV3Plugins([])
         expect(signal?.aborted).toBe(true)
+    })
+
+    it('cancels a running model request through the abortSignal the plugin passed', async () => {
+        let signal: AbortSignal | undefined
+        vi.mocked(requestChatDataMain).mockImplementationOnce((_arg, _mode, abortSignal) => new Promise(resolve => {
+            signal = abortSignal
+            signal!.addEventListener('abort', () => resolve({type:'fail', result:'aborted'}), {once:true})
+        }))
+        await startFixture('model-abort', `
+            globalThis.rpcReady = Promise.resolve();
+            globalThis.controller = new AbortController();
+            globalThis.answer = risuai.runLLMModel({mode:'model', messages:[], abortSignal:globalThis.controller.signal});
+        `)
+        await vi.waitFor(() => expect(signal).toBeDefined())
+        expect(signal?.aborted).toBe(false)
+        expect(await guest('model-abort', 'globalThis.controller.abort(); return JSON.stringify(await globalThis.answer)'))
+            .toBe(JSON.stringify({type:'fail', result:'aborted'}))
+    })
+
+    it('tells the plugin when an inlay was created', async () => {
+        vi.mocked(getInlayAsset).mockResolvedValue({ data: 'data:image/png;base64,', ext: 'png', name: 'picture', type: 'image' })
+        vi.mocked(getInlayAssetMetadata).mockResolvedValue({
+            key: 'picture', kind: 'inlay', size: 0, mime: 'image/png', name: 'picture', ext: 'png', inlayType: 'image',
+            metadata: { createdAt: 1_700_000_000_000 },
+        })
+        await startFixture('inlay-date', 'globalThis.rpcReady = Promise.resolve();')
+        expect(await guest('inlay-date', "return (await risuai.readInlay('picture')).created")).toBe(1_700_000_000_000)
     })
 
     it('disposes an MCP registration made through the guest API', async () => {

@@ -4,9 +4,13 @@ import { parseRisuChat } from '../parseRisuChat'
 import { createPluginDeviceKeyspace } from '../pluginDeviceKeyspace'
 import type { PluginOwnerStorage } from '../pluginStorageStore'
 import { Mutex } from "src/ts/mutex";
-import { allowedDbKeys, customProviderStore, getV2PluginAPIs, handlePluginInstallViaPlugin, pluginStorageStore, pluginV2, type PluginV2ProviderArgument, type PluginV2ProviderOptions, type RisuPlugin } from "../plugins.svelte";
+import { allowedDbKeys, customProviderStore, getV2PluginAPIs, handlePluginInstallViaPlugin, pluginStorageStore, pluginV2, type PluginV2ProviderArgument, type PluginV2ProviderOptions, type PluginV2ProviderResult, type RisuPlugin } from "../plugins.svelte";
 import { SandboxHost } from "./factory";
 import { createPluginDownloadHandler } from './pluginDownload';
+import { createPluginEmbeddingProcesser, EmbeddingIndex } from './embeddingIndex';
+import { assertDbFieldFilter, dropFieldFilteredKeys, patchReadsDatabase, type DbFieldFilter, type DbPath } from './databaseFieldAccess';
+import { attachPluginReadProvenance, getPluginReadToken } from '../pluginReadBaselines';
+import { PLUGIN_STORAGE_INDEX_KEY, PLUGIN_STORAGE_LEGACY_MAP_KEY } from 'src/ts/process/coldPayloadExpansion';
 import { findPluginPermissionUses, pluginPermissions, type PluginPermission } from './pluginPermissionUses';
 import versionData from "../../../../version.json";
 import { getDatabase } from "src/ts/storage/database.svelte";
@@ -24,7 +28,8 @@ import { isThemeExcluded } from "src/ts/gui/receivedDisplaySettings";
 import { isTauri } from "src/ts/platform";
 import { get } from "svelte/store";
 import { registerMCPModule, unregisterMCPModule } from "src/ts/process/mcp/pluginmcp";
-import { getInlayAsset } from "src/ts/process/files/inlays";
+import { getInlayAsset, getInlayAssetMetadata } from "src/ts/process/files/inlays";
+import { galleryInlayItem } from "src/ts/gallery/inlayGalleryState";
 import { getLLMCache, searchLLMCache } from "src/ts/translator/translator";
 import { hasher } from "src/ts/parser/parser.svelte";
 import { getPluginPermissionStore } from "src/ts/storage/nativePluginPermissions";
@@ -36,6 +41,7 @@ import { getModelInfo } from "src/ts/model/modellist";
 import type { ModelModeExtended } from "src/ts/process/request/shared";
 import { requestChatDataMain } from "src/ts/process/request/request";
 import { holdModelCall } from "src/ts/process/generationBackground";
+import { joinAbortSignals } from "src/ts/abortSignals";
 import { getModuleLorebooks } from "src/ts/process/modules";
 import { createInlayFromData } from "src/ts/process/files/inlays";
 import {
@@ -576,7 +582,13 @@ class SafeMutationObserver {
     __classType = 'REMOTE_REQUIRED' as const;
     constructor(callback: SafeMutationCallback) {
         this.#observer = new MutationObserver((mutations) => {
-            const safeMutations: SafeMutationRecordObject[] = mutations.map(mutation => {
+            const safeMutations: SafeMutationRecordObject[] = mutations.flatMap(mutation => {
+                const target = mutation.target.nodeType === Node.ELEMENT_NODE
+                    ? mutation.target
+                    : mutation.target.parentElement;
+                if(!target){
+                    return [];
+                }
 
                 const elementMapHelper = (nodeList: NodeList): SafeElement[] => {
                     const elements: SafeElement[] = [];
@@ -588,13 +600,13 @@ class SafeMutationObserver {
                     return elements;
                 }
 
-                return {
+                return [{
                     type: mutation.type,
-                    target: new SafeElement(mutation.target as HTMLElement),
+                    target: new SafeElement(target as HTMLElement),
                     addedNodes: elementMapHelper(mutation.addedNodes),
                     removedNodes: elementMapHelper(mutation.removedNodes)
-                    
-                }
+
+                }]
             })
 
             const safeClassed = new SafeClassArray<SafeMutationRecord>([]);
@@ -689,9 +701,15 @@ const unloadV3Plugin = async (pluginName: string) => {
     }
 }
 
+const patchReadOnlyPaths: DbPath[] = [
+    ['plugins'],
+    ['pluginCustomStorage', PLUGIN_STORAGE_INDEX_KEY],
+    ['pluginCustomStorage', PLUGIN_STORAGE_LEGACY_MAP_KEY],
+]
+
 const permissionWrites = new Mutex()
 let permissionEpoch = 0
-const periodicPermissions = new Set<PluginPermission>(['db', 'dbWrite', 'replacer', 'provider', 'inlay', 'hostTools', 'screenCapture'])
+const periodicPermissions = new Set<PluginPermission>(['db', 'dbWrite', 'replacer', 'provider', 'embedding', 'inlay', 'hostTools', 'screenCapture'])
 const permissionReconfirmInterval = 7 * 24 * 60 * 60 * 1000
 interface PluginPermissionContext {
     name: string
@@ -805,6 +823,7 @@ const pluginPermissionConsent: Record<PluginPermission, () => string> = {
     replacer: () => language.replacerPermissionConsent,
     provider: () => language.providerPermissionConsent,
     sendChat: () => language.sendChatConsent,
+    embedding: () => language.embeddingConsent,
     inlay: () => language.inlayPermissionConsent,
     hostTools: () => language.hostToolPermissionConsent,
     screenCapture: () => language.screenCaptureConsent,
@@ -849,12 +868,19 @@ async function askPluginPermissions(context: PluginPermissionContext, epoch: num
 const urlBlacklist = ['risuai.xyz', 'risuai.net', 'sionyw.com']
 
 function assertPluginRequestUrlAllowed(url: string): void {
-    // Trailing DNS root dots do not change the destination domain.
-    const hostname = new URL(url, document.baseURI).hostname
-        .toLowerCase()
-        .replace(/\.+$/, '')
-    const blocked = urlBlacklist.find(
-        (domain) => hostname === domain || hostname.endsWith(`.${domain}`),
+    if (typeof url !== 'string') throw new Error('Invalid URL')
+    // `http:host/path` is relative to a page of the same scheme but absolute for a native request, so both hosts are checked.
+    const hostnames = [undefined, document.baseURI].flatMap((base) => {
+        try {
+            // Trailing DNS root dots do not change the destination domain.
+            return [new URL(url, base).hostname.toLowerCase().replace(/\.+$/, '')]
+        } catch {
+            return []
+        }
+    })
+    if (!hostnames.length) throw new Error('Invalid URL')
+    const blocked = urlBlacklist.find((domain) =>
+        hostnames.some((hostname) => hostname === domain || hostname.endsWith(`.${domain}`)),
     )
     if (blocked) {
         throw new Error(
@@ -948,6 +974,24 @@ const makeRisuaiAPIV3 = (
             if (!(await hasDatabaseWritePermission())) return
             await write(...args)
         }
+    const withoutFieldFilteredKeys = async (
+        database: Record<string, unknown>,
+        apiName: string,
+        write: (database: Record<string, unknown>) => unknown,
+    ) => {
+        const { db, dropped } = dropFieldFilteredKeys(database)
+        for (const key of dropped) {
+            console.warn(`Plugin "${plugin.name}" attempted to write field-filtered "${key}" using ${apiName}. The change was ignored. Use patchDatabase for partial updates.`)
+        }
+        // The copy stands for the plugin's object, which keeps the read or the save it comes from.
+        const moveToken = (from: unknown, to: unknown) => {
+            const token = from === to ? undefined : getPluginReadToken(from)
+            if (token) attachPluginReadProvenance(to, [{ path: [], token }])
+        }
+        moveToken(database, db)
+        await write(db)
+        moveToken(db, database)
+    }
     const setCompleteCurrentCharacter = withDbWrite((character: unknown) =>
         databaseAccess.setCurrentCharacter(
             character as any,
@@ -987,7 +1031,7 @@ const makeRisuaiAPIV3 = (
         },
         getChar: getCompleteCurrentCharacter,
         setChar: setCompleteCurrentCharacter,
-        addProvider: (name: string, func: (arg: PluginV2ProviderArgument, abortSignal?: AbortSignal) => Promise<{ success: boolean, content: string | ReadableStream<string> }>, options?: PluginV3ProviderOptions) => {
+        addProvider: (name: string, func: (arg: PluginV2ProviderArgument, abortSignal?: AbortSignal) => Promise<PluginV2ProviderResult>, options?: PluginV3ProviderOptions) => {
             console.warn(`[WARN] addProvider is a powerful API that can potentially be unsafe if used incorrectly. addProvider's functionality might be limited or changed in future updates to ensure security. please use other APIs if possible.`);
             if (pluginLifetime.signal.aborted) return
             const provider: (typeof pluginV2.providers extends Map<string, infer V> ? V : never) = async (arg, abortSignal, admit) => {
@@ -1083,9 +1127,9 @@ const makeRisuaiAPIV3 = (
             removeChatOutputListener(pluginV2.chatOutput, func as ChatOutputListener)
         },
         setDatabaseLite: withDbWrite((database: Record<string, unknown>) =>
-            databaseAccess.setDatabaseLite(database, allowedDbKeys)),
+            withoutFieldFilteredKeys(database, 'setDatabaseLite', (db) => databaseAccess.setDatabaseLite(db, allowedDbKeys))),
         setDatabase: withDbWrite((database: Record<string, unknown>) =>
-            databaseAccess.setDatabase(database, allowedDbKeys)),
+            withoutFieldFilteredKeys(database, 'setDatabase', (db) => databaseAccess.setDatabase(db, allowedDbKeys))),
         loadPlugins: oldApis.loadPlugins,
         readImage: (path: string) => oldApis.readImage(path, { background: true }),
         readInlay: async (id: string) => {
@@ -1093,22 +1137,36 @@ const makeRisuaiAPIV3 = (
             if(!conf){
                 return null;
             }
-            return await getInlayAsset(id, { background: true });
+            const asset = await getInlayAsset(id, { background: true });
+            const metadata = asset && await getInlayAssetMetadata(id);
+            const created = metadata && galleryInlayItem(metadata).sortTime;
+            return created ? { ...asset, created } : asset;
         },
         saveAsset: oldApis.saveAsset,
         //Same functionality, but new implementation
-        getDatabase: async (includeOnly:string[]|'all' = 'all') => {
+        getDatabase: async (includeOnly:string[]|'all' = 'all', options?: DbFieldFilter) => {
+            // A malformed filter throws before the permission prompt, so the plugin author sees it.
+            assertDbFieldFilter(options, allowedDbKeys)
             const conf = await getPluginPermission(permissionContext, 'db');
             if(!conf){
                 return null;
             }
             const access = databaseAccess
             const needsCharacters = includeOnly === 'all' || includeOnly.includes('characters')
-            if (!needsCharacters) return access.getDatabaseSnapshot(includeOnly, allowedDbKeys)
+            if (!needsCharacters) return access.getDatabaseSnapshot(includeOnly, allowedDbKeys, options)
             return {
                 __type: 'IFRAME_OBJECT_STREAM',
-                value: await access.getDatabaseSnapshotStream(includeOnly, allowedDbKeys),
+                value: await access.getDatabaseSnapshotStream(includeOnly, allowedDbKeys, options),
             }
+        },
+        patchDatabase: async (operations: unknown) => {
+            if (patchReadsDatabase(operations) && !(await writePermissionUntilUnload('db'))) return false
+            if (!(await hasDatabaseWritePermission())) return false
+            await databaseAccess.patchDatabase(operations, {
+                allowedKeys: allowedDbKeys,
+                readOnlyPaths: patchReadOnlyPaths,
+            }, fullObjectContext())
+            return true
         },
         queryCharacters: async (input?: PluginCharacterQuery) => {
             const allowed = await getPluginPermission(permissionContext, 'db')
@@ -1375,7 +1433,7 @@ const makeRisuaiAPIV3 = (
             id?:string
         ) => {
             if(iconType !== 'html' && iconType !== 'img' && iconType !== 'none'){
-                throw new Error("registerSetting: fourth argument iconType must be 'html', 'img' or 'none'");
+                throw new Error("iconType must be 'html', 'img' or 'none'");
             }
             if(typeof name !== 'string' || name.trim() === ''){
                 throw new Error("name must be a non-empty string");
@@ -1448,7 +1506,7 @@ const makeRisuaiAPIV3 = (
             let { name, icon, iconType, location, id: providedId } = arg;
             location = location || 'action';
             if(iconType !== 'html' && iconType !== 'img' && iconType !== 'none'){
-                throw new Error("registerButton: options.iconType must be 'html', 'img' or 'none'");
+                throw new Error("iconType must be 'html', 'img' or 'none'");
             }
             if(typeof name !== 'string' || name.trim() === ''){
                 throw new Error("name must be a non-empty string");
@@ -1736,7 +1794,11 @@ const makeRisuaiAPIV3 = (
             messages: OpenAIChat[]
             staticModel?: string
             allowPlugins?: boolean
+            abortSignal?: AbortSignal
         }) => {
+            const linked = options.abortSignal
+                ? joinAbortSignals([options.abortSignal, pluginLifetime.signal])
+                : { signal: pluginLifetime.signal, dispose() {} }
             return holdModelCall(signal => requestChatDataMain({
                 formated: options.messages,
                 bias: {},
@@ -1750,7 +1812,14 @@ const makeRisuaiAPIV3 = (
                 // explicitly with `allowPlugins: true`, accepting responsibility
                 // for avoiding provider-to-provider call loops.
                 blockPlugins: !options.allowPlugins,
-            }, options.mode, signal), pluginLifetime.signal)
+            }, options.mode, signal), linked.signal).then(response => {
+                // A streamed answer can still be cancelled while it is read.
+                if (response.type !== 'streaming') linked.dispose()
+                return response
+            }, error => {
+                linked.dispose()
+                throw error
+            })
         },
         sendChat: async (message: string) => {
             const authorityEpoch = getPersistentStorageAuthorityEpoch();
@@ -1919,6 +1988,29 @@ const makeRisuaiAPIV3 = (
                 });
             }
         },
+        similaritySearchScored: async (query: string, documents: string[]): Promise<[string, number][]> => {
+            if(!await getPluginPermission(permissionContext, 'embedding')){
+                return [];
+            }
+            if(typeof query !== 'string'){
+                throw new Error("query must be a string");
+            }
+            if(!Array.isArray(documents) || !documents.every((text) => typeof text === 'string')){
+                throw new Error("documents must be an array of strings");
+            }
+            const processer = createPluginEmbeddingProcesser(pluginLifetime.signal);
+            await processer.addText([...new Set(documents)]);
+            return await processer.similaritySearchScored(query);
+        },
+        createEmbeddingIndex: async () => {
+            if(!await getPluginPermission(permissionContext, 'embedding')){
+                return null;
+            }
+            return new EmbeddingIndex(
+                createPluginEmbeddingProcesser(pluginLifetime.signal),
+                () => getPluginPermission(permissionContext, 'embedding'),
+            );
+        },
         saveSecretHeader: async (key: string, value: string|string[]) => {
             //TODO: Implement server-side secret storage with write-only access for plugins, to enhance security when handling sensitive information like API keys.
             //This will have rate-limit, to prevent saving it publicly and writing as secret every time before using it.
@@ -2019,13 +2111,19 @@ export async function loadV3Plugins(plugins:RisuPlugin[], isCurrent: () => boole
 
         if (!isCurrent() || authorityReplacementFenced) return false;
         const current = () => isCurrent() && !authorityReplacementFenced;
-        const loadPromises = plugins.map(plugin => executePluginV3(plugin, current));
+        // The frames are prepared together, but the scripts start in list order.
+        let previous: Promise<void> = Promise.resolve();
+        const loadPromises = plugins.map(plugin => {
+            const started = executePluginV3(plugin, current, previous);
+            previous = started.catch(() => undefined);
+            return started;
+        });
         await Promise.all(loadPromises);
         return current();
     });
 }
 
-export async function executePluginV3(plugin:RisuPlugin, isCurrent: () => boolean = () => true){
+export async function executePluginV3(plugin:RisuPlugin, isCurrent: () => boolean = () => true, previous?: Promise<void>){
     if (!isCurrent() || authorityReplacementFenced) return;
 
     const alreadyRunning = v3PluginInstances.find(p => p.name === plugin.name);
@@ -2064,6 +2162,7 @@ export async function executePluginV3(plugin:RisuPlugin, isCurrent: () => boolea
         host.onScriptSettled(closeClaimSession);
         addPluginUnloadCallback(plugin.name, closeClaimSession);
     }
+    await previous;
     if (!isCurrent() || authorityReplacementFenced) { await unloadV3Plugin(plugin.name); return; }
     host.run(iframe, plugin.script, plugin.name);
     console.log(`[RisuAI Plugin: ${plugin.name}] Loaded API V3 plugin.`);

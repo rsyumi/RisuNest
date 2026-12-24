@@ -1,8 +1,8 @@
-.g-panel { border:1px solid var(--risu-theme-darkborderc); border-radius:.5rem; background:var(--risu-theme-darkbg); overflow:clip; }
+.g-panel { border:1px solid var(--risu-theme-darkborderc); border-radius:var(--radius-lg); background:var(--risu-theme-darkbg); overflow:clip; }
 .g-toolbar { display:flex; flex-wrap:wrap; align-items:center; gap:.5rem .625rem; padding:.625rem .75rem; border-bottom-width:1px; border-bottom-style:solid; border-bottom-color:color-mix(in srgb,var(--risu-theme-darkborderc) 55%,transparent); background:var(--risu-theme-darkbg); border-radius:0; }
 .g-row { display:flex; flex-wrap:wrap; align-items:center; gap:.375rem .5rem; min-width:0; }
 .g-grow { flex:1 1 auto; }
-.g-button { display:inline-flex; align-items:center; justify-content:center; gap:.375rem; border:1px solid var(--risu-theme-darkborderc); border-radius:.375rem; padding:.375rem .75rem; font-size:.875rem; line-height:1.25rem; white-space:nowrap; color:var(--risu-theme-textcolor); background:transparent; box-shadow:0 1px 2px color-mix(in srgb,var(--risu-theme-darkborderc) 5%,transparent); cursor:pointer; }
+.g-button { display:inline-flex; align-items:center; justify-content:center; gap:.375rem; border:1px solid var(--risu-theme-darkborderc); border-radius:var(--radius-md); padding:.375rem .75rem; font-size:.875rem; line-height:1.25rem; white-space:nowrap; color:var(--risu-theme-textcolor); background:transparent; box-shadow:0 1px 2px color-mix(in srgb,var(--risu-theme-darkborderc) 5%,transparent); cursor:pointer; }
 .g-button.small { gap:.25rem; padding:.25rem .625rem; font-size:13px; }
 .g-button.primary { background:var(--risu-theme-darkbutton); font-weight:500; }
 .g-button.danger { border-color:color-mix(in srgb,var(--risu-theme-danger-400) 55%,transparent); color:color-mix(in srgb,var(--risu-theme-danger-400) 65%,var(--risu-theme-textcolor)); }
@@ -13,10 +13,10 @@
 .g-chip { display:inline-flex; align-items:center; gap:.35rem; border:1px solid var(--risu-theme-darkborderc); border-radius:999px; padding:.125rem .625rem; font-size:.75rem; line-height:1.1rem; color:var(--risu-theme-textcolor2); background:none; white-space:nowrap; cursor:pointer; }
 .g-chip.active { border-color:var(--risu-theme-borderc); background:var(--risu-theme-selected); color:var(--risu-theme-textcolor); }
 .g-chip span { font-variant-numeric:tabular-nums; }
-.g-segment { display:inline-grid; grid-auto-flow:column; grid-auto-columns:1fr; gap:.25rem; border:1px solid var(--risu-theme-darkborderc); border-radius:.5rem; background:var(--risu-theme-bgcolor); padding:.125rem; }
-.g-segment button { border:0; border-radius:.375rem; padding:.125rem .625rem; font-size:13px; line-height:1.25rem; background:none; color:var(--risu-theme-textcolor2); white-space:nowrap; cursor:pointer; }
+.g-segment { display:inline-grid; grid-auto-flow:column; grid-auto-columns:1fr; gap:.25rem; border:1px solid var(--risu-theme-darkborderc); border-radius:var(--radius-lg); background:var(--risu-theme-bgcolor); padding:.125rem; }
+.g-segment button { border:0; border-radius:var(--radius-md); padding:.125rem .625rem; font-size:13px; line-height:1.25rem; background:none; color:var(--risu-theme-textcolor2); white-space:nowrap; cursor:pointer; }
 .g-segment button.active { background:var(--risu-theme-darkbutton); color:var(--risu-theme-textcolor); font-weight:500; box-shadow:0 0 0 1px var(--risu-theme-darkborderc); }
-.g-search { display:flex; min-width:0; flex:1 1 12rem; max-width:18rem; align-items:center; gap:.5rem; border:1px solid var(--risu-theme-darkborderc); border-radius:.375rem; background:var(--risu-theme-darkbg); min-height:1.875rem; padding:0 .625rem; }
+.g-search { display:flex; min-width:0; flex:1 1 12rem; max-width:18rem; align-items:center; gap:.5rem; border:1px solid var(--risu-theme-darkborderc); border-radius:var(--radius-md); background:var(--risu-theme-darkbg); min-height:1.875rem; padding:0 .625rem; }
 .g-search input { min-width:0; flex:1; border:0; background:transparent; color:var(--risu-theme-textcolor); padding:.25rem 0; font-size:13px; line-height:1.25rem; outline:none; }
 .g-notices { display:grid; gap:.5rem; padding:.625rem .75rem 0; }
 .g-notices:not(:has(> *)) { padding:0; }

@@ -293,4 +293,42 @@ describe('AlertComp branch view', () => {
         // The token row counts the detached message, and the tokenizer stand-in counts characters.
         expect(target.textContent?.replace(/\s+/g, ' ')).toContain(`Tokens ${message.length}`)
     })
+
+    it('lists the sources of the input tokens when their row is pressed', async () => {
+        const show = async (tokenBreakdown?: Record<string, number>) => {
+            alertGenerationInfoStore.set({
+                idx: 1,
+                genInfo: { model: 'test-model', generationId: 'generation-a', inputTokens: 30, outputTokens: 5, maxContext: 100, tokenBreakdown },
+                message: { role: 'char', data: 'reply', chatId: 'message-a' },
+            })
+            alertStore.set({ type: 'requestdata', msg: 'generation-a' })
+            await tick()
+        }
+        const target = document.createElement('div')
+        document.body.appendChild(target)
+        await show({ chat: 12, prompt: 10, other: 8, memory: 0 })
+        mounted = mount(AlertComp, { target })
+        await tick()
+        const row = () => [...target.querySelectorAll('button')].find(button => button.textContent?.includes(language.inputTokens))
+        const cells = () => [...target.querySelectorAll('.grid > *')].map(cell => cell.textContent!.trim())
+        const total = [language.inputTokens, `30 ${language.tokens}`]
+        const rest = [language.outputTokens, `5 ${language.tokens}`, language.maxContextSize, `100 ${language.tokens}`]
+        expect(cells()).toEqual([...total, ...rest])
+
+        row()!.click()
+        await tick()
+        expect(row()!.getAttribute('aria-expanded')).toBe('true')
+        expect(cells()).toEqual([
+            ...total,
+            language.prompt, `10 ${language.tokens}`,
+            language.Chat, `12 ${language.tokens}`,
+            language.tokenBreakdownOther, `8 ${language.tokens}`,
+            ...rest,
+        ])
+
+        // A message from before the sources were recorded has only the total.
+        await show()
+        expect(row()).toBeUndefined()
+        expect(cells()).toEqual([...total, ...rest])
+    })
 })

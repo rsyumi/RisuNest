@@ -98,15 +98,14 @@
     })
 
     const getUrl = () => {
-        let url = tk ? `${REALM_SITE_URL}/upload?token=${tk}&token_id=${id}` : `${REALM_SITE_URL}/upload`
+        const query = tk ? [`token=${tk}`, `token_id=${id}`] : []
         if($ShowRealmFrameStore.startsWith('preset') || $ShowRealmFrameStore.startsWith('module')){
             //TODO, add preset edit
         }
         else if(DBState.db.characters[$selectedCharID].realmId){
-            url += `&edit=${DBState.db.characters[$selectedCharID].realmId}&edit-type=normal`
+            query.push(`edit=${DBState.db.characters[$selectedCharID].realmId}`, 'edit-type=normal')
         }
-        url += '#noLayout'
-        return url
+        return `${REALM_SITE_URL}/upload${query.length ? '?' : ''}${query.join('&')}#noLayout`
     }
 
     onDestroy(() => {
@@ -115,7 +114,7 @@
 </script>
 
 <div class="top-0 left-0 z-modal fixed w-full h-full flex flex-col justify-center items-center text-textcolor bg-white">
-    <div class="bg-darkbg border-b border-b-darkborderc w-full flex p-2">
+    <div class="risunest-ui bg-darkbg border-b border-b-darkborderc w-full flex p-2">
         <h1 class="text-2xl font-bold max-w-full overflow-hidden whitespace-nowrap text-ellipsis">Upload to Realm</h1>
         <button class="text-textcolor text-lg hover:text-red-500 ml-auto" onclick={close}>&times;</button>
     </div>

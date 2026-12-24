@@ -20,7 +20,7 @@ export const references = {
   risuai: {
     directory:
       process.env.RISUAI_REFERENCE ?? fileURLToPath(new URL("../.tmp/test-references/risuai/", import.meta.url)),
-    revision: "4d87a70ffb325db84dd35cb1b76b31d7074da156",
+    revision: "ced3a409ff0082bf0ea83772cac51af48c182f48",
   },
   pocket: {
     directory:

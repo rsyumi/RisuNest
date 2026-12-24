@@ -37,7 +37,7 @@
         width: min(72vw, 52vh, 18rem);
         aspect-ratio: 1;
         border: 2px solid var(--risu-theme-textcolor);
-        border-radius: 1rem;
+        border-radius: var(--radius-2xl);
     }
     /* Dims everything outside the frame so the text stays readable over any camera image. The
        shadow fades through opacity because older Android WebViews drop a color-mix() shadow color. */

@@ -192,8 +192,9 @@ export function workingSetResidencyModule() {
 
 export function persistentDataRuntimeModule() {
     type Runtime = ReturnType<typeof import('./storage/persistentDataRuntime.svelte')['getPersistentDataRuntime']>
+    const flushPendingDataLocally = vi.fn(async () => {})
     return {
-        getPersistentDataRuntime: () => stub<Runtime>({ store: {}, revision: 1, flushPendingData: vi.fn(), expirePersistentTrash: vi.fn(async () => {}),
+        getPersistentDataRuntime: () => stub<Runtime>({ store: {}, revision: 1, flushPendingData: vi.fn(), flushPendingDataLocally, expirePersistentTrash: vi.fn(async () => {}),
             capturePersistentMutationToken: vi.fn(async () => ({ revision: 5 })), acquireDestructiveReplacementFence: vi.fn(async () => ({ revision: 5 })) }),
         initializeActiveWorkingSet: vi.fn(), configurePersistentDataRuntime: vi.fn(),
         hasPendingOfficialPublication: vi.fn(() => false), publishCurrentOfficialRevision: vi.fn(),
@@ -234,6 +235,7 @@ export function officialAccountSnapshotModule() {
     return {
         OfficialAccountSnapshotAdapter: class {} as unknown as Snapshot['OfficialAccountSnapshotAdapter'],
         createOfficialAssociationMarkers: () => stub<ReturnType<Snapshot['createOfficialAssociationMarkers']>>({}),
+        officialRestoreWarnings: () => [],
     } satisfies Partial<Snapshot>
 }
 
@@ -263,7 +265,7 @@ export function nativeOfficialAccountFlowModule() {
     return {
         configureNativeOfficialAccountFlow: vi.fn(),
         restoreNativeOfficialAccountCandidate: vi.fn<Flow['restoreNativeOfficialAccountCandidate']>(),
-        createNativeOfficialAccountFlowService: () => stub<ReturnType<Flow['createNativeOfficialAccountFlowService']>>({ flow: {}, snapshotRequestReauthentication: {} }),
+        createNativeOfficialAccountFlowService: () => stub<ReturnType<Flow['createNativeOfficialAccountFlowService']>>({ flow: {}, sionywLogin: {}, snapshotRequestReauthentication: {} }),
         nativeOfficialAccountKeys: stub<Flow['nativeOfficialAccountKeys']>({ association: 'association', assetLedger: 'asset-ledger' }),
         normalizeNativeOfficialAccountCredential: (value: unknown) => value as ReturnType<Flow['normalizeNativeOfficialAccountCredential']>,
     } satisfies Partial<Flow>

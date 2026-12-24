@@ -16,11 +16,11 @@ async function loadOpenURL(userAgent: string, tauri = true): Promise<(url: strin
     Object.defineProperty(navigator, 'userAgent', { configurable: true, value: userAgent })
     Object.defineProperty(window, '__TAURI_INTERNALS__', { configurable: true, value: tauri ? { invoke: native.invoke } : undefined })
     const platform = await import('./platform')
-    // Execute the facade's actual function without starting unrelated application effects.
+    // Execute the facade's actual functions without starting unrelated application effects.
     const source = ts.createSourceFile('globalApi.svelte.ts', readFileSync('src/ts/globalApi.svelte.ts', 'utf8'), ts.ScriptTarget.Latest, true)
-    const declaration = source.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === 'openURL')
-    if (!declaration) throw new Error('Missing openURL facade')
-    const body = ts.transpileModule(declaration.getText(source), {
+    const declarations = source.statements.filter(node => ts.isFunctionDeclaration(node) && ['openURL', 'openExternalURL'].includes(node.name?.text ?? ''))
+    if (declarations.length !== 2) throw new Error('Missing openURL facade')
+    const body = ts.transpileModule(declarations.map(node => node.getText(source)).join('\n'), {
         compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
     }).outputText
     return new Function('exports', 'isTauri', 'isTauriIOS', 'isTauriMobile', 'open', 'openUrl', 'alertError', 'window', 'language', `${body}; return exports.openURL;`)(

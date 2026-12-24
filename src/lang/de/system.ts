@@ -176,6 +176,22 @@ export const system = {
         loginFailed: "Anmeldung fehlgeschlagen. Versuchen Sie es erneut.",
         loginRollbackFailed: "Die Anmeldung konnte nicht abgeschlossen werden. Starten Sie die App neu und versuchen Sie es erneut.",
         logoutFailed: "Die Abmeldung konnte nicht abgeschlossen werden. Versuchen Sie es erneut.",
+        omittedAccountData: "Nicht wiederhergestellte Daten werden bei der nächsten Synchronisierung auch aus Ihrem Konto gelöscht.",
+        sionywMoved: "Ihr Konto wurde zu Sionyw verschoben. Mit Sionyw anmelden?",
+        sionywExpired: "Ihre Sionyw-Anmeldung ist abgelaufen. Erneut anmelden?",
+        sionywOtherDevice: "Dieses Konto verwendet Sionyw. Auf diesem Gerät mit Sionyw anmelden?",
+        sionywOtherAccount: "Dieses Sionyw-Konto ist nicht Ihr aktuelles Konto. Melden Sie sich zuerst ab, um das Konto zu wechseln.",
+        sionywRequired: "Melden Sie sich mit Sionyw an, um dieses Konto zu verwenden.",
+        sionywReload: "Um die Kontosynchronisierung zu starten, muss die Ansicht aktualisiert werden. Jetzt aktualisieren?",
+        sionywBrowserWait: "Schließen Sie die Sionyw-Anmeldung im Browser ab.",
+        sionywPopupBlocked: "Das Anmeldefenster wurde blockiert. Erlauben Sie Pop-ups für diese Website und versuchen Sie es erneut.",
+        sionywTimedOut: "Zeitüberschreitung bei der Sionyw-Anmeldung. Versuchen Sie es erneut.",
+        sionywFailed: (reason: string) => `Sionyw-Anmeldung fehlgeschlagen: ${reason}`,
+        sionywRefused: (reason: string) => `Sionyw hat die Anmeldung über diese App abgelehnt: ${reason}`,
+        sionywNotSaved: "Die Sionyw-Anmeldung konnte auf diesem Gerät nicht gespeichert werden.",
+        sionywAccountFailed: "Das Sionyw-Konto konnte nicht geladen werden. Versuchen Sie es erneut.",
+        sionywUnavailable: "Verbindung zu Sionyw fehlgeschlagen. Überprüfen Sie die Netzwerkverbindung und versuchen Sie es erneut.",
+        sionywLoggedIn: "Mit Sionyw angemeldet",
     },
     lazy: {
         settings: "Die Einstellungen konnten nicht geladen werden.",
@@ -362,6 +378,10 @@ export const system = {
             sendChat: {
                 label: "Chatnachrichten senden",
                 description: "Sendet in Ihrem Namen Nachrichten. Die KI antwortet auf die gesendeten Nachrichten.",
+            },
+            embedding: {
+                label: "Embedding und Ähnlichkeitssuche",
+                description: "Durchsucht Texte mit dem Embedding-Modell nach Ähnlichkeit. Dadurch kann es zu API-Aufrufen an externe Dienste kommen.",
             },
             inlay: {
                 label: "Auf Inlays zugreifen",

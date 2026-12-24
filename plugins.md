@@ -797,6 +797,43 @@ await Risuai.setDatabaseLite(db);
 
 `getDatabase()` is the explicit full compatibility snapshot boundary. The default `'all'` request includes `characters`; requesting `characters` can temporarily materialize the complete library and use memory proportional to it. All requested fields come from one detached snapshot of one authoritative committed revision. Prefer `queryCharacters`, `queryConversations`, and `queryConversationMessages` for bounded reads.
 
+**Partial reads and writes:** characters carry every chat and modules carry their lorebooks, so reading them whole can be expensive. Filter fields on read, and write single values back with `patchDatabase()`:
+
+```javascript
+const db = await Risuai.getDatabase(['characters'], {
+    include: { characters: ['name', 'modules'] } // or exclude: { characters: ['chats'] }
+});
+
+const index = 0;
+const character = db.characters[index];
+await Risuai.patchDatabase([
+    { op: 'test', path: ['characters', index, 'chaId'], value: character.chaId },
+    { op: 'test', path: ['characters', index, 'modules'], value: character.modules },
+    { op: 'replace', path: ['characters', index, 'modules'], value: [...(character.modules ?? []), moduleId] }
+]);
+```
+
+- `chaId` (characters) and `id` (modules) are always kept so entries can be identified. An empty `include` list returns only those ids. When `chats` is filtered out, the chats are not read at all.
+- Each filter is an array of field names. `getDatabase()` throws on anything else, such as a single string, instead of returning the key unfiltered.
+- `getDatabase()` also throws when a filter names a key that is not one of the allowed database keys below, or when the options hold anything other than `include` and `exclude`. A typo such as `exclude: { charcters: ['chats'] }` or `exlude: { characters: ['chats'] }` fails instead of returning the chats. Field names inside a list are not checked: a misspelled field in `exclude` is not removed.
+- `patchDatabase()` takes a list of operations. Each one has a `path`: the chain of keys and array indexes you would use on a `getDatabase()` result, so `db.characters[3].name` is `['characters', 3, 'name']`. Array indexes are numbers. The first step is one of the allowed database keys below.
+    - `{ op: 'replace', path, value }` sets the value. Everything before the last step must already exist. On an object the field is created if it is missing; in an array the index must exist.
+    - `{ op: 'test', path, value }` checks the current value (a missing last field counts as `undefined`) and aborts the patch if it is different.
+- Every operation is checked before anything is written, and tests are checked against the database as it is before the patch. If an operation is invalid or a test fails, `patchDatabase()` throws and nothing is written. It resolves to `true` when the patch is applied, or `false` if the user declines a permission it needs: `dbWrite` always, and `db` as well when the patch contains a `test`, because a test reads the database.
+- Entries can be added, removed or reordered between your read and your patch, so an index can point at a different entry by then, and the value itself can change too. Test the entry's id and the value you are about to replace against what you read, as the example does. The patch then fails instead of overwriting something newer.
+- RisuNest never returns placeholders. Archived characters are left out of `characters`, so they have no index, and every chat is complete. RisuAI returns a character in cold storage with `coldstorage` set and most other fields missing, and a value written into it is lost when the user opens the character. If your plugin also runs on RisuAI, skip characters whose `coldstorage` is set and add `{ op: 'test', path: ['characters', index, 'coldstorage'], value: undefined }` to the patch.
+- A character needs `chats` and a chat needs a `message` list, so a value without them is refused, and so is a character whose `type` is not `character`. A character, chat, persona or module written without its id keeps the id of the entry it replaces, or gets a new one. A message written on its own without a `chatId` keeps that of the message it replaces.
+- A patch and your plugin's other saves of the same data run in the order of the calls.
+- While a reply is being generated, a patch can write to that conversation like the other setters: the reply keeps growing and the other messages take your values.
+- `patchDatabase()` cannot write `plugins`, the internal fields of `pluginCustomStorage`, or `pluginCustomStorage` as a whole (write its other fields one by one instead). `pluginCustomStorage` holds only the storage of your own plugin. The web version refuses a patch that writes it; use `pluginStorage` there. One patch cannot write the same place twice, or a place inside another place it writes. It cannot create a field named like a member every object already has, such as `toString`. A value must be encodable as JSON (no BigInt or circular reference). Values that JSON encodes differently, such as `Map`, `Set` or `Date`, are accepted but do not survive a reload.
+
+**Filtered data is partial.** Do not send it back whole:
+
+- To change something in a filtered key, write that one value with `patchDatabase()`.
+- `setDatabase()` and `setDatabaseLite()` ignore filtered keys when you pass back the object `getDatabase()` returned, or a spread of it. A key is filtered when the filter removed at least one field from it. The returned object lists those keys in `__partialKeys`, and they stay ignored even if you assign full data to them afterwards.
+- That protection is lost once the filtered data leaves that object: building a new object (`setDatabase({ characters: db.characters })`) or copying filtered items into an unfiltered `getDatabase()` result. The write is then rejected, or it deletes the fields you did not read.
+- `setCharacter()` and `setCharacterToIndex()` have no protection at all: a filtered character passed to them replaces the whole character.
+
 **Allowed database keys:**
 - `characters`
 - `modules`
@@ -841,6 +878,8 @@ character.customField = 'new value';
 await Risuai.setCharacter(character);
 ```
 
+`setCharacter()` replaces the whole character. Pass it only a character from `getCharacter()`, never one read with `getDatabase()` field filtering: the fields that were filtered out would be deleted. Use `patchDatabase()` for those.
+
 **Legacy names** (still work, but prefer new names):
 - `Risuai.getChar()` : Use `Risuai.getCharacter()`
 - `Risuai.setChar()` : Use `Risuai.setCharacter()`
@@ -871,6 +910,8 @@ const chat = await Risuai.getChatFromIndex(charIndex, chatIndex);
 await Risuai.setChatToIndex(charIndex, chatIndex, chat);
 ```
 
+`setCharacterToIndex()` replaces the whole character. Pass it only a character from `getCharacterFromIndex()`, never one read with `getDatabase()` field filtering: the fields that were filtered out would be deleted. Use `patchDatabase()` for those.
+
 Indexes are resolved to stable internal targets when each call starts. Invalid character or
 chat indexes keep the existing `null` getter and fulfilled no-op setter behavior. Setters reject
 changes to `chaId` or `chat.id` and emit a structured development diagnostic.
@@ -897,6 +938,7 @@ key, including the characters and chats nested in a newer read.
   reply that finished after your read or a message you saved with another object. Read the
   chat again after a reply ends and before you change its messages.
 - A target your plugin never read is compared with its current value when the setter is called.
+- The order of the `characters` list is not saved. The sidebar follows `characterOrder`: a character you add goes to its end unless you place it there yourself, and folders stay as they are.
 - An object read before the library was replaced (connecting to a sync target, restoring a
   backup, or switching libraries) is rejected with a stale read baseline error. Read the
   target again and repeat the edit.
@@ -1202,6 +1244,11 @@ await Risuai.addProvider(
 - `min_p`, `repetition_penalty`, `top_k`, `top_p`
 - `mode` — generation mode string
 
+**`ProviderResponse` fields:**
+- `success` — `false` reports a failure; `content` is then shown as the error message
+- `content` — generated text, or a `ReadableStream<string>` for streaming
+- `noRetry` — optional; set to `true` on a failure that a retry cannot fix (for example, the API rejected the request itself) so Risuai reports it once instead of retrying it up to the user's request retry count
+
 ### MCP Integration
 
 Register a custom [Model Context Protocol](https://modelcontextprotocol.io/) module to expose tools the AI can call:
@@ -1339,11 +1386,45 @@ if (granted) {
 }
 ```
 
-**Available permissions:** `'fetchLogs'`, `'db'`, `'dbWrite'`, `'mainDom'`, `'replacer'`, `'inlay'`
+**Available permissions:** `'fetchLogs'`, `'db'`, `'dbWrite'`, `'mainDom'`, `'replacer'`, `'inlay'`, `'embedding'`
 
 When a plugin first needs a permission, RisuNest also looks in its code for the other permission-gated APIs it calls and asks about all of them in one dialog. Each plugin gets a dialog of its own. A use the code does not show, such as a computed method name, is asked about when the plugin reaches it, so keep handling a declined result at every call.
 
-`'dbWrite'` is requested automatically by `setDatabase`, `setDatabaseLite`, `setCharacter`, `setCharacterToIndex` and `setChatToIndex`. If the user declines, the write is skipped.
+`'dbWrite'` is requested automatically by `setDatabase`, `setDatabaseLite`, `patchDatabase`, `setCharacter`, `setCharacterToIndex` and `setChatToIndex`. If the user declines, the write is skipped.
+
+### Embedding and Similarity Search
+
+Search text by similarity with the embedding model selected in the user's settings (requires `'embedding'` permission, asked for again after 7 days). Depending on that model, this may call an external API.
+
+For a single search, pass the query and the documents together:
+
+```javascript
+const results = await Risuai.similaritySearchScored('cute cat', [
+  'A fluffy kitten playing with yarn',
+  'A large dog running in the park',
+  'A small cat sleeping on a windowsill'
+]);
+// [[text, score], ...] sorted by descending similarity
+// results is an empty array if permission was not given
+```
+
+To search the same documents many times, create an index and add texts to it once:
+
+```javascript
+const index = await Risuai.createEmbeddingIndex();
+if (!index) {
+  console.log('Permission denied');
+  return;
+}
+
+await index.addText(['A fluffy kitten playing with yarn', 'A large dog running in the park']);
+const results = await index.similaritySearchScored('cute cat');
+
+// Release the index when it is no longer needed
+index.release();
+```
+
+An index keeps using the embedding model that was selected when it was created, and the URL, key and model of a custom embedding server as they were then. Create a new index after the user changes them. Texts that are already in the index are skipped. Both methods throw if the query is not a string or the texts are not an array of strings.
 
 ### Fetch Logs
 

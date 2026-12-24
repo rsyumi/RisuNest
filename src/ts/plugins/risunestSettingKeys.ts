@@ -59,6 +59,7 @@ const settingKeyTable: Record<string, SettingKeyEntry> = {
     useExperimental: 'boolean',
     showMemoryLimit: 'boolean',
     roundIcons: 'boolean',
+    radiusScale: 'number',
     useStreaming: 'boolean',
     supaMemoryKey: 'excluded', // credential
     hypaMemoryKey: 'excluded', // credential
@@ -96,6 +97,8 @@ const settingKeyTable: Record<string, SettingKeyEntry> = {
     nanogptRequestModelName: 'string',
     nanogptProvider: 'string',
     nanogptUseSubscriptionEndpoint: 'boolean',
+    nanogptInputMode: 'string',
+    openrouterInputMode: 'string',
     openrouterFallback: 'boolean',
     selectedPersona: 'number',
     personaNote: 'boolean',
@@ -103,6 +106,7 @@ const settingKeyTable: Record<string, SettingKeyEntry> = {
     animationSpeed: 'number',
     botSettingAtStart: 'boolean',
     hideRealm: 'boolean',
+    hideRelatedLinks: 'boolean',
     blockedRealmCreators: 'array',
     colorSchemeName: 'string',
     customColorScheme: 'object',
@@ -231,8 +235,10 @@ const settingKeyTable: Record<string, SettingKeyEntry> = {
     risunestInlaySkipReencode: 'boolean',
     risunestInlayAnimationMaxFps: 'number',
     risunestInlayAnimationStillFrame: 'boolean',
+    inlayPreserveMetadata: 'boolean',
     risunestGoogleSearchApiKey: 'excluded', // credential
     risunestGoogleSearchEngineId: 'excluded', // endpoint
+    risunestGoogleSearchBaseUrl: 'excluded', // endpoint
     risunestIrisDialogue: 'array',
     bulkEnabling: 'boolean',
     showTranslationLoading: 'boolean',
@@ -304,6 +310,7 @@ const settingKeyTable: Record<string, SettingKeyEntry> = {
     loadoutApplyOptions: 'object',
     disableAprilFools: 'boolean',
     customSidebarItems: 'array',
+    messageActions: 'array',
     lastLoadedLoadoutName: 'string',
     moveInsteadOfCopyOnCMPConvert: 'boolean',
     skipSavingAssetsOnWebSync: 'boolean',

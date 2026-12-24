@@ -35,7 +35,7 @@
 
 <!-- While plugins wait, their notice carries the stop. An open sign-in form takes the place this notice covers. -->
 {#if display && visible && $pluginStartupState.phase === 'released' && !$externalRenewalOpen}
-    <section role="alert" class="rounded-lg border border-danger-400 bg-darkbg p-3 break-keep text-textcolor shadow-lg" data-sync-stopped>
+    <section role="alert" class="risunest-ui risunest-notice rounded-lg border border-danger-400 bg-darkbg p-3 break-keep text-textcolor shadow-lg" data-sync-stopped>
         <div class="flex items-start gap-2">
             <div class="min-w-0 flex-1">
                 <p class="font-semibold">{display.label}</p>

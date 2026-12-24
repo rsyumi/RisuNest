@@ -1,7 +1,7 @@
 <script lang="ts">
     import PluginStartupNotice from 'src/lib/Others/PluginStartupNotice.svelte'
     import { openRisuNestSettingsTab } from "src/ts/setting/risuNestSettingsTabs";
-    import { PlusIcon, TrashIcon, LinkIcon, CodeXmlIcon, PowerIcon, PowerOffIcon, ShieldIcon } from "@lucide/svelte";
+    import { PlusIcon, TrashIcon, LinkIcon, CodeXmlIcon, PowerIcon, PowerOffIcon, ShieldIcon, ArrowUpDownIcon } from "@lucide/svelte";
     import { language } from "src/lang";
     import { alertCheckboxConfirm, alertError, alertConfirm, alertMd, alertSelect, alertToast } from "src/ts/alert";
     import { TriangleAlert } from '@lucide/svelte';
@@ -18,8 +18,11 @@
     import { resetAllPluginPermissions } from "src/ts/plugins/apiV3/v3.svelte";
 
     import { removeInstalledPlugin } from "src/ts/plugins/pluginRemoval";
+    import PluginOrderModal from "src/lib/Others/PluginOrderModal.svelte";
 
-    let showParams = $state([])
+    // Keyed by plugin name so the open panels stay with their plugins when the order changes.
+    let showParams: string[] = $state([])
+    let showOrder = $state(false)
 
     async function resetPluginPermissions() {
         if (!await alertConfirm(language.resetAllPluginPermissionsConfirm)) return
@@ -36,7 +39,7 @@
 
 <PluginStartupNotice inline />
 
-<div class="border-solid border-darkborderc p-2 flex flex-col border-1">
+<div class="border-solid border-darkborderc p-2 flex flex-col border-1 risu-panel risu-list risu-plugin-list">
     {#if !DBState.db.plugins || DBState.db.plugins?.length === 0}
         <span class="text-textcolor2">{language.noPlugins}</span>
     {/if}
@@ -47,13 +50,13 @@
         ></div>
         {/if}
         <!-- svelte-ignore a11y_click_events_have_key_events -->
-        <div class="flex gap-2" aria-labelledby="show-params" role='button' tabindex="0" onclick={(e) => {
+        <div class="flex gap-2 risu-list-row" aria-labelledby="show-params" role='button' tabindex="0" onclick={(e) => {
             if((e.target as Element).closest('button, a')) return
-            if(showParams.includes(i)){
-                showParams.splice(showParams.indexOf(i),1)
+            if(showParams.includes(plugin.name)){
+                showParams.splice(showParams.indexOf(plugin.name),1)
             }
             else{
-                showParams.push(i)
+                showParams.push(plugin.name)
             }
         }}>
             <div class="font-bold grow">
@@ -158,8 +161,8 @@
                     .replace("{{required_version}}", "API V3")}
             </span>
             <!--List up args-->
-        {:else if Object.keys(plugin.arguments).filter((i) => !i.startsWith("hidden_")).length > 0 && showParams.includes(i)}
-            <div class="flex flex-col mt-2 bg-dark-900/50 p-3">
+        {:else if Object.keys(plugin.arguments).filter((i) => !i.startsWith("hidden_")).length > 0 && showParams.includes(plugin.name)}
+            <div class="flex flex-col mt-2 bg-dark-900/50 p-3 risu-list-editor">
                 {#each Object.keys(plugin.arguments) as arg}
                     {#if !arg.startsWith("hidden_")}
                         {#if typeof(plugin?.argMeta?.[arg]?.divider) === 'string'}
@@ -260,7 +263,7 @@
         {/if}
     {/each}
 </div>
-<div class="text-textcolor2 mt-2 flex gap-2">
+<div class="text-textcolor2 mt-2 flex gap-2 risu-icon-row">
     <button
         onclick={() => {
             importPlugin()
@@ -302,4 +305,21 @@
     >
         <CodeXmlIcon />
     </button>
+
+    {#if DBState.db.plugins?.filter((p) => p.version === '3.0').length > 1}
+        <button
+            onclick={() => {
+                showOrder = true
+            }}
+            class="hover:text-textcolor cursor-pointer"
+            title={language.pluginLoadOrder}
+            aria-label={language.pluginLoadOrder}
+        >
+            <ArrowUpDownIcon />
+        </button>
+    {/if}
 </div>
+
+{#if showOrder}
+    <PluginOrderModal onclose={() => { showOrder = false }} />
+{/if}

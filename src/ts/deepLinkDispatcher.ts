@@ -6,6 +6,7 @@ export interface RisuLocalUrlHandlers {
     onRealm(id: string): void
     onServerSync(uri: string): void
     onServerRegistration?(uri: string): void
+    onSionywLogin?(response: URLSearchParams): void
 }
 
 export function dispatchRisuLocalUrl(
@@ -25,6 +26,12 @@ export function dispatchRisuLocalUrl(
         }
     }
     const segments = url.pathname.split('/').filter(Boolean)
+    if (url.hostname === 'sionyw') {
+        // Some platforms add a slash to the end of the path
+        if (segments.join('/') !== 'callback' || !handlers.onSionywLogin) return false
+        handlers.onSionywLogin(url.searchParams)
+        return true
+    }
     const realmId =
         url.hostname === 'realm' && segments.length === 1
             ? segments[0]

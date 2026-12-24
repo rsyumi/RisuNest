@@ -58,6 +58,20 @@ async function runGuest(host: SandboxHost, code: string, prepare?: (child: Windo
     return child
 }
 
+/** happy-dom frames lack MessageChannel, which the plugin side needs to send a stream. */
+function provideMessageChannel(child: Window & typeof globalThis): void {
+    Object.assign(child, { MessageChannel })
+}
+
+/** The host receives clones of the arguments, and only the reply can tell the guest about them. */
+function cloneGuestArguments(child: Window & typeof globalThis): void {
+    const send = vi.mocked(child.parent.postMessage)
+    const deliver = send.getMockImplementation()!
+    send.mockImplementation(function (this: Window, data: any, ...rest: any[]) {
+        return (deliver as any).call(this, data.args ? { ...data, args: structuredClone(data.args) } : data, ...rest)
+    })
+}
+
 /** The guest bridge asks for these before it hands control to the script. */
 function bridgeStubs(): Record<string, unknown> {
     return {
@@ -238,6 +252,53 @@ describe('sandbox script completion', () => {
         host.terminate()
     })
 
+    // The abort is a window message and the cancel uses the stream's port, so either can arrive first.
+    it.each([false, true])('aborts the signal of a callback while its stream is read, with the abort message lost=%s', async lost => {
+        let callback!: (signal: AbortSignal) => Promise<ReadableStream>
+        const host = new SandboxHost({ ...bridgeStubs(), register: (fn: typeof callback) => { callback = fn } })
+        const child = await runGuest(host, `
+            await risuai.register(async signal => {
+                window.pluginSignal = signal;
+                return new ReadableStream({ start(controller) { controller.enqueue('first'); } });
+            });
+            window.registered = true;
+        `, provideMessageChannel)
+        await vi.waitFor(() => expect((child as any).registered).toBe(true))
+        if (lost) {
+            const post = vi.mocked(child.postMessage)
+            const deliver = post.getMockImplementation() as (...args: any[]) => void
+            post.mockImplementation(function (this: Window, ...args: any[]) {
+                if (args[0].type !== 'ABORT_SIGNAL') deliver.apply(this, args)
+            })
+        }
+        const controller = new AbortController()
+        const reader = (await callback(controller.signal)).getReader()
+        expect(await reader.read()).toEqual({ done: false, value: 'first' })
+        expect((child as any).pluginSignal.aborted).toBe(false)
+        controller.abort()
+        if (lost) await reader.cancel()
+        await vi.waitFor(() => expect((child as any).pluginSignal.aborted).toBe(true))
+        host.terminate()
+    })
+
+    it('aborts a host request while the plugin reads its response', async () => {
+        let signal!: AbortSignal
+        const host = new SandboxHost({ ...bridgeStubs(), nativeFetch: (_url: string, options: { signal: AbortSignal }) => {
+            signal = options.signal
+            return new ReadableStream({ start(body) { signal.addEventListener('abort', () => body.error(signal.reason)) } })
+        } })
+        const child = await runGuest(host, `
+            const controller = new AbortController();
+            const body = await risuai.nativeFetch('https://synthetic.invalid', { signal: controller.signal });
+            const reading = body.getReader().read();
+            controller.abort();
+            window.outcome = await reading.catch(error => error === controller.signal.reason ? 'its own abort' : error);
+        `, cloneGuestArguments)
+        await vi.waitFor(() => expect((child as any).outcome).toBe('its own abort'))
+        expect(signal.aborted).toBe(true)
+        host.terminate()
+    })
+
     it('counts a delivered stream as busy only once the plugin reads it', async () => {
         let finish!: (stream: ReadableStream) => void
         const host = new SandboxHost({ ...bridgeStubs(), stream: () => new Promise(resolve => { finish = resolve }) })
@@ -319,8 +380,7 @@ describe('sandbox script completion', () => {
         const child = await runGuest(host, owner === 'host'
             ? `globalThis.response = await risuai.stream()`
             : `await risuai.register(() => new ReadableStream({ start(controller) { controller.enqueue('chunk') }, pull: () => Promise.reject(${thrown}) }))`,
-            // happy-dom frames lack MessageChannel, which the plugin side needs to send a stream.
-            child => Object.assign(child, { MessageChannel }))
+            provideMessageChannel)
         let stream: ReadableStream
         if (owner === 'host') {
             await vi.waitFor(() => expect((child as any).response).toBeDefined())
@@ -672,14 +732,7 @@ describe('sandbox script completion', () => {
                 await risuai.setChatToIndex(0, 0, chat).catch(() => {});
             }
             window.finishedWrite = true;
-        `, child => {
-            // The host receives clones of the arguments, and only the reply can tell the guest about them.
-            const send = vi.mocked(child.parent.postMessage)
-            const deliver = send.getMockImplementation()!
-            send.mockImplementation(function (this: Window, data: any, ...rest: any[]) {
-                return (deliver as any).call(this, data.args ? { ...data, args: structuredClone(data.args) } : data, ...rest)
-            })
-        })
+        `, cloneGuestArguments)
         await vi.waitFor(() => expect((child as any).finishedWrite).toBe(true))
         expect(saves).toEqual([['Edited'], ['Before'], ['Refused'], ['Edited']])
         host.terminate()

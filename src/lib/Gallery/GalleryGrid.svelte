@@ -141,11 +141,11 @@
     .gallery-grid { position:relative; width:100%; min-height:1px; overflow-anchor:none; }
     .window { position:absolute; display:grid; align-items:start; }
     .entry { display:flex; flex-direction:column; min-width:0; gap:4px; }
-    .cell { position:relative; width:100%; aspect-ratio:1; flex:none; border-radius:.375rem; background:var(--risu-theme-bgcolor); border-width:1px; border-style:solid; border-color:color-mix(in srgb,var(--risu-theme-darkborderc) 55%,transparent); overflow:hidden; }
+    .cell { position:relative; width:100%; aspect-ratio:1; flex:none; border-radius:var(--radius-md); background:var(--risu-theme-bgcolor); border-width:1px; border-style:solid; border-color:color-mix(in srgb,var(--risu-theme-darkborderc) 55%,transparent); overflow:hidden; }
     .cell.selected { outline:2px solid var(--risu-theme-borderc); outline-offset:-2px; }
     .open { width:100%; height:100%; position:absolute; inset:0; cursor:pointer; -webkit-touch-callout:none; user-select:none; -webkit-user-select:none; }
     .open:focus-visible { outline:2px solid var(--risu-theme-borderc); outline-offset:-3px; }
-    .checkbox { position:absolute; z-index:1; top:.375rem; left:.375rem; display:flex; width:1.75rem; height:1.75rem; align-items:center; justify-content:center; border:2px solid var(--risu-theme-darkborderc); border-radius:.375rem; background:color-mix(in srgb,var(--risu-theme-darkbutton) 88%,transparent); color:var(--risu-theme-textcolor); opacity:0; cursor:pointer; }
+    .checkbox { position:absolute; z-index:1; top:.375rem; left:.375rem; display:flex; width:1.75rem; height:1.75rem; align-items:center; justify-content:center; border:2px solid var(--risu-theme-darkborderc); border-radius:var(--radius-check); background:color-mix(in srgb,var(--risu-theme-darkbutton) 88%,transparent); color:var(--risu-theme-textcolor); opacity:0; cursor:pointer; }
     .cell:hover .checkbox,.checkbox:focus-visible,.checkbox.shown { opacity:1; }
     .checkbox.checked { background:var(--risu-theme-selected); border-color:var(--risu-theme-borderc); }
     .caption { font-size:13px; line-height:18px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; padding:0 .125rem; }

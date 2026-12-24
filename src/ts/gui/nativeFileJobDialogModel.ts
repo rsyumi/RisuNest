@@ -1,5 +1,6 @@
 import { language } from 'src/lang'
 
+import { restoreLossText } from '../storage/restoreLosses'
 import type {
     NativeFileOperationImportLocation,
     NativeFileOperationKind,
@@ -546,6 +547,8 @@ function warningText(code: string): string {
     const copy = language.risuNest.importDialog
     const skipped = /^plugin-values-skipped:(\d+)$/.exec(code)
     if (skipped) return copy.warningPluginValuesSkipped.replace('{0}', skipped[1])
+    const loss = restoreLossText(code)
+    if (loss) return loss
     switch (code) {
         case 'cleanup-failed':
             return copy.warningCleanupFailed

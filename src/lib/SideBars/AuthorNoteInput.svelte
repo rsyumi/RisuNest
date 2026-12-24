@@ -18,7 +18,7 @@
 </script>
 
 <button
-    class="mt-2 inline-flex items-center gap-1.5 min-h-10 px-3 rounded-md border border-darkborderc bg-darkbutton text-sm text-textcolor transition-colors hover:bg-selected"
+    class="risunest-ui risu-btn risu-btn-primary mt-2 inline-flex items-center gap-1.5 min-h-10 px-3 rounded-md border border-darkborderc bg-darkbutton text-sm text-textcolor transition-colors hover:bg-selected"
     title={language.authorNotePresets}
     aria-haspopup="dialog"
     onclick={() => {

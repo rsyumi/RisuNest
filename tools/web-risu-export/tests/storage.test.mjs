@@ -68,12 +68,12 @@ test('legacy account adapter sends the pinned protocol and preserves the respons
 });
 test('OAuth refresh uses the browser key, preserves rotated refresh tokens and serves concurrent resources', async () => {
     const original = { refresh_token: 'synthetic-old', client_id: 'synthetic-client', client_secret: 'synthetic-secret' };
-    const storage = memoryStorage({ 'oauthData.json': btoa(JSON.stringify(original)), ignoreRisuAuth: 'true' });
+    const storage = memoryStorage({ 'oauthData.json': btoa(JSON.stringify(original)), sionywActive: 'true' });
     const keyPair = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign', 'verify']);
     const seen = [];
     let grants = 0;
     const account = new AccountReader({
-        storage, getKeys: async () => keyPair,
+        storage, legacyToken: 'synthetic-legacy', getKeys: async () => keyPair,
         fetcher: async (input, options) => {
             const url = String(input);
             if (url.endsWith('/.well-known/openid-configuration')) return Response.json({
@@ -96,6 +96,17 @@ test('OAuth refresh uses the browser key, preserves rotated refresh tokens and s
     assert.equal(grants, 1);
     assert.equal(JSON.parse(atob(storage.getItem('oauthData.json'))).refresh_token, 'synthetic-new');
     assert.equal(keyPair.privateKey.extractable, false);
+});
+test('a page that ignores its older token reports a failed login instead of using it', async () => {
+    for (const marker of ['ignoreRisuAuth', 'sionywActive']) {
+        const requests = [];
+        const account = new AccountReader({
+            storage: memoryStorage({ [marker]: 'true' }), legacyToken: 'synthetic-legacy',
+            fetcher: async url => { requests.push(url); return new Response('synthetic payload'); }
+        });
+        await assert.rejects(account.read('assets/a.png'), error => error.code === 'login');
+        assert.deepEqual(requests, []);
+    }
 });
 test('429 retry is bounded and cancellation interrupts backoff', async () => {
     const controller = new AbortController();

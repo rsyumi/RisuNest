@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { language } from 'src/lang'
+import { startSionywLogin } from '../sionyw.testSupport'
 import type { AccountNativeAssetReadAttempt, AccountNativeOfficialWriteAttemptContext } from './accountStorage'
 import {
     createNativeOfficialAccountFlowService,
@@ -23,6 +24,10 @@ const mocks = vi.hoisted(() => {
         blobAssets,
         database,
         fetchProtectedResource: vi.fn(),
+        sionyw: { active: false, version: 0, loggingOut: false },
+        loginToSionyw: vi.fn<typeof import('../sionyw')['loginToSionyw']>(),
+        getSionywAccessToken: vi.fn<typeof import('../sionyw')['getSionywAccessToken']>(),
+        alertConfirm: vi.fn(async (_message: string) => true),
         alertLogin: vi.fn(async () => 'new-token'),
         alertNormalWait: vi.fn(async () => undefined),
         sleep: vi.fn((milliseconds: number) => new Promise<void>((resolve) => {
@@ -66,16 +71,23 @@ vi.mock('./database.svelte', () => ({
 }))
 vi.mock('../alert', () => ({
     alertLogin: mocks.alertLogin,
+    alertConfirm: mocks.alertConfirm,
+    alertRisuServiceTOS: async () => true,
     alertNormalWait: mocks.alertNormalWait,
     alertStore: { set: mocks.alertSet },
     alertClear: mocks.alertClear,
 }))
+vi.mock('../stores.svelte', () => ({ DBState: { get db() { return mocks.database } } }))
 vi.mock('../globalApi.svelte', () => ({
     forageStorage: { keys: vi.fn() },
     getUncleanables: vi.fn(),
     getUncleanablesSync: mocks.getUncleanablesSync,
 }))
-vi.mock('../sionyw', () => ({ fetchProtectedResource: mocks.fetchProtectedResource }))
+vi.mock('../sionyw', async () => (await import('../sionyw.testSupport')).sionywModule(mocks.sionyw, {
+    fetchProtectedResource: mocks.fetchProtectedResource,
+    loginToSionyw: mocks.loginToSionyw,
+    getSionywAccessToken: mocks.getSionywAccessToken,
+}))
 vi.mock('../util', () => ({ sleep: mocks.sleep }))
 vi.mock('./databaseRestore', async (importOriginal) => ({
     ...await importOriginal<typeof import('./databaseRestore')>(),
@@ -117,9 +129,15 @@ async function loadStorage() {
     return await import('./accountStorage')
 }
 
+const noSionywLogin = {
+    sionywVault: { read: async () => null, write: async () => {}, clear: async () => {} },
+    endSionywLogin: async () => {},
+}
+
 function nativeReauthenticationFixture() {
     const service = createNativeOfficialAccountFlowService({
         credentialVault: { read: vi.fn(), write: vi.fn(async () => {}), clear: vi.fn(async () => {}) },
+        ...noSionywLogin,
         adapter: { pull: vi.fn(), pin: vi.fn(), resetAccountAssociation: vi.fn() },
         initialCredential: { id: 'account-a', token: 'account-token', data: {} },
         flushPendingData: vi.fn(async () => {}), getRevision: () => 1,
@@ -139,6 +157,12 @@ beforeEach(() => {
     mocks.alertClear.mockClear()
     vi.resetModules()
     mocks.fetchProtectedResource.mockReset()
+    mocks.sionyw.active = false
+    mocks.sionyw.version = 0
+    mocks.sionyw.loggingOut = false
+    mocks.loginToSionyw.mockReset().mockImplementation(async () => startSionywLogin(mocks.sionyw))
+    mocks.getSionywAccessToken.mockReset().mockResolvedValue('access-1')
+    mocks.alertConfirm.mockReset().mockResolvedValue(true)
     mocks.alertLogin.mockReset().mockResolvedValue('new-token')
     mocks.alertNormalWait.mockReset().mockResolvedValue(undefined)
     mocks.sleep.mockReset().mockImplementation((milliseconds: number) => new Promise<void>((resolve) => {
@@ -398,6 +422,7 @@ describe('AccountStorage structured wire contract', () => {
             session: null,
             saveDate: '1725000000123',
             signal,
+            progressed: expect.any(Function),
         })
         expect(result).toEqual({
             kind: 'written',
@@ -535,12 +560,14 @@ describe('AccountStorage structured wire contract', () => {
                 session: null,
                 saveDate: '1000',
                 signal: undefined,
+                progressed: expect.any(Function),
             }],
             [{
                 credential: { kind: 'risu-auth', token: 'new-token' },
                 session: 'session-42',
                 saveDate: '1001',
                 signal: undefined,
+                progressed: expect.any(Function),
             }],
         ])
     })
@@ -584,8 +611,8 @@ describe('AccountStorage structured wire contract', () => {
 
         expect(mocks.alertLogin).toHaveBeenCalledOnce()
         expect(attempt.mock.calls).toEqual([
-            [{ credential: { kind: 'risu-auth', token: 'old-token' }, reauthenticated: false }],
-            [{ credential: { kind: 'risu-auth', token: 'new-token' }, reauthenticated: true }],
+            [{ credential: { kind: 'risu-auth', token: 'old-token' }, reauthenticated: false, progressed: expect.any(Function) }],
+            [{ credential: { kind: 'risu-auth', token: 'new-token' }, reauthenticated: true, progressed: expect.any(Function) }],
         ])
     })
 
@@ -1331,6 +1358,7 @@ describe('AccountStorage structured wire contract', () => {
         })
         const service = createNativeOfficialAccountFlowService({
             credentialVault: vault,
+            ...noSionywLogin,
             adapter: {
                 pull: vi.fn(async () => {
                     await storage.readItem('database/database.bin')
@@ -1392,6 +1420,7 @@ describe('AccountStorage structured wire contract', () => {
         const setRouting = vi.fn()
         const service = createNativeOfficialAccountFlowService({
             credentialVault: vault,
+            ...noSionywLogin,
             adapter: {
                 pull: vi.fn(async () => {
                     await storage.readItem('database/database.bin')
@@ -1461,6 +1490,7 @@ describe('AccountStorage structured wire contract', () => {
         }
         const service = createNativeOfficialAccountFlowService({
             credentialVault: vault,
+            ...noSionywLogin,
             adapter: {
                 pull: vi.fn(),
                 pin: vi.fn(async () => publication),
@@ -1524,6 +1554,7 @@ describe('AccountStorage structured wire contract', () => {
         const setRouting = vi.fn()
         const service = createNativeOfficialAccountFlowService({
             credentialVault: vault,
+            ...noSionywLogin,
             adapter: {
                 pull,
                 pin: vi.fn(),
@@ -1576,6 +1607,7 @@ describe('AccountStorage structured wire contract', () => {
                 write: vi.fn(async () => undefined),
                 clear: vi.fn(async () => undefined),
             },
+            ...noSionywLogin,
             adapter: {
                 pull: vi.fn(),
                 pin: vi.fn(),
@@ -2000,5 +2032,411 @@ describe('AccountStorage structured wire contract', () => {
 
         expect(mocks.materializePersistentDatabaseSnapshotWithRevision).not.toHaveBeenCalled()
         expect(mocks.localforage.createInstance).not.toHaveBeenCalled()
+    })
+})
+
+describe('a Sionyw login behind the account storage', () => {
+    const databaseKey = 'database/database.bin'
+    const moved = () => response(null, 403, { 'x-risu-status': 'moved' })
+
+    async function sionywStorage(options: import('./accountStorage').AccountStorageOptions = {}) {
+        const loaded = await loadStorage()
+        loaded.resetAccountStorageSession()
+        const { SionywLoginRequiredError, requestSionywRelogin } = await import('./accountRequest')
+        const { SionywAccessError } = await import('../sionyw')
+        return { storage: new loaded.AccountStorage(options), SionywLoginRequiredError, SionywAccessError, requestSionywRelogin }
+    }
+    const written = (session: string | null = null) => ({
+        kind: 'written' as const, session, replacementKey: databaseKey, receipt: { jobId: 'job' },
+    })
+    const jobError = (code: string) => Object.assign(new Error(code), { code })
+    /** Serves the moved answer until a Sionyw login exists. */
+    function movedAccount(serve: (url: string, init: RequestInit) => Response) {
+        const requests: { url: string; session: string | null; active: boolean }[] = []
+        mocks.fetchProtectedResource.mockImplementation(async (url: string, init: RequestInit) => {
+            requests.push({ url, session: new Headers(init.headers).get('x-risu-session'), active: mocks.sionyw.active })
+            return mocks.sionyw.active ? serve(url, init) : moved()
+        })
+        return requests
+    }
+
+    it('logs in with Sionyw when the session request or the write says the account has moved', async () => {
+        const { storage } = await sionywStorage()
+        let sessions = 0
+        const requests = movedAccount((url) => url.endsWith('getsessionnumber')
+            ? Response.json({ sessionNumber: ++sessions }) : response(''))
+        await expect(storage.writeItem(databaseKey, Uint8Array.of(1))).resolves.toMatchObject({ kind: 'written' })
+        expect(requests).toEqual([
+            { url: '/api/account/getsessionnumber', session: null, active: false },
+            { url: '/api/account/getsessionnumber', session: null, active: true },
+            { url: '/api/account/write', session: '1', active: true },
+        ])
+
+
+        // The account moves between two writes, so the session number belongs to the old login.
+        mocks.sionyw.active = false
+        await expect(storage.writeItem(databaseKey, Uint8Array.of(2))).resolves.toMatchObject({ kind: 'written' })
+        expect(requests.slice(3)).toEqual([
+            { url: '/api/account/write', session: '1', active: false },
+            { url: '/api/account/getsessionnumber', session: null, active: true },
+            { url: '/api/account/write', session: '2', active: true },
+        ])
+        expect(mocks.alertLogin).not.toHaveBeenCalled()
+        expect(mocks.alertConfirm.mock.calls).toEqual([[language.risuNest.account.sionywMoved], [language.risuNest.account.sionywMoved]])
+    })
+
+    it('does not keep a session number for a login that finished after it was asked for', async () => {
+        const { storage } = await sionywStorage()
+        startSionywLogin(mocks.sionyw)
+        const requests = movedAccount((url) => {
+            if (!url.endsWith('getsessionnumber')) return response('')
+            const sessionNumber = `login ${mocks.sionyw.version}`
+            if (mocks.sionyw.version === 1) startSionywLogin(mocks.sionyw)
+            return Response.json({ sessionNumber })
+        })
+        await storage.writeItem(databaseKey, Uint8Array.of(1))
+        await storage.writeItem(databaseKey, Uint8Array.of(2))
+        expect(requests.map(({ session }) => session)).toEqual([null, 'login 1', null, 'login 2'])
+
+        // The same for the number a native job was given.
+        await storage.writeOfficialDatabaseFromNative(async () => { startSionywLogin(mocks.sionyw); return written('of the job') })
+        await storage.writeItem(databaseKey, Uint8Array.of(3))
+        expect(requests.slice(4).map(({ session }) => session)).toEqual([null, 'login 3'])
+    })
+
+    it('reads a moved account after one shared login', async () => {
+        const { storage } = await sionywStorage()
+        movedAccount(() => response(Uint8Array.of(4)))
+
+        const results = await Promise.all([storage.readItem(databaseKey), storage.readItem('remotes/synthetic.bin')])
+
+        expect(results.map((result) => result.kind)).toEqual(['value', 'value'])
+        expect(mocks.alertConfirm).toHaveBeenCalledOnce()
+        expect(mocks.loginToSionyw).toHaveBeenCalledOnce()
+    })
+
+    it('asks once and then fails background requests with the same message while the login is declined', async () => {
+        const { storage, SionywLoginRequiredError } = await sionywStorage()
+        mocks.alertConfirm.mockResolvedValue(false)
+        const requests = movedAccount(() => response(''))
+
+        await expect(storage.writeItem(databaseKey, Uint8Array.of(1))).rejects.toBeInstanceOf(SionywLoginRequiredError)
+        await expect(storage.readItem(databaseKey)).rejects.toThrow(language.risuNest.account.sionywRequired)
+
+        expect(requests).toHaveLength(2)
+        expect(mocks.alertConfirm).toHaveBeenCalledOnce()
+        expect(mocks.alertLogin).not.toHaveBeenCalled()
+    })
+
+    it.each(['getsessionnumber', 'write', 'read'])('asks for a new login when a %s request of a Sionyw login gets a 401', async (refused) => {
+        const { storage } = await sionywStorage()
+        mocks.sionyw.active = true
+        mocks.fetchProtectedResource.mockImplementation(async (url: string) => {
+            if (mocks.sionyw.version === 0 && url.includes(refused)) return response('refused', 401)
+            return url.endsWith('getsessionnumber') ? Response.json({ sessionNumber: 1 }) : response('')
+        })
+
+        await expect(refused === 'read' ? storage.readItem(databaseKey) : storage.writeItem(databaseKey, Uint8Array.of(1)))
+            .resolves.toMatchObject({ kind: refused === 'read' ? 'value' : 'written' })
+
+        expect(mocks.alertConfirm).toHaveBeenCalledExactlyOnceWith(language.risuNest.account.sionywExpired)
+        expect(mocks.alertLogin).not.toHaveBeenCalled()
+    })
+
+    it('reports a 401 for a legacy login without asking for a login', async () => {
+        const { storage } = await sionywStorage()
+        mocks.fetchProtectedResource.mockImplementation(async () => response('refused', 401))
+
+        await expect(storage.writeItem(databaseKey, Uint8Array.of(1))).rejects.toBe('refused')
+        await expect(storage.readItem(databaseKey)).rejects.toBe('refused')
+
+        expect(mocks.alertConfirm).not.toHaveBeenCalled()
+        expect(mocks.alertLogin).not.toHaveBeenCalled()
+    })
+
+    it.each([
+        ['write', 403], ['read', 403], ['write', 401], ['read', 401],
+    ] as const)('ends a %s that is refused with a %s again right after the login', async (operation, status) => {
+        const { storage, SionywLoginRequiredError } = await sionywStorage()
+        mocks.sionyw.active = status === 401
+        mocks.fetchProtectedResource.mockImplementation(async () => status === 401 ? response(null, 401) : moved())
+
+        await expect(operation === 'write' ? storage.writeItem(databaseKey, Uint8Array.of(1)) : storage.readItem(databaseKey))
+            .rejects.toBeInstanceOf(SionywLoginRequiredError)
+
+        expect(mocks.fetchProtectedResource).toHaveBeenCalledTimes(2)
+        expect(mocks.loginToSionyw).toHaveBeenCalledOnce()
+    })
+
+    it.each([
+        [false, 403], [true, 403], [true, 401],
+    ])('takes the legacy login the user picks on the Sionyw page (after an ended Sionyw login: %s, refused with a %s)', async (ended, status) => {
+        const { storage } = await sionywStorage()
+        mocks.sionyw.active = ended
+        mocks.database.account = {
+            id: 'account-a', token: ended ? '' : 'old', data: {}, useSync: true, ...(ended ? { sionyw: true } : {}),
+        } as unknown as typeof mocks.database.account
+        mocks.loginToSionyw.mockResolvedValue('legacy')
+        mocks.alertLogin.mockResolvedValue(JSON.stringify({ id: 'account-a', token: 'fresh', data: {} }))
+        mocks.fetchProtectedResource.mockImplementation(async () => mocks.database.account.token === 'fresh' ? response(Uint8Array.of(1))
+            : status === 401 ? response(null, 401) : moved())
+
+        await expect(storage.readItem(databaseKey)).resolves.toMatchObject({ kind: 'value' })
+
+        expect(mocks.database.account).toEqual({ id: 'account-a', token: 'fresh', data: {}, useSync: true })
+        expect(mocks.sionyw.active).toBe(false)
+    })
+
+    it.each([
+        { login: true, fallback: { id: 'account-a', token: 'old' }, token: '' },
+        { login: false, fallback: { id: 'account-b', token: 'old' }, token: '' },
+        { login: false, fallback: null, token: '' },
+        { login: false, fallback: { id: 'account-a', token: 'old' }, token: 'old' },
+    ])('takes an old legacy token only without a login and for the same account (%o)', async ({ login, fallback, token }) => {
+        const { storage } = await sionywStorage()
+        mocks.sionyw.active = login
+        mocks.database.account = { id: 'account-a', token: '' } as unknown as typeof mocks.database.account
+        localStorage.setItem('fallbackRisuToken', JSON.stringify(fallback))
+        mocks.fetchProtectedResource.mockResolvedValue(response(Uint8Array.of(1)))
+
+        await storage.readItem(databaseKey)
+
+        expect(mocks.database.account).toMatchObject({ id: 'account-a', token })
+    })
+
+    it('never writes the data of one account with the login of another', async () => {
+        const accountA = { id: 'account-a', token: 'token-a', useSync: true }
+        const accountB = { id: 'account-b', token: 'token-b', useSync: true }
+        const { storage } = await sionywStorage()
+        const written: string[] = []
+        const serve = (url: string) => {
+            written.push(`${url} as ${(mocks.database.account as unknown as typeof accountA).id}`)
+            return url.endsWith('getsessionnumber') ? Response.json({ sessionNumber: 1 }) : response('')
+        }
+
+        // What was prepared for the account that is gone
+        mocks.fetchProtectedResource.mockImplementation(async (url: string) => serve(url))
+        mocks.database.account = accountB
+        await expect(storage.writeItem(databaseKey, Uint8Array.of(1), { accountId: 'account-a' })).rejects.toThrow('Official account session changed')
+        expect(written).toEqual([])
+
+        // The account changes while the session number is on its way
+        mocks.database.account = accountA
+        mocks.fetchProtectedResource.mockImplementation(async (url: string) => {
+            const answer = serve(url)
+            mocks.database.account = accountB
+            return answer
+        })
+        await expect(storage.writeItem(databaseKey, Uint8Array.of(1))).rejects.toThrow('Official account session changed')
+
+        // The account changes while the login question is open
+        mocks.database.account = accountA
+        mocks.sionyw.active = false
+        mocks.loginToSionyw.mockImplementation(async () => { mocks.database.account = accountB; return startSionywLogin(mocks.sionyw) })
+        const requests = movedAccount(serve)
+        await expect(storage.writeItem(databaseKey, Uint8Array.of(1))).rejects.toThrow('Official account session changed')
+        expect(requests.filter(({ active }) => active)).toEqual([])
+        expect(written).toEqual(['/api/account/getsessionnumber as account-a'])
+    })
+
+    it.each([
+        ['a logout is running', { active: false, loggingOut: true }, 'account-a', () => response(null, 403)],
+        ['a logout has finished', { active: false, version: 1 }, undefined, () => response(null, 403)],
+        ['another account is in its place', { active: false }, 'account-b', moved],
+    ])('ends a refused request without asking for a login when %s', async (_name, state, id, refusal) => {
+        const { storage } = await sionywStorage()
+        mocks.sionyw.active = true
+        const account = (id: string) => ({ id, token: '' }) as unknown as typeof mocks.database.account
+        mocks.database.account = account('account-a')
+        mocks.fetchProtectedResource.mockImplementation(async () => {
+            Object.assign(mocks.sionyw, state)
+            mocks.database.account = id ? account(id) : undefined!
+            return refusal()
+        })
+
+        await expect(storage.readItem(databaseKey)).rejects.toThrow()
+
+        expect(mocks.alertConfirm).not.toHaveBeenCalled()
+        expect(mocks.alertLogin).not.toHaveBeenCalled()
+        expect(mocks.fetchProtectedResource).toHaveBeenCalledOnce()
+    })
+
+    it('continues a native publication with a renewed access token and asks for a login only when that one is refused too', async () => {
+        const { storage } = await sionywStorage()
+        mocks.sionyw.active = true
+        let issued = 1
+        mocks.getSionywAccessToken.mockImplementation(async (refused) => refused === undefined ? `access-${issued}` : `access-${++issued}`)
+        const seen: unknown[] = []
+        const answers = ['reauthentication-needed', 'reauthentication-needed', 'written'] as const
+        const attempt: import('./accountStorage').AccountNativeOfficialWriteAttempt<{ jobId: string }> = async ({ credential, session }) => {
+            seen.push([credential, session])
+            const kind = answers[seen.length - 1]
+            return kind === 'written' ? written('session-1') : { kind, session: 'session-1' }
+        }
+
+        await expect(storage.writeOfficialDatabaseFromNative(attempt)).resolves.toMatchObject({ kind: 'written' })
+
+        expect(seen).toEqual([
+            [{ kind: 'bearer', token: 'access-1' }, null],
+            [{ kind: 'bearer', token: 'access-2' }, 'session-1'],
+            // the session belongs to the login before
+            [{ kind: 'bearer', token: 'access-2' }, null],
+        ])
+        expect(mocks.alertConfirm).toHaveBeenCalledExactlyOnceWith(language.risuNest.account.sionywExpired)
+        expect(mocks.alertLogin).not.toHaveBeenCalled()
+    })
+
+    it('renews expired tokens of a long native transfer as often as it makes progress', async () => {
+        const { storage } = await sionywStorage()
+        mocks.sionyw.active = true
+        let attempts = 0
+
+        await expect(storage.readAssetsFromNative(async ({ progressed }) => {
+            attempts += 1
+            progressed()
+            return attempts < 6 ? 'reauthentication-needed' : 'done'
+        })).resolves.toBe('done')
+
+        expect(attempts).toBe(6)
+        expect(mocks.alertConfirm).not.toHaveBeenCalled()
+    })
+
+    it('moves a native publication and native asset reads to the Sionyw login', async () => {
+        const { storage } = await sionywStorage()
+        const used: unknown[] = []
+
+        await expect(storage.writeOfficialDatabaseFromNative<{ jobId: string }>(async ({ credential }) => {
+            used.push(credential.kind)
+            return credential.kind === 'bearer' ? written() : { kind: 'account-moved', session: null }
+        })).resolves.toMatchObject({ kind: 'written' })
+        mocks.sionyw.active = false
+        await expect(storage.readAssetsFromNative(async ({ credential }) => {
+            used.push(credential.kind)
+            return credential.kind === 'bearer' ? 'done' : 'account-moved'
+        })).resolves.toBe('done')
+
+        expect(used).toEqual(['risu-auth', 'bearer', 'risu-auth', 'bearer'])
+        expect(mocks.alertLogin).not.toHaveBeenCalled()
+    })
+
+    it('ends native transfers of a moved account when the login is declined', async () => {
+        const { storage, SionywLoginRequiredError } = await sionywStorage()
+        mocks.alertConfirm.mockResolvedValue(false)
+        let attempts = 0
+        const refused = async () => { attempts += 1; return { kind: 'account-moved' as const, session: null } }
+
+        await expect(storage.writeOfficialDatabaseFromNative(refused)).rejects.toBeInstanceOf(SionywLoginRequiredError)
+        await expect(storage.readAssetsFromNative(async () => { attempts += 1; return 'account-moved' })).resolves.toBe('unauthenticated')
+        await expect(storage.restoreSnapshotFromNative(async () => { attempts += 1; throw jobError('account-moved') }))
+            .rejects.toBeInstanceOf(SionywLoginRequiredError)
+
+        expect(attempts).toBe(3)
+    })
+
+    it('restores a snapshot again after the account has moved and hands the running job renewed tokens', async () => {
+        const { storage } = await sionywStorage()
+        mocks.getSionywAccessToken.mockImplementation(async (refused) => refused === undefined ? 'access-1' : `${refused}+`)
+        const used: string[] = []
+
+        await expect(storage.restoreSnapshotFromNative(async ({ credential, renewCredential }) => {
+            used.push(credential.token)
+            if (credential.kind === 'risu-auth') {
+                expect(renewCredential).toBeUndefined()
+                throw jobError('account-moved')
+            }
+            used.push(await renewCredential!(), await renewCredential!())
+            return 'restored'
+        })).resolves.toBe('restored')
+
+        expect(used).toEqual(['account-token', 'access-1', 'access-1+', 'access-1++'])
+    })
+
+    it('stops a snapshot restore whose new logins are refused, and leaves other failures alone', async () => {
+        const { storage, SionywLoginRequiredError } = await sionywStorage()
+        mocks.sionyw.active = true
+        const attempt = vi.fn(async () => { throw jobError('reauthentication-needed') })
+        await expect(storage.restoreSnapshotFromNative(attempt)).rejects.toBeInstanceOf(SionywLoginRequiredError)
+        expect(attempt).toHaveBeenCalledTimes(4)
+        expect(mocks.loginToSionyw).toHaveBeenCalledOnce()
+
+        const broken = vi.fn(async () => { throw jobError('invalid-source') })
+        await expect(storage.restoreSnapshotFromNative(broken)).rejects.toMatchObject({ code: 'invalid-source' })
+        expect(broken).toHaveBeenCalledOnce()
+    })
+
+    it('keeps the login when the token server is out of reach', async () => {
+        const { storage, SionywAccessError } = await sionywStorage()
+        mocks.sionyw.active = true
+        const unreachable = new SionywAccessError('synthetic outage', false)
+        mocks.getSionywAccessToken.mockRejectedValue(unreachable)
+        const attempt = vi.fn()
+
+        await expect(storage.writeOfficialDatabaseFromNative(attempt)).rejects.toBe(unreachable)
+        await expect(storage.readAssetsFromNative(attempt)).rejects.toBe(unreachable)
+
+        expect(attempt).not.toHaveBeenCalled()
+        expect(mocks.alertConfirm).not.toHaveBeenCalled()
+        expect(mocks.sionyw.active).toBe(true)
+    })
+
+    it('ends a native transfer when the account changes, whenever that is', async () => {
+        let accountId = 'account-a'
+        const { storage } = await sionywStorage({ credentialRouting: {
+            getAccountId: () => accountId, getToken: () => 'native-token', reauthenticate: async () => {},
+        } })
+        const changed = 'Official account session changed'
+
+        // while the login question is open
+        mocks.loginToSionyw.mockImplementation(async () => { accountId = 'account-b'; return startSionywLogin(mocks.sionyw) })
+        const attempt = vi.fn(async () => ({ kind: 'account-moved' as const, session: null }))
+        await expect(storage.writeOfficialDatabaseFromNative(attempt)).rejects.toThrow(changed)
+        expect(attempt).toHaveBeenCalledOnce()
+
+        // while the job runs, before it is refused
+        accountId = 'account-a'
+        const overtaken = vi.fn(async () => { accountId = 'account-b'; return { kind: 'reauthentication-needed' as const, session: null } })
+        await expect(storage.writeOfficialDatabaseFromNative(overtaken)).rejects.toThrow(changed)
+        expect(overtaken).toHaveBeenCalledOnce()
+
+        // while the access token is being renewed
+        accountId = 'account-a'
+        mocks.getSionywAccessToken.mockImplementationOnce(async () => { accountId = 'account-b'; return 'access-b' })
+        await expect(storage.writeOfficialDatabaseFromNative(attempt)).rejects.toThrow(changed)
+        expect(attempt).toHaveBeenCalledOnce()
+
+        // while a running restore asks for a renewed token
+        accountId = 'account-a'
+        const handed: string[] = []
+        await expect(storage.restoreSnapshotFromNative(async ({ credential, renewCredential }) => {
+            mocks.getSionywAccessToken.mockImplementationOnce(async () => { accountId = 'account-b'; return 'access-b' })
+            handed.push(credential.token, await renewCredential!())
+        })).rejects.toThrow(changed)
+        accountId = 'account-a'
+        await expect(storage.restoreSnapshotFromNative(async ({ credential, renewCredential }) => {
+            accountId = 'account-b'
+            handed.push(credential.token, await renewCredential!())
+        })).rejects.toThrow(changed)
+        expect(handed).not.toContain('access-b')
+        expect(mocks.getSionywAccessToken).toHaveBeenCalledTimes(5)
+    })
+
+    // A stored login of another account is not active, and still must not outlive the account mode.
+    it.each([true, false])('ends the Sionyw login only after the account data has been moved to this browser (active: %s)', async (active) => {
+        mocks.sionyw.active = active
+        const reload = vi.fn()
+        vi.stubGlobal('location', { reload })
+        const order: string[] = []
+        mocks.completeAccountUnmigration.mockImplementation(async (_database, dependencies) => {
+            order.push(`replacing after ${mocks.sionyw.version} logouts`)
+            await dependencies.finalize()
+            order.push(`finished after ${mocks.sionyw.version} logouts`)
+        })
+        const { unMigrationAccount } = await loadStorage()
+
+        try { await unMigrationAccount() }
+        finally { vi.unstubAllGlobals() }
+
+        expect(order).toEqual(['replacing after 0 logouts', 'finished after 1 logouts'])
+        expect(reload).toHaveBeenCalledOnce()
     })
 })

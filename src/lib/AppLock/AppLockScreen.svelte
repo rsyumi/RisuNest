@@ -91,7 +91,7 @@
     })
 </script>
 
-<div bind:this={root} class="app-lock-screen fixed inset-0 z-app-lock bg-bgcolor text-textcolor" class:compact
+<div bind:this={root} class="risunest-ui risunest-page app-lock-screen fixed inset-0 z-app-lock bg-bgcolor text-textcolor" class:compact
     role="dialog" aria-modal="true" aria-label={mode === 'unlock' ? 'RisuNest' : title}
     tabindex="-1" onkeydown={handleKeydown}>
     {#if mode !== 'unlock'}
@@ -152,8 +152,8 @@
     .cancel { position: absolute; top: calc(10px + env(safe-area-inset-top, 0px)); left: calc(10px + env(safe-area-inset-left, 0px)); z-index: 1; }
     .column { display: flex; flex-direction: column; align-items: center; width: 100%; max-width: 320px; margin: auto; text-align: center; }
     .info { display: flex; flex-direction: column; align-items: center; width: 100%; max-width: 320px; }
-    .logo { display: block; width: 56px; height: 56px; border-radius: 14px; }
-    .compact .logo { width: 48px; height: 48px; border-radius: 12px; }
+    .logo { display: block; width: 56px; height: 56px; border-radius: calc(14px * var(--risu-radius-scale, 1)); }
+    .compact .logo { width: 48px; height: 48px; border-radius: var(--radius-xl); }
     .name { margin-top: 8px; font-size: 17px; font-weight: 700; }
     .title { margin: 0; font-size: 20px; font-weight: 700; line-height: 1.4; }
     .instruction { margin-top: 24px; font-size: 15px; }
@@ -187,7 +187,7 @@
         .app-lock-screen .keypad { grid-area: pad; margin-top: 0; grid-template-columns: repeat(3, 60px); gap: 10px 22px; }
         .app-lock-screen .key { width: 60px; height: 60px; font-size: 22px; }
         .app-lock-screen .footer { grid-area: foot; align-self: start; margin-top: 8px; }
-        .app-lock-screen .logo { width: 48px; height: 48px; border-radius: 12px; }
+        .app-lock-screen .logo { width: 48px; height: 48px; border-radius: var(--radius-xl); }
         .app-lock-screen .instruction { margin-top: 20px; }
     }
 </style>

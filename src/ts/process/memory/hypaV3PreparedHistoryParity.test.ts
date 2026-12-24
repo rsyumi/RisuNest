@@ -209,6 +209,26 @@ describe('Hypa V3 prepared history parity', () => {
     })
 })
 
+it.each(['standard', 'experimental', 'prepared'] as const)('resumes after the latest summarized message that still exists (%s)', async (mode) => {
+    const preset = createHypaV3Preset('Preserved orphans', {
+        memoryTokensRatio: 0.4, recentMemoryRatio: 1, similarMemoryRatio: 0, queryChatCount: 1,
+        preserveOrphanedMemory: true, useExperimentalImpl: mode === 'experimental',
+    })
+    setDatabaseLite({ maxResponse: 128, hypaModel: 'MiniLM', hypaV3PresetId: 0, hypaV3Presets: [preset] } as never)
+    const summary = (text: string, ...chatMemos: string[]) => ({ text, chatMemos, isImportant: false })
+    const memos = ['a', 'b', 'c', 'd']
+    const chats = memos.map((memo) => ({ role: 'user', content: `said ${memo}`, memo })) as any[]
+    const sent = mode === 'prepared' ? chats.slice(2) : chats
+
+    const result = await hypaMemoryV3(sent, tokenTotal(sent), 4096, {
+        id: 'orphans', message: [],
+        hypaV3Data: { summaries: [summary('First', 'a'), summary('Second', 'b', 'deleted'), summary('Third', 'also-deleted')] },
+    } as unknown as Chat, { type: 'character', chaId: 'owner', name: 'Owner' } as character, tokenizer([]),
+    mode === 'prepared' ? { boundaryMemo: 'b', effectiveMessageMemos: memos, historyStartIndex: 0 } : undefined)
+
+    expect(result.error).toBeUndefined()
+    expect(result.chats.slice(1).map((chat) => chat.memo)).toEqual(['c', 'd'])
+})
 
 it('keeps completed summaries and stops subsequent requests when a deferred summary is aborted', async () => {
     const { requestChatData } = await import('../request/request')

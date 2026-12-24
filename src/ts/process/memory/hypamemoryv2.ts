@@ -19,6 +19,7 @@ import { globalFetch } from "src/ts/globalApi.svelte";
 import { getDatabase } from "src/ts/storage/database.svelte";
 import { appendLastPath } from "src/ts/util";
 import { isMobile } from "src/ts/platform";
+import { batchByTokenBudget, countUtf8Bytes } from "./embeddingBatch";
 
 export interface HypaProcessorV2Options {
   signal?: AbortSignal;
@@ -43,6 +44,8 @@ export type EmbeddingVector = number[] | Float32Array;
 export class HypaProcessorV2<TMetadata> {
   private static readonly LOG_PREFIX = "[HypaProcessorV2]";
   public readonly options: HypaProcessorV2Options;
+  private readonly customKey: string;
+  private readonly customModel: string;
   public progressCallback: (queuedCount: number) => void = null;
   public vectors: Map<string, EmbeddingResult<TMetadata>> = new Map();
 
@@ -56,6 +59,9 @@ export class HypaProcessorV2<TMetadata> {
       rateLimiter: new TaskRateLimiter(),
       ...options,
     };
+    // Kept with the URL, since settings changed later can belong to another server.
+    this.customKey = db.hypaCustomSettings?.key?.trim() || "";
+    this.customModel = db.hypaCustomSettings?.model?.trim() || "";
   }
 
   public async addTexts(ebdTexts: EmbeddingText<TMetadata>[]): Promise<void> {
@@ -216,8 +222,6 @@ export class HypaProcessorV2<TMetadata> {
       `Optimal chunk size for ${this.options.model}: ${chunkSize}`
     );
 
-    const chunks = this.chunkArray(toEmbed, chunkSize);
-
     if (ctxProvider && saveToMemory) {
       const metadataGroups = new Map<TMetadata, EmbeddingText<TMetadata>[]>();
       for (const item of toEmbed) {
@@ -257,6 +261,7 @@ export class HypaProcessorV2<TMetadata> {
       }
     } else if (this.isLocalModel()) {
       // Local model: Sequential processing
+      const chunks = this.chunkArray(toEmbed, chunkSize);
       for (let i = 0; i < chunks.length; i++) {
         this.options.signal?.throwIfAborted();
         // Progress callback
@@ -291,6 +296,7 @@ export class HypaProcessorV2<TMetadata> {
       }
     } else {
       // API model: Parallel processing
+      const chunks = batchByTokenBudget(toEmbed, toEmbed.map((item) => countUtf8Bytes(item.content)), 50);
       const embeddingTasks = chunks.map((chunk) => {
         const contents = chunk.map((item) => item.content);
 
@@ -381,12 +387,10 @@ export class HypaProcessorV2<TMetadata> {
   }
 
   private cacheIdentity(): HypaEmbeddingIdentity {
-    const db = getDatabase();
-
     return hypaEmbeddingIdentity(
       this.options.model,
       this.options.customEmbeddingUrl,
-      db.hypaCustomSettings?.model
+      this.customModel
     );
   }
 
@@ -533,15 +537,13 @@ export class HypaProcessorV2<TMetadata> {
       const fetchArgs = {
         abortSignal: this.options.signal,
         headers: {
-          ...(db.hypaCustomSettings?.key?.trim()
-            ? { Authorization: "Bearer " + db.hypaCustomSettings.key.trim() }
+          ...(this.customKey
+            ? { Authorization: "Bearer " + this.customKey }
             : {}),
         },
         body: {
           input: contents,
-          ...(db.hypaCustomSettings?.model?.trim()
-            ? { model: db.hypaCustomSettings.model.trim() }
-            : {}),
+          ...(this.customModel ? { model: this.customModel } : {}),
         },
       };
 

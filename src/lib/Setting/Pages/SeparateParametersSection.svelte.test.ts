@@ -82,6 +82,34 @@ it('edits only the auxiliary parameter sets and leaves per-model parameters unto
     ])
 })
 
+it('opens every parameter set when the protected models and parameters hold no value', async () => {
+    DBState.db = {
+        botPresetsId: 0,
+        botPresets: [{ id: 'selected', name: 'Selected', subModel: 'synthetic-model', seperateParametersEnabled: true, seperateModelsForAxModels: true }],
+        seperateModelsForAxModels: true,
+        doNotChangeSeperateModels: true,
+        disableSeperateParameterChangeOnPresetChange: true,
+        protectedPresetValues: { seperateModels: null, seperateParameters: null },
+        characters: [],
+    } as unknown as Database
+    deriveEffectivePresetMirrors(DBState.db, apply)
+    instance = mount(SeparateParametersSection, { target: document.body })
+    await tick()
+    headers()[0].click()
+    await tick()
+    const sets = headers().slice(1)
+    expect(sets).toHaveLength(4)
+    for (const button of sets) {
+        button.click()
+        await tick()
+        button.nextElementSibling!.querySelector<HTMLInputElement>('input[type="checkbox"]')!.click()
+        await tick()
+    }
+    expect(DBState.db.seperateParameters).toMatchObject({
+        memory: { temperature: 0 }, emotion: { temperature: 0 }, translate: { temperature: 0 }, otherAx: { temperature: 0 },
+    })
+})
+
 it('shows and edits the selected preset in the settings window while a bound preset is applied', async () => {
     const sets = () => ({ memory: {}, emotion: {}, translate: {}, otherAx: {}, overrides: {} })
     DBState.db = {

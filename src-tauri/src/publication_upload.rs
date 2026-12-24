@@ -1,3 +1,4 @@
+use crate::native_file_jobs::account_response::{account_refusal, AccountRefusal};
 use risunest_network_log::reqwest::RequestBuilderExt;
 use reqwest::header::{
     HeaderMap, HeaderName, HeaderValue, AUTHORIZATION, CONTENT_LENGTH, CONTENT_TYPE,
@@ -11,11 +12,23 @@ use tokio_util::io::ReaderStream;
 const DATABASE_KEY: &str = "database/database.bin";
 const MAX_RESPONSE_BYTES: usize = 64 * 1024;
 
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Deserialize, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
 pub(crate) enum OfficialPublicationCredential {
     RisuAuth { token: String },
     Bearer { token: String },
+}
+
+impl OfficialPublicationCredential {
+    fn is_bearer(&self) -> bool {
+        matches!(self, Self::Bearer { .. })
+    }
+}
+
+impl std::fmt::Debug for OfficialPublicationCredential {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(if self.is_bearer() { "Bearer" } else { "RisuAuth" })
+    }
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
@@ -76,6 +89,8 @@ pub(crate) enum OfficialPublicationUploadError {
     HttpStatus { status: u16, message: String },
     ResponseTooLarge,
     InvalidResponse { message: String },
+    /// The account answers only to the Sionyw login.
+    AccountMoved,
 }
 
 impl std::fmt::Display for OfficialPublicationUploadError {
@@ -94,6 +109,7 @@ impl std::fmt::Display for OfficialPublicationUploadError {
             Self::ResponseTooLarge => {
                 formatter.write_str("official publication response exceeds 64 KiB")
             }
+            Self::AccountMoved => formatter.write_str("the official account requires the Sionyw login"),
         }
     }
 }
@@ -109,6 +125,7 @@ impl crate::native_log::CommandFailure for OfficialPublicationUploadError {
             Self::HttpStatus { .. } => "http-status",
             Self::ResponseTooLarge => "response-too-large",
             Self::InvalidResponse { .. } => "invalid-response",
+            Self::AccountMoved => "account-moved",
         })
     }
 }
@@ -221,6 +238,9 @@ async fn acquire_session(
             message: error.to_string(),
         })?;
     let status = response.status().as_u16();
+    if account_refusal(status, response.headers(), false) == Some(AccountRefusal::Moved) {
+        return Err(OfficialPublicationUploadError::AccountMoved);
+    }
     let bytes = response_bytes(response).await?;
     if !(200..300).contains(&status) {
         return Err(OfficialPublicationUploadError::HttpStatus {
@@ -305,8 +325,11 @@ pub(crate) async fn upload_open_file_attempt(
             message: error.to_string(),
         })?;
     let status = response.status().as_u16();
-    let warning_status =
-        response.headers().get("x-risu-status") == Some(&HeaderValue::from_static("warn"));
+    let refusal = account_refusal(status, response.headers(), request.credential.is_bearer());
+    if refusal == Some(AccountRefusal::Moved) {
+        return Err(OfficialPublicationUploadError::AccountMoved);
+    }
+    let warning_status = refusal == Some(AccountRefusal::Warning);
     let json_response = response
         .headers()
         .get(CONTENT_TYPE)
@@ -324,7 +347,7 @@ pub(crate) async fn upload_open_file_attempt(
             bytes_uploaded,
         });
     }
-    if status == 403 {
+    if refusal.is_some() {
         let warning = if json_response {
             let bytes = response_bytes(response).await?;
             serde_json::from_slice::<Value>(&bytes)
@@ -826,6 +849,25 @@ mod tests {
                 OfficialPublicationUploadResult::Written { .. } => "written",
             };
             assert_eq!(actual_kind, expected_kind);
+        }
+    }
+
+    #[test]
+    fn a_moved_account_is_an_error_of_its_own_from_the_session_and_from_the_write() {
+        let directory = TempDir::new().unwrap();
+        let source = directory.path().join("snapshot.risudat");
+        std::fs::write(&source, b"snapshot").unwrap();
+        for session in [None, Some("existing".to_owned())] {
+            let (base_url, _, server) = mock_server(vec![MockResponse {
+                status: 403,
+                headers: &[("x-risu-status", "moved")],
+                body: b"",
+            }]);
+            let mut input = request(base_url, &source);
+            input.session = session;
+            let error = tauri::async_runtime::block_on(upload_file_attempt(input)).unwrap_err();
+            server.join().unwrap();
+            assert_eq!(serde_json::to_value(error).unwrap(), serde_json::json!({ "code": "account-moved" }));
         }
     }
 

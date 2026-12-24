@@ -176,6 +176,22 @@ export const system = {
         loginFailed: "No se pudo iniciar sesión. Vuelve a intentarlo.",
         loginRollbackFailed: "No se pudo completar el inicio de sesión. Reinicia la aplicación y vuelve a intentarlo.",
         logoutFailed: "No se pudo completar el cierre de sesión. Vuelve a intentarlo.",
+        omittedAccountData: "Los datos que no se restauren también se eliminarán de tu cuenta en la próxima sincronización.",
+        sionywMoved: "Tu cuenta se ha trasladado a Sionyw. ¿Iniciar sesión con Sionyw?",
+        sionywExpired: "Tu sesión de Sionyw ha caducado. ¿Iniciar sesión de nuevo?",
+        sionywOtherDevice: "Esta cuenta usa Sionyw. ¿Iniciar sesión con Sionyw en este dispositivo?",
+        sionywOtherAccount: "Esta cuenta de Sionyw es distinta de tu cuenta actual. Para cambiar de cuenta, cierra sesión primero.",
+        sionywRequired: "Inicia sesión con Sionyw para usar esta cuenta.",
+        sionywReload: "Para iniciar la sincronización de la cuenta, es necesario actualizar la pantalla. ¿Actualizar ahora?",
+        sionywBrowserWait: "Completa el inicio de sesión de Sionyw en el navegador.",
+        sionywPopupBlocked: "Se bloqueó la ventana de inicio de sesión. Permite las ventanas emergentes de este sitio y vuelve a intentarlo.",
+        sionywTimedOut: "Se agotó el tiempo de inicio de sesión de Sionyw. Vuelve a intentarlo.",
+        sionywFailed: (reason: string) => `No se pudo iniciar sesión con Sionyw: ${reason}`,
+        sionywRefused: (reason: string) => `Sionyw rechazó el inicio de sesión desde esta aplicación: ${reason}`,
+        sionywNotSaved: "No se pudo guardar el inicio de sesión de Sionyw en este dispositivo.",
+        sionywAccountFailed: "No se pudo cargar la cuenta de Sionyw. Vuelve a intentarlo.",
+        sionywUnavailable: "No se pudo conectar con Sionyw. Comprueba la conexión y vuelve a intentarlo.",
+        sionywLoggedIn: "Sesión iniciada con Sionyw",
     },
     lazy: {
         settings: "No se pudo cargar la configuración.",
@@ -362,6 +378,10 @@ export const system = {
             sendChat: {
                 label: "Enviar mensajes de chat",
                 description: "Envía mensajes en tu nombre. La IA responderá a los mensajes enviados.",
+            },
+            embedding: {
+                label: "Embeddings y búsqueda por similitud",
+                description: "Busca textos por similitud con el modelo de embeddings. Podría hacer llamadas a la API de servicios externos.",
             },
             inlay: {
                 label: "Acceder a Inlay",

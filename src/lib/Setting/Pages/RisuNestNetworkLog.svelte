@@ -210,7 +210,7 @@
     {#if listing?.warning}<p class="mt-3 text-sm text-draculared" role="status">{reason(listing.warning)}</p>{/if}
     <p class="mt-2 min-h-4 text-xs text-subtext" aria-live="polite">{notice}</p>
     <div class="mt-2 flex flex-wrap items-center justify-between gap-2">
-        <div class="flex gap-1 rounded-md bg-darkbg p-1" aria-label={t.title}>
+        <div class="risu-seg flex gap-1 rounded-md bg-darkbg p-1" aria-label={t.title}>
             <button class:scope-active={!retained} onclick={() => { retained = false; filter() }}>{t.recent}</button>
             <button class:scope-active={retained} onclick={() => { retained = true; filter() }}>{t.retained}</button>
         </div>
@@ -284,10 +284,10 @@
 </div>
 
 <style>
-    .network-log button { display: inline-flex; align-items: center; justify-content: center; gap: 0.4rem; padding: 0.4rem 0.65rem; border-radius: 0.375rem; font-size: 0.75rem; }
+    .network-log button { display: inline-flex; align-items: center; justify-content: center; gap: 0.4rem; padding: 0.4rem 0.65rem; border-radius: var(--radius-md); font-size: 0.75rem; }
     .network-log button:hover:not(:disabled) { background: var(--risu-theme-darkbutton); }
     .network-log button:disabled { opacity: 0.4; cursor: not-allowed; }
-    .network-log select { max-width: 100%; min-width: 6.5rem; padding: 0.4rem 2.25rem 0.4rem 0.6rem; border: 1px solid var(--risu-theme-darkborderc); border-radius: 0.375rem; background-color: var(--risu-theme-darkbg); color: var(--risu-theme-textcolor); font-size: 0.8125rem; }
+    .network-log select { max-width: 100%; min-width: 6.5rem; padding: 0.4rem 2.25rem 0.4rem 0.6rem; border: 1px solid var(--risu-theme-darkborderc); border-radius: var(--radius-md); background-color: var(--risu-theme-darkbg); color: var(--risu-theme-textcolor); font-size: 0.8125rem; }
     .network-log .scope-active { background: var(--risu-theme-darkbutton); color: var(--risu-theme-textcolor); }
     .network-log .request-row { display: block; border-radius: 0; padding: 0.75rem; }
     /* A shadow, not a border, so grouped rows keep their alignment and a selected row draws one marker. */

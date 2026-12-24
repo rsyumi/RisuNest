@@ -178,7 +178,7 @@
 {/snippet}
 
 {#snippet scopeButtons(items: UpdateItem[], label: string)}
-    <span class="inline-flex shrink-0 overflow-hidden rounded-md border border-darkborderc" role="group" aria-label={label}>
+    <span class="risunest-seg-sm risu-seg inline-flex shrink-0 overflow-hidden rounded-md border border-darkborderc" role="group" aria-label={label}>
         <button type="button" class={segment} onclick={() => chooseScope(items, 'mine')}>{text.scopeMine}</button>
         <button type="button" class="{segment} border-l border-darkborderc" onclick={() => chooseScope(items, 'theirs')}>{text.scopeTheirs}</button>
     </span>
@@ -196,7 +196,7 @@
                 {#if item.key || item.order}<span class="truncate">{name || text.unnamed}</span>{:else}<span class="font-medium">{fieldLabel(item.field)}</span>{/if}
                 <span class="ml-auto shrink-0 text-xs {item.status === 'conflict' || item.status === 'differs' ? 'text-danger-400' : item.status === 'added' || item.status === 'update' || item.status === 'merged' ? 'text-success-400' : 'text-subtext'}">{text.status[item.status]}</span>
             </button>
-            <span class="inline-flex shrink-0 overflow-hidden rounded-md border border-darkborderc" role="group" aria-label={name || fieldLabel(item.field)}>
+            <span class="risunest-seg-sm risu-seg inline-flex shrink-0 overflow-hidden rounded-md border border-darkborderc" role="group" aria-label={name || fieldLabel(item.field)}>
                 <button type="button" aria-pressed={current === 'mine'} class="{segment} {current === 'mine' ? segmentOn : ''}" onclick={() => pick(item, 'mine')}>{text.keepMine}</button>
                 <button type="button" aria-pressed={current === 'theirs'} class="{segment} border-l border-darkborderc {current === 'theirs' ? segmentOn : ''}" onclick={() => pick(item, 'theirs')}>{text.takeTheirs}</button>
                 {#if item.status === 'merged'}
@@ -254,7 +254,7 @@
             aria-labelledby="content-update-title"
             aria-describedby="content-update-description"
             use:modalNavigation={{ close: () => chooseContentUpdate('cancel') }}
-            class="flex max-h-[90dvh] w-full flex-col rounded-lg border border-darkborderc bg-darkbg text-textcolor {dialog.step === 'review' ? 'max-w-3xl' : 'max-w-lg'}"
+            class="risunest-ui risunest-dialog flex max-h-[90dvh] w-full flex-col rounded-lg border border-darkborderc bg-darkbg text-textcolor {dialog.step === 'review' ? 'max-w-3xl' : 'max-w-lg'}"
         >
             <header class="flex flex-col gap-1 px-5 pt-5 pb-3">
                 <h2 id="content-update-title" class="flex items-center gap-2 text-lg font-bold">
@@ -342,7 +342,7 @@
                                 <input type="search" class="min-w-0 flex-1 bg-transparent text-sm text-textcolor outline-hidden" bind:value={query} placeholder={text.searchPlaceholder} aria-label={text.searchPlaceholder} />
                                 {#if query}<button type="button" class="rounded-sm p-0.5 hover:text-textcolor" aria-label={text.clearSearch} onclick={() => { query = '' }}><XIcon size={14} /></button>{/if}
                             </label>
-                            <span class="inline-flex shrink-0 overflow-hidden rounded-md border border-darkborderc" role="group" aria-label={text.viewLabel}>
+                            <span class="risunest-seg-sm risu-seg inline-flex shrink-0 overflow-hidden rounded-md border border-darkborderc" role="group" aria-label={text.viewLabel}>
                                 <button type="button" aria-pressed={!dialog.showAll} class="{segment} {!dialog.showAll ? segmentOn : ''}" onclick={() => { dialog.showAll = false }}>{text.viewDecide(toDecide.length)}</button>
                                 <button type="button" aria-pressed={dialog.showAll} class="{segment} border-l border-darkborderc {dialog.showAll ? segmentOn : ''}" onclick={() => { dialog.showAll = true }}>{text.viewAll(plan.items.length)}</button>
                             </span>

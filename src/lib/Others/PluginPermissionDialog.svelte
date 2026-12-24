@@ -18,7 +18,7 @@
 </script>
 
 <div class="absolute w-full h-full z-modal bg-black/50 flex justify-center items-center p-4">
-    <div role="dialog" tabindex="-1" aria-modal="true" aria-labelledby="plugin-permission-title" aria-describedby="plugin-permission-description" class="bg-darkbg text-textcolor p-4 rounded-md flex flex-col gap-4 w-full max-w-lg max-h-full">
+    <div role="dialog" tabindex="-1" aria-modal="true" aria-labelledby="plugin-permission-title" aria-describedby="plugin-permission-description" class="risunest-ui risunest-dialog bg-darkbg text-textcolor p-4 rounded-md flex flex-col gap-4 w-full max-w-lg max-h-full">
         <div class="flex flex-col gap-1">
             <h2 id="plugin-permission-title" class="text-xl font-bold">{copy.title}</h2>
             <p id="plugin-permission-description" class="text-sm text-subtext">{copy.description}</p>

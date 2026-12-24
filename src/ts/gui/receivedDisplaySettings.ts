@@ -29,6 +29,10 @@ export async function applyReceivedDisplaySettings(fields: ReadonlySet<string>):
         const { updateAnimationSpeed } = await import('./animation')
         updateAnimationSpeed()
     }
+    if (fields.has('radiusScale')) {
+        const { updateRadiusScale } = await import('./radius')
+        updateRadiusScale()
+    }
     if (fields.has('heightMode')) {
         const { updateHeightMode } = await import('./heightMode')
         updateHeightMode()

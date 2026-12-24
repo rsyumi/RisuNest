@@ -78,7 +78,7 @@
 </script>
 
 {#if visible}
-    <aside class="rounded-lg border bg-darkbg p-3 break-keep text-textcolor {inline ? 'mb-2' : 'shadow-lg'} {failed ? 'border-danger-400' : 'border-darkborderc'}" data-plugin-startup>
+    <aside class="risunest-ui risunest-notice rounded-lg border bg-darkbg p-3 break-keep text-textcolor {inline ? 'mb-2' : 'shadow-lg'} {failed ? 'border-danger-400' : 'border-darkborderc'}" data-plugin-startup>
         <div class="flex items-start gap-2">
             {#if failed || stopped}
                 <div class="min-w-0 flex-1">
@@ -112,7 +112,7 @@
         {/if}
     </aside>
 {:else if reloadVisible}
-    <aside class="rounded-lg border border-darkborderc bg-darkbg p-3 break-keep text-textcolor shadow-lg" data-plugin-reload>
+    <aside class="risunest-ui risunest-notice rounded-lg border border-darkborderc bg-darkbg p-3 break-keep text-textcolor shadow-lg" data-plugin-reload>
         <p role="status">{language.risuNest.pluginStartup.reloadOnInput}</p>
     </aside>
 {/if}

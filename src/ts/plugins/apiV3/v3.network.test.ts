@@ -201,4 +201,24 @@ describe('Plugin v3 network access', () => {
             }
         },
     )
+
+    it.each(['nativeFetch', 'risuFetch'])(
+        '%s checks the host a URL without slashes has outside the page, and refuses what is not a URL',
+        (apiName) => {
+            const baseURI = vi
+                .spyOn(document, 'baseURI', 'get')
+                .mockReturnValue('https://app.example.invalid/')
+            try {
+                expect(() => mocks.api[apiName]('https:sionyw.com/path')).toThrow(
+                    'Requests to sionyw.com are blocked for security reasons.',
+                )
+                for (const url of ['https://[', undefined, { href: 'https://api.example.invalid/' }]) {
+                    expect(() => mocks.api[apiName](url)).toThrow('Invalid URL')
+                }
+                expect(mocks[apiName]).not.toHaveBeenCalled()
+            } finally {
+                baseURI.mockRestore()
+            }
+        },
+    )
 })

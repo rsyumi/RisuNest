@@ -50,7 +50,7 @@
     </button>
 </div>
 {/if}
-<div class="w-full flex-1 overflow-y-auto bg-bgcolor relative" aria-busy={$navigationActivity !== null && !chatScreenVisible}>
+<div class="w-full flex-1 overflow-y-auto bg-bgcolor relative risu-mobile-body" aria-busy={$navigationActivity !== null && !chatScreenVisible}>
     <div class="w-full h-full">
     {#if hasSelectedCharacter && $MobileSideBar > 0}
         <div class="w-full flex flex-col p-2 mt-2 h-full" use:backNavigationLayer={{ close: () => { $MobileSideBar = 0 } }}>

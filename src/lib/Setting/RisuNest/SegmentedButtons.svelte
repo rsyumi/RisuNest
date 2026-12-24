@@ -25,7 +25,7 @@
     {role}
     aria-label={label}
     aria-disabled={disabled ? 'true' : undefined}
-    class="grid w-full grid-flow-col auto-cols-fr gap-1 rounded-lg border border-darkborderc bg-bgcolor p-1 @xl:inline-grid @xl:w-auto {disabled ? 'opacity-50' : ''}"
+    class="risunest-ui risu-seg risu-seg-wrap grid w-full grid-flow-col auto-cols-fr gap-1 rounded-lg border border-darkborderc bg-bgcolor p-1 @xl:inline-grid @xl:w-auto {disabled ? 'opacity-50' : ''}"
 >
     {#each options as option (option.value)}
         {@const active = option.value === value}

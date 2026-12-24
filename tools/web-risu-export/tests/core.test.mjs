@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { gzipSync } from 'node:zlib';
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { ArchiveWriter, ByteReader, ExportError, U32_MAX, encoder, keyHex, sourceOf, streamOf } from '../src/bytes.mjs';
 import { COLD_HEADER, JsonScan, references, scanDatabase } from '../src/scan.mjs';
 import { exportBackup, inlaySource } from '../src/export.mjs';
@@ -73,6 +73,32 @@ test('rejects directory mismatches, unsupported blocks and truncation', async ()
         database().subarray(0, -1)
     ];
     for (const bytes of invalid) await assert.rejects(scanDatabase(fragmented(bytes, 7), references()), ExportError);
+});
+test('split chat blocks are scanned and copied unchanged, including one missing its listed block', async () => {
+    const [shellCold, chatCold] = [7, 8].map(n => '2000000' + n + '-0000-4000-8000-00000000000' + n);
+    const shell = (ids, extra = {}) => [7, 'character-2', { chaId: 'character-2', name: 'Split', image: 'assets/split.png', chats: { __risuSplitChats: 1, ids }, ...extra }];
+    const chat = (id, data, extra = {}) => [3, 'chat-character-2-' + id, { v: 1, chaId: 'character-2', chatId: id, chat: { id, message: [{ role: 'user', data }] }, ...extra }];
+    for (const compressed of [false, true]) {
+        const db = database({ compressed, blocks: [chat('a', 'first'), shell(['a', 'b'], { coldstorage: shellCold }), chat('b', COLD_HEADER + chatCold)] });
+        const refs = references();
+        await scanDatabase(fragmented(db, 3), refs);
+        assert.deepEqual([...refs.assets], ['assets/split.png']);
+        assert.deepEqual([...refs.cold], [shellCold, chatCold]);
+        const sink = new MemorySink();
+        await exportBackup({ source: fixtureSource({ db }), sink });
+        assert.deepEqual(archive(sink.bytes).get('database.risudat'), db);
+    }
+    const names = readBlocks(database()).map(item => item.name).filter(name => name !== 'root');
+    const lost = database({ root: { __directory: [...names, 'character-2', 'chat-character-2-lost'] }, blocks: [shell(['lost'])] });
+    const sink = new MemorySink();
+    await exportBackup({ source: fixtureSource({ db: lost }), sink });
+    assert.deepEqual(archive(sink.bytes).get('database.risudat'), lost);
+    for (const [blocks, code] of [
+        [[shell(['a'], { chats: { __risuSplitChats: 2, ids: ['a'] } }), chat('a', 'first')], 'unsupported'],
+        [[shell(['a']), chat('a', 'first', { v: 2 })], 'unsupported']
+    ]) await assert.rejects(scanDatabase(fragmented(database({ blocks }), 7), references()), error => error.code === code);
+    const unlisted = database({ root: { __directory: [...names, 'character-2', 'chat-character-2-lost'] }, blocks: [shell([])] });
+    await assert.rejects(scanDatabase(fragmented(unlisted, 7), references()), error => error.code === 'invalidData');
 });
 test('backup contains original database bytes, every asset type, orphaned inlays and decoded cold JSON', async () => {
     const db = database({
@@ -209,14 +235,31 @@ test('old base64 inlays decode in bounded chunks with an independent hash', asyn
     assert.equal(hash.digest('hex'), createHash('sha256').update(original).digest('hex'));
     assert(max <= 256 * 1024);
 });
-test('an unset upstream plugin storage block is written as an empty object', async () => {
-    const stored = rawBlock(11, 'pluginStorage', Buffer.from('{}'));
+test('an empty or null section is written as an empty list or object, and the others keep their bytes', async () => {
+    const sections = [[4, 'preset', 'presets'], [5, 'modules', 'modules'], [9, 'plugins', 'plugins'], [10, 'loadouts', 'loadouts'], [11, 'pluginStorage', 'pluginStorage']];
+    const written = async db => {
+        const sink = new MemorySink();
+        await exportBackup({ source: fixtureSource({ db }), sink });
+        return archive(sink.bytes).get('database.risudat');
+    };
     for (const compressed of [false, true]) {
-        for (const body of ['', ' \r\n\t']) {
-            const encoded = compressed ? gzipSync(Buffer.from(body)) : Buffer.from(body);
-            const sink = new MemorySink();
-            await exportBackup({ source: fixtureSource({ db: database({ compressed, pluginStorage: rawBlock(11, 'pluginStorage', encoded, compressed) }) }), sink });
-            assert.deepEqual(archive(sink.bytes).get('database.risudat'), database({ compressed, pluginStorage: stored }));
+        const all = body => database({ compressed, ...Object.fromEntries(sections.map(([type, name, option]) => {
+            const bytes = Buffer.from(body ?? (type === 11 ? '{}' : '[]'));
+            return [option, rawBlock(type, name, body !== undefined && compressed ? gzipSync(bytes) : bytes, body !== undefined && compressed)];
+        })) });
+        for (const body of ['', ' \r\n\t', 'null', ' null\n']) {
+            assert.deepEqual(await written(all(body)), all());
+            // The same bytes arriving one by one, read with and without an output.
+            const parts = [];
+            await scanDatabase(fragmented(all(body)), references(), undefined, undefined, undefined, async bytes => { parts.push(bytes.slice()); });
+            assert.deepEqual(Buffer.concat(parts), all());
+            await scanDatabase(fragmented(all(body)), references());
+        }
+        const large = database({ compressed, presets: [{ large: randomBytes(1024 * 1024).toString('hex') }] });
+        assert.deepEqual(await written(large), large);
+        for (const [type, name, option] of sections) {
+            const body = Buffer.from(type === 11 ? '[]' : '{}');
+            await assert.rejects(written(database({ [option]: rawBlock(type, name, compressed ? gzipSync(body) : body, compressed) })), error => error.code === 'invalidData');
         }
     }
     assert.throws(() => new JsonScan(() => {}).end(), error => error.code === 'truncated');
@@ -226,6 +269,9 @@ test('record limits count UTF-8 and bound each field and message independently',
     await scanDatabase(sourceOf(database({ root: { large } })).stream(), references());
     await scanDatabase(sourceOf(database({ presets: [{ large }] })).stream(), references());
     await scanDatabase(sourceOf(database({ character: { large } })).stream(), references());
+    // Together these messages exceed the limit for one record.
+    const message = Array(2).fill({ role: 'user', data: 'x'.repeat(33 * 1024 * 1024) });
+    await scanDatabase(sourceOf(database({ blocks: [[3, 'chat-character-1-a', { v: 1, chaId: 'character-1', chatId: 'a', chat: { id: 'a', message } }]] })).stream(), references());
     const checkRecord = text => {
         const scan = new JsonScan(() => {}, { maxString: 64 });
         const bytes = encoder.encode(text);

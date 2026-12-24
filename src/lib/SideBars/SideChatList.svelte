@@ -469,7 +469,7 @@
                         if(!editMode){
                             await changeChatTo(chat.id)
                         }
-                    }} class="risu-chats flex items-center text-textcolor border-solid border-0 border-darkborderc p-2 cursor-pointer rounded-md"class:bg-selected={chatIndex === chara.chatPage}>
+                    }} class="risu-chats risu-chat-row flex items-center text-textcolor border-solid border-0 border-darkborderc p-2 cursor-pointer rounded-md"class:bg-selected={chatIndex === chara.chatPage}>
                         {#if editMode}
                             <TextInput value={chat.name} onchange={(e) => renameChat(chara.chaId, chat.id, e.currentTarget.value)} className="grow min-w-0" padding={false}/>
                         {:else}
@@ -520,7 +520,7 @@
                     await changeChatTo(chat.id)
                 }
             }}
-            class="flex items-center text-textcolor border-solid border-0 border-darkborderc p-2 cursor-pointer rounded-md"
+            class="flex items-center text-textcolor border-solid border-0 border-darkborderc p-2 cursor-pointer rounded-md risu-chat-row"
             class:bg-selected={i === chara.chatPage}>
                 {#if editMode}
                     <TextInput value={chat.name} onchange={(e) => renameChat(chara.chaId, chat.id, e.currentTarget.value)} className="grow min-w-0" padding={false}/>
@@ -630,7 +630,7 @@
     /* With every chat in a folder, a dragged chat still needs room to leave them. */
     .risu-chat-dragging > .risu-chat-ungrouped:not(:has(> [data-risu-chat-idx]:not(:global(.sortable-fallback)))) {
         min-height: 2.5rem;
-        border-radius: 0.375rem;
+        border-radius: var(--radius-md);
         outline: 1px dashed var(--risu-theme-darkborderc);
         outline-offset: -1px;
     }

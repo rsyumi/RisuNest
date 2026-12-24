@@ -26,7 +26,7 @@
 </script>
 
 {#if chat}
-    <div class="flex flex-col gap-1 w-full">
+    <div class="risunest-ui flex flex-col gap-1 w-full">
         <div class="text-xs text-textcolor2 px-0.5">{language.risuNest.presetBinding.label}</div>
         <button
             class="flex items-center gap-2 w-full min-h-10 px-3 py-2 rounded-md bg-darkbutton border text-left transition-colors hover:bg-selected {bound

@@ -5,6 +5,7 @@
 use super::download::{latin1_header, validate_base_url};
 use super::scheduler::{self, Attempt, Exchange, Outcome, Scheduler, StopReason};
 use super::{jitter, now_ms, MAX_KEY_BYTES, PAGE, TICK};
+use crate::native_file_jobs::account_response::{account_refusal, AccountRefusal};
 use crate::native_file_jobs::error::job_error;
 use crate::native_file_jobs::official_snapshot::{
     authenticated_headers, await_network_operation, bounded_response_bytes, OfficialSnapshotCredential,
@@ -443,6 +444,7 @@ struct Writer {
     client: reqwest::Client,
     base_url: String,
     credential: HeaderMap,
+    bearer: bool,
 }
 
 impl Writer {
@@ -457,6 +459,7 @@ impl Writer {
             client,
             base_url: base_url.trim_end_matches('/').to_owned(),
             credential: authenticated_headers(credential)?,
+            bearer: credential.is_bearer(),
         })
     }
 
@@ -472,10 +475,13 @@ impl Writer {
         )
         .await?;
         let status = response.status().as_u16();
-        if status == 403 {
-            let warned = is_warning(&response);
+        if let Some(refusal) = account_refusal(status, response.headers(), self.bearer) {
+            let reason = match refusal {
+                AccountRefusal::Moved => return Ok(Session::Refused { reason: StopReason::AccountMoved, warning: None }),
+                AccountRefusal::Warning => StopReason::AuthWarning,
+                AccountRefusal::SignIn => StopReason::ReauthenticationNeeded,
+            };
             let warning = self.warning(response, job).await;
-            let reason = if warned { StopReason::AuthWarning } else { StopReason::ReauthenticationNeeded };
             return Ok(Session::Refused { reason, warning });
         }
         let bytes = bounded_response_bytes(response, job, NETWORK_IDLE_TIMEOUT).await?;
@@ -527,18 +533,17 @@ impl Writer {
             Err(write) => return write,
         };
         let status = response.status().as_u16();
+        // Any other refusal fails the write, as the renderer's write does.
+        match account_refusal(status, response.headers(), self.bearer) {
+            Some(AccountRefusal::Moved) => return ended(Exchange::Moved),
+            Some(AccountRefusal::Warning) => return Write::Warned { warning: self.warning(response, job).await },
+            Some(AccountRefusal::SignIn) => {
+                return Write::Ended { exchange: Exchange::Rejected, warning: self.warning(response, job).await };
+            }
+            None => {}
+        }
         match status {
             304 => Write::Stored { replacement_key: key.to_owned(), warning: None, reload_session: false },
-            // Only a 403 asks for a new sign-in; any other refusal fails the write, as the renderer's write does.
-            403 => {
-                let warned = is_warning(&response);
-                let warning = self.warning(response, job).await;
-                if warned {
-                    Write::Warned { warning }
-                } else {
-                    Write::Ended { exchange: Exchange::Rejected, warning }
-                }
-            }
             408 | 429 | 500..=u16::MAX => ended(Exchange::Retryable {
                 status: Some(status),
                 retry_after: response.headers().get(RETRY_AFTER).and_then(|value| value.to_str().ok()).map(str::to_owned),
@@ -588,9 +593,6 @@ impl Writer {
     }
 }
 
-fn is_warning(response: &reqwest::Response) -> bool {
-    response.headers().get("x-risu-status").is_some_and(|value| value.as_bytes() == b"warn")
-}
 
 fn is_json(response: &reqwest::Response) -> bool {
     response
@@ -790,13 +792,17 @@ mod tests {
         settled: Vec<(String, Option<String>)>,
     }
 
-    fn publish_uploads(url: &str, uploads: Vec<(String, Option<String>)>, root: PathBuf, session: Option<&str>, concurrency: usize) -> Published {
+    fn legacy() -> OfficialSnapshotCredential {
+        OfficialSnapshotCredential::RisuAuth { token: "synthetic-token".to_owned() }
+    }
+
+    fn publish_uploads(url: &str, credential: OfficialSnapshotCredential, uploads: Vec<(String, Option<String>)>, root: PathBuf, session: Option<&str>, concurrency: usize) -> Published {
         let keys = uploads.iter().map(|(key, _)| key.clone()).collect::<Vec<_>>();
         let shared = PublicationHandle::default();
         let job = JobRegistry::default().create(JobKind::PublishOfficialAccountAssets).unwrap();
         let outcome = publish(PublicationRequest {
             base_url: url.to_owned(),
-            credential: OfficialSnapshotCredential::RisuAuth { token: "synthetic-token".to_owned() },
+            credential,
             account_id: uuid::Uuid::new_v4().to_string(),
             session: session.map(str::to_owned),
             concurrency,
@@ -810,6 +816,10 @@ mod tests {
 
     /// Publishes the given aliases as they stand in a leased revision.
     fn publish_library(store: &mut PersistentStore, url: &str, keys: &[&str], session: Option<&str>, concurrency: usize) -> Published {
+        publish_library_as(store, url, legacy(), keys, session, concurrency)
+    }
+
+    fn publish_library_as(store: &mut PersistentStore, url: &str, credential: OfficialSnapshotCredential, keys: &[&str], session: Option<&str>, concurrency: usize) -> Published {
         let lease = store.acquire_revision(store.revision().unwrap()).unwrap().lease;
         let assets = keys.iter().map(|key| PinnedAsset { local_key: (*key).to_owned(), key: (*key).to_owned() }).collect::<Vec<_>>();
         // The lease keeps the published revision readable after the library moves on.
@@ -817,7 +827,7 @@ mod tests {
             store.delete_asset_alias("asset", key, store.revision().unwrap()).unwrap();
         }
         let (root, uploads) = pinned_uploads(store, &lease, &assets).unwrap();
-        publish_uploads(url, uploads, root, session, concurrency)
+        publish_uploads(url, credential, uploads, root, session, concurrency)
     }
 
     #[test]
@@ -917,12 +927,35 @@ mod tests {
     }
 
     #[test]
+    fn a_moved_account_and_an_expired_access_token_leave_the_asset_unsettled() {
+        let bearer = || OfficialSnapshotCredential::Bearer { token: "access-token".to_owned() };
+        for (credential, status, header, reason) in [
+            (legacy(), "403 Forbidden", ("x-risu-status", "moved"), StopReason::AccountMoved),
+            (bearer(), "401 Unauthorized", ("WWW-Authenticate", "Bearer error=\"invalid_token\""), StopReason::ReauthenticationNeeded),
+        ] {
+            for (path, session) in [(WRITE, Some("9")), (SESSION, None)] {
+                let (_directory, mut store) = library(&[("assets/a.png", b"a")]);
+                let account = Account::start(move |_, _, _| response(status, &[header], b""));
+
+                let published = publish_library_as(&mut store, &account.url, credential.clone(), &["assets/a.png"], session, 1);
+
+                published.outcome.unwrap();
+                assert!(published.settled.is_empty(), "{path} {status}");
+                assert_eq!(published.progress.reason, Some(reason), "{path} {status}");
+                assert_eq!(account.requests(path).len(), 1, "{path} {status}");
+                let head = account.requests(path)[0].1.to_ascii_lowercase();
+                assert_eq!(head.contains("authorization: bearer access-token\r\n"), credential.is_bearer(), "{path} {status}");
+            }
+        }
+    }
+
+    #[test]
     fn a_body_the_library_cannot_open_stops_the_run_as_a_local_failure() {
         let directory = tempfile::tempdir().unwrap();
         let account = Account::start(|_, _, _| response("200 OK", &[], b"assets/stored.png"));
         let missing = "0".repeat(64);
 
-        let published = publish_uploads(&account.url, vec![
+        let published = publish_uploads(&account.url, legacy(), vec![
             ("assets/a.png".to_owned(), None),
             ("assets/b.png".to_owned(), Some(missing)),
         ], directory.path().to_owned(), Some("9"), 1);

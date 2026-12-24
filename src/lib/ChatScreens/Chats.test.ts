@@ -447,8 +447,10 @@ describe('Chats imperative mount lifecycle', () => {
         expect(conversationStartProbe(target)).not.toBeNull()
     })
 
-    test('keeps DOM order and settled component state, then cleans up a removed message', async () => {
+    test('keeps DOM order and settled component state, marks the newest row, then cleans up a removed message', async () => {
         const messages = Array.from({ length: 8 }, (_, index) => makeMessage(index))
+        const latestRows = () => [...target.querySelectorAll('.is-latest-chat-row')]
+            .map((row) => row.querySelector<HTMLElement>('[data-chat-probe]'))
         mounted = mount(ChatsHarness, {
             target,
             props: { initialMessages: messages, initialCharacter: makeCharacter(messages) },
@@ -459,12 +461,14 @@ describe('Chats imperative mount lifecycle', () => {
             [...messages].reverse().map((message) => message.data),
         )
         const oldestInstance = probeIdForMessage(target, 'message-0')
+        expect(latestRows().map((row) => row?.dataset.message)).toEqual(['message-7'])
 
         const appended = [...messages, makeMessage(8)]
         ;(mounted as HarnessInstance).setMessages(appended)
         await domSettled()
         await vi.waitFor(() => expect(probeElements(target)).toHaveLength(9))
         expect(probeIdForMessage(target, 'message-0')).toBe(oldestInstance)
+        expect(latestRows().map((row) => row?.dataset.message)).toEqual(['message-8'])
 
         ;(mounted as HarnessInstance).setMessages(appended.slice(1))
         await domSettled()
@@ -478,6 +482,15 @@ describe('Chats imperative mount lifecycle', () => {
                 target.querySelectorAll('[data-chat-mount-pending]'),
             ).toHaveLength(0),
         )
+
+        // Without messages the greeting is the newest row.
+        ;(mounted as HarnessInstance).setMessages([])
+        await domSettled()
+        await vi.waitFor(() => expect(probeElements(target)).toHaveLength(0))
+        expect(latestRows()).toEqual([conversationStartProbe(target)])
+        ;(mounted as HarnessInstance).setMessages(appended.slice(1))
+        await domSettled()
+        await vi.waitFor(() => expect(latestRows().map((row) => row?.dataset.message)).toEqual(['message-8']))
 
         const remainingInstances = probeElements(target).map((element) => Number(element.dataset.chatProbe))
         await unmount(mounted)
@@ -560,12 +573,14 @@ describe('Chats imperative mount lifecycle', () => {
             await vi.waitFor(() => expect(probeElements(target)).toHaveLength(1))
             const node = probeElements(target)[0]
             const instance = Number(node.dataset.chatProbe)
+            expect(chatMountProbe.mounts.find((entry) => entry.instanceId === instance)?.isStreaming).toBe(true)
             ;(mounted as HarnessInstance).setStreaming(false)
             await vi.waitFor(() =>
                 expect(
                     chatMountProbe.streamingUpdates.some(
                         (update) =>
                             update.instanceId === instance &&
+                            !update.isStreaming &&
                             !update.isOptimizedStreamingMessage,
                     ),
                 ).toBe(true),

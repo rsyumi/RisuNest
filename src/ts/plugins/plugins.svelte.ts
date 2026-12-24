@@ -513,10 +513,17 @@ export type PluginV2ProviderOptions = {
     tokenizerFunc?: (content: string) => number[] | Promise<number[]>
 }
 
+export type PluginV2ProviderResult = {
+    success: boolean
+    content: string | ReadableStream<string>
+    // on a failed result, true tells requestChatData not to retry the request
+    noRetry?: boolean
+}
+
 export type EditFunction = (content: string) => string | null | undefined | Promise<string | null | undefined>
 type ReplacerFunction = (content: OpenAIChat[], type: string) => OpenAIChat[] | Promise<OpenAIChat[]>
 type RegisteredProvider = (arg: PluginV2ProviderArgument, signal?: AbortSignal, admit?: () => Promise<void>) =>
-    Promise<{ success: boolean, content: string | ReadableStream<string> }>
+    Promise<PluginV2ProviderResult>
 export const pluginV2 = {
     providers: new Map<string, RegisteredProvider>(),
     providerOptions: new Map<string, PluginV2ProviderOptions>(),
@@ -572,10 +579,7 @@ export function applyPreparedPluginDatabaseUpdate(
 
 type PluginScriptMode = 'display' | 'output' | 'input' | 'process' | ScriptMode
 
-function resolvePluginScriptMode(
-    name: PluginScriptMode,
-    method: string,
-): ScriptMode {
+function resolvePluginScriptMode(name: PluginScriptMode): ScriptMode {
     switch (name) {
         case 'display':
         case 'editdisplay':
@@ -590,9 +594,7 @@ function resolvePluginScriptMode(
         case 'editprocess':
             return 'editprocess'
         default:
-            throw new Error(
-                `${method}: mode must be 'display', 'output', 'input' or 'process' (the 'edit' prefix is also accepted)`,
-            )
+            throw new Error(`script handler named ${name} not found`)
     }
 }
 
@@ -610,10 +612,10 @@ export const getV2PluginAPIs = () => {
             }
         },
         addRisuScriptHandler: (name: PluginScriptMode, func: EditFunction) => {
-            pluginV2[resolvePluginScriptMode(name, 'addRisuScriptHandler')].add(func)
+            pluginV2[resolvePluginScriptMode(name)].add(func)
         },
         removeRisuScriptHandler: (name: PluginScriptMode, func: EditFunction) => {
-            pluginV2[resolvePluginScriptMode(name, 'removeRisuScriptHandler')].delete(func)
+            pluginV2[resolvePluginScriptMode(name)].delete(func)
         },
         addRisuReplacer: (name: string, func: ReplacerFunction) => {
             if (pluginV2['replacer' + name]) {

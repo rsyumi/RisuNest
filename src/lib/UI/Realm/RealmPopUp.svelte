@@ -1,9 +1,10 @@
 <script lang="ts">
     import { BanIcon, BookIcon, FlagIcon, ImageIcon, PaperclipIcon, SmileIcon, TrashIcon } from "@lucide/svelte";
     import { language } from "src/lang";
-    import { alertConfirm, alertInput, alertNormal } from "src/ts/alert";
+    import { alertConfirm, alertError, alertInput, alertNormal } from "src/ts/alert";
     import { realmHubURL, type hubType, downloadRisuHub, getRealmInfo } from "src/ts/characterCards";
     import { REALM_SITE_URL } from "src/ts/realmEndpoints";
+    import { isOwnRealmCard, removeRealmCard } from "src/ts/drive/accounter";
     
     import { DBState } from 'src/ts/stores.svelte';
     import RealmLicense from "./RealmLicense.svelte";
@@ -25,7 +26,7 @@
 <div class="top-0 left-0 z-modal fixed w-full h-full bg-black/50 flex justify-center items-center text-textcolor" role="button" tabindex="0" onclick={() => {
     openedData = null
 }}>
-    <div class="p-6 max-w-full bg-darkbg rounded-md flex flex-col gap-4 w-2xl overflow-y-auto max-h-full">
+    <div class="risunest-ui risunest-dialog p-6 max-w-full bg-darkbg rounded-md flex flex-col gap-4 w-2xl overflow-y-auto max-h-full">
         <div class="w-full flex flex-col">
             <h1 class="text-2xl font-bold max-w-full overflow-hidden whitespace-nowrap text-ellipsis">{openedData.name}</h1>
             {#if openedData.authorname}
@@ -81,7 +82,7 @@
         </div>
 
         <div class="flex flex-row-reverse gap-2">
-            {#if openedData.creator && (DBState.db.account?.token?.split('-') ?? [])[1] !== openedData.creator}
+            {#if openedData.creator && !isOwnRealmCard(openedData.creator)}
                 <button class="text-textcolor2 hover:text-red-500" use:tooltip={language.blockRealmCreator} onclick={async (e) => {
                     e.stopPropagation()
                     const creatorId = openedData.creator
@@ -121,19 +122,18 @@
             })}>
                 <FlagIcon />
             </button>
-            {#if (DBState.db.account?.token?.split('-') ?? [])[1] === openedData.creator}
+            {#if isOwnRealmCard(openedData.creator)}
                 <button class="text-textcolor2 hover:text-red-500" onclick={(async (e) => {
                     e.stopPropagation()
                     const conf = await alertConfirm('Do you want to remove this character from Realm?')
                     if(conf){
-                        const da = await fetch(realmHubURL + '/hub/remove', {
-                            method: "POST",
-                            body: JSON.stringify({
-                                id: openedData.id,
-                                token: DBState.db.account?.token
-                            })
-                        })
-                        alertNormal(await da.text())
+                        const da = await removeRealmCard(openedData.id)
+                        if(da){
+                            alertNormal(await da.text())
+                        }
+                        else{
+                            alertError(language.risuNest.account.sionywRequired)
+                        }
                     }
                 })}>
                     <TrashIcon />
@@ -146,7 +146,7 @@
             })}>
                 <PaperclipIcon />
             </button>
-            <button class="bg-selected hover:ring-3 grow p-2 font-bold rounded-md mr-2" onclick={() => {
+            <button class="risu-btn risu-share-main bg-selected hover:ring-3 grow p-2 font-bold rounded-md mr-2" onclick={() => {
                 downloadRisuHub(openedData.id, { creator: openedData.creator })
                 openedData = null
             }}>

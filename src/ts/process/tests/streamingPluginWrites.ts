@@ -106,7 +106,7 @@ export async function whileStreaming(
 
 export const setterCases = [
     'earlier message', 'note only', 'copy predating reply', 'unread copy predating user message', 'character conversation', 'character field',
-    'unread character conversation', 'database', 'unread database', 'database lite', 'insert', 'delete', 'reorder', 'move reply', 'reply fields', 'legacy row', 'patch', 'deleted target',
+    'unread character conversation', 'database', 'unread database', 'database lite', 'insert', 'delete', 'reorder', 'move reply', 'reply fields', 'legacy row', 'patch', 'database patch', 'deleted target',
 ] as const
 export type SetterCase = typeof setterCases[number]
 
@@ -138,6 +138,17 @@ export async function checkStreamingWrite(fixture: OutputFixture, edit: SetterCa
                 ],
             }, signal)
             expect(result.status).toBe('applied')
+            first.data = marker
+        } else if (edit === 'database patch') {
+            const chat = ['characters', 0, 'chats', 0]
+            await access.patchDatabase([
+                { op: 'test', path: [...chat, 'message', 0, 'data'], value: first.data },
+                { op: 'test', path: [...chat, 'message', length, 'data'], value: partialText },
+                { op: 'replace', path: [...chat, 'message', 0, 'data'], value: marker },
+                { op: 'replace', path: [...chat, 'message', length, '__public'], value: marker },
+                { op: 'replace', path: [...chat, 'note'], value: marker },
+                { op: 'replace', path: ['characters', 0, 'desc'], value: marker },
+            ], { allowedKeys: ['characters'], readOnlyPaths: [] }, call)
             first.data = marker
         } else if (edit === 'database' || edit === 'unread database' || edit === 'database lite') {
             const snapshot = unreadCharacter ? { characters: [unreadCharacter] }
@@ -196,6 +207,7 @@ export async function checkStreamingWrite(fixture: OutputFixture, edit: SetterCa
         if (edit === 'reply fields' || edit === 'patch') {
             expect(currentReply).toMatchObject({ data: 'plugin reply text', __public: marker })
         } else expect.soft(currentReply?.data).toBe(partialText)
+        if (edit === 'database patch') expect(currentReply).toMatchObject({ __public: marker })
     }, edit === 'legacy row' && !fixture.windowed ? async () => {
         // Complete prompt construction assigns IDs. A request-phase plugin can still supply a legacy row.
         const chat = (await access.getChatFromIndex(0, 0, context))!
@@ -203,19 +215,21 @@ export async function checkStreamingWrite(fixture: OutputFixture, edit: SetterCa
         await access.setChatToIndex(0, 0, chat, context)
     } : undefined)
     expect.soft((await liveMessage(runtime, 0))?.data).toBe(expected[0].data)
-    if (edit === 'note only') expect(DBState.db.characters[0].chats[0].note).toBe(marker)
-    if (edit === 'character field') expect(DBState.db.characters[0].desc).toBe(marker)
+    const writesNote = edit === 'note only' || edit === 'database patch', writesCharacter = edit === 'character field' || edit === 'database patch'
+    const writesReply = edit === 'patch' || edit === 'reply fields' || edit === 'database patch'
+    if (writesNote) expect(DBState.db.characters[0].chats[0].note).toBe(marker)
+    if (writesCharacter) expect(DBState.db.characters[0].desc).toBe(marker)
     const completedReply = await liveMessage(runtime, expected.length)
     expect.soft(completedReply).toMatchObject({ chatId: reply.chatId, data: finalText })
-    if (edit === 'patch' || edit === 'reply fields') expect(completedReply).toMatchObject({ __public: marker })
+    if (writesReply) expect(completedReply).toMatchObject({ __public: marker })
     expected.push({ id: reply.chatId, data: finalText })
     await runtime.flushPendingDataLocally('streaming-plugin-test')
     const reader = await fixture.connect()
     const stored = (await reader.readConversation(target.characterId, target.conversationId))!.value
     expect(stored.message.map(row => ({ id: row.chatId, data: row.data }))).toEqual(expected)
-    if (edit === 'note only') expect(stored.note).toBe(marker)
-    if (edit === 'patch' || edit === 'reply fields') expect(stored.message.at(-1)).toMatchObject({ __public: marker })
-    if (edit === 'character field') expect((await reader.readCharacter(target.characterId))!.value.desc).toBe(marker)
+    if (writesNote) expect(stored.note).toBe(marker)
+    if (writesReply) expect(stored.message.at(-1)).toMatchObject({ __public: marker })
+    if (writesCharacter) expect((await reader.readCharacter(target.characterId))!.value.desc).toBe(marker)
 }
 
 interface RepeatedSaves {

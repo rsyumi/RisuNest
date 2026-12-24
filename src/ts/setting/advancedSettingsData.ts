@@ -1,6 +1,7 @@
 
 import type { SettingItem } from './types';
 import { isTauri } from '../platform';
+import { MAX_INLAY_DIMENSION, normalizeInlayEncodeOptions } from '../storage/blobStore';
 
 export const advancedSettingsItems: SettingItem[] = [
     { type: 'header', id: 'adv.header', labelKey: 'advancedSettings', options: { level: 'h2' }, classes: '!mb-0' },
@@ -98,6 +99,74 @@ export const advancedSettingsItems: SettingItem[] = [
     // Toggles
     { id: 'adv.sayNothing', type: 'check', labelKey: 'sayNothing', bindKey: 'useSayNothing', helpKey: 'sayNothing', classes: 'mt-4' },
     { id: 'adv.showUnrec', type: 'check', labelKey: 'showUnrecommended', bindKey: 'showUnrecommended', helpKey: 'showUnrecommended', classes: 'mt-4' },
+
+    // Inlay Images
+    { type: 'header', id: 'risunest.inlay.header', labelKey: 'risuNest.inlay.title', classes: 'font-semibold' },
+    {
+        id: 'risunest.inlay.format', type: 'select', labelKey: 'risuNest.inlay.format', bindKey: 'risunestInlayFormat',
+        classes: 'mt-2',
+        options: {
+            selectOptions: [
+                { value: 'webp', labelKey: 'risuNest.inlay.formatWebp' },
+                { value: 'jpeg', label: 'JPEG' },
+                { value: 'png', labelKey: 'risuNest.inlay.formatPng' },
+                { value: 'original', labelKey: 'risuNest.inlay.formatOriginal' }
+            ]
+        }
+    },
+    {
+        id: 'risunest.inlay.quality', type: 'slider', labelKey: 'risuNest.inlay.quality', bindKey: 'risunestInlayWebpQuality',
+        helpKey: 'risuNest.inlay.qualityHelp',
+        condition: (ctx) => ctx.db.risunestInlayFormat === 'webp' || ctx.db.risunestInlayFormat === 'jpeg',
+        classes: 'mt-4',
+        options: { min: 1, max: 100, step: 1 }
+    },
+    {
+        id: 'risunest.inlay.maxDimension', type: 'number', labelKey: 'risuNest.inlay.maxDimension', bindKey: 'risunestInlayMaxDimension',
+        helpKey: 'risuNest.inlay.maxDimensionHelp',
+        setValue: (db, value: number) => {
+            db.risunestInlayMaxDimension = normalizeInlayEncodeOptions({ maxDimension: value }).maxDimension;
+        },
+        condition: (ctx) => ctx.db.risunestInlayFormat !== 'original',
+        classes: 'mt-4',
+        options: { min: 0, max: MAX_INLAY_DIMENSION, step: 1 }
+    },
+    {
+        id: 'risunest.inlay.skip', type: 'check', labelKey: 'risuNest.inlay.skipReencode', bindKey: 'risunestInlaySkipReencode',
+        helpKey: 'risuNest.inlay.skipReencodeHelp',
+        condition: (ctx) => ctx.db.risunestInlayFormat === 'webp',
+        classes: 'mt-4'
+    },
+    {
+        id: 'adv.inlayPreserveMeta', type: 'check', labelKey: 'inlayPreserveMetadata', bindKey: 'inlayPreserveMetadata',
+        helpKey: 'inlayPreserveMetadata',
+        condition: (ctx) => ctx.db.risunestInlayFormat !== 'original',
+        classes: 'mt-4'
+    },
+    {
+        id: 'risunest.inlay.animationFps', type: 'select', labelKey: 'risuNest.inlay.animationMaxFps', bindKey: 'risunestInlayAnimationMaxFps',
+        helpKey: 'risuNest.inlay.animationMaxFpsHelp',
+        getValue: (db) => String(db.risunestInlayAnimationMaxFps ?? 0),
+        setValue: (db, value: string) => {
+            db.risunestInlayAnimationMaxFps = normalizeInlayEncodeOptions({ animationMaxFps: Number(value) }).animationMaxFps;
+        },
+        condition: (ctx) => ctx.db.risunestInlayFormat !== 'original',
+        classes: 'mt-4',
+        options: {
+            selectOptions: [
+                { value: '0', labelKey: 'risuNest.inlay.animationMaxFpsKeep' },
+                { value: '24', label: '24' },
+                { value: '15', label: '15' },
+                { value: '12', label: '12' }
+            ]
+        }
+    },
+    {
+        id: 'risunest.inlay.animationStillFrame', type: 'check', labelKey: 'risuNest.inlay.animationStillFrame',
+        bindKey: 'risunestInlayAnimationStillFrame', helpKey: 'risuNest.inlay.animationStillFrameHelp',
+        classes: 'mt-4'
+    },
+
     { id: 'adv.useExp', type: 'check', labelKey: 'useExperimental', bindKey: 'useExperimental', helpKey: 'useExperimental', classes: 'mt-4' },
     { id: 'adv.forceProxy', type: 'check', labelKey: 'forceProxyAsOpenAI', bindKey: 'forceProxyAsOpenAI', helpKey: 'forceProxyAsOpenAI', classes: 'mt-4' },
     { id: 'adv.legacyMedia', type: 'check', labelKey: 'legacyMediaFindings', bindKey: 'legacyMediaFindings', helpKey: 'legacyMediaFindings', classes: 'mt-4' },
@@ -178,6 +247,7 @@ export const advancedSettingsItems: SettingItem[] = [
     },
     {
         id: 'adv.remoteSave', type: 'check', labelKey: 'enableRemoteSaving', bindKey: 'enableRemoteSaving',
+        classes: 'mt-4'
     },
 
     // Dynamic Assets & Others
