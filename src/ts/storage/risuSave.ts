@@ -465,7 +465,7 @@ function makeMissingChatPlaceholder(chatId:string){
     }
 }
 
-/** parts of the database with a block of their own, which is empty when the database has no such part */
+/** parts of the database with a block of their own, which is empty or null when the database has no such part */
 const databasePartTypes = new Set<RisuSaveType>([
     RisuSaveType.BOTPRESET, RisuSaveType.MODULES, RisuSaveType.PLUGINS, RisuSaveType.LOADOUTS, RisuSaveType.PLUGIN_STORAGE,
 ])
@@ -579,7 +579,7 @@ export class RisuSaveDecoder {
         const chatRecords: ChatBlockPayload[] = []
         for(let i = 0; i < this.blocks.length; i++){
             const key = i;
-            if(databasePartTypes.has(this.blocks[key].type) && !this.blocks[key].content.trim()){
+            if(databasePartTypes.has(this.blocks[key].type) && ['', 'null'].includes(this.blocks[key].content.trim())){
                 continue
             }
             try {

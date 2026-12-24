@@ -648,11 +648,13 @@ describe('RisuSave persistent store adapter', () => {
         it.each([
             [RisuSaveType.BOTPRESET, 'preset'], [RisuSaveType.MODULES, 'modules'], [RisuSaveType.PLUGINS, 'plugins'],
             [RisuSaveType.LOADOUTS, 'loadouts'], [RisuSaveType.PLUGIN_STORAGE, 'pluginStorage'],
-        ])('accepts the empty block a database without that part gets (type %s, %s)', async (type, name) => {
-            const losses = noRestoreLosses()
-            await expect(decodeRisuSave(await blockRisuSave([type, name, ''], keptBlock), { losses }))
-                .resolves.toMatchObject({ characters: [kept] })
-            expect(losses).toEqual(noRestoreLosses())
+        ])('accepts the empty or null block a database without that part gets (type %s, %s)', async (type, name) => {
+            for (const absent of ['', null]) {
+                const losses = noRestoreLosses()
+                await expect(decodeRisuSave(await blockRisuSave([type, name, absent], keptBlock), { losses }))
+                    .resolves.toMatchObject({ characters: [kept] })
+                expect(losses).toEqual(noRestoreLosses())
+            }
         })
     })
 
