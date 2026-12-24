@@ -211,7 +211,8 @@ fn a_bound_archive_finds_the_record_of_the_payload_its_unit_shares() {
     // The unit an older release sent lists no key inside the text.
     archived.shared_asset_hashes.retain(|hash| *hash != html);
     let mut archive = change(&["archive","archived"], Value::Null); archive.value = projection::archive_value(&store.connection, &archived).unwrap();
-    let mut incoming = vec![change(&["exists","character","archived"], json!(true)), change(&["character","archived","name"], json!("archive-name")), archive];
+    let mut incoming = vec![change(&["exists","character","archived"], json!(true)), change(&["character","archived","name"], json!("archive-name")), archive,
+        change(&["character","archived","trashTime"], json!(5)), change(&["order","characters"], json!(["archived"]))];
     for key in ["assets/html.png", "assets/orphan.png"] {
         let mut alias = change(&["asset", key], Value::Null);
         alias.value = read_unit(&store.connection, &alias.key).unwrap().unwrap().1;
@@ -221,6 +222,9 @@ fn a_bound_archive_finds_the_record_of_the_payload_its_unit_shares() {
     activate(&mut store, &header, &inspection, &stage);
     let bound = read_archived_object(&store.connection, &active_generation(&store.connection).unwrap(), "archived").unwrap().unwrap();
     assert_eq!(bound.object_hash, archived.shared_object_hash);
+    let shown = store.read_character_summary("archived", None).unwrap().unwrap();
+    assert_eq!((shown.name.as_str(), shown.trash_time, shown.trash_stamp_ms.as_deref()), ("archive-name", Some(5), Some("7")));
+    assert_eq!(store.read_root(None).unwrap().value["characterOrder"], json!([]));
 
     // The library the binding replaced holds its objects until it is purged in the background.
     while store.purge_retired_batch(256).unwrap() {}

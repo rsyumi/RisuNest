@@ -30,7 +30,7 @@ pub(super) use binding_stage::{binding_source_rows, source_digest_rows, catalog_
 mod listed_fields;
 #[path = "lww_character_summary.rs"]
 mod character_summary;
-pub(super) use character_summary::repair_character_summaries;
+pub(super) use character_summary::{newest_unit, repair_character_summaries};
 #[path = "lww_intent_rows.rs"]
 pub(super) mod intent_rows;
 pub(super) use intent_rows::FrozenRows;
@@ -2886,10 +2886,9 @@ impl PersistentStore {
                 }
             }
             for id in summarized {
-                if character_summary::show_received(&tx, &generation, &id)? {
-                    worked = true;
-                    result.affected_keys.push(unit_key(&["archive", &id])?);
-                }
+                let shown = character_summary::show_received(&tx, &generation, &id)?;
+                worked |= !shown.is_empty();
+                result.affected_keys.extend(shown);
             }
             // Rows that stay held or deferred change nothing, so the revision stays.
             if !worked {
@@ -4208,6 +4207,7 @@ pub(super) fn record_archive_state(
     };
     if restore {
         projection::reproject_archived_children(tx, generation, char_id)?;
+        character_summary::apply_waiting(tx, generation, char_id)?;
     }
     let value = if let Some(incoming) = context.incoming {
         incoming.value.clone()

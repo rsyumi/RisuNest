@@ -340,11 +340,10 @@ fn a_character_archived_before_it_was_received_keeps_its_summary() {
 
 /// B holds the archive from before the change, so its row is ahead of its archive.
 #[test]
-fn a_character_changed_elsewhere_while_archived_here_shows_the_change_and_restores_consistently() {
+fn a_character_changed_elsewhere_while_archived_here_shows_the_change_also_after_its_restore() {
     for own in [false, true] {
         let mut f = Server::new();
         add_summarized_character(&mut f.a);
-        let before = summary(&f.a);
         if own {
             f.publish_a();
             f.receive_b().expect("receive the character");
@@ -367,13 +366,126 @@ fn a_character_changed_elsewhere_while_archived_here_shows_the_change_and_restor
         assert_clean(&mut f.b, "B");
 
         restore(&mut f.b);
-        assert_eq!(summary(&f.b), before, "the archive B holds is the older one");
+        assert_eq!(summary(&f.b), changed, "the archive B holds is the older one");
         assert_clean(&mut f.b, "B");
         drain_publications(&f.cb, &mut f.b, &[]).expect("publish the restore from B");
         f.receive_b().expect("apply what waited for the restore");
         assert_eq!(summary(&f.b), changed);
         assert_clean(&mut f.b, "B");
     }
+}
+
+/// The sidebar order the library holds.
+fn sidebar(store: &PersistentStore) -> Value {
+    store.materialize(None).expect("materialize the library")["characterOrder"].clone()
+}
+
+/// The time the trash expires from, and that of the value A holds.
+fn trash_stamps(f: &Server) -> (Option<String>, Option<String>) {
+    let key = lww::unit_key(&["character", CHARACTER, "trashTime"]).expect("a unit key");
+    let sent = lww::read_unit(&f.a.connection, &key).expect("read the trash time on A");
+    let summary = f.b.read_character_summary(CHARACTER, None).expect("read the summary").expect("the character is listed");
+    (summary.trash_stamp_ms, sent.map(|(stamp, _)| stamp.physical_ms.0.to_string()))
+}
+
+/// B holds the character archived, and A trashes it. Nothing else arrives with the trash time.
+fn trashed_while_archived(trashed_before: bool) -> Server {
+    let mut f = Server::new();
+    add_character(&mut f.a);
+    crate::server_sync::lww_tests::save(&mut f.a, &["order", "characters"], json!([CHARACTER]));
+    if trashed_before {
+        save(&mut f.a, "trashTime", json!(1_700_000_000_000_i64));
+    }
+    f.publish_a();
+    f.receive_b().expect("receive the character");
+    archive(&mut f.b);
+    assert_eq!(sidebar(&f.b), if trashed_before { json!([]) } else { json!([CHARACTER]) });
+    if trashed_before {
+        // The trash then expires from the later time.
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        remove(&mut f.a, "trashTime");
+    }
+    save(&mut f.a, "trashTime", json!(1_800_000_000_000_i64));
+    f.publish_a();
+    f.receive_b().expect("receive the trash time");
+    f
+}
+
+#[test]
+fn a_character_trashed_elsewhere_while_archived_here_expires_from_the_time_it_shows() {
+    for trashed_before in [false, true] {
+        let mut f = trashed_while_archived(trashed_before);
+        assert_eq!(summary(&f.b)[4], json!(1_800_000_000_000_i64));
+        let (shown, sent) = trash_stamps(&f);
+        assert!(sent.is_some());
+        assert_eq!(shown, sent, "trashed before: {trashed_before}");
+        restore(&mut f.b);
+        let (shown, sent) = trash_stamps(&f);
+        assert_eq!(shown, sent, "after the restore, trashed before: {trashed_before}");
+        assert_clean(&mut f.b, "B");
+    }
+}
+
+#[test]
+fn the_sidebar_order_follows_a_character_trashed_elsewhere_while_archived_here() {
+    let mut f = trashed_while_archived(false);
+    assert_eq!(sidebar(&f.b), json!([]));
+    remove(&mut f.a, "trashTime");
+    f.publish_a();
+    f.receive_b().expect("receive the recovery");
+    assert_eq!(sidebar(&f.b), json!([CHARACTER]));
+    assert_clean(&mut f.b, "B");
+}
+
+/// The archive B holds has the trash time that A removed.
+#[test]
+fn a_character_recovered_elsewhere_while_archived_here_stays_recovered_after_its_restore() {
+    let mut f = trashed_while_archived(true);
+    remove(&mut f.a, "trashTime");
+    f.publish_a();
+    f.receive_b().expect("receive the recovery");
+    restore(&mut f.b);
+    assert_eq!(summary(&f.b)[3], json!(false));
+    assert_eq!(sidebar(&f.b), json!([CHARACTER]));
+    assert_clean(&mut f.b, "B");
+}
+
+/// A build that did not share a field kept no body for its large units.
+#[test]
+fn a_restore_passes_over_a_waiting_value_whose_body_is_not_stored() {
+    let mut f = Server::new();
+    add_summarized_character(&mut f.a);
+    f.publish_a();
+    f.receive_b().expect("receive the character");
+    let before = summary(&f.b);
+    archive(&mut f.b);
+    save(&mut f.a, "creatorNotes", json!(incompressible()));
+    f.publish_a();
+    f.receive_b().expect("receive the notes");
+    let removed = f.b.connection
+        .execute("DELETE FROM message_page_objects WHERE hash IN (SELECT json_extract(value,'$.descriptor.objectHash') FROM lww_receive_rows WHERE status='held')", [])
+        .expect("drop the body");
+    assert_eq!(removed, 1);
+    restore(&mut f.b);
+    assert_eq!(summary(&f.b), before);
+}
+
+/// The archive B holds knows nothing of the trash time, which still waits here.
+#[test]
+fn a_character_trashed_elsewhere_while_archived_here_is_recovered_after_its_restore() {
+    let mut f = trashed_while_archived(false);
+    restore(&mut f.b);
+    assert_eq!(summary(&f.b)[3], json!(true), "a restore alone leaves it in the trash");
+    assert_eq!(sidebar(&f.b), json!([]));
+    remove(&mut f.b, "trashTime");
+    assert_eq!(sidebar(&f.b), json!([CHARACTER]));
+    drain_publications(&f.cb, &mut f.b, &[]).expect("publish the recovery from B");
+    f.receive_b().expect("receive after the recovery");
+    assert_eq!(summary(&f.b)[3], json!(false), "it stays recovered");
+    receive_available(&f.ca, &mut f.a, &[]).expect("receive the recovery on A");
+    assert_eq!(summary(&f.a)[3], json!(false));
+    assert_eq!(sidebar(&f.a), json!([CHARACTER]));
+    assert_converged(&mut f.a, &mut f.b);
 }
 
 /// How earlier builds left the row of a character that arrived archived, or was edited while it was.
@@ -400,6 +512,7 @@ const UNSUMMARIZED: [Unsummarized; 5] = [
 fn unsummarized(state: Unsummarized) -> (Server, Value) {
     let mut f = Server::new();
     add_summarized_character(&mut f.a);
+    crate::server_sync::lww_tests::save(&mut f.a, &["order", "characters"], json!([CHARACTER]));
     let sent = summary(&f.a);
     archive(&mut f.a);
     f.publish_a();
@@ -432,6 +545,11 @@ fn unsummarized(state: Unsummarized) -> (Server, Value) {
     f.b.connection
         .execute_batch(&format!("UPDATE characters SET {row}; DELETE FROM meta WHERE key = 'characterSummariesRepaired';"))
         .expect("leave the row as an earlier build did");
+    let order = lww::unit_key(&["order", "characters"]).expect("a unit key");
+    let tx = f.b.connection.transaction().expect("begin");
+    lww::refresh_orders(&tx, &active_generation(&tx).expect("read active generation"), &[order]).expect("leave the order that followed the row");
+    tx.commit().expect("commit");
+    assert_eq!(sidebar(&f.b), if state == Unsummarized::FieldEdited { json!([]) } else { json!([CHARACTER]) }, "{state:?}");
     (f, sent)
 }
 
@@ -455,6 +573,7 @@ fn a_start_repairs_the_summary_an_earlier_build_left_without_publishing_it() {
         let waiting = outbox(&f.b);
         start_again(&mut f.b);
         assert_eq!(summary(&f.b), sent, "{state:?}");
+        assert_eq!(sidebar(&f.b), json!([]), "{state:?}");
         assert_clean(&mut f.b, "B");
         assert_eq!(content(&f.b), before, "{state:?}: only the row changed");
         assert_eq!(outbox(&f.b), waiting, "{state:?}: nothing is published");
