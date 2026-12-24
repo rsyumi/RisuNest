@@ -53,7 +53,7 @@ afterEach(() => {
 })
 
 /** An open character, an archived one and one that is not loaded, so indexes skip the second. */
-async function openLibrary(windowed = false) {
+async function openLibrary(windowed = false, Store = NativeLikeStore as typeof IndexedDbPersistentDataStore) {
     workingSetResidency.setEvictionAllowed(windowed)
     const initial = normalizeDatabaseDefaults({} as Database)
     initial.botPresets[0].id = 'preset'
@@ -62,7 +62,7 @@ async function openLibrary(windowed = false) {
     initial.modules = [{ id: 'module-a', name: 'A', description: '' }, { id: 'module-b', name: 'B', description: '' }]
     initial.pluginCustomStorage = {}
     const name = `plugin-database-patch-${crypto.randomUUID()}`, factory = new IDBFactory()
-    const store = new NativeLikeStore(name, factory, IDBKeyRange)
+    const store = new Store(name, factory, IDBKeyRange)
     await store.open()
     const { revision } = await store.replaceFromDatabase(initial)
     setDatabaseLite(projectCompleteScalableWorkingSet(initial, 'open', revision, new Set(['open'])))
@@ -283,6 +283,18 @@ describe('patchDatabase on the persistent store', () => {
         expect(await stored('added')).toBe('new')
         expect(await stored('mine', 'other')).toBe('theirs')
         await expect(patch(test(['pluginCustomStorage'], { added: 'new', mine: { count: 2, kept: true } }))).resolves.toBeUndefined()
+    })
+
+    it.each(['setDatabase', 'patchDatabase'])('refuses the storage of a plugin in %s on the web and stores nothing', async (method) => {
+        const { access, patch, saved } = await openLibrary(false, IndexedDbPersistentDataStore)
+        const before = await saved()
+        await expect(method === 'setDatabase'
+            ? access.setDatabase({ customCSS: 'edited', pluginCustomStorage: { mine: 1 } }, keys)
+            : patch(replace(['customCSS'], 'edited'), replace(['pluginCustomStorage', 'mine'], 1)),
+        ).rejects.toThrow('The web version cannot write pluginCustomStorage')
+        expect(await saved()).toEqual(before)
+        await patch(replace(['customCSS'], 'edited'))
+        expect((await saved()).customCSS).toBe('edited')
     })
 
     it.each(['setDatabase', 'patchDatabase'])('keeps the folders of the sidebar when %s adds or removes a character', async (method) => {

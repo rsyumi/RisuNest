@@ -1804,7 +1804,8 @@ interface RisuaiPluginAPI {
      * call throws and nothing is written.
      * It cannot write `plugins`, the internal fields of `pluginCustomStorage`, or
      * `pluginCustomStorage` as a whole (write its other fields one by one instead), and
-     * `pluginCustomStorage` holds only the storage of your own plugin. One patch
+     * `pluginCustomStorage` holds only the storage of your own plugin. The web version refuses
+     * a patch that writes it; use `pluginStorage` there. One patch
      * cannot write the same place twice, or a place inside another place it writes. It cannot
      * create a field named like a member every object already has, such as `toString`. A value
      * must be encodable as JSON (no BigInt or circular reference).
