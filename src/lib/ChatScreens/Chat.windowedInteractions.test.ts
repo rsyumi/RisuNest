@@ -270,7 +270,7 @@ it('shows the edited text of a bookmark that reads another message', async () =>
 
     await vi.waitFor(async () => expect(await stored()).toEqual(texts.with(5, 'then {{lastmessage}}')), { timeout: 5000 })
     await vi.waitFor(() => expect(find('.chattext')?.textContent?.trim()).toBe('then open 9'), { timeout: 5000 })
-    // A row that is made anew leaves one behind that keeps what it read last, the whole chat.
+    // Not made anew, which would show the loading sign in its place.
     expect(row.isConnected).toBe(true)
 }, 60_000)
 

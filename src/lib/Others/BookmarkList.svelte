@@ -97,7 +97,7 @@
 
     let expandedBookmarks = $state(new Set<string>());
     let expandAll = $state(false);
-    // These stay on the screen while their new text is prepared. A row removed then would keep the whole chat it read for the edit.
+    // These stay on the screen while their new text is prepared.
     let editedBookmarks = $state<string[]>([]);
 
     onMount(() => {
