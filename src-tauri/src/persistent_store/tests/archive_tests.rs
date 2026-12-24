@@ -499,6 +499,7 @@ fn large_character_archive_and_restore_memory_measurement() {
 
 #[test]
 fn an_archived_character_rejects_every_mutation_except_deleting_it() {
+    use crate::persistent_store::lww::UnitMutation;
     let (_directory, mut store, _cas) = archive_store();
     let revision = store.revision().expect("read revision");
     store
@@ -547,6 +548,20 @@ fn an_archived_character_rejects_every_mutation_except_deleting_it() {
             .expect_err("soft trash is refused"),
         StoreError::Validation { .. }
     ));
+
+    let key = |parts: &[&str]| risunest_sync_wire::unit::UnitKey::new(parts).expect("a unit key");
+    let field = key(&["character", "middle-archived", "trashTime"]);
+    for mutation in [
+        UnitMutation::Set { key: field.clone(), value: json!(10) },
+        UnitMutation::Delete { key: field },
+        UnitMutation::Set { key: key(&["exists", "conversation", "middle-archived", "new-chat"]), value: json!(true) },
+        UnitMutation::Set { key: key(&["order", "conversations", "middle-archived"]), value: json!({ "ids": [], "folders": [] }) },
+    ] {
+        let mut unit_commit = empty_working_set_commit(revision);
+        unit_commit.unit_mutations = Some(vec![mutation]);
+        let error = store.commit(&unit_commit).expect_err("a unit write is refused");
+        assert!(matches!(error, StoreError::Validation { message } if message == "Character middle-archived is archived"));
+    }
 
     let mut delete_commit = empty_working_set_commit(revision);
     delete_commit.delete_character_ids = Some(vec!["middle-archived".to_owned()]);

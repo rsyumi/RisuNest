@@ -50,6 +50,8 @@ vi.mock('src/ts/storage/persistentDataRuntime.svelte', () => ({
         const db = DBState.db
         const character = db.characters.find(entry => entry.chaId === id)
         if (!character) return false
+        // The store keeps the detail of an archived character in its archive.
+        if (archiveState.archived.has(id)) throw new Error(`Character ${id} is archived`)
         const before = JSON.stringify([character, db.characterOrder])
         change({ root: db, character } as never)
         return JSON.stringify([character, db.characterOrder]) !== before
@@ -533,5 +535,51 @@ describe('CharacterCatalog', () => {
         item('b').click()
         await vi.waitFor(() => expect(restoreArchivedCharacters).toHaveBeenLastCalledWith(['b'], true))
         expect(changeChar).not.toHaveBeenCalled()
+    })
+
+    // Another device trashes a character that this one holds archived.
+    const trashedElsewhere = async (unrestorable?: string) => {
+        archiveState.available = true
+        archiveState.archived = new Set(['a', 'c'])
+        vi.mocked(archiveCharactersWithConfirmation).mockImplementation(async (targets) => {
+            for (const id of targets) archiveState.archived.add(id)
+            return [...targets]
+        })
+        vi.mocked(restoreArchivedCharacters).mockImplementation(async (targets) =>
+            targets.filter(id => id !== unrestorable && archiveState.archived.delete(id)))
+        DBState.db.characters = ['a', 'b', 'c', 'd'].map(id => character(id, id.toUpperCase(), 0, id === 'd' ? {} : { trashTime: 5 }))
+        DBState.db.characterOrder = ['d']
+        show()
+        tab(language.trash).click()
+        await tick()
+        expect(ids()).toEqual(['a', 'b', 'c'])
+    }
+    const trashedIds = () => DBState.db.characters.filter(entry => entry.trashTime !== undefined).map(entry => entry.chaId)
+
+    it('recovers an archived character from the trash by restoring its archive first, and undo archives it again', async () => {
+        await trashedElsewhere()
+        item('a').dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }))
+        await tick()
+        button(strings.recover).click()
+        await vi.waitFor(() => expect(toast()).toBe(strings.recovered.replace('{0}', '1')))
+        expect([trashedIds(), [...archiveState.archived], order()]).toEqual([['b', 'c'], ['c'], ['d', 'a']])
+
+        button(strings.undo).click()
+        await vi.waitFor(() => expect(toast()).toBe(strings.undone))
+        expect([trashedIds(), [...archiveState.archived].sort(), order()]).toEqual([['a', 'b', 'c'], ['a', 'c'], ['d']])
+        expect(alertError).not.toHaveBeenCalled()
+    })
+
+    it('recovers selected characters with and without an archive, up to one whose archive cannot be restored', async () => {
+        await trashedElsewhere('c')
+        button(language.select).click()
+        await tick()
+        button(strings.selectAll).click()
+        await tick()
+        button(strings.recover).click()
+        await vi.waitFor(() => expect(toast()).toBe(strings.recovered.replace('{0}', '2')))
+        expect([trashedIds(), [...archiveState.archived], order()]).toEqual([['c'], ['c'], ['d', 'a', 'b']])
+        // The restore says itself why it failed.
+        expect(alertError).not.toHaveBeenCalled()
     })
 })

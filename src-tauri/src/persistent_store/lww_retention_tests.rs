@@ -313,6 +313,51 @@ fn assert_received_chat(store: &PersistentStore) {
     assert_eq!(receive_rows(store), (0, 0));
 }
 
+/// An archived character that this device never held open, in every order in which its archive can meet its records.
+#[test]
+fn an_archived_character_shows_its_newest_name_in_whatever_order_it_arrives() {
+    let (_source_dir, mut source) = store();
+    create_conversation(&mut source, "char", "chat");
+    source.archive_character("char", source.revision().unwrap(), 10).unwrap();
+    let key = unit_key(&["archive", "char"]).unwrap();
+    let archive = Change { value: read_unit(&source.connection, &key).unwrap().unwrap().1, key, stamp: stamp(3) };
+    let record = change(&["exists", "character", "char"], 2, serde_json::json!({"type":"character"}));
+    let name = change(&["character", "char", "name"], 4, serde_json::json!("newest-name"));
+    let older = change(&["character", "char", "name"], 3, serde_json::json!("older-name"));
+    let orders = [
+        vec![vec![&record, &archive, &name], vec![&older]],
+        vec![vec![&record, &archive], vec![&older], vec![&name]],
+        vec![vec![&record, &archive], vec![&name], vec![&older]],
+        vec![vec![&record], vec![&archive, &name], vec![&older]],
+        vec![vec![&record, &older], vec![&archive, &name]],
+        vec![vec![&name, &archive], vec![&older], vec![&record]],
+    ];
+    for (order, pages) in orders.into_iter().enumerate() {
+        let (_dir, mut store) = store();
+        copy_objects(&source, &store);
+        let mut shown = String::new();
+        for (cursor, changes) in pages.into_iter().enumerate() {
+            let next = page(&store, &format!("page-{cursor}"), "server", None, cursor as u64 + 1, changes.into_iter().cloned().collect());
+            let revision = store.revision().unwrap();
+            let applied = deliver(&mut store, &next, vec![]);
+            let name = store.read_character_summary("char", None).unwrap().map(|summary| summary.name).unwrap_or_default();
+            if name != shown {
+                // The app reads the row of an archived character again for its archive key alone.
+                assert!(applied.affected_keys.contains(&archive.key) || applied.affected_keys.contains(&older.key), "order {}", order + 1);
+                assert!(applied.revision > revision, "order {}", order + 1);
+            } else if cursor > 0 && name == "newest-name" {
+                assert_eq!(applied.revision, revision, "order {}: an older name changes nothing", order + 1);
+            }
+            shown = name;
+        }
+        assert_eq!(shown, "newest-name", "order {}", order + 1);
+        let generation = active_generation(&store.connection).unwrap();
+        assert!(crate::persistent_store::archive::is_archived(&store.connection, &generation, "char").unwrap(), "order {}", order + 1);
+        let marker: String = store.connection.query_row("SELECT json_extract(compact_detail,'$.name') FROM characters WHERE character_id='char'", [], |row| row.get(0)).unwrap();
+        assert_eq!(marker, shown, "order {}", order + 1);
+    }
+}
+
 /// The state that an older archive left behind when it was applied after the chat and before the restore.
 #[test]
 fn a_page_with_rows_of_a_chat_that_the_library_lost_makes_the_chat_again() {

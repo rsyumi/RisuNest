@@ -224,18 +224,25 @@ describe('plugin character access', { timeout: 30_000 }, () => {
         expect(library.live().characterOrder).toEqual(['char-b', 'char-a'])
     })
 
-    it('does not move an archived character to the trash', async () => {
+    it('neither moves an archived character to the trash nor takes it out', async () => {
         const library = await openLibrary('risunest-character-archived')
         // Only the native store archives, so the working copy holds what it lists for an archived character.
         const characters = library.live().characters
-        characters[characters.findIndex((value) => value.chaId === 'char-a')] = library.createCatalogCharacterStub({
-            id: 'char-a', name: 'Alpha', configuredIndex: 1, recentAt: 300, trashed: false, conversationCount: 0,
-            type: 'character', archived: { archivedAt: 1, conversationCount: 2, messageCount: 132 },
-        })
+        const archive = (trashTime?: number) => {
+            characters[characters.findIndex((value) => value.chaId === 'char-a')] = library.createCatalogCharacterStub({
+                id: 'char-a', name: 'Alpha', configuredIndex: 1, recentAt: 300, trashed: trashTime !== undefined, trashTime, conversationCount: 0,
+                type: 'character', archived: { archivedAt: 1, conversationCount: 2, messageCount: 132 },
+            })
+        }
+        archive()
         const revision = await library.revision()
 
         expect(await library.access.trashCharacter({ id: 'char-a' })).toEqual({ status: 'rejected', reason: 'archived' })
         expect(await library.access.restoreCharacter({ id: 'char-a' }, { to: { index: 0 } })).toEqual({ status: 'applied', at: { index: 1 } })
+
+        // Another device moved it to the trash.
+        archive(5)
+        expect(await library.access.restoreCharacter({ id: 'char-a' })).toEqual({ status: 'rejected', reason: 'archived' })
 
         expect(await library.revision()).toBe(revision)
         expect(library.live().characterOrder).toEqual(['char-b', 'char-a'])

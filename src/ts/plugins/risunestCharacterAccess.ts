@@ -134,6 +134,7 @@ const productionCharacterStore: RisunestCharacterStore = {
         const current = resident(id)
         let at: OrderSlot | undefined
         if (current && catalog.isArchivedCharacter(current)) {
+            if (current.trashTime !== undefined) return { status: 'rejected', reason: 'archived' }
             await runtime.flushPendingDataLocally('plugin-character-restore')
             at = characterSlot(repairCharacterOrder(database().characterOrder, activeCharacterIds(database().characters)), id)
         } else {

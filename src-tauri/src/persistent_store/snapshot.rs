@@ -184,6 +184,7 @@ fn prepare_restore_candidate(
         }
         let transaction = connection.transaction()?;
         super::message_pages::accept_copied_database(&transaction)?;
+        super::lww::repair_character_summaries(&transaction, &active_generation(&transaction)?)?;
         transaction.commit()?;
         let generation = active_generation(&connection)?;
         let reader = open_generation_reader(&candidate, &generation)?;

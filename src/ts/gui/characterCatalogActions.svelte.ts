@@ -6,7 +6,7 @@ import { removeConfirmedCharacter } from '../characters'
 import { checkCharOrder } from '../globalApi.svelte'
 import { doingChat } from '../process/index.svelte'
 import { backgroundErrorMessage } from '../storage/backgroundErrorMessage'
-import { archiveCharactersWithConfirmation, restoreArchivedCharacters } from '../storage/characterArchive'
+import { archiveCharactersWithConfirmation, characterIsArchived, restoreArchivedCharacters } from '../storage/characterArchive'
 import { activeCharacterIds, appendCharacterIdToOrder, repairCharacterOrder, uniqueCharacterOrder } from '../storage/characterOrderMutation'
 import type { folder } from '../storage/database.svelte'
 import { mutatePersistentCharacterDetail } from '../storage/persistentDataRuntime.svelte'
@@ -183,11 +183,17 @@ async function eachCharacter(ids: string[], step: (id: string) => Promise<boolea
     return done
 }
 
-const recoverFromTrash = (ids: string[]) => eachCharacter(ids, id => mutatePersistentCharacterDetail(id, 'character-restore', ({ root, character }) => {
-    if (character.trashTime === undefined) return
-    delete character.trashTime
-    appendCharacterIdToOrder(root, id)
-}, { characterOrder: true }))
+const isArchived = (id: string) => DBState.db.characters.some(character => character.chaId === id && characterIsArchived(character))
+
+const recoverFromTrash = (ids: string[]) => eachCharacter(ids, async id => {
+    // Another device can trash a character archived here, and its archive holds the detail this changes.
+    if (isArchived(id) && !(await restoreArchivedCharacters([id], false)).length) return 'stop'
+    return mutatePersistentCharacterDetail(id, 'character-restore', ({ root, character }) => {
+        if (character.trashTime === undefined) return
+        delete character.trashTime
+        appendCharacterIdToOrder(root, id)
+    }, { characterOrder: true })
+})
 
 // With a trash callback the sidebar order drops the folders this leaves empty, as moves in the catalog do.
 const removeCharacters = (ids: string[], type: 'normal' | 'permanent') => eachCharacter(ids, async id => {
@@ -213,12 +219,16 @@ export async function trashCatalogCharacters(ids: string[], names: string[]): Pr
 }
 
 export async function recoverCatalogCharacters(ids: string[]): Promise<boolean> {
+    const archived = ids.filter(isArchived)
     const recovered = await recoverFromTrash(ids)
     if (!recovered.length) return false
     showCatalogToast(count(text().recovered, recovered.length), [{
         label: text().undo,
         run: async () => {
-            if ((await removeCharacters(recovered, 'normal')).length) showCatalogToast(text().undone)
+            const trashed = await removeCharacters(recovered, 'normal')
+            const again = trashed.filter(id => archived.includes(id))
+            if ((await archiveCharactersWithConfirmation(again, false)).length < again.length) return
+            if (trashed.length) showCatalogToast(text().undone)
         },
     }])
     return true

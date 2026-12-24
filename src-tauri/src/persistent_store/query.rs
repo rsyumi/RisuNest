@@ -775,10 +775,11 @@ fn character_summary_from_row(connection: &Connection, row: &rusqlite::Row<'_>) 
     let id: String = row.get(0)?;
     let key = risunest_sync_wire::unit::UnitKey::new(&["character", &id, "trashTime"])
         .map_err(|e| StoreError::Validation {message:e.to_string()})?;
-    let stamp: Option<String> = if row.get::<_, i64>(5)? != 0 {
-        connection.query_row("SELECT stamp FROM lww_units WHERE key=?1 AND json_extract(value,'$.kind')!='deleted'",[key.as_str()],|r|r.get(0)).optional()?
+    let trash_stamp_ms = if row.get::<_, i64>(5)? != 0 {
+        super::lww::newest_unit(connection, &key)?
+            .filter(|(_, value)| !matches!(value, risunest_sync_wire::unit::UnitValue::Deleted))
+            .map(|(stamp, _)| stamp.physical_ms.0.to_string())
     } else { None };
-    let trash_stamp_ms = stamp.map(|stamp| serde_json::from_str::<risunest_sync_wire::stamp::Stamp>(&stamp).map(|stamp| stamp.physical_ms.0.to_string())).transpose()?;
     let archived = row
         .get::<_, Option<String>>(10)?
         .map(|stored| {
