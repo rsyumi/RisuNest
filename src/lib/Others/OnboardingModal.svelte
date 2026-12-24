@@ -370,7 +370,7 @@
             {#if !onboarding}
                 <p class="text-textcolor/40 text-sm">{language.noData}</p>
             {:else if onboarding.mode === 'html'}
-                {@render customHTML(`prose max-w-full wrap-break-word ${$ColorSchemeTypeStore ? 'prose-invert' : ''}`)}
+                {@render customHTML(`prose max-w-full wrap-break-word ${$ColorSchemeTypeStore === 'dark' ? 'prose-invert' : ''}`)}
             {:else}
                 {#if onboarding.description}
                     <p class="text-sm text-textcolor/70 whitespace-pre-wrap">{onboarding.description}</p>

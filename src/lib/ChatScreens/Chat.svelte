@@ -1298,7 +1298,7 @@
         <!-- svelte-ignore a11y_no_static_element_interactions -->
         <span class="text chat-width chattext prose minw-0"
             class:hidden={editTranslationMode}
-            class:prose-invert={captureSettings?.proseInvert ?? $ColorSchemeTypeStore}
+            class:prose-invert={captureSettings?.proseInvert ?? $ColorSchemeTypeStore === 'dark'}
             bind:this={bodyRoot}
             onclick={() => {
             if(!captureContext && !originalEditControlDisabled && DBState.db.clickToEdit && idx > -1 && !isOptimizedStreamingMessage){

@@ -55,11 +55,11 @@
         {/each}
     </div>
     {#if markdown}
-        <div class="ml-2 max-w-full wrap-break-word text chat chattext prose" class:prose-invert={$ColorSchemeTypeStore} bind:this={markdownRoot}>
+        <div class="ml-2 max-w-full wrap-break-word text chat chattext prose" class:prose-invert={$ColorSchemeTypeStore === 'dark'} bind:this={markdownRoot}>
             <DeferredMarkdown data={valueObject[selectedLang]} root={markdownRoot} />
         </div>
     {:else}
-        <div class="ml-2 max-w-full wrap-break-word text chat chattext prose" class:prose-invert={$ColorSchemeTypeStore}>
+        <div class="ml-2 max-w-full wrap-break-word text chat chattext prose" class:prose-invert={$ColorSchemeTypeStore === 'dark'}>
             {valueObject[selectedLang]}
         </div>
     {/if}

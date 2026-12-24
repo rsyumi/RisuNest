@@ -268,7 +268,7 @@
             {/if}
             {#if $alertStore.type === 'markdown'}
                 <div class="overflow-y-auto" class:wrapped-code={$alertStore.wrapCode}>
-                    <span class="text-gray-300 chattext prose chattext2" class:prose-invert={$ColorSchemeTypeStore} bind:this={markdownRoot}>
+                    <span class="text-gray-300 chattext prose chattext2" class:prose-invert={$ColorSchemeTypeStore === 'dark'} bind:this={markdownRoot}>
                         <DeferredMarkdown data={$alertStore.msg} root={markdownRoot} />
                     </span>
                 </div>
