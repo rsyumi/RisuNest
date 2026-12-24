@@ -8,12 +8,14 @@ export type NavigationActivity = {
 export const navigationActivity = writable<NavigationActivity | null>(null)
 
 let nextToken = 0
+let closing: Promise<boolean> | null = null
 
 export function beginNavigationActivity(kind: NavigationActivity['kind']): {
     isCurrent(): boolean
     finish(): void
 } {
     const token = ++nextToken
+    closing = null
     navigationActivity.set({ token, kind })
 
     return {
@@ -23,4 +25,27 @@ export function beginNavigationActivity(kind: NavigationActivity['kind']): {
                 value?.token === token ? null : value,
             ),
     }
+}
+
+/** Marks the open character as being closed, which shows no activity, until `close` settles. */
+export async function trackClosing(close: Promise<boolean>): Promise<boolean> {
+    closing = close
+    try {
+        return await close
+    } finally {
+        if (closing === close) closing = null
+    }
+}
+
+/**
+ * A press on the character or chat that is still open takes back the opening or closing that would
+ * leave it. A chat opening in the open character goes on when that character is pressed. Does nothing
+ * when nothing is under way.
+ */
+export function takeBackNavigation(pressed: NavigationActivity['kind'], fence: () => void): void {
+    const activity = get(navigationActivity)
+    const leaving = activity !== null && (pressed === 'conversation' || activity.kind === 'character')
+    if (!leaving && !closing) return
+    fence()
+    beginNavigationActivity(pressed).finish()
 }

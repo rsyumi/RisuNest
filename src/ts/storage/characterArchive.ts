@@ -133,7 +133,7 @@ export async function archiveCharacterWithConfirmation(
     if (!await confirmWithTitle(strings.confirmTitle, body)) return false
     // An archived character cannot be open, so leave it before it is archived.
     const characters = DBState.db.characters
-    if (characters[get(selectedCharID)]?.chaId === characterId && !await clearCharacterSelection()) return false
+    if (characters[get(selectedCharID)]?.chaId === characterId && !await clearCharacterSelection(true)) return false
     return await runArchiveMutation('character-archive', (expectedRevision) =>
         store.archiveCharacter(characterId, expectedRevision, signal))
 }
@@ -179,7 +179,7 @@ export async function archiveCharactersWithConfirmation(characterIds: readonly s
     const body = await buildArchiveConfirmation({ characterId: '', name: '', ...total, archived: false })
     if (confirm && !await confirmWithTitle(title, body)) return []
     const selected = DBState.db.characters[get(selectedCharID)]?.chaId
-    if (selected && pending.includes(selected) && !await clearCharacterSelection()) return []
+    if (selected && pending.includes(selected) && !await clearCharacterSelection(true)) return []
     const archived: string[] = []
     for (const id of pending) {
         if (!await runArchiveMutation('character-archive', (expectedRevision) => store.archiveCharacter(id, expectedRevision))) break

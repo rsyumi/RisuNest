@@ -9,6 +9,8 @@
     let { surface }: { surface: 'desktop' | 'mobile' | 'bookmark' } = $props()
     let shown = $state(true)
     export function showMenu(value: boolean) { shown = value }
+    let chatShown = $state(true)
+    export function showChat(value: boolean) { chatShown = value }
 </script>
 
 {#if surface === 'mobile'}
@@ -18,7 +20,7 @@
         {#if surface === 'desktop'}
             <aside data-interaction-menu><Sidebar hidden={!shown} /></aside>
         {/if}
-        <section data-interaction-chat><DefaultChatScreen /></section>
+        <section data-interaction-chat>{#if chatShown}<DefaultChatScreen />{/if}</section>
     </div>
 {/if}
 {#if surface === 'bookmark' && $bookmarkListOpen}

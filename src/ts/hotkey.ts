@@ -10,6 +10,7 @@ import { doingChat, previewBody, sendChat } from "./process/index.svelte"
 import { RISU_SIDEBAR_DRAG_TYPE } from "./dragTypes"
 import { changeChar } from "./characters"
 import { deactivateActiveWorkingSet } from "./storage/persistentDataRuntime.svelte"
+import { trackClosing } from "./ui/navigationActivity"
 
 import { isCompositionKey, shortcutModifier } from './hotkeyModifier'
 import { isPlaygroundCharacter } from './playgroundCharacter'
@@ -93,7 +94,7 @@ export function initHotkey(){
                 case 'home':{
                     consumeHotkey(ev)
                     try {
-                        if (await deactivateActiveWorkingSet()) selectedCharID.set(-1)
+                        if (await trackClosing(deactivateActiveWorkingSet())) selectedCharID.set(-1)
                     } catch {
                         // Keep the current selection when persistence cannot settle safely.
                     }

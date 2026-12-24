@@ -87,7 +87,7 @@ import { selectAssetSourceRoute } from "./storage/assetSourceRoute";
 import { noteMissingAssetBody, trackAssetBodyArrival } from "./storage/assetBodyArrival.svelte";
 import { readActiveAsset, storeActiveAsset } from "./storage/accountAssetAccess";
 import { AppendableBuffer } from "./appendableBuffer"
-import { beginNavigationActivity } from './ui/navigationActivity'
+import { beginNavigationActivity, takeBackNavigation } from './ui/navigationActivity'
 import { yieldToUi } from './ui/yieldToUi'
 
 export { AppendableBuffer } from "./appendableBuffer"
@@ -1840,7 +1840,10 @@ export async function changeChatTo(IdOrIndex: string | number): Promise<boolean>
         selected?.characterId === characterId &&
         selected.conversationId === chatId &&
         chats[character.chatPage]?.id === chatId
-    ) return true
+    ) {
+        takeBackNavigation('conversation', () => { if (!get(doingChat)) fencePersistentNavigation() })
+        return true
+    }
     // The navigation fence would orphan the running response, so refuse first.
     if(get(doingChat)){
         alertToast(language.navigationBlockedWhileGenerating)

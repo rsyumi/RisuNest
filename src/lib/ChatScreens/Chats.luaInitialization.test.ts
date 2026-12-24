@@ -753,6 +753,8 @@ test('retries a failed greeting lease without touching metadata-only state', asy
     const acquireConversationStartParserLease = vi
         .fn<() => Promise<{ release(): void }>>()
         .mockRejectedValueOnce(new Error('synthetic lease preparation failed'))
+        .mockRejectedValueOnce(new Error('synthetic lease preparation failed'))
+        .mockRejectedValueOnce(new Error('synthetic lease preparation failed'))
         .mockImplementationOnce(async () => {
             scriptingState.database.characters = [completeCharacter]
             scriptingState.session = new ActiveConversationSession({
@@ -765,6 +767,7 @@ test('retries a failed greeting lease without touching metadata-only state', asy
         })
     const target = document.createElement('div')
     document.body.appendChild(target)
+    vi.useFakeTimers()
     const mounted = mount(ChatConversationStart, {
         target,
         props: {
@@ -779,15 +782,16 @@ test('retries a failed greeting lease without touching metadata-only state', asy
         },
     })
     try {
-        await vi.waitFor(() =>
-            expect(
-                target.querySelector('[data-chat-greeting-load-error]'),
-            ).not.toBeNull(),
-        )
-        expect(acquireConversationStartParserLease).toHaveBeenCalledOnce()
+        // The greeting tries twice more by itself before it shows the error.
+        await vi.advanceTimersByTimeAsync(500)
+        expect(
+            target.querySelector('[data-chat-greeting-load-error]'),
+        ).not.toBeNull()
+        expect(acquireConversationStartParserLease).toHaveBeenCalledTimes(3)
         expect(scriptingState.parses).toBe(0)
         expect(scriptingState.metadataReads).toBe(0)
         expect(metadataCharacter.chats[0].scriptstate).toBeUndefined()
+        vi.useRealTimers()
         target
             .querySelector<HTMLButtonElement>(
                 '[data-chat-greeting-load-error] button',
@@ -796,7 +800,7 @@ test('retries a failed greeting lease without touching metadata-only state', asy
         await vi.waitFor(() =>
             expect(target.textContent).toContain('SYNTHETIC_LUA_OK 1'),
         )
-        expect(acquireConversationStartParserLease).toHaveBeenCalledTimes(2)
+        expect(acquireConversationStartParserLease).toHaveBeenCalledTimes(4)
         expect(
             target.querySelector('[data-chat-greeting-load-error]'),
         ).toBeNull()
@@ -807,6 +811,7 @@ test('retries a failed greeting lease without touching metadata-only state', asy
         })
         expect(release).not.toHaveBeenCalled()
     } finally {
+        vi.useRealTimers()
         await unmount(mounted)
         target.remove()
         scriptingState.session = null

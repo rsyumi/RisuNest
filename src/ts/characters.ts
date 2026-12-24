@@ -56,7 +56,7 @@ import { importNativeJpegAsset } from './storage/nativeJpegAssetImport'
 import { runContentImport } from './storage/contentImportOperation'
 import { SelectedConversationPromotionStaleError } from './storage/activeWorkingSet.svelte'
 import { PersistentMutationFencedError } from './storage/saveCoordinator'
-import { beginNavigationActivity } from './ui/navigationActivity'
+import { beginNavigationActivity, takeBackNavigation, trackClosing } from './ui/navigationActivity'
 import { yieldToUi } from './ui/yieldToUi'
 import { estimateCharacterBytes } from './storage/conversationInsertPages'
 import { forgetDisplayRecovery } from './displayRecovery.svelte'
@@ -1077,7 +1077,7 @@ export async function addCharacter(arg:{
     try {
         const r = await alertAddCharacter()
         if(r === 'importFromRealm'){
-            if (!await deactivateActiveWorkingSet()) return
+            if (!await trackClosing(deactivateActiveWorkingSet())) return
             selectedCharID.set(-1)
             OpenRealmStore.set(true)
             finalStack = 0
@@ -1134,6 +1134,8 @@ export async function changeChar(index: number, arg:{
         get(selectedCharID) === index &&
         captureSelectedConversationTarget()?.characterId === chaId
     ){
+        // The fence would orphan a running response, which refuses to leave by itself.
+        takeBackNavigation('character', () => { if (!get(doingChat)) fencePersistentNavigation() })
         reseter()
         return true
     }
