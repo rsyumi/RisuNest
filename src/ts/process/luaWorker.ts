@@ -92,6 +92,7 @@ class WorkerEngine {
                         },
                     })
                 for (const name of message.names) this.runtime.register(name)
+                this.runtime.registerNotice('__registerEditListener', type => this.send({ kind: 'editListener', type }))
             } else {
                 if (!this.runtime) throw new Error('Lua worker is not initialized')
                 if (message.kind === 'initialize') await this.runtime.initialize(message.source)

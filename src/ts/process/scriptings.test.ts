@@ -832,6 +832,56 @@ test('records sparse arrays as a current-runtime handler error', async () => {
   }
 })
 
+test.each(['editRequest', 'editDisplay', 'editInput', 'editOutput'] as const)(
+  'does not enter Lua for %s when the script has no listener of that type',
+  async (mode) => {
+    const other = mode === 'editInput' ? 'editOutput' : 'editInput'
+    const data = mode === 'editRequest' ? [{ role: 'user' as const, content: 'hello' }] : 'hello'
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    try {
+      const result = await runScripted(`
+        listenEdit('${other}', function() return 'wrong listener' end)
+        json.decode = function() error('dispatched') end
+        json.encode = function() error('dispatched') end
+      `, { char: { chaId: 'lua-no-listener' } as never, chat: { message: [] } as never, data, mode })
+
+      expect(result).toMatchObject({ res: data, stopSending: false })
+      expect(errors).not.toHaveBeenCalled()
+    } finally {
+      errors.mockRestore()
+    }
+  },
+)
+
+test('calls listeners that a script registers inside a function, after its top-level code has ended', async () => {
+  const options = {
+    char: { chaId: 'lua-late-listener' } as never,
+    chat: { message: [] } as never,
+    data: 'original',
+    mode: 'editDisplay',
+  }
+  const inside = await runScripted(`
+    local function setup()
+      listenEdit('editDisplay', function(id, value)
+        if value == 'original' then
+          listenEdit('editDisplay', function(id, value) return value .. ' nested' end)
+        end
+        return value .. ' edited'
+      end)
+    end
+    setup()
+  `, options)
+  expect(inside.res).toBe('original edited nested')
+
+  const late = `
+    async(function()
+      for i = 1, 5 do Promise.resolve(i):await() end
+      listenEdit('editDisplay', function(id, value) return value .. ' late' end)
+    end)()
+  `
+  await vi.waitFor(async () => expect((await runScripted(late, options)).res).toBe('original late'))
+})
+
 test.each(['editRequest', 'editInput', 'editOutput'] as const)(
   'records %s listener ordering',
   async (mode) => {

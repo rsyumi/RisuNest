@@ -219,6 +219,17 @@ export class LuaAsyncifyRuntime {
         this.lua.lua_setglobal(address, name)
     }
 
+    /** Installs a call that only tells the host something. It never suspends, so Lua can make it between invocations. */
+    registerNotice(name: string, notify: (value: string) => void): void {
+        const callback = this.module.addFunction((address: number) => {
+            notify(this.lua.lua_tolstring(address, 1, null))
+            return 0
+        }, 'ii')
+        const address = this.engine.global.address
+        this.lua.lua_pushcclosure(address, callback, 0)
+        this.lua.lua_setglobal(address, name)
+    }
+
     private convertArguments(thread: LuaThread): unknown[] | undefined {
         // Wasmoon formats table keys with luaL_tolstring. A __tostring metamethod would run
         // under this JS frame, where a nested host call cannot suspend the WASM stack.

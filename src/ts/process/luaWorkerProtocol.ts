@@ -8,6 +8,7 @@ export type LuaWorkerCommand =
 export type LuaWorkerEvent =
     | { kind: 'result'; sequence: number; value?: unknown; error?: string; failure?: LuaWorkerFailure; fatal?: boolean }
     | { kind: 'call'; sequence: number; call: number; name: string; args: unknown[] }
+    | { kind: 'editListener'; type: string }
     | { kind: 'heartbeat' }
     | { kind: 'pong'; token: number }
     | { kind: 'execution'; running: boolean }

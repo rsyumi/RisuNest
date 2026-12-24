@@ -8,6 +8,8 @@ export class LuaLocalOutputExecutor {
     private readonly callbacks = new Map<string, Function>()
     private runtime?: LuaAsyncifyRuntime
     private closed = false
+    /** Edit types the script has a listener for. */
+    readonly editListeners = new Set<string>()
 
     constructor(private readonly timeout: number) {}
 
@@ -28,6 +30,7 @@ export class LuaLocalOutputExecutor {
             return { value: result, elapsed }
         }, () => { throw new Error('Unexpected worker promise') })
         for (const name of this.callbacks.keys()) this.runtime.register(name)
+        this.runtime.registerNotice('__registerEditListener', type => { this.editListeners.add(type) })
         signal?.throwIfAborted()
         await this.runtime.initialize(source)
     }

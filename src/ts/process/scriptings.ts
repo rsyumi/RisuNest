@@ -143,6 +143,8 @@ interface BasicScriptingEngineState {
 interface LuaScriptingEngineState extends BasicScriptingEngineState {
     engine?: LuaEngine;
     executor?: LuaWorkerExecutor | LuaLocalOutputExecutor;
+    /** Edit types the script in this engine has a listener for. */
+    editListeners?: ReadonlySet<string>;
     type: 'lua';
 }
 
@@ -1447,6 +1449,10 @@ export async function runScripted(code:string, arg:{
                     case 'editDisplay':
                     case 'editInput':
                     case 'editOutput':{
+                        if (!ScriptingEngineState.editListeners?.has(mode)) {
+                            res = data
+                            break
+                        }
                         const func = getFunction('callListenMain')
                         if(func){
                             // editDisplay takes a raw string, and must output a raw string
@@ -1530,6 +1536,7 @@ async function initializeLuaScript(
     const source = luaCodeWrapper(code)
     const initialize = async (executor: LuaWorkerExecutor | LuaLocalOutputExecutor) => {
         state.executor = executor
+        state.editListeners = executor.editListeners
         for (const [name, callback] of callbacks) executor.register(name, callback)
         await executor.initialize(source, luaJSONSource, signal)
     }
@@ -1557,6 +1564,9 @@ async function initializeLuaScript(
     })
     state.engine = engine
     for (const [name, callback] of callbacks) engine.global.set(name, callback)
+    const editListeners = new Set<string>()
+    state.editListeners = editListeners
+    engine.global.set('__registerEditListener', (type: string) => { editListeners.add(type) })
     await runLuaSource(engine, source)
 }
 async function makeLuaFactory(){
