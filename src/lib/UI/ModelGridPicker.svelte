@@ -1,6 +1,6 @@
 <script lang="ts">
     import { language } from 'src/lang'
-    import { DBState } from 'src/ts/stores.svelte'
+    import { presetEditorDBState as DBState } from 'src/ts/storage/presetEditor.svelte'
     import { getCachedModelGridItems, hasModelGridCache, loadModelGridItems, type ModelGridItem } from 'src/ts/model/modelGrid'
     import { modelGridSources, type ModelGridSourceId } from 'src/ts/model/modelGridSources'
     import ModelGrid from './ModelGrid.svelte'
