@@ -759,6 +759,12 @@ fn encode_inlay_image<'a>(
     if options.preserve_metadata && generation.is_empty() {
         generation.read_stealth(&decoded);
     }
+    // Scaling can lower the alpha of an opaque image that hid text below the limit.
+    let keeps_alpha = match options.format {
+        InlayEncodeFormat::Jpeg => is_transparent(&decoded),
+        InlayEncodeFormat::Webp => generation.is_empty() || is_transparent(&decoded),
+        _ => true,
+    };
     decoded.apply_orientation(orientation);
     if needs_resize {
         let scale = options.max_dimension as f64 / width.max(height) as f64;
@@ -772,7 +778,7 @@ fn encode_inlay_image<'a>(
     // Encoding the decoded pixels directly avoids holding a converted copy beside them.
     let (mut encoded, format) = match options.format {
         InlayEncodeFormat::Original => unreachable!(),
-        InlayEncodeFormat::Jpeg if !is_transparent(&decoded) => {
+        InlayEncodeFormat::Jpeg if !keeps_alpha => {
             let image = match decoded.color() {
                 ColorType::L8 | ColorType::Rgb8 => decoded,
                 _ => DynamicImage::ImageRgb8(decoded.into_rgb8()),
@@ -798,8 +804,7 @@ fn encode_inlay_image<'a>(
         }
         InlayEncodeFormat::Webp => {
             // An alpha channel that only hid the text is not needed beside the copied text.
-            let has_alpha = decoded.color().has_alpha()
-                && (generation.is_empty() || is_transparent(&decoded));
+            let has_alpha = decoded.color().has_alpha() && keeps_alpha;
             let encoded = if has_alpha {
                 let rgba = decoded.into_rgba8();
                 webp::Encoder::from_rgba(rgba.as_raw(), output_width, output_height)

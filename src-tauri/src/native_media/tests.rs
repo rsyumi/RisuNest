@@ -1298,6 +1298,19 @@ fn text_hidden_in_the_alpha_channel_is_kept_without_the_channel() {
 }
 
 #[test]
+fn scaling_does_not_make_an_image_that_hid_text_transparent() {
+    // Long text fills the channel, and scaling its bits by little leaves some pixels below them.
+    let noise: String = (0..2400u32).map(|index| char::from(b'a' + (index * index * 7 >> 5) as u8 % 26)).collect();
+    let source = stealth_fixture(&format!(r#"{{"Software":"NovelAI","Comment":"{noise}"}}"#));
+    for (format, stored_as) in [(InlayEncodeFormat::Webp, ImageFormat::WebP), (InlayEncodeFormat::Jpeg, ImageFormat::Jpeg)] {
+        let stored = stored_with_metadata(&source, format, 124);
+        assert_eq!(image::guess_format(&stored.data).unwrap(), stored_as);
+        assert!(!image::load_from_memory(&stored.data).unwrap().color().has_alpha());
+        assert!(holds(&stored_exif(&stored.data).unwrap(), noise.as_bytes()));
+    }
+}
+
+#[test]
 fn a_workflow_too_large_for_jpeg_is_left_out() {
     let workflow = "w".repeat(70_000);
     let source = with_png_texts(

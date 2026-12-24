@@ -115,7 +115,7 @@ function compressedText(key: string, zlib: Uint8Array): { type: string; data: Ui
 }
 
 /** Canvases that draw a 64x160 image; scaling it mixes the hidden bits away. Returns the unscaled reads. */
-function drawFrom(image: Uint8ClampedArray): { width: number; height: number }[] {
+function drawFrom(image: Uint8ClampedArray, fullSizeFails = false): { width: number; height: number }[] {
     const reads: { width: number; height: number }[] = []
     const createElement = document.createElement.bind(document)
     vi.spyOn(document, 'createElement').mockImplementation((tag: string) => {
@@ -130,6 +130,7 @@ function drawFrom(image: Uint8ClampedArray): { width: number; height: number }[]
                 const data = new Uint8ClampedArray(width * height * 4).fill(255)
                 if (unscaled) {
                     reads.push({ width, height })
+                    if (fullSizeFails && width * height === 64 * 160) throw new RangeError('Out of memory')
                     for (let y = 0; y < height; y++) data.set(image.subarray(y * 256, y * 256 + width * 4), y * width * 4)
                 }
                 return { data }
@@ -192,6 +193,18 @@ describe('inlayMetadata', () => {
         expect(extractMetadataFromBytes(stored.data)!.textChunks).toEqual(hidden ? payload : {})
         // Only an image that hides text is read at its own size.
         expect(reads.some(({ width, height }) => width * height === 64 * 160)).toBe(hidden)
+    })
+
+    test('stores an image that cannot be read at its own size without the hidden text', async () => {
+        vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+        drawFrom(stealthPixels(JSON.stringify({ Description: '1girl' })), true)
+
+        const stored = await encodeInlayImageWithCanvas({} as CanvasImageSource, 64, 160, {
+            ...defaultInlayEncodeOptions, format: 'png', maxDimension: 80, preserveMetadata: true,
+        }, makeMinimalPng())
+
+        expect(stored).toMatchObject({ width: 32, height: 80 })
+        expect(extractMetadataFromBytes(stored.data)!.textChunks).toEqual({})
     })
 
     test('injects ComfyUI, NAI, and WebUI EXIF into WebP (upgrading VP8 and preserving VP8X flags)', () => {
