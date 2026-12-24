@@ -146,16 +146,21 @@ const withMessageId = (message: Message, previous: string | undefined, always = 
  * Reads what the operations address. Characters, conversations and messages around it are
  * placeholders in their places, so every index means what it means in the complete database.
  */
-async function readAddressedDatabase(source: PluginDatabasePatchSource, paths: Paths) {
+async function readAddressedDatabase(source: PluginDatabasePatchSource, operations: unknown) {
     const { reader } = source
+    const paths = operationPaths(operations)
     const messageCounts = new Map<string, number>()
+    const written = new Set(operationPaths(operations, true).map((path) => JSON.stringify(path)))
+    /** Whether what is at `place` has to be read complete: it is addressed itself, or gets another ID and so all it holds is stored again. */
+    const needsWhole = (paths: Paths, place: DbPath, id: string) =>
+        paths.some((path) => path.length === 0) || written.has(JSON.stringify([...place, id]))
 
-    const readConversation = async (characterId: string, conversationId: string, paths: Paths): Promise<Chat> => {
+    const readConversation = async (characterId: string, conversationId: string, paths: Paths, place: DbPath): Promise<Chat> => {
         const live = source.readLiveConversation(characterId, conversationId)
         const rows = below(paths, 'message')
         let chat: Chat
         if (live) chat = await live
-        else if (paths.some((path) => path.length === 0 || path[0] === 'id') || rows.some((path) => path.length === 0)) {
+        else if (needsWhole(paths, place, 'id') || rows.some((path) => path.length === 0)) {
             const found = await reader.readConversation(characterId, conversationId)
             if (!found) throw new Error(`Missing conversation ${conversationId}`)
             assertPinnedRevision(reader.revision, found.revision, 'Plugin patch conversation')
@@ -189,10 +194,9 @@ async function readAddressedDatabase(source: PluginDatabasePatchSource, paths: P
         return character
     }
 
-    const readCharacter = async (id: string, paths: Paths) => {
+    const readCharacter = async (id: string, paths: Paths, place: DbPath) => {
         const chats = below(paths, 'chats')
-        // A changed ID makes another character of it, which needs everything the old one had.
-        if (paths.some((path) => path.length === 0 || path[0] === 'chaId') || chats.some((path) => path.length === 0)) return readComplete(id)
+        if (needsWhole(paths, place, 'chaId') || chats.some((path) => path.length === 0)) return readComplete(id)
         const detail = await reader.readCharacter(id)
         if (!detail) throw new Error(`Missing character ${id}`)
         assertPinnedRevision(reader.revision, detail.revision, 'Plugin patch character')
@@ -204,7 +208,7 @@ async function readAddressedDatabase(source: PluginDatabasePatchSource, paths: P
             assertPinnedRevision(reader.revision, page.revision, 'Plugin patch conversations')
             for (const summary of page.items) {
                 const fields = addressed.get(conversations.length)
-                conversations.push(fields ? await readConversation(id, summary.id, fields) : { id: summary.id })
+                conversations.push(fields ? await readConversation(id, summary.id, fields, [...place, 'chats', conversations.length]) : { id: summary.id })
             }
             cursor = page.nextCursor
         } while (cursor !== undefined)
@@ -219,7 +223,7 @@ async function readAddressedDatabase(source: PluginDatabasePatchSource, paths: P
         const characters: unknown[] = []
         for await (const { id } of iterateUnarchivedPinnedCharacterSummaries(reader)) {
             const fields = addressed.get(characters.length)
-            characters.push(whole ? await readComplete(id) : fields ? await readCharacter(id, fields) : { chaId: id })
+            characters.push(whole ? await readComplete(id) : fields ? await readCharacter(id, fields, ['characters', characters.length]) : { chaId: id })
         }
         db.characters = characters
     }
@@ -283,7 +287,7 @@ function assertMessages(messages: unknown, path: DbPath): void {
 
 /** Applies a patch to the database at the reader's revision, and returns the units that store its writes. */
 export async function planPluginDatabasePatch(source: PluginDatabasePatchSource, operations: unknown): Promise<PluginDatabasePatchPlan> {
-    const { db, messageCounts } = await readAddressedDatabase(source, operationPaths(operations))
+    const { db, messageCounts } = await readAddressedDatabase(source, operations)
     const writes = operationPaths(operations, true)
     const writtenKeys = [...new Set(writes.map((path) => String(path[0])))]
     const written = () => Object.fromEntries(writtenKeys.filter((key) => Object.hasOwn(db, key)).map((key) => [key, db[key]]))

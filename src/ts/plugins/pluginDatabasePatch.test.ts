@@ -359,6 +359,25 @@ describe('patchDatabase on the persistent store', () => {
         expect(sent.map(({ data }) => data)).toEqual(['edited'])
     })
 
+    it('reads no messages to test the IDs of a character and a chat', async () => {
+        const { patch, store, saved } = await openLibrary()
+        const acquire = store.acquireRevision.bind(store), read: string[] = []
+        vi.spyOn(store, 'acquireRevision').mockImplementation(async (revision) => {
+            const reader = await acquire(revision)
+            return {
+                ...reader,
+                readConversation: (characterId, conversationId) => { read.push(conversationId); return reader.readConversation(characterId, conversationId) },
+                readConversationWindow: (query) => { read.push(query.conversationId); return reader.readConversationWindow(query) },
+            }
+        })
+        const at = ['characters', 1]
+        await patch(test([...at, 'chaId'], 'closed'), test([...at, 'chats', 0, 'id'], 'closed-1'), replace([...at, 'desc'], 'edited'))
+        expect(read).toEqual([])
+        expect(characterOf(await saved(), 'closed').desc).toBe('edited')
+        await expect(patch(test([...at, 'chaId'], 'open'))).rejects.toThrow('test failed at "characters.1.chaId"')
+        await expect(patch(test([...at, 'chats', 0, 'id'], 'closed-2'))).rejects.toThrow('test failed at "characters.1.chats.0.id"')
+    })
+
     it('commits nothing for a patch that only tests or that changes nothing', async () => {
         const { patch, store } = await openLibrary()
         const commit = vi.spyOn(store, 'commit')
