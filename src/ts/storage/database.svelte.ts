@@ -601,14 +601,7 @@ export function normalizeDatabaseDefaults(data:Database): Database {
     data.vertexPrivateKey ??= ''
     data.vertexRegion ??= 'global'
     data.seperateParametersEnabled ??= false
-    data.seperateParameters ??= {
-        memory: {},
-        emotion: {},
-        translate: {},
-        otherAx: {},
-        overrides: {}
-    }
-    data.seperateParameters.overrides ??= {}
+    identity.fillPresetMaps(data)
     data.customFlags ??= []
     data.enableCustomFlags ??= false
     data.assetMaxDifference ??= 4
@@ -655,12 +648,6 @@ export function normalizeDatabaseDefaults(data:Database): Database {
         model: data.hypaCustomSettings?.model ?? ""     
     }
     data.doNotChangeSeperateModels ??= false
-    data.seperateModels ??= {
-        memory: '',
-        emotion: '',
-        translate: '',
-        otherAx: ''
-    }
     data.modelTools ??= []
     data.enableScrollToActiveChar ??= true
     
@@ -680,13 +667,6 @@ export function normalizeDatabaseDefaults(data:Database): Database {
         data.hotkeys = data.hotkeys.filter(h => h.action !== 'scrollToActiveChar')
     }
     
-    data.fallbackModels ??= {
-        memory: [],
-        emotion: [],
-        translate: [],
-        otherAx: [],
-        model: []
-    }
     data.fallbackModels = {
         model: data.fallbackModels.model.filter((v) => v !== ''),
         memory: data.fallbackModels.memory.filter((v) => v !== ''),
@@ -2577,6 +2557,7 @@ export function setPreset(db:Database, newPres: botPreset){
     db.modelTools = safeStructuredClone(newPres.modelTools ?? [])
     db.verbosity = newPres.verbosity ?? 1
     db.dynamicOutput = newPres.dynamicOutput
+    identity.fillPresetMaps(db)
 
     return db
 }

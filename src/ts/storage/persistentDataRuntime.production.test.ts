@@ -3542,6 +3542,28 @@ describe('received root fields without a value', () => {
             expect(saveFailures).toEqual([])
         })
 
+    it.each([
+        ['protected models', '["preset-protected","seperateModels"]', null, 'doNotChangeSeperateModels'],
+        ['protected parameters', '["preset-protected","seperateParameters"]', null, 'disableSeperateParameterChangeOnPresetChange'],
+        ['protected fallback models', '["preset-protected","fallbackModels"]', null, 'doNotChangeFallbackModels'],
+        ['parameters of the applied preset', '["preset","preset","seperateParameters"]', { memory: {} }, null],
+        ['fallback models of the applied preset', '["preset","preset","fallbackModels"]', { model: [] }, null],
+    ] as const)('completes %s received without a value or a part of it, without saving the change', async (_name, key, value, protection) => {
+        const {store, runtime, saveFailures} = await rootRuntime(true)
+        const field = JSON.parse(key).at(-1) as 'seperateModels' | 'seperateParameters' | 'fallbackModels'
+        const keys = [key as string]
+        if (protection) {
+            getDatabase()[protection] = true
+            await runtime.flushPendingDataLocally('protect')
+        }
+        await receiveCommit(store, runtime, {unitMutations: [{key, type: 'set', value}]}, keys)
+        expect(getDatabase()[field]).toEqual(normalizeDatabaseDefaults({} as Database)[field])
+        expect(await savedKeys(store, runtime)).toEqual(['classicMaxWidth'])
+        const stored = protection ? (await store.readRoot()).value.protectedPresetValues : (await store.readPreset('preset'))!.value
+        expect(stored![field]).toEqual(value)
+        expect(saveFailures).toEqual([])
+    })
+
     it.each([false, true])('keeps a local edit made while a removal is received (catalog=%s)', async (catalog) => {
         const {store, runtime, saveFailures} = await rootRuntime(catalog)
         const key = JSON.stringify(['root', 'animationSpeed'])

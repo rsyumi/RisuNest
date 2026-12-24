@@ -186,9 +186,9 @@ describe('protected shared preset groups', () => {
     it.each([
         ['doNotChangeSeperateModels', 'seperateModelsForAxModels', true],
         ['doNotChangeSeperateModels', 'seperateModels', { memory: 'local' }],
-        ['doNotChangeFallbackModels', 'fallbackModels', { model: ['local'] }],
+        ['doNotChangeFallbackModels', 'fallbackModels', { memory: [], emotion: [], translate: [], otherAx: [], model: ['local'] }],
         ['doNotChangeFallbackModels', 'fallbackWhenBlankResponse', true],
-        ['disableSeperateParameterChangeOnPresetChange', 'seperateParameters', { overrides: { local: {} } }],
+        ['disableSeperateParameterChangeOnPresetChange', 'seperateParameters', { memory: {}, emotion: {}, translate: {}, otherAx: {}, overrides: { local: {} } }],
     ])('preserves %s/%s through enable, edits, switch, remote derive and disable', (flag, field, value) => {
         const db = database()
         const fields = db as unknown as Record<string, unknown>

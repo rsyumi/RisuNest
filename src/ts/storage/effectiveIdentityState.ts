@@ -48,6 +48,22 @@ const snapshot = (db: Database, map: Record<string, string>): Snapshot =>
 const equal = (left: unknown, right: unknown): boolean => left === undefined || right === undefined
     ? left === right : canonicalValuesEqual(left, right)
 
+const presetMaps: [field: string, members: string[], empty: () => unknown][] = [
+    ['seperateParameters', ['memory', 'emotion', 'translate', 'otherAx', 'overrides'], () => ({})],
+    ['fallbackModels', ['memory', 'emotion', 'translate', 'otherAx', 'model'], () => []],
+]
+/** Gives `db` the model and parameter maps that settings screens and requests read without a check. */
+export function fillPresetMaps(db: Database): void {
+    const fields = root(db)
+    fields.seperateModels ??= { memory: '', emotion: '', translate: '', otherAx: '' }
+    for (const [field, members, empty] of presetMaps) {
+        fields[field] ??= {}
+        // Read back, since a reactive root holds its own copy of an assigned object.
+        const map = fields[field] as Snapshot
+        if (typeof map === 'object') for (const member of members) map[member] ??= empty()
+    }
+}
+
 function state(db: Database): IdentityState {
     let current = states.get(db)
     if (!current) {
@@ -167,6 +183,8 @@ function derivePresetMirrors(db: Database, apply: ApplyPreset): void {
             root(db)[key] = clone(value)
         }
     }
+    // Filled before the snapshot, so a map the stored values lack is not an edit to save.
+    fillPresetMaps(db)
     current.presetId = id
     current.applied = canonicalClone(applied)
     current.preset = snapshot(db, presetMirrorMap)
