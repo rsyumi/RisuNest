@@ -937,6 +937,7 @@ key, including the characters and chats nested in a newer read.
   reply that finished after your read or a message you saved with another object. Read the
   chat again after a reply ends and before you change its messages.
 - A target your plugin never read is compared with its current value when the setter is called.
+- The order of the `characters` list is not saved. The sidebar follows `characterOrder`: a character you add goes to its end unless you place it there yourself, and folders stay as they are.
 - An object read before the library was replaced (connecting to a sync target, restoring a
   backup, or switching libraries) is rejected with a stale read baseline error. Read the
   target again and repeat the edit.

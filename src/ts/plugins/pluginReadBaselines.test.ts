@@ -529,10 +529,10 @@ describe('plugin changed-unit intent', () => {
         const before = { plugins: [{ name: 'p', script: 'before' }], modules: [{ id: 'm', name: 'Before' }] }
         const after = { plugins: [{ name: 'p', script: 'after' }], modules: [] }
         expect(pluginUnitIntents(diffPluginReadBaseline(before, after, 'database'), 'database', 'p', after).units).toEqual([
-            { key: '["order","modules"]', type: 'set', value: [] },
             { key: '["exists","modules","m"]', type: 'delete' },
             { key: '["record","modules","m"]', type: 'delete' },
             { key: '["record","plugins","p"]', type: 'set', value: { name: 'p', script: 'after' } },
+            { key: '["order","modules"]', type: 'set', value: [] },
         ])
     })
 })

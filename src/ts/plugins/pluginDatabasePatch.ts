@@ -1,5 +1,6 @@
 import type { Chat, Database, Message } from '../storage/database.svelte'
 import type { ConversationMutation } from '../storage/persistentDataStore'
+import type { CharacterOrder } from '../storage/characterOrderMutation'
 import { assertPinnedRevision, iterateUnarchivedPinnedCharacterSummaries } from '../storage/persistentRecordIterator'
 import type { ScopedRevisionReader } from '../storage/storeSelectors'
 import { applyDatabasePatch, type DatabasePatchOptions, type DbPath } from './apiV3/databaseFieldAccess'
@@ -238,7 +239,8 @@ export async function planPluginDatabasePatch(source: PluginDatabasePatchSource,
     if (writtenCharacters.size) source.validateCharacters([...writtenCharacters].map((index) => characters()[index]))
 
     const intents: PluginFieldIntent[] = diff(written())
-    const { units, wholeMessages } = pluginUnitIntents(intents, 'database', source.owner, db)
+    const { units, wholeMessages } = pluginUnitIntents(intents, 'database', source.owner, db, undefined, undefined,
+        () => (source.readSetting('characterOrder') ?? []) as CharacterOrder)
     return {
         units,
         wholeMessages,

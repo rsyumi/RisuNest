@@ -207,12 +207,12 @@ describe('patchDatabase on the persistent store', () => {
             test(['modules', 1, 'name'], 'B'),
             replace(['modules', 1, 'name'], 'edited'),
             replace(['modules', 0], { name: 'whole', description: 'replaced' }),
-            replace(['personas'], [...safeStructuredClone(getDatabase().personas), { name: 'added', personaPrompt: '', icon: '' }]),
+            replace(['personas'], [{ name: 'added', personaPrompt: '', icon: '' }, ...safeStructuredClone(getDatabase().personas)]),
             replace(['customCSS'], 'edited'),
         )
         const after = await saved()
         expect(after.modules).toEqual([{ id: 'module-a', name: 'whole', description: 'replaced' }, { id: 'module-b', name: 'edited', description: '' }])
-        expect(after.personas).toMatchObject([{ id: 'persona' }, { id: expect.stringMatching(/.+/), name: 'added' }])
+        expect(after.personas).toMatchObject([{ id: expect.stringMatching(/.+/), name: 'added' }, { id: 'persona' }])
         expect(after.customCSS).toBe('edited')
         expect(getDatabase().modules).toEqual(after.modules)
     })
@@ -231,6 +231,25 @@ describe('patchDatabase on the persistent store', () => {
         expect(await stored('added')).toBe('new')
         expect(await stored('mine', 'other')).toBe('theirs')
         await expect(patch(test(['pluginCustomStorage'], { added: 'new', mine: { count: 2, kept: true } }))).resolves.toBeUndefined()
+    })
+
+    it.each(['setDatabase', 'patchDatabase'])('keeps the folders of the sidebar when %s adds or removes a character', async (method) => {
+        const { access, patch, saved } = await openLibrary()
+        const folder = { id: 'folder', name: 'Folder', color: '', data: ['closed'] }
+        await patch(replace(['characterOrder'], ['open', folder]))
+        const write = async (change: (characters: unknown[]) => unknown[], order?: unknown) => {
+            const { characters } = await access.getDatabaseSnapshot(['characters'], keys)
+            const next = change(characters as unknown[])
+            if (method === 'setDatabase') await access.setDatabase({ characters: next, ...(order ? { characterOrder: order } : {}) }, keys)
+            else await patch(replace(['characters'], next), ...(order ? [replace(['characterOrder'], order)] : []))
+            return (await saved()).characterOrder
+        }
+        expect(await write((characters) => [character('new'), ...characters])).toEqual(['open', folder, 'new'])
+        expect(getDatabase().characterOrder).toEqual(['open', folder, 'new'])
+        expect(await write((characters) => characters.toReversed())).toEqual(['open', folder, 'new'])
+        const placed = { ...folder, data: ['closed', 'placed'] }
+        expect(await write((characters) => [...characters, character('placed'), character('loose')], [placed, 'open', 'new'])).toEqual([placed, 'open', 'new', 'loose'])
+        expect(await write((characters) => (characters as { chaId: string }[]).filter(({ chaId }) => chaId !== 'closed'))).toEqual([{ ...folder, data: ['placed'] }, 'open', 'new', 'loose'])
     })
 
     it('runs after the save that was called before it', async () => {
