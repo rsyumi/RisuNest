@@ -2,11 +2,16 @@
 
 use flate2::read::{GzDecoder, ZlibDecoder};
 use image::{DynamicImage, ImageDecoder, ImageFormat, RgbaImage};
-use serde_json::{Map, Value};
-use std::io::Read;
+use serde::de::{Deserializer as _, Error as _, MapAccess, Visitor};
+use serde::Serializer as _;
+use serde_json::{value::RawValue, Map, Value};
+use std::io::{self, Read, Write};
 
 const PNG_SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
-const MAX_INFLATED_TEXT_BYTES: u64 = 16 * 1024 * 1024;
+/// The most metadata carried over from one image. Large ComfyUI workflows take a few megabytes.
+pub(super) const MAX_METADATA_BYTES: usize = 16 * 1024 * 1024;
+/// What each text counts beyond its bytes, so that a great many short texts reach the limit too.
+const TEXT_OVERHEAD_BYTES: usize = 1024;
 /// A JPEG segment counts its own two length bytes and the six byte Exif header.
 const MAX_JPEG_EXIF_BYTES: usize = 0xffff - 2 - 6;
 /// ComfyUI writes `prompt` to Model and every further text to the tag below the last one.
@@ -27,16 +32,23 @@ pub(super) struct GenerationMetadata<'a> {
     texts: Map<String, Value>,
     /// Whole text chunks of a PNG source, which another PNG takes as they are.
     png_chunks: Vec<&'a [u8]>,
+    /// The most bytes read from an image, and written to its copy.
+    limit: usize,
+    counted: usize,
 }
 
 impl<'a> GenerationMetadata<'a> {
-    /// `decoder` reads `data`.
-    pub(super) fn read(data: &'a [u8], decoder: &mut impl ImageDecoder) -> Self {
-        let mut metadata = Self::default();
+    /// `decoder` reads `data`. An image with more metadata than `limit` gives none.
+    pub(super) fn read(data: &'a [u8], decoder: &mut impl ImageDecoder, limit: usize) -> Self {
+        let mut metadata = Self { limit, ..Self::default() };
         if data.starts_with(PNG_SIGNATURE) {
             metadata.read_png_texts(data);
         } else if let Ok(Some(exif)) = decoder.exif_metadata() {
             metadata.read_exif(exif.strip_prefix(b"Exif\0\0").unwrap_or(&exif));
+        }
+        if metadata.counted > limit {
+            metadata.texts.clear();
+            metadata.png_chunks.clear();
         }
         metadata
     }
@@ -45,22 +57,33 @@ impl<'a> GenerationMetadata<'a> {
         self.texts.is_empty() && self.png_chunks.is_empty()
     }
 
+    /// Counts metadata before it is copied. False once there is more than the limit.
+    fn count(&mut self, bytes: usize) -> bool {
+        self.counted = self.counted.saturating_add(bytes);
+        self.counted <= self.limit
+    }
+
+    /// Inflates no further than one byte past the limit.
+    fn inflate(&mut self, reader: impl Read) -> Option<Vec<u8>> {
+        let room = self.limit.saturating_sub(self.counted) as u64;
+        let mut text = Vec::new();
+        let complete = reader.take(room + 1).read_to_end(&mut text).is_ok();
+        (self.count(text.len()) && complete).then_some(text)
+    }
+
     fn insert(&mut self, key: &str, text: String) {
         self.texts.insert(key.to_owned(), Value::String(text));
     }
 
-    fn insert_object(&mut self, object: Map<String, Value>) {
-        for (key, value) in object {
-            match value {
-                Value::Null => {}
-                Value::String(_) => {
-                    self.texts.insert(key, value);
-                }
-                value => {
-                    self.texts.insert(key, Value::String(value.to_string()));
-                }
-            }
+    /// Adds the members of a JSON object as texts. False if `json` is not one.
+    fn insert_json(&mut self, json: &[u8]) -> bool {
+        let mut deserializer = serde_json::Deserializer::from_slice(json);
+        let texts = deserializer.deserialize_map(JsonTexts(self));
+        let Ok(texts) = texts.and_then(|texts| deserializer.end().map(|()| texts)) else { return false };
+        for (key, text) in texts {
+            self.texts.insert(key, Value::String(text));
         }
+        true
     }
 
     fn text(&self, key: &str) -> Option<&str> {
@@ -72,15 +95,17 @@ impl<'a> GenerationMetadata<'a> {
         while let Some((kind, chunk)) = png_chunk(data, offset) {
             let payload = &chunk[8..chunk.len() - 4];
             match kind {
-                b"tEXt" => {
-                    self.png_chunks.push(chunk);
-                    if let Some((key, text)) = split_at_nul(payload) {
-                        self.insert(&latin1(key), latin1(text));
+                b"tEXt" | b"iTXt" => {
+                    if !self.count(payload.len() + TEXT_OVERHEAD_BYTES) {
+                        return;
                     }
-                }
-                b"iTXt" => {
                     self.png_chunks.push(chunk);
-                    if let Some((key, text)) = international_text(payload) {
+                    let text = if kind == b"tEXt" {
+                        split_at_nul(payload).map(|(key, text)| (latin1(key), latin1(text)))
+                    } else {
+                        self.international_text(payload)
+                    };
+                    if let Some((key, text)) = text {
                         self.insert(&key, text);
                     }
                 }
@@ -91,10 +116,24 @@ impl<'a> GenerationMetadata<'a> {
         }
     }
 
+    fn international_text(&mut self, payload: &[u8]) -> Option<(String, String)> {
+        let (key, rest) = split_at_nul(payload)?;
+        let [compressed, method, rest @ ..] = rest else { return None };
+        let mut names = rest.splitn(3, |byte| *byte == 0);
+        let text = names.by_ref().nth(2)?;
+        let text = match (compressed, method) {
+            (0, _) => String::from_utf8_lossy(text).into_owned(),
+            (1, 0) => String::from_utf8_lossy(&self.inflate(ZlibDecoder::new(text))?).into_owned(),
+            _ => return None,
+        };
+        Some((latin1(key), text))
+    }
+
     /// NovelAI also hides its text in the lowest alpha bits, column by column.
     pub(super) fn read_stealth(&mut self, image: &DynamicImage) {
-        if let Some(object) = image.as_rgba8().and_then(stealth_texts) {
-            self.insert_object(object);
+        let hidden = image.as_rgba8().and_then(stealth_bytes);
+        if let Some(json) = hidden.and_then(|hidden| self.inflate(GzDecoder::new(&hidden[..]))) {
+            self.insert_json(&json);
         }
     }
 
@@ -105,6 +144,9 @@ impl<'a> GenerationMetadata<'a> {
             match tag {
                 TAG_EXIF_IFD => exif_ifd = exif.u32_of(value),
                 TAG_IMAGE_DESCRIPTION | TAG_MAKE | TAG_MODEL => {
+                    if !self.count(value.len() + TEXT_OVERHEAD_BYTES) {
+                        return;
+                    }
                     let text = String::from_utf8_lossy(value);
                     if let Some((key, text)) = text.trim_end_matches('\0').split_once(':') {
                         if COMFY_KEYS.contains(&key) {
@@ -117,6 +159,9 @@ impl<'a> GenerationMetadata<'a> {
         }
         for (tag, value) in exif.entries(exif_ifd) {
             if tag == TAG_USER_COMMENT {
+                if !self.count(value.len() + TEXT_OVERHEAD_BYTES) {
+                    return;
+                }
                 self.read_user_comment(value);
             }
         }
@@ -131,9 +176,7 @@ impl<'a> GenerationMetadata<'a> {
         } else {
             return;
         };
-        if let Ok(Value::Object(object)) = serde_json::from_str(&text) {
-            self.insert_object(object);
-        } else if text.contains("Steps: ") {
+        if !self.insert_json(text.as_bytes()) && text.contains("Steps: ") {
             // Cameras write other comments here.
             self.insert("parameters", text);
         }
@@ -142,20 +185,17 @@ impl<'a> GenerationMetadata<'a> {
     /// Adds the metadata to an encoded image. A JPEG holds up to 64 KB, so a workflow that does
     /// not fit is left out, and then everything.
     pub(super) fn write_to(&self, encoded: &mut Vec<u8>, format: ImageFormat, width: u32, height: u32) {
-        match format {
-            ImageFormat::Png => self.write_png(encoded),
-            ImageFormat::WebP => {
-                if let Some(exif) = self.exif(true) {
-                    write_webp_exif(encoded, &exif, width, height);
-                }
-            }
-            ImageFormat::Jpeg => {
-                let fits = |exif: &Vec<u8>| exif.len() <= MAX_JPEG_EXIF_BYTES;
-                if let Some(exif) = self.exif(true).filter(fits).or_else(|| self.exif(false).filter(fits)) {
-                    write_jpeg_exif(encoded, &exif);
-                }
-            }
-            _ => {}
+        let limit = match format {
+            ImageFormat::Png => return self.write_png(encoded),
+            ImageFormat::WebP => self.limit,
+            ImageFormat::Jpeg => self.limit.min(MAX_JPEG_EXIF_BYTES),
+            _ => return,
+        };
+        let Some(exif) = self.exif(true, limit).or_else(|| self.exif(false, limit)) else { return };
+        if format == ImageFormat::WebP {
+            write_webp_exif(encoded, &exif, width, height);
+        } else {
+            write_jpeg_exif(encoded, &exif);
         }
     }
 
@@ -168,7 +208,7 @@ impl<'a> GenerationMetadata<'a> {
                 None => return,
             }
         }
-        let chunks = if self.png_chunks.is_empty() {
+        let chunks: Vec<u8> = if self.png_chunks.is_empty() {
             self.texts
                 .iter()
                 .filter_map(|(key, value)| png_text_chunk(key, value.as_str()?))
@@ -177,10 +217,13 @@ impl<'a> GenerationMetadata<'a> {
         } else {
             self.png_chunks.concat()
         };
-        encoded.splice(offset..offset, chunks);
+        if chunks.len() <= self.limit {
+            encoded.splice(offset..offset, chunks);
+        }
     }
 
-    fn exif(&self, with_workflow: bool) -> Option<Vec<u8>> {
+    /// The texts as an EXIF block, or none if it takes more than `limit`.
+    fn exif(&self, with_workflow: bool, limit: usize) -> Option<Vec<u8>> {
         let mut texts = Vec::new();
         let mut comfy = |tag: u16, key: &str| {
             let text = self.text(key)?;
@@ -194,18 +237,47 @@ impl<'a> GenerationMetadata<'a> {
         }
         texts.sort_by_key(|(tag, _)| *tag);
 
-        let mut others = self.texts.clone();
-        others.retain(|key, _| !COMFY_KEYS.contains(&key.as_str()));
-        let novel_ai = others.contains_key("Comment") || self.text("Software") == Some("NovelAI");
+        let mut others = self.texts.iter().filter(|(key, _)| !COMFY_KEYS.contains(&key.as_str())).peekable();
+        let novel_ai = self.texts.contains_key("Comment") || self.text("Software") == Some("NovelAI");
         let comment = match self.text("parameters") {
             Some(parameters) if !novel_ai && parameters.is_ascii() => Some([ASCII_COMMENT, parameters.as_bytes()].concat()),
             Some(parameters) if !novel_ai => Some(
                 UNICODE_COMMENT.iter().copied().chain(parameters.encode_utf16().flat_map(u16::to_be_bytes)).collect(),
             ),
-            _ if others.is_empty() => None,
-            _ => Some([ASCII_COMMENT, ascii_json(&Value::Object(others)).as_bytes()].concat()),
+            _ if others.peek().is_none() => None,
+            _ => Some(json_comment(others, limit)?),
         };
-        (!texts.is_empty() || comment.is_some()).then(|| tiff(&texts, comment.as_deref()))
+        (!texts.is_empty() || comment.is_some())
+            .then(|| tiff(&texts, comment.as_deref()))
+            .filter(|exif| exif.len() <= limit)
+    }
+}
+
+/// Reads each member of an object as text, without building the values inside it.
+struct JsonTexts<'m, 'a>(&'m mut GenerationMetadata<'a>);
+
+impl<'de> Visitor<'de> for JsonTexts<'_, '_> {
+    type Value = Vec<(String, String)>;
+
+    fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("a JSON object")
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+        let mut texts = Vec::new();
+        while let Some((key, value)) = map.next_entry::<String, &'de RawValue>()? {
+            if !self.0.count(TEXT_OVERHEAD_BYTES) {
+                return Err(A::Error::custom("too much metadata"));
+            }
+            match value.get() {
+                "null" => {}
+                json if json.starts_with('"') => {
+                    texts.push((key, serde_json::from_str(json).map_err(A::Error::custom)?));
+                }
+                json => texts.push((key, json.to_owned())),
+            }
+        }
+        Ok(texts)
     }
 }
 
@@ -226,26 +298,7 @@ fn latin1(data: &[u8]) -> String {
     data.iter().map(|byte| char::from(*byte)).collect()
 }
 
-fn inflate(reader: impl Read) -> Option<Vec<u8>> {
-    let mut text = Vec::new();
-    let read = reader.take(MAX_INFLATED_TEXT_BYTES + 1).read_to_end(&mut text).ok()?;
-    (read as u64 <= MAX_INFLATED_TEXT_BYTES).then_some(text)
-}
-
-fn international_text(payload: &[u8]) -> Option<(String, String)> {
-    let (key, rest) = split_at_nul(payload)?;
-    let [compressed, method, rest @ ..] = rest else { return None };
-    let mut names = rest.splitn(3, |byte| *byte == 0);
-    let text = names.by_ref().nth(2)?;
-    let text = match (compressed, method) {
-        (0, _) => String::from_utf8_lossy(text).into_owned(),
-        (1, 0) => String::from_utf8_lossy(&inflate(ZlibDecoder::new(text))?).into_owned(),
-        _ => return None,
-    };
-    Some((latin1(key), text))
-}
-
-fn stealth_texts(image: &RgbaImage) -> Option<Map<String, Value>> {
+fn stealth_bytes(image: &RgbaImage) -> Option<Vec<u8>> {
     let (width, height) = image.dimensions();
     let pixels = u64::from(width) * u64::from(height);
     // A 15 byte signature and a 32 bit length come before the text.
@@ -263,11 +316,7 @@ fn stealth_texts(image: &RgbaImage) -> Option<Map<String, Value>> {
     if length == 0 || length % 8 != 0 || 152 + u64::from(length) > pixels {
         return None;
     }
-    let text = inflate(GzDecoder::new(&bytes(length as usize / 8)[..]))?;
-    match serde_json::from_slice(&text) {
-        Ok(Value::Object(object)) => Some(object),
-        _ => None,
-    }
+    Some(bytes(length as usize / 8))
 }
 
 struct Exif<'a> {
@@ -356,18 +405,47 @@ fn tiff(texts: &[(u16, Vec<u8>)], comment: Option<&[u8]>) -> Vec<u8> {
 }
 
 /// NovelAI and Pillow read an ASCII comment, so other characters are escaped.
-fn ascii_json(value: &Value) -> String {
-    let mut out = String::new();
-    for character in value.to_string().chars() {
-        if character.is_ascii() {
-            out.push(character);
-        } else {
-            for unit in character.encode_utf16(&mut [0; 2]) {
-                out.push_str(&format!("\\u{unit:04x}"));
+fn json_comment<'t>(texts: impl Iterator<Item = (&'t String, &'t Value)>, limit: usize) -> Option<Vec<u8>> {
+    let mut comment = Limited { data: ASCII_COMMENT.to_vec(), limit };
+    serde_json::Serializer::with_formatter(&mut comment, AsciiFormatter).collect_map(texts).ok()?;
+    Some(comment.data)
+}
+
+struct AsciiFormatter;
+
+impl serde_json::ser::Formatter for AsciiFormatter {
+    fn write_string_fragment<W: ?Sized + Write>(&mut self, writer: &mut W, fragment: &str) -> io::Result<()> {
+        for character in fragment.chars() {
+            if character.is_ascii() {
+                writer.write_all(&[character as u8])?;
+            } else {
+                for unit in character.encode_utf16(&mut [0; 2]) {
+                    write!(writer, "\\u{unit:04x}")?;
+                }
             }
         }
+        Ok(())
     }
-    out
+}
+
+/// Fails instead of growing past `limit`, which escaped text can do many times over.
+struct Limited {
+    data: Vec<u8>,
+    limit: usize,
+}
+
+impl Write for Limited {
+    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        if self.data.len() + data.len() > self.limit {
+            return Err(io::ErrorKind::OutOfMemory.into());
+        }
+        self.data.extend(data);
+        Ok(data.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
 }
 
 fn png_text_chunk(key: &str, text: &str) -> Option<Vec<u8>> {
@@ -417,4 +495,25 @@ fn write_jpeg_exif(encoded: &mut Vec<u8>, exif: &[u8]) {
     let length = (exif.len() + 2 + 6) as u16;
     let segment = [&[0xff, 0xe1], &length.to_be_bytes()[..], b"Exif\0\0", exif].concat();
     encoded.splice(offset..offset, segment);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct PastLimit;
+
+    impl Read for PastLimit {
+        fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+            panic!("inflated past the limit");
+        }
+    }
+
+    #[test]
+    fn inflating_stops_at_the_limit() {
+        let mut metadata = GenerationMetadata { limit: 100, ..Default::default() };
+        assert!(metadata.count(40));
+        assert!(metadata.inflate((&[0; 61][..]).chain(PastLimit)).is_none());
+        assert!(!metadata.count(0));
+    }
 }

@@ -1129,6 +1129,27 @@ fn stored_with_metadata(source: &[u8], format: InlayEncodeFormat, max_dimension:
     })).unwrap()
 }
 
+fn compressed_text(key: &str, text: &[u8]) -> Vec<u8> {
+    use std::io::Write;
+    let mut zlib = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+    zlib.write_all(text).unwrap();
+    png_chunk(b"iTXt", &[key.as_bytes(), b"\0\x01\0\0\0", &zlib.finish().unwrap()].concat())
+}
+
+/// Puts whole chunks behind the header of a PNG.
+fn with_png_chunks(png: &[u8], chunks: &[Vec<u8>]) -> Vec<u8> {
+    [&png[..33], &chunks.concat(), &png[33..]].concat()
+}
+
+fn metadata_within(source: &[u8], limit: usize) -> super::inlay_metadata::GenerationMetadata<'_> {
+    let mut decoder = ImageReader::new(Cursor::new(source)).with_guessed_format().unwrap().into_decoder().unwrap();
+    let mut metadata = super::inlay_metadata::GenerationMetadata::read(source, &mut decoder, limit);
+    if metadata.is_empty() {
+        metadata.read_stealth(&DynamicImage::from_decoder(decoder).unwrap());
+    }
+    metadata
+}
+
 /// Hides `text` in the alpha channel the way NovelAI does.
 fn stealth_fixture(text: &str) -> Vec<u8> {
     use std::io::Write;
@@ -1296,4 +1317,81 @@ fn a_re_encoded_animation_keeps_its_metadata_and_frames() {
     assert!(holds(&stored_exif(&stored.data).unwrap(), b"prompt:{\"1\":1}\0"));
     let frames = WebPDecoder::new(Cursor::new(&stored.data)).unwrap().into_frames().collect_frames().unwrap();
     assert!(!frames.is_empty());
+}
+
+#[test]
+fn metadata_over_the_total_limit_is_left_out() {
+    let png = encoded_fixture(ImageFormat::Png, 8, 8);
+    let texts = |count: usize, size: usize| -> Vec<Vec<u8>> {
+        (0..count).map(|index| compressed_text(&format!("key{index}"), &vec![b'a'; size])).collect()
+    };
+    // 100 user comments that all point at the same text.
+    let mut exif = b"Exif\0\0II\x2a\0\x08\0\0\0\x01\0\x69\x87\x04\0\x01\0\0\0\x1a\0\0\0\0\0\0\0\x64\0".to_vec();
+    let comment = [&b"ASCII\0\0\0Steps: 20 "[..], &[b'a'; 1000]].concat();
+    for _ in 0..100 {
+        exif.extend(b"\x86\x92\x07\0");
+        exif.extend((comment.len() as u32).to_le_bytes());
+        exif.extend((0x1a_u32 + 2 + 1200 + 4).to_le_bytes());
+    }
+    exif.extend([0; 4]);
+    exif.extend(&comment);
+    let mut jpeg = encoded_fixture(ImageFormat::Jpeg, 8, 8);
+    let segment = [&[0xff, 0xe1], &(exif.len() as u16 + 2).to_be_bytes()[..], &exif].concat();
+    jpeg.splice(2..2, segment);
+    let members: Vec<String> = (0..100).map(|index| format!("\"k{index}\":\"\"")).collect();
+    let cases = [
+        ("one text", with_png_chunks(&png, &texts(1, 100_000)), 100_000, 103_000),
+        ("sum of texts", with_png_chunks(&png, &texts(4, 30_000)), 100_000, 130_000),
+        ("number of texts", with_png_chunks(&png, &texts(100, 1)), 100_000, 110_000),
+        ("one text many times", jpeg, 100_000, 210_000),
+        ("hidden text", stealth_fixture(&format!("{{\"Comment\":\"{}\"}}", "a".repeat(100_000))), 100_000, 103_000),
+        ("number of hidden texts", stealth_fixture(&format!("{{{}}}", members.join(","))), 100_000, 110_000),
+    ];
+    let read = |limit: fn(usize, usize) -> usize| -> Vec<&str> {
+        cases.iter()
+            .filter(|(_, source, under, over)| !metadata_within(source, limit(*under, *over)).is_empty())
+            .map(|(case, ..)| *case)
+            .collect()
+    };
+    assert_eq!(read(|under, _| under), [""; 0]);
+    assert_eq!(read(|_, over| over), cases.each_ref().map(|(case, ..)| *case));
+}
+
+#[test]
+fn metadata_that_grows_past_the_limit_when_written_is_left_out() {
+    // Each letter takes three bytes in the source and six in the comment.
+    let source = with_png_texts(&encoded_fixture(ImageFormat::Png, 8, 8), &[("Comment", &"\u{d55c}".repeat(10_000))]);
+    for (limit, kept) in [(50_000, false), (70_000, true)] {
+        let metadata = metadata_within(&source, limit);
+        assert!(!metadata.is_empty());
+        let mut encoded = encoded_fixture(ImageFormat::WebP, 8, 8);
+        metadata.write_to(&mut encoded, ImageFormat::WebP, 8, 8);
+        assert_eq!(stored_exif(&encoded).is_some(), kept);
+    }
+    let jpeg = stored_with_metadata(&source, InlayEncodeFormat::Jpeg, 0);
+    assert!(stored_exif(&jpeg.data).is_some());
+
+    let source = with_png_texts(&encoded_fixture(ImageFormat::Png, 8, 8), &[("Comment", &"\u{d55c}".repeat(11_000))]);
+    let jpeg = stored_with_metadata(&source, InlayEncodeFormat::Jpeg, 0);
+    assert!(stored_exif(&jpeg.data).is_none());
+    image::load_from_memory(&jpeg.data).unwrap();
+}
+
+#[test]
+fn a_small_image_that_inflates_past_the_limit_is_stored_without_metadata() {
+    let bomb = vec![b'a'; super::inlay_metadata::MAX_METADATA_BYTES / 2];
+    let source = with_png_chunks(
+        &with_png_texts(&encoded_fixture(ImageFormat::Png, 8, 8), &[("prompt", "{}")]),
+        &[compressed_text("one", &bomb), compressed_text("two", &bomb)],
+    );
+    assert!(source.len() < 100_000);
+    for format in [InlayEncodeFormat::Webp, InlayEncodeFormat::Jpeg, InlayEncodeFormat::Png] {
+        let stored = stored_with_metadata(&source, format.clone(), 0);
+        assert_eq!(image::load_from_memory(&stored.data).unwrap().width(), 8);
+        if format == InlayEncodeFormat::Png {
+            assert!(png_texts(&stored.data).is_empty());
+        } else {
+            assert!(stored_exif(&stored.data).is_none());
+        }
+    }
 }

@@ -21,6 +21,11 @@ const UNICODE_COMMENT_PREFIX = new Uint8Array([0x55, 0x4e, 0x49, 0x43, 0x4f, 0x4
 // JPEG APP1 segment max length is 0xFFFF (includes 2-byte length + 6-byte "Exif\0\0")
 const MAX_JPEG_EXIF_TIFF_BYTES = 0xffff - 2 - 6
 
+/** The most metadata carried over from one image. Large ComfyUI workflows take a few megabytes. */
+const MAX_METADATA_BYTES = 16 * 1024 * 1024
+/** What each text counts beyond its bytes, so that a great many short texts reach the limit too. */
+const TEXT_OVERHEAD_BYTES = 1024
+
 const COMFY_KEYS = new Set(['prompt', 'workflow', 'workflow_api'])
 
 const textEncoder = new TextEncoder()
@@ -119,7 +124,49 @@ export function hasMetadata(
     return !!meta && (Object.keys(meta.textChunks).length > 0 || meta.rawPngChunks.length > 0)
 }
 
-export function extractMetadataFromBytes(bytes: Uint8Array): ExtractedImageMetadata {
+/** Counts metadata before it is copied. */
+class MetadataBudget {
+    constructor(public remaining: number) {}
+
+    get exceeded(): boolean {
+        return this.remaining < 0
+    }
+
+    /** False once there is more than the limit. */
+    take(bytes: number): boolean {
+        this.remaining -= bytes
+        return !this.exceeded
+    }
+}
+
+/** Inflates in steps, so that it stops as soon as the budget is exceeded. Null if it is, or if `data` is damaged. */
+function inflateWithin(
+    stream: fflate.Unzlib | fflate.Gunzip,
+    data: Uint8Array,
+    budget: MetadataBudget,
+): Uint8Array | null {
+    const parts: Uint8Array[] = []
+    stream.ondata = (part) => {
+        if (budget.take(part.length)) parts.push(part)
+    }
+    try {
+        for (let start = 0, end = 0; start < data.length && !budget.exceeded; start = end) {
+            // One byte inflates to 1032 at most.
+            end = Math.min(data.length, start + Math.max(1024, Math.floor(budget.remaining / 1032)))
+            stream.push(data.subarray(start, end), end === data.length)
+        }
+    } catch {
+        return null
+    }
+    return budget.exceeded ? null : concatBytes(parts)
+}
+
+/** Null if the image holds more metadata than `maxBytes`. */
+export function extractMetadataFromBytes(
+    bytes: Uint8Array,
+    maxBytes = MAX_METADATA_BYTES,
+): ExtractedImageMetadata | null {
+    const budget = new MetadataBudget(maxBytes)
     const textChunks: Record<string, string> = {}
     const rawPngChunks: RawPngChunk[] = []
     if (!hasPrefix(bytes, PNG_SIG)) {
@@ -136,6 +183,8 @@ export function extractMetadataFromBytes(bytes: Uint8Array): ExtractedImageMetad
         const dataEnd = dataStart + len
         if (dataEnd + 4 > bytes.length) break
         const data = bytes.subarray(dataStart, dataEnd)
+
+        if ((type === 'tEXt' || type === 'iTXt') && !budget.take(data.length + TEXT_OVERHEAD_BYTES)) return null
 
         if (type === 'tEXt') {
             rawPngChunks.push({ type, data: data.slice() })
@@ -155,14 +204,12 @@ export function extractMetadataFromBytes(bytes: Uint8Array): ExtractedImageMetad
                 const nul3 = nul2 !== -1 ? data.indexOf(0, nul2 + 1) : -1
                 if (nul3 !== -1) {
                     const textData = data.subarray(nul3 + 1)
-                    try {
-                        if (compFlag === 1 && compMethod === 0) {
-                            textChunks[key] = utf8Decoder.decode(fflate.unzlibSync(textData))
-                        } else if (compFlag === 0) {
-                            textChunks[key] = utf8Decoder.decode(textData)
-                        }
-                    } catch {
-                        // ignore malformed iTXt payload
+                    if (compFlag === 1 && compMethod === 0) {
+                        const inflated = inflateWithin(new fflate.Unzlib(), textData, budget)
+                        if (budget.exceeded) return null
+                        if (inflated) textChunks[key] = utf8Decoder.decode(inflated)
+                    } else if (compFlag === 0) {
+                        textChunks[key] = utf8Decoder.decode(textData)
                     }
                 }
             }
@@ -178,12 +225,13 @@ export function extractMetadataFromBytes(bytes: Uint8Array): ExtractedImageMetad
 
 /**
  * Extracts NovelAI `stealth_pngcomp` metadata stored in the alpha channel's
- * least significant bits in column-major order.
+ * least significant bits in column-major order. Null if it is larger than `maxBytes`.
  */
 export function extractStealthMetadataFromPixels(
     rgba: Uint8ClampedArray | Uint8Array,
     width: number,
     height: number,
+    maxBytes = MAX_METADATA_BYTES,
 ): Record<string, string> | null {
     const totalPixels = width * height
     // 15-byte signature (120 bits) + 4-byte payload bit length (32 bits)
@@ -220,13 +268,18 @@ export function extractStealthMetadataFromPixels(
         return null
     }
 
+    const budget = new MetadataBudget(maxBytes)
+    const json = inflateWithin(new fflate.Gunzip(), readBytes(bitLen >>> 3), budget)
+    if (!json) return null
     try {
-        const parsed = JSON.parse(utf8Decoder.decode(fflate.gunzipSync(readBytes(bitLen >>> 3))))
+        const parsed = JSON.parse(utf8Decoder.decode(json))
         if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
             return null
         }
+        const entries = Object.entries(parsed)
+        if (!budget.take(entries.length * TEXT_OVERHEAD_BYTES)) return null
         const chunks: Record<string, string> = {}
-        for (const [k, v] of Object.entries(parsed)) {
+        for (const [k, v] of entries) {
             if (typeof v === 'string') {
                 chunks[k] = v
             } else if (v !== null && v !== undefined) {
@@ -314,8 +367,21 @@ function buildExifTiff(ifd0Entries: IfdEntry[], exifIfdEntries: IfdEntry[]): Uin
     return out
 }
 
+/** Whether the texts can fit in `maxBytes` as ASCII JSON, which escaping makes up to six times longer. */
+function mayFitAsAsciiJson(textChunks: Record<string, string>, maxBytes: number): boolean {
+    let length = 0
+    for (const text of Object.entries(textChunks).flat()) {
+        for (let i = 0; i < text.length; i++) {
+            length += text.charCodeAt(i) > 0x7f ? 6 : 1
+        }
+        if (length > maxBytes) return false
+    }
+    return true
+}
+
 function buildExifFromTextChunks(
     textChunks: Record<string, string>,
+    maxBytes: number,
     includeWorkflow = true,
 ): Uint8Array | null {
     const ifd0: IfdEntry[] = []
@@ -354,6 +420,7 @@ function buildExifFromTextChunks(
                 ? concatBytes([ASCII_COMMENT_PREFIX, encodeAsciiBytes(params)])
                 : concatBytes([UNICODE_COMMENT_PREFIX, encodeUtf16BE(params)])
         } else {
+            if (!mayFitAsAsciiJson(otherChunks, maxBytes)) return null
             // NovelAI Inspect / NAIA convention: flat ASCII JSON object in UserComment
             userComment = concatBytes([
                 ASCII_COMMENT_PREFIX,
@@ -366,16 +433,16 @@ function buildExifFromTextChunks(
     return ifd0.length > 0 || exifIfd.length > 0 ? buildExifTiff(ifd0, exifIfd) : null
 }
 
-function buildExifPayload(meta: ExtractedImageMetadata, maxBytes?: number): Uint8Array | null {
+function buildExifPayload(meta: ExtractedImageMetadata, maxBytes: number): Uint8Array | null {
     if (Object.keys(meta.textChunks).length === 0) return null
 
-    const full = buildExifFromTextChunks(meta.textChunks, true)
-    if (full && (maxBytes === undefined || full.length <= maxBytes)) {
+    const full = buildExifFromTextChunks(meta.textChunks, maxBytes)
+    if (full && full.length <= maxBytes) {
         return full
     }
-    // If JPEG 64KB limit is exceeded by a large ComfyUI workflow, retry without workflow
-    if (maxBytes !== undefined && meta.textChunks.workflow !== undefined) {
-        const slim = buildExifFromTextChunks(meta.textChunks, false)
+    // If the limit is exceeded by a large ComfyUI workflow, retry without workflow
+    if (meta.textChunks.workflow !== undefined || meta.textChunks.workflow_api !== undefined) {
+        const slim = buildExifFromTextChunks(meta.textChunks, maxBytes, false)
         if (slim && slim.length <= maxBytes) return slim
     }
     return null
@@ -519,12 +586,13 @@ function buildPngTextChunks(textChunks: Record<string, string>): RawPngChunk[] {
     return result
 }
 
-function injectMetadataIntoPng(pngBytes: Uint8Array, meta: ExtractedImageMetadata): Uint8Array {
+function injectMetadataIntoPng(pngBytes: Uint8Array, meta: ExtractedImageMetadata, maxBytes: number): Uint8Array {
     if (!hasPrefix(pngBytes, PNG_SIG)) return pngBytes
 
     const chunksToInject =
         meta.rawPngChunks.length > 0 ? meta.rawPngChunks : buildPngTextChunks(meta.textChunks)
     if (chunksToInject.length === 0) return pngBytes
+    if (chunksToInject.reduce((total, chunk) => total + 12 + chunk.data.length, 0) > maxBytes) return pngBytes
 
     const view = new DataView(pngBytes.buffer, pngBytes.byteOffset, pngBytes.byteLength)
     let insertAt = -1
@@ -544,21 +612,23 @@ function injectMetadataIntoPng(pngBytes: Uint8Array, meta: ExtractedImageMetadat
     return concatBytes([pngBytes.subarray(0, insertAt), ...encodedChunks, pngBytes.subarray(insertAt)])
 }
 
+/** Metadata that takes more than `maxBytes` in the image, or more than a JPEG segment holds, is left out. */
 export function injectMetadataIntoImage(
     imageBytes: Uint8Array,
     format: InlayImageFormat,
     meta: ExtractedImageMetadata,
     width: number,
     height: number,
+    maxBytes = MAX_METADATA_BYTES,
 ): Uint8Array {
     if (!hasMetadata(meta)) return imageBytes
     if (format === 'png') {
-        return injectMetadataIntoPng(imageBytes, meta)
+        return injectMetadataIntoPng(imageBytes, meta, maxBytes)
     }
     if (format === 'webp') {
-        const exif = buildExifPayload(meta)
+        const exif = buildExifPayload(meta, maxBytes)
         return exif ? injectExifIntoWebp(imageBytes, exif, width, height) : imageBytes
     }
-    const exif = buildExifPayload(meta, MAX_JPEG_EXIF_TIFF_BYTES)
+    const exif = buildExifPayload(meta, Math.min(maxBytes, MAX_JPEG_EXIF_TIFF_BYTES))
     return exif ? injectExifIntoJpeg(imageBytes, exif) : imageBytes
 }

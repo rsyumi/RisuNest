@@ -14,6 +14,7 @@ vi.mock('../../stableDiff', () => ({
     },
 }))
 import fc from 'fast-check'
+import { zlibSync } from 'fflate'
 import localforage from 'localforage'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import type { InlayAsset } from '../inlays'
@@ -307,6 +308,35 @@ describe('setInlayAsset', () => {
 
         const stored = await getInlayAssetBlob('generation-metadata')
         expect(text(new Uint8Array(await stored!.data.arrayBuffer())).includes('prompt\0{"a"}')).toBe(preserve)
+    })
+
+    test('stores a small image whose metadata inflates past the limit without it', async () => {
+        const encode = new TextEncoder()
+        const png = imageFixture('png')
+        const chunk = (type: string, data: Uint8Array) => {
+            const out = new Uint8Array(12 + data.length)
+            new DataView(out.buffer).setUint32(0, data.length)
+            out.set(encode.encode(type), 4)
+            out.set(data, 8)
+            return out
+        }
+        const source = new Uint8Array([
+            ...png.subarray(0, 33),
+            ...chunk('tEXt', encode.encode('prompt\0{"a"}')),
+            ...chunk('iTXt', new Uint8Array([...encode.encode('large'), 0, 1, 0, 0, 0, ...zlibSync(new Uint8Array(17 * 1024 * 1024))])),
+            ...png.subarray(33),
+        ])
+        canvasOutputMime = 'image/png'
+        canvasOutputData = png as Uint8Array<ArrayBuffer>
+        vi.mocked(getDatabase).mockReturnValue({ risunestInlayFormat: 'png', inlayPreserveMetadata: true } as any)
+        vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:large-metadata')
+
+        await setInlayAsset('large-metadata', {
+            data: new Blob([source], { type: 'image/png' }), ext: 'png', name: 'source.png', type: 'image',
+        })
+
+        const stored = await getInlayAssetBlob('large-metadata')
+        expect(new Uint8Array(await stored!.data.arrayBuffer())).toEqual(png)
     })
 
     test('encodes configured browser PNG with PNG metadata', async () => {

@@ -77,6 +77,39 @@ function readJpegExif(jpeg: Uint8Array): Uint8Array | null {
     return null
 }
 
+/** A 64x160 image that hides `json` the way NovelAI does. */
+function stealthPixels(json: string): Uint8ClampedArray {
+    const width = 64
+    const height = 160
+    const gz = fflate.gzipSync(enc.encode(json))
+    const bitLen = gz.length * 8
+    const stream = new Uint8Array([
+        ...enc.encode('stealth_pngcomp'),
+        (bitLen >>> 24) & 0xff,
+        (bitLen >>> 16) & 0xff,
+        (bitLen >>> 8) & 0xff,
+        bitLen & 0xff,
+        ...gz,
+    ])
+    const rgba = new Uint8ClampedArray(width * height * 4).fill(255)
+    let x = 0
+    let y = 0
+    for (const byte of stream) {
+        for (let b = 7; b >= 0; b--) {
+            rgba[(y * width + x) * 4 + 3] = ((byte >>> b) & 1) === 1 ? 255 : 254
+            if (++y === height) {
+                y = 0
+                x++
+            }
+        }
+    }
+    return rgba
+}
+
+function compressedText(key: string, zlib: Uint8Array): { type: string; data: Uint8Array } {
+    return { type: 'iTXt', data: new Uint8Array([...enc.encode(key), 0, 1, 0, 0, 0, ...zlib]) }
+}
+
 describe('inlayMetadata', () => {
     test('extracts PNG tEXt and UTF-8 iTXt chunks and restores them with valid CRC32', () => {
         const textData = new Uint8Array([...enc.encode('Software'), 0, ...enc.encode('NovelAI')])
@@ -87,13 +120,13 @@ describe('inlayMetadata', () => {
         ])
 
         const meta = extractMetadataFromBytes(png)
-        expect(meta.textChunks).toEqual({
+        expect(meta!.textChunks).toEqual({
             Software: 'NovelAI',
             Description: '1girl, 한글 프롬프트',
         })
 
-        const restored = injectMetadataIntoImage(makeMinimalPng(), 'png', meta, 1, 1)
-        expect(extractMetadataFromBytes(restored).textChunks).toEqual(meta.textChunks)
+        const restored = injectMetadataIntoImage(makeMinimalPng(), 'png', meta!, 1, 1)
+        expect(extractMetadataFromBytes(restored)!.textChunks).toEqual(meta!.textChunks)
 
         const view = new DataView(restored.buffer, restored.byteOffset, restored.byteLength)
         let pos = 8
@@ -107,33 +140,8 @@ describe('inlayMetadata', () => {
     })
 
     test('extracts NovelAI stealth_pngcomp metadata from column-major alpha LSBs', () => {
-        const width = 64
-        const height = 160
         const payload = { Description: '1girl, 한글 태그', Comment: '{"seed":42}' }
-        const gz = fflate.gzipSync(enc.encode(JSON.stringify(payload)))
-        const bitLen = gz.length * 8
-        const stream = new Uint8Array([
-            ...enc.encode('stealth_pngcomp'),
-            (bitLen >>> 24) & 0xff,
-            (bitLen >>> 16) & 0xff,
-            (bitLen >>> 8) & 0xff,
-            bitLen & 0xff,
-            ...gz,
-        ])
-        const rgba = new Uint8ClampedArray(width * height * 4).fill(255)
-        let x = 0
-        let y = 0
-        for (const byte of stream) {
-            for (let b = 7; b >= 0; b--) {
-                rgba[(y * width + x) * 4 + 3] = ((byte >>> b) & 1) === 1 ? 255 : 254
-                if (++y === height) {
-                    y = 0
-                    x++
-                }
-            }
-        }
-
-        expect(extractStealthMetadataFromPixels(rgba, width, height)).toEqual(payload)
+        expect(extractStealthMetadataFromPixels(stealthPixels(JSON.stringify(payload)), 64, 160)).toEqual(payload)
     })
 
     test('injects ComfyUI, NAI, and WebUI EXIF into WebP (upgrading VP8 and preserving VP8X flags)', () => {
@@ -218,5 +226,47 @@ describe('inlayMetadata', () => {
         const slimExif = latin1.decode(readJpegExif(slim)!)
         expect(slimExif).toContain('prompt:{"1":{}}')
         expect(slimExif).not.toContain('workflow:')
+    })
+
+    test.each([
+        ['one text', 1, 100_000, 100_000, 103_000],
+        ['the sum of texts', 4, 30_000, 100_000, 130_000],
+        ['the number of texts', 100, 1, 100_000, 110_000],
+    ])('reads no metadata from an image whose %s passes the limit', (_label, count, size, under, over) => {
+        const png = makeMinimalPng(Array.from({ length: count }, (_, index) =>
+            compressedText(`key${index}`, fflate.zlibSync(new Uint8Array(size).fill(97)))))
+        expect(extractMetadataFromBytes(png, under)).toBeNull()
+        expect(Object.keys(extractMetadataFromBytes(png, over)!.textChunks)).toHaveLength(count)
+    })
+
+    test('stops inflating at the limit', () => {
+        // Reading on to the damaged end would skip this text alone and keep the other one.
+        const damaged = fflate.zlibSync(new Uint8Array(3_000_000).fill(97)).subarray(0, -100)
+        const png = makeMinimalPng([{ type: 'tEXt', data: enc.encode('small\0text') }, compressedText('large', damaged)])
+        expect(extractMetadataFromBytes(png, 4_000_000)!.textChunks).toEqual({ small: 'text' })
+        expect(extractMetadataFromBytes(png, 100_000)).toBeNull()
+    })
+
+    test.each([
+        ['text', JSON.stringify({ Comment: 'a'.repeat(100_000) }), 100_000, 103_000],
+        ['number of members', JSON.stringify(Object.fromEntries(Array.from({ length: 100 }, (_, index) => [`k${index}`, '']))), 100_000, 110_000],
+    ])('reads no hidden metadata whose %s passes the limit', (_label, json, under, over) => {
+        const pixels = stealthPixels(json)
+        expect(extractStealthMetadataFromPixels(pixels, 64, 160, under)).toBeNull()
+        expect(extractStealthMetadataFromPixels(pixels, 64, 160, over)).toEqual(JSON.parse(json))
+    })
+
+    test('leaves out metadata that passes the limit when it is written', () => {
+        const jpeg = new Uint8Array([0xff, 0xd8, 0xff, 0xd9])
+        // Escaping takes six bytes for each letter.
+        const meta = (length: number) => ({ textChunks: { Comment: '한'.repeat(length) }, rawPngChunks: [] })
+        const webp = makeMinimalWebp(false)
+        expect(injectMetadataIntoImage(webp, 'webp', meta(1000), 8, 8, 5000)).toEqual(webp)
+        expect(readWebpExif(injectMetadataIntoImage(webp, 'webp', meta(1000), 8, 8, 7000))).not.toBeNull()
+        expect(injectMetadataIntoImage(jpeg, 'jpeg', meta(11_000), 8, 8)).toEqual(jpeg)
+        expect(readJpegExif(injectMetadataIntoImage(jpeg, 'jpeg', meta(10_000), 8, 8))).not.toBeNull()
+        const png = makeMinimalPng()
+        expect(injectMetadataIntoImage(png, 'png', meta(1000), 8, 8, 2000)).toEqual(png)
+        expect(injectMetadataIntoImage(png, 'png', meta(1000), 8, 8, 4000).length).toBeGreaterThan(3000)
     })
 })

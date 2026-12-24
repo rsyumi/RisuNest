@@ -26,7 +26,7 @@ use tauri::http::{
     Method, Request, Response, StatusCode,
 };
 use tauri::{AppHandle, Manager};
-use inlay_metadata::GenerationMetadata;
+use inlay_metadata::{GenerationMetadata, MAX_METADATA_BYTES};
 
 pub(crate) mod ipc;
 mod canvas;
@@ -695,7 +695,7 @@ fn encode_inlay_image<'a>(
                     return Ok(preserved);
                 }
                 if options.preserve_metadata {
-                    generation = GenerationMetadata::read(data, &mut decoder);
+                    generation = GenerationMetadata::read(data, &mut decoder, MAX_METADATA_BYTES);
                 }
             }
         }
@@ -748,7 +748,7 @@ fn encode_inlay_image<'a>(
         }
     }
     let mut generation = if options.preserve_metadata {
-        GenerationMetadata::read(data, &mut decoder)
+        GenerationMetadata::read(data, &mut decoder, MAX_METADATA_BYTES)
     } else {
         GenerationMetadata::default()
     };
