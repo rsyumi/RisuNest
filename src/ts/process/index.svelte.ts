@@ -21,7 +21,7 @@ import { replaceThoughtBlocks } from "../parser/thoughts";
 import { loadLoreBookV3Prompt } from "./lorebook.svelte";
 import { effectiveAuthorNote } from "../authorNotePresets";
 import { findCharacterbyId, getAuthorNoteDefaultText, getPersonaPrompt, getUserName, isLastCharPunctuation, trimUntilPunctuation, parseToggleSyntax, prebuiltAssetCommand } from "../util";
-import { requestChatData } from "./request/request";
+import { isTruncatedFinishReason, requestChatData } from "./request/request";
 import { stableDiff } from "./stableDiff";
 import { createPromptScriptOperationScope, processScript, processScriptFull, risuChatParser, type PromptScriptOperationScope } from "./scripts";
 import { exampleMessage } from "./exampleMessages";
@@ -3109,6 +3109,7 @@ conversationResources: GenerationConversationResources):Promise<boolean> {
         generationId,
         generationInfo,
         promptInfo,
+        isTruncatedFinishReason: (reason) => isTruncatedFinishReason(reason),
         removeIncompleteResponse: () => DBState.db.removeIncompleteResponse,
         streamingDisplayOptimizationMode: () =>
             DBState.db.streamingDisplayOptimizationMode ?? 'off',

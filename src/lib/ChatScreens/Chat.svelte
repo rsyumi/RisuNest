@@ -1141,6 +1141,16 @@
 
 {#snippet genInfo()}
     <div class="flex flex-col items-end">
+        {#if messageGenerationInfo?.truncated}
+            <div class="text-sm p-1 text-draculared border-darkborderc float-end mr-2 my-1 rounded-md flex justify-center items-center"
+                    title={language.truncatedMessage}
+            >
+                <Scissors size={20} />
+                <span class="ml-1">
+                    {language.truncated}
+                </span>
+            </div>
+        {/if}
         {#if messageGenerationInfo && (
             captureSettings
                 ? captureSettings.requestInfoInsideChat || captureSettings.aiLawApplies

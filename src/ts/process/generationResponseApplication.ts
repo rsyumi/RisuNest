@@ -1,5 +1,6 @@
 import { setStreamingConversation, clearStreamingConversation } from '../storage/streamingConversationRegistry'
 import { precomputedResponseVariants } from '../responseVariants'
+import { safeStructuredClone } from '../safeStructuredClone'
 import type { ActiveConversationSession } from '../storage/activeConversationSession'
 import type {
     Chat,
@@ -80,7 +81,10 @@ export interface GenerationResponseCallbacks {
 
 export interface ApplyGenerationResponseOptions {
     diagnostics?: GenerationDiagnosticTrace
-    response: requestDataResponse
+    response: requestDataResponse & {
+        /** The finish reason of each choice, in the order of the choices. */
+        finishReasons?: readonly (string | undefined)[]
+    }
     abortSignal: AbortSignal
     continueGeneration: boolean
     /** The message to continue, when it is not the last one any more. */
@@ -91,6 +95,8 @@ export interface ApplyGenerationResponseOptions {
     generationId: string
     generationInfo: MessageGenerationInfo
     promptInfo: MessagePresetInfo
+    /** Whether a finish reason means that a limit cut the answer off. */
+    isTruncatedFinishReason(reason: string): boolean
     removeIncompleteResponse(): boolean
     streamingDisplayOptimizationMode(): StreamingDisplayOptimizationMode
     ttsAutoSpeech(): boolean
@@ -163,6 +169,8 @@ export async function applyGenerationResponse(
         // A receipt that maps positions can bring another writer's rows, which only the reply follows.
         if (!commit.mapSessionIndex) options.operation.onConversationCommit?.(commit)
     }
+    const withFinishReason = (info: MessageGenerationInfo, reason: string | undefined): MessageGenerationInfo =>
+        reason ? { ...info, stopReason: reason, truncated: options.isTruncatedFinishReason(reason) } : info
     let outputPhase: ReturnType<typeof openGenerationOutputPhase> | undefined
     const startOutput = (phase: 'streaming' | 'processing') => {
         if (!outputPhase && generationChat?.id) {
@@ -321,6 +329,18 @@ export async function applyGenerationResponse(
             startOutput('streaming')
             const prefix = options.continueGeneration ? initialOutput.data : ''
             const outputMessageId = outputTarget.messageId
+            let finishReason: string | undefined
+            const commitText = (data: string): boolean => {
+                if (!options.continueGeneration) return outputTarget?.commitData(data) ?? false
+                // A continued message takes over the information of the answer that extends it.
+                const current = outputTarget?.snapshot()
+                return !!current && outputTarget!.commitMessage({
+                    ...current,
+                    data,
+                    generationInfo: options.generationInfo,
+                    promptInfo: options.promptInfo,
+                })
+            }
             const performanceMode = options.streamingDisplayOptimizationMode()
             // A Lua listener can fail on a partial response that it handles once complete,
             // so only the errors of the latest run, which saw the complete response, are shown.
@@ -352,11 +372,7 @@ export async function applyGenerationResponse(
                             ? { data: options.callbacks.reformatContent(prefix + snapshot), emoChanged: false }
                             : null
                     }
-                    if (
-                        outputTarget?.commitData(
-                            options.callbacks.reformatContent(prefix + snapshot),
-                        )
-                    ) {
+                    if (commitText(options.callbacks.reformatContent(prefix + snapshot))) {
                         options.callbacks.markResponseApplied()
                         options.operation.incrementReloadKeys()
                     }
@@ -383,14 +399,17 @@ export async function applyGenerationResponse(
                     abortSignal: options.abortSignal,
                     isOwned: outputTarget.isOwned,
                     getSnapshot: (value) => {
-                        const firstChunkKey = Object.keys(value)[0]
-                        const snapshot = value[firstChunkKey] || ''
+                        // Keys that start with two underscores carry stream state, not text.
+                        const textKey = Object.keys(value).find((key) => !key.startsWith('__'))
+                        if (textKey === undefined) return result
+                        const snapshot = value[textKey] || ''
                         return options.removeIncompleteResponse()
                             ? options.callbacks.trimIncompleteResponse(snapshot)
                             : snapshot
                     },
-                    onValue: (_value, snapshot) => {
+                    onValue: (value, snapshot) => {
                         result = snapshot
+                        finishReason = value['__finish_reason'] || finishReason
                     },
                     onEndOfStream: () => outputPhase?.endStream(),
                     processSemantic: async ({ value }, context) => {
@@ -401,7 +420,7 @@ export async function applyGenerationResponse(
                             context.signal,
                         )
                         if (processed === null || !context.canCommit()) return
-                        if (!outputTarget?.commitData(processed.data)) return
+                        if (!commitText(processed.data)) return
                         options.callbacks.markResponseApplied()
                         emoChanged = processed.emoChanged
                         options.operation.incrementReloadKeys()
@@ -409,9 +428,7 @@ export async function applyGenerationResponse(
                     },
                     processPreview: async ({ value }, context) => {
                         if (!context.canCommit()) return
-                        if (!outputTarget?.commitData(
-                            options.callbacks.reformatContent(prefix + value),
-                        )) return
+                        if (!commitText(options.callbacks.reformatContent(prefix + value))) return
                         options.callbacks.markResponseApplied()
                         options.operation.incrementReloadKeys()
                         checkpoints?.applied()
@@ -419,6 +436,14 @@ export async function applyGenerationResponse(
                     beforeCompletion: checkpoints ? () => checkpoints.checkpoint() : undefined,
                 })
                 streamCompleted = streamResult.completed
+                // Before the stream's end is shown, so the row is drawn once for both.
+                const finished = streamCompleted && finishReason ? outputTarget.snapshot() : null
+                if (finished) {
+                    outputTarget.commitMessage({
+                        ...finished,
+                        generationInfo: withFinishReason(finished.generationInfo ?? options.generationInfo, finishReason),
+                    })
+                }
             } finally {
                 checkpoints?.stop()
                 displayWork.release()
@@ -476,6 +501,12 @@ export async function applyGenerationResponse(
                 : options.response.type === 'multiline'
                     ? options.response.result
                     : []
+            const finishReasons = options.response.type === 'success'
+                ? [options.response.finishReason]
+                : options.response.type === 'multiline'
+                    ? options.response.finishReasons ?? []
+                    : []
+            const generationInfo = withFinishReason(options.generationInfo, finishReasons[0])
             const multilineRerolls: string[] = []
             let outputMessageId: string | undefined
             if (aggregateOutput) beginPhase('output-application')
@@ -562,7 +593,7 @@ export async function applyGenerationResponse(
                                     data: fallbackData,
                                     saying: options.sayingCharacterId,
                                     time: Date.now(),
-                                    generationInfo: options.generationInfo,
+                                    generationInfo,
                                     promptInfo: options.promptInfo,
                                     chatId: options.generationId,
                                 }) ?? false
@@ -580,7 +611,7 @@ export async function applyGenerationResponse(
                                     data: fallbackData,
                                     saying: options.sayingCharacterId,
                                     time: Date.now(),
-                                    generationInfo: options.generationInfo,
+                                    generationInfo,
                                     promptInfo: options.promptInfo,
                                     chatId: options.generationId,
                                 },
@@ -617,7 +648,7 @@ export async function applyGenerationResponse(
                             data: result,
                             saying: options.sayingCharacterId,
                             time: Date.now(),
-                            generationInfo: options.generationInfo,
+                            generationInfo,
                             promptInfo: options.promptInfo,
                             chatId: options.generationId,
                         })
@@ -645,7 +676,7 @@ export async function applyGenerationResponse(
                             data: result,
                             saying: options.sayingCharacterId,
                             time: Date.now(),
-                            generationInfo: options.generationInfo,
+                            generationInfo,
                             promptInfo: options.promptInfo,
                             chatId: options.generationId,
                         },
@@ -677,11 +708,13 @@ export async function applyGenerationResponse(
             if (aggregateOutput) endPhase('output-application')
             if (multilineRerolls.length > 1) {
                 const message = outputTarget?.snapshot()
-                if (
-                    message &&
-                    !outputTarget!.commitMessage(precomputedResponseVariants(message, multilineRerolls))
-                )
-                    return null
+                if (message) {
+                    const carrier = precomputedResponseVariants(message, multilineRerolls)
+                    carrier.responseVariants!.candidates.forEach(({ messages: [reply] }, index) => {
+                        reply.generationInfo = safeStructuredClone(withFinishReason(options.generationInfo, finishReasons[index]))
+                    })
+                    if (!outputTarget!.commitMessage(carrier)) return null
+                }
             }
 
             const outputChat = options.operation.getTargetChat()

@@ -1,6 +1,6 @@
 import 'fake-indexeddb/auto'
 import { expect, it, onTestFinished, vi } from 'vitest'
-import type { Chat, Database } from '../storage/database.svelte'
+import type { Chat, Database, MessageGenerationInfo } from '../storage/database.svelte'
 import { IndexedDbPersistentDataStore } from '../storage/indexedDbPersistentDataStore'
 import { createPersistentDataRuntime, capturePersistentRoot, capturePersistentPresets } from '../storage/persistentDataRuntime'
 import { applyGenerationResponse } from './generationResponseApplication'
@@ -13,8 +13,7 @@ import { installDisplayRecovery } from '../displayRecovery.svelte'
 import { manualTimers, recoveryStore } from '../displayRecovery.testSupport'
 import { createPersistenceCanonicalCapture } from '../storage/reactivePersistenceCapture.svelte'
 import { createPersistentSaveObserverHarness } from '../storage/tests/persistentSaveObserverHarness.svelte'
-import type { requestDataResponse } from './request/request'
-import type { GenerationResponseCallbacks } from './generationResponseApplication'
+import type { ApplyGenerationResponseOptions, GenerationResponseCallbacks } from './generationResponseApplication'
 
 vi.mock('../storage/database.svelte', () => ({ presetTemplate: {} }))
 vi.mock('../globalApi.svelte', () => ({ forageStorage: {} }))
@@ -63,7 +62,7 @@ it('streams through the real session and save coordinator and reopens the exact 
         }, { highWaterMark: 0 }) },
         abortSignal: new AbortController().signal, continueGeneration: false,
         sayingCharacterId: 'owner', ownerCharacterId: 'owner', generationId: 'generated', generationInfo: {} as any, promptInfo: {} as any,
-        removeIncompleteResponse: () => false, streamingDisplayOptimizationMode: () => 'off', ttsAutoSpeech: () => false,
+        isTruncatedFinishReason: reason => reason === 'length', removeIncompleteResponse: () => false, streamingDisplayOptimizationMode: () => 'off', ttsAutoSpeech: () => false,
         operation: {
             getCurrentSession: () => runtime.getActiveConversationSession(), getTargetChat: chat,
             isOwnerCurrent: () => true, publishTargetChat: (replacement) => { current.characters[0].chats[0] = replacement },
@@ -114,7 +113,7 @@ it('records a streamed chat that has no active conversation session under the ch
         }, { highWaterMark: 0 }) },
         abortSignal: new AbortController().signal, continueGeneration: false,
         sayingCharacterId: 'group-member', ownerCharacterId: 'group', generationId: 'generated', generationInfo: {} as any, promptInfo: {} as any,
-        removeIncompleteResponse: () => false, streamingDisplayOptimizationMode: () => 'off', ttsAutoSpeech: () => false,
+        isTruncatedFinishReason: reason => reason === 'length', removeIncompleteResponse: () => false, streamingDisplayOptimizationMode: () => 'off', ttsAutoSpeech: () => false,
         operation: {
             getCurrentSession: () => null, getTargetChat: () => chat,
             isOwnerCurrent: () => true, publishTargetChat: () => {},
@@ -251,7 +250,7 @@ async function openCompleteConversation(options: { capture: boolean }) {
 
 type CompleteConversation = Awaited<ReturnType<typeof openCompleteConversation>>
 
-function applyCheckpointedResponse(conversation: CompleteConversation, response: requestDataResponse, options: {
+function applyCheckpointedResponse(conversation: CompleteConversation, response: ApplyGenerationResponseOptions['response'], options: {
     callbacks?: Partial<GenerationResponseCallbacks>
     mode?: 'off' | 'balanced' | 'strong'
     abortSignal?: AbortSignal
@@ -259,11 +258,12 @@ function applyCheckpointedResponse(conversation: CompleteConversation, response:
     isOwnerCurrent?(): boolean
     flush?(): Promise<boolean>
     clock?: ReturnType<typeof virtualClock>
+    generationInfo?: MessageGenerationInfo
 } = {}) {
     return applyGenerationResponse({
         response, abortSignal: options.abortSignal ?? new AbortController().signal, continueGeneration: options.continueGeneration ?? false,
-        sayingCharacterId: 'owner', ownerCharacterId: 'owner', generationId: 'generated', generationInfo: {} as any, promptInfo: {} as any,
-        removeIncompleteResponse: () => false, streamingDisplayOptimizationMode: () => options.mode ?? 'off', ttsAutoSpeech: () => true,
+        sayingCharacterId: 'owner', ownerCharacterId: 'owner', generationId: 'generated', generationInfo: options.generationInfo ?? {}, promptInfo: {} as any,
+        isTruncatedFinishReason: reason => reason === 'length', removeIncompleteResponse: () => false, streamingDisplayOptimizationMode: () => options.mode ?? 'off', ttsAutoSpeech: () => true,
         operation: {
             getCurrentSession: () => conversation.runtime.getActiveConversationSession(), getTargetChat: conversation.chat,
             isOwnerCurrent: options.isOwnerCurrent ?? (() => true),
@@ -550,7 +550,7 @@ it('clears the streaming state of a windowed conversation when its stream is sto
         }, { highWaterMark: 0 }) },
         abortSignal: abort.signal, continueGeneration: false,
         sayingCharacterId: 'owner', ownerCharacterId: 'owner', generationId: 'generated', generationInfo: {} as any, promptInfo: {} as any,
-        removeIncompleteResponse: () => false, streamingDisplayOptimizationMode: () => 'off', ttsAutoSpeech: () => false,
+        isTruncatedFinishReason: reason => reason === 'length', removeIncompleteResponse: () => false, streamingDisplayOptimizationMode: () => 'off', ttsAutoSpeech: () => false,
         operation: {
             getCurrentSession: () => null, getTargetChat: () => windowChat,
             isOwnerCurrent: () => true, publishTargetChat: () => {},
@@ -569,4 +569,62 @@ it('clears the streaming state of a windowed conversation when its stream is sto
     await runtime.flushPendingData('windowed-stop')
     expect(runtime.getSelectedConversationMode()).toBe('windowed')
     expect((await store.readConversation('owner', 'chat'))?.value.message.map(message => message.data)).toEqual(['Prompt', 'Partial'])
+})
+
+function streamOf(...values: Record<string, string>[]): ApplyGenerationResponseOptions['response'] {
+    return { type: 'streaming', result: new ReadableStream({
+        start(controller) {
+            for (const value of values) controller.enqueue(value)
+            controller.close()
+        },
+    }) }
+}
+
+it.each([
+    ['a stream cut off by a limit', streamOf({ 0: 'Cut' }, { 0: 'Cut off', __finish_reason: 'length' }), 'Cut off', { stopReason: 'length', truncated: true }],
+    ['a stream whose last value has only the reason', streamOf({ 0: 'Whole' }, { __finish_reason: 'stop' }), 'Whole', { stopReason: 'stop', truncated: false }],
+    ['a stream without any text', streamOf({ __finish_reason: 'length' }), '', { stopReason: 'length', truncated: true }],
+    ['a stream without a reason', streamOf({ 0: 'Whole' }), 'Whole', {}],
+    ['a buffered answer', { type: 'success', result: 'Cut off', finishReason: 'length' }, 'Cut off', { stopReason: 'length', truncated: true }],
+    ['a buffered answer without a reason', { type: 'success', result: 'Whole' }, 'Whole', {}],
+] as [string, ApplyGenerationResponseOptions['response'], string, MessageGenerationInfo][])('stores why %s ended', async (_name, response, data, reason) => {
+    const conversation = await openCompleteConversation({ capture: true })
+    const applied = await applyCheckpointedResponse(conversation, response, { generationInfo: { inputTokens: 7 } })
+    applied!.release()
+    await conversation.runtime.acknowledgeGenerationCompletion()
+    const reply = (await conversation.stored())!.message[1]
+    expect(reply.data).toBe(data + ':processed')
+    expect(reply.generationInfo).toEqual({ inputTokens: 7, ...reason })
+})
+
+it.each(['streaming', 'buffered'] as const)('replaces the reason of a cut-off message that is continued (%s)', async (kind) => {
+    const conversation = await openCompleteConversation({ capture: true })
+    const apply = async (text: string, reason: string, inputTokens: number, continueGeneration: boolean) => {
+        const applied = await applyCheckpointedResponse(conversation, kind === 'streaming'
+            ? streamOf({ 0: text }, { 0: text, __finish_reason: reason })
+            : { type: 'success', result: text, finishReason: reason }, {
+            continueGeneration, generationInfo: { inputTokens }, callbacks: { processOutput: async data => ({ data, emoChanged: false }) },
+        })
+        applied!.release()
+        await conversation.runtime.acknowledgeGenerationCompletion()
+        return (await conversation.stored())!.message.slice(1).map(message => [message.data, message.generationInfo])
+    }
+    expect(await apply('Cut', 'length', 1, false)).toEqual([['Cut', { inputTokens: 1, stopReason: 'length', truncated: true }]])
+    expect(await apply(' off', 'stop', 2, true)).toEqual([['Cut off', { inputTokens: 2, stopReason: 'stop', truncated: false }]])
+})
+
+it('gives each of several answers its own reason', async () => {
+    const conversation = await openCompleteConversation({ capture: true })
+    const applied = await applyCheckpointedResponse(conversation, {
+        type: 'multiline', result: [['char', 'First'], ['char', 'Second'], ['char', 'Third']], finishReasons: ['stop', 'length'],
+    }, { generationInfo: { inputTokens: 7 }, callbacks: { processOutput: async data => ({ data, emoChanged: false }) } })
+    applied!.release()
+    await conversation.runtime.acknowledgeGenerationCompletion()
+    const reply = (await conversation.stored())!.message[1]
+    expect(reply.generationInfo).toEqual({ inputTokens: 7, stopReason: 'stop', truncated: false })
+    expect(reply.responseVariants!.candidates.map(({ messages: [message] }) => [message.data, message.generationInfo])).toEqual([
+        ['First', { inputTokens: 7, stopReason: 'stop', truncated: false }],
+        ['Second', { inputTokens: 7, stopReason: 'length', truncated: true }],
+        ['Third', { inputTokens: 7 }],
+    ])
 })
