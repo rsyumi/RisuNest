@@ -179,7 +179,7 @@
     })
 </script>
 
-<div class="mx-4 mb-2 flex min-w-0 flex-col gap-2">
+<div class="risu-composer-extra mx-4 mb-2 flex min-w-0 flex-col gap-2">
     {#if activeRequest}
         <div class="flex self-start bg-textcolor2 p-2 rounded-lg items-center">
             <div class="loadmove mx-2"></div>

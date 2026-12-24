@@ -1129,7 +1129,7 @@
                 const element = ensureElement(key, row.index)
                 currentRenderKeys.add(key)
                 renderConversationStart(key, element, totalMessages)
-                element.classList.remove('is-latest-chat-row')
+                element.classList.toggle('is-latest-chat-row', totalMessages === 0)
                 orderedElements.push(element)
                 continue
             }

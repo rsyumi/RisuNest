@@ -2050,6 +2050,27 @@
             </div>
         {:else if captureTheme === 'customHTML' && !blankMessage}
             {@render renderGuiHtmlPart(presentedLayout.gui!)}
+        {:else if captureTheme === 'aurora' && !blankMessage && (captureCharacter?.chaId ?? DBState.db.characters[selIdState.selId]?.chaId) !== "§playground"}
+            <!-- Aurora: the user's turns sit in bubbles on the right, replies flow as plain text -->
+            {#if role === 'user'}
+                <div class="risu-aurora-msg risu-aurora-user" class:risu-aurora-editing={inlineEditMode || editTranslationMode}>
+                    <div class="risu-aurora-bubble">{@render textBox()}</div>
+                    <div class="risu-aurora-tools">{@render iconButtons()}</div>
+                    <div class="risu-aurora-meta">{@render genInfo()}</div>
+                </div>
+            {:else}
+                <div class="risu-aurora-msg risu-aurora-char" class:risu-aurora-editing={inlineEditMode || editTranslationMode}>
+                    <div class="risu-aurora-head">
+                        {#if !hideCaptureIcon}
+                            {@render senderIcon({rounded: true, styleFix: 'height:1.75rem;width:1.75rem;min-width:1.75rem'})}
+                            <span class="risu-aurora-name">{name}</span>
+                        {/if}
+                        <div class="risu-aurora-meta">{@render genInfo()}</div>
+                        <div class="risu-aurora-tools">{@render iconButtons()}</div>
+                    </div>
+                    {@render textBox()}
+                </div>
+            {/if}
         {:else}
             {@render senderIcon({rounded: captureSettings?.roundIcons ?? DBState.db.roundIcons})}
             <span class="flex flex-col ml-4 w-full max-w-full min-w-0 text-black">

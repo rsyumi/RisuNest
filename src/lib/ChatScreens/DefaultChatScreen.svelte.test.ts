@@ -1143,6 +1143,8 @@ it('opens the onboarding from the side menu and from its optional floating butto
     setOnboarding()
     await domSettled()
     expect(floatingButton()).toBeNull()
+    // The menu belongs to the input bar, which places it.
+    expect(menuItem()!.closest('.risu-chat-input-bar')).not.toBeNull()
     menuItem()!.parentElement!.click()
     await domSettled()
     expect(onboardingModalStore.open).toBe(true)

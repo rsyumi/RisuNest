@@ -10,6 +10,8 @@
  * with pink clouds.
  */
 
+import { isMobile } from '../platform'
+
 export interface AuroraArtOptions {
     /** Size in CSS pixels */
     width: number
@@ -282,6 +284,18 @@ export function applyAuroraArt(dark: boolean): void {
 }
 
 /**
+ * Sets the classes on <html> that styles.css draws the theme from; returns a function that removes them.
+ */
+export function applyAuroraClasses(options: { dark: boolean, defaultFont: boolean }): () => void {
+    const classes = ['risu-aurora']
+    if (!options.dark) classes.push('risu-aurora-light')
+    if (options.defaultFont) classes.push('risu-aurora-font')
+    const root = document.documentElement
+    root.classList.add(...classes)
+    return () => root.classList.remove(...classes)
+}
+
+/**
  * Starts keeping the art in sync with the window size; returns a stop function.
  * `dark` picks the night sky over the dawn sky to match the color scheme.
  */
@@ -292,11 +306,18 @@ export function startAuroraArt(dark: boolean): () => void {
     let timer: ReturnType<typeof setTimeout> | undefined
     let ratioQuery: MediaQueryList | undefined
     const update = () => {
+        // A minimized window can report any size; it is measured again once it shows
+        if (document.hidden) {
+            return
+        }
         const w = window.innerWidth
         const h = window.innerHeight
         const ratio = window.devicePixelRatio || 1
-        if (ratio === lastRatio && Math.abs(w - lastWidth) < 64 && Math.abs(h - lastHeight) < 64) {
-            return
+        if (ratio === lastRatio && Math.abs(w - lastWidth) < 64) {
+            // On phones the on-screen keyboard takes height away and gives it back
+            if (Math.abs(h - lastHeight) < 64 || (isMobile && h < lastHeight)) {
+                return
+            }
         }
         lastWidth = w
         lastHeight = h
@@ -321,9 +342,11 @@ export function startAuroraArt(dark: boolean): () => void {
     update()
     watchRatio()
     window.addEventListener('resize', onResize)
+    document.addEventListener('visibilitychange', onResize)
     return () => {
         clearTimeout(timer)
         window.removeEventListener('resize', onResize)
+        document.removeEventListener('visibilitychange', onResize)
         ratioQuery?.removeEventListener('change', onRatioChange)
         ratioQuery = undefined
         renderToken++

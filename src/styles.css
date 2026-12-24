@@ -874,11 +874,6 @@ html.risu-aurora .setting-area {
   box-shadow: var(--aurora-shadow);
 }
 
-/* The sidebar slot has a fixed width for its slide, so it makes room for the two left margins above */
-html.risu-aurora .sidebar-layout-slot {
-  --sidebar-gutter-size: 1rem;
-}
-
 /* On narrow screens both slide over the chat, so they stay flush and flat on the shell */
 html.risu-aurora .risu-sidebar-overlay .rs-sidebar,
 html.risu-aurora .risu-sidebar-overlay .setting-area {
@@ -889,16 +884,12 @@ html.risu-aurora .risu-sidebar-overlay .setting-area {
   box-shadow: none;
 }
 
-html.risu-aurora .risu-sidebar-overlay .sidebar-layout-slot {
-  --sidebar-gutter-size: 0rem;
-}
-
 /* Stage: everything right of the sidebars is one inset, rounded window */
 html.risu-aurora .risu-main-stage {
   isolation: isolate;
-  overflow: hidden;
-  align-self: stretch;
-  height: auto;
+  /* Paint containment also clips fixed layers from card and module HTML to the rounded window */
+  contain: paint;
+  height: calc(100% - 1rem);
   margin: 0.5rem;
   border: 1px solid var(--aurora-line);
   border-radius: var(--aurora-radius);
@@ -906,9 +897,8 @@ html.risu-aurora .risu-main-stage {
   box-shadow: var(--aurora-shadow);
 }
 
-/* The mobile body is a plain block, so stretch cannot size the stage there */
-html.risu-aurora .risu-mobile-body > .risu-main-stage {
-  height: calc(100% - 1rem);
+html.risu-aurora .risu-mobile-body:has(.risu-main-stage) {
+  background-color: var(--aurora-shell);
 }
 
 html.risu-aurora .risu-main-stage::before {
@@ -926,9 +916,10 @@ html.risu-aurora .risu-stage-chat::before {
   mask-image: linear-gradient(#000, transparent 55%);
 }
 
+/* Sits beside the stage, so it adds the stage's margin */
 html.risu-aurora .risu-aurora-tab {
-  top: 0.75rem;
-  left: 0.75rem;
+  top: 1.25rem;
+  left: 1.25rem;
   width: 2.25rem;
   height: 2.25rem;
   border: 1px solid var(--aurora-line);
@@ -948,6 +939,11 @@ html.risu-aurora .risu-aurora-tab svg {
 }
 
 /* Messages: a centered column, user turns in bubbles, replies as plain text */
+html.risu-aurora .risu-chat > div {
+  /* wide code scrolls in its block instead of widening the row */
+  min-width: 0;
+}
+
 html.risu-aurora .risu-aurora-msg {
   display: flex;
   flex-direction: column;
@@ -986,24 +982,42 @@ html.risu-aurora .risu-aurora-bubble {
   background-color: var(--aurora-bubble);
 }
 
+/* An open editor takes the whole line, with its buttons below */
+html.risu-aurora .risu-aurora-editing .risu-aurora-bubble {
+  flex-basis: 100%;
+  max-width: 100%;
+}
+
 html.risu-aurora .risu-aurora-bubble .chattext {
   max-width: 100%;
 }
 
+/* A captured message ends with invisible characters that would add an empty line to the bubble */
+html.risu-aurora .chat-screenshot-capture-surface .risu-aurora-bubble .chattext {
+  display: block;
+}
+
+html.risu-aurora .chat-screenshot-capture-surface .risu-aurora-bubble .chattext > :last-child {
+  margin-bottom: -1lh;
+}
+
 html.risu-aurora .risu-aurora-head {
   display: flex;
+  /* A long model name or many buttons take a second line on phones */
+  flex-wrap: wrap;
   align-items: center;
   gap: 0.5rem;
   min-height: 2rem;
   margin-bottom: 0.25rem;
 }
 
-html.risu-aurora .risu-aurora-head > :first-child {
+html.risu-aurora .risu-aurora-head > :first-child:not(.risu-aurora-meta) {
   box-shadow: 0 0 0 1px var(--aurora-line-strong);
 }
 
 html.risu-aurora .risu-aurora-name {
   min-width: 0;
+  max-width: calc(100% - 2.25rem);
   overflow: hidden;
   font-size: 0.9375rem;
   font-weight: 600;
@@ -1012,23 +1026,37 @@ html.risu-aurora .risu-aurora-name {
   text-overflow: ellipsis;
 }
 
+html.risu-aurora .risu-aurora-meta {
+  max-width: 100%;
+}
+
 html.risu-aurora .risu-aurora-meta > div {
-  flex-direction: row;
+  flex-flow: row wrap;
   align-items: center;
   gap: 0.25rem;
 }
 
-html.risu-aurora .risu-aurora-meta button {
+html.risu-aurora .risu-aurora-meta > div > * {
   margin: 0;
   padding: 0.125rem 0.5rem;
   border: 1px solid var(--aurora-line);
   border-radius: 999px;
   font-size: 0.75rem;
   line-height: 1.25rem;
+  max-width: 100%;
+  white-space: nowrap;
+}
+
+html.risu-aurora .risu-aurora-meta > div > * > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+html.risu-aurora .risu-aurora-meta button:not(.text-blue-400) {
   color: var(--risu-theme-textcolor2);
 }
 
-html.risu-aurora .risu-aurora-meta button:hover {
+html.risu-aurora .risu-aurora-meta button:hover:not(:disabled) {
   --tw-ring-shadow: 0 0 #0000;
   background-color: var(--aurora-fill);
   color: var(--risu-theme-textcolor);
@@ -1047,7 +1075,7 @@ html.risu-aurora .risu-aurora-tools {
 }
 
 html.risu-aurora .risu-aurora-head .risu-aurora-tools {
-  flex: 1;
+  flex: 1 0 auto;
 }
 
 html.risu-aurora .risu-aurora-tools svg {
@@ -1064,9 +1092,28 @@ html.risu-aurora .risu-aurora-tools svg {
 
   html.risu-aurora .risu-chat:hover .risu-aurora-tools,
   html.risu-aurora .risu-aurora-tools:focus-within,
-  html.risu-aurora .chat-message-container:first-of-type .risu-aurora-tools {
+  html.risu-aurora .risu-aurora-editing .risu-aurora-tools,
+  html.risu-aurora .chat-message-container.is-latest-chat-row .risu-aurora-tools,
+  html.risu-aurora .chat-message-container.is-reroll-chat-row .risu-aurora-tools {
     opacity: 1;
   }
+}
+
+/* Tables, headings, links and code follow the color scheme and stay readable over the sky */
+html.risu-aurora .prose {
+  --tw-prose-body: var(--risu-theme-textcolor);
+  --tw-prose-headings: var(--risu-theme-textcolor);
+  --tw-prose-links: var(--risu-theme-textcolor);
+  --tw-prose-bold: var(--risu-theme-textcolor);
+  --tw-prose-quotes: var(--risu-theme-textcolor);
+  --tw-prose-captions: var(--risu-theme-textcolor2);
+  --tw-prose-th-borders: var(--aurora-line-strong);
+  --tw-prose-td-borders: var(--aurora-line);
+  --tw-prose-pre-bg: color-mix(in oklab, var(--aurora-shell) 88%, #000);
+}
+
+html.risu-aurora-light .prose {
+  --tw-prose-pre-bg: #1e293b;
 }
 
 html.risu-aurora .chattext :not(pre) > code {
@@ -1117,8 +1164,20 @@ html.risu-aurora .risu-chat-input-bar:focus-within {
   border-color: color-mix(in oklab, var(--risu-theme-textcolor) 28%, transparent);
 }
 
+/* The first shadow covers the messages that would show under the floating row and its corners */
 html.risu-aurora .risu-chat-input-bar.sticky {
   bottom: 0.75rem;
+  box-shadow: 0 0.75rem 0 0.375rem var(--aurora-surface), var(--aurora-shadow);
+}
+
+html.risu-aurora .risu-chat-input-bar.sticky::after {
+  content: "";
+  position: absolute;
+  top: calc(100% + 1px);
+  inset-inline: -1rem;
+  height: 1rem;
+  background-color: var(--aurora-surface);
+  pointer-events: none;
 }
 
 /* DefaultChatScreen sizes the textarea to its scrollHeight on every input */
@@ -1210,6 +1269,31 @@ html.risu-aurora .risu-chat-menu > div:hover {
   background-color: var(--aurora-fill);
 }
 
+/* Suggestions, attachments and panels above the composer keep to its column */
+html.risu-aurora .risu-composer-extra {
+  width: calc(100% - 2rem);
+  max-width: 48rem;
+  margin-inline: auto;
+}
+
+html.risu-aurora .risu-composer-extra .bg-textcolor2 {
+  border: 1px solid var(--aurora-line-strong);
+  border-radius: calc(0.875rem * var(--risu-radius-scale, 1));
+  background-color: var(--aurora-raised);
+}
+
+html.risu-aurora .risu-composer-extra button.bg-textcolor2:hover {
+  background-color: var(--aurora-bubble);
+}
+
+/* The scroll buttons float over messages, so they stay opaque instead of blurring them */
+html.risu-aurora [data-chat-scroll-nav] {
+  border-color: var(--aurora-line-strong);
+  background-color: var(--aurora-raised);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
 /* Popups and cards share one surface */
 html.risu-aurora .risu-chat-menu,
 html.risu-aurora .risu-card {
@@ -1237,6 +1321,10 @@ html.risu-aurora .risu-home > h1,
 html.risu-aurora .risu-home > h2 {
   letter-spacing: -0.02em;
   text-shadow: 0 0 24px var(--risu-theme-bgcolor);
+}
+
+html.risu-aurora .risu-home > :is(h1, h2) .text-textcolor2 {
+  color: var(--risu-theme-textcolor);
 }
 
 html.risu-aurora .risu-home-version,
@@ -1379,10 +1467,8 @@ html.risu-aurora .risu-sidebar-add > button:hover {
 
 /* The menu that drops out of the button keeps the bot list's own tone and stays inside its border */
 html.risu-aurora .risu-sidebar-popout {
-  left: 0;
-  width: 100%;
-  min-width: 0;
-  gap: 0;
+  width: min(100%, 5rem);
+  max-height: calc(100dvh - 5rem);
   border-color: var(--aurora-line);
   background-color: var(--aurora-surface);
 }
@@ -1391,8 +1477,18 @@ html.risu-aurora .risu-sidebar-overlay .risu-sidebar-popout {
   background-color: var(--aurora-shell);
 }
 
-html.risu-aurora .rs-sidebar > .border-b-selected {
+html.risu-aurora .rs-sidebar > .border-selected {
   border-color: var(--aurora-line);
+}
+
+/* The marker beside the open character is white in every theme */
+html.risu-aurora-light .rs-sidebar .bg-white {
+  background-color: var(--risu-theme-textcolor);
+}
+
+/* An open folder's frame closes inside the card in the single-column list */
+html.risu-aurora .sidebar-grid:not(.multiple) .folder-frame {
+  width: calc(100% - 0.5rem);
 }
 
 html.risu-aurora .risu-sidebar-tabs,

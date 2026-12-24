@@ -1,5 +1,21 @@
 import { describe, expect, it } from 'vitest'
-import { createRng, halftoneRadius, mistFade } from './auroraArt'
+import { applyAuroraClasses, createRng, halftoneRadius, mistFade } from './auroraArt'
+
+describe('applyAuroraClasses', () => {
+    it('marks the page for the color scheme and font, and leaves only other classes behind', () => {
+        const root = document.documentElement
+        root.className = 'other'
+        const classes = () => [...root.classList].sort()
+        const removeDark = applyAuroraClasses({ dark: true, defaultFont: true })
+        expect(classes()).toEqual(['other', 'risu-aurora', 'risu-aurora-font'])
+        removeDark()
+        const removeLight = applyAuroraClasses({ dark: false, defaultFont: false })
+        expect(classes()).toEqual(['other', 'risu-aurora', 'risu-aurora-light'])
+        removeLight()
+        expect(classes()).toEqual(['other'])
+        root.className = ''
+    })
+})
 
 describe('createRng', () => {
     it('repeats the same sequence for the same seed', () => {
