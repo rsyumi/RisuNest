@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { gzipSync } from 'node:zlib';
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { ArchiveWriter, ByteReader, ExportError, U32_MAX, encoder, keyHex, sourceOf, streamOf } from '../src/bytes.mjs';
 import { COLD_HEADER, JsonScan, references, scanDatabase } from '../src/scan.mjs';
 import { exportBackup, inlaySource } from '../src/export.mjs';
@@ -235,14 +235,31 @@ test('old base64 inlays decode in bounded chunks with an independent hash', asyn
     assert.equal(hash.digest('hex'), createHash('sha256').update(original).digest('hex'));
     assert(max <= 256 * 1024);
 });
-test('an unset upstream plugin storage block is written as an empty object', async () => {
-    const stored = rawBlock(11, 'pluginStorage', Buffer.from('{}'));
+test('an empty or null section is written as an empty list or object, and the others keep their bytes', async () => {
+    const sections = [[4, 'preset', 'presets'], [5, 'modules', 'modules'], [9, 'plugins', 'plugins'], [10, 'loadouts', 'loadouts'], [11, 'pluginStorage', 'pluginStorage']];
+    const written = async db => {
+        const sink = new MemorySink();
+        await exportBackup({ source: fixtureSource({ db }), sink });
+        return archive(sink.bytes).get('database.risudat');
+    };
     for (const compressed of [false, true]) {
-        for (const body of ['', ' \r\n\t']) {
-            const encoded = compressed ? gzipSync(Buffer.from(body)) : Buffer.from(body);
-            const sink = new MemorySink();
-            await exportBackup({ source: fixtureSource({ db: database({ compressed, pluginStorage: rawBlock(11, 'pluginStorage', encoded, compressed) }) }), sink });
-            assert.deepEqual(archive(sink.bytes).get('database.risudat'), database({ compressed, pluginStorage: stored }));
+        const all = body => database({ compressed, ...Object.fromEntries(sections.map(([type, name, option]) => {
+            const bytes = Buffer.from(body ?? (type === 11 ? '{}' : '[]'));
+            return [option, rawBlock(type, name, body !== undefined && compressed ? gzipSync(bytes) : bytes, body !== undefined && compressed)];
+        })) });
+        for (const body of ['', ' \r\n\t', 'null', ' null\n']) {
+            assert.deepEqual(await written(all(body)), all());
+            // The same bytes arriving one by one, read with and without an output.
+            const parts = [];
+            await scanDatabase(fragmented(all(body)), references(), undefined, undefined, undefined, async bytes => { parts.push(bytes.slice()); });
+            assert.deepEqual(Buffer.concat(parts), all());
+            await scanDatabase(fragmented(all(body)), references());
+        }
+        const large = database({ compressed, presets: [{ large: randomBytes(1024 * 1024).toString('hex') }] });
+        assert.deepEqual(await written(large), large);
+        for (const [type, name, option] of sections) {
+            const body = Buffer.from(type === 11 ? '[]' : '{}');
+            await assert.rejects(written(database({ [option]: rawBlock(type, name, compressed ? gzipSync(body) : body, compressed) })), error => error.code === 'invalidData');
         }
     }
     assert.throws(() => new JsonScan(() => {}).end(), error => error.code === 'truncated');

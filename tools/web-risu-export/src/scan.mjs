@@ -8,12 +8,16 @@ const MAX_STRING = 64 * 1024 * 1024;
 export const MAX_BLOCK = 1024 * 1024 * 1024;
 // Longer MessagePack strings cannot hold a reference, so they are skipped undecoded.
 const MAX_REFERENCE = 64 * 1024;
-// Plugin storage blocks are held so the caller can inline cold-stored values and an unset block,
-// which RisuNest 1.0.4 and older reject, becomes an empty object. Larger blocks stream through unchanged.
+// Plugin storage blocks are held so the caller can inline cold-stored values. Larger blocks stream through unchanged.
 const MAX_HELD_PLUGIN_STORAGE = MAX_STRING;
+// Parts of the database with a block of their own. RisuAI writes one the database does not have as an empty
+// body or null, which released RisuNest versions reject, so it is written as an empty list or object.
+const SECTIONS = [4, 5, 9, 10, 11];
+const emptySection = (type, label) => Uint8Array.of(type, 0, label.length, ...label, ...u32(2), ...encoder.encode(type === 11 ? '{}' : '[]'));
+// The encoded bytes kept back until the content of a section begins.
+const MAX_HELD_START = 1024 * 1024;
 export const PLUGIN_STORAGE_MARKERS = ['_coldpluginIndex', '_coldplugin'];
 export const pluginStorageHeader = length => Uint8Array.of(11, 0, 13, ...encoder.encode('pluginStorage'), ...u32(length));
-const EMPTY_PLUGIN_STORAGE = Uint8Array.of(...pluginStorageHeader(2), ...encoder.encode('{}'));
 
 // Token events avoid retaining enclosing characters, chats, or the root object.
 export class JsonScan {
@@ -193,10 +197,24 @@ async function* tap(parts, write) {
 async function* hold(parts, held) {
     for await (const part of parts) { held.push(part.slice()); yield part; }
 }
+// Writes the parts too, but only from the moment `begun` reports content or `start` holds its limit.
+async function* tapFrom(begun, parts, start, write) {
+    for await (const part of parts) {
+        if (start.open) {
+            start.held.push(part.slice()); start.size += part.length;
+            if (begun() || start.size > MAX_HELD_START) await release(start, write);
+        } else await write(part);
+        yield part;
+    }
+}
+async function release(start, write) {
+    start.open = false;
+    for (const part of start.held.splice(0)) await write(part);
+}
 // Output failures keep their own error instead of reading as malformed input.
 class OutputError { constructor(error) { this.error = error; } }
-// `write` receives the database to store: the source bytes, except that an empty
-// pluginStorage block becomes an empty object. A held pluginStorage block with cold-stored
+// `write` receives the database to store: the source bytes, except that a section
+// without content becomes an empty list or object. A held pluginStorage block with cold-stored
 // values is not written; it is returned as `pluginStorage` for the caller to append rewritten.
 export async function scanDatabase(stream, refs, signal, onChunk, maxDecodedBlockBytes = MAX_BLOCK, write = null) {
     const reader = new ByteReader(stream, signal, onChunk);
@@ -240,14 +258,17 @@ export async function scanDatabase(stream, refs, signal, onChunk, maxDecodedBloc
             const header = new Uint8Array(7 + nameLength);
             header.set(head); header.set(label, 3); header.set(size, 3 + nameLength);
             const held = write && type === 11 && length <= MAX_HELD_PLUGIN_STORAGE ? [] : null;
-            if (write && !held) await write(header);
+            const start = write && !held && SECTIONS.includes(type) ? { open: true, held: [header], size: 0 } : null;
+            if (write && !held && !start) await write(header);
             let characterId = null, rootType = null, coldPlugin = false;
+            const absent = () => rootType === null || rootType === 'null';
             const chatIds = [];
             const parts = reader.parts(length);
-            let block = streamOf(held ? hold(parts, held) : write ? tap(parts, write) : parts);
+            let block = streamOf(held ? hold(parts, held) : start ? tapFrom(() => !absent(), parts, start, write)
+                : write ? tap(parts, write) : parts);
             if (compression) block = block.pipeThrough(new DecompressionStream('gzip'));
             const decoded = await scanJson(block, (path, value) => {
-                if (!path.length) rootType = Array.isArray(value) ? 'array' : value && typeof value === 'object' ? 'object' : 'scalar';
+                if (!path.length) rootType = Array.isArray(value) ? 'array' : value === null ? 'null' : typeof value === 'object' ? 'object' : 'scalar';
                 if (path.length === 1 && path[0] === 'chaId') characterId = value;
                 // A character saved without its chats lists their IDs, and each chat has its own type 3 block.
                 // Both are copied unchanged; RisuNest joins them on restore. Other versions of the layout are refused.
@@ -270,11 +291,12 @@ export async function scanDatabase(stream, refs, signal, onChunk, maxDecodedBloc
                     refs.visitPluginStorage?.(path, value);
                 }
                 else if (![0, 9, 10, 12].includes(type)) refs.visit(path, value);
-            }, signal, maxDecodedBlockBytes, { maxString: [2, 3, 7].includes(type) ? MAX_STRING : maxDecodedBlockBytes, blank: type === 11, chat: type === 3 });
-            if (type === 11 && rootType === null) {
-                if (write && !held) fail('invalidData');
-                if (held) await write(EMPTY_PLUGIN_STORAGE);
+            }, signal, maxDecodedBlockBytes, { maxString: [2, 3, 7].includes(type) ? MAX_STRING : maxDecodedBlockBytes, blank: SECTIONS.includes(type), chat: type === 3 });
+            if (SECTIONS.includes(type) && absent()) {
+                if (write && !held && !start.open) fail('invalidData');
+                await write?.(emptySection(type, label));
             } else {
+                if (start?.open) await release(start, write);
                 if (type !== 3 && ([4, 5, 9, 10].includes(type) ? rootType !== 'array' : rootType !== 'object')) fail('invalidData');
                 if (held && coldPlugin && decoded <= MAX_HELD_PLUGIN_STORAGE) pluginStorage = { compression, parts: held };
                 else if (held) { await write(header); for (const part of held) await write(part); }

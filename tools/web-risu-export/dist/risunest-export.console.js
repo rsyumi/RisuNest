@@ -2987,9 +2987,11 @@
   var MAX_BLOCK = 1024 * 1024 * 1024;
   var MAX_REFERENCE = 64 * 1024;
   var MAX_HELD_PLUGIN_STORAGE = MAX_STRING;
+  var SECTIONS = [4, 5, 9, 10, 11];
+  var emptySection = (type, label) => Uint8Array.of(type, 0, label.length, ...label, ...u32(2), ...encoder.encode(type === 11 ? "{}" : "[]"));
+  var MAX_HELD_START = 1024 * 1024;
   var PLUGIN_STORAGE_MARKERS = ["_coldpluginIndex", "_coldplugin"];
   var pluginStorageHeader = (length) => Uint8Array.of(11, 0, 13, ...encoder.encode("pluginStorage"), ...u32(length));
-  var EMPTY_PLUGIN_STORAGE = Uint8Array.of(...pluginStorageHeader(2), ...encoder.encode("{}"));
   var JsonScan = class {
     constructor(visit, { maxString = MAX_STRING, blank = false, cold = false, chat = false } = {}) {
       this.visit = visit;
@@ -3216,6 +3218,20 @@
       yield part;
     }
   }
+  async function* tapFrom(begun, parts, start, write) {
+    for await (const part of parts) {
+      if (start.open) {
+        start.held.push(part.slice());
+        start.size += part.length;
+        if (begun() || start.size > MAX_HELD_START) await release(start, write);
+      } else await write(part);
+      yield part;
+    }
+  }
+  async function release(start, write) {
+    start.open = false;
+    for (const part of start.held.splice(0)) await write(part);
+  }
   var OutputError = class {
     constructor(error) {
       this.error = error;
@@ -3273,14 +3289,16 @@
         header.set(label, 3);
         header.set(size, 3 + nameLength);
         const held = write && type === 11 && length <= MAX_HELD_PLUGIN_STORAGE ? [] : null;
-        if (write && !held) await write(header);
+        const start = write && !held && SECTIONS.includes(type) ? { open: true, held: [header], size: 0 } : null;
+        if (write && !held && !start) await write(header);
         let characterId = null, rootType = null, coldPlugin = false;
+        const absent = () => rootType === null || rootType === "null";
         const chatIds = [];
         const parts = reader.parts(length);
-        let block = streamOf(held ? hold(parts, held) : write ? tap(parts, write) : parts);
+        let block = streamOf(held ? hold(parts, held) : start ? tapFrom(() => !absent(), parts, start, write) : write ? tap(parts, write) : parts);
         if (compression) block = block.pipeThrough(new DecompressionStream("gzip"));
         const decoded = await scanJson(block, (path, value) => {
-          if (!path.length) rootType = Array.isArray(value) ? "array" : value && typeof value === "object" ? "object" : "scalar";
+          if (!path.length) rootType = Array.isArray(value) ? "array" : value === null ? "null" : typeof value === "object" ? "object" : "scalar";
           if (path.length === 1 && path[0] === "chaId") characterId = value;
           if (type === 7 && path[0] === "chats") {
             if (path.length === 2 && path[1] === "__risuSplitChats" && value !== 1) fail("unsupported");
@@ -3300,11 +3318,12 @@
             if (path.length === 1 && PLUGIN_STORAGE_MARKERS.includes(path[0])) coldPlugin = true;
             refs.visitPluginStorage?.(path, value);
           } else if (![0, 9, 10, 12].includes(type)) refs.visit(path, value);
-        }, signal3, maxDecodedBlockBytes, { maxString: [2, 3, 7].includes(type) ? MAX_STRING : maxDecodedBlockBytes, blank: type === 11, chat: type === 3 });
-        if (type === 11 && rootType === null) {
-          if (write && !held) fail("invalidData");
-          if (held) await write(EMPTY_PLUGIN_STORAGE);
+        }, signal3, maxDecodedBlockBytes, { maxString: [2, 3, 7].includes(type) ? MAX_STRING : maxDecodedBlockBytes, blank: SECTIONS.includes(type), chat: type === 3 });
+        if (SECTIONS.includes(type) && absent()) {
+          if (write && !held && !start.open) fail("invalidData");
+          await write?.(emptySection(type, label));
         } else {
+          if (start?.open) await release(start, write);
           if (type !== 3 && ([4, 5, 9, 10].includes(type) ? rootType !== "array" : rootType !== "object")) fail("invalidData");
           if (held && coldPlugin && decoded <= MAX_HELD_PLUGIN_STORAGE) pluginStorage = { compression, parts: held };
           else if (held) {

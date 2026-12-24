@@ -14,10 +14,10 @@ export function rawBlock(type, name, body, compressed = false) {
 }
 // `pluginStorage` is the stored value, or a Buffer holding the whole encoded block.
 // `blocks` adds [type, name, value] entries listed in the root directory.
-export function database({ compressed = false, root = {}, character = {}, modules = [], presets = [], pluginStorage = {}, blocks = [] } = {}) {
+export function database({ compressed = false, root = {}, character = {}, modules = [], presets = [], plugins = [], loadouts = [], pluginStorage = {}, blocks = [] } = {}) {
     const entries = [
-        [4, 'preset', presets], [5, 'modules', modules], [9, 'plugins', []],
-        [10, 'loadouts', []], [11, 'pluginStorage', pluginStorage], [0, 'config', { version: 1 }],
+        [4, 'preset', presets], [5, 'modules', modules], [9, 'plugins', plugins],
+        [10, 'loadouts', loadouts], [11, 'pluginStorage', pluginStorage], [0, 'config', { version: 1 }],
         [2, 'character-1', { chaId: 'character-1', type: 'character', name: 'Synthetic', chats: [], ...character }], ...blocks
     ];
     entries.unshift([1, 'root', { formatversion: 7, __directory: entries.map(e => e[1]), ...root }]);

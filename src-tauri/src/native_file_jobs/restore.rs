@@ -1759,6 +1759,7 @@ fn parse_and_stage<R: Read>(
             continue;
         }
 
+        let optional = matches!(block_type, 4 | 5 | 9 | 10 | 11);
         let (mut value, decoded_bytes) = read_block_value(
             reader,
             &name,
@@ -1766,8 +1767,14 @@ fn parse_and_stage<R: Read>(
             encoded_length,
             limits,
             job,
-            block_type == 11 && name == "pluginStorage",
+            optional,
         )?;
+        // Upstream writes a section the database does not have as an empty body, or as null.
+        if optional && value.is_null() {
+            reader.counts.blocks += 1;
+            reader.complete_item()?;
+            continue;
+        }
 
         match block_type {
             0 if name == "config" => {
@@ -1990,7 +1997,7 @@ fn read_block_value<R: Read>(
     encoded_length: u64,
     limits: RestoreLimits,
     job: &dyn RestoreControl,
-    blank_is_empty_object: bool,
+    blank_is_null: bool,
 ) -> Result<(Value, usize), NativeJobError> {
     let block = EncodedBlockReader {
         reader,
@@ -2002,7 +2009,7 @@ fn read_block_value<R: Read>(
         }
         let decoded = DecodedLimitReader::new(block, limits.max_decoded_block_bytes, job, name);
         let mut buffered = BufReader::with_capacity(READ_CHUNK_BYTES, decoded);
-        let value = read_block_json(&mut buffered, blank_is_empty_object)
+        let value = read_block_json(&mut buffered, blank_is_null)
             .map_err(|error| json_error(name, compression, error, job))?;
         if !buffered.buffer().is_empty() || buffered.get_ref().inner.remaining != 0 {
             return Err(corrupt(format!("trailing data in block {name}")));
@@ -2014,7 +2021,7 @@ fn read_block_value<R: Read>(
     let decoder = GzDecoder::new(buffered);
     let decoded = DecodedLimitReader::new(decoder, limits.max_decoded_block_bytes, job, name);
     let mut json_reader = BufReader::with_capacity(READ_CHUNK_BYTES, decoded);
-    let value = read_block_json(&mut json_reader, blank_is_empty_object)
+    let value = read_block_json(&mut json_reader, blank_is_null)
         .map_err(|error| json_error(name, compression, error, job))?;
     let decoded_bytes = json_reader.get_ref().completed as usize;
     let mut decoded = json_reader.into_inner();
@@ -2035,17 +2042,15 @@ fn read_block_value<R: Read>(
     Ok((value, decoded_bytes))
 }
 
-// Upstream writes an unset pluginCustomStorage as an empty body and its decoder
-// skips the block, which leaves the storage empty.
 fn read_block_json<R: BufRead>(
     reader: &mut R,
-    blank_is_empty_object: bool,
+    blank_is_null: bool,
 ) -> Result<Value, serde_json::Error> {
-    if blank_is_empty_object {
+    if blank_is_null {
         loop {
             let buffer = reader.fill_buf().map_err(serde_json::Error::io)?;
             if buffer.is_empty() {
-                return Ok(Value::Object(Map::new()));
+                return Ok(Value::Null);
             }
             let blank = buffer
                 .iter()
@@ -5133,23 +5138,59 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn strict_block_restore_reads_an_unset_upstream_plugin_storage_as_empty() {
-        // Upstream encodes JSON.stringify(undefined) as a zero-byte body, gzip of nothing when compressed.
-        for (compression, body) in [(0, Vec::new()), (1, gzip(b"")), (0, b" \r\n\t".to_vec()), (1, gzip(b"\n"))] {
+    fn strict_block_restore_reads_an_empty_or_null_section_as_one_the_save_does_not_have() {
+        let sections = [
+            (4, "preset", "botPresets"), (5, "modules", "modules"), (10, "loadouts", "loadouts"),
+            (9, "plugins", "plugins"), (11, "pluginStorage", "pluginCustomStorage"),
+        ];
+        // Without its section, a value the root holds is the one that counts.
+        let restored = |blocks: Vec<Vec<u8>>| {
             let (directory, sink) = fixture();
-            let mut blocks = valid_blocks();
-            blocks[5] = raw_block(11, compression, "pluginStorage", &body);
-            let source = directory.path().join("unset-plugin-storage.risudat");
+            let source = directory.path().join("absent-section.risudat");
             fs::write(&source, save_bytes(blocks)).unwrap();
             let job = JobRegistry::default().create(JobKind::RestoreBlockRisuSave).unwrap();
             restore_block_risu_save_path(&source, 1, &job, &sink).unwrap();
             let restored = sink.store.lock().unwrap().materialize(Some(2)).unwrap();
-            assert_eq!(restored["pluginCustomStorage"], json!({}));
             assert_eq!(restored["characters"][0]["chaId"], "char-1");
+            assert_eq!(restored["username"], "Imported");
+            sections.map(|(_, _, field)| restored[field].clone())
+        };
+        let held_by_root = json!([{ "id": "root", "name": "Root" }]);
+        let mut root = json!({ "username": "Imported", "pluginCustomStorage": { "root": 1 }, "__directory": ["char-1", "config"] });
+        for (_, _, field) in &sections[..3] {
+            root[*field] = held_by_root.clone();
         }
-        let mut plugins = valid_blocks();
-        plugins[4] = raw_block(9, 0, "plugins", b"");
-        assert_failed_restore_preserves_active(&save_bytes(plugins), "invalid JSON in block plugins");
+        let directory = |names: &[&str]| {
+            let mut root = root.clone();
+            root["__directory"].as_array_mut().unwrap().extend(names.iter().map(|name| json!(name)));
+            block(1, true, "root", &root)
+        };
+        let mut without = valid_blocks();
+        without[0] = directory(&[]);
+        without.drain(1..6);
+        let expected = restored(without);
+        assert_eq!(expected[0][0]["name"], "Root");
+        assert_eq!(expected[4], json!({ "root": 1 }));
+
+        for (compression, body) in [
+            (0, Vec::new()), (1, gzip(b"")), (0, b" \r\n\t".to_vec()), (1, gzip(b"\n")),
+            (0, b"null".to_vec()), (1, gzip(b" null\n")),
+        ] {
+            let mut blocks = valid_blocks();
+            blocks[0] = directory(&sections.map(|(_, name, _)| name));
+            for (index, (kind, name, _)) in sections.iter().enumerate() {
+                blocks[index + 1] = raw_block(*kind, compression, name, &body);
+            }
+            assert_eq!(restored(blocks), expected, "compression {compression}, body {body:?}");
+        }
+        for (index, (kind, name, _)) in sections.iter().enumerate() {
+            let mut blocks = valid_blocks();
+            blocks[index + 1] = raw_block(*kind, 0, name, b"0");
+            assert_failed_restore_preserves_active(&save_bytes(blocks), &format!("{name} block must be a JSON"));
+        }
+        let mut blocks = valid_blocks();
+        blocks[0] = raw_block(1, 0, "root", b"null");
+        assert_failed_restore_preserves_active(&save_bytes(blocks), "root block must be a JSON object");
     }
 
     #[test]
@@ -6156,7 +6197,7 @@ pub(super) mod tests {
         assert_failed_restore_preserves_active(&save_bytes(modules), "modules block");
 
         let mut plugins = valid_blocks();
-        plugins[4] = block(9, false, "plugins", &json!(null));
+        plugins[4] = block(9, false, "plugins", &json!({ "not": "an array" }));
         assert_failed_restore_preserves_active(&save_bytes(plugins), "plugins block");
 
         let mut plugin_storage = valid_blocks();
