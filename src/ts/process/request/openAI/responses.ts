@@ -13,6 +13,7 @@ import type { RequestDataArgumentExtended, requestDataResponse, StreamResponseCh
 import { applyAdditionalParameters, applyParameters, getAdditionalParameters, isReasoningCapabilityParameter } from '../shared'
 
 import type { OpenAIChatExtra, ResponseFunctionCallItem, ResponseInputItem, ResponseItem, ResponseOutputItem } from './types'
+import { createEventDataReader } from '../eventStreamData'
 import { getLocalNetworkRequestOptions, type LocalNetworkRequestOptions } from './shared'
 import { addPromptCacheBreakpoint, getGPT56PromptCacheKey, isGPT56Model, responsesCacheableContentTypes } from './promptCache'
 
@@ -592,7 +593,7 @@ async function requestHTTPResponsesAPI(requestURL:string, body:any, headers:Reco
 function getResponsesTranStream(arg:RequestDataArgumentExtended):TransformStream<Uint8Array, StreamResponseChunk>{
     const db = getDatabase()
     const decoder = new TextDecoder()
-    let buffer = ''
+    const readEventData = createEventDataReader()
     let text = ''
     let reasoning = ''
     let error = ''
@@ -676,21 +677,9 @@ function getResponsesTranStream(arg:RequestDataArgumentExtended):TransformStream
         }
     }
 
-    const processBufferedEvents = (controller:TransformStreamDefaultController<StreamResponseChunk>, final = false) => {
-        const events = buffer.split(/\r?\n\r?\n/)
-        buffer = events.pop() ?? ''
-        if(final && buffer.trim()){
-            events.push(buffer)
-            buffer = ''
-        }
-
+    const processEvents = (controller:TransformStreamDefaultController<StreamResponseChunk>, text:string, final = false) => {
         let emitted = false
-        for(const rawEvent of events){
-            const dataLines = rawEvent.split(/\r?\n/).filter((line) => line.startsWith('data:')).map((line) => line.replace(/^data:\s?/, ''))
-            if(dataLines.length === 0){
-                continue
-            }
-            const data = dataLines.join('\n')
+        for(const data of readEventData(text, final)){
             if(data === '[DONE]'){
                 emit(controller)
                 emitted = true
@@ -708,12 +697,10 @@ function getResponsesTranStream(arg:RequestDataArgumentExtended):TransformStream
 
     return new TransformStream<Uint8Array, StreamResponseChunk>({
         transform(chunk, controller) {
-            buffer += decoder.decode(chunk, { stream: true })
-            processBufferedEvents(controller)
+            processEvents(controller, decoder.decode(chunk, { stream: true }))
         },
         flush(controller) {
-            buffer += decoder.decode()
-            if(!processBufferedEvents(controller, true)){
+            if(!processEvents(controller, decoder.decode(), true)){
                 emit(controller)
             }
         }

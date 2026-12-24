@@ -133,9 +133,23 @@ describe('Google/Gemini stream parser', () => {
     })
 
     it('joins multiple data lines in one SSE event', async () => {
-        const texts = await streamChat(['data: {"candidates":\ndata: [{"content":{"parts":[{"text":"Hi"}]}}]}\n\n'])
+        const texts = await streamChat([
+            'data: {"candidates":\ndata: [{"content":{"parts":[{"text":"Hi"}]}}]}\n\n',
+            'data: {"candidates":[{"content":{"parts":[{"text":" there"}]}}]\ndata: }\n\n',
+        ])
 
-        expect(texts.at(-1)).toBe('Hi')
+        expect(texts.at(-1)).toBe('Hi there')
+    })
+
+    it.each([
+        ['a line in each chunk', '\n', /.*\n/g],
+        ['lines split between chunks', '\n', /[^]{1,7}/g],
+        ['CRLF lines split between chunks', '\r\n', /[^]{1,7}/g],
+    ])('streams events separated by a single newline, with %s', async (_name, newline, chunk) => {
+        const lines = ['ping', ...['Hel', 'lo', '!'].map((text) => JSON.stringify({ candidates: [{ content: { parts: [{ text }] } }] })), '[DONE]']
+        const texts = await streamChat(lines.map((line) => `data: ${line}${newline}`).join('').match(chunk)!)
+
+        expect([...new Set(texts)]).toEqual(['Hel', 'Hello', 'Hello!'])
     })
 
     it('parses split lines, stores each signature once and runs the call once', async () => {

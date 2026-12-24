@@ -12,6 +12,7 @@ import { addFetchLog } from "src/ts/globalApi.svelte"
 import type { RequestDataArgumentExtended, requestDataResponse, StreamResponseChunk } from './request'
 import { applyAdditionalParameters, applyParameters, getAdditionalParameters, type LLMParameter } from './shared'
 import { bodyIntercepterStore } from "src/ts/stores.svelte"
+import { createEventDataReader } from './eventStreamData'
 
 type GeminiFunctionCall = {
     id?: string;
@@ -981,7 +982,7 @@ function getTranStream(args:{
     saveSignature:boolean
 }):TransformStream<Uint8Array, StreamResponseChunk> {
     const decoder = new TextDecoder()
-    let buffer = ''
+    const readEventData = createEventDataReader()
     let streamDone = false
     const readed = initStreamState()
     const toolCallsData: GeminiFunctionCall[] = []
@@ -1071,36 +1072,19 @@ function getTranStream(args:{
         return false
     }
 
-    const processBufferedEvents = (control:TransformStreamDefaultController<StreamResponseChunk>, final = false) => {
-        const events = buffer.split(/\r\n\r\n|\n\n|\r\r/)
-        buffer = events.pop() ?? ''
-
-        if(final && buffer.trim()){
-            events.push(buffer)
-            buffer = ''
-        }
-
+    const processEvents = (control:TransformStreamDefaultController<StreamResponseChunk>, text:string, final = false) => {
         let updated = false
-        for(const rawEvent of events){
-            const dataLines = rawEvent
-                .split(/\r\n|\r|\n/)
-                .filter((line) => line.startsWith('data:'))
-                .map((line) => line.replace(/^data:\s?/, ''))
-            if(dataLines.length === 0){
-                continue
-            }
-
-            updated = applyStreamData(dataLines.join('\n')) || updated
+        for(const data of readEventData(text, final)){
+            updated = applyStreamData(data) || updated
             if(streamDone){
                 emit(control)
-                return true
+                return
             }
         }
 
         if(updated){
             emit(control)
         }
-        return updated
     }
 
     return new TransformStream<Uint8Array, StreamResponseChunk>({
@@ -1108,15 +1092,13 @@ function getTranStream(args:{
             if(streamDone){
                 return
             }
-            buffer += decoder.decode(chunk, { stream: true })
-            processBufferedEvents(control)
+            processEvents(control, decoder.decode(chunk, { stream: true }))
         },
         flush(control) {
             if(streamDone){
                 return
             }
-            buffer += decoder.decode()
-            processBufferedEvents(control, true)
+            processEvents(control, decoder.decode(), true)
         }
     });
 }

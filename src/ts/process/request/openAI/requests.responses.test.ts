@@ -240,9 +240,12 @@ describe('OpenAI chat completions stream parser', () => {
     })
 
     it('joins multiple data lines in one SSE event', async () => {
-        const chunks = await streamChat(['data: {"choices":\ndata: [{"delta":{"content":"Hi"},"index":0}]}\n\n'])
+        const chunks = await streamChat([
+            'data: {"choices":\ndata: [{"delta":{"content":"Hi"},"index":0}]}\n\n',
+            'data: {"choices":[{"delta":{"content":" there"},"index":0}]\ndata: }\n\n',
+        ])
 
-        expect(chunks.at(-1)?.['0']).toBe('Hi')
+        expect(chunks.at(-1)?.['0']).toBe('Hi there')
     })
 
     it('waits for split JSON lines, accumulates tool call deltas and runs the call once', async () => {
@@ -300,6 +303,35 @@ describe('OpenAI chat completions stream parser', () => {
         ], { multiGen: true })
 
         expect(chunks.at(-1)?.['0']).toBe('AC')
+    })
+})
+
+describe('events separated by a single newline', () => {
+    const request = { aiModel: 'gpt-fixture', formated: [{ role: 'user', content: 'synthetic' }], useStreaming: true }
+
+    it.each([
+        ['chat completions', 'a line in each chunk', '\n', /.*\n/g],
+        ['chat completions', 'lines split between chunks', '\n', /[^]{1,7}/g],
+        ['chat completions', 'CRLF lines split between chunks', '\r\n', /[^]{1,7}/g],
+        ['Responses', 'a line in each chunk', '\n', /.*\n/g],
+        ['Responses', 'lines split between chunks', '\n', /[^]{1,7}/g],
+    ] as const)('streams %s with %s', async (api, _name, newline, chunk) => {
+        const event = (text: string) => api === 'Responses'
+            ? { type: 'response.output_text.delta', delta: text }
+            : { choices: [{ delta: { content: text }, index: 0 }] }
+        const lines = ['ping', ...['Hel', 'lo', '!'].map((text) => JSON.stringify(event(text))), '[DONE]']
+        mocks.fetchNative.mockReset().mockResolvedValueOnce({
+            status: 200,
+            headers: { get: () => 'text/event-stream' },
+            body: sseStream(lines.map((line) => `data: ${line}${newline}`).join('').match(chunk)!),
+        })
+        const response = api === 'Responses'
+            ? await requestOpenAIResponseAPI(baseArg(request))
+            : await requestOpenAI(baseArg({ ...request, customURL: 'http://localhost:11434/v1/chat/completions' }))
+        expect(response.type).toBe('streaming')
+        const chunks = await collectStream(response.result as ReadableStream<Record<string, string>>)
+
+        expect([...new Set(chunks.map((value) => value['0']))].filter(Boolean)).toEqual(['Hel', 'Hello', 'Hello!'])
     })
 })
 
