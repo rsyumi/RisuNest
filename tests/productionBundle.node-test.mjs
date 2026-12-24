@@ -140,10 +140,7 @@ test("rejects retired backup modules, commands, and magic in product chunks and 
   }
 });
 
-test("rejects retired GGUF code while preserving Pyodide scripting", () => {
-  assertProductionBundle([
-    chunk({ "/src/ts/process/pyworker.ts": {} }, "loadPyodide()"),
-  ]);
+test("rejects retired GGUF code", () => {
   const local = "/src/ts/process/models/local.ts";
   assert.throws(
     () => assertProductionBundle([chunk({ [local]: {} })]),

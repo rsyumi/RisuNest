@@ -65,6 +65,7 @@ describe('PlaygroundInlayExplorer native previews', () => {
             inlayType: 'image',
             width: 800,
             height: 600,
+            metadata: { createdAt: 1_700_000_000_000 },
         }])
         inlayMocks.getInlayAssetRenderUrl.mockResolvedValue('http://risuasset.localhost/photo-id')
     })
@@ -139,6 +140,7 @@ describe('PlaygroundInlayExplorer native previews', () => {
         expect(inlayMocks.getInlayAssetBlob).not.toHaveBeenCalled()
         expect(target.querySelector('img')?.getAttribute('src')).toBe('http://risuasset.localhost/photo-id')
         expect(target.textContent).toContain('4.0 KB')
+        expect(target.textContent).toContain(new Date(1_700_000_000_000).toLocaleString())
     })
 
     test('uses the original native URL for AVIF images', async () => {

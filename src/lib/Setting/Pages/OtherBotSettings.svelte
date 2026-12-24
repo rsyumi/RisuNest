@@ -25,6 +25,21 @@
 
     let submenu = $state(DBState.db.useLegacyGUI ? -1 : 0);
 
+    async function importComfyWorkflow() {
+        const file = await selectSingleFile(['json'])
+        if (!file) {
+            return
+        }
+        const text = new TextDecoder().decode(file.data)
+        try {
+            JSON.parse(text)
+        } catch {
+            alertError(language.comfyWorkflowInvalidJson)
+            return
+        }
+        DBState.db.comfyConfig.workflow = text
+    }
+
     // HypaV3
     $effect(() => {
         const settings = DBState.db.hypaV3Presets?.[DBState.db.hypaV3PresetId]?.settings;
@@ -229,7 +244,7 @@
 
 
 {#if submenu !== -1}
-    <div class="flex w-full rounded-md border border-darkborderc mb-4">
+    <div class="flex w-full rounded-md border border-darkborderc mb-4 risu-seg">
         <button onclick={() => {
             submenu = 0
         }} class="p-2 flex-1 border-r border-darkborderc" class:bg-darkbutton={submenu === 0}>
@@ -317,6 +332,7 @@
             <span class="text-textcolor">{language.model}</span>
             <SelectInput className="mb-4" bind:value={DBState.db.NAIImgModel} >
                 <OptionInput value="nai-diffusion-5-full" >nai-diffusion-5-full</OptionInput>
+                <OptionInput value="nai-diffusion-5-full-medium" >nai-diffusion-5-full-medium</OptionInput>
                 <OptionInput value="nai-diffusion-5-curated" >nai-diffusion-5-curated</OptionInput>
                 <OptionInput value="nai-diffusion-4-5-full" >nai-diffusion-4-5-full</OptionInput>
                 <OptionInput value="nai-diffusion-4-5-curated" >nai-diffusion-4-5-curated</OptionInput>
@@ -324,8 +340,6 @@
                 <OptionInput value="nai-diffusion-4-curated-preview" >nai-diffusion-4-curated-preview</OptionInput>
                 <OptionInput value="nai-diffusion-3" >nai-diffusion-3</OptionInput>
                 <OptionInput value="nai-diffusion-furry-3" >nai-diffusion-furry-3</OptionInput>
-                <OptionInput value="nai-diffusion-2" >nai-diffusion-2</OptionInput>
-
             </SelectInput>
 
             <span class="text-textcolor">{language.modelSettings.width}</span>
@@ -696,7 +710,10 @@
             <TextInput size="sm" marginBottom placeholder="http://127.0.0.1:8188" bind:value={DBState.db.comfyUiUrl}/>
 
             <span class="text-textcolor">{language.modelSettings.workflow} <Help key="comfyWorkflow" /></span>
-            <TextInput size="sm" marginBottom bind:value={DBState.db.comfyConfig.workflow}/>
+            <TextAreaInput size="sm" fullwidth height="32" bind:value={DBState.db.comfyConfig.workflow}/>
+            <div class="mt-2 mb-4 flex items-center">
+                <button class="text-textcolor2 hover:text-green-500 cursor-pointer" onclick={importComfyWorkflow}><HardDriveUploadIcon size={24}/></button>
+            </div>
 
             <span class="text-textcolor">{language.modelSettings.timeout}</span>
             <NumberInput size="sm" marginBottom bind:value={DBState.db.comfyConfig.timeout} min={1} max={120} />
@@ -705,7 +722,7 @@
         {#if DBState.db.sdProvider === 'comfy'}
             <span class="text-draculared text-xs mb-2">{language.modelSettings.first}</span>
             {#if !isTauri}
-                <span class="text-draculared text-xs mb-2">"Please run comfyUI with --enable-cors-header."</span>
+                <span class="text-draculared text-xs mb-2">{language.comfyCorsHeaderWarning}</span>
             {/if}
             <span class="text-textcolor mt-2">ComfyUI {language.providerURL}</span>
             <TextInput size="sm" marginBottom placeholder="http://127.0.0.1:8188" bind:value={DBState.db.comfyUiUrl}/>
@@ -831,7 +848,7 @@
             </button>
             <TextInput
               bind:value={wavespeedSearchQuery}
-              placeholder={language.openRouterSearchModel}
+              placeholder={language.modelGridSearch}
               size="sm"
               marginBottom
             />
@@ -1149,9 +1166,10 @@
 
                 <button class="mr-2 text-textcolor2 hover:text-green-500 cursor-pointer" onclick={async() => {
                     try {
-                        const bytesImport = (await selectSingleFile(['json'])).data
+                        const selectedFile = await selectSingleFile(['json'])
+                        if(!selectedFile) return
 
-                        if(!bytesImport) return
+                        const bytesImport = selectedFile.data
 
                         const objImport = JSON.parse(Buffer.from(bytesImport).toString('utf-8'))
 

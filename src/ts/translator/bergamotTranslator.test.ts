@@ -8,11 +8,9 @@ vi.mock('@browsermt/bergamot-translator', () => ({
     },
     LatencyOptimisedTranslator: class {
         translate(request: { text: string }) { return translateModel(request) }
+        async delete() {}
     },
 }))
-
-// The model cache never runs here; the stub keeps util's import graph out.
-vi.mock('../util', () => ({ asBuffer: <T,>(value: T) => value }) satisfies Partial<Record<keyof typeof import('../util'), unknown>>)
 
 import { bergamotTranslate } from './bergamotTranslator'
 

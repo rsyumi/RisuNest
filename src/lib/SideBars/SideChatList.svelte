@@ -469,7 +469,7 @@
                         if(!editMode){
                             await changeChatTo(chat.id)
                         }
-                    }} class="risu-chats flex items-center text-textcolor border-solid border-0 border-darkborderc p-2 cursor-pointer rounded-md"class:bg-selected={chatIndex === chara.chatPage}>
+                    }} class="risu-chats risu-chat-row flex items-center text-textcolor border-solid border-0 border-darkborderc p-2 cursor-pointer rounded-md"class:bg-selected={chatIndex === chara.chatPage}>
                         {#if editMode}
                             <TextInput value={chat.name} onchange={(e) => renameChat(chara.chaId, chat.id, e.currentTarget.value)} className="grow min-w-0" padding={false}/>
                         {:else}
@@ -520,7 +520,7 @@
                     await changeChatTo(chat.id)
                 }
             }}
-            class="flex items-center text-textcolor border-solid border-0 border-darkborderc p-2 cursor-pointer rounded-md"
+            class="flex items-center text-textcolor border-solid border-0 border-darkborderc p-2 cursor-pointer rounded-md risu-chat-row"
             class:bg-selected={i === chara.chatPage}>
                 {#if editMode}
                     <TextInput value={chat.name} onchange={(e) => renameChat(chara.chaId, chat.id, e.currentTarget.value)} className="grow min-w-0" padding={false}/>

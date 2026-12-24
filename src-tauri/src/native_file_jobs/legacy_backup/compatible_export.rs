@@ -1246,18 +1246,8 @@ dataset 62484 5a030a52a6ba412ff9d06630733170d0c512f45e4111f9803cafabe7da115e97";
                 .unwrap();
             assert_eq!(scoped.affected_conversations.as_deref(), Some("1"));
             let db = decode(&output);
-            assert_eq!(db["hypaModel"], if target == CompatibilityTarget::RisuAi {
-                "voyageContext3"
-            } else {
-                "voyageContext4"
-            });
-            let setting_losses = report.excluded.iter()
-                .find(|item| item.code == "unsupported-option-value");
-            assert_eq!(setting_losses.map(|item| item.items.as_str()),
-                if target == CompatibilityTarget::RisuAi { Some("1") } else { None });
-            if let Some(item) = setting_losses {
-                assert_eq!(item.affected_conversations, None);
-            }
+            assert_eq!(db["hypaModel"], "voyageContext4");
+            assert!(report.excluded.iter().all(|item| item.code != "unsupported-option-value"));
             let source_root = PersistentStore::open(directory.path()).unwrap().read_root(None).unwrap().value;
             assert_eq!(source_root["hypaModel"], "voyageContext4");
             assert_eq!(db["botPresetsId"], 0);

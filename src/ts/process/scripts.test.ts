@@ -107,6 +107,7 @@ vi.mock('src/ts/globalApi.svelte', () => ({ downloadFile: vi.fn() }))
 vi.mock('src/ts/alert', () => ({ alertError: vi.fn(), alertNormal: vi.fn(), alertToast: vi.fn() }))
 vi.mock('src/ts/util', () => ({ selectSingleFile: vi.fn() }))
 vi.mock('src/ts/parser/parser.svelte', async () => (await import('src/ts/parser/parser.testSupport')).parserStubModule({
+    assetRegex: /{{(img)::(.+?)}}/g,
     risuChatParser: (data: string, options?: { setChatVar?: (key: string, value: string) => void }) => {
         if (mocks.state.replayParser) return mocks.state.replayParser(data)
         if (data === '{{setvar::scratch::regex}}') {
@@ -191,6 +192,9 @@ function makeScript(input: string, output: string, flag = 'g'): customscript {
         ableFlag: true,
     }
 }
+
+/** No asset has this name, so matching it reaches the embedding step. */
+const unknownAssetTag = '{{img::unknown}}'
 
 function makeCharacter(scripts: customscript[]): character {
     return {
@@ -1044,7 +1048,7 @@ describe('history-sensitive regex conversation operations', () => {
         const logged = vi.spyOn(console, 'error')
 
         try {
-            await expect(processScriptFull(char, 'input', 'editdisplay', 0, {}, {
+            await expect(processScriptFull(char, `input${unknownAssetTag}`, 'editdisplay', 0, {}, {
                 cache: 'bypass',
                 regexWorker: false,
                 signal: controller.signal,
@@ -1294,12 +1298,12 @@ describe('history-sensitive regex conversation operations', () => {
         mocks.state.currentChat = chat
         mocks.state.session = session
 
-        await expect(processScriptFull(char, 'x', 'editoutput', 0, {}, {
+        await expect(processScriptFull(char, `x${unknownAssetTag}`, 'editoutput', 0, {}, {
             cache: 'bypass',
             regexWorker: false,
         })).rejects.toThrow(/addText/)
 
-        expect(chat.message[0].data).toBe('x')
+        expect(chat.message[0].data).toBe(`x${unknownAssetTag}`)
         expect(session.version).toBe(1)
         expect(session.activePinReasons).toEqual([])
     })
@@ -1330,7 +1334,7 @@ describe('history-sensitive regex conversation operations', () => {
         await expect(
             processScriptFull(
                 char,
-                'x',
+                `x${unknownAssetTag}`,
                 'editoutput',
                 0,
                 {},
@@ -1372,7 +1376,7 @@ describe('history-sensitive regex conversation operations', () => {
         }
         const errorLog = vi.spyOn(console, 'error').mockImplementation(() => {})
 
-        await expect(processScriptFull(char, 'x', 'editoutput', 0, {}, {
+        await expect(processScriptFull(char, `x${unknownAssetTag}`, 'editoutput', 0, {}, {
             cache: 'bypass',
             regexWorker: false,
         })).rejects.toThrow(/addText/)

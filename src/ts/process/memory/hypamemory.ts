@@ -17,6 +17,7 @@ import {
     type HypaCacheProducer,
     type HypaEmbeddingIdentity,
 } from "./hypaCacheKey";
+import { batchByTokenBudget, countUtf8Bytes } from "./embeddingBatch";
 
 export type HypaModel = 'custom'|'ada'|'openai3small'|'openai3large'|'MiniLM'|'MiniLMGPU'|'nomic'|'nomicGPU'|'bgeSmallEn'|'bgeSmallEnGPU'|'bgem3'|'bgem3GPU'|'multiMiniLM'|'multiMiniLMGPU'|'bgeM3Ko'|'bgeM3KoGPU'|'voyageContext3'|'voyageContext4'
 
@@ -68,7 +69,10 @@ export class HypaProcesser{
     }
 
     async embedDocuments(texts: string[]): Promise<VectorArray[]> {
-        const subPrompts = chunkArray(texts,50);
+        let subPrompts = chunkArray(texts,50);
+        if(!Object.keys(localModels.models).includes(this.model) && !isContextModel(this.model)){
+            subPrompts = batchByTokenBudget(texts, texts.map(countUtf8Bytes), 50);
+        }
     
         const embeddings: VectorArray[] = [];
     
@@ -238,22 +242,22 @@ export class HypaProcesser{
 
     private similaritySearchVectorWithScore(
         query: VectorArray,
-      ): [string, number][] {
-          const memoryVectors = this.vectors
-          const sim = similarity
-          const searches = memoryVectors
-                .map((vector, index) => ({
-                    similarity: sim(query, vector.embedding),
-                    index,
-                }))
-                .sort((a, b) => (a.similarity > b.similarity ? -1 : 0))
-      
-          const result: [string, number][] = searches.map((search) => [
-              memoryVectors[search.index].content,
-              search.similarity,
-          ]);
-      
-          return result;
+    ): [string, number][] {
+        const memoryVectors = this.vectors
+        const sim = similarity
+        const searches = memoryVectors
+            .map((vector, index) => ({
+                similarity: sim(query, vector.embedding),
+                index,
+            }))
+            .sort((a, b) => b.similarity - a.similarity)
+
+        const result: [string, number][] = searches.map((search) => [
+            memoryVectors[search.index].content,
+            search.similarity,
+        ]);
+
+        return result;
     }
 
     similarityCheck(query1:number[],query2: number[]) {

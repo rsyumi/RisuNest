@@ -67,6 +67,18 @@ describe('summary-aware prompt history admission', () => {
         })
     })
 
+    it('resumes after the latest summarized row that still exists when orphans are preserved', () => {
+        const decision = planSummaryAwarePromptHistory(chat([
+            { chatId: 'a', data: 'a' },
+            { chatId: 'b', data: 'b' },
+            { chatId: 'c', data: 'c' },
+        ], [
+            { chatMemos: ['a'] },
+            { chatMemos: ['b', 'deleted'] },
+        ]), true)
+        expect(decision).toMatchObject({ route: 'summary-aware', plan: { boundaryMemo: 'b', bodyStartIndex: 2 } })
+    })
+
     it('keeps disabled rows out of metadata boundary ordinals without renumbering bodies', () => {
         const conversation = chat([], [{ chatMemos: ['a', 'b'] }])
         const decision = planSummaryAwarePromptMetadata(conversation, [

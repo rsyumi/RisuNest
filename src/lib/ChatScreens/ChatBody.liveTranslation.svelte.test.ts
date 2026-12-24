@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 
 import { afterEach, beforeAll, beforeEach, describe, expect, test, vi } from 'vitest'
-import { mount, tick, unmount } from 'svelte'
+import { flushSync, mount, tick, unmount } from 'svelte'
 import { get } from 'svelte/store'
 import { waitForDisplayRendersIdle } from 'src/ts/process/displayRenderActivity'
 
@@ -108,6 +108,7 @@ describe('live row translation around a generation', () => {
             translating: false,
             retranslate: false,
             modelShortName: '',
+            isStreaming: false,
             parserProjection: liveProjection(database) as never,
         })
         mounted = mount(ChatBody, { target, props })
@@ -126,6 +127,52 @@ describe('live row translation around a generation', () => {
 
         doingChat.set(false)
         await vi.waitFor(() => expect(target.textContent).toBe('KO(A reply that streams)'))
+        expect(f.fetch).toHaveBeenCalledOnce()
+    })
+
+    test('translates a row once, after its stream ends, although the end changes its text again', async () => {
+        const row = mountLiveRow('A')
+        row.isStreaming = true
+        await vi.waitFor(() => expect(target.textContent).toBe('A'))
+        for (const snapshot of ['A reply', 'A reply that streams']) {
+            row.msgDisplay = snapshot
+            await vi.waitFor(() => expect(target.textContent).toBe(snapshot))
+        }
+        expect(f.fetch).not.toHaveBeenCalled()
+
+        row.isStreaming = false
+        await tick()
+        row.msgDisplay = 'A reply that streamed'
+        await vi.waitFor(() => expect(target.textContent).toBe('KO(A reply that streamed)'))
+        expect(f.fetch).toHaveBeenCalledOnce()
+    })
+
+    test('keeps a streamed reply as the user set it during the stream', async () => {
+        const row = mountLiveRow('A reply')
+        row.isStreaming = true
+        await vi.waitFor(() => expect(target.textContent).toBe('A reply'))
+        row.translated = true
+        flushSync()
+        row.translated = false
+        flushSync()
+
+        row.isStreaming = false
+        row.msgDisplay = 'A reply that streamed'
+        await vi.waitFor(() => expect(target.textContent).toBe('A reply that streamed'))
+        expect(await waitForDisplayRendersIdle({ timeoutMs: 1_000 })).toBe(true)
+        expect(row.translated).toBe(false)
+        expect(f.fetch).not.toHaveBeenCalled()
+    })
+
+    test('translates a row whose text changes before its first parse applies the automatic translation', async () => {
+        const row = mountLiveRow('A reply')
+        flushSync()
+        // The first parse makes its choice after one task and applies it a few milliseconds later.
+        await new Promise((resolve) => setTimeout(resolve, 0))
+        expect(row.translated).toBe(false)
+        row.msgDisplay = 'A reply that changed'
+        flushSync()
+        await vi.waitFor(() => expect(target.textContent).toBe('KO(A reply that changed)'))
         expect(f.fetch).toHaveBeenCalledOnce()
     })
 

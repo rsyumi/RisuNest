@@ -253,7 +253,7 @@
                         <PromptSettings onGoBack={() => {
                             $SettingsMenuIndex = 1
                         }}/>
-                    {:else if $SettingsMenuIndex === 15 && width >= 768}
+                    {:else if $SettingsMenuIndex === 15}
                         <HotkeySettings/>
                     {/if}
             </div>

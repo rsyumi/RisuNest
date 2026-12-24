@@ -1893,6 +1893,9 @@ fn opening_projects_received_units_of_newly_shared_fields_once_without_publishin
         change(&["conversation", "char", "local", "onboardingDone"], 10, serde_json::json!(true)),
         change(&["root", "blockedRealmCreators"], 10, blocked.clone()),
         change(&["character", "char", "onboarding"], 10, onboarding.clone()),
+        change(&["exists", "preset", "shared-preset"], 10, serde_json::json!(true)),
+        change(&["preset", "shared-preset", "name"], 10, serde_json::json!("Shared")),
+        change(&["preset", "shared-preset", "openrouterRequestModelName"], 10, serde_json::json!("Synthetic model")),
         change(&["conversation", "char", "conv", "authorNotePreset"], 10, serde_json::json!("note-preset")),
         change(&["conversation", "char", "local", "authorNotePreset"], 10, serde_json::json!("second-preset")),
     ], vec![]);
@@ -1919,6 +1922,9 @@ fn opening_projects_received_units_of_newly_shared_fields_once_without_publishin
         detail.insert("promptPresetId".into(), serde_json::json!("preset-local"));
     });
     edit_record_body(&mut store, query::character_owner("char"), |detail| { detail.shift_remove("onboarding"); });
+    edit_record_body(&mut store, query::preset_owner("shared-preset"), |detail| {
+        assert_eq!(detail.shift_remove("openrouterRequestModelName"), Some(serde_json::json!("Synthetic model")));
+    });
     edit_root(&mut store, |transaction, generation| {
         crate::persistent_store::root_store::delete_field(transaction, generation, "blockedRealmCreators").unwrap();
     });
@@ -1937,6 +1943,8 @@ fn opening_projects_received_units_of_newly_shared_fields_once_without_publishin
     assert!(local.get("authorNotePreset").is_none());
     assert_eq!(store.read_character("char", None).unwrap().unwrap().value["onboarding"], onboarding);
     assert_eq!(store.read_root(None).unwrap().value["blockedRealmCreators"], blocked);
+    let preset = store.read_preset("shared-preset", None).unwrap().unwrap().value;
+    assert_eq!(preset["openrouterRequestModelName"], "Synthetic model");
     assert_eq!(store.revision().unwrap(), revision + 1);
     assert!(store.lww_read_outbox(0.into(), 100).unwrap().entries.is_empty());
     edit_record_body(&mut store, query::conversation_owner("char", "conv"), |detail| { detail.shift_remove("promptPresetId"); });

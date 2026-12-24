@@ -6,7 +6,7 @@ const mocks = vi.hoisted(() => ({
     updateColorScheme: vi.fn(),
     updateTextThemeAndCSS: vi.fn(),
     exclusions: [] as string[],
-    database: { language: 'en', animationSpeed: 0.25, heightMode: 'dvh', sideBarSize: 2, textAreaSize: 3, textAreaTextSize: 4 },
+    database: { language: 'en', animationSpeed: 0.25, radiusScale: 0.5, heightMode: 'dvh', sideBarSize: 2, textAreaSize: 3, textAreaTextSize: 4 },
 }))
 
 vi.mock('../storage/database.svelte', () => ({ getDatabase: () => mocks.database }))
@@ -60,6 +60,12 @@ describe('received display settings', () => {
         expect(get(textAreaTextSize)).toBe(4)
         expect(mocks.updateColorScheme).not.toHaveBeenCalled()
         expect(mocks.updateTextThemeAndCSS).not.toHaveBeenCalled()
+    })
+
+    it('applies the corner roundness from the installed database', async () => {
+        await applyReceivedDisplaySettings(new Set(['radiusScale']))
+        expect(document.documentElement.style.getPropertyValue('--risu-radius-scale')).toBe('0.5')
+        expect(document.documentElement.style.getPropertyValue('--risu-animation-speed')).toBe('')
     })
 
     it.each(['sideBarSize', 'textAreaSize', 'textAreaTextSize'])('updates GUI sizes when only %s changes', async (field) => {

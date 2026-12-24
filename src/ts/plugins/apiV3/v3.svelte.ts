@@ -4,7 +4,7 @@ import { parseRisuChat } from '../parseRisuChat'
 import { createPluginDeviceKeyspace } from '../pluginDeviceKeyspace'
 import type { PluginOwnerStorage } from '../pluginStorageStore'
 import { Mutex } from "src/ts/mutex";
-import { allowedDbKeys, customProviderStore, getV2PluginAPIs, handlePluginInstallViaPlugin, pluginStorageStore, pluginV2, type PluginV2ProviderArgument, type PluginV2ProviderOptions, type RisuPlugin } from "../plugins.svelte";
+import { allowedDbKeys, customProviderStore, getV2PluginAPIs, handlePluginInstallViaPlugin, pluginStorageStore, pluginV2, type PluginV2ProviderArgument, type PluginV2ProviderOptions, type PluginV2ProviderResult, type RisuPlugin } from "../plugins.svelte";
 import { SandboxHost } from "./factory";
 import { createPluginDownloadHandler } from './pluginDownload';
 import { findPluginPermissionUses, pluginPermissions, type PluginPermission } from './pluginPermissionUses';
@@ -24,7 +24,8 @@ import { isThemeExcluded } from "src/ts/gui/receivedDisplaySettings";
 import { isTauri } from "src/ts/platform";
 import { get } from "svelte/store";
 import { registerMCPModule, unregisterMCPModule } from "src/ts/process/mcp/pluginmcp";
-import { getInlayAsset } from "src/ts/process/files/inlays";
+import { getInlayAsset, getInlayAssetMetadata } from "src/ts/process/files/inlays";
+import { galleryInlayItem } from "src/ts/gallery/inlayGalleryState";
 import { getLLMCache, searchLLMCache } from "src/ts/translator/translator";
 import { hasher } from "src/ts/parser/parser.svelte";
 import { getPluginPermissionStore } from "src/ts/storage/nativePluginPermissions";
@@ -36,6 +37,7 @@ import { getModelInfo } from "src/ts/model/modellist";
 import type { ModelModeExtended } from "src/ts/process/request/shared";
 import { requestChatDataMain } from "src/ts/process/request/request";
 import { holdModelCall } from "src/ts/process/generationBackground";
+import { joinAbortSignals } from "src/ts/abortSignals";
 import { getModuleLorebooks } from "src/ts/process/modules";
 import { createInlayFromData } from "src/ts/process/files/inlays";
 import {
@@ -576,7 +578,13 @@ class SafeMutationObserver {
     __classType = 'REMOTE_REQUIRED' as const;
     constructor(callback: SafeMutationCallback) {
         this.#observer = new MutationObserver((mutations) => {
-            const safeMutations: SafeMutationRecordObject[] = mutations.map(mutation => {
+            const safeMutations: SafeMutationRecordObject[] = mutations.flatMap(mutation => {
+                const target = mutation.target.nodeType === Node.ELEMENT_NODE
+                    ? mutation.target
+                    : mutation.target.parentElement;
+                if(!target){
+                    return [];
+                }
 
                 const elementMapHelper = (nodeList: NodeList): SafeElement[] => {
                     const elements: SafeElement[] = [];
@@ -588,13 +596,13 @@ class SafeMutationObserver {
                     return elements;
                 }
 
-                return {
+                return [{
                     type: mutation.type,
-                    target: new SafeElement(mutation.target as HTMLElement),
+                    target: new SafeElement(target as HTMLElement),
                     addedNodes: elementMapHelper(mutation.addedNodes),
                     removedNodes: elementMapHelper(mutation.removedNodes)
-                    
-                }
+
+                }]
             })
 
             const safeClassed = new SafeClassArray<SafeMutationRecord>([]);
@@ -987,7 +995,7 @@ const makeRisuaiAPIV3 = (
         },
         getChar: getCompleteCurrentCharacter,
         setChar: setCompleteCurrentCharacter,
-        addProvider: (name: string, func: (arg: PluginV2ProviderArgument, abortSignal?: AbortSignal) => Promise<{ success: boolean, content: string | ReadableStream<string> }>, options?: PluginV3ProviderOptions) => {
+        addProvider: (name: string, func: (arg: PluginV2ProviderArgument, abortSignal?: AbortSignal) => Promise<PluginV2ProviderResult>, options?: PluginV3ProviderOptions) => {
             console.warn(`[WARN] addProvider is a powerful API that can potentially be unsafe if used incorrectly. addProvider's functionality might be limited or changed in future updates to ensure security. please use other APIs if possible.`);
             if (pluginLifetime.signal.aborted) return
             const provider: (typeof pluginV2.providers extends Map<string, infer V> ? V : never) = async (arg, abortSignal, admit) => {
@@ -1093,7 +1101,10 @@ const makeRisuaiAPIV3 = (
             if(!conf){
                 return null;
             }
-            return await getInlayAsset(id, { background: true });
+            const asset = await getInlayAsset(id, { background: true });
+            const metadata = asset && await getInlayAssetMetadata(id);
+            const created = metadata && galleryInlayItem(metadata).sortTime;
+            return created ? { ...asset, created } : asset;
         },
         saveAsset: oldApis.saveAsset,
         //Same functionality, but new implementation
@@ -1736,7 +1747,11 @@ const makeRisuaiAPIV3 = (
             messages: OpenAIChat[]
             staticModel?: string
             allowPlugins?: boolean
+            abortSignal?: AbortSignal
         }) => {
+            const linked = options.abortSignal
+                ? joinAbortSignals([options.abortSignal, pluginLifetime.signal])
+                : { signal: pluginLifetime.signal, dispose() {} }
             return holdModelCall(signal => requestChatDataMain({
                 formated: options.messages,
                 bias: {},
@@ -1750,7 +1765,14 @@ const makeRisuaiAPIV3 = (
                 // explicitly with `allowPlugins: true`, accepting responsibility
                 // for avoiding provider-to-provider call loops.
                 blockPlugins: !options.allowPlugins,
-            }, options.mode, signal), pluginLifetime.signal)
+            }, options.mode, signal), linked.signal).then(response => {
+                // A streamed answer can still be cancelled while it is read.
+                if (response.type !== 'streaming') linked.dispose()
+                return response
+            }, error => {
+                linked.dispose()
+                throw error
+            })
         },
         sendChat: async (message: string) => {
             const authorityEpoch = getPersistentStorageAuthorityEpoch();

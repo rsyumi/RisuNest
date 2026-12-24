@@ -513,10 +513,17 @@ export type PluginV2ProviderOptions = {
     tokenizerFunc?: (content: string) => number[] | Promise<number[]>
 }
 
+export type PluginV2ProviderResult = {
+    success: boolean
+    content: string | ReadableStream<string>
+    // on a failed result, true tells requestChatData not to retry the request
+    noRetry?: boolean
+}
+
 export type EditFunction = (content: string) => string | null | undefined | Promise<string | null | undefined>
 type ReplacerFunction = (content: OpenAIChat[], type: string) => OpenAIChat[] | Promise<OpenAIChat[]>
 type RegisteredProvider = (arg: PluginV2ProviderArgument, signal?: AbortSignal, admit?: () => Promise<void>) =>
-    Promise<{ success: boolean, content: string | ReadableStream<string> }>
+    Promise<PluginV2ProviderResult>
 export const pluginV2 = {
     providers: new Map<string, RegisteredProvider>(),
     providerOptions: new Map<string, PluginV2ProviderOptions>(),

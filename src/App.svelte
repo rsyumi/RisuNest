@@ -385,7 +385,7 @@
                 <Sidebar openGrid={() => {gridOpen = true}} hidden={!$sideBarStore} />
             {:else}
                 <!-- Back closes the open sidebar; Escape stays with the editors inside it. -->
-                <div class="top-0 w-full h-full left-0 z-30 flex flex-row items-center" class:fixed={$sideBarStore} class:hidden={!$sideBarStore} use:backNavigationLayer={{ enabled: $sideBarStore, close: () => sideBarClosing.set(true), leaveEscape: () => true }}>
+                <div class="top-0 w-full h-full left-0 z-30 flex flex-row items-center risu-sidebar-overlay" class:fixed={$sideBarStore} class:hidden={!$sideBarStore} use:backNavigationLayer={{ enabled: $sideBarStore, close: () => sideBarClosing.set(true), leaveEscape: () => true }}>
                     <!-- svelte-ignore a11y_click_events_have_key_events -->
                     <Sidebar openGrid={() => {gridOpen = true}}  hidden={false} />
 

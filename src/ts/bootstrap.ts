@@ -27,6 +27,7 @@ import { applyHubSelection, characterURLImport, downloadRisuHub, hubURL, registe
 import { initializeNativeLocalUrls } from "./nativeLocalUrls";
 import { loadRisuAccountData } from "./drive/accounter";
 import { updateAnimationSpeed } from "./gui/animation";
+import { updateRadiusScale } from "./gui/radius";
 import { updateColorScheme, updateTextThemeAndCSS } from "./gui/colorscheme";
 import { changeLanguage, language } from "src/lang";
 import { startObserveDom } from "./observer.svelte";
@@ -929,6 +930,7 @@ export async function loadData() {
         updateColorScheme()
         if (!excluded('theme')) updateTextThemeAndCSS()
         updateAnimationSpeed()
+        updateRadiusScale()
         updateHeightMode()
         updateErrorHandling()
         updateGuisize()

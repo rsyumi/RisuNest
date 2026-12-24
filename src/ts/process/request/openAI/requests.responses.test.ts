@@ -98,6 +98,7 @@ vi.mock('src/ts/model/modellist', () => ({
         deepSeekThinkingInput: 18,
         deepSeekThinkingOutput: 19,
         deepSeekThinkingToggle: 24,
+        kimiK3PreservedThinking: 28,
     },
     LLMFormat: {
         Mistral: 4,
@@ -166,17 +167,141 @@ async function collectStream(stream: ReadableStream<Record<string, string>>) {
     }
 }
 
-function sseStream(events: string[]) {
+function sseStream(events: (string | Uint8Array)[]) {
     const encoder = new TextEncoder()
     return new ReadableStream<Uint8Array>({
         start(controller) {
             for(const event of events){
-                controller.enqueue(encoder.encode(event))
+                controller.enqueue(typeof event === 'string' ? encoder.encode(event) : event)
             }
             controller.close()
         }
     })
 }
+
+describe('OpenAI chat completions stream parser', () => {
+    beforeEach(() => {
+        mocks.fetchNative.mockReset()
+        mocks.db.additionalParams = []
+        mocks.db.jsonSchemaEnabled = false
+        mocks.db.requestRetrys = 0
+        mocks.db.simplifiedToolUse = false
+    })
+
+    const eventStream = (events: (string | Uint8Array)[]) => ({
+        status: 200,
+        headers: { get: () => 'text/event-stream' },
+        body: sseStream(events),
+    })
+
+    async function streamChat(events: (string | Uint8Array)[], overrides: Record<string, any> = {}, afterTool?: string[]) {
+        mocks.fetchNative.mockResolvedValueOnce(eventStream(events))
+        if(afterTool){
+            mocks.fetchNative.mockResolvedValueOnce(eventStream(afterTool))
+        }
+        const response = await requestOpenAI(baseArg({
+            aiModel: 'gpt-fixture',
+            formated: [{ role: 'user', content: 'synthetic' }],
+            customURL: 'http://localhost:11434/v1/chat/completions',
+            useStreaming: true,
+            ...overrides,
+            modelInfo: { ...baseArg().modelInfo, flags: overrides.flags ?? [] },
+        }))
+        expect(response.type).toBe('streaming')
+        return collectStream(response.result as ReadableStream<Record<string, string>>)
+    }
+
+    it('keeps only unfinished event text buffered and parses each completed SSE event once', async () => {
+        const parseSpy = vi.spyOn(JSON, 'parse')
+
+        try{
+            const chunks = await streamChat([
+                'data: {"choices":[{"delta":{"content":"Hel"},"index":0}]}\n\n',
+                'data: {"choices":[{"delta":{"content":"lo"},"index":0}]}\n\n',
+                'data: {"choices":[{"delta":{"content":"!"},"index":0}]}\n\n',
+                'data: [DONE]\n\n',
+            ])
+
+            expect(chunks.at(-1)?.['0']).toBe('Hello!')
+            expect(parseSpy.mock.calls.filter(([text]) => String(text).includes('"choices"'))).toHaveLength(3)
+        }
+        finally{
+            parseSpy.mockRestore()
+        }
+    })
+
+    it('preserves split UTF-8 text across chunk boundaries', async () => {
+        const bytes = new TextEncoder().encode('data: {"choices":[{"delta":{"content":"Hi 😀"},"index":0}]}\n\n')
+        const emojiStart = bytes.findIndex((byte, index) => byte === 0xf0 && bytes[index + 1] === 0x9f)
+
+        const chunks = await streamChat([bytes.slice(0, emojiStart + 2), bytes.slice(emojiStart + 2)])
+
+        expect(chunks.at(-1)?.['0']).toBe('Hi 😀')
+    })
+
+    it('joins multiple data lines in one SSE event', async () => {
+        const chunks = await streamChat(['data: {"choices":\ndata: [{"delta":{"content":"Hi"},"index":0}]}\n\n'])
+
+        expect(chunks.at(-1)?.['0']).toBe('Hi')
+    })
+
+    it('waits for split JSON lines, accumulates tool call deltas and runs the call once', async () => {
+        vi.mocked(callTool).mockReset().mockResolvedValueOnce([{ type: 'text', text: 'tool result' }] as any)
+        // The answer after the tool ends without an event, which must not bring the call back.
+        const chunks = await streamChat([
+            'data: {"choices":[{"delta":{"content":"Hi","tool_calls":[{"index":0,"id":"call_1","function":{"name":"lookup","arguments":"{\\"q\\":"}}]},"index":0}]',
+            '}\n\n',
+            'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"\\"x\\"}"}}]},"index":0}]}\n\n',
+        ], {
+            tools: [{ name: 'lookup', description: 'Lookup data', inputSchema: { type: 'object' } }],
+        }, [])
+
+        expect(chunks[0]['0']).toBe('Hi')
+        expect(callTool).toHaveBeenCalledTimes(1)
+        expect(mocks.fetchNative).toHaveBeenCalledTimes(2)
+        expect(JSON.parse(mocks.fetchNative.mock.calls[1][1].body).messages).toContainEqual({
+            role: 'assistant',
+            content: 'Hi',
+            tool_calls: [{
+                id: 'call_1',
+                type: 'function',
+                function: {
+                    name: 'lookup',
+                    arguments: '{"q":"x"}',
+                },
+            }],
+        })
+    })
+
+    it('accumulates structured reasoning and content across events', async () => {
+        const chunks = await streamChat([
+            'data: {"choices":[{"delta":{"reasoning_content":"Think "},"index":0}]}\n\n',
+            'data: {"choices":[{"delta":{"reasoning_content":"step"},"index":0}]}\n\n',
+            'data: {"choices":[{"delta":{"content":"Answer"},"index":0}]}\n\n',
+        ])
+
+        expect(chunks.at(-1)?.['0']).toBe('<Thoughts>\nThink step\n</Thoughts>\nAnswer')
+    })
+
+    it('extracts tagged reasoning after the closing tag arrives', async () => {
+        const chunks = await streamChat([
+            'data: {"choices":[{"delta":{"content":"<think>Plan"},"index":0}]}\n\n',
+            'data: {"choices":[{"delta":{"content":" more"},"index":0}]}\n\n',
+            'data: {"choices":[{"delta":{"content":"</think>Answer"},"index":0}]}\n\n',
+        ], { flags: [LLMFlags.deepSeekThinkingOutput] })
+
+        expect(chunks.at(-1)?.['0']).toBe('<Thoughts>\nPlan more\n</Thoughts>\nAnswer')
+    })
+
+    it('keeps multi-generation choices separate across events', async () => {
+        const chunks = await streamChat([
+            'data: {"choices":[{"delta":{"content":"A"},"index":0},{"delta":{"content":"B"},"index":1}]}\n\n',
+            'data: {"choices":[{"delta":{"content":"C"},"index":0},{"delta":{"content":"D"},"index":1}]}\n\n',
+        ], { multiGen: true })
+
+        expect(chunks.at(-1)?.['0']).toBe('AC')
+    })
+})
 
 describe('OpenAI Responses API helpers', () => {
     beforeEach(() => {
@@ -259,6 +384,79 @@ describe('OpenAI Responses API helpers', () => {
             { type: 'web_search_preview' },
         ])
         expect(sourceMessages[1]).toMatchObject({ role: 'user', content: 'Describe this.', multimodals: [{ type: 'image', base64: 'data:image/png;base64,abc' }] })
+    })
+
+    it('converts GPT-5.6 cache points into Responses input block breakpoints', async () => {
+        const body = await __testResponsesAPI.buildResponsesBody(baseArg({
+            chatId: 'turn-generation-id',
+            chatSessionId: 'chat-gpt56-cache',
+            formated: [
+                { role: 'system', content: 'Stable instructions', cachePoint: true },
+                { role: 'user', content: 'Changing request' },
+            ],
+            modelInfo: {
+                ...baseArg().modelInfo,
+                id: 'gpt-5.6-response-api',
+                internalID: 'gpt-5.6',
+            },
+        }))
+
+        expect(body.input).toEqual([
+            {
+                role: 'developer',
+                content: [{
+                    type: 'input_text',
+                    text: 'Stable instructions',
+                    prompt_cache_breakpoint: { mode: 'explicit' },
+                }],
+            },
+            {
+                role: 'user',
+                content: [{ type: 'input_text', text: 'Changing request' }],
+            },
+        ])
+        expect(body.prompt_cache_key).toBe('chat-gpt56-cache')
+    })
+
+    it('omits prompt_cache_key when only per-turn chatId is provided without chatSessionId', async () => {
+        const body = await __testResponsesAPI.buildResponsesBody(baseArg({
+            chatId: 'turn-generation-id',
+            formated: [
+                { role: 'system', content: 'Stable instructions', cachePoint: true },
+                { role: 'user', content: 'Changing request' },
+            ],
+            modelInfo: {
+                ...baseArg().modelInfo,
+                id: 'gpt-5.6-response-api',
+                internalID: 'gpt-5.6',
+            },
+        }))
+
+        expect(body.prompt_cache_key).toBeUndefined()
+    })
+
+    it('allows additionalParams to override the default GPT-5.6 prompt_cache_key', async () => {
+        mocks.db.additionalParams = [['prompt_cache_key', 'custom-cache-key']]
+
+        const response = await requestOpenAIResponseAPI(baseArg({
+            aiModel: 'reverse_proxy',
+            chatId: 'turn-generation-id',
+            chatSessionId: 'chat-gpt56-cache',
+            previewBody: true,
+            formated: [
+                { role: 'system', content: 'Stable instructions', cachePoint: true },
+                { role: 'user', content: 'Changing request' },
+            ],
+            modelInfo: {
+                ...baseArg().modelInfo,
+                id: 'reverse_proxy',
+                internalID: 'gpt-5.6',
+            },
+        }))
+
+        expect(response.type).toBe('success')
+        const preview = JSON.parse(response.result as string)
+        expect(preview.body.prompt_cache_key).toBe('custom-cache-key')
     })
 
     it('requests reasoning summaries for Responses reasoning models', async () => {
@@ -809,4 +1007,111 @@ const toolHistoryArg = () => baseArg({
         { role: 'assistant', content: '<tool_call>call-1\uf100lookup</tool_call>\n\nFound it.' },
         { role: 'user', content: 'Again.' },
     ],
+})
+
+describe('Kimi K3 preserved thinking', () => {
+    beforeEach(() => {
+        mocks.fetchNative.mockReset()
+        mocks.globalFetch.mockReset()
+        mocks.db.additionalParams = []
+        mocks.db.customModels = []
+        mocks.db.modelTools = []
+        mocks.db.requestRetrys = 0
+        mocks.db.simplifiedToolUse = false
+        mocks.db.autofillRequestUrl = false
+    })
+
+    it('passes every historical assistant reasoning_content without adding a thinking parameter', async () => {
+        const result = await requestOpenAI(baseArg({
+            aiModel: 'kimi-k3',
+            customURL: 'https://api.moonshot.cn/v1/chat/completions',
+            formated: [
+                { role: 'user', content: 'First question' },
+                { role: 'assistant', content: 'First answer', thoughts: ['First reasoning'] },
+                { role: 'user', content: 'Second question' },
+                { role: 'assistant', content: 'Second answer', thoughts: ['Second reasoning'] },
+                { role: 'user', content: 'Continue' },
+            ],
+            modelInfo: {
+                flags: [LLMFlags.kimiK3PreservedThinking],
+                format: LLMFormat.OpenAICompatible,
+                id: 'kimi-k3',
+                internalID: 'kimi-k3',
+                name: 'Kimi K3',
+                parameters: [],
+                provider: LLMProvider.AsIs,
+                tokenizer: LLMTokenizer.Unknown,
+            },
+            previewBody: true,
+        }))
+
+        expect(result.type).toBe('success')
+        const preview = JSON.parse(result.result as string)
+        const body = preview.body
+        expect(body.messages).toEqual([
+            { role: 'user', content: 'First question' },
+            { role: 'assistant', content: 'First answer', reasoning_content: 'First reasoning' },
+            { role: 'user', content: 'Second question' },
+            { role: 'assistant', content: 'Second answer', reasoning_content: 'Second reasoning' },
+            { role: 'user', content: 'Continue' },
+        ])
+        expect(body).not.toHaveProperty('thinking')
+    })
+
+    it('keeps streamed reasoning_content in the assistant tool-call continuation', async () => {
+        vi.mocked(callTool).mockResolvedValueOnce([{ type: 'text', text: 'tool result' }] as any)
+        vi.mocked(fetchNative)
+            .mockResolvedValueOnce({
+                status: 200,
+                headers: { get: () => 'text/event-stream' },
+                body: sseStream([
+                    'data: {"choices":[{"delta":{"reasoning_content":"Need the tool."}}]}\n\n',
+                    'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","function":{"name":"lookup","arguments":"{\\"query\\":\\"x\\"}"}}]}}]}\n\n',
+                    'data: [DONE]\n\n',
+                ]),
+            } as any)
+            .mockResolvedValueOnce({
+                status: 200,
+                headers: { get: () => 'text/event-stream' },
+                body: sseStream([
+                    'data: {"choices":[{"delta":{"content":"Final answer"}}]}\n\n',
+                    'data: [DONE]\n\n',
+                ]),
+            } as any)
+
+        const result = await requestOpenAI(baseArg({
+            aiModel: 'kimi-k3',
+            customURL: 'https://api.moonshot.cn/v1/chat/completions',
+            formated: [{ role: 'user', content: 'Use the tool' }],
+            modelInfo: {
+                flags: [LLMFlags.kimiK3PreservedThinking],
+                format: LLMFormat.OpenAICompatible,
+                id: 'kimi-k3',
+                internalID: 'kimi-k3',
+                name: 'Kimi K3',
+                parameters: [],
+                provider: LLMProvider.AsIs,
+                tokenizer: LLMTokenizer.Unknown,
+            },
+            useStreaming: true,
+            tools: [{ name: 'lookup', description: 'Lookup data', inputSchema: { type: 'object' } }],
+        }))
+
+        expect(result.type).toBe('streaming')
+        await collectStream(result.result as ReadableStream<Record<string, string>>)
+        expect(vi.mocked(fetchNative)).toHaveBeenCalledTimes(2)
+        const followupBody = JSON.parse(vi.mocked(fetchNative).mock.calls[1][1].body as string)
+        expect(followupBody.messages).toEqual(expect.arrayContaining([
+            expect.objectContaining({
+                role: 'assistant',
+                reasoning_content: 'Need the tool.',
+                tool_calls: [expect.objectContaining({ id: 'call_1' })],
+            }),
+            expect.objectContaining({
+                role: 'tool',
+                content: 'tool result',
+                tool_call_id: 'call_1',
+            }),
+        ]))
+    })
 })

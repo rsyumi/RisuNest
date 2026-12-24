@@ -40,6 +40,7 @@
         renderRevision?: number
         reloadRevision?: string
         bodyRoot?: HTMLElement|null
+        isStreaming?: boolean
         modelShortName: string
         renderRawStreaming?: boolean
         rawStreamingText?: string
@@ -71,6 +72,7 @@
         renderRevision = 0,
         reloadRevision = '',
         bodyRoot,
+        isStreaming = false,
         modelShortName = '',
         renderRawStreaming = false,
         rawStreamingText = '',
@@ -92,6 +94,8 @@
     let lastParsed = ''
     let lastCharArg:string|simpleCharacterArgument = null
     let lastChatId = -10
+    // The `translated` value an automatic choice starts from, until a parse applies the choice. Null once it is made.
+    let autoTranslateDueFrom: boolean | null = null
     let thoughtOpenStates: boolean[] = []
     let previewThoughtOpen: boolean | undefined
 
@@ -167,6 +171,8 @@
     }
     let pendingPreview = $state<PendingPreview | null>(null)
     let currentThoughtPreview = $derived(captureContext ? null : thoughtPreview)
+    // A streamed reply is translated once its stream ends. The end parses the row again only when a translation waits for it.
+    let holdTranslation = $derived(isStreaming && (DBState.db.autoTranslate || translated || retranslate))
 
     let parseGeneration = 0
     let lastRenderedRevision: number | null = null
@@ -365,6 +371,9 @@
 
     const markParsing = async (data: string, charArg: string | simpleCharacterArgument, chatID: number, job:ChatBodyParseJob, tries?:number):Promise<string> => {
         const thoughtMode = captureContext ? 'off' : streamingThoughtMode
+        const translationHeld = holdTranslation
+        // Whoever changed the view since then has made the choice.
+        if (autoTranslateDueFrom !== translated) autoTranslateDueFrom = null
         job.controller.signal.throwIfAborted()
         const renderCharacter = parserProjection ? parserChara() : charArg
         const translationCharacter = (
@@ -405,14 +414,17 @@
         let mode = 'notrim' as const
         let translationAttempted = false
         try {
-            if((!isEqual(lastCharArg, charArg)) || (chatID !== lastChatId)){
+            if((!isEqual(lastCharArg, charArg)) || (chatID !== lastChatId) || (autoTranslateDueFrom !== null && !translationHeld)){
                 lastParsedQueue = ''
                 lastCharArg = charArg
                 lastChatId = chatID
                 let translateText = false
                 try {
                     const settings = captureContext?.settings ?? DBState.db
-                    if(settings.autoTranslate){
+                    const decideLater = settings.autoTranslate && translationHeld
+                    // A parse that is replaced before it applies the choice leaves it to the next one.
+                    autoTranslateDueFrom = translated
+                    if(settings.autoTranslate && !translationHeld){
                         if(settings.autoTranslateCachedOnly && settings.translatorType === 'llm'){
                             const cache = settings.translateBeforeHTMLFormatting
                             ? await getLLMCache(data)
@@ -434,17 +446,21 @@
                     if (lastTranslated !== translateText) {
                         job.transitional = true
                         setTimeout(() => {
-                            if (!destroyed && !job.disposed && activeParseJob === job) translated = translateText
+                            if (!destroyed && !job.disposed && activeParseJob === job) {
+                                autoTranslateDueFrom = decideLater ? translateText : null
+                                translated = translateText
+                            }
                             // The parse this change starts begins its own count before readers see idle.
                             job.endRender()
                         }, 10)
                         return ''
                     }
+                    if (!decideLater && !job.controller.signal.aborted) autoTranslateDueFrom = null
                 } catch (error) {
                     console.error(error)
                 }
             }
-            if(retranslate || translated){
+            if(!translationHeld && (retranslate || translated)){
                 translationAttempted = true
                 // Translation runs its own script pass, which this record does not follow.
                 job.reads?.markUntracked()
@@ -568,7 +584,7 @@
         if(!settings.newImageHandlingBeta || settings.hideAllImages){
             return
         }
-        const imgs = root.querySelectorAll('img[src]:not([data-risu-inlay-slot]):not([data-risu-inlay-token]):not([data-risu-managed-media]):not([src^="data:"]):not([src^="http:"]):not([src^="https:"]):not([src^="blob:"]):not([src^="file:"]):not([src^="tauri:"]):not([noimage])') as NodeListOf<HTMLImageElement>
+        const imgs = root.querySelectorAll('img[src]:not([data-risu-inlay-slot]):not([data-risu-inlay-token]):not([data-risu-managed-media]):not([src^="data:"]):not([src^="http:"]):not([src^="https:"]):not([src^="blob:"]):not([src^="file:"]):not([src^="tauri:"]):not([src^="/sw/img/"]):not([noimage])') as NodeListOf<HTMLImageElement>
         
         if (imgs.length > 0) {
             const currentCharacter = captureContext ? null : getCurrentCharacter()

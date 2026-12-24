@@ -126,6 +126,11 @@
         licensed = (DBState.db.characters[$selectedCharID] as character).license
     });
     $effect.pre(() => {
+        if(licensed === 'private' && $CharConfigSubMenu !== 0 && $CharConfigSubMenu !== 6){
+            $CharConfigSubMenu = 0
+        }
+    });
+    $effect.pre(() => {
         if (DBState.db.characters[$selectedCharID].ttsMode === 'novelai' && (DBState.db.characters[$selectedCharID] as character).naittsConfig === undefined) {
             (DBState.db.characters[$selectedCharID] as character).naittsConfig = {
                 customvoice: false,
@@ -253,8 +258,17 @@
 
 </script>
 
-{#if licensed !== 'private' && !$MobileGUI}
-    <div class="flex mb-2" class:gap-2={iconButtonSize === 24} class:gap-1={iconButtonSize < 24}>
+{#if licensed === 'private' && !$MobileGUI}
+    <div class="flex mb-2 risu-charconfig-tabs" class:gap-2={iconButtonSize === 24} class:gap-1={iconButtonSize < 24}>
+        <button class={$CharConfigSubMenu === 0 ? 'text-textcolor ' : 'text-textcolor2'} onclick={() => {$CharConfigSubMenu = 0}}>
+            <UserIcon size={iconButtonSize} />
+        </button>
+        <button class={$CharConfigSubMenu === 6 ? 'text-textcolor' : 'text-textcolor2'} onclick={() => {$CharConfigSubMenu = 6}}>
+            <Share2Icon size={iconButtonSize} />
+        </button>
+    </div>
+{:else if !$MobileGUI}
+    <div class="flex mb-2 risu-charconfig-tabs" class:gap-2={iconButtonSize === 24} class:gap-1={iconButtonSize < 24}>
         <button class={$CharConfigSubMenu === 0 ? 'text-textcolor ' : 'text-textcolor2'} onclick={() => {$CharConfigSubMenu = 0}}>
             <UserIcon size={iconButtonSize} />
         </button>
@@ -285,31 +299,28 @@
         <TextInput size="xl" marginBottom placeholder={language.editorText.charName} bind:value={DBState.db.characters[$selectedCharID].name} />
         <span class="text-textcolor">{language.description} <Help key="charDesc"/></span>
         <TextAreaInput highlight margin="both" autocomplete="off" bind:value={(DBState.db.characters[$selectedCharID] as character).desc}></TextAreaInput>
-        <span class="text-textcolor2 mb-6 text-sm">{tokens.desc} {language.tokens}</span>
+        <span class="text-textcolor2 mb-6 text-sm risu-token-count">{tokens.desc} {language.tokens}</span>
         <span class="text-textcolor">{language.firstMessage} <Help key="charFirstMessage"/></span>
         <TextAreaInput highlight margin="both" autocomplete="off" bind:value={DBState.db.characters[$selectedCharID].firstMessage}></TextAreaInput>
-        <span class="text-textcolor2 mb-6 text-sm">{tokens.firstMsg} {language.tokens}</span>
+        <span class="text-textcolor2 mb-6 text-sm risu-token-count">{tokens.firstMsg} {language.tokens}</span>
     {/if}
     <span class="text-textcolor">{language.authorNote} <Help key="chatNote"/></span>
     <AuthorNoteInput />
-    <span class="text-textcolor2 mb-6 text-sm">{tokens.localNote} {language.tokens}</span>
+    <span class="text-textcolor2 mb-6 text-sm risu-token-count">{tokens.localNote} {language.tokens}</span>
 
     {#if !$MobileGUI}
         <Toggles bind:chara={DBState.db.characters[$selectedCharID]} noContainer />
 
 
     {/if}
-{:else if licensed === 'private'}
+{:else if licensed === 'private' && $CharConfigSubMenu !== 6}
     <span>{language.editorText.denied}</span>
-    {(() => {
-        $CharConfigSubMenu = 0
-    })()}
 {:else if $CharConfigSubMenu === 1}
     {#if !$MobileGUI}
-        <h2 class="mb-2 text-2xl font-bold mt-2">{language.characterDisplay}</h2>
+        <h2 class="mb-2 text-2xl font-bold mt-2 risu-charconfig-title">{language.characterDisplay}</h2>
     {/if}
 
-    <div class="flex w-full rounded-md border border-selected mb-4">
+    <div class="flex w-full rounded-md border border-selected mb-4 risu-seg risu-seg-wrap">
         <button onclick={() => {
             viewSubMenu = 0
         }} class="p-2 flex-1" class:bg-selected={viewSubMenu === 0}>
@@ -330,7 +341,7 @@
     <div class="flex justify-end mb-2"><Button styled="outlined" size="sm" onclick={() => { galleryOwner = { id: DBState.db.characters[$selectedCharID].chaId, section: viewSubMenu === 0 ? 'icons' : viewSubMenu === 1 ? 'emotions' : 'assets' } }}>{galleryText().gallery}</Button></div>
 
     {#if viewSubMenu === 0}
-        <div class="p-2 border-darkborderc border rounded-md flex flex-wrap gap-2">
+        <div class="p-2 border-darkborderc border rounded-md flex flex-wrap gap-2 risu-panel">
                 {#if DBState.db.characters[$selectedCharID].image !== '' && DBState.db.characters[$selectedCharID].image}
                     <button onclick={() => {
                         if(
@@ -347,12 +358,12 @@
                     }}>
                         {#await getCharImage(DBState.db.characters[$selectedCharID].image, (DBState.db.characters[$selectedCharID] as character).largePortrait ? 'lgcss' : 'css')}
                             <div
-                                class="rounded-md h-24 w-24 shadow-lg bg-textcolor2 cursor-pointer ring-3 transition-shadow"
+                                class="rounded-md h-24 w-24 shadow-lg bg-textcolor2 cursor-pointer ring-3 transition-shadow risu-icon-tile"
                                 class:ring-red-500={iconRemoveMode}
     ></div>
                         {:then im}
                             <div
-                                class="rounded-md h-24 w-24 shadow-lg bg-textcolor2 cursor-pointer ring-3 transition-shadow"
+                                class="rounded-md h-24 w-24 shadow-lg bg-textcolor2 cursor-pointer ring-3 transition-shadow risu-icon-tile"
                                 class:ring-red-500={iconRemoveMode}
                                 style={im}
     ></div>     
@@ -372,12 +383,12 @@
                         }}>
                             {#await getCharImage(assets.uri, (DBState.db.characters[$selectedCharID] as character).largePortrait ? 'lgcss' : 'css')}
                                 <div
-                                    class="rounded-md h-24 w-24 shadow-lg bg-textcolor2 cursor-pointer hover:ring-3 transition-shadow"
+                                    class="rounded-md h-24 w-24 shadow-lg bg-textcolor2 cursor-pointer hover:ring-3 transition-shadow risu-icon-tile"
                                     class:ring-red-500={iconRemoveMode} class:ring-3={iconRemoveMode}
     ></div>
                             {:then im}
                                 <div
-                                    class="rounded-md h-24 w-24 shadow-lg bg-textcolor2 cursor-pointer hover:ring-3 transition-shadow"
+                                    class="rounded-md h-24 w-24 shadow-lg bg-textcolor2 cursor-pointer hover:ring-3 transition-shadow risu-icon-tile"
                                     style={im} class:ring-red-500={iconRemoveMode} class:ring-3={iconRemoveMode}
     ></div>     
                             {/await}
@@ -386,14 +397,14 @@
                 {/if}
                 <button onclick={async () => {await selectCharImg($selectedCharID);}}>
                     <div
-                        class="rounded-md h-24 w-24 cursor-pointer border-darkborderc border border-dashed flex justify-center items-center hover:border-blue-500"
+                        class="rounded-md h-24 w-24 cursor-pointer border-darkborderc border border-dashed flex justify-center items-center hover:border-blue-500 risu-icon-add"
                         style={(DBState.db.characters[$selectedCharID] as character).largePortrait ? 'height: 10.66rem;' : ''}
                     >
                         <PlusIcon />
                     </div>
                 </button>
             </div>
-            <div class="flex w-full items-end justify-end mt-2">
+            <div class="flex w-full items-end justify-end mt-2 risu-icon-row">
                 <button class={iconRemoveMode ? "text-red-500" : "text-textcolor2 hover:text-textcolor"} onclick={() => {
                     iconRemoveMode = !iconRemoveMode
                 }}>
@@ -427,7 +438,7 @@
             <span class="text-textcolor mt-6">{language.emotionImage} <Help key="emotion"/></span>
             <span class="text-textcolor2 text-xs">{language.emotionWarn}</span>
 
-            <div class="w-full max-w-full border border-selected p-2 rounded-md">
+            <div class="w-full max-w-full border border-selected p-2 rounded-md risu-panel">
 
                 <table class="w-full max-w-full tabler">
                     <tbody>
@@ -465,7 +476,7 @@
 
             </div>
 
-            <div class="text-textcolor2 hover:text-textcolor mt-2 flex">
+            <div class="text-textcolor2 hover:text-textcolor mt-2 flex risu-icon-row">
                 {#if !$addingEmotion}
                     <button class="cursor-pointer hover:text-green-500" onclick={() => {addCharEmotion($selectedCharID)}}>
                         <PlusIcon />
@@ -520,7 +531,7 @@
                 <OptionInput value="dynamic">{language.dynamic}</OptionInput>
             </SelectInput>
             {/if}
-            <div class="w-full max-w-full border border-selected rounded-md p-2 mt-2">
+            <div class="w-full max-w-full border border-selected rounded-md p-2 mt-2 risu-panel">
                 <table class="contain w-full max-w-full tabler mt-2">
                 <tbody>
                     <tr>
@@ -611,12 +622,12 @@
     {/if}
 {:else if $CharConfigSubMenu === 3}
     {#if !$MobileGUI}
-        <h2 class="mb-2 text-2xl font-bold mt-2">{language.loreBook} <Help key="lorebook"/></h2>
+        <h2 class="mb-2 text-2xl font-bold mt-2 risu-charconfig-title">{language.loreBook} <Help key="lorebook"/></h2>
     {/if}
     <LoreBook />
 {:else if $CharConfigSubMenu === 4}
     {#if !$MobileGUI}
-            <h2 class="mb-2 text-2xl font-bold mt-2">{language.scripts}</h2>
+            <h2 class="mb-2 text-2xl font-bold mt-2 risu-charconfig-title">{language.scripts}</h2>
         {/if}
 
         <span class="text-textcolor mt-2">{language.backgroundHTML} <Help key="backgroundHTML" /></span>
@@ -624,7 +635,7 @@
 
         <span class="text-textcolor mt-4">{language.regexScript} <Help key="regexScript"/></span>
         <RegexList bind:value={DBState.db.characters[$selectedCharID].customscript} />
-        <div class="text-textcolor2 mt-2 flex gap-2">
+        <div class="text-textcolor2 mt-2 flex gap-2 risu-icon-row">
             <button class="font-medium cursor-pointer hover:text-green-500" onclick={() => {
                 {
                     let script = DBState.db.characters[$selectedCharID].customscript
@@ -661,42 +672,45 @@
         {/if}
 {:else if $CharConfigSubMenu === 6}
 
-    {#if DBState.db.characters[$selectedCharID].license !== 'CC BY-NC-SA 4.0'
-    && DBState.db.characters[$selectedCharID].license !== 'CC BY-SA 4.0'
-    }
-        <Button size="lg" onclick={async () => {
-            if(await alertRisuServiceTOS()){
-                $ShowRealmFrameStore = 'character'
-            }
-        }} className="mt-2">
-            {#if DBState.db.characters[$selectedCharID].realmId}
-                {language.updateRealm}
-            {:else}
-                {language.shareCloud}
-            {/if}
-        </Button>
-    {/if}
-
-    {#if DBState.db.characters[$selectedCharID].license !== 'CC BY-NC-SA 4.0'
+    <!-- Edit-protected characters can only be archived or removed -->
+    {#if licensed !== 'private'}
+        {#if DBState.db.characters[$selectedCharID].license !== 'CC BY-NC-SA 4.0'
         && DBState.db.characters[$selectedCharID].license !== 'CC BY-SA 4.0'
-        && DBState.db.characters[$selectedCharID].license !== 'CC BY-ND 4.0'
-        && DBState.db.characters[$selectedCharID].license !== 'CC BY-NC-ND 4.0'
         }
-        <Button size="sm" onclick={async () => {
-            const res = await exportChar($selectedCharID)
-        }} className="mt-2">{language.exportCharacter}</Button>
-    {/if}
+            <Button size="lg" onclick={async () => {
+                if(await alertRisuServiceTOS()){
+                    $ShowRealmFrameStore = 'character'
+                }
+            }} className="mt-2 risu-share-main">
+                {#if DBState.db.characters[$selectedCharID].realmId}
+                    {language.updateRealm}
+                {:else}
+                    {language.shareCloud}
+                {/if}
+            </Button>
+        {/if}
 
-    <Button size="sm" onclick={async () => {
-        const characterId = DBState.db.characters[$selectedCharID].chaId
-        const { importAsContentUpdate } = await import('src/ts/contentUpdate/flow.svelte')
-        await importAsContentUpdate('character', characterId, () => importCharacter())
-    }} className="mt-2">{language.risuNest.contentUpdate.updateAction}</Button>
+        {#if DBState.db.characters[$selectedCharID].license !== 'CC BY-NC-SA 4.0'
+            && DBState.db.characters[$selectedCharID].license !== 'CC BY-SA 4.0'
+            && DBState.db.characters[$selectedCharID].license !== 'CC BY-ND 4.0'
+            && DBState.db.characters[$selectedCharID].license !== 'CC BY-NC-ND 4.0'
+            }
+            <Button size="sm" onclick={async () => {
+                const res = await exportChar($selectedCharID)
+            }} className="mt-2 risu-share-btn">{language.exportCharacter}</Button>
+        {/if}
+
+        <Button size="sm" onclick={async () => {
+            const characterId = DBState.db.characters[$selectedCharID].chaId
+            const { importAsContentUpdate } = await import('src/ts/contentUpdate/flow.svelte')
+            await importAsContentUpdate('character', characterId, () => importCharacter())
+        }} className="mt-2 risu-share-btn">{language.risuNest.contentUpdate.updateAction}</Button>
+    {/if}
 
     {#if archiveIsAvailable()}
         <Button onclick={async () => {
             await archiveCharacterWithConfirmation(DBState.db.characters[$selectedCharID].chaId)
-        }} className="mt-2" size="sm">{language.risuNest.archive.action}</Button>
+        }} className="mt-2 risu-share-btn" size="sm">{language.risuNest.archive.action}</Button>
     {/if}
 
     <Button onclick={async () => {
@@ -705,11 +719,11 @@
         } catch (error) {
             alertError(backgroundErrorMessage(error))
         }
-    }} className="mt-2" size="sm">{ language.removeCharacter}</Button>
+    }} className="mt-2 risu-share-btn risu-share-remove" size="sm">{ language.removeCharacter}</Button>
     
 {:else if $CharConfigSubMenu === 5}
     {#if !$MobileGUI}
-            <h2 class="mb-2 text-2xl font-bold mt-2">TTS</h2>
+            <h2 class="mb-2 text-2xl font-bold mt-2 risu-charconfig-title">TTS</h2>
         {/if}
         <span class="text-textcolor">{language.provider}</span>
         <SelectInput className="mb-4 mt-2" bind:value={DBState.db.characters[$selectedCharID].ttsMode} onchange={(e) => {
@@ -1012,10 +1026,10 @@
         {/if}
 {:else if $CharConfigSubMenu === 2}
     {#if !$MobileGUI}
-        <h2 class="mb-2 text-2xl font-bold mt-2">{language.advancedSettings}</h2>
+        <h2 class="mb-2 text-2xl font-bold mt-2 risu-charconfig-title">{language.advancedSettings}</h2>
     {/if}
         <span class="text-textcolor mt-2">{language.editorText.bias} <Help key="bias"/></span>
-        <div class="w-full max-w-full border border-selected rounded-md p-2 mb-2">
+        <div class="w-full max-w-full border border-selected rounded-md p-2 mb-2 risu-panel">
 
         <table class="w-full max-w-full tabler mt-2">
             <tbody>
@@ -1110,13 +1124,13 @@
         <TextInput size="sm" bind:value={DBState.db.characters[$selectedCharID].nickname}/>
 
         <span class="text-textcolor">{language.depthPrompt}</span>
-        <div class="flex justify-center items-center">
+        <div class="flex justify-center items-center risu-field-row">
             <NumberInput size="sm" bind:value={DBState.db.characters[$selectedCharID].depth_prompt.depth} className="w-12"/>
             <TextInput size="sm" bind:value={DBState.db.characters[$selectedCharID].depth_prompt.prompt} className="flex-1"/>
         </div>
 
         <span class="text-textcolor mt-2">{language.altGreet}</span>
-        <div class="w-full max-w-full border border-selected rounded-md p-2">
+        <div class="w-full max-w-full border border-selected rounded-md p-2 risu-panel">
             <table class="contain w-full max-w-full tabler mt-2">
                 <tbody>
                 <tr>

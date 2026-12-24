@@ -1,4 +1,5 @@
 import { uiLanguageFor } from 'src/lang/uiLanguages'
+import { attachFetchLogToResponse } from './fetchLogPipe'
 import { FetchBodyPreview, previewFetchRequest } from './network/boundedFetchPreview'
 import { observeProviderRequest } from './network/providerDiagnostics'
 import {
@@ -1362,9 +1363,9 @@ async function performNativeFetch(url: string, arg: NonNullable<Parameters<typeo
     const timeoutSignal = route === 'tauri' ? null : buildTimeoutSignal(arg.signal, arg.requestTimeoutMs)
     const requestSignal = timeoutSignal?.signal ?? arg.signal
     const shouldLogFetch = arg.logFetch ?? true
-    let fetchLogIndex: number | null = null
+    let fetchLogEntry: fetchLog | null = null
     if (shouldLogFetch) {
-        fetchLogIndex = addFetchLog({
+        const fetchLogIndex = addFetchLog({
             body: route === 'tauri' ? previewFetchRequest(textBody, realBody) : (textBody ?? new TextDecoder().decode(realBody)),
             headers: arg.headers,
             response: 'Streamed Fetch',
@@ -1373,19 +1374,21 @@ async function performNativeFetch(url: string, arg: NonNullable<Parameters<typeo
             resType: 'stream',
             chatId: arg.chatId,
         })
+        fetchLogEntry = fetchLog[fetchLogIndex] ?? null
     }
     try {
         if (route === 'userscript') {
-            return await window.userScriptFetch(url, {
+            const r = await window.userScriptFetch(url, {
             body: realBody as any,
             headers: headers,
             method: arg.method,
             signal: requestSignal
         })
+            return attachFetchLogToResponse(fetchLogEntry, r)
         }
         else if (route === 'tauri') {
-            const preview = shouldLogFetch && fetchLogIndex !== null ? new FetchBodyPreview() : null
-            return await fetchTauriHttpStream({
+            const preview = fetchLogEntry ? new FetchBodyPreview() : null
+            const r = await fetchTauriHttpStream({
                 url,
                 method: arg.method,
                 headers,
@@ -1396,9 +1399,14 @@ async function performNativeFetch(url: string, arg: NonNullable<Parameters<typeo
                 idleTimeoutMs: arg.requestTimeoutMs,
                 onChunk: preview ? chunk => preview.append(chunk) : undefined,
                 onFinish: preview ? () => {
-                    if (fetchLog[fetchLogIndex]) fetchLog[fetchLogIndex].response = preview.finish()
+                    fetchLogEntry.response = preview.finish()
                 } : undefined,
             })
+            if (fetchLogEntry) {
+                fetchLogEntry.status = r.status
+                fetchLogEntry.success = r.ok
+            }
+            return r
         }
     else if (route === 'proxy') {
         const r = await fetch(getProxy2Url(), {
@@ -1421,18 +1429,16 @@ async function performNativeFetch(url: string, arg: NonNullable<Parameters<typeo
             signal: requestSignal
         })
 
-        return new Response(r.body, {
-            headers: r.headers,
-            status: r.status
-        })
+        return attachFetchLogToResponse(fetchLogEntry, r)
     }
     else {
-        return await fetch(url, {
+        const r = await fetch(url, {
             body: realBody as any,
             headers: headers,
             method: arg.method,
             signal: requestSignal,
         })
+        return attachFetchLogToResponse(fetchLogEntry, r)
     }
     } finally {
         timeoutSignal?.cleanup()

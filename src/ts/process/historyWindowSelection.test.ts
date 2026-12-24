@@ -324,14 +324,12 @@ describe('planHistoryWindowHypaV3', () => {
         expect(allOrphaned.extendTo).toBe(0)
     })
 
-    it('reports an unresolved boundary when orphaned summaries are preserved', () => {
-        const plan = planHistoryWindowHypaV3(
-            conversation([summary('id-1', 'id-2'), summary('id-3', 'gone')]),
-            metadata(10),
-            true,
-        )
+    it('extends to the latest summarized message that still exists when orphaned summaries are preserved', () => {
+        const plan = (...summaries: unknown[]) => planHistoryWindowHypaV3(conversation(summaries), metadata(10), true)
 
-        expect(plan.extendTo).toBeNull()
+        expect(plan(summary('id-1', 'id-2'), summary('id-3', 'gone')).extendTo).toBe(3)
+        expect(plan(summary('id-1', 'id-2'), summary('gone', 'also-gone')).extendTo).toBe(2)
+        expect(plan(summary('gone'), summary('also-gone')).extendTo).toBeNull()
     })
 
     it('treats a summary of a disabled message as orphaned', () => {
@@ -339,6 +337,6 @@ describe('planHistoryWindowHypaV3', () => {
         const rows = metadata(10, { 4: { disabled: true } })
 
         expect(planHistoryWindowHypaV3(conversation(summaries), rows, false).extendTo).toBe(1)
-        expect(planHistoryWindowHypaV3(conversation(summaries), rows, true).extendTo).toBeNull()
+        expect(planHistoryWindowHypaV3(conversation(summaries), rows, true).extendTo).toBe(1)
     })
 })

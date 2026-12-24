@@ -25,10 +25,24 @@ interface ImageSearchArgs {
     safe?: "active" | "off";
 }
 
+export const DEFAULT_GOOGLE_SEARCH_BASE_URL = "https://customsearch.googleapis.com/customsearch/v1";
+
+export function resolveGoogleSearchBaseUrl(baseUrl?: string): string {
+    const trimmed = baseUrl?.trim();
+    if (!trimmed) {
+        return DEFAULT_GOOGLE_SEARCH_BASE_URL;
+    }
+    if (!/^https?:\/\//i.test(trimmed)) {
+        throw new Error('Custom Search API address must start with http:// or https://');
+    }
+    return trimmed;
+}
+
 export class GoogleSearchClient extends MCPClientLike {
     private initialized: boolean = false;
     private API_KEY = "";
     private SEARCH_ENGINE_ID = "";
+    private BASE_URL = DEFAULT_GOOGLE_SEARCH_BASE_URL;
     constructor() {
         super("internal:googlesearch");
         this.serverInfo.serverInfo.name = "Google Search Client";
@@ -52,6 +66,7 @@ export class GoogleSearchClient extends MCPClientLike {
         if (storedApiKey && storedEngineId) {
             this.API_KEY = storedApiKey;
             this.SEARCH_ENGINE_ID = storedEngineId;
+            this.BASE_URL = resolveGoogleSearchBaseUrl(database.risunestGoogleSearchBaseUrl);
             return;
         }
 
@@ -65,10 +80,16 @@ export class GoogleSearchClient extends MCPClientLike {
             throw new Error('Google Custom Search Engine ID is required');
         }
 
+        const baseUrl = resolveGoogleSearchBaseUrl(
+            await alertInput('Custom Search API address (keep the default to use Google):', [], DEFAULT_GOOGLE_SEARCH_BASE_URL)
+        );
+
         this.API_KEY = apiKey.trim();
         this.SEARCH_ENGINE_ID = searchEngineId.trim();
+        this.BASE_URL = baseUrl;
         database.risunestGoogleSearchApiKey = this.API_KEY;
         database.risunestGoogleSearchEngineId = this.SEARCH_ENGINE_ID;
+        database.risunestGoogleSearchBaseUrl = this.BASE_URL;
     }
 
     async getToolList(): Promise<MCPTool[]> {
@@ -128,14 +149,13 @@ export class GoogleSearchClient extends MCPClientLike {
     }
 
     private buildSearchUrl(query: string, extraParams: Record<string, string>): string {
-        const baseUrl = "https://customsearch.googleapis.com/customsearch/v1";
         const params = new URLSearchParams({
             key: this.API_KEY,
             cx: this.SEARCH_ENGINE_ID,
             q: query.trim(),
             ...extraParams
         });
-        return `${baseUrl}?${params.toString()}`;
+        return `${this.BASE_URL}?${params.toString()}`;
     }
 
     private async performWebSearch(args: WebSearchArgs): Promise<RPCToolCallContent[]> {
@@ -271,5 +291,6 @@ export class GoogleSearchClient extends MCPClientLike {
         this.initialized = false;
         this.API_KEY = "";
         this.SEARCH_ENGINE_ID = "";
+        this.BASE_URL = DEFAULT_GOOGLE_SEARCH_BASE_URL;
     }
 }

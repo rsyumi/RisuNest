@@ -15,13 +15,13 @@
 
 {#if !$MobileGUI}
     {#if $sideBarStore && !$DynamicGUI}
-        <button onclick={() => {sideBarClosing.set(true)}} class="absolute top-3 left-0 h-12 w-12 border-r border-b border-t border-transparent  rounded-r-md bg-darkbg hover:border-neutral-200 transition-colors flex items-center justify-center text-textcolor z-20">
+        <button onclick={() => {sideBarClosing.set(true)}} class="absolute top-3 left-0 h-12 w-12 border-r border-b border-t border-transparent  rounded-r-md bg-darkbg risu-aurora-tab hover:border-neutral-200 transition-colors flex items-center justify-center text-textcolor z-20">
             <ArrowLeft />
         </button>
     {:else}
         <button onclick={() => {
             sideBarClosing.set(false);
-            sideBarStore.set(true)}} class="absolute top-3 left-0 h-12 w-12 border-r border-b border-t border-borderc rounded-r-md bg-darkbg hover:border-neutral-200 transition-colors flex items-center justify-center text-textcolor z-20 {dot ? '' : 'opacity-50 hover:opacity-90'}"
+            sideBarStore.set(true)}} class="absolute top-3 left-0 h-12 w-12 border-r border-b border-t border-borderc rounded-r-md bg-darkbg risu-aurora-tab hover:border-neutral-200 transition-colors flex items-center justify-center text-textcolor z-20 {dot ? '' : 'opacity-50 hover:opacity-90'}"
             aria-label={dot ? `${language.menu}, ${language.risuNest.tabs.sync}: ${dot.label}` : language.menu}>
             <ArrowRight />
             {#if dot}<SyncStatusDot tone={dot.tone} class="right-1.5 top-1.5 ring-darkbg" />{/if}

@@ -140,7 +140,7 @@
 <PresetHeader />
 
 {#if submenu !== -1}
-    <div class="flex w-full rounded-md border border-darkborderc mb-4">
+    <div class="flex w-full rounded-md border border-darkborderc mb-4 risu-seg">
         <button onclick={() => {
             submenu = 0
         }} class="p-2 flex-1 border-r border-darkborderc" class:bg-darkbutton={submenu === 0}>
@@ -265,8 +265,8 @@
         <SegmentedControl
             bind:value={DBState.db.ollamaInputMode}
             options={[
-                { value: 'list', label: language.nanoGPTSelectFromList },
-                { value: 'manual', label: language.nanoGPTManualInput }
+                { value: 'list', label: language.modelGridSelectFromList },
+                { value: 'manual', label: language.modelGridManualInput }
             ]}
             size="md"
         />
@@ -280,7 +280,7 @@
                 <ModelGrid
                     bind:value={DBState.db.ollamaCloudModel}
                     items={cloudModels ?? []}
-                    selectedLabelOverride={DBState.db.ollamaCloudModel ? `Cloud / ${DBState.db.ollamaCloudModelName || DBState.db.ollamaCloudModel}` : undefined}
+                    fallbackLabel={`Cloud / ${DBState.db.ollamaCloudModelName || DBState.db.ollamaCloudModel}`}
                     onselect={(_id, name) => {
                         DBState.db.ollamaModelSource = 'cloud'
                         DBState.db.ollamaCloudModelName = name
@@ -360,14 +360,14 @@
         <SegmentedControl
             bind:value={nanogptInputMode}
             options={[
-                { value: 'list', label: language.nanoGPTSelectFromList },
-                { value: 'manual', label: language.nanoGPTManualInput }
+                { value: 'list', label: language.modelGridSelectFromList },
+                { value: 'manual', label: language.modelGridManualInput }
             ]}
             size="md"
         />
 
         {#if nanogptInputMode === 'manual'}
-            <TextInput marginBottom={false} size={"sm"} bind:value={DBState.db.nanogptRequestModel} placeholder={language.nanoGPTManualModelSelect} oninput={() => DBState.db.nanogptRequestModelName = ''}/>
+            <TextInput marginBottom={false} size={"sm"} bind:value={DBState.db.nanogptRequestModel} placeholder={language.modelGridManualModelPlaceholder} oninput={() => DBState.db.nanogptRequestModelName = ''}/>
         {:else}
             {#await Promise.all([getNanoGPTModels(), getNanoGPTSubscriptionModels(DBState.db.nanogptKey)])}
                 <ModelGrid bind:value={DBState.db.nanogptRequestModel} loading={true} />
@@ -376,7 +376,7 @@
                     bind:value={DBState.db.nanogptRequestModel}
                     items={DBState.db.nanogptUseSubscriptionEndpoint ? (sub ?? []).map(ngToGridItem) : (regular ?? []).map(ngToGridItem)}
                     showSubBadge={DBState.db.nanogptUseSubscriptionEndpoint}
-                    selectedLabelOverride={DBState.db.nanogptRequestModel && !DBState.db.nanogptRequestModelName ? DBState.db.nanogptRequestModel : undefined}
+                    fallbackLabel={DBState.db.nanogptRequestModelName}
                     onselect={(_id, name) => { DBState.db.nanogptRequestModelName = name }}
                 />
                 {#if !DBState.db.nanogptUseSubscriptionEndpoint}
@@ -681,6 +681,9 @@
             }}><DownloadIcon /></button>
             <button class="font-medium cursor-pointer hover:text-textcolor" onclick={async () => {
                 const sel = await selectSingleFile(['json'])
+                if(!sel){
+                    return
+                }
                 const utf8 = new TextDecoder().decode(sel.data)
                 if(Array.isArray(JSON.parse(utf8))){
                     for(const [text, value] of DBState.db.bias){
@@ -791,6 +794,7 @@
             {@render CustomFlagButton('claudeAdaptiveThinking', 22)}
             {@render CustomFlagButton('claudeXHighEffort', 23)}
             {@render CustomFlagButton('deepSeekThinkingToggle', 24)}
+            {@render CustomFlagButton('kimiK3PreservedThinking', 28)}
 
         {/if}
     </Accordion>

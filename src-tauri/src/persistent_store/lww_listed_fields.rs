@@ -1,4 +1,4 @@
-use super::classification::{CHARACTER_FIELDS, CONVERSATION_FIELDS, ROOT_FIELDS};
+use super::classification::{CHARACTER_FIELDS, CONVERSATION_FIELDS, PRESET_FIELDS, ROOT_FIELDS};
 use super::*;
 
 /// The shared fields whose stored units this library has projected.
@@ -9,13 +9,21 @@ const META_KEY: &str = "projectedSharedFields";
 const LISTED_SINCE_FIRST_RELEASE: &[(&str, &str)] = &[
     ("root", "authorNotePresets"),
     ("root", "blockedRealmCreators"),
+    ("root", "hideRelatedLinks"),
+    ("root", "inlayPreserveMetadata"),
     ("root", "loadoutApplyOptions"),
+    ("root", "messageActions"),
+    ("root", "nanogptInputMode"),
+    ("root", "openrouterInputMode"),
+    ("root", "radiusScale"),
+    ("root", "risunestGoogleSearchBaseUrl"),
     ("root", "risunestScrollNavigation"),
     ("root", "risunestSyncStatusUi"),
     ("character", "onboarding"),
     ("conversation", "authorNotePreset"),
     ("conversation", "onboardingDone"),
     ("conversation", "promptPresetId"),
+    ("preset", "openrouterRequestModelName"),
 ];
 
 #[derive(Serialize, Deserialize, PartialEq)]
@@ -23,6 +31,7 @@ struct Projected {
     root: BTreeSet<String>,
     character: BTreeSet<String>,
     conversation: BTreeSet<String>,
+    preset: BTreeSet<String>,
 }
 
 impl Projected {
@@ -32,6 +41,7 @@ impl Projected {
             root: set(ROOT_FIELDS),
             character: set(CHARACTER_FIELDS),
             conversation: set(CONVERSATION_FIELDS),
+            preset: set(PRESET_FIELDS),
         }
     }
 
@@ -57,7 +67,8 @@ impl Projected {
         match kind {
             "root" => &mut self.root,
             "character" => &mut self.character,
-            _ => &mut self.conversation,
+            "conversation" => &mut self.conversation,
+            _ => &mut self.preset,
         }
     }
 }
@@ -71,7 +82,11 @@ fn lacks_field(tx: &Transaction<'_>, generation: &str, key: &UnitKey) -> StoreRe
         return Ok(root_store::read_header(tx, generation)?.is_some()
             && matches!(root_store::read_field(tx, generation, field)?, root_store::RootFieldValue::Absent));
     }
-    let owner = if p[0] == "character" { query::character_owner(&p[1]) } else { query::conversation_owner(&p[1], &p[2]) };
+    let owner = match p[0].as_str() {
+        "character" => query::character_owner(&p[1]),
+        "conversation" => query::conversation_owner(&p[1], &p[2]),
+        _ => query::preset_owner(&p[1]),
+    };
     Ok(query::record_exists(tx, generation, owner)?
         && matches!(
             record_fields::read_fields(tx, generation, owner, &[field])?.as_slice(),
@@ -100,6 +115,7 @@ fn lacking_units(tx: &Transaction<'_>, generation: &str, projected: &Projected) 
         ("root", 1, &current.root, &projected.root),
         ("character", 2, &current.character, &projected.character),
         ("conversation", 3, &current.conversation, &projected.conversation),
+        ("preset", 2, &current.preset, &projected.preset),
     ] {
         let added: Vec<&String> = now.difference(then).collect();
         if added.is_empty() {
@@ -178,14 +194,15 @@ impl PersistentStore {
 mod tests {
     use super::*;
 
-    // app-v1.0.0 shared 295 root, 78 character and 22 conversation fields; the digest covers
-    // their names as `kind:field` lines in order. A field listed after it and missing from
+    // app-v1.0.0 shared 295 root, 78 character, 22 conversation and 79 preset fields; the digest
+    // covers the names of the first three as `kind:field` lines in order. A field listed after it and missing from
     // `LISTED_SINCE_FIRST_RELEASE` would stay out of the documents after an upgrade from a
     // build without a record, and after restoring an earlier backup.
     #[test]
     fn the_first_release_baseline_lists_only_what_app_v1_0_0_shared() {
         let baseline = Projected::first_release();
         assert_eq!((baseline.root.len(), baseline.character.len(), baseline.conversation.len()), (295, 78, 22));
+        assert_eq!(baseline.preset.len(), 79);
         let names: String = [("root", &baseline.root), ("character", &baseline.character), ("conversation", &baseline.conversation)]
             .into_iter()
             .flat_map(|(kind, fields)| fields.iter().map(move |field| format!("{kind}:{field}

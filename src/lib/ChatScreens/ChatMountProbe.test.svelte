@@ -14,6 +14,7 @@
         character,
         rawStreamingText,
         bookmarked = false,
+        isStreaming = false,
         currentPage = 1,
         totalPages = 1,
         parserProjection,
@@ -28,6 +29,7 @@
         character: unknown
         rawStreamingText: string
         bookmarked?: boolean
+        isStreaming?: boolean
         currentPage?: number
         totalPages?: number
         parserProjection?: BoundedLiveChatParserProjection
@@ -52,6 +54,7 @@
     }
 
     export function updateStreamingDisplay(state: {
+        isStreaming: boolean
         isOptimizedStreamingMessage: boolean
         streamingOptimizationMode: StreamingDisplayOptimizationMode
         rawStreamingText: string
@@ -61,6 +64,7 @@
         chatMountProbe.streamingUpdates.push({
             instanceId,
             rawStreamingText: state.rawStreamingText,
+            isStreaming: state.isStreaming,
             isOptimizedStreamingMessage: state.isOptimizedStreamingMessage,
         })
     }
@@ -144,6 +148,7 @@
             image: img,
             character,
             bookmarked,
+            isStreaming,
             parserProjectionKind: parserProjection?.kind,
             projectedChatID: parserProjection?.projectedChatID,
             parserAbortSignal,

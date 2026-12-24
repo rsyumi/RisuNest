@@ -104,6 +104,8 @@
  * `data` is a base64 data-URI string (e.g. `"data:image/png;base64,iVBORw0..."`).
  */
 interface InlayAssetForPlugin {
+    /** Creation timestamp in milliseconds since the Unix epoch */
+    created?: number;
     /** Base64 data-URI string (`data:<mime>;base64,...`) */
     data: string;
     /** File extension without leading dot (e.g. `"png"`, `"webp"`, `"mp3"`) */
@@ -1250,6 +1252,12 @@ interface ProviderResponse {
     success: boolean;
     /** Generated content (string or stream) */
     content: string | ReadableStream<string>;
+    /**
+     * Set to `true` on a failed response (`success: false`) to stop Risuai from
+     * retrying the request, for errors a retry cannot fix (e.g. an invalid request).
+     * Defaults to `false`: failures are retried up to the user's request retry count.
+     */
+    noRetry?: boolean;
 }
 
 /**
@@ -2377,6 +2385,8 @@ interface RisuaiPluginAPI {
      *   the user's plugin-supplied main or auxiliary model (e.g. a TTS
      *   preprocessor rewriting text with the configured otherAx model).
      *   Loop avoidance becomes the opting-in plugin's responsibility.
+     * @param options.abortSignal - Optional AbortSignal. Aborting it cancels
+     *   the in-flight request, the same way the chat stop button does.
      * @returns The model's response, which may be a string or a stream depending on the mode
      */
     runLLMModel(options: {
@@ -2384,6 +2394,7 @@ interface RisuaiPluginAPI {
         staticModel?: string;
         mode: string;
         allowPlugins?: boolean;
+        abortSignal?: AbortSignal;
     }): Promise<any>;
 
     /**

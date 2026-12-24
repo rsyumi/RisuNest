@@ -1,6 +1,6 @@
-// A root, character or conversation field added here also joins `LISTED_SINCE_FIRST_RELEASE`
-// (`lww_listed_fields.rs`), which projects the units an earlier build stored for it. A preset
-// field added here would need the same projection.
+// A root, character, conversation or preset field added here also joins
+// `LISTED_SINCE_FIRST_RELEASE` (`lww_listed_fields.rs`), which projects the units an earlier
+// build stored for it.
 pub(super) const ROOT_FIELDS: &[&str] = &[
     "ImagenAspectRatio",
     "ImagenImageSize",
@@ -126,6 +126,7 @@ pub(super) const ROOT_FIELDS: &[&str] = &[
     "hideAllImages",
     "hideApiKey",
     "hideRealm",
+    "hideRelatedLinks",
     "hordeConfig",
     "hotkeys",
     "htmlTranslation",
@@ -146,6 +147,7 @@ pub(super) const ROOT_FIELDS: &[&str] = &[
     "igpPrompt",
     "imageCompression",
     "inlayErrorResponse",
+    "inlayPreserveMetadata",
     "instantRemove",
     "jailbreakToggle",
     "keepSessionAlive",
@@ -167,8 +169,10 @@ pub(super) const ROOT_FIELDS: &[&str] = &[
     "memoryAlgorithmType",
     "memoryLimitThickness",
     "menuSideBar",
+    "messageActions",
     "mistralKey",
     "moveInsteadOfCopyOnCMPConvert",
+    "nanogptInputMode",
     "nanogptKey",
     "nanogptProvider",
     "nanogptRequestModel",
@@ -195,6 +199,7 @@ pub(super) const ROOT_FIELDS: &[&str] = &[
     "openAIKey",
     "openaiCompatImage",
     "openrouterFallback",
+    "openrouterInputMode",
     "openrouterKey",
     "openrouterMiddleOut",
     "personaNote",
@@ -206,6 +211,7 @@ pub(super) const ROOT_FIELDS: &[&str] = &[
     "promptDiffPrefs",
     "promptInfoInsideChat",
     "promptTextInfoInsideChat",
+    "radiusScale",
     "realmDirectOpen",
     "rememberToolUsage",
     "removeIncompleteResponse",
@@ -217,6 +223,7 @@ pub(super) const ROOT_FIELDS: &[&str] = &[
     "reverseProxyOobaMode",
     "risunestChatEditPopup",
     "risunestGoogleSearchApiKey",
+    "risunestGoogleSearchBaseUrl",
     "risunestGoogleSearchEngineId",
     "risunestInlayAnimationMaxFps",
     "risunestInlayAnimationStillFrame",
@@ -462,6 +469,7 @@ pub(super) const PRESET_FIELDS: &[&str] = &[
     "ooba",
     "openrouterProvider",
     "openrouterRequestModel",
+    "openrouterRequestModelName",
     "outputImageModal",
     "promptPreprocess",
     "promptSettings",

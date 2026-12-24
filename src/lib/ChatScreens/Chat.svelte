@@ -119,6 +119,7 @@
         totalPages?: number
         isComment?: boolean
         disabled?: boolean | 'allBefore'
+        isStreaming?: boolean
         isOptimizedStreamingMessage?: boolean
         streamingOptimizationMode?: StreamingDisplayOptimizationMode
         rawStreamingText?: string
@@ -164,6 +165,7 @@
         totalPages = 1,
         isComment = false,
         disabled = false,
+        isStreaming = false,
         isOptimizedStreamingMessage = false,
         streamingOptimizationMode = 'off',
         rawStreamingText = message,
@@ -286,10 +288,12 @@
     }
 
     export function updateStreamingDisplay(state: {
+        isStreaming?: boolean
         isOptimizedStreamingMessage: boolean
         streamingOptimizationMode: StreamingDisplayOptimizationMode
         rawStreamingText: string
     }){
+        isStreaming = state.isStreaming ?? false
         isOptimizedStreamingMessage = state.isOptimizedStreamingMessage
         streamingOptimizationMode = state.streamingOptimizationMode
         rawStreamingText = state.rawStreamingText
@@ -1259,6 +1263,7 @@
                     {name}
                     {bodyRoot}
                     renderRevision={chatBodyRevision}
+                    {isStreaming}
                     modelShortName={
                         messageGenerationInfo ? getModelInfo(messageGenerationInfo?.model).shortName : ''
                     }

@@ -1,10 +1,10 @@
-import { beforeEach, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock(import('src/ts/globalApi.svelte'), () => ({ fetchNative: vi.fn(), openURL: vi.fn() }))
 vi.mock('src/ts/alert', () => ({ alertInput: vi.fn() }))
 
 import { fetchNative } from 'src/ts/globalApi.svelte'
-import { MCPClient } from './mcplib'
+import { MCPClient, type SseEventDetail } from './mcplib'
 
 type Sent = { url: string, method: string, headers: Record<string, string>, message: { id?: string, method?: string }, signal?: AbortSignal }
 
@@ -79,4 +79,56 @@ it.each([404, 405])('ends calls on a lost legacy event stream and connects again
 
     client.destroy()
     expect(sent.findLast(({ method }) => method === 'GET')?.signal?.aborted).toBe(true)
+})
+
+function streamOf(chunks: string[]) {
+    const encoder = new TextEncoder()
+    return new ReadableStream<Uint8Array>({
+        start(controller) {
+            for (const chunk of chunks) {
+                controller.enqueue(encoder.encode(chunk))
+            }
+            controller.close()
+        },
+    })
+}
+
+async function collectEvents(client: MCPClient, chunks: string[]) {
+    const events: SseEventDetail['data'][] = []
+    const listener = (event: Event) => {
+        const detail = (event as CustomEvent<SseEventDetail>).detail
+        if (detail.mcpClientObjectId === client.mcpClientObjectId) {
+            events.push(detail.data)
+        }
+    }
+    document.addEventListener('mcp-sse', listener)
+    try {
+        await client.connectSSE(streamOf(chunks))
+    } finally {
+        document.removeEventListener('mcp-sse', listener)
+    }
+    return events
+}
+
+describe('MCPClient.connectSSE', () => {
+    // sse-starlette (used by the Python MCP SDK's SSE transport) terminates lines with CRLF
+    it('parses a CRLF event split across chunks', async () => {
+        const client = new MCPClient('http://localhost:8000/sse')
+        const events = await collectEvents(client, [
+            'event: message\r\ndata: {"jsonrpc":"2.0","id":"2","result":{}}\r',
+            '\n\r',
+            '\n',
+        ])
+        expect(events).toHaveLength(1)
+        expect(events[0].id).toBe('2')
+    })
+
+    it('accepts field lines without the optional space after the colon', async () => {
+        const client = new MCPClient('http://localhost:8000/sse')
+        const events = await collectEvents(client, [
+            'event:message\ndata:{"jsonrpc":"2.0","id":"3","result":{}}\n\n',
+        ])
+        expect(events).toHaveLength(1)
+        expect(events[0].id).toBe('3')
+    })
 })

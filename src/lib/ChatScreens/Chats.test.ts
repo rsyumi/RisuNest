@@ -560,12 +560,14 @@ describe('Chats imperative mount lifecycle', () => {
             await vi.waitFor(() => expect(probeElements(target)).toHaveLength(1))
             const node = probeElements(target)[0]
             const instance = Number(node.dataset.chatProbe)
+            expect(chatMountProbe.mounts.find((entry) => entry.instanceId === instance)?.isStreaming).toBe(true)
             ;(mounted as HarnessInstance).setStreaming(false)
             await vi.waitFor(() =>
                 expect(
                     chatMountProbe.streamingUpdates.some(
                         (update) =>
                             update.instanceId === instance &&
+                            !update.isStreaming &&
                             !update.isOptimizedStreamingMessage,
                     ),
                 ).toBe(true),

@@ -202,6 +202,7 @@ export const modelSpecificParameterItems: SettingItem[] = [
             ctx.db.deepseekThinkingType === 'enabled',
         options: {
             segmentOptions: [
+                { value: 'low', labelKey: 'modelSettings.low' },
                 { value: 'high', labelKey: 'modelSettings.high' },
                 { value: 'max', labelKey: 'modelSettings.max' },
             ]
@@ -276,7 +277,8 @@ export const modelSpecificParameterItems: SettingItem[] = [
             ctx.modelInfo.parameters.includes('reasoning_effort') ||
             ctx.modelInfo.parameters.includes('reasoning_effort_min_medium') ||
             ctx.modelInfo.parameters.includes('reasoning_effort_none') ||
-            ctx.modelInfo.parameters.includes('reasoning_effort_xhigh'),
+            ctx.modelInfo.parameters.includes('reasoning_effort_xhigh') ||
+            ctx.modelInfo.parameters.includes('reasoning_effort_max'),
         options: {
             segmentOptions: [
                 { value: -1, labelKey: 'parameterLabels.minimal', condition: (ctx) => !ctx.modelInfo.parameters.includes('reasoning_effort_none') && !ctx.modelInfo.parameters.includes('reasoning_effort_min_medium') },
@@ -285,9 +287,10 @@ export const modelSpecificParameterItems: SettingItem[] = [
                 { value: 1, labelKey: 'modelSettings.medium' },
                 { value: 2, labelKey: 'modelSettings.high' },
                 { value: 3, labelKey: 'modelSettings.xhigh', condition: (ctx) => ctx.modelInfo.parameters.includes('reasoning_effort_xhigh') },
+                { value: 4, labelKey: 'modelSettings.max', condition: (ctx) => ctx.modelInfo.parameters.includes('reasoning_effort_max') },
             ]
         },
-        keywords: ['reasoning', 'effort', 'xhigh'],
+        keywords: ['reasoning', 'effort', 'xhigh', 'max'],
     },
     {
         id: 'params.verbosity',

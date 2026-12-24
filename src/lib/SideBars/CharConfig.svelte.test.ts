@@ -1,7 +1,7 @@
 import { imageFixture } from '../../../tests/support/imageFixtures'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { mount, tick, unmount } from 'svelte'
-import { writable } from 'svelte/store'
+import { get, writable } from 'svelte/store'
 import { languageEnglish } from 'src/lang/en'
 import { DBState, CharConfigSubMenu, selectedCharID } from 'src/ts/stores.svelte'
 import CharConfig from './CharConfig.svelte'
@@ -194,4 +194,18 @@ it('edits the selected character custom toggles through the toggle editor', asyn
     expect(toggleEditor.props.value).toBe('Second=On')
     toggleEditor.props.onChange!('edited=Edited')
     expect(DBState.db.characters.map(character => character.customModuleToggle)).toEqual(['First=On', 'edited=Edited'])
+})
+
+it('leaves an edit-protected character only the basic and share tabs, and only removal on the share tab', async () => {
+    Object.assign(DBState.db.characters[0], { license: 'private' })
+    await setup(3)
+    expect(get(CharConfigSubMenu)).toBe(0)
+    const tabs = document.querySelectorAll<HTMLButtonElement>('.risu-charconfig-tabs > button')
+    expect(tabs).toHaveLength(2)
+    tabs[1].click()
+    await tick()
+    expect(button(languageEnglish.removeCharacter)).toBeDefined()
+    expect(button(languageEnglish.shareCloud)).toBeUndefined()
+    expect(button(languageEnglish.exportCharacter)).toBeUndefined()
+    expect(button(languageEnglish.risuNest.contentUpdate.updateAction)).toBeUndefined()
 })

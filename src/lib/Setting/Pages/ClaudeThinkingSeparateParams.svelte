@@ -77,6 +77,7 @@
 {#if value.deepseek_thinking_type === 'enabled'}
     <span class="text-textcolor">{language.modelSettings.effort}</span>
     <SelectInput bind:value={value.deepseek_reasoning_effort}>
+        <OptionInput value="low">{language.modelSettings.low}</OptionInput>
         <OptionInput value="high">{language.modelSettings.high}</OptionInput>
         <OptionInput value="max">{language.modelSettings.max}</OptionInput>
     </SelectInput>

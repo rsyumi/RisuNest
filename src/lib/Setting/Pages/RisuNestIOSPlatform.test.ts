@@ -36,6 +36,8 @@ vi.mock('src/ts/stores.svelte', async () => {
 // The display settings data stays real; these are what it would load the rest of the app through.
 vi.mock('src/ts/util', () => ({ changeFullscreen: vi.fn() }) satisfies Partial<typeof import('src/ts/util')>)
 vi.mock('src/ts/gui/animation', () => ({ updateAnimationSpeed: vi.fn() }) satisfies Partial<typeof import('src/ts/gui/animation')>)
+vi.mock('src/ts/gui/radius', () =>
+    ({ RADIUS_SCALE_MIN: 0, RADIUS_SCALE_MAX: 1.5, updateRadiusScale: vi.fn() }) satisfies Partial<typeof import('src/ts/gui/radius')>)
 vi.mock('src/ts/gui/guisize', () =>
     ({ guiSizeText: vi.fn(), updateGuisize: vi.fn() }) satisfies Partial<typeof import('src/ts/gui/guisize')>)
 vi.mock('src/ts/gui/colorscheme', () =>

@@ -956,7 +956,9 @@ async function applyScriptRegex(
         if(typeof cached === 'string') return finish({data: cached, emoChanged: false})
     }
     
-    if(scripts.length === 0) return finish({data, emoChanged}, hash)
+    const dynamicAssets = captureContext?.dynamicAssets ?? db.dynamicAssets
+    // Asset names can be matched without any rule, except in a chat opened without the Modify Display step.
+    if(scripts.length === 0 && (displayRecovery || !dynamicAssets)) return finish({data, emoChanged}, hash)
 
     const parse = parseCbs
     const parseReplacement = (value: string) => {
@@ -1172,7 +1174,6 @@ async function applyScriptRegex(
     data = result.data
     for (const error of result.errors) console.error(error.error)
 
-    const dynamicAssets = captureContext?.dynamicAssets ?? db.dynamicAssets
     const dynamicAssetsEditDisplay = captureContext?.dynamicAssetsEditDisplay ?? db.dynamicAssetsEditDisplay
     if(dynamicAssets && (char.type === 'simple' || char.type === 'character') && char.additionalAssets && char.additionalAssets.length > 0){
         if((!dynamicAssetsEditDisplay && mode === 'editdisplay')
@@ -1189,8 +1190,8 @@ async function applyScriptRegex(
         }
 
         const processer = new HypaProcesser()
-        await processer.addText(assetNames)
-        options.signal?.throwIfAborted()
+        // Embed the asset names only when a tag needs a new match, so text without one never touches the embedding model.
+        let assetsEmbedded = false
         const matches = data.matchAll(assetRegex)
 
         for(const match of matches){
@@ -1202,6 +1203,11 @@ async function applyScriptRegex(
                     data = data.replaceAll(match[0], `{{${type}::${bestMatchCache.get(cacheKey)}}}`)
                 }
                 else if(!assetNames.includes(assetName)){
+                    if(!assetsEmbedded){
+                        await processer.addText(assetNames)
+                        options.signal?.throwIfAborted()
+                        assetsEmbedded = true
+                    }
                     const searched = await processer.similaritySearch(assetName)
                     options.signal?.throwIfAborted()
                     const bestMatch = searched[0]
