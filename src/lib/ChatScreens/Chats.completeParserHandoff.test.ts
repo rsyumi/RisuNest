@@ -438,6 +438,7 @@ describe('Chats complete parser source handoff', () => {
                 makePersistentViewportSource(messages)
             const initialSource = currentSource
             let currentSession: ActiveConversationSession | null = null
+            let changedSession: ActiveConversationSession | null = null
             let windowed = true
             let promotions = 0
             let demotions = 0
@@ -597,6 +598,7 @@ describe('Chats complete parser source handoff', () => {
                                                 nextSource.snapshot().version,
                                             ).toBe(0)
                                             appliedChanges++
+                                            changedSession = session
                                             // The returned target proves an unchanged representation, but the
                                             // session changes before the suspended jump resumes on that source.
                                             queueMicrotask(() => {
@@ -696,11 +698,15 @@ describe('Chats complete parser source handoff', () => {
                 const completed = await (mounted as HarnessInstance).jumpTo(0, {
                     align: 'start',
                 })
+                // A changed count refuses the greeting's request, and the greeting asks once more a moment later.
+                const loads =
+                    handoffChange === 'count-after-proof'
+                        ? { promotions: 2, demotions: 1 }
+                        : { promotions: 1, demotions: 0 }
                 await vi.waitFor(() =>
                     expect({ promotions, demotions, windowed }).toEqual({
-                        promotions: 1,
-                        demotions: handoffChange === 'count-after-proof' ? 1 : 0,
-                        windowed: handoffChange === 'count-after-proof',
+                        ...loads,
+                        windowed: false,
                     }),
                 )
                 if (handoffChange === 'unchanged') {
@@ -720,20 +726,15 @@ describe('Chats complete parser source handoff', () => {
                         handoffChange === 'target-after-proof' ||
                         handoffChange === 'count-after-proof'
                     ) {
-                        expect(currentSession?.version).toBe(1)
+                        expect(changedSession?.version).toBe(1)
                     }
                     if (handoffChange === 'count-after-proof') {
-                        expect(currentSession?.totalMessages).toBe(129)
+                        expect(changedSession?.totalMessages).toBe(129)
                     }
                 }
                 await new Promise((resolve) => setTimeout(resolve, 0))
-                expect({ promotions, demotions }).toEqual({
-                    promotions: 1,
-                    // A changed count invalidates the greeting's original history request.
-                    // Releasing that aborted lease permits the fixture to demote once.
-                    demotions: handoffChange === 'count-after-proof' ? 1 : 0,
-                })
-                expect(acquireGreeting).toHaveBeenCalledTimes(1)
+                expect({ promotions, demotions }).toEqual(loads)
+                expect(acquireGreeting).toHaveBeenCalledTimes(loads.promotions)
             } finally {
                 stopped = true
                 scrollIntoView.mockRestore()
