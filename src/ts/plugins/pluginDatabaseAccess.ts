@@ -787,6 +787,8 @@ export function createPluginDatabaseAccess(
             if (view) bindPluginAdmissionMessages(projected.message, view.positionKeyAt ?? view.keyAt)
             return projected
         })
+        // Whoever needs the chat awaits it later, and a call that ends before that has no use for the failure.
+        chat.catch(() => {})
         return { target, chat }
     }
     type Changes = ReturnType<typeof pluginUnitIntents>
@@ -1385,8 +1387,8 @@ export function createPluginDatabaseAccess(
                 const selectedBoundary = captureSelectedCallBoundary()
                 const selectedId = dependencies.getSelectedCharacterId()
                 if (turn.ready) await turn.ready
-                const admission = readBaselines.hasRead('character', candidate.chaId) ? undefined : captureCharacterAdmission(selectedId ?? candidate.chaId)
                 throwIfFullObjectCallAborted(context.signal)
+                const admission = readBaselines.hasRead('character', candidate.chaId) ? undefined : captureCharacterAdmission(selectedId ?? candidate.chaId)
                 const intents = readBaselines.intent(candidate, 'character', candidate.chaId, admission ? await admission : {})
                 const changesChat = intents.some(intent => intent.path[0] === 'chats' && intent.path[1] === selectedBoundary.target?.conversationId)
                 await flushScopedSetter(changesChat && candidate.chaId === selectedBoundary.characterId ? hold : null)
@@ -1429,8 +1431,8 @@ export function createPluginDatabaseAccess(
                 const candidate = snapshotWithProvenance(character)
                 const selectedBoundary = captureSelectedCallBoundary()
                 if (turn.ready) await turn.ready
-                const admission = readBaselines.hasRead('character', candidate.chaId) ? undefined : captureCharacterAdmission(candidate.chaId, index)
                 throwIfFullObjectCallAborted(context.signal)
+                const admission = readBaselines.hasRead('character', candidate.chaId) ? undefined : captureCharacterAdmission(candidate.chaId, index)
                 const intents = readBaselines.intent(candidate, 'character', candidate.chaId, admission ? await admission : {})
                 const changesChat = intents.some(intent => intent.path[0] === 'chats' && intent.path[1] === selectedBoundary.target?.conversationId)
                 await flushScopedSetter(changesChat && candidate.chaId === selectedBoundary.characterId ? hold : null)
@@ -1470,8 +1472,8 @@ export function createPluginDatabaseAccess(
                 let committed = false
                 try {
                     if (turn.ready) await turn.ready
-                    const admission = captureConversationAdmission(characterIndex, candidate.id!)
                     throwIfFullObjectCallAborted(context.signal)
+                    const admission = captureConversationAdmission(characterIndex, candidate.id!)
                     const admitted = await admission
                     await flushScopedSetter(admitted && admitted.characterId === selectedBoundary.characterId ? hold : null)
                     throwIfFullObjectCallAborted(context.signal)
@@ -1979,12 +1981,15 @@ export function createPluginDatabaseAccess(
                     /** The selected conversation, once the patch is known to write to it. */
                     let written: SelectedConversationTarget | null = null
                     /** What the patch writes to the conversation of a response. The page holds that, so it is not part of the commit. */
-                    let live: { target: SelectedConversationTarget; changes: Changes; position: ReturnType<PluginDatabasePatchPlan['positionOf']>; planned: Chat } | undefined
+                    let live: { target: SelectedConversationTarget; changes: Changes; position: ReturnType<PluginDatabasePatchPlan['positionOf']>; planned: Chat; replyId?: string } | undefined
                     let liveWrite: ReturnType<typeof createGeneratingWrite> | undefined
+                    let liveWritten = false
                     const repeat = (now: Chat, replyIndex?: number) => repeatConversationPatch(operations, live!.position, live!.planned, now, dependencies.snapshot, replyIndex)
                     try {
                         // The tests and the writes meet the same revision, after every earlier save.
                         await runtime.commitPreparedUnitIntent(reason, async (pinned) => {
+                            // Another save can make the queue prepare again, when the tests would meet what is written.
+                            if (liveWritten) return null
                             assertCurrent()
                             written = null
                             live = undefined
@@ -1992,7 +1997,7 @@ export function createPluginDatabaseAccess(
                             liveWrite = undefined
                             const reader = readingShownDefaults(pinned)
                             const selected = dependencies.captureSelectedConversationTarget()
-                            const admission = captureLiveAdmission()
+                            const admission = patchAddressesCharacters(operations) ? captureLiveAdmission() : null
                             const plan = await planPluginDatabasePatch({
                                 reader,
                                 owner: dependencies.owner,
@@ -2033,8 +2038,9 @@ export function createPluginDatabaseAccess(
                             if (changes.units.length || changes.wholeMessages.length) {
                                 if (admission) {
                                     const position = plan.positionOf(admission.target.characterId, admission.target.conversationId)
+                                    const replyId = getGenerationOutputPhase(admission.target)?.messageId
                                     const planned = await admission.chat
-                                    live = { target: admission.target, changes, position, planned }
+                                    live = { target: admission.target, changes, position, planned, replyId }
                                     units = units.filter((unit) => !changes.units.includes(unit))
                                     messages = messages.filter((intent) => !changes.wholeMessages.includes(intent))
                                     if (!units.length && !messages.length) {
@@ -2042,7 +2048,8 @@ export function createPluginDatabaseAccess(
                                         liveWrite = createGeneratingWrite(runtime, admission.target, changes, assertCurrent, hold, false, (now, phase) =>
                                             !patchTestsAreOutdated(operations, position, planned, now) && repeat(now, phase.messageIndex))
                                         const result = await liveWrite.attempt()
-                                        again = result !== true
+                                        liveWritten = result === true
+                                        again = !liveWritten
                                         if (typeof result === 'object' && 'wait' in result) wait = result.wait
                                         return null
                                     }
@@ -2089,7 +2096,7 @@ export function createPluginDatabaseAccess(
                     }
                     if (!live) return
                     // The other writes are stored, so what is left no longer depends on the tests or on the call.
-                    const { target: generating, changes } = live
+                    const { target: generating, changes, replyId } = live
                     const assertLibrary = () => dependencies.assertPersistentMutationAllowed(authorityEpoch)
                     for (;;) {
                         const phase = getGenerationOutputPhase(generating)
@@ -2104,13 +2111,18 @@ export function createPluginDatabaseAccess(
                                 if (!found) return null
                                 const { rows, fields } = repeat(found.value)
                                 const place = { type: 'replace-range' as const, characterId: generating.characterId, conversationId: generating.conversationId }
+                                // As while it was written, a list replaces the messages around the reply.
+                                const reply = replyId && found.value.message.find(({ chatId }) => chatId === replyId)
                                 return {
                                     unitMutations: changes.units.map((unit) => {
                                         const field = (JSON.parse(unit.key) as string[])[3]
                                         return unit.type === 'set' && fields.has(field) ? { ...unit, value: fields.get(field) } : unit
                                     }),
                                     conversations: rows ? [...rows].map(([start, message]) => ({ ...place, start, deleteCount: 1, messages: [message] }))
-                                        : changes.wholeMessages.map(({ messages }) => ({ ...place, start: 0, deleteCount: found.value.message.length, messages })),
+                                        : changes.wholeMessages.map(({ messages }) => ({
+                                            ...place, start: 0, deleteCount: found.value.message.length,
+                                            messages: reply ? messages.map((message) => message.chatId === replyId ? reply : message) : messages,
+                                        })),
                                 }
                             }, undefined, undefined, {
                                 check: {

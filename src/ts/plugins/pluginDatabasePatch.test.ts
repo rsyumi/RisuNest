@@ -5,7 +5,7 @@ vi.mock('../parser/parser.svelte', async () => (await import('../parser/parser.t
 
 import { beginGenerationOutputScript, getGenerationOutputScript, openGenerationOutputPhase } from '../process/generationOutputPhase'
 import { selectedCharID } from '../stores.svelte'
-import { getDatabase, normalizeDatabaseDefaults, setDatabaseLite, type Database } from '../storage/database.svelte'
+import { getDatabase, normalizeDatabaseDefaults, setDatabaseLite, type Chat, type Database } from '../storage/database.svelte'
 import { IndexedDbPersistentDataStore } from '../storage/indexedDbPersistentDataStore'
 import type { DataRevision, PluginStorageMutation, WorkingSetCommit } from '../storage/persistentDataStore'
 import { createPersistentDataRuntime } from '../storage/persistentDataRuntime'
@@ -15,6 +15,7 @@ import { workingSetResidency } from '../storage/workingSetResidency'
 import { safeStructuredClone } from '../safeStructuredClone'
 import type { DbFieldFilter } from './apiV3/databaseFieldAccess'
 import { createPluginDatabaseAccess } from './pluginDatabaseAccess'
+import { repeatConversationPatch } from './pluginDatabasePatch'
 
 const OWNER = 'patch-plugin'
 const keys = ['characters', 'modules', 'personas', 'plugins', 'pluginCustomStorage', 'maxContext', 'customCSS', 'characterOrder', 'selectedPersona']
@@ -360,8 +361,8 @@ describe('patchDatabase while a reply is written', () => {
     const message = (row: number, field = 'data') => ['characters', 0, 'chats', 0, 'message', row, field]
 
     /** A generation that writes the last row of the open chat. */
-    async function openReply() {
-        const library = await openLibrary()
+    async function openReply(windowed = false) {
+        const library = await openLibrary(windowed)
         const { runtime } = library, session = runtime.getActiveConversationSession()!, observer = vi.fn() as never
         const open = () => {
             const opened = openGenerationOutputPhase({ characterId: 'open', conversationId: 'open-1' }, 'streaming',
@@ -377,8 +378,73 @@ describe('patchDatabase while a reply is written', () => {
             await phase.endStream()
             return getGenerationOutputScript(observer)!
         }
-        return { ...library, session, open, phase, runScript, live, write }
+        /** Another writer of the library, such as a sync, moves it on around the first pass over the next patch. */
+        const saveElsewhere = (when: 'before' | 'after') => {
+            const commitPrepared = runtime.commitPreparedUnitIntent
+            const save = () => library.store.commit({
+                expectedRevision: runtime.revision, unitMutations: [{ key: JSON.stringify(['root', 'maxContext']), type: 'set', value: 4321 }],
+            })
+            let passes = 0
+            vi.spyOn(runtime, 'commitPreparedUnitIntent').mockImplementationOnce((reason, prepare, ...rest) => commitPrepared(reason, async (reader) => {
+                const first = !passes++
+                if (first && when === 'before') await save()
+                const result = await prepare(reader)
+                if (first && when === 'after') await save()
+                return result
+            }, ...rest))
+        }
+        return { ...library, session, open, phase, runScript, live, write, saveElsewhere }
     }
+
+    it('is not tested against its own write when another writer moves the library on', async () => {
+        const { patch, saved, saveElsewhere } = await openReply(true)
+        saveElsewhere('after')
+        await patch(test(message(0), 'open-1 0'), replace(message(0), 'patched'))
+        expect(await saved()).toMatchObject({ maxContext: 4321, characters: [{ chats: [{ message: [{ data: 'patched' }, {}, {}] }, {}] }, {}, {}] })
+    })
+
+    it('leaves no unhandled error of the conversation it does not write to', async () => {
+        const { patch, saved, saveElsewhere } = await openReply(true)
+        const unhandled = vi.fn()
+        process.on('unhandledRejection', unhandled)
+        onTestFinished(() => { process.off('unhandledRejection', unhandled) })
+        saveElsewhere('before')
+        await patch(replace(['characters', 1, 'desc'], 'patched'))
+        await new Promise((resolve) => setTimeout(resolve))
+        expect(unhandled).not.toHaveBeenCalled()
+        expect(characterOf(await saved(), 'closed').desc).toBe('patched')
+    })
+
+    it('keeps the reply that was finished before a new message list is stored', async () => {
+        const { patch, phase, write, saved, store } = await openReply()
+        const commit = store.commit.bind(store)
+        vi.spyOn(store, 'commit').mockImplementationOnce(async (input) => {
+            const result = await commit(input)
+            write(2, 'complete reply')
+            phase.loseOutput()
+            return result
+        })
+        const list = [{ role: 'user', data: 'patched', chatId: 'new' }, rows('open-1')[2]]
+        await patch(replace(['characters', 0, 'chats', 0, 'message'], list), replace(['characters', 0, 'desc'], 'patched'))
+        expect(characterOf(await saved(), 'open').chats[0].message).toEqual([list[0], { ...list[1], data: 'complete reply' }])
+    })
+
+    it.each<[string, string, string, number | null]>([
+        ['a message before it was removed', 'abc', 'bc', 0],
+        ['a message was added before it', 'abc', 'xabc', 2],
+        ['the messages were reordered', 'abc', 'cab', 2],
+        ['it was edited in its place', 'abc', 'axc', 1],
+        ['it was removed', 'abc', 'ac', null],
+        ['it was removed and one other is left', 'ab', 'a', null],
+        ['an equal message is in its place', 'bbc', 'bbc', 1],
+        ['it cannot be told from an equal one', 'bba', 'xabb', null],
+    ])('writes only into its own message without a unique ID when %s', (_, before, after, expected) => {
+        for (const chatId of [undefined, 'same']) {
+            const chatOf = (messages: string) => ({ message: [...messages].map((data) => ({ role: 'user', data, ...(chatId ? { chatId } : {}) })) }) as Chat
+            const { rows } = repeatConversationPatch([replace(message(1, 'name'), 'Named')], [0, 0], chatOf(before), chatOf(after), structuredClone)
+            expect([...rows!]).toEqual(expected === null ? [] : [[expected, { ...chatOf(after).message[expected], name: 'Named' }]])
+        }
+    })
 
     it('stores its other writes with those to the open conversation, or none of them', async () => {
         const { patch, live, saved, store } = await openReply()

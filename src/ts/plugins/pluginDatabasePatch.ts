@@ -94,9 +94,10 @@ export function repeatConversationPatch(
     // Under another ID, what is written there belongs to another conversation.
     const identities = [['characters', position[0], 'chaId'], ['characters', position[0], 'chats', position[1], 'id']]
     if (operationPaths(operations, true).some((path) => identities.some((identity) => isEqual(path, identity)))) return { rows, fields }
+    const currentIndex = messageLocator(planned.message, now.message)
     for (const { op, path, value } of operationsInside(operations, position)) {
         if (op !== 'replace' || path.length < 2) continue
-        const field = String(path[0]), index = field === 'message' ? currentIndex(planned, now, path[1] as number) : undefined
+        const field = String(path[0]), index = field === 'message' ? currentIndex(path[1] as number) : undefined
         if (index !== undefined) rows ??= new Map()
         const before = index === undefined ? (now as unknown as Record<string, unknown>)[field] : now.message[index]
         if (before === undefined) continue
@@ -114,10 +115,27 @@ export function repeatConversationPatch(
     return { rows, fields }
 }
 
-/** Where a message is after others were added or removed. */
-function currentIndex(planned: Chat, now: Chat, index: number): number {
-    const id = planned.message[index]?.chatId
-    return !id || now.message[index]?.chatId === id ? index : now.message.findIndex(({ chatId }) => chatId === id)
+/** Finds where a message is after others were added, removed or moved; -1 when it is gone or cannot be told from others. */
+function messageLocator(planned: readonly Message[], now: readonly Message[]): (index: number) => number {
+    const indexesById = (messages: readonly Message[]) => {
+        const indexes = new Map<string | undefined, number[]>()
+        messages.forEach(({ chatId }, index) => {
+            const same = indexes.get(chatId)
+            if (same) same.push(index)
+            else indexes.set(chatId, [index])
+        })
+        return indexes
+    }
+    const before = indexesById(planned), after = indexesById(now)
+    return (index) => {
+        const id = planned[index]?.chatId, candidates = after.get(id) ?? []
+        if (id && candidates.length <= 1 && before.get(id)!.length === 1) return candidates[0] ?? -1
+        // Without an ID of its own, a message is known by what it holds.
+        if (isEqual(now[index], planned[index])) return index
+        const equal = candidates.filter((at) => isEqual(now[at], planned[index]))
+        if (equal.length) return equal.length === 1 ? equal[0] : -1
+        return now.length === planned.length && candidates.includes(index) ? index : -1
+    }
 }
 
 /** A message written without an ID stays the message in its place. */
