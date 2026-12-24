@@ -181,6 +181,7 @@ export const system = {
         sionywOtherDevice: "此账号使用 Sionyw 登录。是否在此设备上使用 Sionyw 登录？",
         sionywOtherAccount: "此 Sionyw 账号与当前账号不同。如需更换账号，请先退出登录。",
         sionywRequired: "请使用 Sionyw 登录以使用此账号。",
+        sionywReload: "需要刷新界面才能开始账号同步。是否立即刷新？",
         sionywBrowserWait: "请在浏览器中完成 Sionyw 登录。",
         sionywPopupBlocked: "登录窗口被拦截。请允许此网站的弹出窗口后重试。",
         sionywTimedOut: "Sionyw 登录超时，请重试。",

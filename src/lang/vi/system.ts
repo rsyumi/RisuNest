@@ -181,6 +181,7 @@ export const system = {
         sionywOtherDevice: "Tài khoản này sử dụng Sionyw. Đăng nhập bằng Sionyw trên thiết bị này?",
         sionywOtherAccount: "Tài khoản Sionyw này khác với tài khoản hiện tại. Để đổi tài khoản, hãy đăng xuất trước.",
         sionywRequired: "Hãy đăng nhập bằng Sionyw để sử dụng tài khoản này.",
+        sionywReload: "Cần làm mới màn hình để bắt đầu đồng bộ tài khoản. Làm mới ngay?",
         sionywBrowserWait: "Hãy hoàn tất đăng nhập Sionyw trong trình duyệt.",
         sionywPopupBlocked: "Cửa sổ đăng nhập đã bị chặn. Hãy cho phép cửa sổ bật lên cho trang này rồi thử lại.",
         sionywTimedOut: "Đăng nhập Sionyw đã hết thời gian chờ. Hãy thử lại.",

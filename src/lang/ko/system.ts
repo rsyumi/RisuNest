@@ -181,6 +181,7 @@ export const system = {
         sionywOtherDevice: "Sionyw로 로그인한 계정입니다. 이 기기에서 Sionyw로 로그인하시겠습니까?",
         sionywOtherAccount: "현재 계정과 다른 Sionyw 계정입니다. 계정을 바꾸려면 먼저 로그아웃해주세요.",
         sionywRequired: "이 계정을 사용하려면 Sionyw로 로그인해주세요.",
+        sionywReload: "계정 동기화를 시작하려면 화면을 새로고침해야 합니다. 지금 새로고침하시겠습니까?",
         sionywBrowserWait: "브라우저에서 Sionyw 로그인을 완료해주세요.",
         sionywPopupBlocked: "로그인 창이 차단되었습니다. 이 사이트의 팝업을 허용한 뒤 다시 시도해주세요.",
         sionywTimedOut: "Sionyw 로그인 시간이 초과되었습니다. 다시 시도해주세요.",

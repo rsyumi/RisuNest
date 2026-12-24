@@ -212,10 +212,12 @@ async function askHeldAccountLogin(accountSyncWaits: boolean): Promise<void> {
         const outcome = await askHeldSionywRelogin()
         if (!outcome) return
         if (!accountSyncWaits) {
-            if (outcome !== 'declined') await loadRisuAccountData({ automatic: true })
+            if (outcome === 'declined') return
+            await loadRisuAccountData({ automatic: true })
+                .catch(error => console.error('Account data could not be loaded', error))
         } else if (outcome === 'declined') {
             alertError(language.risuNest.account.sionywRequired)
-        } else {
+        } else if (await alertConfirm(language.risuNest.account.sionywReload)) {
             // Account sync is set up only during a start.
             await yieldToUi()
             await getPersistentDataRuntime().flushPendingDataLocally('account-login')
@@ -223,6 +225,7 @@ async function askHeldAccountLogin(accountSyncWaits: boolean): Promise<void> {
         }
     } catch (error) {
         console.error('Account login after the start failed', error)
+        alertError(backgroundErrorMessage(error))
     }
 }
 

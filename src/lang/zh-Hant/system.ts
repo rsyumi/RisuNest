@@ -181,6 +181,7 @@ export const system = {
         sionywOtherDevice: "此帳號使用 Sionyw 登入。是否在此裝置上使用 Sionyw 登入？",
         sionywOtherAccount: "此 Sionyw 帳號與目前帳號不同。如需更換帳號，請先登出。",
         sionywRequired: "請使用 Sionyw 登入以使用此帳號。",
+        sionywReload: "需要重新整理畫面才能開始帳號同步。是否立即重新整理？",
         sionywBrowserWait: "請在瀏覽器中完成 Sionyw 登入。",
         sionywPopupBlocked: "登入視窗遭到封鎖。請允許此網站的彈出式視窗後再試一次。",
         sionywTimedOut: "Sionyw 登入逾時，請再試一次。",

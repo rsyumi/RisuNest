@@ -181,6 +181,7 @@ export const system = {
         sionywOtherDevice: "Sionywでログインしたアカウントです。この端末でSionywにログインしますか？",
         sionywOtherAccount: "現在のアカウントとは別のSionywアカウントです。アカウントを変更するには、先にログアウトしてください。",
         sionywRequired: "このアカウントを使用するには、Sionywでログインしてください。",
+        sionywReload: "アカウントの同期を開始するには、画面の再読み込みが必要です。今すぐ再読み込みしますか？",
         sionywBrowserWait: "ブラウザでSionywのログインを完了してください。",
         sionywPopupBlocked: "ログインウィンドウがブロックされました。このサイトのポップアップを許可してから、もう一度お試しください。",
         sionywTimedOut: "Sionywのログインがタイムアウトしました。もう一度お試しください。",

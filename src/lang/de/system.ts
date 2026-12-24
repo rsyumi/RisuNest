@@ -181,6 +181,7 @@ export const system = {
         sionywOtherDevice: "Dieses Konto verwendet Sionyw. Auf diesem Gerät mit Sionyw anmelden?",
         sionywOtherAccount: "Dieses Sionyw-Konto ist nicht Ihr aktuelles Konto. Melden Sie sich zuerst ab, um das Konto zu wechseln.",
         sionywRequired: "Melden Sie sich mit Sionyw an, um dieses Konto zu verwenden.",
+        sionywReload: "Um die Kontosynchronisierung zu starten, muss die Ansicht aktualisiert werden. Jetzt aktualisieren?",
         sionywBrowserWait: "Schließen Sie die Sionyw-Anmeldung im Browser ab.",
         sionywPopupBlocked: "Das Anmeldefenster wurde blockiert. Erlauben Sie Pop-ups für diese Website und versuchen Sie es erneut.",
         sionywTimedOut: "Zeitüberschreitung bei der Sionyw-Anmeldung. Versuchen Sie es erneut.",

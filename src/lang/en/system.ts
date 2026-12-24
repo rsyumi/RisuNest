@@ -181,6 +181,7 @@ export const system = {
         sionywOtherDevice: "This account uses Sionyw. Log in with Sionyw on this device?",
         sionywOtherAccount: "This Sionyw account is different from your current account. Log out first to change accounts.",
         sionywRequired: "Log in with Sionyw to use this account.",
+        sionywReload: "Refresh the screen to start account sync. Refresh now?",
         sionywBrowserWait: "Complete the Sionyw login in your browser.",
         sionywPopupBlocked: "The login window was blocked. Allow pop-ups for this site, then try again.",
         sionywTimedOut: "The Sionyw login timed out. Try again.",

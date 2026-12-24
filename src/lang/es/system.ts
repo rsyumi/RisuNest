@@ -181,6 +181,7 @@ export const system = {
         sionywOtherDevice: "Esta cuenta usa Sionyw. ¿Iniciar sesión con Sionyw en este dispositivo?",
         sionywOtherAccount: "Esta cuenta de Sionyw es distinta de tu cuenta actual. Para cambiar de cuenta, cierra sesión primero.",
         sionywRequired: "Inicia sesión con Sionyw para usar esta cuenta.",
+        sionywReload: "Para iniciar la sincronización de la cuenta, es necesario actualizar la pantalla. ¿Actualizar ahora?",
         sionywBrowserWait: "Completa el inicio de sesión de Sionyw en el navegador.",
         sionywPopupBlocked: "Se bloqueó la ventana de inicio de sesión. Permite las ventanas emergentes de este sitio y vuelve a intentarlo.",
         sionywTimedOut: "Se agotó el tiempo de inicio de sesión de Sionyw. Vuelve a intentarlo.",

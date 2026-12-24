@@ -452,7 +452,7 @@ describe('renderer recovery notice', () => {
 })
 
 describe('a moved account on the web', () => {
-    const { sionywMoved, sionywRequired } = language.risuNest.account
+    const { sionywMoved, sionywReload, sionywRequired } = language.risuNest.account
     let answer!: (accepted: boolean) => void
     let reload: ReturnType<typeof vi.fn>
 
@@ -464,13 +464,24 @@ describe('a moved account on the web', () => {
         vi.stubGlobal('location', { reload })
         allowSionywRelogin()
         vi.mocked(alertTOS).mockReturnValueOnce(new Promise(() => {}))
-        vi.mocked(alertConfirm).mockReset().mockReturnValue(new Promise((resolve) => { answer = resolve }))
+        vi.mocked(alertConfirm).mockReset().mockImplementation(() => new Promise((resolve) => { answer = resolve }))
+        vi.mocked(loadRisuAccountData).mockResolvedValue(undefined)
+        vi.mocked(getPersistentDataRuntime().flushPendingDataLocally).mockReset()
         vi.mocked(alertRisuServiceTOS).mockResolvedValue(true)
     })
 
     /** A request the account server refuses during the start. */
     async function refused(): Promise<void> {
         if (await requestSionywRelogin('moved', { automatic: true }) === 'declined') throw new SionywLoginRequiredError()
+    }
+
+    /** Account sync cannot be set up during the start, because the server refuses it. */
+    function accountSyncWaits(): void {
+        vi.mocked(initializeOfficialAccountBootstrap).mockImplementationOnce(async ({ onRemoteError }) => {
+            await refused().catch(onRemoteError)
+            return { officialEnabled: false } as Awaited<ReturnType<typeof initializeOfficialAccountBootstrap>>
+        })
+        vi.mocked(loadRisuAccountData).mockImplementationOnce(() => refused().catch(() => {}))
     }
 
     it('starts without an answer, asks once the app is ready and then loads the account', async () => {
@@ -491,12 +502,10 @@ describe('a moved account on the web', () => {
         expect(alertError).not.toHaveBeenCalled()
     })
 
-    it.each([true, false])('starts while account sync waits for the login, and continues it with a reload (login accepted: %s)', async (accepted) => {
-        vi.mocked(initializeOfficialAccountBootstrap).mockImplementationOnce(async ({ onRemoteError }) => {
-            await refused().catch(onRemoteError)
-            return { officialEnabled: false } as Awaited<ReturnType<typeof initializeOfficialAccountBootstrap>>
-        })
-        vi.mocked(loadRisuAccountData).mockImplementationOnce(() => refused().catch(() => {}))
+    it.each([
+        ['reloads', true, true], ['stays open', true, false], ['asks for the login', false, false],
+    ])('starts while account sync waits for the login, then %s (login accepted: %s, reload accepted: %s)', async (_, accepted, reloads) => {
+        accountSyncWaits()
         const order: string[] = []
         vi.mocked(getPersistentDataRuntime().flushPendingDataLocally).mockImplementationOnce(async () => { order.push('saved') })
         reload.mockImplementation(() => { order.push('reloaded') })
@@ -507,10 +516,26 @@ describe('a moved account on the web', () => {
         expect(alertError).not.toHaveBeenCalled()
         expect(alertConfirm).toHaveBeenCalledExactlyOnceWith(sionywMoved)
         answer(accepted)
-        if (accepted) await vi.waitFor(() => expect(reload).toHaveBeenCalled())
-        else await vi.waitFor(() => expect(alertError).toHaveBeenCalledExactlyOnceWith(sionywRequired))
-        expect(order).toEqual(accepted ? ['saved', 'reloaded'] : [])
-        expect(alertConfirm).toHaveBeenCalledOnce()
+        if (accepted) {
+            await vi.waitFor(() => expect(alertConfirm).toHaveBeenLastCalledWith(sionywReload))
+            expect(order).toEqual([])
+            answer(reloads)
+        }
+        if (reloads) await vi.waitFor(() => expect(reload).toHaveBeenCalled())
+        else if (!accepted) await vi.waitFor(() => expect(alertError).toHaveBeenCalledExactlyOnceWith(sionywRequired))
+        else await new Promise((resolve) => setTimeout(resolve))
+        expect(order).toEqual(reloads ? ['saved', 'reloaded'] : [])
+    })
+
+    it('shows a save that failed before the reload and does not reload', async () => {
+        accountSyncWaits()
+        vi.mocked(alertConfirm).mockReset().mockResolvedValue(true)
+        vi.mocked(getPersistentDataRuntime().flushPendingDataLocally).mockRejectedValueOnce(new Error('synthetic full disk'))
+
+        await loadData()
+
+        await vi.waitFor(() => expect(alertError).toHaveBeenCalledExactlyOnceWith(new Error('synthetic full disk')))
+        expect(reload).not.toHaveBeenCalled()
     })
 
     it('only logs an account that cannot be reached', async () => {
