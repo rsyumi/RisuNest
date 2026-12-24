@@ -4,10 +4,13 @@ import { afterEach, beforeAll, beforeEach, describe, expect, test, vi } from 'vi
 import { flushSync, mount, tick, unmount } from 'svelte'
 import { get } from 'svelte/store'
 import { waitForDisplayRendersIdle } from 'src/ts/process/displayRenderActivity'
+import { hiddenImageDataUri, hiddenImageSrc } from 'src/ts/parser/hideImages'
+import type { TrimMarkdownRenderContext } from 'src/ts/parser/parser.svelte'
 
 const f = vi.hoisted(() => ({
     fetch: vi.fn(),
     parse: vi.fn(async (value: string) => value),
+    trim: vi.fn((value: string, _context?: TrimMarkdownRenderContext) => value),
 }))
 
 vi.mock('../../ts/globalApi.svelte', async (importOriginal) => ({
@@ -19,7 +22,7 @@ vi.mock('src/ts/parser/parser.svelte', async () => (await import('src/ts/parser/
     ParseMarkdown: f.parse,
     addMetadataToElement: (value: string) => value,
     postTranslationParse: (value: string) => value,
-    trimMarkdown: (value: string) => value,
+    trimMarkdown: f.trim,
     getDistance: () => 0,
 }))
 
@@ -80,6 +83,7 @@ describe('live row translation around a generation', () => {
             { ok: true, data: { translations: [{ text: `KO(${init.body.text[0]})` }] } }
         ))
         f.parse.mockReset().mockImplementation(async (value: string) => value)
+        f.trim.mockReset().mockImplementation((value: string) => value)
         target = document.createElement('div')
         document.body.append(target)
     })
@@ -209,5 +213,27 @@ describe('live row translation around a generation', () => {
         const urls = translationRequests.mock.calls.map(([url]) => String(url))
         expect(urls).not.toHaveLength(0)
         expect(new Set(urls).size).toBe(urls.length)
+    })
+
+    test('follows the color scheme with its hidden images only', async () => {
+        f.trim.mockImplementation((value, context) => value.replace(hiddenImageSrc, hiddenImageDataUri(context?.hiddenImageColors)))
+        mountLiveRow(`<img src="${hiddenImageSrc}">`, { autoTranslate: false })
+        const settings = DBState.db as unknown as { hideAllImages: boolean, colorScheme: { darkbg: string } }
+        const recolor = async (darkbg: string) => {
+            settings.colorScheme = { darkbg }
+            await tick()
+            expect(await waitForDisplayRendersIdle({ timeoutMs: 5_000 })).toBe(true)
+        }
+        const shown = () => target.querySelector('img')!.getAttribute('src')
+        await recolor('#111111')
+        const parses = f.parse.mock.calls.length
+        await recolor('#222222')
+        expect(f.parse).toHaveBeenCalledTimes(parses)
+
+        settings.hideAllImages = true
+        await recolor('#333333')
+        expect(shown()).toBe(hiddenImageDataUri({ darkbg: '#333333' }))
+        await recolor('#444444')
+        expect(shown()).toBe(hiddenImageDataUri({ darkbg: '#444444' }))
     })
 })

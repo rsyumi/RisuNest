@@ -254,6 +254,8 @@
             : parserProjection?.projectedChatID
         const renderContext = {
             hideAllImages: settings.hideAllImages,
+            // Read only while images are hidden, so a color change renders no other row again.
+            hiddenImageColors: settings.hideAllImages ? { ...DBState.db.colorScheme } : undefined,
             returnCSSError: settings.returnCSSError,
             parserContext: scriptContext?.parserContext,
             chatID: idx,
