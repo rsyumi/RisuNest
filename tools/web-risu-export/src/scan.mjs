@@ -17,9 +17,9 @@ const EMPTY_PLUGIN_STORAGE = Uint8Array.of(...pluginStorageHeader(2), ...encoder
 
 // Token events avoid retaining enclosing characters, chats, or the root object.
 export class JsonScan {
-    constructor(visit, { maxString = MAX_STRING, blank = false, cold = false } = {}) {
+    constructor(visit, { maxString = MAX_STRING, blank = false, cold = false, chat = false } = {}) {
         this.visit = visit; this.stack = []; this.rootDone = false; this.pending = 0;
-        this.maxString = maxString; this.blank = blank; this.cold = cold;
+        this.maxString = maxString; this.blank = blank; this.cold = cold; this.chat = chat;
         this.receivedBytes = 0; this.previousScalar = null;
         this.decoder = new TextDecoder('utf-8', { fatal: true });
         this.tokenizer = new Tokenizer({ stringBufferSize: 64 * 1024 });
@@ -57,7 +57,8 @@ export class JsonScan {
             if (this.stack.length >= 256) fail('invalidData');
             const object = token === T.LEFT_BRACE;
             this.visit(path, object ? {} : []);
-            const relative = this.cold && path[0] === 'character' ? path.slice(1) : path;
+            const relative = this.cold && path[0] === 'character' ? path.slice(1)
+                : this.chat && path[0] === 'chat' ? ['chats', 0, ...path.slice(1)] : path;
             const streamed = relative.length === 0
                 || relative.length === 1 && (relative[0] === 'chats' || this.cold && relative[0] === 'message')
                 || relative[0] === 'chats' && typeof relative[1] === 'number'
@@ -220,7 +221,7 @@ export async function scanDatabase(stream, refs, signal, onChunk, maxDecodedBloc
             return { pluginStorage: null };
         }
         await write?.(first);
-        const names = new Set(), directory = new Set();
+        const names = new Set(), directory = new Set(), listedChats = new Set();
         let directoryFound = false, pluginStorage = null;
         const expected = new Map([[0, 'config'], [1, 'root'], [4, 'preset'], [5, 'modules'], [9, 'plugins'], [10, 'loadouts'], [11, 'pluginStorage']]);
         while (await reader.available()) {
@@ -231,7 +232,7 @@ export async function scanDatabase(stream, refs, signal, onChunk, maxDecodedBloc
             const size = await reader.take(4);
             const length = new DataView(size.buffer, size.byteOffset, 4).getUint32(0, true);
             if (!name || names.has(name) || compression > 1) fail('invalidData');
-            if (![0, 1, 2, 4, 5, 7, 9, 10, 11, 12].includes(type)) fail('unsupported');
+            if (![0, 1, 2, 3, 4, 5, 7, 9, 10, 11, 12].includes(type)) fail('unsupported');
             // Upstream SaveKV stores one `kv:<namespace>` block per namespace; it is copied unchanged.
             if (type === 12 && !name.startsWith('kv:')) fail('unsupported');
             if (expected.has(type) && expected.get(type) !== name) fail('invalidData');
@@ -241,12 +242,20 @@ export async function scanDatabase(stream, refs, signal, onChunk, maxDecodedBloc
             const held = write && type === 11 && length <= MAX_HELD_PLUGIN_STORAGE ? [] : null;
             if (write && !held) await write(header);
             let characterId = null, rootType = null, coldPlugin = false;
+            const chatIds = [];
             const parts = reader.parts(length);
             let block = streamOf(held ? hold(parts, held) : write ? tap(parts, write) : parts);
             if (compression) block = block.pipeThrough(new DecompressionStream('gzip'));
             const decoded = await scanJson(block, (path, value) => {
                 if (!path.length) rootType = Array.isArray(value) ? 'array' : value && typeof value === 'object' ? 'object' : 'scalar';
                 if (path.length === 1 && path[0] === 'chaId') characterId = value;
+                // A character saved without its chats lists their IDs, and each chat has its own type 3 block.
+                // Both are copied unchanged; RisuNest joins them on restore. Other versions of the layout are refused.
+                if (type === 7 && path[0] === 'chats') {
+                    if (path.length === 2 && path[1] === '__risuSplitChats' && value !== 1) fail('unsupported');
+                    if (path.length === 3 && path[1] === 'ids' && typeof value === 'string') chatIds.push(value);
+                }
+                if (type === 3 && path.length === 1 && path[0] === 'v' && value !== 1) fail('unsupported');
                 if (type === 1 && path[0] === '__directory') {
                     if (path.length === 1) {
                         if (!Array.isArray(value)) fail('invalidData');
@@ -261,22 +270,24 @@ export async function scanDatabase(stream, refs, signal, onChunk, maxDecodedBloc
                     refs.visitPluginStorage?.(path, value);
                 }
                 else if (![0, 9, 10, 12].includes(type)) refs.visit(path, value);
-            }, signal, maxDecodedBlockBytes, { maxString: type === 2 || type === 7 ? MAX_STRING : maxDecodedBlockBytes, blank: type === 11 });
+            }, signal, maxDecodedBlockBytes, { maxString: [2, 3, 7].includes(type) ? MAX_STRING : maxDecodedBlockBytes, blank: type === 11, chat: type === 3 });
             if (type === 11 && rootType === null) {
                 if (write && !held) fail('invalidData');
                 if (held) await write(EMPTY_PLUGIN_STORAGE);
             } else {
-                if ([4, 5, 9, 10].includes(type) ? rootType !== 'array' : rootType !== 'object') fail('invalidData');
+                if (type !== 3 && ([4, 5, 9, 10].includes(type) ? rootType !== 'array' : rootType !== 'object')) fail('invalidData');
                 if (held && coldPlugin && decoded <= MAX_HELD_PLUGIN_STORAGE) pluginStorage = { compression, parts: held };
                 else if (held) { await write(header); for (const part of held) await write(part); }
             }
             if (type === 2 || type === 7) {
                 if (characterId !== name) fail('invalidData');
+                for (const id of chatIds) listedChats.add('chat-' + characterId + '-' + id);
             }
         }
         for (const name of expected.values()) if (!names.has(name)) fail('invalidData');
         if (!directoryFound) fail('invalidData');
-        for (const name of directory) if (!names.has(name)) fail('invalidData');
+        // RisuAI and RisuNest put a placeholder where the block of a listed chat is missing.
+        for (const name of directory) if (!names.has(name) && !listedChats.has(name)) fail('invalidData');
         for (const name of names) if (name !== 'root' && !directory.has(name)) fail('invalidData');
         return { pluginStorage };
     } catch (error) {

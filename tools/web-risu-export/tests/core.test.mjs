@@ -74,6 +74,32 @@ test('rejects directory mismatches, unsupported blocks and truncation', async ()
     ];
     for (const bytes of invalid) await assert.rejects(scanDatabase(fragmented(bytes, 7), references()), ExportError);
 });
+test('split chat blocks are scanned and copied unchanged, including one missing its listed block', async () => {
+    const [shellCold, chatCold] = [7, 8].map(n => '2000000' + n + '-0000-4000-8000-00000000000' + n);
+    const shell = (ids, extra = {}) => [7, 'character-2', { chaId: 'character-2', name: 'Split', image: 'assets/split.png', chats: { __risuSplitChats: 1, ids }, ...extra }];
+    const chat = (id, data, extra = {}) => [3, 'chat-character-2-' + id, { v: 1, chaId: 'character-2', chatId: id, chat: { id, message: [{ role: 'user', data }] }, ...extra }];
+    for (const compressed of [false, true]) {
+        const db = database({ compressed, blocks: [chat('a', 'first'), shell(['a', 'b'], { coldstorage: shellCold }), chat('b', COLD_HEADER + chatCold)] });
+        const refs = references();
+        await scanDatabase(fragmented(db, 3), refs);
+        assert.deepEqual([...refs.assets], ['assets/split.png']);
+        assert.deepEqual([...refs.cold], [shellCold, chatCold]);
+        const sink = new MemorySink();
+        await exportBackup({ source: fixtureSource({ db }), sink });
+        assert.deepEqual(archive(sink.bytes).get('database.risudat'), db);
+    }
+    const names = readBlocks(database()).map(item => item.name).filter(name => name !== 'root');
+    const lost = database({ root: { __directory: [...names, 'character-2', 'chat-character-2-lost'] }, blocks: [shell(['lost'])] });
+    const sink = new MemorySink();
+    await exportBackup({ source: fixtureSource({ db: lost }), sink });
+    assert.deepEqual(archive(sink.bytes).get('database.risudat'), lost);
+    for (const [blocks, code] of [
+        [[shell(['a'], { chats: { __risuSplitChats: 2, ids: ['a'] } }), chat('a', 'first')], 'unsupported'],
+        [[shell(['a']), chat('a', 'first', { v: 2 })], 'unsupported']
+    ]) await assert.rejects(scanDatabase(fragmented(database({ blocks }), 7), references()), error => error.code === code);
+    const unlisted = database({ root: { __directory: [...names, 'character-2', 'chat-character-2-lost'] }, blocks: [shell([])] });
+    await assert.rejects(scanDatabase(fragmented(unlisted, 7), references()), error => error.code === 'invalidData');
+});
 test('backup contains original database bytes, every asset type, orphaned inlays and decoded cold JSON', async () => {
     const db = database({
         character: { image: 'assets/icon.jpg', coldstorage: coldId }, root: { characterOrder: [{ img: 'assets/folder.png', imgFile: 'assets/folder-file.png' }] }, presets: [{ image: 'assets/preset.png' }],
@@ -226,6 +252,9 @@ test('record limits count UTF-8 and bound each field and message independently',
     await scanDatabase(sourceOf(database({ root: { large } })).stream(), references());
     await scanDatabase(sourceOf(database({ presets: [{ large }] })).stream(), references());
     await scanDatabase(sourceOf(database({ character: { large } })).stream(), references());
+    // Together these messages exceed the limit for one record.
+    const message = Array(2).fill({ role: 'user', data: 'x'.repeat(33 * 1024 * 1024) });
+    await scanDatabase(sourceOf(database({ blocks: [[3, 'chat-character-1-a', { v: 1, chaId: 'character-1', chatId: 'a', chat: { id: 'a', message } }]] })).stream(), references());
     const checkRecord = text => {
         const scan = new JsonScan(() => {}, { maxString: 64 });
         const bytes = encoder.encode(text);
