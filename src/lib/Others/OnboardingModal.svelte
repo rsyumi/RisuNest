@@ -92,7 +92,19 @@
     /** Shows the default buttons in the custom layout unless its HTML offers a way out on screen. */
     function updateDefaultActions(){
         const actions = Array.from(htmlContainer?.querySelectorAll<HTMLElement>(`[${onboardingActionAttr}]`) ?? [])
-        showDefaultActions = !actions.some((el) => getAction(el) && isShown(el))
+            .filter(getAction)
+        const shown = actions.some(isShown)
+        // Actions can still be fading in, so the page is judged once its animations have ended.
+        const animations = shown || !actions.length ? [] : getEndingAnimations()
+        showDefaultActions = !shown && !animations.length
+        if(animations.length){
+            void Promise.allSettled(animations.map((animation) => animation.finished)).then(updateDefaultActions)
+        }
+    }
+
+    function getEndingAnimations(): Animation[] {
+        return htmlContainer?.getAnimations?.({ subtree: true }).filter((animation) =>
+            animation.playState === 'running' && animation.effect?.getComputedTiming().endTime !== Infinity) ?? []
     }
 
     function isShown(el: HTMLElement): boolean {

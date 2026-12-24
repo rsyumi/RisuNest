@@ -297,6 +297,31 @@ it.each([
     expect(!!document.querySelector(`button[aria-label="${language.close}"]`)).toBe(shown)
 })
 
+it.each([
+    ['the action has faded in', '1', false],
+    ['the action stayed transparent', '0', true],
+])('in the custom layout, judges a page that animates in once it has: %s', async (_name, opacity, shown) => {
+    let end!: () => void
+    const animation = { playState: 'running', effect: { getComputedTiming: () => ({ endTime: 300 }) }, finished: new Promise<void>(resolve => { end = resolve }) }
+    HTMLElement.prototype.getAnimations = () => [animation as unknown as Animation]
+    try {
+        open(htmlOnboarding('<div id="page" style="opacity: 0"><b risu-onboarding-action="done">Done</b></div>', { fullCustomHTML: true }))
+        await vi.waitFor(() => expect(byId('page')).not.toBeNull())
+        await tick()
+        flushSync()
+        expect(button(language.onboardingDone)).toBeUndefined()
+
+        byId('page').style.opacity = opacity
+        animation.playState = 'finished'
+        end()
+        await new Promise(resolve => setTimeout(resolve))
+        flushSync()
+        expect(!!button(language.onboardingDone)).toBe(shown)
+    } finally {
+        delete (HTMLElement.prototype as Partial<HTMLElement>).getAnimations
+    }
+})
+
 it('brings the default buttons back when an answer removes the way out from the HTML', async () => {
     open(htmlOnboarding('<b id="{{getvar::step}}" risu-change-var-name="step" risu-change-var-value="two" risu-onboarding-action="{{getvar::step}}">Next</b>', { fullCustomHTML: true }), { $step: 'done' })
     await vi.waitFor(() => expect(byId('done')).not.toBeNull())
