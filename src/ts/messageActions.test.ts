@@ -21,10 +21,14 @@ describe('placeMessageActions', () => {
             { id: 'edit', place: 'wide' },
             { id: 'remove', place: 'wide' },
         ]
-        const { toolbar, menu, hidden } = placeMessageActions({ saved, narrow: true, editing: false })
+        const { toolbar, overflow, menu, hidden } = placeMessageActions({ saved, narrow: true, editing: false })
         expect(toolbar).toEqual(['copy'])
         expect(menu.slice(0, 2)).toEqual(['edit', 'remove'])
+        // The unlisted text-to-speech button keeps its default place.
+        expect(overflow).toEqual(['edit', 'remove', 'tts'])
+        expect(menu.slice(0, overflow.length)).toEqual(overflow)
         expect(hidden).toEqual(['translate'])
+        expect(placeMessageActions({ saved, narrow: false, editing: false }).overflow).toEqual([])
     })
 
     it('shows the edit button while editing', () => {
@@ -39,6 +43,7 @@ describe('placeMessageActions', () => {
         const narrowWide = placeMessageActions({ saved: [{ id: 'edit', place: 'wide' }], narrow: true, editing: true })
         expect(narrowWide.toolbar[0]).toBe('edit')
         expect(narrowWide.menu).not.toContain('edit')
+        expect(narrowWide.overflow).not.toContain('edit')
     })
 })
 
@@ -79,5 +84,14 @@ describe('normalizeMessageActions', () => {
         expect(result.find((v) => v.id === 'edit')?.place).toBe('always')
         expect(result).toHaveLength(9)
         expect(new Set(result.map((v) => v.id)).size).toBe(9)
+    })
+
+    it.each([null, {}, 'copy', [null, undefined, 'copy']])('gives the default layout for the unreadable value %j', (saved) => {
+        expect(normalizeMessageActions(saved as unknown as MessageActionSetting[])).toEqual(normalizeMessageActions())
+    })
+
+    it('keeps nothing but the id and the place', () => {
+        const saved = [{ id: 'cut', place: 'hidden', note: 'extra' }] as unknown as MessageActionSetting[]
+        expect(normalizeMessageActions(saved)[0]).toEqual({ id: 'cut', place: 'hidden' })
     })
 })

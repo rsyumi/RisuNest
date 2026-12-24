@@ -42,6 +42,7 @@
     import { createMessageButtonTarget, invokeMessageButton, messageButtonsForRole } from 'src/ts/plugins/messageButtons.svelte'
     import PartialEditController from './PartialEditController.svelte';
     import { getLLMCache, setLLMCache } from "../../ts/translator/translator"
+    import { placeMessageActions, type MessageActionId } from "../../ts/messageActions"
     import { DeferredInlayMarkerRegistry, withResolvedDeferredInlaySources } from "src/ts/process/files/inlayRenderSource"
     import { copyImageSourceToDataUrl } from "src/ts/process/files/chatCopyInlays"
     import { getActiveConversationSession, getPersistentDataRuntime } from "../../ts/storage/persistentDataRuntime.svelte"
@@ -67,6 +68,8 @@
         SelectedConversationOperations,
     } from 'src/ts/selectedConversationOperations'
     import { SelectedConversationPromotionStaleError } from 'src/ts/storage/activeWorkingSet.svelte'
+
+    const HOTKEY_ACTIONS: MessageActionId[] = ['translate', 'edit', 'copy', 'remove']
 
     let translating = $state(false)
     let editMode = $state(false)
@@ -887,6 +890,47 @@
         return messageButtonsForRole(presentedRole)
     })
 
+    function isActionAvailable(action: MessageActionId): boolean {
+        switch (action) {
+            case 'translate':
+                return DBState.db.translator !== '' && !blankMessage && !isOptimizedStreamingMessage
+            case 'edit':
+                return idx > -1 && !isOptimizedStreamingMessage
+            case 'copy':
+                return DBState.db.useChatCopy && !blankMessage
+            case 'tts': {
+                const ttsMode = DBState.db.characters[selIdState.selId]?.ttsMode
+                return idx > -1 && !!ttsMode && ttsMode !== 'none'
+            }
+            case 'bookmark':
+                return idx > -1 && DBState.db.enableBookmark
+            // These act on a stored message, which the greeting row is not.
+            case 'remove':
+            case 'branch':
+            case 'disable':
+            case 'cut':
+                return idx > -1
+        }
+    }
+
+    // A row without a character has no menu, so it keeps the buttons of a wide screen.
+    let hasActionMenu = $derived(!!DBState.db.characters[selIdState.selId])
+    let narrowActions = $derived(hasActionMenu && (innerWidth.current ?? 0) < 640)
+    let actionPlacement = $derived.by(() => {
+        const { toolbar, overflow, menu, hidden } = placeMessageActions({
+            saved: DBState.db.messageActions,
+            narrow: narrowActions,
+            editing: inlineEditMode,
+        })
+        return {
+            toolbar: toolbar.filter(isActionAvailable),
+            overflow: overflow.filter(isActionAvailable),
+            menu: menu.filter((action) => !overflow.includes(action) && isActionAvailable(action)),
+            // Hotkeys click buttons in the DOM, so these stay rendered even when they aren't shown.
+            hotkeyOnly: [...menu, ...hidden].filter((action) => HOTKEY_ACTIONS.includes(action) && isActionAvailable(action)),
+        }
+    })
+
     function messageButtonTarget() {
         const character = DBState.db.characters[selIdState.selId]
         const conversation = character?.chats?.[character.chatPage]
@@ -1332,26 +1376,34 @@
         {:else}
             <span class="text-xs">{statusMessage}</span>
             <div class="flex items-center ml-2 gap-2">
-                {@render translationButton()}
-                {#if (innerWidth.current ?? 0) >= 640}
-                    {@render majorIconButtonsBody(false)}
+                {#each actionPlacement.toolbar as action (action)}
+                    {@render messageAction(action, false)}
+                {/each}
+                {#if !narrowActions}
                     {@render pluginMessageButtons(false)}
-                    {#if DBState.db.characters[selIdState.selId] && idx > -1}
+                {/if}
+                {#if hasActionMenu && (actionPlacement.overflow.length > 0 || actionPlacement.menu.length > 0 || (narrowActions && messageButtons.length > 0))}
+                    <!-- An open menu closes when its buttons move between it and the row. -->
+                    {#key narrowActions}
                         <PopupButton>
-                            {@render minorIconButtonsBody(true)}
+                            {#each actionPlacement.overflow as action (action)}
+                                {@render messageAction(action, true)}
+                            {/each}
+                            {#if narrowActions}
+                                {@render pluginMessageButtons(true)}
+                            {/if}
+                            {#each actionPlacement.menu as action (action)}
+                                {@render messageAction(action, true)}
+                            {/each}
                         </PopupButton>
-                    {/if}
-                {:else}
-                    {#if DBState.db.characters[selIdState.selId] && (idx > -1 || (DBState.db.useChatCopy && !blankMessage))}
-                        <PopupButton>
-                            {@render majorIconButtonsBody(true)}
-                            {@render pluginMessageButtons(true)}
-                            {@render minorIconButtonsBody(true)}
-                        </PopupButton>
-                    {:else}
-                        {@render majorIconButtonsBody(false)}
-                        {@render pluginMessageButtons(false)}
-                    {/if}
+                    {/key}
+                {/if}
+                {#if actionPlacement.hotkeyOnly.length > 0}
+                    <div class="hidden">
+                        {#each actionPlacement.hotkeyOnly as action (action)}
+                            {@render messageAction(action, false)}
+                        {/each}
+                    </div>
                 {/if}
                 {@render rerolls()}
 
@@ -1362,8 +1414,14 @@
 {/snippet}
 
 
-{#snippet majorIconButtonsBody(showNames:boolean)}
-    {#if DBState.db.useChatCopy && !blankMessage}
+{#snippet rerolls()}
+    {#if rerollIcon || altGreeting}
+        <ResponseCandidateControls {currentPage} {totalPages} greeting={altGreeting} showPages={!firstMessage || DBState.db.showFirstMessagePages} dynamic={rerollIcon === 'dynamic'} busy={$doingChat || $activeRerollConversations.length > 0} previous={unReroll} next={altGreeting ? onReroll : onNextReroll} generate={onReroll} />
+    {/if}
+{/snippet}
+
+{#snippet messageAction(action:MessageActionId, showNames:boolean)}
+    {#if action === 'copy'}
     <button class="flex items-center hover:text-blue-500 transition-colors button-icon-copy" onclick={async ()=>{
         const copyText = renderRawStreaming || thoughtPreview
             ? risuChatParser(rawStreamingText, {
@@ -1614,10 +1672,8 @@
         {#if showNames}
             <span class="ml-1">{language.copy}</span>
         {/if}
-    </button>    
-{/if}
-{#if idx > -1}
-    {#if DBState.db.characters[selIdState.selId]?.ttsMode && DBState.db.characters[selIdState.selId]?.ttsMode !== 'none'}
+    </button>
+    {:else if action === 'tts'}
         <button class="flex items-center hover:text-blue-500 transition-colors button-icon-tts" onclick={()=>{
             return sayTTS(null, isOptimizedStreamingMessage ? rawStreamingText : message)
         }}>
@@ -1626,7 +1682,7 @@
                 <span class="ml-1">TTS</span>
             {/if}
         </button>
-    {/if}
+    {:else if action === 'remove'}
     <button class="flex items-center hover:text-blue-500 transition-colors button-icon-remove" onclick={(e) => rm(e, false)} use:longpress={(e) => {
         // A held press ends without the click that closes the action popup.
         popupStore.children = null
@@ -1639,38 +1695,19 @@
                 <span class="ml-1">{language.remove}</span>
             {/if}
         </button>
-{/if}
-{/snippet}
-
-{#snippet pluginMessageButtons(showNames:boolean)}
-    {#each messageButtons as button (button.id)}
-        <button class="flex items-center hover:text-blue-500 transition-colors button-icon-plugin" title={button.name} aria-label={button.name} onclick={() => {
-            const target = messageButtonTarget()
-            if (target) invokeMessageButton(button, target)
-        }}>
-            <PluginDefinedIcon ico={button} />
-            {#if showNames || button.iconType === 'none'}
-                <span class="ml-1">{button.name}</span>
-            {/if}
-        </button>
-    {/each}
-{/snippet}
-
-{#snippet translationButton(showNames = false)}
-    {#if DBState.db.translator !== '' && !blankMessage && !isOptimizedStreamingMessage}
+    {:else if action === 'translate'}
         <button
             class={"flex items-center transition-colors button-icon-translate " + (translationViewControlsDisabled ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer hover:text-blue-500') + (translated ? ' text-blue-400' : '')}
             class:translating={translating}
             disabled={translationViewControlsDisabled}
             onclick={toggleTranslation}
         >
-            <LanguagesIcon />
+            <LanguagesIcon size={20}/>
             {#if showNames}
-                <span class="ml-1">{language.translate}</span>
+                <span class="ml-1">{language.hotkeyDesc.translate}</span>
             {/if}
         </button>
-    {/if}
-    {#if idx > -1 && !isOptimizedStreamingMessage}
+    {:else if action === 'edit'}
         <button
             class={"flex items-center transition-colors button-icon-edit " + (editMode ? 'text-blue-400 hover:text-blue-500' : originalEditControlDisabled ? 'opacity-50 cursor-not-allowed' : 'hover:text-blue-500')}
             disabled={originalEditControlDisabled}
@@ -1682,19 +1719,7 @@
                 <span class="ml-1">{language.edit}</span>
             {/if}
         </button>
-    {/if}
-{/snippet}
-
-{#snippet rerolls()}
-    {#if rerollIcon || altGreeting}
-        <ResponseCandidateControls {currentPage} {totalPages} greeting={altGreeting} showPages={!firstMessage || DBState.db.showFirstMessagePages} dynamic={rerollIcon === 'dynamic'} busy={$doingChat || $activeRerollConversations.length > 0} previous={unReroll} next={altGreeting ? onReroll : onNextReroll} generate={onReroll} />
-    {/if}
-{/snippet}
-
-{#snippet minorIconButtonsBody(showNames:boolean)}
-    <!-- These act on a stored message, which the greeting row is not. -->
-    {#if idx > -1}
-    {#if DBState.db.enableBookmark}
+    {:else if action === 'bookmark'}
         <button class="flex items-center hover:text-blue-500 transition-colors button-icon-bookmark {isBookmarked ? 'text-yellow-400' : ''}" onclick={async () => {
             if (mutationBlocked()) return
             const acquired = await acquireCurrentMessage('toggle-bookmark')
@@ -1712,8 +1737,7 @@
                 <span class="ml-1">{language.bookmark}</span>
             {/if}
         </button>
-    {/if}
-
+    {:else if action === 'branch'}
     <button class="flex items-center hover:text-blue-500 transition-colors button-icon-branch" onclick={async () => {
         if (mutationBlocked()) return
         const acquired = await acquireCurrentMessage('create-message-branch')
@@ -1740,7 +1764,7 @@
             <span class="ml-1">{language.branch}</span>
         {/if}
     </button>
-
+    {:else if action === 'disable'}
     <button class="flex items-center hover:text-blue-500 transition-colors button-icon-disable" onclick={async () => {
         if (mutationBlocked()) return
         const acquired = await acquireCurrentMessage('toggle-message-disabled')
@@ -1758,7 +1782,7 @@
             <span class="ml-1">{language.disableMessage}</span>
         {/if}
     </button>
-
+    {:else if action === 'cut'}
     <button class="flex items-center hover:text-blue-500 transition-colors button-icon-disable-above" onclick={async () => {
         if (mutationBlocked()) return
         const acquired = await acquireCurrentMessage('toggle-messages-above-disabled')
@@ -1777,6 +1801,20 @@
         {/if}
     </button>
     {/if}
+{/snippet}
+
+{#snippet pluginMessageButtons(showNames:boolean)}
+    {#each messageButtons as button (button.id)}
+        <button class="flex items-center hover:text-blue-500 transition-colors button-icon-plugin" title={button.name} aria-label={button.name} onclick={() => {
+            const target = messageButtonTarget()
+            if (target) invokeMessageButton(button, target)
+        }}>
+            <PluginDefinedIcon ico={button} />
+            {#if showNames || button.iconType === 'none'}
+                <span class="ml-1">{button.name}</span>
+            {/if}
+        </button>
+    {/each}
 {/snippet}
 
 {#snippet senderIcon(options:{rounded?:boolean,styleFix?:string} = {})}

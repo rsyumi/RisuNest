@@ -11,11 +11,12 @@
         TrashIcon,
         Volume2Icon,
     } from '@lucide/svelte';
+    import { onDestroy, tick } from 'svelte';
     import Sortable from 'sortablejs';
     import { language } from 'src/lang';
     import { alertConfirm } from 'src/ts/alert';
     import { DBState } from 'src/ts/stores.svelte';
-    import { sortableOptions } from 'src/ts/util';
+    import { destroySortableOnClose, sortableOptions, watchSortDrag } from 'src/ts/sortableOptions';
     import {
         messageActionPlaces,
         moveMessageAction,
@@ -51,6 +52,7 @@
     let lifted = $state<MessageActionId | null>(null);
     let dropped = $state<MessageActionId | null>(null);
     let droppedTimer: ReturnType<typeof setTimeout>;
+    const groupElements: Partial<Record<MessageActionPlace, HTMLElement>> = {};
 
     function moveTo(id: MessageActionId, place: MessageActionPlace, beforeId?: MessageActionId) {
         DBState.db.messageActions = moveMessageAction(actions, id, place, beforeId);
@@ -62,22 +64,32 @@
         }, DROPPED_HIGHLIGHT_MS);
     }
 
+    onDestroy(() => clearTimeout(droppedTimer));
+
+    // The pressed chip or target is gone after the move, so the focus goes to the moved chip.
+    async function moveLifted(place: MessageActionPlace, beforeId?: MessageActionId) {
+        const id = lifted;
+        moveTo(id, place, beforeId);
+        await tick();
+        groupElements[place]?.querySelector<HTMLElement>(`[data-action="${id}"]`)?.focus({ preventScroll: true });
+    }
+
     function tapChip(action: MessageActionSetting) {
         if (lifted === null) {
             lifted = action.id;
         } else if (lifted === action.id) {
             lifted = null;
         } else {
-            moveTo(lifted, action.place, action.id);
+            moveLifted(action.place, action.id);
         }
     }
 
     function sortableGroup(element: HTMLElement) {
+        groupElements[element.dataset.place as MessageActionPlace] = element;
         let startNextNode: Node | null = null;
+        let dragWatch: ReturnType<typeof watchSortDrag> | null = null;
         const sortable = Sortable.create(element, {
             ...sortableOptions,
-            // Shorter touch hold than the shared 300ms.
-            delay: 70,
             group: 'messageActions',
             draggable: '[data-action]',
             animation: 150,
@@ -89,10 +101,14 @@
             ghostClass: 'message-action-ghost',
             chosenClass: 'message-action-chosen',
             onStart: (event) => {
+                dragWatch = watchSortDrag();
                 // A node rather than an index: the last chip must stay before Svelte's list anchor.
                 startNextNode = event.item.nextSibling;
             },
             onEnd: (event) => {
+                const cancelled = dragWatch?.cancelled(event);
+                dragWatch?.stop();
+                dragWatch = null;
                 if (event.from === event.to && event.oldIndex === event.newIndex) {
                     return;
                 }
@@ -103,6 +119,9 @@
                     child.style.transition = '';
                 }
                 event.from.insertBefore(event.item, startNextNode);
+                if (cancelled) {
+                    return;
+                }
                 moveTo(
                     event.item.dataset.action as MessageActionId,
                     event.to.dataset.place as MessageActionPlace,
@@ -110,7 +129,7 @@
                 );
             },
         });
-        return { destroy: () => sortable.destroy() };
+        return { destroy: () => destroySortableOnClose(sortable) };
     }
 
     async function reset() {
@@ -150,7 +169,7 @@
                     <button
                         class="grow min-w-14 min-h-8 flex items-center justify-center rounded-md border border-dashed border-blue-500/60 text-blue-500 hover:bg-blue-500/10"
                         aria-label={places[place].label}
-                        onclick={() => moveTo(lifted, place)}
+                        onclick={() => moveLifted(place)}
                     >
                         <PlusIcon size={16} />
                     </button>
@@ -168,6 +187,11 @@
 
     :global(.message-action-ghost) {
         outline: 2px solid var(--color-blue-500);
+    }
+
+    /* The shared look of a held row brings its own background. */
+    :global([data-action].risu-sort-held) {
+        color: var(--risu-theme-textcolor);
     }
 
     /* Touch only: a mouse has no delay, so this would flash on every click. */

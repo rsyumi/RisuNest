@@ -70,6 +70,7 @@ import Chat from './Chat.svelte'
 import PopupList from '../UI/PopupList.svelte'
 import { additionalMessageButtons, type MessageButtonDef } from 'src/ts/plugins/messageButtons.svelte'
 import { createMetadataOnlySelectedConversation } from 'src/ts/storage/selectedConversationLifecycle'
+import type { MessageActionSetting } from 'src/ts/messageActions'
 import { language } from 'src/lang'
 import { alertCheckboxConfirm } from '../../ts/alert'
 import { getLLMCache } from '../../ts/translator/translator'
@@ -111,6 +112,10 @@ describe('plugin message buttons in the message action row', () => {
     }
     const pluginButtons = (root: ParentNode = target) =>
         [...root.querySelectorAll<HTMLButtonElement>('.button-icon-plugin')].map((element) => element.title)
+    /** The buttons a user sees, by name, in order. */
+    const actions = (root: ParentNode = target) => [...root.querySelectorAll('button')]
+        .filter((element) => !element.closest('.hidden'))
+        .flatMap((element) => element.className.match(/button-icon-([\w-]+)/)?.[1] ?? [])
     const menuButton = () => target.querySelector<HTMLButtonElement>('.button-icon-menu')!
     const openPopup = async () => {
         menuButton().click()
@@ -225,11 +230,9 @@ describe('plugin message buttons in the message action row', () => {
             Object.assign(live.db, { enableBookmark: true, translator: 'llm', translatorType: 'llm', translateBeforeHTMLFormatting: true }, options)
         }
         const greeting = { message: 'greeting', role: 'char', idx: -1, firstMessage: true, totalLength: 0 }
-        const actions = (root: ParentNode) => [...root.querySelectorAll('button')].flatMap((element) => element.className.match(/button-icon-[\w-]+/) ?? [])
-
         install({ useChatCopy: true })
         await mountChat(greeting)
-        expect(actions(target)).toEqual(['button-icon-translate', 'button-icon-copy'])
+        expect(actions()).toEqual(['translate', 'copy'])
 
         vi.mocked(getLLMCache).mockResolvedValue('Cached translation')
         target.querySelector<HTMLButtonElement>('.button-icon-translate')!.click()
@@ -243,14 +246,14 @@ describe('plugin message buttons in the message action row', () => {
         setWidth(400)
         target.replaceChildren()
         await mountChat(greeting)
-        expect(actions(target)).toEqual(['button-icon-translate', 'button-icon-menu'])
-        expect(actions(await openPopup())).toEqual(['button-icon-copy'])
+        expect(actions()).toEqual(['translate', 'menu'])
+        expect(actions(await openPopup())).toEqual(['copy'])
 
         install({ useChatCopy: false })
         const bare = document.createElement('div')
         document.body.append(bare)
         await mountChat(greeting, bare)
-        expect(actions(bare)).toEqual(['button-icon-translate'])
+        expect(actions(bare)).toEqual(['translate'])
     })
 
     test('moves the buttons between the row and the popup when the window is resized', async () => {
@@ -267,6 +270,65 @@ describe('plugin message buttons in the message action row', () => {
         window.dispatchEvent(new Event('resize'))
         await tick()
         expect(pluginButtons()).toEqual(['Button char-only', 'Button both'])
+    })
+
+    describe('with a saved button layout', () => {
+        const row = { message: 'answer', role: 'char', idx: 1, totalLength: 3 }
+        const allButtons = { useChatCopy: true, enableBookmark: true, translator: 'llm', translatorType: 'llm' }
+        const saveLayout = (messageActions?: MessageActionSetting[]) => {
+            Object.assign(live.db, allButtons, { messageActions })
+            live.db.characters[0].ttsMode = 'webspeech'
+        }
+
+        test('keeps the default layout without a saved one', async () => {
+            saveLayout()
+            await mountChat(row)
+            expect(actions()).toEqual(['translate', 'edit', 'copy', 'tts', 'remove', 'plugin', 'plugin', 'menu'])
+            expect(actions(await openPopup())).toEqual(['bookmark', 'branch', 'disable', 'disable-above'])
+
+            setWidth(400)
+            target.replaceChildren()
+            live.popup.children = null
+            await mountChat(row)
+            expect(actions()).toEqual(['translate', 'edit', 'menu'])
+            expect(actions(await openPopup())).toEqual(['copy', 'tts', 'remove', 'plugin', 'plugin', 'bookmark', 'branch', 'disable', 'disable-above'])
+        })
+
+        test('shows the buttons in the saved order and place and leaves the plugin buttons where they were', async () => {
+            saveLayout([
+                { id: 'branch', place: 'always' }, { id: 'remove', place: 'menu' }, { id: 'copy', place: 'wide' },
+                { id: 'translate', place: 'hidden' }, { id: 'edit', place: 'always' }, { id: 'tts', place: 'hidden' },
+                { id: 'bookmark', place: 'wide' }, { id: 'cut', place: 'hidden' },
+            ])
+            await mountChat(row)
+            expect(actions()).toEqual(['branch', 'edit', 'copy', 'bookmark', 'plugin', 'plugin', 'menu'])
+
+            setWidth(400)
+            window.dispatchEvent(new Event('resize'))
+            await tick()
+            expect(actions()).toEqual(['branch', 'edit', 'menu'])
+            expect(actions(await openPopup())).toEqual(['copy', 'bookmark', 'plugin', 'plugin', 'remove', 'disable'])
+        })
+
+        test('keeps the actions that hotkeys press within reach when they are hidden', async () => {
+            saveLayout((['translate', 'edit', 'copy', 'tts', 'remove', 'bookmark', 'branch', 'disable', 'cut'] as const).map((id) => ({ id, place: 'hidden' })))
+            live.db.risunestChatEditPopup = false
+            await mountChat(row)
+            expect(actions()).toEqual(['plugin', 'plugin'])
+            for (const id of ['translate', 'copy', 'remove']) expect(target.querySelectorAll(`.button-icon-${id}`)).toHaveLength(1)
+
+            target.querySelector<HTMLButtonElement>('.button-icon-edit')!.click()
+            await vi.waitFor(() => expect(target.querySelector<HTMLTextAreaElement>('textarea.message-edit-area')?.value).toBe('answer'))
+            // The edit in progress is saved with its button.
+            expect(actions()).toContain('edit')
+            expect(target.querySelectorAll('.button-icon-edit')).toHaveLength(1)
+        })
+
+        test('has no menu without anything to put in it', async () => {
+            saveLayout((['bookmark', 'branch', 'disable', 'cut'] as const).map((id) => ({ id, place: 'hidden' })))
+            await mountChat(row)
+            expect(actions()).toEqual(['translate', 'edit', 'copy', 'tts', 'remove', 'plugin', 'plugin'])
+        })
     })
 
     test('addresses a windowed row by its absolute index without reading the conversation body', async () => {
@@ -345,6 +407,33 @@ describe('plugin message buttons in the message action row', () => {
         })
         expect(target.querySelector('[data-chat-body-probe]')).not.toBeNull()
         expect(pluginButtons()).toEqual([])
+    })
+})
+
+describe('the cut-off notice of a message', () => {
+    test('follows the generation information of the mounted row', async () => {
+        installCharacter({ id: 'conversation-a', message: messages, isStreaming: false })
+        const target = document.createElement('div')
+        document.body.append(target)
+        const instance = mount(Chat, {
+            target,
+            props: {
+                name: 'Live Character', isLastMemory: false, message: 'answer', role: 'char', idx: 1, totalLength: 2,
+                messageGenerationInfo: { model: 'model', stopReason: 'length', truncated: true },
+            },
+        }) as unknown as { updatePresentation(presentation: object): void }
+        try {
+            await tick()
+            const notice = () => target.querySelector(`[title="${language.truncatedMessage}"]`)?.textContent?.trim()
+            expect(notice()).toBe(language.truncated)
+
+            instance.updatePresentation({ messageGenerationInfo: { model: 'model', stopReason: 'stop', truncated: false } })
+            await tick()
+            expect(notice()).toBeUndefined()
+        } finally {
+            await unmount(instance as never)
+            document.body.replaceChildren()
+        }
     })
 })
 

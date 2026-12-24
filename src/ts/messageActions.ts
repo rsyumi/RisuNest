@@ -23,10 +23,10 @@ export const defaultMessageActions: readonly MessageActionSetting[] = [
 // Unknown or duplicate entries are dropped; actions added after the setting was saved get their default place.
 export function normalizeMessageActions(saved?: MessageActionSetting[] | null): MessageActionSetting[] {
     const actions = new Map<MessageActionId, MessageActionSetting>()
-    for (const action of saved ?? []) {
-        const known = defaultMessageActions.some((v) => v.id === action.id) && messageActionPlaces.includes(action.place)
+    for (const action of Array.isArray(saved) ? saved : []) {
+        const known = defaultMessageActions.some((v) => v.id === action?.id) && messageActionPlaces.includes(action.place)
         if (known && !actions.has(action.id)) {
-            actions.set(action.id, { ...action })
+            actions.set(action.id, { id: action.id, place: action.place })
         }
     }
     for (const action of defaultMessageActions) {
@@ -58,15 +58,18 @@ export function placeMessageActions(arg: {
     const idsIn = (place: MessageActionPlace) => actions.filter((v) => v.place === place).map((v) => v.id)
 
     let toolbar = arg.narrow ? idsIn('always') : [...idsIn('always'), ...idsIn('wide')]
-    let menu = arg.narrow ? [...idsIn('wide'), ...idsIn('menu')] : idsIn('menu')
+    // The part of the menu that a wide screen shows in the toolbar.
+    let overflow = arg.narrow ? idsIn('wide') : []
+    let menu = [...overflow, ...idsIn('menu')]
     let hidden = idsIn('hidden')
 
     // Finishing an edit needs the edit button, wherever the user put it.
     if (arg.editing && !toolbar.includes('edit')) {
+        overflow = overflow.filter((v) => v !== 'edit')
         menu = menu.filter((v) => v !== 'edit')
         hidden = hidden.filter((v) => v !== 'edit')
         toolbar = ['edit', ...toolbar]
     }
 
-    return { toolbar, menu, hidden }
+    return { toolbar, overflow, menu, hidden }
 }
