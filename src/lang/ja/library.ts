@@ -187,7 +187,7 @@ export const library = {
         iconImage: "画像",
         iconGlyph: "マーク",
         glyphNames: {
-            folder: "フォルダ",
+            folder: "フォルダー",
             star: "星",
             heart: "ハート",
             sparkles: "きらめき",
