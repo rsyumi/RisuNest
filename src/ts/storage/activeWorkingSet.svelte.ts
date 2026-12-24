@@ -913,8 +913,11 @@ export class ActiveWorkingSet {
                     await reader.release()
                 }
             } catch (error) {
-                if (!(error instanceof RevisionConflictError) || !coordinator.adoptObservedRevision) throw error
-                await coordinator.adoptObservedRevision(error.actualRevision)
+                if (error instanceof RevisionConflictError && coordinator.adoptObservedRevision) {
+                    await coordinator.adoptObservedRevision(error.actualRevision)
+                    continue
+                }
+                if (revision === overlay.revision) throw error
             }
         }
         return null

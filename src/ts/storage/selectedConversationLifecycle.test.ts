@@ -1557,6 +1557,39 @@ describe('selected conversation lifecycle', () => {
             expect(await storedMessages()).toEqual(makeChat(20).message.map((message, index) => index === 5 ? edited : message))
         })
 
+        it('stores an edit of a message whose editor opened while a save left its row alone', async () => {
+            const { store, runtime, selected, storedMessages } = await createMovingRuntime()
+            const acquire = store.acquireRevision.bind(store)
+            const looked = deferred<void>()
+            const saved = deferred<void>()
+            vi.spyOn(store, 'acquireRevision').mockImplementationOnce(async (revision) => {
+                const lease = await acquire(revision)
+                return Object.assign(Object.create(lease), {
+                    async readConversationWindow(query: Parameters<typeof lease.readConversationWindow>[0]) {
+                        const window = await lease.readConversationWindow(query)
+                        looked.resolve()
+                        await saved.promise
+                        return window
+                    },
+                    release: () => lease.release(),
+                })
+            })
+            const opened = runtime.captureWindowedMessageMutation(runtime.captureSelectedConversationTarget()!, 5, five)
+            await looked.promise
+            const { overlay } = runtime.captureSelectedConversationAuthority()!
+            const shown = overlay!.revision
+            selected().lastInteraction = 5
+            runtime.markPersistentDataDirty(1)
+            await runtime.flushPendingDataLocally('during-lookup')
+            expect(overlay!.revision).toBeGreaterThan(shown)
+            saved.resolve()
+
+            const controller = await opened
+            expect(controller?.applyRange(0, 1, [edited], 'edit')).toBe(true)
+            controller!.release()
+            expect(await storedMessages()).toEqual(makeChat(20).message.map((message, index) => index === 5 ? edited : message))
+        })
+
         it.each([
             ['its message moved with a new text', 'during the ID lookup', 2, [received(), { ...five, data: 'text from elsewhere' }], 'saved'],
             ['its message moved with a new text', 'after the ID lookup', 3, [received(), { ...five, data: 'text from elsewhere' }], 'saved'],
