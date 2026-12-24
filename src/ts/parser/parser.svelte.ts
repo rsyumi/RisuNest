@@ -2082,7 +2082,9 @@ export function risuChatParser(da:string, arg:{
                             for(let i = 0; i < array.length; i++) {
                                 added += matchResult.replaceAll(`{{slot::${sub}}}`, typeof(array[i]) === 'string' ? array[i] as string : JSON.stringify(array[i]))
                             }
-                            da = da.substring(0, pointer + 1) + (blockType.mode === 'keep' ? added : added.trim()) + da.substring(pointer + 1)
+                            // Drop the text already parsed: keeping it makes every loop copy the whole source again.
+                            da = (blockType.mode === 'keep' ? added : added.trim()) + da.substring(pointer + 1)
+                            pointer = -1
                             break
                         }
                         if(blockType.type === 'function'){
