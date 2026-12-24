@@ -30,8 +30,8 @@ export interface PluginDatabasePatchSource {
 export interface PluginDatabasePatchPlan {
     units: PluginUnitMutation[]
     wholeMessages: PluginWholeMessageIntent[]
-    /** The stored form of a message list: only the rows the patch wrote into, or the whole list in place of `count` rows. */
-    messageRanges(intent: PluginWholeMessageIntent, count?: number): ConversationMutation[]
+    /** The stored form of a message list: only the rows the patch wrote into, or the whole list. */
+    messageRanges(intent: PluginWholeMessageIntent): ConversationMutation[]
     /** The indexes the operations use for a conversation. */
     positionOf(characterId: string, conversationId: string): readonly [character: number, conversation: number]
 }
@@ -68,27 +68,61 @@ function operationPaths(operations: unknown, writes = false): DbPath[] {
 export const patchAddressesCharacters = (operations: unknown, writes = false): boolean =>
     operationPaths(operations, writes).some((path) => path[0] === 'characters')
 
-/**
- * Whether what the patch tests or writes in a conversation changed after the patch was planned from `planned`.
- * The text of the reply at `growingRow` comes from its stream, so a write to it is never late.
- */
-export function patchIsOvertaken(
-    operations: unknown, position: readonly [number, number], planned: Chat, now: Chat, growingRow?: number,
-): boolean {
-    const conversation = ['characters', position[0], 'chats', position[1]]
-    return (operations as { op: string; path: DbPath }[]).some(({ op, path }) => {
-        if (!path.slice(0, 4).every((segment, index) => segment === conversation[index])) return false
-        let field = path.slice(4)
-        if (op === 'replace') {
-            // A message and any other field are written whole.
-            field = field.slice(0, field[0] === 'message' ? 2 : 1)
-            const wholeList = field.length === 0 || field[0] === 'message' && field.length === 1
-            if (growingRow !== undefined && (wholeList || field[0] === 'message' && field[1] === growingRow)) return false
-        }
-        const valueOf = (chat: Chat) => field.reduce<any>((value, segment) => value?.[segment], chat)
-        return !isEqual(valueOf(planned), valueOf(now))
-    })
+/** The operations inside a conversation, with paths that start there. */
+function operationsInside(operations: unknown, [character, chat]: readonly [number, number]): { op: string; path: DbPath; value: unknown }[] {
+    const conversation = ['characters', character, 'chats', chat]
+    return (operations as { op: string; path: DbPath; value: unknown }[])
+        .filter(({ path }) => path.slice(0, 4).every((segment, index) => segment === conversation[index]))
+        .map(({ op, path, value }) => ({ op, path: path.slice(4), value }))
 }
+
+const valueAt = (value: unknown, path: DbPath) => path.reduce<any>((parent, segment) => parent?.[segment], value)
+
+/** Whether what the patch tests in a conversation changed after the patch was planned from `planned`. */
+export const patchTestsAreOutdated = (operations: unknown, position: readonly [number, number], planned: Chat, now: Chat): boolean =>
+    operationsInside(operations, position).some(({ op, path }) => op === 'test' && !isEqual(valueAt(planned, path), valueAt(now, path)))
+
+/**
+ * Repeats the writes into messages and fields of a conversation on what it holds now, because each of them is stored
+ * whole. A message that is gone is left out. `rows` is null for a patch that writes into no message of its own.
+ */
+export function repeatConversationPatch(
+    operations: unknown, position: readonly [number, number], planned: Chat, now: Chat, snapshot: <T>(value: T) => T, replyIndex = -1,
+): { rows: Map<number, Message> | null; fields: Map<string, unknown> } {
+    let rows: Map<number, Message> | null = null
+    const fields = new Map<string, unknown>()
+    // Under another ID, what is written there belongs to another conversation.
+    const identities = [['characters', position[0], 'chaId'], ['characters', position[0], 'chats', position[1], 'id']]
+    if (operationPaths(operations, true).some((path) => identities.some((identity) => isEqual(path, identity)))) return { rows, fields }
+    for (const { op, path, value } of operationsInside(operations, position)) {
+        if (op !== 'replace' || path.length < 2) continue
+        const field = String(path[0]), index = field === 'message' ? currentIndex(planned, now, path[1] as number) : undefined
+        if (index !== undefined) rows ??= new Map()
+        const before = index === undefined ? (now as unknown as Record<string, unknown>)[field] : now.message[index]
+        if (before === undefined) continue
+        const holder = { value: (index === undefined ? fields.get(field) : rows!.get(index)) ?? snapshot(before) }
+        try {
+            applyDatabasePatch(holder, [{ op, path: ['value', ...path.slice(index === undefined ? 1 : 2)], value: snapshot(value) }],
+                { allowedKeys: ['value'], readOnlyPaths: [] })
+        } catch {
+            continue
+        }
+        if (index === undefined) fields.set(field, holder.value)
+        // The response finds its message by ID.
+        else rows!.set(index, withMessageId(holder.value as Message, (before as Message).chatId, index === replyIndex))
+    }
+    return { rows, fields }
+}
+
+/** Where a message is after others were added or removed. */
+function currentIndex(planned: Chat, now: Chat, index: number): number {
+    const id = planned.message[index]?.chatId
+    return !id || now.message[index]?.chatId === id ? index : now.message.findIndex(({ chatId }) => chatId === id)
+}
+
+/** A message written without an ID stays the message in its place. */
+const withMessageId = (message: Message, previous: string | undefined, always = false): Message =>
+    previous && (always || !message.chatId) ? { ...message, chatId: previous } : message
 
 /**
  * Reads what the operations address. Characters, conversations and messages around it are
@@ -240,6 +274,8 @@ export async function planPluginDatabasePatch(source: PluginDatabasePatchSource,
     const chatIds = characters().map((character) => identitiesOf(character.chats, 'id'))
     const ids = new Map(writtenKeys.filter(isRecordKey).map((key) => [key, identitiesOf(db[key], recordIds[key])]))
     const diff = capturePluginReadDiff(written(), 'database')
+    const replacedMessageIds = new Map(writes.filter((path) => path.length === 6 && path[4] === 'message')
+        .map((path) => [path, valueAt(db, path)?.chatId as string | undefined]))
 
     applyDatabasePatch(db, Array.isArray(operations) ? operations.map(withComparableValue) : operations, source.options)
 
@@ -277,7 +313,9 @@ export async function planPluginDatabasePatch(source: PluginDatabasePatchSource,
                 const conversation = conversationKey(chaId, id!)
                 if (path.length === 5) assertMessages(chats[chatIndex as number].message, path)
                 else {
-                    assertMessages([chats[chatIndex as number].message[row as number]], path)
+                    const { message } = chats[chatIndex as number]
+                    assertMessages([message[row as number]], path)
+                    message[row as number] = withMessageId(message[row as number], replacedMessageIds.get(path))
                     // Under another ID, the other rows are not those that are stored there.
                     if (id !== previous[chatIndex as number] || chaId !== ids.get('characters')![index as number]) continue
                     if (!changedRows.has(conversation)) changedRows.set(conversation, new Set())
@@ -303,14 +341,14 @@ export async function planPluginDatabasePatch(source: PluginDatabasePatchSource,
             const at = ids.get('characters')!.indexOf(characterId)
             return [at, chatIds[at].indexOf(conversationId)]
         },
-        messageRanges({ characterId, conversationId, messages }, stored) {
+        messageRanges({ characterId, conversationId, messages }) {
             const key = conversationKey(characterId, conversationId)
             const target = { type: 'replace-range' as const, characterId, conversationId }
             const rows = changedRows.get(key)
-            const planned = messageCounts.get(key) ?? 0, count = stored ?? planned
-            if (!rows || messages.length !== planned) return [{ ...target, start: 0, deleteCount: count, messages }]
+            const count = messageCounts.get(key) ?? 0
+            if (!rows || messages.length !== count) return [{ ...target, start: 0, deleteCount: count, messages }]
             const ranges: Extract<ConversationMutation, { type: 'replace-range' }>[] = []
-            for (const row of [...rows].filter((row) => row < count).sort((a, b) => a - b)) {
+            for (const row of [...rows].sort((a, b) => a - b)) {
                 const last = ranges.at(-1)
                 if (last && last.start + last.deleteCount === row) {
                     last.deleteCount++

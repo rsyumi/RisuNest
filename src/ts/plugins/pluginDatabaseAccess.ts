@@ -5,7 +5,7 @@ import { getGenerationOutputPhase, type GenerationOutputPhase, type GenerationOu
 import { alignRerollStart, rerollAfterPluginRanges, rerollProtectedIndexes } from '../responseVariants'
 import { planGenerationSetterRanges } from './generationSetterMessages'
 import { bindPluginAdmissionMessages, getPluginMessageBaseline, getPluginReadToken, intentConversation, pluginMessageDigest, type PluginFieldIntent, type PluginMessageFingerprints, type PluginReadKind, type PluginReadPositionProof } from './pluginReadBaselines'
-import { cloneConversationMetadata } from '../storage/activeConversationSession'
+import { cloneConversationMetadata, ConversationSessionInactiveError } from '../storage/activeConversationSession'
 import { applyGenerationConversationRanges, readGenerationConversation } from './generationConversationOwner'
 import { captureGenerationPublicWrite } from '../process/generationRequestPhase'
 import type { RisuPlugin } from "./plugins.svelte"
@@ -52,7 +52,7 @@ import { isConversationSummaryStub } from '../storage/conversationResidency'
 import { fitWriteToStore, queryShownConversations, readingShownDefaults, readShownConversationWindow, storeWrittenFirstChats } from '../storage/shownDefaults'
 import { resolveLifecyclePluginStorageOwner, toPluginStorageJsonValue } from './pluginStorageStore'
 import { assertDbFieldFilter, FIELD_FILTERED_KEYS_TAG, projectDbValue, type DatabasePatchOptions, type DbFieldFilter } from './apiV3/databaseFieldAccess'
-import { patchAddressesCharacters, patchIsOvertaken, planPluginDatabasePatch, type PluginDatabasePatchPlan } from './pluginDatabasePatch'
+import { patchAddressesCharacters, patchTestsAreOutdated, planPluginDatabasePatch, repeatConversationPatch, type PluginDatabasePatchPlan } from './pluginDatabasePatch'
 import type { PluginStorageMeta } from './pluginOwner'
 import { attachPluginReadProvenance, PluginReadBaselineError, PluginReadBaselines, collectPluginReadProvenance, type PluginReadProvenance } from './pluginReadBaselines'
 import type { PluginSnapshotChunk } from './pluginReadBaselines'
@@ -790,15 +790,13 @@ export function createPluginDatabaseAccess(
         return { target, chat }
     }
     type Changes = ReturnType<typeof pluginUnitIntents>
-    const routeGeneratingWrite = async (
-        reason: string, target: SelectedConversationTarget | null, changes: Changes,
-        assertCurrent: () => void, reserved: GenerationOutputWrite | null, lite = false,
-        /** Whether the changes no longer fit the conversation, which writes none of them. */
-        overtaken?: (chat: Chat, phase: GenerationOutputPhase) => boolean,
-    ): Promise<false | Pick<PluginStorageWriteCheck, 'saveFailed'> & { rows?: PluginMessageFingerprints }> => {
-        reserved?.assertIntervalOwner()
-        if (!target || !dependencies.getLiveRuntime) return false
-        const runtime = dependencies.getLiveRuntime()
+    /** What a patch writes into a conversation, once it is known what that holds. False writes nothing. */
+    type FitPatch = (chat: Chat, phase: GenerationOutputPhase) => false | ReturnType<typeof repeatConversationPatch>
+    /** Writes the changes of one conversation while a response is written to it. `attempt` runs in the save queue. */
+    const createGeneratingWrite = (
+        runtime: PersistentDataRuntime, target: SelectedConversationTarget, changes: Changes,
+        assertCurrent: () => void, reserved: GenerationOutputWrite | null, lite = false, fit?: FitPatch,
+    ) => {
         const metadataFields = changes.units.flatMap(unit => {
             const [kind, characterId, conversationId, field] = JSON.parse(unit.key) as string[]
             return kind === 'conversation' && target.characterId === characterId && target.conversationId === conversationId
@@ -815,81 +813,98 @@ export function createPluginDatabaseAccess(
         let rows: PluginMessageFingerprints | undefined
         const saveFailed = whole || metadataFields.length
             ? (error: unknown) => (reserved ?? local)?.failIntervalSave(error) : undefined
+        return {
+            saveFailed,
+            async attempt(): Promise<boolean | { wait: Promise<void> } | { retry: true }> {
+                assertCurrent()
+                const selected = dependencies.captureSelectedConversationTarget()
+                const phase = getGenerationOutputPhase(target)
+                const write = reserved ?? local
+                write?.assertIntervalOwner()
+                if (write && phase && write.phase !== phase) throw new PluginReadBaselineError('stale')
+                if (!phase || selected?.navigationGeneration !== target.navigationGeneration ||
+                    selected.characterId !== target.characterId || selected.conversationId !== target.conversationId) return false
+                const admission = write ?? (local = phase.holdWrite())
+                if (admission.scriptWait) return { wait: admission.scriptWait }
+                if (!whole && !metadataFields.length) return true
+                const shell = dependencies.getCompatibilityDatabase().characters.find(char => char.chaId === target.characterId)
+                    ?.chats.find(chat => chat.id === target.conversationId)
+                if (!shell) return false
+                const source = runtime.getActiveConversationViewportSource()
+                const overlay = runtime.captureSelectedConversationAuthority()?.overlay
+                const epoch = overlay?.epoch
+                const readsMessages = whole || fit
+                const chat = readsMessages && overlay ? await readGenerationConversation(selected, shell, dependencies.store, runtime) : shell
+                assertCurrent()
+                admission.assertIntervalOwner()
+                if (getGenerationOutputPhase(target) !== phase) return false
+                if (admission.scriptWait) return { wait: admission.scriptWait }
+                if (readsMessages && overlay) {
+                    if (runtime.captureSelectedConversationAuthority()?.overlay !== overlay || overlay.epoch !== epoch ||
+                        overlay.revision !== selected.storeRevision) return { retry: true }
+                    // A long read may span many stream chunks. Overlay bodies remain available after viewport eviction.
+                    for (const interval of overlay.intervals(0, overlay.count)) {
+                        if ('messages' in interval) interval.messages.forEach((message, offset) => {
+                            chat.message[interval.start + offset] = message
+                        })
+                    }
+                }
+                const fitted = fit?.(chat, phase)
+                if (fitted === false) return false
+                const valueOf = ({ unit, field }: typeof metadataFields[number]) =>
+                    fitted?.fields.has(field) ? fitted.fields.get(field) : unit.type === 'set' ? unit.value : undefined
+                const protectedRows = new Set<number>([phase.messageIndex])
+                const recovery = shell.rerollRecovery
+                const reroll = whole && recovery ? alignRerollStart(chat.message, recovery) : recovery
+                if (whole && reroll?.phase === 'generating') {
+                    for (const index of rerollProtectedIndexes(chat.message, reroll, phase.messageIndex)) protectedRows.add(index)
+                }
+                const metadata = cloneConversationMetadata(shell)
+                for (const entry of metadataFields) {
+                    if (entry.unit.type === 'delete') delete metadata[entry.field]
+                    else defineOwnEnumerableProperty(metadata, entry.field, valueOf(entry))
+                }
+                const baseline = whole && getPluginMessageBaseline(whole.messages)
+                const positionView = source?.snapshot()
+                const plan = whole && !fitted?.rows && planGenerationSetterRanges(baseline,
+                    whole.messages, chat.message, protectedRows,
+                    index => {
+                        const key = (positionView?.positionKeyAt ?? positionView?.keyAt)?.(index)
+                        const proof = baseline?.known.positionKeys?.get(index)
+                        return key !== undefined && proof !== undefined && pluginMessageDigest(key) === proof
+                    })
+                const ranges = fitted?.rows ? [...fitted.rows].sort(([a], [b]) => a - b).map(([start, message]) =>
+                    ({ start, before: [chat.message[start]], messages: [message], anchor: chat.message[start] })) : plan?.ranges ?? []
+                rows = plan?.rows
+                if (reroll?.phase === 'generating') metadata.rerollRecovery = rerollAfterPluginRanges(reroll, ranges)
+                return applyGenerationConversationRanges(selected, shell, phase, ranges, metadata, runtime) ? true : { retry: true }
+            },
+            /** Takes what was written out of the changes. */
+            accept(): Pick<PluginStorageWriteCheck, 'saveFailed'> & { rows?: PluginMessageFingerprints } {
+                const routed = new Set(metadataFields.map(item => item.unit))
+                changes.units = changes.units.filter(unit => !routed.has(unit))
+                changes.wholeMessages = changes.wholeMessages.filter(intent => intent !== whole)
+                return { saveFailed, rows }
+            },
+            release() { local?.release() },
+        }
+    }
+    const routeGeneratingWrite = async (
+        reason: string, target: SelectedConversationTarget | null, changes: Changes,
+        assertCurrent: () => void, reserved: GenerationOutputWrite | null, lite = false, fit?: FitPatch,
+    ) => {
+        reserved?.assertIntervalOwner()
+        if (!target || !dependencies.getLiveRuntime) return false
+        const runtime = dependencies.getLiveRuntime()
+        const write = createGeneratingWrite(runtime, target, changes, assertCurrent, reserved, lite, fit)
         try {
             for (;;) {
-                const result = await runtime.withLiveConversationWrite(reason, async () => {
-                    assertCurrent()
-                    const selected = dependencies.captureSelectedConversationTarget()
-                    const phase = getGenerationOutputPhase(target)
-                    const write = reserved ?? local
-                    write?.assertIntervalOwner()
-                    if (write && phase && write.phase !== phase) throw new PluginReadBaselineError('stale')
-                    if (!phase || selected?.navigationGeneration !== target.navigationGeneration ||
-                        selected.characterId !== target.characterId || selected.conversationId !== target.conversationId) return false
-                    const admission = write ?? (local = phase.holdWrite())
-                    if (admission.scriptWait) return { wait: admission.scriptWait }
-                    if (!whole && !metadataFields.length) return true
-                    const shell = dependencies.getCompatibilityDatabase().characters.find(char => char.chaId === target.characterId)
-                        ?.chats.find(chat => chat.id === target.conversationId)
-                    if (!shell) return false
-                    const source = runtime.getActiveConversationViewportSource()
-                    const overlay = runtime.captureSelectedConversationAuthority()?.overlay
-                    const epoch = overlay?.epoch
-                    const readsMessages = whole || overtaken
-                    const chat = readsMessages && overlay ? await readGenerationConversation(selected, shell, dependencies.store, runtime) : shell
-                    assertCurrent()
-                    admission.assertIntervalOwner()
-                    if (getGenerationOutputPhase(target) !== phase) return false
-                    if (admission.scriptWait) return { wait: admission.scriptWait }
-                    if (readsMessages && overlay) {
-                        if (runtime.captureSelectedConversationAuthority()?.overlay !== overlay || overlay.epoch !== epoch ||
-                            overlay.revision !== selected.storeRevision) return { retry: true }
-                        // A long read may span many stream chunks. Overlay bodies remain available after viewport eviction.
-                        for (const interval of overlay.intervals(0, overlay.count)) {
-                            if ('messages' in interval) interval.messages.forEach((message, offset) => {
-                                chat.message[interval.start + offset] = message
-                            })
-                        }
-                    }
-                    if (overtaken?.(chat, phase)) return false
-                    const protectedRows = new Set<number>([phase.messageIndex])
-                    const recovery = shell.rerollRecovery
-                    const reroll = whole && recovery ? alignRerollStart(chat.message, recovery) : recovery
-                    if (whole && reroll?.phase === 'generating') {
-                        for (const index of rerollProtectedIndexes(chat.message, reroll, phase.messageIndex)) protectedRows.add(index)
-                    }
-                    const metadata = cloneConversationMetadata(shell)
-                    for (const { unit, field } of metadataFields) {
-                        if (unit.type === 'delete') delete metadata[field]
-                        else defineOwnEnumerableProperty(metadata, field, unit.value)
-                    }
-                    const baseline = whole && getPluginMessageBaseline(whole.messages)
-                    const positionView = source?.snapshot()
-                    const plan = whole && planGenerationSetterRanges(baseline,
-                        whole.messages, chat.message, protectedRows,
-                        index => {
-                            const key = (positionView?.positionKeyAt ?? positionView?.keyAt)?.(index)
-                            const proof = baseline?.known.positionKeys?.get(index)
-                            return key !== undefined && proof !== undefined && pluginMessageDigest(key) === proof
-                        })
-                    const ranges = plan?.ranges ?? []
-                    rows = plan?.rows
-                    if (reroll?.phase === 'generating') metadata.rerollRecovery = rerollAfterPluginRanges(reroll, ranges)
-                    return applyGenerationConversationRanges(selected, shell, phase, ranges, metadata, runtime) ? true : { retry: true }
-                }, saveFailed)
-                if (typeof result !== 'boolean') {
-                    if ('wait' in result) await result.wait
-                    continue
-                }
-                if (result) {
-                    const routed = new Set(metadataFields.map(item => item.unit))
-                    changes.units = changes.units.filter(unit => !routed.has(unit))
-                    changes.wholeMessages = changes.wholeMessages.filter(intent => intent !== whole)
-                }
-                return result && { saveFailed, rows }
+                const result = await runtime.withLiveConversationWrite(reason, write.attempt, write.saveFailed)
+                if (typeof result === 'boolean') return result && write.accept()
+                if ('wait' in result) await result.wait
             }
         } finally {
-            local?.release()
+            write.release()
         }
     }
     const captureCharacterAdmission = (characterId: string, characterIndex?: number): Promise<unknown> => {
@@ -1934,7 +1949,7 @@ export function createPluginDatabaseAccess(
             const authorityEpoch = dependencies.getStorageAuthorityEpoch()
             const target = patchAddressesCharacters(operations, true) ? dependencies.captureSelectedConversationTarget() : null
             const prepareStorageWrite = storageObservation.captureWrite()
-            const hold = holdProcessingWrite(target)
+            let hold = holdProcessingWrite(target)
             const publicWrite = captureGenerationPublicWrite(target)
             const turn = takeSaveTurn([], 'database', ...patchAddressesCharacters(operations) ? [EVERY_CHARACTER] : [])
             const assertCurrent = () => {
@@ -1951,22 +1966,30 @@ export function createPluginDatabaseAccess(
             let committed = false
             try {
                 if (turn.ready) await turn.ready
-                assertCurrent()
                 for (;;) {
+                    assertCurrent()
+                    // It belongs to a response that ended while this patch waited.
+                    if (hold && getGenerationOutputPhase(target!) !== hold.phase) {
+                        hold.release()
+                        hold = null
+                    }
                     let storage: PluginStorageWriteCheck | undefined
                     let again = false
                     let wait: Promise<void> | null = null
                     /** The selected conversation, once the patch is known to write to it. */
                     let written: SelectedConversationTarget | null = null
                     /** What the patch writes to the conversation of a response. The page holds that, so it is not part of the commit. */
-                    let live: { target: SelectedConversationTarget; changes: Changes; plan: PluginDatabasePatchPlan; chat: Chat } | undefined
-                    let stored = false
+                    let live: { target: SelectedConversationTarget; changes: Changes; position: ReturnType<PluginDatabasePatchPlan['positionOf']>; planned: Chat } | undefined
+                    let liveWrite: ReturnType<typeof createGeneratingWrite> | undefined
+                    const repeat = (now: Chat, replyIndex?: number) => repeatConversationPatch(operations, live!.position, live!.planned, now, dependencies.snapshot, replyIndex)
                     try {
                         // The tests and the writes meet the same revision, after every earlier save.
                         await runtime.commitPreparedUnitIntent(reason, async (pinned) => {
                             assertCurrent()
                             written = null
                             live = undefined
+                            liveWrite?.release()
+                            liveWrite = undefined
                             const reader = readingShownDefaults(pinned)
                             const selected = dependencies.captureSelectedConversationTarget()
                             const admission = captureLiveAdmission()
@@ -2009,10 +2032,20 @@ export function createPluginDatabaseAccess(
                             let { units, messages } = fitted
                             if (changes.units.length || changes.wholeMessages.length) {
                                 if (admission) {
-                                    live = { target: admission.target, changes, plan, chat: await admission.chat }
+                                    const position = plan.positionOf(admission.target.characterId, admission.target.conversationId)
+                                    const planned = await admission.chat
+                                    live = { target: admission.target, changes, position, planned }
                                     units = units.filter((unit) => !changes.units.includes(unit))
                                     messages = messages.filter((intent) => !changes.wholeMessages.includes(intent))
-                                    if (!units.length && !messages.length) return null
+                                    if (!units.length && !messages.length) {
+                                        // The write follows the tests in the same turn of the save queue.
+                                        liveWrite = createGeneratingWrite(runtime, admission.target, changes, assertCurrent, hold, false, (now, phase) =>
+                                            !patchTestsAreOutdated(operations, position, planned, now) && repeat(now, phase.messageIndex))
+                                        const result = await liveWrite.attempt()
+                                        again = result !== true
+                                        if (typeof result === 'object' && 'wait' in result) wait = result.wait
+                                        return null
+                                    }
                                 } else {
                                     written = selected
                                     publicWrite?.prepare(selected!)
@@ -2034,36 +2067,50 @@ export function createPluginDatabaseAccess(
                                 },
                                 committed() {
                                     storage?.committed()
-                                    committed = stored = true
+                                    committed = true
                                 },
                                 saveFailed: hold ? (error) => hold.failIntervalSave(error) : undefined,
                             },
                         })
+                        if (again) {
+                            await wait
+                            continue
+                        }
+                        if (liveWrite) {
+                            await runtime.withLiveConversationWrite(reason, async () => {}, liveWrite.saveFailed)
+                            return
+                        }
                     } catch (error) {
                         if (!(error instanceof PluginOutputPhaseStarted)) throw error
                         await wait
                         continue
+                    } finally {
+                        liveWrite?.release()
                     }
-                    if (again) continue
                     if (!live) return
-                    const { target: generating, changes, plan, chat } = live
-                    if (!stored) {
-                        const position = plan.positionOf(generating.characterId, generating.conversationId)
-                        // A patch that the response, a script or another save overtook is tested again.
-                        if (await routeGeneratingWrite(reason, generating, changes, assertCurrent, hold, false, (now, phase) => patchIsOvertaken(
-                            operations, position, chat, now, phase.phase === 'streaming' ? phase.messageIndex : undefined))) return
-                        continue
-                    }
-                    // The other writes are stored, so what is left no longer depends on the tests.
+                    // The other writes are stored, so what is left no longer depends on the tests or on the call.
+                    const { target: generating, changes } = live
                     const assertLibrary = () => dependencies.assertPersistentMutationAllowed(authorityEpoch)
-                    while (!await routeGeneratingWrite(reason, generating, changes, assertLibrary, hold)) {
-                        // The response ended. Its conversation is now stored like any other.
+                    for (;;) {
+                        const phase = getGenerationOutputPhase(generating)
+                        const selected = dependencies.captureSelectedConversationTarget()
+                        const current = selected?.characterId === generating.characterId && selected.conversationId === generating.conversationId ? selected : generating
                         try {
-                            await runtime.commitPreparedUnitIntent(reason, async (reader) => {
-                                const found = await reader.readConversationMetadata(generating.characterId, generating.conversationId)
-                                return found && {
-                                    unitMutations: changes.units,
-                                    conversations: changes.wholeMessages.flatMap((intent) => plan.messageRanges(intent, found.value.totalMessages)),
+                            if (phase && await routeGeneratingWrite(reason, current, changes, assertLibrary, hold?.phase === phase ? hold : null, false,
+                                (now, { messageIndex }) => repeat(now, messageIndex))) return
+                            // The response ended. Its conversation is now stored like any other.
+                            await runtime.commitPreparedUnitIntent(reason, async (pinned) => {
+                                const found = await readingShownDefaults(pinned).readConversation(generating.characterId, generating.conversationId)
+                                if (!found) return null
+                                const { rows, fields } = repeat(found.value)
+                                const place = { type: 'replace-range' as const, characterId: generating.characterId, conversationId: generating.conversationId }
+                                return {
+                                    unitMutations: changes.units.map((unit) => {
+                                        const field = (JSON.parse(unit.key) as string[])[3]
+                                        return unit.type === 'set' && fields.has(field) ? { ...unit, value: fields.get(field) } : unit
+                                    }),
+                                    conversations: rows ? [...rows].map(([start, message]) => ({ ...place, start, deleteCount: 1, messages: [message] }))
+                                        : changes.wholeMessages.map(({ messages }) => ({ ...place, start: 0, deleteCount: found.value.message.length, messages })),
                                 }
                             }, undefined, undefined, {
                                 check: {
@@ -2076,10 +2123,10 @@ export function createPluginDatabaseAccess(
                             })
                             return
                         } catch (error) {
-                            if (!(error instanceof PluginOutputPhaseStarted)) throw error
+                            // The response ended, or another one started.
+                            if (!(error instanceof PluginOutputPhaseStarted || error instanceof ConversationSessionInactiveError)) throw error
                         }
                     }
-                    return
                 }
             } finally {
                 turn.finish()

@@ -1815,7 +1815,8 @@ interface RisuaiPluginAPI {
      * and so is a character whose `type` is not `character`.
      * A patch and your plugin's other saves of the same data run in the order of the calls.
      * A character, chat, persona or module written without its id keeps the id of the entry it
-     * replaces, or gets a new one.
+     * replaces, or gets a new one. A message written on its own without a `chatId` keeps that of
+     * the message it replaces.
      * @param operations - Operations to check and apply
      * @returns true if the patch was applied, false if the user declines a permission it needs:
      * `dbWrite` always, and `db` as well when the patch contains a `test`, because a test reads

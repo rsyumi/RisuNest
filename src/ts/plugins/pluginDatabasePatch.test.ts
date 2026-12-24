@@ -231,6 +231,13 @@ describe('patchDatabase on the persistent store', () => {
         expect(getDatabase().personas[getDatabase().selectedPersona].id).toBe('added')
     })
 
+    it('empties the personas together with the selection, which leaves the new one the app adds', async () => {
+        const { patch, saved } = await openLibrary()
+        await patch(replace(['personas'], [...getDatabase().personas, { id: 'second', name: 'Second' }]), replace(['selectedPersona'], 1))
+        await patch(replace(['personas'], []), replace(['selectedPersona'], 0))
+        expect(await saved()).toMatchObject({ personas: [{ id: expect.not.stringMatching(/^persona$/), name: 'New Persona' }], selectedPersona: 0 })
+    })
+
     it('keeps the messages of conversations that take the ID of each other', async () => {
         const { patch, saved } = await openLibrary()
         const chats = ['characters', 1, 'chats']
@@ -356,12 +363,21 @@ describe('patchDatabase while a reply is written', () => {
     async function openReply() {
         const library = await openLibrary()
         const { runtime } = library, session = runtime.getActiveConversationSession()!, observer = vi.fn() as never
-        const phase = openGenerationOutputPhase({ characterId: 'open', conversationId: 'open-1' }, 'streaming',
-            () => ({ messageId: 'open-1-2', absoluteIndex: 2, isOwned: () => true }) as never, () => true, observer)
-        onTestFinished(() => phase.close())
+        const open = () => {
+            const opened = openGenerationOutputPhase({ characterId: 'open', conversationId: 'open-1' }, 'streaming',
+                () => ({ messageId: 'open-1-2', absoluteIndex: 2, isOwned: () => true }) as never, () => true, observer)
+            onTestFinished(() => opened.close())
+            return opened
+        }
+        const phase = open()
         const live = () => getDatabase().characters[0].chats[0].message.map(({ data }) => data)
         const write = (row: number, data: string) => session.edit(session.locate(row), { ...getDatabase().characters[0].chats[0].message[row], data })
-        return { ...library, phase, observer, live, write }
+        const runScript = async () => {
+            onTestFinished(beginGenerationOutputScript(observer)!)
+            await phase.endStream()
+            return getGenerationOutputScript(observer)!
+        }
+        return { ...library, session, open, phase, runScript, live, write }
     }
 
     it('stores its other writes with those to the open conversation, or none of them', async () => {
@@ -381,25 +397,103 @@ describe('patchDatabase while a reply is written', () => {
         expect(characterOf(after, 'closed').chats[0].message[0].data).toBe('patched')
     })
 
-    it('stores what is left when the reply ends after its other writes', async () => {
-        const { patch, phase, saved, store } = await openReply()
+    it.each(['grows', 'ends', 'ends in a script that waits for the patch, as it writes', 'is followed by another one after the chat was opened again'])(
+        'writes the rest into what the conversation holds when the reply %s after the other writes', async (event) => {
+            const { patch, open, phase, runScript, runtime, write, saved, store } = await openReply()
+            const inScript = event.includes('script'), followed = event.includes('another')
+            const script = inScript || followed ? await runScript() : undefined
+            if (inScript) script!.openInterval()
+            const commit = store.commit.bind(store), writeLive = runtime.withLiveConversationWrite, commitPrepared = runtime.commitPreparedUnitIntent
+            vi.spyOn(store, 'commit').mockImplementationOnce(async (input) => {
+                const result = await commit(input)
+                write(0, 'edited meanwhile')
+                write(2, 'complete reply')
+                getDatabase().characters[0].chats[0].scriptstate = { $other: 'set meanwhile' }
+                if (event !== 'grows' && !inScript) phase.loseOutput()
+                if (followed) vi.spyOn(runtime, 'commitPreparedUnitIntent').mockImplementationOnce((...input) => {
+                    open()
+                    const target = runtime.captureSelectedConversationTarget()!
+                    vi.spyOn(runtime, 'captureSelectedConversationTarget').mockReturnValue({ ...target, navigationGeneration: target.navigationGeneration + 1 })
+                    return commitPrepared(...input)
+                })
+                return result
+            })
+            if (inScript) vi.spyOn(runtime, 'withLiveConversationWrite').mockImplementationOnce((...input) => {
+                phase.loseOutput()
+                return writeLive(...input)
+            })
+            await patch(
+                replace(message(0, 'name'), 'Named'), replace(message(2, 'name'), 'Named'),
+                replace(['characters', 0, 'chats', 0, 'note'], 'patched'), replace(['characters', 0, 'desc'], 'patched'),
+            )
+            const after = characterOf(await saved(), 'open')
+            expect(after).toMatchObject({ desc: 'patched', chats: [{ note: 'patched', scriptstate: { $other: 'set meanwhile' } }, {}] })
+            expect(after.chats[0].message).toEqual([
+                { ...rows('open-1')[0], data: 'edited meanwhile', name: 'Named' }, rows('open-1')[1], { ...rows('open-1')[2], data: 'complete reply', name: 'Named' },
+            ])
+        },
+    )
+
+    it('writes into the message it was called for when another one was removed after the other writes', async () => {
+        const { patch, session, live, store } = await openReply()
         const commit = store.commit.bind(store)
         vi.spyOn(store, 'commit').mockImplementationOnce(async (input) => {
             const result = await commit(input)
-            phase.loseOutput()
+            session.delete(session.locate(0))
             return result
         })
-        await patch(replace(message(0), 'patched'), replace(['characters', 0, 'desc'], 'patched'))
-        expect(characterOf(await saved(), 'open')).toMatchObject({ desc: 'patched', chats: [{ message: [{ data: 'patched' }, { data: 'open-1 1' }, {}] }, {}] })
+        await patch(replace(message(0), 'gone'), replace(message(1), 'patched'), replace(['characters', 0, 'desc'], 'patched'))
+        expect(live()).toEqual(['patched', 'open-1 2'])
+    })
+
+    it('keeps its rows apart from the chat that takes the ID of the one with the reply', async () => {
+        const { patch, saved } = await openReply()
+        const id = (index: number) => ['characters', 0, 'chats', index, 'id']
+        await patch(replace(id(0), 'open-2'), replace(id(1), 'open-1'), replace(message(0), 'patched'))
+        const { chats } = characterOf(await saved(), 'open')
+        const dataOf = (conversation: string) => chats.find(({ id }) => id === conversation)!.message[0].data
+        expect([dataOf('open-1'), dataOf('open-2')]).toEqual(['open-2 0', 'patched'])
+    })
+
+    it('is tested again outside the conversation after a script held the reply', async () => {
+        const { patch, runScript, live, store } = await openReply()
+        const release = (await runScript()).holdStructuralEdit()
+        const patched = patch(test(['customCSS'], getDatabase().customCSS), replace(message(0), 'patched')).catch((error: Error) => error.message)
+        const reads = vi.spyOn(store, 'acquireRevision')
+        const pause = () => Promise.race([patched, new Promise((resolve) => setTimeout(resolve, 30, 'waiting'))])
+        await pause()
+        reads.mockClear()
+        expect(await pause()).toBe('waiting')
+        expect(reads, 'the library is not read over and over meanwhile').not.toHaveBeenCalled()
+        getDatabase().customCSS = 'changed meanwhile'
+        release()
+        expect(await patched).toBe('patchDatabase test failed at "customCSS"')
+        expect(live()[0]).toBe('open-1 0')
+    })
+
+    it('writes into the next reply when the one it was called in ended while it waited', async () => {
+        const { access, patch, open, phase, runScript, live } = await openReply()
+        await runScript()
+        const saves = [access.setDatabase({ customCSS: 'saved first' }, keys), patch(replace(message(0), 'patched'))]
+        phase.loseOutput()
+        open()
+        await Promise.all(saves)
+        expect(live()[0]).toBe('patched')
+    })
+
+    it.each([[true, undefined], [true, 'another'], [false, undefined]])('replaces a message in its place (reply runs: %s, new ID: %s)', async (runs, chatId) => {
+        const { patch, phase, live, store, runtime } = await openReply()
+        if (!runs) phase.loseOutput()
+        await patch(replace(message(2).slice(0, -1), { role: 'char', data: 'rewritten', ...(chatId ? { chatId } : {}) }))
+        expect(live()).toEqual(['open-1 0', 'open-1 1', 'rewritten'])
+        // Already stored when the call returns.
+        expect(characterOf(await store.materializeDatabase(runtime.revision), 'open').chats[0].message[2]).toEqual({ role: 'char', data: 'rewritten', chatId: 'open-1-2' })
     })
 
     it.each([[true, false], [true, true], [false, false], [false, true]])(
         'is tested again after a script changed the reply (tests it: %s, writes elsewhere too: %s)', async (tests, elsewhere) => {
-            const { patch, phase, observer, live, write, saved } = await openReply()
-            const endScript = beginGenerationOutputScript(observer)!
-            onTestFinished(endScript)
-            await phase.endStream()
-            const release = getGenerationOutputScript(observer)!.holdStructuralEdit()
+            const { patch, runScript, live, write, saved } = await openReply()
+            const release = (await runScript()).holdStructuralEdit()
             const patched = patch(
                 ...(tests ? [test(message(2), 'open-1 2'), replace(message(2), 'overwritten')] : [replace(message(2, 'name'), 'Named')]),
                 ...(elsewhere ? [replace(['characters', 0, 'desc'], 'patched')] : []),
@@ -416,14 +510,18 @@ describe('patchDatabase while a reply is written', () => {
     )
 
     it('writes beside a reply that has grown by the time it writes, however often that happens', async () => {
-        const { patch, live, write, runtime } = await openReply()
-        const writeLive = runtime.withLiveConversationWrite
-        vi.spyOn(runtime, 'withLiveConversationWrite').mockImplementation((...input) => {
-            write(2, `${live()[2]} grown`)
-            return writeLive(...input)
+        const { patch, live, write, store } = await openReply()
+        const acquire = store.acquireRevision.bind(store)
+        vi.spyOn(store, 'acquireRevision').mockImplementation(async (revision) => {
+            const reader = await acquire(revision)
+            // Between the tests, which read the character, and the write.
+            return { ...reader, queryConversations: (...input: Parameters<typeof reader.queryConversations>) => {
+                write(2, `${live()[2]} grown`)
+                return reader.queryConversations(...input)
+            } }
         })
         await patch(test(message(1), 'open-1 1'), replace(message(0), 'patched'), replace(message(2, 'name'), 'Named'))
-        expect(live()[0]).toBe('patched')
+        expect(live()).toEqual(['patched', 'open-1 1', expect.stringMatching(/ grown$/)])
         expect(getDatabase().characters[0].chats[0].message[2].name).toBe('Named')
         await expect(patch(test(message(2), live()[2]), replace(message(0), 'patched again'))).rejects.toThrow('patchDatabase test failed')
         expect(live()[0]).toBe('patched')
