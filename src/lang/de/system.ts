@@ -379,6 +379,10 @@ export const system = {
                 label: "Chatnachrichten senden",
                 description: "Sendet in Ihrem Namen Nachrichten. Die KI antwortet auf die gesendeten Nachrichten.",
             },
+            embedding: {
+                label: "Embedding und Ähnlichkeitssuche",
+                description: "Durchsucht Texte mit dem Embedding-Modell nach Ähnlichkeit. Dadurch kann es zu API-Aufrufen an externe Dienste kommen.",
+            },
             inlay: {
                 label: "Auf Inlays zugreifen",
                 description: "Liest, erstellt und ändert Inlays.",

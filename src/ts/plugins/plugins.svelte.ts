@@ -579,10 +579,7 @@ export function applyPreparedPluginDatabaseUpdate(
 
 type PluginScriptMode = 'display' | 'output' | 'input' | 'process' | ScriptMode
 
-function resolvePluginScriptMode(
-    name: PluginScriptMode,
-    method: string,
-): ScriptMode {
+function resolvePluginScriptMode(name: PluginScriptMode): ScriptMode {
     switch (name) {
         case 'display':
         case 'editdisplay':
@@ -597,9 +594,7 @@ function resolvePluginScriptMode(
         case 'editprocess':
             return 'editprocess'
         default:
-            throw new Error(
-                `${method}: mode must be 'display', 'output', 'input' or 'process' (the 'edit' prefix is also accepted)`,
-            )
+            throw new Error(`script handler named ${name} not found`)
     }
 }
 
@@ -617,10 +612,10 @@ export const getV2PluginAPIs = () => {
             }
         },
         addRisuScriptHandler: (name: PluginScriptMode, func: EditFunction) => {
-            pluginV2[resolvePluginScriptMode(name, 'addRisuScriptHandler')].add(func)
+            pluginV2[resolvePluginScriptMode(name)].add(func)
         },
         removeRisuScriptHandler: (name: PluginScriptMode, func: EditFunction) => {
-            pluginV2[resolvePluginScriptMode(name, 'removeRisuScriptHandler')].delete(func)
+            pluginV2[resolvePluginScriptMode(name)].delete(func)
         },
         addRisuReplacer: (name: string, func: ReplacerFunction) => {
             if (pluginV2['replacer' + name]) {

@@ -379,6 +379,10 @@ export const system = {
                 label: "Send chat messages",
                 description: "Sends messages on your behalf, which trigger AI responses.",
             },
+            embedding: {
+                label: "Embedding and similarity search",
+                description: "Searches text by similarity with the embedding model, which may make API calls to external services.",
+            },
             inlay: {
                 label: "Access inlays",
                 description: "Reads, creates and edits inlay content.",

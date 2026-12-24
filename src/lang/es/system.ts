@@ -379,6 +379,10 @@ export const system = {
                 label: "Enviar mensajes de chat",
                 description: "Envía mensajes en tu nombre. La IA responderá a los mensajes enviados.",
             },
+            embedding: {
+                label: "Embeddings y búsqueda por similitud",
+                description: "Busca textos por similitud con el modelo de embeddings. Podría hacer llamadas a la API de servicios externos.",
+            },
             inlay: {
                 label: "Acceder a Inlay",
                 description: "Lee, crea y modifica entradas de Inlay.",

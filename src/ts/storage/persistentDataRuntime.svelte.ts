@@ -851,8 +851,8 @@ export const adoptObservedRevision = (revision: DataRevision) => getPersistentDa
 export const applyPersistentLwwReceive = (request: LwwStageReceive): Promise<LwwApplyResult> => getPersistentDataRuntime().applyLwwReceive(request)
 export const commitPersistentUnitIntent: PersistentDataRuntime['commitPersistentUnitIntent'] = (reason, mutations, conversations, wholeMessages, projectionObserver, check) =>
     getPersistentDataRuntime().commitPersistentUnitIntent(reason, mutations, conversations, wholeMessages, projectionObserver, check)
-export const commitPreparedUnitIntent: PersistentDataRuntime['commitPreparedUnitIntent'] = (reason, prepare, applyToLive, lifecycle) =>
-    getPersistentDataRuntime().commitPreparedUnitIntent(reason, prepare, applyToLive, lifecycle)
+export const commitPreparedUnitIntent: PersistentDataRuntime['commitPreparedUnitIntent'] = (reason, prepare, applyToLive, lifecycle, write) =>
+    getPersistentDataRuntime().commitPreparedUnitIntent(reason, prepare, applyToLive, lifecycle, write)
 export const withPausedPersistentWrites = <T>(reason: string, operation: (token: PersistentMutationToken) => Promise<T>): Promise<T> => getPersistentDataRuntime().withPausedPersistentWrites(reason, operation)
 export const withLiveConversationWrite: PersistentDataRuntime['withLiveConversationWrite'] = (reason, operation, saveFailed) =>
     getPersistentDataRuntime().withLiveConversationWrite(reason, operation, saveFailed)

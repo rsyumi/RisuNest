@@ -222,6 +222,7 @@ export const languageGerman = {
     providerPermissionConsent: "Das Plugin „{}“ möchte das Modell verwenden. Dadurch kann es zu API-Aufrufen kommen, die Sie nicht angefordert haben. Möchten Sie dies zulassen?",
     inlayPermissionConsent: "Das Plugin „{}“ möchte auf Inlays zugreifen. Es kann dann Inlays lesen, schreiben und ändern. Möchten Sie dies zulassen?",
     sendChatConsent: "Das Plugin „{}“ möchte in Ihrem Namen Chatnachrichten senden. Die KI antwortet auf die gesendeten Nachrichten. Möchten Sie dies zulassen?",
+    embeddingConsent: "Das Plugin „{}“ möchte Embedding und Ähnlichkeitssuche verwenden. Dadurch kann es zu API-Aufrufen an externe Dienste kommen. Möchten Sie dies zulassen?",
     hostToolPermissionConsent: "Das Plugin „{}“ möchte Tools einschließlich MCP-Tools aufrufen. Dadurch kann es Daten lesen oder ändern. Möchten Sie dies zulassen?",
     screenCaptureConsent: "Das Plugin „{}“ möchte einen Screenshot der App erstellen. Es erhält alle sichtbaren Inhalte einschließlich der Fenster anderer Plugins und Ihrer Texteingaben. Dabei können vertrauliche Informationen offengelegt werden. Möchten Sie dies zulassen?",
     resetAllPluginPermissions: "Plugin-Berechtigungen zurücksetzen",

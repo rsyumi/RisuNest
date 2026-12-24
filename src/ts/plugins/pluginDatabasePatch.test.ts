@@ -1,0 +1,328 @@
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { IDBFactory, IDBKeyRange } from 'fake-indexeddb'
+
+vi.mock('../parser/parser.svelte', async () => (await import('../parser/parser.testSupport')).parserStubModule())
+
+import { selectedCharID } from '../stores.svelte'
+import { getDatabase, normalizeDatabaseDefaults, setDatabaseLite, type Database } from '../storage/database.svelte'
+import { IndexedDbPersistentDataStore } from '../storage/indexedDbPersistentDataStore'
+import type { DataRevision, PluginStorageMutation, WorkingSetCommit } from '../storage/persistentDataStore'
+import { createPersistentDataRuntime } from '../storage/persistentDataRuntime'
+import { createProductionStateAdapter } from '../storage/persistentDataRuntime.svelte'
+import { projectCompleteScalableWorkingSet } from '../storage/workingSetCatalog'
+import { workingSetResidency } from '../storage/workingSetResidency'
+import { safeStructuredClone } from '../safeStructuredClone'
+import type { DbFieldFilter } from './apiV3/databaseFieldAccess'
+import { createPluginDatabaseAccess } from './pluginDatabaseAccess'
+
+const OWNER = 'patch-plugin'
+const keys = ['characters', 'modules', 'personas', 'plugins', 'pluginCustomStorage', 'maxContext', 'customCSS', 'characterOrder']
+const rows = (chat: string, count = 3) => Array.from({ length: count }, (_, index) => (
+    { role: index % 2 ? 'char' : 'user', data: `${chat} ${index}`, chatId: `${chat}-${index}` }))
+const chat = (id: string) => ({ id, name: id, note: '', localLore: [], fmIndex: -1, message: rows(id) })
+const character = (id: string, fields: object = {}) => ({
+    type: 'character', chaId: id, name: id, desc: `${id} description`, chatPage: 0, chats: [chat(`${id}-1`), chat(`${id}-2`)], ...fields,
+})
+
+/** Adds the parts that the native store has and the browser one lacks: archived characters and plugin storage units. */
+class NativeLikeStore extends IndexedDbPersistentDataStore {
+    override async acquireRevision(revision: DataRevision) {
+        const reader = await super.acquireRevision(revision)
+        return { ...reader, queryCharacters: async (...input: Parameters<typeof reader.queryCharacters>) => {
+            const page = await reader.queryCharacters(...input)
+            return { ...page, items: page.items.map((item) => item.id === 'archived'
+                ? { ...item, archived: { archivedAt: 1, conversationCount: item.conversationCount, messageCount: 0 } } : item) }
+        } }
+    }
+    override commit({ unitMutations = [], ...input }: WorkingSetCommit) {
+        const pluginStorage = unitMutations.flatMap((unit): PluginStorageMutation[] => {
+            const [kind, owner, key] = JSON.parse(unit.key)
+            if (kind !== 'plugin') return []
+            return [unit.type === 'set' ? { type: 'set', owner, key, value: unit.value } : { type: 'delete', owner, key }]
+        })
+        return super.commit({ ...input, unitMutations: unitMutations.filter(({ key }) => JSON.parse(key)[0] !== 'plugin'), ...(pluginStorage.length ? { pluginStorage } : {}) })
+    }
+}
+
+afterEach(() => {
+    selectedCharID.set(-1)
+    workingSetResidency.setEvictionAllowed(true)
+    vi.restoreAllMocks()
+})
+
+/** An open character, an archived one and one that is not loaded, so indexes skip the second. */
+async function openLibrary(windowed = false) {
+    workingSetResidency.setEvictionAllowed(windowed)
+    const initial = normalizeDatabaseDefaults({} as Database)
+    initial.botPresets[0].id = 'preset'
+    initial.personas[0].id = 'persona'
+    initial.characters = [character('open'), character('archived'), character('closed')] as unknown as Database['characters']
+    initial.modules = [{ id: 'module-a', name: 'A', description: '' }, { id: 'module-b', name: 'B', description: '' }]
+    initial.pluginCustomStorage = {}
+    const name = `plugin-database-patch-${crypto.randomUUID()}`, factory = new IDBFactory()
+    const store = new NativeLikeStore(name, factory, IDBKeyRange)
+    await store.open()
+    const { revision } = await store.replaceFromDatabase(initial)
+    setDatabaseLite(projectCompleteScalableWorkingSet(initial, 'open', revision, new Set(['open'])))
+    selectedCharID.set(0)
+    const runtime = createPersistentDataRuntime({ store, state: createProductionStateAdapter(), prepareDatabase: async (value) => value })
+    await runtime.initializeActiveWorkingSet(getDatabase())
+    await runtime.flushPendingDataLocally('open-library')
+    expect(runtime.getSelectedConversationMode()).toBe(windowed ? 'windowed' : 'complete')
+    const access = createPluginDatabaseAccess({
+        owner: OWNER, store,
+        getLiveRuntime: () => runtime,
+        flushPendingData: (reason) => runtime.flushPendingDataLocally(reason),
+        getCompatibilityDatabase: getDatabase,
+        getSelectedCharacterId: () => 'open',
+        captureSelectedConversationTarget: () => runtime.captureSelectedConversationTarget(),
+        acquireCompleteConversation: (reason, target) => runtime.acquireCompleteConversation(reason, target),
+        refreshSelectedConversationAfterReplacement: (target, session) => runtime.refreshSelectedConversationAfterReplacement(target, session),
+        getPersistentRevision: () => runtime.revision,
+        commitPersistentUnitIntent: runtime.commitPersistentUnitIntent,
+        reportIdentityReplacementRejected: () => undefined,
+        getNavigationGeneration: () => runtime.getNavigationGeneration(),
+        readPluginStorageSnapshot: async () => ({ mine: await stored('mine') }),
+        getStorageAuthorityEpoch: () => runtime.getStorageAuthorityEpoch(),
+        assertPersistentMutationAllowed: (epoch) => runtime.assertPersistentMutationAllowed(epoch),
+        snapshot: safeStructuredClone,
+    })
+    const stored = async (key: string, owner = OWNER) => (await store.readPluginStorage(owner as never, key))?.value
+    const context = { pluginName: OWNER, signal: new AbortController().signal }
+    return {
+        store, runtime, access, context, stored,
+        patch: (...operations: unknown[]) => access.patchDatabase(operations, { allowedKeys: keys, readOnlyPaths: [['plugins']] }, context),
+        /** What a restarted app finds. */
+        async saved(): Promise<Database> {
+            await runtime.flushPendingDataLocally('reopen-library')
+            const reopened = new IndexedDbPersistentDataStore(name, factory, IDBKeyRange)
+            await reopened.open()
+            return reopened.materializeDatabase(runtime.revision)
+        },
+    }
+}
+
+const test = (path: unknown[], value: unknown) => ({ op: 'test', path, value })
+const replace = (path: unknown[], value: unknown) => ({ op: 'replace', path, value })
+const characterOf = (database: Database, id: string) => database.characters.find((value) => value.chaId === id)!
+
+describe('patchDatabase on the persistent store', () => {
+    it.each([false, true])('writes single fields of open and unloaded characters and leaves the rest (windowed=%s)', async (windowed) => {
+        const { patch, saved } = await openLibrary(windowed)
+        const before = await saved()
+        await patch(
+            test(['characters', 0, 'chaId'], 'open'),
+            replace(['characters', 0, 'chats', 0, 'message', 1, 'data'], 'edited open row'),
+            replace(['characters', 0, 'chats', 0, 'note'], 'edited note'),
+            // The archived character has no index.
+            test(['characters', 1, 'chaId'], 'closed'),
+            test(['characters', 1, 'chats', 1, 'message', 2], rows('closed-2')[2]),
+            replace(['characters', 1, 'desc'], 'edited description'),
+            replace(['characters', 1, 'chats', 1, 'message', 0, 'data'], 'edited closed row'),
+            replace(['characters', 1, 'chats', 1, 'message', 2, '__own'], { kept: true }),
+        )
+
+        const expected = structuredClone(before)
+        characterOf(expected, 'open').chats[0].message[1].data = 'edited open row'
+        characterOf(expected, 'open').chats[0].note = 'edited note'
+        const closed = characterOf(expected, 'closed')
+        closed.desc = 'edited description'
+        closed.chats[1].message[0].data = 'edited closed row'
+        Object.assign(closed.chats[1].message[2], { __own: { kept: true } })
+        expect((await saved()).characters).toEqual(expected.characters)
+        const shown = characterOf(getDatabase(), 'open').chats[0]
+        expect(shown.note).toBe('edited note')
+        if (!windowed) expect(shown.message[1].data).toBe('edited open row')
+    })
+
+    it('stores none of the writes when one test fails', async () => {
+        const { patch, saved, stored } = await openLibrary()
+        const before = await saved()
+        await expect(patch(
+            replace(['customCSS'], 'edited'),
+            replace(['pluginCustomStorage', 'mine'], 'edited'),
+            replace(['characters', 1, 'desc'], 'edited'),
+            test(['characters', 1, 'chats', 0, 'message', 0, 'data'], 'something else'),
+        )).rejects.toThrow('patchDatabase test failed at "characters.1.chats.0.message.0.data"')
+        expect(await saved()).toEqual(before)
+        expect(await stored('mine')).toBeUndefined()
+        expect(getDatabase().customCSS).toBe(before.customCSS)
+    })
+
+    it('tests against an edit the page has not saved and against the patch called before it', async () => {
+        const { patch, runtime, saved } = await openLibrary()
+        const character = getDatabase().characters[0], description = ['characters', 0, 'desc']
+        character.desc = 'typed'
+        runtime.markPersistentDataDirty(1)
+        getDatabase().maxContext = 1234
+        await Promise.all([
+            patch(test(description, 'typed'), test(['maxContext'], 1234), replace(description, 'first')),
+            patch(test(description, 'first'), replace(description, 'second'), replace(['maxContext'], 4321)),
+        ])
+        expect(characterOf(await saved(), 'open').desc).toBe('second')
+        expect(getDatabase().characters[0].desc).toBe('second')
+        expect(getDatabase().maxContext).toBe(4321)
+        // The selected preset holds this setting.
+        expect((await saved()).botPresets[0].maxContext).toBe(4321)
+    })
+
+    it('replaces a whole message list, chat list and conversation', async () => {
+        const { patch, saved } = await openLibrary()
+        await patch(
+            replace(['characters', 0, 'chats', 0, 'message'], rows('new', 5)),
+            replace(['characters', 1, 'chats', 0], { ...chat('closed-1'), id: undefined, name: 'replaced', message: rows('other', 1) }),
+        )
+        const after = await saved()
+        expect(characterOf(after, 'open').chats[0].message).toEqual(rows('new', 5))
+        // A conversation written without its ID stays the conversation in that place.
+        expect(characterOf(after, 'closed').chats.map(({ id, name, message }) => [id, name, message.length])).toEqual([['closed-1', 'replaced', 1], ['closed-2', 'closed-2', 3]])
+
+        const kept = characterOf(after, 'closed').chats[1]
+        await patch(replace(['characters', 1, 'chats'], [{ name: 'added', message: rows('added', 2) }, kept]))
+        const [added, second, ...others] = characterOf(await saved(), 'closed').chats
+        expect(added).toMatchObject({ id: expect.stringMatching(/.+/), name: 'added', message: rows('added', 2) })
+        // It is not the conversation that had that place.
+        expect(added.id).not.toBe('closed-1')
+        expect(second).toMatchObject({ id: 'closed-2', message: rows('closed-2') })
+        expect(others).toEqual([])
+    })
+
+    it.each([
+        ['a conversation without messages', ['characters', 1, 'chats', 0], { name: 'broken' }, 'cannot write "characters.1.chats.0": messages must be an array of objects'],
+        ['a message list that is not one', ['characters', 1, 'chats', 0, 'message'], 'broken', 'messages must be an array of objects'],
+        ['a message that is not an object', ['characters', 1, 'chats', 0, 'message', 0], null, 'messages must be an array of objects'],
+        ['two conversations with one ID', ['characters', 1, 'chats'], [chat('same'), chat('same')], 'cannot write "characters.1.chats": two entries have the ID same'],
+        ['a character without conversations', ['characters', 1], { type: 'character', name: 'broken' }, 'Plugin database character closed is not fully hydrated'],
+        ['a list that is not one', ['modules'], {}, 'cannot write "modules": it needs an array of objects'],
+    ])('refuses %s, which the store could not hold', async (_name, path, value, message) => {
+        const { patch, saved } = await openLibrary()
+        const before = await saved()
+        await expect(patch(replace(['customCSS'], 'edited'), replace(path, value))).rejects.toThrow(message)
+        expect(await saved()).toEqual(before)
+    })
+
+    it('writes settings and the entries of their lists', async () => {
+        const { patch, saved } = await openLibrary()
+        await patch(
+            test(['modules', 1, 'name'], 'B'),
+            replace(['modules', 1, 'name'], 'edited'),
+            replace(['modules', 0], { name: 'whole', description: 'replaced' }),
+            replace(['personas'], [...safeStructuredClone(getDatabase().personas), { name: 'added', personaPrompt: '', icon: '' }]),
+            replace(['customCSS'], 'edited'),
+        )
+        const after = await saved()
+        expect(after.modules).toEqual([{ id: 'module-a', name: 'whole', description: 'replaced' }, { id: 'module-b', name: 'edited', description: '' }])
+        expect(after.personas).toMatchObject([{ id: 'persona' }, { id: expect.stringMatching(/.+/), name: 'added' }])
+        expect(after.customCSS).toBe('edited')
+        expect(getDatabase().modules).toEqual(after.modules)
+    })
+
+    it('reaches only the storage of the calling plugin', async () => {
+        const { patch, stored, runtime } = await openLibrary()
+        const unit = (owner: string, key: string, value: unknown) => ({ key: JSON.stringify(['plugin', owner, key]), type: 'set' as const, value })
+        await runtime.commitPersistentUnitIntent('plugin-storage', [unit(OWNER, 'mine', { count: 1, kept: true }), unit('other', 'mine', 'theirs'), unit('other', 'hidden', 'theirs')])
+        await patch(
+            test(['pluginCustomStorage', 'mine', 'count'], 1),
+            test(['pluginCustomStorage', 'hidden'], undefined),
+            replace(['pluginCustomStorage', 'mine', 'count'], 2),
+            replace(['pluginCustomStorage', 'added'], 'new'),
+        )
+        expect(await stored('mine')).toEqual({ count: 2, kept: true })
+        expect(await stored('added')).toBe('new')
+        expect(await stored('mine', 'other')).toBe('theirs')
+        await expect(patch(test(['pluginCustomStorage'], { added: 'new', mine: { count: 2, kept: true } }))).resolves.toBeUndefined()
+    })
+
+    it('runs after the save that was called before it', async () => {
+        const { access, patch, saved } = await openLibrary()
+        await Promise.all([
+            access.setDatabase({ customCSS: 'saved first' }, keys),
+            patch(test(['customCSS'], 'saved first'), replace(['customCSS'], 'patched')),
+        ])
+        expect((await saved()).customCSS).toBe('patched')
+    })
+
+    it('sends only the messages it changes to the store', async () => {
+        const { patch, store } = await openLibrary()
+        const commit = vi.spyOn(store, 'commit')
+        await patch(replace(['characters', 1, 'chats', 0, 'message', 1, 'data'], 'edited'))
+        const sent = commit.mock.calls.flatMap(([input]) => input.conversations ?? []).flatMap((mutation) => mutation.type === 'replace-range' ? mutation.messages : [])
+        expect(sent.map(({ data }) => data)).toEqual(['edited'])
+    })
+
+    it('commits nothing for a patch that only tests or that changes nothing', async () => {
+        const { patch, store } = await openLibrary()
+        const commit = vi.spyOn(store, 'commit')
+        await patch(test(['characters', 0, 'name'], 'open'))
+        await patch(replace(['characters', 0, 'name'], 'open'), replace(['characters', 1, 'chats', 0, 'message', 0, 'data'], 'closed-1 0'))
+        await patch()
+        expect(commit).not.toHaveBeenCalled()
+    })
+})
+
+describe('getDatabase with a field filter', () => {
+    /** Builds the object the plugin gets, as its side of the stream does. */
+    async function readStream(access: Awaited<ReturnType<typeof openLibrary>>['access'], filter: DbFieldFilter, include: string[] | 'all' = 'all') {
+        const result: Record<string, any> = {}
+        const reader = (await access.getDatabaseSnapshotStream(include, keys, filter)).getReader()
+        for (let next = await reader.read(); !next.done; next = await reader.read()) {
+            for (const chunk of (next.value.type === 'batch' ? next.value.chunks : [next.value]) as any[]) {
+                if (chunk.type === 'set') result[chunk.key] = chunk.value
+                else if (chunk.type === 'arrayStart') result[chunk.key] = []
+                else if (chunk.type === 'arrayPush') result[chunk.key].push(chunk.value)
+                else if (chunk.type === 'characterStart') result.characters.push({ ...chunk.value, chats: [] })
+                else if (chunk.type === 'conversationStart') result.characters.at(-1).chats.push({ ...chunk.value, message: [] })
+                else if (chunk.type === 'message') result.characters.at(-1).chats.at(-1).message.push(chunk.value)
+                else if (chunk.type === 'recordStart') result[chunk.key] = {}
+                else if (chunk.type === 'recordSet') result[chunk.key][chunk.entryKey] = chunk.value
+            }
+        }
+        return result
+    }
+
+    it('gives the same partial database as a stream and as a value, without reading chats it leaves out', async () => {
+        const { access, store } = await openLibrary()
+        const filter = { include: { characters: ['name'], modules: ['name', 'missing'] }, exclude: { personas: ['icon'] } }
+        const acquire = store.acquireRevision.bind(store), readConversations = vi.fn(async () => { throw new Error('read a chat') })
+        vi.spyOn(store, 'acquireRevision').mockImplementation(async (revision) => ({ ...await acquire(revision), queryConversations: readConversations }))
+        const streamed = await readStream(access, filter, ['characters', 'modules', 'personas', 'customCSS'])
+        expect(streamed.characters).toEqual([{ name: 'open', chaId: 'open' }, { name: 'closed', chaId: 'closed' }])
+        expect(streamed.modules).toEqual([{ name: 'A', id: 'module-a' }, { name: 'B', id: 'module-b' }])
+        expect(streamed.personas[0]).not.toHaveProperty('icon')
+        expect(streamed.__partialKeys).toEqual(['characters', 'modules', 'personas'])
+        expect(Object.keys(streamed).at(-1)).toBe('__partialKeys')
+        expect(await access.getDatabaseSnapshot(['characters', 'modules', 'personas', 'customCSS'], keys, filter)).toEqual(streamed)
+    })
+
+    it('lists no key that lost nothing and keeps the chats of a character that lost another field', async () => {
+        const { access } = await openLibrary()
+        const streamed = await readStream(access, { exclude: { characters: ['desc'], modules: ['missing'] } }, ['characters', 'modules'])
+        expect(streamed.__partialKeys).toEqual(['characters'])
+        expect(streamed.characters[1]).toMatchObject({ chaId: 'closed', chats: [{ id: 'closed-1', message: rows('closed-1') }, { id: 'closed-2' }] })
+        expect(streamed.characters[1]).not.toHaveProperty('desc')
+        expect(await readStream(access, { exclude: { characters: ['missing'] } }, ['characters'])).not.toHaveProperty('__partialKeys')
+    })
+
+    it.each(['stream', 'value'])('saves a complete key of a partial read, and compares later saves only with complete reads (%s)', async (kind) => {
+        const { access, saved } = await openLibrary()
+        const filter = { include: { characters: ['name'] } }, include = ['characters', 'customCSS']
+        const partial = kind === 'stream' ? await readStream(access, filter, include) : await access.getDatabaseSnapshot(include, keys, filter)
+        const { characters: _characters, __partialKeys: _tag, ...rest } = partial
+        await access.setDatabase({ ...rest, customCSS: 'edited' }, keys)
+        const after = await saved()
+        expect(after.customCSS).toBe('edited')
+        expect(after.characters.map((value) => value.chaId).sort()).toEqual(['archived', 'closed', 'open'])
+
+        // What the plugin holds from elsewhere is compared with the library, not with the partial read.
+        const complete = structuredClone(after.characters.filter((value) => value.chaId !== 'archived'))
+        characterOf({ characters: complete } as Database, 'closed').desc = 'edited'
+        await access.setDatabase({ characters: complete }, keys)
+        expect(characterOf(await saved(), 'closed')).toMatchObject({ desc: 'edited', name: 'closed', chats: [{ message: rows('closed-1') }, { message: rows('closed-2') }] })
+    })
+
+    it('refuses a filter for a key that plugins cannot read', async () => {
+        const { access } = await openLibrary()
+        await expect(access.getDatabaseSnapshot('all', keys, { include: { aiModel: ['name'] } })).rejects.toThrow('getDatabase cannot filter "aiModel"')
+        await expect(access.getDatabaseSnapshotStream('all', keys, { fields: {} } as never)).rejects.toThrow('getDatabase does not support the "fields" option')
+    })
+})

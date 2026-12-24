@@ -1,0 +1,262 @@
+import type { Chat, Database, Message } from '../storage/database.svelte'
+import type { ConversationMutation } from '../storage/persistentDataStore'
+import { assertPinnedRevision, iterateUnarchivedPinnedCharacterSummaries } from '../storage/persistentRecordIterator'
+import type { ScopedRevisionReader } from '../storage/storeSelectors'
+import { applyDatabasePatch, type DatabasePatchOptions, type DbPath } from './apiV3/databaseFieldAccess'
+import { capturePluginReadDiff, copyPluginAdmissionPositions, type PluginFieldIntent } from './pluginReadBaselines'
+import { isPlainObject, PLUGIN_MESSAGE_QUERY_MAX_LIMIT } from './pluginQueryInput'
+import { toPluginStorageJsonValue } from './pluginStorageStore'
+import { pluginUnitIntents, type PluginUnitMutation, type PluginWholeMessageIntent } from './pluginUnitIntents'
+
+type PatchedCharacter = Database['characters'][number]
+type Paths = readonly DbPath[]
+
+export interface PluginDatabasePatchSource {
+    reader: ScopedRevisionReader
+    owner: string
+    options: DatabasePatchOptions
+    readCompleteCharacter(id: string): Promise<PatchedCharacter | null>
+    /** The conversation a response is being written to, as the page holds it. */
+    readLiveConversation(characterId: string, conversationId: string): Promise<Chat> | null
+    readStorage(key?: string): Promise<Record<string, unknown>>
+    readSetting(key: string): unknown
+    snapshot<T>(value: T): T
+    validateCharacters(characters: unknown): void
+}
+
+export interface PluginDatabasePatchPlan {
+    units: PluginUnitMutation[]
+    wholeMessages: PluginWholeMessageIntent[]
+    /** The stored form of a message list: only the rows the patch wrote into, or the whole list. */
+    messageRanges(intent: PluginWholeMessageIntent): ConversationMutation[]
+}
+
+/** Stands for a message that no operation addresses. */
+const UNREAD_MESSAGE = {}
+
+const recordIds = { characters: 'chaId', modules: 'id', personas: 'id' } as const
+type RecordKey = keyof typeof recordIds
+const isRecordKey = (key: unknown): key is RecordKey => typeof key === 'string' && Object.hasOwn(recordIds, key)
+
+const conversationKey = (characterId: string, conversationId: string) => JSON.stringify([characterId, conversationId])
+
+const below = (paths: Paths, segment: string): DbPath[] =>
+    paths.filter((path) => path[0] === segment).map((path) => path.slice(1))
+
+function byIndex(paths: Paths): Map<number, DbPath[]> {
+    const groups = new Map<number, DbPath[]>()
+    for (const path of paths) {
+        if (typeof path[0] !== 'number') continue
+        const group = groups.get(path[0])
+        if (group) group.push(path.slice(1))
+        else groups.set(path[0], [path.slice(1)])
+    }
+    return groups
+}
+
+function operationPaths(operations: unknown, writes = false): DbPath[] {
+    return (Array.isArray(operations) ? operations : [])
+        .filter((operation) => Array.isArray(operation?.path) && operation.path.length > 0 && (!writes || operation.op === 'replace'))
+        .map((operation) => operation.path)
+}
+
+export const patchWritesCharacters = (operations: unknown): boolean => operationPaths(operations, true).some((path) => path[0] === 'characters')
+
+/**
+ * Reads what the operations address. Characters, conversations and messages around it are
+ * placeholders in their places, so every index means what it means in the complete database.
+ */
+async function readAddressedDatabase(source: PluginDatabasePatchSource, paths: Paths) {
+    const { reader } = source
+    const messageCounts = new Map<string, number>()
+
+    const readConversation = async (characterId: string, conversationId: string, paths: Paths): Promise<Chat> => {
+        const live = source.readLiveConversation(characterId, conversationId)
+        const rows = below(paths, 'message')
+        let chat: Chat
+        if (live) chat = await live
+        else if (paths.some((path) => path.length === 0 || path[0] === 'id') || rows.some((path) => path.length === 0)) {
+            const found = await reader.readConversation(characterId, conversationId)
+            if (!found) throw new Error(`Missing conversation ${conversationId}`)
+            assertPinnedRevision(reader.revision, found.revision, 'Plugin patch conversation')
+            chat = found.value
+        } else {
+            const metadata = await reader.readConversationMetadata(characterId, conversationId)
+            if (!metadata) throw new Error(`Missing conversation ${conversationId}`)
+            assertPinnedRevision(reader.revision, metadata.revision, 'Plugin patch conversation')
+            const { conversation, totalMessages } = metadata.value
+            const message = new Array<Message>(totalMessages).fill(UNREAD_MESSAGE as Message)
+            const indexes = [...byIndex(rows).keys()].filter((index) => index < totalMessages).sort((a, b) => a - b)
+            for (let at = 0; at < indexes.length;) {
+                const startIndex = indexes[at]
+                while (at < indexes.length && indexes[at] < startIndex + PLUGIN_MESSAGE_QUERY_MAX_LIMIT) at++
+                const limit = indexes[at - 1] - startIndex + 1
+                const page = await reader.readConversationWindow({ characterId, conversationId, startIndex, limit })
+                if (page?.value.messages.length !== limit) throw new Error('Incomplete plugin patch message page')
+                assertPinnedRevision(reader.revision, page.revision, 'Plugin patch messages')
+                page.value.messages.forEach((row, offset) => { message[startIndex + offset] = row })
+            }
+            chat = { ...conversation, message } as Chat
+        }
+        messageCounts.set(conversationKey(characterId, conversationId), chat.message.length)
+        return chat
+    }
+
+    const readComplete = async (id: string) => {
+        const character = await source.readCompleteCharacter(id)
+        if (!character) throw new Error(`Missing character ${id}`)
+        for (const chat of character.chats) messageCounts.set(conversationKey(id, chat.id!), chat.message.length)
+        return character
+    }
+
+    const readCharacter = async (id: string, paths: Paths) => {
+        const chats = below(paths, 'chats')
+        // A changed ID makes another character of it, which needs everything the old one had.
+        if (paths.some((path) => path.length === 0 || path[0] === 'chaId') || chats.some((path) => path.length === 0)) return readComplete(id)
+        const detail = await reader.readCharacter(id)
+        if (!detail) throw new Error(`Missing character ${id}`)
+        assertPinnedRevision(reader.revision, detail.revision, 'Plugin patch character')
+        const addressed = byIndex(chats)
+        const conversations: unknown[] = []
+        let cursor: string | undefined
+        do {
+            const page = await reader.queryConversations({ characterId: id, order: 'configured', limit: 100, cursor })
+            assertPinnedRevision(reader.revision, page.revision, 'Plugin patch conversations')
+            for (const summary of page.items) {
+                const fields = addressed.get(conversations.length)
+                conversations.push(fields ? await readConversation(id, summary.id, fields) : { id: summary.id })
+            }
+            cursor = page.nextCursor
+        } while (cursor !== undefined)
+        return { ...detail.value, chats: conversations }
+    }
+
+    const db: Record<string, unknown> = {}
+    const characterPaths = below(paths, 'characters')
+    if (characterPaths.length) {
+        const whole = characterPaths.some((path) => path.length === 0)
+        const addressed = byIndex(characterPaths)
+        const characters: unknown[] = []
+        for await (const { id } of iterateUnarchivedPinnedCharacterSummaries(reader)) {
+            const fields = addressed.get(characters.length)
+            characters.push(whole ? await readComplete(id) : fields ? await readCharacter(id, fields) : { chaId: id })
+        }
+        db.characters = characters
+    }
+    db.pluginCustomStorage = {}
+    const storagePaths = below(paths, 'pluginCustomStorage')
+    if (storagePaths.some((path) => path.length === 0)) db.pluginCustomStorage = await source.readStorage()
+    else for (const key of new Set(storagePaths.map((path) => String(path[0])))) {
+        Object.assign(db.pluginCustomStorage as object, await source.readStorage(key))
+    }
+    const detached = source.snapshot(db)
+    const messagesOf = (value: Record<string, unknown>) => ((value.characters ?? []) as PatchedCharacter[])
+        .flatMap((character) => character.chats ?? []).flatMap((chat) => chat.message ? [chat.message] : [])
+    const copies = messagesOf(detached)
+    messagesOf(db).forEach((messages, index) => copyPluginAdmissionPositions(messages, copies[index]))
+    // Settings are read last, so that the patch applies to what the page holds now.
+    for (const key of new Set(paths.map((path) => path[0]))) {
+        if (typeof key === 'string' && key !== 'characters' && key !== 'pluginCustomStorage' && source.options.allowedKeys.includes(key)) {
+            detached[key] = source.readSetting(key)
+        }
+    }
+    return { db: detached, messageCounts }
+}
+
+const identitiesOf = (records: unknown, id: string): unknown[] =>
+    Array.isArray(records) ? records.map((record) => isPlainObject(record) ? record[id] : undefined) : []
+
+/** Every record is stored under its ID. One written without an ID keeps that of the record in its place, or gets a new one. */
+function identifyRecords(records: unknown, id: string, previous: (index: number) => unknown, path: DbPath): void {
+    if (!Array.isArray(records) || !records.every(isPlainObject)) {
+        throw new TypeError(`patchDatabase cannot write "${path.join('.')}": it needs an array of objects`)
+    }
+    const used = new Set<unknown>()
+    records.forEach((record, index) => {
+        if (typeof record[id] !== 'string' || record[id] === '') records[index] = { ...record, [id]: previous(index) ?? crypto.randomUUID() }
+        const identity = (records[index] as Record<string, unknown>)[id]
+        if (used.has(identity)) throw new TypeError(`patchDatabase cannot write "${path.join('.')}": two entries have the ID ${identity}`)
+        used.add(identity)
+    })
+}
+
+function assertMessages(messages: unknown, path: DbPath): void {
+    if (!Array.isArray(messages) || !messages.every(isPlainObject)) {
+        throw new TypeError(`patchDatabase cannot write "${path.join('.')}": messages must be an array of objects`)
+    }
+}
+
+/** Applies a patch to the database at the reader's revision, and returns the units that store its writes. */
+export async function planPluginDatabasePatch(source: PluginDatabasePatchSource, operations: unknown): Promise<PluginDatabasePatchPlan> {
+    const { db, messageCounts } = await readAddressedDatabase(source, operationPaths(operations))
+    const writes = operationPaths(operations, true)
+    const writtenKeys = [...new Set(writes.map((path) => String(path[0])))]
+    const written = () => Object.fromEntries(writtenKeys.filter((key) => Object.hasOwn(db, key)).map((key) => [key, db[key]]))
+
+    const characters = () => (Array.isArray(db.characters) ? db.characters : []) as PatchedCharacter[]
+    const chatIds = characters().map((character) => identitiesOf(character.chats, 'id'))
+    const ids = new Map(writtenKeys.filter(isRecordKey).map((key) => [key, identitiesOf(db[key], recordIds[key])]))
+    const diff = capturePluginReadDiff(written(), 'database')
+
+    applyDatabasePatch(db, operations, source.options)
+
+    const changedRows = new Map<string, Set<number>>()
+    const writtenCharacters = new Set<number>()
+    for (const path of writes) {
+        const [key, index, field, chatIndex, chatField, row] = path
+        if (key === 'pluginCustomStorage') {
+            const storage = db.pluginCustomStorage as Record<string, unknown>
+            storage[index] = toPluginStorageJsonValue(storage[index])
+            continue
+        }
+        if (!isRecordKey(key)) continue
+        if (path.length <= 2 || field === recordIds[key]) {
+            const previous = ids.get(key)!
+            identifyRecords(db[key], recordIds[key], (at) => path.length === 1 ? undefined : previous[at], path)
+        }
+        if (key !== 'characters') continue
+        if (path.length === 1) characters().forEach((_, at) => writtenCharacters.add(at))
+        else if (path.length === 2 || field === 'chaId') writtenCharacters.add(index as number)
+        else if (field === 'chats') {
+            const chats = characters()[index as number].chats
+            const previous = chatIds[index as number]
+            if (path.length <= 4 || chatField === 'id') {
+                identifyRecords(chats, 'id', (at) => path.length === 3 ? undefined : previous[at], path)
+                // A changed list or conversation is stored whole.
+                for (const chat of path.length === 3 ? chats : [chats[chatIndex as number]]) assertMessages(chat.message, path)
+            } else if (chatField === 'message') {
+                const conversation = conversationKey(characters()[index as number].chaId, chats[chatIndex as number].id!)
+                if (path.length === 5) assertMessages(chats[chatIndex as number].message, path)
+                else {
+                    assertMessages([chats[chatIndex as number].message[row as number]], path)
+                    if (!changedRows.has(conversation)) changedRows.set(conversation, new Set())
+                    changedRows.get(conversation)!.add(row as number)
+                }
+            }
+        }
+    }
+    if (writtenCharacters.size) source.validateCharacters([...writtenCharacters].map((index) => characters()[index]))
+
+    const intents: PluginFieldIntent[] = diff(written())
+    const { units, wholeMessages } = pluginUnitIntents(intents, 'database', source.owner, db)
+    return {
+        units,
+        wholeMessages,
+        messageRanges({ characterId, conversationId, messages }) {
+            const key = conversationKey(characterId, conversationId)
+            const target = { type: 'replace-range' as const, characterId, conversationId }
+            const rows = changedRows.get(key)
+            const count = messageCounts.get(key) ?? 0
+            if (!rows || messages.length !== count) return [{ ...target, start: 0, deleteCount: count, messages }]
+            const ranges: Extract<ConversationMutation, { type: 'replace-range' }>[] = []
+            for (const row of [...rows].sort((a, b) => a - b)) {
+                const last = ranges.at(-1)
+                if (last && last.start + last.deleteCount === row) {
+                    last.deleteCount++
+                    last.messages.push(messages[row])
+                } else ranges.push({ ...target, start: row, deleteCount: 1, messages: [messages[row]] })
+            }
+            return ranges
+        },
+    }
+}

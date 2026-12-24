@@ -379,6 +379,10 @@ export const system = {
                 label: "傳送對話訊息",
                 description: "代您傳送訊息。AI 會回覆所傳送的訊息。",
             },
+            embedding: {
+                label: "Embedding 與相似度搜尋",
+                description: "使用 Embedding 模型依相似度搜尋文字。可能會呼叫外部服務的 API。",
+            },
             inlay: {
                 label: "存取內嵌素材",
                 description: "讀取、建立及修改內嵌素材。",

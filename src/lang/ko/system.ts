@@ -379,6 +379,10 @@ export const system = {
                 label: "채팅 메시지 전송",
                 description: "사용자 대신 메시지를 보냅니다. 보낸 메시지에 AI가 응답합니다.",
             },
+            embedding: {
+                label: "임베딩과 유사도 검색",
+                description: "임베딩 모델로 텍스트의 유사도를 검색합니다. 외부 API 호출이 일어날 수 있습니다.",
+            },
             inlay: {
                 label: "인레이 접근",
                 description: "인레이를 읽고 만들고 수정합니다.",

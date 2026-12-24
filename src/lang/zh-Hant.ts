@@ -1909,6 +1909,7 @@ export const languageChineseTraditional = {
     "providerPermissionConsent": "外掛程式「{}」要求使用模型的權限，可能會發出您未要求的 API 呼叫。要允許嗎？",
     "inlayPermissionConsent": "外掛程式「{}」要求存取內嵌素材的權限。外掛程式將可讀取、寫入及修改內嵌素材。要允許嗎？",
     "sendChatConsent": "外掛程式「{}」要求代您傳送訊息的權限。AI 會回覆所傳送的訊息。要允許嗎？",
+    "embeddingConsent": "外掛程式「{}」要求使用 Embedding 與相似度搜尋的權限，可能會呼叫外部服務的 API。要允許嗎？",
     "hostToolPermissionConsent": "外掛程式「{}」要求呼叫工具（包括 MCP）的權限。外掛程式將可讀取或變更資料。要允許嗎？",
     "screenCaptureConsent": "外掛程式「{}」要求擷取應用程式畫面，包含其他外掛程式的畫面與輸入的文字，其中可能包含敏感資訊。要允許嗎？",
     "pluginV2Warning": "外掛程式 V2 與 V2.1 已不再支援，不會執行。**請勿使用此版本的外掛程式。**若您是外掛程式開發者，請更新至 V3。",

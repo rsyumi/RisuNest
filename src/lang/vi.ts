@@ -222,6 +222,7 @@ export const languageVietnamese = {
     providerPermissionConsent: "Plugin '{}' yêu cầu quyền sử dụng mô hình. Plugin có thể gọi API dù bạn không yêu cầu. Bạn có cho phép không?",
     inlayPermissionConsent: "Plugin '{}' yêu cầu quyền truy cập Inlay. Plugin có thể đọc, ghi và sửa Inlay. Bạn có cho phép không?",
     sendChatConsent: "Plugin '{}' yêu cầu quyền gửi tin nhắn thay bạn. AI sẽ phản hồi các tin nhắn được gửi. Bạn có cho phép không?",
+    embeddingConsent: "Plugin '{}' yêu cầu quyền sử dụng embedding và tìm kiếm theo độ tương đồng. Plugin có thể gọi API của dịch vụ bên ngoài. Bạn có cho phép không?",
     hostToolPermissionConsent: "Plugin '{}' yêu cầu quyền gọi công cụ, bao gồm MCP. Plugin có thể đọc hoặc thay đổi dữ liệu. Bạn có cho phép không?",
     screenCaptureConsent: "Plugin '{}' muốn chụp màn hình ứng dụng. Plugin sẽ nhận được nội dung hiển thị trên màn hình, kể cả giao diện của các plugin khác và văn bản bạn đã nhập. Thông tin nhạy cảm có thể bị lộ. Bạn có cho phép không?",
     resetAllPluginPermissions: "Đặt lại quyền của plugin",

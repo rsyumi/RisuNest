@@ -379,6 +379,10 @@ export const system = {
                 label: "发送聊天消息",
                 description: "代你发送消息。AI 会回复这些消息。",
             },
+            embedding: {
+                label: "嵌入与相似度搜索",
+                description: "使用嵌入模型按相似度搜索文本。可能会调用外部服务的 API。",
+            },
             inlay: {
                 label: "访问内嵌内容",
                 description: "读取、创建和修改内嵌内容。",

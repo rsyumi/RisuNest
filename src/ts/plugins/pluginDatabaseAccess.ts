@@ -49,8 +49,10 @@ import {
 } from '../storage/persistentRecordIterator'
 import { defineOwnEnumerableProperty } from '../storage/ownEnumerableProperty'
 import { isConversationSummaryStub } from '../storage/conversationResidency'
-import { queryShownConversations, readingShownDefaults, readShownConversationWindow } from '../storage/shownDefaults'
+import { fitWriteToStore, queryShownConversations, readingShownDefaults, readShownConversationWindow } from '../storage/shownDefaults'
 import { resolveLifecyclePluginStorageOwner, toPluginStorageJsonValue } from './pluginStorageStore'
+import { assertDbFieldFilter, FIELD_FILTERED_KEYS_TAG, projectDbValue, type DatabasePatchOptions, type DbFieldFilter } from './apiV3/databaseFieldAccess'
+import { patchWritesCharacters, planPluginDatabasePatch } from './pluginDatabasePatch'
 import type { PluginStorageMeta } from './pluginOwner'
 import { attachPluginReadProvenance, PluginReadBaselineError, PluginReadBaselines, collectPluginReadProvenance, type PluginReadProvenance } from './pluginReadBaselines'
 import type { PluginSnapshotChunk } from './pluginReadBaselines'
@@ -258,13 +260,16 @@ export interface PluginDatabaseAccess {
         request: ConversationContextRequest,
         options: { allowPrivate: boolean; signal?: AbortSignal },
     ): Promise<ConversationContext | null>
+    /** A key that `filter` took a field from is listed under `FIELD_FILTERED_KEYS_TAG`. */
     getDatabaseSnapshot(
         includeOnly: string[] | 'all',
         allowedKeys: readonly string[],
+        filter?: DbFieldFilter,
     ): Promise<Record<string, unknown>>
     getDatabaseSnapshotStream(
         includeOnly: string[] | 'all',
         allowedKeys: readonly string[],
+        filter?: DbFieldFilter,
     ): Promise<ReadableStream<PluginSnapshotFrame>>
     setDatabaseLite(
         database: Record<string, unknown>,
@@ -273,6 +278,12 @@ export interface PluginDatabaseAccess {
     setDatabase(
         database: Record<string, unknown>,
         allowedKeys: readonly string[],
+    ): Promise<void>
+    /** Checks every operation against the database as it is now, then stores all of the writes or none. */
+    patchDatabase(
+        operations: unknown,
+        options: DatabasePatchOptions,
+        context: PluginFullObjectCallContext,
     ): Promise<void>
 }
 
@@ -373,6 +384,29 @@ async function* streamPinnedCharacter(
         }
         cursor = page.nextCursor
     } while (cursor !== undefined)
+}
+
+/** Projects the values of the database keys in parts, and collects the keys that lost a field. */
+function createFieldProjection(filter: DbFieldFilter | undefined, onFiltered?: (key: string) => void) {
+    const filteredKeys: string[] = []
+    const project = <T>(key: string, value: T): T => {
+        const projected = projectDbValue(key, value, filter)
+        if (projected.filtered && !filteredKeys.includes(key)) {
+            filteredKeys.push(key)
+            onFiltered?.(key)
+        }
+        return projected.value as T
+    }
+    return {
+        filteredKeys,
+        project,
+        item: <T>(key: string, item: T): T => project(key, [item])[0],
+        character<T extends object>(detail: T): { detail: T; keepsChats: boolean } {
+            const { chats, ...kept } = project('characters', [{ ...detail, chats: true }])[0]
+            return { detail: kept as unknown as T, keepsChats: chats === true }
+        },
+        keepsEntry: (key: string, name: string) => Object.hasOwn(project(key, { [name]: null }), name),
+    }
 }
 
 const SYNCHRONOUS_CHARACTER_SET_ERROR =
@@ -1517,7 +1551,8 @@ export function createPluginDatabaseAccess(
             })
         },
 
-        async getDatabaseSnapshotStream(includeOnly, allowedKeys) {
+        async getDatabaseSnapshotStream(includeOnly, allowedKeys, filter) {
+            assertDbFieldFilter(filter, allowedKeys)
             const observeStorage = storageObservation.beginSnapshot()
             const readAuthority = dependencies.getStorageAuthorityEpoch()
             const requestedKeys =
@@ -1529,6 +1564,9 @@ export function createPluginDatabaseAccess(
             await dependencies.flushPendingData('plugin-full-database-snapshot')
             await openStore()
             const { reader, settings } = await acquireDatabaseReader(rootKeys)
+            const baseline = readBaselines.beginSnapshot('database', 'database', readAuthority, positionProofs.get(reader))
+            // A key that loses a field is not a complete read, which a later whole-database write could be compared with.
+            const fields = createFieldProjection(filter, (key) => baseline.ignore(key))
             let releasePromise: Promise<void> | undefined
             const release = () => releasePromise ??= releasePersistentRevisionLease(reader)
             const iterator = (async function* (): AsyncGenerator<PluginDatabaseSnapshotChunk> {
@@ -1539,11 +1577,11 @@ export function createPluginDatabaseAccess(
                         if (key === 'characters') {
                             yield { type: 'arrayStart', key }
                             for await (const character of iteratePinnedCharacters(reader)) {
-                                yield* streamPinnedCharacter(reader, character.summary.id, character.detail)
+                                const { detail, keepsChats } = fields.character(character.detail)
+                                if (keepsChats) yield* streamPinnedCharacter(reader, character.summary.id, detail)
+                                else yield { type: 'arrayPush', key, value: detail }
                             }
-                            continue
-                        }
-                        if (key === 'botPresets') {
+                        } else if (key === 'botPresets') {
                             yield { type: 'arrayStart', key }
                             const catalog = await reader.queryPresets()
                             assertPinnedRevision(reader.revision, catalog.revision, 'Preset catalog')
@@ -1555,28 +1593,28 @@ export function createPluginDatabaseAccess(
                                     preset.revision,
                                     `Preset ${summary.id}`,
                                 )
-                                yield { type: 'arrayPush', key, value: preset.value }
+                                yield { type: 'arrayPush', key, value: fields.item(key, preset.value) }
                             }
-                            continue
-                        }
-                        if (key === 'pluginCustomStorage') {
+                        } else if (key === 'pluginCustomStorage') {
                             observeStorage([])
                             yield { type: 'recordStart', key }
                             for await (const item of streamPinnedPluginValues(reader, dependencies.owner)) {
+                                if (!fields.keepsEntry(key, item.key)) continue
                                 observeStorage([item.key])
                                 yield { type: 'recordSet', key, entryKey: item.key, value: item.value }
                             }
-                            continue
-                        }
-                        if (Object.hasOwn(root.orders, key)) {
+                        } else if (Object.hasOwn(root.orders, key)) {
                             yield { type: 'arrayStart', key }
                             const known = { order: root.orders[key as RootMemberField]!, sizes: root.sizes[key as RootMemberField] }
                             for await (const member of iterateRootMembers(reader, key as RootMemberField, {}, known)) {
-                                yield { type: 'arrayPush', key, value: member }
+                                yield { type: 'arrayPush', key, value: fields.item(key, member) }
                             }
-                            continue
+                        } else {
+                            yield { type: 'set', key, value: fields.project(key, settings.has(key) ? settings.get(key) : Object.hasOwn(root.fields, key) ? root.fields[key] : undefined) }
                         }
-                        yield { type: 'set', key, value: settings.has(key) ? settings.get(key) : Object.hasOwn(root.fields, key) ? root.fields[key] : undefined }
+                    }
+                    if (fields.filteredKeys.length) {
+                        yield { type: 'set', key: FIELD_FILTERED_KEYS_TAG, value: fields.filteredKeys }
                     }
                 } catch (error) {
                     failed = true
@@ -1589,10 +1627,11 @@ export function createPluginDatabaseAccess(
                     }
                 }
             })()
-            return createPluginSnapshotStream(iterator, readBaselines.beginSnapshot('database', 'database', readAuthority, positionProofs.get(reader)), release)
+            return createPluginSnapshotStream(iterator, baseline, release)
         },
 
-        async getDatabaseSnapshot(includeOnly, allowedKeys) {
+        async getDatabaseSnapshot(includeOnly, allowedKeys, filter) {
+            assertDbFieldFilter(filter, allowedKeys)
             const observeStorage = storageObservation.beginSnapshot()
             const readAuthority = dependencies.getStorageAuthorityEpoch()
             const requestedKeys =
@@ -1601,21 +1640,32 @@ export function createPluginDatabaseAccess(
                     : allowedKeys.filter((key) => includeOnly.includes(key))
             const needsCharacters = requestedKeys.includes('characters')
             const needsPersistentPresets = requestedKeys.includes('botPresets')
+            const fields = createFieldProjection(filter)
+            const { filteredKeys } = fields
+            // Only complete values become the baseline of a later whole-database write.
+            const track = (result: Record<string, unknown>, revision: DataRevision, proof?: PluginReadPositionProof) => {
+                if (!filteredKeys.length) return readBaselines.track(result, 'database', 'database', revision, readAuthority, proof)
+                const complete = Object.fromEntries(Object.entries(result).filter(([key]) => !filteredKeys.includes(key)))
+                const token = getPluginReadToken(readBaselines.track(complete, 'database', 'database', revision, readAuthority, proof))!
+                result[FIELD_FILTERED_KEYS_TAG] = filteredKeys
+                attachPluginReadProvenance(result, [{ path: [], token }])
+                return result
+            }
             if (!needsCharacters && !needsPersistentPresets) {
                 const compatibilityDatabase = dependencies.getCompatibilityDatabase()
                 const result: Record<string, unknown> = {}
                 for (const key of requestedKeys) {
                     if (key === 'pluginCustomStorage') {
                         await dependencies.flushPendingData('plugin-storage-snapshot')
-                        result[key] = await dependencies.readPluginStorageSnapshot()
+                        result[key] = fields.project(key, await dependencies.readPluginStorageSnapshot())
                         observeStorage(Object.keys(result[key] as object))
                     } else {
                         result[key] = dependencies.snapshot(
-                            (compatibilityDatabase as unknown as Record<string, unknown>)[key],
+                            fields.project(key, (compatibilityDatabase as unknown as Record<string, unknown>)[key]),
                         )
                     }
                 }
-                return readBaselines.track(result, 'database', 'database', dependencies.getPersistentRevision(), readAuthority)
+                return track(result, dependencies.getPersistentRevision())
             }
             const rootKeys = [...new Set(requestedKeys.filter((key) => !RECORD_DATABASE_KEYS.has(key)))]
             const collectionKeys = rootKeys.filter(isRootCollection)
@@ -1631,6 +1681,11 @@ export function createPluginDatabaseAccess(
                     if (key === 'characters') {
                         const characters: Database['characters'] = []
                         for await (const character of iteratePinnedCharacters(reader)) {
+                            const { detail, keepsChats } = fields.character(character.detail)
+                            if (!keepsChats) {
+                                characters.push(dependencies.snapshot(detail as unknown as Database['characters'][number]))
+                                continue
+                            }
                             const chats: Database['characters'][number]['chats'] = []
                             for await (const conversation of iteratePinnedConversations(
                                 reader,
@@ -1639,7 +1694,7 @@ export function createPluginDatabaseAccess(
                                 chats.push(conversation.value)
                             }
                             characters.push(dependencies.snapshot({
-                                ...character.detail,
+                                ...detail,
                                 chats,
                             } as Database['characters'][number]))
                         }
@@ -1662,7 +1717,7 @@ export function createPluginDatabaseAccess(
                                 preset.revision,
                                 `Preset ${summary.id}`,
                             )
-                            presets.push(dependencies.snapshot(preset.value))
+                            presets.push(dependencies.snapshot(fields.item(key, preset.value)))
                         }
                         result[key] = presets
                         continue
@@ -1671,15 +1726,16 @@ export function createPluginDatabaseAccess(
                         const storage: Record<string, unknown> = {}
                         observeStorage([])
                         for await (const item of streamPinnedPluginValues(reader, dependencies.owner)) {
+                            if (!fields.keepsEntry(key, item.key)) continue
                             observeStorage([item.key])
                             defineOwnEnumerableProperty(storage, item.key, dependencies.snapshot(item.value))
                         }
                         result[key] = storage
                         continue
                     }
-                    result[key] = settings.has(key) ? settings.get(key) : dependencies.snapshot(Object.hasOwn(root, key) ? root[key] : undefined)
+                    result[key] = fields.project(key, settings.has(key) ? settings.get(key) : dependencies.snapshot(Object.hasOwn(root, key) ? root[key] : undefined))
                 }
-                return readBaselines.track(result, 'database', 'database', reader.revision, readAuthority, positionProofs.get(reader))
+                return track(result, reader.revision, positionProofs.get(reader))
             })
         },
 
@@ -1860,6 +1916,126 @@ export function createPluginDatabaseAccess(
             } finally {
                 turn.finish()
                 hold?.release()
+            }
+        },
+
+        async patchDatabase(operations, options, context) {
+            const runtime = dependencies.getLiveRuntime?.()
+            if (!runtime) throw new Error('patchDatabase needs the persistent data runtime')
+            const reason = 'plugin-patchDatabase'
+            const authorityEpoch = dependencies.getStorageAuthorityEpoch()
+            const target = patchWritesCharacters(operations) ? dependencies.captureSelectedConversationTarget() : null
+            const prepareStorageWrite = storageObservation.captureWrite()
+            const hold = holdProcessingWrite(target)
+            const publicWrite = captureGenerationPublicWrite(target)
+            const turn = takeSaveTurn([], 'database')
+            const assertCurrent = () => {
+                throwIfFullObjectCallAborted(context.signal)
+                dependencies.assertPersistentMutationAllowed(authorityEpoch)
+                readBaselines.assertOpen()
+                hold?.assertIntervalOwner()
+            }
+            let committed = false
+            try {
+                if (turn.ready) await turn.ready
+                assertCurrent()
+                for (;;) {
+                    let storage: PluginStorageWriteCheck | undefined
+                    /** The selected conversation, once the patch is known to write to it. */
+                    let written: SelectedConversationTarget | null = null
+                    let live: { target: SelectedConversationTarget; changes: Changes; units: PluginUnitMutation[]; ranges: ConversationMutation[] } | undefined
+                    try {
+                        // The tests and the writes meet the same revision, after every earlier save.
+                        await runtime.commitPreparedUnitIntent(reason, async (pinned) => {
+                            assertCurrent()
+                            written = null
+                            live = undefined
+                            const reader = readingShownDefaults(pinned)
+                            const selected = dependencies.captureSelectedConversationTarget()
+                            const admission = captureLiveAdmission()
+                            const plan = await planPluginDatabasePatch({
+                                reader,
+                                owner: dependencies.owner,
+                                options,
+                                readCompleteCharacter: (id) => readPinnedCompleteCharacter(reader, id, admission),
+                                readLiveConversation: (characterId, conversationId) => admission?.target.characterId === characterId &&
+                                    admission.target.conversationId === conversationId ? admission.chat : null,
+                                async readStorage(key) {
+                                    const values: Record<string, unknown> = {}
+                                    if (key === undefined) {
+                                        for await (const item of streamPinnedPluginValues(reader, dependencies.owner)) defineOwnEnumerableProperty(values, item.key, item.value)
+                                    } else {
+                                        const found = await reader.readPluginStorage(dependencies.owner, key)
+                                        if (found) defineOwnEnumerableProperty(values, key, found.value)
+                                    }
+                                    return values
+                                },
+                                readSetting: (key) => dependencies.snapshot((dependencies.getCompatibilityDatabase() as unknown as Record<string, unknown>)[key]),
+                                snapshot: dependencies.snapshot,
+                                validateCharacters: validateCompleteCharacters,
+                            }, operations)
+                            const fitted = await fitWriteToStore(pinned, plan.units, plan.wholeMessages)
+                            const inSelected = (characterId: string, conversationId: string) =>
+                                selected?.characterId === characterId && selected.conversationId === conversationId
+                            const isSelectedUnit = ({ key }: PluginUnitMutation) => {
+                                const [kind, characterId, conversationId] = JSON.parse(key) as string[]
+                                return kind === 'conversation' && inSelected(characterId, conversationId)
+                            }
+                            const changes: Changes = {
+                                units: fitted.units.filter(isSelectedUnit),
+                                wholeMessages: fitted.messages.filter((intent) => inSelected(intent.characterId, intent.conversationId)),
+                            }
+                            storage = storageWriteCheck(prepareStorageWrite, fitted.units)
+                            if (changes.units.length || changes.wholeMessages.length) {
+                                if (admission) {
+                                    live = {
+                                        target: admission.target, changes,
+                                        units: fitted.units.filter((unit) => !changes.units.includes(unit)),
+                                        ranges: fitted.messages.filter((intent) => !changes.wholeMessages.includes(intent)).flatMap(plan.messageRanges),
+                                    }
+                                    return null
+                                }
+                                written = selected
+                                publicWrite?.prepare(selected!)
+                            }
+                            return { unitMutations: fitted.units, conversations: fitted.messages.flatMap(plan.messageRanges) }
+                        }, undefined, undefined, {
+                            projectionObserver: publicWrite ?? undefined,
+                            check: {
+                                validate() {
+                                    assertCurrent()
+                                    if (written && getGenerationOutputPhase(written)) throw new PluginOutputPhaseStarted()
+                                    storage?.validate()
+                                },
+                                committed() {
+                                    storage?.committed()
+                                    committed = true
+                                },
+                                saveFailed: hold ? (error) => hold.failIntervalSave(error) : undefined,
+                            },
+                        })
+                    } catch (error) {
+                        if (!(error instanceof PluginOutputPhaseStarted)) throw error
+                        continue
+                    }
+                    if (!live) return
+                    const validate = () => {
+                        assertCurrent()
+                        storage?.validate()
+                    }
+                    const routed = await routeGeneratingWrite(reason, live.target, live.changes, validate, hold)
+                    // The response ended first. Its conversation is now stored like any other.
+                    if (!routed) continue
+                    if (live.units.length || live.ranges.length) {
+                        await dependencies.commitPersistentUnitIntent(reason, live.units, live.ranges, [], undefined,
+                            { saveFailed: routed.saveFailed, validate, committed: () => storage?.committed() })
+                    }
+                    return
+                }
+            } finally {
+                turn.finish()
+                hold?.release()
+                await publicWrite?.finish(committed)
             }
         },
     }

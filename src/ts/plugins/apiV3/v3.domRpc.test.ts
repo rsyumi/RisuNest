@@ -82,6 +82,7 @@ vi.mock('src/ts/process/index.svelte', async () => (await import('./v3Host.testS
 vi.mock('src/ts/model/modellist', async () => (await import('./v3Host.testSupport')).modellistModule())
 vi.mock('src/ts/process/request/request', async () => (await import('./v3Host.testSupport')).requestModule())
 vi.mock('src/ts/process/modules', async () => (await import('./v3Host.testSupport')).modulesModule())
+vi.mock('src/ts/process/transformers', async () => (await import('./v3Host.testSupport')).transformersModule())
 vi.mock('src/ts/process/ttsHooks', async () => (await import('./v3Host.testSupport')).ttsHooksModule())
 vi.mock('src/ts/storage/persistentDataRuntime.svelte', async () => (await import('./v3Host.testSupport')).persistentRuntimeModule())
 vi.mock('../pluginDatabaseAccess', async () => (await import('./v3Host.testSupport')).pluginDatabaseAccessModule())
@@ -349,10 +350,10 @@ function __postToParent(message) {
         ) as string[]
         expect(errors[0]).toMatch(/^\[Plugin API: registerSetting\]/)
         expect(errors[0]).toContain(
-            "registerSetting: fourth argument iconType must be 'html', 'img' or 'none'",
+            "iconType must be 'html', 'img' or 'none'",
         )
         expect(errors[1]).toContain(
-            "registerButton: options.iconType must be 'html', 'img' or 'none'",
+            "iconType must be 'html', 'img' or 'none'",
         )
         expect(errors[2]).toContain(
             'registerButton: first argument must be an options object',
@@ -418,6 +419,20 @@ function __postToParent(message) {
         }
 
         expect(await guest(name, 'return globalThis.providerCalls')).toBe(0)
+    })
+
+    it('lets the guest fill an embedding index and search it in later calls', async () => {
+        await startFixture('embedding-fixture', `
+            globalThis.rpcReady = (async () => {
+                globalThis.index = await risuai.createEmbeddingIndex();
+                await globalThis.index.addText(['dog', 'cat']);
+            })();
+        `)
+        const search = async (query: string) => JSON.parse(String(await guest('embedding-fixture',
+            `return JSON.stringify(await globalThis.index.similaritySearchScored(${JSON.stringify(query)}))`)))
+
+        expect(await search('cat')).toEqual([['cat', 1], ['dog', 0]])
+        expect(await search('dog')).toEqual([['dog', 1], ['cat', 0]])
     })
 
     it('binds a SafeElement listener to its element and keeps SafeDocument at document scope', async () => {

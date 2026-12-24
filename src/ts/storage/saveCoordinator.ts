@@ -6181,10 +6181,10 @@ export class SaveCoordinator {
      * Builds the commit at each attempt's revision after pending data is flushed, so
      * checks made while preparing hold for the commit that lands. `null` commits nothing.
      */
-    commitPreparedUnitIntent(reason: string, prepare: (revision: DataRevision) => Promise<PreparedUnitIntent | null>, onCommitted?: (revision: DataRevision) => Promise<void>, flushAfterCommit = false, lifecycle?: PreparedUnitPublicationLifecycle): Promise<DataRevision | null> {
+    commitPreparedUnitIntent(reason: string, prepare: (revision: DataRevision) => Promise<PreparedUnitIntent | null>, onCommitted?: (revision: DataRevision) => Promise<void>, flushAfterCommit = false, lifecycle?: PreparedUnitPublicationLifecycle, check?: PluginStorageWriteCheck): Promise<DataRevision | null> {
         this.assertPersistentMutationAllowed()
         return this.enqueue(async () => {
-            const flush = () => this.flushForWrite(reason, lifecycle?.saveFailed)
+            const flush = () => this.flushForWrite(reason, check?.saveFailed ?? lifecycle?.saveFailed)
             await flush()
             let accepted: PreparedUnitIntent | null = null
             const result = await this.commitUnitIntentAttempts(async (revision) => {
@@ -6194,7 +6194,7 @@ export class SaveCoordinator {
             }, async revision => {
                 await onCommitted?.(revision)
                 if (flushAfterCommit && accepted) this.acknowledgeCompleteGenerationPatch(accepted, revision)
-            }, undefined, flushAfterCommit ? flush : undefined, lifecycle)
+            }, check, flushAfterCommit ? flush : undefined, lifecycle)
             if (flushAfterCommit && result !== null) await flush()
             return result
         })

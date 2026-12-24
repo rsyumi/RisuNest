@@ -379,6 +379,10 @@ export const system = {
                 label: "Gửi tin nhắn trò chuyện",
                 description: "Gửi tin nhắn thay bạn. AI sẽ phản hồi các tin nhắn được gửi.",
             },
+            embedding: {
+                label: "Embedding và tìm kiếm tương đồng",
+                description: "Tìm văn bản theo độ tương đồng bằng mô hình embedding. Plugin có thể gọi API của dịch vụ bên ngoài.",
+            },
             inlay: {
                 label: "Truy cập Inlay",
                 description: "Đọc, tạo và sửa Inlay.",

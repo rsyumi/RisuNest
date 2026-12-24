@@ -223,6 +223,7 @@ export const languageSpanish = {
     providerPermissionConsent: "El plugin «{}» solicita permiso para usar modelos. Podría hacer llamadas a la API que no has solicitado. ¿Lo permites?",
     inlayPermissionConsent: "El plugin «{}» solicita acceso a Inlay. Podrá leer, escribir y modificar entradas de Inlay. ¿Lo permites?",
     sendChatConsent: "El plugin «{}» solicita permiso para enviar mensajes de chat en tu nombre. La IA responderá a los mensajes enviados. ¿Lo permites?",
+    embeddingConsent: "El plugin «{}» solicita permiso para usar embeddings y búsqueda por similitud. Podría hacer llamadas a la API de servicios externos. ¿Lo permites?",
     hostToolPermissionConsent: "El plugin «{}» solicita permiso para invocar herramientas, incluido MCP. Podría leer o modificar datos. ¿Lo permites?",
     screenCaptureConsent: "El plugin «{}» quiere capturar la pantalla de la aplicación. Recibirá todo lo visible, incluidas las pantallas de otros plugins y el texto que hayas escrito. Podría quedar expuesta información confidencial. ¿Lo permites?",
     resetAllPluginPermissions: "Restablecer permisos de plugins",

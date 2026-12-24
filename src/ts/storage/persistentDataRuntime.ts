@@ -402,7 +402,7 @@ export interface PersistentDataRuntime {
     drainLwwDeferred(expectedAuthorityEpoch?: number): Promise<void>
     commitPersistentUnitIntent(reason: string, mutations: readonly PersistentUnitMutation[], conversations?: readonly ConversationMutation[], wholeMessages?: readonly WholeMessageIntent[], projectionObserver?: PersistentUnitIntentProjectionObserver, check?: PluginStorageWriteCheck): Promise<void>
     /** Prepares at the revision the commit expects, through a reader pinned there; `null` commits nothing. */
-    commitPreparedUnitIntent(reason: string, prepare: (reader: ScopedRevisionReader) => Promise<PreparedUnitIntent | null>, applyToLive?: (revision: DataRevision) => Promise<void>, lifecycle?: PreparedUnitPublicationLifecycle): Promise<DataRevision | null>
+    commitPreparedUnitIntent(reason: string, prepare: (reader: ScopedRevisionReader) => Promise<PreparedUnitIntent | null>, applyToLive?: (revision: DataRevision) => Promise<void>, lifecycle?: PreparedUnitPublicationLifecycle, write?: { projectionObserver?: PersistentUnitIntentProjectionObserver; check?: PluginStorageWriteCheck }): Promise<DataRevision | null>
 
     readonly store: PersistentDataStore
     readonly revision: DataRevision
@@ -1471,7 +1471,7 @@ export function createPersistentDataRuntime(
                 }
             }, check)
         },
-        async commitPreparedUnitIntent(reason, prepare, applyToLive, lifecycle) {
+        async commitPreparedUnitIntent(reason, prepare, applyToLive, lifecycle, write) {
             dependencies.state.beforeCapture?.()
             let affectedKeys: string[] = []
             return coordinator.commitPreparedUnitIntent(reason, async (revision) => {
@@ -1487,12 +1487,12 @@ export function createPersistentDataRuntime(
                 const windowed = workingSet.selectedConversationMode === 'windowed'
                 try {
                     if (applyToLive) await applyToLive(revision)
-                    else await projectAppliedUnits({ revision, affectedKeys, heldKeys: [], deferredKeys: [] }, undefined, true)
+                    else await projectAppliedUnits({ revision, affectedKeys, heldKeys: [], deferredKeys: [] }, undefined, true, write?.projectionObserver)
                 } catch (error) {
                     if (!windowed) coordinator.markCommittedWorkingSetRefreshRequired(revision, error)
                     throw error
                 }
-            }, Boolean(applyToLive), lifecycle)
+            }, Boolean(applyToLive), lifecycle, write?.check)
         },
         get revision() {
             return coordinator.revision

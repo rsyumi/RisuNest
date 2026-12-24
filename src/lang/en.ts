@@ -1924,6 +1924,7 @@ export const languageEnglish = {
     pluginProviderPermissionDenied: "Permission to use the model was denied for this plugin.",
     inlayPermissionConsent: "Plugin {} is requesting permission to access the inlay, which may allow it to read, write or edit the inlay content. Do you want to allow this?",
     sendChatConsent: "Plugin {} is requesting permission to send chat messages on your behalf, which will trigger AI responses. Do you want to allow this?",
+    embeddingConsent: "Plugin {} is requesting permission to use embedding / similarity search, which may make API calls to external services. Do you want to allow this?",
     hostToolPermissionConsent: "Plugin {} wants to call tools, including MCP tools. It may read or change your data. Allow this?",
     screenCaptureConsent: "Plugin {} wants to capture the app screen. It will receive everything visible, including other plugins' screens and text you entered. This may expose sensitive information. Allow this?",
     resetAllPluginPermissions: "Reset plugin permissions",

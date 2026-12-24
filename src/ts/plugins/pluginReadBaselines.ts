@@ -213,6 +213,11 @@ export function bindPluginAdmissionMessages(messages: object, keyAt: (index: num
     admissionPositions.set(messages, keyAt)
 }
 
+export function copyPluginAdmissionPositions(from: object, to: object): void {
+    const keyAt = admissionPositions.get(from)
+    if (keyAt) admissionPositions.set(to, keyAt)
+}
+
 const messageBaselines = new WeakMap<object, PluginMessageBaseline>()
 export const getPluginMessageBaseline = (messages: object) => messageBaselines.get(messages)
 
@@ -425,7 +430,13 @@ function changesFromBoth(read: readonly PluginFieldIntent[], saved: readonly Plu
 }
 
 export function diffPluginReadBaseline(baseline: any, submitted: any, kind: PluginReadKind): PluginFieldIntent[] {
-    return diffBaselineNode(buildNode(baseline, undefined, kind === 'database'), submitted, kind)
+    return capturePluginReadDiff(baseline, kind)(submitted)
+}
+
+/** Remembers a value as it is now, so that the returned function finds even changes made inside it. */
+export function capturePluginReadDiff(baseline: unknown, kind: PluginReadKind): (submitted: unknown) => PluginFieldIntent[] {
+    const node = buildNode(baseline, undefined, kind === 'database')
+    return submitted => diffBaselineNode(node, submitted, kind)
 }
 
 // Parents keep only child targets; a child's digests live once, in its own newest read.
@@ -461,13 +472,14 @@ interface PreparedRead {
 
 /** Provisional digest-only state. No baseline is changed until finish succeeds. */
 export class PluginSnapshotBaseline {
-    private readonly reads: PreparedRead[] = []
+    private reads: PreparedRead[] = []
     private readonly fields = new Map<string, { childKind: PluginReadKind; targets: unknown[] } | BaselineNode>()
     private readonly records = new Map<string, Map<string, BaselineNode>>()
     private readonly arrays = new Map<string, BaselineNode[]>()
     private character?: { target: string; index: number; chats: string[] }
     private conversation?: { read: PreparedRead; metadata: ObjectNode; ids: number[]; digests: number[] }
     private characterIndex = -1
+    private readonly ignored = new Set<string>()
     private finished = false
 
     constructor(
@@ -485,12 +497,26 @@ export class PluginSnapshotBaseline {
         this.conversation = undefined
     }
 
+    /** Leaves a key out of the baseline, with what was already added of it: the plugin did not get all of it. */
+    ignore(key: string): void {
+        this.finishConversation()
+        this.ignored.add(key)
+        this.fields.delete(key)
+        this.records.delete(key)
+        this.arrays.delete(key)
+        this.reads = this.reads.filter(read => read.path[0] !== key)
+    }
+
     add(chunk: PluginSnapshotChunk): number {
         if (this.finished) throw new Error('Plugin snapshot baseline is closed')
         const cost = { bytes: 64 }
         if (chunk.type === 'provenance') return cost.bytes
         accountValue(chunk.key, cost)
         if (chunk.type !== 'message') this.finishConversation()
+        if (this.ignored.has(chunk.key)) {
+            if ('value' in chunk) digestValue(chunk.value, undefined, cost)
+            return cost.bytes
+        }
         if (chunk.type === 'set') {
             this.fields.set(chunk.key, fieldNode(chunk.value, chunk.key, true, cost))
         } else if (chunk.type === 'arrayStart') {

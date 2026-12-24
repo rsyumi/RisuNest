@@ -222,6 +222,7 @@ export const languageChinese = {
     providerPermissionConsent: "插件“{}”请求使用模型的权限。该插件可能会在你未发出请求的情况下调用 API。是否允许？",
     inlayPermissionConsent: "插件“{}”请求访问内嵌内容。该插件将能够读取、写入和修改内嵌内容。是否允许？",
     sendChatConsent: "插件“{}”请求代你发送聊天消息。AI 会回复这些消息。是否允许？",
+    embeddingConsent: "插件“{}”请求使用嵌入和相似度搜索的权限。该插件可能会调用外部服务的 API。是否允许？",
     hostToolPermissionConsent: "插件“{}”请求调用工具（包括 MCP）的权限。该插件可能会读取或更改数据。是否允许？",
     screenCaptureConsent: "插件“{}”请求截取应用画面。屏幕上可见的内容将发送给该插件，包括其他插件的界面和你输入的文字，可能泄露敏感信息。是否允许？",
     resetAllPluginPermissions: "重置插件权限",
