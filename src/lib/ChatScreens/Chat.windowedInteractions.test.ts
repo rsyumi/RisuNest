@@ -184,15 +184,21 @@ it('navigates from a production persistent bookmark to its mounted distant viewp
     } finally { unsubscribe() }
 }, 60_000)
 
+/** Opens the bookmark list and the bookmarked message in it. */
+async function openBookmark(current: NonNullable<typeof app>, text: string) {
+    const find = <T extends HTMLElement>(selector: string) => target.querySelector<T>(`[data-interaction-bookmarks] ${selector}`)
+    current.stores.bookmarkListOpen.set(true)
+    await vi.waitFor(() => expect(find('[role="button"]')).not.toBeNull())
+    find('[role="button"]')!.click()
+    await vi.waitFor(() => expect(find('.chattext')?.textContent?.trim()).toBe(text), { timeout: 5000 })
+    expect(current.runtime.getSelectedConversationMode()).toBe('windowed')
+    return find
+}
+
 it('shows a bookmarked message of a chat that is not loaded whole, and stores its edit', async () => {
     const current = await mountSurface('bookmark', { realChat: true, root: { risunestChatEditPopup: false } })
     await vi.waitFor(() => expect(target.querySelector('[data-chat-id="interaction-4999"]')).not.toBeNull(), { timeout: 5000 })
-    current.stores.bookmarkListOpen.set(true)
-    const find = <T extends HTMLElement>(selector: string) => target.querySelector<T>(`[data-interaction-bookmarks] ${selector}`)
-    await vi.waitFor(() => expect(find('[role="button"]')).not.toBeNull())
-    find('[role="button"]')!.click()
-    await vi.waitFor(() => expect(find('.chattext')?.textContent?.trim()).toBe('Synthetic interaction row 123'), { timeout: 5000 })
-    expect(current.runtime.getSelectedConversationMode()).toBe('windowed')
+    const find = await openBookmark(current, 'Synthetic interaction row 123')
 
     find('.button-icon-edit')!.click()
     await vi.waitFor(() => expect(find('.message-edit-area')).not.toBeNull())
@@ -208,6 +214,59 @@ it('shows a bookmarked message of a chat that is not loaded whole, and stores it
         expect(stored.map((message) => message.data)).toEqual(['Synthetic interaction row 122', 'Edited in the bookmark', 'Synthetic interaction row 124'])
     }, { timeout: 5000 })
     await vi.waitFor(() => expect(find('.chattext')?.textContent?.trim()).toBe('Edited in the bookmark'), { timeout: 5000 })
+}, 60_000)
+
+/** A short chat whose sixth message is bookmarked. */
+async function mountBookmarkedChat(popup: boolean) {
+    const messages: Message[] = Array.from({ length: 10 }, (_, index) => ({
+        role: index % 2 ? 'char' : 'user', data: `open ${index}`, chatId: `interaction-${118 + index}`,
+    }))
+    const current = await mountSurface('bookmark', { realChat: true, messages, root: { risunestChatEditPopup: popup, askRemoval: false } })
+    return {
+        current, texts: messages.map((message) => message.data),
+        async stored(conversationId = interactionConversationId) {
+            await current.runtime.flushPendingData('bookmark-edit')
+            return (await current.raw.readConversation(interactionCharacterId, conversationId))!.value.message.map((message) => message.data)
+        },
+        async type(find: Awaited<ReturnType<typeof openBookmark>>, text: string) {
+            find('.button-icon-edit')!.click()
+            await vi.waitFor(() => expect(find('.message-edit-area')).not.toBeNull())
+            const editor = find<HTMLTextAreaElement>('.message-edit-area')!
+            editor.value = text
+            editor.dispatchEvent(new Event('input', { bubbles: true }))
+        },
+    }
+}
+
+it('refuses to store the popup editor of a bookmark in a copy of its chat', async () => {
+    const { current, texts, stored } = await mountBookmarkedChat(true)
+    const { changeChatTo } = await import('src/ts/globalApi.svelte')
+    const { textEditorPopup } = await import('src/ts/gui/textEditorPopup.svelte')
+    const { language } = await import('src/lang')
+    expect(await current.characters.duplicateChat(interactionCharacterId, interactionConversationId)).toBe(true)
+    const copyId = current.selected().chats.find((chat) => chat.id !== interactionConversationId)!.id!
+    expect(await changeChatTo(interactionConversationId)).toBe(true)
+    const find = await openBookmark(current, 'open 5')
+    find('.button-icon-edit')!.click()
+    await vi.waitFor(() => expect(textEditorPopup.request).not.toBeNull())
+    const popup = textEditorPopup.request!
+
+    expect(await changeChatTo(copyId)).toBe(true)
+    expect(await popup.save('typed text')).toBe(false)
+
+    expect(get(current.stores.alertStore)).toMatchObject({ type: 'toast', msg: language.chatMessageActionFailed })
+    expect(await stored(copyId)).toEqual(texts)
+    expect(await stored()).toEqual(texts)
+}, 60_000)
+
+it('shows the edited text of a bookmark that reads another message', async () => {
+    const { current, texts, stored, type } = await mountBookmarkedChat(false)
+    const find = await openBookmark(current, 'open 5')
+    await type(find, 'then {{lastmessage}}')
+    find('.button-icon-edit')!.click()
+
+    await vi.waitFor(async () => expect(await stored()).toEqual(texts.with(5, 'then {{lastmessage}}')), { timeout: 5000 })
+    await vi.waitFor(() => expect(find('.chattext')?.textContent?.trim()).toBe('then open 9'), { timeout: 5000 })
 }, 60_000)
 
 it.each(['desktop', 'mobile'] as const)('browses and edits the mounted %s chat list without a full-history lease', async (surface) => {
