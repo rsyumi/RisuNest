@@ -476,6 +476,8 @@ fn a_character_trashed_elsewhere_while_archived_here_is_recovered_after_its_rest
     let mut f = trashed_while_archived(false);
     restore(&mut f.b);
     assert_eq!(summary(&f.b)[3], json!(true), "a restore alone leaves it in the trash");
+    let detail = f.b.read_character(CHARACTER, None).expect("read the detail").expect("the character is stored");
+    assert_eq!(detail.value["trashTime"], json!(1_800_000_000_000_i64), "a recovery has the trash time to remove");
     assert_eq!(sidebar(&f.b), json!([]));
     remove(&mut f.b, "trashTime");
     assert_eq!(sidebar(&f.b), json!([CHARACTER]));
@@ -611,6 +613,7 @@ fn a_snapshot_of_a_library_an_earlier_build_left_unsummarized_restores_repaired(
         let revision = f.b.revision().expect("read revision");
         f.b.snapshot_restore_activate(&stage.staging_id, revision, authority).expect("activate the snapshot");
         assert_eq!(summary(&f.b), sent, "{state:?}");
+        assert_eq!(sidebar(&f.b), json!([]), "{state:?}");
         assert_clean(&mut f.b, "B");
     }
 }
