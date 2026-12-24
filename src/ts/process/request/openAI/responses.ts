@@ -727,7 +727,8 @@ function wrapResponsesToolStream(stream:ReadableStream<StreamResponseChunk>, bod
                 if(!done){
                     lastValue = value
                     const chunk:StreamResponseChunk = { "0": (prefix ? prefix + '\n\n' : '') + (value?.["0"] ?? '') }
-                    if(value?.["__finish_reason"]){
+                    // The answer that follows a tool call has a reason of its own.
+                    if(value?.["__finish_reason"] && !value["__tool_calls"]){
                         chunk["__finish_reason"] = value["__finish_reason"]
                     }
                     controller.enqueue(chunk)

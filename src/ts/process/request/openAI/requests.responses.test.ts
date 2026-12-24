@@ -929,6 +929,26 @@ describe('OpenAI Responses API helpers', () => {
         })
     })
 
+    it('does not mark the answer after a tool call as cut off because the call was', async () => {
+        vi.mocked(callTool).mockReset().mockResolvedValueOnce([{ type: 'text', text: 'tool result' }] as any)
+        for (const events of [[
+            'data: {"type":"response.output_item.done","item":{"type":"function_call","call_id":"call_1","name":"lookup","arguments":"{}","status":"completed"}}\n\n',
+            'data: {"type":"response.incomplete","response":{"status":"incomplete","incomplete_details":{"reason":"max_output_tokens"}}}\n\n',
+        ], [
+            'data: {"type":"response.completed","response":{"output_text":"Whole answer","output":[{"type":"message","content":[{"type":"output_text","text":"Whole answer"}]}]}}\n\n',
+        ]]) {
+            mocks.fetchNative.mockResolvedValueOnce({ status: 200, headers: { get: () => 'text/event-stream' }, body: sseStream(events) })
+        }
+
+        const response = await requestOpenAIResponseAPI(baseArg({
+            useStreaming: true, tools: [{ name: 'lookup', description: 'Lookup data', inputSchema: { type: 'object' } }],
+        }))
+        const chunks = await collectStream(response.result as ReadableStream<Record<string, string>>)
+
+        expect(chunks.at(-1)?.['0']).toContain('Whole answer')
+        expect(chunks.filter((chunk) => chunk.__finish_reason)).toEqual([])
+    })
+
     it('reports why a streamed reply was left incomplete', async () => {
         mocks.fetchNative.mockResolvedValueOnce({
             status: 200,
