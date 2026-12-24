@@ -291,8 +291,8 @@
     }
 </script>
 
-<div class="asset-overlay" role="dialog" aria-modal="true" aria-label={galleryFormat(text.assetTitle, ownerName)} tabindex="-1" use:modalNavigation={{ close: onclose }}>
-    <div class="asset-panel">
+<div class="risunest-ui asset-overlay" role="dialog" aria-modal="true" aria-label={galleryFormat(text.assetTitle, ownerName)} tabindex="-1" use:modalNavigation={{ close: onclose }}>
+    <div class="asset-panel risunest-dialog risunest-dialog-full">
         <header class="asset-header"><h2>{galleryFormat(text.assetTitle, ownerName)}{#if owner.kind === 'module'}<small>{text.assets} {listing.counts.assets}</small>{/if}</h2><button class="asset-close" aria-label={text.close} onclick={onclose}><XIcon size={20} /></button></header>
         {#if owner.kind === 'character'}
             <div class="asset-tabs"><nav bind:this={tabNavigation} class="g-tabs" aria-label={text.gallery}>{#each sections as value}<button class:active={section === value} aria-current={section === value ? 'page' : undefined} onclick={() => changeSection(value)}>{text[value]} <span class="count">{listing.counts[value]}</span></button>{/each}</nav></div>
@@ -343,7 +343,7 @@
 {/if}
 {#if renameTarget}
     <div class="rename-overlay" role="dialog" aria-modal="true" aria-labelledby="asset-rename-title" tabindex="-1" use:modalNavigation={{ close: () => renameTarget = null }}>
-        <form class="rename-dialog" onsubmit={(event) => { event.preventDefault(); void rename() }}>
+        <form class="rename-dialog risunest-dialog" onsubmit={(event) => { event.preventDefault(); void rename() }}>
             <h3 id="asset-rename-title">{text.rename}</h3>
             <div class="rename-field"><label for="asset-rename-value">{text.name}</label>
             <input id="asset-rename-value" value={renameValue} oninput={(event) => { renameValue = event.currentTarget.value; renameError = '' }} aria-invalid={!!renameError} aria-describedby="asset-rename-help asset-rename-error"/>
@@ -356,11 +356,11 @@
 
 <style>
     .asset-overlay { position:fixed; inset:0; z-index:130; background:rgba(0,0,0,.6); display:flex; align-items:center; justify-content:center; padding:1.25rem; color:var(--risu-theme-textcolor); }
-    .asset-panel { width:min(72rem,100%); height:90dvh; display:flex; flex-direction:column; overflow:hidden; background:var(--risu-theme-bgcolor); border:1px solid var(--risu-theme-darkborderc); border-radius:.75rem; }
+    .asset-panel { width:min(72rem,100%); height:90dvh; display:flex; flex-direction:column; overflow:hidden; background:var(--risu-theme-bgcolor); border:1px solid var(--risu-theme-darkborderc); border-radius:var(--radius-xl); }
     .asset-header { display:flex; align-items:center; justify-content:space-between; gap:.75rem; padding:.875rem .75rem 0; flex:none; }
     .asset-header h2 { flex:1; min-width:0; font-size:1.125rem; font-weight:700; margin:0; overflow-wrap:anywhere; }
     .asset-header small { margin-left:.375rem; color:var(--risu-theme-textcolor2); font-size:13px; font-weight:400; }
-    .asset-close { display:inline-flex; width:2.25rem; height:2.25rem; align-items:center; justify-content:center; border:0; border-radius:.375rem; background:transparent; color:var(--risu-theme-textcolor2); }
+    .asset-close { display:inline-flex; width:2.25rem; height:2.25rem; align-items:center; justify-content:center; border:0; border-radius:var(--radius-md); background:transparent; color:var(--risu-theme-textcolor2); }
     .asset-close:hover { color:var(--risu-theme-textcolor); background:var(--risu-theme-selected); }
     .asset-close:focus-visible { outline:2px solid var(--risu-theme-borderc); outline-offset:2px; }
     .asset-tabs { padding:0 .75rem; border-bottom:1px solid var(--risu-theme-darkborderc); }
@@ -374,10 +374,10 @@
     .asset-info dd .g-button.quiet { margin-left:-.625rem; }
     .asset-exclude { display:flex; align-items:center; gap:.5rem; margin-top:1rem; font-size:.85rem; }
     .rename-overlay { position:fixed; inset:0; z-index:170; background:rgba(0,0,0,.5); display:flex; align-items:center; justify-content:center; padding:1rem; color:var(--risu-theme-textcolor); }
-    .rename-dialog { width:100%; max-width:32rem; max-height:100%; overflow-y:auto; display:flex; flex-direction:column; gap:1rem; padding:1rem; border:0; border-radius:.375rem; background:var(--risu-theme-darkbg); }
+    .rename-dialog { width:100%; max-width:32rem; max-height:100%; overflow-y:auto; display:flex; flex-direction:column; gap:1rem; padding:1rem; border:0; border-radius:var(--radius-md); background:var(--risu-theme-darkbg); }
     .rename-dialog h3 { font-size:1.25rem; font-weight:700; line-height:1.4; white-space:pre-wrap; margin:0; }
     .rename-field { display:grid; gap:.35rem; font-size:.875rem; }
-    .rename-dialog input { width:100%; min-width:0; padding:.5rem 1rem; background:transparent; color:var(--risu-theme-textcolor); border:1px solid var(--risu-theme-darkborderc); border-radius:.375rem; font:inherit; }
+    .rename-dialog input { width:100%; min-width:0; padding:.5rem 1rem; background:transparent; color:var(--risu-theme-textcolor); border:1px solid var(--risu-theme-darkborderc); border-radius:var(--radius-md); font:inherit; }
     .rename-dialog input[aria-invalid='true'] { border-color:color-mix(in srgb,var(--risu-theme-danger-400) 70%,transparent); }
     .rename-dialog p { font-size:13px; line-height:1.45; white-space:pre-wrap; overflow-wrap:anywhere; color:var(--risu-theme-textcolor2); margin:0; }
     .rename-error { font-size:13px; color:var(--risu-theme-danger-400); }

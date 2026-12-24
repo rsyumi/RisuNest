@@ -59,7 +59,7 @@
 </script>
 
 {#if count > 0}
-    <div class="flex flex-col border-t border-darkborderc py-1">
+    <div class="risunest-ui flex flex-col border-t border-darkborderc py-1">
         {#each shown as index (index)}
             {@const item = line(index)}
             <div class="flex items-center gap-2 pl-3 pr-1 hover:bg-selected/40">

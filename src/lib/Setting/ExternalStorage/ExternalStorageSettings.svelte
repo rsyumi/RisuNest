@@ -1332,7 +1332,7 @@
         width: 2.25rem;
         height: 2.25rem;
         border: 1px solid var(--risu-theme-darkborderc);
-        border-radius: 0.5rem;
+        border-radius: var(--radius-lg);
         background: var(--risu-theme-bgcolor);
         color: var(--color-subtext);
     }
@@ -1381,7 +1381,7 @@
         gap: 0.625rem;
         padding: 0.75rem;
         border: 1px solid var(--risu-theme-darkborderc);
-        border-radius: 0.5rem;
+        border-radius: var(--radius-lg);
         background: var(--risu-theme-bgcolor);
     }
     .unlock-field {
@@ -1406,7 +1406,7 @@
         min-width: 0;
         overflow: hidden;
         border: 1px solid var(--risu-theme-darkborderc);
-        border-radius: 0.5rem;
+        border-radius: var(--radius-lg);
         background: var(--risu-theme-bgcolor);
     }
     .setting {
@@ -1567,7 +1567,7 @@
         min-width: 0;
         padding: 0.625rem 0.75rem;
         border: 1px solid var(--risu-theme-darkborderc);
-        border-radius: 0.5rem;
+        border-radius: var(--radius-lg);
         background: var(--risu-theme-darkbg);
     }
     .stat dt {
@@ -1711,7 +1711,7 @@
         overflow-y: auto;
         padding: 1.25rem;
         border: 1px solid var(--risu-theme-darkborderc);
-        border-radius: 0.5rem;
+        border-radius: var(--radius-lg);
         background: var(--risu-theme-bgcolor);
         color: var(--risu-theme-textcolor);
     }

@@ -305,7 +305,7 @@
 
     /* The folder a dragged entry goes into when it is released on the folder's row. */
     :global([data-lore-drop-target]) {
-        border-radius: 0.375rem;
+        border-radius: var(--radius-md);
         outline: 2px solid var(--risu-theme-borderc);
         outline-offset: -2px;
     }

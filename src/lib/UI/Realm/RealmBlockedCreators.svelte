@@ -14,7 +14,7 @@
 
 <!-- svelte-ignore a11y_click_events_have_key_events -->
 <div class="fixed left-0 top-0 z-modal flex h-full w-full items-center justify-center bg-black/50 text-textcolor" role="button" tabindex="0" onclick={onClose}>
-    <div class="flex max-h-full w-xl max-w-full flex-col gap-4 overflow-y-auto rounded-md bg-darkbg p-6" role="presentation" onclick={(e) => e.stopPropagation()}>
+    <div class="risunest-ui risunest-dialog flex max-h-full w-xl max-w-full flex-col gap-4 overflow-y-auto rounded-md bg-darkbg p-6" role="presentation" onclick={(e) => e.stopPropagation()}>
         <div class="flex items-center justify-between gap-4">
             <h1 class="text-2xl font-bold">{language.blockedRealmCreators}</h1>
             <button class="text-textcolor2 hover:text-green-500" onclick={onClose} aria-label="Close">
@@ -32,7 +32,7 @@
                             <div class="truncate font-bold">{creator.name}</div>
                             <div class="truncate text-xs text-textcolor2">{creator.id}</div>
                         </div>
-                        <button class="flex items-center gap-2 rounded-md bg-selected p-2 hover:ring-3" onclick={async () => {
+                        <button class="risu-btn risu-btn-primary flex items-center gap-2 rounded-md bg-selected p-2 hover:ring-3" onclick={async () => {
                             DBState.db.blockedRealmCreators = removeBlockedRealmCreator(
                                 DBState.db.blockedRealmCreators,
                                 creator.id,

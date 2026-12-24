@@ -709,7 +709,7 @@ details[data-risu-streaming-thought] {
   margin: 0.5em 0;
   padding: 0.5em 0.75em;
   border: 1px solid var(--risu-theme-darkborderc);
-  border-radius: 0.5rem;
+  border-radius: var(--radius-lg);
   background: var(--risu-theme-darkbg);
   color: var(--risu-theme-textcolor2);
 }

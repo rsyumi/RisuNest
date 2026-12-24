@@ -17,7 +17,7 @@
 </script>
 
 {#if $persistentLocalSaveFailure !== null}
-    <aside role="alert" aria-live="assertive" class="rounded-lg border border-danger-400 bg-darkbg p-3 break-keep text-textcolor shadow-lg" data-local-save-failure>
+    <aside role="alert" aria-live="assertive" class="risunest-ui risunest-notice rounded-lg border border-danger-400 bg-darkbg p-3 break-keep text-textcolor shadow-lg" data-local-save-failure>
         <p>{message}</p>
         <SettingButton class="mt-2" busy={saving} onclick={retry}>{language.retry}</SettingButton>
     </aside>

@@ -265,7 +265,7 @@
     {@const open = addMenu !== null && addMenu.group === group}
     <div class="relative self-start" class:mt-1={group === null} data-toggle-add={group ?? 'top'}>
         {#if open}
-            <div class="absolute left-0 z-20 w-48 rounded-md border border-darkborderc bg-darkbg shadow-lg p-1 flex flex-col max-h-72 overflow-y-auto {addMenu?.up ? 'bottom-full mb-1' : 'top-full mt-1'}" role="menu" aria-label={language.add} use:backNavigationLayer={{ close: () => { addMenu = null } }}>
+            <div class="risunest-menu absolute left-0 z-20 w-48 rounded-md border border-darkborderc bg-darkbg shadow-lg p-1 flex flex-col max-h-72 overflow-y-auto {addMenu?.up ? 'bottom-full mb-1' : 'top-full mt-1'}" role="menu" aria-label={language.add} use:backNavigationLayer={{ close: () => { addMenu = null } }}>
                 {#each rowKinds as kind (kind)}
                     {#if group === null || kind !== 'group'}
                         <button role="menuitem" class="px-3 py-2 text-left text-sm rounded-sm hover:bg-selected" onclick={() => addRow(kind, group)}>{kindName(kind)}</button>
@@ -369,7 +369,7 @@
     </div>
 {/snippet}
 
-<div class="flex flex-col gap-2 {className}">
+<div class="risunest-ui flex flex-col gap-2 {className}">
     <div class="flex flex-wrap items-center gap-2">
         {#if !hideLabel}
             <div class="flex items-center gap-2">
@@ -378,7 +378,7 @@
             </div>
         {/if}
         <div class="flex items-center gap-1">
-            <div class="flex rounded-md border border-darkborderc text-sm" role="group" aria-label={language.risuNest.toggleEditor.view}>
+            <div class="risunest-seg-sm risu-seg flex rounded-md border border-darkborderc text-sm" role="group" aria-label={language.risuNest.toggleEditor.view}>
                 {#each views as option, index (option)}
                     <button class="px-2.5 py-1 {index === 0 ? 'rounded-l-md' : 'border-l border-darkborderc'} {index === views.length - 1 ? 'rounded-r-md' : ''} {option === shownView ? 'bg-darkbutton' : 'text-textcolor2 hover:text-textcolor'}" aria-pressed={option === shownView} onclick={() => { view = option }}>{viewName(option)}</button>
                 {/each}

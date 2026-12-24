@@ -56,7 +56,7 @@
             aria-labelledby="plugin-install-dialog-title"
             data-testid="plugin-install-dialog"
             use:modalNavigation={{ close: () => active?.cancel() }}
-            class="flex max-h-[90dvh] w-full max-w-lg flex-col gap-4 overflow-y-auto rounded-lg border border-darkborderc bg-darkbg p-5 text-textcolor outline-hidden">
+            class="risunest-ui risunest-dialog flex max-h-[90dvh] w-full max-w-lg flex-col gap-4 overflow-y-auto rounded-lg border border-darkborderc bg-darkbg p-5 text-textcolor outline-hidden">
             <h2 id="plugin-install-dialog-title" class="text-lg font-bold">{prompt.replaces ? language.risuNest.importIntake.pluginReplaceTitle : language.risuNest.importIntake.pluginInstallTitle}</h2>
             <dl class="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-2 rounded-md border border-darkborderc bg-bgcolor px-3 py-2.5 text-sm">
                 <dt class="text-subtext">{language.name}</dt>

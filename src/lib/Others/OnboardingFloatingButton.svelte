@@ -39,7 +39,7 @@
     />
 {:else}
     <button
-        class="bg-blue-500 text-white px-4 py-2 rounded-full shadow-lg flex items-center gap-2 hover:bg-blue-600 transition-colors"
+        class="risunest-cta bg-blue-500 text-white px-4 py-2 rounded-full shadow-lg flex items-center gap-2 hover:bg-blue-600 transition-colors"
         title={onboarding.title || language.onboarding}
         aria-label={onboarding.title || language.onboarding}
         onclick={onclick}

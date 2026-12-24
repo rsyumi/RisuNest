@@ -1,6 +1,6 @@
 <!-- svelte-ignore a11y_click_events_have_key_events -->
 <div  class="fixed top-0 left-0 h-full w-full bg-black/50 flex flex-col z-modal items-center justify-center" role="button" tabindex="0" onclick={close}>
-    <div class="bg-darkbg rounded-md p-4 max-w-full flex flex-col w-2xl max-h-full overflow-y-auto" role="button" tabindex="0" onclick={(e)=>{
+    <div class="risunest-ui risunest-dialog bg-darkbg rounded-md p-4 max-w-full flex flex-col w-2xl max-h-full overflow-y-auto" role="button" tabindex="0" onclick={(e)=>{
         e.stopPropagation()
         onclick?.(e)
     }}>
@@ -58,16 +58,16 @@
 
         {/if}
         {#if !char.realmId}
-            <div class="flex items-center flex-wrap mt-4">
+            <div class="risu-filter-chips flex items-center flex-wrap mt-4">
                 <button class="bg-bgcolor p-2 rounded-lg" class:ring-1={!privateMode} onclick={() => {privateMode = false}}>🌏 Show Author ID</button>
                 <button class="bg-bgcolor p-2 rounded-lg ml-2" class:ring-1={privateMode} onclick={() => {privateMode = true}}>🔒 Anonymized</button>
             </div>
-            <div class="flex items-center flex-wrap mt-2">
+            <div class="risu-filter-chips flex items-center flex-wrap mt-2">
                 <button class="bg-bgcolor p-2 rounded-lg" class:ring-1={!nsfwMode} onclick={() => {nsfwMode = false}}>🎖️ Safe</button>
                 <button class="bg-bgcolor p-2 rounded-lg ml-2" class:ring-1={nsfwMode} onclick={() => {nsfwMode = true}}>🔞 NSFW</button>
             </div>
         {:else}
-            <div class="flex items-center flex-wrap mt-2">
+            <div class="risu-filter-chips flex items-center flex-wrap mt-2">
                 <button class="bg-bgcolor p-2 rounded-lg" class:ring-1={!update} onclick={() => {nsfwMode = false}}>🚀 Update</button>
                 <button class="bg-bgcolor p-2 rounded-lg ml-2" class:ring-1={update} onclick={() => {nsfwMode = true}}>⭐ Upload Newly</button>
             </div>

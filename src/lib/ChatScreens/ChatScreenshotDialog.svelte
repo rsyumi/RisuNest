@@ -92,7 +92,7 @@
 <!-- Work dialog layer: alerts and pickers stack above it on the shared modal layer. -->
 <div class="fixed inset-0 z-[1000] flex items-center justify-center bg-black/50 p-4" role="presentation">
     <div
-        class="w-full max-w-md max-h-full overflow-y-auto rounded-md bg-darkbg p-4 text-textcolor"
+        class="risunest-ui risunest-dialog w-full max-w-md max-h-full overflow-y-auto rounded-md bg-darkbg p-4 text-textcolor"
         role="dialog"
         aria-modal="true"
         aria-labelledby="chat-screenshot-title"

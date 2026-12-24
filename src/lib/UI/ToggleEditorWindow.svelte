@@ -76,7 +76,7 @@
         aria-labelledby={titleId}
         use:modalNavigation={{ close: onClose }}
         bind:clientWidth={width}
-        class="flex h-full w-full flex-col bg-bgcolor text-textcolor sm:max-w-[1100px] sm:rounded-xl sm:border sm:border-darkborderc sm:shadow-2xl"
+        class="risunest-ui risunest-dialog risunest-dialog-full flex h-full w-full flex-col bg-bgcolor text-textcolor sm:max-w-[1100px] sm:rounded-xl sm:border sm:border-darkborderc sm:shadow-2xl"
     >
         <div class="flex shrink-0 items-center justify-between gap-3 border-b border-darkborderc px-4 pt-[max(0.75rem,env(safe-area-inset-top))] pb-3 sm:pt-3">
             <h2 id={titleId} class="min-w-0 truncate text-lg font-medium">{title}</h2>

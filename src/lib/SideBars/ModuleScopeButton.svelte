@@ -20,7 +20,7 @@
 
 <button
     type="button"
-    class="mt-3 flex min-h-10 w-full items-center gap-2 rounded-md border border-darkborderc bg-darkbutton px-3 py-2 text-left text-sm text-textcolor transition-colors hover:bg-selected focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-borderc"
+    class="risunest-ui risu-btn risu-btn-primary mt-3 flex min-h-10 w-full items-center gap-2 rounded-md border border-darkborderc bg-darkbutton px-3 py-2 text-left text-sm text-textcolor transition-colors hover:bg-selected focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-borderc"
     data-module-scope-open
     onclick={() => moduleScopeMenuOpen.set(true)}
 >

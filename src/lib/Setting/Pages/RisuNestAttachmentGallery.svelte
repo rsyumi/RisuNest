@@ -367,7 +367,7 @@
     })
 </script>
 
-<div class="attachment-gallery" data-attachment-gallery>
+<div class="risunest-ui attachment-gallery" data-attachment-gallery>
     <div class="attachment-heading">
         <h2 class="text-lg font-semibold">{text.attachments}</h2>
         <div class="attachment-heading-actions">

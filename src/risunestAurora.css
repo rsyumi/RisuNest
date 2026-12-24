@@ -1,0 +1,495 @@
+/*
+ * Aurora on the screens RisuNest adds. Every rule needs html.risu-aurora, so the other themes never see this file.
+ * The tokens (--aurora-*) and the shared hooks (risu-btn, risu-seg, risu-panel, ...) live in styles.css.
+ *
+ *   risunest-ui      root of a screen or a self-contained control; maps the theme colors to Aurora's
+ *   risunest-page    additionally fills the window or the settings area on its own
+ *   risunest-dialog  additionally floats over the app as a window
+ *   risunest-menu    additionally floats over the app as a menu
+ *   risunest-notice  additionally floats over the app as a small card
+ *   risunest-panel   a group of rows or cards inside a screen
+ */
+
+/*
+ * The theme colors as Aurora uses them: panels are raised, wells and fields are filled, controls are filled a bit
+ * more, lines are hairlines and highlights use the accent. Both names are mapped because utilities read --color-*
+ * and component styles read --risu-theme-*.
+ */
+html.risu-aurora .risunest-ui {
+  --color-darkbg: var(--aurora-raised);
+  --risu-theme-darkbg: var(--aurora-raised);
+  --color-bgcolor: var(--aurora-fill);
+  --risu-theme-bgcolor: var(--aurora-fill);
+  --color-darkbutton: var(--aurora-fill-strong);
+  --risu-theme-darkbutton: var(--aurora-fill-strong);
+  --color-selected: var(--risunest-aurora-hover);
+  --risu-theme-selected: var(--risunest-aurora-hover);
+  --color-darkborderc: var(--aurora-line);
+  --risu-theme-darkborderc: var(--aurora-line);
+  --color-borderc: var(--aurora-accent);
+  --risu-theme-borderc: var(--aurora-accent);
+  --color-primary-300: color-mix(in oklab, var(--aurora-accent) 55%, var(--aurora-surface));
+  --risu-theme-primary-300: color-mix(in oklab, var(--aurora-accent) 55%, var(--aurora-surface));
+  --color-primary-500: var(--aurora-accent);
+  --risu-theme-primary-500: var(--aurora-accent);
+  --color-primary-foreground: var(--aurora-surface);
+  --risu-theme-primary-foreground: var(--aurora-surface);
+  --risunest-aurora-hover: color-mix(in oklab, var(--risu-theme-textcolor) 14%, transparent);
+  --risunest-aurora-line-hover: color-mix(in oklab, var(--risu-theme-textcolor) 28%, transparent);
+}
+
+/* Buttons and fields carry the stronger line and the rounder corners of the shared controls */
+html.risu-aurora .risunest-ui :is(button, input, select, textarea, label),
+html.risu-aurora button.risunest-ui {
+  --color-darkborderc: var(--aurora-line-strong);
+  --risu-theme-darkborderc: var(--aurora-line-strong);
+}
+
+html.risu-aurora .risunest-ui :is(button, input, select, textarea, label).border:is(.rounded-sm, .rounded-md),
+html.risu-aurora button.risunest-ui.border.rounded-md {
+  border-radius: calc(0.625rem * var(--risu-radius-scale, 1));
+  box-shadow: none;
+}
+
+html.risu-aurora .risunest-ui :focus-visible {
+  --tw-ring-color: var(--aurora-accent);
+  outline-color: var(--aurora-accent);
+}
+
+/* The popup of a select paints over the page, so it needs a color of its own */
+html.risu-aurora .risunest-ui option {
+  background-color: var(--aurora-raised);
+  color: var(--risu-theme-textcolor);
+}
+
+html.risu-aurora .risunest-ui .divide-y > :not(:last-child),
+html.risu-aurora .risunest-panel.divide-y > :not(:last-child) {
+  border-color: var(--aurora-line);
+}
+
+html.risu-aurora .risunest-ui .rounded-full.border-darkborderc {
+  border-color: var(--aurora-line-strong);
+}
+
+/* Shared hooks that draw with the plain background color */
+html.risu-aurora .risunest-ui .risu-check-box > svg {
+  stroke: var(--aurora-surface);
+}
+
+html.risu-aurora .risunest-ui .risu-share-main {
+  color: var(--aurora-surface);
+}
+
+/* Windows, menus and pages */
+html.risu-aurora .risunest-page {
+  background-color: var(--aurora-surface);
+}
+
+html.risu-aurora .risunest-dialog {
+  border: 1px solid var(--aurora-line);
+  border-radius: var(--aurora-radius);
+  background-color: var(--aurora-surface);
+  box-shadow: var(--aurora-shadow);
+}
+
+html.risu-aurora .risunest-menu {
+  border: 1px solid var(--aurora-line);
+  border-radius: calc(0.875rem * var(--risu-radius-scale, 1));
+  background-color: var(--aurora-raised);
+  box-shadow: var(--aurora-shadow);
+}
+
+html.risu-aurora .risunest-notice {
+  border-radius: calc(0.75rem * var(--risu-radius-scale, 1));
+  background-color: var(--aurora-raised);
+  box-shadow: var(--aurora-shadow);
+}
+
+/* Windows that fill a phone screen */
+@media (width < 40rem) {
+  html.risu-aurora .risunest-dialog-full {
+    border: 0;
+    border-radius: 0;
+  }
+}
+
+html.risu-aurora .risunest-panel {
+  border: 1px solid var(--aurora-line);
+  border-radius: calc(0.75rem * var(--risu-radius-scale, 1));
+}
+
+/* Controls */
+html.risu-aurora .risunest-ui.risu-btn.border-transparent {
+  border-color: transparent;
+}
+
+html.risu-aurora .risunest-ui.risu-btn-outlined:disabled,
+html.risu-aurora .risunest-ui.risu-btn-outlined:disabled:hover {
+  background-color: transparent;
+}
+
+html.risu-aurora .risunest-ui.risu-btn-primary:disabled:hover {
+  background-color: var(--aurora-fill-strong);
+}
+
+html.risu-aurora .risunest-cta,
+html.risu-aurora .risunest-cta:hover {
+  background-color: var(--risu-theme-textcolor);
+  color: var(--aurora-surface);
+  box-shadow: var(--aurora-shadow);
+}
+
+html.risu-aurora .risunest-cta:hover {
+  background-color: color-mix(in oklab, var(--risu-theme-textcolor) 86%, var(--aurora-surface));
+}
+
+html.risu-aurora .risunest-float {
+  background-color: var(--aurora-raised);
+  box-shadow: var(--aurora-shadow);
+}
+
+html.risu-aurora .risunest-float:hover {
+  background-color: var(--aurora-bubble);
+}
+
+html.risu-aurora .risu-check > input:indeterminate + .risu-check-box {
+  border-color: var(--risu-theme-textcolor);
+  background-color: var(--risu-theme-textcolor);
+}
+
+html.risu-aurora .risunest-ui.risu-check:focus-within {
+  outline-color: var(--aurora-accent);
+}
+
+html.risu-aurora .risunest-switch {
+  --color-primary-500: var(--risu-theme-textcolor);
+}
+
+/* Segmented controls: component styles that draw their own get the look of risu-seg */
+html.risu-aurora .risunest-ui :is(.catalog-seg, .g-segment, .g-tabs, .tabs) {
+  display: inline-flex;
+  flex-shrink: 0;
+  gap: 0.1875rem;
+  overflow: auto hidden;
+  scrollbar-width: none;
+  padding: 0.1875rem;
+  border: 1px solid var(--aurora-line);
+  border-radius: calc(0.75rem * var(--risu-radius-scale, 1));
+  background-color: var(--aurora-fill);
+}
+
+html.risu-aurora .risunest-ui :is(.catalog-seg, .g-segment, .g-tabs, .tabs) > button {
+  height: auto;
+  margin: 0;
+  padding: 0.375rem 0.75rem;
+  border: 0;
+  border-radius: calc(0.5625rem * var(--risu-radius-scale, 1));
+  font-size: 0.875rem;
+  line-height: 1.25rem;
+  font-weight: 500;
+  box-shadow: none;
+}
+
+html.risu-aurora .risunest-ui :is(.catalog-seg, .g-segment, .g-tabs, .tabs, .risu-seg) > button,
+html.risu-aurora .risunest-ui.risu-seg > button {
+  color: var(--color-subtext);
+}
+
+html.risu-aurora .risunest-ui :is(.catalog-seg, .g-segment, .g-tabs, .tabs, .risu-seg) > button:hover:not(:disabled),
+html.risu-aurora .risunest-ui.risu-seg > button:hover:not(:disabled) {
+  color: var(--risu-theme-textcolor);
+}
+
+html.risu-aurora .risunest-ui .catalog-seg > .on,
+html.risu-aurora .risunest-ui :is(.g-segment, .g-tabs) > .active,
+html.risu-aurora .risunest-ui :is(.tabs, .risu-seg) > button:is([aria-selected="true"], [aria-pressed="true"]),
+html.risu-aurora .risunest-ui .risu-seg > button:is(.bg-selected, .scope-active),
+html.risu-aurora .risunest-ui.risu-seg > button.bg-darkbutton {
+  background-color: color-mix(in oklab, var(--aurora-surface) 80%, var(--risu-theme-textcolor));
+  color: var(--risu-theme-textcolor);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.15);
+}
+
+/* The compact ones sit in list rows and toolbars */
+html.risu-aurora .risunest-seg-sm,
+html.risu-aurora .risunest-ui .g-segment {
+  padding: 0.125rem;
+  border-radius: calc(0.625rem * var(--risu-radius-scale, 1));
+}
+
+html.risu-aurora .risunest-ui .risunest-seg-sm > button,
+html.risu-aurora .risunest-ui .g-segment > button {
+  padding: 0.1875rem 0.625rem;
+  border-radius: calc(0.5rem * var(--risu-radius-scale, 1));
+  font-size: 0.8125rem;
+}
+
+/* The tab row bleeds into the page margins in the other themes */
+html.risu-aurora .risunest-tabs {
+  width: fit-content;
+  max-width: 100%;
+  margin-inline: 0;
+  padding-inline: 0.1875rem;
+}
+
+/* Filters are pills, and the active one is filled with the text color */
+html.risu-aurora .risunest-ui :is(.risunest-chip, .g-chip, .catalog-tab) {
+  border: 1px solid var(--aurora-line-strong);
+  background-color: var(--aurora-raised);
+  color: var(--color-subtext);
+}
+
+html.risu-aurora .risunest-ui :is(.risunest-chip, .g-chip, .catalog-tab):hover {
+  background-color: var(--aurora-bubble);
+  color: var(--risu-theme-textcolor);
+}
+
+html.risu-aurora .risunest-ui .risunest-chip[aria-pressed="true"],
+html.risu-aurora .risunest-ui .g-chip.active,
+html.risu-aurora .risunest-ui .catalog-tab.on {
+  border-color: transparent;
+  background-color: var(--risu-theme-textcolor);
+  color: var(--aurora-surface);
+}
+
+html.risu-aurora .risunest-ui .catalog-tab.on small {
+  color: inherit;
+  opacity: 0.7;
+}
+
+/* Buttons and fields that component styles draw on their own */
+html.risu-aurora .risunest-ui :is(.catalog-btn, .g-button, .vbutton, .button, input.field, textarea.field, textarea.code, .g-search, .catalog-search, .catalog-sort) {
+  border-color: var(--aurora-line-strong);
+  border-radius: calc(0.625rem * var(--risu-radius-scale, 1));
+  box-shadow: none;
+}
+
+html.risu-aurora .risunest-ui :is(.g-search, .catalog-search, .catalog-sort, input.field, textarea.field, textarea.code) {
+  background-color: var(--aurora-fill);
+}
+
+html.risu-aurora .risunest-ui :is(.g-search, .catalog-search, .search-box):focus-within,
+html.risu-aurora .risunest-ui :is(input, textarea).field:focus {
+  border-color: var(--aurora-accent);
+  outline: 2px solid var(--aurora-accent-fill);
+  outline-offset: 0;
+  box-shadow: none;
+}
+
+html.risu-aurora .risunest-ui .g-button.quiet {
+  border-color: transparent;
+}
+
+html.risu-aurora .risunest-ui .button.primary {
+  background-color: var(--aurora-fill-strong);
+}
+
+html.risu-aurora .risunest-ui .button:hover:not(:disabled) {
+  background-color: var(--risunest-aurora-hover);
+}
+
+/* Windows */
+html.risu-aurora .risunest-dialog > .h-1.bg-borderc {
+  display: none;
+}
+
+html.risu-aurora .risunest-dialog > .rounded-full.bg-darkborderc {
+  background-color: var(--aurora-line-strong);
+}
+
+html.risu-aurora .risunest-choice[aria-checked="true"] > span:first-child {
+  color: var(--aurora-surface);
+}
+
+html.risu-aurora .risunest-choice[aria-checked="true"] > span:first-child > span {
+  background-color: var(--aurora-surface);
+}
+
+/* The preset search stays in place while the prompt list scrolls under it */
+html.risu-aurora .risunest-search {
+  background-color: var(--aurora-surface);
+}
+
+html.risu-aurora .risunest-search > .bg-bgcolor {
+  background-color: var(--aurora-surface);
+}
+
+/* Settings */
+html.risu-aurora .risunest-ui:is(#risunest-storage, #risunest-data-health) {
+  --color-borderc: var(--risu-theme-textcolor);
+  --color-primary-500: var(--risunest-aurora-chart);
+  --color-primary-300: var(--risunest-aurora-chart);
+}
+
+html.risu-aurora {
+  --risunest-aurora-chart: var(--risu-theme-primary-500);
+}
+
+html.risu-aurora .risunest-ui .choice[data-checked="true"] .choice-radio {
+  box-shadow: inset 0 0 0 3px var(--aurora-raised);
+}
+
+html.risu-aurora .risunest-ui .choice:hover {
+  border-color: var(--risunest-aurora-line-hover);
+}
+
+html.risu-aurora .risunest-ui .saved-log .date {
+  background-color: var(--aurora-bubble);
+}
+
+html.risu-aurora .risunest-ui .details > .tabs {
+  margin: 0.5rem;
+}
+
+/* The state at the right of an accordion header sits beside the chevron instead of on it */
+html.risu-aurora .risu-accordion-head > span.absolute {
+  position: static;
+  margin-left: auto;
+}
+
+html.risu-aurora .risu-accordion-head.relative::after {
+  margin-left: 0.125rem;
+}
+
+/* Gallery */
+html.risu-aurora .risunest-ui.viewer,
+html.risu-aurora .risunest-ui .viewer {
+  background-color: var(--aurora-surface);
+}
+
+html.risu-aurora .risunest-ui .g-panel {
+  border-radius: calc(0.75rem * var(--risu-radius-scale, 1));
+}
+
+html.risu-aurora .asset-panel .g-toolbar {
+  background-color: var(--aurora-surface);
+}
+
+html.risu-aurora .asset-panel .asset-tabs {
+  padding-bottom: 0.75rem;
+}
+
+html.risu-aurora .risunest-ui .cell .checkbox {
+  border: 1px solid var(--aurora-line-strong);
+  background-color: color-mix(in oklab, var(--aurora-raised) 85%, transparent);
+}
+
+html.risu-aurora .risunest-ui .cell .checkbox.checked {
+  border-color: var(--risu-theme-textcolor);
+  background-color: var(--risu-theme-textcolor);
+  color: var(--aurora-surface);
+}
+
+/* Character catalog: one inset, rounded window like the stage, and edge to edge on phones */
+html.risu-aurora .catalog {
+  background-color: var(--aurora-surface);
+}
+
+html.risu-aurora .catalog:not(.compact) {
+  width: calc(100% - 1rem);
+  height: calc(100% - 1rem);
+  margin: 0.5rem;
+  border: 1px solid var(--aurora-line);
+  border-radius: var(--aurora-radius);
+  box-shadow: var(--aurora-shadow);
+}
+
+html.risu-aurora .catalog :is(.catalog-top, .catalog-abar, .catalog-sheet-head, .catalog-sheet-foot, .catalog-frame) {
+  border-color: var(--aurora-line);
+}
+
+html.risu-aurora .catalog .catalog-abar {
+  background-color: var(--aurora-raised);
+}
+
+html.risu-aurora .catalog .catalog-dock {
+  background-color: var(--aurora-raised);
+}
+
+html.risu-aurora .catalog :is(.catalog-menu, .catalog-sheet, .catalog-toast, .catalog-hint) {
+  border-color: var(--aurora-line);
+  background-color: var(--aurora-raised);
+  color: var(--risu-theme-textcolor);
+  box-shadow: var(--aurora-shadow);
+}
+
+html.risu-aurora .catalog .catalog-sheet {
+  background-color: var(--aurora-surface);
+}
+
+html.risu-aurora .catalog .catalog-menu {
+  padding: 0.375rem;
+  border-radius: calc(0.875rem * var(--risu-radius-scale, 1));
+}
+
+html.risu-aurora .catalog .catalog-menu > button {
+  border-radius: calc(0.5rem * var(--risu-radius-scale, 1));
+}
+
+html.risu-aurora .catalog .catalog-hint.wait {
+  color: var(--color-subtext);
+}
+
+html.risu-aurora .catalog .catalog-hint.bad {
+  color: var(--risu-theme-danger-400);
+}
+
+html.risu-aurora .catalog .catalog-toast button {
+  color: var(--aurora-accent);
+}
+
+html.risu-aurora .catalog .catalog-toast button:hover {
+  background-color: var(--aurora-fill-strong);
+}
+
+html.risu-aurora .catalog .catalog-ghost-count {
+  color: var(--aurora-surface);
+}
+
+html.risu-aurora .catalog .catalog-row .catalog-check {
+  border: 1px solid var(--aurora-line-strong);
+  background-color: var(--aurora-fill);
+}
+
+html.risu-aurora .catalog .catalog-selected .catalog-check,
+html.risu-aurora .catalog .catalog-row.catalog-selected .catalog-check {
+  border-color: var(--risu-theme-textcolor);
+  background-color: var(--risu-theme-textcolor);
+  color: var(--aurora-surface);
+}
+
+/* First-run onboarding: the brand panel keeps its own colors, the content panel is an Aurora surface */
+html.risu-aurora .onb-root .panel {
+  --o-line: var(--aurora-line-strong);
+  --o-hover: var(--aurora-fill-strong);
+  --o-panel: var(--aurora-surface);
+  --o-btn: var(--aurora-fill-strong);
+  --o-blue: var(--aurora-accent);
+  --o-teal: var(--aurora-accent);
+  --o-indigo: var(--aurora-accent);
+}
+
+html.risu-aurora .onb-root .panel .row.primary .ic {
+  color: var(--aurora-surface);
+}
+
+html.risu-aurora .onb-root .panel .row:hover {
+  border-color: color-mix(in oklab, var(--risu-theme-textcolor) 28%, transparent);
+}
+
+html.risu-aurora .onb-root .panel .btn.primary,
+html.risu-aurora .onb-root .panel .btn.primary:hover:not(:disabled) {
+  background-color: var(--risu-theme-textcolor);
+  color: var(--aurora-surface);
+}
+
+html.risu-aurora .onb-root .panel .btn.primary:hover:not(:disabled) {
+  background-color: color-mix(in oklab, var(--risu-theme-textcolor) 86%, var(--aurora-surface));
+}
+
+/* Chat */
+html.risu-aurora :is(.x-risu-streaming-thought-preview, details[data-risu-streaming-thought]) {
+  border-color: var(--aurora-line);
+  border-radius: calc(0.75rem * var(--risu-radius-scale, 1));
+  background-color: var(--aurora-fill);
+}

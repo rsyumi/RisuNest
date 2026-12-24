@@ -266,7 +266,7 @@
 
 {#snippet choice(selected: boolean, multiple: boolean, label: string, onclick: () => void)}
     <button
-        class="flex items-center gap-3 w-full text-left px-3 py-2.5 rounded-md border transition-colors {selected
+        class="risunest-ui risunest-choice flex items-center gap-3 w-full text-left px-3 py-2.5 rounded-md border transition-colors {selected
             ? 'border-borderc bg-selected text-textcolor'
             : 'border-darkborderc bg-textcolor/5 text-textcolor/80 hover:bg-textcolor/10'}"
         role={multiple ? 'checkbox' : 'radio'}
@@ -329,7 +329,7 @@
             </div>
         </div>
         {#if showDefaultActions}
-            <div class="flex shrink-0 items-center justify-end gap-2 border-t border-darkborderc bg-darkbg px-4 py-2">
+            <div class="risunest-ui risunest-page flex shrink-0 items-center justify-end gap-2 border-t border-darkborderc bg-darkbg px-4 py-2">
                 {@render defaultActions()}
                 <button class="p-1 text-textcolor/60 transition-colors hover:text-textcolor" onclick={close} aria-label={language.close}>
                     <XIcon size={16} />
@@ -338,7 +338,7 @@
         {/if}
         {#if preview}
             <button
-                class="absolute top-4 right-4 flex items-center gap-1.5 rounded-full border border-darkborderc bg-darkbg/90 px-3 py-1.5 text-xs text-textcolor shadow-lg transition-colors hover:bg-selected"
+                class="risunest-ui risunest-float absolute top-4 right-4 flex items-center gap-1.5 rounded-full border border-darkborderc bg-darkbg/90 px-3 py-1.5 text-xs text-textcolor shadow-lg transition-colors hover:bg-selected"
                 onclick={close}
                 aria-label={language.close}
             >
@@ -348,7 +348,7 @@
         {/if}
     </div>
 {:else}
-    <div class="bg-darkbg rounded-lg flex flex-col w-full max-w-2xl max-h-[90vh] overflow-hidden shadow-xl">
+    <div class="risunest-dialog bg-darkbg rounded-lg flex flex-col w-full max-w-2xl max-h-[90vh] overflow-hidden shadow-xl">
         <div class="flex items-center justify-between gap-2 px-5 py-3 border-b border-textcolor/10 shrink-0">
             <span class="flex items-center gap-2 min-w-0 text-base font-semibold text-textcolor/90">
                 <CompassIcon size={18} class="shrink-0" />

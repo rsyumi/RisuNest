@@ -12,7 +12,7 @@
     let { text, tone = 'danger', role }: Props = $props()
 </script>
 
-<div class="notice" data-notice={tone} {role}>{#if tone === 'danger'}<TriangleAlertIcon size={16} class="notice-icon" aria-hidden="true" />{:else}<InfoIcon size={16} class="notice-icon" aria-hidden="true" />{/if}<p>{text}</p></div>
+<div class="risunest-ui notice" data-notice={tone} {role}>{#if tone === 'danger'}<TriangleAlertIcon size={16} class="notice-icon" aria-hidden="true" />{:else}<InfoIcon size={16} class="notice-icon" aria-hidden="true" />{/if}<p>{text}</p></div>
 
 <style>
     .notice {
@@ -22,7 +22,7 @@
         min-width: 0;
         padding: 0.55rem 0.75rem;
         border: 1px solid var(--risu-theme-darkborderc);
-        border-radius: 0.5rem;
+        border-radius: var(--radius-lg);
         background: var(--risu-theme-bgcolor);
         color: var(--risu-theme-textcolor);
         font-size: 13px;

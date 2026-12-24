@@ -20,8 +20,8 @@
     let { variant = 'primary', size = 'md', busy = false, disabled = false, type = 'button', class: className = '', children, ...rest }: Props = $props()
 
     const variants = {
-        primary: 'border-darkborderc bg-darkbutton font-medium text-textcolor shadow-xs hover:bg-selected',
-        secondary: 'border-darkborderc bg-transparent text-textcolor shadow-xs hover:bg-selected',
+        primary: 'risu-btn-primary border-darkborderc bg-darkbutton font-medium text-textcolor shadow-xs hover:bg-selected',
+        secondary: 'risu-btn-outlined border-darkborderc bg-transparent text-textcolor shadow-xs hover:bg-selected',
         danger: 'danger bg-transparent shadow-xs',
         quiet: 'quiet border-transparent bg-transparent enabled:hover:bg-selected',
     }
@@ -36,7 +36,7 @@
     {type}
     disabled={disabled || busy}
     aria-busy={busy ? 'true' : undefined}
-    class="inline-flex items-center justify-center rounded-md border min-w-0 max-w-full whitespace-normal wrap-anywhere transition-colors duration-200 focus:outline-hidden focus-visible:ring-2 focus-visible:ring-selected disabled:cursor-not-allowed disabled:opacity-50 {sizes[size]} {variants[variant]} {className}"
+    class="risunest-ui risu-btn inline-flex items-center justify-center rounded-md border min-w-0 max-w-full whitespace-normal wrap-anywhere transition-colors duration-200 focus:outline-hidden focus-visible:ring-2 focus-visible:ring-selected disabled:cursor-not-allowed disabled:opacity-50 {sizes[size]} {variants[variant]} {className}"
 >
     {#if busy}
         <LoaderCircleIcon size={size === 'sm' ? 13 : 14} class="shrink-0 motion-safe:animate-spin" aria-hidden="true" />

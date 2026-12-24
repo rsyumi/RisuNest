@@ -79,7 +79,7 @@
             aria-labelledby="sync-exit-title"
             aria-describedby="sync-exit-detail"
             data-testid="sync-exit-dialog"
-            class="w-full max-w-md overflow-hidden rounded-xl border border-darkborderc bg-darkbg text-textcolor shadow-2xl outline-hidden">
+            class="risunest-ui risunest-dialog w-full max-w-md overflow-hidden rounded-xl border border-darkborderc bg-darkbg text-textcolor shadow-2xl outline-hidden">
             <div class="h-1 bg-borderc" class:motion-safe:animate-pulse={!needsChoice}></div>
             <div class="flex flex-col gap-5 p-5 sm:p-6">
                 <header class="flex items-start gap-3">

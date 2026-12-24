@@ -233,7 +233,7 @@
     <div class="top-0 left-0 z-modal fixed w-full h-full bg-black/50 flex justify-center items-center" role="button" tabindex="0" onclick={() => {
         menuOpen = false
     }}>
-        <div class="max-w-full bg-darkbg rounded-md flex flex-col gap-4 overflow-y-auto p-4">
+        <div class="risunest-ui risunest-dialog max-w-full bg-darkbg rounded-md flex flex-col gap-4 overflow-y-auto p-4">
             <h1 class="font-bold text-2xl w-full">
                 <span>
                     Menu

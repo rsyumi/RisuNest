@@ -617,7 +617,7 @@
 {/snippet}
 
 <div
-    class="catalog catalog-size-{catalogView.size}"
+    class="risunest-ui catalog catalog-size-{catalogView.size}"
     class:catalog-dragging={dragging}
     class:compact
     bind:clientWidth={rootWidth}
@@ -731,7 +731,7 @@
     {/if}
 
     {#if compact && !selecting && !picking}
-        <button type="button" class="catalog-fab" aria-label={language.addCharacter} onclick={() => addCharacter()}><PlusIcon size={24} /></button>
+        <button type="button" class="catalog-fab risunest-cta" aria-label={language.addCharacter} onclick={() => addCharacter()}><PlusIcon size={24} /></button>
     {/if}
 
     <div class="catalog-dock" class:on={docked} aria-hidden={!docked}>
@@ -924,7 +924,7 @@
         flex: none;
         display: grid;
         place-items: center;
-        border-radius: 8px;
+        border-radius: var(--radius-lg);
         padding: 0;
     }
     .catalog-ib:hover {
@@ -939,7 +939,7 @@
         height: 40px;
         padding: 0 10px;
         border: 1px solid var(--risu-theme-darkborderc);
-        border-radius: 8px;
+        border-radius: var(--radius-lg);
         color: var(--color-subtext);
     }
     .catalog-search:focus-within {
@@ -962,7 +962,7 @@
         gap: 6px;
         padding: 0 12px;
         border: 1px solid var(--risu-theme-darkborderc);
-        border-radius: 8px;
+        border-radius: var(--radius-lg);
         white-space: nowrap;
     }
     .catalog-btn.catalog-ib {
@@ -1033,7 +1033,7 @@
         height: 36px;
         padding: 0 8px;
         border: 1px solid var(--risu-theme-darkborderc);
-        border-radius: 8px;
+        border-radius: var(--radius-lg);
         background: var(--risu-theme-darkbg);
         color: var(--risu-theme-textcolor);
         font-size: 14px;
@@ -1043,7 +1043,7 @@
         flex: none;
         overflow: hidden;
         border: 1px solid var(--risu-theme-darkborderc);
-        border-radius: 8px;
+        border-radius: var(--radius-lg);
     }
     .catalog-seg button {
         height: 34px;
@@ -1103,7 +1103,7 @@
         margin: 4px 0 6px;
         padding: 10px;
         border: 1px solid var(--risu-theme-selected);
-        border-radius: 12px;
+        border-radius: var(--radius-xl);
     }
     .catalog-frame::before {
         content: '';
@@ -1118,7 +1118,7 @@
         margin: 2px 0 8px 20px;
         padding: 4px 0 4px 10px;
         border-width: 0 0 0 3px;
-        border-radius: 0 8px 8px 0;
+        border-radius: 0 var(--radius-lg) var(--radius-lg) 0;
     }
     .catalog-frame.list::before {
         display: none;
@@ -1196,7 +1196,7 @@
         gap: 8px;
         padding: 0 14px 0 7px;
         border: 1px solid var(--risu-theme-darkborderc);
-        border-radius: 10px;
+        border-radius: calc(10px * var(--risu-radius-scale, 1));
         background: var(--risu-theme-bgcolor);
         font-size: 13px;
         font-weight: 600;
@@ -1211,7 +1211,7 @@
         width: 38px;
         height: 38px;
         flex: none;
-        border-radius: 8px;
+        border-radius: var(--radius-lg);
     }
     .catalog-chip-plain,
     .catalog-opt-plain {
@@ -1239,7 +1239,7 @@
         gap: 2px;
         padding: 6px 6px 6px 14px;
         border: 1px solid var(--risu-theme-darkborderc);
-        border-radius: 10px;
+        border-radius: calc(10px * var(--risu-radius-scale, 1));
         background: #0c0d12;
         color: #f8f8f2;
         font-size: 13px;
@@ -1261,7 +1261,7 @@
     .catalog-toast button {
         flex: none;
         padding: 8px 9px;
-        border-radius: 6px;
+        border-radius: var(--radius-md);
         font-weight: 700;
         color: color-mix(in srgb, var(--risu-theme-borderc) 55%, #f8f8f2);
     }
@@ -1288,7 +1288,7 @@
         height: 80px;
         overflow: hidden;
         border: 2px solid var(--risu-theme-textcolor);
-        border-radius: 9px;
+        border-radius: calc(9px * var(--risu-radius-scale, 1));
         background: var(--risu-theme-darkbutton);
     }
     .catalog-ghost-pic > :global(.catalog-ghost-fill) {
@@ -1300,7 +1300,7 @@
         inset: 0;
         z-index: -1;
         border: 2px solid var(--color-subtext);
-        border-radius: 9px;
+        border-radius: calc(9px * var(--risu-radius-scale, 1));
         background: var(--risu-theme-selected);
         transform: translate(6px, 6px) rotate(6deg);
     }
@@ -1327,7 +1327,7 @@
         padding: 6px 10px;
         overflow: hidden;
         border: 1px solid var(--risu-theme-darkborderc);
-        border-radius: 8px;
+        border-radius: var(--radius-lg);
         background: #0c0d12ee;
         color: #f8f8f2;
         font-size: 13px;
@@ -1358,7 +1358,7 @@
         min-width: 200px;
         padding: 4px;
         border: 1px solid var(--risu-theme-darkborderc);
-        border-radius: 10px;
+        border-radius: calc(10px * var(--risu-radius-scale, 1));
         background: var(--risu-theme-darkbg);
         color: var(--risu-theme-textcolor);
         box-shadow: 0 14px 34px rgba(0, 0, 0, 0.55);
@@ -1370,7 +1370,7 @@
         align-items: center;
         gap: 10px;
         padding: 0 10px;
-        border-radius: 6px;
+        border-radius: var(--radius-md);
         text-align: left;
         white-space: nowrap;
     }
@@ -1403,7 +1403,7 @@
         display: flex;
         flex-direction: column;
         border: 1px solid var(--risu-theme-darkborderc);
-        border-radius: 12px;
+        border-radius: var(--radius-xl);
         background: var(--risu-theme-darkbg);
         color: var(--risu-theme-textcolor);
         transform: translate(-50%, -50%);
@@ -1415,7 +1415,7 @@
         top: auto;
         bottom: 0;
         width: auto;
-        border-radius: 16px 16px 0 0;
+        border-radius: var(--radius-2xl) var(--radius-2xl) 0 0;
         transform: none;
     }
     .catalog-grab {
@@ -1453,7 +1453,7 @@
         align-items: center;
         gap: 12px;
         padding: 6px 8px;
-        border-radius: 8px;
+        border-radius: var(--radius-lg);
         text-align: left;
     }
     .catalog-opt:hover:not(:disabled) {
@@ -1471,7 +1471,7 @@
         width: 40px;
         height: 40px;
         flex: none;
-        border-radius: 8px;
+        border-radius: var(--radius-lg);
     }
     .catalog-opt-text {
         flex: 1;

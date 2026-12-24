@@ -53,7 +53,7 @@
         aria-modal="true"
         aria-labelledby="plugin-value-assign-title"
         data-plugin-value-assign
-        class="flex max-h-[90vh] w-full max-w-2xl flex-col rounded-xl border border-darkborderc bg-darkbg text-textcolor"
+        class="risunest-ui risunest-dialog flex max-h-[90vh] w-full max-w-2xl flex-col rounded-xl border border-darkborderc bg-darkbg text-textcolor"
     >
         <h3 id="plugin-value-assign-title" class="shrink-0 px-5 pt-5 text-lg font-bold">{strings.stageTitle}</h3>
         <!-- Only the list scrolls, so the title and the closing actions stay reachable. -->

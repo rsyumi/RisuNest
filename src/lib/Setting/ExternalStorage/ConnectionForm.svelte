@@ -1001,7 +1001,7 @@
         margin: 0;
         padding: 0.65rem 0.85rem;
         border: 1px solid var(--risu-theme-darkborderc);
-        border-radius: 0.5rem;
+        border-radius: var(--radius-lg);
         background: var(--risu-theme-bgcolor);
         font-size: 0.8125rem;
         line-height: 1.45;
@@ -1020,7 +1020,7 @@
         border-style: solid;
         border-color: color-mix(in srgb, var(--risu-theme-danger-400) 45%, transparent);
         border-left-width: 3px;
-        border-radius: 0.5rem;
+        border-radius: var(--radius-lg);
         background: color-mix(in srgb, var(--risu-theme-danger-400) 6%, transparent);
         font-size: 0.875rem;
     }
@@ -1042,7 +1042,7 @@
         border-width: 1px;
         border-style: solid;
         border-color: color-mix(in srgb, var(--risu-theme-primary-500) 35%, transparent);
-        border-radius: 0.5rem;
+        border-radius: var(--radius-lg);
         background: color-mix(in srgb, var(--risu-theme-primary-500) 8%, transparent);
         font-size: 0.85rem;
     }

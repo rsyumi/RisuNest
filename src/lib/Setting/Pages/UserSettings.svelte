@@ -285,14 +285,14 @@
 <Button onclick={exportAsDataset} className="mt-2">
     {language.exportAsDataset}
 </Button>
-<div class="bg-darkbg p-3 rounded-md mb-2 flex flex-col items-start mt-2">
+<div class="risunest-ui risunest-panel bg-darkbg p-3 rounded-md mb-2 flex flex-col items-start mt-2">
     <div class="w-full">
         <h1 class="text-3xl font-black min-w-0">
             Risu Account{#if DBState.db.account}
                 <button
                     disabled={(isTauri && nativeAccountBusy) ||
                         $accountUnmigrationBusy}
-                    class="bg-selected p-1 text-sm font-light rounded-md hover:bg-blue-500 transition-colors float-right"
+                    class="risu-btn risu-btn-primary bg-selected p-1 text-sm font-light rounded-md hover:bg-blue-500 transition-colors float-right"
                     onclick={async () => {
                         if ($accountUnmigrationBusy) return;
                         if (isTauri) {
@@ -327,7 +327,7 @@
                 >
                 {#if import.meta.env.DEV}
                     <button
-                        class="bg-selected p-1 text-sm font-light rounded-md hover:bg-blue-500 transition-colors float-right"
+                        class="risu-btn risu-btn-primary bg-selected p-1 text-sm font-light rounded-md hover:bg-blue-500 transition-colors float-right"
                         onclick={async () => {
                             testSionywLogin();
                         }}>TestSionyw</button
@@ -386,14 +386,14 @@
     {:else}
         <span>{language.notLoggedIn}</span>
         <button
-            class="bg-selected p-2 rounded-md mt-2 hover:bg-blue-500 transition-colors"
+            class="risu-btn risu-btn-primary bg-selected p-2 rounded-md mt-2 hover:bg-blue-500 transition-colors"
             onclick={openLegacyLogin}
         >
             {language.modelSettings.login}
         </button>
         {#if import.meta.env.DEV}
             <button
-                class="bg-selected p-2 rounded-md mt-2 hover:bg-blue-500 transition-colors"
+                class="risu-btn risu-btn-primary bg-selected p-2 rounded-md mt-2 hover:bg-blue-500 transition-colors"
                 onclick={async () => {
                     // The popup needs this click, so the login is the first call here.
                     if ((await loginToSionyw()) === "legacy") openLegacyLogin();

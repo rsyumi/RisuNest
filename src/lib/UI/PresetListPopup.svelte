@@ -271,7 +271,7 @@
 <div class="{layer} bg-black/50 flex justify-center items-center p-4" use:modalNavigation={{ close: dismiss }}>
     <div
         bind:offsetHeight={dialogHeight}
-        class="relative z-10 bg-darkbg text-textcolor rounded-md flex flex-col {width} max-w-full max-h-full"
+        class="risunest-ui risunest-dialog relative z-10 bg-darkbg text-textcolor rounded-md flex flex-col {width} max-w-full max-h-full"
         style:min-height={filteringHeight === null ? null : `min(${filteringHeight}px, 100%)`}
         role="dialog"
         aria-modal="true"

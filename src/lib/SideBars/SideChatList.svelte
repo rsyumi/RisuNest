@@ -630,7 +630,7 @@
     /* With every chat in a folder, a dragged chat still needs room to leave them. */
     .risu-chat-dragging > .risu-chat-ungrouped:not(:has(> [data-risu-chat-idx]:not(:global(.sortable-fallback)))) {
         min-height: 2.5rem;
-        border-radius: 0.375rem;
+        border-radius: var(--radius-md);
         outline: 1px dashed var(--risu-theme-darkborderc);
         outline-offset: -1px;
     }

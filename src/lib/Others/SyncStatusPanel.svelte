@@ -127,7 +127,7 @@
     {@const error = failure || display.error}
     {@const pausing = display.control === 'pausing'}
     <div bind:this={panel} role="dialog" aria-label={language.risuNest.tabs.sync} use:backNavigationLayer={{ close }}
-        class="fixed z-[1000] overflow-y-auto rounded-lg border border-darkborderc bg-darkbg p-4 break-keep text-textcolor shadow-lg"
+        class="risunest-ui risunest-menu fixed z-[1000] overflow-y-auto rounded-lg border border-darkborderc bg-darkbg p-4 break-keep text-textcolor shadow-lg"
         style:top={place.top === undefined ? null : `${place.top}px`} style:bottom={place.bottom === undefined ? null : `${place.bottom}px`}
         style:left="{place.left}px" style:right={place.right === undefined ? null : `${place.right}px`} style:width={place.width === undefined ? null : `${place.width}px`} style:max-height="{place.height}px"
         data-sync-status-panel>

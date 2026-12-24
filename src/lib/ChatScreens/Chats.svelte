@@ -3471,7 +3471,7 @@
             >
                 <span>{language.chatDataLoadFailed}</span>
                 <button
-                    class="rounded-lg border border-borderc px-3 py-1.5 hover:bg-darkbg"
+                    class="risu-btn risu-btn-outlined rounded-lg border border-borderc px-3 py-1.5 hover:bg-darkbg"
                     data-chat-load-retry
                     onclick={retryInitialSourceRows}
                 >
@@ -3490,7 +3490,7 @@
     >
         <span>{language.chatDataLoadFailed}</span>
         <button
-            class="rounded-lg border border-borderc px-3 py-1.5 hover:bg-darkbg"
+            class="risu-btn risu-btn-outlined rounded-lg border border-borderc px-3 py-1.5 hover:bg-darkbg"
             data-chat-load-retry
             onclick={retryInitialSourceRows}
         >

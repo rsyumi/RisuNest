@@ -99,7 +99,7 @@
             aria-labelledby="native-file-job-dialog-title"
             data-testid="native-file-job-dialog"
             use:modalNavigation={{ enabled: model.closeVisible, close: dismiss }}
-            class="flex max-h-[90dvh] w-full max-w-lg flex-col gap-4 overflow-y-auto rounded-lg border border-darkborderc bg-darkbg p-5 text-textcolor outline-hidden">
+            class="risunest-ui risunest-dialog flex max-h-[90dvh] w-full max-w-lg flex-col gap-4 overflow-y-auto rounded-lg border border-darkborderc bg-darkbg p-5 text-textcolor outline-hidden">
             <header class="flex flex-col gap-1">
                 <div class="flex items-baseline justify-between gap-3">
                     <h2 id="native-file-job-dialog-title" class="text-lg font-bold">{model.title}</h2>

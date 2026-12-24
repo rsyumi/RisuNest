@@ -79,12 +79,12 @@
 </script>
 
 <!-- Korean has no spaces inside a word, so the default break rule splits words mid-syllable. -->
-<div class="@container w-full" class:max-w-3xl={activeTab !== 'attachments'} class:break-keep={DBState.db.language === 'ko'}>
+<div class="risunest-ui @container w-full" class:max-w-3xl={activeTab !== 'attachments'} class:break-keep={DBState.db.language === 'ko'}>
     <h1 class="text-2xl font-bold">{language.risuNest.menuTitle}</h1>
     <div
         role="tablist"
         aria-label={language.risuNest.tabList}
-        class="-mx-4 mt-3 flex overflow-x-auto border-b border-darkborderc px-4 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden @xl:mx-0 @xl:px-0"
+        class="risu-seg risunest-tabs -mx-4 mt-3 flex overflow-x-auto border-b border-darkborderc px-4 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden @xl:mx-0 @xl:px-0"
     >
         {#each visibleTabs as tab, index (tab)}
             {@const active = activeTab === tab}

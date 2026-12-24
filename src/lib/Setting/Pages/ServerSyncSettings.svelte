@@ -488,7 +488,7 @@
         resize: vertical;
         padding: 0.5rem 0.75rem;
         border: 1px solid var(--risu-theme-darkborderc);
-        border-radius: 0.375rem;
+        border-radius: var(--radius-md);
         background: var(--risu-theme-bgcolor);
         color: var(--risu-theme-textcolor);
         font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
@@ -527,7 +527,7 @@
         border-width: 1px;
         border-style: solid;
         border-color: color-mix(in srgb, var(--risu-theme-primary-500) 35%, transparent);
-        border-radius: 0.5rem;
+        border-radius: var(--radius-lg);
         background: color-mix(in srgb, var(--risu-theme-primary-500) 8%, transparent);
     }
     .kv.review dd {
@@ -568,7 +568,7 @@
         min-width: 0;
         padding: 0.75rem 0.875rem;
         border: 1px solid var(--risu-theme-darkborderc);
-        border-radius: 0.5rem;
+        border-radius: var(--radius-lg);
         background: var(--risu-theme-bgcolor);
         cursor: pointer;
         transition: border-color 0.2s, background-color 0.2s;
@@ -594,7 +594,7 @@
         place-items: center;
         width: 2.25rem;
         height: 2.25rem;
-        border-radius: 0.5rem;
+        border-radius: var(--radius-lg);
         background: var(--risu-theme-darkbg);
         color: var(--color-subtext);
     }
@@ -653,7 +653,7 @@
         align-self: center;
         width: 3.5rem;
         height: 0.875rem;
-        border-radius: 0.25rem;
+        border-radius: var(--radius-sm);
         background: var(--risu-theme-darkbutton);
     }
     .place {
@@ -675,7 +675,7 @@
         flex: none;
         width: 0.625rem;
         height: 0.625rem;
-        border-radius: 3px;
+        border-radius: calc(3px * var(--risu-radius-scale, 1));
     }
     .distribution [data-part='local'],
     .place[data-part='local'] .place-dot {

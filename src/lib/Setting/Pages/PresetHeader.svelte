@@ -7,7 +7,7 @@
     let preset = $derived(DBState.db.botPresets?.[DBState.db.botPresetsId])
 </script>
 
-<div class="flex items-center gap-3 rounded-md border border-darkborderc bg-darkbg p-2 mb-4">
+<div class="risunest-ui risunest-panel flex items-center gap-3 rounded-md border border-darkborderc bg-darkbg p-2 mb-4">
     {#if preset?.image}
         <img src={preset.image} alt="" class="size-10 shrink-0 rounded-md object-cover" decoding="async" draggable="false" />
     {/if}
