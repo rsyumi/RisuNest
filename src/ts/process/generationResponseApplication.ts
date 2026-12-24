@@ -81,10 +81,7 @@ export interface GenerationResponseCallbacks {
 
 export interface ApplyGenerationResponseOptions {
     diagnostics?: GenerationDiagnosticTrace
-    response: requestDataResponse & {
-        /** The finish reason of each choice, in the order of the choices. */
-        finishReasons?: readonly (string | undefined)[]
-    }
+    response: requestDataResponse
     abortSignal: AbortSignal
     continueGeneration: boolean
     /** The message to continue, when it is not the last one any more. */

@@ -100,6 +100,8 @@ export type requestDataResponse = {
 }|{
     type: "multiline",
     result: ['user'|'char',string][],
+    /** The finish reason of each result, in the order of the results. */
+    finishReasons?: (string | undefined)[]
     special?: {
         emotion?: string
     }
@@ -110,11 +112,11 @@ export interface StreamResponseChunk{[key:string]:string}
 
 /**
  * Stop reasons that mean the generation was cut off by a limit
- * instead of finishing naturally (OpenAI: length, Anthropic: max_tokens,
- * Google: MAX_TOKENS).
+ * instead of finishing naturally (OpenAI: length, or max_output_tokens from
+ * the Responses API, Anthropic: max_tokens, Google: MAX_TOKENS).
  */
 export function isTruncatedFinishReason(reason?: string): boolean {
-    return reason === 'length' || reason === 'max_tokens' || reason === 'MAX_TOKENS'
+    return reason === 'length' || reason === 'max_output_tokens' || reason === 'max_tokens' || reason === 'MAX_TOKENS'
 }
 
 type OllamaThinkMode = boolean | 'low' | 'medium' | 'high'
@@ -504,7 +506,7 @@ export async function requestChatDataMain(arg:requestDataArgument, model:ModelMo
     targ.aiModel = arg.staticModel ? arg.staticModel : (model === 'model' ? db.aiModel : db.subModel)
     targ.modelInfo = getModelInfo(targ.aiModel)
     if(db.seperateModelsForAxModels && !arg.staticModel){
-        if(db.seperateModels[model]){
+        if(db.seperateModels?.[model]){
             targ.aiModel = db.seperateModels[model]
             targ.modelInfo = getModelInfo(targ.aiModel)
         }
@@ -931,7 +933,8 @@ async function requestOoba(arg:RequestDataArgumentExtended):Promise<requestDataR
     const text:string = response.data.choices[0].text ?? ''
     return {
         type: 'success',
-        result: text.replace(/##\n/g, '')
+        result: text.replace(/##\n/g, ''),
+        finishReason: response.data.choices[0].finish_reason
     }
     
 }

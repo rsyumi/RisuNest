@@ -597,6 +597,7 @@ function getResponsesTranStream(arg:RequestDataArgumentExtended):TransformStream
     let text = ''
     let reasoning = ''
     let error = ''
+    let finishReason = ''
     const calls:Record<string, ResponseFunctionCallItem> = {}
 
     const appendReasoning = (incoming?:string) => {
@@ -623,6 +624,9 @@ function getResponsesTranStream(arg:RequestDataArgumentExtended):TransformStream
         const chunk:Record<string,string> = { "0": error || result }
         if(Object.keys(calls).length > 0){
             chunk["__tool_calls"] = JSON.stringify(calls)
+        }
+        if(finishReason){
+            chunk["__finish_reason"] = finishReason
         }
         controller.enqueue(chunk)
     }
@@ -662,6 +666,9 @@ function getResponsesTranStream(arg:RequestDataArgumentExtended):TransformStream
         }
         else if(type === 'response.failed' || type === 'response.error' || type === 'error'){
             error = JSON.stringify(event.error ?? event)
+        }
+        else if(type === 'response.incomplete'){
+            finishReason = event.response?.incomplete_details?.reason ?? ''
         }
         else if(type === 'response.completed'){
             const finalText = extractResponsesText(event.response, arg)
@@ -719,7 +726,11 @@ function wrapResponsesToolStream(stream:ReadableStream<StreamResponseChunk>, bod
                 const { done, value } = await reader.read()
                 if(!done){
                     lastValue = value
-                    controller.enqueue({ "0": (prefix ? prefix + '\n\n' : '') + (value?.["0"] ?? '') })
+                    const chunk:StreamResponseChunk = { "0": (prefix ? prefix + '\n\n' : '') + (value?.["0"] ?? '') }
+                    if(value?.["__finish_reason"]){
+                        chunk["__finish_reason"] = value["__finish_reason"]
+                    }
+                    controller.enqueue(chunk)
                     continue
                 }
 

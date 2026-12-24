@@ -852,7 +852,8 @@ export async function requestHTTPOpenAI(
                 } else if(resRec.type === 'success') {
                     return {
                         type: 'success',
-                        result: result + '\n\n' + resRec.result
+                        result: result + '\n\n' + resRec.result,
+                        finishReason: resRec.finishReason
                     }
                 }
                         
@@ -860,6 +861,7 @@ export async function requestHTTPOpenAI(
             }
                     
             if(arg.multiGen && dat.choices?.length){
+                const finishReasons = dat.choices.map((v:{finish_reason?:string}) => v.finish_reason)
                 if(arg.extractJson && (db.jsonSchemaEnabled || arg.schema)){
                     
                     const c = dat.choices.map((v:{message:{content:string}}) => {
@@ -869,14 +871,16 @@ export async function requestHTTPOpenAI(
                     
                     return {
                         type: 'multiline',
-                        result: c
+                        result: c,
+                        finishReasons
                     }
                 }
                 return {
                     type: 'multiline',
                     result: dat.choices.map((v) => {
                         return ["char", v.message.content ?? '']
-                    })
+                    }),
+                    finishReasons
                 }
             }            
                     
@@ -976,7 +980,8 @@ export async function requestOpenAILegacyInstruct(arg:RequestDataArgumentExtende
     const text:string = response.data.choices[0].text
     return {
         type: 'success',
-        result: text.replace(/##\n/g, '')
+        result: text.replace(/##\n/g, ''),
+        finishReason: response.data.choices[0].finish_reason
     }
     
 }
@@ -1027,8 +1032,8 @@ function getTranStream(arg:RequestDataArgumentExtended):TransformStream<Uint8Arr
         if(arg.extractJson && (db.jsonSchemaEnabled || arg.schema)){
             let JSONreaded:{[key:string]:string} = {}
             for(const key in current){
-                const extracted = extractJSON(current[key], arg.extractJson)
-                JSONreaded[key] = extracted
+                // Keys that start with two underscores carry stream state, not text.
+                JSONreaded[key] = key.startsWith('__') ? current[key] : extractJSON(current[key], arg.extractJson)
             }
             console.log(JSONreaded)
             control.enqueue(JSONreaded)
@@ -1075,7 +1080,8 @@ function getTranStream(arg:RequestDataArgumentExtended):TransformStream<Uint8Arr
                         readed["0"] = appendStreamingFragment(readed["0"], chunk)
                     }
                 }
-                if(choice.finish_reason){
+                // Only the first of several answers is shown.
+                if(choice.finish_reason && (!arg.multiGen || choice.index === 0)){
                     readed["__finish_reason"] = choice.finish_reason
                 }
                 if(choice?.delta?.tool_calls){

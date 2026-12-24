@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { LLMFlags, LLMFormat, LLMProvider, LLMTokenizer } from 'src/ts/model/types'
 import { fetchNative } from 'src/ts/globalApi.svelte'
 import { callTool, decodeToolCall } from '../../mcp/mcp'
-import { requestOpenAI, requestOpenAIResponseAPI } from './requests'
+import { requestOpenAI, requestOpenAILegacyInstruct, requestOpenAIResponseAPI } from './requests'
 import * as responses from './responses'
 import type { ResponsesInternals } from '../../../../../tests/support/responsesInternals'
 
@@ -65,7 +65,7 @@ vi.mock('src/ts/network/localNetwork', () => ({
 }))
 
 vi.mock('../../templates/jsonSchema', () => ({
-    extractJSON: (data: string) => data,
+    extractJSON: (data: string, format: string) => data.startsWith('{') ? `${JSON.parse(data)[format] ?? ''}` : data,
     getOpenAIJSONSchema: () => ({
         name: 'format',
         strict: true,
@@ -74,7 +74,7 @@ vi.mock('../../templates/jsonSchema', () => ({
 }))
 
 vi.mock('src/ts/process/templates/jsonSchema', () => ({
-    extractJSON: (data: string) => data,
+    extractJSON: (data: string, format: string) => data.startsWith('{') ? `${JSON.parse(data)[format] ?? ''}` : data,
     getOpenAIJSONSchema: () => ({
         name: 'format',
         strict: true,
@@ -300,9 +300,37 @@ describe('OpenAI chat completions stream parser', () => {
         const chunks = await streamChat([
             'data: {"choices":[{"delta":{"content":"A"},"index":0},{"delta":{"content":"B"},"index":1}]}\n\n',
             'data: {"choices":[{"delta":{"content":"C"},"index":0},{"delta":{"content":"D"},"index":1}]}\n\n',
+            'data: {"choices":[{"delta":{},"finish_reason":"stop","index":0},{"delta":{},"finish_reason":"length","index":1}]}\n\n',
         ], { multiGen: true })
 
-        expect(chunks.at(-1)?.['0']).toBe('AC')
+        // The reason belongs to the answer that is shown, not to the last one that ended.
+        expect(chunks.at(-1)).toEqual({ '0': 'AC', __finish_reason: 'stop' })
+    })
+
+    it('runs the tool calls of an answer that is read from JSON', async () => {
+        vi.mocked(callTool).mockReset().mockResolvedValueOnce([{ type: 'text', text: 'tool result' }] as any)
+        const chunks = await streamChat([
+            'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","function":{"name":"lookup","arguments":"{}"}}]},"index":0}]}\n\n',
+        ], {
+            tools: [{ name: 'lookup', description: 'Lookup data', inputSchema: { type: 'object' } }],
+            extractJson: 'answer',
+            schema: '{}',
+        }, ['data: {"choices":[{"delta":{"content":"{\\"answer\\":\\"Low tide\\"}"}}]}\n\n'])
+
+        expect(callTool).toHaveBeenCalledOnce()
+        expect(chunks.at(-1)?.['0']).toContain('Low tide')
+    })
+
+    it('reports why the answer after a tool call ended, not why the call did', async () => {
+        vi.mocked(callTool).mockReset().mockResolvedValueOnce([{ type: 'text', text: 'tool result' }] as any)
+        const chunks = await streamChat([
+            'data: {"choices":[{"delta":{"content":"Hi","tool_calls":[{"index":0,"id":"call_1","function":{"name":"lookup","arguments":"{}"}}]},"index":0}]}\n\n',
+            'data: {"choices":[{"delta":{},"finish_reason":"tool_calls","index":0}]}\n\n',
+        ], {
+            tools: [{ name: 'lookup', description: 'Lookup data', inputSchema: { type: 'object' } }],
+        }, ['data: {"choices":[{"delta":{"content":"Cut off"},"finish_reason":"length"}]}\n\n'])
+
+        expect(chunks.at(-1)).toEqual({ '0': 'Hi\n\n\n\nCut off', __finish_reason: 'length' })
     })
 })
 
@@ -901,6 +929,22 @@ describe('OpenAI Responses API helpers', () => {
         })
     })
 
+    it('reports why a streamed reply was left incomplete', async () => {
+        mocks.fetchNative.mockResolvedValueOnce({
+            status: 200,
+            headers: { get: () => 'text/event-stream' },
+            body: sseStream([
+                'data: {"type":"response.output_text.delta","delta":"Cut off"}\n\n',
+                'data: {"type":"response.incomplete","response":{"status":"incomplete","incomplete_details":{"reason":"max_output_tokens"}}}\n\n',
+            ]),
+        })
+
+        const response = await requestOpenAIResponseAPI(baseArg({ useStreaming: true }))
+        const chunks = await collectStream(response.result as ReadableStream<Record<string, string>>)
+
+        expect(chunks.at(-1)).toEqual({ '0': 'Cut off', __finish_reason: 'max_output_tokens' })
+    })
+
     it('does not duplicate text from a completed streaming event', async () => {
         const stream = __testResponsesAPI.getResponsesTranStream(baseArg())
         const chunksPromise = collectStream(stream.readable)
@@ -1016,6 +1060,52 @@ it.each([
     const response = await send()
 
     expect(read(JSON.parse(response.result as string).body)).toBe('{"query":"old"}')
+})
+
+describe('why a buffered reply ended', () => {
+    const choice = (content: string, finish_reason: string) => ({ index: 0, message: { role: 'assistant', content }, finish_reason })
+    const answer = (...choices: object[]) => mocks.globalFetch.mockResolvedValueOnce({ ok: true, data: { choices }, headers: {} })
+    const request = (overrides: Record<string, any> = {}) => requestOpenAI(baseArg({
+        aiModel: 'gpt-fixture',
+        formated: [{ role: 'user', content: 'synthetic' }],
+        customURL: 'http://localhost:11434/v1/chat/completions',
+        useStreaming: false,
+        ...overrides,
+        modelInfo: { ...baseArg().modelInfo, flags: [] },
+    }))
+    beforeEach(() => {
+        mocks.globalFetch.mockReset()
+        Object.assign(mocks.db, { additionalParams: [], jsonSchemaEnabled: false, requestRetrys: 0, simplifiedToolUse: false })
+    })
+
+    it.each([
+        ['as they are', {}],
+        ['read from JSON', { extractJson: 'answer', schema: '{}' }],
+    ])('gives each of several replies %s its own reason', async (_name, overrides) => {
+        answer(choice('First', 'stop'), choice('Second', 'length'))
+
+        expect(await request({ multiGen: true, ...overrides })).toEqual({
+            type: 'multiline', result: [['char', 'First'], ['char', 'Second']], finishReasons: ['stop', 'length'],
+        })
+    })
+
+    it('keeps the reason of the reply after a tool call', async () => {
+        vi.mocked(callTool).mockReset().mockResolvedValueOnce([{ type: 'text', text: 'tool result' }] as any)
+        const call = choice('Hi', 'tool_calls')
+        Object.assign(call.message, { tool_calls: [{ id: 'call_1', type: 'function', function: { name: 'lookup', arguments: '{}' } }] })
+        answer(call)
+        answer(choice('Cut off', 'length'))
+
+        expect(await request({ tools: [{ name: 'lookup', description: 'Lookup data', inputSchema: { type: 'object' } }] }))
+            .toEqual({ type: 'success', result: 'Hi\n\n\n\nCut off', finishReason: 'length' })
+    })
+
+    it('keeps the reason of a text completion', async () => {
+        mocks.globalFetch.mockResolvedValueOnce({ ok: true, data: { choices: [{ text: 'Cut off', finish_reason: 'length' }] }, headers: {} })
+
+        expect(await requestOpenAILegacyInstruct(baseArg({ aiModel: 'gpt-fixture', formated: [{ role: 'user', content: 'synthetic' }] })))
+            .toEqual({ type: 'success', result: 'Cut off', finishReason: 'length' })
+    })
 })
 
 it('reports an answer without a reply when several replies were asked for', async () => {

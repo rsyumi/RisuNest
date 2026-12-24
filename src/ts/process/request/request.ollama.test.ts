@@ -1,12 +1,13 @@
 import { configurePluginStartup, pluginStartupState } from 'src/ts/plugins/pluginStartupGate'
 import { language } from 'src/lang'
+import { globalFetch } from "src/ts/globalApi.svelte";
 import { LLMFormat } from "src/ts/model/types";
 import { beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { getTools } from "../mcp/mcp";
 import { risuUnescape } from "src/ts/parser/parser.svelte";
 import { getCurrentCharacter, type character } from "src/ts/storage/database.svelte";
 import { runTrigger } from "../triggers";
-import { requestChatData, requestChatDataMain } from "./request";
+import { isTruncatedFinishReason, requestChatData, requestChatDataMain } from "./request";
 
 const mocks = vi.hoisted(() => ({
   format: 15,
@@ -55,7 +56,7 @@ vi.mock("../models/nai", () => ({
   NovelAIBadWordIds: [],
   stringlizeNAIChat: vi.fn(),
 }));
-vi.mock("../prompt", () => ({ OobaParams: {} }));
+vi.mock("../prompt", () => ({ OobaParams: [] }));
 vi.mock("../stringlize", () => ({
   getStopStrings: vi.fn(),
   stringlizeAINChat: vi.fn(),
@@ -386,4 +387,37 @@ it("sends the prompt as it is when the character has no triggers", async () => {
   expect(response).toMatchObject({ type: "success", result: "Low tide" });
   expect(JSON.parse(mocks.fetch.mock.calls[0][1].body).messages).toEqual([{ role: "user", content: "synthetic" }]);
   expect(reported).not.toHaveBeenCalled();
+});
+
+it("uses the sub model when separate models are on but none are stored", async () => {
+  Object.assign(mocks.db, { seperateModelsForAxModels: true, subModel: "ollama-cloud" });
+  onTestFinished(() => { Object.assign(mocks.db, { seperateModelsForAxModels: false }); });
+  mocks.fetch.mockImplementation(async () => Response.json({ message: { role: "assistant", content: "Low tide" }, done: true }));
+
+  const response = await requestChatDataMain({ formated: [{ role: "user", content: "synthetic" }], bias: {}, useStreaming: false }, "memory");
+
+  expect(response).toMatchObject({ type: "success", result: "Low tide" });
+});
+
+it("keeps why a text completion of a local server ended", async () => {
+  mocks.format = LLMFormat.Ooba;
+  Object.assign(mocks.db, { textgenWebUIBlockingURL: "http://localhost:5000/api", reverseProxyOobaArgs: { mode: "instruct" } });
+  onTestFinished(() => { mocks.format = LLMFormat.Ollama; });
+  vi.mocked(globalFetch).mockResolvedValueOnce({ ok: true, data: { choices: [{ text: "Cut off", finish_reason: "length" }] }, headers: {}, status: 200 });
+
+  const response = await requestChatDataMain({ formated: [{ role: "user", content: "synthetic" }], bias: {}, useStreaming: false }, "model");
+
+  expect(response).toMatchObject({ type: "success", result: "Cut off", finishReason: "length" });
+});
+
+it.each([
+  ["length", true],
+  ["max_output_tokens", true],
+  ["max_tokens", true],
+  ["MAX_TOKENS", true],
+  ["stop", false],
+  ["content_filter", false],
+  [undefined, false],
+])("tells whether a reply that ended with %s was cut off by a limit", (reason, truncated) => {
+  expect(isTruncatedFinishReason(reason)).toBe(truncated);
 });
