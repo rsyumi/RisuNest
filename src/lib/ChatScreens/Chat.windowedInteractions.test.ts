@@ -269,6 +269,20 @@ it('shows the edited text of a bookmark that reads another message', async () =>
     await vi.waitFor(() => expect(find('.chattext')?.textContent?.trim()).toBe('then open 9'), { timeout: 5000 })
 }, 60_000)
 
+it('keeps and stores the text of an open bookmark editor when another message is deleted', async () => {
+    const { current, texts, stored, type } = await mountBookmarkedChat(false)
+    const find = await openBookmark(current, 'open 5')
+    await type(find, 'typed text')
+
+    target.querySelector<HTMLElement>('.default-chat-screen [data-chat-id="interaction-120"] .button-icon-remove')!.click()
+    const kept = texts.filter((text) => text !== 'open 2')
+    await vi.waitFor(async () => expect(await stored()).toEqual(kept), { timeout: 5000 })
+    expect(find<HTMLTextAreaElement>('.message-edit-area')?.value).toBe('typed text')
+    find('.button-icon-edit')!.click()
+
+    await vi.waitFor(async () => expect(await stored()).toEqual(kept.with(4, 'typed text')), { timeout: 5000 })
+}, 60_000)
+
 it.each(['desktop', 'mobile'] as const)('browses and edits the mounted %s chat list without a full-history lease', async (surface) => {
     const current = await mountSurface(surface)
     await waitForLatest()
