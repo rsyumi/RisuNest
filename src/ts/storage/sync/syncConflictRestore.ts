@@ -12,6 +12,8 @@ import {
 import { noRestoreLosses, restoreLossWarnings } from '../restoreLosses'
 import { decodeRisuSave } from '../risuSave'
 import { importColdPluginStorage } from '../../process/coldPayloadExpansion'
+import { omitUnavailableColdData } from '../unavailableColdData'
+import { prepareExternalDatabaseImport } from '../upstreamImport'
 import { hasLibraryCharacters } from '../libraryCharacters'
 import { presentFileOperationError } from '../fileOperationErrorPresentation'
 import type { NativeFileJobSource } from '../nativeFileJobs'
@@ -75,11 +77,9 @@ export async function openSyncConflictBackups(): Promise<void> {
         const bytes = await store.read(entry.id)
         if (!bytes) throw new Error('conflict-backup-missing')
         const losses = noRestoreLosses()
-        // The saved copy may be the only one left, so what can be read of it stays restorable.
-        decoded = await decodeRisuSave(bytes, { losses, skipDamaged: true }) as Database
-        if (!decoded || typeof decoded !== 'object' || !Array.isArray(decoded.characters)) {
-            throw new Error('conflict-backup-invalid')
-        }
+        // The saved copy may be the only one left, so a damaged character or chat does not block the rest.
+        decoded = prepareExternalDatabaseImport(await decodeRisuSave(bytes, { losses, skipDamaged: true }) as Database, losses)
+        losses.missing += omitUnavailableColdData(decoded)
         const plugins = await importColdPluginStorage(decoded, async () => ({ kind: 'missing' }))
         warnings = [
             ...restoreLossWarnings(losses),

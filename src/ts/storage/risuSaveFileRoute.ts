@@ -394,6 +394,7 @@ async function importWithBytes(
     webImportStatus(options, 'decoding-database', bytes.byteLength, bytes.byteLength)
     const { prepareUpstreamImport } = await import('./importedIdentity')
     const { importColdPluginStorage } = await import('../process/coldPayloadExpansion')
+    const { omitUnavailableColdData } = await import('./unavailableColdData')
     const losses = noRestoreLosses()
     let decoded: Database
     try {
@@ -402,7 +403,8 @@ async function importWithBytes(
         if (error instanceof RisuSaveDamagedError) throw new NativeFileJobError('corrupt-input', error.message)
         throw error
     }
-    // A save file carries no cold items, so cold plugin storage references can only be left out.
+    // A save file carries no cold items, so references to them can only be left out.
+    losses.missing += omitUnavailableColdData(decoded)
     const plugins = await importColdPluginStorage(decoded, async () => ({ kind: 'missing' }))
     const warnings = [
         ...restoreLossWarnings(losses),

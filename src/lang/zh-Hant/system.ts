@@ -176,6 +176,7 @@ export const system = {
         loginFailed: "登入失敗，請再試一次。",
         loginRollbackFailed: "無法完成登入。請重新啟動應用程式後再試一次。",
         logoutFailed: "無法完成登出，請再試一次。",
+        omittedAccountData: "未還原的資料將在下次同步時一併從帳號中刪除。",
         sionywMoved: "帳號已移轉至 Sionyw。是否使用 Sionyw 登入？",
         sionywExpired: "Sionyw 登入已過期。是否重新登入？",
         sionywOtherDevice: "此帳號使用 Sionyw 登入。是否在此裝置上使用 Sionyw 登入？",

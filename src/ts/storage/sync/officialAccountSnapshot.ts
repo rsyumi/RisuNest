@@ -38,6 +38,7 @@ import {
 } from '../persistentRecordIterator'
 import { noRestoreLosses, restoreLossWarnings, type RestoreLosses } from '../restoreLosses'
 import { decodeRisuSave } from '../risuSave'
+import { prepareExternalDatabaseImport } from '../upstreamImport'
 import {
     streamRisuSaveFromLease,
     withPinnedRisuSaveExport,
@@ -746,8 +747,8 @@ export class OfficialAccountSnapshotAdapter implements OfficialRevisionPublisher
         throwIfAborted(signal)
         let decoded: Database | null = null
         const losses = noRestoreLosses()
-        // The account can hold the only copy a browser starts from, so its damaged blocks are
-        // left out and confirmed. An explicit restore stops at them, like the native one.
+        // The account can hold the only copy a browser starts from, so a damaged character or chat
+        // is left out and confirmed. An explicit restore stops at it, like the native one.
         const decodeOptions = { losses, skipDamaged: !this.dependencies.restoreCandidate }
         if (association && !this.dependencies.restoreCandidate) {
             const remoteChanged = association.databaseFingerprint !== databaseFingerprint
@@ -784,7 +785,7 @@ export class OfficialAccountSnapshotAdapter implements OfficialRevisionPublisher
             validateCandidate(parsed)
             decoded = parsed
         }
-        const candidate = await this.dependencies.prepareCandidate(decoded)
+        const candidate = await this.dependencies.prepareCandidate(prepareExternalDatabaseImport(decoded, losses))
         validateCandidate(candidate)
 
         // Upstream account data can reference cold payloads. They become record bodies here,
@@ -795,6 +796,8 @@ export class OfficialAccountSnapshotAdapter implements OfficialRevisionPublisher
         if (expansion.unavailableKeys.length > 0) {
             throw new ColdPayloadUnavailableError(expansion.unavailableKeys.length)
         }
+        // A group stored cold is recognised only here.
+        prepareExternalDatabaseImport(candidate, losses)
         // Plugin values that cannot be resolved are left out instead of blocking activation.
         const plugins = await importColdPluginStorage(candidate, readCold)
         const omissions: OfficialRestoreOmissions = { ...losses, pluginStorage: plugins.omitted, oversizedPluginStorage: plugins.tooLarge }

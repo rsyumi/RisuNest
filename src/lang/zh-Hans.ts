@@ -118,6 +118,7 @@ export const languageChinese = {
         omittedRestoreData: {
             excludedCharacters: (count: number) => `共 ${count} 个群组角色和临时角色将不会恢复。`,
             data: (count: number) => `有 ${count} 项不受支持的已保存数据将不会恢复。`,
+            damaged: (count: number) => `有 ${count} 项损坏的数据将不会恢复。`,
             remote: (count: number) => `有 ${count} 项存储在此备份之外的数据将不会恢复。`,
             missing: (count: number) => `有 ${count} 项已保存的数据未包含在备份中，无法恢复。`,
             values: (count: number) => `有 ${count} 个不受支持的已保存值无法恢复。`,

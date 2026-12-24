@@ -210,6 +210,8 @@ export async function loadRisuAccountBackup() {
             alertError(language.accountBackupUnavailable)
             return
         }
+        // A group stored cold is recognised only here.
+        prepareExternalDatabaseImport(candidate, losses)
         const plugins = await importColdPluginStorage(candidate, getAccountColdStorageItem)
         const warnings = [
             ...restoreLossWarnings(losses),
@@ -223,7 +225,7 @@ export async function loadRisuAccountBackup() {
             cancelLabel: language.cancel,
         }))) return
         let followupFailed = false
-        const outcome = await installAccountBackup(prepareExternalDatabaseImport(candidate), {
+        const outcome = await installAccountBackup(candidate, {
             replaceDatabase: (database, reason, options) => replacePersistentDatabase(database, reason, {
                 ...options,
                 ...(warnings.length > 0 ? { upstreamImportWarnings: warnings } : {}),

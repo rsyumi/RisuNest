@@ -176,6 +176,7 @@ export const system = {
         loginFailed: "Could not sign in. Try again.",
         loginRollbackFailed: "Could not finish signing in. Restart the app before trying again.",
         logoutFailed: "Could not finish signing out. Try again.",
+        omittedAccountData: "Data that is not restored will also be deleted from your account when it next syncs.",
         sionywMoved: "Your account has moved to Sionyw. Log in with Sionyw?",
         sionywExpired: "Your Sionyw login has expired. Log in again?",
         sionywOtherDevice: "This account uses Sionyw. Log in with Sionyw on this device?",

@@ -84,6 +84,7 @@ export const languageChineseTraditional = {
         omittedRestoreData: {
             excludedCharacters: (count: number) => `共有 ${count} 個群組角色和暫時角色不會還原。`,
             data: (count: number) => `有 ${count} 筆不支援的儲存資料不會還原。`,
+            damaged: (count: number) => `有 ${count} 筆損毀的資料不會還原。`,
             remote: (count: number) => `有 ${count} 筆儲存在備份之外的資料不會還原。`,
             missing: (count: number) => `有 ${count} 筆未包含在備份中的儲存資料不會還原。`,
             values: (count: number) => `有 ${count} 個不支援的儲存值不會還原。`,

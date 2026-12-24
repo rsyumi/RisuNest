@@ -116,6 +116,18 @@ it('expands account history character and nested chat cold payloads before activ
     expect(f.installed?.characters[0]).not.toHaveProperty('coldstorage')
 })
 
+it('names a group an account backup stores cold, and leaves it out', async () => {
+    serveColdBackup()
+    f.readCold.mockResolvedValue(present({ character: { type: 'group', chaId: 'cold-character', name: 'Synthetic', chats: [] } }))
+
+    await loadRisuAccountBackup()
+
+    expect(f.action).toHaveBeenCalledWith(expect.objectContaining({
+        description: language.portableBackup.omittedRestoreData.excludedCharacters(1),
+    }))
+    expect(f.installed?.characters).toEqual([])
+})
+
 it.each([
     { kind: 'missing' }, { kind: 'unreadable' }, present(null), present({ unsupported: true }), present({ message: 'invalid' }),
     new Error('Synthetic cold fetch failed'),

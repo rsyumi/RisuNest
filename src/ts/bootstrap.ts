@@ -497,7 +497,7 @@ export async function loadData() {
                 ? undefined
                 : (omissions) => alertActionConfirm({
                     title: language.loadDataFromAccount,
-                    description: officialRestoreWarnings(omissions).join('\n\n'),
+                    description: [...officialRestoreWarnings(omissions), language.risuNest.account.omittedAccountData].join('\n\n'),
                     actionLabel: language.confirm,
                     cancelLabel: language.cancel,
                 }),

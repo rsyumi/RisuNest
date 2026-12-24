@@ -12,6 +12,7 @@ import {
 import * as risuSaveFileRoute from './risuSaveFileRoute'
 import { RisuSaveDamagedError } from './restoreLosses'
 import { language } from 'src/lang'
+import { coldStorageHeader } from '../process/coldstorageData'
 
 function dependencies(platform: 'native-desktop' | 'web'): RisuSaveFileRouteDependencies {
     return {
@@ -745,7 +746,11 @@ describe('RisuSave picker route', () => {
         vi.mocked(deps.decodeRisuSave).mockImplementationOnce(async (_bytes, { losses }) => {
             Object.assign(losses!, { data: 2, missing: 1 })
             return {
-                characters: [{ type: 'group', chaId: 'group' }, { type: 'character', chaId: 'kept', chats: [] }],
+                characters: [
+                    { type: 'group', chaId: 'group' },
+                    { type: 'character', chaId: 'kept', chats: [{ id: 'cold', message: [{ data: `${coldStorageHeader}cold-chat` }] }] },
+                    { type: 'character', chaId: 'cold', coldstorage: 'cold-character', coldStoragedChats: [], chats: [] },
+                ],
                 pluginCustomStorage: { _coldpluginIndex: 'index-id' },
             }
         })
@@ -753,19 +758,24 @@ describe('RisuSave picker route', () => {
         const imported = importRisuSaveFromPicker({}, deps)
 
         if (confirmed) await expect(imported).resolves.toMatchObject({
-            warningCodes: ['skipped-backup-data:2', 'missing-backup-data:1', 'excluded-backup-characters:1', 'upstream-restore-losses'],
+            warningCodes: ['skipped-backup-data:2', 'missing-backup-data:3', 'excluded-backup-characters:1', 'upstream-restore-losses'],
         })
         else await expect(imported).rejects.toMatchObject({ name: 'AbortError' })
         const { data, missing, excludedCharacters, pluginStorage } = language.portableBackup.omittedRestoreData
-        expect(deps.confirmLosses).toHaveBeenCalledExactlyOnceWith([data(2), missing(1), excludedCharacters(1), pluginStorage(1)])
+        expect(deps.confirmLosses).toHaveBeenCalledExactlyOnceWith([data(2), missing(3), excludedCharacters(1), pluginStorage(1)])
         expect(runtime.replacePersistentDatabase).toHaveBeenCalledTimes(confirmed ? 1 : 0)
+        if (confirmed) expect(vi.mocked(runtime.replacePersistentDatabase).mock.calls[0][0].characters).toEqual([
+            { type: 'character', chaId: 'kept', chats: [{ id: 'cold', message: [] }] },
+            { type: 'character', chaId: 'cold', chats: [] },
+        ])
     })
 
-    it('stops a browser import of a damaged save without replacing the library', async () => {
+    it.each(['a damaged save', 'a save without a character list'])('stops a browser import of %s without replacing the library', async (kind) => {
         const deps = dependencies('web')
         const runtime = deps.runtime()
         deps.runtime = () => runtime
-        vi.mocked(deps.decodeRisuSave).mockRejectedValueOnce(new RisuSaveDamagedError('Synthetic damage'))
+        if (kind === 'a damaged save') vi.mocked(deps.decodeRisuSave).mockRejectedValueOnce(new RisuSaveDamagedError('Synthetic damage'))
+        else vi.mocked(deps.decodeRisuSave).mockResolvedValueOnce({})
 
         await expect(importRisuSaveFromPicker({}, deps)).rejects.toMatchObject({ name: 'NativeFileJobError', code: 'corrupt-input' })
 

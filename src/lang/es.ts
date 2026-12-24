@@ -118,6 +118,7 @@ export const languageSpanish = {
         omittedRestoreData: {
             excludedCharacters: (count: number) => `No se restaurarán los personajes de grupo ni los temporales (${count}).`,
             data: (count: number) => `No se restaurarán los datos guardados incompatibles (${count}).`,
+            damaged: (count: number) => `No se restaurarán los datos dañados (${count}).`,
             remote: (count: number) => `No se restaurarán los datos almacenados fuera de esta copia de seguridad (${count}).`,
             missing: (count: number) => `No se restaurarán los datos guardados que faltan en la copia de seguridad (${count}).`,
             values: (count: number) => `No se restaurarán los valores guardados incompatibles (${count}).`,

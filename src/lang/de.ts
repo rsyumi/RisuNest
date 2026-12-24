@@ -118,6 +118,7 @@ export const languageGerman = {
         omittedRestoreData: {
             excludedCharacters: (count: number) => `Gruppencharaktere und temporäre Charaktere (${count}) werden nicht wiederhergestellt.`,
             data: (count: number) => `Nicht unterstützte gespeicherte Daten (${count}) werden nicht wiederhergestellt.`,
+            damaged: (count: number) => `Beschädigte Daten (${count}) werden nicht wiederhergestellt.`,
             remote: (count: number) => `Außerhalb dieses Backups gespeicherte Daten (${count}) werden nicht wiederhergestellt.`,
             missing: (count: number) => `Im Backup fehlende gespeicherte Daten (${count}) werden nicht wiederhergestellt.`,
             values: (count: number) => `Nicht unterstützte gespeicherte Werte (${count}) werden nicht wiederhergestellt.`,

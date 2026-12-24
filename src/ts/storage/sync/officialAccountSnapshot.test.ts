@@ -1362,20 +1362,30 @@ describe('OfficialAccountSnapshotAdapter pull', () => {
     it('opens a damaged account snapshot in a browser once its losses are confirmed, and stops an explicit restore', async () => {
         const character = { type: 'character', chaId: 'char-kept', name: 'Kept', chats: [] }
         const bytes = await blockRisuSave(
-            [RisuSaveType.ROOT, 'root', { username: 'Remote user', __directory: ['char-kept', 'char-broken', 'chat-char-broken-chat-1', 'char-lost'] }],
+            [RisuSaveType.ROOT, 'root', { username: 'Remote user', groupTemplate: '{{slot}}', __directory: ['char-kept', 'char-broken', 'chat-char-broken-chat-1', 'char-lost'] }],
             [RisuSaveType.BOTPRESET, 'preset', [{ id: 'preset-1', name: 'Preset' }]],
             [RisuSaveType.CHARACTER_WITH_CHAT, 'char-kept', character],
+            [RisuSaveType.CHARACTER_WITH_CHAT, 'group', {
+                ...character, type: 'group', chaId: 'group', chats: [{ id: 'lost', message: [{ data: `${coldStorageHeader}lost` }] }],
+            }],
+            [RisuSaveType.CHARACTER_WITH_CHAT, 'cold-group', { ...character, chaId: 'cold-group', coldstorage: 'cold-group' }],
             [RisuSaveType.CHARACTER_WITHOUT_CHAT, 'char-broken', '{"chaId":'],
             [RisuSaveType.CHAT, 'chat-char-broken-chat-1', { v: 1, chaId: 'char-broken', chatId: 'chat-1', chat: { id: 'chat-1', message: [] } }],
         )
         const confirmOmissions = vi.fn<NonNullable<OfficialAccountSnapshotDependencies['confirmOmissions']>>(async () => true)
-        const web = await makeHarness({ databaseRead: { kind: 'value', bytes }, confirmOmissions })
+        const web = await makeHarness({
+            databaseRead: { kind: 'value', bytes }, confirmOmissions,
+            remoteCold: new Map([['cold-group', { character: { ...character, type: 'group', chaId: 'cold-group' } }]]),
+        })
 
         await expect(web.adapter.pull()).resolves.toMatchObject({ kind: 'activated' })
         expect(confirmOmissions).toHaveBeenCalledExactlyOnceWith(
-            { ...noRestoreLosses(), data: 2, missing: 1, pluginStorage: 0, oversizedPluginStorage: 0 })
-        const { data, missing } = language.portableBackup.omittedRestoreData
-        expect(officialRestoreWarnings(confirmOmissions.mock.calls[0][0])).toEqual([data(2), missing(1)])
+            { ...noRestoreLosses(), damaged: 2, missing: 1, excludedCharacters: 2, pluginStorage: 0, oversizedPluginStorage: 0 })
+        const { damaged, missing, excludedCharacters } = language.portableBackup.omittedRestoreData
+        expect(officialRestoreWarnings(confirmOmissions.mock.calls[0][0])).toEqual([damaged(2), missing(1), excludedCharacters(2)])
+        const stored = await web.store.materializeDatabase()
+        expect(stored.characters.map(({ chaId }) => chaId)).toEqual(['char-kept'])
+        expect(stored.messageNameTemplate).toBe('{{slot}}')
 
         const restoreCandidate = vi.fn()
         const native = await makeHarness({ databaseRead: { kind: 'value', bytes }, restoreCandidate })

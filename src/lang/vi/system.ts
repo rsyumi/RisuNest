@@ -176,6 +176,7 @@ export const system = {
         loginFailed: "Không thể đăng nhập. Hãy thử lại.",
         loginRollbackFailed: "Không thể hoàn tất đăng nhập. Hãy khởi động lại ứng dụng rồi thử lại.",
         logoutFailed: "Không thể hoàn tất đăng xuất. Hãy thử lại.",
+        omittedAccountData: "Dữ liệu không được khôi phục cũng sẽ bị xóa khỏi tài khoản trong lần đồng bộ tiếp theo.",
         sionywMoved: "Tài khoản của bạn đã được chuyển sang Sionyw. Đăng nhập bằng Sionyw?",
         sionywExpired: "Phiên đăng nhập Sionyw đã hết hạn. Đăng nhập lại?",
         sionywOtherDevice: "Tài khoản này sử dụng Sionyw. Đăng nhập bằng Sionyw trên thiết bị này?",

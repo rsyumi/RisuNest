@@ -116,6 +116,7 @@ export const languageEnglish = {
         omittedRestoreData: {
             excludedCharacters: (count: number) => `Group characters and temporary characters (${count}) will not be restored.`,
             data: (count: number) => `Unsupported saved data (${count}) will not be restored.`,
+            damaged: (count: number) => `Damaged data (${count}) will not be restored.`,
             remote: (count: number) => `Data stored outside this backup (${count}) will not be restored.`,
             missing: (count: number) => `Missing saved data (${count}) will not be restored.`,
             values: (count: number) => `Unsupported saved values (${count}) will not be restored.`,

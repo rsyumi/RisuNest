@@ -2,8 +2,10 @@ import { language } from 'src/lang'
 
 /** What an import leaves out, counted by the kinds the native restore reports. */
 export interface RestoreLosses {
-    /** Chats without a place, unsupported blocks, and damaged blocks an import was allowed to skip. */
+    /** Chats without a place and unsupported blocks. */
     data: number
+    /** Damaged characters and chats an import was allowed to skip. */
+    damaged: number
     /** Data kept outside the save that could not be read. */
     remote: number
     /** Data the save names and does not hold. */
@@ -22,6 +24,7 @@ export class RisuSaveDamagedError extends Error {
 
 const resultCodes = {
     data: 'skipped-backup-data',
+    damaged: 'damaged-backup-data',
     remote: 'remote-backup-data',
     missing: 'missing-backup-data',
     excludedCharacters: 'excluded-backup-characters',
@@ -29,7 +32,7 @@ const resultCodes = {
 const kinds = Object.keys(resultCodes) as (keyof RestoreLosses)[]
 
 export function noRestoreLosses(): RestoreLosses {
-    return { data: 0, remote: 0, missing: 0, excludedCharacters: 0 }
+    return { data: 0, damaged: 0, remote: 0, missing: 0, excludedCharacters: 0 }
 }
 
 /** One sentence per kind, for the confirmation shown before the library is replaced. */

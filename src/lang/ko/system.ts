@@ -176,6 +176,7 @@ export const system = {
         loginFailed: "로그인하지 못했습니다. 다시 시도해주세요.",
         loginRollbackFailed: "로그인을 완료하지 못했습니다. 앱을 다시 시작한 뒤 다시 시도해주세요.",
         logoutFailed: "로그아웃을 완료하지 못했습니다. 다시 시도해주세요.",
+        omittedAccountData: "복원되지 않는 데이터는 이후 동기화할 때 계정에서도 삭제됩니다.",
         sionywMoved: "계정이 Sionyw로 이전되었습니다. Sionyw로 로그인하시겠습니까?",
         sionywExpired: "Sionyw 로그인이 만료되었습니다. 다시 로그인하시겠습니까?",
         sionywOtherDevice: "Sionyw로 로그인한 계정입니다. 이 기기에서 Sionyw로 로그인하시겠습니까?",

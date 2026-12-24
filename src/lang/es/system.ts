@@ -176,6 +176,7 @@ export const system = {
         loginFailed: "No se pudo iniciar sesión. Vuelve a intentarlo.",
         loginRollbackFailed: "No se pudo completar el inicio de sesión. Reinicia la aplicación y vuelve a intentarlo.",
         logoutFailed: "No se pudo completar el cierre de sesión. Vuelve a intentarlo.",
+        omittedAccountData: "Los datos que no se restauren también se eliminarán de tu cuenta en la próxima sincronización.",
         sionywMoved: "Tu cuenta se ha trasladado a Sionyw. ¿Iniciar sesión con Sionyw?",
         sionywExpired: "Tu sesión de Sionyw ha caducado. ¿Iniciar sesión de nuevo?",
         sionywOtherDevice: "Esta cuenta usa Sionyw. ¿Iniciar sesión con Sionyw en este dispositivo?",

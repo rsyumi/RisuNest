@@ -118,6 +118,7 @@ export const languageVietnamese = {
         omittedRestoreData: {
             excludedCharacters: (count: number) => `Sẽ không khôi phục ${count} nhân vật thuộc loại nhóm hoặc tạm thời.`,
             data: (count: number) => `Sẽ không khôi phục ${count} mục dữ liệu đã lưu không được hỗ trợ.`,
+            damaged: (count: number) => `Sẽ không khôi phục ${count} mục dữ liệu bị hỏng.`,
             remote: (count: number) => `Sẽ không khôi phục ${count} mục dữ liệu được lưu bên ngoài bản sao lưu.`,
             missing: (count: number) => `Sẽ không khôi phục ${count} mục dữ liệu đã lưu không có trong bản sao lưu.`,
             values: (count: number) => `Sẽ không khôi phục ${count} giá trị đã lưu không được hỗ trợ.`,

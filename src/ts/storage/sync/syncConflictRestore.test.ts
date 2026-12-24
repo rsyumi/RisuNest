@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { language } from 'src/lang'
+import { coldStorageHeader } from '../../process/coldstorageData'
 // Transform the module graph while the file loads, outside the timed tests;
 // each test's import after vi.resetModules() then only re-evaluates it.
 import './syncConflictRestore'
@@ -162,15 +163,20 @@ describe('openSyncConflictBackups', () => {
         mocks.alertActionConfirm.mockResolvedValue(confirmed)
         mocks.decodeRisuSave.mockImplementation(async (_bytes, { losses, skipDamaged }) => {
             if (!skipDamaged) throw new Error('damaged')
-            losses.data += 1
-            return { characters: [{ type: 'character', chaId: 'remote', chats: [] }] }
+            losses.damaged += 1
+            return { characters: [
+                { type: 'character', chaId: 'remote', chats: [{ id: 'cold', message: [{ data: `${coldStorageHeader}cold-chat` }] }] },
+                { type: 'group', chaId: 'group', chats: [] },
+            ] }
         })
         await (await import('./syncConflictRestore')).openSyncConflictBackups()
         expect(mocks.alertError).not.toHaveBeenCalled()
+        const { damaged, missing, excludedCharacters } = language.portableBackup.omittedRestoreData
         expect(mocks.alertActionConfirm).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
-            description: language.portableBackup.omittedRestoreData.data(1),
+            description: [damaged(1), missing(1), excludedCharacters(1)].join('\n\n'),
         }))
-        expect(mocks.installLocalBackup).toHaveBeenCalledTimes(confirmed ? 1 : 0)
+        expect(mocks.replacePersistentDatabase.mock.calls.map(([database]) => database.characters)).toEqual(
+            confirmed ? [[{ type: 'character', chaId: 'remote', chats: [{ id: 'cold', message: [] }] }]] : [])
     })
 
     it('keeps the library when the web confirmation is declined', async () => {

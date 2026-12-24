@@ -1,6 +1,7 @@
 import { selectDomFiles } from '../storage/fileSelection'
 import type { SelectedFileSlices } from '../storage/nativeFileSelection'
 import { prepareExternalDatabaseImport } from '../storage/upstreamImport'
+import { omitUnavailableColdData } from '../storage/unavailableColdData'
 import { measuredTaskPercent, runWithMobileBackgroundTask, type MobileBackgroundTask } from '../mobileBackgroundTask'
 import { BaseDirectory, open, writeFile } from "@tauri-apps/plugin-fs";
 import { fetch as nativeFetch } from "@tauri-apps/plugin-http";
@@ -652,15 +653,17 @@ async function importLegacyBackupFile(
         }
         checkCancelled()
         const losses = noRestoreLosses()
-        let decoded: Awaited<ReturnType<typeof decodeRisuSave>>
+        let dbData: Awaited<ReturnType<typeof decodeRisuSave>>
         try {
-            decoded = await decodeRisuSave(db, { losses })
+            dbData = prepareExternalDatabaseImport(await decodeRisuSave(db, { losses }), losses)
         } catch (error) {
             checkCancelled()
             throw backupFailure('backup-database-invalid', 'Could not decode the backup database', error)
         }
-        const dbData = prepareExternalDatabaseImport(decoded, losses)
-        counts.characters = dbData.characters?.length ?? 0
+        const expansion = await expandColdPayloads(dbData, async (key) => coldItemFromMap(restoredColdStoragePayloads, key))
+        // A group stored cold is recognised only here.
+        prepareExternalDatabaseImport(dbData, losses)
+        counts.characters = dbData.characters.length
         counts.charactersTotal = counts.characters
         counts.presets = dbData.botPresets?.length ?? 0
         report('decoding-database')
@@ -676,8 +679,9 @@ async function importLegacyBackupFile(
             console.warn(`Skipping invalid cold storage backup item ${key}`)
             counts.skipped += 1
         }
+        const unavailableColdKeys = new Set(expansion.unavailableKeys)
         const missingColdStorageKeys = (await listColdDataKeys(dbData))
-            .filter((key) => !isColdStorageBackupData(restoredColdStoragePayloads.get(key)))
+            .filter((key) => unavailableColdKeys.has(key) || !isColdStorageBackupData(restoredColdStoragePayloads.get(key)))
         const affectedCold = getColdStorageAffectedCharacters(dbData, missingColdStorageKeys)
         upstreamLosses.coldMissing = missingColdStorageKeys.length
         const attachmentWarnings = [
@@ -706,10 +710,7 @@ async function importLegacyBackupFile(
         }
         warningCodes.push(...restoreLossCodes(losses))
         if (attachmentWarnings.length > 0 && !warningCodes.includes('upstream-restore-losses')) warningCodes.push('upstream-restore-losses')
-        await expandColdPayloads(dbData, async (key) => coldItemFromMap(restoredColdStoragePayloads, key))
-        prepareExternalDatabaseImport(dbData)
-        counts.characters = dbData.characters.length
-        counts.charactersTotal = counts.characters
+        omitUnavailableColdData(dbData)
         checkCancelled()
 
         report('activating')

@@ -140,16 +140,12 @@ describe('RisuSave persistent store adapter', () => {
 
     it.each([false, true])('ignores upstream SaveKV type 12 blocks while preserving named plugin metadata (kv first=%s)', async (first) => {
         const meta = { version: 1, owners: { synthetic: { enabled: true } } }
-        const blocks = await Promise.all([
-            encodeRisuSaveBlock({compression: false, type: RisuSaveType.PLUGIN_STORAGE_META, name: 'pluginStorageMeta', data: JSON.stringify(meta)}),
-            encodeRisuSaveBlock({compression: false, type: RisuSaveType.PLUGIN_STORAGE_META, name: 'kv:synthetic', data: JSON.stringify({unexpected: 'SaveKV'})}),
-        ])
+        const blocks: Parameters<typeof blockRisuSave> = [
+            [RisuSaveType.PLUGIN_STORAGE_META, 'pluginStorageMeta', meta],
+            [RisuSaveType.PLUGIN_STORAGE_META, 'kv:synthetic', { unexpected: 'SaveKV' }],
+        ]
         if (first) blocks.reverse()
-        const bytes = new Uint8Array(magicRisuSaveHeader.length + blocks.reduce((sum, block) => sum + block.length, 0))
-        bytes.set(magicRisuSaveHeader)
-        let offset = magicRisuSaveHeader.length
-        for (const block of blocks) { bytes.set(block, offset); offset += block.length }
-        const decoded = await decodeRisuSave(bytes)
+        const decoded = await decodeRisuSave(await blockRisuSave(...blocks))
         expect(decoded.pluginStorageMeta).toEqual(meta)
         expect(JSON.stringify(decoded)).not.toContain('SaveKV')
     })
@@ -482,15 +478,9 @@ describe('RisuSave persistent store adapter', () => {
         ['before', 'kv:synthetic', false],
     ] as const)('converts chat preset bindings unless the plugin metadata block is %s the characters (%s)', async (marker, name, kept) => {
         const character = { chaId: 'char-1', name: 'Imported', chats: [{ id: 'chat-1', message: [], bindedBotPreset: 'preset-a' }] }
-        const block = (type: RisuSaveType, name: string, value: unknown) =>
-            encodeRisuSaveBlock({ compression: false, type, name, data: JSON.stringify(value) })
-        const meta = block(RisuSaveType.PLUGIN_STORAGE_META, name, {})
-        const characterBlock = block(RisuSaveType.CHARACTER_WITH_CHAT, 'char-1', character)
-        const blocks = await Promise.all(marker === 'before' ? [meta, characterBlock] : marker === 'after' ? [characterBlock, meta] : [characterBlock])
-        const bytes = new Uint8Array(magicRisuSaveHeader.length + blocks.reduce((sum, block) => sum + block.length, 0))
-        bytes.set(magicRisuSaveHeader)
-        let offset = magicRisuSaveHeader.length
-        for (const block of blocks) { bytes.set(block, offset); offset += block.length }
+        const meta: Parameters<typeof blockRisuSave>[number] = [RisuSaveType.PLUGIN_STORAGE_META, name, {}]
+        const characterBlock: typeof meta = [RisuSaveType.CHARACTER_WITH_CHAT, 'char-1', character]
+        const bytes = await blockRisuSave(...(marker === 'before' ? [meta, characterBlock] : marker === 'after' ? [characterBlock, meta] : [characterBlock]))
 
         const [chat] = (await decodeRisuSave(bytes)).characters[0].chats
 
@@ -517,7 +507,7 @@ describe('RisuSave persistent store adapter', () => {
             losses = noRestoreLosses()
             return (await decodeRisuSave(await concatenate((async function* () {
                 yield magicRisuSaveHeader
-                yield* await Promise.all(blocks)
+                yield* await Promise.all([block(RisuSaveType.ROOT, 'root', {}), ...blocks])
             })()), { losses })).characters
         }
 
@@ -603,8 +593,8 @@ describe('RisuSave persistent store adapter', () => {
         const keptBlock = [RisuSaveType.CHARACTER_WITH_CHAT, 'char-kept', kept] as const satisfies [RisuSaveType, string, unknown]
         const splitChat = { v: 1, chaId: 'char-broken', chatId: 'chat-1', chat: { id: 'chat-1', message: [] } }
 
-        async function brokenGzip() {
-            const block = await encodeRisuSaveBlock({ compression: true, type: RisuSaveType.CHARACTER_WITH_CHAT, name: 'char-broken', data: '{}' })
+        async function brokenGzip(type: RisuSaveType, name: string) {
+            const block = await encodeRisuSaveBlock({ compression: true, type, name, data: '{}' })
             block[block.length - 6] ^= 0xff
             return new Uint8Array([...await blockRisuSave(keptBlock), ...block])
         }
@@ -614,11 +604,8 @@ describe('RisuSave persistent store adapter', () => {
                 [RisuSaveType.CHARACTER_WITHOUT_CHAT, 'char-broken', broken], [RisuSaveType.CHAT, 'chat-char-broken-chat-1', splitChat]), 2],
             ['a character that is not an object', () => blockRisuSave(keptBlock, [RisuSaveType.CHARACTER_WITH_CHAT, 'char-broken', null]), 1],
             ['a chat that is not JSON', () => blockRisuSave(keptBlock, [RisuSaveType.CHAT, 'chat-char-kept-chat-1', '{"v":1,']), 1],
-            ['modules that are not JSON', () => blockRisuSave(keptBlock, [RisuSaveType.MODULES, 'modules', '[{']), 1],
-            ['a compressed block with a wrong checksum', brokenGzip, 1],
-            ['a last block cut short', async () => (await blockRisuSave(keptBlock, [RisuSaveType.CONFIG, 'config', {}])).slice(0, -1), 1],
-            ['a last block cut inside its header', async () => new Uint8Array([...await blockRisuSave(keptBlock), RisuSaveType.CHAT, 0, 4, 99]), 1],
-        ])('rejects %s, or counts it when damaged blocks may be skipped', async (_case, save, skipped) => {
+            ['a compressed character with a wrong checksum', () => brokenGzip(RisuSaveType.CHARACTER_WITH_CHAT, 'char-broken'), 1],
+        ])('rejects %s, or counts it when a damaged one may be skipped', async (_case, save, skipped) => {
             const bytes = await save()
             const rejected = decodeRisuSave(bytes)
             await expect(rejected).rejects.toMatchObject({ name: 'RisuSaveDamagedError' })
@@ -626,7 +613,24 @@ describe('RisuSave persistent store adapter', () => {
 
             const losses = noRestoreLosses()
             await expect(decodeRisuSave(bytes, { losses, skipDamaged: true })).resolves.toMatchObject({ characters: [kept] })
-            expect(losses).toEqual({ ...noRestoreLosses(), data: skipped })
+            expect(losses).toEqual({ ...noRestoreLosses(), damaged: skipped })
+        })
+
+        it.each([
+            ['a compressed root with a wrong checksum', () => brokenGzip(RisuSaveType.ROOT, 'root')],
+            ['a root that is not an object', () => blockRisuSave([RisuSaveType.ROOT, 'root', []], keptBlock)],
+            ['a save without a root', async () => new Uint8Array([...magicRisuSaveHeader, ...await encodeRisuSaveBlock({
+                compression: false, type: RisuSaveType.CHARACTER_WITH_CHAT, name: 'char-kept', data: JSON.stringify(kept) })])],
+            ['modules that are not JSON', () => blockRisuSave(keptBlock, [RisuSaveType.MODULES, 'modules', '[{'])],
+            ['presets that are not a list', () => blockRisuSave(keptBlock, [RisuSaveType.BOTPRESET, 'preset', {}])],
+            ['a last block cut short', async () => (await blockRisuSave(keptBlock, [RisuSaveType.CHAT, 'chat-char-kept-chat-1', splitChat])).slice(0, -1)],
+            ['a last block cut inside its header', async () => new Uint8Array([...await blockRisuSave(keptBlock), RisuSaveType.CHAT, 0, 4, 99])],
+        ])('rejects %s, even when a damaged character may be skipped', async (_case, save) => {
+            await expect(decodeRisuSave(await save(), { skipDamaged: true })).rejects.toMatchObject({ name: 'RisuSaveDamagedError' })
+        })
+
+        it('opens a save without any character as an empty list', async () => {
+            await expect(decodeRisuSave(await blockRisuSave())).resolves.toMatchObject({ characters: [] })
         })
 
         it('counts unsupported blocks, unavailable remote files and blocks only the directory names', async () => {

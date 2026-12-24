@@ -140,6 +140,7 @@ export const languageJapanese = {
         omittedRestoreData: {
             excludedCharacters: (count: number) => `グループキャラクターと一時キャラクターの計${count}件は復元されません。`,
             data: (count: number) => `サポートされていない保存データ${count}件は復元されません。`,
+            damaged: (count: number) => `破損したデータ${count}件は復元されません。`,
             remote: (count: number) => `バックアップの外部に保存されたデータ${count}件は復元されません。`,
             missing: (count: number) => `バックアップに含まれていない保存データ${count}件は復元されません。`,
             values: (count: number) => `サポートされていない保存値${count}件は復元されません。`,

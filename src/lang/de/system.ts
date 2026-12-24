@@ -176,6 +176,7 @@ export const system = {
         loginFailed: "Anmeldung fehlgeschlagen. Versuchen Sie es erneut.",
         loginRollbackFailed: "Die Anmeldung konnte nicht abgeschlossen werden. Starten Sie die App neu und versuchen Sie es erneut.",
         logoutFailed: "Die Abmeldung konnte nicht abgeschlossen werden. Versuchen Sie es erneut.",
+        omittedAccountData: "Nicht wiederhergestellte Daten werden bei der nächsten Synchronisierung auch aus Ihrem Konto gelöscht.",
         sionywMoved: "Ihr Konto wurde zu Sionyw verschoben. Mit Sionyw anmelden?",
         sionywExpired: "Ihre Sionyw-Anmeldung ist abgelaufen. Erneut anmelden?",
         sionywOtherDevice: "Dieses Konto verwendet Sionyw. Auf diesem Gerät mit Sionyw anmelden?",
