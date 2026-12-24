@@ -268,7 +268,7 @@
             {/if}
             {#if $alertStore.type === 'markdown'}
                 <div class="overflow-y-auto" class:wrapped-code={$alertStore.wrapCode}>
-                    <span class="text-gray-300 chattext prose chattext2" class:prose-invert={$ColorSchemeTypeStore === 'dark'} bind:this={markdownRoot}>
+                    <span class="text-textcolor chattext prose chattext2" class:prose-invert={$ColorSchemeTypeStore === 'dark'} bind:this={markdownRoot}>
                         <DeferredMarkdown data={$alertStore.msg} root={markdownRoot} />
                     </span>
                 </div>
@@ -307,7 +307,7 @@
                     <p class="confirm-message">{confirmMessage}</p>
                 </div>
             {:else if $alertStore.type !== 'select' && $alertStore.type !== 'requestdata' && $alertStore.type !== 'addchar' && $alertStore.type !== 'hypaV2' && $alertStore.type !== 'chatOptions'}
-                <span class="text-gray-300 whitespace-pre-wrap">{$alertStore.msg}</span>
+                <span class="text-textcolor whitespace-pre-wrap">{$alertStore.msg}</span>
                 {#if $alertStore.submsg && $alertStore.type !== 'progress'}
                     <span class="text-gray-500 text-sm">{$alertStore.submsg}</span>
                 {/if}
@@ -525,8 +525,8 @@
                         {/if}
                         <span class="text-green-500">{language.outputTokens}</span>
                         <span class="text-green-500 justify-self-end">{$alertGenerationInfoStore.genInfo.outputTokens ?? '?'} {language.tokens}</span>
-                        <span class="text-gray-400">{language.maxContextSize}</span>
-                        <span class="text-gray-400 justify-self-end">{$alertGenerationInfoStore.genInfo.maxContext ?? '?'} {language.tokens}</span>
+                        <span class="text-textcolor2">{language.maxContextSize}</span>
+                        <span class="text-textcolor2 justify-self-end">{$alertGenerationInfoStore.genInfo.maxContext ?? '?'} {language.tokens}</span>
                     </div>
                     <span class="text-textcolor2 text-sm">{language.tokenWarning}</span>
                 {/if}
@@ -552,13 +552,13 @@
                         {@const stage3 = parseFloat(((($alertGenerationInfoStore.genInfo.stageTiming.stage3 ?? 0) / 1000).toFixed(1)))}
                         {@const stage4 = parseFloat(((($alertGenerationInfoStore.genInfo.stageTiming.stage4 ?? 0) / 1000).toFixed(1)))}
                         {@const totalRounded = (stage1 + stage2 + stage3 + stage4).toFixed(1)}
-                        <span class="text-gray-400">{language.dialogs.timing}</span>
-                        <span class="text-gray-400 justify-self-end">
+                        <span class="text-textcolor2">{language.dialogs.timing}</span>
+                        <span class="text-textcolor2 justify-self-end">
                             <span style="color: #60a5fa;">{stage1}</span> + 
                             <span style="color: #db2777;">{stage2}</span> + 
                             <span style="color: #34d399;">{stage3}</span> + 
                             <span style="color: #8b5cf6;">{stage4}</span> = 
-                            <span class="text-white font-bold">{totalRounded}s</span>
+                            <span class="text-textcolor font-bold">{totalRounded}s</span>
                         </span>
                     {/if}
 
@@ -573,21 +573,21 @@
                 {#if generationInfoMenuIndex === 2}
                     {#await getFetchData($alertStore.msg) then data} 
                         {#if !data}
-                            <span class="text-gray-300 text-lg mt-2">{language.errors.requestLogRemoved}</span>
+                            <span class="text-textcolor text-lg mt-2">{language.errors.requestLogRemoved}</span>
                             <span class="text-gray-500">{language.errors.requestLogRemovedDesc}</span>
                         {:else}
                             <h1 class="text-2xl font-bold my-4">URL</h1>
-                            <code class="text-gray-300 border border-darkborderc p-2 rounded-md whitespace-pre-wrap">{data.url}</code>
+                            <code class="text-textcolor border border-darkborderc p-2 rounded-md whitespace-pre-wrap">{data.url}</code>
                             <h1 class="text-2xl font-bold my-4">{language.dialogs.body}</h1>
-                            <code class="text-gray-300 border border-darkborderc p-2 rounded-md whitespace-pre-wrap">{beautifyJSON(data.body)}</code>
+                            <code class="text-textcolor border border-darkborderc p-2 rounded-md whitespace-pre-wrap">{beautifyJSON(data.body)}</code>
                             <h1 class="text-2xl font-bold my-4">{language.dialogs.response}</h1>
-                            <code class="text-gray-300 border border-darkborderc p-2 rounded-md whitespace-pre-wrap">{beautifyJSON(data.response)}</code>
+                            <code class="text-textcolor border border-darkborderc p-2 rounded-md whitespace-pre-wrap">{beautifyJSON(data.response)}</code>
                         {/if}
                     {/await}
                 {/if}
                 {#if generationInfoMenuIndex === 3}
                     {#if Object.keys($alertGenerationInfoStore.message.promptInfo || {}).length === 0}
-                        <div class="text-gray-300 text-lg mt-2">{language.promptInfoEmptyMessage}</div>
+                        <div class="text-textcolor text-lg mt-2">{language.promptInfoEmptyMessage}</div>
                     {:else}
                         <div class="grid grid-cols-2 gap-y-2 gap-x-4 mt-4">
                             <span class="text-blue-500">{language.dialogs.presetName}</span>
@@ -613,7 +613,7 @@
                                     {#each $alertGenerationInfoStore.message.promptInfo.promptText as block}
                                         <div class="mb-2">
                                             <div class="font-bold text-gray-600">{block.role}</div>
-                                            <pre class="whitespace-pre-wrap text-sm bg-stone-900 p-2 rounded-sm border border-stone-500">{block.content}</pre>
+                                            <pre class="whitespace-pre-wrap text-sm text-gray-200 bg-stone-900 p-2 rounded-sm border border-stone-500">{block.content}</pre>
                                         </div>
                                     {/each}
                                 {/if}
