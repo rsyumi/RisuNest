@@ -189,6 +189,11 @@ interface NativeCredentialState extends ReauthState {
 const webReauthenticationFlights = new Map<string, ReauthenticationFlight>()
 const routedReauthenticationFlights = new WeakMap<AccountCredentialRouting, Map<string, ReauthenticationFlight>>()
 
+/** A 403, and for a Sionyw login also a 401. */
+function refusesLogin(response: Response): boolean {
+    return response.status === 403 || (response.status === 401 && sionywRefusal(response) !== null)
+}
+
 function withSignal(options: RequestInit, signal?: AbortSignal): RequestInit {
     return signal ? { ...options, signal } : options
 }
@@ -259,7 +264,7 @@ export class AccountStorage{
         const reauth: ReauthState = { login: sionywLoginVersion(), sionywTried: false, accountId: options.accountId ?? this.getAccountId() }
         let da:Response|undefined
 
-        while((!da) || da.status === 403){
+        while(!da){
 
             const saveDate = Date.now().toFixed(0)
             reauth.login = sionywLoginVersion()
@@ -270,10 +275,11 @@ export class AccountStorage{
                 da = await fetchProtectedResource('/api/account/getsessionnumber', withSignal({
                     method: "GET"
                 }, options.signal))
-                if (da.status === 403) {
+                if (refusesLogin(da)) {
                     await discardResponseBody(da)
                     await this.recover(reauth, da, options.signal, expectedToken)
                     expectedToken = this.auth
+                    da = undefined
                     continue
                 }
                 if (!da.ok) throw await da.text()
@@ -308,7 +314,7 @@ export class AccountStorage{
                 await cacheDatabaseWrite(this.databaseCache, key, value, saveDate)
                 return { kind: 'not-modified', replacementKey: key }
             }
-            if (da.status === 403) {
+            if (refusesLogin(da)) {
                 if (isJsonResponse(da)) {
                     // A malformed warning must not change the authentication outcome.
                     const text = await getDaText()
@@ -318,11 +324,12 @@ export class AccountStorage{
                 } else {
                     await discardResponseBody(da)
                 }
-                if (da.headers.get('x-risu-status') === 'warn') {
+                if (da.status === 403 && da.headers.get('x-risu-status') === 'warn') {
                     return { kind: 'auth-warning' }
                 }
                 await this.recover(reauth, da, options.signal, expectedToken)
                 expectedToken = this.auth
+                da = undefined
                 continue
             }
             if(da.status < 200 || da.status >= 300){
@@ -583,7 +590,7 @@ export class AccountStorage{
         const reauth: ReauthState = { login: sionywLoginVersion(), sionywTried: false, accountId: expectedAccountId }
         const saveDate = await cacheOperation(this.databaseCache.getItem(key + '__date')) as number|string|undefined
         try {
-        while((!da) || da.status === 403 || (nativeAssetRead && da.status === 401)){
+        while(!da){
             checkReadOwner()
             reauth.login = sionywLoginVersion()
             deadline?.dispose()
@@ -605,7 +612,7 @@ export class AccountStorage{
             }
             try { checkReadOwner() }
             catch (error) { await discardResponseBody(da); throw error }
-            if(da.status === 403 || (nativeAssetRead && da.status === 401)){
+            if(refusesLogin(da) || (nativeAssetRead && da.status === 401)){
                 await discardResponseBody(da)
                 deadline?.dispose()
                 if (nativeAssetRead && reauthenticated) throw new AccountReadError('http', da.status)
@@ -617,6 +624,7 @@ export class AccountStorage{
                 }
                 reauthenticated = true
                 expectedToken = this.auth
+                da = undefined
             }
         }
         if(da.status === 303){

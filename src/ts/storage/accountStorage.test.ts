@@ -2128,9 +2128,38 @@ describe('a Sionyw login behind the account storage', () => {
         expect(mocks.alertLogin).not.toHaveBeenCalled()
     })
 
-    it.each(['write', 'read'] as const)('ends a %s that is refused again right after the login', async (operation) => {
+    it.each(['getsessionnumber', 'write', 'read'])('asks for a new login when a %s request of a Sionyw login gets a 401', async (refused) => {
+        const { storage } = await sionywStorage()
+        mocks.sionyw.active = true
+        mocks.fetchProtectedResource.mockImplementation(async (url: string) => {
+            if (mocks.sionyw.version === 0 && url.includes(refused)) return response('refused', 401)
+            return url.endsWith('getsessionnumber') ? Response.json({ sessionNumber: 1 }) : response('')
+        })
+
+        await expect(refused === 'read' ? storage.readItem(databaseKey) : storage.writeItem(databaseKey, Uint8Array.of(1)))
+            .resolves.toMatchObject({ kind: refused === 'read' ? 'value' : 'written' })
+
+        expect(mocks.alertConfirm).toHaveBeenCalledExactlyOnceWith(language.risuNest.account.sionywExpired)
+        expect(mocks.alertLogin).not.toHaveBeenCalled()
+    })
+
+    it('reports a 401 for a legacy login without asking for a login', async () => {
+        const { storage } = await sionywStorage()
+        mocks.fetchProtectedResource.mockImplementation(async () => response('refused', 401))
+
+        await expect(storage.writeItem(databaseKey, Uint8Array.of(1))).rejects.toBe('refused')
+        await expect(storage.readItem(databaseKey)).rejects.toBe('refused')
+
+        expect(mocks.alertConfirm).not.toHaveBeenCalled()
+        expect(mocks.alertLogin).not.toHaveBeenCalled()
+    })
+
+    it.each([
+        ['write', 403], ['read', 403], ['write', 401], ['read', 401],
+    ] as const)('ends a %s that is refused with a %s again right after the login', async (operation, status) => {
         const { storage, SionywLoginRequiredError } = await sionywStorage()
-        mocks.fetchProtectedResource.mockImplementation(async () => moved())
+        mocks.sionyw.active = status === 401
+        mocks.fetchProtectedResource.mockImplementation(async () => status === 401 ? response(null, 401) : moved())
 
         await expect(operation === 'write' ? storage.writeItem(databaseKey, Uint8Array.of(1)) : storage.readItem(databaseKey))
             .rejects.toBeInstanceOf(SionywLoginRequiredError)
@@ -2139,7 +2168,9 @@ describe('a Sionyw login behind the account storage', () => {
         expect(mocks.loginToSionyw).toHaveBeenCalledOnce()
     })
 
-    it.each([false, true])('takes the legacy login the user picks on the Sionyw page (after an ended Sionyw login: %s)', async (ended) => {
+    it.each([
+        [false, 403], [true, 403], [true, 401],
+    ])('takes the legacy login the user picks on the Sionyw page (after an ended Sionyw login: %s, refused with a %s)', async (ended, status) => {
         const { storage } = await sionywStorage()
         mocks.sionyw.active = ended
         mocks.database.account = {
@@ -2147,7 +2178,8 @@ describe('a Sionyw login behind the account storage', () => {
         } as unknown as typeof mocks.database.account
         mocks.loginToSionyw.mockResolvedValue('legacy')
         mocks.alertLogin.mockResolvedValue(JSON.stringify({ id: 'account-a', token: 'fresh', data: {} }))
-        mocks.fetchProtectedResource.mockImplementation(async () => mocks.database.account.token === 'fresh' ? response(Uint8Array.of(1)) : moved())
+        mocks.fetchProtectedResource.mockImplementation(async () => mocks.database.account.token === 'fresh' ? response(Uint8Array.of(1))
+            : status === 401 ? response(null, 401) : moved())
 
         await expect(storage.readItem(databaseKey)).resolves.toMatchObject({ kind: 'value' })
 
