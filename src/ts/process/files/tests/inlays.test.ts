@@ -45,8 +45,13 @@ import { runInlayScreen } from '../../inlayScreen'
 //#region module mocks
 
 // happy-dom canvas getContext returns null
+let canvasAlpha = 255
 const fakeCtx = {
     drawImage: vi.fn(),
+    getImageData: (_x: number, _y: number, width: number, height: number) => ({
+        data: new Uint8ClampedArray(width * height * 4).fill(canvasAlpha),
+    }),
+    putImageData: vi.fn(),
 }
 let canvasOutputMime = 'image/webp'
 let canvasOutputData: BlobPart = 'fake-image'
@@ -196,6 +201,7 @@ beforeEach(() => {
     canvasOutputMime = 'image/webp'
     canvasOutputData = 'fake-image'
     canvasEncodeArgs = undefined
+    canvasAlpha = 255
     beforeCanvasEncode = undefined
     loadedImageWidth = 100
     loadedImageHeight = 100
@@ -241,6 +247,7 @@ describe('setInlayAsset', () => {
     test('normalizes absent and malformed configured options at the encoding boundary', () => {
         expect(getInlayEncodeOptions()).toEqual({
             format: 'webp', quality: 85, maxDimension: 0, skipReencode: true, animationDecodeBytes: 256 * 1024 * 1024, animationMaxFps: 0,
+            preserveMetadata: false,
         })
         vi.mocked(getDatabase).mockReturnValue({
             risunestInlayFormat: 'invalid', risunestInlayWebpQuality: 140.6,
@@ -248,6 +255,7 @@ describe('setInlayAsset', () => {
         } as any)
         expect(getInlayEncodeOptions()).toEqual({
             format: 'webp', quality: 100, maxDimension: 0, skipReencode: true, animationDecodeBytes: 256 * 1024 * 1024, animationMaxFps: 0,
+            preserveMetadata: false,
         })
     })
 
@@ -261,6 +269,44 @@ describe('setInlayAsset', () => {
         vi.mocked(getDatabase).mockReturnValue({ risunestInlayMaxDimension: input } as any)
 
         expect(getInlayEncodeOptions().maxDimension).toBe(expected)
+    })
+
+    test.each([
+        ['opaque', 254, 'image/jpeg', 'jpg'],
+        ['transparent', 253, 'image/png', 'png'],
+    ] as const)('stores an %s image under the JPEG option with a matching type', async (label, alpha, mime, ext) => {
+        canvasAlpha = alpha
+        canvasOutputMime = mime
+        vi.mocked(getDatabase).mockReturnValue({ risunestInlayFormat: 'jpeg', risunestInlayWebpQuality: 42 } as any)
+        vi.spyOn(URL, 'createObjectURL').mockReturnValue(`blob:jpeg-${label}`)
+
+        await setInlayAsset(`jpeg-${label}`, {
+            data: new Blob([Uint8Array.of(1)], { type: 'image/png' }),
+            ext: 'png', name: 'source.png', type: 'image',
+        })
+
+        expect(canvasEncodeArgs).toEqual([mime, 0.42])
+        const stored = await getInlayAssetBlob(`jpeg-${label}`)
+        expect(stored).toMatchObject({ ext, height: 100, width: 100 })
+        expect(stored!.data.type).toBe(mime)
+    })
+
+    test.each([true, false])('copies generation metadata to a re-encoded browser image only when asked: %s', async (preserve) => {
+        const text = (value: Uint8Array) => new TextDecoder('latin1').decode(value)
+        const png = imageFixture('png')
+        const chunk = new Uint8Array([0, 0, 0, 12, ...new TextEncoder().encode('tEXtprompt\0{"a"}'), 0, 0, 0, 0])
+        const source = new Uint8Array([...png.subarray(0, 33), ...chunk, ...png.subarray(33)])
+        canvasOutputMime = 'image/png'
+        canvasOutputData = png as Uint8Array<ArrayBuffer>
+        vi.mocked(getDatabase).mockReturnValue({ risunestInlayFormat: 'png', inlayPreserveMetadata: preserve } as any)
+        vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:generation-metadata')
+
+        await setInlayAsset('generation-metadata', {
+            data: new Blob([source], { type: 'image/png' }), ext: 'png', name: 'source.png', type: 'image',
+        })
+
+        const stored = await getInlayAssetBlob('generation-metadata')
+        expect(text(new Uint8Array(await stored!.data.arrayBuffer())).includes('prompt\0{"a"}')).toBe(preserve)
     })
 
     test('encodes configured browser PNG with PNG metadata', async () => {

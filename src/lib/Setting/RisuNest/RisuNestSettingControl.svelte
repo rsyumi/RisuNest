@@ -2,7 +2,6 @@
     import { untrack } from 'svelte'
     import type { SettingContext, SettingItem } from 'src/ts/setting/types'
     import { UNINITIALIZED, getLabel, getSettingValue, resolveLanguagePath, setSettingValue } from 'src/ts/setting/utils'
-    import { risuNestSettingUnits } from 'src/ts/setting/risuNestSettingsData'
     import SelectInput from 'src/lib/UI/GUI/SelectInput.svelte'
     import OptionInput from 'src/lib/UI/GUI/OptionInput.svelte'
     import SliderInput from 'src/lib/UI/GUI/SliderInput.svelte'
@@ -46,7 +45,6 @@
         .map((option) => ({ value: option.value, label: optionLabel(option) })))
     let selectOptions = $derived((item.options?.selectOptions ?? [])
         .filter((option) => !option.condition || option.condition(ctx)))
-    let unit = $derived(risuNestSettingUnits[item.id])
 </script>
 
 {#if item.type === 'segmented'}
@@ -74,5 +72,4 @@
     </div>
 {:else if item.type === 'number'}
     <NumberInput size="sm" min={item.options?.min} max={item.options?.max} ariaLabel={getLabel(item)} className="w-28 text-right" bind:value={localValue} />
-    {#if unit}<span class="text-sm text-subtext">{unit}</span>{/if}
 {/if}

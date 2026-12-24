@@ -74,7 +74,7 @@ function inlayWriteId(id?: string): string {
 export function getInlayEncodeOptions(): InlayEncodeOptions {
     const db = (getDatabase() ?? {}) as Partial<Pick<Database,
         'risunestInlayFormat' | 'risunestInlayWebpQuality' | 'risunestInlayMaxDimension'
-        | 'risunestInlaySkipReencode' | 'risunestInlayAnimationMaxFps'>>
+        | 'risunestInlaySkipReencode' | 'risunestInlayAnimationMaxFps' | 'inlayPreserveMetadata'>>
     return normalizeInlayEncodeOptions({
         format: db.risunestInlayFormat,
         quality: db.risunestInlayWebpQuality,
@@ -82,6 +82,7 @@ export function getInlayEncodeOptions(): InlayEncodeOptions {
         skipReencode: db.risunestInlaySkipReencode,
         animationMaxFps: db.risunestInlayAnimationMaxFps,
         animationDecodeBytes: getRuntimePerformanceBudgets().inlayAnimationDecodeBytes,
+        preserveMetadata: db.inlayPreserveMetadata,
     })
 }
 
@@ -218,7 +219,7 @@ export async function writeInlayImage(
         })
         return `${imgid}`
     }
-    const encoded = await encodeInlayImageWithCanvas(imgObj, drawWidth, drawHeight, options)
+    const encoded = await encodeInlayImageWithCanvas(imgObj, drawWidth, drawHeight, options, data)
 
     await (await resolveBlobStore()).put(imgid, encoded.data, {
         kind: 'inlay', inlayType: 'image', metadata: provenance, mime: encoded.mime,

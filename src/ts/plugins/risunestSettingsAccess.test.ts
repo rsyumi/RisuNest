@@ -111,6 +111,7 @@ describe('settings by key', { timeout: 60_000 }, () => {
         expect(item('language')?.options?.map((option) => option.value)).toEqual(['ko', 'en', 'ja', 'cn', 'zh-Hant', 'de', 'es', 'vi'])
         expect(item('risunestInlayFormat')?.options).toEqual([
             { value: 'webp', label: lang.language.risuNest.inlay.formatWebp },
+            { value: 'jpeg', label: 'JPEG' },
             { value: 'png', label: lang.language.risuNest.inlay.formatPng },
             { value: 'original', label: lang.language.risuNest.inlay.formatOriginal },
         ])

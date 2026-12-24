@@ -121,6 +121,13 @@ describe('RisuNest inlay database defaults', () => {
         expect(database.risunestInlaySkipReencode).toBe(true)
     })
 
+    it.each([
+        ['jpeg', 'jpeg'], ['png', 'png'], ['original', 'original'], ['avif', 'webp'],
+    ])('loads the persisted inlay format %s as %s', (stored, loaded) => {
+        const database = normalizeDatabaseDefaults({ characters: [], risunestInlayFormat: stored } as unknown as Database)
+        expect(database.risunestInlayFormat).toBe(loaded)
+    })
+
     it('clamps and integer-normalizes persisted inlay numbers', () => {
         const database = normalizeDatabaseDefaults({
             characters: [],

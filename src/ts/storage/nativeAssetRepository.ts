@@ -7,9 +7,10 @@ import {
     normalizeInlayEncodeOptions,
     type BlobReadOptions,
     type InlayBlobMetadata,
-    type InlayEncodeOptions,
+    type InlayEncodeFormat,
 } from './blobStore'
 import { validateBlobReadRange } from './blobStore'
+import { isAnimatedInlayImage } from '../media/animatedImages'
 import type {
     AssetObjectUrlResolver,
     DurableAssetWriteSessionFactory,
@@ -519,10 +520,18 @@ interface NativeEncodedInlayImage {
     metadata: InlayBlobMetadata
 }
 
-function requestedNativeInlayOutput(options: InlayEncodeOptions): { mime: string, ext: string } | null {
-    if (options.format === 'webp') return { mime: 'image/webp', ext: 'webp' }
-    if (options.format === 'png') return { mime: 'image/png', ext: 'png' }
-    return null
+/**
+ * What the encoder may answer other than the source as it was. JPEG has no transparency,
+ * so a transparent image becomes PNG, and an animation becomes WebP whatever the format.
+ */
+function nativeInlayOutputs(format: InlayEncodeFormat, source: Uint8Array): string[] {
+    if (format === 'original') return []
+    const outputs = {
+        webp: ['image/webp webp'],
+        jpeg: ['image/jpeg jpg', 'image/png png'],
+        png: ['image/png png'],
+    }[format]
+    return isAnimatedInlayImage(source) ? [...outputs, 'image/webp webp'] : outputs
 }
 
 export function createNativeNewInlayImageEncoder(
@@ -531,7 +540,7 @@ export function createNativeNewInlayImageEncoder(
     return {
         async encodeNewInlayImage(key, data, input) {
             const options = normalizeInlayEncodeOptions(input.options ?? defaultInlayEncodeOptions)
-            const requested = requestedNativeInlayOutput(options)
+            const outputs = nativeInlayOutputs(options.format, data)
             const result = await invokeWithBoundedNativeMediaInput<NativeEncodedInlayImage>(
                 invokeCommand,
                 {
@@ -571,10 +580,7 @@ export function createNativeNewInlayImageEncoder(
             if (encoded.metadata.size !== encoded.data.byteLength) {
                 throw new TypeError('Native Inlay encoder size does not match its bytes')
             }
-            // Either the format that was asked for, or the source kept exactly as it was.
-            const asRequested = requested !== null
-                && encoded.metadata.mime === requested.mime
-                && encoded.metadata.ext === requested.ext
+            const asRequested = outputs.includes(`${encoded.metadata.mime} ${encoded.metadata.ext}`)
             if (!asRequested && encoded.data.byteLength !== data.byteLength) {
                 throw new TypeError('Native Inlay encoder returned neither the requested format nor the original image')
             }

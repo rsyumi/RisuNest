@@ -563,7 +563,7 @@ describe('native asset repository adapters', () => {
         expect(invoke).toHaveBeenCalledOnce()
         expect(invoke).toHaveBeenCalledWith('native_media_encode_inlay_image', {
             id: 'inlay-id', data: [1, 2], name: 'Image',
-            options: { format: 'png', quality: 12, maxDimension: 256, skipReencode: true, animationDecodeBytes: 256 * 1024 * 1024, animationMaxFps: 0 },
+            options: { format: 'png', quality: 12, maxDimension: 256, skipReencode: true, animationDecodeBytes: 256 * 1024 * 1024, animationMaxFps: 0, preserveMetadata: false },
             document: rendererDocument(),
         })
     })
@@ -695,6 +695,7 @@ describe('native asset repository adapters', () => {
             options: {
                 format: 'original', quality: 85, maxDimension: 4_294_967_295,
                 skipReencode: true, animationDecodeBytes: 256 * 1024 * 1024, animationMaxFps: 0,
+                preserveMetadata: false,
             },
             document: rendererDocument(),
         })
@@ -703,6 +704,8 @@ describe('native asset repository adapters', () => {
     it.each([
         ['webp', 'image/png', 'png'],
         ['png', 'image/webp', 'webp'],
+        ['jpeg', 'image/webp', 'webp'],
+        ['jpeg', 'image/jpeg', 'png'],
         ['original', 'image/webp', 'png'],
     ] as const)('rejects a native %s response that is neither the requested format nor the original image', async (format, mime, ext) => {
         const encoder = createNativeNewInlayImageEncoder(async () => ({
@@ -717,6 +720,26 @@ describe('native asset repository adapters', () => {
         await expect(encoder.encodeNewInlayImage('inlay-id', Uint8Array.of(1, 2, 3), {
             name: 'Image', options: { format, quality: 85, maxDimension: 0, skipReencode: false, animationDecodeBytes: 256 * 1024 * 1024, animationMaxFps: 0 },
         })).rejects.toThrow('neither the requested format nor the original image')
+    })
+
+    it.each([
+        ['jpeg', 'opaque image', [1, 2, 3], 'image/jpeg', 'jpg'],
+        ['jpeg', 'transparent image', [1, 2, 3], 'image/png', 'png'],
+        ['jpeg', 'animation', [...new TextEncoder().encode('GIF89a')], 'image/webp', 'webp'],
+        ['png', 'animation', [...new TextEncoder().encode('GIF89a')], 'image/webp', 'webp'],
+    ] as const)('stores what the native encoder makes under the %s option from an %s', async (format, _label, source, mime, ext) => {
+        const encoder = createNativeNewInlayImageEncoder(async () => ({
+            data: [4],
+            outputSize: 1,
+            metadata: {
+                key: 'inlay-id', kind: 'inlay', size: 1, mime, name: 'Image', ext,
+                inlayType: 'image', width: 1, height: 1,
+            },
+        }))
+
+        await expect(encoder.encodeNewInlayImage('inlay-id', Uint8Array.from(source), {
+            name: 'Image', options: { format, quality: 85, maxDimension: 0, skipReencode: false, animationMaxFps: 0 },
+        })).resolves.toMatchObject({ data: Uint8Array.of(4), metadata: { mime, ext } })
     })
 
     it('accepts a native response that kept the original image, with or without its size', async () => {

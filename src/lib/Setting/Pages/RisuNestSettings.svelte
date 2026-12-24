@@ -1,7 +1,7 @@
 <script lang="ts">
     import { get } from 'svelte/store'
     import { language } from 'src/lang'
-    import { risuNestInlaySettingsItems, risuNestStreamingSettingsItems, risuNestUiSettingsItems } from 'src/ts/setting/risuNestSettingsData'
+    import { risuNestStreamingSettingsItems, risuNestUiSettingsItems } from 'src/ts/setting/risuNestSettingsData'
     import {
         RISUNEST_SETTINGS_TABS,
         risuNestSettingsTabRequest,
@@ -109,7 +109,6 @@
             <RisuNestPerformanceSettings />
             <RisuNestSettingRows items={risuNestUiSettingsItems} />
             <RisuNestSettingRows items={risuNestStreamingSettingsItems} />
-            <RisuNestSettingRows items={risuNestInlaySettingsItems} />
             {#if isTauri}
                 <RisuNestAppLockSettings />
                 <RisuNestUpdateSettings />

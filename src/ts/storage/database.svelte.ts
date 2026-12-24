@@ -726,9 +726,6 @@ export function normalizeDatabaseDefaults(data:Database): Database {
     data.newMessageButtonStyle ??= 'bottom-center'
     data.chatLoadInitialPages = normalizeChatLoadPages(data.chatLoadInitialPages, DEFAULT_CHAT_LOAD_INITIAL_PAGES)
     data.chatLoadAdditionalPages = normalizeChatLoadPages(data.chatLoadAdditionalPages, DEFAULT_CHAT_LOAD_ADDITIONAL_PAGES)
-    data.risunestInlayFormat = data.risunestInlayFormat === 'png' || data.risunestInlayFormat === 'original'
-        ? data.risunestInlayFormat
-        : 'webp'
     const normalizedInlayOptions = normalizeInlayEncodeOptions({
         format: data.risunestInlayFormat,
         quality: data.risunestInlayWebpQuality,
@@ -736,6 +733,7 @@ export function normalizeDatabaseDefaults(data:Database): Database {
         skipReencode: data.risunestInlaySkipReencode,
         animationMaxFps: data.risunestInlayAnimationMaxFps,
     })
+    data.risunestInlayFormat = normalizedInlayOptions.format
     data.risunestInlayWebpQuality = normalizedInlayOptions.quality
     data.risunestInlayMaxDimension = normalizedInlayOptions.maxDimension
     data.risunestInlaySkipReencode = normalizedInlayOptions.skipReencode
@@ -1246,7 +1244,7 @@ export interface Database{
     realmDirectOpen:boolean
     OaiCompAPIKeys: {[key:string]:string}
     inlayErrorResponse:boolean
-    risunestInlayFormat?: 'webp' | 'png' | 'original'
+    risunestInlayFormat?: 'webp' | 'jpeg' | 'png' | 'original'
     risunestInlayWebpQuality?: number
     risunestInlayMaxDimension?: number
     risunestInlaySkipReencode?: boolean
