@@ -26,7 +26,7 @@
     let { label, help, labelFor, inline = false, below, children, class: className = '', ...rest }: Props = $props()
 </script>
 
-<div {...rest} class="grid items-center gap-x-6 px-4 py-3 {inline ? 'grid-cols-[minmax(0,1fr)_auto] gap-y-0' : 'grid-cols-1 gap-y-2 @xl:grid-cols-[minmax(50%,1fr)_auto]'} {className}">
+<div {...rest} class="grid items-center gap-x-6 px-4 py-3 {inline ? 'grid-cols-[minmax(0,1fr)_auto] gap-y-0' : 'risunest-split-row grid-cols-1 gap-y-2 @xl:grid-cols-[minmax(50%,1fr)_auto]'} {className}">
     <div class="min-w-0">
         {#if label}
             {#if labelFor}

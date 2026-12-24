@@ -508,6 +508,15 @@ select optgroup {
   font-family: inherit;
 }
 
+.risu-text-on-dark .default-chat-screen .prose:not(.prose-invert) {
+  @apply prose-invert;
+}
+
+/* A picture of the chat cannot scroll, and a line that falls differently in it would draw a scrollbar */
+.chat-screenshot-capture-surface pre {
+  overflow: hidden;
+}
+
 .prose :where(code):not(:where([class~="not-prose"], [class~="not-prose"] *))::before {
   content: "";
 }
@@ -762,6 +771,12 @@ details[data-risu-streaming-thought] {
     -webkit-appearance: auto;
     appearance: auto;
     background-image: none;
+  }
+
+  /* So are the fills that mark the chosen segment. */
+  .risu-seg > :is([aria-selected='true'], [aria-checked='true'], [aria-pressed='true']) {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
   }
 }
 

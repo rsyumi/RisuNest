@@ -16,6 +16,7 @@
     import { language } from '../../lang';
     import { navigationActivity } from '../../ts/ui/navigationActivity';
     import { derived } from 'svelte/store';
+    import { contrastRatio } from '../../ts/gui/folderAppearance';
     import { onDestroy } from 'svelte';
     import { restoreFocusAfterInputBlock } from '../../ts/ui/restoreFocusAfterInputBlock';
     import { provideChatWindowLayer } from './ChatWindowLayer.svelte';
@@ -35,6 +36,11 @@
         +   (DBState.db.textScreenRounded ? "border-radius: var(--radius-4xl); padding: 1rem;" : '')
         +   (DBState.db.textScreenBorder ? `border: 0.3rem solid ${DBState.db.textScreenBorder};` : '')
     let bgImg= $state('')
+    // The layer behind the text over a picture is dark in every color scheme, unless the user gave it a light color.
+    const textOnDark = $derived(
+        (DBState.db.theme === 'waifu' || DBState.db.theme === 'waifuMobile' || bgImg.length > 2)
+        && !(DBState.db.textScreenColor && contrastRatio(DBState.db.textScreenColor, '#000000') > contrastRatio(DBState.db.textScreenColor, '#ffffff'))
+    )
     let lastBg = $state('')
     $effect.pre(() => {
         (async () =>{
@@ -46,7 +52,7 @@
     });
 </script>
 
-<div class="relative min-w-0 grow h-full" aria-busy={$navigationBlocked}>
+<div class="relative min-w-0 grow h-full" class:risu-text-on-dark={textOnDark} aria-busy={$navigationBlocked}>
     <!-- Paint containment lays out fixed layers from card and module HTML in the chat pane and clips them to it, so they never cover the sidebar. -->
     <div class="relative z-0 min-w-0 h-full contain-paint" inert={$navigationBlocked}>
     {#if DBState.db.theme === 'waifu'}

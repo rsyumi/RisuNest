@@ -308,6 +308,7 @@
     const composerSpace = $derived(composerHeight + (aurora ? 16 : 0))
     // Aurora's composer reaches higher than the place of the new message buttons, so they rest on top of it.
     const newMessageBottom = (place: number) => aurora ? Math.max(place, composerSpace + 12) : place
+    const newMessagePlace = (place: number) => aurora ? `max(${place / 16}rem, ${composerSpace + 12}px)` : undefined
     // Stays clear of the composer and of the new message buttons placed at the right.
     const scrollNavBottom = $derived.by(() => {
         const bottom = composerSpace + 20
@@ -1545,28 +1546,28 @@
     
     {#if showNewMessageButton}
         {#if (DBState.db.newMessageButtonStyle === 'bottom-center' || !DBState.db.newMessageButtonStyle)}
-            <button style:bottom="{newMessageBottom(64)}px" class="absolute bottom-16 left-1/2 -translate-x-1/2 bg-blue-500 text-white px-4 py-2 rounded-full shadow-lg z-50 flex items-center gap-2 hover:bg-blue-600 transition-colors" onclick={scrollToBottom}>
+            <button style:bottom={newMessagePlace(64)} class="absolute bottom-16 left-1/2 -translate-x-1/2 bg-blue-500 text-white px-4 py-2 rounded-full shadow-lg z-50 flex items-center gap-2 hover:bg-blue-600 transition-colors" onclick={scrollToBottom}>
                 <ArrowDown size={16} />
                 <span>{language.newMessage}</span>
             </button>
         {/if}
 
         {#if DBState.db.newMessageButtonStyle === 'bottom-right'}
-            <button style:bottom="{newMessageBottom(80)}px" class="absolute bottom-20 right-4 bg-blue-500 text-white px-4 py-2 rounded-full shadow-lg z-50 flex items-center gap-2 hover:bg-blue-600 transition-colors" onclick={scrollToBottom}>
+            <button style:bottom={newMessagePlace(80)} class="absolute bottom-20 right-4 bg-blue-500 text-white px-4 py-2 rounded-full shadow-lg z-50 flex items-center gap-2 hover:bg-blue-600 transition-colors" onclick={scrollToBottom}>
                 <ArrowDown size={16} />
                 <span>{language.newMessage}</span>
             </button>
         {/if}
 
         {#if DBState.db.newMessageButtonStyle === 'bottom-left'}
-            <button style:bottom="{newMessageBottom(80)}px" class="absolute bottom-20 left-4 bg-blue-500 text-white px-4 py-2 rounded-full shadow-lg z-50 flex items-center gap-2 hover:bg-blue-600 transition-colors" onclick={scrollToBottom}>
+            <button style:bottom={newMessagePlace(80)} class="absolute bottom-20 left-4 bg-blue-500 text-white px-4 py-2 rounded-full shadow-lg z-50 flex items-center gap-2 hover:bg-blue-600 transition-colors" onclick={scrollToBottom}>
                 <ArrowDown size={16} />
                 <span>{language.newMessage}</span>
             </button>
         {/if}
 
         {#if DBState.db.newMessageButtonStyle === 'floating-circle'}
-            <button style:bottom="{newMessageBottom(144)}px" class="absolute bottom-36 right-4 bg-blue-500 text-white w-12 h-12 rounded-full shadow-lg z-50 flex items-center justify-center hover:bg-blue-600 transition-colors" onclick={scrollToBottom} title={language.chatScrollToBottom}>
+            <button style:bottom={newMessagePlace(144)} class="absolute bottom-36 right-4 bg-blue-500 text-white w-12 h-12 rounded-full shadow-lg z-50 flex items-center justify-center hover:bg-blue-600 transition-colors" onclick={scrollToBottom} title={language.chatScrollToBottom}>
                 <ArrowDown size={20} />
             </button>
         {/if}
