@@ -40,6 +40,7 @@ function keepStateInLocals(text) {
         .map(([, kind, name, signature]) => [kind + name, /\(result (\w+)\)/.exec(signature)?.[1]]))
     return text.split(/\n(?= \((?:func|export) )/).map(part => {
         if (!part.startsWith(' (func ') || !part.includes(read) || part.startsWith(' (func $asyncify_')) return part
+        if (part.includes('(global.set $__asyncify_state')) throw new Error(`State set outside a call in ${part.split('\n', 1)[0]}`)
         const frames = [{ text: '' }]
         for (const token of part.replaceAll(read, '(local.get $state)').match(/[()]|[^()]+/g)) {
             if (token === '(') {

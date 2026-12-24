@@ -57,6 +57,9 @@ jobs:
       - name: Check plugin API declarations
         run: pnpm check:plugin-dts
 
+      - name: Check the Lua Worker file against its build script
+        run: pnpm lua:check-worker
+
       - name: Build
         run: pnpm build
 
