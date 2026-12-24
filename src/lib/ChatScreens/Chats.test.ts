@@ -935,6 +935,24 @@ describe('Chats imperative mount lifecycle', () => {
 
         const nextFrame = () => new Promise<void>(resolve => requestAnimationFrame(() => resolve()))
 
+        // The correction takes over the position of a scroll before the event of that scroll comes.
+        test.each(['released', 'drawn'])('keeps the place of a scroll whose event comes after rows were %s', async (change) => {
+            const { anchor, settleGrowing, scrollParent, scrollTo } = await mountWithPendingRow()
+            scrollParent.dispatchEvent(new WheelEvent('wheel', { deltaY: -10 }))
+            scrollTo(-10)
+            scrollParent.scrollTop = -300
+            const offset = anchor.getBoundingClientRect().top
+            if (change === 'released') settleGrowing()
+            else (mounted as HarnessInstance).replaceParserDependencies()
+            await domSettled()
+            scrollParent.dispatchEvent(new Event('scroll'))
+            await nextFrame()
+            await nextFrame()
+            ;(mounted as HarnessInstance).replaceParserDependencies()
+            await domSettled()
+            expect(anchor.getBoundingClientRect().top).toBe(offset)
+        })
+
         test.each([
             { input: 'wheel', size: growth, shifted: true, corrected: true },
             // A small change is told apart from the animation's own 30 px steps.

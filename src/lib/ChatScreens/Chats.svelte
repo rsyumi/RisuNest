@@ -915,6 +915,14 @@
             : viewportAnchor
     }
 
+    /** The place on the screen before the rows change. */
+    function screenAnchor(): ChatViewportAnchor | null {
+        const anchor = captureDomAnchor()
+        // A scroll whose event is still to come. A correction would take over its position, and the event would tell nothing.
+        if (scrollContainer && scrollContainer.scrollTop !== lastScrollTop) viewportAnchor = anchor
+        return anchor
+    }
+
     function correctDomAnchor(anchor: ChatViewportAnchor | null): void {
         if (initialLatestFollow || currentPendingJump()) return
         if (!anchor || !scrollContainer) return
@@ -1005,6 +1013,7 @@
         if (initialLatestFollow) initialLatestMessageCount = messageCount
         syncIdentityRegistration(scope, reloadPointerMap)
         const keySource = viewportKeySource(scope, sourceSnapshot)
+        if (scrollContainer && scrollContainer.scrollTop !== lastScrollTop) screenAnchor()
         const preservedAnchor =
             initialLatestFollow || jump
                 ? null
@@ -1605,7 +1614,7 @@
 
     function releaseRowReservations(elements: HTMLElement[], watch = true): void {
         if (elements.length === 0) return
-        const anchor = initialLatestFollow || currentPendingJump() ? null : captureDomAnchor()
+        const anchor = initialLatestFollow || currentPendingJump() ? null : screenAnchor()
         const containerRect = scrollContainer?.getBoundingClientRect()
         const reserved = elements.map((element) => {
             const rect = element.getBoundingClientRect()
