@@ -1576,12 +1576,10 @@ describe('selected conversation lifecycle', () => {
             })
             const opened = runtime.captureWindowedMessageMutation(runtime.captureSelectedConversationTarget()!, 5, five)
             await looked.promise
-            const { overlay } = runtime.captureSelectedConversationAuthority()!
-            const shown = overlay!.revision
-            selected().lastInteraction = 5
-            runtime.markPersistentDataDirty(1)
+            const authority = runtime.captureSelectedConversationAuthority()!
+            expect(runtime.recordSelectedCharacterLastInteraction(authority, selected().lastInteraction, 5)).toBe(true)
             await runtime.flushPendingDataLocally('during-lookup')
-            expect(overlay!.revision).toBeGreaterThan(shown)
+            expect(authority.overlay!.revision).toBeGreaterThan(authority.storeRevision)
             saved.resolve()
 
             const controller = await opened
