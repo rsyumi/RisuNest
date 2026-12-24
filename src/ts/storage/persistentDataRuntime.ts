@@ -33,7 +33,7 @@ import type {
     PluginStorageMutation,
 } from './persistentDataStore'
 import { readCurrentRevision, RevisionConflictError } from './persistentDataStore'
-import type { ScopedRevisionReader } from './storeSelectors'
+import { readRootSelection, type ScopedRevisionReader } from './storeSelectors'
 import type { PresetBodyScope } from './presetMutationScope'
 import {
     SaveCoordinator,
@@ -403,6 +403,8 @@ export interface PersistentDataRuntime {
     commitPersistentUnitIntent(reason: string, mutations: readonly PersistentUnitMutation[], conversations?: readonly ConversationMutation[], wholeMessages?: readonly WholeMessageIntent[], projectionObserver?: PersistentUnitIntentProjectionObserver, check?: PluginStorageWriteCheck): Promise<void>
     /** Prepares at the revision the commit expects, through a reader pinned there; `null` commits nothing. */
     commitPreparedUnitIntent(reason: string, prepare: (reader: ScopedRevisionReader) => Promise<PreparedUnitIntent | null>, applyToLive?: (revision: DataRevision) => Promise<void>, lifecycle?: PreparedUnitPublicationLifecycle, write?: { projectionObserver?: PersistentUnitIntentProjectionObserver; check?: PluginStorageWriteCheck }): Promise<DataRevision | null>
+    /** Those of the root fields that another writer stored and the page does not hold, with the values the page would show. */
+    readSettingsChangedElsewhere(reader: ScopedRevisionReader, fields: readonly string[]): Promise<Record<string, unknown>>
 
     readonly store: PersistentDataStore
     readonly revision: DataRevision
@@ -1493,6 +1495,25 @@ export function createPersistentDataRuntime(
                     throw error
                 }
             }, Boolean(applyToLive), lifecycle, write?.check)
+        },
+        async readSettingsChangedElsewhere(reader, fields) {
+            const changed: Record<string, unknown> = {}
+            if (!fields.length) return changed
+            const known: Record<string, unknown> = Object.fromEntries(coordinator.capturePersistentBaselineEntries())
+            const { fields: root, orders } = await readRootSelection(reader, { fields: [...fields, 'protectedPresetValues'] as (keyof PersistentRoot)[], orders: ['personas'] })
+            for (const field of fields) {
+                // A field that belongs to the selected preset is stored there.
+                const [unit] = translatePersistentRootUnitIntents([{ key: JSON.stringify(['root', field]), type: 'delete' }])
+                const [kind, id, name = field] = JSON.parse(unit.key) as string[]
+                const [stored, before] = (kind === 'preset'
+                    ? [(await reader.readPreset(id))?.value, coordinator.capturePresetRecordBaseline().find((preset) => preset['id'] === id)]
+                    : kind === 'preset-protected' ? [root.protectedPresetValues, known.protectedPresetValues]
+                    : [root, known]) as (Record<string, unknown> | undefined)[]
+                if (!stored || !before || !Object.hasOwn(stored, name) || canonicalValuesEqual(stored[name], before[name])) continue
+                changed[field] = field === 'selectedPersona' && typeof stored[name] === 'string'
+                    ? Math.max(0, orders.personas?.indexOf(stored[name]) ?? 0) : stored[name]
+            }
+            return changed
         },
         get revision() {
             return coordinator.revision

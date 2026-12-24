@@ -52,7 +52,7 @@ import { isConversationSummaryStub } from '../storage/conversationResidency'
 import { fitWriteToStore, queryShownConversations, readingShownDefaults, readShownConversationWindow, storeWrittenFirstChats } from '../storage/shownDefaults'
 import { resolveLifecyclePluginStorageOwner, toPluginStorageJsonValue } from './pluginStorageStore'
 import { assertDbFieldFilter, FIELD_FILTERED_KEYS_TAG, projectDbValue, type DatabasePatchOptions, type DbFieldFilter } from './apiV3/databaseFieldAccess'
-import { patchAddressesCharacters, patchTestsAreOutdated, planPluginDatabasePatch, repeatConversationPatch, type PluginDatabasePatchPlan } from './pluginDatabasePatch'
+import { patchAddressesCharacters, patchedSettings, patchTestsAreOutdated, planPluginDatabasePatch, repeatConversationPatch, type PluginDatabasePatchPlan } from './pluginDatabasePatch'
 import type { PluginStorageMeta } from './pluginOwner'
 import { attachPluginReadProvenance, PluginReadBaselineError, PluginReadBaselines, collectPluginReadProvenance, type PluginReadProvenance } from './pluginReadBaselines'
 import type { PluginSnapshotChunk } from './pluginReadBaselines'
@@ -1998,6 +1998,8 @@ export function createPluginDatabaseAccess(
                             const reader = readingShownDefaults(pinned)
                             const selected = dependencies.captureSelectedConversationTarget()
                             const admission = patchAddressesCharacters(operations) ? captureLiveAdmission() : null
+                            const elsewhere = await runtime.readSettingsChangedElsewhere(pinned, patchedSettings(operations, options.allowedKeys))
+                            const page = dependencies.getCompatibilityDatabase() as unknown as Record<string, unknown>
                             const plan = await planPluginDatabasePatch({
                                 reader,
                                 owner: dependencies.owner,
@@ -2015,7 +2017,7 @@ export function createPluginDatabaseAccess(
                                     }
                                     return values
                                 },
-                                readSetting: (key) => dependencies.snapshot((dependencies.getCompatibilityDatabase() as unknown as Record<string, unknown>)[key]),
+                                readSetting: (key) => dependencies.snapshot((Object.hasOwn(elsewhere, key) ? elsewhere : page)[key]),
                                 snapshot: dependencies.snapshot,
                                 validateCharacters: validateCompleteCharacters,
                             }, operations)

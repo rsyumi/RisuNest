@@ -18,7 +18,7 @@ import { createPluginDatabaseAccess } from './pluginDatabaseAccess'
 import { repeatConversationPatch } from './pluginDatabasePatch'
 
 const OWNER = 'patch-plugin'
-const keys = ['characters', 'modules', 'personas', 'plugins', 'pluginCustomStorage', 'maxContext', 'customCSS', 'characterOrder', 'selectedPersona']
+const keys = ['characters', 'modules', 'personas', 'plugins', 'pluginCustomStorage', 'maxContext', 'seperateModels', 'customCSS', 'characterOrder', 'selectedPersona']
 const rows = (chat: string, count = 3) => Array.from({ length: count }, (_, index) => (
     { role: index % 2 ? 'char' : 'user', data: `${chat} ${index}`, chatId: `${chat}-${index}` }))
 const chat = (id: string) => ({ id, name: id, note: '', localLore: [], fmIndex: -1, message: rows(id) })
@@ -166,6 +166,43 @@ describe('patchDatabase on the persistent store', () => {
         expect(getDatabase().maxContext).toBe(4321)
         // The selected preset holds this setting.
         expect((await saved()).botPresets[0].maxContext).toBe(4321)
+    })
+
+    it.each([false, true])('tests and writes settings as another writer stored them (while the patch is saved=%s)', async (whileSaved) => {
+        const { access, patch, runtime, saved, store } = await openLibrary()
+        const { customCSS } = getDatabase()
+        // A preset does not change these models, so they are stored apart from it.
+        getDatabase().doNotChangeSeperateModels = true
+        runtime.markPersistentDataDirty(1)
+        await runtime.flushPendingDataLocally('protect-models')
+        const unit = (key: string[], value: unknown) => ({ key: JSON.stringify(key), type: 'set' as const, value })
+        const commit = store.commit.bind(store)
+        const saveElsewhere = () => commit({ expectedRevision: runtime.revision, unitMutations: [
+            unit(['root', 'customCSS'], 'theirs'),
+            unit(['record', 'modules', 'module-a'], { id: 'module-a', name: 'A', description: 'theirs' }),
+            unit(['preset', 'preset', 'maxContext'], 777), unit(['preset-protected', 'seperateModels'], { memory: 'theirs' }),
+            unit(['order', 'characters'], ['closed', 'open', 'archived']),
+            unit(['exists', 'persona', 'second'], true), unit(['persona', 'second', 'name'], 'Second'),
+            unit(['order', 'personas'], ['persona', 'second']), unit(['root', 'selectedPersona'], 'second'),
+        ] })
+        if (whileSaved) vi.spyOn(store, 'commit').mockImplementationOnce(async (input) => {
+            await saveElsewhere()
+            return commit(input)
+        })
+        else await saveElsewhere()
+
+        await expect(patch(test(['customCSS'], customCSS), replace(['customCSS'], 'mine'))).rejects.toThrow('patchDatabase test failed at "customCSS"')
+        await patch(
+            test(['customCSS'], 'theirs'), test(['maxContext'], 777), test(['seperateModels', 'memory'], 'theirs'),
+            test(['selectedPersona'], 1), test(['personas', 1, 'name'], 'Second'),
+            replace(['modules', 0, 'name'], 'mine'),
+        )
+        const { characters } = await access.getDatabaseSnapshot(['characters'], keys)
+        await patch(replace(['characters'], [...characters as unknown[], character('new')]))
+        const after = await saved()
+        expect(after.characterOrder).toEqual(['closed', 'open', 'archived', 'new'])
+        expect(after.customCSS).toBe('theirs')
+        expect(after.modules[0]).toEqual({ id: 'module-a', name: 'mine', description: 'theirs' })
     })
 
     it('replaces a whole message list, chat list and conversation', async () => {

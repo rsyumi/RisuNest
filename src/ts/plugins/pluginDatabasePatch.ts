@@ -68,6 +68,14 @@ function operationPaths(operations: unknown, writes = false): DbPath[] {
 export const patchAddressesCharacters = (operations: unknown, writes = false): boolean =>
     operationPaths(operations, writes).some((path) => path[0] === 'characters')
 
+/** The settings a patch reads: those it addresses, and the sidebar order when it writes a character whole. */
+export function patchedSettings(operations: unknown, allowedKeys: readonly string[]): string[] {
+    const keys = new Set(operationPaths(operations).map((path) => String(path[0]))
+        .filter((key) => key !== 'characters' && key !== 'pluginCustomStorage' && allowedKeys.includes(key)))
+    if (operationPaths(operations, true).some((path) => path[0] === 'characters' && (path.length <= 2 || path[2] === 'chaId'))) keys.add('characterOrder')
+    return [...keys]
+}
+
 /** The operations inside a conversation, with paths that start there. */
 function operationsInside(operations: unknown, [character, chat]: readonly [number, number]): { op: string; path: DbPath; value: unknown }[] {
     const conversation = ['characters', character, 'chats', chat]
@@ -239,11 +247,7 @@ async function readAddressedDatabase(source: PluginDatabasePatchSource, operatio
     const copies = messagesOf(detached)
     messagesOf(db).forEach((messages, index) => copyPluginAdmissionPositions(messages, copies[index]))
     // Settings are read last, so that the patch applies to what the page holds now.
-    for (const key of new Set(paths.map((path) => path[0]))) {
-        if (typeof key === 'string' && key !== 'characters' && key !== 'pluginCustomStorage' && source.options.allowedKeys.includes(key)) {
-            detached[key] = comparable(source.readSetting(key))
-        }
-    }
+    for (const key of patchedSettings(operations, source.options.allowedKeys)) detached[key] = comparable(source.readSetting(key))
     return { db: detached, messageCounts }
 }
 
