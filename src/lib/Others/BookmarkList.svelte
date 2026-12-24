@@ -97,6 +97,7 @@
 
     let expandedBookmarks = $state(new Set<string>());
     let expandAll = $state(false);
+    // These stay on the screen while their new text is prepared. A row removed then would keep the whole chat it read for the edit.
     let editedBookmarks = $state<string[]>([]);
 
     onMount(() => {
@@ -250,7 +251,6 @@
                                                         : msg.target}
                                                     {selectedConversationOperations}
                                                     onEditorOpen={() => editedBookmarks.push(msg.chatId)}
-                                                    onEditorClose={() => editedBookmarks = editedBookmarks.filter(id => id !== msg.chatId)}
                                                     bookmarked
                                                     idx={msg.originalIndex}
                                                     message={msg.data}

@@ -264,11 +264,14 @@ it('refuses to store the popup editor of a bookmark in a copy of its chat', asyn
 it('shows the edited text of a bookmark that reads another message', async () => {
     const { current, texts, stored, type } = await mountBookmarkedChat(false)
     const find = await openBookmark(current, 'open 5')
+    const row = find('.chattext')!.closest('[data-chat-id]')!
     await type(find, 'then {{lastmessage}}')
     find('.button-icon-edit')!.click()
 
     await vi.waitFor(async () => expect(await stored()).toEqual(texts.with(5, 'then {{lastmessage}}')), { timeout: 5000 })
     await vi.waitFor(() => expect(find('.chattext')?.textContent?.trim()).toBe('then open 9'), { timeout: 5000 })
+    // A row that is made anew leaves one behind that keeps what it read last, the whole chat.
+    expect(row.isConnected).toBe(true)
 }, 60_000)
 
 it('keeps and stores the text of an open bookmark editor when another message is deleted', async () => {
