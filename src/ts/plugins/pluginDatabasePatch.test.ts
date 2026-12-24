@@ -5,7 +5,7 @@ vi.mock('../parser/parser.svelte', async () => (await import('../parser/parser.t
 
 import { beginGenerationOutputScript, getGenerationOutputScript, openGenerationOutputPhase } from '../process/generationOutputPhase'
 import { selectedCharID } from '../stores.svelte'
-import { getDatabase, normalizeDatabaseDefaults, setDatabaseLite, type Chat, type Database } from '../storage/database.svelte'
+import { getDatabase, normalizeDatabaseDefaults, restoreSelectedConversationPresetBinding, setDatabaseLite, setEffectivePresetOverride, type Chat, type Database } from '../storage/database.svelte'
 import { IndexedDbPersistentDataStore } from '../storage/indexedDbPersistentDataStore'
 import type { DataRevision, PluginStorageMutation, WorkingSetCommit } from '../storage/persistentDataStore'
 import { createPersistentDataRuntime } from '../storage/persistentDataRuntime'
@@ -203,6 +203,55 @@ describe('patchDatabase on the persistent store', () => {
         expect(after.characterOrder).toEqual(['closed', 'open', 'archived', 'new'])
         expect(after.customCSS).toBe('theirs')
         expect(after.modules[0]).toEqual({ id: 'module-a', name: 'mine', description: 'theirs' })
+    })
+
+    it.each([false, true])('follows the preset and the personas another writer selected and moved (windowed=%s)', async (windowed) => {
+        const { patch, runtime, saved, store } = await openLibrary(windowed)
+        const unit = (key: string[], value: unknown) => ({ key: JSON.stringify(key), type: 'set' as const, value })
+        const commit = store.commit.bind(store)
+        /** Stores the units once the next patch has made its tests. */
+        const saveDuringNext = (...unitMutations: ReturnType<typeof unit>[]) => vi.spyOn(store, 'commit').mockImplementationOnce(async (input) => {
+            await commit({ expectedRevision: runtime.revision, unitMutations })
+            return commit(input)
+        })
+        await patch(replace(['maxContext'], 1111), replace(['personas'], [...getDatabase().personas, { id: 'second', name: 'Second' }]))
+        await runtime.commitPersistentUnitIntent('add-preset', [
+            unit(['exists', 'preset', 'other'], true), unit(['preset', 'other', 'name'], 'Other'), unit(['preset', 'other', 'maxContext'], 2222),
+        ])
+
+        saveDuringNext(unit(['root', 'botPresetsId'], 'other'), unit(['order', 'personas'], ['second', 'persona']),
+            unit(['root', 'doNotChangeSeperateModels'], true), unit(['preset-protected', 'seperateModels'], { memory: 'apart' }))
+        await expect(patch(test(['maxContext'], 1111), replace(['maxContext'], 3333))).rejects.toThrow('test failed at "maxContext"')
+        await expect(patch(test(['selectedPersona'], 0), replace(['selectedPersona'], 1))).rejects.toThrow('test failed at "selectedPersona"')
+        const contexts = async () => (await saved()).botPresets.map(({ id, maxContext }) => [id, maxContext])
+        expect(await contexts()).toEqual([['preset', 1111], ['other', 2222]])
+
+        await patch(
+            test(['maxContext'], 2222), replace(['maxContext'], 3333), test(['selectedPersona'], 1), replace(['selectedPersona'], 0),
+            test(['seperateModels', 'memory'], 'apart'), replace(['seperateModels', 'memory'], 'mine'),
+        )
+        expect(await contexts()).toEqual([['preset', 1111], ['other', 3333]])
+        const { personas, selectedPersona, protectedPresetValues } = await saved()
+        expect(personas[selectedPersona].id).toBe('second')
+        expect(protectedPresetValues).toEqual({ seperateModels: { memory: 'mine' } })
+    })
+
+    it.each([
+        ['the preset of the conversation', () => {
+            getDatabase().characters[0].chats[0].promptPresetId = 'preset'
+            restoreSelectedConversationPresetBinding(getDatabase())
+        }],
+        ['a temporary preset', () => setEffectivePresetOverride('preset')],
+    ])('writes to %s when another writer selects a preset', async (_name, use) => {
+        const { patch, runtime, saved, store } = await openLibrary()
+        await patch(replace(['maxContext'], 1111))
+        use()
+        await store.commit({ expectedRevision: runtime.revision, unitMutations: [
+            { key: '["exists","preset","other"]', type: 'set', value: true }, { key: '["preset","other","maxContext"]', type: 'set', value: 2222 },
+            { key: '["root","botPresetsId"]', type: 'set', value: 'other' },
+        ] })
+        await patch(test(['maxContext'], 1111), replace(['maxContext'], 3333))
+        expect((await saved()).botPresets.map(({ id, maxContext }) => [id, maxContext])).toEqual([['preset', 3333], ['other', 2222]])
     })
 
     it('replaces a whole message list, chat list and conversation', async () => {

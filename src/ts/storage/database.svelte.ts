@@ -2340,8 +2340,8 @@ configurePersistentIdentityHooks({
         deriveEffectivePersonaMirrors(db)
         deriveEffectiveToggleVariables(db, chat)
     },
-    translateRootUnitIntents(mutations) {
-        return identity.translateRootUnitIntents(DBState.db, mutations)
+    translateRootUnitIntents(mutations, elsewhere) {
+        return identity.translateRootUnitIntents(DBState.db, mutations, elsewhere)
     },
     residentPresetIds() {
         const db = DBState.db

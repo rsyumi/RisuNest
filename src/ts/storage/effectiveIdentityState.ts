@@ -5,6 +5,7 @@ import { canonicalClone, canonicalValuesEqual } from './saveCoordinatorHelpers'
 import { defineOwnEnumerableProperty } from './ownEnumerableProperty'
 import { isConversationSummaryStub } from './conversationResidency'
 import { isCatalogPresetLoaded } from './workingSetCatalog'
+import type { SelectionElsewhere } from './persistentIdentityHooks'
 
 export const presetMirrorMap = Object.fromEntries([
     ...('apiType localNetworkMode localNetworkTimeoutSec mainPrompt jailbreak globalNote temperature maxContext maxResponse frequencyPenalty PresensePenalty formatingOrder aiModel subModel currentPluginProvider textgenWebUIStreamURL textgenWebUIBlockingURL forceReplaceUrl promptPreprocess bias koboldURL proxyKey ooba ainconfig proxyRequestModel openrouterRequestModel openrouterRequestModelName promptTemplate NAIadventure NAIappendName localStopStrings autoSuggestPrompt autoSuggestPrefix autoSuggestClean customProxyRequestModel reverseProxyOobaArgs top_p promptSettings repetition_penalty min_p top_a openrouterProvider useInstructPrompt customPromptTemplateToggle templateDefaultVariables moduleIntergration top_k instructChatTemplate JinjaTemplate jsonSchemaEnabled jsonSchema strictJsonSchema extractJson namedMessageRole messageNameTemplate seperateParametersEnabled seperateParameters customAPIFormat systemContentReplacement systemRoleReplacement customFlags enableCustomFlags thinkingTokens thinkingType deepseekThinkingType adaptiveThinkingEffort deepseekReasoningEffort outputImageModal seperateModelsForAxModels seperateModels modelTools fallbackModels fallbackWhenBlankResponse verbosity dynamicOutput').split(' ').map(key => [key, key]),
@@ -393,7 +394,7 @@ export function prepareImportedIdentityState(db: Database): void {
 }
 
 type UnitIntent = { key: string; type: 'set'; value: unknown } | { key: string; type: 'delete' }
-export function translateRootUnitIntents(db: Database, mutations: readonly UnitIntent[]): UnitIntent[] {
+export function translateRootUnitIntents(db: Database, mutations: readonly UnitIntent[], elsewhere?: SelectionElsewhere): UnitIntent[] {
     const result: UnitIntent[] = []
     const current = state(db)
     const rootIntents = new Map(mutations.map(mutation => [mutation.key, mutation]))
@@ -406,7 +407,8 @@ export function translateRootUnitIntents(db: Database, mutations: readonly UnitI
     let boundTogglesChanged = false
     const requestedValue = (field: string): unknown => {
         const mutation = rootIntents.get(JSON.stringify(['root', field]))
-        return mutation ? mutation.type === 'set' ? mutation.value : undefined : root(db)[field]
+        if (mutation) return mutation.type === 'set' ? mutation.value : undefined
+        return (elsewhere && Object.hasOwn(elsewhere.flags, field) ? elsewhere.flags : root(db))[field]
     }
     for (const mutation of mutations) {
         const parts: unknown = JSON.parse(mutation.key)
@@ -428,7 +430,7 @@ export function translateRootUnitIntents(db: Database, mutations: readonly UnitI
                 // The index counts in the list that the same write stores.
                 const order = rootIntents.get(JSON.stringify(['order', presets ? 'presets' : 'personas']))
                 const id = (order?.type === 'set' ? (order.value as string[])[mutation.value] : undefined)
-                    ?? (presets ? db.botPresets : db.personas)[mutation.value]?.id
+                    ?? (!presets && elsewhere?.personaIds ? elsewhere.personaIds[mutation.value] : (presets ? db.botPresets : db.personas)[mutation.value]?.id)
                 if (!id) throw new Error('Selected record was not found')
                 result.push({ ...mutation, value: id })
             } else result.push(mutation)
@@ -438,7 +440,8 @@ export function translateRootUnitIntents(db: Database, mutations: readonly UnitI
             const flag = protectedPresetGroups[field as ProtectedPresetField]
             if (flag && requestedValue(flag)) key = JSON.stringify(['preset-protected', field])
             else {
-                const id = current.presetId ?? getEffectivePresetId(db)
+                // A preset of the conversation or a temporary one stays in place of the selection.
+                const id = (current.bound || current.override ? undefined : elsewhere?.presetId) ?? current.presetId ?? getEffectivePresetId(db)
                 if (!id) throw new Error('Effective preset was not found')
                 key = JSON.stringify(['preset', id, presetMirrorMap[field]])
             }

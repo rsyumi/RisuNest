@@ -6,7 +6,8 @@ import {claimCommittedWorkingSetRecovery, continueCommittedWorkingSetRefresh, ha
 import { captureEntryValue, captureRootEntries, changedRootKeys, rootDraftMutations, sameEntryValue, type RootEntries } from './entryBaselines'
 import { generatingConversations } from './generatingConversationRegistry'
 import { captureLwwWorkingSetBaseline, applyLwwWorkingSetUnits } from './lwwWorkingSetApply'
-import { translatePersistentRootUnitIntents } from './persistentIdentityHooks'
+import { protectedPresetGroups } from './effectiveIdentityState'
+import { translatePersistentRootUnitIntents, type SelectionElsewhere } from './persistentIdentityHooks'
 import type { LwwStageReceive, LwwApplyResult, PersistentUnitMutation, ConversationMutation, WholeMessageIntent, GeneratingConversation } from './persistentDataStore'
 import { isTauri } from '../platform'
 import type { PersistenceCanonicalCapture } from './reactivePersistenceCapture.svelte'
@@ -1373,6 +1374,18 @@ export function createPersistentDataRuntime(
             coordinator.assertPersistentMutationAllowed(authorityEpoch)
         })
     }
+    const readSelectionElsewhere = async (reader: ScopedRevisionReader): Promise<SelectionElsewhere> => {
+        const known = coordinator.capturePersistentBaselineEntries()
+        const names = ['botPresetsId', ...new Set(Object.values(protectedPresetGroups))] as (keyof PersistentRoot)[]
+        const { fields, orders } = await readRootSelection(reader, { fields: names, orders: ['personas'] })
+        const { botPresetsId, ...flags } = Object.fromEntries(names.filter((name) => !canonicalValuesEqual(fields[name], known.get(name))).map((name) => [name, fields[name]]))
+        const personaIds = (known.get('personas') as Database['personas'] | undefined)?.map((persona) => persona.id)
+        return {
+            presetId: typeof botPresetsId === 'string' ? botPresetsId : undefined,
+            personaIds: canonicalValuesEqual(orders.personas, personaIds) ? undefined : orders.personas,
+            flags,
+        }
+    }
     const runtime: PersistentDataRuntime = {
         store: dependencies.store,
         adoptObservedRevision: (revision) => coordinator.adoptObservedRevision(revision),
@@ -1479,10 +1492,13 @@ export function createPersistentDataRuntime(
             return coordinator.commitPreparedUnitIntent(reason, async (revision) => {
                 const lease = await dependencies.store.acquireRevision(revision)
                 let prepared: PreparedUnitIntent | null
-                try { prepared = await prepare(lease) }
-                finally { await releasePersistentRevisionLease(lease) }
+                let elsewhere: SelectionElsewhere | undefined
+                try {
+                    prepared = await prepare(lease)
+                    if (prepared?.unitMutations.some(({ key }) => key.startsWith('["root"'))) elsewhere = await readSelectionElsewhere(lease)
+                } finally { await releasePersistentRevisionLease(lease) }
                 if (!prepared) return null
-                const translated = translatePersistentRootUnitIntents(prepared.unitMutations)
+                const translated = translatePersistentRootUnitIntents(prepared.unitMutations, elsewhere)
                 affectedKeys = unitIntentAffectedKeys(translated, prepared.conversations)
                 return { unitMutations: translated, conversations: prepared.conversations }
             }, async (revision) => {
@@ -1501,17 +1517,20 @@ export function createPersistentDataRuntime(
             if (!fields.length) return changed
             const known: Record<string, unknown> = Object.fromEntries(coordinator.capturePersistentBaselineEntries())
             const { fields: root, orders } = await readRootSelection(reader, { fields: [...fields, 'protectedPresetValues'] as (keyof PersistentRoot)[], orders: ['personas'] })
+            const elsewhere = await readSelectionElsewhere(reader)
             for (const field of fields) {
                 // A field that belongs to the selected preset is stored there.
-                const [unit] = translatePersistentRootUnitIntents([{ key: JSON.stringify(['root', field]), type: 'delete' }])
-                const [kind, id, name = field] = JSON.parse(unit.key) as string[]
+                const read = [{ key: JSON.stringify(['root', field]), type: 'delete' as const }]
+                const [{ key }] = translatePersistentRootUnitIntents(read, elsewhere)
+                const moved = key !== translatePersistentRootUnitIntents(read)[0].key || field === 'selectedPersona' && elsewhere.personaIds
+                const [kind, id, name = field] = JSON.parse(key) as string[]
                 const [stored, before] = (kind === 'preset'
                     ? [(await reader.readPreset(id))?.value, coordinator.capturePresetRecordBaseline().find((preset) => preset['id'] === id)]
                     : kind === 'preset-protected' ? [root.protectedPresetValues, known.protectedPresetValues]
                     : [root, known]) as (Record<string, unknown> | undefined)[]
-                if (!stored || !before || !Object.hasOwn(stored, name) || canonicalValuesEqual(stored[name], before[name])) continue
-                changed[field] = field === 'selectedPersona' && typeof stored[name] === 'string'
-                    ? Math.max(0, orders.personas?.indexOf(stored[name]) ?? 0) : stored[name]
+                if (!moved && (!stored || !before || !Object.hasOwn(stored, name) || canonicalValuesEqual(stored[name], before[name]))) continue
+                const value = stored?.[name]
+                changed[field] = field === 'selectedPersona' && typeof value === 'string' ? Math.max(0, orders.personas?.indexOf(value) ?? 0) : value
             }
             return changed
         },
