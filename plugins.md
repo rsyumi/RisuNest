@@ -1424,7 +1424,7 @@ const results = await index.similaritySearchScored('cute cat');
 index.release();
 ```
 
-An index keeps using the embedding model that was selected when it was created. Texts that are already in the index are skipped. Both methods throw if the query is not a string or the texts are not an array of strings.
+An index keeps using the embedding model that was selected when it was created, and the URL, key and model of a custom embedding server as they were then. Create a new index after the user changes them. Texts that are already in the index are skipped. Both methods throw if the query is not a string or the texts are not an array of strings.
 
 ### Fetch Logs
 

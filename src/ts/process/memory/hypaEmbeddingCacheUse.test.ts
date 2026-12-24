@@ -219,6 +219,28 @@ describe('embedding identity', () => {
 
         expect(requested[0]).not.toBe(requested[1])
     })
+
+    it.each([
+        ['HypaProcesser', () => { const processer = new HypaProcesser(); return () => processer.addText([texts[0]]) }],
+        ['HypaProcessorV2', () => { const processor = new HypaProcessorV2<string>(); return () => processor.addTexts([{ id: 'item-0', content: texts[0] }]) }],
+    ])('keeps the key and model of a custom server with its URL when the settings change (%s)', async (_name, create) => {
+        const { globalFetch } = await import('src/ts/globalApi.svelte')
+        vi.mocked(globalFetch).mockClear()
+        const recorder = recordingCache()
+        state.cache = recorder.cache
+        const use = (name: string) => {
+            state.database = { hypaModel: 'custom', hypaCustomSettings: { url: `https://${name}.example`, key: `key-${name}`, model: `model-${name}` } }
+        }
+        use('one')
+        const embed = create()
+        use('two')
+        await embed()
+
+        expect(globalFetch).toHaveBeenCalledExactlyOnceWith('https://one.example/embeddings', expect.objectContaining({
+            headers: { Authorization: 'Bearer key-one' }, body: { input: [texts[0]], model: 'model-one' },
+        }))
+        expect(recorder.writes[0][0]).toMatchObject({ endpoint: 'https://one.example', model: 'custom:model-one' })
+    })
 })
 
 

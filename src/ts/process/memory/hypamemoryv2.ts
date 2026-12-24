@@ -44,6 +44,8 @@ export type EmbeddingVector = number[] | Float32Array;
 export class HypaProcessorV2<TMetadata> {
   private static readonly LOG_PREFIX = "[HypaProcessorV2]";
   public readonly options: HypaProcessorV2Options;
+  private readonly customKey: string;
+  private readonly customModel: string;
   public progressCallback: (queuedCount: number) => void = null;
   public vectors: Map<string, EmbeddingResult<TMetadata>> = new Map();
 
@@ -57,6 +59,9 @@ export class HypaProcessorV2<TMetadata> {
       rateLimiter: new TaskRateLimiter(),
       ...options,
     };
+    // Kept with the URL, since settings changed later can belong to another server.
+    this.customKey = db.hypaCustomSettings?.key?.trim() || "";
+    this.customModel = db.hypaCustomSettings?.model?.trim() || "";
   }
 
   public async addTexts(ebdTexts: EmbeddingText<TMetadata>[]): Promise<void> {
@@ -382,12 +387,10 @@ export class HypaProcessorV2<TMetadata> {
   }
 
   private cacheIdentity(): HypaEmbeddingIdentity {
-    const db = getDatabase();
-
     return hypaEmbeddingIdentity(
       this.options.model,
       this.options.customEmbeddingUrl,
-      db.hypaCustomSettings?.model
+      this.customModel
     );
   }
 
@@ -534,15 +537,13 @@ export class HypaProcessorV2<TMetadata> {
       const fetchArgs = {
         abortSignal: this.options.signal,
         headers: {
-          ...(db.hypaCustomSettings?.key?.trim()
-            ? { Authorization: "Bearer " + db.hypaCustomSettings.key.trim() }
+          ...(this.customKey
+            ? { Authorization: "Bearer " + this.customKey }
             : {}),
         },
         body: {
           input: contents,
-          ...(db.hypaCustomSettings?.model?.trim()
-            ? { model: db.hypaCustomSettings.model.trim() }
-            : {}),
+          ...(this.customModel ? { model: this.customModel } : {}),
         },
       };
 

@@ -55,6 +55,8 @@ export class HypaProcesser{
     vectors:memoryVector[]
     model:HypaModel
     customEmbeddingUrl:string
+    customKey:string
+    customModel:string
 
     constructor(model:HypaModel|'auto' = 'auto',customEmbeddingUrl?:string){
         this.vectors = []
@@ -66,6 +68,9 @@ export class HypaProcesser{
             this.model = model
         }
         this.customEmbeddingUrl = customEmbeddingUrl?.trim() || db.hypaCustomSettings?.url?.trim() || ""
+        // Kept with the URL, since settings changed later can belong to another server.
+        this.customKey = db.hypaCustomSettings?.key?.trim() || ""
+        this.customModel = db.hypaCustomSettings?.model?.trim() || ""
     }
 
     async embedDocuments(texts: string[]): Promise<VectorArray[]> {
@@ -115,15 +120,14 @@ export class HypaProcesser{
             const {customEmbeddingUrl} = this
             const replaceUrl = customEmbeddingUrl.endsWith('/embeddings')?customEmbeddingUrl:appendLastPath(customEmbeddingUrl,'embeddings')
 
-            const db = getDatabase()
             const fetchArgs = {
                 abortSignal: this.signal,
                 headers: {
-                    ...(db.hypaCustomSettings?.key?.trim() ? {"Authorization": "Bearer " + db.hypaCustomSettings.key.trim()} : {})
+                    ...(this.customKey ? {"Authorization": "Bearer " + this.customKey} : {})
                 },
                 body: {
                     "input": input,
-                    ...(db.hypaCustomSettings?.model?.trim() ? {"model": db.hypaCustomSettings.model.trim()} : {})
+                    ...(this.customModel ? {"model": this.customModel} : {})
                 }
             };
  
@@ -165,8 +169,7 @@ export class HypaProcesser{
     }
 
     protected cacheIdentity():HypaEmbeddingIdentity{
-        const db = getDatabase()
-        return hypaEmbeddingIdentity(this.model, this.customEmbeddingUrl, db.hypaCustomSettings?.model)
+        return hypaEmbeddingIdentity(this.model, this.customEmbeddingUrl, this.customModel)
     }
 
     protected cacheEntry(producer:HypaCacheProducer, key:string, embedding:VectorArray):HypaEmbeddingEntry{

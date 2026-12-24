@@ -1337,7 +1337,8 @@ interface EmbeddingIndex extends SafeRemoteRef {
 
     /**
      * Searches the index for texts most similar to the query, returning scored results.
-     * Uses the user's embedding model from when the index was created.
+     * Uses the user's embedding model from when the index was created, with the URL, key and
+     * model of a custom embedding server as they were then.
      * Checks the `embedding` permission on every call.
      * @param query - The query string to compare against indexed texts
      * @returns Array of `[text, score]` tuples sorted by descending similarity, or empty array if permission denied
