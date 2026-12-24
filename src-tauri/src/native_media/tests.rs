@@ -1284,14 +1284,17 @@ fn metadata_survives_encoding_a_stored_webp_or_jpeg_again() {
 #[test]
 fn text_hidden_in_the_alpha_channel_is_kept_without_the_channel() {
     let source = stealth_fixture(r#"{"Software":"NovelAI","Comment":{"steps":28}}"#);
-    for format in [InlayEncodeFormat::Webp, InlayEncodeFormat::Jpeg] {
-        let stored = stored_with_metadata(&source, format, 0);
-        assert!(!image::load_from_memory(&stored.data).unwrap().color().has_alpha());
-        let exif = stored_exif(&stored.data).unwrap();
-        assert!(holds(&exif, br#"{"Software":"NovelAI","Comment":"{\"steps\":28}"}"#));
+    for (max_dimension, side) in [(0, 128), (64, 64)] {
+        for format in [InlayEncodeFormat::Webp, InlayEncodeFormat::Jpeg] {
+            let stored = stored_with_metadata(&source, format, max_dimension);
+            assert_eq!(stored.metadata.width, Some(side));
+            assert!(!image::load_from_memory(&stored.data).unwrap().color().has_alpha());
+            let exif = stored_exif(&stored.data).unwrap();
+            assert!(holds(&exif, br#"{"Software":"NovelAI","Comment":"{\"steps\":28}"}"#));
+        }
+        let png = stored_with_metadata(&source, InlayEncodeFormat::Png, max_dimension);
+        assert!(holds(&png.data, b"Comment\0{\"steps\":28}"));
     }
-    let png = stored_with_metadata(&source, InlayEncodeFormat::Png, 0);
-    assert!(holds(&png.data, b"Comment\0{\"steps\":28}"));
 }
 
 #[test]

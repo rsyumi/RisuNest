@@ -1,11 +1,15 @@
 import crc32 from 'crc/crc32'
 import * as fflate from 'fflate'
-import { describe, expect, test } from 'vitest'
+import { afterEach, describe, expect, test, vi } from 'vitest'
+import { encodeInlayImageWithCanvas } from '../inlayImageEncoding'
+import { defaultInlayEncodeOptions } from 'src/ts/storage/blobStore'
 import {
     extractMetadataFromBytes,
     extractStealthMetadataFromPixels,
     injectMetadataIntoImage,
 } from '../inlayMetadata'
+
+vi.mock('src/ts/util', () => ({ asBuffer: (data: Uint8Array) => data }))
 
 const enc = new TextEncoder()
 const latin1 = new TextDecoder('latin1')
@@ -110,7 +114,39 @@ function compressedText(key: string, zlib: Uint8Array): { type: string; data: Ui
     return { type: 'iTXt', data: new Uint8Array([...enc.encode(key), 0, 1, 0, 0, 0, ...zlib]) }
 }
 
+/** Canvases that draw a 64x160 image; scaling it mixes the hidden bits away. Returns the unscaled reads. */
+function drawFrom(image: Uint8ClampedArray): { width: number; height: number }[] {
+    const reads: { width: number; height: number }[] = []
+    const createElement = document.createElement.bind(document)
+    vi.spyOn(document, 'createElement').mockImplementation((tag: string) => {
+        const element = createElement(tag)
+        if (tag !== 'canvas') return element
+        let unscaled = false
+        const context = {
+            drawImage: (_source: unknown, ...area: number[]) => {
+                unscaled = area.length === 8 ? area[2] === area[6] && area[3] === area[7] : area[2] === 64 && area[3] === 160
+            },
+            getImageData: (_x: number, _y: number, width: number, height: number) => {
+                const data = new Uint8ClampedArray(width * height * 4).fill(255)
+                if (unscaled) {
+                    reads.push({ width, height })
+                    for (let y = 0; y < height; y++) data.set(image.subarray(y * 256, y * 256 + width * 4), y * width * 4)
+                }
+                return { data }
+            },
+            putImageData: () => {},
+        }
+        return Object.assign(element, {
+            getContext: () => context,
+            toBlob: (done: BlobCallback, type?: string) => done(new Blob([makeMinimalPng() as Uint8Array<ArrayBuffer>], { type })),
+        })
+    })
+    return reads
+}
+
 describe('inlayMetadata', () => {
+    afterEach(() => { vi.restoreAllMocks() })
+
     test('extracts PNG tEXt and UTF-8 iTXt chunks and restores them with valid CRC32', () => {
         const textData = new Uint8Array([...enc.encode('Software'), 0, ...enc.encode('NovelAI')])
         const itxtData = new Uint8Array([...enc.encode('Description'), 0, 0, 0, 0, 0, ...enc.encode('1girl, 한글 프롬프트')])
@@ -142,6 +178,20 @@ describe('inlayMetadata', () => {
     test('extracts NovelAI stealth_pngcomp metadata from column-major alpha LSBs', () => {
         const payload = { Description: '1girl, 한글 태그', Comment: '{"seed":42}' }
         expect(extractStealthMetadataFromPixels(stealthPixels(JSON.stringify(payload)), 64, 160)).toEqual(payload)
+    })
+
+    test.each([true, false])('keeps text hidden in an image that is stored smaller (hidden text: %s)', async (hidden) => {
+        const payload = { Description: '1girl', Comment: '{"seed":42}' }
+        const reads = drawFrom(hidden ? stealthPixels(JSON.stringify(payload)) : new Uint8ClampedArray(64 * 160 * 4).fill(255))
+
+        const stored = await encodeInlayImageWithCanvas({} as CanvasImageSource, 64, 160, {
+            ...defaultInlayEncodeOptions, format: 'png', maxDimension: 80, preserveMetadata: true,
+        }, makeMinimalPng())
+
+        expect(stored).toMatchObject({ width: 32, height: 80 })
+        expect(extractMetadataFromBytes(stored.data)!.textChunks).toEqual(hidden ? payload : {})
+        // Only an image that hides text is read at its own size.
+        expect(reads.some(({ width, height }) => width * height === 64 * 160)).toBe(hidden)
     })
 
     test('injects ComfyUI, NAI, and WebUI EXIF into WebP (upgrading VP8 and preserving VP8X flags)', () => {

@@ -755,7 +755,8 @@ fn encode_inlay_image<'a>(
     let Ok(mut decoded) = DynamicImage::from_decoder(decoder) else {
         return Ok(preserved_inlay_image(id, data, name, None));
     };
-    if options.preserve_metadata && generation.is_empty() && !needs_resize {
+    // Scaling would lose the hidden text.
+    if options.preserve_metadata && generation.is_empty() {
         generation.read_stealth(&decoded);
     }
     decoded.apply_orientation(orientation);

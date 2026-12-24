@@ -8,6 +8,7 @@ import {
     extractStealthMetadataFromPixels,
     hasMetadata,
     injectMetadataIntoImage,
+    type ExtractedImageMetadata,
 } from './inlayMetadata';
 export { hasAvifBrand, isGifImage } from '../../media/imageFormats';
 export { isAnimatedInlayImage, isAnimatedPng, isAnimatedWebP } from '../../media/animatedImages';
@@ -53,6 +54,43 @@ function lowestAlpha(pixels: Uint8ClampedArray): number {
     return lowest
 }
 
+const stealthSignature = new TextEncoder().encode('stealth_pngcomp')
+
+/**
+ * Text NovelAI hid in the pixels of an image that is about to be scaled, which would lose it.
+ * The start of the first column tells whether there is any, so other images are not read whole.
+ */
+function hiddenSourceMetadata(source: CanvasImageSource, width: number, height: number): ExtractedImageMetadata | null {
+    const signatureRows = stealthSignature.length * 8
+    if (height < signatureRows) return null
+    const pixels = (columns: number, rows: number) => {
+        const canvas = document.createElement('canvas')
+        canvas.width = columns
+        canvas.height = rows
+        const ctx = canvas.getContext('2d')
+        if (!ctx) throw new Error('Image canvas is unavailable')
+        ctx.drawImage(source, 0, 0, columns, rows, 0, 0, columns, rows)
+        const { data } = ctx.getImageData(0, 0, columns, rows)
+        canvas.width = canvas.height = 0
+        return data
+    }
+    try {
+        const start = pixels(1, signatureRows)
+        const signed = stealthSignature.every((byte, index) => {
+            for (let bit = 0; bit < 8; bit++) {
+                if ((start[(index * 8 + bit) * 4 + 3] & 1) !== ((byte >> (7 - bit)) & 1)) return false
+            }
+            return true
+        })
+        const textChunks = signed ? extractStealthMetadataFromPixels(pixels(width, height), width, height) : null
+        return textChunks && { textChunks, rawPngChunks: [] }
+    } catch (error) {
+        // An image too large for a canvas of its own size is still stored, without the text.
+        console.warn('Inlay image pixels are unavailable', error)
+        return null
+    }
+}
+
 /**
  * Scales to `maxDimension` and re-encodes with the browser canvas encoder. JPEG has no
  * transparency, so a transparent image becomes PNG. `original` holds the bytes the
@@ -80,11 +118,14 @@ export async function encodeInlayImageWithCanvas(
     ctx.drawImage(source, 0, 0, drawWidth, drawHeight)
     let format = options.format
     let metadata = options.preserveMetadata && original ? extractMetadataFromBytes(original) : null
+    const resized = drawWidth !== sourceWidth || drawHeight !== sourceHeight
+    if (resized && metadata && !hasMetadata(metadata)) {
+        metadata = hiddenSourceMetadata(source, sourceWidth, sourceHeight) ?? metadata
+    }
     if (format === 'jpeg' || metadata) {
         const image = ctx.getImageData(0, 0, drawWidth, drawHeight)
         const alpha = lowestAlpha(image.data)
-        if (metadata && !hasMetadata(metadata) && alpha === opaqueAlphaMin
-            && drawWidth === sourceWidth && drawHeight === sourceHeight) {
+        if (metadata && !hasMetadata(metadata) && alpha === opaqueAlphaMin && !resized) {
             const textChunks = extractStealthMetadataFromPixels(image.data, drawWidth, drawHeight)
             if (textChunks) metadata = { textChunks, rawPngChunks: [] }
         }
