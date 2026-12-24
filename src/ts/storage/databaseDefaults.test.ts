@@ -52,9 +52,11 @@ it('creates IDs for new defaults without adding IDs to existing records during n
 it('completes model and parameter maps that hold only a part of their entries', () => {
     const database = normalizeDatabaseDefaults({
         characters: [], fallbackModels: { model: ['fallback', ''] }, seperateParameters: { memory: { temperature: 1 } },
+        seperateModels: { memory: 'memory-model' },
     } as unknown as Database)
     expect(database.fallbackModels).toEqual({ model: ['fallback'], memory: [], emotion: [], translate: [], otherAx: [] })
     expect(database.seperateParameters).toEqual({ memory: { temperature: 1 }, emotion: {}, translate: {}, otherAx: {}, overrides: {} })
+    expect(database.seperateModels).toEqual({ memory: 'memory-model', emotion: '', translate: '', otherAx: '' })
 })
 
 it('snapshots only the requested character', () => {

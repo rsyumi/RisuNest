@@ -1033,7 +1033,7 @@ describe('production persistent working-set publication', () => {
         await runtime.applyLwwReceive({bindingAuthority: '1', requestId: 'protected-receive', changes: [], progress: {kind: 'server', cursor: '1'}, admittedTimeUpperMs: '100'})
         expect(getDatabase().doNotChangeSeperateModels).toBe(true)
         expect(getDatabase().protectedPresetValues?.seperateModels).toEqual({memory: 'received'})
-        expect(getDatabase().seperateModels).toEqual({memory: 'received'})
+        expect(getDatabase().seperateModels).toEqual({memory: 'received', emotion: '', translate: '', otherAx: ''})
         expect(getDatabase().globalChatVariables.toggle_mode).toBe('received-toggle')
         expect(getDatabase().explicitGlobalChatVariables?.toggle_mode).toBe('received-toggle')
         expect((await store.readPreset('resident-preset'))?.value.seperateModels).toEqual({memory: 'initial'})

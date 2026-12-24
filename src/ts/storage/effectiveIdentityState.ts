@@ -49,13 +49,13 @@ const equal = (left: unknown, right: unknown): boolean => left === undefined || 
     ? left === right : canonicalValuesEqual(left, right)
 
 const presetMaps: [field: string, members: string[], empty: () => unknown][] = [
+    ['seperateModels', ['memory', 'emotion', 'translate', 'otherAx'], () => ''],
     ['seperateParameters', ['memory', 'emotion', 'translate', 'otherAx', 'overrides'], () => ({})],
     ['fallbackModels', ['memory', 'emotion', 'translate', 'otherAx', 'model'], () => []],
 ]
 /** Gives `db` the model and parameter maps that settings screens and requests read without a check. */
 export function fillPresetMaps(db: Database): void {
     const fields = root(db)
-    fields.seperateModels ??= { memory: '', emotion: '', translate: '', otherAx: '' }
     for (const [field, members, empty] of presetMaps) {
         fields[field] ??= {}
         // Read back, since a reactive root holds its own copy of an assigned object.
