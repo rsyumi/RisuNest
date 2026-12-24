@@ -41,6 +41,9 @@
     import { responseRange } from 'src/ts/responseVariants'
     import { processMultiCommand } from 'src/ts/process/command'
     import { postChatFile } from 'src/ts/process/files/multisend';
+    import { maxNewInlayInputBytes } from 'src/ts/process/files/inlays';
+    import { chatInputMediaDrop } from 'src/ts/importIntake/drop';
+    import { chatMediaDragOver } from 'src/ts/importIntake/chatMediaDrop';
     import InlayFilePreview from './InlayFilePreview.svelte';
     import OnboardingFloatingButton from '../Others/OnboardingFloatingButton.svelte';
 
@@ -1023,6 +1026,29 @@
         if (!disposed && composer === inputOwner) updateInputSizeAll()
     }
 
+    function attachDroppedMedia(e: DragEvent) {
+        const files = chatInputMediaDrop(e)
+        if (!files) return
+        e.preventDefault()
+        e.stopPropagation()
+        void postDroppedFiles(composer, files)
+    }
+
+    async function postDroppedFiles(inputOwner: ChatComposerState, files: File[]) {
+        const failures: string[] = []
+        for (const file of files) {
+            try {
+                // Checked before reading, so a long video is not loaded only to be refused.
+                if (file.size > maxNewInlayInputBytes) throw new Error(language.risuNest.inlay.tooLarge)
+                const results = await postChatFile({ name: file.name, data: new Uint8Array(await file.arrayBuffer()) })
+                appendPostedFiles(inputOwner, results)
+            } catch (error) {
+                failures.push(`${file.name}: ${error instanceof Error ? error.message : String(error)}`)
+            }
+        }
+        if (failures.length) alertError(failures.join('\n'))
+    }
+
     function updateInputSizeAll() {
         updateInputSize()
         updateInputTranslateSize()
@@ -1621,9 +1647,11 @@
             }
         }}>
             <div
-                    class="{DBState.db.fixedChatTextarea ? 'sticky pt-2 pb-2 right-0 bottom-0 bg-bgcolor' : 'mt-2 mb-2'} flex items-stretch w-full risu-chat-input-bar"
+                    class="{DBState.db.fixedChatTextarea ? 'sticky pt-2 pb-2 right-0 bottom-0 bg-bgcolor' : 'mt-2 mb-2'} flex items-stretch w-full risu-chat-input-bar {$chatMediaDragOver ? 'outline-2 outline-dashed -outline-offset-2 outline-textcolor' : ''}"
                     style="{DBState.db.fixedChatTextarea ? 'z-index:29;' : ''}"
                     bind:offsetHeight={composerHeight}
+                    data-attach-drop={currentCharacter?.chaId !== '§playground' ? '' : undefined}
+                    ondrop={attachDroppedMedia}
             >
                 {#if DBState.db.useChatSticker}
                     <div onclick={()=>{toggleStickers = !toggleStickers}}

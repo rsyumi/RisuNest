@@ -122,6 +122,7 @@ import { NativeFileJobError } from '../storage/nativeFileJobs'
 import { persistentWorkingSetInputBlocked } from '../storage/persistentDataRuntime.svelte'
 import { loadedStore, selectedCharID, settingsOpen, SettingsMenuIndex } from '../stores.svelte'
 import { appUpdateState } from '../update/state.svelte'
+import { chatMediaDragOver, importDropOverlayGap } from './chatMediaDrop'
 import { handleAppDrop } from './drop'
 import { pluginInstallDialog } from './pluginInstall'
 import { installImportIntake, submitImportDelivery } from './intake'
@@ -728,9 +729,10 @@ describe('Android shares', () => {
     })
 })
 
-function dragEvent(type: string, files: File[], types = ['Files']) {
+function dragEvent(type: string, files: File[], types = ['Files'], fileTypes: string[] = []) {
     const event = new Event(type, { bubbles: true, cancelable: true })
-    Object.defineProperty(event, 'dataTransfer', { value: { types, files, dropEffect: 'none' } })
+    const items = fileTypes.map(type => ({ kind: 'file', type }))
+    Object.defineProperty(event, 'dataTransfer', { value: { types, files, items, dropEffect: 'none' } })
     return event as DragEvent
 }
 
@@ -815,6 +817,77 @@ describe('drops on the window', () => {
         close()
         await vi.waitFor(() => expect(outcomes).toHaveLength(1))
         expect(mocks.characterPath).toHaveBeenCalledOnce()
+    })
+
+    describe('over the chat input bar', () => {
+        let bar: HTMLElement
+        let input: HTMLElement
+        let covered: boolean
+
+        beforeEach(() => {
+            bar = document.createElement('div')
+            bar.className = 'risu-chat-input-bar'
+            bar.setAttribute('data-attach-drop', '')
+            input = document.createElement('textarea')
+            bar.append(input)
+            document.body.append(bar)
+            covered = false
+            bar.getBoundingClientRect = () => ({ left: 10, top: 500, right: 610, bottom: 544 }) as DOMRect
+            document.elementFromPoint = (x, y) => !covered && x > 10 && x < 610 && y > 500 && y < 544 ? input : document.body
+        })
+        afterEach(() => {
+            bar.remove()
+            delete (document as Partial<Document>).elementFromPoint
+        })
+        const hints = () => ({ overlay: get(importDropOverlayVisible), bar: get(chatMediaDragOver) })
+
+        it('leaves a drop of media to the bar and still keeps the WebView from opening it', async () => {
+            const received = vi.fn()
+            bar.addEventListener('drop', received)
+            const event = dragEvent('drop', [dropped('card.png'), dropped('voice.MP3'), dropped('clip.webm')])
+            input.dispatchEvent(event)
+            expect(event.defaultPrevented).toBe(true)
+            expect(received).toHaveBeenCalledOnce()
+            await new Promise(resolve => setTimeout(resolve, 0))
+            expect(mocks.classifyRequests).toEqual([])
+        })
+
+        it.each([
+            ['other files among the media', () => {}, ['card.png', 'notes.txt']],
+            ['media while the chat takes no attachments', () => bar.removeAttribute('data-attach-drop'), ['card.png']],
+        ])('imports %s', async (_name, prepare, names) => {
+            prepare()
+            input.dispatchEvent(dragEvent('drop', names.map(name => dropped(name))))
+            await vi.waitFor(() => expect(mocks.classifyRequests.flat().map(({ displayName }) => displayName)).toContain('card.png'))
+        })
+
+        it.each([
+            ['media', ['image/png', 'audio/mpeg'], { overlay: false, bar: true }],
+            ['files the WebView does not list', [], { overlay: false, bar: true }],
+            ['media among other files', ['image/png', 'application/json'], { overlay: true, bar: false }],
+            ['an image the chat cannot attach', ['image/svg+xml'], { overlay: true, bar: false }],
+            ['a file of an unknown type', [''], { overlay: true, bar: false }],
+        ])('shows where %s will go', (_name, types, expected) => {
+            input.dispatchEvent(dragEvent('dragenter', [], ['Files'], types))
+            expect(hints()).toEqual(expected)
+            input.dispatchEvent(dragEvent('dragover', [], ['Files'], types))
+            expect(hints()).toEqual(expected)
+            input.dispatchEvent(dragEvent('dragleave', [], ['Files'], types))
+            expect(hints()).toEqual({ overlay: false, bar: false })
+        })
+
+        it('keeps the overlay off a visible bar while media is dragged elsewhere', () => {
+            const over = (types: string[]) => {
+                document.body.dispatchEvent(dragEvent('dragenter', [], ['Files'], types))
+                document.body.dispatchEvent(dragEvent('dragover', [], ['Files'], types))
+                return get(importDropOverlayGap)
+            }
+            expect(over(['image/png'])).toEqual({ left: 10, top: 500, right: 610, bottom: 544 })
+            expect(hints()).toEqual({ overlay: true, bar: false })
+            expect(over(['application/json'])).toBeNull()
+            covered = true
+            expect(over(['image/png'])).toBeNull()
+        })
     })
 
     it('leaves in-app drags alone', () => {

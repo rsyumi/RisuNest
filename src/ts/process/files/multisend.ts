@@ -1,4 +1,5 @@
-import { imageAliases, selectedImageFormat, ImageFormatError } from '../../media/imageFormats';
+import { selectedImageFormat, ImageFormatError } from '../../media/imageFormats';
+import { attachableMediaExtensions } from './attachableMedia';
 import { DBState, selectedCharID } from 'src/ts/stores.svelte';
 import { get } from 'svelte/store';
 import { sendChat } from '../index.svelte';
@@ -260,18 +261,7 @@ export async function postChatFile(query:string|{
 }):Promise<postFileResult[]>{
     const failures: string[] = []
     const files = typeof(query) === 'string' ? (await selectMultipleFile([
-        //image format
-        ...imageAliases,
-
-        //audio format
-        'wav',
-        'mp3',
-        'ogg',
-        'flac',
-
-        //video format
-        'mp4',
-        'webm',
+        ...attachableMediaExtensions,
         'mpeg',
         'avi',
 
