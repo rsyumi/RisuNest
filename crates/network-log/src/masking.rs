@@ -86,7 +86,7 @@ pub fn mask(name: &str, bytes: &[u8]) -> Option<String> {
     let name = name.to_ascii_lowercase();
     match name.as_str() {
         "cookie" | "set-cookie" | "x-amz-security-token" => Some("[REDACTED]".into()),
-        "x-api-key" | "api-key" | "x-goog-api-key" => {
+        "x-api-key" | "api-key" | "x-goog-api-key" | "x-risu-auth" => {
             Some(opaque(std::str::from_utf8(bytes).unwrap_or("")))
         }
         "authorization" | "proxy-authorization" => {

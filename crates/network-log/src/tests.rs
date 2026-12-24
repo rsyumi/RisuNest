@@ -203,6 +203,10 @@ fn known_header_rules_are_deterministic_and_short_or_structured_tokens_are_hidde
         masking::mask("Authorization", b"Digest key=value"),
         Some("Digest [REDACTED]".into())
     );
+    assert_eq!(
+        masking::mask("X-Risu-Auth", b"synthetic-account-abcdefghijklmnop"),
+        Some("sy••••••klmnop".into())
+    );
     assert_eq!(masking::mask("x-unknown", b"visible"), None);
     assert_eq!(
         masking::url("https://synthetic.example/?API_KEY=short&apikey=abcdefghijklmnop&keys=v", true),
