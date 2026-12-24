@@ -104,26 +104,34 @@ describe('plugin provider failures', () => {
         expect(res).toMatchObject({ type: 'fail', result: 'invalid request' })
     })
 
+    // Both halves of the emoji and of its bytes arrive in different chunks.
+    const text = ['invalid \ud83d', '\ude00 request'], bytes = new TextEncoder().encode(text.join(''))
     it.each([
-        ['text', (text: string) => text],
-        ['bytes', (text: string) => new TextEncoder().encode(text)],
-    ])('is called once and shows the error streamed as %s', async (_name, chunk) => {
-        mocks.provider.mockImplementation(async () => ({
-            success: false,
-            content: new ReadableStream({
-                start(control) {
-                    control.enqueue(chunk('invalid '))
-                    control.enqueue(chunk('request'))
-                    control.close()
-                },
-            }),
-            noRetry: true,
-        }))
+        ['text', text, false, 'invalid 😀 request'],
+        ['bytes', [bytes.slice(0, 10), bytes.slice(10)], false, 'invalid 😀 request'],
+        ['text that breaks off', ['invalid '], true, 'invalid '],
+        ['nothing before it breaks off', [], true, 'Error: connection lost'],
+    ])('is called once and shows the error streamed as %s', async (_name, chunks, breaks, shown) => {
+        vi.spyOn(console, 'error').mockImplementation(() => undefined)
+        mocks.provider.mockImplementation(async () => {
+            const left = [...chunks]
+            return {
+                success: false,
+                content: new ReadableStream({
+                    pull(control) {
+                        if (left.length) control.enqueue(left.shift())
+                        else if (breaks) control.error(new Error('connection lost'))
+                        else control.close()
+                    },
+                }),
+                noRetry: true,
+            }
+        })
 
         const res = await request()
 
         expect(mocks.provider).toHaveBeenCalledTimes(1)
-        expect(res).toMatchObject({ type: 'fail', result: 'invalid request' })
+        expect(res).toMatchObject({ type: 'fail', result: shown })
     })
 
     it('is retried up to requestRetrys when a failed result does not set noRetry', async () => {
